@@ -10,9 +10,7 @@ import {
 } from "./tool-schema-depth.js";
 import { extendSchemaDefs, type SchemaDefs } from "./tool-schema-refs.js";
 
-// Keywords that Cloud Code Assist API rejects (not compliant with their JSON Schema subset)
 export const GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS = new Set([
-  // Serialized optional-property metadata is not part of Google's Schema message.
   "~optional",
   "patternProperties",
   "additionalProperties",
@@ -21,11 +19,8 @@ export const GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS = new Set([
   "$ref",
   "$defs",
   "definitions",
-  // Non-standard (OpenAPI) keyword; Claude validators reject it.
   "examples",
 
-  // Cloud Code Assist appears to validate tool schemas more strictly/quirkily than
-  // draft 2020-12 in practice; these constraints frequently trigger 400s.
   "minLength",
   "maxLength",
   "minimum",
@@ -39,11 +34,56 @@ export const GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS = new Set([
   "minProperties",
   "maxProperties",
 
-  // JSON Schema composition keywords not supported by OpenAPI 3.0 subset.
-  // `const` is handled separately (converted to enum) in the cleaning loop,
-  // but `not` has no safe equivalent and must be stripped.
   "not",
 ]);
+
+const GEMINI_NATIVE_UNSUPPORTED_SCHEMA_KEYWORDS = new Set(
+  [...GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS].filter((keyword) => keyword !== "additionalProperties"),
+);
+
+export type GeminiToolSchemaPolicy = "native" | "strict";
+
+export function resolveGeminiUnsupportedSchemaKeywords(
+  policy?: GeminiToolSchemaPolicy,
+): ReadonlySet<string> {
+  return policy === "native"
+    ? GEMINI_NATIVE_UNSUPPORTED_SCHEMA_KEYWORDS
+    : GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS;
+}
+
+const JSON_VALUE_TYPES = ["array", "boolean", "null", "number", "object", "string"];
+
+function projectGeminiRecord(
+  obj: Record<string, unknown>,
+  visit: (value: unknown) => unknown,
+): unknown {
+  let rule = Object.hasOwn(obj, "additionalProperties") ? obj.additionalProperties : undefined;
+  const patterns = obj.patternProperties;
+  if (
+    obj.type === "object" &&
+    isRecord(patterns) &&
+    (obj.properties === undefined ||
+      (isRecord(obj.properties) && Object.keys(obj.properties).length === 0))
+  ) {
+    const keys = Object.keys(patterns);
+    if (keys.length === 1 && (keys[0] === "^.*$" || keys[0] === ".*")) {
+      const value = patterns[keys[0]];
+      if (isRecord(value) || typeof value === "boolean") {
+        rule = value;
+      }
+    }
+  }
+  if (!isRecord(rule)) {
+    return typeof rule === "boolean" ? rule : undefined;
+  }
+  let valueSchema = rule;
+  const types = rule.type;
+  if (isStringArray(types) && JSON_VALUE_TYPES.every((type) => types.includes(type))) {
+    valueSchema = { ...rule };
+    delete valueSchema.type;
+  }
+  return Object.keys(valueSchema).length === 0 ? true : visit(valueSchema);
+}
 
 const SCHEMA_META_KEYS = ["description", "title", "default"] as const;
 
@@ -57,24 +97,6 @@ function copySchemaMeta(
     }
   }
   return to;
-}
-
-// Google requires enum entries as strings even when the declared schema type is numeric or
-// boolean. Keep the type intact so tool argument generation and runtime validation still agree.
-function cleanGeminiEnumValues(value: unknown): string[] | undefined {
-  if (!Array.isArray(value)) {
-    return undefined;
-  }
-  const values = value
-    .filter(
-      (entry) =>
-        typeof entry === "string" ||
-        typeof entry === "boolean" ||
-        (typeof entry === "number" && Number.isFinite(entry)),
-    )
-    .map(String);
-  const unique = [...new Set(values)];
-  return unique.length > 0 ? unique : undefined;
 }
 
 function tryFlattenLiteralAnyOf(variants: unknown[]): { type: string; enum: unknown[] } | null {
@@ -143,37 +165,6 @@ function tryResolveLocalRef(ref: string, defs: SchemaDefs | undefined): unknown 
   return defs[table].get(name);
 }
 
-function simplifyUnionVariants(params: { obj: Record<string, unknown>; variants: unknown[] }):
-  | {
-      kind: "simplified";
-      value: unknown;
-    }
-  | {
-      kind: "variants";
-      value: unknown[];
-    } {
-  const { obj, variants } = params;
-
-  const nonNullVariants = variants.filter((variant) => !isNullSchema(variant));
-  const stripped = nonNullVariants.length !== variants.length;
-
-  const flattened = tryFlattenLiteralAnyOf(nonNullVariants);
-  if (flattened) {
-    return { kind: "simplified", value: copySchemaMeta(obj, flattened) };
-  }
-
-  if (stripped && nonNullVariants.length === 1) {
-    const lone = nonNullVariants[0];
-    return {
-      kind: "simplified",
-      value: isRecord(lone) ? copySchemaMeta(obj, { ...lone }) : lone,
-    };
-  }
-
-  return { kind: "variants", value: stripped ? nonNullVariants : variants };
-}
-
-// Gemini rejects object schemas whose `required` entries do not exist in `properties`.
 function sanitizeRequiredFields(schema: Record<string, unknown>): Record<string, unknown> {
   if (!Array.isArray(schema.required)) {
     return schema;
@@ -205,6 +196,7 @@ function cleanSchemaForGeminiWithDefs(
   defs: SchemaDefs | undefined,
   refStack: Set<string> | undefined,
   budget: { truncated: boolean },
+  policy: GeminiToolSchemaPolicy | undefined,
   depth = 0,
 ): unknown {
   if (depth > MAX_TOOL_SCHEMA_DEPTH) {
@@ -214,7 +206,7 @@ function cleanSchemaForGeminiWithDefs(
   return walkSchemaValue(schema, (obj) => {
     const nextDefs = extendSchemaDefs(defs, obj);
     const visit = (value: unknown) =>
-      cleanSchemaForGeminiWithDefs(value, nextDefs, refStack, budget, depth + 1);
+      cleanSchemaForGeminiWithDefs(value, nextDefs, refStack, budget, policy, depth + 1);
 
     const refValue = typeof obj.$ref === "string" ? obj.$ref : undefined;
     if (refValue) {
@@ -232,6 +224,7 @@ function cleanSchemaForGeminiWithDefs(
           nextDefs,
           nextRefStack,
           budget,
+          policy,
           depth + 1,
         );
         if (!cleaned || typeof cleaned !== "object" || Array.isArray(cleaned)) {
@@ -254,15 +247,27 @@ function cleanSchemaForGeminiWithDefs(
     for (const key of ["anyOf", "oneOf"] as const) {
       const variants = unions[key];
       if (variants) {
-        const simplified = simplifyUnionVariants({ obj, variants });
-        if (simplified.kind === "simplified") {
-          return simplified.value;
+        const nonNullVariants = variants.filter((variant) => !isNullSchema(variant));
+        const stripped = nonNullVariants.length !== variants.length;
+        const flattened = tryFlattenLiteralAnyOf(nonNullVariants);
+        if (flattened) {
+          return copySchemaMeta(obj, flattened);
         }
-        unions[key] = simplified.value;
+        if (stripped && nonNullVariants.length === 1) {
+          const lone = nonNullVariants[0];
+          return isRecord(lone) ? copySchemaMeta(obj, { ...lone }) : lone;
+        }
+        unions[key] = stripped ? nonNullVariants : variants;
       }
     }
 
     const cleaned: Record<string, unknown> = {};
+    if (policy === "native" && ("additionalProperties" in obj || "patternProperties" in obj)) {
+      const rule = projectGeminiRecord(obj, visit);
+      if (rule !== undefined) {
+        cleaned.additionalProperties = rule;
+      }
+    }
 
     for (const [key, value] of Object.entries(obj)) {
       if (GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS.has(key)) {
@@ -270,14 +275,27 @@ function cleanSchemaForGeminiWithDefs(
       }
 
       if (key === "const" || key === "enum") {
-        const enumValues = cleanGeminiEnumValues(key === "const" ? [value] : value);
-        if (enumValues) {
-          cleaned.enum = enumValues;
+        const type = isStringArray(obj.type)
+          ? obj.type.find((entry) => entry !== "null")
+          : obj.type;
+        const enumInput = key === "const" ? [value] : value;
+        if (Array.isArray(enumInput) && (type === undefined || type === "string")) {
+          const values = enumInput
+            .filter(
+              (entry) =>
+                typeof entry === "string" ||
+                typeof entry === "boolean" ||
+                (typeof entry === "number" && Number.isFinite(entry)),
+            )
+            .map(String);
+          const unique = [...new Set(values)];
+          if (unique.length > 0) {
+            cleaned.enum = unique;
+          }
         }
         continue;
       }
 
-      // Google's schema validator rejects "required": [] — omit empty arrays.
       if (key === "required" && Array.isArray(value) && value.length === 0) {
         continue;
       }
@@ -286,8 +304,10 @@ function cleanSchemaForGeminiWithDefs(
         continue;
       }
       if (key === "type" && isStringArray(value)) {
-        const types = value.filter((entry) => entry !== "null");
-        cleaned.type = types.length === 1 ? types[0] : types;
+        const type = value.find((entry) => entry !== "null");
+        if (type) {
+          cleaned.type = type;
+        }
         continue;
       }
 
@@ -299,7 +319,6 @@ function cleanSchemaForGeminiWithDefs(
           }
           cleaned[key] = Object.fromEntries(entries);
         } else {
-          // Malformed property maps must not reach downstream Object.* operations.
           cleaned[key] = {};
         }
       } else if ((key === "items" || key === "allOf") && Array.isArray(value)) {
@@ -326,11 +345,6 @@ function cleanSchemaForGeminiWithDefs(
   });
 }
 
-/**
- * Last-resort flattening for anyOf/oneOf arrays that could not be simplified
- * by `simplifyUnionVariants`. Picks a representative type so the schema is
- * accepted by Google's restricted JSON Schema validation.
- */
 function flattenUnionFallback(
   obj: Record<string, unknown>,
   variants: unknown[],
@@ -349,7 +363,11 @@ function flattenUnionFallback(
   return copySchemaMeta(obj, merged);
 }
 
-export function cleanSchemaForGemini(schema: unknown, toolName?: string): TSchema {
+export function cleanSchemaForGemini(
+  schema: unknown,
+  toolName?: string,
+  policy?: GeminiToolSchemaPolicy,
+): TSchema {
   const budget = { truncated: false };
   const boundedSchema = truncateToolSchemaDepth(schema, toolName);
   const normalized = cleanSchemaForGeminiWithDefs(
@@ -357,6 +375,7 @@ export function cleanSchemaForGemini(schema: unknown, toolName?: string): TSchem
     undefined,
     undefined,
     budget,
+    policy,
   ) as TSchema;
   if (budget.truncated) {
     reportToolSchemaTruncation(schema, toolName);

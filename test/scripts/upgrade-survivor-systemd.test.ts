@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import fs from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { serializeSystemdEnvironmentFile } from "../../src/daemon/systemd-environment-files.js";
 import { readLoadedSystemdServiceRuntime } from "../../src/daemon/systemd-loaded-runtime.js";
@@ -17,6 +17,7 @@ import { readSystemdServiceRuntime } from "../../src/daemon/systemd-runtime.js";
 import { readSystemdServiceExecStart } from "../../src/daemon/systemd-service-files.js";
 import { buildSystemdUnit } from "../../src/daemon/systemd-unit.js";
 import { readSystemdStopTimeout } from "../../src/infra/systemd-stop-timeout.js";
+import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { createFixtureLifetime } from "../helpers/fixture-lifetime.js";
 import {
   fixtureReceiptClientSource,
@@ -139,6 +140,70 @@ describe.skipIf(process.platform === "win32")("survivor manager fixture", () => 
     await receipts.close();
   });
 
+  it("executes the generated handoff launch contract with exact environment, pipes and exit", () => {
+    const { home, env } = fixture();
+    const directory = join(home, "handoff");
+    mkdirSync(directory);
+    const helper = join(directory, "helper.mjs");
+    const input = join(directory, "handoff.json");
+    const environmentPath = join(directory, "handoff.env");
+    const value = 'file "quoted" \\ $literal `literal` 東京';
+    writeEnvironment(environmentPath, value);
+    writeFileSync(
+      helper,
+      `import fs from "node:fs";
+console.log(JSON.stringify({pid:process.pid,cwd:process.cwd(),value:process.env.FIXTURE_VALUE,input:fs.readFileSync(0,"utf8")}));
+console.error("fixture exit seven"); process.exitCode = 7;`,
+    );
+    const scopeUnit = "openclaw-update-fixture.service";
+    const node = resolveTestNodeExecPath();
+    writeJson(input, {
+      cwd: directory,
+      environmentPath,
+      scopeUnit,
+      action: "update",
+      sensitivePaths: [helper, input],
+    });
+    const args = [
+      "--user",
+      "--pipe",
+      "--wait",
+      "--service-type=exec",
+      "--slice=app-openclaw-update.slice",
+      "--property=KillMode=control-group",
+      "--property=OOMPolicy=stop",
+      `--property=EnvironmentFile=${environmentPath}`,
+      `--working-directory=${directory}`,
+      "--collect",
+      `--unit=${scopeUnit}`,
+      node,
+      helper,
+      input,
+    ];
+    const run = (argv: string[]) =>
+      spawnSync(join(home, "bin/systemd-run"), argv, {
+        env: { ...env, PATH: `${dirname(node)}:${env.PATH}`, FIXTURE_VALUE: "caller value" },
+        encoding: "utf8",
+        input: "go\n",
+        timeout: 10_000,
+      });
+    const result = run(args);
+    expectStatus(result, 7);
+    expect(JSON.parse(result.stdout)).toEqual({
+      pid: result.pid,
+      cwd: directory,
+      value,
+      input: "go\n",
+    });
+    expect(result.stderr).toContain("fixture exit seven");
+    expectStatus(run(["--scope", ...args.slice(1)]), 1);
+    writeFileSync(input, '{"private-fixture-canary":');
+    const malformed = run(args);
+    expectStatus(malformed, 1);
+    expect(malformed.stderr).toContain("inspect the private fixture inputs");
+    expect(malformed.stderr).not.toContain("private-fixture-canary");
+  });
+
   it("unloads the deleted service when resetting a first-hop lane", async () => {
     const { home, env, unit, shell, systemctl, writeUnit } = fixture();
     const firstHop = readFileSync(
@@ -222,7 +287,6 @@ fs.existsSync = (file) => file === "/sys/fs/cgroup/openclaw-gateway.service/cgro
     const { home, env, systemctl, unit, paths, inspect, writeUnit } = fixture();
     const managerVersion = busctl(home, env, ...propertyQuery(false, "Version"));
     expect(output(managerVersion)).toBe('s "252.39-1~deb12u2"');
-    // First install must reach the same effective reader used by the guarded writer.
     await expectRuntime(env, { status: "unknown" }, true);
     expect(existsSync(`${unit}.loaded-unit`)).toBe(false);
     expect(await inspect({ requireLoaded: true })).toBeNull();
@@ -270,7 +334,6 @@ fs.existsSync = (file) => file === "/sys/fs/cgroup/openclaw-gateway.service/cgro
     expect(readFileSync(`${unit}.loaded-unit`, "utf8")).toBe(loadedBefore);
     expect(readFileSync(paths.log, "utf8")).toBe(commandsBefore);
 
-    // Published 8.1 omits LoadState from its runtime query during baseline bootstrap.
     const legacyRuntime = systemctl(
       "show",
       "openclaw-gateway.service",
@@ -382,7 +445,6 @@ fs.existsSync = (file) => file === "/sys/fs/cgroup/openclaw-gateway.service/cgro
     mkdirSync(join(home, "target/cwd"));
     mkdirSync(join(home, "cwd"));
     symlinkSync(join(home, "target/nested"), join(home, "link"), "dir");
-    // Joining or normalizing this spelling would select the tempting home/cwd instead.
     const workingDirectory = `${home}/link/../cwd`;
     writeUnit({
       programArguments: [process.execPath, "-p", "process.cwd()"],
@@ -415,7 +477,7 @@ fs.existsSync = (file) => file === "/sys/fs/cgroup/openclaw-gateway.service/cgro
   }) =>
     fixtureLifetime.run(async () => {
       const registry = "http://127.0.0.1:41731";
-      const { home, env, shell, systemctl, paths, inspect, writeUnit } = fixture(registry);
+      const { home, env, shell, systemctl, paths, inspect, writeUnit, unit } = fixture(registry);
       env.NPM_CONFIG_REGISTRY = undefined;
       env.OPENCLAW_SKIP_CHANNELS = undefined;
       env.OPENCLAW_SKIP_PROVIDERS = undefined;
@@ -446,7 +508,6 @@ sendReceipt(${JSON.stringify(record)}, "started");
         if (!existsSync(record)) {
           return [];
         }
-        // Abort cleanup may see a partial append; only completed lines count.
         return readFileSync(record, "utf8")
           .split("\n")
           .slice(0, -1)
@@ -457,6 +518,21 @@ sendReceipt(${JSON.stringify(record)}, "started");
         await withinTest(receipts.waitFor(record, "started", count), signal);
         expect(records()).toHaveLength(count);
       };
+      const handoffRuntime = () =>
+        Object.fromEntries(
+          output(
+            systemctl(
+              "show",
+              "openclaw-gateway.service",
+              "--property=Id,LoadState,ActiveState,MainPID,ExecMainStartTimestampMonotonic,InvocationID,FragmentPath",
+            ),
+          )
+            .split("\n")
+            .map((line) => {
+              const separator = line.indexOf("=");
+              return [line.slice(0, separator), line.slice(separator + 1)];
+            }),
+        );
       try {
         expect(systemctl("enable", "openclaw-gateway.service").status).toBe(0);
         expect(systemctl("is-enabled", "openclaw-gateway.service")).toMatchObject({
@@ -505,7 +581,6 @@ raise SystemExit(code if code >= 0 else 128 - code)
             Promise.race([
               receipts.waitFor(record, "started"),
               terminalClosed.then(() => {
-                // The service records startup before notifying over the independent socket.
                 expect(records(), terminalOutput).toHaveLength(1);
               }),
             ]),
@@ -532,6 +607,16 @@ raise SystemExit(code if code >= 0 else 128 - code)
           systemd: { managerUid: process.getuid?.() },
         });
         expect(firstRuntime.pid).not.toBe(Number(readFileSync(paths.pid, "utf8").trim()));
+        const firstHandoff = handoffRuntime();
+        expect(firstHandoff).toMatchObject({
+          Id: "openclaw-gateway.service",
+          LoadState: "loaded",
+          ActiveState: "active",
+          MainPID: String(records()[0]!.pid),
+          InvocationID: records()[0]!.invocationId,
+          FragmentPath: unit,
+        });
+        expect(Number(firstHandoff.ExecMainStartTimestampMonotonic)).toBeGreaterThan(0);
         expect.soft(systemctl("is-active", "openclaw-gateway.service").status).toBe(0);
         const inspected = await inspect();
         const inheritedEnvironment = {
@@ -555,7 +640,6 @@ raise SystemExit(code if code >= 0 else 128 - code)
         });
         const stopPolicy = async (invocationId: string) => {
           const readFile = fs.readFile;
-          // The reader runs in Vitest's cgroup, not the copied service's.
           const membership = vi
             .spyOn(fs, "readFile")
             .mockImplementation((...args) =>
@@ -600,6 +684,15 @@ raise SystemExit(code if code >= 0 else 128 - code)
         expectStatus(proof);
         expect(records()[1]?.pid).not.toBe(records()[0]?.pid);
         expect(records()[1]!.invocationId).not.toBe(records()[0]!.invocationId);
+        const secondHandoff = handoffRuntime();
+        expect(secondHandoff).toMatchObject({
+          MainPID: String(records()[1]!.pid),
+          InvocationID: records()[1]!.invocationId,
+          FragmentPath: unit,
+        });
+        expect(Number(secondHandoff.ExecMainStartTimestampMonotonic)).toBeGreaterThan(
+          Number(firstHandoff.ExecMainStartTimestampMonotonic),
+        );
         expect(await stopPolicy(records()[1]!.invocationId)).toEqual(expectedStopPolicy);
         expect(await stopPolicy(records()[0]!.invocationId)).toMatchObject({
           timeoutMs: 90_000,
@@ -615,13 +708,19 @@ raise SystemExit(code if code >= 0 else 128 - code)
           try {
             expect.soft(() => process.kill(pid, 0)).toThrow();
           } finally {
-            // A broken supervisor can strand its detached child; keep failed proof isolated.
             try {
               process.kill(pid, "SIGKILL");
             } catch {}
           }
         }
         expect(existsSync(paths.pid)).toBe(false);
+        expect(handoffRuntime()).toMatchObject({
+          ActiveState: "inactive",
+          MainPID: "0",
+          ExecMainStartTimestampMonotonic: "0",
+          InvocationID: "",
+          FragmentPath: unit,
+        });
         const runtime = await readSystemdServiceRuntime(env);
         expect(runtime).toMatchObject({ status: "stopped" });
         expect(runtime.missingUnit).not.toBe(true);
@@ -672,11 +771,8 @@ raise SystemExit(code if code >= 0 else 128 - code)
     expect(direct.stdout).toContain(`MainPID=${process.pid}`);
     expect(direct.stdout).toContain("ExecMainStatus=78");
     await expectRuntime(driftedEnv, { status: "running", pid: process.pid, lastExitStatus: 78 });
-    // The manager may survive between service generations; that is not a live MainPID.
     writeRuntime({ pid: 0, supervisorPid: process.pid });
     await expectUnknown(true);
-    // Observe an existing process group without signaling it: descendants can outlive
-    // both the main child and manager, so their presence still forbids restoration.
     const group = spawnSync("ps", ["-o", "pgid=", "-p", String(process.pid)], { encoding: "utf8" });
     const groupPid = Number(output(group));
     expect(groupPid).toBeGreaterThan(0);
@@ -703,6 +799,5 @@ raise SystemExit(code if code >= 0 else 128 - code)
     expect(manager("begin-start").status).not.toBe(0);
     expect(readFileSync(paths.log, "utf8")).toContain("--user show openclaw-gateway.service");
     expect(existsSync(driftedEnv.OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_LOG)).toBe(false);
-    // This is an observation-only PID fixture; never send stop to the test worker.
   });
 });

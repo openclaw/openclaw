@@ -1,26 +1,32 @@
 import { describe, expect, it } from "vitest";
 import type { Model } from "../types.js";
+import { makeProviderModel } from "./provider-model.test-support.js";
 import { buildBaseOptions, clampMaxTokensToModel } from "./simple-options.js";
 
 function makeModel(overrides: Partial<Model> = {}): Model {
-  return {
-    id: "test-model",
+  return makeProviderModel("test-api", "test-provider", "test-model", {
     name: "Test Model",
-    api: "test-api",
-    provider: "test-provider",
     baseUrl: "https://example.test",
     reasoning: false,
-    input: ["text"],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: 10_000,
     maxTokens: 9_000,
     ...overrides,
-  };
+  });
 }
 
 describe("simple stream max-token clamp", () => {
   it("preserves an explicit request when the model output limit is unknown", () => {
     expect(clampMaxTokensToModel(makeModel({ maxTokens: undefined }), 360)).toBe(360);
+  });
+
+  it.each([
+    [0, 360],
+    [-10, 360],
+    [Number.NaN, 360],
+    [Number.NEGATIVE_INFINITY, 360],
+    [128, 128],
+  ])("bounds an explicit request only by a valid model limit (%s)", (maxTokens, expected) => {
+    expect(clampMaxTokensToModel(makeModel({ maxTokens }), 360)).toBe(expected);
   });
 
   it.each([undefined])("preserves an omitted output limit with model limit %s", (maxTokens) => {

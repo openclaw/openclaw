@@ -60,15 +60,12 @@ export function registerMuseLifecycleTests({
         "toolResult",
         "assistant",
       ]);
-      expect(result.toolMetas).toEqual([{ toolName: "read_file" }]);
+      expect(result.toolMetas).toEqual([{ toolName: "read_file", isError: false }]);
       expect(writes.append).toHaveBeenCalledWith(
-        expect.objectContaining({
-          messages: expect.arrayContaining([
-            expect.objectContaining({
-              message: expect.objectContaining({ role: "toolResult", toolCallId: "call-1" }),
-            }),
-          ]),
-        }),
+        expect.arrayContaining([
+          expect.objectContaining({ role: "toolResult", toolCallId: "call-1" }),
+        ]),
+        expect.anything(),
       );
     } finally {
       unsubscribe();

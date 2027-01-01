@@ -1,18 +1,13 @@
+import { runWithMessageTraceScope } from "../infra/diagnostic-events.js";
+import {
+  isSessionRunActive,
+  isSessionRunActiveForKey,
+} from "../sessions/session-controller.queries.js";
 import { logMessageProcessed, logMessageQueued, logSessionStateChange } from "./diagnostic.js";
 
 type MessageLifecycleRef = {
   sessionId?: string;
   sessionKey?: string;
-};
-
-type MessageLifecycleOutcome = "completed" | "skipped" | "error";
-
-type MessageLifecycleProcessedOptions = MessageLifecycleRef & {
-  durationMs?: number;
-  reason?: string;
-  error?: string;
-  userPrompt?: string;
-  finalResponse?: string;
 };
 
 export function createDiagnosticMessageLifecycle(
@@ -34,7 +29,14 @@ export function createDiagnosticMessageLifecycle(
     sessionId: override?.sessionId ?? params.sessionId,
     sessionKey: override?.sessionKey ?? params.sessionKey,
   });
-  // Processed events still matter without a session ref; queue-depth/state events do not.
+  const resolveState = (ref: MessageLifecycleRef, inactive: "idle" | "waiting") =>
+    (
+      ref.sessionKey
+        ? isSessionRunActiveForKey(ref.sessionKey)
+        : ref.sessionId && isSessionRunActive(ref.sessionId)
+    )
+      ? "processing"
+      : inactive;
   const canTrackSessionState = (ref: MessageLifecycleRef): boolean =>
     params.enabled && params.trackSessionState && Boolean(ref.sessionId || ref.sessionKey);
 
@@ -44,16 +46,18 @@ export function createDiagnosticMessageLifecycle(
       if (!canTrackSessionState(ref)) {
         return;
       }
-      logMessageQueued({
-        sessionId: ref.sessionId,
-        sessionKey: ref.sessionKey,
-        channel: params.channel,
-        source: params.source,
-      });
+      runWithMessageTraceScope({ processingStartedAtMs: startedAtMs }, () =>
+        logMessageQueued({
+          sessionId: ref.sessionId,
+          sessionKey: ref.sessionKey,
+          channel: params.channel,
+          source: params.source,
+        }),
+      );
       logSessionStateChange({
         sessionId: ref.sessionId,
         sessionKey: ref.sessionKey,
-        state: "processing",
+        state: resolveState(ref, "waiting"),
         reason: params.processingReason,
       });
     },
@@ -66,14 +70,21 @@ export function createDiagnosticMessageLifecycle(
       logSessionStateChange({
         sessionId: ref.sessionId,
         sessionKey: ref.sessionKey,
-        state: "idle",
+        state: resolveState(ref, "idle"),
+        consumeQueuedTurn: true,
         reason,
       });
     },
 
     markProcessed(
-      outcome: MessageLifecycleOutcome,
-      options?: MessageLifecycleProcessedOptions,
+      outcome: "completed" | "skipped" | "error",
+      options?: MessageLifecycleRef & {
+        durationMs?: number;
+        reason?: string;
+        error?: string;
+        userPrompt?: string;
+        finalResponse?: string;
+      },
     ): void {
       if (!params.enabled) {
         return;

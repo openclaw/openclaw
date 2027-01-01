@@ -1,4 +1,6 @@
+import fs from "node:fs/promises";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { hasErrnoCode } from "../infra/errno.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import type { ExecResult } from "./exec-file.js";
 import { getServiceInspectionClock } from "./service-inspection-budget.js";
@@ -6,7 +8,18 @@ import type { ServiceInspectionReason } from "./service-inspection-error.js";
 import { formatServiceInspectionDetail } from "./service-runtime.js";
 import type { GatewayServiceEnv } from "./service-types.js";
 
-/** Failed user routes alone cannot distinguish a missing manager from a missing session bus. */
+export async function isSystemdNotBooted(): Promise<boolean> {
+  if (process.platform !== "linux") {
+    return false;
+  }
+  try {
+    const entry = await fs.lstat("/run/systemd/system");
+    return !entry.isDirectory() && !entry.isSymbolicLink();
+  } catch (error) {
+    return hasErrnoCode(error, "ENOENT");
+  }
+}
+
 export async function resolveUnavailableSystemdInspectionReason(
   reason: "systemd-user-bus-unavailable" | "systemd-busctl-unavailable",
   env: GatewayServiceEnv,

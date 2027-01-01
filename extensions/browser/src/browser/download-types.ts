@@ -1,9 +1,16 @@
-/** Metadata for a browser download saved under the configured output root. */
+import type { Download } from "playwright-core";
+
 export type BrowserDownloadResult = {
   url: string;
   suggestedFilename: string;
   path: string;
 };
 
-/** Download metadata available before any bytes are written. */
 export type BrowserDownloadCandidate = Omit<BrowserDownloadResult, "path">;
+
+export type PendingBrowserDownload = {
+  download: Download;
+  browserPath: () => Promise<string>;
+  saved: Promise<BrowserDownloadResult>;
+  claimed?: boolean;
+};

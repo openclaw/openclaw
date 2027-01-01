@@ -5,6 +5,7 @@ import type { GatewayHelloOk } from "../../api/gateway.ts";
 import type { WizardNextResult } from "../../api/types.ts";
 import { createGatewayStoreTestStore } from "../../app/gateway-store.test-support.ts";
 import { loadSettings } from "../../app/settings.ts";
+import { sourceConfigSnapshot } from "../../lib/config/config-snapshot.test-support.ts";
 import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { persistFirstRunActivationReceipt } from "./first-run-activation-receipt.ts";
@@ -14,7 +15,6 @@ import {
   runningStep,
   authButton,
   mockRequests,
-  configSnapshot,
   answerWizard,
   authOption,
   activated,
@@ -83,7 +83,7 @@ it.each(ownerChanges)(
     const original = current();
     const sharedResponses = {
       "openclaw.setup.detect": () => inventory,
-      "config.get": () => configSnapshot({}, "synthetic-config"),
+      "config.get": () => sourceConfigSnapshot({}, "synthetic-config"),
       "wizard.cancel": () => ({ status: "cancelled" }),
     };
     mockRequests(original.request, {
@@ -106,16 +106,18 @@ it.each(ownerChanges)(
     if (change === "authenticated scope missing from start") {
       delete initialHello.auth!.recoveryScope;
     }
-    original.opts.onHello?.(initialHello);
+    original.testOptions.onHello?.(initialHello);
     const runtimeConfig = createRuntimeConfigCapability(gateway);
     const context = { ...fixture.context, gateway, runtimeConfig };
     const page = createPage(context);
     page.routeData = { firstRun: true };
+    page.discoveryOpen = true;
     document.body.append(page);
     mountModelSetupPage(page);
     try {
       await waitForFast(() => expect(authButton(page, "selected-provider")).not.toBeNull());
       authButton(page, "selected-provider")!.click();
+      await import("../../components/wizard-step-controls.tsx");
       await waitForElement(page, "#model-setup-wizard-text-input");
       await answerWizard(page, "synthetic-provider-key");
       await answerStarted.promise;
@@ -134,21 +136,24 @@ it.each(ownerChanges)(
         replacementReceipt = pendingReceipt();
         expect(replacementReceipt).not.toBe(receipt);
       }
-      // Real reconnect callbacks own revision and authority changes.
       if (change.startsWith("same-client")) {
-        original.opts.onClose?.({ code: 1006, reason: "synthetic reconnect", willRetry: true });
+        original.testOptions.onClose?.({
+          code: 1006,
+          reason: "synthetic reconnect",
+          willRetry: true,
+        });
       } else {
         gateway.connect(change === "token change" ? { token: "replacement-token" } : {});
       }
       const replacement = current();
       const requestOffset = replacement.request.mock.calls.length;
+      let admitted = replacement;
       const sent = (match: string | RegExp) =>
-        replacement.request.mock.calls
-          .slice(requestOffset)
-          .filter(([method]) =>
-            typeof match === "string" ? method === match : match.test(method),
-          );
-      mockRequests(replacement.request, {
+        [
+          ...replacement.request.mock.calls.slice(requestOffset),
+          ...(admitted === replacement ? [] : admitted.request.mock.calls),
+        ].filter(([method]) => (typeof match === "string" ? method === match : match.test(method)));
+      const replacementResponses = {
         ...sharedResponses,
         "wizard.next": () =>
           runningStep({
@@ -156,7 +161,8 @@ it.each(ownerChanges)(
             type: "confirm",
             message: "Review selected provider",
           }),
-      });
+      };
+      mockRequests(replacement.request, replacementResponses);
       const reconnectedHello = hello(
         change.includes("authenticated owner change") ? "synthetic-owner-b" : undefined,
       );
@@ -168,7 +174,17 @@ it.each(ownerChanges)(
         reconnectedHello.auth!.scopes = ["operator.read"];
         replacementReceipt = receipt;
       }
-      replacement.opts.onHello?.(reconnectedHello);
+      replacement.testOptions.onHello?.(reconnectedHello);
+      const startsOver =
+        authorityLost ||
+        change.includes("authenticated owner change") ||
+        change === "authenticated scope missing";
+      expect(current() !== replacement).toBe(startsOver);
+      if (startsOver) {
+        admitted = current();
+        mockRequests(admitted.request, replacementResponses);
+        admitted.testOptions.onHello?.(reconnectedHello);
+      }
       expect(gateway.connectionRevision).toBe(
         originalRevision + (change === "token change" ? 1 : 0),
       );
@@ -179,11 +195,15 @@ it.each(ownerChanges)(
         expect(sent("wizard.next").map(([, params]) => params)).toEqual([{ sessionId }]);
         expect(callsFor(original.request, "wizard.cancel")).toHaveLength(0);
       } else {
-        await waitForFast(() => expect(page.querySelector("openclaw-modal-dialog")).toBeNull());
+        await waitForFast(() =>
+          expect(page.querySelector(".model-setup__dialogs openclaw-modal-dialog")).toBeNull(),
+        );
         expect(sent(/^wizard\./u)).toHaveLength(0);
         expect(pendingReceipt()).toBe(replacementReceipt);
         if (authorityLost) {
-          expect(page.textContent).toContain("operator.admin");
+          expect(page.textContent).toContain(
+            "You need admin access to set up models. Ask an admin to set one up.",
+          );
           expect(sent(/^openclaw\.setup\./u)).toHaveLength(0);
         }
       }
@@ -194,10 +214,9 @@ it.each(ownerChanges)(
         ).toHaveLength(0),
       );
       if (authorityLost) {
-        // Reauthorization must not revive a discarded wizard or replay its answer.
-        replacement.opts.onHello?.(hello());
+        admitted.testOptions.onHello?.(hello());
         await waitForElement(page, ".model-setup__recovery");
-        expect(page.querySelector("openclaw-modal-dialog")).toBeNull();
+        expect(page.querySelector(".model-setup__dialogs openclaw-modal-dialog")).toBeNull();
         expect(sent(/^wizard\./u)).toHaveLength(0);
       }
       if (change !== "same target") {

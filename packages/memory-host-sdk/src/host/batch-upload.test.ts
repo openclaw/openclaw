@@ -1,8 +1,10 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { withTestTimeout } from "../../../../test/helpers/promise.js";
 import { uploadBatchJsonlFile } from "./batch-upload.js";
 import { withRemoteHttpResponse } from "./remote-http.js";
-import { createPendingResponse } from "./response-snippet.test-harness.js";
+import {
+  expectPendingResponseAbort,
+  streamingTextResponse,
+} from "./response-snippet.test-harness.js";
 
 vi.mock("./remote-http.js", () => ({
   withRemoteHttpResponse: vi.fn(),
@@ -21,21 +23,6 @@ function upload(options: Partial<Parameters<typeof uploadBatchJsonlFile>[0]> = {
 
 function respond(response: Response) {
   remoteHttpMock.mockImplementationOnce(async (params) => await params.onResponse(response));
-}
-
-function streamingTextResponse(params: {
-  body: string;
-  status: number;
-  headers?: HeadersInit;
-  onCancel: () => void;
-}): Response {
-  const stream = new ReadableStream<Uint8Array>({
-    start(controller) {
-      controller.enqueue(new TextEncoder().encode(params.body));
-    },
-    cancel: params.onCancel,
-  });
-  return new Response(stream, { status: params.status, headers: params.headers });
 }
 
 beforeEach(() => vi.clearAllMocks());
@@ -84,35 +71,23 @@ it("accepts leading-zero content-length values on successful file-upload JSON", 
   await expect(upload({ maxResponseBytes: 32 })).resolves.toBe("file_123");
 });
 
-it.each([
+it.for([
   { status: 500, label: "snippet", reason: "upload aborted" },
   { status: 200, label: "JSON", reason: "upload json aborted" },
 ])(
   "passes caller abort signals through file-upload $label reads",
-  async ({ status, label, reason }) => {
-    const fixture = createPendingResponse({ status });
-    respond(fixture.response);
-    const controller = new AbortController();
-    const expected = new Error(reason);
-    const settled = upload({ signal: controller.signal }).then(
-      () => undefined,
-      (error: unknown) => error,
-    );
-    try {
-      await withTestTimeout(fixture.readStarted, 1_000, `upload ${label} read did not start`);
-      expect(fixture.response.body?.locked).toBe(true);
-      controller.abort(expected);
-
-      await expect(
-        withTestTimeout(settled, 1_000, `upload ${label} abort did not settle`),
-      ).resolves.toBe(expected);
-      expect(fixture.cancel).toHaveBeenCalledOnce();
-      expect(fixture.response.body?.locked).toBe(false);
-      expect(remoteHttpMock.mock.calls[0]?.[0].signal).toBe(controller.signal);
-    } finally {
-      controller.abort(expected);
-      fixture.dispose();
-      await withTestTimeout(settled, 1_000, `upload ${label} cleanup did not settle`);
-    }
-  },
+  ({ status, label, reason }, { signal }) =>
+    expectPendingResponseAbort({
+      status,
+      reason: new Error(reason),
+      notStartedMessage: `upload ${label} read did not start`,
+      testSignal: signal,
+      start: (response, callerSignal) => {
+        respond(response);
+        return upload({ signal: callerSignal });
+      },
+      afterUnlock: (callerSignal) => {
+        expect(remoteHttpMock.mock.calls[0]?.[0].signal).toBe(callerSignal);
+      },
+    }),
 );

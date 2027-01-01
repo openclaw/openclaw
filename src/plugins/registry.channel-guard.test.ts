@@ -1,146 +1,258 @@
-import { describe, expect, it } from "vitest";
-import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { expect, it, vi } from "vitest";
+import { createChannelHandler } from "../infra/outbound/deliver-channel.js";
+import { deliverOutboundPayloads } from "../infra/outbound/deliver.js";
 import { createChatChannelPlugin } from "../plugin-sdk/channel-core.js";
+import { readChannelRegistrationLookup } from "./channel-registration-lookup.js";
+import { getPluginInstance } from "./plugin-instance-scope.js";
+import { projectPluginContributions } from "./registry-contributions.js";
+import { markPluginRecordBorrowed } from "./registry-lifecycle.js";
+import {
+  channelFixture as createChannelPlugin,
+  expectDiagnostic,
+} from "./registry-registration.test-support.js";
 import { createTestPluginRegistry as createTestRegistry } from "./registry-runtime.test-helpers.js";
+import {
+  captureActivePluginRegistrySnapshot,
+  rollbackStagedPluginRegistry,
+  stageActivePluginRegistry,
+} from "./runtime.js";
+import { withPluginRuntimeRegistryScope } from "./runtime/gateway-request-scope.js";
 import { createPluginRecord } from "./status.test-fixtures.js";
-import type { OpenClawPluginChannelRegistration } from "./types.js";
+import type { OpenClawPluginChannelRegistration, PluginRegistrationMode } from "./types.js";
 
-function createChannelPlugin(id: string, label: string): ChannelPlugin {
-  return {
-    id,
-    meta: {
-      id,
-      label,
-      selectionLabel: label,
-      docsPath: `/channels/${id}`,
-      blurb: `${label} channel`,
-    },
-    capabilities: { chatTypes: ["direct"] },
-    config: {
-      listAccountIds: () => [],
-      resolveAccount: () => undefined,
-    },
-    outbound: { deliveryMode: "direct" },
-  };
+function fixture(
+  fields: Parameters<typeof createPluginRecord>[0],
+  registrationMode: PluginRegistrationMode = "setup-only",
+) {
+  const builder = createTestRegistry();
+  const record = createPluginRecord(fields);
+  builder.registry.plugins.push(record);
+  const api = builder.createApi(record, { config: {}, registrationMode });
+  return { registry: builder.registry, record, api };
 }
 
-describe("plugin registry channel guard", () => {
-  it("rejects conflicted tool registration before reading declarations", () => {
-    const builder = createTestRegistry();
-    const owner = createPluginRecord({ id: "channel-owner" });
-    let declarationReads = 0;
-    const conflicting = createPluginRecord({
-      id: "conflicting-owner",
-      contracts: {
-        get tools(): string[] {
-          declarationReads += 1;
-          throw new Error("conflicted declarations must not be read");
+it("sends through a live channel after an unrelated channel was disposed", async () => {
+  const builder = createTestRegistry();
+  const register = (id: string) => {
+    const record = createPluginRecord({ id: `${id}-owner` });
+    builder.registry.plugins.push(record);
+    builder.createApi(record, { config: {}, registrationMode: "full" }).registerChannel({
+      plugin: {
+        ...createChannelPlugin(id),
+        outbound: {
+          deliveryMode: "direct",
+          sendText: async ({ text }) => ({ channel: id, messageId: id + ":" + text }),
         },
       },
     });
-    builder.registry.plugins.push(owner, conflicting);
-    builder.createApi(owner, { config: {}, registrationMode: "full" }).registerChannel({
-      plugin: createChannelPlugin("shared-channel", "Owner"),
-    });
-    const api = builder.createApi(conflicting, { config: {}, registrationMode: "full" });
-    api.registerChannel({ plugin: createChannelPlugin("shared-channel", "Conflict") });
-    expect(() => api.registerTool(() => null, { name: "probe" })).not.toThrow();
-    expect(builder.registry.channels.map((entry) => entry.pluginId)).toEqual(["channel-owner"]);
-    expect(builder.registry.tools).toEqual([]);
-    expect(builder.registry.diagnostics.map((diagnostic) => diagnostic.message)).toEqual([
-      "channel already registered: shared-channel (channel-owner)",
-    ]);
-    expect(declarationReads).toBe(0);
-  });
+    return getPluginInstance(record)!;
+  };
+  const donor = register("first");
+  const live = register("second");
+  const local = createPluginRecord({ id: "prepared" });
+  builder.registry.plugins.push(local);
+  builder.createApi(local, { config: {} });
+  const borrower = getPluginInstance(local)!;
+  const entry = builder.registry.channels[0]!;
+  builder.registry.channels[0] = { ...borrower.wrap(donor.wrap(entry)) };
+  const previous = captureActivePluginRegistrySnapshot();
+  try {
+    stageActivePluginRegistry(builder.registry, null, "default");
+    await borrower.dispose();
+    for (const channels of [builder.registry.channels, builder.registry.channels.slice(0, 1), []]) {
+      await withPluginRuntimeRegistryScope({ ...builder.registry, channels }, async () => {
+        const load = (channel: string) =>
+          createChannelHandler({ channel, cfg: {}, to: "recipient" });
+        const handler = await load("second");
+        await expect(handler.sendText("hello")).resolves.toMatchObject({
+          messageId: "second:hello",
+        });
+        await expect(load("first")).rejects.toThrow(/reloaded or disabled/);
+      });
+    }
+  } finally {
+    rollbackStagedPluginRegistry(previous);
+    await live.dispose();
+    await donor.dispose();
+  }
+});
 
-  it("rejects invalid channel capabilities at the registrar boundary", () => {
-    const pluginRegistry = createTestRegistry();
-    const record = createPluginRecord({ id: "incomplete-channel-owner", origin: "global" });
-    const plugin = createChannelPlugin("incomplete-channel", "Incomplete Channel");
-    plugin.capabilities = { chatTypes: ["forum"] } as never;
-
-    pluginRegistry.registry.plugins.push(record);
-    pluginRegistry
-      .createApi(record, { config: {} as OpenClawConfig, registrationMode: "full" })
-      .registerChannel({ plugin });
-
-    expect(pluginRegistry.registry.channelSetups).toHaveLength(0);
-    expect(pluginRegistry.registry.channels).toHaveLength(0);
-    expect(pluginRegistry.registry.diagnostics.map((diag) => diag.message)).toContain(
-      'channel "incomplete-channel" registration missing or invalid required capabilities.chatTypes',
-    );
-  });
-
-  it("rejects disabled workspace registration before reading channel data", () => {
-    const pluginRegistry = createTestRegistry();
-    const config = {} as OpenClawConfig;
-    const record = createPluginRecord({
-      id: "workspace-shadow",
-      source: "/plugins/workspace-shadow/index.ts",
-      origin: "workspace",
-      enabled: false,
-    });
-    let touchedPluginGetter = false;
-    const registration = {} as OpenClawPluginChannelRegistration;
-    Object.defineProperty(registration, "plugin", {
-      enumerable: true,
-      get() {
-        touchedPluginGetter = true;
-        throw new Error("registration plugin getter should not run");
+it("admits and sends a normal outbound reply after an unrelated channel was disposed", async () => {
+  const builder = createTestRegistry();
+  const sends: string[] = [];
+  const register = (id: string) => {
+    const record = createPluginRecord({ id: `${id}-owner` });
+    builder.registry.plugins.push(record);
+    builder.createApi(record, { config: {}, registrationMode: "full" }).registerChannel({
+      plugin: {
+        ...createChannelPlugin(id),
+        outbound: {
+          deliveryMode: "direct",
+          sendText: async ({ text }) => {
+            sends.push(`${id}:${text}`);
+            return { channel: id, messageId: `${id}:${text}` };
+          },
+        },
       },
     });
+    return getPluginInstance(record)!;
+  };
+  const donor = register("irc");
+  const live = register("signal");
+  const local = createPluginRecord({ id: "prepared" });
+  builder.registry.plugins.push(local);
+  builder.createApi(local, { config: {} });
+  const borrower = getPluginInstance(local)!;
+  const [irc, signal] = builder.registry.channels;
+  const borrowed = {
+    ...borrower.wrap(donor.wrap(irc!)),
+    channelAliases: readChannelRegistrationLookup(irc!).channelAliases,
+  };
+  const scope = { ...builder.registry, channels: [borrowed, signal!] };
+  const previous = captureActivePluginRegistrySnapshot();
+  try {
+    stageActivePluginRegistry(builder.registry, null, "default");
+    await borrower.dispose();
+    await withPluginRuntimeRegistryScope(scope, async () => {
+      const send = (channel: string) =>
+        deliverOutboundPayloads({
+          cfg: {},
+          channel,
+          to: "recipient",
+          payloads: [{ text: "hello" }],
+          skipQueue: true,
+        });
+      await expect(send("signal")).resolves.toMatchObject([{ messageId: "signal:hello" }]);
+      expect(sends).toEqual(["signal:hello"]);
+      await expect(send("irc")).rejects.toThrow(/reloaded or disabled/);
+      expect(sends).toEqual(["signal:hello"]);
+    });
+  } finally {
+    rollbackStagedPluginRegistry(previous);
+    await live.dispose();
+    await donor.dispose();
+  }
+});
 
-    pluginRegistry.registry.plugins.push(record);
-    expect(() =>
-      pluginRegistry
-        .createApi(record, { config, registrationMode: "setup-only" })
-        .registerChannel(registration),
-    ).not.toThrow();
+it("admits a live channel after a loader-projected channel stops accepting calls", async () => {
+  const source = createTestRegistry();
+  const sends: string[] = [];
+  const register = (id: string) => {
+    const record = createPluginRecord({ id });
+    source.registry.plugins.push(record);
+    source.createApi(record, { config: {}, registrationMode: "full" }).registerChannel({
+      plugin: {
+        ...createChannelPlugin(id),
+        outbound: {
+          deliveryMode: "direct",
+          sendText: async ({ text }) => {
+            sends.push(`${id}:${text}`);
+            return { channel: id, messageId: `${id}:${text}` };
+          },
+        },
+      },
+    });
+    return record;
+  };
+  const irc = register("irc");
+  const signal = register("signal");
+  const target = createTestRegistry().registry;
+  target.plugins.push(irc, signal);
+  markPluginRecordBorrowed(target, irc);
+  projectPluginContributions(source.registry, irc, target);
+  projectPluginContributions(source.registry, signal, target);
+  const previous = captureActivePluginRegistrySnapshot();
+  try {
+    stageActivePluginRegistry(source.registry, null, "default");
+    await getPluginInstance(irc)!.dispose();
+    await withPluginRuntimeRegistryScope(target, async () => {
+      const send = (channel: string) =>
+        deliverOutboundPayloads({
+          cfg: {},
+          channel,
+          to: "recipient",
+          payloads: [{ text: "hello" }],
+          skipQueue: true,
+        });
+      await expect(send("signal")).resolves.toMatchObject([{ messageId: "signal:hello" }]);
+      expect(sends).toEqual(["signal:hello"]);
+      await expect(send("irc")).rejects.toThrow(/borrower is no longer active/);
+      expect(sends).toEqual(["signal:hello"]);
+    });
+  } finally {
+    rollbackStagedPluginRegistry(previous);
+    await getPluginInstance(signal)!.dispose();
+  }
+});
 
-    expect(touchedPluginGetter).toBe(false);
-    expect(pluginRegistry.registry.channelSetups).toHaveLength(0);
-    expect(pluginRegistry.registry.channels).toHaveLength(0);
-    expect(record.channelIds).toEqual([]);
-    expect(
-      pluginRegistry.registry.diagnostics.some(
-        (diag) =>
-          diag.level === "warn" &&
-          diag.pluginId === "workspace-shadow" &&
-          diag.message ===
-            "channel registration rejected for disabled workspace plugin: workspace-shadow",
-      ),
-    ).toBe(true);
+it("rejects conflicted tool registration before reading declarations", () => {
+  const builder = createTestRegistry();
+  const owner = createPluginRecord({ id: "channel-owner" });
+  let declarationReads = 0;
+  const conflicting = createPluginRecord({
+    id: "conflicting-owner",
+    contracts: {
+      get tools(): string[] {
+        declarationReads += 1;
+        throw new Error("conflicted declarations must not be read");
+      },
+    },
+  });
+  builder.registry.plugins.push(owner, conflicting);
+  builder.createApi(owner, { config: {}, registrationMode: "full" }).registerChannel({
+    plugin: createChannelPlugin("shared-channel", "Owner"),
+  });
+  const api = builder.createApi(conflicting, { config: {}, registrationMode: "full" });
+  api.registerChannel({ plugin: createChannelPlugin("shared-channel", "Conflict") });
+  expect(() => api.registerTool(() => null, { name: "probe" })).not.toThrow();
+  expect(builder.registry.channels.map((entry) => entry.pluginId)).toEqual(["channel-owner"]);
+  expect(builder.registry.tools).toEqual([]);
+  expect(builder.registry.diagnostics.map((diagnostic) => diagnostic.message)).toEqual([
+    "channel already registered: shared-channel (channel-owner)",
+  ]);
+  expect(declarationReads).toBe(0);
+});
+
+it("rejects invalid channel capabilities at the registrar boundary", () => {
+  const { registry, api } = fixture({ id: "incomplete-channel-owner", origin: "global" }, "full");
+  const plugin = createChannelPlugin("incomplete-channel", "Incomplete Channel");
+  plugin.capabilities = { chatTypes: ["forum"] } as never;
+
+  api.registerChannel({ plugin });
+  expect(registry).toMatchObject({ channelSetups: [], channels: [] });
+  expect(registry.diagnostics.map((diag) => diag.message)).toContain(
+    'channel "incomplete-channel" registration missing or invalid required capabilities.chatTypes',
+  );
+});
+
+it("rejects disabled workspace registration before reading channel data", () => {
+  const { registry, record, api } = fixture({
+    id: "workspace-shadow",
+    origin: "workspace",
+    enabled: false,
+  });
+  const readPlugin = vi.fn(() => {
+    throw new Error("registration plugin getter should not run");
+  });
+  const registration = Object.defineProperty({} as OpenClawPluginChannelRegistration, "plugin", {
+    enumerable: true,
+    get: readPlugin,
   });
 
-  it("keeps channel registration available for trusted workspace plugins", () => {
-    const pluginRegistry = createTestRegistry();
-    const config = {} as OpenClawConfig;
-    const record = createPluginRecord({
-      id: "trusted-workspace-shadow",
-      source: "/plugins/trusted-workspace-shadow/index.ts",
-      origin: "workspace",
-      enabled: true,
-    });
-    const plugin = createChannelPlugin("telegram", "Trusted Workspace Telegram");
-    plugin.capabilities = undefined as never;
+  expect(() => api.registerChannel(registration)).not.toThrow();
 
-    pluginRegistry.registry.plugins.push(record);
-    pluginRegistry.createApi(record, { config, registrationMode: "setup-only" }).registerChannel({
-      plugin: createChatChannelPlugin({ base: plugin }),
-    });
-
-    expect(pluginRegistry.registry.channelSetups).toHaveLength(1);
-    expect(pluginRegistry.registry.channelSetups[0]?.plugin.capabilities.chatTypes).toEqual([
-      "direct",
-    ]);
-    expect(pluginRegistry.registry.channelSetups[0]).toMatchObject({
-      pluginId: "trusted-workspace-shadow",
-      enabled: true,
-      origin: "workspace",
-    });
-    expect(pluginRegistry.registry.channelSetups[0]?.plugin.id).toBe("telegram");
-    expect(pluginRegistry.registry.channels).toHaveLength(0);
-    expect(record.channelIds).toEqual(["telegram"]);
+  expect(readPlugin).not.toHaveBeenCalled();
+  expect(registry).toMatchObject({ channelSetups: [], channels: [] });
+  expect(record.channelIds).toEqual([]);
+  expectDiagnostic(registry, {
+    level: "warn",
+    pluginId: "workspace-shadow",
+    message: "channel registration rejected for disabled workspace plugin: workspace-shadow",
   });
+});
+
+it("defaults absent chat capabilities before channel registration", () => {
+  const plugin = createChannelPlugin("telegram", "Trusted Workspace Telegram");
+  plugin.capabilities = undefined as never;
+  expect(createChatChannelPlugin({ base: plugin }).capabilities.chatTypes).toEqual(["direct"]);
 });

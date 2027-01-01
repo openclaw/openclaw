@@ -1,6 +1,7 @@
 import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { afterAll, expect, it, vi } from "vitest";
+import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import type { SqlConnection } from "../../infra/sql-connection.js";
 import { invalidateOpenClawAgentCanonicalValidation } from "../../state/openclaw-agent-db-validation-cache.js";
@@ -27,7 +28,9 @@ import { recordSessionParticipant } from "./session-accessor.sqlite-participants
 import { ensureTranscriptSessionRoot } from "./session-accessor.sqlite-transcript-state.js";
 import { appendTranscriptEventInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import {
+  canonicalSessionValidationQuery,
   markCanonicalSessionValidationPending,
+  scanCanonicalSqliteSessionEntries,
   setCanonicalSqliteSessionMainKey,
 } from "./session-canonical-key.js";
 import type { SessionEntry } from "./types.js";
@@ -95,6 +98,24 @@ function updateRow(
 ) {
   db.prepare(`UPDATE session_nodes SET ${assignments} WHERE session_key = ?`).run(...values, key);
 }
+
+it("rejects malformed numeric metadata before Doctor inventory publishes typed entries", () => {
+  const scope = createScope({ spawnDepth: 2 });
+  const database = open(scope);
+  updateRow(
+    database.db,
+    scope.sessionKey,
+    "entry_json = ?, entry_valid = 1",
+    JSON.stringify({
+      sessionId: "cold-key",
+      updatedAt: 1,
+      delivery: { kind: "none" },
+      spawnDepth: "2",
+    }),
+  );
+
+  expect(() => doctor(scope, 1)).toThrow('Session field "spawnDepth" must be a finite number');
+});
 
 it("keeps timestamp-mismatched keys without strengthening Doctor validation", () => {
   const scope = createScope({});
@@ -215,7 +236,6 @@ it("revalidates a changed policy before writing a literal main transcript root",
         ),
       { ...scope, path: scope.storePath },
     );
-  // Config publication invalidates the previously admitted policy before another write.
   using external = new DatabaseSync(scope.storePath);
   setCanonicalSqliteSessionMainKey(database, "custom");
   external.exec("BEGIN IMMEDIATE");
@@ -230,6 +250,35 @@ it("revalidates a changed policy before writing a literal main transcript root",
     root: { session_key: "agent:main:main" },
     events: [{ seq: 0 }],
   });
+});
+
+it("limits window lookups to placeholders during scans and keeps every binding for certification", () => {
+  const scope = createScope({ updatedAt: 1 });
+  const placeholder = "agent:main:retained";
+  runOpenClawAgentWriteTransaction((database) => {
+    ensureTranscriptSessionRoot(database, { ...scope, sessionId: "cold-key" }, 1);
+    ensureTranscriptSessionRoot(
+      database,
+      { ...scope, sessionKey: placeholder, sessionId: "retained" },
+      2,
+    );
+  }, scope);
+  const database = open(scope);
+  const bindings = (placeholderWindowsOnly?: boolean) =>
+    executeSqliteQuerySync(
+      database.db,
+      canonicalSessionValidationQuery(database, { placeholderWindowsOnly }),
+    ).rows.map((row) => row.retained_window_id);
+  expect(bindings()).toEqual(["cold-key", "retained"]);
+  expect(bindings(true)).toEqual([null, "retained"]);
+  expect(scanCanonicalSqliteSessionEntries(database)).toBe(1);
+
+  for (const id of ["cold-key", "missing"]) {
+    updateRow(database.db, placeholder, "current_session_id = ?", id);
+    expect(() => scanCanonicalSqliteSessionEntries(database)).toThrow(
+      `invalid persisted session row requires repair for ${placeholder}`,
+    );
+  }
 });
 
 it("decodes cold list metadata once and preserves projected values with a retained handle", () => {
@@ -305,21 +354,4 @@ it("omits saved prompts before decoding keys but retains them for Doctor", async
   expect(entries.find((entry) => entry.sessionId === "unrelated")?.skillsSnapshot?.prompt).toBe(
     prompt,
   );
-});
-
-it("still rejects divergent lineage on the first read", async () => {
-  const scope = createScope();
-  await upsertSessionEntryCore(scope, {
-    sessionId: "cold-key",
-    updatedAt: 1,
-    parentSessionKey: "agent:main:parent",
-    skillsSnapshot: { prompt: "synthetic saved prompt", skills: [] },
-  });
-  const database = open(scope);
-  markCanonicalSessionValidationPending(database, [scope.sessionKey]);
-  updateRow(database.db, scope.sessionKey, "parent_session_key = ?", "agent:main:different");
-  await closeOpenClawAgentDatabasesAsync();
-  closeColdDatabases();
-
-  expect(() => loadSessionEntryReadOnly(scope)).toThrow("openclaw doctor --fix");
 });

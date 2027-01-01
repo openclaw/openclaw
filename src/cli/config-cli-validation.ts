@@ -9,6 +9,7 @@ import { assertDeferredPluginMigrationConfigEditAllowed } from "../config/deferr
 import { configFailureHeading } from "../config/io.invalid-config.js";
 import { formatConfigIssueLines } from "../config/issue-format.js";
 import { renderConfigValidationIssueLines } from "../config/issue-location.js";
+import { formatConfigFilePath } from "../config/logging.js";
 import type { ConfigValidationIssue } from "../config/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -39,13 +40,20 @@ import {
 } from "../secrets/ref-contract.js";
 import { discoverConfigSecretTargets } from "../secrets/target-registry.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
-import { shortenHomePath } from "../utils.js";
 import type { ConfigMutationOptions, ConfigSetOperation } from "./config-cli-input.js";
 import { getAtPath } from "./config-cli-path.js";
 import { formatInvalidConfigRepairHint } from "./config-recovery-hints.js";
 import type { ConfigSetDryRunError, ConfigSetDryRunResult } from "./config-set-dryrun.js";
 import { writeInvalidConfigCliJson } from "./config-validation-output.js";
 import { exitCliAfterOutput } from "./one-shot-exit.js";
+
+function configFailureLines(snapshot: ConfigFileSnapshot) {
+  return [
+    `${configFailureHeading(snapshot)}: ${formatConfigFilePath(snapshot.path)}`,
+    ...renderConfigValidationIssueLines(snapshot),
+    formatInvalidConfigRepairHint(snapshot, "to repair, then retry."),
+  ];
+}
 
 export function ensureValidConfigSnapshotForCli(
   snapshot: ConfigFileSnapshot,
@@ -59,23 +67,23 @@ export function ensureValidConfigSnapshotForCli(
     writeInvalidConfigCliJson(runtime, snapshot);
     exitCliAfterOutput(runtime, 1);
   }
-  runtime.error(`${configFailureHeading(snapshot)}: ${shortenHomePath(snapshot.path)}`);
-  for (const line of renderConfigValidationIssueLines(snapshot)) {
+  for (const line of configFailureLines(snapshot)) {
     runtime.error(line);
   }
-  runtime.error(formatInvalidConfigRepairHint(snapshot, "to repair, then retry."));
   exitCliAfterOutput(runtime, 1);
 }
 
 export async function loadValidConfigForWrite(
   runtime: RuntimeEnv = defaultRuntime,
-  options?: { databaseOnly?: true },
+  options?: { databaseOnly?: true; dryRunJson?: true },
 ) {
-  // Preparation can finish as a preview or no-op without recording state health.
   const prepared = await readConfigFileSnapshotForWrite({
     observe: false,
     ...(options?.databaseOnly ? { pluginValidation: "core-only" } : {}),
   });
+  if (!prepared.snapshot.valid && options?.dryRunJson) {
+    throw new Error(configFailureLines(prepared.snapshot).join(" "));
+  }
   ensureValidConfigSnapshotForCli(prepared.snapshot, runtime);
   return {
     ...prepared,
@@ -169,8 +177,6 @@ function selectConfigMutationSecrets(config: OpenClawConfig, operations: ConfigS
     }
   }
 
-  // Inspect only surviving values, never discarded batch assignments. Registry-owned
-  // fields above also preserve explicit sibling-ref precedence over inline fallbacks.
   for (const rootPath of paths) {
     visitConfigValueTree(
       getAtPath(config, rootPath).value,
@@ -191,55 +197,10 @@ function selectConfigMutationSecrets(config: OpenClawConfig, operations: ConfigS
   const refs = [...refsByKey.values()];
   return {
     refs,
-    // Undefined selects every remaining provider after a collection replacement/deletion.
     providerAliases: allProviders
       ? undefined
       : new Set([...changedProviders, ...refs.map((ref) => ref.provider)]),
   };
-}
-
-async function collectDryRunResolvabilityErrors(params: {
-  refs: SecretRef[];
-  config: OpenClawConfig;
-}): Promise<ConfigSetDryRunError[]> {
-  const { resolveSecretRefValue } = await import("../secrets/resolve.js");
-  const failures: ConfigSetDryRunError[] = [];
-  for (const ref of params.refs) {
-    try {
-      await resolveSecretRefValue(ref, { config: params.config, env: process.env });
-    } catch (err) {
-      failures.push({
-        kind: "resolvability",
-        message: formatErrorMessage(err),
-        ref: `${ref.source}:${ref.provider}:${ref.id}`,
-      });
-    }
-  }
-  return failures;
-}
-
-function collectDryRunStaticErrorsForSkippedExecRefs(params: {
-  refs: SecretRef[];
-  config: OpenClawConfig;
-}): ConfigSetDryRunError[] {
-  return params.refs.flatMap((ref): ConfigSetDryRunError[] => {
-    const id = ref.id.trim();
-    const refLabel = `${ref.source}:${ref.provider}:${id}`;
-    let message: string | undefined;
-    if (!id) {
-      message = "Error: Secret reference id is empty.";
-    } else if (!isValidExecSecretRefId(id)) {
-      message = `Error: ${formatExecSecretRefIdValidationMessage()} (ref: ${refLabel}).`;
-    } else {
-      const providerConfig = params.config.secrets?.providers?.[ref.provider];
-      if (!providerConfig) {
-        message = `Error: Secret provider "${ref.provider}" is not configured (ref: ${refLabel}).`;
-      } else if (providerConfig.source !== ref.source) {
-        message = `Error: Secret provider "${ref.provider}" has source "${providerConfig.source}" but ref requests "${ref.source}".`;
-      }
-    }
-    return message ? [{ kind: "resolvability", message, ref: refLabel }] : [];
-  });
 }
 
 function collectStrictConfigErrors(
@@ -283,7 +244,7 @@ export function assertStrictConfigForMutation(
   );
 }
 
-async function collectConfigSecretProviderErrors(params: {
+export async function collectConfigSecretProviderErrors(params: {
   config: OpenClawConfig;
   selection?: ConfigMutationSecretSelection;
 }): Promise<ConfigValidationIssue[]> {
@@ -296,8 +257,6 @@ async function collectConfigSecretProviderErrors(params: {
     }
     const providerPath = `secrets.providers.${alias}`;
     if (isPluginIntegrationSecretProviderConfig(provider)) {
-      // Preserve write-time manifest validation without adding executable-path
-      // policy to plugin integrations; activation owns their materialized command.
       if (!params.selection) {
         continue;
       }
@@ -330,10 +289,8 @@ async function collectConfigSecretProviderErrors(params: {
   return issues;
 }
 
-/** Validates one final candidate and decides whether the runner may preview, skip, or write it. */
 export async function validateConfigMutation(params: {
   config: OpenClawConfig;
-  /** Keep authored model comparisons and their resolution environment together. */
   modelValidation?: {
     config: OpenClawConfig;
     previousConfig: OpenClawConfig;
@@ -362,7 +319,10 @@ export async function validateConfigMutation(params: {
   const policyIssues = formatConfigIssueLines(collectUnsupportedSecretRefPolicyIssues(config), "", {
     normalizeRoot: true,
   }).map((line) => line.trim());
-  const selection = selectConfigMutationSecrets(config, operations);
+  const selection = selectConfigMutationSecrets(
+    params.databaseOnly ? { database: config.database, secrets: config.secrets } : config,
+    operations,
+  );
   const providerErrors = formatConfigIssueLines(
     await collectConfigSecretProviderErrors({ config, selection }),
     "",
@@ -444,9 +404,37 @@ export async function validateConfigMutation(params: {
   }
   if (checksRefs) {
     errors.push(
-      ...collectDryRunStaticErrorsForSkippedExecRefs({ refs: skippedExecRefs, config }),
-      ...(await collectDryRunResolvabilityErrors({ refs: refsToResolve, config })),
+      ...skippedExecRefs.flatMap((ref): ConfigSetDryRunError[] => {
+        const id = ref.id.trim();
+        const refLabel = `${ref.source}:${ref.provider}:${id}`;
+        let message: string | undefined;
+        if (!id) {
+          message = "Error: Secret reference id is empty.";
+        } else if (!isValidExecSecretRefId(id)) {
+          message = `Error: ${formatExecSecretRefIdValidationMessage()} (ref: ${refLabel}).`;
+        } else {
+          const providerConfig = config.secrets?.providers?.[ref.provider];
+          if (!providerConfig) {
+            message = `Error: Secret provider "${ref.provider}" is not configured (ref: ${refLabel}).`;
+          } else if (providerConfig.source !== ref.source) {
+            message = `Error: Secret provider "${ref.provider}" has source "${providerConfig.source}" but ref requests "${ref.source}".`;
+          }
+        }
+        return message ? [{ kind: "resolvability", message, ref: refLabel }] : [];
+      }),
     );
+    const { resolveSecretRefValue } = await import("../secrets/resolve.js");
+    for (const ref of refsToResolve) {
+      try {
+        await resolveSecretRefValue(ref, { config, env: process.env });
+      } catch (err) {
+        errors.push({
+          kind: "resolvability",
+          message: formatErrorMessage(err),
+          ref: `${ref.source}:${ref.provider}:${ref.id}`,
+        });
+      }
+    }
   }
   const failures = dedupeByKey(errors, (error) =>
     error.kind === "resolvability"

@@ -1,6 +1,6 @@
-// Live probes provider response headers used for request-id diagnostics.
 import { beforeAll, describe, expect, it } from "vitest";
 import {
+  resolveLiveCacheModel,
   LIVE_CACHE_TEST_ENABLED,
   logLiveCache,
   resolveLiveDirectModel,
@@ -14,16 +14,10 @@ describeLive("provider response headers (live)", () => {
     let fixture: Awaited<ReturnType<typeof resolveLiveDirectModel>>;
 
     beforeAll(async () => {
-      fixture = await resolveLiveDirectModel({
-        provider: "openai",
-        api: "openai-responses",
-        envVar: "OPENCLAW_LIVE_OPENAI_CACHE_MODEL",
-        preferredModelIds: ["gpt-5.6-luna", "gpt-5.5", "gpt-5.4-mini", "gpt-5.4"],
-      });
+      fixture = await resolveLiveCacheModel("openai");
     }, 120_000);
 
     it("returns request-id style headers from Responses", async () => {
-      // Raw fetch keeps provider response headers visible outside SDK wrappers.
       const response = await withLiveCacheHeartbeat(
         fetch("https://api.openai.com/v1/responses", {
           method: "POST",
@@ -60,12 +54,7 @@ describeLive("provider response headers (live)", () => {
     let fixture: Awaited<ReturnType<typeof resolveLiveDirectModel>>;
 
     beforeAll(async () => {
-      fixture = await resolveLiveDirectModel({
-        provider: "anthropic",
-        api: "anthropic-messages",
-        envVar: "OPENCLAW_LIVE_ANTHROPIC_CACHE_MODEL",
-        preferredModelIds: ["claude-sonnet-5", "claude-haiku-4-5"],
-      });
+      fixture = await resolveLiveCacheModel("anthropic");
     }, 120_000);
 
     it("returns request-id from Messages", async () => {

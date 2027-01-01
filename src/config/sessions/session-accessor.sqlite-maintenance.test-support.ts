@@ -11,6 +11,7 @@ import type { RetainedWorkerTransactionAdmission } from "../../infra/sqlite-work
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import * as workerStore from "../../infra/sqlite-worker-store.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
+import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
@@ -66,7 +67,10 @@ export function observeSessionMaintenancePlanningWorker(hooks: {
             if (command.type === "session.maintenance.prepare") {
               await hooks.afterPrepare?.({ store: target });
             }
-            if (planning) {
+            if (
+              planning ||
+              (command.type === "session.maintenance.prepare" && result !== undefined)
+            ) {
               if (
                 !isRecord(result) ||
                 typeof result.workerThreadId !== "number" ||
@@ -109,35 +113,57 @@ export function observeSessionMaintenancePlanningWorker(hooks: {
   return vi.spyOn(workerStore, "runSqliteWorkerStoreOperation").mockImplementation(observe);
 }
 
-export function maintenancePreparationFixture(state: OpenClawTestState) {
-  const storePath = path.join(state.sessionsDir(), "sessions.json");
-  const active = { sessionKey: "agent:main:preparation-active", storePath };
-  const stale = { sessionKey: "agent:main:preparation-stale", storePath };
-  replaceSessionEntrySync(active, { sessionId: "active", updatedAt: Date.now() });
-  replaceSessionEntrySync(stale, { sessionId: "stale", updatedAt: 1 });
-  const databaseOptions = { agentId: "main", env: state.env };
-  const database = openOpenClawAgentDatabase(databaseOptions);
-  const plan = {
-    kind: "maintenance-plan",
-    databaseOptions: resolveSessionReclamationDatabaseOptions(databaseOptions),
-    materializedPlans: [],
-    input: {
-      activeSessionKey: active.sessionKey,
-      archiveDirectory: state.sessionsDir(),
-      maintenance: resolveMaintenanceConfigFromInput({
-        mode: "enforce",
-        maxEntries: 100,
-        pruneAfter: "1d",
-      }),
-      preservation: { providerKeys: [], workIdentities: [], lifecycleIdentities: [] },
-      storePath,
-    },
-  } satisfies SqliteSessionReclamationPlan;
-  const archivedEntries = [{ sessionKey: stale.sessionKey, sessionId: "stale" }];
-  return { active, stale, database, plan, archivedEntries };
+export function maintenancePolicy(
+  pruneAfter = "1s",
+  overrides: Parameters<typeof resolveMaintenanceConfigFromInput>[0] = {},
+) {
+  return resolveMaintenanceConfigFromInput({
+    mode: "enforce",
+    maxEntries: 100,
+    pruneAfter,
+    ...overrides,
+  });
 }
 
-/** Observe committed maintenance rows without imposing a worker-startup deadline. */
+export function maintenanceFixture(state: OpenClawTestState) {
+  const storePath = path.join(state.sessionsDir(), "sessions.json");
+  const scope = (sessionKey: string) => ({ sessionKey, storePath });
+  const seed = (
+    sessionKey: string,
+    sessionId: string,
+    updatedAt = Date.now(),
+    fields: Partial<Parameters<typeof replaceSessionEntrySync>[1]> = {},
+  ) => {
+    const target = scope(sessionKey);
+    replaceSessionEntrySync(target, { sessionId, updatedAt, ...fields });
+    return target;
+  };
+  const databaseOptions = { agentId: "main", env: state.env };
+  const plan = (activeSessionKey: string, maintenance = maintenancePolicy("1d")) =>
+    ({
+      kind: "maintenance-plan",
+      databaseOptions: resolveSessionReclamationDatabaseOptions(databaseOptions),
+      materializedPlans: [],
+      input: {
+        activeSessionKey,
+        archiveDirectory: state.sessionsDir(),
+        maintenance,
+        preservation: { providerKeys: [], workIdentities: [], lifecycleIdentities: [] },
+        storePath,
+      },
+    }) satisfies SqliteSessionReclamationPlan;
+  return { state, storePath, scope, seed, databaseOptions, plan };
+}
+
+export function maintenancePreparationFixture(state: OpenClawTestState) {
+  const fixture = maintenanceFixture(state);
+  const active = fixture.seed("agent:main:preparation-active", "active");
+  const stale = fixture.seed("agent:main:preparation-stale", "stale", 1);
+  const database = openOpenClawAgentDatabase(fixture.databaseOptions);
+  const archivedEntries = [{ sessionKey: stale.sessionKey, sessionId: "stale" }];
+  return { active, stale, database, plan: fixture.plan(active.sessionKey), archivedEntries };
+}
+
 export function observeSessionMaintenanceChanges(databasePath: string, ...sessionKeys: string[]) {
   const pending = new Set(sessionKeys);
   const completed = createDeferred();
@@ -157,7 +183,6 @@ export function observeSessionMaintenanceChanges(databasePath: string, ...sessio
 export function observeNextPeriodicMaintenance(
   delayMs: number | ((delay: number) => boolean) = SESSION_ENTRY_MAINTENANCE_INTERVAL_MS,
 ) {
-  // Install after createStore opens the handles and registers their WAL timers.
   const scheduled = createDeferred();
   const setTimer = globalThis.setTimeout;
   const observer = vi.spyOn(globalThis, "setTimeout").mockImplementation((...args) => {
@@ -189,7 +214,6 @@ export function createSessionMaintenanceKickStore(fixture: {
   maintenanceScopes: Array<ReturnType<typeof createOpenClawDatabaseMaintenanceScope>>;
 }) {
   const { storePath, key, pruneAfterMs, workerMaintenance, maintenanceScopes } = fixture;
-  // Policy tests keep the fake clock in the native maintenance owner's process.
   const maintenance = workerMaintenance
     ? undefined
     : createOpenClawDatabaseMaintenanceScope({
@@ -207,7 +231,6 @@ export function createSessionMaintenanceKickStore(fixture: {
     vi.spyOn(databaseMaintenance, "captureOpenClawDatabaseMaintenanceResource").mockImplementation(
       (resource, scope) => {
         const captured = captureResource(resource, scope);
-        // Keep the scheduling owner and its callbacks on the same fake-clock execution path.
         return scope === maintenance
           ? { ...captured, runWorker: <T>(operation: () => Promise<T>) => captured.run(operation) }
           : captured;
@@ -219,7 +242,6 @@ export function createSessionMaintenanceKickStore(fixture: {
   const planned = createDeferred();
   vi.spyOn(reclamationRun, "runSqliteSessionReclamation").mockImplementation((params) => {
     const result = runReclamation(params);
-    // Observe publication without consuming the fault probes' original rejections.
     void result.then(
       (value) => {
         if (value.kind === "maintenance-plan") {
@@ -239,6 +261,7 @@ export function createSessionMaintenanceKickStore(fixture: {
   runOpenClawAgentWriteTransaction((owner) => {
     writeSessionEntry(owner, key, { sessionId: "age-kick", updatedAt });
   }, scope);
+  const identity = readOpenClawAgentDatabaseIdentity(database);
   vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
   vi.setSystemTime(updatedAt);
   const maintenanceConfig: ResolvedSessionMaintenanceConfig = {
@@ -250,6 +273,12 @@ export function createSessionMaintenanceKickStore(fixture: {
   return {
     database,
     request: {
+      source: {
+        kind: "file" as const,
+        physicalIdentity: identity.identity,
+        birthtime: identity.birthtime,
+        nativeLocation: identity.canonicalPath,
+      },
       activeSessionKey: key,
       archiveDirectory: path.join(path.dirname(storePath), "archives"),
       maintenanceConfig,

@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import path from "node:path";
+import { buffer as consumeBuffer } from "node:stream/consumers";
 import * as Lark from "@larksuiteoapi/node-sdk";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { openNodeSqliteDatabase } from "openclaw/plugin-sdk/sqlite-runtime";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import type { ClawdbotConfig } from "../runtime-api.js";
 
@@ -13,7 +15,7 @@ export const FILE_PATH = "/open-apis/im/v1/files";
 export const COMMENT_PATH = "/open-apis/drive/v1/files/doc_fixture/comments";
 export const TARGET = "oc_delivery";
 
-type WireRequest = { method: string; path: string; body: string };
+type WireRequest = { method: string; path: string; receiveIdType: string | null; body: string };
 
 export async function withFeishuTransport(
   run: (fixture: {
@@ -38,14 +40,13 @@ export async function withFeishuTransport(
   await withServer(
     (request, response) => {
       void (async () => {
-        const chunks: Buffer[] = [];
-        for await (const chunk of request) {
-          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-        }
+        const bodyBuffer = await consumeBuffer(request);
+        const url = new URL(request.url ?? "/", "http://127.0.0.1");
         const record: WireRequest = {
           method: request.method ?? "",
-          path: new URL(request.url ?? "/", "http://127.0.0.1").pathname,
-          body: Buffer.concat(chunks).toString("utf8"),
+          path: url.pathname,
+          receiveIdType: url.searchParams.get("receive_id_type"),
+          body: bodyBuffer.toString("utf8"),
         };
         requests.push(record);
         if (await handleRequest(record, response)) {
@@ -124,7 +125,9 @@ export async function withFeishuTransport(
   );
 }
 
-export function readFeishuQueueState(stateDir: string, id: string) {
+export async function readFeishuQueueState(stateDir: string, id: string) {
+  // Let the state worker finish its WAL checkpoint before opening a raw reader.
+  await closeOpenClawStateDatabaseAsync();
   const database = openNodeSqliteDatabase(path.join(stateDir, "state", "openclaw.sqlite"), {
     readOnly: true,
   });

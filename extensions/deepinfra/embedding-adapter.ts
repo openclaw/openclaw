@@ -1,26 +1,43 @@
 import type { EmbeddingProviderAdapter } from "openclaw/plugin-sdk/embedding-providers";
 import {
+  createRemoteEmbeddingProvider,
   embeddingProviderOwnsDestination,
+  resolveRemoteEmbeddingClient,
   sanitizeEmbeddingCacheHeaders,
 } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import {
-  createDeepInfraEmbeddingProvider,
-  DEFAULT_DEEPINFRA_EMBEDDING_MODEL,
-} from "./embedding-provider.js";
-import { DEEPINFRA_BASE_URL } from "./media-models.js";
+  DEEPINFRA_BASE_URL,
+  DEEPINFRA_EMBED_FALLBACK_MODELS,
+  normalizeDeepInfraModelRef,
+} from "./media-models.js";
 
+const DEFAULT_DEEPINFRA_EMBEDDING_MODEL = DEEPINFRA_EMBED_FALLBACK_MODELS[0];
 const EXCLUDED_EMBEDDING_HEADERS = ["authorization", "content-type", "x-api-key", "api-key"];
+
+const normalizeDeepInfraIndexModel = (model: string) =>
+  normalizeDeepInfraModelRef(model, DEFAULT_DEEPINFRA_EMBEDDING_MODEL);
 
 export const deepinfraEmbeddingProviderAdapter: EmbeddingProviderAdapter = {
   id: "deepinfra",
   defaultModel: DEFAULT_DEEPINFRA_EMBEDDING_MODEL,
   transport: "remote",
   authProviderId: "deepinfra",
+  resolveIndexModel: normalizeDeepInfraIndexModel,
   create: async (createOptions) => {
-    const { provider, client } = await createDeepInfraEmbeddingProvider({
-      ...createOptions,
+    const client = await resolveRemoteEmbeddingClient({
       provider: "deepinfra",
-      defaultModel: DEFAULT_DEEPINFRA_EMBEDDING_MODEL,
+      options: {
+        ...createOptions,
+        provider: "deepinfra",
+      },
+      defaultBaseUrl: DEEPINFRA_BASE_URL,
+      normalizeModel: normalizeDeepInfraIndexModel,
+    });
+    const provider = createRemoteEmbeddingProvider({
+      id: "deepinfra",
+      client,
+      errorPrefix: "DeepInfra embeddings API error",
+      batchQueryInputs: true,
     });
     const headers = sanitizeEmbeddingCacheHeaders(client.headers, EXCLUDED_EMBEDDING_HEADERS);
     const usesDefaultIdentity =

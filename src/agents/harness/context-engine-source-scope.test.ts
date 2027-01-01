@@ -1,8 +1,8 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { resolveSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import {
   assembleHarnessContextEngine,
   bootstrapHarnessContextEngine,
@@ -13,6 +13,7 @@ import {
   sessionParams,
   textMessage,
 } from "./context-engine-lifecycle.test-support.js";
+import { createTurnBoundary } from "./context-engine-turn.test-support.js";
 
 const assemblyParams = {
   ...sessionParams,
@@ -199,22 +200,17 @@ describe("harness context engine source scopes", () => {
     "retains prepared source authority through asynchronous %s consumers and release",
     async (operation) => {
       const admission = {
-        agentId: "main",
-        sessionId: sessionParams.sessionId,
-        sessionKey: sessionParams.sessionKey,
-        storePath: "/tmp/context-engine-source/openclaw-agent.sqlite",
-        generation: "generation-1",
+        ...createTurnBoundary(
+          "/tmp/context-engine-source/openclaw-agent.sqlite",
+          "current-turn",
+          sessionParams.sessionId,
+        ).admission,
         entryId: "current-user",
-        rawSeq: 1,
-        effectiveParentId: null,
+        sessionKey: sessionParams.sessionKey,
         activeMessagePosition: 0,
-        logicalTurnId: "current-turn",
-        role: "user" as const,
       };
-      const consumerStarted = createDeferred();
-      const finishConsumer = createDeferred();
-      const releaseStarted = createDeferred();
-      const finishRelease = createDeferred();
+      const consumerGate = createEnteredGate();
+      const releaseGate = createEnteredGate();
       const events: string[] = [];
       const { prepared, run: runOperation } = sourceFixture(
         {
@@ -230,8 +226,7 @@ describe("harness context engine source scopes", () => {
           },
           release: async () => {
             events.push("release");
-            releaseStarted.resolve();
-            await finishRelease.promise;
+            await releaseGate.hold();
             events.push("released");
           },
         },
@@ -239,8 +234,7 @@ describe("harness context engine source scopes", () => {
       );
       const consume = async () => {
         prepared.assertSourceCurrent();
-        consumerStarted.resolve();
-        await finishConsumer.promise;
+        await consumerGate.hold();
         prepared.assertSourceCurrent();
         events.push("consumed");
       };
@@ -262,21 +256,17 @@ describe("harness context engine source scopes", () => {
         },
       });
       try {
-        await awaitGateBeforeSettlement(
-          consumerStarted.promise,
-          run,
-          "source consumer was skipped",
-        );
+        await consumerGate.waitForEntry(run, "source consumer was skipped");
         expect(events).toEqual(["open"]);
-        finishConsumer.resolve();
-        await awaitGateBeforeSettlement(releaseStarted.promise, run, "source release was skipped");
+        consumerGate.release();
+        await releaseGate.waitForEntry(run, "source release was skipped");
         expect(events).toEqual(["open", "consumed", "release"]);
-        finishRelease.resolve();
+        releaseGate.release();
         await run;
         expect(events).toEqual(["open", "consumed", "release", "released"]);
       } finally {
-        finishConsumer.resolve();
-        finishRelease.resolve();
+        consumerGate.release();
+        releaseGate.release();
         await run.catch(() => {});
       }
     },

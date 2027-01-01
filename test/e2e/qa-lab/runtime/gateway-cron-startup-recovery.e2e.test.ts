@@ -73,7 +73,6 @@ describe("Gateway cron startup recovery", () => {
       log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
       nowMs: () => endedAtMs,
       enqueueSystemEvent: vi.fn(),
-      requestHeartbeat: vi.fn(),
       runIsolatedAgentJob: vi.fn(),
     });
 
@@ -121,8 +120,6 @@ describe("Gateway cron startup recovery", () => {
         clientDisplayName: "vitest-gateway-cron-startup-recovery",
       });
       await gateway.server.startupSettled;
-      // Cron recovery runs in post-ready maintenance. Observe retirement of
-      // every seeded running marker before inspecting its finalized schedule.
       const response = await vi.waitUntil(
         async () => {
           const snapshot = await gateway!.client.request<{

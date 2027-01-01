@@ -1,4 +1,3 @@
-import { Type } from "typebox";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   clearRuntimeConfigSnapshot,
@@ -6,28 +5,36 @@ import {
 } from "../../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { AgentDefaultsBaseSchema } from "../../../config/zod-schema.agent-defaults-base.js";
+import type { ProviderDecisionOutcome } from "../../../decisions/provider-outcomes.js";
+import type { DecisionProviderV1 } from "../../../decisions/provider-types.js";
 import { registered } from "../../../decisions/runtime.test-support.js";
-import type { DecisionProviderV1, ProviderDecisionOutcome } from "../../../decisions/types.js";
 import * as operatorInvocation from "../../../gateway/operator-invocation-authority.js";
-import type { Context, Model } from "../../../llm/types.js";
-import { createHookRunnerWithRegistry } from "../../../plugins/hooks.test-fixtures.js";
+import type { Tool } from "../../../llm/types.js";
+import type { PluginHookBeforePromptBuildResult } from "../../../plugins/hook-types.js";
+import { createHookRunner } from "../../../plugins/hooks.js";
+import { createOwnershipRecord } from "../../../plugins/registry-ownership.test-support.js";
+import { createTestPluginRegistry } from "../../../plugins/registry-runtime.test-helpers.js";
 import { resetPluginRuntimeStateForTest } from "../../../plugins/runtime.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
+import { disposeAllCodeModeRuns } from "../../code-mode-state.js";
+import { createCodeModeTools } from "../../code-mode.js";
 import { forgetPromptBuildDrainCacheForRun } from "../../plugin-turn-context.js";
 import {
   createAssistant,
   createAssistantResultStream,
+  mockToolTurn,
   streamMocks,
   createTestSession,
   registerAgentSessionLoopTestLifecycle,
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
-import { leasePendingAgentSteeringItems } from "../../subagents/registry/subagent-registry.js";
+import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
 import {
   createToolSearchCatalogRef,
   registerHeadlessToolSearchCatalog,
 } from "../../tool-search-catalog.js";
+import { createToolSearchTools } from "../../tool-search.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { prepareEmbeddedAttemptPromptAssembly } from "./attempt-prompt-build.js";
 import { submitEmbeddedAttemptPrompt } from "./attempt-prompt-submit.js";
@@ -36,10 +43,6 @@ import type { EmbeddedRunAttemptParams } from "./types.js";
 
 vi.mock("../../../plugins/host-hook-state.js", () => ({
   drainPluginNextTurnInjectionContext: vi.fn(async () => ({ queuedInjections: [] })),
-}));
-vi.mock("../../subagents/registry/subagent-registry.js", () => ({
-  leasePendingAgentSteeringItems: vi.fn(async () => undefined),
-  prependAgentSteeringPrompt: ({ prompt }: { prompt: string }) => prompt,
 }));
 registerAgentSessionLoopTestLifecycle();
 afterEach(() => {
@@ -56,60 +59,92 @@ const result = (probabilityTrue = 0.1): ProviderDecisionOutcome => ({
     },
   },
 });
-function config(enabled = true, selected = true): OpenClawConfig {
+function config(enabled = true): OpenClawConfig {
   return {
     agents: {
       defaults: AgentDefaultsBaseSchema.parse({
         experimental: { decisionAssistance: enabled },
-        ...(selected ? { decisionModel: "fixture/model" } : {}),
+        decisionModel: "fixture/model",
       }),
-      entries: { main: {}, quiet: { decisionModel: "" } },
     },
   };
 }
+function toolDefinitions(tools: readonly Tool[]) {
+  return tools.map(({ name, description, parameters }) =>
+    JSON.stringify({ name, description, parameters }),
+  );
+}
 function captureRequests(reply = () => "done") {
-  const captures: Array<{ names: string[]; definitionChars: number }> = [];
-  streamMocks.streamSimple.mockImplementation((model: Model, context: Context) => {
-    captures.push({
-      names: (context.tools ?? []).map((tool) => tool.name),
-      definitionChars: JSON.stringify(context.tools ?? []).length,
-    });
+  const captures: string[][] = [];
+  streamMocks.streamSimple.mockImplementation((model, context) => {
+    captures.push(toolDefinitions(context.tools ?? []));
     return createAssistantResultStream(createAssistant(model, reply()));
   });
   return captures;
 }
 const modes = ["structured", "search", "code"] as const;
+const lookupRequests = {
+  structured: { name: "inspect_file", arguments: {} },
+  search: { name: "dispatch_action", arguments: { id: "inspect_file", args: {} } },
+  code: { name: "exec", arguments: { code: "return await inspect_file({});" } },
+};
 const authorityChanges = ["opt-out", "owner-close", "abort"] as const;
-const preparationBoundaries = ["steering", "operator"] as const;
+function recallRunner(
+  requiresToolAuthority: true | "after-prefilter" = "after-prefilter",
+  fields?: PluginHookBeforePromptBuildResult,
+) {
+  const builder = createTestPluginRegistry();
+  const record = createOwnershipRecord("recall", { origin: "bundled" });
+  builder.registry.plugins.push(record);
+  const api = builder.createApi(record, { config: {} });
+  if (fields) {
+    api.on("before_prompt_build", () => fields);
+  }
+  api.on(
+    "before_prompt_build",
+    (_event, ctx) =>
+      ctx.toolAuthority?.allows("inspect_file") ? { appendContext: "Saved context" } : undefined,
+    { requiresToolAuthority },
+  );
+  return createHookRunner(builder.registry);
+}
 let sequence = 0;
 async function fixture(
   cfg = config(),
   mode: "structured" | "search" | "code" = "structured",
-  agentId = "main",
-  hookRunner: Parameters<typeof prepareEmbeddedAttemptPromptAssembly>[0]["hookRunner"] = null,
+  hookRunner: Parameters<
+    typeof prepareEmbeddedAttemptPromptAssembly
+  >[0]["hookRunner"] = recallRunner(),
   toolSurface: { names?: string[]; forceToolNames?: string[]; clientOnly?: boolean } = {},
 ) {
   const call = vi.fn<DecisionProviderV1["evaluate"]>(async () => result());
   registered(call);
   const runId = "prefilter-" + ++sequence;
   const tools = (toolSurface.names ?? ["inspect_file", "message", "decision_evaluate"]).map(
-    (name) => ({
-      name,
-      label: name,
-      description: name,
-      parameters: Type.Object({}),
-      execute: async () => ({ content: [{ type: "text" as const, text: "ok" }], details: {} }),
-    }),
+    createStubTool,
   );
-  const controls = mode === "search" ? ["tool_search"] : mode === "code" ? ["exec"] : [];
-  const controlTools = controls.map((name) => ({ ...tools[0]!, name }));
+  const lookup = vi.spyOn(tools[0]!, "execute").mockResolvedValue({
+    content: [{ type: "text", text: "Found the notes." }],
+    details: { result: "Found the notes." },
+  });
+  const catalogRef = mode === "structured" ? undefined : createToolSearchCatalogRef();
+  if (mode === "code") {
+    onTestFinished(disposeAllCodeModeRuns);
+  }
+  const controlTools =
+    mode === "search"
+      ? createToolSearchTools({ runId, catalogRef })
+      : mode === "code"
+        ? createCodeModeTools({ runId, catalogRef })
+        : [];
   const { session, sessionManager } = await createTestSession({
     customTools: [...tools, ...controlTools],
   });
   session.setActiveToolsByName(
-    mode === "structured" ? tools.map((t) => t.name) : [...controls, "message"],
+    mode === "structured"
+      ? tools.map((t) => t.name)
+      : [...controlTools.map((t) => t.name), "message"],
   );
-  const catalogRef = mode === "structured" ? undefined : createToolSearchCatalogRef();
   if (catalogRef) {
     registerHeadlessToolSearchCatalog({
       catalogRef,
@@ -129,8 +164,7 @@ async function fixture(
     codeModeControlsEnabled: mode === "code",
     forceToolNames: toolSurface.forceToolNames ?? ["message", "denied"],
   });
-  const owner = prepareSystemAgentRunAdmission(cfg, runId, agentId, "prefilter-test");
-  const toolResultPromptProjectionState = createToolResultPromptProjectionState();
+  const owner = prepareSystemAgentRunAdmission(cfg, runId, "main", "prefilter-test");
   onTestFinished(() => {
     owner.close();
     forgetPromptBuildDrainCacheForRun(runId);
@@ -146,6 +180,7 @@ async function fixture(
     sessionId: runId,
     sessionPersistence: "detached",
     trigger: "user",
+    toolAuthorityFingerprint: "turn-policy",
     workspaceDir: "/synthetic",
     abortSignal: controller.signal,
     supportsTurnScopedToolRestrictions: true,
@@ -156,17 +191,15 @@ async function fixture(
       activeSession: session,
       sessionManager,
       hookRunner,
-      hookAgentId: agentId,
+      hookAgentId: "main",
       diagnosticTrace: { traceId: "11111111111111111111111111111111" },
       isRawModelRun: false,
-      sessionAgentId: agentId,
+      sessionAgentId: "main",
       runtimeModel: testModel.id,
       systemPromptText: "System",
       hasBaselineTools: policy.hasBaselineTools,
-      applyPromptBuildToolsAllow: (allow, pruneForDecision) =>
-        policy.apply(allow, pruneForDecision).callableToolNames,
+      applyPromptBuildToolsAllow: (...args) => policy.apply(...args).callableToolNames,
       setActiveSessionSystemPrompt: () => {},
-      setLeasedSteering: () => {},
     });
   const submit = async (
     assembly: Awaited<ReturnType<typeof assemble>>,
@@ -181,100 +214,120 @@ async function fixture(
       transcriptPrompt: assembly.effectivePrompt,
       systemPrompt: session.agent.state.systemPrompt,
       runtimeOnly: false,
-      toolResultPromptProjectionState,
+      toolResultPromptProjectionState: createToolResultPromptProjectionState(),
       toolResultMaxChars: 4000,
       toolResultAggregateMaxChars: 8000,
-      transcriptLeafId: null,
       trajectoryRecorder: null,
       onFinalPromptText: () => {},
-      onSteeringAcknowledged: () => {},
       assertHostActive: assembly.assertHostActive,
       persistToolResultProjections,
       promptActiveSession: (prompt, options) => session.prompt(prompt, options),
     });
-  return { call, assemble, submit, session, policy, catalogRef, controller, owner, attempt, tools };
+  return { call, assemble, submit, session, policy, catalogRef, controller, owner, tools, lookup };
 }
 
 describe("prompt assembly with registered Decision runtime", () => {
-  it("evaluates the next turn after a Decision removes every model-facing tool", async () => {
-    const { call, ...f } = await fixture(config(), "structured", "main", null, {
-      names: ["inspect_file"],
+  it.each(modes)(
+    "runs an allowed %s call when the Decision model predicts text only",
+    async (mode) => {
+      const f = await fixture(config(), mode, undefined, { forceToolNames: [] });
+      const prompt = "Look up the project notes.";
+      const assembly = await f.assemble({ prompt });
+      expect(f.call).toHaveBeenCalledOnce();
+      expect(assembly.promptBuildAppendContext).toBeUndefined();
+      mockToolTurn([{ type: "toolCall", id: "lookup", ...lookupRequests[mode] }]);
+      await f.session.prompt(prompt);
+      expect(f.lookup).toHaveBeenCalledOnce();
+      expect(f.session.messages).toContainEqual(
+        expect.objectContaining({
+          role: "toolResult",
+          toolCallId: "lookup",
+          content: [expect.objectContaining({ text: expect.stringContaining("Found the notes.") })],
+        }),
+      );
+    },
+  );
+
+  it.each([true, "after-prefilter"] as const)(
+    "preserves required actions and filters optional recall on a resumed turn (%s)",
+    async (mode) => {
+      const f = await fixture(config(), "structured", recallRunner(mode));
+      f.call.mockResolvedValue(result(0.1));
+      captureRequests(() => "Hello.");
+      await f.session.prompt("Hello.");
+      const assembly = await f.assemble({ prompt: "Thanks." });
+      expect(f.call).toHaveBeenCalledTimes(mode === true ? 0 : 1);
+      expect(assembly.promptBuildAppendContext).toBe(mode === true ? "Saved context" : undefined);
+    },
+  );
+  it.each([false, true])(
+    "keeps host and client tools callable across predictions (client-only=%s)",
+    async (clientOnly) => {
+      const names = [clientOnly ? "client_lookup" : "inspect_file"];
+      const { call, ...f } = await fixture(config(), "structured", undefined, {
+        names,
+        forceToolNames: clientOnly ? undefined : [],
+        clientOnly,
+      });
+      await f.assemble();
+      expect(f.policy.current.callableToolNames).toEqual(names);
+      expect(f.session.getActiveToolNames()).toEqual(names);
+      expect(f.policy.current.effectiveTools).toEqual(clientOnly ? [] : f.tools);
+      call.mockResolvedValue(result(0.9));
+      await f.assemble();
+      expect(call).toHaveBeenCalledTimes(2);
+      expect(f.session.getActiveToolNames()).toEqual(names);
+    },
+  );
+
+  it("skips prediction without optional recall", async () => {
+    const f = await fixture(config(), "structured", null);
+    await f.assemble();
+    expect(f.call).not.toHaveBeenCalled();
+    expect(f.policy.current.callableToolNames).toContain("inspect_file");
+  });
+
+  it("enforces an explicit empty hook allowlist even when a listed tool is requested", async () => {
+    const f = await fixture(config(), "code", recallRunner("after-prefilter", { toolsAllow: [] }), {
       forceToolNames: [],
     });
-    await f.assemble();
-    expect(f.policy.current.effectiveTools).toEqual([]);
-    expect(f.session.getActiveToolNames()).toEqual([]);
-
-    call.mockResolvedValue(result(0.9));
-    await f.assemble({ prompt: "Read package.json now." });
-
-    expect(call).toHaveBeenCalledTimes(2);
-    expect(f.session.getActiveToolNames()).toEqual(["inspect_file"]);
-  });
-
-  it("reads the permission baseline after preparation awaits and admits a later nonempty generation", async () => {
-    const { call, ...f } = await fixture();
-    const tools = f.tools.slice();
-    vi.mocked(leasePendingAgentSteeringItems).mockImplementationOnce(async () => {
-      f.tools.splice(0);
-      f.session.setActiveToolsByName([]);
-      f.policy.refresh();
-      return undefined;
-    });
-    await f.assemble({ sessionKey: "agent:main:tools-revoked" });
-    expect(f.attempt.disableTools).toBeUndefined();
-    expect(call).not.toHaveBeenCalled();
-    expect(f.session.getActiveToolNames()).toEqual([]);
-
-    f.tools.push(...tools);
-    f.session.setActiveToolsByName(tools.map((tool) => tool.name));
-    f.policy.refresh();
-    await f.assemble();
-    expect(call).toHaveBeenCalledOnce();
-  });
-
-  it("keeps client-only model tools eligible for Decision inference", async () => {
-    const { call, ...f } = await fixture(config(), "structured", "main", null, {
-      names: ["client_lookup"],
-      clientOnly: true,
-    });
-    call.mockResolvedValue(result(0.9));
-    expect(f.policy.current.effectiveTools).toEqual([]);
-    await f.assemble();
-    expect(call).toHaveBeenCalledOnce();
-    expect(f.session.getActiveToolNames()).toEqual(["client_lookup"]);
-  });
-
-  it.each<[string, OpenClawConfig, string, boolean | undefined, boolean]>([
-    ["missing referent", config(), "main", true, false],
-    ["disabled", config(false), "main", true, false],
-    ["no model", config(true, false), "main", true, false],
-    ["enabled", config(), "main", true, true],
-    ["unknown harness", config(), "main", undefined, false],
-    ["unsupported harness", config(), "main", false, false],
-    ["agent opt-out", config(), "quiet", true, false],
-  ])("gates Decision inference: %s", async (name, cfg, agentId, support, prune) => {
-    const missingReferent = name === "missing referent";
-    const { call, ...f } = await fixture(cfg, "structured", agentId);
-    if (missingReferent) {
-      f.session.agent.state.messages = [createAssistant(testModel, "Should I edit the file?")];
-    }
-    await f.assemble({
-      supportsTurnScopedToolRestrictions: support,
-      ...(missingReferent ? { prompt: "Go ahead." } : {}),
-    });
-    expect(call).toHaveBeenCalledTimes(prune ? 1 : 0);
-    expect(f.policy.current.tools.map((t) => t.name)).toEqual(
-      prune ? ["message"] : ["inspect_file", "message", "decision_evaluate"],
+    const prompt = "Look up the project notes.";
+    await f.assemble({ prompt });
+    mockToolTurn([{ type: "toolCall", id: "lookup", ...lookupRequests.code }]);
+    await f.session.prompt(prompt);
+    expect(f.call).not.toHaveBeenCalled();
+    expect(f.lookup).not.toHaveBeenCalled();
+    expect(f.catalogRef?.current?.entries).toEqual([]);
+    expect(f.session.messages).toContainEqual(
+      expect.objectContaining({
+        role: "toolResult",
+        toolCallId: "lookup",
+        details: expect.objectContaining({ gated: true }),
+      }),
     );
+  });
+
+  it("retains tools when the harness does not support turn-scoped restrictions", async () => {
+    const { call, ...f } = await fixture();
+    await f.assemble({ supportsTurnScopedToolRestrictions: false });
+    expect(call).not.toHaveBeenCalled();
+    expect(f.session.getActiveToolNames()).toEqual([
+      "inspect_file",
+      "message",
+      "decision_evaluate",
+    ]);
   });
   it.each(modes)("keeps the admitted Decision result for final %s dispatch", async (mode) => {
     for (const change of ["opt-out", "model-change"] as const) {
       const cfg = config();
       setRuntimeConfigSnapshot(cfg);
       const f = await fixture(cfg, mode);
+      const offeredToolNames = f.session.getActiveToolNames();
+      const offered = toolDefinitions(f.session.agent.state.tools);
       const assembly = await f.assemble();
-      expect(f.session.getActiveToolNames()).toEqual(["message"]);
+      expect(f.session.getActiveToolNames()).toEqual(offeredToolNames);
+      expect(assembly.promptBuildAppendContext).toBeUndefined();
+      expect(f.policy.current.callableToolNames).toContain("message");
       const entered = createDeferredCore();
       const barrier = createDeferredCore();
       const captured = captureRequests();
@@ -291,14 +344,10 @@ describe("prompt assembly with registered Decision runtime", () => {
       setRuntimeConfigSnapshot(next);
       barrier.resolve();
       await pending;
-      const expected = ["message"];
-      expect(captured.map(({ names }) => names)).toEqual([expected]);
-      expect(f.session.getActiveToolNames()).toEqual(expected);
-      expect(f.policy.current.callableToolNames).not.toContain("inspect_file");
+      expect(captured).toEqual([offered]);
       expect(f.policy.current.callableToolNames).not.toContain("denied");
-      expect(f.policy.current.tools.map((t) => t.name)).toContain("message");
       if (f.catalogRef) {
-        expect(f.catalogRef.current?.entries).toEqual([]);
+        expect(f.catalogRef.current?.entries.map((entry) => entry.name)).toContain("inspect_file");
       }
     }
   });
@@ -325,10 +374,9 @@ describe("prompt assembly with registered Decision runtime", () => {
     }
     release.resolve();
     if (change === "opt-out") {
-      await pending;
-      expect(f.policy.current.tools.map((tool) => tool.name)).toEqual(["message"]);
-      // The admitted evaluation survives, but a later turn must not invoke it.
-      await f.assemble({ config: config(false) });
+      expect((await pending).promptBuildAppendContext).toBeUndefined();
+      const next = await f.assemble({ config: config(false) });
+      expect(next.promptBuildAppendContext).toBe("Saved context");
       expect(call).toHaveBeenCalledTimes(1);
     } else {
       await expect(pending).rejects.toThrow();
@@ -345,57 +393,75 @@ describe("prompt assembly with registered Decision runtime", () => {
     expect(f.policy.current.tools).toHaveLength(3);
     expect(call).toHaveBeenCalledTimes(1);
   });
-  it.each(preparationBoundaries)("observes opt-out across %s preparation", async (boundary) => {
+  it("observes opt-out across operator preparation", async () => {
     let revoked = false;
     const cfg = config();
     setRuntimeConfigSnapshot(cfg);
     const { call, ...f } = await fixture(cfg);
-    if (boundary === "steering") {
-      vi.mocked(leasePendingAgentSteeringItems).mockImplementationOnce(async () => {
+    const original = operatorInvocation.captureAmbientGatewayOperatorAuthority;
+    const capture = vi
+      .spyOn(operatorInvocation, "captureAmbientGatewayOperatorAuthority")
+      .mockImplementationOnce(async (params) => {
+        const authority = await original(params);
+        expect(call.mock.calls.length, "operator barrier must precede provider I/O").toBe(0);
         setRuntimeConfigSnapshot(config(false));
         revoked = true;
-        return undefined;
+        return authority;
       });
-    } else {
-      const original = operatorInvocation.captureAmbientGatewayOperatorAuthority;
-      const capture = vi
-        .spyOn(operatorInvocation, "captureAmbientGatewayOperatorAuthority")
-        .mockImplementationOnce(async (params) => {
-          const authority = await original(params);
-          expect(call.mock.calls.length, "operator barrier must precede provider I/O").toBe(0);
-          setRuntimeConfigSnapshot(config(false));
-          revoked = true;
-          return authority;
-        });
-      onTestFinished(() => capture.mockRestore());
-    }
+    onTestFinished(() => capture.mockRestore());
     await f.assemble({ sessionKey: "agent:main:consent-transition" });
     expect(revoked).toBe(true);
     expect(call).not.toHaveBeenCalled();
     expect(f.policy.current.tools).toHaveLength(3);
   });
 
-  it.each(modes)("submits second-turn restriction and restoration in %s", async (mode) => {
+  it("keeps Code Mode callable when the earlier tool exchange no longer fits", async () => {
+    const f = await fixture(config(), "code", undefined, { forceToolNames: [] });
+    mockToolTurn([{ type: "toolCall", id: "check", ...lookupRequests.code }]);
+    let reply = "Waiting for the device. " + "x".repeat(4_500);
+    const captures = captureRequests(() => reply);
+    await f.session.prompt("Check the device.");
+    reply = "The last check is still pending. " + "y".repeat(1_500);
+    await f.session.prompt("Where did we pause?");
+    const prompt = "It's connected now.";
+    await f.assemble({ prompt });
+    const exec = f.session.agent.state.tools.find((tool) => tool.name === "exec")!;
+    const resumed = await exec.execute("resume", lookupRequests.code.arguments);
+    expect(resumed.content).toMatchObject([{ text: expect.stringContaining("Found the notes.") }]);
+    expect(f.lookup).toHaveBeenCalledTimes(2);
+    expect(f.policy.current.callableToolNames).toContain("inspect_file");
+    expect(f.call).not.toHaveBeenCalled();
+    await f.session.prompt(prompt);
+    const chat = await f.assemble({ prompt: "Thanks." });
+    expect(f.call).toHaveBeenCalledOnce();
+    expect(chat.promptBuildAppendContext).toBeUndefined();
+    expect(f.policy.current.callableToolNames).toContain("exec");
+    await f.session.prompt("Thanks.");
+    expect(captures.at(-1)).toEqual(captures[0]);
+  });
+
+  it.each(modes)("filters and restores optional recall without changing %s tools", async (mode) => {
     const hookFields = {
       prependContext: "  Operating guidance  ",
       appendSystemContext: "Guide suffix\n",
     };
-    const { runner } = createHookRunnerWithRegistry([
-      { hookName: "before_prompt_build", handler: () => hookFields },
-    ]);
-    const { call, ...f } = await fixture(config(), mode, "main", runner);
+    const { call, ...f } = await fixture(
+      config(),
+      mode,
+      recallRunner("after-prefilter", hookFields),
+    );
     call.mockResolvedValue(result(0.9));
     let reply = "Would you like an explanation?";
     const captures = captureRequests(() => reply);
     const submit = async (prompt: string) => {
-      await f.assemble({ prompt });
+      const assembly = await f.assemble({ prompt });
       await f.session.prompt(prompt);
+      return assembly.promptBuildAppendContext;
     };
-    await submit("Help me understand this example.");
+    expect(await submit("Help me understand this example.")).toBe("Saved context");
     call.mockResolvedValue(result(0.1));
     reply = "Here is the explanation.";
-    await submit("Yes");
-    expect(call).toHaveBeenCalledTimes(2);
+    expect(await submit("Yes")).toBeUndefined();
     expect(call.mock.calls[1]?.[0].state).toMatchObject({
       latestRequest: "Yes",
       beforePromptBuild: hookFields,
@@ -403,12 +469,11 @@ describe("prompt assembly with registered Decision runtime", () => {
         { user: "Help me understand this example.", assistant: "Would you like an explanation?" },
       ],
     });
-    expect(captures[1]?.names).toEqual(["message"]);
-    expect(captures[1]?.definitionChars).toBeLessThan(captures[0]?.definitionChars ?? 0);
+    expect(captures[1]).toEqual(captures[0]);
+    expect(f.policy.current.callableToolNames).toContain("inspect_file");
     call.mockResolvedValue(result(0.9));
-    await submit("Read package.json now.");
-    expect(call).toHaveBeenCalledTimes(3);
-    expect(captures[2]?.names).toEqual(captures[0]?.names);
+    expect(await submit("Read package.json now.")).toBe("Saved context");
+    expect(captures[2]).toEqual(captures[0]);
     expect(f.policy.current.callableToolNames).toContain("inspect_file");
     expect(f.policy.current.callableToolNames).not.toContain("denied");
   });

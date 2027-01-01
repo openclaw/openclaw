@@ -22,7 +22,7 @@ import { loadStaticManifestCatalogRowsForList } from "./list.manifest-catalog.js
 const tempRoots = createSyncSuiteTempRootTracker("manifest-catalog");
 const url = (host: string) => `https://${host}.example.invalid/v1`;
 const refs = (...providers: string[]) => providers.map((provider) => `${provider}/tiny-model`);
-const expectedRow = (provider: string, alias = false) => ({
+const expectedRow = (provider: string, alias: boolean) => ({
   ref: refs(provider)[0],
   api: alias ? "openai-responses" : "openai-completions",
   baseUrl: url(alias ? "alias" : "canonical"),
@@ -39,7 +39,6 @@ function prepareFixture() {
   const root = fs.realpathSync(tempRoots.makeTempDir());
   const bundled = path.join(root, "bundled");
   const workspaceDir = path.join(root, "workspace");
-  // The same-name convention must beat the competing alias.
   const aliases = {
     direct: { provider: "provider", baseUrl: url("competing") },
     alias: { provider: "provider", api: "openai-responses", baseUrl: url("alias") },
@@ -61,9 +60,6 @@ function prepareFixture() {
       pluginId,
       providerId,
       manifest: {
-        channels: [],
-        channelConfigs: {},
-        providerAuthChoices: [],
         modelCatalog: {
           providers: {
             [providerId]: {
@@ -116,7 +112,6 @@ function prepareFixture() {
       providerFilter,
     });
     expect(fixtures.some(isColdPluginRuntimeLoaded)).toBe(false);
-    // Forbidding manifest opens also catches reads through newly pinned descriptors.
     expect.soft(opens.mock.calls.filter(([file]) => isManifest(file))).toEqual([]);
     expect.soft(reads.mock.calls.filter(([file]) => isManifest(file))).toEqual([]);
     return output;

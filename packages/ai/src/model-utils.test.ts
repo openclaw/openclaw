@@ -1,26 +1,54 @@
 import { describe, expect, it } from "vitest";
-import { clampThinkingLevel, getSupportedThinkingLevels } from "./model-utils.js";
-import type { Model } from "./types.js";
+import {
+  applyProviderReportedUsageCost,
+  calculateCost,
+  clampThinkingLevel,
+  getSupportedThinkingLevels,
+} from "./model-utils.js";
+import { makeProviderModel } from "./providers/provider-model.test-support.js";
+import type { Model, Usage } from "./types.js";
+import { createZeroUsage } from "./utils/usage.js";
 
 function makeModel(
   thinkingLevelMap: Model["thinkingLevelMap"],
   overrides: Partial<Model> = {},
 ): Model {
-  return {
-    id: "test-model",
+  return makeProviderModel("openai-responses", "openai", "test-model", {
     name: "Test Model",
-    api: "openai-responses",
-    provider: "openai",
     baseUrl: "https://example.com",
-    reasoning: true,
     thinkingLevelMap,
-    input: ["text"],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: 128_000,
     maxTokens: 4096,
     ...overrides,
-  };
+  });
 }
+
+it.each([0, 0.5])("recalculates cost components while keeping a reported total of %s", (total) => {
+  const model = makeModel(undefined, {
+    cost: { input: 1, output: 2, cacheRead: 0.5, cacheWrite: 0, unpriced: ["cacheWrite"] },
+  });
+  const usage: Usage = createZeroUsage();
+  usage.input = 1000;
+  usage.cacheWrite = 3;
+  expect(calculateCost(model, usage).status).toBe("partial");
+  usage.cacheWrite = 0;
+  expect(calculateCost(model, usage)).toMatchObject({ total: 0.001 });
+  expect(usage.cost.status).toBeUndefined();
+  usage.cacheWrite = 3;
+  calculateCost(model, usage);
+  applyProviderReportedUsageCost(usage, total);
+  usage.input = 2000;
+  usage.output = 10;
+  usage.cacheRead = 800;
+  expect(calculateCost(model, usage)).toEqual({
+    input: 0.002,
+    output: 0.00002,
+    cacheRead: 0.0004,
+    cacheWrite: 0,
+    total,
+    totalOrigin: "provider-billed",
+  });
+  expect(usage.cost.status).toBeUndefined();
+});
 
 describe("clampThinkingLevel", () => {
   it("honors a mapped logical Max opt-out on the transport alias", () => {
@@ -80,5 +108,35 @@ describe("clampThinkingLevel", () => {
 
     expect(getSupportedThinkingLevels(model)).toContain("max");
     expect(clampThinkingLevel(model, "max")).toBe("max");
+  });
+
+  it("preserves Claude thinking levels and mandatory adaptive contract on the transport alias", () => {
+    const api = "openclaw-anthropic-messages-transport";
+    const opus = makeModel(undefined, { id: "claude-opus-4-6", api, provider: "anthropic" });
+    expect(getSupportedThinkingLevels(opus)).toContain("max");
+    expect(clampThinkingLevel(opus, "max")).toBe("max");
+    expect(clampThinkingLevel(opus, "xhigh")).toBe("high");
+
+    const optedOut = makeModel({ max: null }, { ...opus, thinkingLevelMap: { max: null } });
+    expect(getSupportedThinkingLevels(optedOut)).not.toContain("max");
+
+    const nonClaude = makeModel(undefined, { api, compat: { supportedReasoningEfforts: ["max"] } });
+    expect(clampThinkingLevel(nonClaude, "max")).toBe("high");
+
+    const mandatory = makeModel(undefined, {
+      ...opus,
+      reasoning: false,
+      params: {
+        claudeCapabilities: {
+          adaptiveThinking: true,
+          disabledThinking: false,
+          xhighEffort: true,
+          maxEffort: true,
+        },
+      },
+    });
+    expect(getSupportedThinkingLevels(mandatory)).toEqual(expect.arrayContaining(["xhigh", "max"]));
+    expect(clampThinkingLevel(mandatory, "xhigh")).toBe("xhigh");
+    expect(clampThinkingLevel(mandatory, "max")).toBe("max");
   });
 });

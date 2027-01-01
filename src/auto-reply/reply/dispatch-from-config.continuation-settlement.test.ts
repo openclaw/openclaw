@@ -1,10 +1,10 @@
-// Register dispatch mocks before modules that consume them.
 // oxfmt-ignore
 import {
   createHookCtx,
   emptyConfig,
   hookMocks,
   mocks,
+  mockSessionStorePath,
   resetPluginTtsAndThreadMocks,
   sessionStoreMocks,
   setDiscordTestRegistry,
@@ -120,9 +120,7 @@ beforeEach(() => {
   sessionStoreMocks.loadSessionStoreEntry
     .mockReset()
     .mockImplementation(() => sessionStoreMocks.currentEntry);
-  sessionStoreMocks.resolveSessionStorePathCore
-    .mockReset()
-    .mockReturnValue("/tmp/mock-sessions.json");
+  sessionStoreMocks.resolveSessionStorePathCore.mockReset().mockReturnValue(mockSessionStorePath);
   sessionStoreMocks.updateSessionEntry.mockClear();
 });
 
@@ -158,7 +156,6 @@ describe("accepted continuation status delivery", () => {
         sessionId: "session-1",
         updatedAt: 1,
         pendingFinalDelivery: pending,
-        restartRecoverySourceIngress: "channel",
       });
       const error = new OutboundDeliveryError("retained for recovery", {
         cause: new PlatformMessageNotDispatchedError("offline", { cause: new Error("offline") }),
@@ -186,7 +183,6 @@ describe("accepted continuation status delivery", () => {
       expect(memory.read()?.pendingFinalDelivery).toEqual(
         expected ? { ...pending, deliveries: [{ id: "delivery-1", state: expected }] } : undefined,
       );
-      expect(memory.read()?.restartRecoverySourceIngress).toBe(expected ? "channel" : undefined);
     },
   );
 
@@ -287,23 +283,36 @@ describe("accepted continuation status delivery", () => {
     },
   );
 
-  it("releases an accepted continuation when finalization aborts before status dispatch", async () => {
-    const abortController = new AbortController();
-    const { payload: statusPayload, adopt } = continuationPayload();
+  it.each(["resolver", "metadata notification"])(
+    "releases an accepted continuation when the %s aborts before status dispatch",
+    async (phase) => {
+      const abortController = new AbortController();
+      const { payload: statusPayload, adopt } = continuationPayload();
 
-    await dispatchSettled({
-      dispatcher,
-      replyOptions: { abortSignal: abortController.signal },
-      replyResolver: async (_ctx, opts) => {
-        opts?.onPendingContinuation?.({ settle });
-        abortController.abort();
-        return statusPayload;
-      },
-    });
+      await dispatchSettled({
+        dispatcher,
+        replyOptions: { abortSignal: abortController.signal },
+        onSessionMetadataChanges: () => abortController.abort(),
+        replyResolver: async (ctx, opts) => {
+          opts?.onPendingContinuation?.({ settle });
+          if (phase === "resolver") {
+            abortController.abort();
+          } else {
+            markCommandSessionMetadataChanged({
+              ctx,
+              sessionKey: "agent:test:session",
+              agentId: "test",
+            });
+          }
+          return statusPayload;
+        },
+      });
 
-    expect(settle).toHaveBeenCalledExactlyOnceWith(false);
-    expect(adopt()).toBe(false);
-  });
+      expect(settle).toHaveBeenCalledExactlyOnceWith(false);
+      expect(dispatcher.getQueuedCounts().final).toBe(0);
+      expect(adopt()).toBe(false);
+    },
+  );
 
   it.each(["before", "status", "after"] as const)(
     "settles an accepted continuation when dispatch fails %s the status",
@@ -419,7 +428,7 @@ describe("accepted continuation status delivery", () => {
         expectedSessionId: "session-1",
         expectedWriterRunId: "run-before-replacement",
         sessionKey: "agent:test:session",
-        storePath: "/tmp/mock-sessions.json",
+        storePath: mockSessionStorePath,
       },
     });
     sessionStoreMocks.currentEntry = currentEntry;

@@ -1,7 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { GatewayAccessGrantRef } from "../plugins/gateway-access-policy.types.js";
 
-/** Creator-owned logical target; physical process custody belongs to the sandbox registry. */
 export type CronStreamSandboxTarget = {
   version: 1;
   backendId: "docker";
@@ -16,13 +14,6 @@ export type CronStreamSandboxTarget = {
   containerWorkdir: string;
   workspaceSource?: "managed-worktree";
   configLabel: string;
-  operator?: {
-    profileId: string;
-    scopes: string[];
-    assignedRole: string | null;
-    githubLogin: string | null;
-    gatewayAccessGrant: GatewayAccessGrantRef | null;
-  };
 };
 
 const TARGET_FIELDS = new Set([
@@ -39,21 +30,14 @@ const TARGET_FIELDS = new Set([
   "containerWorkdir",
   "workspaceSource",
   "configLabel",
+  "operatorSource",
   "operator",
-]);
-const OPERATOR_FIELDS = new Set([
-  "profileId",
-  "scopes",
-  "assignedRole",
-  "githubLogin",
-  "gatewayAccessGrant",
 ]);
 
 function isTargetString(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0 && !value.includes("\0");
 }
 
-/** Invalid or incomplete authority is never normalized into an unrestricted target. */
 export function parseCronStreamSandboxTarget(value: unknown): CronStreamSandboxTarget | undefined {
   if (
     !isRecord(value) ||
@@ -76,41 +60,6 @@ export function parseCronStreamSandboxTarget(value: unknown): CronStreamSandboxT
   ) {
     return undefined;
   }
-  let operator: CronStreamSandboxTarget["operator"];
-  if (value.operator !== undefined) {
-    const input = value.operator;
-    if (
-      !isRecord(input) ||
-      Object.keys(input).some((key) => !OPERATOR_FIELDS.has(key)) ||
-      !isTargetString(input.profileId) ||
-      !Array.isArray(input.scopes) ||
-      !input.scopes.every(isTargetString) ||
-      (input.assignedRole !== null && !isTargetString(input.assignedRole)) ||
-      (input.githubLogin !== null && !isTargetString(input.githubLogin))
-    ) {
-      return undefined;
-    }
-    const grant = input.gatewayAccessGrant;
-    let gatewayAccessGrant: GatewayAccessGrantRef | null = null;
-    if (grant !== null) {
-      if (
-        !isRecord(grant) ||
-        Object.keys(grant).some((key) => key !== "pluginId" && key !== "grantId") ||
-        !isTargetString(grant.pluginId) ||
-        !isTargetString(grant.grantId)
-      ) {
-        return undefined;
-      }
-      gatewayAccessGrant = { pluginId: grant.pluginId, grantId: grant.grantId };
-    }
-    operator = {
-      profileId: input.profileId,
-      scopes: [...input.scopes],
-      assignedRole: input.assignedRole,
-      githubLogin: input.githubLogin,
-      gatewayAccessGrant,
-    };
-  }
   return {
     version: 1,
     backendId: "docker",
@@ -127,6 +76,5 @@ export function parseCronStreamSandboxTarget(value: unknown): CronStreamSandboxT
     containerWorkdir: value.containerWorkdir,
     ...(value.workspaceSource !== undefined ? { workspaceSource: value.workspaceSource } : {}),
     configLabel: value.configLabel,
-    ...(operator ? { operator } : {}),
   };
 }

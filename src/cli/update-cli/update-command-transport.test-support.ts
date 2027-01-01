@@ -26,7 +26,6 @@ export function isLegacyUpdateDoctorCommand(argv: readonly string[]) {
   );
 }
 
-// WAL/source-inode coverage belongs to the real worker; retain config/drift checks here.
 export async function runUpdateBufferedCommandFixture(
   argv: string[],
   options: BufferedCommandOptions = {},
@@ -64,7 +63,10 @@ export function createUpdateExecTransportFixture(params: {
 }): typeof runExec {
   return async (...args: Parameters<typeof runExec>) => {
     const [command, argv, options] = args;
-    if (argv[0] === "-e" && argv[1]?.includes("sqliteSelectionError")) {
+    if (
+      path.basename(argv[0] ?? "") === "daemon-runtime-probe.mjs" &&
+      (argv[1] === "node" || argv[1] === "bun")
+    ) {
       const result = await params.run(...args);
       if (result.stdout.trim() || result.stderr.trim()) {
         return result;
@@ -99,7 +101,6 @@ export function createUpdateExecTransportFixture(params: {
   };
 }
 
-// Fixture-owned effects still use real child admission, PID binding and settlement.
 export async function createUpdateCommandTransportFixture(transport: {
   run: typeof runCommandWithTimeout;
   hostCwd: string;
@@ -121,7 +122,6 @@ export async function createUpdateCommandTransportFixture(transport: {
           path.basename(argv[1] ?? "") === "npm-cli.js"))
     ) {
       const result = await transport.run(argv, options);
-      // Both npm probes describe the same empty prefix when an effect double omits metadata.
       if (result.code === 0 && result.stdout === "") {
         const prefix = transport.npmPrefix;
         const root =
@@ -133,7 +133,6 @@ export async function createUpdateCommandTransportFixture(transport: {
     if (typeof options === "number" || !options.beforeInput) {
       return transport.run(argv, options);
     }
-    // Admission needs a fresh live PID and joined exit, not a Node runtime boot.
     const executable = hostPlatform === "win32" ? process.execPath : "cat";
     const args = hostPlatform === "win32" ? ["-e", "process.stdin.resume()"] : [];
     const child = spawnChild(executable, args, {
@@ -147,7 +146,6 @@ export async function createUpdateCommandTransportFixture(transport: {
       options.beforeInput(expectDefined(child.pid, "fixture child PID"), child.spawnargs);
       const executorFlagIndex = argv.indexOf("--update-executor");
       if (executorFlagIndex !== -1 && argv[executorFlagIndex + 1] === "check") {
-        // A probe must not run the install/restart effect double.
         return commandResult({
           stdout: JSON.stringify({
             updateExecutor: "root-spawner-v1",
@@ -183,7 +181,6 @@ export async function createUpdateCommandTransportFixture(transport: {
         );
         expect(runtimePinBefore).toBe(isRecord(input) ? input.originalRuntimePin : undefined);
         const result = await transport.run(argv, options);
-        // Explicit response fixtures retain malformed/missing-receipt coverage.
         if (result.code !== 0 || result.stdout.trim()) {
           return result;
         }
@@ -222,7 +219,6 @@ export async function createUpdateUtf8CommandTransportFixture(
         );
         return commandResult({ ...result, cleanup: "normal" });
       } catch (error) {
-        // This effect double starts no native child, including on diagnostic failures.
         throw recordCommandProcessFailure(error, {
           code: null,
           cleanup: "normal",
@@ -231,17 +227,17 @@ export async function createUpdateUtf8CommandTransportFixture(
       }
     }
     if (
-      argv.length === 3 &&
-      argv[2] === "--check" &&
-      path.basename(argv[1] ?? "") ===
+      argv.at(-1) === "--check" &&
+      path.basename(argv.at(-2) ?? "") ===
         path.basename(runtimeProcessEntrypoints.updateMigratedFinalize.distWorkerPath)
     ) {
-      // These CLI fixture packages do not implement the delegated post-core worker.
-      return commandResult({ code: 1 });
+      return commandResult({
+        stdout: JSON.stringify({ state: 16, agent: 1 }),
+        cleanup: "normal",
+      });
     }
     if (argv.at(-1) === "--doctor" && typeof options !== "number" && options.beforeInput) {
       const result = await runDoctorFixture(argv, options);
-      // runDoctorFixture has joined and checked its real child's exit.
       return { ...result, cleanup: result.cleanup ?? "normal" };
     }
     const stateWorker = argv.some((arg) =>
@@ -271,7 +267,6 @@ export async function createUpdateUtf8CommandTransportFixture(
     if (!metadataRequest && !foreignPlatformSqlite) {
       return run(argv, options);
     }
-    // SQLite workers use the real host executable/VFS even when service tests simulate Windows.
     const { error, status, stdout, stderr } = spawnMetadata(
       expectDefined(argv[0], "metadata executable"),
       argv.slice(1),

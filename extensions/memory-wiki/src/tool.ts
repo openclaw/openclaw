@@ -15,7 +15,8 @@ import {
 } from "./config.js";
 import { lintMemoryWikiVault } from "./lint.js";
 import { renderWikiMutationSummary, renderWikiSearchResults } from "./presentation.js";
-import { getMemoryWikiPage, searchMemoryWiki, WIKI_SEARCH_MODES } from "./query.js";
+import { WIKI_SEARCH_MODES } from "./query-scoring.js";
+import { getMemoryWikiPage, searchMemoryWiki } from "./query.js";
 import { syncMemoryWikiImportedSources } from "./source-sync.js";
 import { renderMemoryWikiStatus, resolveMemoryWikiStatus } from "./status.js";
 
@@ -97,10 +98,30 @@ const WikiApplySchema = Type.Object(
     title: Type.Optional(Type.String({ minLength: 1 })),
     body: Type.Optional(Type.String({ minLength: 1 })),
     lookup: Type.Optional(Type.String({ minLength: 1 })),
-    sourceIds: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
-    claims: Type.Optional(Type.Array(WikiClaimSchema)),
-    contradictions: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
-    questions: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+    sourceIds: Type.Optional(
+      Type.Array(Type.String({ minLength: 1 }), {
+        description:
+          "For update_metadata, supply the complete replacement list, not additions. Omit to preserve existing values; [] clears the list.",
+      }),
+    ),
+    claims: Type.Optional(
+      Type.Array(WikiClaimSchema, {
+        description:
+          "For update_metadata, supply the complete replacement list, not additions. Omit to preserve existing values; [] clears the list.",
+      }),
+    ),
+    contradictions: Type.Optional(
+      Type.Array(Type.String({ minLength: 1 }), {
+        description:
+          "For update_metadata, supply the complete replacement list, not additions. Omit to preserve existing values; [] clears the list.",
+      }),
+    ),
+    questions: Type.Optional(
+      Type.Array(Type.String({ minLength: 1 }), {
+        description:
+          "For update_metadata, supply the complete replacement list, not additions. Omit to preserve existing values; [] clears the list.",
+      }),
+    ),
     confidence: Type.Optional(Type.Union([Type.Number({ minimum: 0, maximum: 1 }), Type.Null()])),
     status: Type.Optional(Type.String({ minLength: 1 })),
   },
@@ -108,12 +129,14 @@ const WikiApplySchema = Type.Object(
 );
 
 type WikiToolMemoryContext = {
+  assertCompleteResult?: OpenClawPluginToolContext["assertCompleteResult"];
   agentId?: string;
   agentSessionKey?: string;
   sandboxed?: boolean;
   conversationRecall?: OpenClawPluginToolContext["conversationRecall"];
   signal?: AbortSignal;
   memoryContext?: MemoryCallerContext;
+  refreshSources?: () => void;
 };
 
 export function createWikiStatusTool(
@@ -168,7 +191,13 @@ export function createWikiSearchTool(
       try {
         return await racePromiseWithAbortSignal(
           async () => {
-            await syncMemoryWikiImportedSources({ config, appConfig, signal });
+            if (!memoryContext.refreshSources) {
+              await syncMemoryWikiImportedSources({
+                config,
+                appConfig,
+                signal: memoryContext.signal ?? signal,
+              });
+            }
             signal.throwIfAborted();
             const results = await searchMemoryWiki({
               config,
@@ -183,7 +212,7 @@ export function createWikiSearchTool(
               ...(params.backend ? { searchBackend: params.backend } : {}),
               ...(params.corpus ? { searchCorpus: params.corpus } : {}),
               ...(params.mode ? { mode: params.mode } : {}),
-            });
+            }).finally(() => memoryContext.refreshSources?.());
             signal.throwIfAborted();
             return textResult(renderWikiSearchResults(results), { results });
           },
@@ -295,7 +324,17 @@ export function createWikiGetTool(
       if (!result) {
         return textResult(`Wiki page not found: ${lookup}`, { found: false });
       }
-      return textResult(result.content, { found: true, ...result });
+      let content = result.content;
+      if (result.corpus === "wiki" && result.truncated && memoryContext.assertCompleteResult) {
+        const hinted = `${content}\n\n[More content available. Use fromLine=${result.fromLine + result.lineCount} to continue.]`;
+        try {
+          memoryContext.assertCompleteResult(hinted);
+          content = hinted;
+        } catch {
+          memoryContext.memoryContext?.assertCurrent();
+        }
+      }
+      return textResult(content, { found: true, ...result });
     },
   };
 }

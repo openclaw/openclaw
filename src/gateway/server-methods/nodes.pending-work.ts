@@ -50,8 +50,6 @@ export const nodePendingWorkHandlers: GatewayRequestHandlers = {
         respondPairingChanged(respond, "pending work");
         return;
       }
-      // Draining deletes work, so the authenticated caller must still be the
-      // registry session that owns the persisted generation.
       const session = context.nodeRegistry.getForPairingGeneration(nodeId, generation);
       if (session?.connId !== client.connId) {
         respondPairingChanged(respond, "pending work");
@@ -59,7 +57,6 @@ export const nodePendingWorkHandlers: GatewayRequestHandlers = {
       }
       const drained = drainNodePendingWork(nodeId, {
         maxItems: params.maxItems,
-        includeDefaultStatus: true,
         pairingGeneration: generation,
       });
       respond(true, { nodeId, ...drained }, undefined);

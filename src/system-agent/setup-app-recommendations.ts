@@ -16,15 +16,13 @@ import {
 } from "../plugins/official-external-plugin-catalog.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
+import { monotonicNow } from "../shared/monotonic-time.js";
 import type { OnboardingRecommendationMatch } from "../state/onboarding-recommendations.js";
 import { completeSetupInference } from "./setup-inference.js";
 
 const CLAWHUB_SEARCH_CONCURRENCY = 4;
 const CLAWHUB_SEARCH_LIMIT = 3;
 const CLAWHUB_SEARCH_TIMEOUT_MS = 5_000;
-// Overall budget for the ClawHub phase: with per-request timeouts an
-// unreachable host would otherwise stall onboarding ~(apps/4)*5s. Apps past
-// the deadline keep their official-catalog candidates and skip hub search.
 const CLAWHUB_SEARCH_TOTAL_BUDGET_MS = 20_000;
 const CANDIDATE_SOURCE_ORDER: Record<SetupAppCandidateSource, number> = {
   "official-plugin": 0,
@@ -44,15 +42,12 @@ type SetupAppCandidateGroup = {
 
 export type SetupAppRecommendationMatch = OnboardingRecommendationMatch;
 
-/** Describes the long-running recommendation scan phase visible to callers. */
 export type SetupAppScanPhase =
   | { kind: "candidates"; appCount: number; sampleLabels: string[] }
   | { kind: "matching"; appCount: number };
 
 export type SetupAppRecommendationsResult = Awaited<ReturnType<typeof getSetupAppRecommendations>>;
 
-// Tolerant on purpose: models add extra keys and overlong reasons; a strict
-// schema here would turn one sloppy field into a feature-wide "model-failed".
 const MatcherOutputSchema = z.object({
   matches: z.array(
     z.object({
@@ -120,15 +115,23 @@ function entrySearchText(entry: OfficialExternalPluginCatalogEntry): string {
     .toLocaleLowerCase("en-US");
 }
 
-function entryMatchesApp(entry: OfficialExternalPluginCatalogEntry, appLabel: string): boolean {
-  const appTokens = inventoryTokens(appLabel);
+function entryMatch(
+  entry: OfficialExternalPluginCatalogEntry,
+  appTokens: string[],
+): "whole" | "partial" | undefined {
   const searchText = entrySearchText(entry);
   const entryTokens = inventoryTokens(searchText);
-  return appTokens.some(
-    (appToken) =>
-      searchText.includes(appToken) ||
-      entryTokens.some((entryToken) => appToken.includes(entryToken)),
-  );
+  if (appTokens.some((token) => entryTokens.includes(token))) {
+    return "whole";
+  }
+  if (
+    appTokens.some(
+      (token) => searchText.includes(token) || entryTokens.some((name) => token.includes(name)),
+    )
+  ) {
+    return "partial";
+  }
+  return undefined;
 }
 
 function officialCandidate(
@@ -167,9 +170,6 @@ async function gatherSetupAppCandidates(
   const channels = listOfficialExternalChannelCatalogEntries();
   const providers = listOfficialExternalProviderCatalogEntries();
   const allEntries = listOfficialExternalPluginCatalogEntries();
-  // Catalog entries are package manifests without a stable top-level `id`;
-  // key everything by the resolved plugin id or the map collapses to one
-  // undefined-keyed entry and no official candidate is ever produced.
   const entryKey = (entry: OfficialExternalPluginCatalogEntry): string | undefined =>
     resolveOfficialExternalPluginId(entry) ?? entry.name;
   const channelIds = new Set(channels.map(entryKey));
@@ -189,19 +189,29 @@ async function gatherSetupAppCandidates(
         : ("official-plugin" as const),
   }));
   const searchLimit = pLimit(CLAWHUB_SEARCH_CONCURRENCY);
-  const searchDeadline = Date.now() + CLAWHUB_SEARCH_TOTAL_BUDGET_MS;
+  const searchDeadline = monotonicNow() + CLAWHUB_SEARCH_TOTAL_BUDGET_MS;
 
   return await Promise.all(
     apps.map(async (app): Promise<SetupAppCandidateGroup> => {
-      const official = officialEntries.flatMap(({ entry, source }) => {
-        if (!entryMatchesApp(entry, app.label)) {
-          return [];
+      const tokens = inventoryTokens(app.label);
+      const whole: SetupAppCandidate[] = [];
+      const partial: SetupAppCandidate[] = [];
+      for (const { entry, source } of officialEntries) {
+        const match = entryMatch(entry, tokens);
+        const candidate = match && officialCandidate(entry, source);
+        if (candidate) {
+          (match === "whole" ? whole : partial).push(candidate);
         }
-        const candidate = officialCandidate(entry, source);
-        return candidate ? [candidate] : [];
-      });
+      }
+      const appName = app.label.toLocaleLowerCase("en-US");
+      const hasExactName = whole.some(
+        ({ id, displayName }) =>
+          id.toLocaleLowerCase("en-US") === appName ||
+          displayName.toLocaleLowerCase("en-US") === appName,
+      );
+      const official = hasExactName ? whole : [...whole, ...partial];
       const skills = await searchLimit(async () => {
-        if (Date.now() >= searchDeadline) {
+        if (monotonicNow() >= searchDeadline) {
           return [];
         }
         try {
@@ -232,8 +242,6 @@ async function gatherSetupAppCandidates(
   );
 }
 
-// Models routinely wrap JSON in markdown fences or prose despite "JSON only"
-// instructions; parse the first complete object instead of the raw text.
 function parseMatcherJson(text: string): unknown {
   const json = extractBalancedJsonPrefix(text, { openers: ["{"] })?.json;
   return json ? (safeParseJson(json) ?? null) : null;
@@ -289,7 +297,6 @@ export async function getSetupAppRecommendations(params: {
   if (!parsed.success) {
     return { status: "skipped" as const, reason: "model-failed" as const };
   }
-  // Case-insensitive lookups: models normalize label/id casing in their output.
   const matches = parsed.data.matches.flatMap((match): SetupAppRecommendationMatch[] => {
     const appKey = match.appLabel.toLocaleLowerCase("en-US");
     const candidateKey = match.candidateId.toLocaleLowerCase("en-US");

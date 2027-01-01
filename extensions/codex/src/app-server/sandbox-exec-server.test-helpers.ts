@@ -1,4 +1,6 @@
+import { ChildProcess } from "node:child_process";
 import { once } from "node:events";
+import { PassThrough } from "node:stream";
 import type { SandboxContext } from "openclaw/plugin-sdk/sandbox";
 import { vi } from "vitest";
 import type { RawData, WebSocket } from "ws";
@@ -18,22 +20,28 @@ export function createSandboxContext(overrides: {
   buildExecSpec?: Backend["buildExecSpec"];
   finalizeExec?: Backend["finalizeExec"];
   runShellCommand?: Backend["runShellCommand"];
+  workspaceDir?: string;
+  agentWorkspaceDir?: string;
+  workspaceAccess?: SandboxContext["workspaceAccess"];
   copyFile?: FsBridge["copyFile"];
   mkdirp?: FsBridge["mkdirp"];
+  readDirectory?: FsBridge["readDirectory"];
+  copySourceAdmission?: FsBridge["copySourceAdmission"];
   readFile?: FsBridge["readFile"];
   remove?: FsBridge["remove"];
   resolvePinnedMutationTarget?: FsBridge["resolvePinnedMutationTarget"];
   resolveReadPolicyPath?: FsBridge["resolveReadPolicyPath"];
   stat?: FsBridge["stat"];
+  statCopySource?: FsBridge["statCopySource"];
   writeFile?: FsBridge["writeFile"];
 }): SandboxContext {
   return {
     enabled: true,
     backendId: "docker",
     sessionKey: "agent:codex:test",
-    workspaceDir: "/host/workspace",
-    agentWorkspaceDir: "/host/workspace",
-    workspaceAccess: "rw",
+    workspaceDir: overrides.workspaceDir ?? "/host/workspace",
+    agentWorkspaceDir: overrides.agentWorkspaceDir ?? "/host/workspace",
+    workspaceAccess: overrides.workspaceAccess ?? "rw",
     runtimeId: "openclaw-test-runtime",
     runtimeLabel: "openclaw-test-runtime",
     containerName: "openclaw-test-runtime",
@@ -67,10 +75,13 @@ export function createSandboxContext(overrides: {
       readFile: overrides.readFile ?? (async () => Buffer.alloc(0)),
       writeFile: overrides.writeFile ?? (async () => undefined),
       mkdirp: overrides.mkdirp ?? (async () => undefined),
+      readDirectory: overrides.readDirectory,
+      copySourceAdmission: overrides.copySourceAdmission,
       remove: overrides.remove ?? (async () => undefined),
       rename: async () => undefined,
       resolvePinnedMutationTarget: overrides.resolvePinnedMutationTarget,
       resolveReadPolicyPath: overrides.resolveReadPolicyPath,
+      statCopySource: overrides.statCopySource,
       stat:
         overrides.stat ??
         (async ({ filePath }) => ({
@@ -83,9 +94,19 @@ export function createSandboxContext(overrides: {
 }
 
 export function createClient(options: { serverVersion?: string } = {}) {
+  const exitHandlers = new Set<() => void>();
   return {
     getServerVersion: vi.fn(() => options.serverVersion ?? CODEX_APP_SERVER_VERSION),
     request: vi.fn(async (_method: string, _params?: unknown) => ({})),
+    addTransportExitHandler: vi.fn((handler: () => void) => {
+      exitHandlers.add(handler);
+      return () => exitHandlers.delete(handler);
+    }),
+    close: () => {
+      for (const handler of exitHandlers) {
+        handler();
+      }
+    },
   };
 }
 
@@ -121,6 +142,28 @@ export async function openSocket(url: string): Promise<WebSocket> {
   const socket = new websocket.WebSocket(url);
   await once(socket, "open");
   return socket;
+}
+
+export async function openSandboxSocket(sandbox: SandboxContext, initialized = true) {
+  const { ensureCodexSandboxExecServerEnvironment } = await import("./sandbox-exec-server.js");
+  const client = createClient();
+  await ensureCodexSandboxExecServerEnvironment({ client: client as never, sandbox });
+  const socket = await openSocket(execServerUrlFromClient(client));
+  await rpc(socket, "initialize", { clientName: "test" });
+  if (initialized) {
+    socket.send(JSON.stringify({ method: "initialized" }));
+  }
+  return socket;
+}
+
+export function createSandboxChild(mockKill = true) {
+  return Object.assign(new ChildProcess(), {
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    pid: 42_424,
+    ...(mockKill ? { kill: vi.fn(() => true) } : {}),
+  });
 }
 
 export function collectNotifications(

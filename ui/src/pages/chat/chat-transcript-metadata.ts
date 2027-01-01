@@ -12,6 +12,12 @@ export type ChatHistoryState = {
   commands?: ChatMetadataResult["commands"];
 };
 
+export function sessionActivityAt(
+  row: Pick<GatewaySessionRow, "lastActivityAt" | "updatedAt">,
+): number {
+  return row.lastActivityAt ?? row.updatedAt ?? 0;
+}
+
 export const CHAT_TRANSCRIPT_METADATA_KEYS = [
   "key",
   "kind",
@@ -25,6 +31,14 @@ export const CHAT_TRANSCRIPT_METADATA_KEYS = [
   "lastRunId",
   "status",
   "runtimeMs",
+  "abortedLastRun",
+  "contextTokens",
+  "sessionId",
+  "forkSource",
+  "archived",
+  "archivedAt",
+  "archivedBy",
+  "archiveReason",
 ] as const;
 export type ChatTranscriptMetadata = Pick<
   GatewaySessionRow,

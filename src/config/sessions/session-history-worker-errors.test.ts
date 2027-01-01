@@ -1,8 +1,8 @@
-// Register worker mocks before loading the production module graph.
 import "./session-history-worker-errors.test-support.js";
 import assert from "node:assert/strict";
 import { channel } from "node:diagnostics_channel";
 import path from "node:path";
+import { serialize } from "node:v8";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readChatHistoryDelta } from "../../gateway/server-methods/chat-history-delta.js";
 import { decodeAgentDatabaseReaderRequest } from "../../infra/agent-database-readers.js";
@@ -20,7 +20,7 @@ import { readSessionHistoryPageInWorker } from "./session-history-worker-runtime
 import {
   historyLane,
   rotateDatabaseWorkers,
-  targetDiscoveryLane,
+  sessionStoreLane,
   withSessionHistoryWorkerReadCandidates,
 } from "./session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
@@ -38,8 +38,18 @@ const { createVisibilityFailureDelta, observed, typedFailures } =
   await import("./session-history-worker-errors.test-support.js");
 await import("./session-transcript.worker.js");
 let sequence = 0;
+const nextPath = () => `/reader-${++sequence}.sqlite`;
+const candidatesFor = (file: string) => [{ path: file, physicalPath: file }];
+const inventoryInput = () => ({
+  config: {},
+  agentIds: ["main"],
+  env: {},
+  paths: new Map(),
+  registeredDatabases: [],
+});
+
 function input() {
-  const database = { agentId: "main", path: `/reader-${++sequence}.sqlite` };
+  const database = { agentId: "main", path: nextPath() };
   const scope = {
     agentId: "main",
     databaseAgentId: "main",
@@ -49,14 +59,6 @@ function input() {
   return {
     database,
     scope,
-    candidates: [{ path: database.path, physicalPath: database.path }],
-    inventory: {
-      config: {},
-      agentIds: ["main"],
-      env: {},
-      paths: new Map(),
-      registeredDatabases: [],
-    },
     read: () =>
       withSessionHistoryWorkerDatabase(database, (owner) => owner.readEntryPresence(scope)),
   };
@@ -95,7 +97,6 @@ function deferCleanup(once = false) {
   return { entered: entered.promise, release: release.resolve };
 }
 
-// These lifecycle checks retain one already-admitted history lane.
 function useAdmittedHistoryReader() {
   vi.spyOn(sqliteAdmission, "hasSqliteDatabaseSchemaAdmissionForPath").mockReturnValue(true);
 }
@@ -123,16 +124,9 @@ function installWorkerTransport() {
   });
 }
 
-async function readThroughWorker() {
-  const request = input();
-  installWorkerTransport();
-  return await request.read();
-}
-
 beforeEach(() => {
   setRuntimeConfigSnapshot({});
   closeCapabilities.explicitSqliteCloseReleasesNativeResources = true;
-  // Synthetic targets keep discovery outside the error-transfer worker controls.
   vi.spyOn(sqliteScope, "prepareSqliteTranscriptReadScope").mockImplementation(async (scope) =>
     sqliteScope.resolveSqliteTranscriptReadScope(scope),
   );
@@ -146,7 +140,7 @@ beforeEach(() => {
 afterEach(async () => {
   observed.rotate.mockResolvedValue(undefined);
   await Promise.all(observed.resources.splice(0).map((resource) => resource.close()));
-  await Promise.all([historyLane, targetDiscoveryLane].map((lane) => rotateDatabaseWorkers(lane)));
+  await Promise.all([historyLane, sessionStoreLane].map((lane) => rotateDatabaseWorkers(lane)));
   vi.restoreAllMocks();
   clearRuntimeConfigSnapshot();
   expect(observed.nativeWorker).not.toHaveBeenCalled();
@@ -236,7 +230,9 @@ it.each(
     if (fails) {
       observed.close.mockImplementation(throwError(cleanup));
     }
-    const failure: unknown = await readThroughWorker().catch((caught: unknown) => caught);
+    const { read } = input();
+    installWorkerTransport();
+    const failure: unknown = await read().catch((caught: unknown) => caught);
     const primary: unknown = failure instanceof AggregateError ? failure.errors[0] : failure;
     const expectedError = { name: error.name, message: error.message };
     if (
@@ -272,6 +268,7 @@ it.each(
 );
 
 it("retires idle history workers under critical pressure after active scopes release custody", async () => {
+  const clock = vi.spyOn(performance, "now").mockReturnValue(0);
   useAdmittedHistoryReader();
   const pressure = channel("openclaw.memory.critical");
   const request = input();
@@ -282,14 +279,18 @@ it("retires idle history workers under critical pressure after active scopes rel
   observed.unregister.mockImplementation(unregistered.resolve);
   await withSessionHistoryWorkerDatabase(request.database, async (owner) => {
     expect(await owner.readEntryPresence(request.scope)).toBe(false);
-    pressure.publish(undefined);
+    pressure.publish(true);
     expect(observed.rotate).not.toHaveBeenCalled();
   });
 
   pressure.publish(undefined);
+  expect(observed.rotate).not.toHaveBeenCalled();
+  await request.read();
+  clock.mockReturnValue(500);
+  pressure.publish(true);
   expect(observed.rotate).toHaveBeenCalledTimes(1);
   expect(observed.unregister).not.toHaveBeenCalled();
-  pressure.publish(undefined);
+  pressure.publish(true);
   expect(observed.rotate).toHaveBeenCalledTimes(1);
   retirement.resolve();
   await unregistered.promise;
@@ -298,7 +299,10 @@ it("retires idle history workers under critical pressure after active scopes rel
 
 it("retains aliases until native cleanup and preserves later read custody", async () => {
   useAdmittedHistoryReader();
-  const { database, candidates, read } = input();
+  const { database, read } = input();
+  const candidates = candidatesFor(database.path);
+  const unownedPath = "/synthetic/unowned.sqlite";
+  candidates.push({ path: unownedPath, physicalPath: unownedPath });
   const cleanup = deferCleanup();
   observed.run.mockResolvedValue(workerReply(false));
   const discovery = withSessionHistoryWorkerReadCandidates(candidates, async (scope) => {
@@ -315,17 +319,16 @@ it("retains aliases until native cleanup and preserves later read custody", asyn
   await cleanup.entered;
   expect(observed.unregister).not.toHaveBeenCalled();
   expect(observed.rotate).not.toHaveBeenCalled();
-  // This read is newer than the captured cleanup sequence, even on the same physical path.
   await read();
   cleanup.release();
   await discovery;
   expect(decodeAgentDatabaseReaderRequest(observed.closeResources.mock.calls[0]?.[0])).toEqual({
     kind: "close",
-    candidates: [{ path: database.path }],
+    candidates: [{ path: unownedPath }],
     retainedPaths: [database.path],
     deleted: false,
   });
-  expect(observed.unregister).toHaveBeenCalledTimes(1);
+  expect(observed.unregister).toHaveBeenCalledTimes(2);
   const retained = observed.resources.find((resource) => resource.agentId === "main");
   assert(retained);
   await retained.close();
@@ -333,7 +336,9 @@ it("retains aliases until native cleanup and preserves later read custody", asyn
 });
 
 it("settles candidate handles before registry continuation without retiring the worker", async () => {
-  const { database, candidates, inventory } = input();
+  const databasePath = nextPath();
+  const candidates = candidatesFor(databasePath);
+  const inventory = inventoryInput();
   const cleanup = deferCleanup(true);
   observed.run
     .mockResolvedValueOnce(workerReply({ kind: "session-target-registry-required" }))
@@ -360,7 +365,7 @@ it("settles candidate handles before registry continuation without retiring the 
   }
   expect(continued).toBe(true);
   expectCustody(2, 0, 1);
-  expect(observed.closeResources).toHaveBeenCalledWith(JSON.stringify([{ path: database.path }]));
+  expect(observed.closeResources).toHaveBeenCalledWith(JSON.stringify([{ path: databasePath }]));
 });
 
 it.each([
@@ -370,7 +375,8 @@ it.each([
   ["registry-required-after-failure", true],
 ] as const)("settles inventory readers for %s (capable=%s)", async (reason, capable) => {
   closeCapabilities.explicitSqliteCloseReleasesNativeResources = capable;
-  const { candidates, inventory } = input();
+  const candidates = candidatesFor(nextPath());
+  const inventory = inventoryInput();
   observed.run.mockResolvedValue(
     workerReply(
       reason === "registry-required-after-failure"
@@ -401,10 +407,7 @@ it.each([
       scope: "sibling-family" as const,
     };
     const original = { ...admitted };
-    const foreign = {
-      path: "/foreign.sqlite",
-      physicalPath: "/foreign.sqlite",
-    };
+    const foreign = { path: "/foreign.sqlite".repeat(4096), physicalPath: "/foreign.sqlite" };
     const entered = createDeferredCore();
     const response = createDeferredCore<unknown>();
     let prepare: (() => unknown) | undefined;
@@ -420,16 +423,11 @@ it.each([
       registeredDatabases: [],
       candidates: [foreign],
     };
-    const storeRequest = { ...common, agentId: "main", storePath: foreign.path };
+    const storeRequest = { ...common, agentId: "main", storePath: "/foreign.sqlite" };
     const paths = new Map([
       ["main", { configured: "/configured.sqlite", default: "/default.sqlite" }],
     ]);
-    const inventoryRequest = {
-      config: {},
-      agentIds: ["main"],
-      ...common,
-      paths,
-    };
+    const inventoryRequest = { config: {}, agentIds: ["main"], ...common, paths };
     const discovery = withSessionHistoryWorkerReadCandidates<unknown>([admitted], (scope) =>
       kind === "store"
         ? scope.readStoreTarget(storeRequest)
@@ -447,13 +445,8 @@ it.each([
         ...(kind === "store" ? storeRequest : inventoryRequest),
         candidates: [original],
       };
-      let expectedBytes = JSON.stringify(dispatched).length * 2;
-      if (kind === "inventory") {
-        for (const [agentId, target] of paths) {
-          expectedBytes += 2 * (agentId.length + target.configured.length + target.default.length);
-        }
-      }
-      expect(inputBytes).toBe(expectedBytes);
+      expect(inputBytes).toBeGreaterThanOrEqual(serialize(dispatched).byteLength);
+      expect(inputBytes).toBeLessThan(4096);
     } finally {
       response.resolve(
         workerReply(

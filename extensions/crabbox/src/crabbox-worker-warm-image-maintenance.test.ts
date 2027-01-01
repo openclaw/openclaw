@@ -11,11 +11,12 @@ import {
   expectText,
 } from "./crabbox-warm-scenarios.test-support.js";
 import { destroyAndWait, commandResult } from "./crabbox-worker-provider.test-support.js";
-import { managedBinary, PROFILE } from "./crabbox-worker-warm-image.test-support.js";
+import type { WarmImageOperation } from "./crabbox-worker-warm-image-records.js";
+import { jsonResult, managedBinary, PROFILE } from "./crabbox-worker-warm-image.test-support.js";
 
 const RETENTION_MS = 14 * 24 * 60 * 60 * 1_000;
 const REFRESH_MS = 24 * 60 * 60 * 1_000;
-const retirement = { type: "retire", checkpointId: "chk_expired" };
+const retirement = { type: "retire", checkpointId: "chk_expired" } satisfies WarmImageOperation;
 const deletion = ["checkpoint", "delete", "chk_expired"];
 const deletionArgs = (...binaries: string[]) => binaries.map((binary) => [binary].concat(deletion));
 const absence = () => commandResult({ stdout: "checkpoint absent id=chk_expired\n" });
@@ -159,6 +160,7 @@ it.each(["creating", "uncertain"] as const)(
     const capturing = expiredImage("chk_capturing");
     capturing.operation = captureOperation("capture-owner", {
       phase,
+      leaseId: "cbx_capture_source",
       startedAtMs: Date.now() - 1_200_000,
     });
     for (const [key, record] of Object.entries({ recent, pinned, capturing })) {
@@ -185,7 +187,7 @@ it.each(["creating", "uncertain"] as const)(
     } else {
       expectText(
         s.warn.mock.calls[0]?.[0],
-        ["may still be"],
+        ["may still be", "no allocation for its source lease"],
         ["--recover", "Stop the owning Gateway", "failed"],
       );
     }
@@ -263,7 +265,6 @@ it.each(["dispose", "authority", "operator delete"] as const)(
     let stopped = false;
     try {
       const signal = await started.promise;
-      // Allocation has its own queue and must not wait on the pending deletion.
       await expect(s.provision("during-maintenance")).resolves.toMatchObject({
         node: { deviceId: "device-1" },
       });
@@ -330,6 +331,282 @@ it("deletes across catalogs in executable order", async () => {
   expect(s.warn).not.toHaveBeenCalled();
 });
 
+it.each([false, true])(
+  "retries retained retirement before slow capture reconciliation (fails=%s)",
+  async (fails) => {
+    let monotonicMs = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => monotonicMs);
+    const cause = "SnapshotInUse: fixture snapshot is pending";
+    const s = scenario(({ argv }) => {
+      if (argv[1] === "inspect") {
+        monotonicMs += 60_000;
+        return commandResult({ code: 7, stderr: "fixture inspection timed out" });
+      }
+      if (argv[2] === "delete" && fails) {
+        return commandResult({ code: 7, stderr: cause });
+      }
+      return undefined;
+    });
+    s.store.register(
+      "a-slow-capture",
+      warmRecord({
+        operation: captureOperation("slow", {
+          phase: "uncertain",
+          leaseId: "cbx_slow",
+          provider: "aws",
+        }),
+      }),
+    );
+    const retained = warmRecord({
+      image: warmImage("chk_current", { lastDemandAtMs: Date.now() }),
+      previous: warmImage("chk_previous", {
+        lastDemandAtMs: Date.now(),
+        pinned: { atMs: Date.now() },
+      }),
+      allocations: {
+        cbx_active: warmAllocation({ kind: "checkpoint", checkpointId: "chk_current" }),
+      },
+    });
+    s.store.register("z-retiring", { ...retained, operation: retirement });
+
+    for (let pass = 0; pass < 2; pass++) {
+      await s.provider.maintain!(context());
+      expect(s.store.lookup("z-retiring")).toEqual(
+        fails ? { ...retained, operation: retirement } : retained,
+      );
+    }
+
+    expect(s.checkpoints("delete").map((argv) => argv.slice(1))).toEqual(
+      fails ? [deletion, deletion] : [deletion],
+    );
+    const failures = s.warn.mock.calls.filter(([message]) => message.includes("retirement"));
+    expect(failures).toHaveLength(fails ? 2 : 0);
+    for (const [message] of failures) {
+      expect(message).toContain(cause);
+    }
+  },
+);
+
+it("deduplicates paused captures across resumed maintenance batches", async () => {
+  let monotonicMs = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => monotonicMs);
+  const s = scenario(({ argv }) => {
+    if (argv[1] === "inspect") {
+      monotonicMs += 60_000;
+      return commandResult({ code: 7, stderr: "fixture inspection timed out" });
+    }
+    return undefined;
+  });
+  for (const id of ["a", "b"]) {
+    s.store.register(
+      id,
+      warmRecord({
+        operation: captureOperation(`capture-${id}`, {
+          phase: "uncertain",
+          leaseId: `cbx_${id}`,
+          provider: "aws",
+        }),
+      }),
+    );
+  }
+  s.store.register(
+    "c",
+    warmRecord({ image: warmImage("chk_recent", { lastDemandAtMs: Date.now() }) }),
+  );
+
+  for (let pass = 0; pass < 6; pass++) {
+    await s.provider.maintain!(context());
+  }
+
+  expect(s.calls.filter(({ argv }) => argv[1] === "inspect")).toHaveLength(4);
+  expect(s.warn).toHaveBeenCalledTimes(2);
+  expect(s.warn.mock.calls[0]?.[0]).toContain("capture-a");
+  expect(s.warn.mock.calls[1]?.[0]).toContain("capture-a");
+  expect(s.warn.mock.calls[1]?.[0]).toContain("capture-b");
+});
+
+function slowRetirementScenario() {
+  let monotonicMs = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => monotonicMs);
+  let slow = true;
+  const s = scenario(({ argv }) => {
+    if (argv[3] === "chk_expired" && slow) {
+      monotonicMs += 60_000;
+      return commandResult({ code: 7, stderr: "fixture deletion timed out" });
+    }
+    return commandResult();
+  });
+  return {
+    ...s,
+    recover: () => {
+      slow = false;
+    },
+  };
+}
+
+it("finishes a timed-out maintenance sweep before retrying the slow retirement", async () => {
+  const s = slowRetirementScenario();
+  const blocked = warmRecord({ operation: retirement });
+  s.store.register("a-blocked", blocked);
+  s.store.register(
+    "b-following",
+    warmRecord({
+      operation: { type: "retire", checkpointId: "chk_following" },
+    }),
+  );
+  s.store.register("c-idle", expiredImage("chk_idle"));
+
+  await s.provider.maintain!(context());
+  expect(s.checkpoints("delete").map((argv) => argv[3])).toEqual(["chk_expired"]);
+  expect(s.store.lookup("a-blocked")).toEqual(blocked);
+
+  const pinned = warmRecord({ image: warmImage("chk_idle", { pinned: { atMs: Date.now() } }) });
+  s.store.register("c-idle", pinned);
+  await s.provider.maintain!(context());
+  expect(s.checkpoints("delete").map((argv) => argv[3])).toEqual(["chk_expired", "chk_following"]);
+  expect(s.store.lookup("a-blocked")).toEqual(blocked);
+  expect(s.store.lookup("b-following")).toBeUndefined();
+  expect(s.store.lookup("c-idle")).toEqual(pinned);
+
+  s.recover();
+  await s.provider.maintain!(context());
+  expect(s.checkpoints("delete").map((argv) => argv[3])).toEqual([
+    "chk_expired",
+    "chk_following",
+    "chk_expired",
+  ]);
+  expect(s.store.lookup("a-blocked")).toBeUndefined();
+  expect(s.store.lookup("c-idle")).toEqual(pinned);
+  expect(s.warn).toHaveBeenCalledOnce();
+});
+
+const deletionPending =
+  'coordinator DELETE /v1/checkpoints/chk_expired: http 409: {"error":"checkpoint_delete_in_progress"}';
+
+const deletionOverloaded =
+  'coordinator DELETE /v1/checkpoints/chk_expired: http 503: {"error":"coordinator_overloaded","retryable":true}';
+const inspectionOverloaded = deletionOverloaded.replace("DELETE", "GET");
+
+it.each([
+  ["timeout", "scheduled"],
+  ["delete overload", "scheduled"],
+  ["inspection overload", "manual"],
+  ["inspection overload", "replacement"],
+  ["timeout then overload", "scheduled"],
+  ["timeout", "manual"],
+  ["timeout", "replacement"],
+  ["in progress", "scheduled"],
+  ["in progress", "manual"],
+  ["in progress", "replacement"],
+  ["mixed", "scheduled"],
+])(
+  "paces repeated retirement failures (%s) without delaying %s recovery",
+  async (failure, recovery) => {
+    let clock = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    let blocked = true;
+    let attempts = 0;
+    const s = scenario(({ argv }) => {
+      if (blocked && argv[3] === "chk_expired") {
+        attempts++;
+        if (
+          failure === "delete overload" ||
+          (failure === "timeout then overload" && attempts === 2)
+        ) {
+          return commandResult({ code: 1, stderr: deletionOverloaded });
+        }
+        if (failure === "inspection overload") {
+          return commandResult({ code: 1, stderr: inspectionOverloaded });
+        }
+        if (failure === "in progress" || (failure === "mixed" && attempts === 2)) {
+          return commandResult({ code: 1, stderr: deletionPending });
+        }
+        clock += 60_000;
+        return commandResult({ termination: "timeout", code: null, killed: true });
+      }
+      return commandResult();
+    });
+    const record = warmRecord({ image: warmImage("chk_expired"), operation: retirement });
+    s.store.register("a-blocked", record);
+    const sweep = () => s.provider.maintain!(context());
+    await sweep();
+    await sweep();
+    s.store.register("b-idle", expiredImage("chk_idle"));
+    blocked = false;
+    clock += 5 * 60_000 - 1;
+    await sweep();
+    expect(s.checkpoints("delete").map((argv) => argv[3])).toEqual([
+      "chk_expired",
+      "chk_expired",
+      "chk_idle",
+    ]);
+    expect(s.warn).toHaveBeenCalledTimes(2);
+    expect(s.store.lookup("a-blocked")).toEqual(record);
+    expect(s.store.lookup("b-idle")).toBeUndefined();
+
+    if (recovery === "manual") {
+      await expect(s.provider.images.delete("chk_expired", [PROFILE])).resolves.toEqual({
+        status: "deleted",
+      });
+    } else {
+      if (recovery === "replacement") {
+        s.store.register("a-blocked", {
+          ...record,
+          image: warmImage("chk_expired", { createdAtMs: 2 }),
+        });
+      } else {
+        clock += 1;
+      }
+      await sweep();
+    }
+    expect(s.checkpoints("delete")).toHaveLength(4);
+    expect(s.store.lookup("a-blocked")).toBeUndefined();
+  },
+);
+
+it.each([
+  deletionPending.replace("chk_expired", "chk_other"),
+  deletionPending.replace("409", "503"),
+  deletionPending.replace("checkpoint_delete_in_progress", "checkpoint_busy"),
+  deletionPending.slice(0, -1),
+  deletionOverloaded.replace("503", "409"),
+  deletionOverloaded.replace("chk_expired", "chk_other"),
+  deletionOverloaded.replace("coordinator_overloaded", "coordinator_unavailable"),
+  deletionOverloaded.replace(',"retryable":true', ""),
+  deletionOverloaded.replace("true", "false"),
+  deletionOverloaded.replace("true", '"true"'),
+  inspectionOverloaded.replace("GET", "POST"),
+  inspectionOverloaded.replace("503", "409"),
+  inspectionOverloaded.replace("chk_expired", "chk_other"),
+  inspectionOverloaded.slice(0, -1),
+])("keeps retrying unrelated deletion errors (%s)", async (stderr) => {
+  const s = scenario(() => commandResult({ code: 1, stderr }));
+  s.store.register(
+    "expired",
+    warmRecord({ image: warmImage("chk_expired"), operation: retirement }),
+  );
+  for (let i = 0; i < 3; i++) {
+    await s.provider.maintain!(context());
+  }
+  expect(s.checkpoints("delete")).toHaveLength(3);
+  expect(s.store.lookup("expired")?.operation).toEqual(retirement);
+});
+
+it("continues with surviving profiles when the next deferred key disappears", async () => {
+  const s = slowRetirementScenario();
+  s.store.register("a-blocked", warmRecord({ operation: retirement }));
+  s.store.register("b-gone", expiredImage("chk_gone"));
+  s.store.register("c-idle", expiredImage("chk_idle"));
+  await s.provider.maintain!(context());
+
+  s.store.delete("b-gone");
+  await s.provider.maintain!(context());
+
+  expect(s.checkpoints("delete").map((argv) => argv[3])).toEqual(["chk_expired", "chk_idle"]);
+  expect(s.store.lookup("a-blocked")?.operation).toEqual(retirement);
+  expect(s.store.lookup("c-idle")).toBeUndefined();
+});
+
 it.each(["exit", "command"])("retains deletion on first-catalog %s errors", async (failure) => {
   let fails = true;
   const s = scenario(() => {
@@ -348,14 +625,14 @@ it.each(["exit", "command"])("retains deletion on first-catalog %s errors", asyn
 
   expect(s.store.lookup("expired")?.operation).toEqual(retirement);
   expect(s.calls.map(({ argv }) => argv)).toEqual(deletionArgs("/opt/a/crabbox", "/opt/a/crabbox"));
-  expect(s.warn).toHaveBeenCalledOnce();
+  expect(s.warn).toHaveBeenCalledTimes(2);
   expect(s.warn).toHaveBeenCalledWith(expect.stringContaining("deletion obligation retained"));
   fails = false;
   s.calls.length = 0;
   await s.provider.maintain!(context());
   expect(s.store.lookup("expired")).toBeUndefined();
   expect(s.calls.map(({ argv }) => argv.slice(1))).toEqual([deletion]);
-  expect(s.warn).toHaveBeenCalledOnce();
+  expect(s.warn).toHaveBeenCalledTimes(2);
 });
 
 it.each([
@@ -416,4 +693,98 @@ it("matches absence receipts to the exact checkpoint", async () => {
   expect(s.calls.map(({ argv }) => argv)).toEqual(deletionArgs("/opt/a/crabbox"));
   expect(s.store.lookup("expired")).toBeUndefined();
   expect(s.warn).not.toHaveBeenCalled();
+});
+
+it.each(["expired", "stopped", "running", "unclaimed", "inspection failure"])(
+  "reconciles a retirement allocation on a %s lease",
+  async (state) => {
+    const leaseId = "cbx_retirement_holder";
+    const gone = state === "expired" || state === "stopped";
+    const s = scenario(({ argv }) => {
+      if (argv[1] !== "inspect") {
+        return undefined;
+      }
+      expect(argv).toContain(leaseId);
+      return state === "unclaimed"
+        ? commandResult({ code: 4, stderr: `${leaseId} is not claimed by Crabbox` })
+        : state === "inspection failure"
+          ? commandResult({ code: 7, stderr: "fixture inspection failed" })
+          : jsonResult({ id: leaseId, state });
+    });
+    const retained = warmRecord({
+      backend: "aws",
+      image: warmImage("chk_current", { lastDemandAtMs: Date.now() }),
+      previous: warmImage("chk_previous", { pinned: { atMs: 1 } }),
+    });
+    const record = {
+      ...retained,
+      operation: retirement,
+      allocations: {
+        [leaseId]: warmAllocation(
+          state === "stopped"
+            ? { kind: "cold" }
+            : { kind: "checkpoint", checkpointId: "chk_expired" },
+          { phase: "enrolled", imageGeneration: { checkpointId: "chk_expired", createdAtMs: 1 } },
+        ),
+      },
+    };
+    s.store.register("retiring", record);
+
+    await s.provider.maintain!(context());
+    await s.provider.maintain!(context());
+
+    expect(s.store.lookup("retiring")).toEqual(gone ? retained : record);
+    expect(s.checkpoints("delete").map((argv) => argv.slice(1))).toEqual(gone ? [deletion] : []);
+    const heldWarnings = s.warn.mock.calls.filter(([message]) =>
+      message.includes("retirement held"),
+    );
+    expect(heldWarnings).toHaveLength(gone ? 0 : 1);
+    if (!gone) {
+      expect(heldWarnings[0]?.[0]).toContain(leaseId);
+    }
+  },
+);
+
+it("keeps a dispatch allocation while its fixed lease has not been created", async () => {
+  const entered = createDeferred<string>();
+  const resume = createDeferred<void>();
+  let holdFork = false;
+  const s = scenario(async ({ argv }) => {
+    if (holdFork && argv[1] === "checkpoint" && argv[2] === "fork") {
+      entered.resolve(argv[argv.indexOf("--lease-id") + 1]!);
+      await resume.promise;
+    }
+    if (holdFork && argv[1] === "inspect") {
+      return commandResult({
+        code: 4,
+        stderr: `aws instance not found: ${argv[argv.indexOf("--id") + 1]}`,
+      });
+    }
+    return undefined;
+  });
+  await s.capture();
+  holdFork = true;
+  const provisioning = s.provision("dispatch-before-lease");
+  try {
+    const leaseId = await entered.promise;
+    const entry = s.entry();
+    const checkpointId = entry.value.image!.checkpointId;
+    const record = {
+      ...entry.value,
+      image: warmImage("chk_replacement", { lastDemandAtMs: Date.now() }),
+      operation: { type: "retire" as const, checkpointId },
+    };
+    s.store.register(entry.key, record);
+    s.calls.length = 0;
+
+    await s.provider.maintain!(context());
+
+    expect(s.store.lookup(entry.key)).toEqual(record);
+    expect(s.calls).toEqual([]);
+    expect(s.warn).toHaveBeenCalledWith(expect.stringContaining(leaseId));
+  } finally {
+    holdFork = false;
+    resume.resolve();
+    await provisioning;
+  }
 });

@@ -1,24 +1,20 @@
-/**
- * Auth-profile forwarding shared by normal and narrow CLI-backed agent runs.
- */
 import type { CliSessionBinding } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import { hasUsableOAuthCredential } from "./auth-profiles/credential-state.js";
 import { resolveAuthProfileOrderWithMetadata } from "./auth-profiles/order.js";
-import { loadAuthProfileStoreForRuntimeAsync } from "./auth-profiles/store-runtime.js";
-import type { AuthProfileCredential } from "./auth-profiles/types.js";
+import type { loadAuthProfileStoreForRuntimeAsync } from "./auth-profiles/store-runtime.js";
+import type { AuthProfileCredential, AuthProfileStore } from "./auth-profiles/types.js";
+import { isProfileInCooldown } from "./auth-profiles/usage-state.js";
 import { resolveCliBackendConfig, resolveCliRuntimeCanonicalProvider } from "./cli-backends.js";
 import { resolveBundledCliBackendAuthPolicy } from "./cli-runner/cli-backend-auth-policy.js";
+import type { SavedSubscription } from "./provider-model-route-auth.js";
 
 const GOOGLE_GEMINI_CLI_PROVIDER_ID = "google-gemini-cli";
 const GOOGLE_PROVIDER_ID = "google";
 const CLAUDE_CLI_PROVIDER_ID = "claude-cli";
 
-type CliExecutionAuthProfileSelection = {
-  authProfileId?: string;
-  authProfileIdSource?: "auto" | "user";
-};
-
-class CliExecutionAuthProfileError extends Error {
+export class CliExecutionAuthProfileError extends Error {
   override name = "CliExecutionAuthProfileError";
 }
 
@@ -33,36 +29,31 @@ export function cliBackendAcceptsAuthProfileForwarding(params: {
   return backend?.id === GOOGLE_GEMINI_CLI_PROVIDER_ID || backend?.id === CLAUDE_CLI_PROVIDER_ID;
 }
 
-/**
- * Preserve the session account unless the user selects another or it was removed.
- * A user-locked profile must fail closed rather than run as another user.
- */
-export async function resolveCliExecutionAuthProfileId(params: {
+export function selectCliExecutionAuthProfile(params: {
   cliExecutionProvider: string;
   authProfileProvider: string;
   config: OpenClawConfig;
-  agentDir: string;
-  selected?: CliExecutionAuthProfileSelection;
+  store: AuthProfileStore;
+  selected?: {
+    authProfileId?: string;
+    authProfileIdSource?: "auto" | "user";
+  };
+  savedSubscription?: SavedSubscription;
+  modelId?: string;
   sessionBinding?: CliSessionBinding;
-  loadAuthProfileStoreForRuntimeAsync?: typeof loadAuthProfileStoreForRuntimeAsync;
-}): Promise<string | undefined> {
-  const loadStore =
-    params.loadAuthProfileStoreForRuntimeAsync ?? loadAuthProfileStoreForRuntimeAsync;
+  readinessMode?: "execution" | "read-only";
+  metadataSnapshot?: PluginMetadataSnapshot;
+}):
+  | { kind: "stored"; profileId: string; provider: string; pendingSubscriptionId?: string }
+  | { kind: "native"; profileId: string }
+  | undefined {
+  const { store } = params;
   const selectedAuthProfileId = params.selected?.authProfileId?.trim();
   const hasExplicitSelection =
     selectedAuthProfileId && params.selected?.authProfileIdSource !== "auto";
   const sessionAuthProfileId = params.sessionBinding?.authProfileId?.trim();
-  const store = await loadStore(params.agentDir, {
-    readOnly: true,
-    allowKeychainPrompt: false,
-    externalCliProviderIds: [params.cliExecutionProvider],
-    profileId: hasExplicitSelection
-      ? selectedAuthProfileId
-      : (sessionAuthProfileId ?? selectedAuthProfileId),
-  });
-  const nativeAuthProfileIds = resolveBundledCliBackendAuthPolicy(
-    params.cliExecutionProvider,
-  )?.nativeAuthProfileIds;
+  const policy = resolveBundledCliBackendAuthPolicy(params.cliExecutionProvider);
+  const nativeAuthProfileIds = policy?.nativeAuthProfileIds;
   if (!hasExplicitSelection && params.sessionBinding && !sessionAuthProfileId) {
     return undefined;
   }
@@ -75,12 +66,13 @@ export async function resolveCliExecutionAuthProfileId(params: {
       : undefined;
   const nativeProfileId = retainedProfileId ?? selectedAuthProfileId;
   if (nativeProfileId && nativeAuthProfileIds?.includes(nativeProfileId)) {
-    return undefined;
+    return { kind: "native", profileId: nativeProfileId };
   }
   const canonicalProvider = resolveCliRuntimeCanonicalProvider({
     runtime: params.cliExecutionProvider,
     config: params.config,
     includeSetupRegistry: true,
+    metadataSnapshot: params.metadataSnapshot,
   });
   const acceptsCredential = (credential: AuthProfileCredential, explicitSelection: boolean) =>
     credential.provider === params.cliExecutionProvider ||
@@ -97,7 +89,7 @@ export async function resolveCliExecutionAuthProfileId(params: {
       );
     }
     if (acceptsCredential(credential, true)) {
-      return retainedProfileId;
+      return { kind: "stored", profileId: retainedProfileId, provider: credential.provider };
     }
     throw new CliExecutionAuthProfileError(
       `CLI backend "${params.cliExecutionProvider}" cannot use auth profile "${retainedProfileId}" owned by "${credential.provider}".`,
@@ -113,22 +105,99 @@ export async function resolveCliExecutionAuthProfileId(params: {
   ) {
     providers.push(canonicalProvider);
   }
+  const saved = params.savedSubscription;
+  let key: { kind: "stored"; profileId: string; provider: string } | undefined;
   for (const provider of providers) {
     const order = resolveAuthProfileOrderWithMetadata({
       cfg: params.config,
       store,
       provider,
       preferredProfile: selectedAuthProfileId,
+      readinessMode: params.readinessMode,
+      authAliasLookupParams: { metadataSnapshot: params.metadataSnapshot },
     });
-    const profileId = order.profileIds.find((id) => {
-      const credential = store.profiles[id];
-      return (
-        credential && acceptsCredential(credential, false) && !nativeAuthProfileIds?.includes(id)
-      );
-    });
-    if (profileId || order.hasExplicitOrder) {
+    for (const profileId of order.profileIds) {
+      const credential = store.profiles[profileId];
+      if (
+        credential &&
+        acceptsCredential(credential, false) &&
+        !nativeAuthProfileIds?.includes(profileId)
+      ) {
+        const candidate = { kind: "stored" as const, profileId, provider: credential.provider };
+        if (!key && (saved?.authRequirement !== "subscription" || credential.type !== "api_key")) {
+          return candidate;
+        }
+        if (
+          profileId === saved?.profileId &&
+          credential.type !== "api_key" &&
+          !isProfileInCooldown(store, profileId, undefined, params.modelId)
+        ) {
+          if (
+            key &&
+            (credential.type === "token" ||
+              (policy?.oauthRefreshOwner === "core" && !hasUsableOAuthCredential(credential)))
+          ) {
+            return { ...key, pendingSubscriptionId: profileId };
+          }
+          return candidate;
+        }
+        key ??= candidate;
+      }
+    }
+    if (order.hasExplicitOrder) {
+      break;
+    }
+  }
+  return key;
+}
+
+export async function readCliExecutionAuthSelection(
+  params: Omit<Parameters<typeof selectCliExecutionAuthProfile>[0], "store"> & {
+    agentDir: string;
+    loadAuthProfileStoreForRuntimeAsync?: typeof loadAuthProfileStoreForRuntimeAsync;
+  },
+) {
+  const loadStore =
+    params.loadAuthProfileStoreForRuntimeAsync ??
+    (await import("./auth-profiles/store-runtime.js")).loadAuthProfileStoreForRuntimeAsync;
+  const selected = params.selected?.authProfileId?.trim();
+  const store = await loadStore(params.agentDir, {
+    readOnly: true,
+    allowKeychainPrompt: false,
+    externalCliProviderIds: [params.cliExecutionProvider],
+    profileId:
+      selected && params.selected?.authProfileIdSource !== "auto"
+        ? selected
+        : (params.sessionBinding?.authProfileId?.trim() ?? selected),
+  });
+  return { selection: selectCliExecutionAuthProfile({ ...params, store }), store };
+}
+
+export async function resolveCliExecutionAuthProfileId(
+  params: Parameters<typeof readCliExecutionAuthSelection>[0] & {
+    signal?: AbortSignal;
+    assertRefreshAdmission?: () => void;
+  },
+): Promise<string | undefined> {
+  const { selection, store } = await readCliExecutionAuthSelection(params);
+  if (selection?.kind !== "stored") {
+    return undefined;
+  }
+  const profileId = selection.pendingSubscriptionId;
+  if (profileId) {
+    const { canUseSavedSubscription } = await import("./auth-profiles/oauth.js");
+    if (
+      await canUseSavedSubscription({
+        cfg: params.config,
+        agentDir: params.agentDir,
+        store,
+        profileId,
+        signal: params.signal,
+        assertRefreshAdmission: params.assertRefreshAdmission,
+      })
+    ) {
       return profileId;
     }
   }
-  return undefined;
+  return selection.profileId;
 }

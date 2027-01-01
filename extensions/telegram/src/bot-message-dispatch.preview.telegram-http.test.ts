@@ -1,15 +1,18 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { projectAgentToolActivity } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { PluginHookReplyPayloadSendingEvent } from "openclaw/plugin-sdk/core";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import {
-  addTestHook,
-  createEmptyPluginRegistry,
-  initializeGlobalHookRunner,
-} from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import { setReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload-testing";
 import { describe, expect, it, vi } from "vitest";
-import { createTelegramDispatchHttpFixture } from "./bot-message-dispatch.telegram-http.test-support.js";
+import {
+  createTelegramDispatchHttpFixture,
+  installTelegramDispatchHook as installHook,
+} from "./bot-message-dispatch.telegram-http.test-support.js";
+import { buildTypingThreadParams } from "./bot/helpers.js";
+import { liveTelegramStopButtons } from "./native-command-callback-data.js";
+import { createTelegramSendChatActionHandler } from "./sendchataction-401-backoff.js";
 
 describe("Telegram preview, presentation, and progress delivery through HTTP", () => {
   const http = createTelegramDispatchHttpFixture();
@@ -22,16 +25,8 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     dispatchProgressTurn,
     waitForBotApiCall,
   } = http;
-  const texts = () => [...visibleMessages.values()];
-  const sends = () => acceptedCalls.filter((call) => call.method === "sendMessage");
+  const sends = () => http.acceptedFor("sendMessage");
   const sentTexts = () => sends().map((call) => call.fields.text);
-  const waitForMethod = (method: string) => waitForBotApiCall((call) => call.method === method);
-  const waitForText = (text: string, method?: string) =>
-    waitForBotApiCall((call) => (!method || call.method === method) && call.fields.text === text);
-  const waitForContaining = (text: string, method?: string) =>
-    waitForBotApiCall(
-      (call) => (!method || call.method === method) && String(call.fields.text).includes(text),
-    );
 
   type Scenario = NonNullable<Parameters<typeof dispatchProgressTurn>[1]>;
   type Events = Parameters<typeof dispatchProgressTurn>[0];
@@ -51,11 +46,6 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
   }
   function produce(producer: NonNullable<Scenario["producer"]>, scenario: Partial<Scenario> = {}) {
     return runTurn(async () => undefined, { ...scenario, producer });
-  }
-  function installHook(hook: Omit<Parameters<typeof addTestHook>[0], "registry" | "pluginId">) {
-    const registry = createEmptyPluginRegistry();
-    addTestHook({ registry, pluginId: "http-policy", ...hook });
-    initializeGlobalHookRunner(registry);
   }
   async function accepts(options: Options, text: string, channelData: ReplyPayload["channelData"]) {
     expect(await options?.onToolResult?.({ text, channelData })).toBe(true);
@@ -77,10 +67,27 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
   ) {
     return emitToolStart(options, { name, toolCallId, phase, ...(args ? { args } : {}) });
   }
+  function groupContext(id: number, title: string) {
+    const context = http.createContext();
+    const chat = { id, type: "supergroup" as const, title };
+    context.chatId = id;
+    context.isGroup = true;
+    context.msg.chat = context.primaryCtx.message.chat = chat;
+    context.route.sessionKey = `agent:default:telegram:group:${id}`;
+    Object.assign(context.ctxPayload, {
+      ChatType: "group",
+      From: `telegram:group:${id}`,
+      To: `telegram:${id}`,
+      SessionKey: context.route.sessionKey,
+      WasMentioned: true,
+    });
+    return context;
+  }
 
   it.each([
     ["partial", ""],
     ["block", ""],
+    ["progress", ""],
     ["partial", "[bot] "],
     ["block", "[bot] "],
   ] as const)(
@@ -98,19 +105,18 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
           dispatcher.sendBlockReply({ text: chunk, textMode: "delta" });
           await dispatcher.waitForIdle();
           dispatcher.sendBlockReply({ text: first, textMode: "delta" });
-          await dispatcher.waitForIdle();
-          expect([...visibleMessages.values()]).toEqual([
-            (prefix + first + chunk + first).trimEnd(),
-          ]);
+          const streamed = mode === "progress" ? [] : [(prefix + first + chunk + first).trimEnd()];
+          expect((await dispatcher.waitForIdle())?.anyVisibleDelivered).toBe(streamed.length > 0);
+          expect(http.texts()).toEqual(streamed);
           dispatcher.sendFinalReply({ text: finalText });
           dispatcher.sendFinalReply({ text: "Separate status." });
           return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
         },
       });
-      expect([...visibleMessages.values()]).toEqual([
-        prefix + finalText,
-        prefix + "Separate status.",
-      ]);
+      expect(http.texts()).toEqual([prefix + finalText, prefix + "Separate status."]);
+      for (const send of sends()) {
+        expect(send.fields).not.toHaveProperty("disable_notification");
+      }
     },
   );
 
@@ -124,8 +130,142 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
       dispatcher.sendFinalReply({ text: "Session ids resolved.", isStatusNotice: true });
       return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
     });
-    expect(texts()).toEqual([first + second, "Session ids resolved."]);
+    expect(http.texts()).toEqual([first + second, "Session ids resolved."]);
   });
+
+  it("accepts newer reply text while a visible draft edit is in flight", async () => {
+    const first = "This answer has enough text to show an initial preview.";
+    const second = `${first} Another sentence arrives.`;
+    const final = `${second} The answer is complete.`;
+    const editArrived = createDeferred<void>();
+    const releaseEdit = createDeferred<void>();
+    let previewId: number | undefined;
+    await runTurn(
+      async (options) => {
+        const onPartialReply = options?.onPartialReply;
+        if (!onPartialReply) {
+          throw new Error("Expected a partial reply callback");
+        }
+        await onPartialReply({ text: first });
+        await http.waitForMethod("sendMessage");
+        [previewId] = visibleMessages.keys();
+        expect(visibleMarkup.get(previewId!)).toMatchObject({
+          inline_keyboard: [[{ callback_data: "tgstop" }]],
+        });
+        http.holdNextCall = {
+          predicate: (call) => call.method === "editMessageText",
+          arrived: editArrived,
+          release: releaseEdit,
+        };
+        const part = Promise.resolve(onPartialReply({ text: second }));
+        let latestSettled = false;
+        let latest: Promise<unknown> | undefined;
+        try {
+          await editArrived.promise;
+          latest = Promise.resolve(onPartialReply({ text: final })).then(() => {
+            latestSettled = true;
+          });
+          await vi.waitFor(() => expect(latestSettled).toBe(true));
+        } finally {
+          releaseEdit.resolve();
+          await Promise.allSettled([part, latest]);
+        }
+      },
+      { finalReply: { text: final } },
+    );
+    expect(sends()).toHaveLength(1);
+    expect(http.texts()).toEqual([final]);
+    expect([...visibleMessages.keys()]).toEqual([previewId]);
+    expect(JSON.stringify(visibleMarkup.get(previewId!) ?? null)).not.toContain('"tgstop"');
+  });
+
+  it("ends Stop on a moved message when the run fails before replacing it", async () => {
+    let movedMessageId = 0;
+    await dispatchProgressTurn(
+      async (options) => {
+        await options?.onPartialReply?.({ text: "Looking for hotels in Goa with a sea view" });
+        await http.waitForText("Looking for hotels in Goa with a sea view", "sendMessage");
+        await vi.waitFor(() => expect(liveTelegramStopButtons.size).toBe(1));
+        movedMessageId = [...visibleMessages.keys()][0]!;
+        await emitToolStart(options, { toolCallId: "search", name: "exec", phase: "start" });
+        expect(liveTelegramStopButtons.has(`default:123:${movedMessageId}`)).toBe(true);
+        throw new Error("model failed");
+      },
+      {
+        mode: "partial",
+        toolProgress: false,
+        allowErrors: true,
+        suppressFailureFallback: true,
+      },
+    );
+    expect(movedMessageId).toBeGreaterThan(0);
+    expect(liveTelegramStopButtons.size).toBe(0);
+  });
+
+  it.each(["final", "stop"] as const)(
+    "uses a single live partial preview across tools and commentary until %s",
+    async (outcome) => {
+      const abort = new AbortController();
+      const commentary = "I will review the findings before moving on to the next check.";
+      const final = "The review is complete. Both checks passed.";
+      let previewId = 0;
+      const expectSingleLivePreview = (text: string) => {
+        expect([...visibleMessages.keys()]).toEqual([previewId]);
+        expect(visibleMessages.get(previewId)).toContain(text);
+        expect([...visibleMarkup.entries()]).toEqual([
+          [previewId, { inline_keyboard: [[{ text: "⏹ Stop", callback_data: "tgstop" }]] }],
+        ]);
+        expect([...liveTelegramStopButtons]).toEqual([`default:123:${previewId}`]);
+      };
+      await runTurn(
+        async (options) => {
+          await tool(options, "exec", "first-tool", "start", { command: "printf first-check" });
+          await http.waitForContaining("first-check", "sendMessage");
+          previewId = [...visibleMessages.keys()][0]!;
+          await vi.waitFor(() => expectSingleLivePreview("first-check"));
+
+          await options?.onAssistantMessageStart?.();
+          await options?.onPartialReply?.({ text: commentary });
+          await http.waitForText(commentary);
+          await vi.waitFor(() => expectSingleLivePreview(commentary));
+
+          await tool(options, "exec", "second-tool", "start", { command: "printf next-check" });
+          await http.waitForContaining("next-check");
+          await vi.waitFor(() => expectSingleLivePreview("next-check"));
+          expect(sends()).toHaveLength(1);
+
+          if (outcome === "stop") {
+            abort.abort();
+            options?.onAgentRunTerminalOutcome?.("aborted");
+            return;
+          }
+          await options?.onAssistantMessageStart?.();
+          await options?.onPartialReply?.({ text: final });
+          await http.waitForText(final);
+          await vi.waitFor(() => expectSingleLivePreview(final));
+        },
+        {
+          toolProgress: true,
+          finalReply: { text: final },
+          turnAdoptionLifecycle: { abortSignal: abort.signal, onAdopted: () => undefined },
+        },
+      );
+      expect(sends()).toHaveLength(1);
+      expect([...visibleMessages.keys()]).toEqual([previewId]);
+      if (outcome === "final") {
+        expect(http.texts()).toEqual([final]);
+      } else {
+        expect(visibleMessages.get(previewId)).toContain("next-check");
+        expect(http.texts()).not.toContain(final);
+      }
+      expect([...visibleMarkup.values()]).not.toContainEqual(
+        expect.objectContaining({
+          inline_keyboard: [[expect.objectContaining({ callback_data: "tgstop" })]],
+        }),
+      );
+      expect(liveTelegramStopButtons.has(`default:123:${previewId}`)).toBe(false);
+    },
+  );
 
   it("keeps the same preview after one HTTP 502 edit failure", async () => {
     const initial = "The initial answer is visible while the remaining work completes.";
@@ -142,9 +282,9 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     await runTurn(
       async (options) => {
         await options?.onPartialReply?.({ text: initial });
-        await waitForMethod("sendMessage");
+        await http.waitForMethod("sendMessage");
         await options?.onPartialReply?.({ text: updated });
-        await waitForMethod("editMessageText");
+        await http.waitForMethod("editMessageText");
       },
       { finalReply: { text: finalText } },
     );
@@ -167,12 +307,12 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
         await options?.onPartialReply?.({ text: "Unapproved partial fixture-secret" });
         expect(visibleMessages.size).toBe(0);
         await options?.onBlockReply?.({ text: "Checking fixture-secret while work continues." });
-        await waitForText("Checking filtered while work continues.");
-        expect(texts()).toEqual(["Checking filtered while work continues."]);
+        await http.waitForText("Checking filtered while work continues.");
+        expect(http.texts()).toEqual(["Checking filtered while work continues."]);
       },
       { mode, finalReply: { text: "Finished fixture-secret." } },
     );
-    expect(texts()).toEqual(["Checking filtered while work continues.", "Finished filtered."]);
+    expect(http.texts()).toEqual(["Checking filtered while work continues.", "Finished filtered."]);
     expect(JSON.stringify(calls)).not.toContain("fixture-secret");
     expect(calls.some((call) => call.method === "editMessageText")).toBe(false);
     const expected = ["Checking filtered while work continues.", "Finished filtered."];
@@ -187,7 +327,7 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
         { mode, ...config, finalReply: { text: `${label} final fixture-secret.` } },
       );
       expected.push(`${label} final filtered.`);
-      expect(texts()).toEqual(expected);
+      expect(http.texts()).toEqual(expected);
     }
   });
 
@@ -249,7 +389,7 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     }
     const writes = JSON.stringify(calls);
     expect(writes).not.toContain("fixture-secret");
-    expect(texts()).toEqual(["Allowed final"]);
+    expect(http.texts()).toEqual(["Allowed final"]);
   });
 
   it("paginates quoted block finals without losing text or replacing the accepted preview", async () => {
@@ -261,7 +401,7 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     await runTurn(
       async (options) => {
         await options?.onPartialReply?.({ text: finalText });
-        await waitForMethod("sendMessage");
+        await http.waitForMethod("sendMessage");
         preview = [...visibleMessages];
       },
       {
@@ -308,7 +448,7 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     };
     await runTurn(
       async () => {
-        await waitForMethod("sendChatAction");
+        await http.waitForMethod("sendChatAction");
         await http.waitForTypingSend();
         await vi.advanceTimersByTimeAsync(0);
         for (let interval = 0; interval < 17; interval += 1) {
@@ -322,7 +462,6 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
         for (let index = 1; index < acceptedTypingAt.length; index += 1) {
           expect(acceptedTypingAt[index]! - acceptedTypingAt[index - 1]!).toBeLessThan(5_000);
         }
-        // SQLite workers use wall time, not this test's simulated typing clock.
         vi.setSystemTime(vi.getRealSystemTime());
       },
       { mode: "off", finalReply: { text: "Long-running work complete." } },
@@ -332,25 +471,384 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     expect(acceptedTypingAt).toHaveLength(settledTypingCount);
   });
 
+  it("keeps forum-topic typing under Telegram expiry across coalescing drift and mid-turn deliveries", async () => {
+    vi.setSystemTime(1_000_000);
+    const chatId = -100123456;
+    const topicId = 77;
+    const context = groupContext(chatId, "Forum");
+    context.isForum = true;
+    context.resolvedThreadId = topicId;
+    context.replyThreadId = topicId;
+    context.threadSpec = { scope: "forum", id: topicId };
+    context.route.sessionKey = `agent:default:telegram:group:${chatId}:topic:${topicId}`;
+    Object.assign(context.ctxPayload, {
+      SessionKey: context.route.sessionKey,
+      MessageThreadId: topicId,
+      TransportThreadId: topicId,
+    });
+    const chatActions = createTelegramSendChatActionHandler({ logger: vi.fn() });
+    const threadParams = buildTypingThreadParams(topicId);
+    const acceptedTypingAt: number[] = [];
+    let nextSendDelayMs = 150;
+    let lastTypingSend = Promise.resolve();
+    const sendViaHandler = () => {
+      lastTypingSend = chatActions.sendChatAction(chatId, "typing", threadParams, async () => {
+        const delayMs = nextSendDelayMs;
+        nextSendDelayMs = 0;
+        if (delayMs > 0) {
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, delayMs);
+          });
+        }
+        acceptedTypingAt.push(Date.now());
+        await http.bot.api.sendChatAction(chatId, "typing", threadParams);
+        return true;
+      });
+      return lastTypingSend;
+    };
+    context.sendChatActionHandler = {
+      sendChatAction: (targetChatId, action, params) =>
+        chatActions.sendChatAction(targetChatId, action, params, async () => {
+          await http.bot.api.sendChatAction(targetChatId, action, params);
+          return true;
+        }),
+      getNextAllowedDelayMs: chatActions.getNextAllowedDelayMs,
+      isSuspended: chatActions.isSuspended,
+      reset: chatActions.reset,
+    };
+    context.sendTyping = sendViaHandler;
+
+    await runTurn(
+      async (options) => {
+        await vi.advanceTimersByTimeAsync(150);
+        await lastTypingSend;
+        await vi.advanceTimersByTimeAsync(0);
+        expect(acceptedTypingAt).toHaveLength(1);
+
+        await vi.advanceTimersByTimeAsync(3_850);
+        await lastTypingSend;
+        await vi.advanceTimersByTimeAsync(0);
+        expect(acceptedTypingAt).toHaveLength(2);
+
+        await vi.advanceTimersByTimeAsync(1_500);
+        chatActions.noteMessageDelivered(chatId, topicId);
+        await vi.advanceTimersByTimeAsync(500);
+        await options?.onReplyStart?.();
+        await lastTypingSend;
+        await vi.advanceTimersByTimeAsync(0);
+        expect(acceptedTypingAt).toHaveLength(3);
+
+        for (let step = 0; step < 3; step += 1) {
+          const previousCount = acceptedTypingAt.length;
+          await vi.advanceTimersByTimeAsync(4_000);
+          await lastTypingSend;
+          await vi.advanceTimersByTimeAsync(0);
+          expect(acceptedTypingAt.length).toBeGreaterThan(previousCount);
+        }
+        expect(acceptedTypingAt.length).toBeGreaterThanOrEqual(6);
+        for (let index = 1; index < acceptedTypingAt.length; index += 1) {
+          expect(acceptedTypingAt[index]! - acceptedTypingAt[index - 1]!).toBeLessThan(5_000);
+        }
+        expect(http.acceptedFor("sendChatAction").at(-1)?.fields).toMatchObject({
+          chat_id: chatId,
+          action: "typing",
+          message_thread_id: topicId,
+        });
+        vi.setSystemTime(vi.getRealSystemTime());
+      },
+      {
+        mode: "off",
+        context,
+        preserveSendTyping: true,
+        finalReply: { text: "Forum work complete." },
+      },
+    );
+  });
+
+  it("stops typing between failed recovery attempts and after the final failure", async () => {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await runTurn(
+        async () => {
+          await http.waitForTypingSend();
+          throw new Error("prepared reply dispatch runtime owner was not published for default");
+        },
+        {
+          mode: "off",
+          allowErrors: true,
+          outcome: "failed-retryable",
+          suppressFailureFallback: true,
+        },
+      );
+      const typingCount = http.acceptedFor("sendChatAction").length;
+      expect(typingCount).toBeGreaterThan(attempt);
+      expect(sends()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(http.acceptedFor("sendChatAction")).toHaveLength(typingCount);
+    }
+  });
+
+  it.each([
+    { mode: "partial", source: "partial", format: "presentation", richMessages: false },
+    { mode: "partial", source: "partial", format: "presentation", richMessages: true },
+    { mode: "partial", source: "partial", format: "native", richMessages: false },
+    { mode: "partial", source: "partial", format: "web app", richMessages: true },
+    { mode: "partial", source: "partial", format: "fallback text", richMessages: true },
+    { mode: "partial", source: "two partials", format: "presentation", richMessages: false },
+    { mode: "partial", source: "block", format: "presentation", richMessages: false },
+    { mode: "progress", source: "block", format: "presentation", richMessages: false },
+    { mode: "progress", source: "block after a tool", format: "presentation", richMessages: false },
+  ] as const)(
+    "keeps the answer above a buttons-only final ($mode, $source, $format, rich=$richMessages)",
+    async ({ mode, source, format, richMessages }) => {
+      const answer = "The report is ready. Which version should I send to the team?";
+      const url = "https://example.com/short";
+      const button = { label: "Short", ...(format === "web app" ? { webApp: { url } } : { url }) };
+      const finalReply: ReplyPayload =
+        format === "native"
+          ? { channelData: { telegram: { buttons: [[{ text: "Short", url }]] } } }
+          : {
+              presentation: { blocks: [{ type: "buttons", buttons: [button] }] },
+              ...(format === "fallback text"
+                ? { text: `- Short: ${url}`, presentationTextMode: "fallback" }
+                : {}),
+            };
+      await runTurn(
+        async (options) => {
+          if (source === "two partials") {
+            const start = "The report is ready. Which version";
+            await options?.onPartialReply?.({ text: start });
+            await waitForBotApiCall((call) => JSON.stringify(call.fields).includes(start));
+            await options?.onPartialReply?.({ text: answer });
+          } else if (source === "partial") {
+            await options?.onPartialReply?.({ text: answer });
+            await waitForBotApiCall((call) => JSON.stringify(call.fields).includes(answer));
+          } else {
+            if (source === "block after a tool") {
+              await tool(options, "exec", "first");
+              await waitForBotApiCall((call) => call.method === "sendMessage");
+            }
+            await options?.onBlockReply?.({ text: answer });
+          }
+        },
+        {
+          mode,
+          toolProgress: source === "block after a tool",
+          telegramCfg: { richMessages },
+          finalReply,
+        },
+      );
+      const visible = JSON.stringify([...visibleMessages.values()]);
+      expect(visible.split(answer)).toHaveLength(2);
+      assertExcludes(visible, "Choose an option.");
+      const withButtons = [...visibleMessages.keys()].filter((id) =>
+        JSON.stringify(visibleMarkup.get(id) ?? null).includes(url),
+      );
+      expect(withButtons).toHaveLength(1);
+      expect(JSON.stringify(visibleMessages.get(withButtons[0]!))).toContain(answer);
+    },
+  );
+
+  it.each([
+    { mode: "partial", name: "buttons in the next message", text: undefined },
+    { mode: "partial", name: "a written prompt", text: "Choose an option." },
+    { mode: "progress", name: "buttons in the next message", text: undefined },
+  ] as const)(
+    "shows an earlier answer once and $name on its own ($mode)",
+    async ({ mode, text }) => {
+      const answer = "The report is ready.";
+      const url = "https://example.com/short";
+      const sentAtOnce: ReplyPayload = {
+        presentation: {
+          blocks: [
+            { type: "buttons", buttons: [{ label: "Open", url: "https://example.com/report" }] },
+          ],
+        },
+      };
+      await runTurn(
+        async (options) => {
+          await options?.onBlockReply?.({
+            text: answer,
+            ...(mode === "progress" ? sentAtOnce : {}),
+          });
+          await waitForBotApiCall((call) => JSON.stringify(call.fields).includes(answer));
+          await options?.onAssistantMessageStart?.();
+        },
+        {
+          mode,
+          finalReply: {
+            text,
+            presentation: { blocks: [{ type: "buttons", buttons: [{ label: "Short", url }] }] },
+          },
+        },
+      );
+      const visible = [...visibleMessages.entries()].map(([id, message]) => ({
+        message: JSON.stringify(message),
+        markup: JSON.stringify(visibleMarkup.get(id) ?? null),
+      }));
+      expect(visible.filter((item) => item.message.includes(answer))).toHaveLength(1);
+      const withButtons = visible.filter((item) => item.markup.includes(url));
+      expect(withButtons).toHaveLength(1);
+      expect(withButtons[0]!.message).toContain("Choose an option.");
+    },
+  );
+
+  type LateButtonsCase = {
+    name: string;
+    mode?: "partial" | "progress";
+    events?: string;
+    final?: {
+      text?: string;
+      title?: string;
+      blocks?: NonNullable<ReplyPayload["presentation"]>["blocks"];
+      file?: boolean;
+      disabled?: boolean;
+      first?: string;
+    };
+    expected: string[];
+  };
+  it.each<LateButtonsCase>([
+    { name: "an unseen fragment", events: "fragment", expected: ["Choose an option. [Short]"] },
+    {
+      name: "a short finished block",
+      events: "short block",
+      expected: ["All done.", "Choose an option. [Short]"],
+    },
+    {
+      name: "a final with its own text",
+      final: { text: "Pick a version." },
+      expected: ["Pick a version. [Short]"],
+    },
+    {
+      name: "a final with a text block",
+      final: { blocks: [{ type: "text", text: "Pick a version." }] },
+      expected: ["Pick a version. [Short]"],
+    },
+    {
+      name: "a final with a title",
+      final: { title: "Pick a version" },
+      expected: ["Pick a version [Short]"],
+    },
+    {
+      name: "a final with a file",
+      final: { file: true },
+      expected: ["Choose an option. [Short]", "file"],
+    },
+    {
+      name: "a final with a disabled button",
+      final: { disabled: true },
+      expected: ["Actions:\n\n• Short"],
+    },
+    { name: "tool progress", events: "tool", expected: ["Choose an option. [Short]"] },
+    {
+      name: "tool progress after an answer",
+      mode: "progress",
+      events: "block, tool",
+      expected: ["Choose an option. [Short]"],
+    },
+    {
+      name: "a question that was already asked",
+      events: "question",
+      expected: ["ANSWER [Open]", "Choose an option. [Short]"],
+    },
+    {
+      name: "an answer in the previous message",
+      events: "block, new message",
+      expected: ["ANSWER [Short]"],
+    },
+    {
+      name: "a progress answer in the previous message",
+      mode: "progress",
+      events: "block, new message",
+      expected: ["ANSWER [Short]"],
+    },
+    {
+      name: "a second final",
+      mode: "progress",
+      events: "block",
+      final: { first: "All sent." },
+      expected: ["All sent.", "Choose an option. [Short]"],
+    },
+  ])(
+    "shows the right text above the buttons for $name",
+    async ({ mode = "partial", events = "partial", final = {}, expected }) => {
+      const answer = "The report is ready. Which version should I send to the team?";
+      const waitForAnswer = () =>
+        waitForBotApiCall((call) => JSON.stringify(call.fields).includes(answer));
+      const workspace = http.state.workspaceDir;
+      const file = path.join(workspace, "report.txt");
+      await fs.writeFile(file, "Report\n");
+      const button = { label: "Short", url: "https://example.com/short", disabled: final.disabled };
+      const buttonsOnly: ReplyPayload = {
+        text: final.text,
+        mediaUrl: final.file ? file : undefined,
+        presentation: {
+          title: final.title,
+          blocks: [...(final.blocks ?? []), { type: "buttons", buttons: [button] }],
+        },
+      };
+      await runTurn(
+        async (options) => {
+          if (events === "fragment") {
+            await options?.onPartialReply?.({ text: "I'll check" });
+          } else if (events === "partial") {
+            await options?.onPartialReply?.({ text: answer });
+            await waitForAnswer();
+          } else if (events === "short block") {
+            await options?.onBlockReply?.({ text: "All done." });
+          } else if (events === "question") {
+            await options?.onBlockReply?.({
+              text: answer,
+              channelData: { askUser: { questionId: "ask_0123456789abcdef0123456789abcdef" } },
+              presentation: {
+                blocks: [
+                  {
+                    type: "buttons",
+                    buttons: [{ label: "Open", url: "https://example.com/open" }],
+                  },
+                ],
+              },
+            });
+            await waitForAnswer();
+          } else if (events.startsWith("block")) {
+            await options?.onBlockReply?.({ text: answer });
+          }
+          if (events.endsWith("new message")) {
+            if (mode === "partial") {
+              await waitForAnswer();
+            }
+            await options?.onAssistantMessageStart?.();
+          }
+          if (events.endsWith("tool")) {
+            await tool(options, "exec", "first");
+            await waitForBotApiCall((call) => call.method === "sendMessage");
+          }
+        },
+        {
+          mode,
+          toolProgress: events.endsWith("tool"),
+          cfg: { agents: { entries: { default: { workspace } } } },
+          finalReply: final.first ? [{ text: final.first }, buttonsOnly] : buttonsOnly,
+        },
+      );
+      const visible = [...visibleMessages.entries()].map(([id, message]) => {
+        const labels = JSON.stringify(visibleMarkup.get(id) ?? "").match(/(?<="text":")[^"]*/g);
+        return `${message || "file"}${labels ? ` [${labels.join(",")}]` : ""}`;
+      });
+      expect(visible).toEqual(expected.map((text) => text.replace("ANSWER", answer)));
+    },
+  );
+
   it.each(["control-only", "immediate", "buffered"] as const)(
     "delivers presentation controls through %s",
     async (branch) => {
       const blocks: NonNullable<ReplyPayload["presentation"]>["blocks"] = [];
       if (branch !== "control-only") {
-        blocks.push(
-          {
-            type: "chart",
-            chartType: "pie",
-            title: "Revenue mix",
-            segments: [{ label: "Product", value: 60 }],
-          },
-          {
-            type: "table",
-            caption: "Pipeline",
-            headers: ["Account", "Stage"],
-            rows: [["Acme", "Won"]],
-          },
-        );
+        blocks.push({
+          type: "table",
+          caption: "Pipeline",
+          headers: ["Account", "Stage"],
+          rows: [["Acme", "Won"]],
+        });
       }
       blocks.push({
         type: "buttons",
@@ -373,10 +871,12 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
             await options?.onPartialReply?.({
               text: "The presentation is ready for review and selection.",
             });
-            await waitForMethod("sendMessage");
+            await http.waitForMethod("sendMessage");
             await options?.onBlockReply?.(controls);
             await waitForBotApiCall(
-              (call) => call.method === "editMessageText" && call.fields.reply_markup !== undefined,
+              (call) =>
+                call.method === "editMessageText" &&
+                JSON.stringify(call.fields.reply_markup)?.includes('"callback_data":"retry"'),
             );
             expect(visibleMarkup.get(1)).toMatchObject({
               inline_keyboard: expect.arrayContaining([
@@ -388,7 +888,7 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
               text: "<think>first reasoning attempt</think>",
               isReasoning: true,
             });
-            await waitForContaining("first reasoning attempt");
+            await http.waitForContaining("first reasoning attempt");
           }
         },
         {
@@ -417,14 +917,44 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
       );
       expect(markup).not.toContain("x".repeat(65));
       if (branch !== "control-only") {
-        assertContains(answer?.[1], "Revenue mix", "Product", "Acme", "Won");
+        assertContains(answer?.[1], "Pipeline", "Acme", "Won");
       }
       if (branch === "buffered") {
         expect(String(sends()[0]?.fields.text)).toContain("accepted second reasoning attempt");
-        expect(String(sends().at(-1)?.fields.text)).toContain("Revenue mix");
+        expect(String(sends().at(-1)?.fields.text)).toContain("Pipeline");
       } else if (branch === "immediate") {
         expect([...visibleMessages.keys()]).toEqual([1]);
       }
+    },
+  );
+  it.each([false, true])(
+    "never makes disabled reply controls clickable (rich=%s)",
+    async (richMessages) => {
+      await runTurn(async () => undefined, {
+        mode: "off",
+        telegramCfg: { richMessages },
+        finalReply: {
+          text: "Choose an environment.",
+          presentation: {
+            blocks: [
+              {
+                type: "buttons",
+                buttons: [
+                  { label: "Deploy", value: "env|prod" },
+                  { label: "✓ Staging", value: "env|staging", disabled: true },
+                ],
+              },
+            ],
+          },
+        },
+      });
+      const answer = [...visibleMessages].find(([id]) => visibleMarkup.has(id));
+      const deploy = { text: "Deploy", callback_data: "env|prod" };
+      expect(answer && visibleMarkup.get(answer[0])).toEqual({
+        inline_keyboard: [richMessages ? [deploy, { text: "✓ Staging", disabled: {} }] : [deploy]],
+      });
+      expect(answer?.[1].includes("Staging")).toBe(!richMessages);
+      expect(JSON.stringify(calls)).not.toContain("env|staging");
     },
   );
   it.each([false, true])(
@@ -438,10 +968,9 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
             await tool(options, "exec", "first");
             await options?.onAssistantMessageStart?.();
             await options?.onPartialReply?.({ text: answer, delta: answer });
-            await waitForText(answer, "sendMessage");
+            await http.waitForText(answer, "sendMessage");
             await tool(options, "exec", "first", "update");
           } else {
-            // Callback start order matters: the queued partial must retire before the tool.
             const partial = options?.onPartialReply?.({ text: answer, delta: answer });
             const started = tool(options, "exec", "first");
             await Promise.all([partial, started]);
@@ -450,9 +979,9 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
         { finalReply: { text: failure, isError: true } },
       );
       if (update) {
-        expect(texts()).toEqual([`${answer}\n\n${failure}`]);
+        expect(http.texts()).toEqual([`${answer}\n\n${failure}`]);
       } else {
-        await expect.poll(texts, { timeout: 5_000 }).toEqual([failure]);
+        await expect.poll(http.texts, { timeout: 5_000 }).toEqual([failure]);
       }
     },
   );
@@ -469,7 +998,7 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     await produce(async ({ dispatcher, replyOptions }) => {
       if (skip) {
         await replyOptions?.onPartialReply?.({ text: firstText });
-        await waitForText(firstText, "sendMessage");
+        await http.waitForText(firstText, "sendMessage");
         previewId = [...visibleMessages.keys()][0];
         await replyOptions?.onBlockReplyQueued?.(first, { assistantMessageIndex: 0 });
         await replyOptions?.onAssistantMessageStart?.();
@@ -479,7 +1008,7 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
         await replyOptions?.onBlockReplyQueued?.(first, { assistantMessageIndex: 0 });
         await replyOptions?.onBlockReplyQueued?.(second, { assistantMessageIndex: 1 });
         dispatcher.sendBlockReply(first);
-        await waitForText(firstText, "sendMessage");
+        await http.waitForText(firstText, "sendMessage");
         previewId = [...visibleMessages.keys()][0];
         dispatcher.sendBlockReply(second);
       }
@@ -487,7 +1016,7 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
       const counts = dispatcher.getQueuedCounts();
       return { queuedFinal: counts.final > 0, counts };
     });
-    expect(texts()).toEqual(skip ? [answer] : [firstText, answer]);
+    expect(http.texts()).toEqual(skip ? [answer] : [firstText, answer]);
     expect(sentTexts()).toEqual([firstText, answer]);
     if (skip) {
       expect(visibleMessages.has(previewId!)).toBe(false);
@@ -504,20 +1033,7 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
   it.each([false, true])(
     "keeps replay failure custody with a terminal provider failure=%s",
     async (terminalFailure) => {
-      const context = http.createContext();
-      const chat = { id: -1001234, type: "supergroup" as const, title: "Replay room" };
-      context.chatId = chat.id;
-      context.isGroup = true;
-      context.msg.chat = chat;
-      context.primaryCtx.message.chat = chat;
-      context.route.sessionKey = "agent:default:telegram:group:-1001234";
-      Object.assign(context.ctxPayload, {
-        ChatType: "group",
-        From: "telegram:group:-1001234",
-        To: "telegram:-1001234",
-        SessionKey: context.route.sessionKey,
-        WasMentioned: true,
-      });
+      const context = groupContext(-1001234, "Replay room");
       await runTurn(
         async (options) => {
           if (terminalFailure) {
@@ -548,7 +1064,7 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     await runTurn(
       async (options, channelOptions) => {
         await tool(options, "exec", "exec-1", "start", { command: "echo fixture-private-token" });
-        await waitForContaining("Exec", "sendMessage");
+        await http.waitForContaining("Exec", "sendMessage");
         await accepts(channelOptions, "Formatted summary", {
           openclawToolProgressId: "tool:exec-1",
         });
@@ -569,10 +1085,10 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
             isError: true,
           }),
         );
-        await waitForContaining("failed", "editMessageText");
-        const card = [...visibleMessages.values()][0] ?? "";
+        await http.waitForContaining("failed", "editMessageText");
+        const card = http.texts()[0] ?? "";
         expect(card.match(/Exec/gu)).toHaveLength(1);
-        assertContains(card, "🛠️ Exec", "failed");
+        assertContains(card, "🛠️ <b>Exec</b>", "failed");
       },
       {
         mode: "progress",
@@ -600,15 +1116,12 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
         async (options, channelOptions) => {
           const beforeEmpty = calls.length;
           expect(await channelOptions?.onToolResult?.({ text: " \n " })).toBe(false);
-          expect(calls.slice(beforeEmpty).filter((call) => call.method === "sendMessage")).toEqual(
-            [],
-          );
+          expect(calls.slice(beforeEmpty).map((call) => call.method)).not.toContain("sendMessage");
           if (mode === "progress") {
-            // A preamble replaces reasoning rows, so verify token updates before it arrives.
             await options?.onReasoningProgress?.({ progressTokens: 50 });
             await options?.onReasoningProgress?.({ progressTokens: 200 });
-            await waitForContaining("200 tokens");
-            const card = [...visibleMessages.values()][0] ?? "";
+            await http.waitForContaining("200 tokens");
+            const card = http.texts()[0] ?? "";
             expect(card).toContain("200 tokens");
             expect(card).not.toContain("50 tokens");
             expect(card.match(/tokens/gu)).toHaveLength(1);
@@ -621,19 +1134,19 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
           await accepts(channelOptions, "Fast mode enabled", {
             openclawProgressKind: "fast-mode-auto",
           });
-          await waitForContaining("Fast mode enabled");
-          const notices = texts().join("\n");
+          await http.waitForContaining("Fast mode enabled");
+          const notices = http.texts().join("\n");
           expect(notices.match(/Fast mode enabled/gu)).toHaveLength(1);
           if (mode === "progress") {
-            expect(texts()[0]).toContain("Checking the queued work");
-            expect(texts()[0]?.match(/Agents/gu)).toHaveLength(1);
-            assertExcludes(texts()[0], "Agents summary", "tokens");
+            expect(http.texts()[0]).toContain("Checking the queued work");
+            expect(http.texts()[0]?.match(/Agents/gu)).toHaveLength(1);
+            assertExcludes(http.texts()[0], "Agents summary", "tokens");
           }
         },
         { mode, toolProgress: true, finalReply: { text: "The queued work is complete." } },
       );
       if (mode === "off") {
-        expect(texts()).toEqual(["Fast mode enabled", "The queued work is complete."]);
+        expect(http.texts()).toEqual(["Fast mode enabled", "The queued work is complete."]);
       }
     },
   );
@@ -673,21 +1186,76 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
           finalReply: { text: "Inspection complete." },
         },
       );
-      expect([...visibleMessages.values()].filter((text) => text === diagnostic)).toHaveLength(
-        visible ? 1 : 0,
-      );
-      expect([...visibleMessages.values()]).toContain("Inspection complete.");
+      expect(http.texts().filter((text) => text === diagnostic)).toHaveLength(visible ? 1 : 0);
+      expect(http.texts()).toContain("Inspection complete.");
       if (mode === "progress") {
         expect(
           acceptedCalls.some((call) =>
             String(call.fields.text).includes("Inspecting the requested files"),
           ),
         ).toBe(preamble);
-        expect(texts()).not.toContain("Inspecting the requested files");
+        expect(http.texts()).not.toContain("Inspecting the requested files");
         if (!preamble) {
           expect(sentTexts()).toEqual([diagnostic, "Inspection complete."]);
         }
       }
+    },
+  );
+
+  it.each([
+    ["direct", "automatic", false],
+    ["direct", "automatic", true],
+    ["direct", "message_tool", false],
+    ["direct", "message_tool", true],
+    ["group", "automatic", false],
+    ["group", "automatic", true],
+    ["group", "message_tool", false],
+    ["group", "message_tool", true],
+  ] as const)(
+    "respects send denial for %s/%s commentary (denied=%s)",
+    async (chat, ownership, denied) => {
+      const commentary = "Checking the requested workspace.";
+      const finalText = "The requested inspection is complete.";
+      const context =
+        chat === "group" ? groupContext(-100123, "Inspection fixture") : http.createContext();
+      context.isGroup = chat === "group";
+      context.ctxPayload.ChatType = chat;
+      context.ctxPayload.WasMentioned = chat === "group";
+      await runTurn(
+        async (options) => {
+          await options?.onReasoningProgress?.({ progressTokens: 200 });
+          await emitPreamble(options, commentary);
+          await tool(options, "exec", "inspect-tool");
+          if (!denied) {
+            await http.waitForContaining(commentary);
+            expect(http.texts().join("\n")).toContain(commentary);
+          }
+        },
+        {
+          mode: "progress",
+          context,
+          telegramCfg: {
+            streaming: { mode: "progress", progress: { commentary: true, toolProgress: true } },
+          },
+          cfg: {
+            messages: { visibleReplies: ownership, groupChat: { visibleReplies: ownership } },
+            ...(denied ? { session: { sendPolicy: { default: "deny" } } } : {}),
+          },
+          finalReply: { text: finalText },
+        },
+      );
+      if (denied) {
+        expect(
+          calls.filter((call) =>
+            ["sendMessage", "editMessageText", "deleteMessage", "sendChatAction"].includes(
+              call.method,
+            ),
+          ),
+        ).toEqual([]);
+      } else {
+        expect(calls.some((call) => call.method === "deleteMessage")).toBe(true);
+      }
+      expect(http.texts()).toEqual(!denied && ownership === "automatic" ? [finalText] : []);
     },
   );
 });

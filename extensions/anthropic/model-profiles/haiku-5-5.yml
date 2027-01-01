@@ -1,0 +1,20 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: anthropic-haiku-5-5
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/a574cb6e8212e438c2c5fec811b51ec8f57e8b10/packages/llm-core/src/model-contracts/anthropic.ts#L56-L71
+      revision: a574cb6e8212e438c2c5fec811b51ec8f57e8b10
+extends: openclaw/base
+appliesTo:
+  providers: [anthropic]
+  runtimes: [embedded]
+  tasks: [chat]
+spec:
+  common:
+    behavior:
+      chat:
+        defaults:
+          reasoning:
+            level: medium

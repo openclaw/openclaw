@@ -3,7 +3,6 @@ import type { ExecApprovalReplyDecision } from "../infra/exec-approval-reply.js"
 import type { MessagePresentation } from "../interactive/payload.js";
 import type { ReplyPayload } from "./reply-payload.js";
 
-/** Validated identity and decisions shared by typed approval delivery surfaces. */
 export type ApprovalReactionDeliveryBinding = {
   approvalId: string;
   approvalKind: ChannelApprovalKind;
@@ -11,14 +10,12 @@ export type ApprovalReactionDeliveryBinding = {
   approvalSlug?: string;
 };
 
-/** Build the private marker revalidated after channel delivery. */
 export function buildApprovalReactionDeliveredBindingMarker(
   binding: ApprovalReactionDeliveryBinding,
 ): { version: 1 } & ApprovalReactionDeliveryBinding {
   return { version: 1, ...binding };
 }
 
-/** Read a nonempty, duplicate-free list without accepting unrecognized decisions. */
 export function readApprovalReactionDecisionList(
   value: unknown,
 ): ExecApprovalReplyDecision[] | null {
@@ -38,7 +35,6 @@ export function readApprovalReactionDecisionList(
   return decisions;
 }
 
-/** Normalize the shipped approval command spelling without accepting other decisions. */
 export function normalizeApprovalReactionDecision(value: string): ExecApprovalReplyDecision | null {
   const normalized = value.trim().toLowerCase();
   if (normalized === "always") {
@@ -49,7 +45,6 @@ export function normalizeApprovalReactionDecision(value: string): ExecApprovalRe
     : null;
 }
 
-/** Compare approved decision sets independently of presentation order. */
 export function approvalReactionDecisionSetsMatch(
   left: readonly ExecApprovalReplyDecision[],
   right: readonly ExecApprovalReplyDecision[],
@@ -57,7 +52,6 @@ export function approvalReactionDecisionSetsMatch(
   return left.length === right.length && left.every((decision) => right.includes(decision));
 }
 
-/** Validate canonical approval metadata without inferring its owner from text. */
 export function readApprovalReactionDeliveryMetadata(
   payload: ReplyPayload,
   options: { requireApprovalSlug?: boolean; trimApprovalId?: boolean } = {},
@@ -92,7 +86,6 @@ export function readApprovalReactionDeliveryMetadata(
   };
 }
 
-/** Verify that typed presentation controls exactly match authoritative approval metadata. */
 export function readApprovalReactionPresentationBinding(params: {
   payload: ReplyPayload;
   presentation?: MessagePresentation;
@@ -125,7 +118,6 @@ export function readApprovalReactionPresentationBinding(params: {
     : null;
 }
 
-/** Revalidate the private delivery marker against canonical typed approval metadata. */
 export function readApprovalReactionDeliveredBinding(params: {
   payload: ReplyPayload;
   channelDataKey: string;

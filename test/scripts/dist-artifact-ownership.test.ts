@@ -18,11 +18,10 @@ import { TSGO_CORE_TEST_SHARDS } from "../../scripts/lib/tsgo-core-test-shards.m
 import { createVitestResourceOwner } from "../../scripts/lib/vitest-resource-ownership.mts";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { createFixtureLifetime } from "../helpers/fixture-lifetime.js";
-import { isProcessAlive } from "../helpers/process-wait.js";
+import { waitForDead } from "../helpers/process-wait.js";
 import { installDistArtifactScripts as installScripts } from "./dist-artifact-fixture.js";
 import {
   materializeNativeCompiler,
-  materializeTypeChecker,
   overrideNativeFixtureExecutable,
   resolveInstalledNativeCompiler,
 } from "./native-boundary-fixture.js";
@@ -36,7 +35,9 @@ const testNodeExecPath = resolveTestNodeExecPath();
 afterEach(() => fixture.cleanup());
 const sourceRoot = process.cwd();
 const declarationPath = "dist/plugin-sdk/src/plugin-sdk/qa-channel-protocol.d.ts";
-const tsgoArgs = ["-p", "tsconfig.plugin-sdk.dts.json", "--declaration", "true"];
+const declarationConfig = "tsconfig.plugin-sdk.dts.json";
+const declarationArgs = (project: string) => ["-p", project, "--declaration", "true"];
+const tsgoArgs = declarationArgs(declarationConfig);
 const buildArgs = ["--config", "fixture.tsdown.config.ts", "--out-dir", "dist"];
 const sourceScript = (name: string) => path.join(sourceRoot, "scripts", name);
 const exists = (root: string, name: string) => fs.existsSync(path.join(root, name));
@@ -79,35 +80,6 @@ function expectFile(root: string, name: string, expected: string | boolean) {
   expect(typeof expected === "string" ? read(root, name) : exists(root, name), name).toBe(expected);
 }
 
-function waitForForeignProcessExit(pid: number, signal: AbortSignal): Promise<void> {
-  // Crash cases deliberately remove the compiler's owner. Its checkpoint socket
-  // closes before death, so only a PID observation can certify the orphan's exit.
-  return new Promise((resolve, reject) => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const finish = (error?: Error) => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", abort);
-      if (error) {
-        reject(error);
-      } else {
-        resolve();
-      }
-    };
-    const abort = () => finish(new Error(`process still alive: ${pid}`, { cause: signal.reason }));
-    const check = () => {
-      if (!isProcessAlive(pid)) {
-        finish();
-      } else if (signal.aborted) {
-        abort();
-      } else {
-        timer = setTimeout(check, 5);
-      }
-    };
-    signal.addEventListener("abort", abort, { once: true });
-    check();
-  });
-}
-
 function write(root: string, relative: string, content: string) {
   const target = path.join(root, relative);
   fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -117,28 +89,31 @@ function write(root: string, relative: string, content: string) {
 
 function createCheckout(prefix = "openclaw-dist-owner-") {
   const root = fs.realpathSync(fixture.createTempDir(prefix));
-  write(root, "package.json", '{"type":"module"}');
-  write(root, "pnpm-workspace.yaml", "packages: []\n");
-  write(root, "src/plugin-sdk/qa-channel-protocol.ts", "export interface Channel { id: string }\n");
-  write(
-    root,
-    "tsconfig.plugin-sdk.dts.json",
-    JSON.stringify({
-      compilerOptions: {
-        declaration: true,
-        emitDeclarationOnly: true,
-        rootDir: ".",
-        outDir: "dist/plugin-sdk",
-        incremental: true,
-        tsBuildInfoFile: "dist/plugin-sdk/.tsbuildinfo",
-        types: [],
-        module: "esnext",
-        target: "es2022",
-        skipLibCheck: true,
-      },
-      files: ["src/plugin-sdk/qa-channel-protocol.ts"],
-    }),
-  );
+  fs.writeFileSync(path.join(root, "package.json"), '{"type":"module"}');
+  fs.writeFileSync(path.join(root, "pnpm-workspace.yaml"), "packages: []\n");
+  return root;
+}
+
+function createDeclarationCheckout() {
+  const root = createCheckout();
+  const source = "src/plugin-sdk/qa-channel-protocol.ts";
+  write(root, source, "export interface Channel { id: string }\n");
+  const config = {
+    compilerOptions: {
+      declaration: true,
+      emitDeclarationOnly: true,
+      rootDir: ".",
+      outDir: "dist/plugin-sdk",
+      incremental: true,
+      tsBuildInfoFile: "dist/plugin-sdk/.tsbuildinfo",
+      types: [],
+      module: "esnext",
+      target: "es2022",
+      skipLibCheck: true,
+    },
+    files: [source],
+  };
+  fs.writeFileSync(path.join(root, declarationConfig), json(config));
   return root;
 }
 
@@ -160,7 +135,6 @@ function installCompiler(root: string, afterEmit = "", native = resolveInstalled
 }
 
 function installBuildCheckpoint(root: string, checkpoint: string) {
-  // Both build launch paths must reach the fixture's same completion barrier.
   writeModule(root, "node_modules/tsdown/dist/run.mjs", checkpoint, [requireImport]);
   write(root, "pnpm.cjs", 'import("./node_modules/tsdown/dist/run.mjs");\n');
 }
@@ -187,7 +161,6 @@ async function runWithProcesses(
       resourceOwner?: ReturnType<typeof createVitestResourceOwner>,
     ) => Command;
     build: (root: string, name: string) => Promise<Command>;
-    compiler: (root: string, name: string) => void;
   }) => Promise<void>,
   signal: AbortSignal,
 ) {
@@ -230,10 +203,8 @@ async function runWithProcesses(
         }
       }
       await Promise.allSettled(completions);
-      // Crash cases deliberately orphan a compiler; its barrier closes before
-      // process exit. Join that process too before deleting the fixture.
       const orphans = await Promise.allSettled(
-        [...checkpointPids].map((pid) => waitForForeignProcessExit(pid, signal)),
+        [...checkpointPids].map((pid) => waitForDead(pid, signal, "reject")),
       );
       for (const socket of sockets) {
         socket.destroy();
@@ -282,7 +253,8 @@ async function runWithProcesses(
         cwd: root,
         env: {
           ...process.env,
-          // Synthetic artifact writers do not inspect the host's installed Gateway.
+          CI: "false",
+          OPENCLAW_LINT_TOOL: "oxlint",
           OPENCLAW_ALLOW_LIVE_DIST_BUILD: "1",
           ...(resourceOwner
             ? { TMPDIR: resourceOwner.root, TMP: resourceOwner.root, TEMP: resourceOwner.root }
@@ -335,7 +307,6 @@ async function runWithProcesses(
       });`,
       waitEvent,
       start,
-      compiler: (root, name) => installCompiler(root, checkpoint(name)),
       build: async (root, name) => {
         installBuildCheckpoint(root, checkpoint(name));
         const command = start(root, sourceScript("tsdown-build.mts"), buildArgs);
@@ -381,8 +352,6 @@ describe("native check launchers in paths with spaces", () => {
           : "scripts/prepare-extension-package-boundary-artifacts.mts";
         const settled = path.join(root, "child-settled");
         const consumed = path.join(root, "lint-consumed");
-        // Keep the real CLI, artifact handoff and managed process owner. Only the
-        // terminal compiler/preparation workload waits at this completion barrier.
         const workloadPath = executable(
           root,
           workload,
@@ -446,9 +415,84 @@ describe("native check launchers in paths with spaces", () => {
   );
 });
 
-// Native TypeScript emits the declarations. Only
-// process completion is gated; ordering never depends on sleeps or host speed.
 describe.skipIf(process.platform === "win32")("dist artifact ownership", () => {
+  it("retires a signaled entry claim only after verified join", async ({ signal }) => {
+    await withProcesses(async ({ pause, start, waitEvent }) => {
+      const root = createCheckout();
+      const compiler = writeModule(root, "compiler.mts", pause("compiler-running"), [
+        requireImport,
+      ]);
+      const parent = writeModule(
+        root,
+        "parent.mts",
+        `
+        import { runDistArtifactChild } from ${scriptUrl("lib/dist-artifact-ownership.mts")};
+        const abort = new AbortController();
+        const observed = runDistArtifactChild(process.cwd(), ${json(compiler)}, [], { native: true, signal: abort.signal })
+          .catch(error => { if (error.code !== 'ABORT_ERR') throw error; });
+        ${pause("cancel-owner")}
+        abort.abort();
+        await observed;
+        await withDistArtifactOwnership(process.cwd(), async () => fs.writeFileSync('reacquired', 'yes'));
+      `,
+        [ownershipImport, requireImport, fsImport],
+      );
+      const owner = start(root, parent);
+      await owner.event("compiler-running");
+      (await waitEvent("cancel-owner")).write("continue");
+      const result = await owner.done;
+      expect(result.code, result.output).toBe(0);
+      expectFile(root, "reacquired", "yes");
+      expect(fs.readdirSync(resolveDistArtifactLockPath(root))).toEqual([]);
+    }, signal);
+  });
+
+  it("retires only the joined invocation claim after cancellation", async ({ signal }) => {
+    await withProcesses(async ({ pause, start, waitEvent }) => {
+      const root = createCheckout();
+      const compiler = writeModule(
+        root,
+        "compiler.mts",
+        `
+        process.on('SIGTERM', () => {});
+        ${pause("compiler-running")}
+        fs.writeFileSync('last-write', 'done');
+      `,
+        [requireImport, fsImport],
+      );
+      const parent = writeModule(
+        root,
+        "parent.mts",
+        `
+        import { runDistArtifactChild } from ${scriptUrl("lib/dist-artifact-ownership.mts")};
+        const abort = new AbortController();
+        const running = withDistArtifactOwnership(process.cwd(), () =>
+          runDistArtifactChild(process.cwd(), ${json(compiler)}, [], { native: true, signal: abort.signal }));
+        const observed = running.catch(error => { if (error.code !== 'ABORT_ERR') throw error; });
+        ${pause("cancel-owner")}
+        abort.abort();
+        ${pause("cancel-requested")}
+        await observed;
+        await withDistArtifactOwnership(process.cwd(), async () => fs.writeFileSync('reacquired', 'yes'));
+      `,
+        [ownershipImport, requireImport, fsImport],
+      );
+      const owner = start(root, parent);
+      const compilerGate = await owner.event("compiler-running");
+      (await waitEvent("cancel-owner")).write("continue");
+      const cancelledGate = await owner.event("cancel-requested");
+      expectOwnership(root, true, false);
+      expectFile(root, "last-write", false);
+      compilerGate.write("continue");
+      cancelledGate.write("continue");
+      const result = await owner.done;
+      expect(result.code, result.output).toBe(0);
+      expectFile(root, "last-write", "done");
+      expectFile(root, "reacquired", "yes");
+      expect(fs.readdirSync(resolveDistArtifactLockPath(root))).toEqual([]);
+    }, signal);
+  });
+
   it.for([
     { signalName: "SIGINT" as const, exitCode: 130 },
     { signalName: "SIGTERM" as const, exitCode: 143 },
@@ -661,7 +705,6 @@ describe.skipIf(process.platform === "win32")("dist artifact ownership", () => {
         expectFile(root, "dist/retained-artifact.txt", "previous generation");
         expectFile(directory, "owner.json", owner);
 
-        // Every fixture process has exited; the synthetic failure started no detached compiler.
         fs.rmSync(directory, { recursive: true });
         const recovered = await start(root, nextWriter).done;
         expect(recovered.code, recovered.output).toBe(0);
@@ -674,8 +717,6 @@ describe.skipIf(process.platform === "win32")("dist artifact ownership", () => {
   it.for(["cause", "error", "cyclic aggregate", "bundler errors"])(
     "retains ownership for unjoined work nested in %s",
     async (kind, { signal }) => {
-      // Retention deliberately keeps lock handles open; a joined child owns
-      // their disposal rather than leaking them into the shared Vitest worker.
       await withProcesses(async ({ start }) => {
         const root = createCheckout();
         const probe = write(
@@ -718,14 +759,12 @@ describe.skipIf(process.platform === "win32")("dist artifact ownership", () => {
             : script === "write-unified-entry-dts.ts"
               ? TSDOWN_UNIFIED_DTS_CONFIG_GROUPS
               : undefined;
-        // Declaration writers need their real generator graph; this lifetime still
-        // owns the root so timed-out children are joined before inputs are removed.
         const root = groups
           ? createDeclarationFixture(
               groups,
               path.join(fs.realpathSync(fixture.createTempDir("openclaw-dist-owner-")), "Project"),
             ).root
-          : createCheckout();
+          : createDeclarationCheckout();
         if (!groups) {
           installScripts(root, [script, "run-tsgo.mts", "tsdown-build.mts", "pnpm-runner.mts"]);
           write(root, "tsconfig.json", '{"extends":"./tsconfig.plugin-sdk.dts.json"}');
@@ -815,8 +854,7 @@ describe.skipIf(process.platform === "win32")("dist artifact ownership", () => {
     async ({ owner, unjoined }, { signal }) => {
       await withProcesses(async ({ start }) => {
         const root = createCheckout();
-        materializeNativeCompiler(root, { javaScriptApi: false });
-        materializeTypeChecker(root);
+        installCompiler(root);
         const ownerPath = write(root, ".artifacts/dist-artifacts.lock/owner.json", owner);
         if (unjoined) {
           write(root, ".artifacts/dist-artifacts.lock/unjoined", "unverified cleanup");
@@ -869,29 +907,23 @@ describe.skipIf(process.platform === "win32")("dist artifact ownership", () => {
   it.for([
     { directory: ".", nested: false },
     { directory: "src", nested: false },
-    { directory: "src", nested: true },
     { directory: "linked-src", nested: true },
   ])(
     "keeps declarations alive from $directory (nested=$nested) until their writer joins and keeps ownership across dist cleanup",
     { timeout: 30_000 },
     async ({ directory, nested }, { signal }) => {
-      await withProcesses(async ({ checkpoint, waitEvent, start, compiler: holdCompiler }) => {
-        const root = createCheckout();
+      await withProcesses(async ({ checkpoint, waitEvent, start }) => {
+        const root = createDeclarationCheckout();
         const cwd = path.join(root, directory);
         if (directory === "linked-src") {
           fs.symlinkSync(path.join(root, "src"), cwd);
         }
-        holdCompiler(root, "declarations-ready");
+        installCompiler(root, checkpoint("declarations-ready"));
         if (directory !== ".") {
           fs.symlinkSync(path.join(root, "node_modules"), path.join(cwd, "node_modules"));
         }
         installBuildCheckpoint(root, checkpoint("build-started"));
-        const writerArgs = [
-          "-p",
-          path.join(root, "tsconfig.plugin-sdk.dts.json"),
-          "--declaration",
-          "true",
-        ];
+        const writerArgs = declarationArgs(path.join(root, declarationConfig));
         const compilerScript = sourceScript("run-tsgo.mts");
         const writerScript = nested
           ? write(
@@ -911,8 +943,6 @@ describe.skipIf(process.platform === "win32")("dist artifact ownership", () => {
         const declaration = path.join(root, declarationPath);
         expect(fs.readFileSync(declaration, "utf8")).toContain("interface Channel");
 
-        // Advance the contender's wall clock past the observed sixteen-minute build
-        // without spending that time in Vitest; restore it before executing tsdown.
         const contender = write(
           root,
           "contender.mts",
@@ -930,15 +960,14 @@ describe.skipIf(process.platform === "win32")("dist artifact ownership", () => {
         );
         const build = start(root, contender);
         await Promise.race([build.waiting, waitEvent("build-started"), build.done]);
-        // Before the repair the real tsdown cleanup deletes the emitted file here.
         expectFile(root, declarationPath, true);
         writerGate.write("continue");
         expect(await writer.done).toMatchObject({ code: 0 });
         const buildGate = await build.event("build-started");
         expectFile(root, declarationPath, false);
 
-        holdCompiler(root, "next-declarations-ready");
-        const nextWriter = start(root, sourceScript("run-tsgo.mts"), tsgoArgs);
+        installCompiler(root, checkpoint("next-declarations-ready"));
+        const nextWriter = start(root, compilerScript, tsgoArgs);
         await Promise.race([
           nextWriter.waiting,
           waitEvent("next-declarations-ready"),
@@ -946,9 +975,9 @@ describe.skipIf(process.platform === "win32")("dist artifact ownership", () => {
         ]);
         expectFile(root, declarationPath, false);
 
-        const otherRoot = createCheckout();
-        holdCompiler(otherRoot, "other-checkout-ready");
-        const independent = start(otherRoot, sourceScript("run-tsgo.mts"), tsgoArgs);
+        const otherRoot = createDeclarationCheckout();
+        installCompiler(otherRoot, checkpoint("other-checkout-ready"));
+        const independent = start(otherRoot, compilerScript, tsgoArgs);
         (await independent.event("other-checkout-ready")).write("continue");
         expect(await independent.done).toMatchObject({ code: 0 });
         expectFile(root, declarationPath, false);
@@ -967,8 +996,7 @@ describe.skipIf(process.platform === "win32")("dist artifact ownership", () => {
     { timeout: 30_000 },
     async (nested, { signal }) => {
       await withProcesses(async ({ checkpoint, waitEvent, start, build: blockedBuild }) => {
-        const root = createCheckout();
-        // The checkpoint census joins the compiler after deliberately losing its owner.
+        const root = createDeclarationCheckout();
         const resourceOwner = createVitestResourceOwner(root);
         installCompiler(
           root,
@@ -1015,7 +1043,7 @@ describe.skipIf(process.platform === "win32")("dist artifact ownership", () => {
           expect(() => resourceOwner.assertReleased()).toThrow("Unreleased Vitest resource claim");
         } finally {
           compilerGate.write("continue");
-          await waitForForeignProcessExit(compiler.pid, signal);
+          await waitForDead(compiler.pid, signal, "reject");
         }
       }, signal);
     },
@@ -1061,11 +1089,8 @@ describe.skipIf(process.platform === "win32")("dist artifact ownership", () => {
     signal,
   }) => {
     await withProcesses(async ({ checkpoint, start, build: blockedBuild }) => {
-      const root = createCheckout();
-      // Preparation hashes and loads the fixture's own compiler install.
+      const root = createDeclarationCheckout();
       installCompiler(root, "", materializeNativeCompiler(root));
-      // Entrypoints resolve this fixture as their checkout. SDK and plugin
-      // sources let the lint consumer distinguish the narrow preparation mode.
       installScripts(
         root,
         [

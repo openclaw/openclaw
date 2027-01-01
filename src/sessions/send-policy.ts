@@ -3,19 +3,18 @@ import {
   normalizeOptionalLowercaseString,
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeChatType } from "../channels/chat-type.js";
+import { getBootstrapChannelPlugin } from "../channels/plugins/bootstrap-registry.js";
 import type { SessionChatType, SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { sessionDeliveryChannel } from "../utils/delivery-context.read.js";
 import {
+  deriveSessionChatTypeFromKey,
   hasAmbiguousCanonicalSessionPeerShape,
   parseCanonicalSessionPeerShape,
 } from "./session-chat-type-shared.js";
-import { deriveSessionChatType } from "./session-chat-type.js";
 
-/** Session send-policy decision after config and per-session overrides are evaluated. */
 export type SessionSendPolicyDecision = "allow" | "deny";
 
-/** Normalizes raw send-policy text into a decision. */
 export function normalizeSendPolicy(raw?: string | null): SessionSendPolicyDecision | undefined {
   const value = normalizeOptionalLowercaseString(raw);
   return value === "allow" || value === "deny" ? value : undefined;
@@ -26,7 +25,6 @@ function stripAgentSessionKeyPrefix(key?: string): string | undefined {
     return undefined;
   }
   const parts = key.split(":");
-  // Canonical agent session keys: agent:<agentId>:<sessionKey...>
   if (parts[0] === "agent") {
     if (parts.length < 3 || !parts[1] || !parts[2]) {
       return undefined;
@@ -40,11 +38,30 @@ function deriveChatTypeFromKey(normalizedKey: string): SessionChatType | undefin
   if (!normalizedKey || normalizedKey.startsWith("agent:")) {
     return undefined;
   }
-  const derived = deriveSessionChatType(normalizedKey);
-  return derived !== "unknown" ? derived : undefined;
+  const derivedChatType = deriveSessionChatTypeFromKey(normalizedKey, [
+    (scopedSessionKey) => {
+      const ids = new Set<string>();
+      const firstToken = scopedSessionKey.split(":").find(Boolean);
+      if (firstToken) {
+        ids.add(firstToken);
+      }
+      if (scopedSessionKey.includes("@g.us")) {
+        ids.add("whatsapp");
+      }
+      for (const pluginId of ids) {
+        const deriveLegacySessionChatType =
+          getBootstrapChannelPlugin(pluginId)?.messaging?.deriveLegacySessionChatType;
+        const derived = deriveLegacySessionChatType?.(scopedSessionKey);
+        if (derived) {
+          return derived;
+        }
+      }
+      return undefined;
+    },
+  ]);
+  return derivedChatType !== "unknown" ? derivedChatType : undefined;
 }
 
-/** Resolves whether a session send is allowed by entry override and config rules. */
 export function resolveSendPolicy(params: {
   cfg: OpenClawConfig;
   entry?: SessionEntry;
@@ -65,8 +82,6 @@ export function resolveSendPolicy(params: {
   const strippedSessionKey = stripAgentSessionKeyPrefix(rawSessionKey) ?? "";
   const rawSessionKeyNorm = normalizeLowercaseStringOrEmpty(rawSessionKey);
   const strippedSessionKeyNorm = normalizeLowercaseStringOrEmpty(strippedSessionKey);
-  // The legacy key grammar cannot distinguish a peer-kind-shaped account id
-  // from a channel peer. Never let that ambiguity satisfy an allow policy.
   if (strippedSessionKeyNorm && hasAmbiguousCanonicalSessionPeerShape(strippedSessionKeyNorm)) {
     return "deny";
   }

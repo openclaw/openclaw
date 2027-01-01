@@ -5,18 +5,21 @@ import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
-import {
-  runProxyValidation,
-  type ProxyValidationResult,
-} from "../infra/net/proxy/proxy-validation.js";
+import { runProxyValidation } from "../infra/net/proxy/proxy-validation.js";
 import { spawnCommand } from "../process/exec-spawn.js";
 import { ensureDebugProxyCa } from "../proxy-capture/ca.js";
 import { buildDebugProxyCoverageReport } from "../proxy-capture/coverage.js";
-import { resolveDebugProxySettings, applyDebugProxyEnv } from "../proxy-capture/env.js";
+import {
+  applyDebugProxyEnv,
+  type DebugProxySettings,
+  resolveDebugProxySettings,
+} from "../proxy-capture/env.js";
 import { startDebugProxyServer } from "../proxy-capture/proxy-server.js";
+import type { DebugProxyCliStore } from "../proxy-capture/store.types.js";
 import type { CaptureQueryPreset } from "../proxy-capture/types.js";
 import { defaultRuntime, writeRuntimeJson } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
 import { withProxyCaptureOwner } from "./proxy-capture-owner.js";
 import { resolveSubprocessExitCode } from "./subprocess-exit-code.js";
 
@@ -31,35 +34,71 @@ async function finalizeProxyCommand(errors: unknown[], finalizers: Array<() => P
   throwCollectedErrors(errors, "Debug proxy command and capture cleanup failed.");
 }
 
+function withDebugProxyServer(
+  opts: { host?: string; port?: number },
+  command: {
+    createSession(): {
+      settings: DebugProxySettings;
+      mode: "proxy-start" | "proxy-run";
+      proxyUrl: string | undefined;
+    };
+    beforeStart?(settings: DebugProxySettings): Promise<void>;
+    run(context: {
+      server: Awaited<ReturnType<typeof startDebugProxyServer>>;
+      settings: DebugProxySettings;
+      store: DebugProxyCliStore;
+      signal: AbortSignal;
+    }): Promise<void>;
+  },
+) {
+  return withProxyCaptureOwner(async (store, ownerSignal) => {
+    const workSignal = getAsyncWorkSignal();
+    const signal = workSignal ? AbortSignal.any([ownerSignal, workSignal]) : ownerSignal;
+    const { settings, mode, proxyUrl } = command.createSession();
+    const errors: unknown[] = [];
+    const finalizers = [() => store.endSession(settings.sessionId)];
+    try {
+      await store.upsertSession({
+        id: settings.sessionId,
+        startedAt: Date.now(),
+        mode,
+        sourceScope: "openclaw",
+        sourceProcess: "openclaw",
+        proxyUrl,
+      });
+      if (command.beforeStart) {
+        await command.beforeStart(settings);
+      }
+      signal.throwIfAborted();
+      const server = await startDebugProxyServer({
+        host: opts.host,
+        port: opts.port,
+        settings,
+        captureStore: store,
+      });
+      finalizers.unshift(() => server.stop());
+      signal.throwIfAborted();
+      await command.run({ server, settings, store, signal });
+    } catch (error) {
+      errors.push(error);
+    }
+    await finalizeProxyCommand(errors, finalizers);
+  });
+}
+
 export async function runDebugProxyStartCommand(opts: { host?: string; port?: number }) {
   let releaseSignals: (() => void) | undefined;
+  let ca: Awaited<ReturnType<typeof ensureDebugProxyCa>>;
   try {
-    await withProxyCaptureOwner(async (store, ownerSignal) => {
-      const workSignal = getAsyncWorkSignal();
-      const signal = workSignal ? AbortSignal.any([ownerSignal, workSignal]) : ownerSignal;
-      const settings = resolveDebugProxySettings();
-      const errors: unknown[] = [];
-      const finalizers: Array<() => Promise<void>> = [];
-      try {
-        finalizers.unshift(() => store.endSession(settings.sessionId));
-        await store.upsertSession({
-          id: settings.sessionId,
-          startedAt: Date.now(),
-          mode: "proxy-start",
-          sourceScope: "openclaw",
-          sourceProcess: "openclaw",
-          proxyUrl: settings.proxyUrl,
-        });
-        const ca = await ensureDebugProxyCa(settings.certDir);
-        signal.throwIfAborted();
-        const server = await startDebugProxyServer({
-          host: opts.host,
-          port: opts.port,
-          settings,
-          captureStore: store,
-        });
-        finalizers.unshift(() => server.stop());
-        signal.throwIfAborted();
+    await withDebugProxyServer(opts, {
+      createSession() {
+        const settings = resolveDebugProxySettings();
+        return { settings, mode: "proxy-start", proxyUrl: settings.proxyUrl };
+      },
+      async beforeStart(settings) {
+        ca = await ensureDebugProxyCa(settings.certDir);
+      },
+      async run({ server, store, signal }) {
         process.stdout.write(`Debug proxy: ${server.proxyUrl}\n`);
         process.stdout.write(`CA cert: ${ca.certPath}\n`);
         process.stdout.write(`Capture DB: ${store.dbPath}\n`);
@@ -78,13 +117,9 @@ export async function runDebugProxyStartCommand(opts: { host?: string; port?: nu
             onSignal();
           }
         });
-      } catch (error) {
-        errors.push(error);
-      }
-      await finalizeProxyCommand(errors, finalizers);
+      },
     });
   } finally {
-    // Signal custody lasts through capture writes and native lease retirement.
     releaseSignals?.();
   }
 }
@@ -94,52 +129,27 @@ export async function runDebugProxyRunCommand(opts: {
   port?: number;
   commandArgs: string[];
 }) {
-  // Each proxied child command gets its own capture session id for later query/filtering.
   if (opts.commandArgs.length === 0) {
-    throw new Error("proxy run requires a command after --");
+    throwExpectedCliError("proxy run requires a command after --");
   }
   let releaseSignals: (() => void) | undefined;
   try {
-    await withProxyCaptureOwner(async (store, ownerSignal) => {
-      const workSignal = getAsyncWorkSignal();
-      const signal = workSignal ? AbortSignal.any([ownerSignal, workSignal]) : ownerSignal;
-      const sessionId = randomUUID();
-      const baseSettings = resolveDebugProxySettings();
-      const settings = {
-        ...baseSettings,
-        sessionId,
-      };
-      const errors: unknown[] = [];
-      const finalizers = [() => store.endSession(sessionId)];
-      try {
-        await store.upsertSession({
-          id: sessionId,
-          startedAt: Date.now(),
-          mode: "proxy-run",
-          sourceScope: "openclaw",
-          sourceProcess: "openclaw",
-          proxyUrl: undefined,
-        });
-        signal.throwIfAborted();
-        const server = await startDebugProxyServer({
-          host: opts.host,
-          port: opts.port,
-          settings,
-          captureStore: store,
-        });
-        finalizers.unshift(() => server.stop());
-        signal.throwIfAborted();
+    await withDebugProxyServer(opts, {
+      createSession() {
+        const sessionId = randomUUID();
+        const settings = { ...resolveDebugProxySettings(), sessionId };
+        return { settings, mode: "proxy-run", proxyUrl: undefined };
+      },
+      async run({ server, settings, signal }) {
         const [command, ...args] = opts.commandArgs;
         const childEnv = {
           ...applyDebugProxyEnv(process.env, {
             proxyUrl: server.proxyUrl,
-            sessionId,
+            sessionId: settings.sessionId,
             certDir: settings.certDir,
           }),
           ...server.captureEnv,
         };
-        // The command owner cancels this child and joins its exit/stdio before
-        // the proxy and capture lease are retired. Keep inherited terminal I/O.
         const child = spawnCommand([expectDefined(command, "proxy cli.runtime command"), ...args], {
           stdio: "inherit",
           env: childEnv,
@@ -173,13 +183,9 @@ export async function runDebugProxyRunCommand(opts: {
         } finally {
           childSettled = true;
         }
-      } catch (error) {
-        errors.push(error);
-      }
-      await finalizeProxyCommand(errors, finalizers);
+      },
     });
   } finally {
-    // Signal custody lasts through capture writes and native lease retirement.
     releaseSignals?.();
   }
 }
@@ -200,69 +206,6 @@ function redactProxyUrl(value: string | undefined): string | undefined {
   } catch {
     return "<invalid proxy URL>";
   }
-}
-
-function formatProxyCheckLine(check: ProxyValidationResult["checks"][number]): string {
-  const icon = check.ok ? theme.success("✓") : theme.error("✗");
-  const paddedKind = theme.muted(check.kind.padEnd(7, " "));
-  const status =
-    check.status === undefined
-      ? ""
-      : ` ${check.ok ? theme.success(`HTTP ${check.status}`) : theme.error(`HTTP ${check.status}`)}`;
-  const detail = check.error
-    ? ` — ${check.ok ? theme.muted(check.error) : theme.error(check.error)}`
-    : "";
-  return `  ${icon} ${paddedKind} ${check.url}${status}${detail}`;
-}
-
-function formatProxyValidationNextStep(result: ProxyValidationResult): string | undefined {
-  if (result.ok) {
-    return undefined;
-  }
-  if (result.config.errors.some((error) => error.includes("proxy CA file could not be read"))) {
-    return "Confirm proxy.tls.caFile or --proxy-ca-file points to a readable PEM CA file for the HTTPS proxy endpoint.";
-  }
-  if (result.config.errors.length > 0) {
-    return "Fix proxy.proxyUrl, OPENCLAW_PROXY_URL, or --proxy-url so it uses a reachable http:// or https:// proxy.";
-  }
-  if (result.checks.some((check) => !check.ok && check.kind === "allowed")) {
-    return "Confirm the proxy is reachable from this deployment context and permits the allowed destinations.";
-  }
-  if (result.checks.some((check) => !check.ok && check.kind === "denied")) {
-    return "Update the proxy ACL so denied destinations are blocked, or pass the expected --denied-url values.";
-  }
-  return "Review the failed checks above and update proxy configuration or validation destinations.";
-}
-
-function formatProxyValidationText(result: ProxyValidationResult): string {
-  const lines = [
-    result.ok ? theme.success("Proxy validation passed") : theme.error("Proxy validation failed"),
-    "",
-    theme.heading("Proxy"),
-    `  Source: ${theme.muted(result.config.source)}`,
-    `  URL:    ${result.config.proxyUrl ?? theme.muted("not configured")}`,
-  ];
-
-  if (result.config.errors.length > 0) {
-    lines.push("", theme.heading("Problems"));
-    for (const error of result.config.errors) {
-      lines.push(`  - ${theme.error(error)}`);
-    }
-  }
-
-  if (result.checks.length > 0) {
-    lines.push("", theme.heading("Checks"));
-    for (const check of result.checks) {
-      lines.push(formatProxyCheckLine(check));
-    }
-  }
-
-  const nextStep = formatProxyValidationNextStep(result);
-  if (nextStep) {
-    lines.push("", theme.heading("Next steps"), `  ${theme.warn(nextStep)}`);
-  }
-
-  return `${lines.join("\n")}\n`;
 }
 
 export async function runProxyValidateCommand(opts: {
@@ -291,11 +234,59 @@ export async function runProxyValidateCommand(opts: {
     ...result,
     config: { ...result.config, proxyUrl: redactProxyUrl(result.config.proxyUrl) },
   };
-  process.stdout.write(
-    opts.json === true
-      ? `${JSON.stringify(outputResult, null, 2)}\n`
-      : formatProxyValidationText(outputResult),
-  );
+  if (opts.json === true) {
+    process.stdout.write(`${JSON.stringify(outputResult, null, 2)}\n`);
+  } else {
+    const lines = [
+      result.ok ? theme.success("Proxy validation passed") : theme.error("Proxy validation failed"),
+      "",
+      theme.heading("Proxy"),
+      `  Source: ${theme.muted(outputResult.config.source)}`,
+      `  URL:    ${outputResult.config.proxyUrl ?? theme.muted("not configured")}`,
+    ];
+    if (result.config.errors.length > 0) {
+      lines.push("", theme.heading("Problems"));
+      for (const error of result.config.errors) {
+        lines.push(`  - ${theme.error(error)}`);
+      }
+    }
+    if (result.checks.length > 0) {
+      lines.push("", theme.heading("Checks"));
+      for (const check of result.checks) {
+        const icon = check.ok ? theme.success("✓") : theme.error("✗");
+        const paddedKind = theme.muted(check.kind.padEnd(7, " "));
+        const status =
+          check.status === undefined
+            ? ""
+            : ` ${check.ok ? theme.success(`HTTP ${check.status}`) : theme.error(`HTTP ${check.status}`)}`;
+        const detail = check.error
+          ? ` — ${check.ok ? theme.muted(check.error) : theme.error(check.error)}`
+          : "";
+        lines.push(`  ${icon} ${paddedKind} ${check.url}${status}${detail}`);
+      }
+    }
+    if (!result.ok) {
+      let nextStep: string;
+      if (result.config.errors.some((error) => error.includes("proxy CA file could not be read"))) {
+        nextStep =
+          "Confirm proxy.tls.caFile or --proxy-ca-file points to a readable PEM CA file for the HTTPS proxy endpoint.";
+      } else if (result.config.errors.length > 0) {
+        nextStep =
+          "Fix proxy.proxyUrl, OPENCLAW_PROXY_URL, or --proxy-url so it uses a reachable http:// or https:// proxy.";
+      } else if (result.checks.some((check) => !check.ok && check.kind === "allowed")) {
+        nextStep =
+          "Confirm the proxy is reachable from this deployment context and permits the allowed destinations.";
+      } else if (result.checks.some((check) => !check.ok && check.kind === "denied")) {
+        nextStep =
+          "Update the proxy ACL so denied destinations are blocked, or pass the expected --denied-url values.";
+      } else {
+        nextStep =
+          "Review the failed checks above and update proxy configuration or validation destinations.";
+      }
+      lines.push("", theme.heading("Next steps"), `  ${theme.warn(nextStep)}`);
+    }
+    process.stdout.write(`${lines.join("\n")}\n`);
+  }
   if (!result.ok) {
     process.exitCode = 1;
   }
@@ -335,7 +326,7 @@ export async function readDebugProxyBlobCommand(opts: { blobId: string }) {
   await withProxyCaptureOwner(async (store) => {
     const content = await store.readBlob(opts.blobId);
     if (content == null) {
-      throw new Error(`Unknown blob: ${opts.blobId}`);
+      throwExpectedCliError(`Unknown blob: ${opts.blobId}`);
     }
     process.stdout.write(content);
   });

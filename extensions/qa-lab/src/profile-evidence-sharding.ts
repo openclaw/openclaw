@@ -1,4 +1,3 @@
-// QA Lab owns bounded profile partitioning and canonical shard evidence aggregation.
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
@@ -13,15 +12,14 @@ import {
   validateQaEvidenceSummaryJson,
   type QaEvidenceSummaryJson,
 } from "./evidence-summary.js";
-import { defaultQaModelForMode, normalizeQaProviderMode } from "./model-selection.js";
+import { defaultQaModelForMode } from "./model-selection.js";
 import { resolveQaChannelDriverSelection } from "./profile-channel-selection.runtime.js";
 import { qaProfileEvidencePlan } from "./profile-evidence-plan.js";
 import {
+  defaultQaProfileProviderMode,
   resolveQaRunProfileExecutionSelection,
   resolveQaRunProfileMembership,
 } from "./profile-planning.js";
-import { DEFAULT_QA_LIVE_PROVIDER_MODE } from "./providers/index.js";
-import type { QaTransportAdapterFactory } from "./qa-transport-registry.js";
 import { readQaScenarioPack, type QaSeedScenarioWithSource } from "./scenario-catalog.js";
 import type { QaScenarioExecutionCell } from "./scenario-lane.js";
 import { attachQaProfileScorecardEvidenceToFile } from "./scorecard-evidence.js";
@@ -47,9 +45,7 @@ function resolveQaProfileEvidenceSelection(profile: string) {
   if (membership.categories.length === 0) {
     throw new Error(`QA profile ${profile} does not select any taxonomy categories.`);
   }
-  const providerMode = normalizeQaProviderMode(
-    profile === "smoke-ci" ? "mock-openai" : DEFAULT_QA_LIVE_PROVIDER_MODE,
-  );
+  const providerMode = defaultQaProfileProviderMode(membership.profile.channelDriver);
   const primaryModel = defaultQaModelForMode(providerMode);
   const { liveAdapterFactories, defaultChannel, supportsChannel, resolveModuleFlowSupport } =
     resolveQaChannelDriverSelection(membership.profile.channelDriver);
@@ -98,35 +94,49 @@ function selectQaProfileScenarioCategory(
   return categoryIds[0] ?? `uncategorized.${scenario.execution.kind}`;
 }
 
-function listExclusiveQaProfileChannels(
-  scenario: QaSeedScenarioWithSource,
-  factories: readonly QaTransportAdapterFactory[] | undefined,
+export function createQaProfileEvidenceShardPlan(
+  profile: string,
+  shardCount = DEFAULT_QA_PROFILE_SHARD_COUNT,
 ) {
-  return (scenario.execution.channels ?? []).filter((channelId) => {
-    if (channelId === "qa-channel") {
-      return false;
-    }
-    const factory = factories?.find((candidate) =>
-      candidate.matches({ channelId, driver: "live" }),
-    );
-    return factory !== undefined && factory.isolatesInstances !== true;
-  });
+  return buildQaProfileEvidenceShardPlan(shardCount, resolveQaProfileEvidenceSelection(profile));
 }
 
-function buildQaProfileScenarioGroups(params: {
-  categoriesByScenarioRef: ReadonlyMap<string, readonly string[]>;
-  factories: readonly QaTransportAdapterFactory[] | undefined;
-  scenarios: readonly QaSeedScenarioWithSource[];
-}) {
+function buildQaProfileEvidenceShardPlan(
+  shardCount: number,
+  selection: ReturnType<typeof resolveQaProfileEvidenceSelection>,
+) {
+  if (!Number.isInteger(shardCount) || shardCount < 1 || shardCount > MAX_QA_PROFILE_SHARD_COUNT) {
+    throw new Error(`QA profile shard count must be between 1 and ${MAX_QA_PROFILE_SHARD_COUNT}.`);
+  }
+  const { executionSelection, liveAdapterFactories, membership } = selection;
+  const categoryIdsByScenarioRef = new Map<string, string[]>();
+  for (const category of membership.categories) {
+    for (const scenarioRef of category.scenarioRefs) {
+      const categoryIds = categoryIdsByScenarioRef.get(scenarioRef) ?? [];
+      categoryIds.push(category.id);
+      categoryIdsByScenarioRef.set(scenarioRef, categoryIds);
+    }
+  }
+  for (const categoryIds of categoryIdsByScenarioRef.values()) {
+    categoryIds.sort();
+  }
   const affinityGroups: Array<{ channels: Set<string>; scenarios: QaSeedScenarioWithSource[] }> =
     [];
   const categoryGroups = new Map<string, QaSeedScenarioWithSource[]>();
-  for (const scenario of params.scenarios) {
-    const exclusiveChannels = listExclusiveQaProfileChannels(scenario, params.factories);
+  for (const scenario of executionSelection.selectedScenarios) {
+    const exclusiveChannels = (scenario.execution.channels ?? []).filter((channelId) => {
+      if (channelId === "qa-channel") {
+        return false;
+      }
+      const factory = liveAdapterFactories?.find((candidate) =>
+        candidate.matches({ channelId, driver: "live" }),
+      );
+      return factory !== undefined && factory.isolatesInstances !== true;
+    });
     if (exclusiveChannels.length === 0) {
       const categoryId = selectQaProfileScenarioCategory(
         scenario,
-        params.categoriesByScenarioRef.get(scenario.sourcePath) ?? [],
+        categoryIdsByScenarioRef.get(scenario.sourcePath) ?? [],
       );
       const scenarios = categoryGroups.get(categoryId) ?? [];
       scenarios.push(scenario);
@@ -155,14 +165,14 @@ function buildQaProfileScenarioGroups(params: {
       scenarios.map((scenario) =>
         selectQaProfileScenarioCategory(
           scenario,
-          params.categoriesByScenarioRef.get(scenario.sourcePath) ?? [],
+          categoryIdsByScenarioRef.get(scenario.sourcePath) ?? [],
         ),
       ),
     ),
     key,
     scenarios,
   });
-  return [
+  const scenarioGroups = [
     ...affinityGroups.map((group) =>
       buildGroup(`affinity:${[...group.channels].toSorted().join("+")}`, group.scenarios),
     ),
@@ -170,39 +180,6 @@ function buildQaProfileScenarioGroups(params: {
       buildGroup(`category:${categoryId}`, scenarios),
     ),
   ];
-}
-
-export function createQaProfileEvidenceShardPlan(
-  profile: string,
-  shardCount = DEFAULT_QA_PROFILE_SHARD_COUNT,
-) {
-  return buildQaProfileEvidenceShardPlan(shardCount, resolveQaProfileEvidenceSelection(profile));
-}
-
-function buildQaProfileEvidenceShardPlan(
-  shardCount: number,
-  selection: ReturnType<typeof resolveQaProfileEvidenceSelection>,
-) {
-  if (!Number.isInteger(shardCount) || shardCount < 1 || shardCount > MAX_QA_PROFILE_SHARD_COUNT) {
-    throw new Error(`QA profile shard count must be between 1 and ${MAX_QA_PROFILE_SHARD_COUNT}.`);
-  }
-  const { executionSelection, liveAdapterFactories, membership } = selection;
-  const categoryIdsByScenarioRef = new Map<string, string[]>();
-  for (const category of membership.categories) {
-    for (const scenarioRef of category.scenarioRefs) {
-      const categoryIds = categoryIdsByScenarioRef.get(scenarioRef) ?? [];
-      categoryIds.push(category.id);
-      categoryIdsByScenarioRef.set(scenarioRef, categoryIds);
-    }
-  }
-  for (const categoryIds of categoryIdsByScenarioRef.values()) {
-    categoryIds.sort();
-  }
-  const scenarioGroups = buildQaProfileScenarioGroups({
-    categoriesByScenarioRef: categoryIdsByScenarioRef,
-    factories: liveAdapterFactories,
-    scenarios: executionSelection.selectedScenarios,
-  });
   const resolvedShardCount = Math.min(shardCount, scenarioGroups.length);
   const shards: QaProfileEvidenceShard[] = Array.from(
     { length: resolvedShardCount },
@@ -248,6 +225,17 @@ function buildQaProfileEvidenceShardPlan(
 
 function shardSignature(scenarioIds: readonly string[]) {
   return scenarioIds.toSorted().join("\u0000");
+}
+
+export function matchesQaProfileEvidenceShard(
+  profile: string,
+  shardId: string,
+  scenarioIds: readonly string[],
+): boolean {
+  const shard = createQaProfileEvidenceShardPlan(profile).shards.find(
+    (item) => item.id === shardId,
+  );
+  return shard !== undefined && shardSignature(shard.scenarioIds) === shardSignature(scenarioIds);
 }
 
 async function resolveChildArtifactPath(params: {

@@ -56,11 +56,10 @@ type CodexDiagnosticsCandidate = Omit<
 
 export async function handleCodexDiagnosticsFeedback(
   deps: CodexCommandDeps,
-  context: PluginCommandContext,
+  ctx: PluginCommandContext,
   pluginConfig: CodexPluginConfig | undefined,
   args: string,
 ): Promise<PluginCommandResult> {
-  const ctx = { ...context };
   if (ctx.senderIsOwner !== true) {
     return { text: "Only an owner can send Codex diagnostics." };
   }
@@ -493,8 +492,6 @@ function createCodexDiagnosticsTarget(
   binding: Parameters<typeof resolveCodexDiagnosticsTarget>[1],
   authProfileId: string | undefined,
 ): CodexDiagnosticsTarget {
-  // Confirmation re-resolution receives the previous target. Rebuild the candidate so a
-  // stale private connection scope or auth profile can never survive a binding change.
   const candidate: CodexDiagnosticsCandidate = {
     identity: target.identity,
     agentDir: target.agentDir,

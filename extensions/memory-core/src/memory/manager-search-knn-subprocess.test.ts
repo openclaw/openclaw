@@ -187,7 +187,6 @@ describe("memory vector KNN subprocess boundary", () => {
     for (const databasePath of ["fixture:first", "fixture:second"]) {
       await run(1, { databasePath });
     }
-    // Make EOF win retirement without changing the real close event.
     vi.spyOn(children[0]!, "kill").mockReturnValueOnce(true);
     await run(1, { databasePath: "fixture:third" });
     expect(children).toHaveLength(3);
@@ -279,7 +278,6 @@ describe("memory vector KNN subprocess boundary", () => {
         .spyOn(child, "kill")
         .mockReturnValue(false)
         .mockImplementationOnce(() => {
-          // Node emits signaling failures synchronously; retirement must not recurse.
           child.emit("error", Object.assign(new Error("fixture kill denied"), { code: "EPERM" }));
           return false;
         }),
@@ -315,8 +313,6 @@ describe("memory vector KNN subprocess boundary", () => {
   });
 
   it("queries the real source child across WAL writer visibility and source filters", async () => {
-    // The read-only native query must not boot schema/query-builder runtimes
-    // through broad SDK barrels on every search (including packaged children).
     const importGuard = process.versions.bun
       ? `Bun.plugin({
           name: "openclaw-memory-knn-import-guard",
@@ -341,32 +337,26 @@ describe("memory vector KNN subprocess boundary", () => {
       ),
     );
     using fixture = await createFileBackedVectorDatabase();
-    try {
-      insertVectorRow(fixture.db, "committed", [1, 0]);
-      fixture.db.exec("BEGIN IMMEDIATE");
-      insertVectorRow(fixture.db, "pending", [0.9, 0.1], "sessions");
+    insertVectorRow(fixture.db, "committed", [1, 0]);
+    fixture.db.exec("BEGIN IMMEDIATE");
+    insertVectorRow(fixture.db, "pending", [0.9, 0.1], "sessions");
 
-      const searchSource = (source: "memory" | "sessions") =>
-        fixture.query(2, { sourceFilter: buildMemorySourceFilter("c", [source]) });
-      const memoryResult = await searchSource("memory");
-      expect(memoryResult.rows.map((row) => row.id)).toEqual(["committed"]);
-      expect(memoryResult.fallbackScanRequired).toBe(false);
+    const searchSource = (source: "memory" | "sessions") =>
+      fixture.query(2, { sourceFilter: buildMemorySourceFilter("c", [source]) });
+    const memoryResult = await searchSource("memory");
+    expect(memoryResult.rows.map((row) => row.id)).toEqual(["committed"]);
+    expect(memoryResult.fallbackScanRequired).toBe(false);
 
-      const beforeCommit = await searchSource("sessions");
-      expect(beforeCommit.rows).toEqual([]);
+    const beforeCommit = await searchSource("sessions");
+    expect(beforeCommit.rows).toEqual([]);
 
-      fixture.db.exec("COMMIT");
-      const afterCommit = await searchSource("sessions");
-      expect(afterCommit.rows.map((row) => row.id)).toEqual(["pending"]);
-      expect(childProcess.spawn).toHaveBeenCalledTimes(1);
-      expect(fixture.db.prepare("PRAGMA journal_mode").get()).toMatchObject({
-        journal_mode: "wal",
-      });
-    } finally {
-      try {
-        fixture.db.exec("ROLLBACK");
-      } catch {}
-    }
+    fixture.db.exec("COMMIT");
+    const afterCommit = await searchSource("sessions");
+    expect(afterCommit.rows.map((row) => row.id)).toEqual(["pending"]);
+    expect(childProcess.spawn).toHaveBeenCalledTimes(1);
+    expect(fixture.db.prepare("PRAGMA journal_mode").get()).toMatchObject({
+      journal_mode: "wal",
+    });
   });
 
   it.each([

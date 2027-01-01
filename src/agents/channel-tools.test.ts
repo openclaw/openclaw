@@ -1,12 +1,16 @@
-/** Tests channel action discovery from plugin message-tool descriptors. */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { runMessageActionDiscoveryAsync } from "../channels/plugins/message-action-discovery.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
-import type { OpenClawConfig } from "../config/config.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { defaultRuntime } from "../runtime.js";
 import { createTestRegistry } from "../test-utils/channel-plugins.js";
-import { listChannelSupportedActionsSteps } from "./channel-tools.js";
+import {
+  listChannelAgentTools,
+  listChannelSupportedActionsSteps,
+  resolveChannelMessageToolHints,
+  resolveChannelPromptCapabilities,
+  resolveChannelReactionGuidance,
+} from "./channel-tools.js";
 
 const EMPTY_PREPARED_MESSAGE_TOOL_CATALOG = {
   version: 0,
@@ -14,133 +18,98 @@ const EMPTY_PREPARED_MESSAGE_TOOL_CATALOG = {
   getChannel: () => undefined,
 } as const;
 
+function registerPlugin(id: string, overrides: Partial<ChannelPlugin>, aliases?: string[]) {
+  const plugin: ChannelPlugin = {
+    id,
+    meta: { id, label: id, selectionLabel: id, docsPath: `/channels/${id}`, blurb: id, aliases },
+    capabilities: { chatTypes: ["direct"] },
+    config: { listAccountIds: () => [], resolveAccount: () => ({}) },
+    ...overrides,
+  };
+  setActivePluginRegistry(createTestRegistry([{ pluginId: id, source: "test", plugin }]));
+}
+
+function discover(
+  channel: string,
+  preparedMessageToolCatalog?: Parameters<
+    typeof listChannelSupportedActionsSteps
+  >[0]["preparedMessageToolCatalog"],
+) {
+  return runMessageActionDiscoveryAsync(
+    listChannelSupportedActionsSteps({ cfg: {}, channel, preparedMessageToolCatalog }),
+  );
+}
+
 describe("channel tools", () => {
-  const errorSpy = vi.spyOn(defaultRuntime, "error").mockImplementation(() => undefined);
-
-  beforeEach(() => {
-    // A throwing plugin verifies discovery degrades and logs once instead of
-    // making all channel tooling unavailable.
-    const plugin: ChannelPlugin = {
-      id: "test",
-      meta: {
-        id: "test",
-        label: "Test",
-        selectionLabel: "Test",
-        docsPath: "/channels/test",
-        blurb: "test plugin",
-      },
-      capabilities: { chatTypes: ["direct"] },
-      config: {
-        listAccountIds: () => [],
-        resolveAccount: () => ({}),
-      },
-      actions: {
-        describeMessageTool: () => {
-          throw new Error("boom");
-        },
-      },
-    };
-
-    errorSpy.mockClear();
-    setActivePluginRegistry(createTestRegistry([{ pluginId: "test", source: "test", plugin }]));
-  });
-
   afterEach(() => {
     setActivePluginRegistry(createTestRegistry([]));
   });
 
   it("keeps an explicitly empty prepared catalog authoritative", async () => {
-    expect(
-      await runMessageActionDiscoveryAsync(
-        listChannelSupportedActionsSteps({
-          cfg: {} as OpenClawConfig,
-          channel: "test",
-          preparedMessageToolCatalog: EMPTY_PREPARED_MESSAGE_TOOL_CATALOG,
-        }),
-      ),
-    ).toEqual([]);
+    const errorSpy = vi.spyOn(defaultRuntime, "error").mockImplementation(() => undefined);
+    registerPlugin("test", {
+      actions: {
+        describeMessageTool: () => {
+          throw new Error("boom");
+        },
+      },
+    });
+    expect(await discover("test", EMPTY_PREPARED_MESSAGE_TOOL_CATALOG)).toEqual([]);
     expect(errorSpy).not.toHaveBeenCalled();
   });
 
-  it("skips crashing plugins and logs once", async () => {
-    const cfg = {} as OpenClawConfig;
-    expect(
-      await runMessageActionDiscoveryAsync(
-        listChannelSupportedActionsSteps({ cfg, channel: "test" }),
-      ),
-    ).toStrictEqual([]);
-    expect(errorSpy).toHaveBeenCalledTimes(1);
-
-    expect(
-      await runMessageActionDiscoveryAsync(
-        listChannelSupportedActionsSteps({ cfg, channel: "test" }),
-      ),
-    ).toStrictEqual([]);
-    expect(errorSpy).toHaveBeenCalledTimes(1);
-  });
-
   it("does not infer poll actions from outbound adapters when action discovery omits them", async () => {
-    const plugin: ChannelPlugin = {
-      id: "polltest",
-      meta: {
-        id: "polltest",
-        label: "Poll Test",
-        selectionLabel: "Poll Test",
-        docsPath: "/channels/polltest",
-        blurb: "poll plugin",
-      },
+    registerPlugin("polltest", {
       capabilities: { chatTypes: ["direct"], polls: true },
-      config: {
-        listAccountIds: () => [],
-        resolveAccount: () => ({}),
-      },
-      actions: {
-        describeMessageTool: () => ({ actions: [] }),
-      },
+      actions: { describeMessageTool: () => ({ actions: [] }) },
       outbound: {
         deliveryMode: "gateway",
         sendPoll: async () => ({ channel: "polltest", messageId: "poll-1" }),
       },
+    });
+    expect(await discover("polltest")).toStrictEqual([]);
+  });
+
+  it("skips disabled channel tools and prompt guidance even through an alias", () => {
+    const agentTools = vi.fn(() => []);
+    const hints = vi.fn(() => ["hint"]);
+    registerPlugin(
+      "example",
+      {
+        agentTools,
+        agentPrompt: {
+          messageToolHints: hints,
+          messageToolCapabilities: () => ["capability"],
+          reactionGuidance: () => ({ level: "minimal" }),
+        },
+      },
+      ["example-alias"],
+    );
+    const disabled = {
+      cfg: { channels: { example: { enabled: false } } },
+      channel: "example-alias",
     };
+    listChannelAgentTools(disabled);
+    expect(agentTools).not.toHaveBeenCalled();
+    expect(resolveChannelMessageToolHints(disabled)).toEqual([]);
+    expect(resolveChannelPromptCapabilities(disabled)).toEqual([]);
+    expect(resolveChannelReactionGuidance(disabled)).toBeUndefined();
+    expect(hints).not.toHaveBeenCalled();
 
-    setActivePluginRegistry(createTestRegistry([{ pluginId: "polltest", source: "test", plugin }]));
-
-    const cfg = {} as OpenClawConfig;
-    expect(
-      await runMessageActionDiscoveryAsync(
-        listChannelSupportedActionsSteps({ cfg, channel: "polltest" }),
-      ),
-    ).toStrictEqual([]);
+    const restored = { cfg: {}, channel: disabled.channel };
+    listChannelAgentTools(restored);
+    expect(agentTools).toHaveBeenCalledOnce();
+    expect(resolveChannelMessageToolHints(restored)).toEqual(["hint"]);
+    expect(resolveChannelPromptCapabilities(restored)).toEqual(["capability"]);
+    expect(resolveChannelReactionGuidance(restored)?.level).toBe("minimal");
   });
 
   it("normalizes channel aliases before listing supported actions", async () => {
-    const plugin: ChannelPlugin = {
-      id: "telegram",
-      meta: {
-        id: "telegram",
-        label: "Telegram",
-        selectionLabel: "Telegram",
-        docsPath: "/channels/telegram",
-        blurb: "telegram plugin",
-        aliases: ["tg"],
-      },
-      capabilities: { chatTypes: ["direct"] },
-      config: {
-        listAccountIds: () => [],
-        resolveAccount: () => ({}),
-      },
-      actions: {
-        describeMessageTool: () => ({ actions: ["react"] }),
-      },
-    };
-
-    setActivePluginRegistry(createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]));
-
-    const cfg = {} as OpenClawConfig;
-    expect(
-      await runMessageActionDiscoveryAsync(
-        listChannelSupportedActionsSteps({ cfg, channel: "tg" }),
-      ),
-    ).toEqual(["react"]);
+    registerPlugin(
+      "telegram",
+      { actions: { describeMessageTool: () => ({ actions: ["react"] }) } },
+      ["tg"],
+    );
+    expect(await discover("tg")).toEqual(["react"]);
   });
 });

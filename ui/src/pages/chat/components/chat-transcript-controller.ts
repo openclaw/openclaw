@@ -1,13 +1,17 @@
-// Session-owned virtualizer lifecycle for chat transcripts.
 import { areUiSessionKeysEquivalent } from "../../../lib/sessions/session-key.ts";
 import {
   getChatSessionScrollPosition,
   saveChatSessionScrollPosition,
   type ChatScrollToEndOptions,
-  type ChatSessionScrollPosition,
 } from "../scroll.ts";
-import type { ChatTranscriptSession, TranscriptCallbacks } from "./chat-transcript-session.ts";
-import { ChatSessionVirtualizerHost } from "./chat-transcript-virtualizer-host.ts";
+import type { SearchTablePans } from "./chat-search-table-pans.ts";
+import { ChatTranscriptHost } from "./chat-transcript-host.ts";
+import type { ChatSessionScrollPosition } from "./chat-transcript-scroll-events.ts";
+import type {
+  ChatTranscriptSession,
+  TranscriptCallbacks,
+  TranscriptMessageTarget,
+} from "./chat-transcript-session.ts";
 
 export type ChatTranscript = ReturnType<typeof createChatTranscript>;
 
@@ -16,92 +20,103 @@ export function createChatTranscript(
   callbacks: TranscriptCallbacks = {},
 ) {
   let activeSessionKey: string | null = null;
-  let sessionVirtualizer: ChatSessionVirtualizerHost | null = null;
+  let host: ChatTranscriptHost | null = null;
   let connected = false;
-  let onChange: (() => void) | undefined;
-  const publish = () => onChange?.();
+  const listeners = new Set<() => void>();
+  const publish = () => {
+    for (const listener of listeners) {
+      listener();
+    }
+  };
 
   return {
     subscribe(listener: () => void) {
-      onChange = listener;
+      listeners.add(listener);
       return () => {
-        onChange = undefined;
+        listeners.delete(listener);
       };
     },
     get renderedSessionKey(): string | null {
       return activeSessionKey;
     },
     renderSession<T>(sessionKey: string, render: (transcript: ChatTranscriptSession) => T): T {
-      if (
-        !sessionVirtualizer ||
-        activeSessionKey === null ||
-        !areUiSessionKeysEquivalent(activeSessionKey, sessionKey)
-      ) {
-        sessionVirtualizer?.dispose();
-        // Presentation identities include the session; the cache is instead
-        // bounded by physical panes, with a separate session LRU inside each pane.
+      if (!host || !areUiSessionKeysEquivalent(activeSessionKey, sessionKey)) {
+        host?.dispose();
         const paneId = scrollPaneId();
         const savedPosition = getChatSessionScrollPosition(paneId, sessionKey);
-        const initialOffset = savedPosition?.anchorToEnd
-          ? null
-          : (savedPosition?.scrollTop ?? null);
         activeSessionKey = sessionKey;
-        sessionVirtualizer = new ChatSessionVirtualizerHost(
+        host = new ChatTranscriptHost(
           publish,
-          initialOffset,
+          savedPosition?.anchorToEnd ? null : (savedPosition ?? null),
           (position) => saveChatSessionScrollPosition(paneId, sessionKey, position),
           callbacks,
         );
         if (connected) {
-          sessionVirtualizer.connect();
+          host.connect();
         }
       }
-      return render(sessionVirtualizer);
+      return render(host);
     },
-    get isMaintenanceScroll(): boolean {
-      return sessionVirtualizer?.isMaintenanceScroll ?? false;
+    get continuesReading(): boolean {
+      return host?.position.readerActive ?? false;
     },
     get isProgrammaticScroll(): boolean {
-      return sessionVirtualizer?.isProgrammaticScroll ?? false;
+      return host?.isProgrammaticScroll ?? false;
+    },
+    get hasMessageRows(): boolean {
+      return host?.hasMessageRows ?? false;
+    },
+    get startDistance(): number {
+      return host?.startDistance ?? 0;
+    },
+    get readingRow() {
+      return host?.readingRow ?? {};
     },
     get isPositionSettled(): boolean {
-      return sessionVirtualizer?.isPositionSettled ?? false;
+      return host?.isPositionSettled ?? false;
+    },
+    get isFramePlaced(): boolean {
+      return host?.isFramePlaced ?? false;
     },
     scrollToEnd(options: ChatScrollToEndOptions = {}): boolean {
-      return sessionVirtualizer?.scrollToEnd(options) ?? false;
+      return host?.scrollToEnd(options) ?? false;
     },
     scrollToOffset(
       offset: number,
       onSettled?: (position: ChatSessionScrollPosition) => void,
     ): void {
-      sessionVirtualizer?.restoreScrollOffset(offset, onSettled);
+      host?.restoreScrollOffset(offset, onSettled);
     },
-    revealMessage(messageId: string): boolean {
-      return sessionVirtualizer?.revealMessage(messageId) ?? false;
+    trackSearchTables(pans: SearchTablePans): void {
+      if (host) {
+        host.searchReturn.tablePans = pans;
+      }
+    },
+    revealMessage(target: TranscriptMessageTarget): boolean {
+      return host?.revealMessage(target) ?? false;
     },
     cancelScroll(): void {
-      sessionVirtualizer?.cancelScroll();
+      host?.cancelScroll();
     },
     get scrollElement(): HTMLDivElement | null {
-      return sessionVirtualizer?.scrollElement ?? null;
+      return host?.scrollElement ?? null;
     },
     get messageElements() {
-      return sessionVirtualizer?.messageElements;
+      return host?.messageElements;
     },
     syncViewportGeometry(): void {
-      sessionVirtualizer?.syncViewportGeometry();
+      host?.syncViewportGeometry();
     },
     start(this: void): void {
       connected = true;
-      sessionVirtualizer?.connect();
+      host?.connect();
     },
     update(this: void): void {
-      sessionVirtualizer?.update();
+      host?.update();
     },
     dispose(this: void): void {
       connected = false;
-      // A retained pane may reconnect with its existing session and saved geometry.
-      sessionVirtualizer?.disconnect();
+      host?.disconnect();
     },
   };
 }

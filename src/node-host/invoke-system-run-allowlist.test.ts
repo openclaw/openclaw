@@ -1,11 +1,19 @@
-/** Tests system.run allowlist planning, output truncation, and argv resolution. */
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it } from "vitest";
-import { resolveExecApprovalsFromFile, type ExecCommandSegment } from "../infra/exec-approvals.js";
+import {
+  makeExecApprovalsTempDir,
+  makeExecutable,
+  makePathEnv,
+} from "../infra/exec-approvals-test-helpers.js";
+import {
+  evaluateShellAllowlistWithAuthorization,
+  resolveExecApprovalsFromFile,
+  type ExecCommandSegment,
+} from "../infra/exec-approvals.js";
 import { planShellAuthorization } from "../infra/exec-authorization-plan.js";
 import { resolveExecSafeBinRuntimePolicy } from "../infra/exec-safe-bin-runtime-policy.js";
 import {
@@ -40,6 +48,30 @@ function resolveWindowsShellExecArgv(segment: ExecCommandSegment) {
   });
 }
 
+function resolvedSegment(
+  name: string,
+  tail: string[],
+  resolvedPath?: string,
+  policyBlocked = false,
+): ExecCommandSegment {
+  const executable = {
+    kind: "executable" as const,
+    rawExecutable: name,
+    resolvedPath,
+    executableName: path.win32.basename(resolvedPath ?? name),
+  };
+  return {
+    raw: [name, ...tail].join(" "),
+    argv: [name, ...tail],
+    resolution: {
+      kind: "command",
+      execution: executable,
+      policy: executable,
+      ...(policyBlocked ? { policyBlocked } : {}),
+    },
+  };
+}
+
 function runExecutable(params: {
   argv: string[];
   cwd: string;
@@ -68,27 +100,55 @@ function runExecutable(params: {
 describe("resolveSystemRunExecArgv", () => {
   it("pins Windows shell execution to the resolved allowlisted executable", async () => {
     const trustedExecutable = "C:\\trusted-bin\\safe.exe";
-    const result = await resolveWindowsShellExecArgv({
-      raw: "safe --version",
-      argv: ["safe", "--version"],
-      resolution: {
-        kind: "command",
-        execution: {
-          kind: "executable",
-          rawExecutable: "safe",
-          resolvedPath: trustedExecutable,
-          executableName: "safe.exe",
-        },
-        policy: {
-          kind: "executable",
-          rawExecutable: "safe",
-          resolvedPath: trustedExecutable,
-          executableName: "safe.exe",
-        },
-      },
-    });
+    const result = await resolveWindowsShellExecArgv(
+      resolvedSegment("safe", ["--version"], trustedExecutable),
+    );
 
     expect(result).toEqual([trustedExecutable, "--version"]);
+  });
+
+  it("keeps a Windows dispatch prefix only with permission for the shell and payload", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const launcher = { pattern: makeExecutable(cwd, "nice") };
+    const shell = { pattern: makeExecutable(cwd, "pwsh"), argPattern: "^-Command .+ ok$" };
+    const child = { pattern: makeExecutable(cwd, "report") };
+    const shellCommand = `& "${child.pattern}" ok`;
+    const wrap = (payload: string) => [
+      launcher.pattern,
+      "-n",
+      "3",
+      shell.pattern,
+      "-Command",
+      payload,
+    ];
+    const argv = wrap(shellCommand);
+    const rules = [launcher, shell, child];
+    const evaluate = (allowlist: typeof rules, command = shellCommand) =>
+      evaluateShellAllowlistWithAuthorization({
+        command,
+        transportArgv: wrap(command),
+        shellArgv: wrap(command).slice(3),
+        platform: "win32",
+        cwd,
+        env: makePathEnv(cwd),
+        safeBins: new Set(),
+        allowlist,
+      });
+    for (const removed of rules) {
+      expect((await evaluate(rules.filter((rule) => rule !== removed))).allowlistSatisfied).toBe(
+        false,
+      );
+    }
+    for (const payload of [
+      "report ok",
+      `pwsh -Command "${child.pattern}" ok`,
+      `& pwsh -Command "${child.pattern}" ok`,
+    ]) {
+      expect((await evaluate(rules, payload)).allowlistSatisfied).toBe(false);
+    }
+    const result = await evaluate(rules);
+    expect(result.allowlistSatisfied).toBe(true);
+    expect(await resolveArgv({ ...result, argv, isWindows: true, shellCommand })).toEqual(argv);
   });
 
   it("preserves unresolved Windows shell argv authorized by a bare wildcard", async () => {
@@ -103,56 +163,21 @@ describe("resolveSystemRunExecArgv", () => {
 
   it("fails closed for Windows opaque shell transports before inner argv rewrite", async () => {
     const trustedExecutable = "C:\\trusted-bin\\safe-tool.exe";
-    const result = await resolveSystemRunExecArgv({
-      plannedAllowlistArgv: undefined,
+    const result = await resolveArgv({
       argv: ["nu.exe", "--commands", "safe-tool arg"],
-      security: "allowlist",
       isWindows: true,
-      policy: {
-        approvedByAsk: false,
-        analysisOk: true,
-        allowlistSatisfied: true,
-      },
       shellCommand: "safe-tool arg",
-      segments: [
-        {
-          raw: "safe-tool arg",
-          argv: ["safe-tool", "arg"],
-          resolution: {
-            kind: "command",
-            execution: {
-              kind: "executable",
-              rawExecutable: "safe-tool",
-              resolvedPath: trustedExecutable,
-              executableName: "safe-tool.exe",
-            },
-            policy: {
-              kind: "executable",
-              rawExecutable: "safe-tool",
-              resolvedPath: trustedExecutable,
-              executableName: "safe-tool.exe",
-            },
-          },
-        },
-      ],
+      segments: [resolvedSegment("safe-tool", ["arg"], trustedExecutable)],
       segmentSatisfiedBy: ["allowlist"],
-      authorizationPlan: undefined,
     });
 
     expect(result).toBeNull();
   });
 
   it("fails closed when the Windows shell execution plan is blocked", async () => {
-    const result = await resolveWindowsShellExecArgv({
-      raw: "safe --version",
-      argv: ["safe", "--version"],
-      resolution: {
-        kind: "command",
-        policyBlocked: true,
-        execution: { kind: "executable", rawExecutable: "safe", executableName: "safe" },
-        policy: { kind: "executable", rawExecutable: "safe", executableName: "safe" },
-      },
-    });
+    const result = await resolveWindowsShellExecArgv(
+      resolvedSegment("safe", ["--version"], undefined, true),
+    );
 
     expect(result).toBeNull();
   });
@@ -280,9 +305,10 @@ describe("resolveSystemRunExecArgv", () => {
   it.runIf(process.platform !== "win32")(
     "rewrites safe-bin shell payloads that end in whitespace",
     async () => {
-      const { safeBins, safeBinProfiles, trustedSafeBinDirs } = resolveExecSafeBinRuntimePolicy({
-        global: { safeBins: ["head"] },
-      });
+      const { safeBins, safeBinProfiles, trustedSafeBinDirs } =
+        await resolveExecSafeBinRuntimePolicy({
+          global: { safeBins: ["head"] },
+        });
       const approvals = resolveExecApprovalsFromFile({
         agentId: "main",
         file: {

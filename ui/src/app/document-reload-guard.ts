@@ -1,9 +1,10 @@
-const reloadGuards = new Set<{ canReload: () => boolean; onBlocked: () => void }>();
+export type ReloadReason = "routine" | "required-update" | "refused-handshake";
+type ReloadCheck = (reason: ReloadReason) => boolean;
 
-// Memory-only work can outlive an update or document probe. Its lifecycle owner
-// must approve automatic reloads; manual attempts also explain the blocked action.
+const reloadGuards = new Set<{ canReload: ReloadCheck; onBlocked: () => void }>();
+
 export function registerControlUiReloadGuard(
-  canReload: () => boolean,
+  canReload: ReloadCheck,
   onBlocked: () => void,
 ): () => void {
   const guard = { canReload, onBlocked };
@@ -11,8 +12,11 @@ export function registerControlUiReloadGuard(
   return () => void reloadGuards.delete(guard);
 }
 
-export function canReloadControlUiDocument(reportBlock = false): boolean {
-  const blocked = [...reloadGuards].find((guard) => !guard.canReload());
+export function canReloadControlUiDocument(
+  reportBlock = false,
+  reason: ReloadReason = "routine",
+): boolean {
+  const blocked = [...reloadGuards].find((guard) => !guard.canReload(reason));
   if (blocked && reportBlock) {
     blocked.onBlocked();
   }

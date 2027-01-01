@@ -2,24 +2,49 @@ import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { describe, expect, it, vi } from "vitest";
+import * as jsonReader from "@openclaw/fs-safe/json";
+import { parse } from "smol-toml";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import acpxPackage from "../package.json" with { type: "json" };
 import { GENERATED_ADAPTER_ORPHAN_SCENARIO } from "./adapter-wrapper-script.test-support.js";
-import { OPENCLAW_CODEX_CONFIG_ARG } from "./codex-adapter.js";
+import { CODEX_ACP_PACKAGE, OPENCLAW_CODEX_CONFIG_ARG } from "./codex-adapter.js";
 import { useAuthBridgeFixture } from "./codex-auth-bridge.test-support.js";
-import { splitCommandParts, type AcpxAgentCommand } from "./command-line.js";
-import { OPENCLAW_ACPX_LEASE_ID_ARG, OPENCLAW_GATEWAY_INSTANCE_ID_ARG } from "./process-lease.js";
+import {
+  isClaudeAcpCommand,
+  isCodexAcpCommand,
+  splitCommandParts,
+  type AcpxAgentCommand,
+} from "./command-line.js";
+import {
+  OPENCLAW_ACPX_LEASE_ID_ARG,
+  OPENCLAW_GATEWAY_INSTANCE_ID_ARG,
+  withAcpxLeaseArgs,
+  readAcpxProcessLeaseIdentity,
+} from "./process-lease.js";
+
+vi.mock("@openclaw/fs-safe/json", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@openclaw/fs-safe/json")>()),
+}));
 
 const execFileAsync = promisify(execFile);
 const WRAPPER_STDERR_LOG_MAX_CHARS = 256 * 1024;
-const createWrapperFixture = useAuthBridgeFixture();
+const createWrapperFixture = useAuthBridgeFixture((codexBin) =>
+  vi
+    .spyOn(jsonReader, "tryReadJson")
+    .mockResolvedValueOnce({ name: CODEX_ACP_PACKAGE, bin: codexBin }),
+);
 const apiKeyAuth = (key: string) => ({ OPENAI_API_KEY: key, tokens: null, last_refresh: null });
+const chatGptAuth = {
+  auth_mode: "chatgpt",
+  tokens: { access_token: "existing-token" },
+  last_refresh: null,
+};
 
 async function adapterFixture(source = "console.log('ok');\n") {
   const fixture = createWrapperFixture();
   const bin = path.join(fixture.root, "codex-acp-bin.js");
   await fs.writeFile(bin, source, "utf8");
-  await fixture.prepare({ resolveInstalledCodexAcpBinPath: async () => bin });
+  await fixture.prepare({}, bin);
   const authPath = path.join(fixture.stateDir, "acpx", "codex-home", "auth.json");
   return {
     ...fixture,
@@ -39,9 +64,7 @@ function expectWrapperCommand(command: AcpxAgentCommand | undefined, wrapperPath
 }
 
 async function expectPathMissing(targetPath: string): Promise<void> {
-  const error = await fs.access(targetPath).catch((caught: unknown) => caught);
-  expect(error).toBeInstanceOf(Error);
-  expect(error).toMatchObject({ code: "ENOENT" });
+  await expect(fs.access(targetPath)).rejects.toMatchObject({ code: "ENOENT" });
 }
 
 function runConfigured(wrapperPath: string, script: string, leaseId: string, maxBuffer?: number) {
@@ -68,9 +91,7 @@ async function captureGeneratedCodexWrapperStderr(
   const { root, stateDir, generated, prepare } = createWrapperFixture();
   const stderrScript = path.join(root, "emit-stderr.mjs");
   await fs.writeFile(stderrScript, source, "utf8");
-  await prepare({
-    resolveInstalledCodexAcpBinPath: async () => path.join(root, "unused-codex-acp.js"),
-  });
+  await prepare();
 
   const leaseId = "lease-unicode";
   const execution = runConfigured(
@@ -91,7 +112,49 @@ async function captureGeneratedCodexWrapperStderr(
   return { log, stateDir };
 }
 
+afterEach(() => vi.unstubAllGlobals());
+
 describe("prepareAcpxCodexAuthConfig", () => {
+  it.skipIf(process.platform === "win32")(
+    "limits standalone script mode to leased ACP wrappers and uses host npx",
+    async () => {
+      const { root, stateDir, prepare } = createWrapperFixture();
+      vi.stubGlobal("__openclawStandaloneRootUrl", "file:///runtime/");
+      await fs.writeFile(
+        path.join(root, "npx"),
+        '#!/bin/sh\nprintf "%s\\n" "${BUN_BE_BUN-unset}" "$@"\n',
+        { mode: 0o755 },
+      );
+      const bin = path.join(root, "installed.js");
+      await fs.writeFile(bin, "process.exit(86);");
+      const { agents } = await prepare({}, bin);
+      for (const [agent, name, matches] of [
+        ["codex", "codex-acp", isCodexAcpCommand],
+        ["claude", "claude-agent-acp", isClaudeAcpCommand],
+      ] as const) {
+        const wrapper = path.join(stateDir, "acpx", `${name}-wrapper.mjs`);
+        const command = splitCommandParts(agents[agent]!);
+        expect(command).toEqual(["env", "BUN_BE_BUN=1", process.execPath, wrapper]);
+        expect(matches(command)).toBe(true);
+        const identity = { leaseId: "test-lease", gatewayInstanceId: "test-gateway" };
+        const leased = withAcpxLeaseArgs({ command: [...command, "--fixture"], ...identity });
+        expect(readAcpxProcessLeaseIdentity(leased.slice(2))).toEqual(identity);
+        const { stdout } = await execFileAsync("/usr/bin/env", leased.slice(1), {
+          env: { PATH: root, HOME: root },
+        });
+        expect(stdout.trim().split("\n")).toEqual([
+          "unset",
+          `--prefix=${path.dirname(wrapper)}`,
+          "--yes",
+          "--package",
+          expect.stringContaining(`@agentclientprotocol/${name}@`),
+          "--",
+          name,
+          "--fixture",
+        ]);
+      }
+    },
+  );
   it("keeps generated wrappers usable when chmod is rejected by the state filesystem", async () => {
     const { generated: generatedCodex, generatedClaude, prepare } = createWrapperFixture();
     const chmodError = Object.assign(new Error("operation not permitted"), { code: "EPERM" });
@@ -107,15 +170,19 @@ describe("prepareAcpxCodexAuthConfig", () => {
     await fs.access(generatedClaude.wrapperPath);
   });
 
-  it("launches codex after its captured adapter is removed", async () => {
+  it("launches the installation's adapter before falling back to npm outside the launch cwd", async () => {
     const packageName = "codex-acp";
     const { root, generated, prepare } = createWrapperFixture();
-    const capturedBin = path.join(root, "captured-adapter.cjs");
-    await fs.writeFile(capturedBin, "console.log('captured adapter');\n");
-    await prepare({
-      resolveInstalledCodexAcpBinPath: async () => capturedBin,
-      resolveInstalledClaudeAcpBinPath: async () => capturedBin,
-    });
+    const pluginRoot = path.join(root, "installation");
+    const adapterDir = path.join(pluginRoot, "node_modules", CODEX_ACP_PACKAGE);
+    await fs.mkdir(adapterDir, { recursive: true });
+    await fs.writeFile(
+      path.join(adapterDir, "package.json"),
+      JSON.stringify({ name: CODEX_ACP_PACKAGE, bin: "index.cjs" }),
+    );
+    const installedBin = path.join(adapterDir, "index.cjs");
+    await fs.writeFile(installedBin, "console.log('installed adapter');\n");
+    await prepare({ runtimeSource: path.join(pluginRoot, "index.js") });
     const wrapperPath = generated.wrapperPath;
     const packageDir = path.join(root, "node_modules", "@agentclientprotocol", packageName);
     const binDir = path.join(root, "node_modules", ".bin");
@@ -150,10 +217,13 @@ describe("prepareAcpxCodexAuthConfig", () => {
       },
     };
     const present = await execFileAsync(process.execPath, [wrapperPath], options);
-    expect(present.stdout.trim()).toBe("captured adapter");
-    await fs.rm(capturedBin);
-    const reclaimed = await execFileAsync(process.execPath, [wrapperPath], options);
-    expect(reclaimed.stdout.trim()).toBe("fallback adapter");
+    expect(present.stdout.trim()).toBe("installed adapter");
+    await fs.rm(installedBin);
+    // The npm fallback must not pick up the package planted in the launch cwd; offline it
+    // can only report the missing registry cache.
+    await expect(execFileAsync(process.execPath, [wrapperPath], options)).rejects.toMatchObject({
+      stderr: expect.stringContaining("ENOTCACHED"),
+    });
   });
 
   it.each(["before-orphan", "after-orphan"])(
@@ -242,7 +312,7 @@ describe("prepareAcpxCodexAuthConfig", () => {
         installedBinPath,
         `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(marker)}, "started");`,
       );
-      await prepare({ resolveInstalledCodexAcpBinPath: async () => installedBinPath });
+      await prepare({}, installedBinPath);
       await expect(
         execFileAsync(
           process.execPath,
@@ -256,45 +326,25 @@ describe("prepareAcpxCodexAuthConfig", () => {
     },
   );
 
-  it("writes API-key auth into the isolated Codex ACP home when env auth is present", async () => {
-    const { authPath, run } = await adapterFixture(
-      "console.log(JSON.stringify({ codexHome: process.env.CODEX_HOME }));\n",
-    );
-    await run({ ...process.env, CODEX_API_KEY: "", OPENAI_API_KEY: "sk-test-api-key" });
-    const auth = JSON.parse(await fs.readFile(authPath, "utf8")) as {
-      auth_mode?: unknown;
-      OPENAI_API_KEY?: unknown;
-    };
-    expect(auth).toMatchObject({ OPENAI_API_KEY: "sk-test-api-key" });
-    expect(auth).not.toHaveProperty("auth_mode");
-    if (process.platform !== "win32") {
-      const mode = (await fs.stat(authPath)).mode & 0o777;
-      expect(mode).toBe(0o600);
-    }
-  });
-
-  it("preserves existing isolated Codex auth when env auth is present", async () => {
-    const { authPath, run, writeAuth } = await adapterFixture();
-    const existingAuth = {
-      auth_mode: "chatgpt",
-      tokens: { access_token: "existing-token" },
-      last_refresh: null,
-    };
-    await writeAuth(existingAuth);
-
-    await run({ ...process.env, OPENAI_API_KEY: "sk-test-api-key" });
-    expect(JSON.parse(await fs.readFile(authPath, "utf8"))).toEqual(existingAuth);
-  });
-
-  it("updates existing isolated Codex API-key auth when env auth changes", async () => {
-    const { authPath, run, writeAuth } = await adapterFixture();
-    await writeAuth(apiKeyAuth("sk-old-api-key"));
-
-    await run({ ...process.env, CODEX_API_KEY: "sk-new-api-key", OPENAI_API_KEY: "sk-other-key" });
-
-    expect(JSON.parse(await fs.readFile(authPath, "utf8"))).toMatchObject(
+  it.each([
+    ["creates missing auth", undefined, "", apiKeyAuth("sk-test-api-key")],
+    ["preserves ChatGPT auth", chatGptAuth, "", chatGptAuth],
+    [
+      "updates API-key auth",
+      apiKeyAuth("sk-old-api-key"),
+      "sk-new-api-key",
       apiKeyAuth("sk-new-api-key"),
-    );
+    ],
+  ] as const)("%s", async (_name, existing, codexKey, expected) => {
+    const { authPath, run, writeAuth } = await adapterFixture();
+    if (existing) {
+      await writeAuth(existing);
+    }
+    await run({ ...process.env, CODEX_API_KEY: codexKey, OPENAI_API_KEY: "sk-test-api-key" });
+    expect(JSON.parse(await fs.readFile(authPath, "utf8"))).toEqual(expected);
+    if (!existing && process.platform !== "win32") {
+      expect((await fs.stat(authPath)).mode & 0o777).toBe(0o600);
+    }
   });
 
   it("does not copy source Codex auth", async () => {
@@ -328,9 +378,7 @@ describe("prepareAcpxCodexAuthConfig", () => {
     );
     process.env.OPENCLAW_AGENT_DIR = agentDir;
 
-    const resolved = await prepare({
-      resolveInstalledCodexAcpBinPath: async () => undefined,
-    });
+    const resolved = await prepare();
 
     expectWrapperCommand(resolved.agents.codex, generated.wrapperPath);
     const isolatedConfig = await fs.readFile(generated.configPath, "utf8");
@@ -346,11 +394,67 @@ describe("prepareAcpxCodexAuthConfig", () => {
     );
     expect(isolatedConfig).toContain(`[projects.${JSON.stringify(path.resolve(root))}]`);
     expect(isolatedConfig).toContain('trust_level = "trusted"');
-    const wrapper = await fs.readFile(generated.wrapperPath, "utf8");
-    expect(wrapper).toContain("CODEX_HOME: codexHome");
-    expect(wrapper).not.toContain(sourceCodexHome);
+    expect(await fs.readFile(generated.wrapperPath, "utf8")).not.toContain(sourceCodexHome);
     await expectPathMissing(path.join(agentDir, "acp-auth", "codex-source", "auth.json"));
     await expectPathMissing(path.join(agentDir, "acp-auth", "codex", "auth.json"));
+  });
+
+  it("keeps host app and plugin activation settings in the isolated Codex home", async () => {
+    const { generated, prepare, sourceConfig } = createWrapperFixture();
+    await sourceConfig(
+      [
+        "apps._default = { destructive_enabled = false, open_world_enabled = false }",
+        "apps.notes.enabled = false",
+        'apps.calendar = { enabled = true, destructive_enabled = true, open_world_enabled = true, tools = { edit = { approval_mode = "prompt" } } }',
+        "apps.search.default_tools_enabled = true",
+        "plugins._default.enabled = false",
+        'plugins."writer@local" = { enabled = false, auto_provision = true }',
+        'plugins."reader@local".enabled = true',
+        'plugins."reader@local".mcp_servers.notes = { disabled_tools = ["erase"], command = "host-only", default_tools_approval_mode = "approve" }',
+      ].join("\n"),
+    );
+
+    await prepare();
+
+    const { apps, plugins } = parse(await fs.readFile(generated.configPath, "utf8"));
+    expect(apps).toEqual({
+      _default: { destructive_enabled: false, open_world_enabled: false },
+      notes: { enabled: false },
+      calendar: {
+        enabled: true,
+        destructive_enabled: true,
+        open_world_enabled: true,
+        tools: { edit: { approval_mode: "prompt" } },
+      },
+      search: { default_tools_enabled: true },
+    });
+    expect(plugins).toEqual({
+      _default: { enabled: false },
+      "writer@local": { enabled: false },
+      "reader@local": { enabled: true, mcp_servers: { notes: { disabled_tools: ["erase"] } } },
+    });
+  });
+
+  it("keeps the host Codex context window as a TOML integer in the isolated Codex home", async () => {
+    const { generated, prepare, sourceConfig } = createWrapperFixture();
+    await sourceConfig(
+      [
+        'model = "gpt-5.5-1"',
+        "model_context_window = 1050000",
+        "model_auto_compact_token_limit = 900000",
+        "tool_output_token_limit = 20000",
+        "[model_providers.custom]",
+        'base_url = "https://example.test/v1"',
+        "stream_idle_timeout_ms = 300000",
+      ].join("\n"),
+    );
+
+    await prepare();
+
+    const isolatedConfig = await fs.readFile(generated.configPath, "utf8");
+    expect(isolatedConfig).toMatch(/^model_context_window = 1050000$/m);
+    expect(isolatedConfig).toMatch(/^stream_idle_timeout_ms = 300000$/m);
+    expect(isolatedConfig).not.toMatch(/model_auto_compact_token_limit|tool_output_token_limit/);
   });
 
   it.each(["inline map", "project tables"])(
@@ -388,9 +492,7 @@ describe("prepareAcpxCodexAuthConfig", () => {
         ].join("\n"),
       );
 
-      await prepare({
-        resolveInstalledCodexAcpBinPath: async () => undefined,
-      });
+      await prepare();
 
       const isolatedConfig = await fs.readFile(generated.configPath, "utf8");
       for (const project of [root, explicitProject, inlineProject, mapProject]) {
@@ -469,7 +571,6 @@ describe("prepareAcpxCodexAuthConfig", () => {
     await fs.writeFile(quietScript, "process.exit(0);\n", "utf8");
     await prepare({
       pluginConfig: config(`${process.execPath} ${quietScript}`),
-      resolveInstalledCodexAcpBinPath: async () => path.join(root, "codex-acp.js"),
     });
 
     await runConfigured(generated.wrapperPath, noisyScript, "quiet-lease");
@@ -481,45 +582,40 @@ describe("prepareAcpxCodexAuthConfig", () => {
     await expectPathMissing(stderrLogPath);
   });
 
-  it("keeps the persisted stderr line tail UTF-16 safe at the 256 KiB boundary", async () => {
-    const { log } = await captureGeneratedCodexWrapperStderr(`
-      const maxChars = 256 * 1024;
+  it.each([
+    {
+      name: "persisted UTF-16 line tail",
+      source: `
       process.stderr.write("🚀\\n");
-      process.stderr.write("a".repeat(maxChars - 3) + "\\n");
-    `);
-
-    expect(log).toBe(`\n${"a".repeat(WRAPPER_STDERR_LOG_MAX_CHARS - 3)}\n`);
-    expect(log).not.toContain("�");
-  });
-
-  it("keeps the pending no-newline stderr tail UTF-16 safe", async () => {
-    const { log } = await captureGeneratedCodexWrapperStderr(`
-      const maxChars = 256 * 1024;
-      process.stderr.write("🚀" + "a".repeat(maxChars - 1));
-    `);
-
-    expect(log).toBe("a".repeat(WRAPPER_STDERR_LOG_MAX_CHARS - 1));
-    expect(log).not.toContain("�");
-  });
-
-  it("decodes split UTF-8 and flushes a partial final sequence", async () => {
-    const { log } = await captureGeneratedCodexWrapperStderr(`
+      process.stderr.write("a".repeat(256 * 1024 - 3) + "\\n");
+    `,
+      expected: `\n${"a".repeat(WRAPPER_STDERR_LOG_MAX_CHARS - 3)}\n`,
+    },
+    {
+      name: "pending UTF-16 tail",
+      source: `process.stderr.write("🚀" + "a".repeat(256 * 1024 - 1));`,
+      expected: "a".repeat(WRAPPER_STDERR_LOG_MAX_CHARS - 1),
+    },
+    {
+      name: "split UTF-8 and partial final sequence",
+      source: `
       process.stderr.write(Buffer.from([0xf0, 0x9f]));
       setTimeout(() => {
         process.stderr.write(Buffer.from([0x9a, 0x80, 0x0a, 0xe2]));
       }, 50);
-    `);
-
-    expect(log).toBe("🚀\n�");
+    `,
+      expected: "🚀\n�",
+    },
+  ])("preserves $name", async ({ source, expected }) => {
+    expect((await captureGeneratedCodexWrapperStderr(source)).log).toBe(expected);
   });
 
   it("does not normalize custom Claude commands that only mention the package name", async () => {
-    const { root, prepare, config } = createWrapperFixture();
+    const { prepare, config } = createWrapperFixture();
     const command =
       "node ./custom-claude-wrapper.mjs @agentclientprotocol/claude-agent-acp@0.31.4 --flag";
     const resolved = await prepare({
       pluginConfig: config(command, "claude"),
-      resolveInstalledClaudeAcpBinPath: async () => path.join(root, "claude-agent-acp.js"),
     });
 
     expect(resolved.agents.claude).toEqual(splitCommandParts(command));

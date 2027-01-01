@@ -16,6 +16,9 @@ type TitleOwner = {
 
 type ColdLoadTitleTrace = {
   mark(phase: string): void;
+  holdCacheRead(): void;
+  releaseCacheRead(): void;
+  cacheReadPending: boolean;
   read(): {
     attribution: string;
     events: Array<Record<string, unknown>>;
@@ -30,7 +33,6 @@ declare global {
   }
 }
 
-/** Serialized before app modules; observes the existing native owner registration. */
 export function installColdLoadTitleTrace(input: { sessionKey: string; expectedTitle: string }) {
   const events: Array<Record<string, unknown>> = [];
   const restores: Array<() => void> = [];
@@ -40,6 +42,9 @@ export function installColdLoadTitleTrace(input: { sessionKey: string; expectedT
   let lastResolution: Record<string, unknown> | undefined;
   let firstLostTitleWrite: Record<string, unknown> | undefined;
   let expectedTitleSeen = false;
+  let cacheReadGate: Promise<void> | undefined;
+  let releaseCacheRead: (() => void) | undefined;
+  let cacheReadPending = false;
   const record = (kind: string, value: Record<string, unknown>): Record<string, unknown> => {
     const event = { sequence: ++sequence, atMs: performance.now(), phase, kind, ...value };
     if (events.length === 96) {
@@ -174,7 +179,6 @@ export function installColdLoadTitleTrace(input: { sessionKey: string; expectedT
         "applySessionsState" in value &&
         typeof value.applySessionsState === "function"
       ) {
-        // The registered chat owner supplies these existing runtime methods.
         capture(value as TitleOwner);
       }
       return this;
@@ -233,6 +237,40 @@ export function installColdLoadTitleTrace(input: { sessionKey: string; expectedT
   observer.observe(document, { subtree: true, childList: true, characterData: true });
   restores.push(() => observer.disconnect());
   window.coldLoadTitleTrace = {
+    holdCacheRead() {
+      ({ promise: cacheReadGate, resolve: releaseCacheRead } = Promise.withResolvers<void>());
+      const factory = window.indexedDB;
+      const open = factory.open.bind(factory);
+      preserve(factory, "open");
+      factory.open = (name, version) => {
+        const request = open(name, version);
+        if (name === "openclaw-chat-snapshots") {
+          request.addEventListener(
+            "success",
+            (event) => {
+              if (!cacheReadGate) {
+                return;
+              }
+              event.stopImmediatePropagation();
+              cacheReadPending = true;
+              void cacheReadGate.then(() => {
+                cacheReadPending = false;
+                request.dispatchEvent(new Event("success"));
+              });
+            },
+            { once: true },
+          );
+        }
+        return request;
+      };
+    },
+    releaseCacheRead() {
+      releaseCacheRead?.();
+      cacheReadGate = undefined;
+    },
+    get cacheReadPending() {
+      return cacheReadPending;
+    },
     mark(next) {
       phase = next;
       record("phase", {});

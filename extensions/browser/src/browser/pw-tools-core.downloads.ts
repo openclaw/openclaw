@@ -1,13 +1,19 @@
 import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
+  fileExists,
   isPrivateNetworkAllowedByPolicy,
   normalizeHostname,
 } from "openclaw/plugin-sdk/security-runtime";
+import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import type { Frame, Page } from "playwright-core";
 import { DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS } from "./constants.js";
-import type { BrowserDownloadCandidate, BrowserDownloadResult } from "./download-types.js";
+import type {
+  BrowserDownloadCandidate,
+  BrowserDownloadResult,
+  PendingBrowserDownload,
+} from "./download-types.js";
 import {
   assertBrowserNavigationAllowed,
   assertBrowserNavigationResultAllowed,
@@ -16,11 +22,12 @@ import {
   parseBrowserNavigationUrl,
 } from "./navigation-guard.js";
 import { resolveStrictExistingUploadPaths } from "./paths.js";
-import { createDownloadCaptureForPage } from "./pw-download-capture.js";
+import { createDownloadCaptureForPage, DownloadGoneError } from "./pw-download-capture.js";
 import {
   armObservedDialogResponseOnPage,
   ensurePageState,
   getPageForTargetId,
+  isPolicyDenyNavigationError,
   refLocator,
   respondToObservedDialogOnPage,
   restoreRoleRefsForTarget,
@@ -62,22 +69,29 @@ function createExplicitDownloadCapture(
     page: Page;
     state: ReturnType<typeof ensurePageState>;
     timeoutMs: number;
+    callerTimeoutMs?: number;
     outPath?: string;
     rootDir?: string;
     signal?: AbortSignal;
     beforeSave?: (download: BrowserDownloadCandidate) => Promise<void> | void;
+    pendingDownload?: PendingBrowserDownload;
   },
 ) {
-  params.state.armIdDownload = bumpDownloadArmId();
+  const pending = params.pendingDownload;
+  if (!pending) {
+    params.state.armIdDownload = bumpDownloadArmId();
+  }
   const armId = params.state.armIdDownload;
   return createDownloadCaptureForPage(params.page, params.state, params.timeoutMs, {
     mode: "explicit",
+    pendingDownload: params.pendingDownload,
+    callerTimeoutMs: params.callerTimeoutMs,
     outputPath: params.outPath,
     outputRoot: params.rootDir,
     signal: params.signal,
     cancelOnBeforeSaveError: () => params.state.armIdDownload === armId,
-    beforeSave: async (download) => {
-      if (params.state.armIdDownload !== armId) {
+    beforeSave: async (download, signal = params.signal) => {
+      if (!pending && params.state.armIdDownload !== armId) {
         throw new Error("Download was superseded by another waiter");
       }
       if (params.ssrfPolicy !== undefined || params.browserProxyMode !== undefined) {
@@ -85,11 +99,11 @@ function createExplicitDownloadCapture(
           url: download.url,
           ssrfPolicy: params.ssrfPolicy,
           browserProxyMode: params.browserProxyMode,
-          signal: params.signal,
+          signal,
         });
       }
       await params.beforeSave?.(download);
-      if (params.state.armIdDownload !== armId) {
+      if (!pending && params.state.armIdDownload !== armId) {
         throw new Error("Download was superseded by another waiter");
       }
     },
@@ -121,7 +135,7 @@ async function runFileUpload(opts: UploadOptions): Promise<void> {
   let deadline = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const startDeadline = () => {
-    deadline = Date.now() + timeout;
+    deadline = performance.now() + timeout;
     timer = setTimeout(
       () =>
         controller.abort(new Error(`Timeout ${timeout}ms exceeded while completing file upload`)),
@@ -139,16 +153,12 @@ async function runFileUpload(opts: UploadOptions): Promise<void> {
       signal.throwIfAborted();
     }
     const state = ensurePageState(page);
-    // Page lookup may finish out of order. Only a newer request can replace
-    // this page's owner; unrelated tabs share no chooser or cleanup queue.
     if (state.armIdUpload > armId) {
       throw new Error("File upload was superseded by another waiter");
     }
     state.armIdUpload = armId;
     const previous = activeUploads.get(page);
     const execution = Promise.resolve().then(async () => {
-      // A cancelled queued caller may return early, but its successor must
-      // still join every older native action before installing a new waiter.
       await previous?.settled;
       signal.throwIfAborted();
       if (opts.assertCurrent) {
@@ -161,8 +171,6 @@ async function runFileUpload(opts: UploadOptions): Promise<void> {
       }
       const chooser = page.waitForEvent("filechooser", { timeout: 0, signal });
       void chooser.catch(() => {});
-      // Accepted passive arms own future completion after their requesting
-      // invocation ends; only atomic uploads retain its authority callback.
       const completionOptions = atomic ? opts : { ...opts, assertCurrent: undefined };
       armed.resolve();
       let chooserAcquired = false;
@@ -171,7 +179,7 @@ async function runFileUpload(opts: UploadOptions): Promise<void> {
           await clickViaPlaywright({
             ...opts,
             ref: opts.ref!,
-            timeoutMs: Math.max(1, deadline - Date.now()),
+            timeoutMs: Math.max(1, deadline - performance.now()),
             resolvedPage: page,
             signal,
           });
@@ -197,7 +205,7 @@ async function runFileUpload(opts: UploadOptions): Promise<void> {
           page,
           fileChooser,
           paths,
-          timeoutMs: Math.max(1, deadline - Date.now()),
+          timeoutMs: Math.max(1, deadline - performance.now()),
           signal,
         });
         signal.throwIfAborted();
@@ -237,7 +245,6 @@ async function runFileUpload(opts: UploadOptions): Promise<void> {
   })().finally(() => {
     clearTimeout(timer);
   });
-  // Passive arming intentionally outlives this call; its errors are contained.
   void completion.catch(() => {});
   try {
     await awaitActionWithAbort(
@@ -252,21 +259,18 @@ async function runFileUpload(opts: UploadOptions): Promise<void> {
   }
 }
 
-/** Arms the next page file chooser and fills it with strict existing paths. */
 export async function armFileUploadViaPlaywright(
   opts: Omit<UploadOptions, "ref" | "signal">,
 ): Promise<void> {
   await runFileUpload(opts);
 }
 
-/** Clicks a ref and completes its file chooser as one request-owned operation. */
 export async function uploadViaPlaywright(
   opts: UploadOptions & { ref: string; paths: string[] },
 ): Promise<void> {
   await runFileUpload(opts);
 }
 
-/** Accepts or dismisses a pending dialog, or arms the next matching dialog response. */
 export async function armDialogViaPlaywright(
   opts: InteractionTargetOptions & {
     dialogId?: string;
@@ -306,7 +310,6 @@ export async function armDialogViaPlaywright(
   });
 }
 
-/** Waits for the next page download and writes it under the configured output root. */
 export async function waitForDownloadViaPlaywright(
   opts: NavigationTargetOptions & {
     path?: string;
@@ -323,41 +326,75 @@ export async function waitForDownloadViaPlaywright(
   const signal = opts.signal
     ? AbortSignal.any([opts.signal, policyDenial.signal])
     : policyDenial.signal;
+  let pendingDownload: PendingBrowserDownload | undefined;
+  let retirePendingDownload = false;
   const waitForCapture = async () => {
     if (opts.assertCurrent) {
       await assertInteractionCurrent(opts);
+    }
+    signal.throwIfAborted();
+    pendingDownload = state.unreportedDownloads?.find((download) => !download.claimed);
+    if (pendingDownload) {
+      pendingDownload.claimed = true;
     }
     const capture = createExplicitDownloadCapture({
       page,
       state,
       timeoutMs: timeout,
+      callerTimeoutMs: opts.timeoutMs && timeout,
       outPath: opts.path,
       rootDir: opts.path?.trim() ? opts.rootDir : (opts.rootDir ?? resolveImplicitDownloadRoot()),
       signal,
       ...navigationPolicy,
+      pendingDownload,
     });
-    return await capture.promise;
+    return await capture.promise.catch((error: unknown) => {
+      retirePendingDownload =
+        !signal.aborted &&
+        (isPolicyDenyNavigationError(error) || error instanceof DownloadGoneError);
+      throw error;
+    });
   };
-  if (!hasInteractionNavigationPolicy(navigationPolicy)) {
-    return await waitForCapture();
-  }
-  return await withPageNavigationRequestGuard({
-    page,
-    ...navigationPolicy,
-    onPolicyDenied: (event) => {
-      if (event.state === "detected") {
-        policyDenial.abort(
-          event.error instanceof Error
-            ? event.error
-            : new Error("Browser navigation blocked by policy", { cause: event.error }),
-        );
+  try {
+    const result = !hasInteractionNavigationPolicy(navigationPolicy)
+      ? await waitForCapture()
+      : await withPageNavigationRequestGuard({
+          page,
+          ...navigationPolicy,
+          failOnDeniedSubframe: true,
+          onPolicyDenied: (event) => {
+            if (event.state === "detected") {
+              policyDenial.abort(
+                event.error instanceof Error
+                  ? event.error
+                  : new Error("Browser navigation blocked by policy", { cause: event.error }),
+              );
+            }
+          },
+          action: waitForCapture,
+        });
+    if (pendingDownload) {
+      signal.throwIfAborted();
+      retirePendingDownload = true;
+      if (!fileExists(result.path)) {
+        throw new Error("Saved download is no longer available");
       }
-    },
-    action: waitForCapture,
-  });
+    }
+    return result;
+  } finally {
+    if (pendingDownload) {
+      if (retirePendingDownload) {
+        const index = state.unreportedDownloads?.indexOf(pendingDownload) ?? -1;
+        if (index >= 0) {
+          state.unreportedDownloads?.splice(index, 1);
+        }
+      } else {
+        pendingDownload.claimed = false;
+      }
+    }
+  }
 }
 
-/** Clicks an element ref and saves the download triggered by that click. */
 export async function downloadViaPlaywright(
   opts: NavigationTargetOptions & {
     ref: string;
@@ -376,7 +413,7 @@ export async function downloadViaPlaywright(
   const timeout = normalizeTimeoutMs(opts.timeoutMs, 120_000);
 
   const ref = requireRef(opts.ref);
-  const outPath = opts.path?.trim() ?? "";
+  const outPath = readNonBlankString(opts.path);
   if (!outPath) {
     throw new Error("path is required");
   }
@@ -385,6 +422,7 @@ export async function downloadViaPlaywright(
     page,
     state,
     timeoutMs: timeout,
+    callerTimeoutMs: opts.timeoutMs && timeout,
     outPath,
     rootDir: opts.rootDir,
     signal: opts.signal,
@@ -396,7 +434,7 @@ export async function downloadViaPlaywright(
     const locator = refLocator(page, ref);
     await runCancellablePageInteraction(
       page,
-      opts,
+      { ...opts, failOnDeniedSubframe: true },
       async (signal) => await locator.click({ timeout, signal }),
       ref,
     );
@@ -409,7 +447,6 @@ export async function downloadViaPlaywright(
   return await capture.promise;
 }
 
-/** Save the displayed document using its browser session without navigating its preview. */
 export async function downloadCurrentDocumentViaPlaywright(
   opts: NavigationTargetOptions & {
     expectedUrl: string;
@@ -424,9 +461,6 @@ export async function downloadCurrentDocumentViaPlaywright(
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new InvalidBrowserNavigationUrlError("Only HTTP(S) documents can be downloaded");
   }
-  // Chromium hides native download redirect requests from page.route. A starting
-  // host's trust does not authorize the next host, and save-time checks are too late.
-  // Shared policy normalization treats blank/lone-wildcard entries as unconstrained.
   const hasHostnameRestrictions = [
     ...(opts.ssrfPolicy?.hostnameAllowlist ?? []),
     ...(opts.ssrfPolicy?.blockedHostnames ?? []),
@@ -479,6 +513,7 @@ export async function downloadCurrentDocumentViaPlaywright(
       page,
       state: ensurePageState(page),
       timeoutMs: timeout,
+      callerTimeoutMs: opts.timeoutMs && timeout,
       rootDir: opts.rootDir ?? resolveImplicitDownloadRoot(),
       signal,
       beforeSave: async (download) => {
@@ -505,8 +540,6 @@ export async function downloadCurrentDocumentViaPlaywright(
           if (location.href !== documentUrl || Date.now() >= deadline) {
             throw new Error("The tab changed before its download started. Try again.");
           }
-          // The browser owns cookies, streaming and Content-Disposition. A detached,
-          // same-origin download link leaves the inline document and its playback intact.
           const anchor = document.createElement("a");
           anchor.href = location.href;
           anchor.download = "";

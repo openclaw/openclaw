@@ -1,4 +1,3 @@
-// Discord provider module implements model/runtime integration.
 import { EventEmitter } from "node:events";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
@@ -27,6 +26,7 @@ type ProviderMonitorTestMocks = {
     }) => { getApprovers: () => string[]; resolveApproval: () => Promise<boolean> }
   >;
   createExecApprovalButtonMock: Mock<(ctx?: unknown) => unknown>;
+  createAgentComponentControlMock: Mock<(ctx?: unknown) => unknown>;
   createDiscordNativeCommandMock: Mock<(params?: { command?: { name?: string } }) => unknown>;
   createDiscordMessageHandlerMock: Mock<() => unknown>;
   createNoopThreadBindingManagerMock: Mock<() => { stop: ReturnType<typeof vi.fn> }>;
@@ -92,6 +92,7 @@ const providerMonitorTestMocks: ProviderMonitorTestMocks = vi.hoisted(() => {
       resolveApproval: async () => false,
     })),
     createExecApprovalButtonMock: vi.fn(() => ({ id: "exec-approval" })),
+    createAgentComponentControlMock: vi.fn(() => ({ id: "agent-control" })),
     createDiscordNativeCommandMock: vi.fn((params?: { command?: { name?: string } }) => ({
       name: params?.command?.name ?? "mock-command",
     })),
@@ -265,22 +266,6 @@ export const baseConfig = (): OpenClawConfig =>
 vi.mock("../internal/discord.js", async () => {
   const actual =
     await vi.importActual<typeof import("../internal/discord.js")>("../internal/discord.js");
-  class RateLimitError extends Error {
-    status = 429;
-    discordCode?: number;
-    retryAfter: number;
-    scope: string | null;
-    bucket: string | null;
-    constructor(
-      response: Response,
-      body: { message: string; retry_after: number; global: boolean },
-    ) {
-      super(body.message);
-      this.retryAfter = body.retry_after;
-      this.scope = body.global ? "global" : response.headers.get("X-RateLimit-Scope");
-      this.bucket = response.headers.get("X-RateLimit-Bucket");
-    }
-  }
   class Client {
     listeners: unknown[];
     plugins: NonNullable<ConstructorParameters<typeof actual.Client>[2]>;
@@ -321,7 +306,7 @@ vi.mock("../internal/discord.js", async () => {
       return clientGetPluginMock(name) ?? this.plugins.find((plugin) => plugin.id === name);
     }
   }
-  return { ...actual, Client, RateLimitError };
+  return { ...actual, Client };
 });
 
 vi.mock("../internal/gateway.js", () => ({
@@ -464,15 +449,9 @@ vi.mock(buildDiscordSourceModuleId("voice/command.js"), () => ({
 }));
 
 vi.mock(buildDiscordSourceModuleId("monitor/agent-components.js"), () => ({
-  createAgentComponentButton: () => ({ id: "btn" }),
-  createAgentSelectMenu: () => ({ id: "menu" }),
-  createDiscordComponentButton: () => ({ id: "btn2" }),
-  createDiscordComponentChannelSelect: () => ({ id: "channel" }),
-  createDiscordComponentMentionableSelect: () => ({ id: "mentionable" }),
+  createAgentComponentControls: [providerMonitorTestMocks.createAgentComponentControlMock],
+  createDiscordComponentControls: [],
   createDiscordComponentModal: () => ({ id: "modal" }),
-  createDiscordComponentRoleSelect: () => ({ id: "role" }),
-  createDiscordComponentStringSelect: () => ({ id: "string" }),
-  createDiscordComponentUserSelect: () => ({ id: "user" }),
 }));
 
 vi.mock(buildDiscordSourceModuleId("monitor/auto-presence.js"), () => ({
@@ -502,6 +481,7 @@ vi.mock(buildDiscordSourceModuleId("monitor/gateway-plugin.js"), () => ({
 vi.mock(buildDiscordSourceModuleId("monitor/listeners.js"), () => ({
   DiscordInteractionListener: function DiscordInteractionListener() {},
   DiscordMessageListener: function DiscordMessageListener() {},
+  DiscordMessageUpdateListener: function DiscordMessageUpdateListener() {},
   DiscordPresenceListener: function DiscordPresenceListener() {},
   DiscordReactionListener: function DiscordReactionListener() {},
   DiscordReactionRemoveListener: function DiscordReactionRemoveListener() {},

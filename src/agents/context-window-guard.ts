@@ -1,8 +1,9 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveConfiguredContextTokenLimits } from "./context-resolution.js";
+import { CONTEXT_WINDOW_HARD_MIN_TOKENS } from "./defaults.js";
 import { isLocalProviderEndpoint } from "./provider-attribution.js";
 
-export const CONTEXT_WINDOW_HARD_MIN_TOKENS = 4_000;
+export { CONTEXT_WINDOW_HARD_MIN_TOKENS } from "./defaults.js";
 const CONTEXT_WINDOW_WARN_BELOW_TOKENS = 8_000;
 const CONTEXT_WINDOW_HARD_MIN_RATIO = 0.1;
 const CONTEXT_WINDOW_WARN_BELOW_RATIO = 0.2;
@@ -23,14 +24,12 @@ function normalizePositiveInt(value: unknown): number | null {
   return int > 0 ? int : null;
 }
 
-/** Resolve the effective context window and source for one provider/model. */
 export function resolveContextWindowInfo(params: {
   cfg: OpenClawConfig | undefined;
   provider: string;
   modelId: string;
   modelContextTokens?: number;
   modelContextWindow?: number;
-  /** Positively observed same-route serving limit, never a static catalog default. */
   modelServingContextWindow?: number;
   modelContextWindowSource?: "synthetic";
   defaultTokens: number;
@@ -39,9 +38,14 @@ export function resolveContextWindowInfo(params: {
     { cfg: params.cfg, provider: params.provider, model: params.modelId },
     normalizePositiveInt,
   );
-  const fromModelsConfig =
-    configured.effectiveConfiguredTokens ?? configured.configuredContextWindow;
   const reportedTokens = normalizePositiveInt(params.modelContextTokens);
+  const configuredWindow = configured.configuredContextWindow;
+  const fromModelsConfig =
+    configured.effectiveConfiguredTokens ??
+    (configuredWindow !== undefined &&
+    (reportedTokens === null || reportedTokens >= configuredWindow)
+      ? configuredWindow
+      : undefined);
   const nativeWindow =
     normalizePositiveInt(configured.fixedContextWindow) ??
     (params.modelContextWindowSource === "synthetic"
@@ -75,7 +79,6 @@ type ContextWindowGuardResult = ContextWindowInfo & {
   shouldBlock: boolean;
 };
 
-/** Derive warning/block floors from the resolved model context window. */
 function resolveContextWindowGuardThresholds(tokens: number) {
   return {
     hardMinTokens: Math.max(
@@ -89,7 +92,6 @@ function resolveContextWindowGuardThresholds(tokens: number) {
   };
 }
 
-/** Format a non-blocking low-context warning message. */
 export function formatContextWindowWarningMessage(params: {
   provider: string;
   modelId: string;
@@ -112,7 +114,6 @@ export function formatContextWindowWarningMessage(params: {
   );
 }
 
-/** Format a blocking context-window guard message. */
 export function formatContextWindowBlockMessage(params: {
   guard: ContextWindowGuardResult;
   runtimeBaseUrl?: string | null;
@@ -136,25 +137,18 @@ export function formatContextWindowBlockMessage(params: {
   );
 }
 
-/** Evaluate whether the resolved context window should warn or block. */
 export function evaluateContextWindowGuard(params: {
   info: ContextWindowInfo;
-  warnBelowTokens?: number;
-  hardMinTokens?: number;
 }): ContextWindowGuardResult {
   const normalizedTokens = normalizePositiveInt(params.info.tokens);
   const tokens = normalizedTokens ?? 0;
   const referenceTokens = normalizePositiveInt(params.info.referenceTokens) ?? tokens;
   const resolvedThresholds = resolveContextWindowGuardThresholds(referenceTokens);
-  const warnBelow = Math.max(
-    1,
-    Math.floor(params.warnBelowTokens ?? resolvedThresholds.warnBelowTokens),
-  );
-  const defaultHardMin = Math.min(
+  const warnBelow = resolvedThresholds.warnBelowTokens;
+  const hardMin = Math.min(
     resolvedThresholds.hardMinTokens,
     Math.max(tokens, CONTEXT_WINDOW_HARD_MIN_TOKENS),
   );
-  const hardMin = Math.max(1, Math.floor(params.hardMinTokens ?? defaultHardMin));
   return {
     ...params.info,
     tokens,

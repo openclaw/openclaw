@@ -1,5 +1,4 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as githubRecords from "../agents/github-oauth-records.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -12,6 +11,7 @@ import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import { createGitHubOAuthLifecycle } from "./github-oauth-lifecycle.js";
 import {
   configForScope,
@@ -28,12 +28,8 @@ vi.mock("../agents/github-oauth-client.js", async (importOriginal) => ({
   refreshGitHubOAuthToken: refreshToken,
 }));
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
-  closeOpenClawStateDatabaseForTest();
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+const tempDirs = useStateDatabaseTempDirs();
+afterEach(() => vi.unstubAllEnvs());
 
 it("refreshes once after sleep while personal maintenance is pending, then stops scheduling", async () => {
   closeOpenClawStateDatabaseForTest();
@@ -68,7 +64,7 @@ it("refreshes once after sleep while personal maintenance is pending, then stops
   const initialWake = time.wake();
   try {
     await scheduled.promise;
-    expect(refreshToken).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(refreshToken).toHaveBeenCalledOnce());
 
     await githubRecords.writeGitHubOAuthRecord(oauthRecord(OLD_PROFILE));
     await time.advanceBy(5 * 60_000);
@@ -92,8 +88,7 @@ it("skips empty OAuth inventories until a committed write makes work available",
   vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("openclaw-github-empty-oauth-"));
   vi.spyOn(Date, "now").mockReturnValue(NOW);
   openOpenClawStateDatabase();
-  const devices = vi.spyOn(githubRecords, "listGitHubDeviceAuthorizationRecords");
-  const records = vi.spyOn(githubRecords, "listGitHubOAuthRecords");
+  const inventory = vi.spyOn(githubRecords, "listGitHubAuthorizationRecords");
   const time = createGatewaySchedulerClock(NOW);
   const lifecycle = createGitHubOAuthLifecycle({
     getConfig: () => configForScope("system"),
@@ -104,13 +99,11 @@ it("skips empty OAuth inventories until a committed write makes work available",
   try {
     await lifecycle.maintain();
     await lifecycle.maintain();
-    expect(devices).toHaveBeenCalledOnce();
-    expect(records).toHaveBeenCalledOnce();
+    expect(inventory).toHaveBeenCalledOnce();
 
     await githubRecords.writeGitHubOAuthRecord(oauthRecord(OLD_PROFILE));
     await lifecycle.maintain();
-    expect(devices).toHaveBeenCalledTimes(2);
-    expect(records).toHaveBeenCalledTimes(2);
+    expect(inventory).toHaveBeenCalledTimes(2);
     expect(await githubRecords.inspectGitHubOAuthRecord(OLD_PROFILE)).toEqual({ state: "missing" });
   } finally {
     await lifecycle.stop();

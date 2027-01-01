@@ -1,4 +1,3 @@
-/** Stale-state notice text, coalescing keys, and watcher eligibility. */
 import { createInboundDebouncer } from "../auto-reply/inbound-debounce.js";
 import {
   assertSessionEventTargetCurrent,
@@ -7,23 +6,31 @@ import {
   enqueueSessionEventForHost,
   type SessionEventTarget,
 } from "../auto-reply/reply/session-event-handoff.js";
+import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
 import { isSystemEventStoreCurrent } from "../infra/system-event-ownership.js";
 import {
+  enqueueDeferredSystemEventEntry,
   enqueueSystemEventEntry,
   peekSystemEventEntries,
   type SystemEvent,
 } from "../infra/system-events.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { channelRouteDedupeKey } from "../plugin-sdk/channel-route.js";
+import {
+  getCanonicalGatewayContextResolver,
+  getPluginRuntimeGatewayRequestScope,
+} from "../plugins/runtime/gateway-request-scope.js";
 import { isSubagentSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { isSessionStateWatchAddress } from "./session-state-events.watch-address.js";
 import { acknowledgeSessionStateNoticesInWorker } from "./session-state-notice-acknowledgment.js";
+import { sessionStateNoticeText } from "./session-state-notice-text.js";
 
 const SESSION_STATE_CONTEXT_PREFIX = "session-state:";
 const log = createSubsystemLogger("sessions/state-notices");
 type PendingNotice = {
+  owners: ReadonlySet<GatewayContextResolver>;
   sessionKey: string;
   changedSessionKey: string;
   agentId: string;
@@ -67,7 +74,6 @@ const notices = resolveGlobalSingleton(
               return;
             }
             const pending = peekSystemEventEntries(latest.sessionKey);
-            // A user turn or store replacement can consume the notice before admission.
             const selected = items.filter((item) =>
               pending.some((event) => event.id === item.occurrence.id),
             );
@@ -79,7 +85,9 @@ const notices = resolveGlobalSingleton(
                 {
                   agentId: latest.agentId,
                   sessionKey: latest.sessionKey,
-                  source: "session",
+                  source: "session_state",
+                  visibleGatewayOwners: selected.map((item) => item.owners),
+                  replyExpectation: "optional",
                   expectedTarget: target,
                   occurrences,
                   preserveOccurrenceOnRejection: true,
@@ -91,7 +99,15 @@ const notices = resolveGlobalSingleton(
                         targetSessionKey: item.changedSessionKey,
                         watcherStorePath: item.occurrence.sessionStorePath ?? null,
                       })),
-                      enqueueSessionStateNotice,
+                      (notice) =>
+                        enqueueSessionStateNotice({
+                          ...notice,
+                          visibleGatewayOwners: selected.flatMap((item) =>
+                            item.changedSessionKey === notice.targetSessionKey
+                              ? Array.from(item.owners)
+                              : [],
+                          ),
+                        }),
                       { assertCurrent: () => assertSessionEventTargetCurrent(target) },
                     );
                   },
@@ -101,7 +117,6 @@ const notices = resolveGlobalSingleton(
               if (outcome.status === "failed") {
                 throw new Error(outcome.error ?? "Session state notice failed");
               }
-              // Cancellation leaves unconsumed notices for an ordinary turn or the next sweep.
             }
           },
         });
@@ -133,9 +148,6 @@ export function decodeSessionStateNoticeContextKey(contextKey: string): string |
   if (!encoded || encoded.length % 2 !== 0 || !/^[0-9a-f]+$/.test(encoded)) {
     return undefined;
   }
-  // The notice writer always encodes a valid UTF-8 session key, so a
-  // payload that fails strict UTF-8 decoding is corrupt: fail closed instead of
-  // letting U+FFFD collisions acknowledge an unrelated watcher cursor.
   try {
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
       Buffer.from(encoded, "hex"),
@@ -145,26 +157,35 @@ export function decodeSessionStateNoticeContextKey(contextKey: string): string |
   }
 }
 
-// Terse on purpose: this line lands in model prompts, possibly repeatedly across
-// turns. Text must stay byte-stable per frozen watermark so queue dedupe holds,
-// and the reconciliation call must be self-contained (explicit target sessionKey).
-function sessionStateNoticeText(targetSessionKey: string, lastSeenSequence: number): string {
-  return `Session "${targetSessionKey}" changed (other actor). Reconcile before acting: session_status sessionKey "${targetSessionKey}" changesSince ${lastSeenSequence}.`;
-}
-
 export function enqueueSessionStateNotice(params: {
   watcherSessionKey: string;
   watcherStorePath?: string | null;
   targetSessionKey: string;
   lastSeenSequence: number;
   queueOnly?: boolean;
+  visibleGatewayOwners?: readonly GatewayContextResolver[];
 }): void {
   const agentId = parseAgentSessionKey(params.watcherSessionKey)?.agentId;
   if (!agentId || !isSessionStateWatchAddress(params)) {
     return;
   }
   const storePath = params.watcherStorePath ?? null;
-  const occurrence = enqueueSystemEventEntry(
+  const enqueue =
+    params.queueOnly &&
+    peekSystemEventEntries(params.watcherSessionKey).some(
+      (event) =>
+        event.sessionStorePath === storePath &&
+        Boolean(event.contextKey && decodeSessionStateNoticeContextKey(event.contextKey)),
+    )
+      ? enqueueDeferredSystemEventEntry
+      : enqueueSystemEventEntry;
+  const active = !params.queueOnly && !isSubagentSessionKey(params.watcherSessionKey);
+  const resolver = active && getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext;
+  const owner = resolver && getCanonicalGatewayContextResolver(resolver);
+  const owners = active
+    ? new Set(params.visibleGatewayOwners ?? (owner ? [owner] : []))
+    : undefined;
+  const occurrence = enqueue(
     sessionStateNoticeText(params.targetSessionKey, params.lastSeenSequence),
     {
       sessionKey: params.watcherSessionKey,
@@ -172,9 +193,9 @@ export function enqueueSessionStateNotice(params: {
       contextKey: `${SESSION_STATE_CONTEXT_PREFIX}${Buffer.from(params.targetSessionKey, "utf8").toString("hex")}`,
       ...(params.queueOnly ? { replace: true } : {}),
     },
+    owners ? { contributors: owners } : undefined,
   );
-  // Ambient group and nested-session notices remain context for the next ordinary turn.
-  if (!occurrence || params.queueOnly || isSubagentSessionKey(params.watcherSessionKey)) {
+  if (!occurrence || !owners) {
     return;
   }
   const assertCurrent = () => {
@@ -189,6 +210,7 @@ export function enqueueSessionStateNotice(params: {
         peekSystemEventEntries(params.watcherSessionKey).some((event) => event.id === occurrence.id)
       ) {
         return notices.enqueue({
+          owners,
           sessionKey: params.watcherSessionKey,
           changedSessionKey: params.targetSessionKey,
           agentId,

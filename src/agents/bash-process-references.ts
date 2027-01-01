@@ -1,10 +1,9 @@
-/**
- * Compact references for active background bash sessions.
- * These references are surfaced in agent context so follow-up turns can
- * reconnect to prior long-running work.
- */
 import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
-import { compareProcessSessionStartOrder, listRunningSessions } from "./bash-process-registry.js";
+import {
+  compareProcessSessionStartOrder,
+  listRunningSessions,
+  type ProcessSession,
+} from "./bash-process-registry.js";
 import { deriveSessionName } from "./bash-tools.shared.js";
 
 const DEFAULT_ACTIVE_PROCESS_LIMIT = 8;
@@ -23,18 +22,17 @@ export type ActiveProcessSessionReference = {
   truncated: boolean;
 };
 
-/** List active background process sessions for one scope key, newest first. */
 export function listActiveProcessSessionReferences(params: {
   scopeKey?: string;
-  now?: number;
+  exclude?: ProcessSession;
 }): ActiveProcessSessionReference[] {
   const scopeKey = params.scopeKey?.trim();
   if (!scopeKey) {
     return [];
   }
-  const now = params.now ?? Date.now();
+  const now = Date.now();
   return listRunningSessions()
-    .filter((session) => session.scopeKey === scopeKey)
+    .filter((session) => session.scopeKey === scopeKey && session !== params.exclude)
     .toSorted(compareProcessSessionStartOrder)
     .slice(0, DEFAULT_ACTIVE_PROCESS_LIMIT)
     .map((session) => ({
@@ -46,7 +44,7 @@ export function listActiveProcessSessionReferences(params: {
       cwd: session.cwd,
       command: session.command,
       name: truncateWithMarker(
-        deriveSessionName(session.command) || session.command,
+        deriveSessionName(session.command, session) || session.command,
         MAX_COMMAND_LABEL_CHARS,
         { marker: "...", reserve: 3, trimEnd: false },
       ),

@@ -1,6 +1,7 @@
 import type { ErrorShape } from "../../packages/gateway-protocol/src/index.js";
 import { gatewayClientSessionCreator } from "./server-methods/gateway-client-identity.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
+import { readSessionMemberProfile } from "./session-member-profile.js";
 import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
 import type { SessionRowReadView } from "./session-row-prepared-read.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
@@ -20,11 +21,12 @@ export function authorizeSessionDescribe(params: {
   }
   const { cfg, policyConfig } = projection.state;
   for (const target of resolveDirectSessionTargets("sessions.describe", params.requestParams)) {
-    const agent = resolveRequestedSessionAgentId(cfg, target.sessionKey, target.agentId);
+    const agent = resolveRequestedSessionAgentId(cfg, target.sessionKey, target.agentId, "read");
     if (!agent.ok) {
       return agent.error;
     }
     const row = projection.describe({ key: target.sessionKey, agentId: agent.agentId });
+    const identity = gatewayClientSessionCreator(params.client);
     const sharing = prepareProjectedSessionSharing({
       cfg: policyConfig,
       client: params.client,
@@ -32,9 +34,13 @@ export function authorizeSessionDescribe(params: {
     });
     if (
       row &&
-      gatewayClientSessionCreator(params.client) &&
-      sharing.sessionCap === "none" &&
-      !sharing.isCreator(row.entry.createdActor)
+      identity &&
+      (sharing.sessionCap === "none" || sharing.sessionCap === "invited") &&
+      sharing.entryFilter?.(
+        row.key,
+        row.entry,
+        readSessionMemberProfile(identity.id, row.membership).present,
+      ) === false
     ) {
       return hiddenSessionNotFound(target.sessionKey);
     }

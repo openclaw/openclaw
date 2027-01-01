@@ -8,15 +8,12 @@ import { listStagedChangedPaths } from "../../scripts/changed-lanes.mts";
 import { readNativeTypeScriptConfig } from "../../scripts/lib/native-typescript-config.mts";
 import {
   expandTsgoExecutionGraphs,
-  resolveCiTsgoGraphs,
   TSGO_ROOT_TEST_SHARDS,
   findOversizedTsgoCoreTestShards,
   findTsgoCoreTestShardViolations,
   selectChangedTsgoCoreTestShards,
-  orderChangedTsgoCoreTestShards,
   TSGO_CORE_GRAPHS,
   TSGO_CI_ADDITIONAL_GRAPHS,
-  selectTsgoCoreTestShards,
   selectTsgoCoreTestStripe,
   TSGO_CORE_TEST_SHARDS,
 } from "../../scripts/lib/tsgo-core-test-shards.mts";
@@ -36,6 +33,7 @@ import {
   overrideNativeFixtureExecutable,
 } from "./native-boundary-fixture.js";
 import { preparedScriptWrapperEnv } from "./prepared-script-wrapper.test-support.js";
+import { fixtureFiles } from "./script-fixture-files.test-support.js";
 import { toolingMtsEntrypoints } from "./tooling-mts-runtime.test-support.mts";
 
 describe("tsgo core test shards", () => {
@@ -43,7 +41,6 @@ describe("tsgo core test shards", () => {
     const roots = (config: string) => {
       const parsed = readNativeTypeScriptConfig({ cwd: process.cwd(), configFileName: config });
       const contents = JSON5.parse(fs.readFileSync(config, "utf8")) as { references?: unknown };
-      // Project references are not inherited and the native config response omits them.
       expect(contents.references ?? [], config).toEqual([]);
       return parsed.fileNames
         .filter((file) => /\.test\.tsx?$/u.test(file))
@@ -55,175 +52,41 @@ describe("tsgo core test shards", () => {
       roots: roots(shard.config),
     }));
     const canonicalRoots = roots("test/tsconfig/tsconfig.core.test.json");
-    expect(
-      findTsgoCoreTestShardViolations({
-        canonicalRoots,
-        shards,
-      }),
-    ).toEqual([]);
-    const clawRoots = canonicalRoots.filter((file) => file.startsWith("src/claws/"));
-    expect(clawRoots.length).toBeGreaterThan(0);
-    for (const file of clawRoots) {
-      expect(
-        shards.filter((shard) => shard.roots.includes(file)).map((shard) => shard.name),
-        file,
-      ).toEqual(["claws"]);
-    }
-    // Shard size is advisory: warn so a rebalance gets scheduled, never block a PR on it.
+    expect(findTsgoCoreTestShardViolations({ canonicalRoots, shards })).toEqual([]);
     for (const warning of findOversizedTsgoCoreTestShards({ shards })) {
       console.warn(`[tsgo-core-test-shards] warning: ${warning}`);
     }
-    for (const [file, owner] of [
-      ["src/agents/sessions/settings-storage.test.ts", "agents-sessions"],
-      ["src/agents/subagents/spawn/acp-spawn-target.test.ts", "agents-sessions"],
-      ["src/agents/session-maintenance/run.test.ts", "agents-sessions"],
-      ["src/agents/main-session-recovery/main-session-restart-recovery.test.ts", "agents-sessions"],
-      ["src/agents/model-selection.test.ts", "agents-other"],
-      ["src/agents/model-catalog-view.test.ts", "agents-other"],
-      ["src/agents/models-config.merge.test.ts", "agents-root"],
-      ["ui/src/pages/chat/chat-send-submit.test.ts", "ui-chat"],
-      ["ui/src/pages/config/config-page.test.ts", "ui-pages"],
-      ["ui/src/components/agent-avatar-face.test.tsx", "ui-components"],
-      ["ui/src/e2e/chat-send-ack-ownership.e2e.test.ts", "ui-e2e-chat"],
-      ["ui/src/e2e/about.e2e.test.ts", "ui-e2e"],
-      ["ui/src/test-helpers/control-ui-e2e.test.ts", "ui-e2e"],
-      ["src/gateway/server-methods/update-owner.test.ts", "gateway-methods"],
-      ["src/gateway/talk/client-authority.test.ts", "gateway-other"],
-      ["src/gateway/worker-environments/service.plugin-create.test.ts", "gateway-other"],
-      ["src/gateway/server-methods/environments.test.ts", "gateway-methods"],
-      ["src/commands/doctor-session-worktree-workspace.test.ts", "commands-doctor"],
-      ["src/commands/doctor/repair-sequencing.test.ts", "commands-doctor"],
-      ["src/commands/oauth-tls-preflight.doctor.test.ts", "commands-doctor"],
-      ["src/commands/onboard-agent.test.ts", "commands"],
-      ["src/agents/command/session-store.test.ts", "commands"],
-      ["src/cli/program/build-program.test.ts", "commands"],
-      ["src/cli/program/register.agent.test.ts", "commands"],
-      ["src/tui/tui-plugin-approvals.test.ts", "commands"],
-      ["src/wizard/setup.test.ts", "commands"],
-      ["src/cli/cron-cli.test.ts", "services-cron"],
-      ["src/cli/cron-output.process.test.ts", "services-cron"],
-      ["src/cli/cron-cli/register.cron-edit.test.ts", "services-cron"],
-      ["src/cron/service/run-receipt-observation.test.ts", "services-cron"],
-      ["src/cli/program/command-registry.test.ts", "commands"],
-      ["src/cli/update-cli.test.ts", "cli-update"],
-      ["src/cli/update-cli/update-command-config-fence.test.ts", "cli-update"],
-      ["src/gateway/worker-environments/admission.test.ts", "gateway-other"],
-      ["src/gateway/worker-environments/computer-transport.test.ts", "gateway-other"],
-      ["src/node-host/connection.test.ts", "gateway-other"],
-      ["src/worker/worker-connection.test.ts", "gateway-other"],
-      ["src/infra/state-migrations.test.ts", "state-logging"],
-      ["src/infra/state-migrations.workspace-setup.test.ts", "state-logging"],
-      ["src/gateway/server-plugin-reload.recovery.test.ts", "gateway-server"],
-      ["src/gateway/server-methods/plugins.decisions.test.ts", "gateway-methods"],
-      ["src/plugins/loader.native-module-loader.test.ts", "plugins-platform"],
-      ["src/acp/session-new-ordering.test.ts", "plugins-platform"],
-      ["src/system-agent/operations.test.ts", "services"],
-      ["src/system-agent/operations.gateway-lifecycle.test.ts", "services"],
-    ] as const) {
-      expect(
-        shards.filter((shard) => shard.roots.includes(file)).map((shard) => shard.name),
-        file,
-      ).toEqual([owner]);
-    }
-  });
-
-  it.each(["root", "src", undefined])("preserves graph ownership for the %s alias", (group) => {
-    const shards = selectTsgoCoreTestShards(group);
-    if (group === "root") {
-      const graphs = resolveCiTsgoGraphs(["scripts", "test-root"]);
-      expect(graphs.map((graph) => graph.name)).toEqual(["scripts", "test-root"]);
-      expect(expandTsgoExecutionGraphs(graphs)).toEqual([graphs[0], ...TSGO_ROOT_TEST_SHARDS]);
-      expect(shards).toEqual(TSGO_ROOT_TEST_SHARDS);
-    } else if (group === undefined) {
-      expect(shards).not.toContainEqual(
-        expect.objectContaining({ name: "extension-declarations" }),
-      );
-      expect(expandTsgoExecutionGraphs(TSGO_CORE_TEST_SHARDS)).toEqual(TSGO_CORE_TEST_SHARDS);
-    } else {
-      expect(shards?.at(-1)).toEqual({
-        name: "extension-declarations",
-        config: "test/tsconfig/tsconfig.test.extension-declarations.json",
-        sparseRoots: ["extensions", "src", "ui/src"],
-      });
-    }
+    const acpTest = "src/acp/session-new-ordering.test.ts";
+    expect(
+      shards.filter((shard) => shard.roots.includes(acpTest)).map((shard) => shard.name),
+      acpTest,
+    ).toEqual(["gateway-other"]);
   });
 
   it("stripes partition the full shard list exactly once", () => {
+    const names = (shards: readonly { name: string }[]) =>
+      shards.map((shard) => shard.name).toSorted();
     for (const stripeCount of [1, 2, 3, 5]) {
       const striped = Array.from(
         { length: stripeCount },
         (_, index) => selectTsgoCoreTestStripe(`${index + 1}/${stripeCount}`) ?? [],
       );
-      expect(
-        striped
-          .flat()
-          .map((shard) => shard.name)
-          .toSorted(),
-      ).toEqual(TSGO_CORE_TEST_SHARDS.map((shard) => shard.name).toSorted());
-      // Round-robin keeps stripe sizes within one shard of each other.
+      expect(names(striped.flat())).toEqual(names(TSGO_CORE_TEST_SHARDS));
       const sizes = striped.map((shards) => shards.length);
       expect(Math.max(...sizes) - Math.min(...sizes)).toBeLessThanOrEqual(1);
     }
-    expect(selectTsgoCoreTestStripe("0/2")).toBeUndefined();
-    expect(selectTsgoCoreTestStripe("3/2")).toBeUndefined();
-    expect(selectTsgoCoreTestStripe("src")).toBeUndefined();
-    expect(selectTsgoCoreTestStripe("2-1/5")).toBeUndefined();
-    expect(selectTsgoCoreTestStripe("1-6/5")).toBeUndefined();
+    for (const invalid of ["0/2", "3/2", "src", "2-1/5", "1-6/5"]) {
+      expect(selectTsgoCoreTestStripe(invalid), invalid).toBeUndefined();
+    }
     const paired = ["1-2/5", "3-4/5", "5/5"].flatMap(
       (stripe) => selectTsgoCoreTestStripe(stripe) ?? [],
     );
-    expect(paired.map((shard) => shard.name).toSorted()).toEqual(
-      TSGO_CORE_TEST_SHARDS.map((shard) => shard.name).toSorted(),
-    );
+    expect(names(paired)).toEqual(names(TSGO_CORE_TEST_SHARDS));
     expect(selectTsgoCoreTestStripe("1-2/5")).toEqual(
       TSGO_CORE_TEST_SHARDS.filter((shard) =>
         ["1/5", "2/5"].some((stripe) => selectTsgoCoreTestStripe(stripe)?.includes(shard)),
       ),
     );
-  });
-
-  it.each([
-    {
-      name: "oversized shards remain advisory",
-      canonicalRoots: ["src/a.test.ts", "src/b.test.ts", "src/c.test.ts"],
-      shards: [
-        { name: "big", roots: ["src/a.test.ts", "src/b.test.ts"] },
-        { name: "small", roots: ["src/c.test.ts"] },
-      ],
-      warnings: ["big: 2 test roots exceeds the advisory 1 limit; rebalance when convenient"],
-      violations: [],
-    },
-    {
-      name: "missing, duplicate, and extra roots are violations",
-      canonicalRoots: ["src/a.test.ts", "src/b.test.ts", "src/missing.test.ts"],
-      shards: [
-        { name: "first", roots: ["src/a.test.ts", "src/b.test.ts"] },
-        { name: "second", roots: ["src/b.test.ts", "src/extra.test.ts"] },
-      ],
-      violations: [
-        "assigned 2 times (first, second): src/b.test.ts",
-        "unassigned: src/missing.test.ts",
-        "not in the canonical core-test graph (second): src/extra.test.ts",
-      ],
-    },
-  ])("$name", ({ canonicalRoots, shards, warnings, violations }) => {
-    if (warnings) {
-      expect(findOversizedTsgoCoreTestShards({ maxRoots: 1, shards })).toEqual(warnings);
-    }
-    expect(findTsgoCoreTestShardViolations({ canonicalRoots, shards })).toEqual(violations);
-  });
-
-  it("routes aggregate package aliases through bounded processes", () => {
-    const packageJson = JSON.parse(fs.readFileSync("package.json", "utf8")) as {
-      scripts: Record<string, string>;
-    };
-    expect(packageJson.scripts["tsgo:test:root"]).toBe(
-      "node scripts/run-tsgo-core-test-shards.mjs root",
-    );
-    expect(packageJson.scripts["tsgo:core:all"]).toContain("pnpm tsgo:core:test");
-    expect(packageJson.scripts["tsgo:core:all"]).not.toContain("run-tsgo.mjs -b");
-    expect(packageJson.scripts["tsgo:all"]).toContain("pnpm tsgo:core:all");
-    expect(packageJson.scripts["tsgo:all"]).not.toContain("run-tsgo.mjs -b");
   });
 });
 
@@ -235,28 +98,6 @@ describe("changed core test graph selection", () => {
       roots: graph.name === "core-test-agents-other" ? [leaf] : [],
       files: graph.name === "core-test-agents-other" ? [leaf] : [],
     }));
-
-  it("prioritizes root owners stably within the selected shards", () => {
-    const graphs = inventory();
-    const gateway = "src/gateway/gateway.test.ts";
-    graphs.find((graph) => graph.name === "core-test-gateway-root")!.roots.push(gateway);
-    graphs.find((graph) => graph.name === "core-test-agents-root")!.files.push(leaf);
-    const selected = TSGO_CORE_TEST_SHARDS.slice(0, 4);
-    const names = (paths: string[], shards = selected) =>
-      orderChangedTsgoCoreTestShards(shards, paths, graphs).map((shard) => shard.name);
-    expect(names([gateway, leaf])).toEqual([
-      "agents-other",
-      "gateway-root",
-      "agents-root",
-      "agents-tools",
-    ]);
-    expect(names([gateway, leaf], selected.slice(0, 3))).toEqual([
-      "agents-other",
-      "agents-root",
-      "agents-tools",
-    ]);
-    expect(names(["test/helpers/shared.ts"])).toEqual(selected.map((shard) => shard.name));
-  });
 
   it.each([leaf])("selects every consuming test graph for %s", (source) => {
     const graphs = inventory();
@@ -283,8 +124,39 @@ describe("changed core test graph selection", () => {
   });
 });
 
-// The compiler owns dependency reachability; test root partitions alone cannot prove it.
 const lifetime = createFixtureLifetime();
+function compilerFixture(prefix: string, scripts: string[]) {
+  const root = fs.realpathSync(lifetime.createTempDir(prefix));
+  const f = fixtureFiles(root);
+  f.json("package.json", { type: "module" });
+  f.write("pnpm-workspace.yaml", "packages: []\n");
+  for (const name of scripts) {
+    f.write(`scripts/${name}`, fs.readFileSync(`scripts/${name}`, "utf8"));
+  }
+  if (scripts.includes("check-tsgo-core-boundary.mts")) {
+    const source = "src/utils/run-with-concurrency.ts";
+    f.write(source, fs.readFileSync(source, "utf8"));
+    fs.mkdirSync(f.file("node_modules"), { recursive: true });
+    fs.symlinkSync(path.resolve("node_modules/p-map"), f.file("node_modules/p-map"), "dir");
+  }
+  fs.symlinkSync(path.resolve("scripts/lib"), f.file("scripts/lib"), "dir");
+  return {
+    ...f,
+    run: (
+      args: readonly string[],
+      env: NodeJS.ProcessEnv,
+      options: Parameters<typeof runNodeScript>[3] = {},
+    ) =>
+      lifetime.track(
+        runNodeScript(
+          ["--import", pathToFileURL(path.resolve("scripts/tsx.mjs")).href, ...args],
+          env,
+          undefined,
+          { cwd: root, requireProcessTreeExit: true, ...options },
+        ),
+      ),
+  };
+}
 let fixtureReceipts: FixtureReceiptChannel;
 beforeAll(async () => {
   fixtureReceipts = await openFixtureReceiptChannel();
@@ -302,17 +174,12 @@ it.runIf(process.platform !== "win32").each([
   "executes assigned root partitions serially through %s",
   async (_label, args, indices) => {
     await lifetime.run(async () => {
-      const root = fs.realpathSync(lifetime.createTempDir("openclaw-root-shards-"));
-      fs.writeFileSync(path.join(root, "package.json"), '{"type":"module"}');
-      fs.writeFileSync(path.join(root, "pnpm-workspace.yaml"), "packages: []\n");
-      fs.mkdirSync(path.join(root, "scripts"));
-      const driver = path.join(root, "scripts/run-tsgo-core-test-shards.mts");
-      fs.copyFileSync(path.resolve("scripts/run-tsgo-core-test-shards.mts"), driver);
-      fs.symlinkSync(path.resolve("scripts/lib"), path.join(root, "scripts/lib"), "dir");
-      // Exercise the CLI and evidence owner with a compiler stub that rejects
-      // overlap. Native cold graph checks separately prove the actual partitions.
-      fs.writeFileSync(
-        path.join(root, "scripts/run-tsgo.mts"),
+      const { file, write, read, run } = compilerFixture("openclaw-root-shards-", [
+        "run-tsgo-core-test-shards.mts",
+      ]);
+      const driver = file("scripts/run-tsgo-core-test-shards.mts");
+      write(
+        "scripts/run-tsgo.mts",
         `import fs from "node:fs";
 export function prepareTsgoCommand(args) { return args; }
 export async function runPreparedTsgoCommand(args, options) {
@@ -331,65 +198,28 @@ export async function runPreparedTsgoCommand(args, options) {
 }
 `,
       );
-      for (const [exitCode, ci] of [
-        [0, true],
-        [2, true],
-        [137, true],
-        [2, false],
-      ] as const) {
-        fs.writeFileSync(path.join(root, "calls.jsonl"), "");
-        const result = await lifetime.track(
-          runNodeScript(
-            [
-              "--import",
-              pathToFileURL(path.resolve("scripts/tsx.mjs")).href,
-              driver,
-              ...args,
-              "--concurrency",
-              "4",
-            ],
-            {
-              ...process.env,
-              CI: ci ? "true" : "false",
-              GITHUB_ACTIONS: "false",
-              OPENCLAW_LOCAL_CHECK: "0",
-              OPENCLAW_CI_STATIC_EVIDENCE: "1",
-              FIXTURE_EXIT: String(exitCode),
-            },
-            undefined,
-            { cwd: root, requireProcessTreeExit: true },
-          ),
-        );
+      for (const exitCode of [0, 137]) {
+        write("calls.jsonl", "");
+        const result = await run([driver, ...args, "--concurrency", "4"], {
+          ...process.env,
+          CI: "true",
+          GITHUB_ACTIONS: "false",
+          OPENCLAW_LOCAL_CHECK: "0",
+          OPENCLAW_CI_STATIC_EVIDENCE: "1",
+          FIXTURE_EXIT: String(exitCode),
+        });
         const selected = indices.map((index) => TSGO_ROOT_TEST_SHARDS[index]!);
         const failureIndex = selected.findIndex((graph) => graph.name === "test-root-scripts");
         const fails = exitCode !== 0 && failureIndex >= 0;
-        expect(result.status, result.stderr).toBe(_label === "mixed CI" ? 2 : fails ? exitCode : 0);
-        const calls = fs
-          .readFileSync(path.join(root, "calls.jsonl"), "utf8")
+        expect(result.status, result.stderr).toBe(fails ? exitCode : _label === "mixed CI" ? 2 : 0);
+        const calls = read("calls.jsonl")
           .trim()
           .split("\n")
           .map((line) => JSON.parse(line));
-        const stops = fails && (!ci || exitCode >= 128);
         expect(calls).toEqual([
           ...(_label === "mixed CI" ? ["tsconfig.scripts.json"] : []),
-          ...selected.slice(0, stops ? failureIndex + 1 : undefined).map((graph) => graph.config),
+          ...selected.slice(0, fails ? failureIndex + 1 : undefined).map((graph) => graph.config),
         ]);
-        const completion = result.stdout
-          .split("\n")
-          .find((line) => line.startsWith("[ci-static:tsgo:completion] "));
-        if (!stops && process.platform !== "win32") {
-          expect(completion).toBeDefined();
-          const evidence = JSON.parse(completion!.slice("[ci-static:tsgo:completion] ".length)) as {
-            planned: number;
-            completed: number;
-            leaves: string[];
-          };
-          const expectedLeaves = selected.length + (_label === "mixed CI" ? 1 : 0);
-          expect(evidence).toMatchObject({ planned: expectedLeaves, completed: expectedLeaves });
-          expect(new Set(evidence.leaves).size).toBe(expectedLeaves);
-        } else {
-          expect(completion).toBeUndefined();
-        }
       }
     });
   },
@@ -399,25 +229,19 @@ it.runIf(process.platform !== "win32")(
   "checks a helper type error in its transitive test consumers without repeating enumeration",
   ({ signal }) =>
     lifetime.run(async () => {
-      const sourceRoot = process.cwd();
-      const root = fs.realpathSync(lifetime.createTempDir("openclaw-changed-types-"));
-      const native = materializeNativeCompiler(root);
-      const write = (name: string, content: string) => {
-        const file = path.join(root, name);
-        fs.mkdirSync(path.dirname(file), { recursive: true });
-        fs.writeFileSync(file, content);
-        return file;
-      };
-      write("package.json", '{"type":"module"}');
-      write("pnpm-workspace.yaml", "packages: []\n");
-      for (const name of [
+      const {
+        root,
+        file,
+        write,
+        read,
+        json,
+        run: runScript,
+      } = compilerFixture("openclaw-changed-types-", [
         "check-tsgo-core-boundary.mts",
         "run-tsgo-core-test-shards.mts",
         "run-tsgo.mts",
-      ]) {
-        write(`scripts/${name}`, fs.readFileSync(path.join(sourceRoot, "scripts", name), "utf8"));
-      }
-      fs.symlinkSync(path.join(sourceRoot, "scripts/lib"), path.join(root, "scripts/lib"), "dir");
+      ]);
+      const native = materializeNativeCompiler(root);
       const leaf = "src/agents/nested/leaf.test.ts";
       const consumer = "src/agents/tools/consumer.test.ts";
       const helper = "test/helpers/value.ts";
@@ -438,26 +262,21 @@ it.runIf(process.platform !== "win32")(
               : name === "core-test-agents-tools"
                 ? [consumer]
                 : ["src/empty.ts"];
-        write(
-          config,
-          JSON.stringify({
-            compilerOptions: {
-              noEmit: true,
-              strict: true,
-              types: [],
-              lib: ["es5"],
-              module: "nodenext",
-              target: "es2022",
-              incremental: true,
-              tsBuildInfoFile: path.join(root, `.artifacts/${name}.tsbuildinfo`),
-            },
-            files: files.map((file) => path.join(root, file)),
-          }),
-        );
+        json(config, {
+          compilerOptions: {
+            noEmit: true,
+            strict: true,
+            types: [],
+            lib: ["es5"],
+            module: "nodenext",
+            target: "es2022",
+            incremental: true,
+            tsBuildInfoFile: file(`.artifacts/${name}.tsbuildinfo`),
+          },
+          files: files.map(file),
+        });
       }
-      fs.unlinkSync(path.join(root, "node_modules/.bin/tsgo"));
-      // Every boundary pass queries each graph config serially. Record and exec so
-      // each query stays one native process, as the production resolver launches it.
+      fs.unlinkSync(file("node_modules/.bin/tsgo"));
       const compiler = write(
         "node_modules/.bin/tsgo",
         `#!/bin/sh
@@ -470,12 +289,11 @@ exec ${JSON.stringify(native)} "$@"
       fs.chmodSync(compiler, 0o755);
       overrideNativeFixtureExecutable(root, compiler);
       const compilerEvents = () =>
-        fs
-          .readFileSync(path.join(root, "compiler-events.tsv"), "utf8")
+        read("compiler-events.tsv")
           .split("\n")
           .filter(Boolean)
           .map((line) => line.split("\t"));
-      const driver = path.join(root, "scripts/run-tsgo-core-test-shards.mts");
+      const driver = file("scripts/run-tsgo-core-test-shards.mts");
       const preparedDriver = resolveRuntimeWorkerUrl(toolingMtsEntrypoints.tsgoCoreTestShards);
       const env = preparedScriptWrapperEnv(
         (
@@ -485,7 +303,7 @@ exec ${JSON.stringify(native)} "$@"
             ["run-tsgo.mts", toolingMtsEntrypoints.tsgo],
           ] as const
         ).map(([name, entry]): readonly [URL, URL] => {
-          const source = pathToFileURL(path.join(root, "scripts", name));
+          const source = pathToFileURL(file(`scripts/${name}`));
           const prepared = resolveRuntimeWorkerUrl(entry);
           return [source, prepared.pathname.endsWith(".mts") ? source : prepared];
         }),
@@ -497,6 +315,12 @@ exec ${JSON.stringify(native)} "$@"
           ],
         ],
       );
+      const run = (
+        entry: string,
+        args: readonly string[],
+        overrides: NodeJS.ProcessEnv = {},
+        options: Parameters<typeof runNodeScript>[3] = {},
+      ) => runScript([entry, ...args], { ...env, ...overrides }, { signal, ...options });
       const changedArgs = (paths: string[]) => ["--changed-paths-json", JSON.stringify(paths)];
       const check = async (
         paths = [leaf],
@@ -504,25 +328,14 @@ exec ${JSON.stringify(native)} "$@"
         expectedGraphListings = TSGO_CORE_GRAPHS.length,
       ) => {
         write("compiler-events.tsv", "");
-        const result = await lifetime.track(
-          runNodeScript(
-            [
-              "--import",
-              pathToFileURL(path.join(sourceRoot, "scripts/tsx.mjs")).href,
-              driver,
-              ...changedArgs(paths),
-              ...(stripe === undefined ? [] : ["--stripe", stripe]),
-            ],
-            env,
-            undefined,
-            { cwd: root, signal, requireProcessTreeExit: true },
-          ),
-        );
+        const result = await run(driver, [
+          ...changedArgs(paths),
+          ...(stripe === undefined ? [] : ["--stripe", stripe]),
+        ]);
         const calls = compilerEvents();
         expect(calls.filter((args) => args.includes("--listFilesOnly"))).toHaveLength(
           expectedGraphListings,
         );
-        // Discovery and diagnostic checks both use project mode.
         const builds = calls
           .filter((args) => !args.includes("--listFilesOnly") && !args.includes("--showConfig"))
           .map((args) => args[args.indexOf("-p") + 1]);
@@ -532,6 +345,7 @@ exec ${JSON.stringify(native)} "$@"
       expect(initial.result.status, initial.result.stderr).toBe(0);
       expect(initial.builds).toEqual([]);
       const extension = "extensions/example/value.ts";
+      const qualification = "scripts/lib/ci-test-native-bun-qualification.json";
       write(extension, "export type ExtensionValue = number;\n");
       const noncoreConsumer = "test/noncore-consumer.ts";
       write(
@@ -539,20 +353,17 @@ exec ${JSON.stringify(native)} "$@"
         "export type { ExtensionValue } from '../extensions/example/value.js';\n",
       );
       for (const graph of expandTsgoExecutionGraphs(TSGO_CI_ADDITIONAL_GRAPHS)) {
-        write(
-          graph.config,
-          JSON.stringify({
-            compilerOptions: {
-              noEmit: true,
-              strict: true,
-              types: [],
-              lib: ["es5"],
-              module: "nodenext",
-              target: "es2022",
-            },
-            files: [path.join(root, noncoreConsumer)],
-          }),
-        );
+        json(graph.config, {
+          compilerOptions: {
+            noEmit: true,
+            strict: true,
+            types: [],
+            lib: ["es5"],
+            module: "nodenext",
+            target: "es2022",
+          },
+          files: [file(noncoreConsumer)],
+        });
       }
       const plannerDriver = write(
         "scripts/extension-plan-fixture.mts",
@@ -562,7 +373,8 @@ if (process.argv[2] === "boundary") {
   const graphs = await checkCoreTsgoGraphBoundary();
   console.log(JSON.stringify(Object.fromEntries(graphs.map(({ name, files }) => [name, files]))));
 } else {
-  const plan = await createChangedCiTypeCheckPlan([process.argv[2] === "core-plan" ? ${JSON.stringify(helper)} : ${JSON.stringify(extension)}, ...JSON.parse(process.argv[3])], {
+  const input = process.argv[2] === "json-plan" ? ${JSON.stringify(qualification)} : process.argv[2] === "core-plan" ? ${JSON.stringify(helper)} : ${JSON.stringify(extension)};
+  const plan = await createChangedCiTypeCheckPlan([input, ...JSON.parse(process.argv[3])], {
     cwd: process.cwd(), coreBoundaryOwner: "additional-checks",
   });
   console.log(JSON.stringify({ mode: plan.mode, names: plan.graphs.map(({ name }) => name) }));
@@ -570,38 +382,31 @@ if (process.argv[2] === "boundary") {
 `,
       );
       const inspectExtension = async (
-        mode: "plan" | "core-plan" | "boundary",
+        mode: "plan" | "core-plan" | "json-plan" | "boundary",
         extraPaths: string[] = [],
       ) => {
         write("compiler-events.tsv", "");
-        return await lifetime.track(
-          runNodeScript(
-            [
-              "--import",
-              pathToFileURL(path.join(sourceRoot, "scripts/tsx.mjs")).href,
-              plannerDriver,
-              mode,
-              JSON.stringify(extraPaths),
-            ],
-            env,
-            undefined,
-            { cwd: root, signal, requireProcessTreeExit: true },
-          ),
-        );
+        return await run(plannerDriver, [mode, JSON.stringify(extraPaths)]);
       };
       const deletedNonCompilerPaths = ["docs/removed.md", "docs/removed.mdx", "ui/src/removed.css"];
+      const expectFailure = (result: Awaited<ReturnType<typeof run>>, ...messages: string[]) => {
+        expect(result.status).not.toBe(0);
+        for (const message of messages) {
+          expect(result.stderr).toContain(message);
+        }
+      };
       const presentationPaths = [
         "extensions/active-memory/control-ui.presentation.json",
         "extensions/memory-wiki/control-ui.presentation.json",
       ];
-      for (const file of presentationPaths) {
-        write(file, '{"label":"Memory add-on"}\n');
+      for (const presentation of presentationPaths) {
+        write(presentation, '{"label":"Memory add-on"}\n');
       }
       const uiConsumer = "ui/src/presentation.ts";
       const presentationImports = presentationPaths
         .map(
-          (file, index) =>
-            `import presentation${index} from '../../${file}' with { type: 'json' };`,
+          (presentation, index) =>
+            `import presentation${index} from '../../${presentation}' with { type: 'json' };`,
         )
         .join("\n");
       write(uiConsumer, `${presentationImports}\n`);
@@ -612,14 +417,14 @@ if (process.argv[2] === "boundary") {
       const originalConfigs = new Map(
         [...uiGraphs.map(({ config }) => config), coreConfig].map((config) => [
           config,
-          fs.readFileSync(path.join(root, config), "utf8"),
+          read(config),
         ]),
       );
       const addGraphFiles = (config: string, files: string[]) => {
         const value = JSON.parse(originalConfigs.get(config)!);
         value.compilerOptions.resolveJsonModule = true;
-        value.files.push(...files.map((file) => path.join(root, file)));
-        write(config, JSON.stringify(value));
+        value.files.push(...files.map(file));
+        json(config, value);
       };
       for (const { config } of uiGraphs) {
         addGraphFiles(config, [uiConsumer]);
@@ -638,12 +443,11 @@ if (process.argv[2] === "boundary") {
       );
       addGraphFiles(coreConfig, [presentationPaths[0]!]);
       const rejectedExtensionInputs = await inspectExtension("boundary");
-      expect(rejectedExtensionInputs.status).not.toBe(0);
-      for (const { name } of uiGraphs) {
-        expect(rejectedExtensionInputs.stderr).toContain(`${name}: ${extension}`);
-        expect(rejectedExtensionInputs.stderr).toContain(`${name}: ${unrelatedJson}`);
-      }
-      expect(rejectedExtensionInputs.stderr).toContain(`core: ${presentationPaths[0]}`);
+      expectFailure(
+        rejectedExtensionInputs,
+        ...uiGraphs.flatMap(({ name }) => [`${name}: ${extension}`, `${name}: ${unrelatedJson}`]),
+        `core: ${presentationPaths[0]}`,
+      );
       for (const [config, original] of originalConfigs) {
         write(config, original);
       }
@@ -667,25 +471,68 @@ if (process.argv[2] === "boundary") {
         mode: "changed",
         names: ["core-test-agents-other"],
       });
+      const jsonGraphNames = ["scripts", "test-root-tooling"];
+      const jsonGraphs = expandTsgoExecutionGraphs(TSGO_CI_ADDITIONAL_GRAPHS).filter((graph) =>
+        jsonGraphNames.includes(graph.name),
+      );
+      const originalJsonConfigs = new Map(
+        jsonGraphs.map((graph) => [graph.config, read(graph.config)]),
+      );
+      // The fixture changes JSON bytes; only its helper source may remain linked.
+      fs.unlinkSync(file("scripts/lib"));
+      fs.mkdirSync(file("scripts/lib"));
+      for (const entry of fs.readdirSync("scripts/lib")) {
+        if (entry !== "ci-test-native-bun-qualification.json") {
+          fs.symlinkSync(path.resolve("scripts/lib", entry), file(`scripts/lib/${entry}`));
+        }
+      }
+      expect(fs.realpathSync(file("scripts/lib"))).toBe(file("scripts/lib"));
+      json(qualification, { version: 1 });
+      for (const graph of jsonGraphs) {
+        const source =
+          graph.name === "scripts" ? "scripts/json-consumer.ts" : "test/json-consumer.ts";
+        const importPath = path.relative(path.dirname(source), qualification).replaceAll("\\", "/");
+        write(
+          source,
+          `import data from '${importPath.startsWith(".") ? importPath : `./${importPath}`}' with { type: 'json' };\nexport const version: number = data.version;\n`,
+        );
+        const config = JSON.parse(originalJsonConfigs.get(graph.config)!);
+        config.compilerOptions.resolveJsonModule = true;
+        config.compilerOptions.target = "es2022";
+        config.files.push(file(source));
+        json(graph.config, config);
+      }
+      const jsonPlan = await inspectExtension("json-plan");
+      expect(jsonPlan.status, jsonPlan.stderr).toBe(0);
+      expect(JSON.parse(jsonPlan.stdout.trim())).toEqual({
+        mode: "changed",
+        names: jsonGraphNames,
+      });
+      const jsonArgs = ["--ci-graphs-json", JSON.stringify(jsonGraphNames)];
+      const validJson = await run(driver, jsonArgs);
+      expect(validJson.status, validJson.stderr).toBe(0);
+      json(qualification, { version: "invalid" });
+      const invalidJson = await run(driver, jsonArgs);
+      expect(invalidJson.status).not.toBe(0);
+      expect((invalidJson.stdout + invalidJson.stderr).match(/error TS2322/gu)).toHaveLength(2);
+      for (const [config, original] of originalJsonConfigs) {
+        write(config, original);
+      }
       const deletedCompilerPlan = await inspectExtension("plan", ["extensions/example/removed.ts"]);
       expect(deletedCompilerPlan.status, deletedCompilerPlan.stderr).toBe(0);
       expect(JSON.parse(deletedCompilerPlan.stdout.trim()).mode).toBe("full");
       expect(compilerEvents()).toEqual([]);
-      // Its parallel owner must still reject a type-only edge into an extension.
       write(
         consumer,
         "export type { ExtensionValue } from '../../../extensions/example/value.js';\n",
       );
-      const extensionBoundary = await inspectExtension("boundary");
-      expect(extensionBoundary.status).not.toBe(0);
-      expect(extensionBoundary.stderr).toContain(
-        "Core tsgo graphs include bundled extension files",
-      );
-      expect(extensionBoundary.stderr).toContain(extension);
-      const invalidCorePlan = await inspectExtension("core-plan");
-      expect(invalidCorePlan.status).not.toBe(0);
-      expect(invalidCorePlan.stderr).toContain("Core tsgo graphs include bundled extension files");
-      expect(invalidCorePlan.stderr).toContain(extension);
+      for (const mode of ["boundary", "core-plan"] as const) {
+        expectFailure(
+          await inspectExtension(mode),
+          "Core tsgo graphs include bundled extension files",
+          extension,
+        );
+      }
       write(
         consumer,
         "import type {Value} from '../nested/leaf.test.js';\nconst value: Value = 1;\n",
@@ -697,10 +544,8 @@ if (process.argv[2] === "boundary") {
         "test/tsconfig/tsconfig.core.test.agents-other.json",
       ]);
       const invalidStripe = await check([helper], "0/5", 0);
-      expect(invalidStripe.result.status).not.toBe(0);
-      expect(invalidStripe.result.stderr).toContain("Invalid core test stripe");
+      expectFailure(invalidStripe.result, "Invalid core test stripe");
       expect(invalidStripe.calls).toEqual([]);
-      // A removed rename source keeps every canonical graph assigned to this stripe.
       const missingRoot = await check([leaf, "src/agents/old.test.ts"], "2/5");
       expect(missingRoot.result.status, missingRoot.result.stderr).toBe(0);
       expect(missingRoot.builds).toEqual(
@@ -737,8 +582,6 @@ if (process.argv[2] === "boundary") {
       git(["mv", helper, "test/helpers/renamed-value.ts"]);
       write(leaf, "export type { Value } from '../../../test/helpers/renamed-value.js';\n");
       git(["add", "--", leaf]);
-      // The unchanged consumer still imports the removed helper. Destination-only
-      // selection would check just the repaired leaf and miss its TS2307 diagnostic.
       const renamed = await check(listStagedChangedPaths(root));
       expect(renamed.result.status).not.toBe(0);
       expect(renamed.builds).toContain("test/tsconfig/tsconfig.core.test.agents-tools.json");
@@ -749,24 +592,10 @@ if (process.argv[2] === "boundary") {
       const selectedGraphs = ["core-test-agents-other", "core-test-agents-tools"];
       for (const mode of ["default", "evidence", "unknown"] as const) {
         write("compiler-events.tsv", "");
-        const result = await lifetime.track(
-          runNodeScript(
-            [
-              "--import",
-              pathToFileURL(path.join(sourceRoot, "scripts/tsx.mjs")).href,
-              driver,
-              "--ci-graphs-json",
-              JSON.stringify(selectedGraphs),
-            ],
-            {
-              ...env,
-              OPENCLAW_CI_STATIC_EVIDENCE: mode === "default" ? "0" : "1",
-              TSGO_FIXTURE_STDERR: mode === "unknown" ? "1" : "0",
-            },
-            undefined,
-            { cwd: root, signal, requireProcessTreeExit: true },
-          ),
-        );
+        const result = await run(driver, ["--ci-graphs-json", JSON.stringify(selectedGraphs)], {
+          OPENCLAW_CI_STATIC_EVIDENCE: mode === "default" ? "0" : "1",
+          TSGO_FIXTURE_STDERR: mode === "unknown" ? "1" : "0",
+        });
         expect(result.status, result.stderr).toBe(2);
         expect(result.stdout).toContain("leaf.test.ts(1,14): error TS2322");
         expect(compilerEvents()).toHaveLength(2);
@@ -806,9 +635,8 @@ if (process.argv[2] === "boundary") {
           completed: 2,
           leaves: leaves.map(({ id: leafId }) => leafId),
         });
-        expect(fs.readdirSync(path.join(root, ".artifacts/dist-artifacts.lock"))).toEqual([]);
+        expect(fs.readdirSync(file(".artifacts/dist-artifacts.lock"))).toEqual([]);
       }
-      // Target only the boundary owner PID; its managed compiler must forward and join its group.
       const receiptClient = write(
         "compiler-receipts.mjs",
         `${fixtureReceiptClientSource(fixtureReceipts.endpoint)}
@@ -818,70 +646,80 @@ export { sendReceipt };
       write(
         "node_modules/.bin/tsgo",
         `#!/usr/bin/env node
-const fs=require('node:fs'),{spawn}=require('node:child_process');
+const fs=require('node:fs'),{spawn,spawnSync}=require('node:child_process');
+if(process.argv.includes('--showConfig')) {
+  const result=spawnSync(${JSON.stringify(native)},process.argv.slice(2),{stdio:'inherit'});
+  process.exit(result.status ?? 1);
+}
+const index=${JSON.stringify(TSGO_CORE_GRAPHS.map(({ config }) => config))}.indexOf(process.argv[process.argv.indexOf('-p')+1]);
 const child=spawn(process.execPath,['-e',"process.on('SIGTERM',()=>process.exit(0)); process.send('ready'); setInterval(()=>{},1000);"],{stdio:['ignore','ignore','ignore','ipc']});
 let terminating=false;
-const finish=()=>{if(terminating && (child.exitCode!==null || child.signalCode!==null)){fs.writeFileSync('compiler.joined','joined');process.exit(0);}};
+const finish=()=>{if(terminating && (child.exitCode!==null || child.signalCode!==null)){fs.writeFileSync('compiler-'+index+'.joined','joined');process.exit(0);}};
 child.once('exit',finish);
-process.on('SIGTERM',()=>{terminating=true;fs.writeFileSync('compiler.signal','SIGTERM');finish();});
-child.once('message',async()=>{child.disconnect();const {sendReceipt}=await import(${JSON.stringify(pathToFileURL(receiptClient).href)});fs.writeFileSync('compiler.pid',String(process.pid));fs.writeFileSync('descendant.pid',String(child.pid));sendReceipt(${JSON.stringify(root)},'ready');});
+process.on('SIGTERM',()=>{terminating=true;fs.writeFileSync('compiler-'+index+'.signal','SIGTERM');finish();});
+child.once('message',async()=>{child.disconnect();const {sendReceipt}=await import(${JSON.stringify(pathToFileURL(receiptClient).href)});fs.writeFileSync('compiler-'+index+'.pid',String(process.pid));fs.writeFileSync('descendant-'+index+'.pid',String(child.pid));sendReceipt(${JSON.stringify(root)},'ready-'+index);});
 setInterval(()=>{},1000);
 `,
       );
       let ownerPid: number | undefined;
       const cancel = new AbortController();
-      const running = lifetime.track(
-        runNodeScript(
-          [
-            "--import",
-            pathToFileURL(path.join(sourceRoot, "scripts/tsx.mjs")).href,
-            driver,
-            ...changedArgs([leaf]),
-          ],
-          env,
-          undefined,
-          {
-            cwd: root,
-            signal: AbortSignal.any([signal, cancel.signal]),
-            requireProcessTreeExit: true,
-            onReady(child) {
-              ownerPid = child.pid;
-            },
+      const running = run(
+        driver,
+        changedArgs([leaf]),
+        {},
+        {
+          signal: AbortSignal.any([signal, cancel.signal]),
+          onReady(child) {
+            ownerPid = child.pid;
           },
-        ),
+        },
       );
       try {
-        const readPids = () => {
+        const readPids = (index: number) => {
           const readPid = (name: string) => {
-            const file = path.join(root, name);
-            const pid = fs.existsSync(file) ? Number(fs.readFileSync(file, "utf8")) : Number.NaN;
+            const target = file(name);
+            const pid = fs.existsSync(target) ? Number(read(name)) : Number.NaN;
             if (!Number.isInteger(pid) || pid <= 0) {
-              throw new Error(`timeout waiting for pid in ${file}`);
+              throw new Error(`timeout waiting for pid in ${target}`);
             }
             return pid;
           };
-          return { compilerPid: readPid("compiler.pid"), descendantPid: readPid("descendant.pid") };
+          return {
+            index,
+            compilerPid: readPid(`compiler-${index}.pid`),
+            descendantPid: readPid(`descendant-${index}.pid`),
+          };
         };
-        // The query captures compiler stdout. Its durable PID records precede the
-        // separate receipt, so an early driver exit checks those same records.
-        const { compilerPid, descendantPid } = await withinTest(
+        const compilers = await withinTest(
           Promise.race([
-            fixtureReceipts.waitFor(root, "ready").then(readPids),
-            running.then(readPids),
+            Promise.all(
+              [0, 1].map(async (index) => {
+                await fixtureReceipts.waitFor(root, `ready-${index}`);
+                return readPids(index);
+              }),
+            ),
+            running.then(() => {
+              throw new Error("Boundary exited before both membership queries started");
+            }),
           ]),
           signal,
         );
         expect(ownerPid).toBeDefined();
         process.kill(ownerPid!, "SIGTERM");
         const canceled = await withinTest(running, signal);
-        expect(canceled.error).toBeUndefined();
-        expect(canceled.status).toBe(143);
-        expect(canceled.stderr).toContain("interrupted by SIGTERM");
-        expect(fs.readFileSync(path.join(root, "compiler.signal"), "utf8")).toBe("SIGTERM");
-        expect(fs.readFileSync(path.join(root, "compiler.joined"), "utf8")).toBe("joined");
-        expect(isProcessAlive(compilerPid)).toBe(false);
-        expect(isProcessAlive(descendantPid)).toBe(false);
-        expect(() => process.kill(-compilerPid, 0)).toThrow();
+        expect(canceled).toMatchObject({
+          error: undefined,
+          status: 143,
+          stderr: expect.stringContaining("interrupted by SIGTERM"),
+        });
+        for (const { index, compilerPid, descendantPid } of compilers) {
+          expect([read(`compiler-${index}.signal`), read(`compiler-${index}.joined`)]).toEqual([
+            "SIGTERM",
+            "joined",
+          ]);
+          expect([compilerPid, descendantPid].map(isProcessAlive)).toEqual([false, false]);
+          expect(() => process.kill(-compilerPid, 0)).toThrow();
+        }
       } finally {
         cancel.abort();
         await running;

@@ -1,12 +1,12 @@
 package ai.openclaw.app.ui
 
+import ai.openclaw.app.GatewayWireTestServer
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.bindNodeRuntimeTestFixture
 import ai.openclaw.app.closeNodeRuntimeTestFixture
-import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import android.content.Context
 import android.provider.Settings
@@ -50,19 +50,12 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import okhttp3.Response
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
-import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -76,7 +69,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import java.net.InetAddress
 import java.util.UUID
 
 @RunWith(RobolectricTestRunner::class)
@@ -221,132 +213,109 @@ private val PREVIEW_BODY = (1..48).joinToString("\n") { "Workspace note " + it.t
 
 /** Fixed external RPC data; layout and navigation remain the real application code. */
 private class BottomInsetsGateway : AutoCloseable {
-  private val server = MockWebServer()
-  val endpoint: GatewayEndpoint
+  private val server =
+    GatewayWireTestServer { request ->
+      val method = request.method
+      val params = request.params
+      val payload =
+        when (method) {
+          "connect" -> {
+            Json.parseToJsonElement("""{"type":"hello-ok","protocol":3,"server":{"host":"inset-proof","version":"proof"},"features":{"methods":["agents.list","agents.workspace.list","agents.workspace.get","models.list","models.authStatus","chat.history","chat.metadata","health","sessions.list"],"events":[]},"auth":{"role":${params.getValue("role")},"scopes":["operator.read","operator.write"]},"snapshot":{"sessionDefaults":{"mainSessionKey":"agent:main:main"}}}""")
+          }
 
-  init {
-    repeat(2) { server.enqueue(MockResponse().withWebSocketUpgrade(listener())) }
-    server.start(InetAddress.getByName("127.0.0.1"), 0)
-    endpoint = GatewayEndpoint.manual("127.0.0.1", server.port)
-  }
+          "agents.list" -> {
+            Json.parseToJsonElement("""{"defaultId":"main","mainKey":"main","agents":[{"id":"main"}]}""")
+          }
 
-  private fun listener() =
-    object : WebSocketListener() {
-      override fun onOpen(
-        webSocket: WebSocket,
-        response: Response,
-      ) {
-        webSocket.send("""{"type":"event","event":"connect.challenge","payload":{"nonce":"inset-proof","ts":1700000000123}}""")
-      }
-
-      override fun onMessage(
-        webSocket: WebSocket,
-        text: String,
-      ) {
-        val frame = Json.parseToJsonElement(text).jsonObject
-        if (frame["type"] != JsonPrimitive("req")) return
-        val method = frame["method"]?.jsonPrimitive?.content
-        val params = frame["params"] as? JsonObject ?: JsonObject(emptyMap())
-        val payload =
-          when (method) {
-            "connect" -> {
-              Json.parseToJsonElement("""{"type":"hello-ok","protocol":3,"server":{"host":"inset-proof","version":"proof"},"features":{"methods":["agents.workspace.list","agents.workspace.get","models.list","models.authStatus","chat.history","chat.metadata","health","sessions.list"],"events":[]},"auth":{"role":${params.getValue("role")},"scopes":["operator.read","operator.write"]},"snapshot":{"sessionDefaults":{"mainSessionKey":"agent:main:main"}}}""")
-            }
-
-            "agents.workspace.list" -> {
-              buildJsonObject {
-                put("agentId", "main")
-                put("workspace", "/synthetic-workspace")
-                put("path", "")
-                put("totalEntries", 30)
-                put("offset", 0)
-                put(
-                  "entries",
-                  buildJsonArray {
-                    for (index in 1..24) {
-                      add(
-                        buildJsonObject {
-                          val name = "notes-" + index.toString().padStart(2, '0') + ".txt"
-                          put("path", name)
-                          put("name", name)
-                          put("kind", "file")
-                          put("size", 1024)
-                        },
-                      )
-                    }
-                  },
-                )
-              }
-            }
-
-            "agents.workspace.get" -> {
-              buildJsonObject {
-                put("agentId", "main")
-                put("workspace", "/synthetic-workspace")
-                put(
-                  "file",
-                  buildJsonObject {
-                    put("path", params.getValue("path"))
-                    put("name", params.getValue("path"))
-                    put("mimeType", "text/plain")
-                    put("encoding", "utf8")
-                    put("content", PREVIEW_BODY)
-                  },
-                )
-              }
-            }
-
-            "models.list" -> {
-              buildJsonObject {
-                put(
-                  "models",
-                  buildJsonArray {
-                    for (index in 1..12) {
-                      add(
-                        buildJsonObject {
-                          val number = index.toString().padStart(2, '0')
-                          put("id", "example-model-" + number)
-                          put("name", "Example model " + number)
-                          put("provider", "example")
-                          put("available", true)
-                        },
-                      )
-                    }
-                  },
-                )
-              }
-            }
-
-            "models.authStatus" -> {
-              Json.parseToJsonElement("""{"providers":[{"id":"example","displayName":"Example Provider","status":"ready","profileCount":1}]}""")
-            }
-
-            "chat.history" -> {
-              Json.parseToJsonElement("""{"sessionId":"inset-proof","messages":[]}""")
-            }
-
-            "chat.metadata" -> {
-              Json.parseToJsonElement("""{"commands":[],"models":[]}""")
-            }
-
-            "sessions.list" -> {
-              Json.parseToJsonElement("""{"sessions":[]}""")
-            }
-
-            else -> {
-              JsonObject(emptyMap())
+          "agents.workspace.list" -> {
+            buildJsonObject {
+              put("agentId", "main")
+              put("workspace", "/synthetic-workspace")
+              put("path", "")
+              put("totalEntries", 30)
+              put("offset", 0)
+              put(
+                "entries",
+                buildJsonArray {
+                  for (index in 1..24) {
+                    add(
+                      buildJsonObject {
+                        val name = "notes-" + index.toString().padStart(2, '0') + ".txt"
+                        put("path", name)
+                        put("name", name)
+                        put("kind", "file")
+                        put("size", 1024)
+                      },
+                    )
+                  }
+                },
+              )
             }
           }
-        webSocket.send(
-          buildJsonObject {
-            put("type", "res")
-            put("id", frame.getValue("id"))
-            put("ok", true)
-            put("payload", payload)
-          }.toString(),
-        )
+
+          "agents.workspace.get" -> {
+            buildJsonObject {
+              put("agentId", "main")
+              put("workspace", "/synthetic-workspace")
+              put(
+                "file",
+                buildJsonObject {
+                  put("path", params.getValue("path"))
+                  put("name", params.getValue("path"))
+                  put("mimeType", "text/plain")
+                  put("encoding", "utf8")
+                  put("content", PREVIEW_BODY)
+                },
+              )
+            }
+          }
+
+          "models.list" -> {
+            buildJsonObject {
+              put(
+                "models",
+                buildJsonArray {
+                  for (index in 1..12) {
+                    add(
+                      buildJsonObject {
+                        val number = index.toString().padStart(2, '0')
+                        put("id", "example-model-" + number)
+                        put("name", "Example model " + number)
+                        put("provider", "example")
+                        put("available", true)
+                      },
+                    )
+                  }
+                },
+              )
+            }
+          }
+
+          "models.authStatus" -> {
+            Json.parseToJsonElement("""{"providers":[{"id":"example","displayName":"Example Provider","status":"ready","profileCount":1}]}""")
+          }
+
+          "chat.history" -> {
+            Json.parseToJsonElement("""{"sessionId":"inset-proof","messages":[]}""")
+          }
+
+          "chat.metadata" -> {
+            Json.parseToJsonElement("""{"commands":[],"models":[]}""")
+          }
+
+          "sessions.list" -> {
+            Json.parseToJsonElement("""{"sessions":[]}""")
+          }
+
+          else -> {
+            JsonObject(emptyMap())
+          }
+        }
+      suspend {
+        request.reply(payload.toString())
       }
     }
+  val endpoint get() = server.endpoint
 
-  override fun close() = server.shutdown()
+  override fun close() = runBlocking { server.close() }
 }

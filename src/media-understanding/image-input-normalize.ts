@@ -1,19 +1,18 @@
-// Image input normalization converts HEIC/HEIF payloads through the shared
-// input-file media path before provider execution.
 import { mimeTypeFromFilePath, normalizeMimeType } from "@openclaw/media-core/mime";
-import { resolveImageCompressionModelPolicy } from "../agents/image-compression-policy.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { readImageMetadataFromHeader } from "../media/image-header-metadata.js";
 import { ImageOptimizationLimitError } from "../media/image-optimization-error.js";
+import { MAX_IMAGE_DOWNSCALE_SOURCE_PIXELS } from "../media/image-processor-config.js";
 import { normalizeInputImageBuffer } from "../media/input-files.js";
-import { readImageMetadataFromHeader } from "../media/media-services.js";
-import { effectiveImageBytesCap, optimizeImageBufferForWebMedia } from "../media/web-media.js";
+import {
+  effectiveImageBytesCap,
+  optimizeImageBufferForWebMedia,
+  type ImageCompressionModelPolicy,
+} from "../media/web-media.js";
 import { MEDIA_CAPABILITY_DEFAULTS } from "./defaults.constants.js";
 
 const HEIC_MIME_RE = /^image\/hei[cf](?:-sequence)?$/i;
 const HEIC_EXT_RE = /\.(heic|heif)$/i;
-const MEDIA_UNDERSTANDING_MAX_SOURCE_PIXELS = 40_000_000;
 
-/** Normalizes image bytes before provider execution, converting HEIC/HEIF inputs to JPEG. */
 export async function normalizeImageDescriptionInput(params: {
   buffer: Buffer;
   fileName?: string;
@@ -25,7 +24,6 @@ export async function normalizeImageDescriptionInput(params: {
     return { buffer: params.buffer, mime: params.mime };
   }
   const sourceMime = mime ?? "image/heic";
-  // Keep owned bytes through the shared MIME and size guards; only API content needs base64.
   const image = await normalizeInputImageBuffer({
     buffer: params.buffer,
     mimeType: sourceMime,
@@ -40,20 +38,15 @@ export async function normalizeImageDescriptionInput(params: {
   };
 }
 
-/** Applies the selected model's image policy before bytes cross the provider boundary. */
 export async function optimizeImageDescriptionInput(params: {
   buffer: Buffer;
   fileName?: string;
   mime?: string;
   maxBytes?: number;
-  cfg?: OpenClawConfig;
-  provider: string;
-  model: string;
-  agentDir?: string;
-  workspaceDir?: string;
+  modelPolicy: ImageCompressionModelPolicy;
 }): Promise<{ buffer: Buffer; fileName?: string; mime?: string }> {
   const maxBytes = params.maxBytes ?? MEDIA_CAPABILITY_DEFAULTS.image.maxBytes;
-  const modelPolicy = await resolveImageCompressionModelPolicy(params);
+  const { modelPolicy } = params;
   const imageCompression = { imageCount: 1, models: [modelPolicy] };
   const effectiveMaxBytes = effectiveImageBytesCap(maxBytes, imageCompression) ?? maxBytes;
   const hasModelLimits = [
@@ -62,7 +55,6 @@ export async function optimizeImageDescriptionInput(params: {
     modelPolicy.preferredSidePx,
     modelPolicy.maxBytes,
   ].some((limit) => limit !== undefined && limit > 0);
-  // Undeclared limits and unknown formats retain the provider's existing input contract.
   if (!hasModelLimits || !readImageMetadataFromHeader(params.buffer)) {
     if (params.buffer.length > effectiveMaxBytes) {
       throw new ImageOptimizationLimitError(
@@ -79,7 +71,7 @@ export async function optimizeImageDescriptionInput(params: {
     fileName: params.fileName,
     maxBytes,
     imageCompression,
-    maxInputPixels: MEDIA_UNDERSTANDING_MAX_SOURCE_PIXELS,
+    maxInputPixels: MAX_IMAGE_DOWNSCALE_SOURCE_PIXELS,
   });
   return {
     buffer: optimized.buffer,

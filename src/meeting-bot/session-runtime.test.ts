@@ -13,9 +13,13 @@ import {
 } from "../state/openclaw-state-db.js";
 import { TranscriptsStore } from "../transcripts/store.js";
 import { loadBrowserMeetingPlugins } from "./browser-plugin.test-support.js";
+import { TEST_MEETING_PLATFORM_METADATA } from "./observation-provenance.test-support.js";
 import { createMeetingSession } from "./session-factory.js";
 import {
   createTestRuntime,
+  captionSnapshot,
+  releaseTab,
+  testBrowser,
   type TestSession,
   type TestJoinContext,
 } from "./session-runtime.test-support.js";
@@ -55,14 +59,6 @@ const { zoomMeetingsPlugin, teamsMeetingsPlugin } = await loadBrowserMeetingPlug
 
 const room = { url: "https://meeting.example/room", agentId: "main" };
 const notes = { url: "https://meeting.example/notes", agentId: "notes-agent" };
-const testBrowser = (
-  targetId: string,
-  overrides: Partial<NonNullable<TestSession["browser"]>> = {},
-) => ({
-  launched: true,
-  tab: { targetId, openedByPlugin: true },
-  ...overrides,
-});
 
 function createNotesRuntime(overrides: Partial<Parameters<typeof createTestRuntime>[0]>) {
   return createTestRuntime({
@@ -87,13 +83,6 @@ function joinBrowser(
     }
     return {};
   });
-}
-
-function releaseTab(session: TestSession) {
-  if (session.browser) {
-    session.browser.tab = undefined;
-  }
-  return true;
 }
 
 function transcriptSource(
@@ -122,17 +111,7 @@ describe("createMeetingSession", () => {
   it("preserves bidi realtime session fields", () => {
     const session = createMeetingSession({
       platform: {
-        id: "test-meeting",
-        displayName: "Test Meeting",
-        logScope: "[test-meeting]",
-        agentConsult: {
-          surface: "a test meeting",
-          userLabel: "Participant",
-          assistantLabel: "Agent",
-          questionSourceLabel: "participant",
-          workingResponseLabel: "participant",
-          extraSystemPrompt: "Answer briefly.",
-        },
+        ...TEST_MEETING_PLATFORM_METADATA,
         session: {
           idPrefix: "test_meeting",
           participantIdentity: (transport) => `Test participant via ${transport}`,
@@ -260,10 +239,7 @@ describe("MeetingSessionRuntime durable transcripts", () => {
       speaker: "Blake",
       text: "Action: follow up with the docs.",
     };
-    const snapshots = [
-      { droppedLines: 0, epoch: "page-1", lines: [first] },
-      { droppedLines: 0, epoch: "page-1", lines: [first, second] },
-    ];
+    const snapshots = [captionSnapshot([first]), captionSnapshot([first, second])];
     const { runtime } = createNotesRuntime({
       captureTranscript: async () => snapshots.shift(),
       durableTranscripts: { stateDir },
@@ -334,13 +310,10 @@ describe("MeetingSessionRuntime durable transcripts", () => {
 
   it("does not let subscriber delivery failure block meeting leave", async () => {
     const stateDir = tempDirs.make("openclaw-meeting-notes-");
-    const empty = { droppedLines: 0, epoch: "page-1", lines: [] };
-    const final = {
-      droppedLines: 0,
-      epoch: "page-1",
-      lines: [{ speaker: "Avery", text: "Final decision" }],
-    };
-    const snapshots = [empty, final];
+    const snapshots = [
+      captionSnapshot([]),
+      captionSnapshot([{ speaker: "Avery", text: "Final decision" }]),
+    ];
     const releaseBrowserTab = vi.fn(async () => true);
     const { runtime } = createNotesRuntime({
       captureTranscript: async () => snapshots.shift(),
@@ -701,6 +674,7 @@ describe.each([
     title: "Zoom",
     plugin: zoomMeetingsPlugin,
     url: "https://zoom.us/j/12345678903?pwd=node",
+    otherRoom: "https://zoom.us/j/12345678904",
     tabId: "zoom-tab",
     nodeCommand: "zoommeetings.chrome",
     admissionReason: "zoom-admission-required",
@@ -710,6 +684,7 @@ describe.each([
     title: "Teams",
     plugin: teamsMeetingsPlugin,
     url: "https://teams.microsoft.com/l/meetup-join/19%3ameeting_node_resume%40thread.v2/0",
+    otherRoom: "https://teams.microsoft.com/l/meetup-join/19%3ameeting_other_room%40thread.v2/0",
     tabId: "teams-tab",
     nodeCommand: "teamsmeetings.chrome",
     admissionReason: "teams-admission-required",
@@ -732,7 +707,7 @@ describe.each([
   describe("node realtime recovery", () => {
     const testState = useMeetingTestState(createOpenClawTestState);
 
-    it("starts the node bridge after manual admission becomes route-ready", async () => {
+    it("keeps the requester through another room’s failed join and manual admission", async () => {
       const engines: Array<{ getHealth(): { bridgeClosed: boolean }; stop(): Promise<void> }> = [];
       engineMocks.speak.mockReset();
       engineMocks.startAgent
@@ -780,13 +755,33 @@ describe.each([
       });
       testState.track(runtime, { readWarnings: () => logger.warn.mock.calls });
 
-      const joined = await runtime.join({
+      const waiting = createDeferredCore();
+      const resume = createDeferredCore();
+      const nodes = await harness.runtime.nodes.list();
+      vi.mocked(harness.runtime.nodes.list)
+        .mockImplementationOnce(async () => {
+          waiting.resolve();
+          await resume.promise;
+          return nodes;
+        })
+        .mockRejectedValueOnce(new Error("unavailable node inventory"));
+      const joining = runtime.join({
         ...(isZoom ? { agentId: "support" } : {}),
         mode: "agent",
         requesterSessionKey: "agent:support:session:caller",
         transport: "chrome-node",
         url: entry.url,
       });
+      try {
+        await Promise.race([waiting.promise, joining]);
+        await expect(
+          runtime.join({ url: entry.otherRoom, transport: "chrome-node" }),
+        ).rejects.toThrow("node inventory unavailable");
+      } finally {
+        resume.resolve();
+      }
+      const joined = await joining;
+      expect(JSON.stringify(runtime.list())).not.toContain("agent:support:session:caller");
       expect(joined.session.chrome?.audioBridge).toBeUndefined();
       harness.state.inCall = true;
 

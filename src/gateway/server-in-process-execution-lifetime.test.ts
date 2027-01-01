@@ -1,4 +1,3 @@
-import { setImmediate as nextTurn } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
@@ -7,9 +6,9 @@ import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createInternalAgentTurnFacade } from "./agent-turn/internal-facade.js";
 import { withLocalGatewayRequestScope } from "./local-request-context.js";
 import { createGatewayMethodRegistry } from "./methods/registry.js";
+import { observeHeldGatewayWorkDrain } from "./server-held-work.test-support.js";
 import { dispatchGatewayRequestInProcessRaw } from "./server-in-process-dispatch.js";
-import { createKernelFixture } from "./server-kernel.fixture-test-support.js";
-import { createGatewayKernel } from "./server-kernel.js";
+import { closeKernelFixture, createKernelFixture } from "./server-kernel.fixture-test-support.js";
 import type { GatewayRequestHandler } from "./server-methods/types.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 
@@ -24,7 +23,6 @@ describe("in-process Gateway original execution ownership", () => {
       let dispatch: Promise<unknown> | undefined;
       try {
         await scope.track(() => {
-          // A callback retained by local work keeps its original async owner after drain.
           dispatch = releaseCallback.promise.then(() =>
             withLocalGatewayRequestScope({ deps: {}, getRuntimeConfig: () => cfg }, () => {
               const context = getPluginRuntimeGatewayRequestScope()?.context;
@@ -55,13 +53,11 @@ describe("in-process Gateway original execution ownership", () => {
     },
   );
 
-  it.for(["raw", "typed"] as const)(
+  it.for(["raw", "typed", "observation"] as const)(
     "keeps %s execution alive after acceptance until its Gateway can release dependencies",
     async (surface, { signal }) => {
       const fixture = await createKernelFixture(`gateway-${surface}-execution`);
-      const { state } = fixture;
       const release = createDeferred();
-      const drainEntered = createDeferred();
       const order: string[] = [];
       const originalCompletion = release.promise.then(() => {
         order.push("execution settled");
@@ -69,21 +65,23 @@ describe("in-process Gateway original execution ownership", () => {
       const accepted = { status: "accepted", runId: "in-process-tail" };
       const unblock = () => release.resolve();
       signal.addEventListener("abort", unblock, { once: true });
-      let kernel: Awaited<ReturnType<typeof createGatewayKernel>> | undefined;
+      let kernel: Awaited<ReturnType<typeof fixture.open>> | undefined;
       let closing: Promise<void> | undefined;
       let request: Promise<unknown> | undefined;
       try {
         await fixture.configure();
         kernel = await fixture.open({ sidecarStartup: undefined });
         kernel.kernel.setDispatchReady(true);
-        kernel.kernel.unlockStartupMethods();
+        await kernel.kernel.unlockStartupMethods();
         kernel.kernel.markSidecarsReady();
         const client = createSyntheticPluginRuntimeClient({ scopes: ["operator.admin"] });
+        client.connectionSignal = surface === "observation" ? AbortSignal.abort() : undefined;
         const methodRegistry = createGatewayMethodRegistry([
           {
             name: "lifetime.rawTail",
             owner: { kind: "aux", area: "gateway-lifetime-proof" },
             scope: "operator.admin",
+            ...(surface === "observation" ? { lifetime: "observation" as const } : {}),
             handler: async ({ respond }: Parameters<GatewayRequestHandler>[0]) => {
               respond(true, accepted);
               await originalCompletion;
@@ -102,11 +100,10 @@ describe("in-process Gateway original execution ownership", () => {
             return service;
           });
         }
-        // These public in-process entry points must acquire their owner without ambient WS work.
         expect(getAsyncWorkSignal()).toBeUndefined();
         const options = { client, context: kernel.gatewayRequestContext, methodRegistry };
         request =
-          surface === "raw"
+          surface !== "typed"
             ? dispatchGatewayRequestInProcessRaw("lifetime.rawTail", {}, options)
             : createInternalAgentTurnFacade({
                 client,
@@ -115,37 +112,28 @@ describe("in-process Gateway original execution ownership", () => {
                 message: "hold the original turn",
                 idempotencyKey: "in-process-tail",
               });
-        expect(await request).toMatchObject({
-          ok: true,
-          payload: { status: "accepted", runId: "in-process-tail" },
-        });
+        expect(await request).toMatchObject({ ok: true, payload: accepted });
         expect(order).toEqual([]);
         kernel.registerGatewayLifetimeSidecars({
           stop: () => {
             order.push("dependencies stopped");
           },
         });
-        const drain = kernel.connectionWork.drain.bind(kernel.connectionWork);
-        vi.spyOn(kernel.connectionWork, "drain").mockImplementationOnce(() => {
-          const operation = drain();
-          drainEntered.resolve();
-          return operation;
-        });
+        const expectHeldWork = await observeHeldGatewayWorkDrain(
+          () => kernel?.connectionWork.signal,
+        );
         closing = kernel.closeOnStartupFailure();
-        await drainEntered.promise;
-        await nextTurn();
-        const beforeRelease = [...order];
+        await expectHeldWork(closing);
+        expect(order).toEqual([]);
         unblock();
         await originalCompletion;
         await closing;
-        expect(beforeRelease).toEqual([]);
         expect(order).toEqual(["execution settled", "dependencies stopped"]);
       } finally {
         unblock();
         try {
           await Promise.allSettled([request, originalCompletion, closing]);
-          await kernel?.closeOnStartupFailure();
-          await state.cleanup();
+          await closeKernelFixture(kernel, fixture.state);
         } finally {
           vi.restoreAllMocks();
           signal.removeEventListener("abort", unblock);

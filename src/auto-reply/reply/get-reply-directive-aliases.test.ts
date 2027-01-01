@@ -6,6 +6,7 @@ import {
 } from "../../agents/embedded-agent-subscribe.openai-responses.test-helpers.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import type { ModelAliasIndex } from "../../agents/model-selection.js";
+import { makeConfiguredModel } from "../../agents/test-helpers/provider-model-fixture.js";
 import type { ModelDefinitionConfig, OpenClawConfig } from "../../config/config.js";
 import { withPluginMetadataSnapshotScope } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
@@ -33,40 +34,14 @@ const mocks = vi.hoisted(() => ({
 }));
 const modelRef = { provider: "anthropic", model: "claude-opus-4-6" };
 
-const directiveModel: ModelDefinitionConfig = {
+const directiveModel: ModelDefinitionConfig = makeConfiguredModel({
   id: "claude-opus-4-6",
   name: "Directive fixture",
   reasoning: false,
-  input: ["text"],
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   contextWindow: 200_000,
   maxTokens: 8192,
-};
-const directiveCatalog = [{ provider: "anthropic", ...directiveModel }];
-const directiveMetadata = createPluginMetadataSnapshotFixture();
-const preparedDirectiveCatalog: ModelCatalogSnapshot = {
-  entries: directiveCatalog,
-  routeVariants: directiveCatalog,
-};
-prepareModelCatalogThinkingPolicies({
-  catalog: preparedDirectiveCatalog,
-  metadataSnapshot: directiveMetadata,
-  pluginRegistry: {
-    ...createEmptyPluginRegistry(),
-    providers: [
-      {
-        pluginId: "anthropic",
-        source: "test",
-        provider: {
-          id: "anthropic",
-          label: "Anthropic",
-          auth: [],
-          resolveThinkingProfile: () => undefined,
-        },
-      },
-    ],
-  },
 });
+const directiveCatalog = [{ provider: "anthropic", ...directiveModel }];
 
 // mock-isolation: Observe parsed directive overrides without applying live session changes.
 vi.mock("./get-reply-directives-apply.js", () => ({
@@ -113,6 +88,8 @@ async function resolveModelDirective(params: {
   body: string;
   agentText?: string;
   authorized?: boolean;
+  suppressed?: boolean;
+  sessionEntry?: ReturnType<typeof createSessionEntry>;
   cfg?: OpenClawConfig;
   surface?: string;
   agentCfg?: Parameters<typeof resolveReplyDirectives>[0]["agentCfg"];
@@ -123,7 +100,7 @@ async function resolveModelDirective(params: {
   const agentText = params.agentText ?? body;
   const surface = params.surface ?? "whatsapp";
   const sessionKey = "agent:main:whatsapp:+2000";
-  const sessionEntry = createSessionEntry();
+  const sessionEntry = params.sessionEntry ?? createSessionEntry();
   const sessionCtx = {
     Body: agentText,
     BodyStripped: agentText,
@@ -143,6 +120,30 @@ async function resolveModelDirective(params: {
       },
     },
   });
+  const directiveMetadata = createPluginMetadataSnapshotFixture();
+  const preparedDirectiveCatalog: ModelCatalogSnapshot = {
+    entries: directiveCatalog,
+    routeVariants: directiveCatalog,
+  };
+  prepareModelCatalogThinkingPolicies({
+    catalog: preparedDirectiveCatalog,
+    metadataSnapshot: directiveMetadata,
+    pluginRegistry: {
+      ...createEmptyPluginRegistry(),
+      providers: [
+        {
+          pluginId: "anthropic",
+          source: "test",
+          provider: {
+            id: "anthropic",
+            label: "Anthropic",
+            auth: [],
+            resolveThinkingProfile: () => undefined,
+          },
+        },
+      ],
+    },
+  });
   using ambientPolicy = vi
     .spyOn(activeThinkingPolicy, "resolveActiveProviderThinkingProfile")
     .mockImplementation(() => {
@@ -157,6 +158,7 @@ async function resolveModelDirective(params: {
             Body: agentText,
             CommandBody: body,
             CommandAuthorized: authorized,
+            CommandInterpretationSuppressed: params.suppressed,
             Provider: surface,
             Surface: surface,
           }),
@@ -225,7 +227,6 @@ describe("reply directive resolution", () => {
         typingSignals: createTypingSignaler({
           typing: makeTypingController(),
           mode: "never",
-          isHeartbeat: false,
         }),
         blockStreamingEnabled: resolved.blockStreamingEnabled,
         blockReplyPipeline: null,
@@ -298,6 +299,18 @@ describe("reply directive resolution", () => {
       cleaned: "",
       expected: { rawModelDirective: "localfast" },
     },
+    {
+      body: "/default",
+      cfg: { commands: { text: true } },
+      cleaned: "",
+      expected: { rawModelDirective: "default", modelDirectiveSource: "alias" },
+    },
+    {
+      body: "/think high/DEFAULT now",
+      cfg: { commands: { text: true } },
+      cleaned: "now",
+      expected: { hasThinkDirective: true, thinkLevel: "high", rawModelDirective: "DEFAULT" },
+    },
   ])(
     "routes model aliases at the full reply boundary: $body",
     async ({ cleaned, expected, ...params }) => {
@@ -308,6 +321,14 @@ describe("reply directive resolution", () => {
       });
       expect(sessionCtx.Body).toBe(cleaned);
       expect(sessionEntry).toEqual(createSessionEntry());
+    },
+  );
+
+  it.each(["/defaults please", "see https://example.test/default now"])(
+    "does not treat %s as the /default shortcut",
+    async (body) => {
+      const { result } = await resolveModelDirective({ body, cfg: { commands: { text: true } } });
+      expect(continued(result).directives.hasModelDirective).toBe(false);
     },
   );
 
@@ -337,19 +358,64 @@ describe("reply directive resolution", () => {
     expect(sessionEntry).toEqual(createSessionEntry());
   });
 
-  it("still routes model directives after unknown skill references", async () => {
-    const body = "Please use $missing_skill then /model anthropic/claude-opus-4-6";
+  it.each([
+    {
+      body: "Please use $missing_skill then /model anthropic/claude-opus-4-6",
+      cleanedBody: "Please use $missing_skill then /model anthropic/claude-opus-4-6",
+      selectsModel: false,
+    },
+    {
+      body: "/model anthropic/claude-opus-4-6 Please use $missing_skill",
+      cleanedBody: "Please use $missing_skill",
+      selectsModel: true,
+    },
+  ])(
+    "keeps unknown skill references independent of slash admission: $body",
+    async ({ body, cleanedBody, selectsModel }) => {
+      const { result } = await resolveModelDirective({
+        body,
+        cfg: { commands: { text: true } } as OpenClawConfig,
+        surface: "webchat",
+      });
 
+      expect(continued(result)).toMatchObject({
+        directives: {
+          hasModelDirective: selectsModel,
+          rawModelDirective: selectsModel ? "anthropic/claude-opus-4-6" : undefined,
+        },
+        cleanedBody,
+      });
+    },
+  );
+
+  it.each([
+    { body: "/btw hello", text: false, suppressed: false },
+    { body: "/side hello", text: true, suppressed: true },
+  ])("repairs a disallowed model for literal $body", async ({ body, text, suppressed }) => {
+    const defaults = {
+      model: { primary: "anthropic/claude-opus-4-6" },
+      modelPolicy: { allow: ["anthropic/claude-opus-4-6"] },
+    };
+    const entry = createSessionEntry({
+      providerOverride: "openai",
+      modelOverride: "gpt-5.5",
+      modelOverrideSource: "user",
+      authProfileOverride: "openai:chosen",
+      authProfileOverrideSource: "user",
+    });
     const { result } = await resolveModelDirective({
       body,
-      cfg: { commands: { text: true } } as OpenClawConfig,
-      surface: "webchat",
+      surface: "discord",
+      cfg: { commands: { text }, agents: { defaults } },
+      agentCfg: defaults,
+      suppressed,
+      sessionEntry: entry,
     });
-
-    expect(continued(result)).toMatchObject({
-      directives: { hasModelDirective: true, rawModelDirective: "anthropic/claude-opus-4-6" },
-      cleanedBody: "Please use $missing_skill then",
-    });
+    const resolved = continued(result);
+    expect(resolved.cleanedBody).toBe(body);
+    expect(resolved.modelState.resetModelOverride).toBe(true);
+    expect(entry.modelOverride).toBeUndefined();
+    expect(entry.authProfileOverride).toBeUndefined();
   });
 
   it.each([

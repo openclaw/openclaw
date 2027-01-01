@@ -1,7 +1,12 @@
-/* @vitest-environment jsdom */
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../../test/helpers/promise.js";
+import { parseSidebarSnapshot } from "../../components/sidebar-snapshot-data.ts";
+import { sidebarSnapshot } from "../../components/sidebar-snapshot.test-support.ts";
 import { requestResult, transactionComplete } from "../../lib/chat/control-ui-database.runtime.ts";
+import { assistantMessageIsInterrupted } from "./chat-assistant-reply.ts";
+import { createState } from "./chat-gateway.test-support.ts";
+import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import type { ChatSessionSnapshot } from "./session-message-cache.ts";
 import {
   CHAT_SNAPSHOT_METADATA_STORE_NAME,
@@ -9,7 +14,20 @@ import {
   openSessionSnapshotDatabase,
   readStoredChatSnapshotRecord,
 } from "./session-snapshot-database.ts";
+import * as snapshotDatabase from "./session-snapshot-database.ts";
+import {
+  clearStoredChatSnapshots,
+  deleteStoredChatSnapshot,
+} from "./session-snapshot-invalidation.ts";
+import { CHAT_SNAPSHOT_PROJECTION_VERSION } from "./session-snapshot-projection.ts";
 import { SessionSnapshotStore } from "./session-snapshot-store.ts";
+/* @vitest-environment jsdom */
+import { writeSnapshotFixture } from "./session-snapshot.test-support.ts";
+import {
+  readLiveTerminalDisposition,
+  readLiveTerminalRunId,
+  rememberLiveTerminalRun,
+} from "./terminal-message-identity.ts";
 
 const sessionKey = 'scope:["wss://cache.example","account-a"]\u0000agent:main:escaped-"\\🦞';
 function snapshot(): ChatSessionSnapshot {
@@ -38,6 +56,22 @@ async function readMetadata() {
   }
 }
 
+function holdSnapshotCodec(fail = false) {
+  const started = createDeferred();
+  const ready = createDeferred();
+  vi.doMock("./session-snapshot-record.ts", async (importOriginal) => {
+    started.resolve();
+    await ready.promise;
+    if (fail) {
+      throw new Error("Synthetic snapshot codec unavailable");
+    }
+    return importOriginal<typeof import("./session-snapshot-record.ts")>();
+  });
+  return { started, ready };
+}
+
+const scopePrefix = sessionKey.slice(0, sessionKey.indexOf("\u0000") + 1);
+
 describe("snapshot write serialization and scheduling", () => {
   let store: SessionSnapshotStore;
   beforeEach(() => {
@@ -47,6 +81,7 @@ describe("snapshot write serialization and scheduling", () => {
     store.connect();
   });
   afterEach(async () => {
+    vi.doUnmock("./session-snapshot-record.ts");
     store.clearMemory();
     store.disconnect();
     await store.whenIdle();
@@ -77,8 +112,21 @@ describe("snapshot write serialization and scheduling", () => {
       usage: { input: 1_200, output: 400 },
       openclawResponsesInputReplay: { text: "Server replay only" },
     }));
-    const value = { ...snapshot(), messages, pagination, deltaCursor: "latest-cursor" };
-    store.write(sessionKey, value);
+    const reactions = [{ emoji: "👍", count: 1, identities: [{ id: "peer", label: "Peer" }] }];
+    const row = {
+      links: { source: { title: "Linked task" } },
+      images: { source: { width: 480, height: 240, rendition: 480 as const } },
+    };
+    const value: ChatSessionSnapshot = {
+      ...snapshot(),
+      messages,
+      pagination,
+      deltaCursor: "latest-cursor",
+      transcriptMetadata: { key: "agent:main:saved", kind: "direct", contextTokens: 200_000 },
+      messageReactions: { "message-0": reactions, "message-1099": reactions, missing: reactions },
+      rowDisplay: { "message-0": row, "message-1099": row, missing: row },
+    };
+    writeSnapshotFixture(store, sessionKey, value);
     await store.flush();
     const restored = await store.read(sessionKey);
     expect(restored?.messages).toEqual(
@@ -86,13 +134,165 @@ describe("snapshot write serialization and scheduling", () => {
     );
     expect(restored?.pagination).toEqual({
       hasMore: true,
-      nextOffset: 0,
+      needsBoundary: true,
       totalMessages: pagination.totalMessages,
     });
     expect(restored?.deltaCursor).toBe("latest-cursor");
+    expect(restored?.messageReactions).toEqual({ "message-1099": reactions });
+    expect(restored?.rowDisplay).toEqual({ "message-1099": row });
+    expect(restored?.transcriptMetadata?.contextTokens).toBe(200_000);
     expect(value.messages).toHaveLength(1_100);
     expect(JSON.stringify(restored).length).toBeLessThan(220_000);
   });
+
+  it.each(["aborted", "error", "timeout"] as const)(
+    "keeps a live %s reply interrupted across snapshot reload without leaking cache fields",
+    async (disposition) => {
+      const live = rememberLiveTerminalRun(
+        { role: "assistant", content: [{ type: "text", text: "Unsaved partial reply" }] },
+        "run-1",
+        disposition,
+      );
+      writeSnapshotFixture(store, sessionKey, {
+        ...snapshot(),
+        messages: [live],
+      });
+      await store.flush();
+
+      const stored = await readStoredChatSnapshotRecord(sessionKey);
+      expect(JSON.stringify(stored)).toContain("openclawLiveTerminal");
+      const restored = await store.read(sessionKey);
+      expect(JSON.stringify(restored)).not.toContain("openclawLiveTerminal");
+      expect(restored?.messages).toHaveLength(1);
+      expect(restored?.messages[0]).toEqual({
+        role: "assistant",
+        content: [{ type: "text", text: "Unsaved partial reply" }],
+      });
+      expect(readLiveTerminalRunId(restored?.messages[0])).toBe("run-1");
+      expect(readLiveTerminalDisposition(restored?.messages[0])).toBe(disposition);
+      expect(assistantMessageIsInterrupted(restored?.messages[0])).toBe(true);
+    },
+  );
+
+  it("keeps an unsaved reply interrupted when a message-less chat error is reloaded", async () => {
+    const state = createState({
+      sessionKey: "main",
+      chatRunId: "run-1",
+      chatStream: "Partial answer before provider failure",
+      chatStreamStartedAt: 100,
+      chatStreamSegments: [],
+    });
+    handleChatGatewayEvent(state, {
+      sessionKey: "main",
+      runId: "run-1",
+      state: "error",
+      errorMessage: "provider stream failed",
+    });
+    writeSnapshotFixture(store, sessionKey, {
+      ...snapshot(),
+      messages: state.chatMessages,
+    });
+    await store.flush();
+
+    const restored = await store.read(sessionKey);
+    expect(restored?.messages).toHaveLength(1);
+    expect(readLiveTerminalRunId(restored?.messages[0])).toBe("run-1");
+    expect(readLiveTerminalDisposition(restored?.messages[0])).toBe("error");
+    expect(assistantMessageIsInterrupted(restored?.messages[0])).toBe(true);
+  });
+
+  it.each(["session", "scope"] as const)(
+    "keeps cached data, writes and %s deletion usable after a codec load failure",
+    async (target) => {
+      writeSnapshotFixture(store, sessionKey, snapshot());
+      await store.flush();
+      const saved = await readStoredChatSnapshotRecord(sessionKey);
+      const savedAt = store.readSavedAt(sessionKey);
+      const loading = holdSnapshotCodec(true);
+      const replacement = { ...snapshot(), messages: ["newer reply"] };
+      writeSnapshotFixture(store, sessionKey, replacement);
+      const flushing = store.flush();
+      try {
+        await loading.started.promise;
+        loading.ready.resolve();
+        await expect(flushing).resolves.toBeUndefined();
+        await expect(store.whenWritesIdle()).resolves.toBeUndefined();
+        await expect(store.read(sessionKey)).resolves.toBeNull();
+        await expect(store.loadSavedAtIndex()).resolves.toBeUndefined();
+        expect(store.readSavedAt(sessionKey)).toBe(savedAt);
+        expect(await readStoredChatSnapshotRecord(sessionKey)).toEqual(saved);
+        const sidebarKey = `${scopePrefix}sidebar:null`;
+        expect(await store.writeSidebar(sidebarKey, sidebarSnapshot, parseSidebarSnapshot)).toBe(
+          true,
+        );
+        expect(await store.readSidebar(sidebarKey, parseSidebarSnapshot)).toEqual(sidebarSnapshot);
+        await expect(
+          target === "session"
+            ? deleteStoredChatSnapshot(sessionKey)
+            : clearStoredChatSnapshots(scopePrefix),
+        ).resolves.toBeUndefined();
+        expect(await readStoredChatSnapshotRecord(sessionKey)).toBeUndefined();
+        expect(await readMetadata()).toBeUndefined();
+        vi.doUnmock("./session-snapshot-record.ts");
+        writeSnapshotFixture(store, sessionKey, replacement);
+        await store.flush();
+        expect(await store.read(sessionKey)).toEqual(replacement);
+      } finally {
+        loading.ready.resolve();
+        await flushing;
+      }
+    },
+  );
+
+  it.each(
+    (["codec", "database"] as const).flatMap((wait) =>
+      (["session", "scope"] as const).map((target) => ({ wait, target })),
+    ),
+  )(
+    "does not restore a cross-tab deleted $target after waiting for $wait",
+    async ({ wait, target }) => {
+      writeSnapshotFixture(store, sessionKey, snapshot());
+      await store.flush();
+      const otherKey = 'scope:["wss://cache.example","account-b"]\u0000agent:main:retained';
+      const { started, ready } =
+        wait === "codec"
+          ? holdSnapshotCodec()
+          : { started: createDeferred(), ready: createDeferred() };
+      if (wait === "database") {
+        const database = await openSessionSnapshotDatabase();
+        vi.spyOn(snapshotDatabase, "openSessionSnapshotDatabase").mockImplementationOnce(() => {
+          started.resolve();
+          return ready.promise.then(() => database);
+        });
+      }
+      const replacement = { ...snapshot(), messages: ["newer reply"] };
+      writeSnapshotFixture(store, sessionKey, replacement);
+      writeSnapshotFixture(store, otherKey, snapshot());
+      const flushing = store.flush();
+      try {
+        await started.promise;
+        window.dispatchEvent(
+          new StorageEvent("storage", {
+            key: "openclaw.control.chatSnapshots.invalidate.v1",
+            newValue: JSON.stringify(target === "session" ? { sessionKey } : { scopePrefix }),
+          }),
+        );
+        await snapshotDatabase.deleteSessionSnapshotEntries(
+          target === "session" ? sessionKey : scopePrefix,
+          target === "session" ? "key" : "prefix",
+        );
+        expect(await readStoredChatSnapshotRecord(sessionKey)).toBeUndefined();
+        ready.resolve();
+        await flushing;
+        expect(await readStoredChatSnapshotRecord(sessionKey)).toBeUndefined();
+        expect(await readMetadata()).toBeUndefined();
+        expect(await store.read(otherKey)).toEqual(snapshot());
+      } finally {
+        ready.resolve();
+        await flushing;
+      }
+    },
+  );
 
   it("keeps projected siblings at the tail boundary together", async () => {
     const messages = Array.from({ length: 100 }, (_, index) => ({
@@ -100,7 +300,7 @@ describe("snapshot write serialization and scheduling", () => {
       content: `Message ${index}`,
       __openclaw: { id: `message-${index}`, seq: Math.floor(index / 3) + 1 },
     }));
-    store.write(sessionKey, {
+    writeSnapshotFixture(store, sessionKey, {
       ...snapshot(),
       messages,
       pagination: { hasMore: false, totalMessages: 34 },
@@ -108,7 +308,7 @@ describe("snapshot write serialization and scheduling", () => {
     await store.flush();
     const restored = await store.read(sessionKey);
     expect(restored?.messages).toEqual(messages.slice(18));
-    expect(restored?.pagination).toEqual({ hasMore: true, nextOffset: 0, totalMessages: 34 });
+    expect(restored?.pagination).toEqual({ hasMore: true, needsBoundary: true, totalMessages: 34 });
   });
 
   it.each([false, true])(
@@ -127,12 +327,12 @@ describe("snapshot write serialization and scheduling", () => {
         messages,
         pagination: { hasMore: true as const, nextOffset: 120, totalMessages: 200 },
       };
-      store.write(sessionKey, value);
+      writeSnapshotFixture(store, sessionKey, value);
       await store.flush();
       expect(await store.read(sessionKey)).toEqual({
         ...value,
         messages: messages.slice(-80),
-        pagination: { hasMore: true, nextOffset: 0, totalMessages: 200 },
+        pagination: { hasMore: true, needsBoundary: true, totalMessages: 200 },
       });
     },
   );
@@ -154,7 +354,7 @@ describe("snapshot write serialization and scheduling", () => {
       messages: [{ role: "assistant", content, openclawDisplayContent: content }],
     };
 
-    store.write(sessionKey, value);
+    writeSnapshotFixture(store, sessionKey, value);
     await store.flush();
 
     const storedContent = [
@@ -178,9 +378,25 @@ describe("snapshot write serialization and scheduling", () => {
 
   it.each([
     {
-      name: "transcript display facts and progress",
+      name: "display facts and JSON value conversion",
       value: {
         ...snapshot(),
+        deltaCursor: 'cursor-"\\🦞',
+        displayedLeafEntryId: null,
+        avatarSources: undefined,
+        messages: [
+          {
+            content: [{ type: "text", text: "line\n🦞", omitted: undefined }],
+            callback: () => true,
+            symbol: Symbol("omitted"),
+            date: new Date(0),
+            nested: { values: [undefined, Number.NaN, Infinity, -0, () => true, Symbol("null")] },
+          },
+          { toJSON: () => ({ text: "converted", nested: [1, null] }) },
+          undefined,
+          null,
+        ],
+        pagination: { hasMore: true, nextOffset: 2.5, totalMessages: 10 },
         transcriptMetadata: {
           key: "agent:main:notes",
           kind: "direct",
@@ -198,47 +414,11 @@ describe("snapshot write serialization and scheduling", () => {
       },
     },
     {
-      name: "nested non-JSON values",
-      value: {
-        ...snapshot(),
-        deltaCursor: 'cursor-"\\🦞',
-        displayedLeafEntryId: null,
-        messages: [
-          {
-            content: [{ type: "text", text: "line\n🦞", omitted: undefined }],
-            callback: () => true,
-            symbol: Symbol("omitted"),
-            date: new Date(0),
-            nested: { values: [undefined, Number.NaN, Infinity, -0, () => true, Symbol("null")] },
-          },
-          undefined,
-          null,
-        ],
-        pagination: { hasMore: true, nextOffset: 2.5, totalMessages: 10 },
-      },
-    },
-    {
       name: "empty complete snapshot",
       value: {
         messages: [],
         pagination: { hasMore: false, completeSnapshot: true, totalMessages: 0 },
         sessionId: null,
-      },
-    },
-    {
-      name: "undefined optional fields",
-      value: {
-        ...snapshot(),
-        deltaCursor: undefined,
-        displayedLeafEntryId: undefined,
-        pagination: { hasMore: false, totalMessages: undefined },
-      },
-    },
-    {
-      name: "custom JSON content",
-      value: {
-        ...snapshot(),
-        messages: [{ toJSON: () => ({ text: "converted", nested: [1, null] }) }],
       },
     },
   ] satisfies Array<{ name: string; value: ChatSessionSnapshot }>)(
@@ -247,25 +427,15 @@ describe("snapshot write serialization and scheduling", () => {
       // eslint-disable-next-line unicorn/prefer-structured-clone -- JSON omission/conversion is the persisted storage contract.
       const sanitized: ChatSessionSnapshot = JSON.parse(JSON.stringify(value));
       const envelope = {
-        projectionVersion: 3,
+        projectionVersion: CHAT_SNAPSHOT_PROJECTION_VERSION,
         savedAt: Date.now(),
         sessionId: value.sessionId,
         sessionKey,
       };
-      // Previous persistence measured each sanitized array item, then both envelopes.
-      const messageWeight = sanitized.messages.reduce<number>(
-        (sum, message) => sum + JSON.stringify([message]).length - 2,
-        0,
-      );
-      const expectedWeight =
-        messageWeight +
-        Math.max(0, sanitized.messages.length - 1) +
-        JSON.stringify({ ...sanitized, messages: [] }).length +
-        JSON.stringify(envelope).length;
-      store.write(sessionKey, value);
+      const expectedWeight = JSON.stringify(sanitized).length + JSON.stringify(envelope).length;
+      writeSnapshotFixture(store, sessionKey, value);
       const stringify = vi.spyOn(JSON, "stringify");
       await store.flush();
-      // One transcript serialization plus its small record envelope; no per-message remeasurement.
       expect(
         stringify.mock.calls.filter(([input]) => input !== null && typeof input === "object"),
       ).toHaveLength(2);
@@ -279,6 +449,8 @@ describe("snapshot write serialization and scheduling", () => {
         savedAt: envelope.savedAt,
         sessionKey,
         weight: expectedWeight,
+        thumbnailCount: 0,
+        thumbnailBytes: 0,
       });
     },
   );
@@ -296,8 +468,8 @@ describe("snapshot write serialization and scheduling", () => {
     { name: "negative timestamp", patch: { savedAt: -1 } },
     { name: "infinite timestamp", patch: { savedAt: Infinity } },
     {
-      name: "missing next offset",
-      patch: { snapshot: { ...snapshot(), pagination: { hasMore: true } } },
+      name: "invalid older cursor",
+      patch: { snapshot: { ...snapshot(), pagination: { hasMore: true, olderCursor: 42 } } },
     },
     {
       name: "negative next offset",
@@ -328,7 +500,7 @@ describe("snapshot write serialization and scheduling", () => {
       const transaction = database.transaction(CHAT_SNAPSHOT_STORE_NAME, "readwrite");
       const completed = transactionComplete(transaction);
       transaction.objectStore(CHAT_SNAPSHOT_STORE_NAME).put({
-        projectionVersion: 3,
+        projectionVersion: CHAT_SNAPSHOT_PROJECTION_VERSION,
         savedAt: 1,
         sessionId: "session-1",
         sessionKey,
@@ -360,7 +532,7 @@ describe("snapshot write serialization and scheduling", () => {
     const idle = idleScheduler();
     const value = snapshot();
     const stringify = vi.spyOn(JSON, "stringify");
-    store.write(sessionKey, value);
+    writeSnapshotFixture(store, sessionKey, value);
     vi.advanceTimersByTime(500);
     expect(stringify).not.toHaveBeenCalled();
     expect(idle.request).toHaveBeenCalledOnce();
@@ -373,25 +545,69 @@ describe("snapshot write serialization and scheduling", () => {
     expect(await store.read(sessionKey)).toEqual(value);
   });
 
-  it("uses idle time before the timeout and cancels stale work on reschedule", async () => {
-    const idle = idleScheduler();
-    store.write(sessionKey, snapshot());
-    vi.advanceTimersByTime(500);
-    const latest = { ...snapshot(), messages: ["latest"] };
-    store.write(sessionKey, latest);
-    expect(idle.cancel).toHaveBeenCalledOnce();
-    vi.advanceTimersByTime(500);
-    idle.request.mock.calls[1]?.[0]({ didTimeout: false, timeRemaining: () => 50 });
-    await store.whenIdle();
-    expect(await store.read(sessionKey)).toEqual(latest);
-  });
+  it.each([false, true])(
+    "does not postpone writes during continuous updates (idle=%s)",
+    async (idle) => {
+      if (idle) {
+        idleScheduler();
+      } else {
+        vi.stubGlobal("requestIdleCallback", undefined);
+      }
+      let latest = snapshot();
+      writeSnapshotFixture(store, sessionKey, latest);
+      const deadline = idle ? 1500 : 500;
+      for (let elapsed = 100; elapsed < deadline; elapsed += 100) {
+        vi.advanceTimersByTime(100);
+        latest = { ...snapshot(), messages: [`revision-${elapsed}`] };
+        writeSnapshotFixture(store, sessionKey, latest);
+      }
+      vi.advanceTimersByTime(100);
+      await store.whenIdle();
+      expect(await store.read(sessionKey)).toEqual(latest);
+    },
+  );
 
-  it("uses the debounce timer when idle callbacks are unavailable", async () => {
-    vi.stubGlobal("requestIdleCallback", undefined);
-    store.write(sessionKey, snapshot());
-    vi.advanceTimersByTime(500);
-    await store.whenIdle();
-    expect(await store.read(sessionKey)).toEqual(snapshot());
+  it("coalesces repeated flushes and keeps whenIdle pending through the successor write", async () => {
+    const firstDatabase = await openSessionSnapshotDatabase();
+    const nextDatabase = await openSessionSnapshotDatabase();
+    const firstOpening = createDeferred<IDBDatabase | null>();
+    const nextOpening = createDeferred<IDBDatabase | null>();
+    const opening = vi
+      .spyOn(snapshotDatabase, "openSessionSnapshotDatabase")
+      .mockReturnValueOnce(firstOpening.promise)
+      .mockReturnValueOnce(nextOpening.promise);
+    writeSnapshotFixture(store, sessionKey, snapshot());
+    const first = store.flush();
+    await vi.waitFor(() => expect(opening).toHaveBeenCalledOnce());
+    let idleSettled = false;
+    const idle = store.whenIdle().then(() => {
+      idleSettled = true;
+    });
+    const values = Array.from({ length: 60 }, (_, index) => ({
+      ...snapshot(),
+      messages: [`revision-${index}`],
+    }));
+    const stringify = vi.spyOn(JSON, "stringify");
+    const flushes = values.map((value) => {
+      writeSnapshotFixture(store, sessionKey, value);
+      return store.flush();
+    });
+    try {
+      expect(
+        stringify.mock.calls.filter(([value]) => values.includes(value as (typeof values)[number])),
+      ).toHaveLength(0);
+      firstOpening.resolve(firstDatabase);
+      await vi.waitFor(() => expect(opening).toHaveBeenCalledTimes(2));
+      expect(idleSettled).toBe(false);
+      nextOpening.resolve(nextDatabase);
+      await idle;
+      expect(await store.read(sessionKey)).toEqual(values.at(-1));
+    } finally {
+      stringify.mockRestore();
+      firstOpening.resolve(firstDatabase);
+      nextOpening.resolve(nextDatabase);
+      await Promise.all([first, ...flushes, idle]);
+    }
   });
 
   it.each(["pagehide", "visibilitychange", "disconnect"])(
@@ -399,7 +615,7 @@ describe("snapshot write serialization and scheduling", () => {
     async (event) => {
       const idle = idleScheduler();
       const value = snapshot();
-      store.write(sessionKey, value);
+      writeSnapshotFixture(store, sessionKey, value);
       vi.advanceTimersByTime(500);
       const stringify = vi.spyOn(JSON, "stringify");
       if (event === "visibilitychange") {
@@ -420,7 +636,7 @@ describe("snapshot write serialization and scheduling", () => {
 
   it("cancels idle work when the cache is cleared", async () => {
     const idle = idleScheduler();
-    store.write(sessionKey, snapshot());
+    writeSnapshotFixture(store, sessionKey, snapshot());
     vi.advanceTimersByTime(500);
     store.clearMemory();
     expect(idle.cancel).toHaveBeenCalledOnce();

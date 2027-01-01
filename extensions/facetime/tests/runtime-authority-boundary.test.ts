@@ -1,4 +1,3 @@
-import { createHmac } from "node:crypto";
 import { once } from "node:events";
 import net from "node:net";
 import { createInterface } from "node:readline";
@@ -9,6 +8,7 @@ import {
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { incomingCall, pendingDial } from "./fixtures.test-support.js";
+import { HelperClient, type Payload } from "./helper-wire.test-support.js";
 
 const isolation = vi.hoisted(() => ({
   port: 0,
@@ -17,8 +17,6 @@ const isolation = vi.hoisted(() => ({
   }),
 }));
 
-// Keep the socket, runtime, persistence, talk and audio owners real. Replace
-// host discovery and the first OS media effect, never the admission decision.
 vi.mock("node:child_process", async (original) => ({
   ...(await original<typeof import("node:child_process")>()),
   spawn: isolation.spawn,
@@ -48,10 +46,7 @@ import type { PendingFaceTimeDial } from "../src/outbound-call.js";
 import { PendingFaceTimeDialStore } from "../src/pending-dial-store.js";
 import { createFaceTimeRuntime, type FaceTimeRuntime } from "../src/runtime.js";
 
-const ipcKey = "a".repeat(64);
 const validateConfig = configModule.validateFaceTimeConfig;
-const buildId = "b".repeat(64);
-const mac = (key: string, value: string) => createHmac("sha256", key).update(value).digest("hex");
 const storeOptions = {
   namespace: "pending-dial",
   maxEntries: 1,
@@ -62,74 +57,31 @@ const openStore = () =>
     Omit<PendingFaceTimeDial, "callUUIDAliases"> & { callUUIDAliases?: string[] }
   >("facetime", storeOptions, { assertCurrent() {} });
 
-class WireHelper {
-  readonly actions: Array<Record<string, unknown>> = [];
-  private readonly lines: ReturnType<typeof createInterface>;
-  private epoch = "";
-  private key = "";
-  private sent = 0;
-  private received = 0;
-
-  constructor(readonly socket: net.Socket) {
-    socket.setEncoding("utf8");
-    this.lines = createInterface({ input: socket });
-  }
-
-  private async read(): Promise<Record<string, unknown>> {
-    const [line] = await once(this.lines, "line");
-    return JSON.parse(line) as Record<string, unknown>;
-  }
-
-  private decode(frame: Record<string, unknown>) {
-    const payload = String(frame.payload_json);
-    const sequence = ++this.received;
-    expect(frame).toMatchObject({
-      connection_epoch: this.epoch,
-      direction: "server-to-helper",
-      sequence,
-      auth: mac(this.key, `message\nserver-to-helper\n${this.epoch}\n${sequence}\n${payload}`),
-    });
-    return JSON.parse(payload) as Record<string, unknown>;
-  }
-
-  send(payload: Record<string, unknown>) {
-    const json = JSON.stringify(payload);
-    const sequence = ++this.sent;
-    this.socket.write(
-      `${JSON.stringify({ connection_epoch: this.epoch, direction: "helper-to-server", sequence, payload_json: json, auth: mac(this.key, `message\nhelper-to-server\n${this.epoch}\n${sequence}\n${json}`) })}\n`,
-    );
-  }
-
-  async authenticate() {
-    const bundle = "com.apple.FaceTime";
-    const pid = 1234;
-    const started = 1_700_000_000_000;
-    const nonce = "c".repeat(64);
-    this.socket.write(
-      `${JSON.stringify({ event: "client-hello", bundle_identifier: bundle, build_id: buildId, process_id: pid, process_started_at_ms: started, client_nonce: nonce, proof: mac(ipcKey, `client-hello\n${bundle}\n${buildId}\n${pid}\n${started}\n${nonce}`) })}\n`,
-    );
-    const hello = await this.read();
-    this.epoch = String(hello.connection_epoch);
-    const context = `${bundle}\n${buildId}\n${pid}\n${started}\n${nonce}\n${String(hello.server_nonce)}\n${this.epoch}`;
-    expect(hello.proof).toBe(mac(ipcKey, `server-hello\n${context}`));
-    this.key = mac(ipcKey, `session\n${context}`);
-    this.socket.write(
-      `${JSON.stringify({ event: "client-finish", connection_epoch: this.epoch, proof: mac(this.key, `client-finish\n${this.epoch}`) })}\n`,
-    );
-    expect(this.decode(await this.read())).toEqual({ event: "session-ready" });
-    // Handshake replies are lockstep; commands start only after this acknowledgement.
-    this.lines.on("line", (line) => {
-      const payload = this.decode(JSON.parse(line) as Record<string, unknown>);
-      this.actions.push(payload);
-      this.send({
+async function createWireHelper(socket: net.Socket) {
+  socket.setEncoding("utf8");
+  const lines = createInterface({ input: socket });
+  const peer = new HelperClient(
+    socket,
+    async () => {
+      const [line] = await once(lines, "line");
+      return JSON.parse(line) as Payload;
+    },
+    "\n",
+  );
+  const actions: Payload[] = [];
+  await peer.authenticate(() => {
+    lines.on("line", (line) => {
+      const payload = peer.decode(JSON.parse(line) as Payload);
+      actions.push(payload);
+      peer.send({
         transactionId: payload.transactionId,
         ...(payload.action === "find-outgoing-call"
           ? { found: true, call_uuid: "recovered-call" }
           : { found: false, cancelled: true, tombstoned: true }),
       });
     });
-    this.send({ event: "session-ready-ack" });
-  }
+  });
+  return Object.assign(peer, { actions });
 }
 
 const call = (status = 4, overrides: Record<string, unknown> = {}) =>
@@ -137,7 +89,7 @@ const call = (status = 4, overrides: Record<string, unknown> = {}) =>
 
 describe("FaceTime production authority boundary", () => {
   let ownedRuntime: FaceTimeRuntime | undefined;
-  let ownedPeer: WireHelper | undefined;
+  let ownedSocket: net.Socket | undefined;
   const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
 
   beforeEach(async () => {
@@ -164,16 +116,16 @@ describe("FaceTime production authority boundary", () => {
 
   afterEach(async () => {
     await ownedRuntime?.stop();
-    ownedPeer?.socket.destroy();
+    ownedSocket?.destroy();
     ownedRuntime = undefined;
-    ownedPeer = undefined;
+    ownedSocket = undefined;
     resetPluginStateStoreForTests();
     vi.restoreAllMocks();
   });
 
-  async function start(ownerHandles = ["owner@example.com"]) {
+  async function start(allowedCallers = ["owner@example.com"]) {
     const runtime = await createFaceTimeRuntime({
-      config: resolveFaceTimeConfig({ ownerHandles }),
+      config: resolveFaceTimeConfig({ allowedCallers }),
       fullConfig: {},
       logger: log,
       pluginRoot: "/isolated",
@@ -188,10 +140,9 @@ describe("FaceTime production authority boundary", () => {
     });
     ownedRuntime = runtime;
     const socket = net.createConnection({ host: "127.0.0.1", port: isolation.port });
-    const peer = new WireHelper(socket);
-    ownedPeer = peer;
+    ownedSocket = socket;
     await once(socket, "connect");
-    await peer.authenticate();
+    const peer = await createWireHelper(socket);
     await vi.waitFor(async () => expect((await runtime.status()).helperConnected).toBe(true));
     return { runtime, peer };
   }
@@ -249,8 +200,6 @@ describe("FaceTime production authority boundary", () => {
       );
       const recovered = await store.load();
       expect(recovered?.ownerEpoch).toBe(2);
-      // Recovery only reports recovered-call. A cancellation for this new alias
-      // proves the injected event was processed, not just background recovery.
       const lateIdentity = {
         call_uuid: "late-active-call",
         is_outgoing: true,
@@ -275,7 +224,6 @@ describe("FaceTime production authority boundary", () => {
           ["find-outgoing-call", "cancel-outgoing-call"].includes(String(action.action)),
         ),
       ).toBe(true);
-      // A native ended event settles this synthetic carrier before fixture shutdown.
       peer.send(call(6, lateIdentity));
       await vi.waitFor(async () => expect(await store.load()).toBeUndefined());
     },

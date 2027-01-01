@@ -1,7 +1,5 @@
-// Private live continuations across the installed CLI, never serialized execution authority.
 import { realpathSync } from "node:fs";
 import { z } from "zod";
-import type { TriageFailureContext } from "../commands/triage-prompt.js";
 import {
   CONTROL_PLANE_UPDATE_SENTINEL_META_ENV,
   UPDATE_RUN_ID_ENV,
@@ -18,7 +16,6 @@ import {
   type UpdateRequesterAuthority,
 } from "./update-requester-authority.js";
 
-// Reuse the handoff admission/shutdown budget; cleanup loss must return to the caller.
 const TRIAGE_HANDOFF_GRACE_MS = 30_000;
 
 const continuationSchema = z.strictObject({
@@ -92,15 +89,7 @@ async function exchangeWithParent(message: object, signal?: AbortSignal): Promis
   });
 }
 
-export async function acceptTriageContinuation(): Promise<
-  | {
-      failure: TriageFailureContext;
-      signal: AbortSignal;
-      assertCurrent: () => void;
-      finish: (cleanup: "closed" | "uncertain") => Promise<void>;
-    }
-  | undefined
-> {
+export async function acceptTriageContinuation() {
   if (process.env.OPENCLAW_UPDATE_RUN_HANDOFF !== "1") {
     return undefined;
   }
@@ -139,9 +128,7 @@ export async function acceptTriageContinuation(): Promise<
       if (lease) {
         store.settle(lease, "closing");
       }
-    } catch {
-      // Revocation failure retains the claim; local cancellation must still drain resources.
-    }
+    } catch {}
     controller.abort(
       reason instanceof Error
         ? reason
@@ -150,9 +137,7 @@ export async function acceptTriageContinuation(): Promise<
     if (lease?.action.kind === "triage" && lease.action.lifetime.kind === "native") {
       try {
         store.stopNative(lease, true);
-      } catch {
-        /* Native helper also owns scope closure. */
-      }
+      } catch {}
     }
   };
   const onMessage = (message: unknown) => {

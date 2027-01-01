@@ -1,4 +1,3 @@
-// QA Lab Slack capture preserves transient message writes from the shared debug capture store.
 import { setTimeout as sleep } from "node:timers/promises";
 import type { AsyncDebugProxyCaptureReader } from "openclaw/plugin-sdk/proxy-capture";
 import { safeParseQaJson } from "../../json.js";
@@ -55,9 +54,7 @@ function parseSlackQaCaptureObject(payload: string): Record<string, unknown> | u
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       return parsed as Record<string, unknown>;
     }
-  } catch {
-    // @slack/web-api serializes ordinary method arguments as URL-encoded form data.
-  }
+  } catch {}
   return Object.fromEntries(new URLSearchParams(payload));
 }
 
@@ -221,11 +218,9 @@ async function collectSlackQaMessageWrites(params: {
 export async function readSlackQaMessageWrites(params: {
   afterRequestEventId: number;
   sessionId: string;
-  settleTimeoutMs?: number;
   store: AsyncDebugProxyCaptureReader;
 }): Promise<SlackObservedMessage[]> {
-  const timeoutMs = params.settleTimeoutMs ?? SLACK_QA_CAPTURE_SETTLE_TIMEOUT_MS;
-  const deadline = Date.now() + timeoutMs;
+  const deadline = Date.now() + SLACK_QA_CAPTURE_SETTLE_TIMEOUT_MS;
   while (true) {
     const result = await collectSlackQaMessageWrites({
       afterRequestEventId: params.afterRequestEventId,
@@ -249,7 +244,6 @@ export async function getSlackQaNativeWriteCursor(params: {
   );
 }
 
-/** Gateway Web API mutations, not Socket Mode delivery or visual evidence. */
 export async function readSlackQaNativeWrites(params: {
   afterRequestEventId: number;
   sessionId: string;

@@ -1,4 +1,3 @@
-// Browser tests cover extension-tab cleanup through live runtime-owned credentials.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -48,7 +47,6 @@ describe("durable extension session tab cleanup", () => {
     for (const ownership of [firstOwnership, lastOwnership]) {
       await trackSessionBrowserTab({ ...params, ownership, now: 1_000 });
     }
-    // Both real durable generations own this alias, so activity cannot adopt either row.
     await touchSessionBrowserTab({ ...params, now: 2_000 });
     const coldIdentity = browserSessionTabNativeIdentity({ ...params, nativeTargetId });
     expect(readColdNativeActivity(coldIdentity)).toBe(2_000);
@@ -111,14 +109,19 @@ describe("durable extension session tab cleanup", () => {
   it("retires cold activity after terminal cleanup and preserves retryable owners", async () => {
     const closed = await trackColdSiblings("NATIVE-CLOSED");
     const retryable = await trackColdSiblings("NATIVE-RETRYABLE");
+    cdpMocks.closeTrackedCdpTarget.mockImplementation(async ({ nativeTargetId }) =>
+      nativeTargetId === closed.params.targetId
+        ? { status: "closed" }
+        : { status: "unavailable", reason: "target-lookup-failed" },
+    );
     await expect(
       closeTrackedBrowserTabsForSessions({
         sessionKeys: [closed.params.sessionKey, retryable.params.sessionKey],
         now: 3_000,
-        closeDurableTab: async (tab) =>
-          tab.nativeTargetId === closed.params.targetId
-            ? { status: "closed" }
-            : { status: "unavailable", reason: "target-lookup-failed" },
+        getResolvedBrowserConfig: () => ({
+          ...resolved,
+          extensionRelayInternalTokens: { chrome: "process-only-test-credential" },
+        }),
       }),
     ).resolves.toBe(2);
     expect(openStore().entries()).toHaveLength(2);

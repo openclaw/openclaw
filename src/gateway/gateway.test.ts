@@ -1,5 +1,3 @@
-// Gateway server integration tests cover startup, auth, device pairing, session
-// routing, OpenAI-compatible paths, and environment isolation for local servers.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -7,16 +5,11 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import type { WizardStartResult } from "../../packages/gateway-protocol/src/index.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { collectChangedPaths } from "../config/config-change-paths.js";
-import {
-  clearConfigCache,
-  clearRuntimeConfigSnapshot,
-  getRuntimeConfig,
-  writeConfigFile,
-} from "../config/config.js";
+import { clearRuntimeConfigSnapshot, getRuntimeConfig, writeConfigFile } from "../config/config.js";
 import { resetConfigOverrides, setConfigOverride } from "../config/runtime-overrides.js";
 import type { GatewayAuthConfig, GatewayTailscaleConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { readDeviceAuthTokenForTest } from "../infra/device-auth-store.test-support.js";
+import { loadDeviceAuthToken as readDeviceAuthTokenForTest } from "../infra/device-auth-store.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
 import { getPairedDevice } from "../infra/device-pairing.js";
 import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../test-utils/env.js";
@@ -30,6 +23,7 @@ import {
   setupGatewayTempHome,
 } from "./gateway.test-support.js";
 import { startGatewayServer } from "./server.js";
+import { withDefaultCatalogRefreshDisabled } from "./test-helpers.catalog-refresh.js";
 import {
   connectDeviceAuthReq,
   disconnectGatewayClient,
@@ -87,7 +81,6 @@ describe("gateway e2e", () => {
 
   afterEach(async () => {
     try {
-      // Vitest starts hooks on timeout without joining the body's async finally.
       await workspacePluginCleanup;
     } finally {
       workspacePluginCleanup = undefined;
@@ -109,10 +102,10 @@ describe("gateway e2e", () => {
       deleteTestEnvValue("OPENCLAW_GATEWAY_TOKEN");
       const configPath = await createGatewayConfigPath(tempHome);
       setTestEnvValue("OPENCLAW_CONFIG_PATH", configPath);
-      const initialConfig: OpenClawConfig = {
+      const initialConfig: OpenClawConfig = withDefaultCatalogRefreshDisabled({
         gateway: { mode: "local", bind: "loopback" },
         logging: { level: "info" },
-      };
+      });
       await createConfigIO({ configPath }).writeConfigFile(initialConfig);
       const claim = await acquireGatewayE2ePortBlock();
       server = await startClaimedGateway(claim, () =>
@@ -136,7 +129,7 @@ describe("gateway e2e", () => {
       expect(persisted.gateway?.auth?.token).toBeUndefined();
       const identity = loadOrCreateDeviceIdentity();
       expect(
-        readDeviceAuthTokenForTest({ deviceId: identity.deviceId, role: "operator" }),
+        await readDeviceAuthTokenForTest({ deviceId: identity.deviceId, role: "operator" }),
       ).toMatchObject({
         scopes: expect.arrayContaining(["operator.admin"]),
       });
@@ -165,7 +158,7 @@ describe("gateway e2e", () => {
         deleteTestEnvValue("OPENCLAW_GATEWAY_TOKEN");
         const fileToken = nextGatewayId("direct-file-token");
         const overrideToken = nextGatewayId("direct-override-token");
-        const initialConfig: OpenClawConfig = {
+        const initialConfig: OpenClawConfig = withDefaultCatalogRefreshDisabled({
           ...(authSource !== "generated"
             ? {
                 gateway: {
@@ -187,7 +180,7 @@ describe("gateway e2e", () => {
             ? { channels: { whatsapp: { dmPolicy: "pairing" as const } } }
             : {}),
           logging: { level: "info" },
-        };
+        });
         const configPath = await createGatewayConfigPath(tempHome);
         setTestEnvValue("OPENCLAW_CONFIG_PATH", configPath);
         const configIO = createConfigIO({ configPath });
@@ -343,7 +336,7 @@ describe("gateway e2e", () => {
       const gatewayToken = nextGatewayId("hook-policy-gateway-token");
       const hookToken = nextGatewayId("hook-policy-token");
       const fixedSessionStore = path.join(tempHome, ".openclaw", "sessions.json");
-      const initialConfig: OpenClawConfig = {
+      const initialConfig: OpenClawConfig = withDefaultCatalogRefreshDisabled({
         agents: {
           ownership: "explicit",
           defaults: { sessionStore: { agentId: "old" } },
@@ -352,7 +345,7 @@ describe("gateway e2e", () => {
         gateway: { auth: { mode: "token", token: gatewayToken } },
         hooks: { enabled: true, token: hookToken, allowedAgentIds: [] },
         session: { scope: "global", store: fixedSessionStore },
-      };
+      });
       await createConfigIO({ configPath }).writeConfigFile(initialConfig, {
         allowedAgentRosterRemovals: ["main"],
       });
@@ -463,10 +456,12 @@ describe("gateway e2e", () => {
         const fileToken = nextGatewayId("startup-auth-file-token");
         const oldToken = nextGatewayId("startup-auth-ref-old");
         const newToken = nextGatewayId("startup-auth-ref-new");
-        await configIO.writeConfigFile({
-          gateway: { auth: { mode: "token", token: fileToken } },
-          logging: { level: "info" },
-        });
+        await configIO.writeConfigFile(
+          withDefaultCatalogRefreshDisabled({
+            gateway: { auth: { mode: "token", token: fileToken } },
+            logging: { level: "info" },
+          }),
+        );
         setTestEnvValue("OPENCLAW_TEST_GATEWAY_OVERRIDE_TOKEN", oldToken);
         const claim = await acquireGatewayE2ePortBlock();
         server = await startClaimedGateway(claim, () =>
@@ -533,10 +528,10 @@ describe("gateway e2e", () => {
     const configPath = await createGatewayConfigPath(tempHome);
     setTestEnvValue("OPENCLAW_CONFIG_PATH", configPath);
     const configIO = createConfigIO({ configPath });
-    const initialConfig: OpenClawConfig = {
+    const initialConfig: OpenClawConfig = withDefaultCatalogRefreshDisabled({
       gateway: { auth: { mode: "token", token } },
       logging: { level: "info" },
-    };
+    });
     await configIO.writeConfigFile(initialConfig);
     const claim = await acquireGatewayE2ePortBlock();
     const server = await startClaimedGateway(claim, () =>
@@ -619,8 +614,6 @@ describe("gateway e2e", () => {
                 },
               },
             },
-            // The request below runs sessionKey "agent:dev:mock-openai"; the
-            // gateway rejects session keys whose agent id is not declared.
             entries: { dev: {} },
           },
           models: {
@@ -640,7 +633,6 @@ describe("gateway e2e", () => {
         });
 
         try {
-          // Agent admission needs the reply runtime published by normal sidecar startup.
           await server.startupSettled;
           const sessionKey = "agent:dev:mock-openai";
 
@@ -733,7 +725,6 @@ module.exports = {
       void workspacePluginCleanup.catch(() => {});
 
       try {
-        // Startup settles after the fixture's synchronous registration write.
         await withinTest(server.startupSettled, signal);
         const beforeCount = Number.parseInt(await fs.readFile(registerCountPath, "utf8"), 10);
         expect(beforeCount).toBeGreaterThan(0);
@@ -784,7 +775,6 @@ module.exports = {
       const configPath = await createGatewayConfigPath(tempHome);
       setTestEnvValue("OPENCLAW_CONFIG_PATH", configPath);
       clearRuntimeConfigSnapshot();
-      clearConfigCache();
 
       const wizardToken = nextGatewayId("wiz-token");
       const claim = await acquireGatewayE2ePortBlock();
@@ -853,7 +843,6 @@ module.exports = {
         );
         expect(next.status).toBe("done");
 
-        // The wizard writes config before its outro and terminal done response.
         const persisted = JSON.parse(await fs.readFile(configPath, "utf8")) as OpenClawConfig;
         expect(persisted.gateway?.auth?.token).toBe(wizardToken);
       } finally {
@@ -904,6 +893,7 @@ module.exports = {
       });
 
       try {
+        const initialConfigText = await fs.readFile(configPath, "utf8");
         for (const channel of [" \t ", "unknown-channel"]) {
           const expectedChannel = channel.trim();
           const result = await client.request<WizardStartResult>("wizard.start", {
@@ -919,7 +909,7 @@ module.exports = {
         }
 
         await expect(client.request("health", {})).resolves.toBeDefined();
-        await expect(fs.readFile(configPath, "utf8")).resolves.toBe("{}\n");
+        await expect(fs.readFile(configPath, "utf8")).resolves.toBe(initialConfigText);
       } finally {
         await disconnectGatewayClient(client);
         await server.close({ reason: "wizard channel target validation E2E complete" });

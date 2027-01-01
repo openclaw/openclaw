@@ -11,6 +11,7 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { commandResult } from "../../test-support/command-result.test-support.js";
 import plugin from "../index.js";
 import manifest from "../openclaw.plugin.json" with { type: "json" };
 import { resumeCodexCliSessionOnNode } from "./node-cli-sessions.js";
@@ -28,6 +29,10 @@ vi.mock("openclaw/plugin-sdk/process-runtime", async (importOriginal) => ({
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const sessionId = "01a0c710-4cad-7049-858e-b5a9fb33c013";
+const authorizedContext = {
+  sendNodeEvent: async () => undefined,
+  prepareExecAuthorization: () => () => {},
+};
 const symlink = (target: string, alias: string) =>
   fs.symlink(target, alias, process.platform === "win32" ? "junction" : "dir");
 
@@ -39,12 +44,10 @@ const completeResume: RunCommandBuffered = async (argv, options) => {
   }
   await fs.writeFile(outputPath, await fs.realpath(codexHome));
   return {
+    ...commandResult(),
     stdout: Buffer.alloc(0),
     stderr: Buffer.alloc(0),
-    code: 0,
-    signal: null,
-    killed: false,
-    termination: "exit",
+    termination: "exit" as const,
   };
 };
 
@@ -119,7 +122,10 @@ async function createRegisteredResume() {
   }
   invoke.mockImplementation(async (request) => ({
     ok: true,
-    payloadJSON: await command.handle(JSON.stringify(request.params)),
+    payloadJSON: await command.handle(JSON.stringify(request.params), undefined, {
+      ...authorizedContext,
+      sessionKey: request.sessionKey,
+    }),
   }));
   const scheduler = createTestPluginServiceScheduler();
   return {
@@ -145,14 +151,18 @@ async function createRegisteredResume() {
       command.handle(
         JSON.stringify({ sessionId, prompt: "continue", cwd: stateDir, agentId }),
         undefined,
-        context,
+        { ...authorizedContext, ...context },
       ),
     stop: async () => {
       scheduler.beginClose();
       try {
-        await registry.registry.services
-          .find((entry) => entry.service.id === "codex-session-catalog")
-          ?.service.stop?.({ config, stateDir, logger, scheduler });
+        const service = registry.registry.services.find(
+          (entry) => entry.service.id === "codex-session-catalog",
+        )?.service;
+        if (!service || service.apiVersion === 2 || service.apiVersion === 3) {
+          throw new Error("Expected Codex catalog service API version 1");
+        }
+        await service.stop?.({ config, stateDir, logger, scheduler });
       } finally {
         await scheduler.stop();
       }

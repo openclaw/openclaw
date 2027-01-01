@@ -6,14 +6,13 @@ import {
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { DecisionEvaluateOptionsV2 } from "../decisions/execution-types.js";
+import type { PreparedDecisionBillingFacts } from "../decisions/host-billing.js";
+import type { ProviderDecisionOutcomeV2 } from "../decisions/provider-outcomes.js";
+import { prepareDecisionProviderReload } from "../decisions/provider-reload.js";
+import type { DecisionProviderV2 } from "../decisions/provider-types.js";
 import * as decisionRuntime from "../decisions/runtime.js";
-import { prepareDecisionProviderReload } from "../decisions/runtime.js";
-import type {
-  DecisionBatchV2,
-  DecisionEvaluateOptionsV2,
-  DecisionProviderV2,
-  ProviderDecisionOutcomeV2,
-} from "../decisions/types-v2.js";
+import type { DecisionBatchV2 } from "../decisions/types-v2.js";
 import type { DecisionBatch } from "../decisions/types.js";
 import {
   onTrustedInternalDiagnosticEvent,
@@ -27,14 +26,12 @@ import { createPluginRecord } from "./loader-records.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import { createTestPluginRegistry } from "./registry-runtime.test-helpers.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "./runtime.js";
-import type { PreparedDecisionBillingFacts } from "./runtime/runtime-model-usage.js";
 import type { PluginRuntime } from "./runtime/types.js";
 
 const preparation = vi.hoisted(() => ({
   billing: undefined as PreparedDecisionBillingFacts["billing"],
 }));
 
-// The registered provider host, lifecycle, SDK wrapper and accounting stay real.
 // mock-isolation: Supply prepared adapter outcomes; real provider validation has integration proof.
 vi.mock("../agents/decision-inference.js", () => ({
   executePreparedDecision: (
@@ -63,6 +60,21 @@ const batch: DecisionBatchV2 = {
 const config: OpenClawConfig = {
   agents: { defaults: { decisionModel: "fixture/native@synthetic-profile" } },
 };
+const operationOptions = {
+  purpose: "accounting-fixture",
+  rubricVersion: "v2",
+  timeoutMs: 5000,
+};
+function usageEvent(costUsd: number, agentId?: string) {
+  return expect.objectContaining({
+    type: "model.usage",
+    provider: "fixture",
+    model: "native",
+    usage: { input: 100 },
+    costUsd,
+    ...(agentId ? { agentId } : {}),
+  });
+}
 function accepted(costUsd?: number): Extract<ProviderDecisionOutcomeV2, { status: "ok" }> {
   return {
     status: "ok",
@@ -141,12 +153,21 @@ function registered(evaluate: DecisionProviderV2["evaluate"], selectedConfig = c
   });
   const run = (signal = new AbortController().signal) =>
     consumerApi.runtime.decisions.evaluateV2(batch, {
-      purpose: "accounting-fixture",
-      rubricVersion: "v2",
-      timeoutMs: 5000,
+      ...operationOptions,
       signal,
     });
   return { ...builder, record, consumer, api: consumerApi, run, events, config: selectedConfig };
+}
+
+function pendingDecision(costUsd?: number) {
+  const started = createDeferredCore();
+  const release = createDeferredCore();
+  const evaluate = vi.fn<DecisionProviderV2["evaluate"]>(async () => {
+    started.resolve();
+    await release.promise;
+    return accepted(costUsd);
+  });
+  return { ...registered(evaluate), evaluate, started, release };
 }
 
 afterEach(() => {
@@ -167,13 +188,7 @@ it.each([
     {
       trusted: true,
       hostPluginId: host.consumer.id,
-      event: expect.objectContaining({
-        type: "model.usage",
-        provider: "fixture",
-        model: "native",
-        usage: { input: 100 },
-        costUsd: expected,
-      }),
+      event: usageEvent(expected),
     },
   ]);
 });
@@ -199,13 +214,8 @@ it("does not record usage for a rejected prepared outcome", async () => {
 it.each(["provider retirement", "consumer retirement", "cancellation"] as const)(
   "discards late successful usage after %s",
   async (interruption) => {
-    const started = createDeferredCore();
-    const release = createDeferredCore();
-    const host = registered(async () => {
-      started.resolve();
-      await release.promise;
-      return accepted(1);
-    });
+    const host = pendingDecision(1);
+    const { started, release } = host;
     const controller = new AbortController();
     const pending = host.run(controller.signal);
     await started.promise;
@@ -255,9 +265,7 @@ function invoke(
   const options =
     signal instanceof AbortSignal
       ? {
-          purpose: "accounting-fixture",
-          rubricVersion: "v2",
-          timeoutMs: 5000,
+          ...operationOptions,
           signal,
           agentId: "operation-owner",
         }
@@ -345,20 +353,13 @@ const directEntries = ["core-v1", "core-v2", "registry-v1", "registry-v2"] as co
 it.each(directEntries)(
   "keeps admitted cancellation and exactly-once accounting after %s replaces its signal",
   async (entry) => {
-    const started = createDeferredCore();
-    const release = createDeferredCore();
-    const evaluate = vi.fn<DecisionProviderV2["evaluate"]>(async () => {
-      started.resolve();
-      await release.promise;
-      return accepted();
-    });
-    const host = registered(evaluate);
+    const host = pendingDecision();
+    const { started, release, evaluate } = host;
     const admitted = new AbortController();
     const replacement = new AbortController();
     const options = {
+      ...operationOptions,
       purpose: "signal-replacement",
-      rubricVersion: "v2",
-      timeoutMs: 5000,
       signal: admitted.signal,
       agentId: "operation-owner",
     };
@@ -374,14 +375,7 @@ it.each(directEntries)(
         {
           trusted: true,
           hostPluginId: undefined,
-          event: expect.objectContaining({
-            type: "model.usage",
-            agentId: "operation-owner",
-            provider: "fixture",
-            model: "native",
-            usage: { input: 100 },
-            costUsd: 0.0002,
-          }),
+          event: usageEvent(0.0002, "operation-owner"),
         },
       ]);
       expect(evaluate).toHaveBeenCalledOnce();
@@ -396,19 +390,12 @@ it.each(directEntries)(
 it.each(directEntries)(
   "still cancels %s under its admitted signal after replacement with a live signal",
   async (entry) => {
-    const started = createDeferredCore();
-    const release = createDeferredCore();
-    const evaluate = vi.fn<DecisionProviderV2["evaluate"]>(async () => {
-      started.resolve();
-      await release.promise;
-      return accepted();
-    });
-    const host = registered(evaluate);
+    const host = pendingDecision();
+    const { started, release, evaluate } = host;
     const admitted = new AbortController();
     const options = {
+      ...operationOptions,
       purpose: "signal-replacement",
-      rubricVersion: "v2",
-      timeoutMs: 5000,
       signal: admitted.signal,
     };
     const pending = invoke(entry, host, options);
@@ -439,9 +426,8 @@ it.each(directEntries)(
     let reads = 0;
     await expect(
       invoke(entry, host, {
+        ...operationOptions,
         purpose: "signal-accessor",
-        rubricVersion: "v2",
-        timeoutMs: 5000,
         get signal() {
           return ++reads === 1 ? admitted.signal : replacement.signal;
         },
@@ -601,16 +587,109 @@ it.each(["plugin-v1", "plugin-v2"] as const)(
 );
 
 it.each(["core-v1", "registry-v1", "plugin-v1"] as const)(
-  "does not account for lossy V1 output at %s",
+  "returns V1 fields and accounts for native usage at %s",
   async (entry) => {
-    const host = registered(async () => accepted(0));
-    await expect(invoke(entry, host, new AbortController().signal)).resolves.toEqual({
-      status: "unavailable",
-      reason: "unsupported-input",
-    });
-    expect(host.events).toEqual([]);
+    for (const costUsd of [0, 0.0123]) {
+      const outcome = accepted(costUsd);
+      const native = {
+        ...outcome.result,
+        metadata: { request: "synthetic-request" },
+        answers: {
+          q: {
+            type: "boolean" as const,
+            probabilityTrue: 0.8,
+            answer: true,
+            metadata: { source: "fixture" },
+          },
+        },
+        usage: {
+          ...outcome.result.usage,
+          units: { unit: "requests" as const, amount: 1 },
+          raw: { billed: true },
+        },
+      };
+      const evaluate = vi.fn<DecisionProviderV2["evaluate"]>(async () => ({
+        status: "ok",
+        result: native,
+      }));
+      const host = registered(evaluate);
+      const result = await invoke(entry, host, new AbortController().signal);
+      expect(result).toHaveProperty("status", "ok");
+      expect(result).toHaveProperty("result", accepted().result);
+      expect(host.events).toEqual([
+        {
+          trusted: true,
+          hostPluginId: entry === "plugin-v1" ? host.consumer.id : undefined,
+          event: usageEvent(costUsd, "operation-owner"),
+        },
+      ]);
+      expect(host.registry.decisionProviders[0]!.host.inspect(config)).toMatchObject({
+        successCount: 1,
+        activeRequests: 0,
+        usage: { inputTokens: 100, outputTokens: 0 },
+      });
+      expect(evaluate).toHaveBeenCalledOnce();
+      expect(await host.run()).toHaveProperty("result", native);
+      expect(host.events).toHaveLength(2);
+      expect(host.events[1]?.event).toEqual(usageEvent(costUsd));
+    }
   },
 );
+
+it("preserves V1 choice and fractional score values while dropping V2 extras", async () => {
+  const expected = {
+    model: "native",
+    answers: {
+      pick: {
+        type: "choice" as const,
+        choice: "a",
+        probabilities: { a: 0.2, b: 0.8 },
+        confidence: 0.4,
+      },
+      rank: { type: "score" as const, score: 0.3, probabilities: [0.7, 0.3] },
+    },
+  };
+  const native = {
+    ...expected,
+    answers: {
+      pick: { ...expected.answers.pick, probability: 0.2, metadata: { source: "fixture" } },
+      rank: { ...expected.answers.rank, confidence: null },
+    },
+  };
+  const host = registered(async () => ({ status: "ok", result: native }));
+  const result = await host.api.runtime.decisions.evaluate(
+    {
+      state: "evidence",
+      questions: {
+        pick: { type: "choice", criteria: { a: "first", b: "second" } },
+        rank: { type: "score", criteria: ["low", "high"] },
+      },
+    },
+    { ...operationOptions, signal: new AbortController().signal },
+  );
+  expect(result).toHaveProperty("status", "ok");
+  expect(result).toHaveProperty("result", expected);
+});
+
+it.each([
+  { type: "boolean" as const, answer: true },
+  { type: "boolean" as const, answer: null, probabilityTrue: 0.51 },
+])("records native usage for an unrepresentable V1 Boolean answer (%j)", async (answer) => {
+  const host = registered(async () => ({
+    status: "ok",
+    result: { ...accepted(0.0123).result, answers: { q: answer } },
+  }));
+  await expect(invoke("plugin-v1", host, new AbortController().signal)).resolves.toEqual({
+    status: "unavailable",
+    reason: "unsupported-input",
+  });
+  expect(host.events).toHaveLength(1);
+  expect(host.events[0]?.event).toEqual(usageEvent(0.0123, "operation-owner"));
+  expect(host.registry.decisionProviders[0]!.host.inspect(config).usage).toEqual({
+    inputTokens: 100,
+    outputTokens: 0,
+  });
+});
 
 it.each([undefined, { units: { unit: "decision-units" as const, amount: 2 } }])(
   "leaves missing or units-only usage eventless (%j)",
@@ -661,9 +740,8 @@ it("keeps interleaved agent, model and consumer attribution invocation-local", a
     },
   });
   const options = {
+    ...operationOptions,
     purpose: "interleaved",
-    rubricVersion: "v2",
-    timeoutMs: 5000,
     signal: new AbortController().signal,
   };
   const pending: Promise<unknown>[] = [];
@@ -700,9 +778,8 @@ it.each([null, undefined])(
   async (registry) => {
     const host = ready("core-v2");
     const options = {
+      ...operationOptions,
       purpose: "missing-registry",
-      rubricVersion: "v2",
-      timeoutMs: 5000,
       signal: new AbortController().signal,
     };
     await expect(

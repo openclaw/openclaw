@@ -1,5 +1,4 @@
 import { expectDefined } from "@openclaw/normalization-core";
-/** Handles /allowlist commands across config and pairing-store targets. */
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
@@ -133,7 +132,6 @@ function formatEntryList(entries: string[], resolved?: Map<string, string>): str
     .join(", ");
 }
 
-/** Command handler for listing, adding, and removing allowlist entries. */
 export const handleAllowlistCommand: CommandHandler = async (params, allowTextCommands) => {
   if (!allowTextCommands) {
     return null;
@@ -155,8 +153,6 @@ export const handleAllowlistCommand: CommandHandler = async (params, allowTextCo
       return nonOwner;
     }
   }
-  const assertOwnerCurrent = params.command.assertOwnerCurrent;
-
   const channelId =
     normalizeChatChannelId(parsed.channel) ??
     params.command.channelId ??
@@ -176,11 +172,7 @@ export const handleAllowlistCommand: CommandHandler = async (params, allowTextCo
     DEFAULT_ACCOUNT_ID;
   const originChannelId =
     params.command.channelId ?? normalizeChatChannelId(resolveCommandSurfaceChannel(params));
-  const originAccountId = resolveChannelAccountId({
-    cfg: params.cfg,
-    ctx: params.ctx,
-    command: params.command,
-  });
+  const originAccountId = resolveChannelAccountId(params);
   const plugin = getChannelPlugin(channelId);
 
   if (parsed.action === "list") {
@@ -301,8 +293,6 @@ export const handleAllowlistCommand: CommandHandler = async (params, allowTextCo
     );
   }
 
-  // Pairing stores authorize DMs only. Group edits must stay config-scoped or a
-  // group-only sender could gain or lose unrelated direct-message access.
   const shouldTouchStore =
     parsed.scope !== "group" && parsed.target !== "config" && Boolean(plugin?.pairing);
   const resolveWriteDeniedText = (
@@ -322,16 +312,26 @@ export const handleAllowlistCommand: CommandHandler = async (params, allowTextCo
       channel: channelId,
       entry: parsed.entry,
       accountId,
-      ...(assertOwnerCurrent ? { assertCurrent: assertOwnerCurrent } : {}),
     };
     const mutate =
       parsed.action === "add" ? addChannelAllowFromStoreEntry : removeChannelAllowFromStoreEntry;
-    await mutate(storeEntry);
+    const { changed } = await mutate(storeEntry);
     if (parsed.action === "remove" && accountId === DEFAULT_ACCOUNT_ID) {
       const { accountId: _accountId, ...legacyEntry } = storeEntry;
-      await removeChannelAllowFromStoreEntry(legacyEntry);
+      const legacy = await removeChannelAllowFromStoreEntry(legacyEntry);
+      return changed || legacy.changed;
     }
+    return changed;
   };
+  const checkedList = {
+    both: "on the allowlist",
+    config: "on the allowlist in the config",
+    store: "in the pairing store",
+  }[parsed.target];
+  const unchangedText =
+    parsed.action === "add"
+      ? "✅ Already allowlisted."
+      : `⚠️ ${parsed.entry} isn't ${checkedList}, so nothing changed.`;
 
   const actionLabel = parsed.action === "add" ? "added" : "removed";
   if (parsed.target !== "store") {
@@ -380,7 +380,6 @@ export const handleAllowlistCommand: CommandHandler = async (params, allowTextCo
           action: parsed.action,
           entry: parsed.entry,
           applyConfigEdit,
-          assertCurrent: assertOwnerCurrent,
         });
       } catch (error) {
         if (error instanceof AutoReplyConfigMutationError) {
@@ -390,13 +389,9 @@ export const handleAllowlistCommand: CommandHandler = async (params, allowTextCo
       }
     }
 
-    if (!configChanged && !shouldTouchStore) {
-      const message = parsed.action === "add" ? "✅ Already allowlisted." : "⚠️ Entry not found.";
-      return commandReply(message);
-    }
-
-    if (shouldTouchStore) {
-      await updatePairingStore();
+    const storeChanged = shouldTouchStore && (await updatePairingStore());
+    if (!configChanged && !storeChanged) {
+      return commandReply(unchangedText);
     }
 
     const scopeLabel = parsed.scope === "dm" ? "DM" : "group";
@@ -404,7 +399,7 @@ export const handleAllowlistCommand: CommandHandler = async (params, allowTextCo
     if (configChanged) {
       locations.push(editResult.pathLabel);
     }
-    if (shouldTouchStore) {
+    if (storeChanged) {
       locations.push("pairing store");
     }
     const targetLabel = locations.join(" + ");
@@ -422,7 +417,9 @@ export const handleAllowlistCommand: CommandHandler = async (params, allowTextCo
     return commandReply(storeDeniedText);
   }
 
-  await updatePairingStore();
+  if (!(await updatePairingStore())) {
+    return commandReply(unchangedText);
+  }
 
   return commandReply(`✅ DM allowlist ${actionLabel} in pairing store.`);
 };

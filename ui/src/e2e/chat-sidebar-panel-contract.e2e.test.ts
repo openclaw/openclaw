@@ -2,11 +2,7 @@ import { Buffer } from "node:buffer";
 import path from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
-import {
-  closeChatLayoutMenu,
-  openChatLayoutMenu,
-  selectChatLayoutAction,
-} from "../test-helpers/chat-layout-menu.ts";
+import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import {
@@ -17,6 +13,11 @@ import {
 } from "../test-helpers/control-ui-e2e.ts";
 import { nextPaint, singleFileDiff } from "./chat-session-diff.test-support.ts";
 import { openChatSidePanelType } from "./chat-side-panel.test-support.ts";
+import {
+  readColdOpenOutcome,
+  seedUnavailableMainPanelLayout,
+  type ColdOpenOutcome,
+} from "./chat-sidebar-panel-contract.test-support.ts";
 import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
 import {
   createControlUiE2eSuite,
@@ -33,6 +34,8 @@ import {
   installScriptedRfbServer,
 } from "./desktop-rfb-test-support.ts";
 
+const captureUiProof = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1";
+
 const suite = createControlUiE2eSuite({
   name: "chat sidebar cold-open invariant",
   startServerBeforeBrowser: true,
@@ -45,29 +48,18 @@ const ONE_PIXEL_PNG = Buffer.from(
   "base64",
 );
 
-type ColdOpenOutcome = {
-  outcome: "loading" | "content" | "generic-empty";
-  emptyStateOffersAction: boolean;
-};
-
 const offeredSlotLabels = [
+  "Files",
+  "Browser",
+  "Review",
   "Subagents",
   "Processes",
-  "Review",
   "Terminal",
-  "Browser",
-  "Files",
-  "Side chat",
   "Desktop",
   "Discussion",
 ] as const;
 
 type OfferedSlotLabel = (typeof offeredSlotLabels)[number];
-
-const actionlessEmptyStateAllowlist = new Set<OfferedSlotLabel>([
-  // Discussion: no external URL, nothing to open.
-  "Discussion",
-]);
 
 const browserTabs = (
   running: boolean,
@@ -93,7 +85,17 @@ const OBSERVE = "desktop.observe";
 const requestCount = (gateway: Awaited<ReturnType<typeof installMockGateway>>, method: string) =>
   expect.poll(async () => (await gateway.getRequests(method)).length);
 
-function coldOpenScenario(populated = false): ControlUiMockGatewayScenario {
+const populatedDesktop = {
+  id: "worker-desktop-1",
+  type: "worker",
+  status: "available",
+  desktop: true,
+};
+
+function coldOpenScenario(
+  populated = false,
+  processName = "Build application",
+): ControlUiMockGatewayScenario {
   const rows = <T>(...values: T[]) => (populated ? values : []);
   const root = populated ? "/tmp/checkout" : "/tmp/plain-workspace";
   const files = rows({
@@ -113,7 +115,7 @@ function coldOpenScenario(populated = false): ControlUiMockGatewayScenario {
       INVENTORY,
       "session.discussion.info",
       "session.discussion.open",
-      "sessions.companion.state",
+      "sessions.create",
       "sessions.diff",
       "sessions.files.list",
       "terminal.open",
@@ -121,7 +123,17 @@ function coldOpenScenario(populated = false): ControlUiMockGatewayScenario {
     ...(populated
       ? {
           sessions: [
-            { key: "agent:main:main", kind: "direct", label: "Main", updatedAt: 1 },
+            {
+              key: "agent:main:main",
+              sessionId: "main-session",
+              kind: "direct",
+              label: "Main",
+              updatedAt: 1,
+              totalTokens: 2000,
+              totalTokensFresh: true,
+              contextTokens: 100000,
+              placement: { state: "active", environmentId: populatedDesktop.id },
+            },
             {
               key: "agent:main:subagent:panel-content",
               kind: "direct",
@@ -140,7 +152,7 @@ function coldOpenScenario(populated = false): ControlUiMockGatewayScenario {
         processes: rows({
           processId: "process-1",
           instanceId: "incarnation-1",
-          name: "Build application",
+          name: processName,
           status: "running",
           startedAt: 1,
           tail: "Compiling",
@@ -153,14 +165,8 @@ function coldOpenScenario(populated = false): ControlUiMockGatewayScenario {
           ? populatedBrowser("browser", "OpenClaw", "https://example.test/")
           : [browserTabs(false)],
       },
-      "environments.list": {
-        environments: rows({
-          id: "worker-desktop-1",
-          type: "worker",
-          status: "available",
-          desktop: true,
-        }),
-      },
+      "environments.list": { environments: rows(populatedDesktop) },
+      ...(populated ? { [INVENTORY]: populatedDesktop } : {}),
       "session.discussion.info": {
         state: "open",
         ...(populated
@@ -172,15 +178,6 @@ function coldOpenScenario(populated = false): ControlUiMockGatewayScenario {
       },
       ...(populated
         ? {
-            "sessions.companion.state": {
-              exchanges: [
-                {
-                  question: "What changed?",
-                  answer: "Every offered panel now opens with useful content.",
-                  ts: Date.now() - 1_000,
-                },
-              ],
-            },
             "sessions.diff": singleFileDiff(
               "README.md",
               "@@ -1 +1,2 @@\n OpenClaw\n+Cold-open invariant",
@@ -220,10 +217,9 @@ async function openColdSidebar(page: Page, scenario = coldOpenScenario()) {
   await page.goto(`${suite.server.baseUrl}chat`);
   await waitForControlUiGatewayReady(page);
   await gateway.waitForRequest("session.discussion.info");
-  await gateway.waitForRequest("sessions.companion.state");
   expect(await gateway.getRequests("sessions.files.list")).toHaveLength(0);
   await selectChatLayoutAction(page, "Side panel");
-  const choices = page.locator(".side-panel-empty__type");
+  const choices = page.locator(".side-panel-launcher").getByRole("button");
   await choices.first().waitFor();
   expect(await gateway.getRequests("sessions.files.list")).toHaveLength(0);
   return choices;
@@ -295,23 +291,6 @@ async function clickSidebarTab(page: Page, label: string): Promise<void> {
   await page.locator(".side-panel__header .tabstrip-tab").filter({ hasText: label }).click();
 }
 
-async function readColdOpenOutcome(page: Page): Promise<ColdOpenOutcome> {
-  const activePanel = page.locator(".side-panel__panel:not([hidden])");
-  await activePanel.waitFor();
-  await activePanel.locator(":scope > *").first().waitFor();
-  if ((await activePanel.locator("openclaw-panel-loading-skeleton").count()) > 0) {
-    return { outcome: "loading", emptyStateOffersAction: false };
-  }
-  const emptyState = activePanel.locator("openclaw-panel-empty-state").first();
-  const genericEmptyState = (await emptyState.count()) > 0;
-  return {
-    outcome: genericEmptyState ? "generic-empty" : "content",
-    emptyStateOffersAction:
-      genericEmptyState &&
-      (await activePanel.locator('[slot="action"], a[href], button:not([disabled])').count()) > 0,
-  };
-}
-
 async function readSlotColdOpenOutcome(
   label: OfferedSlotLabel,
   scenario: ControlUiMockGatewayScenario,
@@ -324,7 +303,7 @@ async function readSlotColdOpenOutcome(
     expect(
       await choices.locator(".side-panel-type-option__label").allTextContents(),
       `${label} cold-open offered slots`,
-    ).toEqual(offeredSlotLabels);
+    ).toEqual(["Side chat", ...offeredSlotLabels]);
     const held =
       label === "Discussion"
         ? await holdModuleResponse(
@@ -340,29 +319,37 @@ async function readSlotColdOpenOutcome(
         await held.request;
         expect(await readColdOpenOutcome(page)).toEqual({
           outcome: "loading",
-          emptyStateOffersAction: false,
         });
       }
     } finally {
       held?.release();
     }
+
     if (label === "Processes") {
       const processes = page.locator("openclaw-chat-processes-panel");
       await processes
         .getByText(
           expectedOutcome === "content"
             ? "Build application"
-            : "No background processes in this conversation.",
+            : "No background processes in this session yet.",
           { exact: true },
         )
         .waitFor();
+      if (expectedOutcome !== "content") {
+        expect(await processes.getByRole("listitem").count()).toBe(0);
+        expect(await processes.getByRole("button", { name: /^Stop/ }).count()).toBe(0);
+      }
     }
     if (label === "Subagents") {
       const subagents = page.locator("openclaw-chat-subagents-panel");
       if (expectedOutcome === "content") {
-        await subagents.getByRole("button", { name: "Check panel content", exact: true }).waitFor();
+        const row = subagents.locator('[data-session-key="agent:main:subagent:panel-content"]');
+        await row.getByText("Check panel content", { exact: true }).waitFor();
+        expect(await row.getByRole("button", { name: /^Check panel content/ }).isEnabled()).toBe(
+          true,
+        );
       } else {
-        await subagents.getByText("No subagents in this conversation.", { exact: true }).waitFor();
+        await subagents.getByText("No subagents yet.", { exact: true }).waitFor();
       }
     }
     if (expectedOutcome) {
@@ -381,6 +368,42 @@ async function readSlotColdOpenOutcome(
 }
 
 suite.define(() => {
+  it("shows the end of a long command name in a desktop Processes panel", async () => {
+    await suite.withPage(
+      { viewport: { width: 1180, height: 820 }, hasTouch: true },
+      async ({ page }) => {
+        const name =
+          "/workspace/coastal-survey/release-tools/field-equipment-calibration/portable-monitoring-station/bin/verify-sampling-manifest";
+        const choices = await openColdSidebar(page, coldOpenScenario(true, name));
+        await choices.filter({ hasText: "Processes" }).click();
+        const panel = page.locator("openclaw-chat-processes-panel");
+        const open = panel.getByRole("button", { name, exact: true });
+        await open.press("Enter");
+        const title = panel.locator(".chat-processes__detail-name");
+        expect(await title.textContent()).toBe(name);
+        expect(await title.getAttribute("title")).toBe(name);
+        const compact = await title.evaluate((el) => {
+          const text = el.querySelector("bdi")!.firstChild!;
+          const range = document.createRange();
+          range.selectNodeContents(text);
+          const lines = new Set(Array.from(range.getClientRects(), (rect) => rect.top));
+          range.setStart(text, text.textContent!.lastIndexOf("/") + 1);
+          const executable = range.getBoundingClientRect();
+          const column = el.getBoundingClientRect();
+          return (
+            lines.size === 1 &&
+            executable.left >= column.left - 1 &&
+            executable.right <= column.right + 1
+          );
+        });
+        expect(compact).toBe(true);
+        await panel.getByText("Compiling", { exact: true }).waitFor();
+        await panel.getByRole("button", { name: "Back to processes" }).press("Enter");
+        expect(await open.evaluate((el) => el === document.activeElement)).toBe(true);
+      },
+    );
+  });
+
   it("closes a projected-empty side panel when a hidden board tab remains persisted", async () => {
     await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
       await seedHiddenBoardSlot(page);
@@ -392,7 +415,7 @@ suite.define(() => {
       await waitForControlUiGatewayReady(page);
 
       const panel = page.locator(".sidebar-region__right-runtime .side-panel");
-      const selector = panel.locator(".side-panel-empty--selector");
+      const selector = panel.locator(".side-panel-launcher");
       await selectChatLayoutAction(page, "Side panel");
       await selector.waitFor();
       expect(await panel.locator(".tabstrip-tab").count()).toBe(0);
@@ -403,13 +426,17 @@ suite.define(() => {
   });
 
   it("refreshes retained Browser state when its sidebar tab becomes active", async () => {
+    const browserControl = {
+      match: { method: "GET", path: "/control" },
+      response: { available: true, controlled: false, byYou: false, login: null },
+    };
     await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
       await mediaRoute(page);
       const gateway = await installMockGateway(page, {
         featureMethods: ["browser.request", "chat.metadata", "chat.startup"],
         methodResponses: {
           "browser.request": {
-            cases: [browserTabs(true)],
+            cases: [browserTabs(true), browserControl],
           },
         },
       });
@@ -420,34 +447,30 @@ suite.define(() => {
       const browser = page.locator("openclaw-browser-panel");
       await browser.locator("openclaw-panel-empty-state").waitFor();
 
-      const initialRequests = await gateway.getRequests("browser.request");
-      expect(initialRequests.map((request) => request.params)).toEqual([
+      const startupRequests = [
         {
           method: "GET",
           path: "/tabs",
           tabScope: { sessionKey: "agent:main:main", referencedTabs: [] },
         },
-      ]);
+        { method: "GET", path: "/control", tabScope: { sessionKey: "agent:main:main" } },
+      ];
+      const initialRequests = await gateway.getRequests("browser.request");
+      expect(initialRequests.map((request) => request.params)).toEqual(startupRequests);
 
       await openChatSidePanelType(page, "Files");
       expect(await browser.evaluate((element) => element.isConnected)).toBe(true);
       const hiddenRequestCount = (await gateway.getRequests("browser.request")).length;
       await gateway.setMethodResponse("browser.request", {
-        cases: populatedBrowser("blacksmith", "Blacksmith", "https://blacksmith.sh/"),
+        cases: [
+          ...populatedBrowser("blacksmith", "Blacksmith", "https://blacksmith.sh/"),
+          browserControl,
+        ],
       });
       await nextPaint(page);
       expect((await gateway.getRequests("browser.request")).length).toBe(hiddenRequestCount);
 
       await clickSidebarTab(page, "Browser");
-      await expect
-        .poll(async () => {
-          const requests = await gateway.getRequests("browser.request");
-          return requests.filter((request) => {
-            const params = request.params as { method?: string; path?: string };
-            return params.method === "GET" && params.path === "/tabs";
-          }).length;
-        })
-        .toBe(2);
       await expect
         .poll(async () =>
           (await gateway.getRequests("browser.request")).map((request) => request.params),
@@ -456,6 +479,7 @@ suite.define(() => {
           body: { targetId: "blacksmith-tab", type: "png" },
           method: "POST",
           path: "/screenshot",
+          query: { operatorInput: false },
           tabScope: { sessionKey: "agent:main:main" },
         });
 
@@ -464,7 +488,12 @@ suite.define(() => {
         /^data:image\/png;base64,/,
       );
       expect(await browser.locator(".bp-url").inputValue()).toBe("https://blacksmith.sh/");
-      expect(await browser.locator(".bp-loading").count()).toBe(0);
+      const reactivatedRequests = (await gateway.getRequests("browser.request"))
+        .slice(hiddenRequestCount)
+        .map((request) => request.params);
+      expect(
+        reactivatedRequests.filter((params) => (params as { method?: string }).method === "GET"),
+      ).toEqual(startupRequests);
     });
   });
 
@@ -485,10 +514,7 @@ suite.define(() => {
         const target = await gateway.waitForRequest(INVENTORY);
         expect(target.params).toEqual({ environmentId: retainedDesktopEnvironment.id });
         const expectLoading = async () => {
-          const loading = desktop.getByRole("status", {
-            name: "Connecting to desktop…",
-            exact: true,
-          });
+          const loading = desktop.getByRole("status").filter({ hasText: "Connecting to desktop…" });
           await loading.getByText("Connecting to desktop…", { exact: true }).waitFor();
           expect(await loading.count()).toBe(1);
           expect(await desktop.locator(".skeleton").count()).toBe(0);
@@ -546,7 +572,9 @@ suite.define(() => {
       await clickSidebarTab(page, "Desktop");
       await gateway.waitForRequest(INVENTORY);
       await desktop.getByText("Connecting to desktop…", { exact: true }).waitFor();
-      await page.screenshot({ path: path.join(artifactDir, "unified-loading.png") });
+      if (captureUiProof) {
+        await page.screenshot({ path: path.join(artifactDir, "unified-loading.png") });
+      }
       await gateway.resolveDeferred(INVENTORY, retainedDesktopEnvironment);
       await canvas.waitFor({ state: "visible" });
       await expect.poll(rfb.events).toEqual(["authenticated:1"]);
@@ -560,7 +588,9 @@ suite.define(() => {
           ),
         )
         .toEqual([24, 180, 160, 255]);
-      await page.screenshot({ path: path.join(artifactDir, "connected.png") });
+      if (captureUiProof) {
+        await page.screenshot({ path: path.join(artifactDir, "connected.png") });
+      }
       const originalCanvas = await canvas.elementHandle();
       const inventoryCount = (await gateway.getRequests(INVENTORY)).length;
       const observeCount = (await gateway.getRequests(OBSERVE)).length;
@@ -578,7 +608,6 @@ suite.define(() => {
       expect(await gateway.getRequests(INVENTORY)).toHaveLength(inventoryCount);
       expect(await gateway.getRequests(OBSERVE)).toHaveLength(observeCount);
 
-      // Returning cancels the old deadline; it cannot close a visible desktop later.
       await page.clock.fastForward(30_001);
       expect(await rfb.events()).toEqual(["authenticated:1"]);
       expect(await canvas.isVisible()).toBe(true);
@@ -595,7 +624,8 @@ suite.define(() => {
       expect(await gateway.getRequests(INVENTORY)).toHaveLength(inventoryCount + 1);
       expect(await gateway.getRequests(OBSERVE)).toHaveLength(observeCount + 1);
 
-      await desktop.getByRole("button", { name: "Disconnect", exact: true }).click();
+      await desktop.getByRole("button", { name: "Desktop actions", exact: true }).click();
+      await desktop.getByRole("menuitem", { name: "Disconnect", exact: true }).click();
       await expect.poll(rfb.events).toContain("closed:2");
       await desktop.getByRole("button", { name: "Reconnect", exact: true }).waitFor();
       await clickSidebarTab(page, "OpenClaw");
@@ -621,10 +651,12 @@ suite.define(() => {
       const rfb = await installScriptedRfbServer(page);
       await clickSidebarTab(page, "Desktop");
       await expect.poll(rfb.events).toEqual(["authenticated:1"]);
-      await desktop.getByRole("button", { name: "Take control", exact: true }).click();
+      await desktop
+        .locator(".desktop-connection-rail")
+        .getByRole("button", { name: "Take control", exact: true })
+        .click();
       await expect.poll(rfb.events).toEqual(["authenticated:1", "authenticated:2", "closed:1"]);
       await canvas.click();
-      // macOS sends a single state-change keydown when CapsLock is enabled.
       await canvas.dispatchEvent("keydown", { key: "CapsLock", code: "CapsLock" });
       const capsLock = [
         { down: true, keysym: 0xffe5 },
@@ -729,35 +761,23 @@ suite.define(() => {
     },
   );
 
-  it("preserves the production header-action shapes for Side chat and Discussion", async () => {
+  it("restores chat instead of an unavailable saved panel and preserves Discussion header actions", async () => {
     const context = await suite.newBrowserContext({ serviceWorkers: "block" });
     const page = await context.newPage();
-    const choices = await openColdSidebar(page, coldOpenScenario(true));
-
-    await choices.filter({ hasText: "Side chat" }).click();
-    const contentActions = await openChatLayoutMenu(page);
-    const clearAction = contentActions.getByRole("button", {
-      name: "Clear side chat",
-      exact: true,
+    const sessionKey = "agent:main:main";
+    await seedUnavailableMainPanelLayout(page, suite.server.baseUrl, sessionKey);
+    await installMockGateway(page, {
+      ...coldOpenScenario(true),
+      sessionKey,
     });
-    await clearAction.waitFor();
-    expect(await clearAction.locator('path[d^="M3 6h18M19 6v14"]').count()).toBe(1);
-    expect(await contentActions.locator("wa-dropdown").count()).toBe(0);
-    const clearTooltip = clearAction.locator("..");
-    await clearAction.hover();
-    await expect
-      .poll(() =>
-        clearTooltip
-          .locator(".tooltip-surface[popover]")
-          .evaluate((tooltip) => tooltip.matches(":popover-open")),
-      )
-      .toBe(true);
-    expect(await clearTooltip.locator(".tooltip-content").textContent()).toContain(
-      "Clear side chat",
-    );
-    await closeChatLayoutMenu(page);
-
-    const tab = page.locator(".side-panel__header .tabstrip-tab[active]");
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+    await waitForControlUiGatewayReady(page);
+    await page
+      .locator('.sidebar-region__primary[data-region="main"]')
+      .getByRole("textbox", { name: "Chat composer", exact: true })
+      .waitFor();
+    await openChatSidePanelType(page, "Files");
+    const tab = page.locator('.side-panel__header .tabstrip-tab[aria-selected="true"]');
     for (const direction of ["ltr", "rtl"] as const) {
       const tabPadding = await tab.evaluate((node, dir) => {
         const panel = node.closest<HTMLElement>(".side-panel")!;
@@ -782,21 +802,28 @@ suite.define(() => {
           trailing: rtl ? trailing.left - closeBounds.left : closeBounds.right - trailing.right,
           labelInsets: [label.top - clipper.top, clipper.bottom - label.bottom],
           tabRadii: radii(node),
-          closeRadii: radii(close),
+          closeContained:
+            closeBounds.left >= tabBounds.left - 1 &&
+            closeBounds.right <= tabBounds.right + 1 &&
+            closeBounds.top >= tabBounds.top - 1 &&
+            closeBounds.bottom <= tabBounds.bottom + 1,
         };
       }, direction);
       expect(tabPadding.trailing).toBeCloseTo(tabPadding.leading, 0);
       expect(Math.min(...tabPadding.labelInsets)).toBeGreaterThanOrEqual(0);
-      expect([tabPadding.tabRadii[1], tabPadding.closeRadii[0]]).toEqual([0, 0]);
-      expect(Math.min(tabPadding.tabRadii[0]!, tabPadding.closeRadii[1]!)).toBeGreaterThan(0);
+      expect(Math.min(...tabPadding.tabRadii)).toBeGreaterThan(0);
+      expect(tabPadding.closeContained).toBe(true);
     }
     await tab.evaluate((node) => node.closest(".side-panel")!.removeAttribute("dir"));
 
-    await selectChatLayoutAction(page, "Show discussion");
-    await openChatLayoutMenu(page);
-    const discussionAction = contentActions.locator(
-      ':scope > [role="menu"] a.rail-header__action[target="_blank"]',
-    );
+    const sideHeader = page.locator('[data-region-header="side"]');
+    await sideHeader.getByRole("button", { name: "New tab", exact: true }).click();
+    await page
+      .locator(".side-panel-launcher")
+      .getByRole("button")
+      .filter({ has: page.locator(".side-panel-type-option__label", { hasText: /^Discussion$/ }) })
+      .click();
+    const discussionAction = sideHeader.locator('a.rail-header__action[target="_blank"]');
     await discussionAction.waitFor();
     expect(await discussionAction.getAttribute("href")).toBe("https://discussion.example/session");
 
@@ -808,20 +835,40 @@ suite.define(() => {
       expect(
         await readSlotColdOpenOutcome(label, coldOpenScenario(true), "content"),
         `${label} must render content when its backing capability has data`,
-      ).toEqual({ outcome: "content", emptyStateOffersAction: false });
+      ).toEqual({ outcome: "content" });
     }
   });
 
-  it("keeps generic empty states actionable or explicitly allowlisted", async () => {
-    const observedActionlessEmptyStates: OfferedSlotLabel[] = [];
+  it("finishes cold-open with content or an identified and explained empty state", async () => {
     for (const label of offeredSlotLabels) {
       const outcome = await readSlotColdOpenOutcome(label, coldOpenScenario());
-      if (outcome.outcome !== "generic-empty" || outcome.emptyStateOffersAction) {
-        continue;
+      expect(outcome.outcome, `${label} finishes loading`).not.toBe("loading");
+      if (outcome.outcome === "generic-empty") {
+        expect(outcome.heading, `${label} identifies its empty state`).not.toBe("");
+        expect(outcome.description, `${label} explains its empty state`).not.toBe("");
       }
-      observedActionlessEmptyStates.push(label);
+      if (label === "Subagents") {
+        expect(outcome).toEqual({
+          outcome: "generic-empty",
+          heading: "Subagents",
+          description: "No subagents yet.",
+          emptyStateOffersAction: false,
+        });
+      } else if (label === "Processes") {
+        expect(outcome).toEqual({
+          outcome: "generic-empty",
+          heading: "No processes",
+          description: "No background processes in this session yet.",
+          emptyStateOffersAction: false,
+        });
+      } else if (label === "Discussion") {
+        expect(outcome).toMatchObject({
+          outcome: "generic-empty",
+          emptyStateOffersAction: false,
+        });
+      } else if (outcome.outcome === "generic-empty") {
+        expect(outcome.emptyStateOffersAction, `${label} offers an enabled action`).toBe(true);
+      }
     }
-
-    expect(observedActionlessEmptyStates).toEqual([...actionlessEmptyStateAllowlist]);
   });
 });

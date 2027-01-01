@@ -1,27 +1,54 @@
+import type { SessionEntry } from "../config/sessions/types.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { redactToolPayloadText } from "../logging/redact.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { createActivitySummaryAuthority } from "./session-activity-summary-authority.js";
 import {
   buildSessionObserverPrompt,
+  type defaultCompleteModel,
+  type defaultPrepareModel,
   normalizeSessionObserverModelOutput,
   sanitizeSessionObserverModelText,
   SESSION_OBSERVER_SYSTEM_PROMPT,
+  type SessionObserverDeps,
+  type SessionObserverState,
 } from "./session-observer-model.js";
-import type { SessionObserverDeps, SessionObserverState } from "./session-observer-model.js";
 
-// CLI-backed utility models (for example claude-cli Haiku) take 9-16s per call.
 const SESSION_OBSERVER_MODEL_TIMEOUT_MS = 30_000;
 const REJECTED_OUTPUT_MAX_CHARS = 160;
 
-type PrepareModel = NonNullable<SessionObserverDeps["prepareModel"]>;
-type CompleteModel = NonNullable<SessionObserverDeps["completeModel"]>;
+export class SessionObserverOwnerRefusal extends Error {
+  constructor(readonly reason: "agent-denied" | "role-policy") {
+    super(`session observer refused for the session owner (${reason})`);
+  }
+}
 
 export function createSessionObserverCompletion(params: {
   getConfig: SessionObserverDeps["getConfig"];
-  prepareModel: PrepareModel;
-  completeModel: CompleteModel;
+  prepareModel: typeof defaultPrepareModel;
+  completeModel: typeof defaultCompleteModel;
   isCurrent: (state: SessionObserverState) => boolean;
+  readEntry: (state: SessionObserverState) => Promise<SessionEntry | undefined>;
 }) {
+  const resolveOwnerAuthority = async (state: SessionObserverState) => {
+    const entry = await params.readEntry(state);
+    const owner = createActivitySummaryAuthority({
+      agentId: state.agentId,
+      getEntry: () => entry ?? {},
+      getConfig: params.getConfig,
+      assertCurrent: () => undefined,
+    });
+    try {
+      const prepared = await owner.prepare(entry);
+      const reason = prepared.refused?.reason;
+      if (reason === "agent-denied" || reason === "role-policy") {
+        throw new SessionObserverOwnerRefusal(reason);
+      }
+      return prepared.operatorAuthority;
+    } finally {
+      owner.release();
+    }
+  };
   const ensurePrepared = async (state: SessionObserverState) => {
     const modelRef = state.utilityModelRef;
     if (!modelRef) {
@@ -31,6 +58,7 @@ export function createSessionObserverCompletion(params: {
       cfg: params.getConfig(),
       agentId: state.agentId,
       modelRef,
+      sessionPrimary: state.sessionPrimary,
       useUtilityModel: true,
     }));
     let reusable = false;
@@ -39,8 +67,6 @@ export function createSessionObserverCompletion(params: {
       reusable = !prepared.agentHarnessRuntimeOverride;
       return prepared;
     } finally {
-      // Share pending work and successful native routes. Failed or borrowed routes
-      // re-prepare next digest so newly available credentials can restore HTTP.
       if (!reusable && state.preparedPromise === preparedPromise) {
         state.preparedPromise = undefined;
       }
@@ -54,14 +80,25 @@ export function createSessionObserverCompletion(params: {
     const ownedWork = new AsyncWorkScope();
     try {
       const execute = async () => {
+        const operatorAuthority = await (state.ownerAuthority ??= resolveOwnerAuthority(
+          state,
+        ).catch((error: unknown) => {
+          if (!(error instanceof SessionObserverOwnerRefusal)) {
+            state.ownerAuthority = undefined;
+          }
+          throw error;
+        }));
         const prepared = await ensurePrepared(state);
+        clearTimeout(timeout);
         let lastRejectedText = "";
         for (let attempt = 0; attempt < 2; attempt += 1) {
           if (!params.isCurrent(state) || controller.signal.aborted) {
             throw new Error("session observer state is no longer active");
           }
+          let parsed: ReturnType<typeof normalizeSessionObserverModelOutput> = null;
           const result = await params.completeModel({
             ...prepared,
+            ...(operatorAuthority ? { operatorAuthority } : {}),
             purpose: "session-observer",
             config: params.getConfig(),
             systemPrompt: SESSION_OBSERVER_SYSTEM_PROMPT,
@@ -70,8 +107,19 @@ export function createSessionObserverCompletion(params: {
             abortSignal: controller.signal,
             answerTokenBudget: 300,
             streamParams: { temperature: 0.2 },
+            streamParamsMode: "preferred",
+            classifyResult: ({ result: candidateResult }) => {
+              parsed = normalizeSessionObserverModelOutput(candidateResult.text);
+              return parsed
+                ? undefined
+                : {
+                    message: "session observer returned invalid JSON",
+                    code: "invalid_response",
+                    preserveResultOnExhaustion: true,
+                  };
+            },
           });
-          const parsed = normalizeSessionObserverModelOutput(result.text);
+          parsed ??= normalizeSessionObserverModelOutput(result.text);
           if (parsed) {
             return parsed;
           }
@@ -92,8 +140,6 @@ export function createSessionObserverCompletion(params: {
       );
     } finally {
       clearTimeout(timeout);
-      // A logical result can precede tracked cleanup. Join this digest's scope,
-      // never the shared parent that is itself waiting for this completion.
       await AsyncWorkScope.runWhenAllIdle(
         () => [ownedWork],
         () => ownedWork.drain(),

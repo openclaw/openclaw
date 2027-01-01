@@ -1,11 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
-import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import { getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
 import { runSqliteReadOperationSync } from "../../infra/sqlite-schema-facts.js";
 import { runSqliteDeferredTransactionSync } from "../../infra/sqlite-transaction.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
-import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
@@ -19,7 +18,7 @@ import { captureRuntimeConfigAsyncReader } from "../io.js";
 import {
   appendTranscriptEvent,
   appendTranscriptMessage,
-  readSessionTranscriptWatermark,
+  readSessionTranscriptWatermark as readWatermark,
   upsertSessionEntryCore,
   type TranscriptEvent,
 } from "./session-accessor.js";
@@ -27,11 +26,11 @@ import { readTranscriptRawDelta } from "./session-accessor.sqlite-delta.js";
 import { readCurrentProjectionSnapshot } from "./session-accessor.sqlite-projection-read.js";
 import { resolveSqliteTranscriptReadScope } from "./session-accessor.sqlite-scope.js";
 import {
-  readTranscriptContextVersionInTransaction,
-  rotateTranscriptGenerationInTransaction,
+  readTranscriptContextVersionInTransaction as readContextVersion,
+  rotateTranscriptGenerationInTransaction as rotateGeneration,
 } from "./session-accessor.sqlite-transcript-state.js";
-import { readSessionTranscriptHotWatermark } from "./session-accessor.sqlite-transcript-watermark-read.js";
-import { readSessionTranscriptWatermarkInDatabase } from "./session-accessor.sqlite-transcript-watermark.js";
+import { readSessionTranscriptHotWatermark as readHot } from "./session-accessor.sqlite-transcript-watermark-read.js";
+import { readSessionTranscriptWatermarkInDatabase as readInDatabase } from "./session-accessor.sqlite-transcript-watermark.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { assertSessionTranscriptHot } from "./session-cold-storage-state.js";
 
@@ -46,22 +45,6 @@ function transcriptMessages(count: number): TranscriptEvent[] {
 
 const isHotWatermarkQuery = (sql: string) =>
   sql.includes('from "transcript_events"') && sql.includes('from "transcript_rewrite_watermarks"');
-
-function archive(sessionId: string, lastSeq: number) {
-  return {
-    session_id: sessionId,
-    generation: "archive-generation",
-    archive_name: "synthetic-archive",
-    archive_sha256: "0".repeat(64),
-    archive_blob: null,
-    event_count: lastSeq + 1,
-    raw_bytes: 0,
-    archive_bytes: 0,
-    last_seq: lastSeq,
-    archived_at: 1,
-    storage: "file" as const,
-  };
-}
 
 function rawPage(target: Parameters<typeof readTranscriptRawDelta>[0]) {
   const page = readTranscriptRawDelta(target);
@@ -100,12 +83,12 @@ function writeArchive(
   lastSeq: number,
   generation = "archive-generation",
 ) {
-  executeSqliteQuerySync(
-    connection,
-    getNodeSqliteKysely<DB>(connection)
-      .insertInto("session_transcript_cold_archives")
-      .values({ ...archive(sessionId, lastSeq), generation }),
-  );
+  connection
+    .prepare(`INSERT INTO session_transcript_cold_archives
+    (session_id, generation, archive_name, archive_sha256, archive_blob,
+     event_count, raw_bytes, archive_bytes, last_seq, archived_at, storage)
+    VALUES (?, ?, 'synthetic-archive', ?, NULL, ?, 0, 0, ?, 1, 'file')`)
+    .run(sessionId, generation, "0".repeat(64), lastSeq + 1, lastSeq);
 }
 
 function writeGeneration(
@@ -113,13 +96,9 @@ function writeGeneration(
   sessionId: string,
   generation: string,
 ) {
-  executeSqliteQuerySync(
-    connection,
-    getNodeSqliteKysely<DB>(connection)
-      .updateTable("transcript_rewrite_watermarks")
-      .set({ generation })
-      .where("session_id", "=", sessionId),
-  );
+  connection
+    .prepare("UPDATE transcript_rewrite_watermarks SET generation = ? WHERE session_id = ?")
+    .run(generation, sessionId);
 }
 
 let state: OpenClawTestState;
@@ -134,14 +113,14 @@ const scope = (sessionId: string) => ({
 beforeEach(async () => {
   state = await createOpenClawTestState({ scenario: "minimal" });
   await captureRuntimeConfigAsyncReader()();
-  for (const [sessionId, count] of [
-    ["first", 1],
-    ["second", 2],
-  ] as const) {
-    await upsertSessionEntryCore(scope(sessionId), { sessionId, updatedAt: 1 });
-    await replaceTranscriptEvents(scope(sessionId), transcriptMessages(count));
-  }
 });
+
+async function seed(sessionId: "first" | "second") {
+  await upsertSessionEntryCore(scope(sessionId), { sessionId, updatedAt: 1 });
+  const count = sessionId === "first" ? 1 : 2;
+  await replaceTranscriptEvents(scope(sessionId), transcriptMessages(count));
+  return scope(sessionId);
+}
 
 afterEach(async () => {
   for (const restore of cleanup.splice(0).toReversed()) {
@@ -151,30 +130,32 @@ afterEach(async () => {
 });
 
 it("binds each session again after appends, rewrites, and missing-session reads", async () => {
-  const first = readSessionTranscriptWatermark(scope("first"));
-  const second = readSessionTranscriptWatermark(scope("second"));
+  const firstTarget = await seed("first");
+  const secondTarget = await seed("second");
+  const first = readWatermark(firstTarget);
+  const second = readWatermark(secondTarget);
   await appendTranscriptMessage(scope("first"), {
     eventId: "appended",
     parentId: "message-0",
     message: { role: "assistant", content: "Appended message" },
   });
-  expect(readSessionTranscriptWatermark(scope("first"))).toEqual({ ...first, maxSeq: 1 });
-  expect(readSessionTranscriptWatermark(scope("second"))).toEqual(second);
+  expect(readWatermark(scope("first"))).toEqual({ ...first, maxSeq: 1 });
+  expect(readWatermark(scope("second"))).toEqual(second);
 
   await replaceTranscriptEvents(scope("first"), transcriptMessages(3));
-  const rewritten = readSessionTranscriptWatermark(scope("first"));
+  const rewritten = readWatermark(scope("first"));
   expect(rewritten.maxSeq).toBe(2);
   expect(rewritten.generation).not.toBe(first.generation);
-  expect(readSessionTranscriptWatermark(scope("missing"))).toEqual({
+  expect(readWatermark(scope("missing"))).toEqual({
     generation: null,
     maxSeq: null,
   });
-  expect(readSessionTranscriptWatermark(scope("second"))).toEqual(second);
-  expect(readSessionTranscriptWatermark(scope("first"))).toEqual(rewritten);
+  expect(readWatermark(scope("second"))).toEqual(second);
+  expect(readWatermark(scope("first"))).toEqual(rewritten);
 });
 
-it("shares projection facts until a native write changes their snapshot", () => {
-  const target = scope("first");
+it("shares projection facts until a native write changes their snapshot", async () => {
+  const target = await seed("first");
   const database = openOpenClawAgentDatabase(target);
   const resolved = resolveSqliteTranscriptReadScope(target);
   const reads = trackQueries(database, (sql) => sql.toLowerCase().startsWith("select"));
@@ -182,23 +163,17 @@ it("shares projection facts until a native write changes their snapshot", () => 
     runSqliteDeferredTransactionSync(database.db, () => {
       const result = readCurrentProjectionSnapshot(database, resolved, (projection) => {
         const before = reads();
-        expect(readTranscriptContextVersionInTransaction(database, target.sessionId)).toEqual(
-          projection.version,
-        );
+        expect(readContextVersion(database, target.sessionId)).toEqual(projection.version);
         const expected = {
           generation: projection.version.generation,
           maxSeq: projection.version.rawSeq,
         };
-        expect(readSessionTranscriptWatermarkInDatabase(database, target.sessionId)).toEqual(
-          expected,
-        );
-        expect(readSessionTranscriptHotWatermark(database, target.sessionId)).toEqual(expected);
+        expect(readInDatabase(database, target.sessionId)).toEqual(expected);
+        expect(readHot(database, target.sessionId)).toEqual(expected);
         assertSessionTranscriptHot(database.db, target.sessionId);
         expect(reads()).toBe(before);
         writeGeneration(database.db, target.sessionId, "rewritten");
-        expect(
-          readSessionTranscriptWatermarkInDatabase(database, target.sessionId).generation,
-        ).toBe("rewritten");
+        expect(readInDatabase(database, target.sessionId).generation).toBe("rewritten");
         writeArchive(database.db, target.sessionId, 0, "rewritten");
         expect(() => assertSessionTranscriptHot(database.db, target.sessionId)).toThrow(
           "cold storage",
@@ -209,31 +184,8 @@ it("shares projection facts until a native write changes their snapshot", () => 
   );
 });
 
-it("reads hot, archived, and missing frontiers with one statement each", () => {
-  const database = openOpenClawAgentDatabase(scope("first"));
-  const first = readSessionTranscriptWatermark(scope("first"));
-  const second = readSessionTranscriptWatermark(scope("second"));
-  writeArchive(database.db, "second", 41);
-  const reads = trackQueries(
-    database,
-    (sql) => isHotWatermarkQuery(sql) || sql.includes('from "session_transcript_cold_archives"'),
-  );
-  for (const [sessionId, expected] of [
-    ["first", first],
-    ["second", { ...second, maxSeq: 41 }],
-    ["missing", { generation: null, maxSeq: null }],
-  ] as const) {
-    expect(
-      runSqliteDeferredTransactionSync(database.db, () =>
-        readSessionTranscriptWatermarkInDatabase(database, sessionId),
-      ),
-    ).toEqual(expected);
-  }
-  expect(reads()).toBe(3);
-});
-
-it("reads raw page watermarks once without recompiling tiny or empty reads", () => {
-  const targets = [scope("first"), scope("second")];
+it("reads raw page watermarks once without recompiling tiny or empty reads", async () => {
+  const targets = [await seed("first"), await seed("second")];
   const pages = targets.map((target) => {
     const page = rawPage(target);
     expect(page).toMatchObject({ kind: "page", hasMore: false });
@@ -264,7 +216,8 @@ it("reads raw page watermarks once without recompiling tiny or empty reads", () 
 });
 
 it("keeps a raw empty frontier distinct from a missing transcript after replacement", async () => {
-  const target = scope("first");
+  const target = await seed("first");
+  await seed("second");
   expect(readTranscriptRawDelta(scope("missing"))).toEqual({ kind: "missing" });
   const populated = rawPage(target);
   await replaceTranscriptEvents(target, []);
@@ -290,51 +243,53 @@ it("keeps a raw empty frontier distinct from a missing transcript after replacem
   });
 });
 
-it.each([false, true])("keeps public reads committed through writer rollback=%s", (rollback) => {
-  const target = scope("first");
-  const before = readSessionTranscriptWatermark(target);
-  const database = openOpenClawAgentDatabase(target);
-  const failure = new Error("rollback watermark generation");
-  let generation = before.generation;
-  const write = () =>
-    runOpenClawAgentWriteTransaction((writer) => {
-      generation = rotateTranscriptGenerationInTransaction(writer, target.sessionId);
-      expect(readSessionTranscriptHotWatermark(writer, target.sessionId)).toEqual({
-        ...before,
-        generation,
-      });
-      expect(readSessionTranscriptWatermark(target)).toEqual(before);
-      expect(readSessionTranscriptWatermark(target)).toEqual(before);
-      if (rollback) {
-        throw failure;
-      }
-    }, target);
-  if (rollback) {
-    expect(write).toThrow(failure);
-  } else {
-    write();
-  }
-  expect(generation).not.toBe(before.generation);
-  expect(database.db.isTransaction).toBe(false);
-  expect(readSessionTranscriptWatermark(target)).toEqual({
-    ...before,
-    generation: rollback ? before.generation : generation,
-  });
-});
+it.each([false, true])(
+  "keeps public reads committed through writer rollback=%s",
+  async (rollback) => {
+    const target = await seed("first");
+    const before = readWatermark(target);
+    const database = openOpenClawAgentDatabase(target);
+    const failure = new Error("rollback watermark generation");
+    let generation = before.generation;
+    const write = () =>
+      runOpenClawAgentWriteTransaction((writer) => {
+        generation = rotateGeneration(writer, target.sessionId);
+        expect(readHot(writer, target.sessionId)).toEqual({
+          ...before,
+          generation,
+        });
+        expect(readWatermark(target)).toEqual(before);
+        if (rollback) {
+          throw failure;
+        }
+      }, target);
+    if (rollback) {
+      expect(write).toThrow(failure);
+    } else {
+      write();
+    }
+    expect(generation).not.toBe(before.generation);
+    expect(database.db.isTransaction).toBe(false);
+    expect(readWatermark(target)).toEqual({
+      ...before,
+      generation: rollback ? before.generation : generation,
+    });
+  },
+);
 
-it("reads hot and cold watermarks once while preserving a WAL snapshot and foreign commits", () => {
-  const target = scope("second");
+it("reads hot and cold watermarks once while preserving a WAL snapshot and foreign commits", async () => {
+  const target = await seed("second");
   const database = openOpenClawAgentDatabase(target);
-  const before = readSessionTranscriptWatermark(target);
+  const before = readWatermark(target);
   const peer = new (requireNodeSqlite().DatabaseSync)(database.path);
   const reads = trackQueries(database, (sql) =>
     /\b(?:transcript_events|transcript_rewrite_watermarks|session_transcript_cold_archives)\b/.test(
       sql,
     ),
   );
-  const read = () => {
+  const read = (sessionId = target.sessionId) => {
     const executions = reads();
-    const watermark = readSessionTranscriptWatermarkInDatabase(database, target.sessionId);
+    const watermark = readInDatabase(database, sessionId);
     expect(reads() - executions).toBe(1);
     return watermark;
   };
@@ -351,9 +306,9 @@ it("reads hot and cold watermarks once while preserving a WAL snapshot and forei
       exec.mockRestore();
     }
     expect(peer.prepare("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
-    const db = getNodeSqliteKysely<DB>(peer);
     runSqliteDeferredTransactionSync(database.db, () => {
       expect(read()).toEqual(before);
+      expect(read("missing")).toEqual({ generation: null, maxSeq: null });
       peer.exec("BEGIN IMMEDIATE");
       writeGeneration(peer, target.sessionId, "peer-generation");
       writeArchive(peer, target.sessionId, 0);
@@ -362,15 +317,14 @@ it("reads hot and cold watermarks once while preserving a WAL snapshot and forei
     });
     const archived = { generation: "peer-generation", maxSeq: 0 };
     expect(read()).toEqual(archived);
-    expect(readSessionTranscriptWatermark(target)).toEqual(archived);
-    expect(readSessionTranscriptHotWatermark(database, target.sessionId)).toEqual({
+    expect(readWatermark(target)).toEqual(archived);
+    expect(readHot(database, target.sessionId)).toEqual({
       ...before,
       generation: "peer-generation",
     });
-    executeSqliteQuerySync(
-      peer,
-      db.deleteFrom("session_transcript_cold_archives").where("session_id", "=", target.sessionId),
-    );
+    peer
+      .prepare("DELETE FROM session_transcript_cold_archives WHERE session_id = ?")
+      .run(target.sessionId);
     expect(read()).toEqual({ ...before, generation: "peer-generation" });
     expect(database.db.isTransaction).toBe(false);
   } finally {
@@ -380,16 +334,16 @@ it("reads hot and cold watermarks once while preserving a WAL snapshot and forei
 });
 
 it("prepares for the reopened native handle and rejects the closed one", async () => {
-  const target = scope("first");
+  const target = await seed("first");
   const database = openOpenClawAgentDatabase(target);
-  const before = readSessionTranscriptWatermark(target);
+  const before = readWatermark(target);
   await closeOpenClawAgentDatabaseByPathAsync(database.path, target.agentId);
   expect(database.db.isOpen).toBe(false);
-  expect(() => readSessionTranscriptHotWatermark(database, target.sessionId)).toThrow();
+  expect(() => readHot(database, target.sessionId)).toThrow();
   const reopened = openOpenClawAgentDatabase(target);
   expect(Object.is(reopened.db, database.db)).toBe(false);
   const compiled = compiledQueries(reopened, isHotWatermarkQuery);
-  expect(readSessionTranscriptWatermark(target)).toEqual(before);
-  expect(readSessionTranscriptWatermark(target)).toEqual(before);
+  expect(readWatermark(target)).toEqual(before);
+  expect(readWatermark(target)).toEqual(before);
   expect(compiled()).toHaveLength(1);
 });

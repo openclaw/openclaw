@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { setImmediate } from "node:timers/promises";
@@ -8,11 +9,18 @@ import { readSqliteBusyTimeout, setSqliteBusyTimeout } from "../../infra/sqlite-
 import { withSqlitePostCommitPublications } from "../../infra/sqlite-post-commit.js";
 import { admitSqliteSchema } from "../../infra/sqlite-schema-facts.js";
 import {
+  beginGatewayShutdownCleanup,
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+} from "../../process/gateway-work-admission.js";
+import { createDeferredCore } from "../../shared/deferred.js";
+import {
   readOpenClawAgentDatabaseIdentity,
   registerOpenClawAgentDatabaseIdentity,
 } from "../../state/openclaw-agent-db-identity.js";
 import { closeCachedOpenClawAgentDatabase } from "../../state/openclaw-agent-db-lifecycle.js";
 import type { OpenClawAgentReadOnlyDatabase } from "../../state/openclaw-agent-db-readonly.js";
+import { hasOpenClawAgentDatabaseAsyncResources } from "../../state/openclaw-agent-db-resources.js";
 import { runOpenClawAgentWriteWithYieldingAdmission } from "../../state/openclaw-agent-db-transaction.js";
 import {
   closeOpenClawAgentDatabaseByPath,
@@ -27,6 +35,7 @@ import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import { writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 import {
+  applySessionEntryTargetOperation,
   loadExactSessionEntry,
   patchSessionEntryCore,
   patchSessionEntryTarget,
@@ -35,7 +44,8 @@ import {
 import { assignSessionOwner } from "./session-accessor.sqlite-owner.js";
 import { listSessionParticipantsReadOnly } from "./session-accessor.sqlite-participant-read.js";
 import { recordSessionParticipant } from "./session-accessor.sqlite-participants.native.js";
-import { appendTranscriptMessageSync } from "./session-accessor.sqlite-transcript-write.js";
+import { runExclusiveSqliteSessionWrite } from "./session-accessor.sqlite-scope.js";
+import { appendTranscriptMessageSync } from "./session-accessor.sqlite-transcript-write.kernel.js";
 import { setCanonicalSqliteSessionMainKey } from "./session-canonical-key.js";
 import { assertSessionEntryCurrentAdmission } from "./session-entry-current-admission.js";
 import {
@@ -101,9 +111,7 @@ const invalidateLineage = () => {
 };
 function sourceFor(native: OpenClawAgentReadOnlyDatabase): SessionEntryCurrentSource {
   const identity = readOpenClawAgentDatabaseIdentity(native);
-  if (typeof identity.identity !== "string") {
-    throw new Error("Expected the fixture's durable database identity");
-  }
+  assert(typeof identity.identity === "string", "Expected the fixture's durable database identity");
   return {
     agentId: native.agentId,
     path: native.path,
@@ -120,9 +128,7 @@ it.each(["native", "worker"] as const)(
       { ...scope, sessionId: "session-1" },
       { message: { role: "user", content: "receipt source" } },
     );
-    if (!appended.ok || !appended.value?.anchor) {
-      throw new Error("Expected committed transcript anchor");
-    }
+    assert(appended.ok && appended.value?.anchor, "Expected committed transcript anchor");
     const anchor = appended.value.anchor;
     const onCommitted = vi.fn();
     const options = {
@@ -226,7 +232,6 @@ it.each(["none", "authority", "row", "connection"] as const)(
   async (changed) => {
     using other = new DatabaseSync(database.path);
     const valid = changed === "none";
-    // Bound the defective synchronous path without a timer or timing assertion.
     if (valid) {
       setSqliteBusyTimeout(requireNativeSqliteDatabase(database.db), 250);
     }
@@ -303,7 +308,6 @@ function currentFacts(native: OpenClawAgentReadOnlyDatabase) {
 it.each(["fresh", "sibling", "same-connection"] as const)(
   "refreshes owner facts after a %s write and discards rolled-back facts",
   (writer) => {
-    // Fresh admission must first install its lazy revision tracker inside the transaction.
     using fresh = writer === "fresh" ? openNodeSqliteDatabase(database.path) : undefined;
     if (fresh) {
       registerOpenClawAgentDatabaseIdentity(fresh);
@@ -324,7 +328,7 @@ it.each(["fresh", "sibling", "same-connection"] as const)(
     const update = (db: DatabaseSync) =>
       updateEntryJson(
         db,
-        "json_set(entry_json, '$.lifecycleRunId', ?, '$.subagentRecovery.lastRunId', ?)",
+        "json_set(entry_json, '$.lifecycleRunId', ?, '$.lastRunId', ?)",
         "next-lifecycle",
         "hidden-successor",
       );
@@ -335,7 +339,7 @@ it.each(["fresh", "sibling", "same-connection"] as const)(
     const observe = () =>
       expect(currentFacts(native)).toMatchObject({
         lifecycleRunId: "next-lifecycle",
-        subagentRecovery: { lastRunId: "hidden-successor" },
+        lastRunId: "hidden-successor",
       });
     if (writer === "sibling") {
       observe();
@@ -366,7 +370,7 @@ it("preserves parser values and last duplicate owner fields through native admis
     updateEntryJson(
       other,
       "substr(entry_json, 1, length(entry_json) - 1) || ?",
-      ',"lifecycleRevision":42,"lifecycleRunId":"old","lifecycleRunId":null,"activeWriterRunId":false,"deviceFolder":{"deviceId":"paired-host","path":"/home/example/project"},"subagentRecovery":{"lastRunId":23,"sessionLifecycleRunId":null}}',
+      ',"lifecycleRevision":42,"lifecycleRunId":"old","lifecycleRunId":null,"activeWriterRunId":false,"deviceFolder":{"deviceId":"paired-host","path":"/home/example/project"},"lastRunId":23}',
     );
   }
   const entry = currentFacts(database);
@@ -377,7 +381,7 @@ it("preserves parser values and last duplicate owner fields through native admis
     deviceFolder: { deviceId: "paired-host", path: "/home/example/project" },
     lifecycleRunId: null,
     activeWriterRunId: false,
-    subagentRecovery: { lastRunId: 23, sessionLifecycleRunId: null },
+    lastRunId: 23,
   };
   expect(entry).toEqual(expected);
   const source = sourceFor(database);
@@ -393,6 +397,80 @@ it("preserves parser values and last duplicate owner fields through native admis
   ).toEqual({ stage: "commit", facts: "write-1" });
   expect(observed).toEqual(expected);
 });
+
+it.each(["success", "abort", "replace", "cron"] as const)(
+  "releases a queued shutdown lifecycle writer on %s",
+  async (mode) => {
+    const source = sourceFor(database);
+    const path = database.path;
+    await closeOpenClawAgentDatabaseByPathAsync(path);
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    markGatewayRestartDraining();
+    if (mode === "abort" || mode === "replace") {
+      beginGatewayShutdownCleanup();
+    }
+    const held = runExclusiveSqliteSessionWrite(
+      { ...scope, path },
+      async () => {
+        entered.resolve();
+        await release.promise;
+      },
+      "session-entry-target.patch",
+    );
+    await entered.promise;
+    const controller = new AbortController();
+    const enqueue = () =>
+      applySessionEntryTargetOperation(
+        {
+          env,
+          storePath: path,
+          readSource: source,
+          target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+        },
+        {
+          kind: "lifecycle",
+          lifecycle: {
+            event: { ts: 20, sessionId: initialEntry.sessionId, data: { phase: "error" } },
+            currentLifecycleGeneration: "current",
+            canonicalKey: sessionKey,
+            exactCronRun: mode === "cron",
+            gatewayShutdown: mode === "cron" ? undefined : true,
+          },
+        },
+        { signal: controller.signal, skipMaintenance: true },
+      );
+    const writes = mode === "cron" ? [enqueue(), enqueue()] : [enqueue()];
+    const write = Promise.all(writes);
+    try {
+      expect(hasOpenClawAgentDatabaseAsyncResources({ path })).toBe(true);
+      if (mode === "success" || mode === "cron") {
+        beginGatewayShutdownCleanup();
+      } else if (mode === "abort") {
+        controller.abort(new Error("cancel queued lifecycle"));
+      } else if (mode === "replace") {
+        fs.renameSync(path, `${path}.original`);
+        fs.copyFileSync(`${path}.original`, path);
+      }
+      release.resolve();
+      if (mode === "success" || mode === "cron") {
+        await write;
+      } else {
+        await expect(write).rejects.toThrow(
+          mode === "abort"
+            ? "cancel queued lifecycle"
+            : /^SQLite database (?:pathname changed during admission|file identity changed before existing-only open)$/u,
+        );
+      }
+      await held;
+      expect(hasOpenClawAgentDatabaseAsyncResources({ path })).toBe(false);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([held, write, ...writes]);
+      resetGatewayWorkAdmission();
+    }
+  },
+);
 
 it("refuses a captured source replaced by identical database bytes", async () => {
   const original = currentFacts(database);
@@ -451,7 +529,6 @@ it.each([
   } else {
     await expect(patched).rejects.toThrow("openclaw doctor --fix");
   }
-  // Invalid stores must be repaired without admission after host eviction.
   if (mode === "evict") {
     await closeOpenClawAgentDatabaseByPathAsync(database.path);
     using cleanup = new DatabaseSync(database.path);

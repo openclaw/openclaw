@@ -58,27 +58,21 @@ async function readPairing<Command extends DevicePairingReadCommand>(
     } else if (!reply) {
       publication.publish("missing", [], true);
     }
-    const preparedNodes =
-      prepareNodes && (!reply || "list" in reply)
-        ? publication.prepareNodes(reply?.revision ?? "missing", reply?.list.paired ?? [])
-        : undefined;
-    return { reply, nodes: preparedNodes };
+    return { reply, nodes: prepareNodes ? publication.readNodes() : undefined };
   };
   const observed = await read();
   if (observed) {
     return observed;
   }
-  // Only a superseded read joins writer admission; unrelated queued history must not block auth.
   return withDevicePairingLock(async () => {
     const refreshed = await read();
     if (!refreshed) {
       throw new Error("Device pairing read publication was replaced");
     }
     return refreshed;
-  });
+  }, command.type);
 }
 
-/** Current paired rows and prepared node bindings share the publication's revision and lifetime. */
 export async function readDevicePairingNodeSnapshot(
   baseDir?: string,
 ): Promise<DevicePairingNodeSnapshot> {
@@ -94,7 +88,6 @@ export async function readDevicePairingNodeSnapshot(
   return nodes;
 }
 
-/** Readers never create, migrate, or synchronously open the shared database. */
 export async function listDevicePairingStoreRecordsReadOnly(baseDir?: string, current = false) {
   const { reply } = await readPairing(
     { type: "devicePairing.list", nowMs: Date.now() },
@@ -111,7 +104,6 @@ export function loadPairedDevicePairingStoreRecordReadOnly(deviceId: string, bas
   return readCurrentPairedDevice(deviceId, (device) => device, baseDir);
 }
 
-/** Run authorization without yielding after reading the committed publication. */
 export async function readCurrentPairedDevice<T>(
   deviceId: string,
   read: (device: PairedDevice | null) => T,
@@ -154,7 +146,7 @@ export async function loadBoundDeviceBootstrapContextReadOnly(
   baseDir?: string,
 ) {
   const { reply } = await readPairing(
-    { type: "devicePairing.bootstrapContext", input },
+    { type: "devicePairing.bootstrapContext", input: { ...input } },
     baseDir,
     true,
   );

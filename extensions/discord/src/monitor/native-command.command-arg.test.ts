@@ -1,4 +1,3 @@
-// Discord tests cover native command.command arg plugin behavior.
 import type { ChatCommandDefinition } from "openclaw/plugin-sdk/command-auth-native";
 import * as commandRegistryModule from "openclaw/plugin-sdk/command-auth-native";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -84,7 +83,6 @@ describe("discord command argument fallback", () => {
         responseEphemeral: false,
         accountId: "default",
         sessionPrefix: "discord:slash",
-        preferFollowUp: true,
         dispatchReplyFromConfig,
       }),
     );

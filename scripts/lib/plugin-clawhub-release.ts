@@ -44,7 +44,7 @@ type PluginReleasePlanItem = PublishablePluginPackage & {
   publication: ClawHubPublicationState;
   alreadyPublished: boolean;
   artifactName: string;
-  family: "" | "bundle-plugin";
+  family: "" | "code-plugin";
 };
 
 type PluginReleasePlan = {
@@ -86,8 +86,6 @@ const CLAWHUB_REQUEST_TIMEOUT_MS = 30_000;
 const CLAWHUB_RESPONSE_BODY_MAX_BYTES = 64 * 1024;
 const CLAWHUB_ERROR_BODY_MAX_BYTES = 8 * 1024;
 const CLAWHUB_ERROR_BODY_MAX_CHARS = 400;
-// All-publishable releases query dozens of packages. Bound registry pressure while
-// allowing independent package state reads to leave the core publish critical path quickly.
 const CLAWHUB_RELEASE_PLAN_CONCURRENCY = 8;
 const OPENCLAW_PLUGIN_CLAWHUB_REPOSITORY = "openclaw/openclaw";
 const OPENCLAW_PLUGIN_CLAWHUB_WORKFLOW_FILENAME = "plugin-clawhub-release.yml";
@@ -235,7 +233,7 @@ async function buildClawHubQueryError(
   ]
     .filter((value): value is string => Boolean(value))
     .join(" ");
-  return new Error(`${message}: ${response.status} ${detail}`);
+  return new Error(`${message}: HTTP ${response.status} ${detail}`);
 }
 
 function formatClawHubPackageArtifactName(
@@ -247,8 +245,6 @@ function formatClawHubPackageArtifactName(
     .replace(/^-+|-+$/gu, "");
   return `clawhub-package-${safeName}-${plugin.version}`;
 }
-
-export { resolveOpenClawClawHubPackageFamily };
 
 export function collectClawHubPublishablePluginPackages(
   rootDir = resolve("."),
@@ -393,10 +389,13 @@ export function collectClawHubVersionGateErrors(params: {
   return errors;
 }
 
-async function readClawHubPublication(
+export async function readClawHubPublication(
   packageName: string,
   version: string,
-  options: ClawHubRetryOptions & { registryBaseUrl?: string } = {},
+  options: ClawHubRetryOptions & {
+    allowLegacyVersionFallback?: boolean;
+    registryBaseUrl?: string;
+  } = {},
 ): Promise<ClawHubPublicationState> {
   const resource = `/api/v1/packages/${encodeURIComponent(packageName)}/versions/${encodeURIComponent(version)}`;
   const message = `Failed to query ClawHub for ${packageName}@${version}`;
@@ -405,6 +404,17 @@ async function readClawHubPublication(
     body === undefined ? null : classifyClawHubPublication(body, { name: packageName, version });
   if (publication) {
     return publication;
+  }
+  if (options.allowLegacyVersionFallback === false) {
+    throw new Error(
+      body === undefined
+        ? "ClawHub publication-state endpoint is unavailable for " +
+            packageName +
+            "@" +
+            version +
+            "; refusing to infer authoritative absence from the legacy version probe."
+        : "ClawHub returned an invalid publication state for " + packageName + "@" + version + ".",
+    );
   }
   return {
     state: (await clawHubResourceExists(resource, message, options)) ? "published" : "absent",
@@ -476,7 +486,6 @@ export async function observeClawHubPackage(
     options,
   );
   if (!packageExists) {
-    // Public package metadata hides shells containing only staged releases.
     const publication = await readClawHubPublication(packageName, version, options);
     return {
       packageExists: publication.state !== "absent",
@@ -611,7 +620,6 @@ export async function collectPluginClawHubReleasePlan(params?: {
       params?.resolvePackageState ??
       ((name, version) => observeClawHubPackage(name, version, queryOptions))
     )(plugin.packageName, plugin.version);
-    // Existing digest-bound full-release receipts predate publication detail.
     const publication: ClawHubPublicationState = observation.publication ?? {
       state: observation.alreadyPublished ? "published" : "absent",
     };
@@ -665,8 +673,6 @@ export async function collectPluginClawHubReleasePlan(params?: {
           (plugin.publication.state === "absent" || plugin.publication.state === "published"),
       )
       .map(stripPackageReleaseState),
-    // Same-run attempts finalize when their parent succeeds. Other-run attempts
-    // refuse republish and fail if their parent fails; wait/skip is the only action.
     pendingPublication: planned
       .filter((plugin) => plugin.publication.state === "pending")
       .map(stripPackageReleaseState),

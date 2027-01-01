@@ -8,6 +8,7 @@ import {
   createChannelApprovalCapability,
   splitChannelApprovalCapability,
 } from "./approval-delivery-helpers.js";
+import { createNativeApprovalRuntimeStub as makeNativeRuntime } from "./test-helpers/native-approval.js";
 
 const execRequest = {
   id: "approval-1",
@@ -23,17 +24,6 @@ const deliveryDefaults = {
   isNativeDeliveryEnabled: () => true,
   resolveNativeDeliveryMode: () => "dm" as const,
 };
-function makeNativeRuntime() {
-  return {
-    availability: { isConfigured: vi.fn(), shouldHandle: vi.fn() },
-    presentation: {
-      buildPendingPayload: vi.fn(),
-      buildResolvedResult: vi.fn(),
-      buildExpiredResult: vi.fn(),
-    },
-    transport: { prepareTarget: vi.fn(), deliverPending: vi.fn() },
-  };
-}
 
 describe("createApproverRestrictedNativeApprovalAdapter", () => {
   it("uses approver-restricted authorization for exec and plugin commands", () => {
@@ -320,6 +310,71 @@ describe("createApproverRestrictedNativeApprovalCapability", () => {
     ).toBe(false);
     expect(routed.routing.isNativeApprovalHandlerConfigured({ cfg })).toBe(true);
   });
+
+  it.each([
+    {
+      variant: "synchronous",
+      create: createApproverRestrictedNativeApprovalCapabilityFromForwardingRoutes,
+    },
+    {
+      variant: "asynchronous",
+      create: createApproverRestrictedNativeApprovalCapabilityFromForwardingRoutesAsync,
+    },
+  ])(
+    "ignores only the named-account group isolation thread when matching $variant session targets",
+    async ({ create }) => {
+      const routed = create({
+        channel: "example",
+        channelLabel: "Example",
+        authorizeActorAction: () => ({ authorized: true }),
+        routing: {
+          defaultForwardingMode: "session",
+          isTransportEnabled: () => true,
+          listAccountIds: () => ["work", "other"],
+          resolveDefaultAccountId: () => "work",
+          normalizeTo: (to) => to.trim().toLowerCase() || null,
+          resolveApprovers: () => ["owner"],
+        },
+      });
+      const cfg = { approvals: { exec: { enabled: true } } } as never;
+      const request = {
+        ...execRequest,
+        request: {
+          command: "pwd",
+          turnSourceChannel: "example",
+          turnSourceTo: "group-1",
+          turnSourceAccountId: "work",
+          turnSourceThreadId: "example-account-work",
+        },
+      } as never;
+      const suppress =
+        routed.capability.delivery?.shouldSuppressForwardingFallbackAsync ??
+        routed.capability.delivery?.shouldSuppressForwardingFallback;
+      const suppressFor = async (target: Record<string, string>) =>
+        await suppress?.({
+          cfg,
+          approvalKind: "exec",
+          target: {
+            channel: "example",
+            to: "group-1",
+            accountId: "work",
+            threadId: "example-account-work",
+            source: "session",
+            ...target,
+          },
+          request,
+        });
+
+      expect(await suppressFor({})).toBe(true);
+      expect(await suppressFor({ threadId: "real-thread" })).toBe(false);
+      expect(await suppressFor({ threadId: "example-account-other" })).toBe(false);
+      expect(await suppressFor({ threadId: "other-channel-account-work" })).toBe(false);
+      expect(await suppressFor({ accountId: "other", threadId: "example-account-other" })).toBe(
+        false,
+      );
+      expect(await suppressFor({ source: "target" })).toBe(false);
+    },
+  );
 });
 
 describe("createChannelApprovalCapability", () => {

@@ -1,7 +1,10 @@
 import type { Question } from "@openclaw/gateway-protocol";
 import { createEffect, createMemo, createSignal, createUniqueId, For, onSettled } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { Kbd } from "../../../components/solid/kbd.tsx";
+import { RadioMark } from "../../../components/solid/radio.tsx";
+import { registerChatQuestionPanelEnglish } from "../../../i18n/locales/en-chat-question-panel.ts";
+import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import {
   adjustTextareaHeight,
   handleTextareaOverflowInteraction,
@@ -10,16 +13,9 @@ import {
   observeTextareaOverflow,
 } from "./chat-composer-dom.ts";
 
-type QuestionOptionsProps = {
-  question: Question;
-  selected: ReadonlySet<string>;
-  disabled: boolean;
-  onSelect: (label: string) => void;
-  optionRef?: (element: HTMLButtonElement) => () => void;
-};
+registerEnglishCatalog(registerChatQuestionPanelEnglish);
 
 type QuestionFreeTextProps = {
-  getTranscriptElement?: () => HTMLElement | null;
   question: Question;
   value: string;
   selected: boolean;
@@ -28,15 +24,13 @@ type QuestionFreeTextProps = {
   inputRef?: (element: HTMLInputElement | HTMLTextAreaElement) => void;
 };
 
-function Shortcut(props: { value: number }) {
-  return (
-    <kbd class="shortcut-kbd">
-      <span class="kbd__text">{props.value}</span>
-    </kbd>
-  );
-}
-
-export function QuestionOptions(props: QuestionOptionsProps) {
+export function QuestionOptions(props: {
+  question: Question;
+  selected: ReadonlySet<string>;
+  disabled: boolean;
+  onSelect: (label: string) => void;
+  optionRef?: (element: HTMLButtonElement) => () => void;
+}) {
   const implicit = () => props.question.resource?.selection === "implicit";
   const options = createMemo(() =>
     props.question.options.filter(
@@ -84,12 +78,17 @@ export function QuestionOptions(props: QuestionOptionsProps) {
                         : -1
                     }
                     data-option-index={index()}
+                    data-shortcut={index() < 9 ? index() + 1 : undefined}
                     disabled={props.disabled}
                     onClick={() => props.onSelect(value())}
                   >
-                    <span class="chat-question-panel__option-marker" aria-hidden="true">
-                      {implicit() ? "−" : selected() ? "✓" : ""}
-                    </span>
+                    {implicit() || props.question.multiSelect ? (
+                      <span class="chat-question-panel__option-marker" aria-hidden="true">
+                        {implicit() ? "−" : selected() ? "✓" : ""}
+                      </span>
+                    ) : (
+                      <RadioMark checked={selected()} />
+                    )}
                     {hasThumbnails() && (
                       <span class="chat-question-panel__thumbnail" aria-hidden="true">
                         {option.thumbnail?.startsWith("data:") ? (
@@ -108,7 +107,7 @@ export function QuestionOptions(props: QuestionOptionsProps) {
                       <strong class="chat-question-panel__option-label">{option.label}</strong>
                       {option.description && <small>{option.description}</small>}
                     </span>
-                    {index() < 9 && <Shortcut value={index() + 1} />}
+                    {index() < 9 && <Kbd keys={index() + 1} />}
                   </button>
                   {option.thumbnail && !option.thumbnail?.startsWith("data:") && (
                     <a
@@ -142,11 +141,10 @@ function FreeTextTextarea(props: FreeTextControlProps) {
   let textarea!: HTMLTextAreaElement;
   const value = createMemo(() => props.value);
   onSettled(() => {
-    observeTextareaOverflow(textarea, () => props.getTranscriptElement?.() ?? null);
+    observeTextareaOverflow(textarea);
     adjustTextareaHeight(textarea);
     return () => disconnectTextareaOverflowObserver(textarea);
   });
-  // Keep the native textarea's measured height in sync with its committed answer.
   createEffect(value, () => adjustTextareaHeight(textarea), { defer: true });
   return (
     <textarea
@@ -179,7 +177,6 @@ function FreeTextTextarea(props: FreeTextControlProps) {
 
 function FreeTextControl(props: FreeTextControlProps) {
   const questionId = createMemo(() => props.question.questionId);
-  // Revealing applies only to this question; a new question starts masked.
   const [revealed, setRevealed] = createSignal(() => {
     questionId();
     return false;
@@ -247,8 +244,20 @@ export function QuestionFreeText(props: QuestionFreeTextProps) {
                   "chat-question-panel__option chat-question-panel__option--other",
                   { "chat-question-panel__option--selected": props.selected },
                 ]}
+                data-shortcut={
+                  !props.disabled && props.question.options.length < 9
+                    ? props.question.options.length + 1
+                    : undefined
+                }
               >
-                <span class="chat-question-panel__option-marker" aria-hidden="true" />
+                {}
+                {props.question.multiSelect ? (
+                  <span class="chat-question-panel__option-marker" aria-hidden="true">
+                    {props.selected ? "✓" : ""}
+                  </span>
+                ) : (
+                  <RadioMark checked={props.selected} />
+                )}
                 <FreeTextControl
                   {...props}
                   class="chat-question-panel__other"
@@ -256,7 +265,7 @@ export function QuestionFreeText(props: QuestionFreeTextProps) {
                   label={t("chat.questions.ownAnswerFor", { header: props.question.header })}
                 />
                 {props.question.options.length < 9 && (
-                  <Shortcut value={props.question.options.length + 1} />
+                  <Kbd keys={props.question.options.length + 1} />
                 )}
               </div>
             )}

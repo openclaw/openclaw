@@ -1,5 +1,14 @@
+import assert from "node:assert/strict";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
+import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
+import {
+  captureActivePluginRegistrySnapshot,
+  restoreActivePluginRegistrySnapshot,
+  setActivePluginRegistry,
+} from "../../plugins/runtime.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
+import { createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { createChannelHandler } from "./deliver-channel.js";
 import type {
   ChannelHandler,
@@ -8,6 +17,8 @@ import type {
 } from "./deliver-contracts.js";
 import { deliverOutboundPayloadsCore } from "./deliver-core.js";
 import type { OutboundDeliveryResult } from "./deliver-types.js";
+import { resolveConfirmedDeliveryEvidence } from "./delivery-completion.js";
+import { deliveryPlacementMatchesContext } from "./delivery-placement-evidence.js";
 import type { DeliveryPlacementEvidence } from "./delivery-placement-evidence.types.js";
 import { createUnmodifiedPreparedOutboundBatch } from "./prepared-batch.js";
 
@@ -20,152 +31,274 @@ beforeEach(() => {
   vi.mocked(createChannelHandler).mockReset();
 });
 
-function installHandler(
-  send: (params: ChannelHandlerParams) => Pick<ChannelHandler, "sendText" | "sendFormattedText">,
-): void {
+type DeliveryOptions = Partial<
+  Pick<
+    DeliverOutboundPayloadsCoreParams,
+    "channel" | "to" | "payloads" | "onDeliveryResult" | "onPayloadDeliveryOutcome"
+  >
+>;
+async function unexpectedSend(): Promise<never> {
+  throw new Error("Unexpected transport");
+}
+function deliver(
+  send: (
+    params: ChannelHandlerParams,
+  ) => Partial<Pick<ChannelHandler, "sendText" | "sendFormattedText">>,
+  options: DeliveryOptions,
+) {
   vi.mocked(createChannelHandler).mockImplementation(async (params) => ({
     chunker: null,
     supportsMedia: false,
     buildTargetRef: () => ({ channel: params.channel, to: params.to }),
-    sendMedia: async () => {
-      throw new Error("Unexpected media send");
-    },
+    sendMedia: unexpectedSend,
+    sendText: unexpectedSend,
     ...send(params),
   }));
-}
-
-function deliver(
-  params: Partial<
-    Pick<
-      DeliverOutboundPayloadsCoreParams,
-      "channel" | "payloads" | "onDeliveryResult" | "onPayloadDeliveryOutcome"
-    >
-  > = {},
-) {
-  const payloads = params.payloads ?? [{ text: "hello" }];
+  const payloads = options.payloads ?? [{ text: "hello" }];
   return deliverOutboundPayloadsCore({
     cfg: {},
     channel: "line",
     to: "recipient",
-    ...params,
+    ...options,
     payloads,
     preparedBatch: createUnmodifiedPreparedOutboundBatch(payloads),
   });
 }
 
+function progressResult(position: string) {
+  return { channel: "line", messageId: "push", meta: { position } };
+}
+
 describe("delivery result reconciliation", () => {
-  it("consumes progress once across aggregate receipts and identity-only final results", async () => {
-    const first = { channel: "line", messageId: "push", meta: { position: "first" } };
+  it.each([true, false])("reconciles aggregate receipts (formatted: %s)", async (formatted) => {
+    const first = progressResult("first"),
+      second = progressResult("second"),
+      last = progressResult("last");
     const otherChannel = { channel: "matrix", messageId: "push" };
-    const second = { channel: "line", messageId: "push", meta: { position: "second" } };
-    const last = { channel: "line", messageId: "push", meta: { position: "last" } };
-    const progress = [first, otherChannel, second, last];
+    const progress = formatted ? [first, otherChannel, second, last] : [first, second, last];
     const aggregate = {
       channel: "line",
       messageId: "push",
-      receipt: createMessageReceiptFromOutboundResults({ results: [first, second] }),
+      receipt: createMessageReceiptFromOutboundResults({
+        results: formatted ? [first, second] : [second, last],
+      }),
     };
     const identityOnly = { channel: "line", messageId: "push", meta: { finalized: true } };
     const unreported = { channel: "line", messageId: "new" };
     const onDeliveryResult = vi.fn();
-    installHandler((params) => ({
-      sendText: async () => {
-        throw new Error("Expected formatted transport");
+    const results = await deliver(
+      (params) => {
+        const send = async () => {
+          for (const result of progress) {
+            await params.onDeliveryResult?.(result);
+          }
+          return aggregate;
+        };
+        return formatted
+          ? {
+              sendFormattedText: async () => {
+                await send();
+                return [aggregate, identityOnly, unreported];
+              },
+            }
+          : {
+              sendText: send,
+            };
       },
-      sendFormattedText: async () => {
-        for (const result of progress) {
-          await params.onDeliveryResult?.(result);
-        }
-        return [aggregate, identityOnly, unreported];
-      },
-    }));
-    const results = await deliver({ onDeliveryResult });
+      formatted ? { onDeliveryResult } : {},
+    );
 
-    expect(results).toEqual([aggregate, otherChannel, identityOnly, unreported]);
-    expect(onDeliveryResult.mock.calls.map(([result]) => result)).toEqual([
-      ...progress,
-      unreported,
-    ]);
-  });
-
-  it("attaches a scalar aggregate to the latest matching progress without erasing earlier sends", async () => {
-    const first = { channel: "line", messageId: "push", meta: { position: "first" } };
-    const second = { channel: "line", messageId: "push", meta: { position: "second" } };
-    const last = { channel: "line", messageId: "push", meta: { position: "last" } };
-    const aggregate = {
-      channel: "line",
-      messageId: "push",
-      receipt: createMessageReceiptFromOutboundResults({ results: [second, last] }),
-    };
-    installHandler((params) => ({
-      sendText: async () => {
-        for (const result of [first, second, last]) {
-          await params.onDeliveryResult?.(result);
-        }
-        return aggregate;
-      },
-    }));
-    const results = await deliver();
-
-    expect(results).toEqual([first, aggregate]);
+    expect(results).toEqual(
+      formatted ? [aggregate, otherChannel, identityOnly, unreported] : [first, aggregate],
+    );
+    if (formatted) {
+      expect(onDeliveryResult.mock.calls.map(([result]) => result)).toEqual([
+        ...progress,
+        unreported,
+      ]);
+    }
   });
 
   it("retains immutable placement across reconciliation, aliases and payload reset", async () => {
     const nested = { roomId: "reported-room", threadId: "reported-thread" };
-    const progress = { channel: "matrix", messageId: "m", raw: [nested] };
-    const final: OutboundDeliveryResult = {
-      channel: "matrix",
-      messageId: "m",
-      meta: { hookOwner: true },
-    };
+    const identity = { channel: "matrix", messageId: "m" };
+    const progress = { ...identity, raw: [nested] };
+    const final = { ...identity, meta: { hookOwner: true } };
     const onDeliveryResult = vi.fn((_result: OutboundDeliveryResult) => {
       nested.roomId = "observer-mutation";
     });
     const next: OutboundDeliveryResult = {
-      channel: "matrix",
-      messageId: "m",
+      ...identity,
       target: { kind: "room", id: "next-room" },
     };
     let sends = 0;
-    installHandler((params) => ({
-      sendText: async () => {
-        if (sends++ > 0) {
-          return next;
-        }
-        await params.onDeliveryResult?.(progress);
-        nested.threadId = "provider-mutation";
-        return final;
-      },
-    }));
     const placements: DeliveryPlacementEvidence[] = [];
-    const results = await deliver({
-      channel: "matrix",
-      payloads: [{ text: "first" }, { text: "next" }],
-      onDeliveryResult,
-      onPayloadDeliveryOutcome: (outcome) => {
-        if (outcome.status === "sent" && outcome.reportedPlacement) {
-          placements.push(outcome.reportedPlacement);
-        }
+    const results = await deliver(
+      (params) => ({
+        sendText: async () => {
+          if (sends++ > 0) {
+            return next;
+          }
+          await params.onDeliveryResult?.(progress);
+          nested.threadId = "provider-mutation";
+          return final;
+        },
+      }),
+      {
+        channel: "matrix",
+        payloads: [{ text: "first" }, { text: "next" }],
+        onDeliveryResult,
+        onPayloadDeliveryOutcome: (outcome) => {
+          if (outcome.status === "sent" && outcome.reportedPlacement) {
+            placements.push(outcome.reportedPlacement);
+          }
+        },
       },
-    });
-    const first = placements[0]!;
+    );
     expect(results).toEqual([final, next]);
     expect(results[0]).toBe(final);
     expect(onDeliveryResult.mock.calls.map(([result]) => result)).toEqual([progress, next]);
-    expect(first).toEqual({
-      channels: ["matrix"],
-      targets: ["reported-room"],
-      threads: ["reported-thread"],
-      invalid: false,
-    });
-    expect(Object.isFrozen(first.channels)).toBe(true);
-    expect(Object.isFrozen(first.targets)).toBe(true);
-    expect(placements[1]).toEqual({
-      channels: ["matrix"],
-      targets: ["next-room"],
-      threads: [],
-      invalid: false,
-    });
-    expect(results).toHaveLength(2);
+    const placement = { channels: ["matrix"], invalid: false };
+    expect(placements).toEqual([
+      { ...placement, targets: ["reported-room"], threads: ["reported-thread"] },
+      { ...placement, targets: ["next-room"], threads: [] },
+    ]);
+    expect(Object.isFrozen(placements[0]!.channels)).toBe(true);
+    expect(Object.isFrozen(placements[0]!.targets)).toBe(true);
   });
+});
+
+async function sentOutcome(result: OutboundDeliveryResult, options: DeliveryOptions = {}) {
+  const report = vi.fn<NonNullable<DeliveryOptions["onPayloadDeliveryOutcome"]>>();
+  await deliver(() => ({ sendText: async () => result }), {
+    ...options,
+    onPayloadDeliveryOutcome: report,
+  });
+  const outcome = report.mock.calls[0]?.[0];
+  assert(outcome?.status === "sent");
+  return outcome;
+}
+
+it.each([
+  ["parts", "", false, false],
+  ["parts", "unknown", false, true],
+  ["id-list", "suppressed", false, true],
+  ["id-list", " ", false, true],
+  ["id-list", "second", true, true],
+  ["primary", "unknown", false, true],
+  ["primary", "second", true, true],
+] as const)(
+  "checks %s identity %j as reported before observer mutation",
+  async (field, id, confirmed, defaultPlacementValid) => {
+    const destination = { channel: "line", to: "recipient" };
+    const receipt =
+      field === "id-list"
+        ? { platformMessageIds: ["first", id], parts: [], sentAt: 1000 }
+        : createMessageReceiptFromOutboundResults({
+            results: [{ messageId: "first" }, { messageId: field === "primary" ? "second" : id }],
+          });
+    const result = {
+      channel: "line" as const,
+      messageId: field === "primary" ? id : "first",
+      receipt,
+    };
+    const outcome = await sentOutcome(result, {
+      onDeliveryResult: () => {
+        if (confirmed) {
+          Object.assign(result, { messageId: "", receipt: undefined });
+        } else {
+          receipt.platformMessageIds[1] = "second";
+          result.messageId = "first";
+        }
+      },
+    });
+    const batch = { results: outcome.results, payloadCount: 1, payloadOutcomes: [outcome] };
+    expect(Boolean(resolveConfirmedDeliveryEvidence(batch, destination))).toBe(confirmed);
+    expect(deliveryPlacementMatchesContext(outcome.reportedPlacement, destination)).toBe(
+      defaultPlacementValid,
+    );
+  },
+);
+
+it.each([
+  {
+    to: "987654:topic:71",
+    target: "555555",
+    reported: "71",
+    confirmed: false,
+    meta: {
+      telegramPreparedRoute: {
+        requestedTo: "987654:topic:71",
+        chatId: "555555",
+        threadId: 71,
+        threadScope: "dm",
+      },
+    },
+  },
+  { to: "987654:direct-topic:71", target: "987654", reported: "71", confirmed: true },
+  {
+    to: "987654:direct-topic:71",
+    target: "987654:direct-topic:71",
+    reported: "71",
+    confirmed: true,
+  },
+  { to: "987654:direct-topic:71", target: "987654", reported: "72", confirmed: false },
+  { to: "987654:direct-topic:71", target: "987654:topic:71", reported: "71", confirmed: false },
+  { to: "987654:direct-topic:71", target: "987654", reported: "555555:topic:71", confirmed: false },
+  { reported: undefined, explicit: undefined, confirmed: true },
+  { reported: "72", explicit: undefined, confirmed: false },
+  { reported: "72", explicit: "72", confirmed: true },
+  { reported: "71", explicit: "72", confirmed: false },
+])(
+  "confirms only the intended Telegram topic: reported $reported / explicit $explicit",
+  async ({
+    to = "987654:topic:71",
+    target = "987654",
+    reported: threadId,
+    explicit,
+    confirmed: expected,
+    meta,
+  }) => {
+    const previous = captureActivePluginRegistrySnapshot();
+    try {
+      const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+        pluginId: "telegram",
+        artifactBasename: "api.ts",
+      });
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramPlugin }]),
+      );
+      const destination = {
+        channel: "telegram" as const,
+        to,
+        threadId: explicit,
+      };
+      const result: OutboundDeliveryResult = {
+        channel: "telegram",
+        messageId: "confirmed",
+        target: { kind: "chat", id: target },
+        ...(meta ? { meta } : {}),
+        receipt: createMessageReceiptFromOutboundResults({
+          results: [{ messageId: "confirmed" }],
+          threadId,
+        }),
+      };
+      const outcome = await sentOutcome(result, destination);
+      const batch = { results: outcome.results, payloadCount: 1, payloadOutcomes: [outcome] };
+      expect(Boolean(resolveConfirmedDeliveryEvidence(batch, destination))).toBe(expected);
+      expect(deliveryPlacementMatchesContext(outcome.reportedPlacement, destination)).toBe(false);
+    } finally {
+      restoreActivePluginRegistrySnapshot(previous);
+    }
+  },
+);
+
+it("does not confirm two source payloads from one acknowledged index", async () => {
+  const outcome = await sentOutcome({ channel: "line", messageId: "accepted" });
+  expect(
+    resolveConfirmedDeliveryEvidence(
+      { results: outcome.results, payloadCount: 2, payloadOutcomes: [outcome, outcome] },
+      { channel: "line", to: "recipient" },
+    ),
+  ).toBeUndefined();
 });

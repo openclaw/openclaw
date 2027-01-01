@@ -2,7 +2,6 @@ import {
   runServiceInspectionGuard,
   withServiceInspectionBudget,
 } from "./service-inspection-budget.js";
-/** Deadline- and custody-bound effective command queries for the systemd reader. */
 import {
   findServiceOwnershipRefusal,
   ServiceInspectionError,
@@ -27,7 +26,7 @@ export async function createSystemdCommandQuery(
     const SYSTEMD_MANAGER_QUERY_TIMEOUT_MS = 5_000;
     const timeoutMs =
       opts?.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : SYSTEMD_MANAGER_QUERY_TIMEOUT_MS;
-    const deadlineAt = budget.now() + timeoutMs;
+    const deadlineAt = budget.now() + Math.min(timeoutMs, opts?.checkDeadline?.() ?? timeoutMs);
     const inspection = opts?.requireLoaded ? opts.loadForInspection : undefined;
     const scope = opts?.systemdReadTarget?.scope ?? "user";
     const peer = opts?.systemdReadBinding;
@@ -74,7 +73,9 @@ export async function createSystemdCommandQuery(
       env,
       scope,
       deadline: deadlineAt,
-      calls: managerUid !== undefined ? 6 : 3,
+      calls:
+        (managerUid !== undefined ? 6 : 3) +
+        (scope === "system" && opts?.inspectStateIdentity ? 2 : 0),
       boundCalls: managerUid !== undefined,
       noAutoStart: Boolean(opts?.requireLoaded),
       unitName,
@@ -84,8 +85,8 @@ export async function createSystemdCommandQuery(
           ? undefined
           : inspection?.assertReadCurrent) ?? inspection?.assertCurrent,
     });
-    // All manager D-Bus calls share one deadline so wedged reads reach local fallback promptly.
     const query = async (args: string[], signatures: string[]): Promise<unknown[] | null> => {
+      opts?.checkDeadline?.();
       if (managerPeer) {
         try {
           return await managerPeer.query(args, signatures, deadlineAt);

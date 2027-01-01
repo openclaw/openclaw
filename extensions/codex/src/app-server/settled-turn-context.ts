@@ -1,4 +1,5 @@
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import {
   CodexHistoryRejection,
   codexHistoryRejectionReason,
@@ -9,13 +10,16 @@ import type { CodexBindingWithCurrent } from "./session-binding.js";
 import type { CodexMirroredSessionHistoryTarget } from "./session-history.js";
 import type { SettledTurnMessages } from "./settled-turn-evidence.js";
 
+const loadSessionHistoryWorker = createLazyRuntimeModule(
+  () => import("../../session-history-worker-runtime.js"),
+);
+
 type CodexSettledTurnSelection = {
   model: string;
   modelProvider?: string;
   authProfileId?: string;
 };
 
-/** Only the Codex owner interprets this bounded, detached replay projection. */
 export class CodexSettledTurnContext {
   readonly source = "harness";
 
@@ -25,7 +29,6 @@ export class CodexSettledTurnContext {
   ) {}
 }
 
-/** Verifies and captures a detached replay projection while reading the active branch. */
 export async function captureCodexSettledTurnFinalizationContext(
   params: CodexMirroredSessionHistoryTarget &
     SettledTurnMessages &
@@ -43,8 +46,7 @@ export async function captureCodexSettledTurnFinalizationContext(
     if (!model) {
       throw new CodexHistoryRejection("model_unavailable");
     }
-    const { projectCodexSettledHistoryInWorker } =
-      await import("../../session-history-worker-runtime.js");
+    const { projectCodexSettledHistoryInWorker } = await loadSessionHistoryWorker();
     const result = await projectCodexSettledHistoryInWorker(params, params.signal);
     params.signal?.throwIfAborted();
     params.assertActive?.();
@@ -60,7 +62,6 @@ export async function captureCodexSettledTurnFinalizationContext(
   } catch (error) {
     reason = params.signal?.aborted ? "cancelled" : codexHistoryRejectionReason(error);
   }
-  // Capture follows settled side effects; a rejected read must preserve the incomplete turn.
   embeddedAgentLog.warn("codex settled-turn finalization context capture failed", { reason });
   return undefined;
 }

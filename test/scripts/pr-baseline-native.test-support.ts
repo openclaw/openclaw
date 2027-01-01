@@ -1,23 +1,172 @@
-import { spawnSync } from "node:child_process";
+import { spawnSync, type SpawnSyncOptionsWithBufferEncoding } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, delimiter } from "node:path";
-import { expect } from "vitest";
+import { afterAll, expect } from "vitest";
+import { copyTreeCloseOnExec } from "../helpers/close-on-exec-copy.js";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { validReview } from "./pr-review-artifact-fixture.js";
 import { copyPrWrapperSources, linkPrWrapperDependencies } from "./pr-wrapper.test-support.js";
 
-export const cliFlags = (values: Record<string, string>) => Object.entries(values).flat();
+const cliFlags = (values: Record<string, string>) => Object.entries(values).flat();
 
-// This fixture owns a real canonical wrapper, registered PR checkout, signing key,
-// local Git remote, and credential-free GitHub adapter. No owner entry is mocked.
-export function createBaselineFixture(root: string, productCount = 16) {
+export function reuseBaselineFixture<T extends object>(
+  create: (root: string) => T,
+): () => Readonly<T> {
+  const dirs = useAutoCleanupTempDirTracker(afterAll);
+  const root = dirs.make("openclaw-pr-baseline-");
+  const pristine = dirs.make("openclaw-pr-baseline-pristine-");
+  let context: T;
+  return () => {
+    if (!context) {
+      context = create(root);
+      copyTreeCloseOnExec(root, pristine);
+    }
+    rmSync(root, { recursive: true, force: true });
+    copyTreeCloseOnExec(pristine, root);
+    return context;
+  };
+}
+
+export function failRestore(root: string, env: NodeJS.ProcessEnv) {
+  const realGit = spawnSync("sh", ["-c", "command -v git"], {
+    env,
+    encoding: "utf8",
+  }).stdout.trim();
+  const path = join(root, "fail-restore");
+  writeFileSync(
+    path,
+    `#!/bin/bash\nif [ "$1" = --literal-pathspecs ] && [ "$2" = restore ]; then exit 72; fi\nexec '${realGit}' "$@"\n`,
+    { mode: 0o755 },
+  );
+  return { OPENCLAW_PR_GIT: path };
+}
+
+export function signBaselineRequest(
+  f: ReturnType<typeof createBaselineFixture>,
+  requestArgs: string[],
+  metadata?: { encoding: string; authorDate: string; committerDate: string },
+) {
+  const gitBytes = (
+    cwd: string,
+    args: string[],
+    options: SpawnSyncOptionsWithBufferEncoding = {},
+  ) => {
+    const result = spawnSync("git", args, { cwd, env: f.env, ...options });
+    expect(result.status, result.stderr.toString()).toBe(0);
+    return result.stdout;
+  };
+  const authorConfig = join(f.root, "author.gitconfig");
+  const alternateConfig = join(f.root, "alternate.gitconfig");
+  writeFileSync(
+    authorConfig,
+    Buffer.concat([
+      Buffer.from("[author]\n name = \u00a0Renée "),
+      Buffer.from([0xe9]),
+      Buffer.from(" Author\n"),
+    ]),
+  );
+  writeFileSync(alternateConfig, "[i18n]\n commitEncoding = ISO-8859-1\n");
+  const identity = {
+    GIT_CONFIG_GLOBAL: authorConfig,
+    GIT_CONFIG: metadata ? undefined : alternateConfig,
+    GIT_CONFIG_COUNT: metadata ? "1" : undefined,
+    GIT_CONFIG_KEY_0: "i18n.commitEncoding",
+    GIT_CONFIG_VALUE_0: metadata?.encoding,
+    GIT_AUTHOR_NAME: metadata ? "\u00a0Renée Author" : undefined,
+    GIT_AUTHOR_EMAIL: "author@example.invalid",
+    GIT_AUTHOR_DATE: metadata?.authorDate,
+    GIT_COMMITTER_NAME: "\u3000Fixture Committer",
+    GIT_COMMITTER_EMAIL: "committer@example.invalid",
+    GIT_COMMITTER_DATE: metadata?.committerDate,
+  };
+  const pending = f.run("prepare-baseline-signing-request", requestArgs, identity);
+  expect(pending.status, pending.stdout + pending.stderr).toBe(0);
+  const oid = /Awaiting signature: request=([a-f0-9]{40})/u.exec(pending.stdout)![1]!;
+  const requestPath = f.local(`prepare-baseline-signing.${oid}.json`);
+  const requestBytes = readFileSync(requestPath);
+  const request = JSON.parse(requestBytes.toString());
+  const spool = join(f.root, "signer.git");
+  mkdirSync(spool);
+  f.git(spool, "init", "-q", "--bare");
+  const unsigned = Buffer.from(request.unsignedCommit, "base64");
+  const split = unsigned.indexOf("\n\n");
+  const headers = unsigned.subarray(0, split).toString();
+  const tree = /^tree ([a-f0-9]{40})$/mu.exec(headers)![1]!;
+  if (!metadata) {
+    const date = /^author .*> (\d+ [+-]\d{4})$/mu.exec(headers)![1]!;
+    identity.GIT_AUTHOR_DATE = date;
+    identity.GIT_COMMITTER_DATE = date;
+  }
+  const source = requestArgs[requestArgs.indexOf("--expected-head") + 1]!;
+  const baseline = requestArgs[requestArgs.indexOf("--baseline") + 1]!;
+  const pack = gitBytes(f.worktree, ["pack-objects", "--stdout", "--revs"], {
+    maxBuffer: 16 * 1024 * 1024,
+    input: [tree, source, baseline].join("\n") + "\n",
+  });
+  gitBytes(spool, ["index-pack", "--stdin"], { input: pack });
+  const commit = (signing: string) => {
+    const target = gitBytes(
+      spool,
+      ["-c", "gpg.format=ssh", "commit-tree", signing, tree, "-p", source, "-p", baseline],
+      {
+        env: { ...f.env, ...identity },
+        input: unsigned.subarray(split + 2),
+      },
+    )
+      .toString()
+      .trim();
+    return { target, bytes: gitBytes(spool, ["cat-file", "commit", target]) };
+  };
+  const oracle = commit("--no-gpg-sign");
+  expect(unsigned).toEqual(oracle.bytes);
+  const unsignedOid = gitBytes(f.worktree, ["hash-object", "-t", "commit", "--stdin"], {
+    input: unsigned,
+  })
+    .toString()
+    .trim();
+  expect(unsignedOid).toBe(oracle.target);
+  const lookup = gitBytes(f.worktree, ["cat-file", "--batch-check"], {
+    input: `${unsignedOid}\n`,
+  });
+  expect(lookup.toString()).toBe(`${unsignedOid} missing\n`);
+  identity.GIT_AUTHOR_NAME = /^author (.+) </mu.exec(oracle.bytes.toString())![1]!;
+  const sign = (key: string) => commit(`-S${key}`);
+  const signed = sign(f.key);
+  const response = f.local("signed-commit");
+  writeFileSync(response, signed.bytes);
+  const bindingOid = gitBytes(f.worktree, ["hash-object", "--no-filters", "--stdin"], {
+    input: Buffer.from(request.binding, "base64"),
+  })
+    .toString()
+    .trim();
+  return {
+    requestPath,
+    requestBytes,
+    request,
+    signed,
+    response,
+    args: ["--request", oid, "--signed-commit", response],
+    identity,
+    sign,
+    bindingOid,
+    message: unsigned.subarray(split + 2).toString(),
+  };
+}
+
+export function createBaselineFixture(
+  root: string,
+  productCount = 16,
+  incomingSeverity: "IMPORTANT" | "BLOCKER" = "IMPORTANT",
+  seedRepository?: (repo: string) => void,
+  reviewMode: "correction" | "ready" | "incoming" = "correction",
+) {
   const repo = join(root, "repo");
   const home = join(root, "home");
   const bin = join(root, "bin");
   for (const dir of [repo, home, bin]) {
     mkdirSync(dir);
   }
-  // Baseline operations require these at preflight but must not run builds or searches.
   for (const command of ["rg", "pnpm"]) {
     writeFileSync(
       join(bin, command),
@@ -77,6 +226,7 @@ export function createBaselineFixture(root: string, productCount = 16) {
   mkdirSync(join(repo, "docs"), { recursive: true });
   const product = Array.from({ length: productCount }, (_, i) => `docs/fix-${i}.md`);
   writeProduct(repo, product, "base\n");
+  seedRepository?.(repo);
   git(repo, "add", ".");
   git(repo, "commit", "-qm", "test: canonical fixture");
   const base = git(repo, "rev-parse", "HEAD");
@@ -100,6 +250,18 @@ const args = process.argv.slice(2);
 if (args[0] === 'auth') process.exit(1);
 if (args[0] === 'api' && args[1] === 'user') {
  console.log('HTTP/2.0 200 OK\\r\\n\\r\\n{"login":"fixture"}');
+} else if (args[0] === 'api' && args[1] === 'graphql') {
+ if (!args.some(arg => arg.startsWith('query=query('))) { console.error('Unexpected fixture GraphQL mutation'); process.exit(99); }
+ const live = path.join(root,'.local','merge-live.json');
+ const pullRequest = fs.existsSync(live) ? JSON.parse(fs.readFileSync(live,'utf8')) : {
+  id:'PR_fixture',number:42,url:'https://github.com/fixture/repo/pull/42',state:'OPEN',
+  headRefOid:git('rev-parse','topic'),baseRefName:'main',isDraft:false,mergeCommit:null,
+  autoMergeRequest:null,isInMergeQueue:false,isMergeQueueEnabled:false,
+  mergeable:'MERGEABLE',mergeStateStatus:'CLEAN'};
+ if (args.includes('--include')) process.stdout.write('HTTP/2.0 200 OK\\r\\n\\r\\n');
+ console.log(JSON.stringify({data:{repository:{id:'R_fixture',databaseId:1,
+  nameWithOwner:'fixture/repo',url:'https://github.com/fixture/repo',
+  ref:{target:{oid:git('rev-parse','main')}},pullRequest}}}));
 } else if (args.includes('repos/fixture/repo/pulls/42')) {
  const overrides = path.join(root,'.local','live.json');
  console.log(JSON.stringify({number:42,node_id:'PR_fixture',html_url:'https://github.com/fixture/repo/pull/42',state:'open',draft:false,
@@ -145,6 +307,11 @@ if (args[0] === 'api' && args[1] === 'user') {
       expect(readLocal(name)).toEqual(bytes);
     }
   };
+  const expectAbsent = (...names: string[]) => {
+    for (const name of names) {
+      expect(existsSync(local(name)), name).toBe(false);
+    }
+  };
   writeLocal("pr-meta.json", JSON.stringify(meta));
   writeLocal(
     "pr-meta.env",
@@ -156,11 +323,15 @@ if (args[0] === 'api' && args[1] === 'user') {
   review.issueValidation.status = "valid";
   review.findings.push({
     id: "I1",
-    severity: "IMPORTANT",
+    severity: incomingSeverity,
     title: "Broken behavior",
     area: product[0]!,
     fix: "Repair behavior",
   });
+  if (reviewMode !== "correction") {
+    review.recommendation = "READY FOR /prepare-pr";
+    review.findings = [];
+  }
   writeLocal("review.json", JSON.stringify(review));
   const run = (command: string, args: string[] = [], extra: NodeJS.ProcessEnv = {}) =>
     spawnSync(join(repo, "scripts/pr"), [command, "42", ...args], {
@@ -173,9 +344,16 @@ if (args[0] === 'api' && args[1] === 'user') {
     expect(result.status, result.stdout + result.stderr).toBe(0);
     return result;
   };
-  pass("prepare-correction-init");
-  writeProduct(worktree, product, "corrected\n");
-  commit(worktree, "fix: fixture correction");
+  if (reviewMode === "incoming") {
+    writeLocal("review-context.env", `MERGE_BASE=${base}\n`);
+    pass("review-validate-artifacts");
+  } else {
+    pass(reviewMode === "ready" ? "prepare-init" : "prepare-correction-init");
+  }
+  if (reviewMode === "correction") {
+    writeProduct(worktree, product, "corrected\n");
+    commit(worktree, "fix: fixture correction");
+  }
   const approve = () => {
     pass("prepare-correction-review-init");
     const file = local("correction-review.json");
@@ -187,7 +365,9 @@ if (args[0] === 'api' && args[1] === 'user') {
       "Verified the corrected fixture behavior.";
     writeFileSync(file, JSON.stringify(candidateReview));
   };
-  approve();
+  if (reviewMode === "correction") {
+    approve();
+  }
   const advanceMain = (label: string, changed = product) => {
     writeProduct(repo, changed, `${label}\n`);
     commit(repo, `test: ${label}`);
@@ -284,6 +464,7 @@ if (args[0] === 'api' && args[1] === 'user') {
     writeLocal,
     snapshot,
     expectSnapshot,
+    expectAbsent,
     git,
     pass,
     run,

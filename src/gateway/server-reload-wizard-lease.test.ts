@@ -2,6 +2,7 @@ import { afterEach, assert, beforeEach, expect, it, onTestFinished, vi } from "v
 import { createInfoWarnErrorLogger } from "../../test/helpers/mock-logger.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -11,7 +12,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
 import {
   captureActivePluginRegistrySnapshot,
-  requireActivePluginChannelRegistry,
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../plugins/runtime.js";
@@ -39,13 +39,11 @@ import {
 import type { ManagedGatewayConfigReloaderParams } from "./server-reload-contracts.js";
 import {
   createConfigWriteNotification,
-  createDefaultGatewayReloadState,
   createDirectConfigWriteFixture,
-  createTestConfigRevisionProjector,
+  createManagedReloadTestParams,
   publishConfigWrite,
 } from "./server-reload-handlers.config.test-support.js";
 import { startManagedGatewayConfigReloader } from "./server-reload-managed.js";
-import { SharedGatewaySessionGenerationState } from "./server-shared-auth-generation.js";
 import { createMockRuntimeSecretsActivator } from "./server-startup-config.test-support.js";
 
 vi.mock("../agents/agent-bundle-mcp-tools.js", () => ({
@@ -126,57 +124,25 @@ async function createReloadFixture(
   logReload.warn.mockImplementation(warnings.observe);
   const channels = { start: vi.fn(async () => new Map()), stop: vi.fn(async () => {}) };
   const clock = createGatewaySchedulerClock(Date.now());
-  let state = createDefaultGatewayReloadState();
-  const reloader = startManagedGatewayConfigReloader({
-    scheduler: createTestGatewayScheduler(clock.clock),
-    getPluginRegistry: requireActivePluginChannelRegistry,
-    minimalTestGateway: false,
-    initialConfig,
-    initialCompareConfig: initialConfig,
-    initialPluginInstallRecords: {},
-    initialSnapshotRawHash: null,
-    initialAuthoredConfig: initialConfig,
-    initialSnapshotValid: true,
-    initialSnapshotIssues: [],
-    watchPath: "/tmp/openclaw.json",
-    readSnapshot: writer.readSnapshot,
-    subscribeToWrites: writer.subscribeToWrites,
-    promoteSnapshot: vi.fn(async () => true),
-    deps: {} as never,
-    broadcast: vi.fn(),
-    getState: () => state,
-    setState: (nextState) => {
-      state = nextState;
-    },
-    startChannel: channels.start,
-    stopChannel: channels.stop,
-    reloadPlugins,
-    logHooks: createInfoWarnErrorLogger(),
-    logChannels: createInfoWarnErrorLogger(),
-    logCron: createInfoWarnErrorLogger(),
-    logReload,
-    channelManager: {
-      pruneInactiveChannelAccountState: vi.fn(),
-      releaseChannelRouteHandoffs: vi.fn(),
-    } as never,
-    activateRuntimeSecrets: createMockRuntimeSecretsActivator(),
-    resolveSharedGatewaySessionGenerationForConfig: () => undefined,
-    sharedGatewaySessionGenerationState: new SharedGatewaySessionGenerationState({
-      current: undefined,
-      required: null,
+  const reloader = startManagedGatewayConfigReloader(
+    createManagedReloadTestParams({
+      scheduler: createTestGatewayScheduler(clock.clock),
+      initialConfig,
+      initialAuthoredConfig: initialConfig,
+      readSnapshot: writer.readSnapshot,
+      subscribeToWrites: writer.subscribeToWrites,
+      startChannel: channels.start,
+      stopChannel: channels.stop,
+      reloadPlugins,
+      logReload,
+      channelManager: {
+        pruneInactiveChannelAccountState: vi.fn(),
+        releaseChannelRouteHandoffs: vi.fn(),
+      } as never,
+      activateRuntimeSecrets: createMockRuntimeSecretsActivator(),
+      requestRecoveryRestart: vi.fn(() => ({ status: "emitted" as const })),
     }),
-    clients: [],
-    reconcileRuntimePolicy: vi.fn(),
-    commitRuntimePolicy: vi.fn(),
-    acceptTerminalConfig: vi.fn(),
-    prepareTerminalConfig: vi.fn(),
-    configRevisionProjector: createTestConfigRevisionProjector(),
-    cronReconciliation: {
-      arm: vi.fn(() => ({ complete: vi.fn(async () => {}) })),
-      invalidate: vi.fn(),
-    },
-    requestRecoveryRestart: vi.fn(() => ({ status: "emitted" as const })),
-  });
+  );
   await reloader.ready;
   const leaseClock = createPluginLifecycleLeaseTestClock();
   return {
@@ -205,16 +171,14 @@ it.each(["committed mixed", "uncommitted channel-only"] as const)(
   "finishes %s reload and applies the wizard's successor config without a drain timeout",
   async (kind) => {
     const mixed = kind === "committed mixed";
-    const pluginCommitted = createDeferred();
-    const releasePlugin = createDeferred();
+    const pluginGate = createEnteredGate();
     const reloadPlugins = vi.fn<ManagedGatewayConfigReloaderParams["reloadPlugins"]>(
       async (params) => {
         params
           .prepareConfigEffects({ pluginIds: new Set(["fixture"]), channels: new Set() })
           .retire();
         await params.commitRuntime();
-        pluginCommitted.resolve();
-        await releasePlugin.promise;
+        await pluginGate.hold();
         return {
           runtime: { operationId: "mixed-reload", generation: 1, pluginIds: ["fixture"] },
           activeChannels: new Set(["whatsapp"]),
@@ -247,7 +211,7 @@ it.each(["committed mixed", "uncommitted channel-only"] as const)(
       if (mixed) {
         firstWrite = fixture.submit(nextConfig, "mixed-plugin-channel", 1);
         firstReload = fixture.wakeReload();
-        await fixture.leaseClock.waitFor(pluginCommitted.promise);
+        await fixture.leaseClock.waitFor(pluginGate.entered);
         expect(fixture.reloader.getCommittedRuntimeConfig?.()).toMatchObject(nextConfig);
       }
       wizard = await runWithGatewayIndependentRootWorkAdmission(
@@ -259,7 +223,7 @@ it.each(["committed mixed", "uncommitted channel-only"] as const)(
       assert(prompt.step);
       const deferred = fixture.warnings.next("deferring until");
       if (mixed) {
-        releasePlugin.resolve();
+        pluginGate.release();
       } else {
         firstWrite = fixture.submit(nextConfig, "channel-only", 1);
         firstReload = fixture.wakeReload();
@@ -279,11 +243,9 @@ it.each(["committed mixed", "uncommitted channel-only"] as const)(
         "ws:wizard.next",
       );
       await vi.advanceTimersByTimeAsync(500);
-      // Fail before awaiting the blocked save, so the unfixed deadlock cannot consume 300 seconds.
       expect(fixture.logReload.warn).toHaveBeenCalledWith(
         expect.stringMatching(/channel reload proceeding .*waiting for the plugin lifecycle lease/),
       );
-      // Settle the holder's worker cleanup before advancing the waiter's fake retry clock.
       await firstReload;
       const result = await fixture.leaseClock.waitFor(next);
       await whenAdmittedWizardSessionSettled(wizard);
@@ -300,7 +262,7 @@ it.each(["committed mixed", "uncommitted channel-only"] as const)(
       expect(fixture.logReload.error).not.toHaveBeenCalled();
       expect(fixture.logReload.warn).not.toHaveBeenCalledWith(expect.stringContaining("timeout"));
     } finally {
-      releasePlugin.resolve();
+      pluginGate.release();
       wizard?.close(new Error("test complete"));
       const stopping = fixture.reloader.stop();
       await vi.advanceTimersByTimeAsync(500);

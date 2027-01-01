@@ -1,4 +1,5 @@
 import {
+  asSafeIntegerInRange,
   MAX_DATE_TIMESTAMP_MS,
   resolveExpiresAtMsFromEpochSeconds,
 } from "openclaw/plugin-sdk/number-runtime";
@@ -21,7 +22,6 @@ import {
 } from "./rate-limit-time.js";
 
 const CODEX_LIMIT_ID = "codex";
-// Codex exposes Reserve as a distinct backend-authorized route, not ordinary Luna usage.
 const CODEX_RESERVE_ROUTE = "gpt-reserve";
 const CODEX_RESERVE_USAGE_NOTICE =
   "Luna Reserve is a separate, backend-authorized route. Ordinary Luna does not use this reserve, even with Fast off. An unused reserve does not establish eligibility or per-request billing. Ordinary usage may consume credits after included limits are reached.";
@@ -30,12 +30,10 @@ const ONE_DAY_MS = 24 * 60 * 60_000;
 const DAY_WINDOW_MINUTES = 24 * 60;
 const WEEKLY_WINDOW_MINUTES = 7 * DAY_WINDOW_MINUTES;
 const WEEKLY_RESET_GAP_MS = 3 * ONE_DAY_MS;
-const CODEX_USAGE_LIMIT_MESSAGE_PREFIX = "You've reached your Codex subscription usage limit.";
+const CODEX_USAGE_LIMIT_MESSAGE_PREFIX = "Codex reported a usage or quota limit.";
 const CODEX_USAGE_LIMIT_STATE_MISMATCH_MESSAGE =
   "Codex rejected the request with a usage-limit error, but its current account usage does not report an exhausted limit.";
 
-// Sparse updates may omit fields; an invalid optional value must not discard
-// the other window or account metadata.
 const optionalNumber = z.number().optional().catch(undefined);
 const optionalBoolean = z.boolean().optional().catch(undefined);
 const rateLimitWindowSchema = z
@@ -89,7 +87,6 @@ type RateLimitWindowEntry = {
 export type CodexAccountUsageSummary = {
   usageLine?: string;
   blocked: boolean;
-  blockedUntilMs?: number;
   blockedUntilText?: string;
   blockedResetRelative?: string;
   blockingPeriod?: string;
@@ -123,6 +120,7 @@ export function formatCodexUsageLimitErrorMessage(params: {
   ) {
     return [
       CODEX_USAGE_LIMIT_STATE_MISMATCH_MESSAGE,
+      ...(message ? [message] : []),
       "Retry the request, use another Codex account if available, or switch to another configured model/provider.",
     ].join(" ");
   }
@@ -134,8 +132,8 @@ export function formatCodexUsageLimitErrorMessage(params: {
     (ordinaryUsageAllowed === undefined && !usageSummary?.blocked
       ? selectRateLimitWindowEntry(allSnapshots.flatMap(readWindowEntries), nowMs, "next")?.window
       : undefined);
-  const parts = [CODEX_USAGE_LIMIT_MESSAGE_PREFIX];
-  let recoveryAction = "Wait until Codex becomes available";
+  const parts = [CODEX_USAGE_LIMIT_MESSAGE_PREFIX, ...(message ? [message] : [])];
+  let recoveryAction = "Check the active account's usage and billing details";
   if (nextReset) {
     parts.push(
       `Next reset in ${formatRelativeDuration(nextReset.resetsAtMs - nowMs)}, ${formatCalendarResetTime(nextReset.resetsAtMs, nowMs)}.`,
@@ -163,8 +161,6 @@ export function shouldRefreshCodexRateLimitsForUsageLimitMessage(
   message: string | null | undefined,
 ): boolean {
   const text = normalizeOptionalString(message);
-  // Only our formatted prefix is a refresh contract. Provider prose alone is
-  // not structural evidence of a Codex usage-limit failure.
   return Boolean(
     text?.startsWith(CODEX_USAGE_LIMIT_MESSAGE_PREFIX) && !text.includes("Next reset "),
   );
@@ -175,17 +171,59 @@ export function summarizeCodexRateLimits(
   nowMs = Date.now(),
 ): string | undefined {
   const snapshots = collectCodexRateLimitSnapshots(value).filter(snapshotHasDisplayableData);
-  if (snapshots.length === 0) {
-    return undefined;
-  }
   const summaries = snapshots
     .slice(0, 4)
     .map((snapshot) => summarizeRateLimitSnapshot(snapshot, nowMs))
     .filter((summary): summary is string => summary !== undefined);
+  const count = readResetCount(value);
+  if (count && count > 0) {
+    const expiry = earliestKnownResetExpiry(value, nowMs);
+    const suffix = expiry
+      ? ` (earliest known expires ${formatCalendarResetTime(expiry, nowMs)})`
+      : "";
+    summaries.push(`Banked resets: ${count} available${suffix}`);
+  }
   if (summaries.length === 0) {
     return undefined;
   }
   return [summaries.join("; "), reserveUsageNotice(snapshots)].filter(Boolean).join(". ");
+}
+
+function readResetCount(value: unknown): number | undefined {
+  return isJsonObject(value) && isJsonObject(value.rateLimitResetCredits)
+    ? asSafeIntegerInRange(value.rateLimitResetCredits.availableCount, { min: 0 })
+    : undefined;
+}
+
+function earliestKnownResetExpiry(value: JsonValue | undefined, nowMs: number): number | undefined {
+  const credits =
+    isJsonObject(value) && isJsonObject(value.rateLimitResetCredits)
+      ? value.rateLimitResetCredits.credits
+      : undefined;
+  let earliest: number | undefined;
+  for (const credit of Array.isArray(credits) ? credits : []) {
+    if (
+      !isJsonObject(credit) ||
+      !normalizeOptionalString(credit.id) ||
+      credit.status !== "available" ||
+      credit.resetType !== "codexRateLimits" ||
+      typeof credit.expiresAt !== "number" ||
+      !Number.isSafeInteger(credit.expiresAt)
+    ) {
+      continue;
+    }
+    const expiresAt = resolveExpiresAtMsFromEpochSeconds(credit.expiresAt, {
+      maxMs: MAX_DATE_TIMESTAMP_MS,
+    });
+    if (
+      expiresAt !== undefined &&
+      expiresAt > nowMs &&
+      (earliest === undefined || expiresAt < earliest)
+    ) {
+      earliest = expiresAt;
+    }
+  }
+  return earliest;
 }
 
 export function hasCodexRateLimitSnapshots(value: JsonValue | undefined): boolean {
@@ -224,6 +262,13 @@ export function resolveCodexUsageLimitResetAtMs(
   return blockingSnapshot
     ? selectSnapshotBlockingReset(blockingSnapshot, nowMs)?.resetsAtMs
     : undefined;
+}
+
+export function readCodexRateLimitReachedType(value: JsonValue | undefined): string | undefined {
+  const types = collectCodexRateLimitSnapshots(value).flatMap((snapshot) =>
+    snapshot.rateLimitReachedType ? [snapshot.rateLimitReachedType] : [],
+  );
+  return types.find((type) => type !== "rate_limit_reached") ?? types[0];
 }
 
 export function summarizeCodexAccountUsage(
@@ -272,7 +317,6 @@ function summarizeRateLimitUsage(
     blocked: Boolean(blockingSnapshot),
     ...(blockingReset
       ? {
-          blockedUntilMs: blockingReset.resetsAtMs,
           blockedUntilText: `${formatCalendarResetTime(blockingReset.resetsAtMs, nowMs)} (in ${formatRelativeDuration(blockingReset.resetsAtMs - nowMs)})`,
           blockedResetRelative: `in ${formatRelativeDuration(blockingReset.resetsAtMs - nowMs)}`,
         }
@@ -463,10 +507,16 @@ function readProviderUsageWindow(
   if (window.usedPercent === undefined && window.resetsAtMs <= 0) {
     return undefined;
   }
+  const label = formatProviderUsageWindowLabel(entry, entries);
+  const minutes =
+    label === "Week" && window.windowDurationMins === DAY_WINDOW_MINUTES
+      ? WEEKLY_WINDOW_MINUTES
+      : window.windowDurationMins;
   return {
-    label: formatProviderUsageWindowLabel(entry, entries),
+    label,
     usedPercent: clampPercent(window.usedPercent ?? 0),
     resetAt: window.resetsAtMs > 0 ? window.resetsAtMs : undefined,
+    ...(minutes ? { durationMs: minutes * 60_000 } : {}),
   };
 }
 

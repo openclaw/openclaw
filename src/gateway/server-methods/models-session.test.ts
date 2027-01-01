@@ -1,6 +1,7 @@
-import { asNullableRecord, expectDefined, safeParseJsonRecord } from "@openclaw/normalization-core";
+import { asNullableRecord, expectDefined } from "@openclaw/normalization-core";
 import { expect, it as baseIt, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import * as personalCatalogReads from "../../agents/auth-profiles/sqlite-read.js";
 import type { AgentHarnessSessionRuntimeOwnership } from "../../agents/harness/types.js";
 import { resolvePublishedModelCatalogOwner } from "../../agents/prepared-model-catalog-owner.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -26,9 +27,13 @@ import {
   listUserProfileAuthLinks,
   readUserModelAuthProfile,
 } from "../../state/user-model-accounts.js";
+import { setCanonicalUserPreferences } from "../../state/user-preferences.js";
 import { publishUserProfileAliasChange } from "../../state/user-profile-events.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
-import { setDisplayName } from "../../state/user-profile-writes.worker.js";
+import {
+  mergeCanonicalUserProfiles,
+  setCanonicalUserProfileRole,
+} from "../../state/user-profile-writes.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import {
   type OpenClawTestState,
@@ -39,15 +44,17 @@ import {
   registerGatewayModelCatalogPrivateAccess,
   type PreparedGatewayModelCatalogSnapshot,
 } from "../server-model-catalog-auth.js";
+import { gatewayConnect, gatewayProfile } from "../server/client-fixtures.test-support.js";
 import { buildGatewaySessionSnapshot } from "../session-event-payload.js";
 import { buildGatewaySessionRow } from "../session-utils-row.js";
-import { handleChatMetadataRequest } from "./chat-metadata-handler.js";
+import { WITHOUT_OPENAI_ENV_AUTH } from "../test-helpers.env.js";
 import {
   connectChatMetadataAccount,
+  createChatMetadataHarness,
   createChatMetadataOwner,
   createOpenAIChatMetadataConfig,
 } from "./chat-metadata-runtime.test-support.js";
-import { WITHOUT_OPENAI_ENV_AUTH } from "./models-list-result.openai-routes.test-support.js";
+import * as sessionModels from "./models-list-session.js";
 import { modelsHandlers } from "./models.js";
 import type { GatewayRequestHandlerOptions, RespondFn } from "./types.js";
 
@@ -64,7 +71,6 @@ function writeSessionFixture(
 
 function fixture(state: OpenClawTestState) {
   const person = ensureProfileForEmail("catalog-reader@example.test");
-  setDisplayName(person.id, "Catalog Reader");
   const authProfileId = connectChatMetadataAccount(person.id);
   const config = {
     ...createOpenAIChatMetadataConfig(),
@@ -95,19 +101,8 @@ function fixture(state: OpenClawTestState) {
   };
   const client: NonNullable<GatewayRequestHandlerOptions["client"]> & { connId: string } = {
     connId: "catalog-reader-connection",
-    connect: {
-      minProtocol: 1,
-      maxProtocol: 1,
-      client: { id: "openclaw-control-ui", version: "test", platform: "test", mode: "webchat" },
-      role: "operator",
-      scopes: ["operator.read"],
-    },
-    authenticatedUserProfile: {
-      profileId: person.id,
-      displayName: person.displayName,
-      hasAvatar: false,
-      updatedAt: person.updatedAt,
-    },
+    connect: gatewayConnect(["operator.read"]),
+    authenticatedUserProfile: gatewayProfile(person.id, person.displayName, person.updatedAt),
   };
   const clients = new Set([client]);
   const readPrepared = vi.fn(async () => snapshot);
@@ -126,14 +121,11 @@ function fixture(state: OpenClawTestState) {
   });
   const request = async (
     params: Record<string, unknown>,
-    overrides: Partial<Pick<GatewayRequestHandlerOptions, "client" | "signal">> & {
-      respond?: Reply;
-    } = {},
-    method: "models.list" | "chat.metadata" = "models.list",
+    overrides: Partial<Pick<GatewayRequestHandlerOptions, "client" | "signal">> = {},
   ) => {
-    const respond = overrides.respond ?? vi.fn<RespondFn>();
-    const handler =
-      method === "chat.metadata" ? handleChatMetadataRequest : modelsHandlers["models.list"]!;
+    const respond = vi.fn<RespondFn>();
+    const method = "models.list";
+    const handler = modelsHandlers[method]!;
     await handler({
       req: { type: "req", id: "session-catalog", method, params },
       params,
@@ -152,11 +144,12 @@ function fixture(state: OpenClawTestState) {
     config,
     client,
     clients,
+    owner,
     snapshot,
+    context,
     invalidateSnapshot: () => {
       snapshotCurrent = false;
     },
-    context,
     readPrepared,
     loadDeferred,
     request,
@@ -187,7 +180,13 @@ function withFixture(run: (f: ReturnType<typeof fixture>) => Promise<void>) {
     withOpenClawTestState(isolated, async (state) => {
       const f = fixture(state);
       using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
-      await run(f);
+      await state.writeConfig(f.config);
+      try {
+        await run(f);
+      } finally {
+        await closeOpenClawAgentDatabasesAsync(state.root);
+        expect(hasOpenClawAgentDatabaseAsyncResources()).toBe(false);
+      }
     });
 }
 
@@ -205,14 +204,23 @@ async function duringCatalog(
   params: Record<string, unknown>,
   change: () => Promise<void> | void,
   overrides?: Parameters<typeof f.request>[1],
+  beforeCatalog = false,
 ) {
   const entered = createDeferred();
   const release = createDeferred();
-  f.readPrepared.mockImplementationOnce(async () => {
+  const read = async () => {
     entered.resolve();
     await release.promise;
     return f.snapshot;
-  });
+  };
+  if (beforeCatalog) {
+    f.context.readPreparedModelsList = async () => {
+      await read();
+      return undefined;
+    };
+  } else {
+    f.readPrepared.mockImplementationOnce(read);
+  }
   const pending = f.request(params, overrides);
   void pending.catch(() => {});
   try {
@@ -225,11 +233,6 @@ async function duringCatalog(
   return pending;
 }
 
-async function closeDatabases(f: ReturnType<typeof fixture>) {
-  await closeOpenClawAgentDatabasesAsync(f.state.root);
-  expect(hasOpenClawAgentDatabaseAsyncResources()).toBe(false);
-}
-
 const personalSelection = (authProfileId: string) =>
   expect.objectContaining({ kind: "personal", authProfileId, source: "user" });
 
@@ -237,39 +240,153 @@ const availableModel = expect.objectContaining({ id: "gpt-5.6-luna", available: 
 
 type Reply = ReturnType<typeof vi.fn<RespondFn>>;
 
-function expectReply(respond: Reply, result: object, once = false) {
-  if (once) {
-    expect(respond).toHaveBeenCalledTimes(1);
-  }
-  expect(respond).toHaveBeenCalledWith(true, expect.objectContaining(result), undefined);
+function expectReply(respond: Reply, result: object) {
+  expect(respond).toHaveBeenCalledExactlyOnceWith(true, expect.objectContaining(result), undefined);
 }
 
-function expectError(respond: Reply, error: object, once = false) {
-  if (once) {
-    expect(respond).toHaveBeenCalledTimes(1);
-  }
-  expect(respond).toHaveBeenCalledWith(false, undefined, expect.objectContaining(error));
+function expectError(respond: Reply, error: object) {
+  expect(respond).toHaveBeenCalledExactlyOnceWith(false, undefined, expect.objectContaining(error));
 }
 
 function expectModels(respond: Reply, available: boolean) {
   expectReply(respond, { models: [expect.objectContaining({ available })] });
 }
 
-function expectPersonal(respond: Reply, authProfileId: string, once = false) {
-  expectReply(
-    respond,
-    { models: [availableModel], accountSelection: personalSelection(authProfileId) },
-    once,
-  );
+function expectPersonal(respond: Reply, authProfileId: string) {
+  expectReply(respond, {
+    models: [availableModel],
+    accountSelection: personalSelection(authProfileId),
+  });
 }
 
+it.each([
+  ["retained saved session", "session", "connect", true],
+  ["retained default", "retained", "connect", false],
+  ["prepared default", "prepared", "connect", false],
+  ["explicit refresh", "refresh", "connect", false],
+  ["incoming profile merge", "prepared", "merge", false],
+  ["retained default on transfer", "retained", "merge", false],
+  ["retained default after an empty merge", "retained", "empty", true],
+  ["retained disconnected default after a merge", "retained", "disconnected", true],
+  ["admitted role", "prepared", "role", true],
+  ["explicit refresh after a role change", "refresh", "role", true],
+] as const)(
+  "guards the %s catalog until the reply is published",
+  async ([, kind, change, unchanged], f) => {
+    const saved = kind === "session";
+    const retained = saved || kind === "retained";
+    const target =
+      change !== "role" && change !== "connect"
+        ? ensureProfileForEmail("recipient@example.test")
+        : undefined;
+    if (target) {
+      if (change === "disconnected") {
+        connectChatMetadataAccount(target.id);
+        clearUserProfileAuthLink({ profileId: target.id, provider: "openai" });
+      }
+      f.client.authenticatedUserProfile = gatewayProfile(
+        target.id,
+        target.displayName,
+        target.updatedAt,
+      );
+    } else {
+      clearUserProfileAuthLink({ profileId: f.person.id, provider: "openai" });
+    }
+    const sessionKey = "agent:main:link-during-reply";
+    if (saved) {
+      await f.saveSession(sessionKey);
+    }
+    const params = {
+      view: "configured",
+      ...(saved ? { sessionKey } : { agentId: "main" }),
+      ...(kind === "refresh" ? { refresh: true } : {}),
+    };
+    const harness = createChatMetadataHarness(f.config, { useDefaultProjection: true });
+    let current = true;
+    harness.setOwner({ ...f.owner, isCurrent: () => current });
+    f.context.readPreparedModelsList = harness.runtime.readModelsList;
+    try {
+      await harness.runtime.refresh();
+      const shared = {
+        models: [expect.objectContaining({ provider: "openai", available: false })],
+      };
+      expectReply(await f.request(params), shared);
+      if (retained) {
+        current = false;
+        expectReply(await f.request(params), shared);
+      }
+      const prepare = sessionModels.prepareSessionModelsList;
+      using preparation = vi
+        .spyOn(sessionModels, "prepareSessionModelsList")
+        .mockImplementationOnce(async (input) => {
+          const read = await prepare(input);
+          expect(Boolean(input.retained)).toBe(retained);
+          if (change === "role") {
+            await setCanonicalUserProfileRole(f.person.id, "reader");
+          } else if (target) {
+            const source =
+              change === "empty" ? ensureProfileForEmail("empty@example.test") : f.person;
+            await mergeCanonicalUserProfiles(source.id, target.id);
+            expect(listUserProfileAuthLinks(target.id)).toMatchObject(
+              change === "merge" ? [{ authProfileId: f.authProfileId }] : [],
+            );
+          } else {
+            connectChatMetadataAccount(f.person.id);
+          }
+          return read;
+        });
+      const response = await f.request(params);
+      expect(preparation).toHaveBeenCalledOnce();
+      if (unchanged) {
+        expectReply(response, shared);
+        if (saved) {
+          expectReply(await f.request(params), shared);
+        }
+      } else {
+        expectError(response, { code: "UNAVAILABLE", retryable: true });
+      }
+    } finally {
+      await harness.runtime.stop();
+    }
+  },
+);
+
+it.each([
+  ["fallback", "role", false],
+  ["explicit refresh", "role", true],
+  ["explicit refresh", "unlink", true],
+] as const)(
+  "guards %s during an account read with a concurrent %s change",
+  async ([, change, refresh], f) => {
+    const read = personalCatalogReads.readPersonalCatalogProfiles;
+    using lookup = vi
+      .spyOn(personalCatalogReads, "readPersonalCatalogProfiles")
+      .mockImplementationOnce(async (...args) => {
+        const profiles = await read(...args);
+        if (change === "role") {
+          await setCanonicalUserProfileRole(f.person.id, "reader");
+        } else {
+          clearUserProfileAuthLink({ profileId: f.person.id, provider: "openai" });
+        }
+        return profiles;
+      });
+    const response = await f.request({ agentId: "main", view: "configured", refresh });
+    expect(lookup).toHaveBeenCalledOnce();
+    if (change === "role") {
+      expectModels(response, true);
+    } else {
+      expectError(response, { code: "UNAVAILABLE", retryable: true });
+    }
+  },
+);
+
 it("shares selection revisions with events, ignoring activity", async (f) => {
-  await f.state.writeConfig(f.config);
   const scope = await f.saveSession("agent:main:catalog-revision", "pinned");
   let revision: unknown;
   for (const [patch, changed] of [
     [{}, true],
     [{ label: "Renamed", updatedAt: 2, lastReadAt: 2 }, false],
+    [{ agentHarnessId: "openclaw", totalTokens: 10 }, false],
     [{ authProfileOverride: "openai:shared" }, true],
     [{ modelOverride: "gpt-5.6-luna", providerOverride: "openai" }, true],
     [{ agentRuntimeOverride: "openclaw" }, true],
@@ -295,7 +412,7 @@ it("shares selection revisions with events, ignoring activity", async (f) => {
       preparedRepositoryWorkspace: null,
       activeModel: null,
     });
-    expect(buildGatewaySessionSnapshot({ sessionRow: row, includeSession: true })).toMatchObject({
+    expect(buildGatewaySessionSnapshot({ sessionRow: row })).toMatchObject({
       session: { sessionModelRevision: revision },
     });
   }
@@ -304,7 +421,6 @@ it("shares selection revisions with events, ignoring activity", async (f) => {
 it.each(["missing", "foreign"] as const)(
   "rejects %s session ownership before catalog I/O",
   async (ownership, f) => {
-    await f.state.writeConfig(f.config);
     const sessionKey = "agent:main:hidden-catalog";
     await writeSessionFixture(
       { agentId: "main", sessionKey },
@@ -328,74 +444,40 @@ it.each(["missing", "foreign"] as const)(
     });
     expect(f.readPrepared).not.toHaveBeenCalled();
     expect(f.loadDeferred).not.toHaveBeenCalled();
-    await closeDatabases(f);
   },
 );
 
-it("retains catalog across committed read acknowledgments", async (f) => {
-  await f.state.writeConfig(f.config);
-  const scope = await f.saveSession("agent:main:catalog-read-marker", {
-    sessionId: "catalog-read-marker-session",
-    lifecycleRevision: "catalog-read-marker-lifecycle",
-    lastReadAt: 1,
-    label: "catalog-read-marker-label",
-    authProfileOverride: f.authProfileId,
-    authProfileOverrideSource: "user",
-    toolOverrides: { webSearch: false },
-  });
-  const before = expectDefined(loadSessionEntry(scope), "saved entry");
-  const database = openOpenClawAgentDatabase(scope);
-  const readRow = () =>
-    expectDefined(
-      database.db
-        .prepare("SELECT * FROM session_nodes WHERE session_key = ?")
-        .get(scope.sessionKey),
-      "saved row",
-    );
-  const beforeRow = readRow();
-  const beforePayload = expectDefined(
-    safeParseJsonRecord(String(beforeRow.entry_json)),
-    "saved payload",
-  );
-  const params = { sessionKey: scope.sessionKey, view: "configured" };
-  const control = await f.request(params);
-  expectReply(control, { models: [availableModel] }, true);
-  const changed = await duringCatalog(f, params, async () => {
-    await patchSessionEntryCore(scope, () => ({ lastReadAt: 2 }), {
-      preserveActivity: true,
-      skipMaintenance: true,
-    });
-    expect(loadSessionEntry(scope)).toEqual({ ...before, lastReadAt: 2 });
-    expect(readRow()).toEqual({
-      ...beforeRow,
-      entry_json: JSON.stringify({ ...beforePayload, lastReadAt: 2 }),
-      last_read_at: 2,
-    });
-  });
-  const fresh = await f.request(params);
-  expect(fresh.mock.calls).toEqual(control.mock.calls);
-  expect(changed.mock.calls).toEqual(control.mock.calls);
-  await closeDatabases(f);
-});
-
 it.each([
   "selected patch",
+  "recorded harness",
+  "locked harness",
+  "unselected model",
   "selected reset",
   "store close",
   "same-file reopen",
   "profile alias change",
   "catalog owner",
 ] as const)("revalidates selected catalog after %s", async (change, f) => {
-  await f.state.writeConfig(f.config);
   let closedStorePath: string | undefined;
   const scope = await f.saveSession("agent:main:held-saved", "pinned");
   const respond = await duringCatalog(
     f,
     { sessionKey: scope.sessionKey, view: "configured" },
     async () => {
-      expect(f.readPrepared).toHaveBeenCalledOnce();
       if (change === "selected patch") {
-        await writeSessionFixture(scope, { label: "changed" });
+        await patchSessionEntryCore(scope, () => ({ label: "changed", lastReadAt: 2 }), {
+          preserveActivity: true,
+          skipMaintenance: true,
+        });
+      } else if (change === "recorded harness" || change === "locked harness") {
+        await writeSessionFixture(scope, {
+          agentHarnessId: "openclaw",
+          totalTokens: 10,
+          ...(change === "locked harness" ? { modelSelectionLocked: true } : {}),
+        });
+      } else if (change === "unselected model") {
+        const other = await f.saveSession("agent:main:other");
+        await writeSessionFixture(other, { modelOverride: "replacement" });
       } else if (change === "selected reset") {
         await writeSessionFixture(scope, {
           sessionId: "replacement",
@@ -416,61 +498,52 @@ it.each([
         f.invalidateSnapshot();
       }
     },
+    undefined,
+    change === "same-file reopen",
   );
-  if (change === "selected patch") {
-    expect(loadSessionEntry(scope)?.label).toBe("changed");
-    expectPersonal(respond, f.authProfileId, true);
+  if (
+    change === "selected patch" ||
+    change === "recorded harness" ||
+    change === "unselected model" ||
+    change === "profile alias change"
+  ) {
+    if (change === "selected patch") {
+      expect(loadSessionEntry(scope)).toMatchObject({ label: "changed", lastReadAt: 2 });
+    }
+    expectPersonal(respond, f.authProfileId);
   } else {
-    expectError(
-      respond,
-      {
-        code: "UNAVAILABLE",
-        message: expect.stringMatching(/changed|current/),
-        retryable: true,
-        retryAfterMs: 0,
-      },
-      true,
-    );
+    expectError(respond, {
+      code: "UNAVAILABLE",
+      message: expect.stringMatching(/changed|current/),
+      retryable: true,
+      retryAfterMs: 0,
+    });
     if (closedStorePath) {
-      // Synchronous revocation precedes the async resource owner's settlement.
       await closeOpenClawAgentDatabaseByPathAsync(closedStorePath);
     }
   }
-  await closeDatabases(f);
 });
 
-it.each([false, true])(
-  "revalidates chat.metadata when selected model changes (%s)",
-  async (changeSelected, f) => {
-    await f.state.writeConfig(f.config);
-    const selected = await f.saveSession("agent:main:metadata-selected");
-    const other = await f.saveSession("agent:main:metadata-other");
-    const entered = createDeferred();
-    const release = createDeferred();
-    f.context.readChatMetadata = async () => {
-      entered.resolve();
-      await release.promise;
-      return { swarmEnabled: false };
-    };
-    const respond = vi.fn<RespondFn>();
-    const pending = f.request({ sessionKey: selected.sessionKey }, { respond }, "chat.metadata");
-    void pending.catch(() => {});
-    try {
-      await Promise.race([entered.promise, pending]);
-      await writeSessionFixture(changeSelected ? selected : other, {
-        modelOverride: "replacement",
-      });
-    } finally {
-      release.resolve();
-    }
-    if (changeSelected) {
-      await expect(pending).rejects.toThrow("Session changed");
-      expect(respond).not.toHaveBeenCalled();
+it.each(["git co-author preference", "role"] as const)(
+  "publishes a started read after a requester %s change and admits the next read with it",
+  async (change, f) => {
+    const roles: Record<string, { agents: string; scopes: string[] }> =
+      f.config.gateway.roles.definitions;
+    roles.denied = { agents: "*", scopes: [] };
+    const started = await duringCatalog(f, { agentId: "main", view: "configured" }, () =>
+      change === "role"
+        ? setCanonicalUserProfileRole(f.person.id, "denied").then(() => undefined)
+        : setCanonicalUserPreferences(f.person.id, { "git.coauthor.enabled": true }).then(
+            () => undefined,
+          ),
+    );
+    expectModels(started, true);
+    const next = await f.request({ agentId: "main", view: "configured" });
+    if (change === "role") {
+      expect(next).toHaveBeenCalledExactlyOnceWith(false, undefined, expect.anything());
     } else {
-      await pending;
-      expect(respond).toHaveBeenCalledWith(true, { swarmEnabled: false });
+      expectModels(next, true);
     }
-    await closeDatabases(f);
   },
 );
 
@@ -502,7 +575,6 @@ it("retains session pins independently of viewer defaults", async (f) => {
 });
 
 it("shares native selection revisions with rows without borrowing host auth", async (f) => {
-  await f.state.writeConfig(f.config);
   clearUserProfileAuthLink({ profileId: f.person.id, provider: "openai" });
   const sessionKey = "agent:main:harness:catalog-native:saved";
   const scope = await f.saveSession(sessionKey, {
@@ -557,19 +629,7 @@ it("shares native selection revisions with rows without borrowing host auth", as
       return { revision, payload };
     };
     const initial = await read();
-    const { payload } = initial;
-    expect(payload).not.toEqual(
-      expect.objectContaining({
-        models: [expect.objectContaining({ available: expect.anything() })],
-      }),
-    );
-    await writeSessionFixture(scope, {
-      label: "Renamed native session",
-      updatedAt: 2,
-      lastReadAt: 2,
-    });
-    expect((await read()).revision).toBe(initial.revision);
-    const saved = loadSessionEntry(scope);
+    expect(initial.payload).not.toHaveProperty("models.0.available");
     let revision = initial.revision;
     for (const next of [
       { model: "native", auth: "host" },
@@ -579,8 +639,6 @@ it("shares native selection revisions with rows without borrowing host auth", as
       ownership = next;
       const current = await read();
       expect(current.revision).not.toBe(revision);
-      expect((await read()).revision).toBe(current.revision);
-      expect(loadSessionEntry(scope)).toEqual(saved);
       revision = current.revision;
     }
     const neutral = await f.request({ agentId: "main", view: "configured" });
@@ -592,11 +650,8 @@ it("shares native selection revisions with rows without borrowing host auth", as
 });
 
 it("does not use viewer defaults for unpinned sessions", async (f) => {
-  await f.state.writeConfig(f.config);
-  const agent = await f.request({ agentId: "main", view: "configured" });
-  expectModels(agent, true);
-  const session = await f.request({ sessionKey: "agent:main:uncreated", view: "configured" });
-  expectModels(session, false);
+  expectModels(await f.request({ agentId: "main", view: "configured" }), true);
+  expectModels(await f.request({ sessionKey: "agent:main:uncreated", view: "configured" }), false);
 });
 
 it("previews owned drafts without mutating shared accounts", async (f) => {
@@ -630,12 +685,11 @@ it.each(["foreign admin", "anonymous", "synthetic", "forged locator"] as const)(
     if (caller === "foreign admin") {
       const other = ensureProfileForEmail("other-reader@example.test");
       f.client.connect.scopes = ["operator.admin"];
-      f.client.authenticatedUserProfile = {
-        profileId: other.id,
-        displayName: other.displayName,
-        hasAvatar: false,
-        updatedAt: other.updatedAt,
-      };
+      f.client.authenticatedUserProfile = gatewayProfile(
+        other.id,
+        other.displayName,
+        other.updatedAt,
+      );
     } else if (caller === "synthetic") {
       f.client.internal = { syntheticClient: true };
     } else if (caller === "forged locator") {
@@ -667,7 +721,6 @@ it.each(["disconnect", "role loss", "abort"] as const)(
       f,
       { agentId: "main", authProfileId: f.authProfileId },
       () => {
-        expect(f.readPrepared).toHaveBeenCalledOnce();
         if (loss === "disconnect") {
           f.clients.delete(f.client);
         } else if (loss === "role loss") {

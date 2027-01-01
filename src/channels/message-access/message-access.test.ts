@@ -41,7 +41,7 @@ function makeAdapter(foldCase = false): InternalChannelIngressAdapter {
 const adapter = makeAdapter();
 const lowerCaseAdapter = makeAdapter(true);
 
-function resolveState(overrides: Partial<ChannelIngressStateInput> = {}) {
+function resolveState(overrides: Partial<ChannelIngressStateInput>) {
   return resolveChannelIngressState({
     channelId: "test",
     accountId: "default",
@@ -68,6 +68,31 @@ const policy: ChannelIngressPolicyInput = {
   dmPolicy: "pairing",
   groupPolicy: "allowlist",
 };
+
+it.each(["inbound", "origin-subject"] as const)(
+  "preserves static authentication for legacy %s adapters without matched pairs",
+  async (authMode) => {
+    const state = await resolveState({
+      adapter: lowerCaseAdapter,
+      subject: subject("SENDER"),
+      allowlists: { dm: ["sender"] },
+      event: {
+        kind: "message",
+        authMode,
+        mayPair: false,
+        originSubject: subject("sender"),
+      },
+    });
+    const allowlistPolicy = { ...policy, dmPolicy: "allowlist" as const };
+    expect(decideChannelIngress(state, allowlistPolicy).admission).toBe("dispatch");
+    expect(
+      decideChannelIngress(state, {
+        ...allowlistPolicy,
+        minIdentifierAuthentication: "verified",
+      }).admission,
+    ).toBe("drop");
+  },
+);
 
 it.each([
   {

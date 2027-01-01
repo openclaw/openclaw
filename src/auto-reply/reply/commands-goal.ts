@@ -14,6 +14,8 @@ import { commandReply as goalReply, defineAuthorizedTextCommand } from "./comman
 import { markCommandSessionMetadataChanged } from "./command-session-metadata.js";
 import { matchSlashCommandToken, splitCommandAction } from "./commands-slash-parse.js";
 import type { CommandHandler, HandleCommandsParams } from "./commands-types.js";
+import { recordGoalStarter } from "./goal-continuation.js";
+import { readReplySourceInput } from "./reply-source-binding.js";
 
 const GOAL_COMMAND_PREFIX = "/goal";
 const GOAL_CONTINUATION_PROMPT_PREFIX =
@@ -35,7 +37,6 @@ const GOAL_ACTIONS = new Set([
   "status",
 ]);
 
-/** Parses /goal action text, defaulting unknown actions to goal creation. */
 export function parseGoalCommand(raw: string): { action: string; text: string } | null {
   const argText = matchSlashCommandToken(raw, GOAL_COMMAND_PREFIX);
   if (argText === null) {
@@ -88,7 +89,6 @@ function formatGoalResumeContinuationPrompt(note: string): string {
     : `Continue pursuing the current goal. Note: ${trimmed}`;
 }
 
-/** Returns true for internally generated goal continuation prompts. */
 export function isFormattedGoalContinuationPrompt(message: string): boolean {
   const trimmed = message.trim();
   return (
@@ -99,13 +99,6 @@ export function isFormattedGoalContinuationPrompt(message: string): boolean {
 
 type ParsedGoalCommand = NonNullable<ReturnType<typeof parseGoalCommand>>;
 
-type SessionGoalCommandResult = {
-  text: string;
-  continuationPrompt?: string;
-  changed: boolean;
-};
-
-/** Execute goal storage policy once for auto-reply, Gateway, and embedded callers. */
 export async function executeSessionGoalCommand(params: {
   parsed: ParsedGoalCommand;
   sessionKey: string;
@@ -113,7 +106,12 @@ export async function executeSessionGoalCommand(params: {
   fallbackEntry?: SessionEntry;
   agentId?: string;
   readOnlyStatus?: boolean;
-}): Promise<SessionGoalCommandResult> {
+}): Promise<{
+  text: string;
+  continuationPrompt?: string;
+  startedGoalId?: string;
+  changed: boolean;
+}> {
   const common = {
     sessionKey: params.sessionKey,
     storePath: params.storePath,
@@ -145,7 +143,12 @@ export async function executeSessionGoalCommand(params: {
         : await createSessionGoal({ ...common, objective, fallbackEntry: params.fallbackEntry });
       return {
         text: `Goal ${editing ? "updated" : "started"}: ${goal.objective}`,
-        ...(editing ? {} : { continuationPrompt: formatGoalContinuationPrompt(goal.objective) }),
+        ...(editing
+          ? {}
+          : {
+              continuationPrompt: formatGoalContinuationPrompt(goal.objective),
+              startedGoalId: goal.id,
+            }),
         changed: true,
       };
     }
@@ -188,10 +191,10 @@ export async function executeSessionGoalCommand(params: {
   }
 }
 
-/** Command handler for /goal lifecycle commands. */
 export const handleGoalCommand: CommandHandler = defineAuthorizedTextCommand(
   { label: "/goal", match: parseGoalCommand },
   async (params, parsed) => {
+    let changed = false;
     try {
       const result = await executeSessionGoalCommand({
         parsed,
@@ -201,11 +204,17 @@ export const handleGoalCommand: CommandHandler = defineAuthorizedTextCommand(
         agentId: params.agentId,
         readOnlyStatus: true,
       });
+      changed = result.changed;
       if (result.changed || parsed.action === "status" || parsed.action === "clear") {
         await refreshGoalSessionEntry(params);
       }
       if (result.changed) {
         markCommandSessionMetadataChanged(params);
+      }
+      if (result.startedGoalId) {
+        const starter = readReplySourceInput(params.opts)?.sourceAdapter
+          ?.initiatingPersonalOperator;
+        recordGoalStarter({ sessionKey: params.sessionKey, goalId: result.startedGoalId }, starter);
       }
       if (result.continuationPrompt) {
         applyCommandTextToParams(params, result.continuationPrompt);
@@ -214,7 +223,11 @@ export const handleGoalCommand: CommandHandler = defineAuthorizedTextCommand(
       return goalReply(result.text);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      return goalReply(`Goal error: ${message}`);
+      return goalReply(
+        changed
+          ? `Goal change saved, but the next step failed: ${message}\nCheck /goal status before repeating the change.`
+          : `Goal error: ${message}`,
+      );
     }
   },
 );

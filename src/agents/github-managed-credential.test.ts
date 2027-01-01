@@ -61,7 +61,6 @@ describe("managed credential isolation", () => {
   const statusFor = (config: OpenClawConfig, selectedScope: "system" | "agent") =>
     resolveGitHubToolIdentityStatus({ config, agentId: "main", selectedScope, env });
   beforeEach(() => {
-    // Cases reuse token literals with different verification responses.
     clearGitHubCredentialVerificationCache();
     root = dirs.make("github-managed-");
     env = { OPENCLAW_STATE_DIR: root };
@@ -75,6 +74,34 @@ describe("managed credential isolation", () => {
     clearRuntimeConfigSnapshot();
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
+  });
+
+  it("verifies personal display identity without preparing a child environment", async () => {
+    await install(profile("personal", ""), "synthetic-personal-display");
+    clearGitHubCredentialVerificationCache();
+    const params = {
+      profileId,
+      accountId: account.id,
+      assertCurrent: () => {},
+      forDisplay: true as const,
+    };
+    expect(await preparePersonalGitHubPublicationIdentity(params)).not.toHaveProperty("env");
+    const ambient = process.env;
+    let enumerations = 0;
+    process.env = new Proxy(ambient, {
+      ownKeys(target) {
+        enumerations++;
+        return Reflect.ownKeys(target);
+      },
+    });
+    try {
+      const identity = await preparePersonalGitHubPublicationIdentity(params);
+      expect(identity.account).toMatchObject({ accountId: account.id, login: account.login });
+      expect(enumerations).toBe(0);
+      expect(identity).not.toHaveProperty("env");
+    } finally {
+      process.env = ambient;
+    }
   });
 
   it("keeps OAuth installation, rotation and personal publication at their public issuer", async () => {

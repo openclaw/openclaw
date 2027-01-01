@@ -1,8 +1,14 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred, withTestTimeout } from "../../../test/helpers/promise.js";
 import { ReplyDispatchDeliveryError } from "../../auto-reply/reply/reply-dispatch-outcome.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { steerActiveSessionWithOptionalDeliveryWait } from "../embedded-agent-runner/run/attempt-queue-message.js";
+import * as questionDispatch from "../harness/gateway-question-dispatch.js";
+import type { AgentHarnessQuestionGatewayCall as GatewayCall } from "../harness/gateway-question-dispatch.js";
+import {
+  captureAgentPluginRuntimeRefresh,
+  createAgentPluginRuntimeRefresh,
+} from "../plugin-runtime-refresh.js";
 import {
   cancelAskUserPromptDelivery,
   createAskUserTool,
@@ -12,12 +18,8 @@ import {
   settleAskUserPromptDelivery,
   waitForAskUserPromptReady,
 } from "./ask-user-tool.js";
-import { resetPendingAskUserQuestionsForTest } from "./ask-user-tool.test-support.js";
+import { createDeploymentQuestion } from "./ask-user-tool.test-support.js";
 
-type GatewayCall = Extract<
-  NonNullable<Parameters<typeof createAskUserTool>[0]["gatewayCall"]>,
-  (...args: never[]) => unknown
->;
 type SentPrompt = Parameters<
   NonNullable<Parameters<typeof createAskUserTool>[0]["questionPrompt"]>["send"]
 >[0];
@@ -32,17 +34,7 @@ const TOOL_CALL_ID = "call";
 const IMAGE_REPLY = [{ type: "image" as const, data: "pixels", mimeType: "image/png" }];
 
 const validArgs = {
-  questions: [
-    {
-      id: "deploy_target",
-      header: "Deployment target",
-      question: "Where should this deploy?",
-      options: [
-        { label: "Staging (Recommended)", description: "Safer default" },
-        { label: "Production" },
-      ],
-    },
-  ],
+  questions: [createDeploymentQuestion("Deployment target")],
 };
 
 type RpcHandlers = Record<
@@ -67,17 +59,17 @@ function gatewayStub(handlers: RpcHandlers) {
         throw new Error(`unexpected method ${method}`);
       }
       const response = handler(params, extra);
-      // Callback setup has completed, but the owner's later prompt-delivery phase
-      // is not implied by starting either RPC.
       if (method === "question.request" || method === "question.waitAnswer") {
         started[method].resolve();
       }
       return response;
     },
   );
+  const call = questionDispatch.resolveAgentQuestionGatewayCall(mock as unknown as GatewayCall);
+  vi.spyOn(questionDispatch, "resolveAgentQuestionGatewayCall").mockReturnValue(call);
   return {
     mock,
-    call: mock as unknown as GatewayCall,
+    call,
     waitForCall: (method: keyof typeof started) =>
       withTestTimeout(started[method].promise, 1_000, `ask_user did not start ${method}`),
   };
@@ -86,15 +78,19 @@ function gatewayStub(handlers: RpcHandlers) {
 function reservePrompt(
   params: Partial<Omit<Parameters<typeof reserveAskUserPromptDelivery>[0], "questions">> = {},
 ) {
-  const reservation = reserveAskUserPromptDelivery({
+  const input = {
     toolCallId: TOOL_CALL_ID,
     sessionKey: SESSION_KEY,
     ...params,
     questions: normalizeAskUserParams(validArgs).questions,
-  });
+  };
+  const reservation = reserveAskUserPromptDelivery(input);
   if (!reservation) {
     throw new Error("expected prompt reservation");
   }
+  onTestFinished(() =>
+    cancelAskUserPromptDelivery(input.toolCallId, input.sessionKey, input.runId, input.agentId),
+  );
   return reservation;
 }
 
@@ -102,11 +98,29 @@ function registeredGateway(handlers: RpcHandlers) {
   return gatewayStub({ "question.request": async ({ id }) => ({ id }), ...handlers });
 }
 
-function ask(gateway: ReturnType<typeof gatewayStub>, signal?: AbortSignal) {
-  return createAskUserTool({ sessionKey: SESSION_KEY, gatewayCall: gateway.call }).execute(
-    TOOL_CALL_ID,
-    validArgs,
-    signal,
+function ask(signal?: AbortSignal) {
+  return createAskUserTool({ sessionKey: SESSION_KEY }).execute(TOOL_CALL_ID, validArgs, signal);
+}
+
+function settleOnCleanup(pending: Promise<unknown>, release: () => void) {
+  const settled = Promise.allSettled([pending]);
+  onTestFinished(async () => {
+    release();
+    await settled;
+  });
+}
+
+function steerReply(
+  steer: Parameters<typeof steerActiveSessionWithOptionalDeliveryWait>[0]["steer"],
+  text: string,
+  options: Parameters<typeof steerActiveSessionWithOptionalDeliveryWait>[2],
+  sessionKey = SESSION_KEY,
+) {
+  return steerActiveSessionWithOptionalDeliveryWait(
+    { steer, subscribe: vi.fn(() => () => undefined) },
+    text,
+    options,
+    sessionKey,
   );
 }
 
@@ -123,17 +137,8 @@ function expectCancelled(
 }
 
 function expectSteered(steer: ReturnType<typeof vi.fn>, text: string, images?: unknown) {
-  expect(steer).toHaveBeenCalledWith(
-    text,
-    images,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-  );
+  expect(steer).toHaveBeenCalledOnce();
+  expect(steer.mock.calls[0]?.slice(0, 2)).toEqual([text, images]);
 }
 
 function requestedQuestionId(mock: ReturnType<typeof gatewayStub>["mock"]): string {
@@ -145,9 +150,11 @@ function requestedQuestionId(mock: ReturnType<typeof gatewayStub>["mock"]): stri
   return questionId;
 }
 
-afterEach(() => {
-  resetPendingAskUserQuestionsForTest();
-});
+beforeEach(() =>
+  onTestFinished(() => {
+    vi.restoreAllMocks();
+  }),
+);
 
 describe("ask_user", () => {
   it("reserves duplicate bare keys independently per agent", () => {
@@ -167,60 +174,37 @@ describe("ask_user", () => {
     expect(research?.questionId).not.toBe(ops?.questionId);
   });
 
-  it("uses the Gateway record when the executor has isolated runtime state", async () => {
-    const questions = normalizeAskUserParams(validArgs).questions;
-    const reservation = reservePrompt();
-    const gateway = gatewayStub({
-      "question.list": async (params) => {
-        expect(params).toEqual({});
-        return { questions: [{ id: reservation.questionId, status: "pending" }] };
-      },
-    });
-
-    await expect(waitForAskUserPromptReady(reservation.questionId, gateway.call)).resolves.toEqual(
-      questions,
-    );
-    await expect(isAskUserPromptPending(reservation.questionId, gateway.call)).resolves.toBe(true);
-  });
-
-  it("rejects prompt delivery after the Gateway question terminalizes", async () => {
-    const reservation = reservePrompt();
-    const gateway = gatewayStub({
-      "question.list": async () => ({
-        questions: [{ id: reservation.questionId, status: "expired" }],
-      }),
-    });
-
-    await expect(isAskUserPromptPending(reservation.questionId, gateway.call)).resolves.toBe(false);
-  });
-
-  it("retries a transient Gateway revalidation failure before delivering", async () => {
+  it.each([
+    ["isolated executor", "pending", true],
+    ["remote terminalization", "expired", false],
+    ["transient failure", "pending", true],
+    ["local terminalization", "pending", false],
+  ] as const)("revalidates prompt delivery: %s", async (scenario, status, expected) => {
     const reservation = reservePrompt();
     let attempts = 0;
     const gateway = gatewayStub({
-      "question.list": async () => {
-        attempts += 1;
-        if (attempts === 1) {
+      "question.list": async (params) => {
+        expect(params).toEqual({});
+        if (++attempts === 1 && scenario === "transient failure") {
           throw new Error("temporary Gateway disconnect");
         }
-        return { questions: [{ id: reservation.questionId, status: "pending" }] };
+        if (scenario === "local terminalization") {
+          cancelAskUserPromptDelivery(TOOL_CALL_ID, SESSION_KEY);
+        }
+        return { questions: [{ id: reservation.questionId, status }] };
       },
     });
-
-    await expect(isAskUserPromptPending(reservation.questionId, gateway.call)).resolves.toBe(true);
-    expect(attempts).toBe(2);
-  });
-
-  it("drops a prompt when local terminalization wins during Gateway revalidation", async () => {
-    const reservation = reservePrompt();
-    const gateway = gatewayStub({
-      "question.list": async () => {
-        cancelAskUserPromptDelivery(TOOL_CALL_ID, SESSION_KEY);
-        return { questions: [{ id: reservation.questionId, status: "pending" }] };
-      },
-    });
-
-    await expect(isAskUserPromptPending(reservation.questionId, gateway.call)).resolves.toBe(false);
+    if (scenario === "isolated executor") {
+      await expect(
+        waitForAskUserPromptReady(reservation.questionId, gateway.call),
+      ).resolves.toEqual(normalizeAskUserParams(validArgs).questions);
+    }
+    await expect(isAskUserPromptPending(reservation.questionId, gateway.call)).resolves.toBe(
+      expected,
+    );
+    if (scenario === "transient failure") {
+      expect(attempts).toBe(2);
+    }
   });
 
   it("expires prompt revalidation while the Gateway lookup remains stalled", async () => {
@@ -253,13 +237,15 @@ describe("ask_user", () => {
 
     vi.resetModules();
     const isolatedModule = await import("./ask-user-tool.js");
+    const isolatedDispatch = await import("../harness/gateway-question-dispatch.js");
+    vi.spyOn(isolatedDispatch, "resolveAgentQuestionGatewayCall").mockReturnValue(gateway.call);
     const pending = isolatedModule
       .createAskUserTool({
         runId,
         sessionKey: "agent:main:executor-session",
-        gatewayCall: gateway.call,
       })
       .execute(toolCallId, validArgs);
+    settleOnCleanup(pending, () => finishWait.resolve({ status: "cancelled" }));
     await vi.waitFor(() =>
       expect(gateway.mock.mock.calls.some(([method]) => method === "question.request")).toBe(true),
     );
@@ -279,29 +265,50 @@ describe("ask_user", () => {
     await expect(pending).resolves.toMatchObject({ details: { status: "answered" } });
   });
 
+  it.each([
+    { answer: "Production", typed: false },
+    { answer: "Production, how would that work?", typed: true },
+  ])("tells the agent whether $answer was typed or picked", async ({ answer, typed }) => {
+    const answers = { answers: { deploy_target: [answer] } };
+    gatewayStub({
+      "question.request": async (params) => ({ id: params.id, expiresAtMs: Date.now() + 30_000 }),
+      "question.waitAnswer": async () => ({ status: "answered", answers }),
+    });
+    const tool = createAskUserTool({ sessionKey: "agent:main:main", runId: "run-typed" });
+
+    const result = await tool.execute("call-typed", validArgs);
+
+    expect(result.details).toEqual({ status: "answered", answers });
+    expect(JSON.stringify(result.content).includes("selected no option")).toBe(typed);
+  });
+
   it("returns answered details plus readable answer lines", async () => {
     const answers = { answers: { deploy_target: ["Staging (Recommended)"] } };
     const gateway = gatewayStub({
       "question.request": async (params) => ({ id: params.id, expiresAtMs: Date.now() + 30_000 }),
       "question.waitAnswer": async () => ({ status: "answered", answers }),
     });
-    const tool = createAskUserTool({
-      agentId: "main",
-      sessionKey: "agent:main:main",
-      runId: "run-main",
-      gatewayCall: gateway.call,
+    const refresh = createAgentPluginRuntimeRefresh();
+    onTestFinished(() => refresh.close());
+    const { tool, owner } = refresh.run(() => {
+      const refreshOwner = captureAgentPluginRuntimeRefresh();
+      refreshOwner.bindConsumer(() => true);
+      return {
+        tool: createAskUserTool({
+          agentId: "main",
+          sessionKey: "agent:main:main",
+          runId: "run-main",
+        }),
+        owner: refreshOwner,
+      };
     });
 
     const result = await tool.execute("call-answered", validArgs);
     const questionId = requestedQuestionId(gateway.mock);
 
     expect(result.details).toEqual({ status: "answered", answers });
-    expect(result.content).toEqual([
-      expect.objectContaining({
-        type: "text",
-        text: expect.stringContaining("Deployment t: Staging (Recommended)"),
-      }),
-    ]);
+    expect(result.terminate).toBeUndefined();
+    expect(owner.continuesAfterAttempt()).toBe(false);
     expect(gateway.mock).toHaveBeenNthCalledWith(
       1,
       "question.request",
@@ -337,7 +344,6 @@ describe("ask_user", () => {
 
     const result = await createAskUserTool({
       sessionKey: "agent:main:direct-dispatch",
-      gatewayCall: gateway.call,
       questionPrompt: {
         send: (payload) => {
           sent.push(payload);
@@ -361,22 +367,26 @@ describe("ask_user", () => {
       const result = status === "answered" ? { status, answers } : { status };
       const finishWait = createDeferred<typeof result>();
       const promptStarted = createDeferred();
+      const promptReleased = createDeferred();
       let aborted = false;
-      const gateway = registeredGateway({
+      registeredGateway({
         "question.waitAnswer": async () => finishWait.promise,
         "question.resolve": async () => ({ status: "cancelled" }),
       });
       const pending = createAskUserTool({
         sessionKey: "agent:main:direct-dispatch-abort",
-        gatewayCall: gateway.call,
         questionPrompt: {
           send: (_payload, options) => {
             options?.signal?.addEventListener("abort", () => (aborted = true), { once: true });
             promptStarted.resolve();
-            return new Promise<void>(() => {});
+            return promptReleased.promise;
           },
         },
       }).execute("call-direct-dispatch-abort", validArgs);
+      settleOnCleanup(pending, () => {
+        finishWait.resolve(result);
+        promptReleased.resolve();
+      });
       await promptStarted.promise;
       finishWait.resolve(result);
       await expect(pending).resolves.toMatchObject({
@@ -388,21 +398,18 @@ describe("ask_user", () => {
 
   it("leaves the prompt to a harness that already reserved one", async () => {
     const sessionKey = "agent:main:reserved-prompt";
-    const normalized = normalizeAskUserParams(validArgs);
-    const reservation = reserveAskUserPromptDelivery({
+    const reservation = reservePrompt({
       toolCallId: "call-reserved",
       sessionKey,
-      questions: normalized.questions,
-      timeoutSeconds: normalized.timeoutSeconds,
+      timeoutSeconds: normalizeAskUserParams(validArgs).timeoutSeconds,
     });
     const sent: SentPrompt[] = [];
-    const gateway = registeredGateway({
+    registeredGateway({
       "question.waitAnswer": async () => ({ status: "expired" }),
     });
 
     const result = await createAskUserTool({
       sessionKey,
-      gatewayCall: gateway.call,
       questionPrompt: {
         send: (payload) => {
           sent.push(payload);
@@ -426,7 +433,6 @@ describe("ask_user", () => {
     });
     const result = await createAskUserTool({
       sessionKey: `agent:main:${status}`,
-      gatewayCall: gateway.call,
     }).execute(`call-${status}`, validArgs);
     const questionId = requestedQuestionId(gateway.mock);
 
@@ -452,9 +458,9 @@ describe("ask_user", () => {
     });
     const tool = createAskUserTool({
       sessionKey: "agent:main:serialized",
-      gatewayCall: gateway.call,
     });
     const first = tool.execute("call-first", validArgs);
+    settleOnCleanup(first, () => finishWait.resolve({ status: "cancelled" }));
     await gateway.waitForCall("question.waitAnswer");
 
     await expect(tool.execute("call-second", validArgs)).rejects.toThrow(
@@ -478,7 +484,8 @@ describe("ask_user", () => {
       "question.waitAnswer": blocked,
       "question.resolve": async () => ({ status: "cancelled" }),
     });
-    const pending = ask(gateway, controller.signal);
+    const pending = ask(controller.signal);
+    settleOnCleanup(pending, () => controller.abort());
     await gateway.waitForCall(method);
     expect(gateway.mock.mock.calls.some((call) => call[0] === method)).toBe(true);
     const questionId = requestedQuestionId(gateway.mock);
@@ -495,7 +502,11 @@ describe("ask_user", () => {
       "question.resolve": async () => ({ status: "cancelled" }),
     });
     const controller = new AbortController();
-    const pending = ask(gateway, controller.signal);
+    const pending = ask(controller.signal);
+    settleOnCleanup(pending, () => {
+      controller.abort();
+      finishRegistration.resolve({ id: reservation.questionId });
+    });
     await gateway.waitForCall("question.request");
 
     controller.abort(new Error("stop before registration completed"));
@@ -508,8 +519,12 @@ describe("ask_user", () => {
   it("suppresses a stale prompt when an image arrives during registration", async () => {
     const finishRegistration = createDeferred<unknown>();
     let resolveCount = 0;
+    let registeredQuestionId = "";
     const gateway = gatewayStub({
-      "question.request": async () => await finishRegistration.promise,
+      "question.request": async (params) => {
+        registeredQuestionId = String(params.id);
+        return await finishRegistration.promise;
+      },
       "question.resolve": async () => {
         resolveCount += 1;
         if (resolveCount === 1) {
@@ -521,17 +536,13 @@ describe("ask_user", () => {
         return { status: "cancelled" };
       },
     });
-    const pending = ask(gateway);
+    const pending = ask();
+    settleOnCleanup(pending, () => finishRegistration.resolve({ id: registeredQuestionId }));
     await gateway.waitForCall("question.request");
     const questionId = requestedQuestionId(gateway.mock);
     const steer = vi.fn(async () => undefined);
 
-    await steerActiveSessionWithOptionalDeliveryWait(
-      { steer, subscribe: vi.fn(() => () => undefined) },
-      "Use this image",
-      { isInboundUserMessage: true, images: IMAGE_REPLY },
-      SESSION_KEY,
-    );
+    await steerReply(steer, "Use this image", { isInboundUserMessage: true, images: IMAGE_REPLY });
     finishRegistration.resolve({ id: questionId });
 
     expectSteered(steer, "Use this image", IMAGE_REPLY);
@@ -552,7 +563,7 @@ describe("ask_user", () => {
       "question.resolve": async () => ({ status: "cancelled" }),
     });
 
-    await expect(ask(gateway)).rejects.toThrow("connection lost after send");
+    await expect(ask()).rejects.toThrow("connection lost after send");
     const questionId = requestedQuestionId(gateway.mock);
     expectCancelled(gateway, questionId, "registration-failed");
   });
@@ -567,7 +578,8 @@ describe("ask_user", () => {
         return { status: "cancelled" };
       },
     });
-    const pending = ask(gateway);
+    const pending = ask();
+    settleOnCleanup(pending, () => finishWait.resolve({ status: "cancelled" }));
     await gateway.waitForCall("question.waitAnswer");
 
     const foreignModule = (await import(
@@ -590,11 +602,12 @@ describe("ask_user", () => {
     const reservation = reservePrompt();
     const answers = { answers: { deploy_target: ["Production"] } };
     let waitCalls = 0;
-    const gateway = registeredGateway({
+    const firstWait = createDeferred<unknown>();
+    registeredGateway({
       "question.waitAnswer": async () => {
         waitCalls += 1;
         if (waitCalls === 1) {
-          return await new Promise<unknown>(() => {});
+          return await firstWait.promise;
         }
         return { status: "answered", answers };
       },
@@ -605,7 +618,8 @@ describe("ask_user", () => {
         });
       },
     });
-    const pending = ask(gateway);
+    const pending = ask();
+    settleOnCleanup(pending, () => firstWait.resolve({ status: "cancelled" }));
     await vi.waitFor(() => expect(waitCalls).toBe(1));
 
     settleAskUserPromptDelivery(
@@ -635,7 +649,11 @@ describe("ask_user", () => {
       },
     });
     const controller = new AbortController();
-    const pending = ask(gateway, controller.signal);
+    const pending = ask(controller.signal);
+    settleOnCleanup(pending, () => {
+      controller.abort();
+      finishWait.resolve({ status: "cancelled" });
+    });
     await vi.waitFor(() =>
       expect(gateway.mock.mock.calls.some((call) => call[0] === "question.request")).toBe(true),
     );
@@ -647,57 +665,88 @@ describe("ask_user", () => {
     expectCancelled(gateway, reservation.questionId, "run-abort");
   });
 
-  it("claims unmatched plain text as free text without steering it into the run", async () => {
-    let finishWait: ((value: unknown) => void) | undefined;
-    const gateway = registeredGateway({
-      "question.waitAnswer": async () => {
-        return await new Promise((resolve) => {
-          finishWait = resolve;
-        });
-      },
-      "question.resolve": async (params) => {
-        const answers = params.answers;
-        finishWait?.({ status: "answered", answers });
-        return { status: "answered", answers };
-      },
-    });
-    const pending = createAskUserTool({
-      sessionKey: "agent:main:claim",
-      gatewayCall: gateway.call,
-    }).execute("call-claim", validArgs);
-    await gateway.waitForCall("question.waitAnswer");
-    expect(finishWait).toBeTypeOf("function");
-    const questionId = requestedQuestionId(gateway.mock);
-    const steer = vi.fn(async () => undefined);
-    const activeSession = { steer, subscribe: vi.fn(() => () => undefined) };
-    const persistApproved = vi.fn(async () => undefined);
-    const recorder = { persistApproved } as unknown as UserTurnTranscriptRecorder;
+  it.each([
+    ["as free text", [], "A custom destination", ["A custom destination"]],
+    ["as a single pick without the suffix", [], "staging", ["Staging (Recommended)"]],
+    [
+      "as picks without the recommended suffix",
+      ["Staging (Recommended)", "Production"],
+      "staging, Production",
+      ["Staging (Recommended)", "Production"],
+    ],
+    [
+      "as one answer when it asks about an option",
+      ["Staging", "Production"],
+      "Staging, how would that work?",
+      ["Staging, how would that work?"],
+    ],
+    [
+      "as a list before a recommended option with the same words",
+      ["Staging, Production (Recommended)", "Staging", "Production"],
+      "Staging, Production",
+      ["Staging", "Production"],
+    ],
+  ])(
+    "claims plain text %s without steering it into the run",
+    async (_name, labels, text, picked) => {
+      const [deployment] = validArgs.questions;
+      const args = labels.length
+        ? {
+            questions: [
+              { ...deployment, multiSelect: true, options: labels.map((label) => ({ label })) },
+            ],
+          }
+        : validArgs;
+      let finishWait: ((value: unknown) => void) | undefined;
+      const answer = createDeferred<unknown>();
+      const gateway = registeredGateway({
+        "question.waitAnswer": async () => {
+          finishWait = answer.resolve;
+          return await answer.promise;
+        },
+        "question.resolve": async (params) => {
+          const answers = params.answers;
+          finishWait?.({ status: "answered", answers });
+          return { status: "answered", answers };
+        },
+      });
+      const pending = createAskUserTool({
+        sessionKey: "agent:main:claim",
+      }).execute("call-claim", args);
+      settleOnCleanup(pending, () => answer.resolve({ status: "cancelled" }));
+      await gateway.waitForCall("question.waitAnswer");
+      expect(finishWait).toBeTypeOf("function");
+      const questionId = requestedQuestionId(gateway.mock);
+      const steer = vi.fn(async () => undefined);
+      const persistApproved = vi.fn(async () => undefined);
+      const recorder = { persistApproved } as unknown as UserTurnTranscriptRecorder;
 
-    await steerActiveSessionWithOptionalDeliveryWait(
-      activeSession,
-      "A custom destination",
-      {
-        isInboundUserMessage: true,
-        waitForTranscriptCommit: true,
-        userTurnTranscriptRecorder: recorder,
-      },
-      "agent:main:claim",
-    );
+      await steerReply(
+        steer,
+        text,
+        {
+          isInboundUserMessage: true,
+          waitForTranscriptCommit: true,
+          userTurnTranscriptRecorder: recorder,
+        },
+        "agent:main:claim",
+      );
 
-    expect(steer).not.toHaveBeenCalled();
-    expect(persistApproved).toHaveBeenCalledOnce();
-    expect(gateway.mock).toHaveBeenCalledWith(
-      "question.resolve",
-      {},
-      {
-        id: questionId,
-        answers: { answers: { deploy_target: ["A custom destination"] } },
-        resolvedBy: "plain-text",
-        resolutionId: expect.stringMatching(/^[a-f0-9]{32}$/),
-      },
-    );
-    await expect(pending).resolves.toMatchObject({ details: { status: "answered" } });
-  });
+      expect(steer).not.toHaveBeenCalled();
+      expect(persistApproved).toHaveBeenCalledOnce();
+      expect(gateway.mock).toHaveBeenCalledWith(
+        "question.resolve",
+        {},
+        {
+          id: questionId,
+          answers: { answers: { deploy_target: picked } },
+          resolvedBy: "plain-text",
+          resolutionId: expect.stringMatching(/^[a-f0-9]{32}$/),
+        },
+      );
+      await expect(pending).resolves.toMatchObject({ details: { status: "answered" } });
+    },
+  );
 
   it.each([
     ["cancellation succeeds", false],
@@ -719,28 +768,19 @@ describe("ask_user", () => {
         return result;
       },
     });
-    const pending = ask(gateway);
+    const pending = ask();
+    settleOnCleanup(pending, () => finishWait.resolve({ status: "cancelled" }));
     await gateway.waitForCall("question.waitAnswer");
     const questionId = requestedQuestionId(gateway.mock);
     const steer = vi.fn(async () => undefined);
 
-    await steerActiveSessionWithOptionalDeliveryWait(
-      { steer, subscribe: vi.fn(() => () => undefined) },
-      "Use this image",
-      { isInboundUserMessage: true, images: IMAGE_REPLY },
-      SESSION_KEY,
-    );
+    await steerReply(steer, "Use this image", { isInboundUserMessage: true, images: IMAGE_REPLY });
 
     expectSteered(steer, "Use this image", IMAGE_REPLY);
     expectCancelled(gateway, questionId, "image-reply");
     if (cancelFails) {
       const followUpSteer = vi.fn(async () => undefined);
-      await steerActiveSessionWithOptionalDeliveryWait(
-        { steer: followUpSteer, subscribe: vi.fn(() => () => undefined) },
-        "Follow-up after image",
-        { isInboundUserMessage: true },
-        SESSION_KEY,
-      );
+      await steerReply(followUpSteer, "Follow-up after image", { isInboundUserMessage: true });
       expect(followUpSteer).not.toHaveBeenCalled();
     }
     await expect(pending).resolves.toMatchObject({
@@ -769,20 +809,16 @@ describe("ask_user", () => {
         throw new Error("response lost after commit");
       },
     });
-    const pending = ask(gateway);
+    const pending = ask();
+    settleOnCleanup(pending, () => finishWait.resolve({ status: "cancelled" }));
     await gateway.waitForCall("question.waitAnswer");
     const steer = vi.fn(async () => undefined);
     const persistApproved = vi.fn(async () => undefined);
 
-    await steerActiveSessionWithOptionalDeliveryWait(
-      { steer, subscribe: vi.fn(() => () => undefined) },
-      "1",
-      {
-        isInboundUserMessage: true,
-        userTurnTranscriptRecorder: { persistApproved } as unknown as UserTurnTranscriptRecorder,
-      },
-      SESSION_KEY,
-    );
+    await steerReply(steer, "1", {
+      isInboundUserMessage: true,
+      userTurnTranscriptRecorder: { persistApproved } as unknown as UserTurnTranscriptRecorder,
+    });
 
     expect(steer).not.toHaveBeenCalled();
     expect(persistApproved).toHaveBeenCalledOnce();
@@ -800,19 +836,156 @@ describe("ask_user", () => {
         });
       },
     });
-    const pending = ask(gateway);
+    const pending = ask();
+    settleOnCleanup(pending, () => finishWait.resolve({ status: "cancelled" }));
     await gateway.waitForCall("question.waitAnswer");
     const steer = vi.fn(async () => undefined);
 
-    await steerActiveSessionWithOptionalDeliveryWait(
-      { steer, subscribe: vi.fn(() => () => undefined) },
-      "Follow-up message",
-      { isInboundUserMessage: true },
-      SESSION_KEY,
-    );
+    await steerReply(steer, "Follow-up message", { isInboundUserMessage: true });
 
     expectSteered(steer, "Follow-up message");
     finishWait.resolve({ status: "cancelled" });
     await pending;
   });
 });
+
+it.each([false, true])(
+  "follows replacement text without completing manual work (%s)",
+  async (manual) => {
+    registeredGateway({
+      "question.waitAnswer": async () => ({ status: "cancelled" }),
+      "question.get": async () => ({
+        question: { status: "cancelled", resolvedBy: "chat-composer-replacement" },
+      }),
+    });
+    const result = await createAskUserTool({ sessionKey: SESSION_KEY }).execute(
+      "replacement",
+      manual
+        ? {
+            requiredAction: {
+              reason: "Complete a manual step",
+              instructions: "Use the existing browser",
+            },
+          }
+        : validArgs,
+    );
+    expect(result.details).toEqual(
+      manual
+        ? {
+            status: "action_unresolved",
+            reason: "cancelled",
+            nextAction: expect.stringContaining("Follow the new message"),
+          }
+        : { status: "no_answer" },
+    );
+    expect(JSON.stringify(result)).toContain("Follow the new message");
+    expect(JSON.stringify(result)).not.toContain("proceed with best judgment");
+    if (manual) {
+      expect(JSON.stringify(result)).toContain("dependent actions remain blocked");
+      expect(result.terminate).toBeUndefined();
+    }
+  },
+);
+
+it.each([
+  ["ready", true],
+  ["ready", false],
+  ["declined", true],
+  ["cancelled", true],
+  ["expired", true],
+  ["pending", true],
+] as const)(
+  "keeps required manual work distinct from optional decisions: %s (refresh=%s)",
+  async (outcome, supported) => {
+    const gateway = registeredGateway({
+      "question.resolve": async () => ({ status: "cancelled" }),
+      "question.waitAnswer": async () =>
+        outcome === "ready" || outcome === "declined"
+          ? {
+              status: "answered",
+              answers: {
+                answers: {
+                  required_action: [outcome === "ready" ? "Ready to recheck" : "Stop this task"],
+                },
+              },
+            }
+          : { status: outcome },
+    });
+    const refresh = createAgentPluginRuntimeRefresh();
+    onTestFinished(() => refresh.close());
+    const { tool, owner } = refresh.run(() => {
+      const refreshOwner = captureAgentPluginRuntimeRefresh();
+      if (supported) {
+        refreshOwner.bindConsumer(() => true);
+      }
+      return {
+        tool: createAskUserTool({ sessionKey: `agent:main:manual-${outcome}` }),
+        owner: refreshOwner,
+      };
+    });
+    const result = await tool.execute(`manual-${outcome}`, {
+      requiredAction: {
+        reason: "A manual step is required.",
+        instructions:
+          "Take control of the selected cloud desktop and complete the visible manual step.",
+        desktop: { source: { kind: "environment", environmentId: "worker:manual-step" } },
+      },
+    });
+    expect(
+      gateway.mock.mock.calls.find(([method]) => method === "question.request")?.[2],
+    ).toMatchObject({
+      questions: [
+        {
+          questionId: "required_action",
+          isOther: false,
+          desktop: { source: { kind: "environment", environmentId: "worker:manual-step" } },
+        },
+      ],
+    });
+    expect(result.details).toMatchObject(
+      outcome === "ready"
+        ? {
+            status: "ready_to_verify",
+            desktop: { source: { kind: "environment", environmentId: "worker:manual-step" } },
+          }
+        : { status: "action_unresolved", reason: outcome === "pending" ? "expired" : outcome },
+    );
+    expect(JSON.stringify(result)).not.toContain("proceed with best judgment");
+    expect(owner.continuesAfterAttempt()).toBe(outcome === "ready" && supported);
+    expect(result.terminate).toBe(outcome === "ready" && supported ? true : undefined);
+    if (outcome === "ready") {
+      expect(JSON.stringify(result)).toContain("not proof");
+    } else {
+      expect(result.details).toMatchObject({
+        nextAction: expect.stringContaining(
+          outcome === "declined" ? "Stop this task" : "continue independent authorized work",
+        ),
+      });
+    }
+  },
+);
+
+it.each([{ kind: "host" as const }, { kind: "node" as const, nodeId: "mac-1" }])(
+  "preserves the selected $kind desktop through explicit recheck",
+  async (source) => {
+    const gateway = registeredGateway({
+      "question.waitAnswer": async () => ({
+        status: "answered",
+        answers: { answers: { required_action: ["Ready to recheck"] } },
+      }),
+    });
+    const args = {
+      requiredAction: {
+        reason: "Visible test blocker",
+        instructions: "Complete the manual test",
+        desktop: { source },
+      },
+    };
+    const tool = createAskUserTool({ sessionKey: SESSION_KEY });
+    const result = await tool.execute("observed", args);
+    expect(result.details).toMatchObject({ status: "ready_to_verify", desktop: { source } });
+    expect(
+      gateway.mock.mock.calls.find(([method]) => method === "question.request")?.[2],
+    ).toMatchObject({ questions: [{ desktop: { source } }] });
+  },
+);

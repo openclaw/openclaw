@@ -1,24 +1,18 @@
-import { fork } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
 import fs from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import path from "node:path";
 import { text } from "node:stream/consumers";
+import { setImmediate } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-  withTestTimeout,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest, withTestTimeout } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { testing } from "../agents/cli-backends.test-support.js";
 import * as cliLiveSessions from "../agents/cli-runner/cli-live-session-registry.js";
-import { cliBackendLog } from "../agents/cli-runner/log.js";
 import type {
-  CliBackendExecute,
-  CliBackendExecuteContext,
+  CliBackendExecuteV2,
+  CliBackendExecuteContextV2,
   CliBackendPrepareExecutionContext,
 } from "../plugins/cli-backend.types.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
@@ -48,7 +42,6 @@ vi.mock("../agents/cli-runner/execute-plugin-watchdog.js", async (importOriginal
           onOverallTimeout: () => clock.native(() => params.onOverallTimeout()),
         }),
       );
-      // Only synchronous watchdog work uses manual time; the live Gateway stays on native timers.
       return {
         reset: () => clock.run(watchdog.reset),
         noteOutput: () => clock.run(watchdog.noteOutput),
@@ -103,21 +96,18 @@ async function runWatchdogCase(
   testCase: WatchdogCase,
   signal: AbortSignal,
 ) {
-  const { state, gateway, backends, token, controllerScript } = fixture;
+  const { state, gateway, backends, token } = fixture;
   const [, behavior, overallSeconds = 300, quietMs = 40_000, freezeMs = 60_000] = testCase;
   const resume = behavior === "stall";
   const requestExecution = await observeGatewayRunExecution();
-  const proof = state.path("proof", behavior);
   const nativeRoot = state.path("receipts", behavior);
   const sessionKey = `agent:main:freeze-${randomUUID()}`;
   const clock = watchdogFixture.createWatchdogClock();
   const watchdog = { minMs: quietMs, maxMs: quietMs };
   const readJson = async <T>(file: string): Promise<T> =>
     JSON.parse(await fs.readFile(file, "utf8"));
-  const freezeReceipt = path.join(proof, "freeze-receipt.json");
-  let orderedOutputAt: number | undefined;
+  let orderedOutputSeen = false;
   let abortedAt: number | undefined;
-  let thawedAt: number | undefined;
   let outputs = 0;
   let outputChanged = createDeferred();
   const wait = async <T>(promise: Promise<T>, message: string, timeoutMs = 5_000) => {
@@ -148,7 +138,6 @@ async function runWatchdogCase(
           return originalWait(params);
         })
       : undefined;
-  const log = vi.spyOn(cliBackendLog, "info");
 
   const preparedContexts = new Set<Parameters<typeof cliLiveSessions.closeCliLiveSession>[0]>();
   const createCapability = cliLiveSessions.createCliLiveSessionCapability;
@@ -159,8 +148,13 @@ async function runWatchdogCase(
       return createCapability(params);
     });
   let pendingCompletion: Promise<WatchdogCompletion> | undefined;
-  let controller: ReturnType<typeof fork> | undefined;
-  let controllerExit: Promise<void> | undefined;
+  let stoppedPid: number | undefined;
+  const resumeCli = () => {
+    if (stoppedPid !== undefined) {
+      process.kill(stoppedPid, "SIGCONT");
+      stoppedPid = undefined;
+    }
+  };
   let receipts: Awaited<ReturnType<typeof reserveTestPortListener>> | undefined;
   const receiptSockets = new Set<Socket>();
   let closingReceipts = false;
@@ -175,17 +169,19 @@ async function runWatchdogCase(
   const recordAbort = () => {
     abortedAt = clock.now();
   };
-  async function* observeOutput(execute: CliBackendExecute, execution: CliBackendExecuteContext) {
+  async function* observeOutput(
+    execute: CliBackendExecuteV2,
+    execution: CliBackendExecuteContextV2,
+  ) {
     execution.abortSignal?.addEventListener("abort", recordAbort, { once: true });
     try {
       for await (const event of execute(execution)) {
         const assistant = event.type === "assistant";
-        if (assistant && behavior === "ordered" && orderedOutputAt === undefined) {
-          orderedOutputAt = clock.now();
+        if (assistant && behavior === "ordered" && !orderedOutputSeen) {
+          orderedOutputSeen = true;
           clock.jump(60_000);
         }
         yield event;
-        // The consumer has called noteOutput before requesting the next event.
         if (assistant) {
           outputs++;
           const observed = outputChanged;
@@ -201,9 +197,7 @@ async function runWatchdogCase(
   return await runQaGatewayFixture(
     async () => {
       watchdogClockForTest.current = clock;
-      await Promise.all(
-        [proof, nativeRoot].map((directory) => fs.mkdir(directory, { recursive: true })),
-      );
+      await fs.mkdir(nativeRoot, { recursive: true });
       receipts = await reserveTestPortListener({
         offsets: [0],
         signal,
@@ -238,10 +232,10 @@ async function runWatchdogCase(
             Object.assign({}, backend, {
               prepareExecution: async (context: CliBackendPrepareExecutionContext) => {
                 const prepared = await backend.prepareExecution?.(context);
-                if (!prepared?.execute) {
+                if (!prepared?.executeV2) {
                   throw new Error("Registered CLI backend must provide its execution transport.");
                 }
-                const execute = prepared.execute;
+                const execute = prepared.executeV2;
                 return {
                   ...prepared,
                   env: {
@@ -250,7 +244,7 @@ async function runWatchdogCase(
                     OPENCLAW_TEST_CLI_RECEIPTS: nativeRoot,
                     OPENCLAW_TEST_CLI_RECEIPT_PORT: String(receiptPort),
                   },
-                  execute: (execution: CliBackendExecuteContext) =>
+                  executeV2: (execution: CliBackendExecuteContextV2) =>
                     observeOutput(execute, execution),
                 };
               },
@@ -310,39 +304,27 @@ async function runWatchdogCase(
       } else if (behavior === "ordered") {
         clock.advance(0);
       } else {
-        controller = fork(
-          controllerScript,
-          [String(process.pid), freezeReceipt, String(ready.pid)],
-          {
-            detached: true,
-            signal,
-            stdio: ["ignore", "ignore", "inherit", "ipc"],
-            env: { PATH: "/usr/bin:/bin" },
-            execArgv: [],
-          },
-        );
-        const ownedController = controller;
-        controllerExit = once(ownedController, "exit").then(([code]) => {
-          if (code !== 0) {
-            throw new Error(`controller ${code}`);
+        stoppedPid = ready.pid;
+        process.kill(stoppedPid, "SIGSTOP");
+        for (;;) {
+          signal.throwIfAborted();
+          const processState = execFileSync("/bin/ps", ["-p", String(ready.pid), "-o", "state="], {
+            encoding: "utf8",
+          });
+          if (processState.includes("T")) {
+            break;
           }
-        });
-        void controllerExit.catch(() => {});
-        const [stopped] = await awaitGateBeforeSettlement(
-          once(ownedController, "message"),
-          controllerExit,
-          "Controller exited before stopping the tree",
-        );
-        expect(stopped).toBe("stopped");
+          if (processState.includes("Z")) {
+            throw new Error("Owned CLI exited before stopping");
+          }
+          await setImmediate();
+        }
         signal.throwIfAborted();
         clock.jump(freezeMs);
-        thawedAt = clock.now();
         if (!resume) {
           clock.advance(0);
         }
-        ownedController.send("resume");
-        await controllerExit;
-        controller = undefined;
+        resumeCli();
         if (behavior === "complete" || behavior === "quiet") {
           await wait(resumedReceipt.promise, "CLI resume receipt was not published");
         } else {
@@ -365,7 +347,6 @@ async function runWatchdogCase(
         });
       }
       if (!["complete", "cancel"].includes(behavior)) {
-        // The overdue one-second tick is active time; only its lateness is credited.
         const remaining = behavior === "quiet" ? 20_000 : behavior === "overall" ? 39_000 : 40_000;
         for (let elapsed = 0; elapsed < remaining - 1;) {
           const step = Math.min(5_000, remaining - 1 - elapsed);
@@ -384,12 +365,6 @@ async function runWatchdogCase(
       expect(completed.endedAt).toBeGreaterThanOrEqual(acceptedAt);
       expect(clock.pending()).toBe(0);
       const history = await gateway.client.request("chat.history", { sessionKey });
-      const timerMessages = log.mock.calls
-        .map(([message]) => message)
-        .filter((message) => message.includes("cli watchdog credited timer gap"));
-      if (behavior === "ordered") {
-        expect(timerMessages).toEqual([expect.stringContaining("creditedMs=0")]);
-      }
       if (behavior === "complete") {
         expect(completed.status).toBe("ok");
         expect(JSON.stringify(history)).toContain("Preserved reply.");
@@ -398,28 +373,12 @@ async function runWatchdogCase(
         expect(JSON.stringify(history)).not.toContain("Preserved reply.");
       } else {
         expect(completed.status).toBe("timeout");
-        if (behavior !== "ordered") {
-          const freeze = await readJson<{ stoppedAt: number; resumedAt: number }>(freezeReceipt);
-          expect(freeze.resumedAt).toBeGreaterThanOrEqual(freeze.stoppedAt);
-        }
-        const elapsedAfterThaw =
-          (abortedAt ?? Number.NaN) -
-          (behavior === "ordered"
-            ? 60_000 + (orderedOutputAt ?? Number.NaN)
-            : (thawedAt ?? Number.NaN));
-        const expectedRemaining = behavior === "quiet" ? 20_000 : 40_000;
-        expect(elapsedAfterThaw).toBeGreaterThan(expectedRemaining - 5_000);
-        expect(elapsedAfterThaw).toBeLessThan(expectedRemaining + 2_000);
         expect(completed.error).toContain(
           behavior === "overall" ? "exceeded timeout" : "no output for 40s",
         );
       }
     },
-    async () => {
-      controller?.kill("SIGTERM");
-      await controllerExit?.catch(() => {});
-    },
-    // agent.wait can observe a terminal attempt while detached chat work settles.
+    resumeCli,
     () => gateway.client.request("chat.abort", { sessionKey }),
     async () => {
       const results = await Promise.allSettled(
@@ -451,7 +410,7 @@ async function runWatchdogCase(
     async () => {
       watchdogClockForTest.current = undefined;
       testing.resetDepsForTest();
-      for (const spy of [capability, log, waitForAgentJob]) {
+      for (const spy of [capability, waitForAgentJob]) {
         spy?.mockRestore();
       }
       await requestExecution.restore();

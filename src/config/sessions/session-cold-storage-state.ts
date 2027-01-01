@@ -1,35 +1,20 @@
-import type { Selectable } from "kysely";
-import {
-  createSqliteQueryCache,
-  getNodeSqliteKysely,
-  prepareSqliteQuerySync,
-} from "../../infra/kysely-sync.js";
-import { pruneMapToMaxSize } from "../../infra/map-size.js";
+import { createSqliteQueryCache, prepareSqliteQuerySync } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
-import {
-  readSqliteDatabaseScopedWriteToken,
-  sqliteSessionIdWriteScope,
-} from "../../infra/sqlite-database-admission.js";
-import {
-  getSqliteReadScopeRevision,
-  runSqliteReadOperationSync,
-  type SqliteReadScopeRevision,
-} from "../../infra/sqlite-schema-facts.js";
+import { runSqliteReadOperationSync } from "../../infra/sqlite-schema-facts.js";
 import {
   assertTransactionUsable,
   runSqliteReadSnapshotSync,
 } from "../../infra/sqlite-transaction.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
+import type { SessionColdArchive } from "./session-accessor.sqlite-archive-types.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
+import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import { readTranscriptContextFacts } from "./session-transcript-context-facts.js";
-
-export type SessionColdArchive = Selectable<DB["session_transcript_cold_archives"]>;
-
-type SessionColdFact = {
-  cold: boolean;
-  revision?: SqliteReadScopeRevision;
-  token?: string;
-};
+import {
+  assertTranscriptHostAccess,
+  readTranscriptStorageFacts,
+} from "./session-transcript-storage-facts.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 export const sessionColdArchiveMetadataColumns = [
   "session_id",
@@ -45,9 +30,8 @@ export const sessionColdArchiveMetadataColumns = [
 ] as const;
 
 function createColdTranscriptQueries(db: EngineConnection) {
-  const kysely = getNodeSqliteKysely<DB>(db);
+  const kysely = getTranscriptKysely<DB>(db);
   return {
-    facts: new Map<string, SessionColdFact>(),
     metadata: prepareSqliteQuerySync<string, Omit<SessionColdArchive, "archive_blob">>(
       db,
       (parameter) =>
@@ -60,51 +44,10 @@ function createColdTranscriptQueries(db: EngineConnection) {
             parameter((sessionId) => sessionId),
           ),
     ),
-    marker: prepareSqliteQuerySync<string, { session_id: string }>(db, (parameter) =>
-      kysely
-        .selectFrom("session_transcript_cold_archives")
-        .select("session_id")
-        .where(
-          "session_id",
-          "=",
-          parameter((sessionId) => sessionId),
-        ),
-    ),
   };
 }
 
 const getColdTranscriptQueries = createSqliteQueryCache(createColdTranscriptQueries);
-
-function retainColdFact(db: EngineConnection, sessionId: string, fact: SessionColdFact): void {
-  const facts = getColdTranscriptQueries(db).facts;
-  facts.delete(sessionId);
-  facts.set(sessionId, fact);
-  pruneMapToMaxSize(facts, 128);
-}
-
-function readSessionTranscriptCold(db: EngineConnection, sessionId: string): boolean {
-  return runSqliteReadOperationSync(db, () => {
-    const queries = getColdTranscriptQueries(db);
-    const revision = getSqliteReadScopeRevision(db);
-    const token =
-      revision !== undefined && revision.snapshot === undefined && !db.isTransaction
-        ? readSqliteDatabaseScopedWriteToken(db, [sqliteSessionIdWriteScope(sessionId)])
-        : undefined;
-    const retained = queries.facts.get(sessionId);
-    if (
-      retained &&
-      ((revision !== undefined && retained.revision === revision) ||
-        (token !== undefined && retained.token === token))
-    ) {
-      return retained.cold;
-    }
-    const cold = queries.marker(sessionId).rows.length > 0;
-    if (revision) {
-      retainColdFact(db, sessionId, { cold, revision, token });
-    }
-    return cold;
-  });
-}
 
 export function readSessionColdTranscript(
   db: EngineConnection,
@@ -117,16 +60,6 @@ export function readSessionColdTranscript(
   return getColdTranscriptQueries(db).metadata(sessionId).rows[0];
 }
 
-export class SessionTranscriptColdError extends Error {
-  readonly code = "TRANSCRIPT_COLD";
-  constructor(readonly sessionId: string) {
-    super(
-      `Transcript ${sessionId} is in cold storage. Restore its archive before reading or changing the transcript.`,
-    );
-    this.name = "SessionTranscriptColdError";
-  }
-}
-
 export function assertSessionTranscriptHot(db: EngineConnection, sessionId: string): void {
   const actor = readSessionActorTransactionState({ db }, { sessionId });
   if (actor) {
@@ -135,16 +68,16 @@ export function assertSessionTranscriptHot(db: EngineConnection, sessionId: stri
     }
     return;
   }
+  assertTranscriptHostAccess(db, sessionId);
   const context = readTranscriptContextFacts({ db }, sessionId);
   if (context?.cold === false) {
     return;
   }
-  if (context?.cold || readSessionTranscriptCold(db, sessionId)) {
+  if (context?.cold || readTranscriptStorageFacts(db, sessionId).cold) {
     throw new SessionTranscriptColdError(sessionId);
   }
 }
 
-/** The cold marker and transcript rows must belong to the same native snapshot. */
 export function readHotSessionTranscriptSnapshot<T>(
   database: { db: EngineConnection },
   sessionId: string,

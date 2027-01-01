@@ -49,7 +49,6 @@ describe("Codex binding app-server connection", () => {
       expect(connection).toMatchObject({
         appServer: { start: { homeScope } },
         usesSupervisionConnection: supervised,
-        requestAuthProfileId: supervised ? undefined : "openai:work",
         clientAuthProfileId: homeScope === "user" ? null : "openai:work",
       });
     },
@@ -88,7 +87,6 @@ describe("Codex binding app-server connection", () => {
       const source = homes.find((home) => home.appServer.start.env?.CODEX_HOME === alphaCodexHome);
       expect(source).toBeDefined();
       const persistedFingerprint = fingerprint(source!.appServer, betaAgentDir);
-      // Recovery must not depend on warming the fresh plugin's catalog.
       registerCatalog();
       const connection = await connect({
         binding: {

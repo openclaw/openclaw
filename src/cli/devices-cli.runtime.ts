@@ -1,4 +1,3 @@
-// Device pairing runtime commands for gateway and loopback-local fallback operations.
 import { coerceErrorMessage as normalizeErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import {
   normalizeLowercaseStringOrEmpty,
@@ -11,9 +10,15 @@ import {
 } from "@openclaw/normalization-core/string-normalization";
 import { readConnectPairingRequiredMessage } from "../../packages/gateway-protocol/src/connect-error-details.js";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
-import { getTerminalTableWidth, renderTable } from "../../packages/terminal-core/src/table.js";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
+import {
+  getTerminalTableWidth,
+  renderTerminalSafeTable,
+} from "../../packages/terminal-core/src/table.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
-import { formatGatewayTransportErrorJson } from "../gateway/call.js";
+import type { GatewayCallBinding } from "../gateway/call-options.js";
+import { formatGatewayTransportErrorJson, gatewayCallBindingFor } from "../gateway/call.js";
+import { projectGatewayUrlForDiagnostics } from "../gateway/connection-details.js";
 import type {
   DevicePairingList,
   DeviceTokenSummary,
@@ -45,11 +50,19 @@ import {
   buildFallbackStateMismatchError,
   resolveLocalPairingFallback,
 } from "./devices-cli-fallback.js";
-import { ExpectedCliError } from "./failure-output.js";
-import { callGatewayFromCliWithTransport } from "./gateway-rpc.js";
+import { callDevicesGateway as callGatewayCli, readUnlessAborted } from "./devices-cli-gateway.js";
+import {
+  findPairedDevicePendingNodeApprovalNotices,
+  formatKeptOpenClawIdNote,
+  formatOpenClawIdListNote,
+  openclawIdSuffix,
+  pairedDeviceMatchesNodeApprovalQuery,
+  stringsMatch,
+} from "./devices-cli-paired-notices.js";
+import { isUnknownRequestIdError } from "./devices-cli.unknown-id.js";
+import { ExpectedCliError } from "./expected-cli-error.js";
 import { prepareCliGatewayStateAccess } from "./gateway-rpc.runtime.js";
 import { runWithLocalStateOwner } from "./local-state-owner.js";
-import { formatConnectionFlagReminder } from "./nodes-cli/cli-utils.js";
 import { formatPairingApproveCommand } from "./pairing-command-format.js";
 
 type DevicesRpcOpts = {
@@ -74,93 +87,13 @@ type ApprovePairingGatewayContext = {
   scopes?: OperatorScope[];
 };
 
-const FALLBACK_NOTICE = "Direct scope access failed; using local fallback.";
-const DEFAULT_DEVICES_TIMEOUT_MS = 10_000;
 const OPERATOR_ROLE = "operator";
 const OPERATOR_SCOPE_PREFIX = "operator.";
-
-const callGatewayCli = async (
-  method: string,
-  opts: DevicesRpcOpts,
-  params?: unknown,
-  callOpts?: { scopes?: OperatorScope[] },
-) =>
-  callGatewayFromCliWithTransport(method, opts, params, {
-    label: `Devices ${method}`,
-    defaultTimeoutMs: DEFAULT_DEVICES_TIMEOUT_MS,
-    scopes: callOpts?.scopes,
-    sharedStateMode: "read-only",
-  });
-
-function stringsMatch(left: unknown, right: unknown): boolean {
-  const normalizedLeft = normalizeOptionalString(left);
-  const normalizedRight = normalizeOptionalString(right);
-  return Boolean(normalizedLeft && normalizedRight && normalizedLeft === normalizedRight);
-}
-
-function pairedDeviceMatchesNodeApprovalQuery(device: PairedDevice, query: string): boolean {
-  return (
-    stringsMatch(device.deviceId, query) ||
-    stringsMatch(device.remoteIp, query) ||
-    stringsMatch(device.pendingNodeSurface?.requestId, query) ||
-    stringsMatch(device.pendingNodeSurface?.remoteIp, query)
-  );
-}
-
-function buildPendingNodeApprovalNotice(device: PairedDevice, opts: DevicesRpcOpts): string | null {
-  const pending = device.pendingNodeSurface;
-  const requestId = normalizeOptionalString(pending?.requestId);
-  if (!pending || !requestId) {
-    return null;
-  }
-  const action = device.nodeSurface ? "reapproval" : "approval";
-  const label =
-    normalizeOptionalString(device.operatorLabel) ??
-    normalizeOptionalString(pending.displayName) ??
-    normalizeOptionalString(device.nodeSurface?.displayName) ??
-    normalizeOptionalString(device.displayName) ??
-    device.deviceId;
-  const command = formatPairingApproveCommand("nodes", requestId, { timeout: opts.timeout });
-  const connectionReminder = formatConnectionFlagReminder(opts);
-  const lines = [
-    `Node ${action} pending for ${sanitizeForLog(label)}. Run ${sanitizeForLog(command)}`,
-  ];
-  if (connectionReminder) {
-    lines.push(connectionReminder);
-  }
-  return lines.join("\n");
-}
-
-function findPairedDevicePendingNodeApprovalNotices(
-  opts: DevicesRpcOpts,
-  paired: PairedDevice[] | undefined,
-): string[] {
-  return (paired ?? []).flatMap((device) => {
-    const notice = buildPendingNodeApprovalNotice(device, opts);
-    return notice ? [notice] : [];
-  });
-}
 
 function isDevicePairingApprovalDenied(error: unknown): boolean {
   return normalizeLowercaseStringOrEmpty(normalizeErrorMessage(error)).includes(
     "device pairing approval denied",
   );
-}
-
-function isUnknownRequestIdError(error: unknown): boolean {
-  const maybeGatewayError =
-    typeof error === "object" && error !== null
-      ? (error as { gatewayCode?: unknown; message?: unknown })
-      : undefined;
-  const gatewayCode = maybeGatewayError?.gatewayCode;
-  if (gatewayCode !== undefined && gatewayCode !== "INVALID_REQUEST") {
-    return false;
-  }
-  const message =
-    typeof maybeGatewayError?.message === "string"
-      ? maybeGatewayError.message
-      : normalizeErrorMessage(error);
-  return normalizeLowercaseStringOrEmpty(message).includes("unknown requestid");
 }
 
 function isScopeUpgradePendingApproval(error: unknown): boolean {
@@ -177,13 +110,130 @@ function redactLocalPairedDevice(device: InfraPairedDevice): PairedDevice {
   };
 }
 
-async function listPairingWithFallback(opts: DevicesRpcOpts): Promise<DevicePairingList> {
+type AdminReadFailure = { reason: string; nextStep: string };
+
+function approveCommandFor(requestId: string, opts: DevicesRpcOpts) {
+  const url = normalizeOptionalString(opts.url);
+  const fromEnv = !url && normalizeOptionalString(process.env.OPENCLAW_GATEWAY_URL);
+  const hideUrl = url !== undefined && projectGatewayUrlForDiagnostics(url) !== url;
+  const explicit = normalizeOptionalString(opts.token) ?? normalizeOptionalString(opts.password);
+  const envCredentials =
+    !fromEnv || explicit
+      ? []
+      : ["OPENCLAW_GATEWAY_TOKEN", "OPENCLAW_GATEWAY_PASSWORD"].filter((name) =>
+          normalizeOptionalString(process.env[name]),
+        );
+  return {
+    command: formatPairingApproveCommand("devices", requestId, {
+      ...opts,
+      url: hideUrl ? "<original-gateway-url>" : url,
+    }),
+    reuse: [
+      ...(fromEnv ? ["OPENCLAW_GATEWAY_URL"] : []),
+      ...envCredentials,
+      ...(hideUrl ? ["--url"] : []),
+      ...(normalizeOptionalString(opts.token) ? ["--token"] : []),
+      ...(normalizeOptionalString(opts.password) ? ["--password"] : []),
+    ],
+  };
+}
+
+async function readGatewayPairingList(
+  opts: DevicesRpcOpts,
+  signal: AbortSignal | undefined,
+  onAdminReadFailed: ((failure: AdminReadFailure) => void) | undefined,
+): Promise<DevicePairingList> {
+  const admitted: {
+    method?: string;
+    scopes?: readonly string[];
+    roleAllowsAdmin?: boolean;
+    binding?: GatewayCallBinding;
+  } = {};
+  const list = parseDevicePairingList(
+    await callGatewayCli(
+      "device.pair.list",
+      opts,
+      {},
+      {
+        scopes: [PAIRING_SCOPE],
+        signal,
+        onHelloOk: (hello) => {
+          admitted.method = hello.auth?.method;
+          admitted.scopes = hello.auth?.scopes;
+          admitted.roleAllowsAdmin = hello.auth?.roleAllowsAdmin;
+          admitted.binding = gatewayCallBindingFor(hello);
+        },
+      },
+    ),
+  );
+  const [own, ...others] = list.paired;
+  const ownToken = own?.tokens?.find((token) => token.role === OPERATOR_ROLE && !token.revokedAtMs);
+  if (
+    !onAdminReadFailed ||
+    admitted.method !== "device-token" ||
+    admitted.scopes?.includes(ADMIN_SCOPE) ||
+    admitted.roleAllowsAdmin === false ||
+    others.length > 0 ||
+    !ownToken?.scopes?.includes(ADMIN_SCOPE)
+  ) {
+    return list;
+  }
+  if (!admitted.binding) {
+    onAdminReadFailed({
+      reason: "The Gateway's reply did not identify this device sign-in.",
+      nextStep: "Pass the Gateway token or password with --token or --password.",
+    });
+    return list;
+  }
+  signal?.throwIfAborted();
+  const adminRead: { scopes?: readonly string[] } = {};
   try {
-    return parseDevicePairingList(
-      await callGatewayCli("device.pair.list", opts, {}, { scopes: [PAIRING_SCOPE] }),
+    const full = parseDevicePairingList(
+      await callGatewayCli(
+        "device.pair.list",
+        opts,
+        {},
+        {
+          scopes: [ADMIN_SCOPE],
+          boundTo: admitted.binding,
+          signal,
+          onHelloOk: (hello) => {
+            adminRead.scopes = hello.auth?.scopes;
+          },
+        },
+      ),
     );
+    if (adminRead.scopes?.some((scope) => scope === ADMIN_SCOPE || scope === PAIRING_SCOPE)) {
+      return full;
+    }
+    onAdminReadFailed({
+      reason: "The Gateway admitted this device's connection without operator.admin.",
+      nextStep:
+        "Use a device that is already an administrator, or pass the Gateway token or password with --token or --password.",
+    });
+    return list;
   } catch (error) {
-    const fallback = resolveLocalPairingFallback(opts, error);
+    signal?.throwIfAborted();
+    const [firstLine = ""] = normalizeErrorMessage(error).split(/\r?\n/u, 1);
+    onAdminReadFailed({
+      reason: projectGatewayUrlForDiagnostics(sanitizeForLog(firstLine)),
+      nextStep: "Run the command again to retry.",
+    });
+    return list;
+  }
+}
+
+async function listPairingWithFallback(
+  opts: DevicesRpcOpts,
+  signal?: AbortSignal,
+  onAdminReadFailed?: (failure: AdminReadFailure) => void,
+): Promise<DevicePairingList> {
+  try {
+    return await readGatewayPairingList(opts, signal, onAdminReadFailed);
+  } catch (error) {
+    signal?.throwIfAborted();
+    const fallback = await resolveLocalPairingFallback(opts, error, signal);
+    signal?.throwIfAborted();
     if (!fallback) {
       throw error;
     }
@@ -195,7 +245,7 @@ async function listPairingWithFallback(opts: DevicesRpcOpts): Promise<DevicePair
     };
     assertLocalFallbackMatchesGatewayRequest(fallback.details, list);
     if (opts.json !== true) {
-      defaultRuntime.log(theme.warn(FALLBACK_NOTICE));
+      defaultRuntime.log(theme.warn(fallback.notice));
     }
     return list;
   }
@@ -230,7 +280,7 @@ async function approvePairingWithFallback(
         throw adminError;
       }
     }
-    const fallback = resolveLocalPairingFallback(opts, error);
+    const fallback = await resolveLocalPairingFallback(opts, error);
     if (!fallback) {
       if (isUnknownRequestIdError(error)) {
         return null;
@@ -270,8 +320,6 @@ async function approvePairingWithFallback(
             if (!hasOriginalPending && !hasGatewayPending) {
               return null;
             }
-            // Fail-closed replacement validation refused to substitute; do not point
-            // at the incompatible pending id as a recovery step.
             throw buildFallbackStateMismatchError(fallback.details, []);
           }
         }
@@ -279,8 +327,6 @@ async function approvePairingWithFallback(
         const approved = await approveDevicePairing(
           approvedRequestId,
           {
-            // Local CLI fallback already assumes direct machine access; treat it as an
-            // explicit admin approval path instead of relying on missing caller scopes.
             callerScopes: ["operator.admin"],
             isApprovalCurrent: () => {
               assertCurrent();
@@ -302,11 +348,11 @@ async function approvePairingWithFallback(
           if (replacement) {
             defaultRuntime.log(
               theme.warn(
-                `Pending request ${sanitizeForLog(requestId)} was replaced by same-device repair ${sanitizeForLog(replacement.requestId)}; approving latest compatible request.`,
+                terminalText`Pending request ${sanitizeForLog(requestId)} was replaced by same-device repair ${sanitizeForLog(replacement.requestId)}; approving latest compatible request.`,
               ),
             );
           }
-          defaultRuntime.log(theme.warn(FALLBACK_NOTICE));
+          defaultRuntime.log(theme.warn(fallback.notice));
         }
         return {
           requestId: approvedRequestId,
@@ -391,9 +437,6 @@ function replacementScopesCoverOriginal(
   if (!originalScopes.every((scope) => replacementScopeSet.has(scope))) {
     return false;
   }
-  // Same-device repair reconnects can supersede a stale request with a combined
-  // request that appends the pairing scope required for the repaired session to
-  // reconnect and complete approval.
   return replacementScopes.every(
     (scope) => originalScopes.includes(scope) || scope === PAIRING_SCOPE,
   );
@@ -408,8 +451,6 @@ function findSameDeviceReplacementRequest(params: {
 }): PendingDevice | null {
   const originalRequestId = normalizeOptionalString(params.originalRequestId);
   if (!params.originalRequest || !originalRequestId) {
-    // Without the pre-approve snapshot we cannot prove that the gateway's newer
-    // request is the same-device repair contract the operator intended to approve.
     return null;
   }
   if (normalizeOptionalString(params.originalRequest.requestId) !== originalRequestId) {
@@ -487,41 +528,12 @@ async function resolveTokenManagementScopes(
   const list = parseDevicePairingList(await callGatewayCli("device.pair.list", opts, {}));
   const paired = list.paired.find((device) => device.deviceId === target.deviceId);
   if (!paired) {
-    // Pairing-scoped device-token lists expose only self; a hidden target needs
-    // cross-device admin authority. The server still validates existence and access.
     return [ADMIN_SCOPE];
   }
-  // Revoked tokens retain their scopes too. The approved device baseline is
-  // only a ceiling, never a replacement for a narrowed token's scopes.
   const token = paired.tokens?.find((entry) => entry.role === target.role);
   return resolvePairingCallScopes(
     normalizeOperatorScopes(requestedScopes ?? token?.scopes ?? paired.scopes),
   );
-}
-
-async function resolveApprovePairingGatewayContext(
-  opts: DevicesRpcOpts,
-  requestId: string,
-): Promise<ApprovePairingGatewayContext> {
-  try {
-    const list = await listPairingWithFallback(opts);
-    const request = findPendingRequestById(list.pending, requestId);
-    if (!request) {
-      return { originalRequest: null, pairingList: list, scopes: undefined };
-    }
-    return {
-      originalRequest: request,
-      pairingList: list,
-      scopes: resolvePairingCallScopes(
-        resolvePendingOperatorApprovalScopes(
-          request,
-          lookupPairedDevice(indexPairedDevices(list.paired), request),
-        ),
-      ),
-    };
-  } catch {
-    return { originalRequest: null, pairingList: null, scopes: undefined };
-  }
 }
 
 function selectLatestPendingRequest(pending: PendingDevice[] | undefined) {
@@ -540,28 +552,24 @@ function formatTokenSummary(tokens: DeviceTokenSummary[] | undefined) {
     return "none";
   }
   const parts = tokens
-    .map((t) => `${sanitizeForLog(t.role)}${t.revokedAtMs ? " (revoked)" : ""}`)
+    .map((t) => terminalText`${sanitizeForLog(t.role)}${t.revokedAtMs ? " (revoked)" : ""}`)
     .toSorted((a, b) => a.localeCompare(b));
   return parts.join(", ");
 }
 
 function formatPendingDeviceIdentity(request: PendingDevice): string {
-  return sanitizeForLog(
+  return terminalText`${sanitizeForLog(
     normalizeOptionalString(request.displayName) ?? normalizeOptionalString(request.deviceId) ?? "",
-  );
+  )}`;
 }
 
 function formatAccessSummary(access: DevicePairingAccessSummary | null): string {
   if (!access) {
     return "none";
   }
-  const roles =
-    access.roles.length > 0 ? access.roles.map((role) => sanitizeForLog(role)).join(", ") : "none";
-  const scopes =
-    access.scopes.length > 0
-      ? access.scopes.map((scope) => sanitizeForLog(scope)).join(", ")
-      : "none";
-  return `roles: ${roles}; scopes: ${scopes}`;
+  const roles = access.roles.length > 0 ? access.roles.map(sanitizeForLog).join(", ") : "none";
+  const scopes = access.scopes.length > 0 ? access.scopes.map(sanitizeForLog).join(", ") : "none";
+  return terminalText`roles: ${roles}; scopes: ${scopes}`;
 }
 
 const PENDING_APPROVAL_COPY: Record<PendingDeviceApprovalKind, { label: string; note: string }> = {
@@ -614,22 +622,7 @@ function lookupPairedDevice(
   return paired;
 }
 
-function formatAuthFlagReminder(opts: DevicesRpcOpts): string {
-  const flags: string[] = [];
-  if (normalizeOptionalString(opts.token)) {
-    flags.push("--token");
-  }
-  if (normalizeOptionalString(opts.password)) {
-    flags.push("--password");
-  }
-  if (flags.length === 0) {
-    return "";
-  }
-  return `Reuse the same ${flags.join("/")} option${flags.length === 1 ? "" : "s"} when rerunning.`;
-}
-
 function failDevicesCommand(json: boolean | undefined, ...lines: string[]): void {
-  // Throw JSON refusals to the root failure handler so stdout gets its one error document.
   if (json) {
     const message = lines.join("\n");
     throw new ExpectedCliError({ message, humanOutput: message, machineOutput: message });
@@ -640,26 +633,21 @@ function failDevicesCommand(json: boolean | undefined, ...lines: string[]): void
   defaultRuntime.exit(1);
 }
 
-function resolveRequiredDeviceRole(
-  opts: DevicesRpcOpts,
-): { deviceId: string; role: string } | null {
-  const deviceId = normalizeStringifiedOptionalString(opts.device) ?? "";
-  const role = normalizeStringifiedOptionalString(opts.role) ?? "";
-  if (deviceId && role) {
-    return { deviceId, role };
-  }
-  // Token commands always return JSON, including when --json is omitted.
-  failDevicesCommand(
-    true,
-    `--device and --role are required. Run ${formatCliCommand("openclaw devices list")} to choose a paired device.`,
-  );
-  return null;
-}
-
 export async function runDevicesListCommand(opts: DevicesRpcOpts): Promise<void> {
-  let list: DevicePairingList;
+  let list: DevicePairingList | null;
   try {
-    list = await listPairingWithFallback(opts);
+    list = await readUnlessAborted((signal) =>
+      listPairingWithFallback(opts, signal, ({ reason, nextStep }) => {
+        defaultRuntime.error(
+          [
+            theme.warn(
+              `Could not read other devices with operator.admin, so only this device's entries are shown. ${nextStep}`,
+            ),
+            terminalText`Reason: ${reason}`,
+          ].join("\n"),
+        );
+      }),
+    );
   } catch (error) {
     if (opts.json) {
       const payload = formatGatewayTransportErrorJson(error);
@@ -671,6 +659,9 @@ export async function runDevicesListCommand(opts: DevicesRpcOpts): Promise<void>
     }
     throw error;
   }
+  if (!list) {
+    return;
+  }
   const pairedByDeviceId = indexPairedDevices(list.paired);
   if (opts.json) {
     defaultRuntime.writeJson(list);
@@ -680,7 +671,7 @@ export async function runDevicesListCommand(opts: DevicesRpcOpts): Promise<void>
     const tableWidth = getTerminalTableWidth();
     defaultRuntime.log(`${theme.heading("Pending")} ${theme.muted(`(${list.pending.length})`)}`);
     defaultRuntime.log(
-      renderTable({
+      renderTerminalSafeTable({
         width: tableWidth,
         columns: [
           { key: "Request", header: "Request", minWidth: 10 },
@@ -701,7 +692,7 @@ export async function runDevicesListCommand(opts: DevicesRpcOpts): Promise<void>
           }
           return {
             Request: req.requestId,
-            Device: `${formatPendingDeviceIdentity(req)}${req.remoteIp ? ` · ${sanitizeForLog(req.remoteIp)}` : ""}`,
+            Device: `${formatPendingDeviceIdentity(req)}${req.remoteIp ? terminalText` · ${sanitizeForLog(req.remoteIp)}` : ""}`,
             Requested: formatAccessSummary(approval.requested),
             Approved: formatAccessSummary(approval.approved),
             Age: typeof req.ts === "number" ? formatTimeAgo(Date.now() - req.ts) : "",
@@ -714,22 +705,19 @@ export async function runDevicesListCommand(opts: DevicesRpcOpts): Promise<void>
   if (list.paired.length) {
     const tableWidth = getTerminalTableWidth();
     const rows = list.paired.map((device) => ({
-      Device: sanitizeForLog(
-        device.operatorLabel || device.displayName || device.clientId || device.deviceId,
-      ),
+      Device:
+        sanitizeForLog(
+          device.operatorLabel || device.displayName || device.clientId || device.deviceId,
+        ) + openclawIdSuffix(device),
       "Device ID": sanitizeForLog(device.deviceId),
-      Roles: device.roles?.length
-        ? device.roles.map((role) => sanitizeForLog(role)).join(", ")
-        : "",
-      Scopes: device.scopes?.length
-        ? device.scopes.map((scope) => sanitizeForLog(scope)).join(", ")
-        : "",
+      Roles: device.roles?.length ? device.roles.map(sanitizeForLog).join(", ") : "",
+      Scopes: device.scopes?.length ? device.scopes.map(sanitizeForLog).join(", ") : "",
       Tokens: formatTokenSummary(device.tokens),
       IP: device.remoteIp ? sanitizeForLog(device.remoteIp) : "",
     }));
     defaultRuntime.log(`${theme.heading("Paired")} ${theme.muted(`(${list.paired.length})`)}`);
     defaultRuntime.log(
-      renderTable({
+      renderTerminalSafeTable({
         width: tableWidth,
         columns: [
           { key: "Device", header: "Device", minWidth: 16, flex: true },
@@ -745,6 +733,10 @@ export async function runDevicesListCommand(opts: DevicesRpcOpts): Promise<void>
     defaultRuntime.log(theme.muted("Full device IDs"));
     for (const row of rows) {
       defaultRuntime.log(`  ${row["Device ID"]}  ${row.Device}`);
+    }
+    const openclawIdNote = formatOpenClawIdListNote(list.paired);
+    if (openclawIdNote) {
+      defaultRuntime.log(theme.muted(openclawIdNote));
     }
     const nodeApprovalNotices = findPairedDevicePendingNodeApprovalNotices(opts, list.paired);
     for (const notice of nodeApprovalNotices) {
@@ -766,18 +758,30 @@ export async function runDevicesDeleteCommand(
   if (!trimmed) {
     failDevicesCommand(
       opts.json,
-      `${field} is required. Run ${formatCliCommand("openclaw devices list")} to choose a ${operation === "remove" ? "paired device" : "pending request"}.`,
+      terminalText`${field} is required. Run ${formatCliCommand("openclaw devices list")} to choose a ${operation === "remove" ? "paired device" : "pending request"}.`,
     );
     return;
   }
-  const result = await callGatewayCli(`device.pair.${operation}`, opts, { [field]: trimmed });
+  let result: unknown;
+  try {
+    result = await callGatewayCli(`device.pair.${operation}`, opts, { [field]: trimmed });
+  } catch (error) {
+    if (!isUnknownRequestIdError(error, field)) {
+      throw error;
+    }
+    failDevicesCommand(
+      opts.json,
+      terminalText`No ${operation === "remove" ? "paired device" : "pending device request"} matches ${sanitizeForLog(trimmed)}. Run ${formatCliCommand("openclaw devices list")} and retry with the current ${field}.`,
+    );
+    return;
+  }
   if (opts.json) {
     defaultRuntime.writeJson(result);
     return;
   }
   const deviceId = operation === "remove" ? trimmed : (result as { deviceId?: string })?.deviceId;
   defaultRuntime.log(
-    `${theme.warn(operation === "remove" ? "Removed" : "Rejected")} ${theme.command(deviceId ?? "ok")}`,
+    `${theme.warn(operation === "remove" ? "Removed" : "Rejected")} ${theme.command(terminalText`${deviceId ?? "ok"}`)}`,
   );
 }
 
@@ -789,9 +793,10 @@ export async function runDevicesClearCommand(opts: DevicesRpcOpts): Promise<void
   const list = parseDevicePairingList(await callGatewayCli("device.pair.list", opts, {}));
   const removedDeviceIds: string[] = [];
   const rejectedRequestIds: string[] = [];
+  const keptOpenClawId = list.paired.filter((device) => device.managedBy === "openclaw-id");
   for (const device of list.paired) {
     const deviceId = normalizeOptionalString(device.deviceId) ?? "";
-    if (!deviceId) {
+    if (!deviceId || device.managedBy === "openclaw-id") {
       continue;
     }
     await callGatewayCli("device.pair.remove", opts, { deviceId });
@@ -811,12 +816,18 @@ export async function runDevicesClearCommand(opts: DevicesRpcOpts): Promise<void
     defaultRuntime.writeJson({
       removedDevices: removedDeviceIds,
       rejectedPending: rejectedRequestIds,
+      ...(keptOpenClawId.length
+        ? { keptOpenClawIdDevices: keptOpenClawId.map((device) => device.deviceId) }
+        : {}),
     });
     return;
   }
   defaultRuntime.log(
     `${theme.warn("Cleared")} ${removedDeviceIds.length} paired device${removedDeviceIds.length === 1 ? "" : "s"}`,
   );
+  if (keptOpenClawId.length) {
+    defaultRuntime.log(theme.muted(formatKeptOpenClawIdNote(keptOpenClawId.length)));
+  }
   if (opts.pending) {
     defaultRuntime.log(
       `${theme.warn("Rejected")} ${rejectedRequestIds.length} pending request${rejectedRequestIds.length === 1 ? "" : "s"}`,
@@ -833,7 +844,23 @@ export async function runDevicesApproveCommand(
   const usingImplicitSelection = !resolvedRequestId || Boolean(opts.latest);
   let selectedRequest: PendingDevice | null = null;
   if (usingImplicitSelection) {
-    pairingList = await listPairingWithFallback(opts);
+    const adminRead: { failure?: AdminReadFailure } = {};
+    pairingList = await readUnlessAborted((signal) =>
+      listPairingWithFallback(opts, signal, (failure) => {
+        adminRead.failure = failure;
+      }),
+    );
+    if (!pairingList) {
+      return;
+    }
+    if (adminRead.failure !== undefined) {
+      failDevicesCommand(
+        opts.json,
+        terminalText`Could not read pending requests with operator.admin, so no request was selected. ${adminRead.failure.nextStep} To approve a request you already know, rerun this command in the same shell with the request ID instead of --latest.`,
+        terminalText`Reason: ${adminRead.failure.reason}`,
+      );
+      return;
+    }
     selectedRequest = selectLatestPendingRequest(pairingList.pending);
     resolvedRequestId = selectedRequest?.requestId?.trim();
   }
@@ -842,15 +869,16 @@ export async function runDevicesApproveCommand(
     return;
   }
   if (usingImplicitSelection) {
-    // Keep implicit selection preview-only. A second command with the exact
-    // requestId binds the approval to the request the operator inspected.
     const req = selectedRequest!;
     const approval = resolvePendingDeviceApprovalState(
       req,
       lookupPairedDevice(indexPairedDevices(pairingList?.paired), req),
     );
-    const approveCommand = formatPairingApproveCommand("devices", req.requestId, opts);
-    const authReminder = formatAuthFlagReminder(opts);
+    const { command: approveCommand, reuse: flags } = approveCommandFor(req.requestId, opts);
+    const authReminder =
+      flags.length === 0
+        ? ""
+        : `Reuse the same ${flags.join("/")} option${flags.length === 1 ? "" : "s"} when rerunning.`;
     if (opts.json) {
       defaultRuntime.writeJson({
         selected: req,
@@ -863,13 +891,14 @@ export async function runDevicesApproveCommand(
         requiresAuthFlags: {
           token: Boolean(normalizeOptionalString(opts.token)),
           password: Boolean(normalizeOptionalString(opts.password)),
+          ...(flags.includes("--url") ? { url: true } : {}),
         },
       });
       defaultRuntime.exit(1);
       return;
     }
     defaultRuntime.log(
-      `${theme.warn("Selected pending device request")} ${theme.command(req.requestId)}`,
+      `${theme.warn("Selected pending device request")} ${theme.command(terminalText`${req.requestId}`)}`,
     );
     defaultRuntime.log(`  Device: ${formatPendingDeviceIdentity(req)}`);
     defaultRuntime.log(`  Requested: ${formatAccessSummary(approval.requested)}`);
@@ -877,10 +906,10 @@ export async function runDevicesApproveCommand(
       defaultRuntime.log(`  Approved: ${formatAccessSummary(approval.approved)}`);
     }
     if (req.remoteIp) {
-      defaultRuntime.log(`  IP:     ${sanitizeForLog(req.remoteIp)}`);
+      defaultRuntime.log(terminalText`  IP:     ${sanitizeForLog(req.remoteIp)}`);
     }
     defaultRuntime.log(`  Note:   ${PENDING_APPROVAL_COPY[approval.kind].note}`);
-    defaultRuntime.error(`Approve this exact request with: ${approveCommand}`);
+    defaultRuntime.error(terminalText`Approve this exact request with: ${approveCommand}`);
     if (authReminder) {
       defaultRuntime.error(authReminder);
     }
@@ -888,7 +917,25 @@ export async function runDevicesApproveCommand(
     return;
   }
   let result: Record<string, unknown> | null;
-  const approvalContext = await resolveApprovePairingGatewayContext(opts, resolvedRequestId);
+  let approvalContext: ApprovePairingGatewayContext;
+  try {
+    const list = await listPairingWithFallback(opts);
+    const request = findPendingRequestById(list.pending, resolvedRequestId);
+    approvalContext = {
+      originalRequest: request,
+      pairingList: list,
+      scopes: request
+        ? resolvePairingCallScopes(
+            resolvePendingOperatorApprovalScopes(
+              request,
+              lookupPairedDevice(indexPairedDevices(list.paired), request),
+            ),
+          )
+        : undefined,
+    };
+  } catch {
+    approvalContext = { originalRequest: null, pairingList: null, scopes: undefined };
+  }
   try {
     result = await approvePairingWithFallback(opts, resolvedRequestId, approvalContext);
   } catch (error) {
@@ -902,7 +949,7 @@ export async function runDevicesApproveCommand(
     throw error;
   }
   if (!result) {
-    const message = `No pending device request matches ${sanitizeForLog(resolvedRequestId)}. Run ${formatCliCommand("openclaw devices list")} and retry with the current request ID.`;
+    const message = terminalText`No pending device request matches ${sanitizeForLog(resolvedRequestId)}. Run ${formatCliCommand("openclaw devices list")} and retry with the current request ID.`;
     const nodeApprovalNotices = findPairedDevicePendingNodeApprovalNotices(
       opts,
       approvalContext.pairingList?.paired.filter((device) =>
@@ -923,7 +970,7 @@ export async function runDevicesApproveCommand(
       : resolvedRequestId;
   const deviceId = (result as { device?: { deviceId?: string } })?.device?.deviceId;
   defaultRuntime.log(
-    `${theme.success("Approved")} ${theme.command(deviceId ?? "ok")} ${theme.muted(`(${approvedRequestId})`)}`,
+    `${theme.success("Approved")} ${theme.command(terminalText`${deviceId ?? "ok"}`)} ${theme.muted(terminalText`(${approvedRequestId})`)}`,
   );
 }
 
@@ -933,7 +980,7 @@ export async function runDevicesRenameCommand(opts: DevicesRpcOpts): Promise<voi
   if (!deviceId || !label) {
     failDevicesCommand(
       opts.json,
-      `--device and --name are required. Run ${formatCliCommand("openclaw devices list")} to choose a paired device.`,
+      terminalText`--device and --name are required. Run ${formatCliCommand("openclaw devices list")} to choose a paired device.`,
     );
     return;
   }
@@ -943,7 +990,7 @@ export async function runDevicesRenameCommand(opts: DevicesRpcOpts): Promise<voi
     return;
   }
   defaultRuntime.log(
-    `${theme.success("Renamed")} ${theme.command(deviceId)} ${theme.muted("→")} ${sanitizeForLog(label)}`,
+    `${theme.success("Renamed")} ${theme.command(terminalText`${deviceId}`)} ${theme.muted("→")} ${terminalText`${sanitizeForLog(label)}`}`,
   );
 }
 
@@ -951,10 +998,16 @@ export async function runDevicesTokenCommand(
   operation: "rotate" | "revoke",
   opts: DevicesRpcOpts,
 ): Promise<void> {
-  const required = resolveRequiredDeviceRole(opts);
-  if (!required) {
+  const deviceId = normalizeStringifiedOptionalString(opts.device) ?? "";
+  const role = normalizeStringifiedOptionalString(opts.role) ?? "";
+  if (!deviceId || !role) {
+    failDevicesCommand(
+      true,
+      `--device and --role are required. Run ${formatCliCommand("openclaw devices list")} to choose a paired device.`,
+    );
     return;
   }
+  const required = { deviceId, role };
   const requestedScopes =
     operation === "rotate" ? (opts.scopes === false ? [] : opts.scope) : undefined;
   const params = operation === "rotate" ? { ...required, scopes: requestedScopes } : required;
@@ -962,4 +1015,3 @@ export async function runDevicesTokenCommand(
   const result = await callGatewayCli(`device.token.${operation}`, opts, params, { scopes });
   defaultRuntime.writeJson(result);
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

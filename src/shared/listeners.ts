@@ -1,4 +1,3 @@
-/** Notifies every registered listener while isolating individual listener failures. */
 export function notifyListeners<T>(
   listeners: Iterable<(event: T) => void>,
   event: T,
@@ -13,7 +12,6 @@ export function notifyListeners<T>(
   }
 }
 
-/** Registers a listener in a Set and returns an idempotent unsubscribe handle. */
 export function registerListener<T>(
   listeners: Set<(event: T) => void>,
   listener: (event: T) => void,
@@ -22,13 +20,12 @@ export function registerListener<T>(
   return () => listeners.delete(listener);
 }
 
-/** Synchronous owner changes preserve live Set iteration and propagate listener errors. */
-export function createChangeListeners() {
+export function createChangeListeners(options?: { snapshot?: boolean }) {
   const listeners = new Set<() => void>();
   return {
     subscribe: (listener: () => void) => registerListener(listeners, listener),
     publish: () => {
-      for (const listener of listeners) {
+      for (const listener of options?.snapshot ? [...listeners] : listeners) {
         listener();
       }
     },

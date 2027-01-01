@@ -4,14 +4,15 @@ import { resolveManagedServiceUpdateFailureExitCode } from "../../infra/update-c
 import { createUpdateErrorFact, type UpdateFailureFact } from "../../infra/update-failure-facts.js";
 import { getUpdateRun } from "../../infra/update-run-ledger.js";
 import { assertUpdateRecoveryAdmission } from "../../infra/update-run-recovery-admission.js";
+import type { PluginCohortRecoveryContinuation } from "../../infra/update-run-recovery-types.js";
 import { UpdateRecoveryRequiredError } from "../../infra/update-run-recovery.js";
 import { isUpdateGatewayReadinessPending } from "../../infra/update-run-step.js";
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../../infra/update-step-result.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
-import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { exitCliAfterOutput } from "../one-shot-exit.js";
+import { automaticallyCleanUpdateRecovery, failedUpdateCanCleanUp } from "./automatic-cleanup.js";
 import { prepareResult, printResult } from "./progress.js";
 import type { UpdateCommandOptions } from "./shared.js";
 import { UpdateActivationTimeoutError } from "./update-command-activation.js";
@@ -20,11 +21,16 @@ import {
   publishUnreportedUpdateAdmissionOutcome,
   resolveUnreportedUpdateAdmissionReport,
 } from "./update-command-admission-report.js";
+import {
+  assertUpdatePluginCohortReportingContinuation,
+  assertUpdatePluginCohortReportingAdmission,
+} from "./update-command-cohort.js";
 import { registerUpdateCommandTerminalPreparation } from "./update-command-executor-capabilities.js";
 import type { FinishUpdateParams } from "./update-command-finish-types.js";
 import type { MigratedUpdateFinalizationResult } from "./update-command-migrated-types.js";
 import {
   recordMutableUpdateInterruption,
+  runMutableUpdateRecovery,
   withMutableUpdateTerminalSettlement,
 } from "./update-command-mutable-signals.js";
 import { UpdateCommandRecoveryPendingError } from "./update-command-recovery-error.js";
@@ -37,7 +43,6 @@ import {
   UpdateCommandFailure,
   UpdateCommandFinalizedRecoveryFailure,
   UpdateCommandPendingRecoveryFailure,
-  withUpdateStateRead,
   isUpdateStateReadContention,
 } from "./update-command-result.js";
 import { completeUpdateCommandRun } from "./update-command-run.js";
@@ -53,17 +58,17 @@ type Publisher = (
   onTerminalRecord?: PublishedRecord,
 ) => Promise<UpdateRunResult>;
 const terminalOwners = new WeakMap<Run, { publish?: Publisher }>();
-type PreparedPublisher = (onTerminalRecord?: PublishedRecord) => UpdateRunResult;
+type PreparedPublisher = (
+  onTerminalRecord?: PublishedRecord,
+) => UpdateRunResult | Promise<UpdateRunResult>;
 type TerminalOptions = Pick<UpdateCommandOptions, "json" | "onResult"> & {
-  /** Internal candidate-worker output, never a serialized continuation grant. */
   onTerminalRecord?: PublishedRecord;
 };
 
-function unexpectedUpdateFailure(cause: unknown) {
-  return { mode: "unknown" as const, durationMs: 0, failure: { cause } };
+function unexpectedUpdateFailure(cause: unknown, runId: string) {
+  return { mode: "unknown" as const, durationMs: 0, failure: { cause }, runId };
 }
 
-/** Finalization prepares a report; the outer invocation owns its publication. */
 export function deferUpdateCommandTerminalResult(
   run: Run | undefined,
   publish: Publisher,
@@ -76,7 +81,6 @@ export function deferUpdateCommandTerminalResult(
   return true;
 }
 
-/** Prepare under the live executor; the outer owner emits only after its release. */
 export function deferUpdateCommandTerminalPreparation(
   run: Run | undefined,
   prepare: (failure?: unknown) => Promise<PreparedPublisher>,
@@ -91,9 +95,8 @@ export function deferUpdateCommandTerminalPreparation(
   let expectedFailure: unknown;
   registerUpdateCommandTerminalPreparation(fence, run.runId, async (failure) => {
     expectedFailure = failure;
-    prepared = await prepare(failure);
+    prepared = await runMutableUpdateRecovery(() => prepare(failure));
   });
-  // A release/identity failure cannot fall back to reading newer mutable state.
   const pending = (cause: unknown) =>
     new UpdateCommandPendingRecoveryFailure(pendingResult(cause), formatErrorMessage(cause), {
       cause,
@@ -103,7 +106,7 @@ export function deferUpdateCommandTerminalPreparation(
       throw pending(failure ?? new Error("Update terminal preparation did not settle."));
     }
     try {
-      return prepared(onTerminalRecord);
+      return await prepared(onTerminalRecord);
     } catch (cause) {
       throw pending(cause);
     }
@@ -111,7 +114,6 @@ export function deferUpdateCommandTerminalPreparation(
   return true;
 }
 
-/** Deliver candidate-owned facts only after the retained parent's executor settles. */
 export function deferMigratedUpdateCommandTerminalResult(
   run: Run,
   prepared: Pick<MigratedUpdateFinalizationResult, "result" | "exitCode">,
@@ -125,8 +127,6 @@ export function deferMigratedUpdateCommandTerminalResult(
     new UpdateCommandPendingRecoveryFailure(prepared.result, formatErrorMessage(cause), { cause });
   if (
     !deferUpdateCommandTerminalResult(run, async (failure) => {
-      // Only the exact candidate failure is expected. Cleanup and release errors
-      // must suppress its output without reopening the newer ledger in this parent.
       if (failure !== expectedFailure) {
         throw pending(
           failure === undefined
@@ -153,7 +153,6 @@ export function hasDeferredUpdateCommandTerminalResult(run: Run): boolean {
   return terminalOwners.get(run)?.publish !== undefined;
 }
 
-/** Record facts while admitted; publish only when the executor has settled. */
 export async function prepareUnexpectedUpdateCommandFailure(
   error: unknown,
   opts: UpdateCommandOptions & { run: Run },
@@ -163,21 +162,18 @@ export async function prepareUnexpectedUpdateCommandFailure(
     opts.run.executorFence?.assertCurrent();
   } catch (cause) {
     return new UpdateCommandPendingRecoveryFailure(
-      createUpdateCommandFailureResult(unexpectedUpdateFailure(error)),
+      createUpdateCommandFailureResult(unexpectedUpdateFailure(error, opts.run.runId)),
       formatErrorMessage(cause),
       { cause: error },
     );
   }
   if (error instanceof UnreportedUpdateAdmissionOutcome && opts.run.executorFence) {
     const runId = opts.run.runId;
-    // Release failure may suppress the prepared report, but not the original
-    // run identity or its refusal facts. Rebuild only captured data here.
-    const resultForFailure = (cause: unknown): UpdateRunResult => ({
-      ...createPreMutationUpdateResult(resolveUnreportedUpdateAdmissionReport(cause, error), {
+    const resultForFailure = (cause: unknown): UpdateRunResult =>
+      createPreMutationUpdateResult(resolveUnreportedUpdateAdmissionReport(cause, error), {
         status: cause === error && error.skipped ? "skipped" : "error",
-      }),
-      runId,
-    });
+        runId,
+      });
     const result = resultForFailure(error);
     const fence = opts.run.executorFence;
     const failure = new UpdateCommandFailure(
@@ -192,8 +188,6 @@ export async function prepareUnexpectedUpdateCommandFailure(
         async (settlementFailure) =>
           (
             await prepareUnreportedUpdateAdmissionOutcome(
-              // Only the original wrapper represents an ordinary refusal. A
-              // later child/cleanup failure must qualify the final report too.
               settlementFailure === failure ? error : settlementFailure,
               opts.run,
               fence.assertCurrent,
@@ -206,7 +200,7 @@ export async function prepareUnexpectedUpdateCommandFailure(
     }
     return failure;
   }
-  const failure = unexpectedUpdateFailure(error);
+  const failure = unexpectedUpdateFailure(error, opts.run.runId);
   let fact: UpdateFailureFact;
   try {
     const recorded = failUpdateCommandRun(error, opts.run);
@@ -226,19 +220,20 @@ export async function prepareUnexpectedUpdateCommandFailure(
   const params = { opts, root: result.root ?? "" };
   const prepare = async (settlementFailure?: unknown) => {
     opts.run.executorFence?.assertCurrent();
-    const settled = await resolveSettledUpdateCommandResult(params, result, settlementFailure);
+    const settled = await resolveSettledUpdateCommandResult(
+      params,
+      result,
+      settlementFailure,
+      undefined,
+      opts.run.executorFence ? { runId: opts.run.runId, fence: opts.run.executorFence } : undefined,
+    );
     return prepareUpdateCommandTerminalResult(params, settled.result, { rolledBack: false }, () =>
       opts.run.executorFence?.assertCurrent(),
     );
   };
   const publish: Publisher = async (settlementFailure, onTerminalRecord) => {
     const settled = await resolveSettledUpdateCommandResult(params, result, settlementFailure);
-    return publishUpdateCommandTerminalResult(
-      params,
-      settled.result,
-      { rolledBack: false },
-      onTerminalRecord,
-    );
+    return publishUpdateCommandTerminalResult(params, settled.result, onTerminalRecord);
   };
   const published =
     deferUpdateCommandTerminalPreparation(opts.run, prepare, () => result) ||
@@ -248,7 +243,6 @@ export async function prepareUnexpectedUpdateCommandFailure(
   return new UpdateCommandFailure(published, 1, fact.message, { cause: error });
 }
 
-/** Enclose the real executor so its final checks and release precede terminal output. */
 export async function withUpdateCommandTerminalResult<T>(
   operation: (registerRun: (run: Run) => void) => Promise<T>,
   opts: TerminalOptions = {},
@@ -270,10 +264,9 @@ export async function withUpdateCommandTerminalResult<T>(
         const input =
           error instanceof UpdateCommandFailure
             ? error.result
-            : createUpdateCommandFailureResult(unexpectedUpdateFailure(error));
+            : createUpdateCommandFailureResult(unexpectedUpdateFailure(error, run.runId));
         const result = recordMutableUpdateInterruption({ run }, input);
         if (result !== input || result.reason === "interrupted") {
-          // Uncertain writers prohibit state reads and recovery, not a detached failure report.
           await printResult(
             result,
             { ...opts, run },
@@ -302,7 +295,6 @@ async function settleUpdateCommandTerminalResult<T>(
     try {
       opts.onResult?.(result);
     } catch (cause) {
-      // An observer cannot replace or redeliver the terminal owner's outcome.
       defaultRuntime.error(
         `Warning: Update result observer failed: ${createUpdateErrorFact("update", cause, run?.env).message}`,
       );
@@ -331,9 +323,6 @@ async function settleUpdateCommandTerminalResult<T>(
   if ("error" in outcome && hasCommandProcessCleanupError(outcome.error)) {
     throw outcome.error;
   }
-  await run?.sourceArtifactLock?.release().catch((error: unknown) => {
-    defaultRuntime.error(`Warning: Artifact lock release failed: ${formatErrorMessage(error)}`);
-  });
   const activationTimeout =
     "error" in outcome
       ? collectNestedErrorCandidates(outcome.error).find(
@@ -350,8 +339,6 @@ async function settleUpdateCommandTerminalResult<T>(
     "error" in outcome &&
     (activationTimeout || admissionOutcome)
   ) {
-    // Cancellation custody is not mutation authority, even while a child keeps
-    // the lease retained. Unprepared admitted failures report captured facts only.
     const result: UpdateRunResult = activationTimeout
       ? {
           status: "error",
@@ -362,7 +349,10 @@ async function settleUpdateCommandTerminalResult<T>(
           steps: [],
           durationMs: activationTimeout.timeoutMs,
         }
-      : createPreMutationUpdateResult(admissionOutcome!.report, { status: "error" });
+      : createPreMutationUpdateResult(admissionOutcome!.report, {
+          status: "error",
+          runId: run.runId,
+        });
     throw new UpdateCommandPendingRecoveryFailure(result, formatErrorMessage(outcome.error), {
       cause: outcome.error,
     });
@@ -377,12 +367,13 @@ async function settleUpdateCommandTerminalResult<T>(
           status: "error",
           mode: "unknown",
           root: activationTimeout.root,
+          runId: admittedRun.runId,
           steps: [],
           durationMs: activationTimeout.timeoutMs,
         },
         failure,
       );
-      return publishUpdateCommandTerminalResult(params, result, { rolledBack: false });
+      return publishUpdateCommandTerminalResult(params, result);
     };
   }
   if (
@@ -406,7 +397,6 @@ async function settleUpdateCommandTerminalResult<T>(
         opts.onTerminalRecord,
       );
     } catch (error) {
-      // A recovery publisher already owns its result and settlement exception.
       if (
         collectNestedErrorCandidates(error).some((cause) => cause instanceof UpdateCommandFailure)
       ) {
@@ -437,11 +427,8 @@ async function settleUpdateCommandTerminalResult<T>(
         failure instanceof UpdateCommandRecoveryPendingError ||
         activationTimeout
       ) {
-        // Publication does not restore authority for outer failure triage.
         throw new UpdateCommandFinalizedRecoveryFailure(published);
       }
-      // This report has already been printed. Do not let pending-recovery triage
-      // print it a second time or launch recovery using a now-released fence.
       throw new UpdateCommandFailure(
         published,
         failure instanceof UpdateCommandFailure
@@ -456,7 +443,6 @@ async function settleUpdateCommandTerminalResult<T>(
       );
     }
   }
-  // Executor and artifact cleanup have settled; a reported exit is not a new failure report.
   if ("error" in outcome && outcome.error instanceof ExitError) {
     throw outcome.error;
   }
@@ -482,8 +468,6 @@ async function settleUpdateCommandTerminalResult<T>(
       ) {
         throw error;
       }
-      // Only pre-admission failures have no retained executor. An admitted run
-      // must prepare diagnostics before release, never reacquire them here.
       await assertUpdateRecoveryAdmission({ env: run.env });
       failure = await prepareUnexpectedUpdateCommandFailure(
         error,
@@ -491,24 +475,20 @@ async function settleUpdateCommandTerminalResult<T>(
         opts.onTerminalRecord,
       );
     } catch (cause) {
-      // A wrapped refusal permits reporting, never completion of the retained run.
       const admissionReport =
         !primaryFailure && admission
           ? resolveUnreportedUpdateAdmissionReport(error, admission)
           : undefined;
       const admissionResult = admissionReport
-        ? {
-            ...createPreMutationUpdateResult(
-              { ...admissionReport, opts: { ...admissionReport.opts, run } },
-              { status: "error" },
-            ),
-            runId: run.runId,
-          }
+        ? createPreMutationUpdateResult(
+            { ...admissionReport, opts: { ...admissionReport.opts, run } },
+            { status: "error", runId: run.runId },
+          )
         : undefined;
       throw new UpdateCommandPendingRecoveryFailure(
         primaryFailure?.result ??
           admissionResult ??
-          createUpdateCommandFailureResult(unexpectedUpdateFailure(error)),
+          createUpdateCommandFailureResult(unexpectedUpdateFailure(error, run.runId)),
         admissionReport?.nextAction ?? admissionReport?.message ?? formatErrorMessage(cause),
         { cause: error },
       );
@@ -524,17 +504,23 @@ async function settleUpdateCommandTerminalResult<T>(
   return outcome.value;
 }
 
-/** Resolve diagnostic output without reusing a released mutation fence. */
 export async function resolveSettledUpdateCommandResult(
   params: Pick<FinishUpdateParams, "opts" | "ownedManagedUpdateEnv" | "root">,
   pendingResult: UpdateRunResult,
   failure?: unknown,
   captured?: UpdateCommandTerminalRecord,
+  pluginCohort?: PluginCohortRecoveryContinuation,
 ): Promise<{
   result: UpdateRunResult;
   settlementFailed: boolean;
   captured?: UpdateCommandTerminalRecord;
 }> {
+  if (
+    failure instanceof UpdateCommandPendingRecoveryFailure &&
+    failure.cause instanceof UpdateRecoveryRequiredError
+  ) {
+    throw failure;
+  }
   const settlementFailed =
     failure !== undefined &&
     (!(failure instanceof UpdateCommandFailure) ||
@@ -567,40 +553,21 @@ export async function resolveSettledUpdateCommandResult(
     : failure instanceof UpdateCommandFailure
       ? failure.result
       : pendingResult;
-  // The mutation owner is now closed. This is diagnostic publication only,
-  // never authority to reopen displaced state or replace another terminal row.
   try {
+    assertUpdatePluginCohortReportingContinuation(params.opts, pluginCohort);
     if (failure === undefined && captured) {
       readUpdateCommandTerminalRecord(params, result, captured);
       return { result, settlementFailed, captured };
     }
-    const env = params.ownedManagedUpdateEnv ?? params.opts.run?.env;
-    // Keep the first target stable if selectors change during admission.
-    const targetPath = resolveOpenClawStateSqlitePath(env);
-    await withUpdateStateRead(
-      async () => {
-        await assertUpdateRecoveryAdmission({ env, path: targetPath });
-        if (params.opts.run) {
-          if (resolveOpenClawStateSqlitePath(params.opts.run.env) !== targetPath) {
-            await assertUpdateRecoveryAdmission({ env: params.opts.run.env });
-          }
-          const prior = getUpdateRun(params.opts.run.runId, { env: params.opts.run.env });
-          if (prior && prior.status !== "running" && settlementFailed) {
-            throw new Error("Update history was already finalized by another owner.");
-          }
-        }
-      },
-      params.opts.run?.deadline?.remainingMs() ?? params.opts.run?.defaultStepTimeoutMs ?? 0,
-    );
+    await assertUpdatePluginCohortReportingAdmission(params, pluginCohort, settlementFailed);
   } catch (cause) {
     throw new UpdateCommandPendingRecoveryFailure(result, formatErrorMessage(cause), { cause });
   }
   return { result, settlementFailed };
 }
 
-/** Share verified retirement and unverified recovery retention across finalizers. */
 export async function recordUpdatePackageCompletion(
-  params: Pick<FinishUpdateParams, "packageTransaction" | "root" | "opts">,
+  params: Pick<FinishUpdateParams, "packageTransaction" | "databaseBackup" | "root" | "opts">,
   result: UpdateRunResult,
   assertCurrent: () => void,
 ): Promise<UpdateCommandFailure | void> {
@@ -608,6 +575,12 @@ export async function recordUpdatePackageCompletion(
   if (!transaction) {
     return;
   }
+  const retention = {
+    name: "package-backup-retention",
+    command: "openclaw update",
+    cwd: result.root ?? params.root,
+    durationMs: 0,
+  };
   if (
     isUpdateGatewayReadinessPending(result) ||
     (result.status === "ok" &&
@@ -617,10 +590,7 @@ export async function recordUpdatePackageCompletion(
     assertCurrent();
     const message = `Gateway readiness is pending; backup retirement deferred for ${transaction.backupRoot}. Verify readiness before cleanup.`;
     result.steps.push({
-      name: "package-backup-retention",
-      command: "openclaw update",
-      cwd: result.root ?? params.root,
-      durationMs: 0,
+      ...retention,
       exitCode: 0,
       advisory: { kind: "recoverable-maintenance", message },
     });
@@ -628,11 +598,13 @@ export async function recordUpdatePackageCompletion(
     return;
   }
   let cleanupFailure: unknown;
-  // Progress goes to the human channel only; --json owns stdout and records the
-  // retention outcome as a step, so this line must not leak into machine output.
   if (!params.opts.json) {
     defaultRuntime.log("Finishing update: checking package backup retention and cleanup.");
   }
+  if (params.databaseBackup?.restoreRefusal) {
+    transaction.databaseBackupRoot = undefined;
+  }
+  const retirementStartedAt = performance.now();
   const retained: UpdateStepResult | void = await transaction
     .complete({ activationVerified: result.status === "ok" }, assertCurrent)
     .catch((error: unknown) => {
@@ -642,19 +614,16 @@ export async function recordUpdatePackageCompletion(
       }
       cleanupFailure = error;
       return {
-        name: "package-backup-retention",
-        command: "openclaw update",
-        cwd: result.root ?? params.root,
-        durationMs: 0,
+        ...retention,
         exitCode: 1,
         stderrTail: `Update backup cleanup failed: ${formatErrorMessage(error)}. Inspect ${transaction.backupRoot} before manual cleanup.`,
       };
     });
   assertCurrent();
-  if (!retained) {
-    return;
-  }
-  const step = { ...retained, stderrTail: retained.stderrTail };
+  const step: UpdateStepResult = {
+    ...(retained ?? { ...retention, exitCode: 0 }),
+    durationMs: Math.round(performance.now() - retirementStartedAt),
+  };
   if (step.exitCode !== 0) {
     const recoveryPath = `Recovery transaction backup path: ${transaction.backupRoot}`;
     if (!step.advisory) {
@@ -665,13 +634,17 @@ export async function recordUpdatePackageCompletion(
     }
   }
   result.steps = [...result.steps, step];
+  if (!retained) {
+    if (result.status === "ok") {
+      await transaction.afterVerifiedCommit?.();
+    }
+    return;
+  }
   if (result.status !== "ok" && !result.recovery?.packageRollbackVerified) {
     defaultRuntime.error(step.stderrTail);
     return;
   }
   if (step.exitCode !== 0 && step.advisory?.kind !== "recoverable-maintenance") {
-    // A caller's successful activation does not establish recovery/cleanup safety.
-    // Unknown exceptions and unqualified completion refusals must fail the command.
     return new UpdateCommandFailure(
       { ...result, status: "error", reason: "package-backup-retention-failed", failedStep: step },
       1,
@@ -679,24 +652,20 @@ export async function recordUpdatePackageCompletion(
       { cause: cleanupFailure },
     );
   }
+  if (result.status === "ok") {
+    await transaction.afterVerifiedCommit?.();
+  }
 }
 
-/** Write the terminal ledger and its visible result together after settlement. */
 async function publishUpdateCommandTerminalResult(
   params: Pick<FinishUpdateParams, "opts" | "coreAlreadyCurrent" | "ownedManagedUpdateEnv">,
   input: UpdateRunResult,
-  outcome: {
-    rolledBack: boolean;
-    downtimeMs?: number;
-    captured?: UpdateCommandTerminalRecord;
-  },
   onTerminalRecord?: PublishedRecord,
 ): Promise<UpdateRunResult> {
-  const prepared = await prepareUpdateCommandTerminalResult(params, input, outcome);
+  const prepared = await prepareUpdateCommandTerminalResult(params, input, { rolledBack: false });
   return prepared(onTerminalRecord);
 }
 
-/** All state/report effects precede release; the returned closure only emits captured facts. */
 export async function prepareUpdateCommandTerminalResult(
   params: Pick<FinishUpdateParams, "opts" | "coreAlreadyCurrent" | "ownedManagedUpdateEnv">,
   input: UpdateRunResult,
@@ -724,14 +693,23 @@ export async function prepareUpdateCommandTerminalResult(
     : completeUpdateCommandRun(input, params.opts.run, outcome);
   const emit = await prepareResult(result, params.opts, { nextAction, record }, assertCurrent);
   assertCurrent?.();
-  return (onTerminalRecord) => {
+  return async (onTerminalRecord) => {
     if (outcome.captured) {
       readCaptured();
     }
-    emit();
+    const cleanup =
+      params.opts.run &&
+      !params.opts.dryRun &&
+      (result.status === "ok" ||
+        (result.status === "skipped" && result.reason === "already-current") ||
+        (result.status === "error" &&
+          failedUpdateCanCleanUp(params.opts.run.runId, params.opts.run.env)))
+        ? await automaticallyCleanUpdateRecovery(params.opts.run.runId, params.opts.run.env)
+        : undefined;
+    emit(cleanup ? [cleanup] : []);
     if (record) {
       onTerminalRecord?.(record);
     }
-    return result;
+    return cleanup ? { ...result, steps: [...result.steps, cleanup] } : result;
   };
 }

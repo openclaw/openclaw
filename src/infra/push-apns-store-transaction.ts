@@ -11,7 +11,6 @@ type ApnsRegistrationDatabase = Pick<
   "apns_registrations" | "apns_registration_tombstones"
 >;
 
-/** Advances a registration/tombstone version without reusing an observed owner version. */
 export function nextApnsRegistrationVersion(
   nodeId: string,
   previousVersions: readonly number[],
@@ -30,7 +29,6 @@ export function nextApnsRegistrationVersion(
   return Math.max(nowMs, latest + 1);
 }
 
-/** Read both owner versions from the caller's transaction before advancing either one. */
 export function readApnsRegistrationVersions(db: OpenClawStateDatabase["db"], nodeId: string) {
   const stateDb = getNodeSqliteKysely<ApnsRegistrationDatabase>(db);
   const currentRow = executeSqliteQueryTakeFirstSync(
@@ -44,15 +42,11 @@ export function readApnsRegistrationVersions(db: OpenClawStateDatabase["db"], no
       .select("deleted_at_ms")
       .where("node_id", "=", nodeId),
   );
-  return {
-    currentExists: currentRow !== undefined,
-    previousVersions: [currentRow?.updated_at_ms, tombstone?.deleted_at_ms].filter(
-      (version): version is number => version !== undefined,
-    ),
-  };
+  return [currentRow?.updated_at_ms, tombstone?.deleted_at_ms].filter(
+    (version): version is number => version !== undefined,
+  );
 }
 
-/** Tombstones and deletes one APNs owner inside the caller's shared-state transaction. */
 export function clearApnsRegistrationFromDatabase(
   db: OpenClawStateDatabase["db"],
   nodeId: string,
@@ -63,9 +57,24 @@ export function clearApnsRegistrationFromDatabase(
     return false;
   }
   const stateDb = getNodeSqliteKysely<ApnsRegistrationDatabase>(db);
-  const { currentExists, previousVersions } = readApnsRegistrationVersions(db, normalizedNodeId);
+  const deleted = executeSqliteQueryTakeFirstSync(
+    db,
+    stateDb
+      .deleteFrom("apns_registrations")
+      .where("node_id", "=", normalizedNodeId)
+      .returning("updated_at_ms"),
+  );
+  const tombstone = executeSqliteQueryTakeFirstSync(
+    db,
+    stateDb
+      .selectFrom("apns_registration_tombstones")
+      .select("deleted_at_ms")
+      .where("node_id", "=", normalizedNodeId),
+  );
+  const previousVersions = [deleted?.updated_at_ms, tombstone?.deleted_at_ms].filter(
+    (version): version is number => version !== undefined,
+  );
   const deletedAtMs = nextApnsRegistrationVersion(normalizedNodeId, previousVersions, nowMs);
-  // Tombstone even an empty row so a retired source cannot restore ownership.
   executeSqliteQuerySync(
     db,
     stateDb
@@ -75,9 +84,5 @@ export function clearApnsRegistrationFromDatabase(
         conflict.column("node_id").doUpdateSet({ deleted_at_ms: deletedAtMs }),
       ),
   );
-  executeSqliteQuerySync(
-    db,
-    stateDb.deleteFrom("apns_registrations").where("node_id", "=", normalizedNodeId),
-  );
-  return currentExists;
+  return deleted !== undefined;
 }

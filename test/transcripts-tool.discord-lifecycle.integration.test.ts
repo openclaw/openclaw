@@ -53,9 +53,9 @@ defineDiscordVoiceTests((h) => {
       const metadataSnapshot = createPluginMetadataSnapshotFixture({
         plugins: [{ id: "discord", contracts: { transcriptSourceProviders: ["discord-voice"] } }],
       });
+      vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
       const tool = createTranscriptsTool({
         config,
-        stateDir,
         agentId: "transcript-replacement",
         caller: { kind: "operator", source: "local" },
       });
@@ -113,7 +113,6 @@ defineDiscordVoiceTests((h) => {
         .spyOn(workerAdmission, "createSqliteWorkerWriteAdmission")
         .mockImplementation((assertCurrent, locations) =>
           createAdmission((request) => {
-            // Grant the replacement transaction before its predecessor's finalizer contends.
             if (resumeFinalizer) {
               queueMicrotask(() => resumeFinalizer?.());
             }
@@ -150,7 +149,6 @@ defineDiscordVoiceTests((h) => {
         if (!Array.isArray(active)) {
           throw new Error("expected transcript status active sessions");
         }
-        // Keep the stale-status failure first, then exercise historical recovery as well.
         expect
           .soft(active.map((capture) => requireRecord(capture, "active capture").sessionId))
           .toEqual(["second"]);
@@ -248,6 +246,7 @@ defineDiscordVoiceTests((h) => {
           providerStop.mockRestore();
           await closeOpenClawStateDatabaseAsync();
           closeOpenClawStateDatabaseForTest();
+          vi.unstubAllEnvs();
           tempDirs.cleanup();
         }
       }

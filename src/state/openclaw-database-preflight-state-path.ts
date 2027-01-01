@@ -4,11 +4,11 @@ import type { DatabaseSync } from "node:sqlite";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase, resolveImmutableSqliteFileUri } from "../infra/node-sqlite.js";
 import { setSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
-import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
 import type { SqliteSchemaIssue } from "../infra/sqlite-schema-contract.js";
 import {
   createNewerSqliteSchemaVersionError,
   readSqliteUserVersion,
+  readSqliteWriterAppVersion,
 } from "../infra/sqlite-user-version.js";
 import { configureSqliteReadOnlyPragmas } from "../infra/sqlite-wal.js";
 import { describeDeferredStateSchemaPublication } from "./openclaw-database-preflight.messages.js";
@@ -16,6 +16,7 @@ import type {
   DeferredStateSchemaPublication,
   OpenClawStateSchemaPreflightResult,
 } from "./openclaw-database-preflight.types.js";
+import { WITHDRAWN_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import {
   OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
   OPENCLAW_STATE_SCHEMA_VERSION,
@@ -29,7 +30,6 @@ import {
 import { inspectCurrentStateStartupSchema } from "./openclaw-state-schema-inspection.js";
 import { readStateSchemaPublicationBlocker } from "./openclaw-state-schema-publication.js";
 
-/** Compare one explicit SQLite file with this release's canonical shared-state schema. */
 export async function preflightOpenClawStateDatabasePath(
   databasePath: string,
 ): Promise<OpenClawStateSchemaPreflightResult> {
@@ -83,24 +83,28 @@ export async function preflightOpenClawStateDatabasePath(
       foundVersion > OPENCLAW_STATE_SCHEMA_VERSION
         ? foundVersion
         : readStateSchemaContentVersion(database);
-    if (contentVersion > OPENCLAW_STATE_SCHEMA_VERSION) {
+    if (
+      contentVersion > OPENCLAW_STATE_SCHEMA_VERSION &&
+      contentVersion !== WITHDRAWN_STATE_SCHEMA_VERSION
+    ) {
       try {
         ownership = inspectOpenClawStateOwnershipFromDatabase(database, resolvedPath);
-      } catch {
-        // A newer release can own a newer metadata contract; the numeric refusal remains decisive.
-      }
+      } catch {}
       return result("incompatible", {
         reason: createNewerSqliteSchemaVersionError(
           "OpenClaw state database",
           resolvedPath,
           contentVersion,
           OPENCLAW_STATE_SCHEMA_VERSION,
+          readSqliteWriterAppVersion(database),
         ).message,
       });
     }
-    assertSqliteIntegrity(database, resolvedPath);
     ownership = inspectOpenClawStateOwnershipFromDatabase(database, resolvedPath);
-    if (readStateSchemaContentVersion(database) < OPENCLAW_STATE_SCHEMA_VERSION) {
+    if (
+      readStateSchemaContentVersion(database) < OPENCLAW_STATE_SCHEMA_VERSION ||
+      contentVersion === WITHDRAWN_STATE_SCHEMA_VERSION
+    ) {
       return result("migration-required", { requiresWrite: true });
     }
     if (foundVersion < contentVersion) {

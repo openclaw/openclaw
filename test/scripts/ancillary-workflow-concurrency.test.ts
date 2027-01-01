@@ -1,10 +1,8 @@
-import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
-import { parse } from "yaml";
 import { runBarnacleAutoResponse } from "../../scripts/github/barnacle-auto-response.mjs";
-import { evaluatePullRequestContext } from "../../scripts/github/real-behavior-proof-policy.mjs";
+import { readWorkflow as readWorkflowDocument } from "./ci-workflow.test-support.js";
 
 type ManualPolicy =
   | { mode: "absent" }
@@ -21,6 +19,11 @@ type WorkflowPolicy = {
 const fixtureSha = "a".repeat(40);
 const workflowPath = (name: string) => `.github/workflows/${name}.yml`;
 const WORKFLOWS: WorkflowPolicy[] = [
+  {
+    file: workflowPath("pr-tooling-darwin"),
+    prGroup: "PR tooling Darwin-pr-123",
+    manual: { mode: "absent" },
+  },
   ...[
     ["ci-check-testbox", "Blacksmith Testbox"],
     ["ci-check-arm-testbox", "Blacksmith ARM Testbox"],
@@ -32,7 +35,6 @@ const WORKFLOWS: WorkflowPolicy[] = [
     manualAdmission: "admission",
   })),
   ...[
-    ["ios-periphery", "ios-periphery-iOS Periphery Dead Code"],
     ["macos-periphery", "macos-periphery-macOS Periphery Dead Code"],
     ["linux-app", "linux-app-Linux App"],
     ["node-runtime-conformance", "node-runtime-conformance", "-pull_request", "-workflow_dispatch"],
@@ -75,6 +77,7 @@ type Job = {
   concurrency?: Concurrency;
   outputs?: Record<string, string>;
   steps: {
+    id?: string;
     if?: string;
     uses?: string;
     env?: Record<string, string>;
@@ -189,7 +192,7 @@ function workflowConcurrency(workflow: Workflow): Concurrency {
   return workflow.concurrency;
 }
 
-const readWorkflow = (file: string) => parse(readFileSync(file, "utf8")) as Workflow;
+const readWorkflow = (file: string) => readWorkflowDocument(file) as Workflow;
 type Admission = Awaited<ReturnType<typeof admission>>;
 const groupsOf = (runs: Admission[]) => runs.map(({ group }) => group);
 const cancellations = (runs: Admission[]) => runs.map(({ cancel }) => cancel);
@@ -210,8 +213,6 @@ function expectRejected(run: Admission) {
   expect(Object.values(run.eligibility.jobs).every((eligible) => !eligible)).toBe(true);
 }
 
-// Evaluate the fixtures' Actions subset; missing properties are empty strings.
-// Fixtures avoid JS/Actions coercion differences; admission folds group case.
 function expression(source: string, context: Record<string, unknown>): unknown {
   return runInNewContext(
     source.replace(
@@ -272,9 +273,11 @@ async function eligibleJobs(workflow: Workflow, github: Github, vars: Record<str
   let checkouts = 0;
   const scope = workflow.jobs.scope;
   if (scope) {
-    const context = { github, needs, vars, steps: { checkout: { outcome: "success" } } };
+    const steps: Record<string, { outcome?: string; outputs?: Record<string, string> }> = {
+      checkout: { outcome: "success" },
+    };
+    const context = { github, needs, vars, steps };
     jobs.scope = Boolean(evaluate(scope.if ?? true, context, true));
-    const outputs: Record<string, string> = {};
     if (jobs.scope) {
       for (const step of scope.steps) {
         if (!evaluate(step.if ?? true, context, true)) {
@@ -283,8 +286,11 @@ async function eligibleJobs(workflow: Workflow, github: Github, vars: Record<str
         if (step.uses?.startsWith("actions/checkout@")) {
           checkouts++;
         }
+        const outputs: Record<string, string> = {};
+        if (step.id) {
+          steps[step.id] = { ...steps[step.id], outputs };
+        }
         if (step.uses === "./.github/actions/detect-scheduled-changes") {
-          // Admission ordering uses changed inputs; the cost suite owns proof-reuse decisions.
           outputs.changed = "true";
         }
         if (!step.with?.script) {
@@ -304,18 +310,21 @@ async function eligibleJobs(workflow: Workflow, github: Github, vars: Record<str
           exec: {
             getExecOutput: async (command: string, args: string[]) => {
               expect(command).toBe("git");
-              expect(args.filter((arg) => arg !== "--no-renames").slice(0, 5)).toEqual(
-                "diff --quiet HEAD^1 HEAD --".split(" "),
-              );
+              const comparison =
+                workflow.name === "macOS Periphery Dead Code"
+                  ? "diff-tree -r --quiet --no-renames"
+                  : "diff --quiet --no-renames";
+              const prefix = `${comparison} HEAD^1 HEAD --`.split(" ");
+              expect(args.slice(0, prefix.length)).toEqual(prefix);
               diffCalls++;
-              return { exitCode: 1 }; // A scoped change; path selection has its own suite.
+              return { exitCode: 1 };
             },
           },
         });
       }
     }
     needs.scope = {
-      outputs: evaluateRecord(scope.outputs ?? {}, { steps: { scope: { outputs } } }),
+      outputs: evaluateRecord(scope.outputs ?? {}, { steps }),
       result: jobs.scope ? "success" : "skipped",
     };
   }
@@ -329,7 +338,6 @@ async function eligibleJobs(workflow: Workflow, github: Github, vars: Record<str
   return { jobs, diffCalls, checkouts };
 }
 
-// Observe the workflow-owned inputs to GitHub admission; GitHub owns queue scheduling.
 async function admission(workflow: Workflow, github: Github, vars: Record<string, string> = {}) {
   expect(subscribes(workflow, github), `${workflow.name}: ${github.event_name}`).toBe(true);
   const eligibility = await eligibleJobs(workflow, github, vars);
@@ -365,21 +373,27 @@ function expectUseful(...results: Admission[]) {
   }
 }
 
-it("keeps the shared manual entrypoint in the canonical graph without self-cancellation", () => {
-  const wrapper = readWorkflow(workflowPath("shared-openclawkit-periphery"));
-  const canonical = readWorkflow(workflowPath("macos-periphery"));
-  expect(wrapper.on.pull_request).toBeUndefined();
-  expect(Object.hasOwn(wrapper.on, "workflow_dispatch")).toBe(true);
-  expect(wrapper.concurrency).toBeUndefined();
-  expect(wrapper.jobs.scan).toMatchObject({
-    uses: "./.github/workflows/macos-periphery.yml",
-    with: { shared_only: true },
-  });
-  const group = workflowConcurrency(canonical).group;
-  const direct = refEvent(canonical, "workflow_dispatch", 201);
-  const shared = refEvent(wrapper, "workflow_dispatch", 202);
-  expect(evaluate(group, { github: direct })).not.toBe(evaluate(group, { github: shared }));
-});
+it.each([
+  ["shared-openclawkit-periphery", "shared_only"],
+  ["ios-periphery", "ios_only"],
+])(
+  "keeps the %s manual entrypoint in the canonical graph without self-cancellation",
+  (name, selector) => {
+    const wrapper = readWorkflow(workflowPath(name));
+    const canonical = readWorkflow(workflowPath("macos-periphery"));
+    expect(wrapper.on.pull_request).toBeUndefined();
+    expect(Object.hasOwn(wrapper.on, "workflow_dispatch")).toBe(true);
+    expect(wrapper.concurrency).toBeUndefined();
+    expect(wrapper.jobs.scan).toMatchObject({
+      uses: "./.github/workflows/macos-periphery.yml",
+      with: { [selector]: true },
+    });
+    const group = workflowConcurrency(canonical).group;
+    const direct = refEvent(canonical, "workflow_dispatch", 201);
+    const shared = refEvent(wrapper, "workflow_dispatch", 202);
+    expect(evaluate(group, { github: direct })).not.toBe(evaluate(group, { github: shared }));
+  },
+);
 
 describe.each(WORKFLOWS)("ancillary admission: $file", (policy) => {
   const { file, prGroup, manual, push, convertToDraft } = policy;
@@ -393,6 +407,9 @@ describe.each(WORKFLOWS)("ancillary admission: $file", (policy) => {
     expect(other.cancel).toBe(true);
     expect(other.group).not.toBe(prGroup);
     expectUseful(ready, newer, other);
+    if (file === workflowPath("website-installer-sync")) {
+      expect(ready.eligibility.diffCalls).toBe(2);
+    }
     for (const [id, eligible] of nonScopeJobs(ready)) {
       expect(eligible, id).toBe(id !== policy.manualAdmission);
     }
@@ -539,45 +556,6 @@ describe("Labeler admission", () => {
   });
 });
 
-describe("PR context admission", () => {
-  const workflow = readWorkflow(workflowPath("real-behavior-proof"));
-  const event = (runId: number, action: string, changes?: Github["event"]["changes"]) =>
-    targetEvent(workflow, runId, action, changes);
-
-  it.each([
-    ["contributor", "User", "NONE"],
-    ["contributor", "User", "FIRST_TIMER"],
-    ["maintainer", "User", "OWNER"],
-    ["maintainer", "User", "MEMBER"],
-    ["contributor", "User", "COLLABORATOR"],
-    ["automation", "Bot", "NONE"],
-    ["automation[bot]", "User", "NONE"],
-    ["app/automation", "User", "NONE"],
-  ])("matches the owner exemption for %s/%s/%s", async (login, type, association) => {
-    const github = event(100, "opened");
-    const pullRequest = {
-      ...github.event.pull_request!,
-      user: { login, type },
-      author_association: association,
-    };
-    github.event.pull_request = pullRequest;
-    expect((await eligibleJobs(workflow, github)).jobs["real-behavior-proof"]).toBe(
-      evaluatePullRequestContext({ pullRequest }).applies,
-    );
-  });
-
-  it("replaces body validation without allowing a skipped title edit into its group", async () => {
-    const old = await admission(workflow, event(100, "opened"));
-    const latest = await admission(workflow, event(101, "edited", { body: { from: "old" } }));
-    const irrelevant = await admission(workflow, event(102, "edited", { title: { from: "old" } }));
-    expect(old.group).toBe(latest.group);
-    expect([old.cancel, latest.cancel]).toEqual([true, true]);
-    expectUseful(old, latest);
-    expect(irrelevant.group).toBe("");
-    expect(irrelevant.eligibility.jobs["real-behavior-proof"]).toBe(false);
-  });
-});
-
 describe("Auto response admission", () => {
   const workflow = readWorkflow(workflowPath("auto-response"));
   const event = (runId: number, action: string, changes?: Github["event"]["changes"]) =>
@@ -599,7 +577,16 @@ describe("Auto response admission", () => {
         expect((await eligibleJobs(workflow, github)).jobs["auto-response"]).toBe(false);
         await expect(
           runBarnacleAutoResponse({
-            github: {},
+            expectedAppId: 2729701,
+            github: {
+              rest: {
+                issues: {
+                  get: async () => ({
+                    data: { number: 123, state: "open", author_association: association },
+                  }),
+                },
+              },
+            },
             context: { payload: github.event },
             core: { info() {} },
           }),

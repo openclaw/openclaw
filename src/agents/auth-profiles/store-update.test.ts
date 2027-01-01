@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, renameSync } from "node:fs";
+import fs, { copyFileSync, existsSync, renameSync } from "node:fs";
 import path from "node:path";
 import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
@@ -28,6 +28,8 @@ import {
 import { ensureGatewayOwnerProfile } from "../../state/user-profiles.js";
 import { withEnv } from "../../test-utils/env.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { createTestCheckpoint } from "../entered-gate.test-support.js";
+import { continueAuthProfileAuthorization } from "./authorization-lifetime.js";
 import { noteCommittedSharedAuthStoreOwnership } from "./path-resolve.js";
 import { loadPersistedAuthProfileStore as readPersistedStore } from "./persisted.js";
 import { mergeLocalAuthProfileStoreWithInheritedStore } from "./runtime-snapshot-owner.js";
@@ -35,7 +37,7 @@ import {
   clearRuntimeAuthProfileStoreSnapshots,
   getRuntimeAuthProfileStoreSnapshotCore as snapshot,
   registerRuntimeAuthProfileStoreMutationListener,
-  setRuntimeAuthProfileStoreSnapshot,
+  setRuntimeAuthProfileStoreSnapshot as setSnapshot,
 } from "./runtime-snapshots.js";
 import * as sqliteRead from "./sqlite-read.js";
 import {
@@ -44,14 +46,20 @@ import {
   writePersistedAuthProfileStoreRaw,
 } from "./sqlite.js";
 import {
-  loadAuthProfileStoreForRuntime,
+  loadAuthProfileStoreForRuntime as loadStore,
+  loadAuthProfileStoreForRuntimeAsync,
   saveAuthProfileStore,
-  updateAuthProfileStoreWithLock,
+  updateAuthProfileStoreWithLock as updateStore,
 } from "./store-runtime.js";
 import * as publication from "./store-update-publication.js";
+import {
+  createAuthProfileStoreUpdatePublisher,
+  runAuthProfileStoreUpdate,
+} from "./store-update.js";
 import { withEnvOnlyAuthProfileStore } from "./store.js";
 import type { AuthProfileStore } from "./types.js";
 import { reserveAuthProfileUsagePreparation } from "./usage-lifecycle.js";
+import { markAuthProfileBlockedUntil } from "./usage.js";
 
 const saveOptions = { filterExternalAuthProfiles: false, syncExternalCli: false };
 const credential = (key: string) => ({ type: "api_key" as const, provider: "fixture", key });
@@ -75,7 +83,7 @@ function update(
   agentDir?: string,
   sharedStoreWrite = false,
 ) {
-  return updateAuthProfileStoreWithLock({
+  return updateStore({
     agentDir,
     sharedStoreWrite,
     saveOptions,
@@ -92,7 +100,7 @@ function update(
 }
 function seedSnapshot(current: AuthProfileStore, agentDir?: string, inherited?: AuthProfileStore) {
   save(current, agentDir);
-  setRuntimeAuthProfileStoreSnapshot(
+  setSnapshot(
     inherited ? mergeLocalAuthProfileStoreWithInheritedStore(current, inherited) : current,
     agentDir,
   );
@@ -103,7 +111,7 @@ const withState = (run: Parameters<typeof withOpenClawTestState>[1]) =>
 async function prepareCredentialReader(env: NodeJS.ProcessEnv, agentDir?: string) {
   const context = captureOpenClawStateWorkerContext({ env });
   const reader = agentDir
-    ? sqliteRead.prepareAgentAuthProfileRowsRead({
+    ? await sqliteRead.prepareAgentAuthProfileRowsRead({
         databasePath: resolveAuthProfileDatabasePath(agentDir),
         agentId: "child",
         env,
@@ -136,6 +144,66 @@ async function prepareCredentialReader(env: NodeJS.ProcessEnv, agentDir?: string
 afterEach(() => {
   vi.restoreAllMocks();
   clearRuntimeAuthProfileStoreSnapshots();
+});
+
+it("updates a cold auth owner without synchronous legacy-source probes", async () => {
+  await withState(async (state) => {
+    const agentDir = state.agentDir("child");
+    save(makeStore({ selected: "synthetic-before" }), agentDir);
+    await closeOpenClawAgentDatabasesAsync();
+    const exists = vi.spyOn(fs, "existsSync");
+    expect(await update({ profiles: { selected: "synthetic-after" } }, agentDir)).toMatchObject({
+      profiles: { selected: credential("synthetic-after") },
+    });
+    expect(
+      exists.mock.calls.filter(
+        ([file]) =>
+          path.dirname(String(file)) === agentDir &&
+          ["auth-profiles.json", "auth-state.json", "auth.json"].includes(
+            path.basename(String(file)),
+          ),
+      ),
+    ).toEqual([]);
+  });
+});
+
+it("publishes a durable shared block without withdrawing inherited snapshots", async () => {
+  await withState(async (state) => {
+    const agentDir = state.agentDir("child");
+    save(makeStore({ shared: "synthetic-shared" }));
+    save(makeStore({ local: "synthetic-local" }), agentDir);
+    const options = { externalCli: { mode: "none" as const } };
+    setSnapshot(await loadAuthProfileStoreForRuntimeAsync(undefined, options));
+    const child = await loadAuthProfileStoreForRuntimeAsync(agentDir, options);
+    setSnapshot(child, agentDir);
+    expect(snapshot(agentDir)?.profiles).toEqual(child.profiles);
+    const observed: Array<{ availabilityOnly: boolean; childPresent: boolean }> = [];
+    const unregister = registerRuntimeAuthProfileStoreMutationListener((event) => {
+      observed.push({
+        availabilityOnly: event.availabilityOnly,
+        childPresent: snapshot(agentDir) !== undefined,
+      });
+    });
+    const blockedUntil = Date.now() + 60_000;
+    try {
+      await markAuthProfileBlockedUntil({
+        store: child,
+        profileId: "shared",
+        blockedUntil,
+        source: "codex_rate_limits",
+        agentDir,
+      });
+      expect(readPersistedStore()?.usageStats?.shared?.blockedUntil).toBe(blockedUntil);
+      expect(snapshot(agentDir)?.usageStats?.shared?.blockedUntil).toBe(blockedUntil);
+      expect(snapshot(agentDir)?.profiles).toEqual(child.profiles);
+      expect(observed.length).toBeGreaterThan(0);
+      for (const event of observed) {
+        expect(event).toEqual({ availabilityOnly: true, childPresent: true });
+      }
+    } finally {
+      unregister();
+    }
+  });
 });
 
 it.each(["shared", "agent"] as const)(
@@ -205,6 +273,281 @@ it.each(["shared", "agent"] as const)(
   },
 );
 
+it.each([
+  { change: "renewal", accountId: "shared-account", cooldown: false, oauthRenewal: "settled" },
+  {
+    change: "renewal with a cooldown",
+    accountId: "shared-account",
+    cooldown: true,
+    oauthRenewal: "settled",
+  },
+  {
+    change: "account switch",
+    accountId: "other-account",
+    cooldown: false,
+    oauthRenewal: undefined,
+  },
+] as const)(
+  "announces a shared $change without a new login for agents with their own",
+  async ({ accountId, cooldown, oauthRenewal }) => {
+    await withState(async (state) => {
+      const profileId = "fixture:default";
+      const oauth = (account: string, access: string) => ({
+        version: 1,
+        profiles: {
+          [profileId]: {
+            type: "oauth" as const,
+            provider: "fixture",
+            accountId: account,
+            access,
+            refresh: `${access}-refresh`,
+            expires: Date.now() + 3_600_000,
+          },
+        },
+      });
+      const agentDir = state.agentDir("own-login");
+      const own = oauth("own-account", "own");
+      save(oauth("shared-account", "shared"));
+      save(own, agentDir);
+      setSnapshot(loadStore());
+      setSnapshot(loadStore(agentDir), agentDir);
+      const events: Array<{ agentDir?: string; oauthRenewal?: string; retires: boolean }> = [];
+      const unregister = registerRuntimeAuthProfileStoreMutationListener((event) => {
+        events.push({
+          agentDir: event.agentDir,
+          oauthRenewal: event.oauthRenewal,
+          retires: !event.availabilityOnly && !event.oauthRenewal,
+        });
+      });
+      try {
+        await updateStore({
+          sharedStoreWrite: true,
+          saveOptions,
+          updater(current) {
+            current.profiles[profileId] = continueAuthProfileAuthorization(
+              current.profiles[profileId],
+              oauth(accountId, "renewed").profiles[profileId]!,
+            );
+            if (cooldown) {
+              current.usageStats = { [profileId]: { cooldownUntil: Date.now() + 60_000 } };
+            }
+            return true;
+          },
+        });
+      } finally {
+        unregister();
+      }
+      expect(snapshot(agentDir)?.profiles).toEqual(own.profiles);
+      expect(events.filter((event) => !event.agentDir)).toContainEqual({
+        agentDir: undefined,
+        oauthRenewal,
+        retires: oauthRenewal === undefined,
+      });
+      expect(events.some((event) => event.retires)).toBe(oauthRenewal === undefined);
+    });
+  },
+);
+
+it.each([false, true])(
+  "announces a shared renewal once, after agents with another own login are current (cooldown: %s)",
+  async (cooldown) => {
+    await withState(async (state) => {
+      const oauth = (account: string, access: string) => ({
+        type: "oauth" as const,
+        provider: "fixture",
+        accountId: account,
+        access,
+        refresh: `${access}-refresh`,
+        expires: Date.now() + 3_600_000,
+      });
+      const agentDir = state.agentDir("mixed-login");
+      const own = oauth("own-account", "own");
+      const renewed = oauth("shared-account", "renewed");
+      save({ version: 1, profiles: { "fixture:shared": oauth("shared-account", "shared") } });
+      save({ version: 1, profiles: { "fixture:own": own } }, agentDir);
+      setSnapshot(loadStore());
+      setSnapshot(loadStore(agentDir), agentDir);
+      const events: Array<{ agentDir?: string; oauthRenewal?: string; profiles: unknown }> = [];
+      const unregister = registerRuntimeAuthProfileStoreMutationListener((event) => {
+        if (!event.availabilityOnly) {
+          events.push({
+            agentDir: event.agentDir,
+            oauthRenewal: event.oauthRenewal,
+            profiles: snapshot(agentDir)?.profiles,
+          });
+        }
+      });
+      try {
+        await updateStore({
+          sharedStoreWrite: true,
+          saveOptions,
+          updater(current) {
+            current.profiles["fixture:shared"] = continueAuthProfileAuthorization(
+              current.profiles["fixture:shared"],
+              renewed,
+            );
+            if (cooldown) {
+              current.usageStats = { "fixture:shared": { cooldownUntil: Date.now() + 60_000 } };
+            }
+            return true;
+          },
+        });
+      } finally {
+        unregister();
+      }
+      expect(events).toEqual([
+        {
+          agentDir: undefined,
+          oauthRenewal: "settled",
+          profiles: { "fixture:shared": renewed, "fixture:own": own },
+        },
+      ]);
+    });
+  },
+);
+
+it("leaves a shared renewal to recovery when an agent's rows cannot be read", async () => {
+  await withState(async (state) => {
+    const oauth = (account: string, access: string) => ({
+      type: "oauth" as const,
+      provider: "fixture",
+      accountId: account,
+      access,
+      refresh: `${access}-refresh`,
+      expires: Date.now() + 3_600_000,
+    });
+    const agentDir = state.agentDir("mixed-login");
+    const renewed = oauth("shared-account", "renewed");
+    save({ version: 1, profiles: { "fixture:shared": oauth("shared-account", "shared") } });
+    save({ version: 1, profiles: { "fixture:own": oauth("own-account", "own") } }, agentDir);
+    setSnapshot(loadStore());
+    setSnapshot(loadStore(agentDir), agentDir);
+    vi.spyOn(sqliteRead, "prepareAgentAuthProfileRowsRead").mockRejectedValue(
+      new Error("synthetic unreadable rows"),
+    );
+    const events: Array<{ oauthRenewal?: string }> = [];
+    const unregister = registerRuntimeAuthProfileStoreMutationListener((event) => {
+      if (!event.availabilityOnly) {
+        events.push({ oauthRenewal: event.oauthRenewal });
+      }
+    });
+    try {
+      await updateStore({
+        sharedStoreWrite: true,
+        saveOptions,
+        updater(current) {
+          current.profiles["fixture:shared"] = continueAuthProfileAuthorization(
+            current.profiles["fixture:shared"],
+            renewed,
+          );
+          return true;
+        },
+      });
+    } finally {
+      unregister();
+    }
+    expect(events.length).toBeGreaterThan(0);
+    expect(events.filter((event) => event.oauthRenewal)).toEqual([]);
+
+    clearRuntimeAuthProfileStoreSnapshots();
+    setSnapshot(loadStore(agentDir), agentDir);
+    const agentOnly: unknown[] = [];
+    const unregisterAgentOnly = registerRuntimeAuthProfileStoreMutationListener((event) => {
+      agentOnly.push(event.oauthRenewal);
+    });
+    await updateStore({
+      sharedStoreWrite: true,
+      saveOptions,
+      updater(current) {
+        current.profiles["fixture:shared"] = continueAuthProfileAuthorization(
+          current.profiles["fixture:shared"],
+          oauth("shared-account", "renewed-for-agent"),
+        );
+        return true;
+      },
+    }).finally(unregisterAgentOnly);
+    expect(agentOnly).toContain("settled");
+
+    setSnapshot(loadStore());
+    setSnapshot(loadStore(agentDir), agentDir);
+    const renewals: unknown[] = [];
+    const unregisterRenewals = registerRuntimeAuthProfileStoreMutationListener((event) => {
+      renewals.push(event.oauthRenewal);
+    });
+    await expect(
+      runAuthProfileStoreUpdate({
+        envOnly: false,
+        options: { sharedStoreWrite: true },
+        update: ({ store }) => ({
+          save: true,
+          store: {
+            ...store,
+            profiles: {
+              ...store.profiles,
+              "fixture:shared": continueAuthProfileAuthorization(
+                store.profiles["fixture:shared"],
+                oauth("shared-account", "renewed-again"),
+              ),
+            },
+          },
+          externalProfiles: [],
+          options: saveOptions,
+        }),
+        publish: createAuthProfileStoreUpdatePublisher(),
+      }),
+    )
+      .rejects.toThrow("synthetic unreadable rows")
+      .finally(unregisterRenewals);
+    expect(renewals).toContain("settled");
+    expect(readPersistedStore()?.profiles["fixture:shared"]).toMatchObject({
+      access: "renewed-again",
+    });
+  });
+});
+
+it("announces an agent's own renewal once, after its runtime store is current", async () => {
+  await withState(async (state) => {
+    const profileId = "fixture:default";
+    const oauth = (access: string) => ({
+      type: "oauth" as const,
+      provider: "fixture",
+      accountId: "own-account",
+      access,
+      refresh: `${access}-refresh`,
+      expires: Date.now() + 3_600_000,
+    });
+    const agentDir = state.agentDir("own-login");
+    save({ version: 1, profiles: { [profileId]: oauth("own") } }, agentDir);
+    setSnapshot(loadStore());
+    setSnapshot(loadStore(agentDir), agentDir);
+    const renewed = oauth("renewed");
+    const events: Array<{ oauthRenewal?: string; current: boolean }> = [];
+    const unregister = registerRuntimeAuthProfileStoreMutationListener((event) => {
+      const current = snapshot(agentDir)?.profiles[profileId];
+      events.push({
+        oauthRenewal: event.oauthRenewal,
+        current: current?.type === "oauth" && current.access === renewed.access,
+      });
+    });
+    try {
+      await updateStore({
+        agentDir,
+        saveOptions,
+        updater(current) {
+          current.profiles[profileId] = continueAuthProfileAuthorization(
+            current.profiles[profileId],
+            renewed,
+          );
+          return true;
+        },
+      });
+    } finally {
+      unregister();
+    }
+    expect(events).toEqual([{ oauthRenewal: "settled", current: true }]);
+  });
+});
+
 it("keeps shared credentials denied after worker death without a native outcome", async () => {
   await withState(async (state) => {
     save(makeStore({ selected: "synthetic-before" }));
@@ -262,7 +605,7 @@ it("keeps env-only agent callbacks isolated when saving", async () => {
     const explicit = makeStore({ added: "synthetic-explicit" });
     save(shared);
     save(local, localDir);
-    const updater = vi.fn<Parameters<typeof updateAuthProfileStoreWithLock>[0]["updater"]>(
+    const updater = vi.fn<Parameters<typeof updateStore>[0]["updater"]>(
       (store, _owner, inherited) => {
         expect(store).toEqual(empty);
         expect(inherited).toBeNull();
@@ -272,7 +615,7 @@ it("keeps env-only agent callbacks isolated when saving", async () => {
     );
 
     const result = await withEnvOnlyAuthProfileStore(() =>
-      updateAuthProfileStoreWithLock({ agentDir: localDir, saveOptions, updater }),
+      updateStore({ agentDir: localDir, saveOptions, updater }),
     );
     expect(updater).toHaveBeenCalledOnce();
     expect(result).toEqual(explicit);
@@ -320,14 +663,24 @@ it.for(["local", "legacy-shared"] as const)(
       const reservation = reserveAuthProfileUsagePreparation([
         resolveOpenClawStateSqlitePath(state.env),
       ]);
+      const captured = createTestCheckpoint();
+      const capture = executions.captureOpenClawAgentDatabaseExecutionAsync;
+      vi.spyOn(executions, "captureOpenClawAgentDatabaseExecutionAsync").mockImplementation(
+        async (...args) => {
+          const execution = await capture(...args);
+          captured.resolve();
+          return execution;
+        },
+      );
       const updater = vi.fn(() => false);
-      const updating = updateAuthProfileStoreWithLock({
+      const updating = updateStore({
         agentDir: kind === "local" ? agentDir : undefined,
         saveOptions,
         updater,
       });
       void updating.catch(() => {});
       try {
+        await captured.waitBefore(updating, "Auth update settled before physical capture");
         const original = `${databasePath}.original`;
         renameSync(databasePath, original);
         copyFileSync(original, databasePath);
@@ -348,11 +701,11 @@ it.each(["stale", "newer-write", "rebound-owner"])(
     await withState(async (state) => {
       const agentDir = state.agentDir("child");
       seedSnapshot(makeStore({ selected: "synthetic-before" }), agentDir);
-      const capture = executions.captureOpenClawAgentDatabaseExecution;
-      let execution: ReturnType<typeof capture> | undefined;
-      vi.spyOn(executions, "captureOpenClawAgentDatabaseExecution").mockImplementation(
-        (...args) => {
-          execution = capture(...args);
+      const capture = executions.captureOpenClawAgentDatabaseExecutionAsync;
+      let execution: Awaited<ReturnType<typeof capture>> | undefined;
+      vi.spyOn(executions, "captureOpenClawAgentDatabaseExecutionAsync").mockImplementation(
+        async (...args) => {
+          execution = await capture(...args);
           return execution;
         },
       );
@@ -366,16 +719,12 @@ it.each(["stale", "newer-write", "rebound-owner"])(
           if (scenario === "rebound-owner") {
             withEnv({ OPENCLAW_STATE_DIR: path.join(state.stateDir, "rebound") }, () => {
               noteCommittedSharedAuthStoreOwnership({ location: "legacy-main" });
-              setRuntimeAuthProfileStoreSnapshot(
-                makeStore({ selected: "synthetic-rebound" }),
-                agentDir,
-              );
+              setSnapshot(makeStore({ selected: "synthetic-rebound" }), agentDir);
             });
           }
           if (!execution) {
             throw new Error("Missing real auth execution");
           }
-          // Release revokes the real borrow synchronously; its pending operation must settle first.
           void execution.release().catch(() => {});
           throw new SqliteWorkerError("Synthetic lost commit acknowledgment", "outcome-unknown");
         },
@@ -387,9 +736,9 @@ it.each(["stale", "newer-write", "rebound-owner"])(
         credential(scenario === "newer-write" ? "synthetic-newer" : "synthetic-committed"),
       );
       if (scenario === "newer-write") {
-        expect(
-          loadAuthProfileStoreForRuntime(agentDir, { syncExternalCli: false }).profiles.selected,
-        ).toEqual(credential("synthetic-newer"));
+        expect(loadStore(agentDir, { syncExternalCli: false }).profiles.selected).toEqual(
+          credential("synthetic-newer"),
+        );
       } else if (scenario === "rebound-owner") {
         expect(snapshot(agentDir)?.profiles.selected).toEqual(credential("synthetic-rebound"));
       } else {
@@ -457,9 +806,7 @@ it.each([
       }
       expect(readPersistedStore(agentDir)?.profiles).toEqual(expected);
       if (outcome === "interrupted") {
-        expect(
-          loadAuthProfileStoreForRuntime(derivedDir, { syncExternalCli: false }).profiles,
-        ).toEqual(expected);
+        expect(loadStore(derivedDir, { syncExternalCli: false }).profiles).toEqual(expected);
       } else {
         expect(snapshot(agentDir)?.profiles).toEqual(expected);
         if (target === "shared") {
@@ -481,8 +828,8 @@ it("does not retain inherited order when a native rotation overtakes state publi
     seedInherited(shared, local, agentDir);
     const prepare = sqliteRead.prepareAgentAuthProfileRowsRead;
     let rotated = false;
-    vi.spyOn(sqliteRead, "prepareAgentAuthProfileRowsRead").mockImplementation((options) => {
-      const reader = prepare(options);
+    vi.spyOn(sqliteRead, "prepareAgentAuthProfileRowsRead").mockImplementation(async (options) => {
+      const reader = await prepare(options);
       return {
         ...reader,
         async read() {
@@ -499,7 +846,7 @@ it("does not retain inherited order when a native rotation overtakes state publi
     });
     await update({ order: ["selected", "third", "other"] }, undefined, true);
     expect(rotated).toBe(true);
-    const published = loadAuthProfileStoreForRuntime(agentDir, { syncExternalCli: false });
+    const published = loadStore(agentDir, { syncExternalCli: false });
     expect(published.order).toEqual({ fixture: ["selected", "third", "other"] });
     expect(published.profiles.selected).toEqual(local.profiles.selected);
   });
@@ -571,7 +918,7 @@ it.each(["before-callback", "in-callback", "commit"] as const)(
         return true;
       });
       await expect(
-        updateAuthProfileStoreWithLock({
+        updateStore({
           profileId: authProfileId,
           updater,
           assertCurrent() {

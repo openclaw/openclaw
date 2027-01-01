@@ -1,5 +1,3 @@
-// Lingering keeps user services alive after logout on Linux hosts.
-
 import { note } from "../../packages/terminal-core/src/note.js";
 import {
   enableSystemdUserLinger,
@@ -15,33 +13,44 @@ type LingerPrompter = {
 };
 
 async function readGatewayServiceLingerStatus(env: NodeJS.ProcessEnv) {
-  // Keep loginctl on the same account as systemctl; under sudo-to-root,
-  // falling back to USER would inspect or repair root instead of the service owner.
-  const user = resolveSystemdUserServiceAccount(env);
+  const user = await resolveSystemdUserServiceAccount(env);
   if (!user) {
     return null;
   }
   return await readSystemdUserLingerStatus({ env, user });
 }
 
+export async function warnIfSystemdUserLingerDisabled(
+  serviceName: "Gateway" | "node",
+  warn: (message: string) => void,
+): Promise<void> {
+  if (
+    process.platform !== "linux" ||
+    (serviceName === "node" && !(await isSystemdUserServiceAvailable()))
+  ) {
+    return;
+  }
+  const status = await readGatewayServiceLingerStatus(process.env);
+  if (!status || status.linger === "yes") {
+    return;
+  }
+  warn(
+    `Systemd lingering is disabled for ${status.user}. The ${serviceName} service can stop after the last login session ends. Run: sudo loginctl enable-linger ${status.user}`,
+  );
+}
+
 export async function ensureSystemdUserLingerInteractive(params: {
   runtime: RuntimeEnv;
   prompter?: LingerPrompter;
-  env?: NodeJS.ProcessEnv;
-  title?: string;
   reason?: string;
-  prompt?: boolean;
   requireConfirm?: boolean;
 }): Promise<void> {
   if (process.platform !== "linux") {
     return;
   }
-  if (params.prompt === false) {
-    return;
-  }
-  const env = params.env ?? process.env;
+  const env = process.env;
   const prompter: LingerPrompter = params.prompter ?? { note };
-  const title = params.title ?? "Systemd";
+  const title = "Systemd";
   if (!(await isSystemdUserServiceAvailable())) {
     await prompter.note("Systemd user services are unavailable. Skipping lingering checks.", title);
     return;
@@ -97,12 +106,11 @@ export async function ensureSystemdUserLingerInteractive(params: {
 
 export async function ensureSystemdUserLingerNonInteractive(params: {
   runtime: RuntimeEnv;
-  env?: NodeJS.ProcessEnv;
 }): Promise<void> {
   if (process.platform !== "linux") {
     return;
   }
-  const env = params.env ?? process.env;
+  const env = process.env;
   if (!(await isSystemdUserServiceAvailable())) {
     return;
   }

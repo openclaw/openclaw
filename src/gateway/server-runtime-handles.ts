@@ -1,6 +1,4 @@
-// Provides stop-safe defaults for timers, sidecars, subscriptions, and services.
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { HeartbeatRunner } from "../infra/heartbeat-runner.js";
 import type { ChannelHealthMonitor } from "./channel-health-monitor.js";
 import type {
   GatewayDeferredChannelReload,
@@ -13,17 +11,11 @@ import {
   type MediaCleanupStopResult,
   waitForMediaCleanupDrains,
 } from "./server-media-cleanup-lifecycle.js";
-import { createNoopHeartbeatRunner } from "./server-runtime-service-shared.js";
 import {
   createGatewaySidecarStopOwner,
   type GatewaySidecarStopOwner,
 } from "./server-sidecar-owners.js";
 
-// Mutable server handles track timers, sidecars, subscriptions, and service
-// cleanup hooks that shutdown/reload code must stop exactly once.
-// `hotReloadStatus` is omitted (not defaulted to "active") when no real
-// watcher is running, so health can distinguish "no reloader" from "reloader
-// active" instead of guessing.
 export type GatewayConfigReloaderHandle = {
   stop: () => Promise<void>;
   hotReloadStatus?: () => GatewayHotReloadStatus | undefined;
@@ -33,12 +25,11 @@ export type GatewayConfigReloaderHandle = {
   isConfigReloadSettled: () => boolean;
 };
 
-/** Mutable handles owned by a running gateway server process. */
 export type GatewayServerMutableState = {
   discovery: GatewayDiscovery | null;
   maintenance: GatewayMaintenanceHandles | null;
   stopMediaCleanup: () => Promise<MediaCleanupStopResult>;
-  heartbeatRunner: HeartbeatRunner;
+  stopScheduledServices: () => Promise<void>;
   stopDeliveryRecovery: () => Promise<void>;
   stopGatewayUpdateCheck: () => Promise<void>;
   tailscaleCleanup: (() => Promise<void>) | null;
@@ -53,13 +44,12 @@ export type GatewayServerMutableState = {
   lifecycleUnsub: (() => void) | null;
 };
 
-/** Creates gateway mutable state with inert handles that are safe to stop before startup finishes. */
 export function createGatewayServerMutableState(): GatewayServerMutableState {
   return {
     discovery: null,
     maintenance: null,
     stopMediaCleanup: () => waitForMediaCleanupDrains({ timeoutMs: MEDIA_CLEANUP_STOP_TIMEOUT_MS }),
-    heartbeatRunner: createNoopHeartbeatRunner(),
+    stopScheduledServices: async () => {},
     stopDeliveryRecovery: async () => {},
     stopGatewayUpdateCheck: async () => {},
     tailscaleCleanup: null,

@@ -14,6 +14,7 @@ import {
   type AgentHarnessAttemptResult,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { sha256Hex as hashText } from "openclaw/plugin-sdk/node-crypto-runtime";
+import type { SessionTurnHistory } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { AgentsApiEvent, AgentsApiItem } from "./agentsapi-client.js";
 import {
@@ -51,7 +52,6 @@ type NativeToolState = {
   recoveredOutputTruncated?: boolean;
 };
 
-/** Native tools own lifecycle, bounded output, and canonical transcript facts. */
 export class AgentsApiNativeToolProjection {
   private readonly items = new Map<string, NativeToolState>();
   private readonly turnByItem = new Map<string, string>();
@@ -61,6 +61,7 @@ export class AgentsApiNativeToolProjection {
 
   constructor(
     private readonly params: AgentHarnessAttemptParamsV2,
+    private readonly history: SessionTurnHistory,
     private readonly remoteSessionId: string,
     private readonly emit: (event: AgentEvent) => void | Promise<void>,
     private readonly assertCurrent: () => void,
@@ -133,8 +134,6 @@ export class AgentsApiNativeToolProjection {
     if (canonical) {
       state.canonicalItem = item;
     }
-    // Saved state has no replay cursor. Recovered partial output waits for an
-    // authoritative completion; new native tool items continue streaming.
     if (canonical && !terminal) {
       state.recoveredPartial = true;
       if (item.type === "command_execution" && typeof item.output === "string") {
@@ -146,6 +145,7 @@ export class AgentsApiNativeToolProjection {
     if (canonical && recordTranscript && !state.callRecorded) {
       state.callRecorded = await recordAgentsApiNativeToolInvocation(
         this.params,
+        this.history,
         this.remoteSessionId,
         turnId,
         item,
@@ -160,26 +160,15 @@ export class AgentsApiNativeToolProjection {
     return true;
   }
 
-  async reconcileRemaining(
-    turnId: string,
-    status: string | undefined,
-    currentItemIds: ReadonlySet<string>,
-  ): Promise<boolean> {
+  async reconcileRemaining(turnId: string, status: string | undefined): Promise<void> {
     this.assertCurrent();
-    let transcriptReady = true;
     for (const state of this.items.values()) {
       if (state.turnId !== turnId || (state.resultRecorded && state.canonicalTerminalObserved)) {
         continue;
       }
-      if (!state.resultRecorded && !currentItemIds.has(state.item.id)) {
-        // Retain previously retrieved facts, but do not promise their original
-        // position when the terminal snapshot no longer contains this item.
-        transcriptReady = false;
-      }
       await this.finishTool(state, status, true);
       state.terminal = true;
     }
-    return transcriptReady;
   }
 
   async observeOutput(event: AgentsApiEvent): Promise<void> {
@@ -188,9 +177,9 @@ export class AgentsApiNativeToolProjection {
     if (
       !state ||
       state.terminal ||
-      state.recoveredPartial ||
       state.item.type !== "command_execution" ||
-      !event.delta
+      !event.delta ||
+      state.recoveredPartial
     ) {
       return;
     }
@@ -312,18 +301,23 @@ export class AgentsApiNativeToolProjection {
       ...(meta ? { meta } : {}),
       isError: outcome.isError,
     });
-    if (canonical && recordTranscript && state.canonicalItem && !state.resultRecorded) {
-      // Only retrieved items supply durable calls and results. Streamed tool
-      // names, arguments, and output may still be partial.
+    const awaitsSavedOutput =
+      !canonical &&
+      state.recoveredPartial &&
+      item.type === "command_execution" &&
+      item.output == null;
+    if (recordTranscript && !savedItemUnavailable && !awaitsSavedOutput && !state.resultRecorded) {
       state.resultRecorded = await recordAgentsApiNativeToolTranscript(
         this.params,
+        this.history,
         this.remoteSessionId,
         state.turnId,
-        state.canonicalItem,
+        item,
         this.assertCurrent,
         this.nextTimestamp,
         { enclosingStatus, capturedOutput, captureTruncated },
       );
+      state.callRecorded ||= state.resultRecorded;
     }
     if (
       canonical &&
@@ -420,13 +414,13 @@ export class AgentsApiNativeToolProjection {
           status: outcome.status,
         }
       : undefined;
-    // The bounded digest detects changed projected facts without retaining a
-    // second payload. Canonical enrichment replaces the same terminal item.
-    const projectionHash = nativeTerminalProjectionHash({
-      tool: toolSnapshot,
-      item: itemSnapshot,
-      command: commandSnapshot,
-    });
+    const projectionHash = hashText(
+      JSON.stringify({
+        tool: toolSnapshot,
+        item: itemSnapshot,
+        command: commandSnapshot,
+      }),
+    );
     if (state.terminalProjectionHash === projectionHash) {
       return;
     }
@@ -526,8 +520,4 @@ export class AgentsApiNativeToolProjection {
   private identity(turnId: string, itemId: string): string {
     return `agentsapi:${this.remoteSessionId}:${turnId}:${itemId}`;
   }
-}
-
-function nativeTerminalProjectionHash(snapshot: Record<string, unknown>): string {
-  return hashText(JSON.stringify(snapshot));
 }

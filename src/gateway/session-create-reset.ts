@@ -32,15 +32,16 @@ export function tryResetGatewaySessionForCreation(
   if (
     canonicalParentSessionKey &&
     params.fork !== true &&
+    params.succeedsParent !== false &&
     params.emitCommandHooks === true &&
     !requestedKey &&
     params.resetMainWhenUnspecified === true &&
     !params.deviceFolder &&
     !requestedToolOverrides &&
     !parentIncognito &&
-    // Catalog targets need a fresh locked row; resetting main would return before
-    // the catalog-owned model/runtime pair is persisted.
+    !params.initialAssistantMessage &&
     !params.catalogTarget &&
+    params.cyberAccessProgram === undefined &&
     params.cfg.session?.dmScope === "main"
   ) {
     const parentAgentId = normalizeAgentId(
@@ -71,19 +72,27 @@ async function resetGatewaySessionForCreation(
   const { performGatewaySessionReset } = await loadSessionLifecycleRuntime();
   const spawnedCwd = normalizeOptionalString(params.spawnedCwd);
   const execCwd = normalizeOptionalString(params.execCwd);
+  params.markEffects?.();
   const resetResult = await performGatewaySessionReset({
     key: canonicalParentSessionKey,
+    operatorAuthority: (await params.operatorAuthority)?.authority,
+    requestingOperatorScopes: params.requestingOperatorScopes,
+    readSessionSharing: params.readSessionSharing,
+    getCurrentSessionAccessCap: params.getCurrentSessionAccessCap,
     ...(parentSelectedAgentId ? { agentId: parentSelectedAgentId } : {}),
     ...(params.requestingOperatorProfileId
       ? { requestingOperatorProfileId: params.requestingOperatorProfileId }
       : {}),
     ...(params.operatorRoleActor ? { operatorRoleActor: params.operatorRoleActor } : {}),
+    creationOperation: params.creationOperation,
     reason: "new",
     commandSource: params.commandSource,
     ...(params.creation ? { creation: params.creation } : {}),
     ...(spawnedCwd ? { spawnedCwd } : {}),
     ...(params.sessionRoot ? { sessionRoot: params.sessionRoot } : {}),
     ...(params.permissionMode ? { permissionMode: params.permissionMode } : {}),
+    recordFullAccessConsent:
+      params.recordFullAccessConsent === true && params.permissionMode === "full",
     ...(params.fastMode !== undefined
       ? {
           fastModeSelection: {

@@ -48,12 +48,8 @@ export function assertIrreversibleReloadPlanHasRecoveryOwner(
     throw new GatewayReloadRequiresRecoveryOwnerError("gateway restart");
   }
   if (plan.pluginLifecycle && plan.reloadPlugins) {
-    // Prepared replacement targets determine which config effects still need Gateway recovery.
     return;
   }
-  // These plans retire a live service or plugin generation before replacement
-  // can be proven. Context cache refresh also needs recovery because it can
-  // reject after runtime publication; simple in-place updates stay atomic.
   if (reloadPlanNeedsRecovery(plan)) {
     throw new GatewayReloadRequiresRecoveryOwnerError("irreversible hot reload");
   }
@@ -63,16 +59,14 @@ export async function disposeMcpRuntimesWithTimeout(params: {
   dispose: () => Promise<void>;
   timeoutMs: number;
   onWarn: (message: string) => void;
-  label: string;
 }) {
-  // MCP runtime disposal may need async provider cleanup. Bound it so config
-  // reload can proceed and report the stale runtime risk.
+  const label = "bundle-mcp runtime disposal during config reload";
   const disposePromise = Promise.resolve()
     .then(params.dispose)
     .catch((error: unknown) => {
-      params.onWarn(`${params.label} failed: ${String(error)}`);
+      params.onWarn(`${label} failed: ${String(error)}`);
     });
   if (!(await settlesWithin(disposePromise, params.timeoutMs))) {
-    params.onWarn(`${params.label} exceeded ${params.timeoutMs}ms; continuing`);
+    params.onWarn(`${label} exceeded ${params.timeoutMs}ms; continuing`);
   }
 }

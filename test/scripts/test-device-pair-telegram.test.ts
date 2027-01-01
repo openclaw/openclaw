@@ -1,4 +1,3 @@
-// Test Device Pair Telegram tests cover the dev Telegram pairing smoke helper.
 import { describe, expect, it, vi } from "vitest";
 import {
   parseDevicePairTelegramArgs,

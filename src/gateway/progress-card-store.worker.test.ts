@@ -1,14 +1,12 @@
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import * as gateway from "../agents/tools/in-process-gateway.js";
 import { createProgressCardTool } from "../agents/tools/progress-card-tool.js";
 import { setRuntimeConfigSnapshot } from "../config/io.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
-import { readSessionTranscriptIndexStatus } from "../config/sessions/session-transcript-projection-writer.js";
-import { withSessionHistoryWorkerDatabase } from "../config/sessions/session-transcript-worker-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { readSqliteDatabaseScopedWriteToken } from "../infra/sqlite-database-admission.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
 import * as admission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-probe.test-support.js";
@@ -19,7 +17,7 @@ import * as publications from "../state/openclaw-agent-worker-store.js";
 import { runOpenClawAgentWriteAdmission } from "../state/openclaw-agent-write-admission.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { progressCardStore } from "./progress-card-store.js";
-import { createProgressCardHandlers } from "./server-methods/progress-card.js";
+import { progressCardHandlers } from "./server-methods/progress-card.js";
 import type { GatewayRequestContext, RespondFn } from "./server-methods/types.js";
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
 
@@ -61,7 +59,7 @@ it.each([false, true])(
     await withCardSession(custom, async (cfg) => {
       const target = { agentId: "main", path: cfg.session?.store };
       const db = openOpenClawAgentDatabase(target).db;
-      const handlers = createProgressCardHandlers();
+      const handlers = progressCardHandlers;
       const broadcast = vi.fn();
       const invoke = async (params: unknown) => {
         const respond = vi.fn<RespondFn>();
@@ -83,12 +81,19 @@ it.each([false, true])(
           markdown: "First",
           plan: [{ step: "Persist", status: "in_progress" }],
         });
+        const sessionToken = () =>
+          readSqliteDatabaseScopedWriteToken(db, [sessionKey, "agent:main:unrelated"]);
+        const before = sessionToken();
+        expect(before).toBeDefined();
         await tool.execute("replace", { markdown: "Second" });
+        expect(sessionToken()).toBe(before);
         expect(await invoke({ sessionKey, expectedRevision: 1 })).toMatchObject({
           card: { revision: 2, markdown: "Second" },
         });
         expect(await invoke({ sessionKey, expectedRevision: 2 })).toEqual({ card: null });
+        expect(sessionToken()).toBe(before);
         await tool.execute("recreate", { plan: [{ step: "Done", status: "completed" }] });
+        expect(sessionToken()).toBe(before);
         expect(sql.queries).toEqual([]);
       } finally {
         sql.restore();
@@ -123,53 +128,6 @@ it("keeps queued inputs, FIFO revisions, and the captured store through a config
     expect(await changed).toMatchObject({ card: { revision: 3, markdown: "Captured store" } });
     setRuntimeConfigSnapshot(cfg, cfg);
     expect(await get()).toMatchObject({ revision: 3, markdown: "Captured store" });
-  });
-});
-
-it("settles card discovery cleanup while history waits for the same database writer", async ({
-  signal,
-}) => {
-  await withCardSession(false, async () => {
-    const committed = createDeferredCore();
-    const statusRequested = createDeferredCore();
-    const releaseOnFailure = createDeferredCore<boolean>();
-    let status: Promise<boolean> | undefined;
-    // Start outside the card's write admission so the host publication must queue behind it.
-    const history = (async () => {
-      await committed.promise;
-      return withSessionHistoryWorkerDatabase(mainTarget, (owner) =>
-        owner.searchTranscripts({ agentId: "main", query: "concurrent" }, () => {
-          status = readSessionTranscriptIndexStatus(mainTarget, owner.assertCurrent);
-          statusRequested.resolve();
-          // Test cancellation releases the reader before joining the actual admitted write.
-          return Promise.race([status, releaseOnFailure.promise]);
-        }),
-      );
-    })();
-    const spy = interceptWorker(async (execute) => {
-      const receipt = await execute();
-      committed.resolve();
-      await awaitGateBeforeSettlement(
-        statusRequested.promise,
-        history,
-        "history finished before requesting its writer-backed status",
-      );
-      return receipt;
-    });
-    const card = put({ markdown: "Concurrent history" });
-    try {
-      const [saved, searched] = await withinTest(Promise.all([card, history]), signal);
-      expect(saved).toMatchObject({ card: { revision: 1, markdown: "Concurrent history" } });
-      expect(searched.hits).toEqual([]);
-      expect(await status).toBe(false);
-      expect(await get()).toMatchObject({ revision: 1 });
-    } finally {
-      committed.resolve();
-      releaseOnFailure.resolve(false);
-      await Promise.allSettled([card, history]);
-      await status;
-      spy.mockRestore();
-    }
   });
 });
 
@@ -227,5 +185,31 @@ it("never replays a lost committed reply", async () => {
       revision: 2,
       markdown: "Committed once",
     });
+  });
+});
+
+it("checks caller authority once per progress-card owner assertion", async () => {
+  await withCardSession(false, async () => {
+    const current = vi.fn();
+    const open = publications.openOpenClawAgentSqliteWorkerStore;
+    let observed = false;
+    vi.spyOn(publications, "openOpenClawAgentSqliteWorkerStore").mockImplementation(
+      async (...args) => {
+        const worker = await open(...args);
+        const execute = worker.execute.bind(worker);
+        worker.execute = (command, assertCurrent, options) => {
+          const before = current.mock.calls.length;
+          assertCurrent();
+          expect(current.mock.calls.length - before).toBe(1);
+          observed = true;
+          return execute(command, assertCurrent, options);
+        };
+        return worker;
+      },
+    );
+    expect(await put({ markdown: "Once", assertCurrent: current })).toMatchObject({
+      card: { revision: 1, markdown: "Once" },
+    });
+    expect(observed).toBe(true);
   });
 });

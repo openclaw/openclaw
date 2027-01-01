@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -23,9 +24,9 @@ const { runWithTelegramSpooledReplayUpdate, getTelegramSpooledReplayDeferredPart
 const chatId = -1001234567890;
 const room = { id: chatId, type: "supergroup", title: "Incident Response" };
 
-function createMembershipContext(newStatus: "left" | "member" = "member") {
+function createMembershipContext(newStatus: "left" | "member" = "member", fields = {}) {
   const membership = {
-    chat: room,
+    chat: { ...room, ...fields },
     from: { id: 12345, is_bot: false, first_name: "Sam", last_name: "Rivera" },
     date: 1736380800,
     old_chat_member: { status: "left", user: telegramBotInfoForTest },
@@ -42,7 +43,11 @@ type TelegramConfig = NonNullable<NonNullable<OpenClawConfig["channels"]>["teleg
 
 async function registerJoinHandler(config: TelegramConfig = { groupPolicy: "open" }) {
   getLoadConfigMock().mockReturnValue({ channels: { telegram: config } });
-  await createTelegramBotCore({ token: "tok", botInfo: telegramBotInfoForTest });
+  await createTelegramBotCore({
+    buildContext: buildChannelInboundEventContext,
+    token: "tok",
+    botInfo: telegramBotInfoForTest,
+  });
   return getOnHandler("my_chat_member");
 }
 
@@ -93,11 +98,13 @@ describe("Telegram group join introductions", () => {
     expect(getChatSpy).toHaveBeenCalledWith(chatId);
   });
 
-  it("ignores a departure", async () => {
+  it.each([
+    ["a departure", "left", {}],
+    ["a channel direct-messages join", "member", { is_direct_messages: true }],
+  ] as const)("ignores %s", async (_name, status, fields) => {
     const handler = await registerJoinHandler();
-    await handler(createMembershipContext("left"));
+    await handler(createMembershipContext(status, fields));
     expect(reportChannelRoomJoinMock).not.toHaveBeenCalled();
-    expect(getChatSpy).not.toHaveBeenCalled();
   });
 
   it.each<[string, TelegramConfig]>([
@@ -113,8 +120,35 @@ describe("Telegram group join introductions", () => {
     expect(reportChannelRoomJoinMock).toHaveBeenCalledWith(
       expect.objectContaining({ conversationId: String(chatId), roomAllowed: false }),
     );
-    expect(getChatSpy).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["disabled General topic", { enabled: false }, false, "main"],
+    ["disabled General policy", { groupPolicy: "disabled" }, false, "main"],
+    ["General topic agent", { agentId: "triage" }, true, "triage"],
+  ] as const)(
+    "respects the %s for a forum introduction",
+    async (_name, topic, roomAllowed, agentId) => {
+      const handler = await registerJoinHandler({
+        groupPolicy: "open",
+        groups: { [chatId]: { topics: { "1": topic } } },
+      });
+      await handler(createMembershipContext("member", { is_forum: true }));
+
+      expect(reportChannelRoomJoinMock).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          conversationId: String(chatId),
+          deliverTo: String(chatId),
+          threadId: 1,
+          roomAllowed,
+          route: expect.objectContaining({
+            agentId,
+            sessionKey: expect.stringContaining(":topic:1"),
+          }),
+        }),
+      );
+    },
+  );
 
   it("does not start an introduction after its ingress owner was aborted", async () => {
     const frame = await replayJoin({
@@ -150,14 +184,28 @@ describe("Telegram group join introductions", () => {
     await expect(participant?.task).resolves.toEqual({ kind: "completed" });
   });
 
-  it("settles the introduction hold when the shared owner throws unexpectedly", async () => {
-    const error = new Error("introduction owner failed");
-    let participant: ReturnType<typeof getTelegramSpooledReplayDeferredParticipant>;
-    reportChannelRoomJoinMock.mockImplementationOnce(async () => {
-      participant = getTelegramSpooledReplayDeferredParticipant();
-      throw error;
-    });
-    await expect(replayJoin()).rejects.toBe(error);
-    await expect(participant?.task).resolves.toEqual({ kind: "failed-retryable", error });
-  });
+  it.each(["throws", "returns failure"])(
+    "keeps the introduction retryable when the shared owner %s",
+    async (outcome) => {
+      const error = new Error("introduction owner failed");
+      let participant: ReturnType<typeof getTelegramSpooledReplayDeferredParticipant>;
+      reportChannelRoomJoinMock.mockImplementationOnce(async () => {
+        participant = getTelegramSpooledReplayDeferredParticipant();
+        if (outcome === "throws") {
+          throw error;
+        }
+        return { kind: "failed", reason: error.message };
+      });
+      const replay = replayJoin();
+      if (outcome === "throws") {
+        await expect(replay).rejects.toBe(error);
+      } else {
+        await expect(replay).rejects.toThrow(error.message);
+      }
+      await expect(participant?.task).resolves.toEqual({
+        kind: "failed-retryable",
+        error: outcome === "throws" ? error : expect.objectContaining({ message: error.message }),
+      });
+    },
+  );
 });

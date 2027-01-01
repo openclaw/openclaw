@@ -12,15 +12,23 @@ import {
   migrateSqliteSchemaToStrict,
 } from "openclaw/plugin-sdk/plugin-state-runtime";
 import {
+  assertReleaseTrialSettledForMigration,
   getSqliteDatabaseAdmission,
   openNodeSqliteDatabase,
   publishSqliteDatabaseAdmission,
   admitSqliteSchema,
   getAdmittedSqliteSchemaFacts,
+  runSqliteImmediateTransactionSync,
+  writeSqliteUserVersion,
   type SqliteDatabaseAdmissionKey,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
-import { WORKBOARD_POSTGRES_SCHEMA_SQL } from "./workboard-postgres-schema.js";
-import { SCHEMA_VERSION, WORKBOARD_SCHEMA_SQL } from "./workboard-schema.js";
+import { migrateSessionLookups } from "./session-key-migration.js";
+import { workboardEngineSchema } from "./store-engine-schema.js";
+import {
+  SCHEMA_VERSION,
+  WORKBOARD_SCHEMA_V4,
+  WORKBOARD_LOOKUP_INDEXES,
+} from "./workboard-schema.js";
 export type WorkboardSqlConnection = EngineConnection;
 
 const WORKBOARD_SQLITE_BUSY_TIMEOUT_MS = 5000;
@@ -32,41 +40,48 @@ const schemaAdmission: SqliteDatabaseAdmissionKey<true> = {
   read: (value) => (value === true ? true : undefined),
 };
 
-function tableColumns(db: DatabaseSync, tableName: string): Set<string> {
-  return new Set(
-    db
-      .prepare(`PRAGMA table_info(${tableName})`)
-      .all()
-      .flatMap((row) => (typeof row.name === "string" ? [row.name] : [])),
-  );
-}
-
-function ensureColumn(db: DatabaseSync, tableName: string, columnName: string, definition: string) {
-  if (tableColumns(db, tableName).has(columnName)) {
-    return;
-  }
-  db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${definition}`);
-}
-
 function ensureWorkboardSchema(db: DatabaseSync): void {
   if (getSqliteDatabaseAdmission(db, schemaAdmission)) {
     return;
   }
-  db.exec(WORKBOARD_SCHEMA_SQL);
-  ensureColumn(db, "workboard_boards", "automation_job_id", "automation_job_id TEXT");
-  ensureColumn(db, "workboard_boards", "kind", "kind TEXT");
-  ensureColumn(db, "workboard_boards", "sessions_spec", "sessions_spec TEXT");
-  const migrationId = `schema-${SCHEMA_VERSION}`;
-  const current = db
-    .prepare("SELECT 1 AS found FROM workboard_schema_migrations WHERE id = ?")
-    .get(migrationId);
-  if (!current) {
-    migrateSqliteSchemaToStrict(db, WORKBOARD_SCHEMA_SQL, {
-      databaseLabel: "workboard database",
+  admitSqliteSchema(db);
+  const version = getAdmittedSqliteSchemaFacts(db)?.userVersion;
+  if (version === undefined || version > SCHEMA_VERSION) {
+    throw new Error(
+      `Cannot open Workboard SQLite schema ${version ?? "unknown"}; this build supports ${SCHEMA_VERSION}. Reopen with a compatible build or restore the matching pre-upgrade backup before downgrading.`,
+    );
+  }
+  db.exec(WORKBOARD_SCHEMA_V4);
+  const columns = new Set(
+    db
+      .prepare("SELECT * FROM workboard_boards LIMIT 0")
+      .columns()
+      .map((column) => column.name),
+  );
+  for (const column of ["automation_job_id", "kind", "sessions_spec"]) {
+    if (!columns.has(column)) {
+      db.exec(`ALTER TABLE workboard_boards ADD COLUMN ${column} TEXT`);
+    }
+  }
+  const applied = db.prepare("SELECT 1 FROM workboard_schema_migrations WHERE id = ?");
+  const record = db.prepare(
+    "INSERT OR IGNORE INTO workboard_schema_migrations (id, applied_at) VALUES (?, ?)",
+  );
+  const migrationId = "schema-" + SCHEMA_VERSION;
+  const current = applied.get(migrationId);
+  if (!current || version < SCHEMA_VERSION) {
+    if (!current && !applied.get("schema-4")) {
+      migrateSqliteSchemaToStrict(db, WORKBOARD_SCHEMA_V4, { databaseLabel: "workboard database" });
+      record.run("schema-4", Date.now());
+    }
+    runSqliteImmediateTransactionSync(db, () => {
+      migrateSessionLookups(db);
+      db.exec(WORKBOARD_LOOKUP_INDEXES);
+      record.run(migrationId, Date.now());
+      writeSqliteUserVersion(db, SCHEMA_VERSION);
     });
-    db.prepare(
-      "INSERT OR IGNORE INTO workboard_schema_migrations (id, applied_at) VALUES (?, ?)",
-    ).run(migrationId, Date.now());
+  } else {
+    db.exec(WORKBOARD_LOOKUP_INDEXES);
   }
   publishSqliteDatabaseAdmission(db, schemaAdmission, true);
 }
@@ -106,6 +121,12 @@ export function createWorkboardDatabase(
   db: WorkboardSqlConnection;
   close: () => void;
 } {
+  const stateDir = path.resolve(dbPath, "../../..");
+  assertReleaseTrialSettledForMigration(
+    path.resolve(dbPath) === path.join(stateDir, "plugins/workboard/workboard.sqlite")
+      ? stateDir
+      : undefined,
+  );
   prepareWorkboardDatabasePath(dbPath);
   const db = openNodeSqliteDatabase(dbPath);
   let selected: EngineConnection | undefined;
@@ -130,13 +151,13 @@ export function createWorkboardDatabase(
     selected = withEngineStoreAdmission(() =>
       openEngineStore({
         anchor: db,
-        schema: {
-          id: "workboard",
-          version: SCHEMA_VERSION,
-          sqlite: WORKBOARD_SCHEMA_SQL,
-          postgres: WORKBOARD_POSTGRES_SCHEMA_SQL,
-        },
+        schema: workboardEngineSchema,
         input: postgresInput,
+        beforeMigrate(database, fromVersion) {
+          if (fromVersion === 4) {
+            migrateSessionLookups(database);
+          }
+        },
         inspectSqlite: () => {
           admitSqliteSchema(db);
           const facts = getAdmittedSqliteSchemaFacts(db);

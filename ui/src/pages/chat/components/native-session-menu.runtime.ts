@@ -1,3 +1,5 @@
+import { listen } from "../../../lib/reactive/listener.ts";
+
 export async function openNativeSessionMenu(params: {
   pane: HTMLElement;
   signal: AbortSignal;
@@ -5,14 +7,13 @@ export async function openNativeSessionMenu(params: {
   getMenu: () => HTMLElementTagNameMap["openclaw-chat-header-session-menu"] | undefined;
 }): Promise<boolean> {
   const { pane, signal, isCurrent, getMenu } = params;
-  // The pane can paint before its session metadata makes the header menu available.
   const menu = await new Promise<HTMLElementTagNameMap["openclaw-chat-header-session-menu"] | null>(
     (resolve) => {
       const finish = (
         resolvedMenu: HTMLElementTagNameMap["openclaw-chat-header-session-menu"] | null,
       ) => {
         observer.disconnect();
-        signal.removeEventListener("abort", cancelled);
+        stopAbort();
         resolve(resolvedMenu);
       };
       const check = () => {
@@ -27,11 +28,9 @@ export async function openNativeSessionMenu(params: {
       };
       const observer = new MutationObserver(check);
       const cancelled = () => finish(null);
-      // Removal is recorded on the pane's former ancestors, not the pane itself.
-      // A retained pane loses its selection through its own attributes.
       observer.observe(pane.getRootNode(), { childList: true, subtree: true });
       observer.observe(pane, { attributes: true });
-      signal.addEventListener("abort", cancelled, { once: true });
+      const stopAbort = listen(signal, "abort", cancelled, { once: true });
       check();
     },
   );

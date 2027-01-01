@@ -4,20 +4,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { runCommandWithTimeout } from "../process/exec.js";
+import * as processExec from "../process/exec.js";
 import { createCommandResult } from "../test-utils/npm-spec-install-test-helpers.js";
 import { statusCommand } from "./status.command.js";
 import { createStatusScanCoreBootstrap } from "./status.scan.bootstrap-shared.js";
 import { baseStatusServices, createStatusScanResultFixture } from "./status.test-support.js";
-import { getUpdateCheckResult } from "./status.update.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
 const gitFixture = vi.hoisted(() => ({ root: "" }));
 
-vi.mock("../process/exec.js", async (original) => ({
-  ...(await original<typeof import("../process/exec.js")>()),
-  runCommandWithTimeout: vi.fn(),
-}));
 vi.mock("../infra/openclaw-root.js", async (original) => ({
   ...(await original<typeof import("../infra/openclaw-root.js")>()),
   resolveOpenClawPackageRoot: async () => gitFixture.root,
@@ -35,11 +30,6 @@ vi.mock("./status-runtime-shared.ts", () => ({
   resolveStatusSecurityAudit: vi.fn(),
   resolveStatusUsageSummary: vi.fn(),
 }));
-vi.mock("./status.scan.shared.js", async (original) => ({
-  ...(await original<typeof import("./status.scan.shared.js")>()),
-  resolveGatewayProbeSnapshot: async () => ({}),
-}));
-// Keep the bootstrap, Git check, command routing, and output real; unrelated scan data is synthetic.
 vi.mock("./status.scan.js", () => ({ scanStatus: scanWithGitProbe }));
 vi.mock("./status.scan.fast-json.js", () => ({ scanStatusJsonFast: scanWithGitProbe }));
 
@@ -50,14 +40,13 @@ async function scanWithGitProbe(opts: Parameters<typeof createStatusScanCoreBoot
   const bootstrap = await createStatusScanCoreBootstrap({
     coldStart: false,
     cfg: fixture.cfg,
+    gatewaySnapshot: fixture,
     configPath: path.join(gitFixture.root, "openclaw.json"),
     env: fixture.env ?? {},
     hasConfiguredChannels: true,
     opts,
     fetchGitUpdate: opts.all === true,
     includeRegistryUpdate: opts.all === true,
-    getTailnetHostname: async () => null,
-    getUpdateCheckResult,
     getAgentLocalStatuses: async () => fixture.agentStatus,
   });
   return { ...fixture, update: await bootstrap.updatePromise };
@@ -72,52 +61,49 @@ beforeEach(() => {
   vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
   gitFixture.root = path.join(stateDir, "repo");
   fs.mkdirSync(path.join(gitFixture.root, ".git"), { recursive: true });
-  vi.mocked(runCommandWithTimeout)
-    .mockReset()
-    .mockImplementation(async (argv) => ({
-      ...successfulGit,
-      stdout:
-        (
-          [
-            ["--show-toplevel", gitFixture.root],
-            ["--abbrev-ref", "main"],
-            ["--count", "0\t0"],
-            ["--format=%ct", "1700000000"],
-            ["--porcelain", ""],
-            ["--is-shallow-repository", "false"],
-          ] as const
-        ).find(([flag]) => argv.includes(flag))?.[1] ?? "abc123",
-    }));
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllEnvs();
 });
 
 function delayGitProbe(probe: string, delayMs: number | null, failure?: string) {
   const started = createDeferred();
-  const run = vi.mocked(runCommandWithTimeout).getMockImplementation();
-  if (!run) {
-    throw new Error("Git runner was not initialized");
-  }
-  vi.mocked(runCommandWithTimeout).mockImplementation(async (argv, options) => {
-    if (!argv.includes(probe)) {
-      return run(argv, options);
+  const responses = [
+    ["--show-toplevel", gitFixture.root],
+    ["--abbrev-ref", "main"],
+    ["--count", "0\t0"],
+    ["--format=%ct", "1700000000"],
+    ["--porcelain", ""],
+    ["--is-shallow-repository", "false"],
+  ] as const;
+  vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
+    if (argv.includes(probe)) {
+      const timeoutMs = typeof options === "number" ? options : options.timeoutMs;
+      if (timeoutMs === undefined) {
+        throw new Error("Git probe needs a finite budget");
+      }
+      const timedOut = delayMs === null || delayMs > timeoutMs;
+      started.resolve();
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, timedOut ? timeoutMs : delayMs);
+      });
+      if (timedOut) {
+        return {
+          ...successfulGit,
+          code: null,
+          signal: "SIGTERM",
+          killed: true,
+          termination: "timeout",
+        };
+      }
+      if (failure) {
+        return { ...successfulGit, code: 128, stderr: failure };
+      }
     }
-    const timeoutMs = typeof options === "number" ? options : options.timeoutMs;
-    if (timeoutMs === undefined) {
-      throw new Error("Git probe needs a finite budget");
-    }
-    const timedOut = delayMs === null || delayMs > timeoutMs;
-    started.resolve();
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, timedOut ? timeoutMs : delayMs);
-    });
-    return timedOut
-      ? { ...successfulGit, code: null, signal: "SIGTERM", killed: true, termination: "timeout" }
-      : failure
-        ? { ...successfulGit, code: 128, stderr: failure }
-        : run(argv, options);
+    const stdout = responses.find(([flag]) => argv.includes(flag))?.[1] ?? "abc123";
+    return { ...successfulGit, stdout };
   });
   return started.promise;
 }
@@ -129,18 +115,13 @@ async function runStatusProbe(
 ) {
   const runtime = createTestRuntime();
   const pending = statusCommand(params, runtime);
-  // Observe rejection immediately so the pre-fix failure is an assertion, not an unhandled rejection.
-  const outcome = pending.then(
-    () => "completed",
-    (error: unknown) => error,
-  );
   await awaitGateBeforeSettlement(
     started,
     pending,
     "Status settled without starting the requested Git probe",
   );
   await vi.advanceTimersByTimeAsync(advanceMs);
-  expect(await outcome).toBe("completed");
+  await pending;
   expect(runtime.exit).not.toHaveBeenCalled();
   expect(runtime.error).not.toHaveBeenCalled();
   const output = stripAnsi(runtime.log.mock.calls.map(([line]) => String(line)).join("\n"));
@@ -162,6 +143,7 @@ describe("status optional Git probes", () => {
     if (json) {
       expect(result.update.installKind).toBe("git");
       expect(result.update.error).toBeUndefined();
+      expect(result.update.git.artifacts).toEqual({ ready: false });
     } else {
       expect(result.output).toContain("up to date");
     }

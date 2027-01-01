@@ -1,15 +1,10 @@
 import path from "node:path";
-import {
-  listWikiMarkdownFiles,
-  readQueryableWikiPagesByPaths,
-  type QueryableWikiPage,
-} from "./query-pages.js";
+import type { QueryableWikiPage } from "./query-scoring.js";
 import { normalizeLookupKey } from "./query-shared-memory.js";
 import { WIKI_PAGE_GROUPS } from "./wiki-page-kinds.js";
 
 type LookupPage = { relativePath: string; id?: string | undefined };
 
-// Keep path priority identical for loaded pages and filename-only discovery.
 function createPathLookupMatchers(key: string): Array<(relativePath: string) => boolean> {
   const withExtension = key.endsWith(".md") ? key : `${key}.md`;
   return [
@@ -20,7 +15,6 @@ function createPathLookupMatchers(key: string): Array<(relativePath: string) => 
   ];
 }
 
-/** Resolves a wiki_get lookup over pages already read: four path tiers, then the page ID. */
 export function resolveQueryableWikiPageByLookup<Page extends LookupPage>(
   pages: Page[],
   lookup: string,
@@ -47,31 +41,30 @@ function isExactWikiPagePath(lookup: string): boolean {
 }
 
 export async function resolveQueryableWikiPageForLookup(params: {
-  rootDir: string;
   lookup: string;
+  listFiles: () => Promise<string[]>;
+  readPages: (relativePaths: string[]) => Promise<QueryableWikiPage[]>;
   canReadPage: (page: QueryableWikiPage) => boolean;
 }): Promise<QueryableWikiPage | null> {
   const key = normalizeLookupKey(params.lookup);
   if (isExactWikiPagePath(key)) {
-    const [page] = await readQueryableWikiPagesByPaths(params.rootDir, [key]);
+    const [page] = await params.readPages([key]);
     if (page && params.canReadPage(page)) {
       return page;
     }
   }
-  const files = await listWikiMarkdownFiles(params.rootDir);
-  // Read path tiers in listing order before falling back to IDs. The digest cannot
-  // prove which pages carry an ID after the last compile, so ID lookup reads all pages.
+  const files = await params.listFiles();
   const candidatePaths = new Set(
     createPathLookupMatchers(key).flatMap((matches) => files.filter(matches)),
   );
   for (const candidatePath of candidatePaths) {
-    const [page] = await readQueryableWikiPagesByPaths(params.rootDir, [candidatePath]);
+    const [page] = await params.readPages([candidatePath]);
     if (page && params.canReadPage(page)) {
       return page;
     }
   }
   return resolveQueryableWikiPageByLookup(
-    (await readQueryableWikiPagesByPaths(params.rootDir, files)).filter(params.canReadPage),
+    (await params.readPages(files)).filter(params.canReadPage),
     key,
   );
 }

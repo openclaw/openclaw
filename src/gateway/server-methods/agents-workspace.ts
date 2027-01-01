@@ -1,11 +1,6 @@
-// Read-only agent workspace browsing for operator clients (mobile apps, UI).
-// Deliberately no write/delete/upload surface: mutations need their own
-// reviewed contract; see the allowlisted agents.files.* API for edits.
 import path from "node:path";
 import { detectMime } from "@openclaw/media-core/mime";
 import {
-  ErrorCodes,
-  errorShape,
   type AgentsWorkspaceEntry,
   validateAgentsWorkspaceGetParams,
   validateAgentsWorkspaceListParams,
@@ -14,7 +9,8 @@ import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { WORKSPACE_PREVIEW_MAX_BYTES } from "../workspace-file-limits.js";
 import { resolveConfiguredAgentIdOrRespondError } from "./agent-id-shared.js";
-import type { GatewayRequestHandlers, RespondFn } from "./types.js";
+import { sessionFilesError } from "./session-files-errors.js";
+import type { GatewayClient, GatewayRequestHandlers, RespondFn } from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 import {
   decodeUtf8Strict,
@@ -28,8 +24,6 @@ import {
   toWorkspaceBrowserEntry,
 } from "./workspace-fs.js";
 
-// Images bypass the text preview cap but stay far below the 25MB WS payload
-// limit even after base64 expansion (see payload-limits MAX_PAYLOAD_BYTES).
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const DEFAULT_LIST_LIMIT = 250;
 const MAX_LIST_LIMIT = 500;
@@ -56,21 +50,13 @@ const SUPPORTED_IMAGE_MIME_TYPES = new Set([
   "image/webp",
 ]);
 
-function workspaceError(type: string, message: string, details?: Record<string, unknown>) {
-  return errorShape(ErrorCodes.INVALID_REQUEST, message, {
-    details: {
-      type,
-      ...details,
-    },
-  });
-}
-
 function resolveWorkspaceScopeOrRespond(
   params: { agentId: string; path?: string },
   cfg: OpenClawConfig,
   respond: RespondFn,
+  client: GatewayClient | null,
 ): { agentId: string; workspaceDir: string; browserPath: string } | null {
-  const agentId = resolveConfiguredAgentIdOrRespondError(params.agentId, cfg, respond);
+  const agentId = resolveConfiguredAgentIdOrRespondError(params.agentId, cfg, respond, client);
   if (!agentId) {
     return null;
   }
@@ -81,7 +67,7 @@ function resolveWorkspaceScopeOrRespond(
     respond(
       false,
       undefined,
-      workspaceError("workspace_path_invalid", "path must be workspace-relative", {
+      sessionFilesError("workspace_path_invalid", "path must be workspace-relative", {
         path: rawPath,
       }),
     );
@@ -92,7 +78,7 @@ function resolveWorkspaceScopeOrRespond(
     respond(
       false,
       undefined,
-      workspaceError("workspace_path_invalid", "path escapes the agent workspace", {
+      sessionFilesError("workspace_path_invalid", "path escapes the agent workspace", {
         path: params.path ?? "",
       }),
     );
@@ -105,8 +91,13 @@ export const agentsWorkspaceHandlers: GatewayRequestHandlers = {
   "agents.workspace.list": defineValidatedGatewayHandler(
     "agents.workspace.list",
     validateAgentsWorkspaceListParams,
-    async ({ params, respond, context }) => {
-      const scope = resolveWorkspaceScopeOrRespond(params, context.getRuntimeConfig(), respond);
+    async ({ params, respond, context, client }) => {
+      const scope = resolveWorkspaceScopeOrRespond(
+        params,
+        context.getRuntimeConfig(),
+        respond,
+        client,
+      );
       if (!scope) {
         return;
       }
@@ -119,7 +110,7 @@ export const agentsWorkspaceHandlers: GatewayRequestHandlers = {
         respond(
           false,
           undefined,
-          workspaceError("workspace_path_not_found", "workspace directory not found", {
+          sessionFilesError("workspace_path_not_found", "workspace directory not found", {
             path: browserPath,
           }),
         );
@@ -151,8 +142,13 @@ export const agentsWorkspaceHandlers: GatewayRequestHandlers = {
   "agents.workspace.get": defineValidatedGatewayHandler(
     "agents.workspace.get",
     validateAgentsWorkspaceGetParams,
-    async ({ params, respond, context }) => {
-      const scope = resolveWorkspaceScopeOrRespond(params, context.getRuntimeConfig(), respond);
+    async ({ params, respond, context, client }) => {
+      const scope = resolveWorkspaceScopeOrRespond(
+        params,
+        context.getRuntimeConfig(),
+        respond,
+        client,
+      );
       if (!scope) {
         return;
       }
@@ -161,7 +157,7 @@ export const agentsWorkspaceHandlers: GatewayRequestHandlers = {
         respond(
           false,
           undefined,
-          workspaceError("workspace_file_not_found", "workspace file not found", {
+          sessionFilesError("workspace_file_not_found", "workspace file not found", {
             path: browserPath,
           }),
         );
@@ -185,7 +181,7 @@ export const agentsWorkspaceHandlers: GatewayRequestHandlers = {
         respond(
           false,
           undefined,
-          workspaceError("workspace_file_too_large", "workspace file is too large to preview", {
+          sessionFilesError("workspace_file_too_large", "workspace file is too large to preview", {
             maxBytes,
             path: browserPath,
             size: stat.size,
@@ -203,9 +199,6 @@ export const agentsWorkspaceHandlers: GatewayRequestHandlers = {
         size: read.stat.size,
         updatedAtMs: toUpdatedAtMs(read.stat.mtimeMs),
       };
-      // The extension only picks the byte cap; content decides what leaves the
-      // gateway. Magic-byte sniffing (no filename hints) keeps renamed binaries
-      // from riding the image path past the UTF-8 text gate.
       const mimeType = expectsImage ? await detectMime({ buffer: read.buffer }) : "text/plain";
       const content = expectsImage
         ? mimeType && SUPPORTED_IMAGE_MIME_TYPES.has(mimeType)
@@ -216,7 +209,7 @@ export const agentsWorkspaceHandlers: GatewayRequestHandlers = {
         respond(
           false,
           undefined,
-          workspaceError(
+          sessionFilesError(
             "workspace_file_unsupported",
             "workspace file is not UTF-8 text or a supported image",
             { path: browserPath },

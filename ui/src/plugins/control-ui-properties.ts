@@ -1,7 +1,6 @@
 import { onCleanup, onSettled, runWithOwner } from "solid-js";
 import type { SolidBridgeElement } from "../lib/solid-bridge.ts";
 
-/** Observe native and Solid-owned property writes before their batched DOM commit. */
 export function observeSolidBridgeProperties<P extends object>(
   host: SolidBridgeElement<P>,
   keys: (keyof P)[],
@@ -15,13 +14,14 @@ export function observeSolidBridgeProperties<P extends object>(
       return;
     }
     queued = true;
-    // Foreign mount notifications may run under a root this update retires.
-    runWithOwner(null, () => {
-      onSettled(() => {
-        queued = false;
-        if (active) {
-          settled();
-        }
+    queueMicrotask(() => {
+      runWithOwner(null, () => {
+        onSettled(() => {
+          queued = false;
+          if (active) {
+            settled();
+          }
+        });
       });
     });
   };

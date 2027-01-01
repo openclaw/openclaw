@@ -38,15 +38,11 @@ function collectTooltipText(
     if (hidesText && !overflowTargets) {
       return "";
     }
-    // Hidden descendants still participate in overflow, but not in label text.
-    // Opacity on the trigger or an entering ancestor does not hide its own label.
     const rendersOwnText =
       !hidesText &&
       style?.visibility !== "hidden" &&
       style?.visibility !== "collapse" &&
-      (style?.display === "contents" ||
-        typeof element.checkVisibility !== "function" ||
-        element.checkVisibility({ checkVisibilityCSS: true }));
+      (style?.display === "contents" || element.checkVisibility({ checkVisibilityCSS: true }));
     return [...element.childNodes]
       .map((node) => {
         if (isElementNode(node)) {
@@ -60,8 +56,6 @@ function collectTooltipText(
 }
 
 export function collectTooltipNameText(element: Element): string {
-  // Transparent entry animations do not hide text from accessibility APIs.
-  // Replacing that name with a title would persist after the animation ends.
   return collectTooltipText(element, false);
 }
 
@@ -78,8 +72,10 @@ export function isTooltipTextRedundant(content: string, trigger: Element) {
   if (!tooltipText) {
     return false;
   }
+  if (!trigger.textContent?.trim()) {
+    return false;
+  }
   const overflowTargets: Element[] = [];
   const triggerText = normalizeTooltipText(collectTooltipText(trigger, true, overflowTargets));
-  // Read geometry only when text repeats; the text walk already collected its targets.
   return triggerText.includes(tooltipText) && !overflowTargets.some(hasTooltipOverflow);
 }

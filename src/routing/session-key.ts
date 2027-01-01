@@ -1,6 +1,7 @@
 import {
   isValidAgentId,
   normalizeAgentId,
+  normalizeAgentIdSelectorStrict,
   normalizeAgentIdStrict,
 } from "@openclaw/normalization-core/agent-id";
 import {
@@ -20,7 +21,7 @@ import {
   parseAgentSessionKey,
 } from "../sessions/session-key-utils.js";
 import "../shared/incognito-session-key.js";
-import { normalizeAccountId } from "./account-id.js";
+import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "./account-id.js";
 export { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 
 export {
@@ -37,40 +38,13 @@ export {
   normalizeAccountId,
   normalizeOptionalAccountId,
 } from "./account-id.js";
-export { isValidAgentId, normalizeAgentId, normalizeAgentIdStrict };
+export { isValidAgentId, normalizeAgentId, normalizeAgentIdSelectorStrict, normalizeAgentIdStrict };
 
-/** Legacy on-disk identity used only by doctor/migration and their fixtures. */
 export const LEGACY_IMPLICIT_AGENT_ID = "main";
 /** @deprecated legacy implicit agent id; use roster default resolution. Removal: next major SDK cut. */
 export const DEFAULT_AGENT_ID = LEGACY_IMPLICIT_AGENT_ID;
 export { buildAgentMainSessionKey, DEFAULT_MAIN_KEY, normalizeMainKey };
 type SessionKeyShape = "missing" | "agent" | "legacy_or_alias" | "malformed_agent";
-
-export function scopedHeartbeatWakeOptions<T extends object>(
-  sessionKey: string,
-  wakeOptions: T,
-  mainKey?: string,
-  scope?: "per-sender" | "global",
-): T | (T & { sessionKey: string }) | (T & { agentId: string }) {
-  const parsed = parseAgentSessionKey(sessionKey);
-  if (!parsed) {
-    return wakeOptions;
-  }
-  if (isCronRunSessionKey(sessionKey)) {
-    // Global-scope agents drain the literal "global" queue, not agent-main;
-    // a targeted wake on agent:<id>:main would be unresolvable. Drop the
-    // sessionKey but carry the agent target so multi-agent global-scope
-    // setups still wake the originating agent's heartbeat.
-    if (scope === "global") {
-      return { ...wakeOptions, agentId: parsed.agentId };
-    }
-    return {
-      ...wakeOptions,
-      sessionKey: buildAgentMainSessionKey({ agentId: parsed.agentId, mainKey }),
-    };
-  }
-  return { ...wakeOptions, sessionKey };
-}
 
 export function resolveEventSessionKey(
   sessionKey: string,
@@ -81,8 +55,6 @@ export function resolveEventSessionKey(
   if (!parsed || !isCronRunSessionKey(sessionKey)) {
     return sessionKey;
   }
-  // Global-scope agents enqueue/drain via the literal "global" queue; agent-main
-  // would strand the event in a queue the heartbeat never peeks.
   if (scope === "global") {
     return "global";
   }
@@ -210,7 +182,6 @@ export function buildAgentPeerSessionKey(params: {
   peerKind?: ChatType | null;
   peerId?: string | null;
   identityLinks?: Record<string, string[]>;
-  /** DM session scope. */
   dmScope?: "main" | "per-peer" | "per-channel-peer" | "per-account-channel-peer";
   groupScope?: "main" | "per-group";
 }): string {
@@ -332,4 +303,16 @@ export function resolveThreadSessionKeys(params: {
     ? `${params.baseSessionKey}:thread:${normalizedThread}`
     : params.baseSessionKey;
   return { sessionKey, parentSessionKey: params.parentSessionKey };
+}
+
+/**
+ * Internal thread id that keeps a named account's group session apart from other accounts
+ * attending the same group. It is not a platform thread; the default account has none.
+ */
+export function resolveGroupAccountIsolationThreadId(params: {
+  channel: string;
+  accountId?: string | null;
+}): string | undefined {
+  const accountId = normalizeAccountId(params.accountId);
+  return accountId === DEFAULT_ACCOUNT_ID ? undefined : `${params.channel}-account-${accountId}`;
 }

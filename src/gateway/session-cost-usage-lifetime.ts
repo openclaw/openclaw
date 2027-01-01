@@ -1,10 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { registerPreparedModelRuntimePublicationListener } from "../agents/prepared-model-runtime.publication-events.js";
+import { isInternalSessionEffectsKey } from "../config/sessions/internal-session-key.js";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { requestCostUsageCacheRefresh } from "../infra/session-cost-usage-cache-runtime.js";
+import type { UsageCostRefreshRequest } from "../infra/session-cost-usage-refresh.types.js";
 import { getActiveRemoteModelCatalog } from "../model-catalog/remote-overlay.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
@@ -13,45 +15,67 @@ import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
 import { listGatewayAgentsBasic } from "./agent-list.js";
 
-/** Committed publications feed the existing worker queue even when no report is open. */
 export function startSessionCostUsageProjectionLifetime(params: {
   getConfig: () => OpenClawConfig;
   warn: (message: string) => void;
+  canStartBackfill?: Promise<boolean>;
 }) {
-  // Publications can borrow startup admission; projection work keeps its own context.
   const inOwnerContext = AsyncLocalStorage.snapshot();
   const work = new AsyncWorkScope();
+  let backfillReady = !params.canStartBackfill;
+  let publishOnBackfill: Set<string> | true = new Set();
   const refreshAgent = (
     agentId: string,
     storePath?: string,
     sessionFiles?: string[],
     coalesce = false,
+    publish = false,
   ) =>
     inOwnerContext(() => {
+      if (!backfillReady) {
+        if (publish && publishOnBackfill !== true) {
+          publishOnBackfill.add(agentId);
+        }
+        return;
+      }
       if (work.isClosing || readAgentDatabaseAdmissionRefusal(agentId)) {
         return;
       }
-      const config = params.getConfig();
       work.run(() =>
         requestCostUsageCacheRefresh({
-          config,
+          config: params.getConfig,
           agentId,
-          storePath: storePath ?? resolveSessionStorePathForScope({ agentId }, config),
+          storePath: storePath ?? resolveSessionStorePathForScope({ agentId }, params.getConfig()),
           sessionFiles,
           coalesce,
+          publish,
         }),
       );
     });
-  const refreshAll = () =>
+  const refreshAgents = (agentId?: string, publish: boolean | ReadonlySet<string> = false) =>
     inOwnerContext(() => {
+      if (!backfillReady) {
+        if (publish === true) {
+          publishOnBackfill = true;
+        }
+        return;
+      }
       if (work.isClosing) {
         return;
       }
       void work
         .track(async () => {
-          const { agents } = await listGatewayAgentsBasic(params.getConfig());
+          const { agents } = await listGatewayAgentsBasic(params.getConfig(), work.signal);
           for (const agent of agents) {
-            refreshAgent(agent.id);
+            if (agentId === undefined || agent.id === agentId) {
+              refreshAgent(
+                agent.id,
+                undefined,
+                undefined,
+                false,
+                typeof publish === "boolean" ? publish : publish.has(agent.id),
+              );
+            }
           }
         })
         .catch((error: unknown) => {
@@ -62,11 +86,13 @@ export function startSessionCostUsageProjectionLifetime(params: {
     });
   const offTranscript = onInternalSessionTranscriptUpdate((update) => {
     const target = update.target;
-    if (!target || isIncognitoSessionKey(target.sessionKey)) {
+    if (
+      !target ||
+      isIncognitoSessionKey(target.sessionKey) ||
+      isInternalSessionEffectsKey(target.sessionKey)
+    ) {
       return;
     }
-    // User/metadata rows join the next usage scan; unqualified publications can
-    // represent rewrites or compaction and must still invalidate the projection.
     if (isRecord(update.message) && !update.message.usage) {
       const role = update.message.role;
       if (role === "user" || role === "system" || role === "toolResult" || role === "custom") {
@@ -93,7 +119,16 @@ export function startSessionCostUsageProjectionLifetime(params: {
         change.scope === "stores" ||
         typeof change.scope === "object"
       ) {
-        refreshAll();
+        const scope = change.scope;
+        const agentId =
+          !change.factsInvalidated &&
+          typeof scope === "object" &&
+          scope.topology === true &&
+          scope.storePath === undefined &&
+          !params.getConfig().session?.store
+            ? scope.agentId
+            : undefined;
+        refreshAgents(agentId);
       }
     } else if (
       change.facts?.kind === "removed" &&
@@ -101,9 +136,9 @@ export function startSessionCostUsageProjectionLifetime(params: {
       !isIncognitoSessionKey(change.sessionKey)
     ) {
       if (change.agentId) {
-        refreshAgent(change.agentId, change.storePath);
+        refreshAgent(change.agentId, change.storePath, undefined, false, true);
       } else {
-        refreshAll();
+        refreshAgents(undefined, true);
       }
     }
   });
@@ -115,12 +150,31 @@ export function startSessionCostUsageProjectionLifetime(params: {
         return;
       }
       pricingRevision = next;
-      refreshAll();
+      refreshAgents();
     }
   });
-  // The same queue bounds startup and incremental batches and publishes partial progress.
-  refreshAll();
+  if (params.canStartBackfill) {
+    void params.canStartBackfill.then((canStart) => {
+      backfillReady = canStart;
+      const publish = publishOnBackfill;
+      publishOnBackfill = new Set();
+      refreshAgents(undefined, publish);
+    });
+  } else {
+    refreshAgents();
+  }
   return {
+    name: "session-cost-usage",
+    requestBackfill: (target: UsageCostRefreshRequest) =>
+      inOwnerContext(() => {
+        if (!backfillReady || work.isClosing || readAgentDatabaseAdmissionRefusal(target.agentId)) {
+          return;
+        }
+        if (params.getConfig().session?.store !== target.config?.session?.store) {
+          return;
+        }
+        work.run(() => requestCostUsageCacheRefresh({ ...target, config: params.getConfig }));
+      }),
     async stop() {
       offTranscript();
       offRows();

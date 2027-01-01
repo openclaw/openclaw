@@ -25,6 +25,10 @@ import { createQaGatewayChildLogCollector } from "./gateway-child-process.js";
 import { createQaGatewayCliError, redactQaGatewayDebugText } from "./gateway-log-redaction.js";
 import { reserveQaGatewayPort } from "./gateway-port-reservation.js";
 import { createQaGatewayProcessBoundaryController } from "./gateway-process-boundary.js";
+import {
+  QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR,
+  QA_GOOGLE_ULTRA_STATE_DIR,
+} from "./google-ultra-admission.js";
 import { splitQaModelRef, type QaProviderMode } from "./model-selection.js";
 import {
   normalizeQaProviderModeEnv,
@@ -32,7 +36,7 @@ import {
   type QaCliBackendAuthMode,
 } from "./providers/env.js";
 import { DEFAULT_QA_PROVIDER_MODE, getQaProvider } from "./providers/index.js";
-import { readQaLiveProviderConfigOverrides } from "./providers/live-config.js";
+import { readQaLiveProviderConfig } from "./providers/live-config.js";
 import {
   QA_LIVE_ANTHROPIC_SETUP_TOKEN_ENV,
   QA_LIVE_SETUP_TOKEN_VALUE_ENV,
@@ -40,6 +44,7 @@ import {
   stageQaLiveApiKeyProfiles,
   stageQaLiveAnthropicSetupToken,
 } from "./providers/live-frontier/auth.js";
+import { writeQaAuthProfiles } from "./providers/shared/auth-store.js";
 import {
   applyQaMockAuthProfileConfig,
   buildQaMockProfileId,
@@ -55,6 +60,7 @@ export type QaGatewayChildStateMutationContext = {
   runtimeEnv: NodeJS.ProcessEnv;
   stateDir: string;
   tempRoot: string;
+  runCli?: (args: readonly string[]) => Promise<string>;
 };
 
 export type QaGatewayChildListeningContext = {
@@ -82,6 +88,7 @@ export type QaGatewayChildParams = {
   fastMode?: boolean;
   thinkingDefault?: QaThinkingLevel;
   forcedRuntime?: RuntimeId;
+  runtimePairCell?: boolean;
   runtimeSelection?: QaRuntimeSelection;
   codexMockAutoCompactTokenLimit?: number;
   claudeCliAuthMode?: QaCliBackendAuthMode;
@@ -90,16 +97,24 @@ export type QaGatewayChildParams = {
   allowUnhealthyStartup?: boolean;
   forwardHostHome?: boolean;
   mockAuthAgentIds?: readonly string[];
+  fixtureAuthProfiles?: Parameters<typeof writeQaAuthProfiles>[0]["profiles"];
   onListening?: (context: QaGatewayChildListeningContext) => Promise<void> | void;
   mutateConfig?: (cfg: OpenClawConfig) => OpenClawConfig;
   runtimeEnvPatch?: NodeJS.ProcessEnv;
+  rpcPassword?: string;
+  onProcessSpawn?: (process: { kind: "gateway" | "cli"; pid: number }) => void;
+  onGatewayEvent?: Parameters<
+    typeof import("./gateway-rpc-client.js").startQaGatewayRpcClient
+  >[0]["onEvent"];
+  prepareState?: (context: QaGatewayChildStateMutationContext) => Promise<void>;
   runtimePreloads?: readonly string[];
 };
 
 const OPENCLAW_QA_CODEX_API_KEY_HANDOFF = "OPENCLAW_QA_CODEX_API_KEY_HANDOFF";
 
 const QA_GATEWAY_CHILD_BLOCKED_ENV_VARS: readonly string[] = [
-  // QA owns this child; parent service and test-runner markers describe a different process.
+  QA_GOOGLE_ULTRA_STATE_DIR,
+  QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR,
   ...SUPERVISOR_HINT_ENV_VARS,
   "VITEST",
   "VITEST_POOL_ID",
@@ -117,22 +132,6 @@ const QA_GATEWAY_CHILD_BLOCKED_ENV_VARS: readonly string[] = [
   "SHELLOPTS",
 ];
 
-function scrubQaGatewayChildEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  for (const envKey of QA_GATEWAY_CHILD_BLOCKED_ENV_VARS) {
-    delete env[envKey];
-  }
-  // Bash imports exported functions before the launcher can apply its allowlist.
-  for (const envKey of Object.keys(env)) {
-    if (envKey.startsWith("BASH_FUNC_")) {
-      delete env[envKey];
-    }
-  }
-  if (env.NODE_ENV === "test") {
-    delete env.NODE_ENV;
-  }
-  return env;
-}
-
 function resolveQaControlUiRoot(params: { repoRoot: string; controlUiEnabled?: boolean }) {
   if (params.controlUiEnabled === false) {
     return undefined;
@@ -140,11 +139,6 @@ function resolveQaControlUiRoot(params: { repoRoot: string; controlUiEnabled?: b
   const controlUiRoot = path.join(params.repoRoot, "dist", "control-ui");
   const indexPath = path.join(controlUiRoot, "index.html");
   return existsSync(indexPath) ? controlUiRoot : undefined;
-}
-
-function createQaPackagedMockApiKey(): string {
-  const prefix = ["s", "k"].join("");
-  return `${prefix}-${["qa", "mock", randomUUID().replaceAll("-", "")].join("-")}`;
 }
 
 async function runQaPackagedBootstrap<T>(
@@ -175,50 +169,12 @@ function createQaPackagedBootstrapEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv
   return bootstrapEnv;
 }
 
-async function stageQaPackagedMockAuthProfiles(params: {
-  lifetime: QaGatewayChildLifecycle;
-  command: QaGatewayChildCommand;
-  configPath: string;
-  cwd: string;
-  env: NodeJS.ProcessEnv;
-  providers: readonly string[];
-}): Promise<void> {
-  for (const provider of uniqueStrings(params.providers)) {
-    await runQaPackagedBootstrap(
-      `installed package mock auth bootstrap failed for ${provider}`,
-      () =>
-        runQaGatewayCliCommand({
-          lifetime: params.lifetime,
-          executablePath: params.command.executablePath,
-          argsPrefix: params.command.argsPrefix ?? [],
-          args: [
-            "models",
-            "auth",
-            "--agent",
-            "qa",
-            "paste-api-key",
-            "--provider",
-            provider,
-            "--profile-id",
-            buildQaMockProfileId(provider),
-          ],
-          cwd: params.command.cwd ?? params.cwd,
-          env: { ...params.env, OPENCLAW_CONFIG_PATH: params.configPath },
-          stdin: `${createQaPackagedMockApiKey()}\n`,
-          bootstrapPhase: "mock-auth",
-        }),
-    );
-  }
-}
-
 export async function prepareQaGatewayChild(
   params: QaGatewayChildParams,
   lifetime: QaGatewayChildLifecycle,
 ) {
   const tempParentDir = params.command?.tempParentDir ?? resolvePreferredOpenClawTmpDir();
   lifetime.tempRoot = await fs.mkdtemp(path.join(tempParentDir, "openclaw-qa-suite-"));
-  // Store discovery returns physical paths; macOS /tmp aliases must not split
-  // the fixture's configured roots from their captured database custody.
   const tempRoot = await fs.realpath(lifetime.tempRoot);
   lifetime.tempRoot = tempRoot;
   const runtimeCwd = tempRoot;
@@ -227,6 +183,19 @@ export async function prepareQaGatewayChild(
     params.command ??
     (params.useRepoCli ? resolveQaGatewayChildCommand(params.repoRoot) : undefined);
   const usesPackagedCandidate = gatewayCommand?.usePackagedPlugins === true;
+  const runtimeEntry = (
+    gatewayCommand?.processBoundary?.runtimeArgsPrefix ?? gatewayCommand?.argsPrefix
+  )?.at(-1);
+  const runtimeEntryPath = runtimeEntry
+    ? path.resolve(gatewayCommand?.cwd ?? runtimeCwd, runtimeEntry)
+    : undefined;
+  const usesCurrentRuntime = [
+    "openclaw.mjs",
+    "scripts/run-node.mjs",
+    "src/entry.ts",
+    "dist/index.mjs",
+    "dist/index.js",
+  ].some((relativePath) => runtimeEntryPath === path.join(params.repoRoot, relativePath));
   const gatewayExecutablePath = gatewayCommand?.executablePath;
   const gatewayArgsPrefix = gatewayCommand?.argsPrefix ?? [];
   const gatewayArgsSuffix = gatewayCommand?.argsSuffix ?? [];
@@ -249,13 +218,11 @@ export async function prepareQaGatewayChild(
     workspaceDir,
     repoRoot: params.repoRoot,
   });
-  await Promise.all([
-    fs.mkdir(stateDir, { recursive: true }),
-    fs.mkdir(homeDir, { recursive: true }),
-    fs.mkdir(xdgConfigHome, { recursive: true }),
-    fs.mkdir(xdgDataHome, { recursive: true }),
-    fs.mkdir(xdgCacheHome, { recursive: true }),
-  ]);
+  await Promise.all(
+    [stateDir, homeDir, xdgConfigHome, xdgDataHome, xdgCacheHome].map((dir) =>
+      fs.mkdir(dir, { mode: 0o700 }),
+    ),
+  );
   const providerMode = params.providerMode ?? DEFAULT_QA_PROVIDER_MODE;
   const codexModelCatalogPath = path.join(tempRoot, "codex-model-catalog.json");
   if (params.forcedRuntime === "codex" && providerMode === "mock-openai") {
@@ -282,9 +249,10 @@ export async function prepareQaGatewayChild(
           )
           .filter((providerId): providerId is string => Boolean(providerId))
       : [];
-  const liveProviderConfigs = await readQaLiveProviderConfigOverrides({
-    providerIds: liveProviderIds,
-  });
+  const { providers: liveProviderConfigs, secrets: liveSecretsConfig } =
+    await readQaLiveProviderConfig({
+      providerIds: liveProviderIds,
+    });
   const liveOwnerPluginIds =
     liveProviderIds.length > 0
       ? await resolveQaOwnerPluginIdsForProviderIds({
@@ -302,9 +270,6 @@ export async function prepareQaGatewayChild(
       bind: "loopback",
       gatewayPort,
       gatewayToken,
-      // This is a fresh fixture, not config previously written by the tooling
-      // runtime. Let the packaged candidate's required repair stamp its version
-      // instead of making older release candidates appear to be downgrades.
       stampCurrentVersion: !usesPackagedCandidate,
       providerBaseUrl: params.providerBaseUrl,
       mockSessionObserverUrl: params.mockSessionObserverUrl,
@@ -332,10 +297,14 @@ export async function prepareQaGatewayChild(
     });
   const buildStagedGatewayConfig = async (gatewayPort: number) => {
     let cfg = buildGatewayConfig(gatewayPort);
+    if (liveSecretsConfig) {
+      cfg = { ...cfg, secrets: liveSecretsConfig };
+    }
     cfg = await stageQaLiveApiKeyProfiles({
       cfg,
       stateDir,
       providerIds: liveProviderIds,
+      sharedFixture: params.runtimePairCell && !params.mutateConfig && !usesPackagedCandidate,
     });
     cfg = await stageQaLiveAnthropicSetupToken({
       cfg,
@@ -353,6 +322,13 @@ export async function prepareQaGatewayChild(
           providers: mockAuthProviders,
         });
       }
+    }
+    if (params.fixtureAuthProfiles) {
+      await writeQaAuthProfiles({
+        agentId: undefined,
+        profiles: params.fixtureAuthProfiles,
+        stateDir,
+      });
     }
     return params.mutateConfig ? params.mutateConfig(cfg) : cfg;
   };
@@ -428,8 +404,6 @@ export async function prepareQaGatewayChild(
         ),
       );
       if (!usesPackagedCandidate) {
-        // Register the external root before staging so one lifecycle owner
-        // also cleans partial copies and host-version resolution failures.
         lifetime.stagedBundledPluginsRoot = resolveQaStagedBundledPluginsRoot({
           repoRoot: params.repoRoot,
           tempRoot,
@@ -446,9 +420,7 @@ export async function prepareQaGatewayChild(
       if (params.forcedRuntime) {
         forcedRuntimeEnvPatch = {
           OPENCLAW_BUILD_PRIVATE_QA: "1",
-          ...(params.runtimeSelection === "configured"
-            ? {}
-            : { OPENCLAW_QA_FORCE_RUNTIME: params.forcedRuntime }),
+          OPENCLAW_QA_FORCE_RUNTIME: params.forcedRuntime,
         };
         if (params.forcedRuntime === "codex") {
           if (providerMode !== "mock-openai") {
@@ -485,6 +457,7 @@ export async function prepareQaGatewayChild(
         OPENCLAW_HOME: homeDir,
         OPENCLAW_CONFIG_PATH: configPath,
         OPENCLAW_STATE_DIR: stateDir,
+        OPENCLAW_AGENT_DIR: undefined,
         OPENCLAW_OAUTH_DIR: path.join(stateDir, "credentials"),
         OPENCLAW_GATEWAY_TOKEN: gatewayToken,
         OPENCLAW_SKIP_BROWSER_CONTROL_SERVER: "1",
@@ -499,8 +472,6 @@ export async function prepareQaGatewayChild(
           ? { OPENCLAW_QA_STAGED_RUNTIME_ROOT: lifetime.stagedBundledPluginsRoot }
           : {}),
         OPENCLAW_QA_ALLOW_LOCAL_IMAGE_PROVIDER: "1",
-        // QA uses the fast runtime envelope for speed, but it still exercises
-        // normal config-driven heartbeats and runtime config writes.
         OPENCLAW_ALLOW_SLOW_REPLY_TESTS: "1",
         XDG_CONFIG_HOME: xdgConfigHome,
         XDG_DATA_HOME: xdgDataHome,
@@ -513,11 +484,13 @@ export async function prepareQaGatewayChild(
           : {}),
       };
       env = normalizeQaProviderModeEnv(env, providerMode);
-      // Test-runner skip flags are parent controls; each QA child declares its own runtime needs.
       delete env.OPENCLAW_SKIP_CHANNELS;
       delete env.OPENCLAW_SKIP_PROVIDERS;
       delete env.OPENCLAW_SKIP_CRON;
       Object.assign(env, params.runtimeEnvPatch, forcedRuntimeEnvPatch);
+      if (params.runtimeSelection === "configured") {
+        delete env.OPENCLAW_QA_FORCE_RUNTIME;
+      }
       const codexApiKeyHandoff =
         providerMode === "live-frontier"
           ? env[OPENCLAW_QA_CODEX_API_KEY_HANDOFF]?.trim()
@@ -525,11 +498,9 @@ export async function prepareQaGatewayChild(
       if (codexApiKeyHandoff && !env.CODEX_API_KEY?.trim()) {
         env.CODEX_API_KEY = codexApiKeyHandoff;
       }
-      // Child scratch and default compiler caches share the Gateway's joined cleanup lifetime.
       env.TMPDIR = tempRoot;
       env.TMP = tempRoot;
       env.TEMP = tempRoot;
-      // Path isolation alone still lets CLI bootstrap discover the operator's service.
       env.OPENCLAW_PROFILE = `qa-${createHash("sha256")
         .update(tempRoot)
         .digest("hex")
@@ -539,16 +510,22 @@ export async function prepareQaGatewayChild(
       } else {
         env.OPENCLAW_DEV_SOURCE_ROOT = params.repoRoot;
       }
-      // Direct Gateway launches need the same private-QA build and SDK admission
-      // as the QA CLI; caller patches cannot disable either half of that contract.
       env.OPENCLAW_BUILD_PRIVATE_QA = "1";
       env.OPENCLAW_ENABLE_PRIVATE_QA_CLI = "1";
       env.OPENCLAW_GATEWAY_HOST_LIFELINE = "stdin";
-      // Parent shell startup controls must be removed after caller patches so no
-      // launcher or runtime child can import them before its own allowlist runs.
       delete env[QA_LIVE_ANTHROPIC_SETUP_TOKEN_ENV];
       delete env[QA_LIVE_SETUP_TOKEN_VALUE_ENV];
-      env = scrubQaGatewayChildEnv(env);
+      for (const envKey of QA_GATEWAY_CHILD_BLOCKED_ENV_VARS) {
+        delete env[envKey];
+      }
+      for (const envKey of Object.keys(env)) {
+        if (envKey.startsWith("BASH_FUNC_")) {
+          delete env[envKey];
+        }
+      }
+      if (env.NODE_ENV === "test") {
+        delete env.NODE_ENV;
+      }
       assertQaLiveCodexAuthAvailable({
         cfg,
         providerIds: liveProviderIds,
@@ -558,7 +535,6 @@ export async function prepareQaGatewayChild(
         encoding: "utf8",
         mode: 0o600,
       });
-      // Bootstrap commands must inspect this child's port without our placeholder listener.
       env.OPENCLAW_GATEWAY_PORT = String(gatewayPort);
       await lifetime.portReservation?.release();
       lifetime.portReservation = null;
@@ -570,24 +546,43 @@ export async function prepareQaGatewayChild(
           flag: "wx",
           mode: 0o600,
         });
-        await stageQaPackagedMockAuthProfiles({
-          lifetime,
-          command: gatewayCommand,
-          configPath: packagedAuthConfigPath,
-          cwd: gatewayCwd,
-          env: createQaPackagedBootstrapEnv(env),
-          providers: mockAuthProviders,
-        });
+        const bootstrapEnv = createQaPackagedBootstrapEnv(env);
+        for (const provider of uniqueStrings(mockAuthProviders)) {
+          await runQaPackagedBootstrap(
+            `installed package mock auth bootstrap failed for ${provider}`,
+            () => {
+              const prefix = ["s", "k"].join("");
+              return runQaGatewayCliCommand({
+                lifetime,
+                executablePath: gatewayCommand.executablePath,
+                argsPrefix: gatewayCommand.argsPrefix ?? [],
+                args: [
+                  "models",
+                  "auth",
+                  "--agent",
+                  "qa",
+                  "paste-api-key",
+                  "--provider",
+                  provider,
+                  "--profile-id",
+                  buildQaMockProfileId(provider),
+                ],
+                cwd: gatewayCommand.cwd ?? gatewayCwd,
+                env: { ...bootstrapEnv, OPENCLAW_CONFIG_PATH: packagedAuthConfigPath },
+                stdin: `${prefix}-${["qa", "mock", randomUUID().replaceAll("-", "")].join("-")}\n`,
+                bootstrapPhase: "mock-auth",
+              });
+            },
+          );
+        }
         if (!canonicalConfig.equals(await fs.readFile(configPath))) {
           throw new Error("installed package mock auth bootstrap mutated canonical config");
         }
       }
-      // Auth staging opens parent-owned agent stores. Release this fixture's
-      // leases before packaged repair or Gateway startup takes maintenance ownership.
       await closeQaRuntimeStores(tempRoot);
       lifetime.assertOpen();
 
-      if (usesPackagedCandidate && gatewayCommand) {
+      if (usesPackagedCandidate && gatewayCommand && !usesCurrentRuntime) {
         const command = {
           lifetime,
           executablePath: gatewayCommand.executablePath,
@@ -595,9 +590,6 @@ export async function prepareQaGatewayChild(
           cwd: gatewayCwd,
           env: createQaPackagedBootstrapEnv(env),
         };
-        // The separate onboarding smoke cannot prepare this child's state.
-        // Converge the freshly written config before verify-only startup.
-        // Published candidates such as 2026.7.1-2 predate capability consent.
         const help = await runQaPackagedBootstrap(
           "installed package plugin setup failed (update repair --help)",
           () =>
@@ -616,6 +608,22 @@ export async function prepareQaGatewayChild(
           }),
         );
       }
+      const preparedRuntimeEnv = env;
+      await params.prepareState?.({
+        configPath,
+        runtimeEnv: preparedRuntimeEnv,
+        stateDir,
+        tempRoot,
+        runCli: (args) =>
+          runQaGatewayCliCommand({
+            lifetime,
+            executablePath: nodeExecPath,
+            argsPrefix: cliArgsPrefix,
+            args,
+            cwd: gatewayCwd,
+            env: preparedRuntimeEnv,
+          }),
+      });
       lifetime.assertOpen();
       return { cfg, env, gatewayPort, baseUrl, wsUrl };
     },

@@ -7,7 +7,7 @@ read_when:
 
 # HEARTBEAT.md is retired
 
-OpenClaw no longer creates `HEARTBEAT.md` in new workspaces or reads it at runtime. Heartbeat instructions now live in the system-owned monitor scratch in the shared state database.
+OpenClaw no longer creates `HEARTBEAT.md` in new workspaces or reads it at runtime. Monitoring instructions now live in ordinary automation job scratch in the shared state database.
 
 Manage the current monitor scratch with the monitor job id from `openclaw automations list --all`:
 
@@ -18,11 +18,23 @@ openclaw automations scratch <jobId> --file notes.md
 openclaw automations scratch <jobId> --unset
 ```
 
-If an older workspace still contains `HEARTBEAT.md`, run `openclaw doctor --fix`. Doctor imports its instructions into monitor scratch, converts valid legacy `tasks:` entries into cron jobs, archives the original under the state directory, and removes the workspace file.
+If an older workspace still contains `HEARTBEAT.md`, run `openclaw doctor --fix`.
+Doctor imports supported instructions into monitor scratch and converts valid
+legacy `tasks:` entries into cron jobs. When the legacy file can be retired,
+Doctor archives it under the state directory before removing it from the workspace.
+
+A retained file does not necessarily mean migration failed. If importing it
+would replace different operator-owned scratch or undo an explicit scratch
+unset, Doctor keeps that state and the file for review. Files recreated after
+completed migration are also retained without changing the automation.
+Review Doctor's notices and the retained instructions before copying anything
+into job scratch; editing `HEARTBEAT.md` does not change the running monitor.
+See [Heartbeat migration](/gateway/heartbeat#upgrade-an-existing-monitor) for
+retained files and blocked imports.
 
 ## Related
 
-- [Heartbeat](/gateway/heartbeat)
+- [Heartbeat migration](/gateway/heartbeat)
 - [Cron CLI](/cli/cron)
 - [Doctor](/cli/doctor)
-- [Heartbeat config](/gateway/config-agents)
+- [Automation policies](/automation/cron-jobs/schedules#monitoring-policies)

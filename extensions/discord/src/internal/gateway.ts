@@ -19,7 +19,6 @@ import type { Client } from "./client.js";
 import { canResumeAfterGatewayClose, isFatalGatewayCloseCode } from "./gateway-close-codes.js";
 import { mapGatewayDispatchData } from "./gateway-dispatch.js";
 import { sharedGatewayIdentifyLimiter } from "./gateway-identify-limiter.js";
-import { GatewayHeartbeatTimers, GatewayReconnectTimer } from "./gateway-lifecycle.js";
 import { decodeGatewayMessage, ensureGatewayParams } from "./gateway-payload.js";
 import { GatewaySendLimiter } from "./gateway-rate-limit.js";
 import { DiscordGatewayVoiceStateCache } from "./gateway-voice-state-cache.js";
@@ -48,11 +47,8 @@ type GatewayReconnectOptions = {
 const READY_STATE_OPEN = 1;
 const DEFAULT_GATEWAY_URL = "wss://gateway.discord.gg/";
 const DISCORD_GATEWAY_PAYLOAD_LIMIT_BYTES = 4096;
-// Discord can send multi-megabyte member chunks. Keep generous headroom while
-// bounding ws's 100 MiB default before an inbound payload reaches JSON parsing.
 export const DISCORD_GATEWAY_WS_CLIENT_OPTIONS = Object.freeze({
   maxPayload: 16 * 1024 * 1024,
-  // A silent opening handshake must close so the existing reconnect lifecycle can run.
   handshakeTimeout: 30_000,
 }) satisfies ws.ClientOptions;
 const INVALID_SESSION_MIN_DELAY_MS = 1_000;
@@ -77,11 +73,17 @@ export class GatewayPlugin implements GatewayPluginContract {
   private consecutiveResumeFailures = 0;
   private shouldReconnect = false;
   protected isConnecting = false;
-  private readonly heartbeatTimers = new GatewayHeartbeatTimers();
-  private readonly reconnectTimer = new GatewayReconnectTimer();
+  private heartbeatInterval?: NodeJS.Timeout;
+  private firstHeartbeatTimeout?: NodeJS.Timeout;
+  private reconnectTimeout?: NodeJS.Timeout;
   private readonly voiceStateCache = new DiscordGatewayVoiceStateCache();
   private outboundLimiter = new GatewaySendLimiter(
-    (payload) => this.sendSerializedGatewayEvent(payload),
+    (payload) => {
+      if (!this.ws || this.ws.readyState !== READY_STATE_OPEN) {
+        throw new Error("Discord gateway socket is not open");
+      }
+      this.ws.send(payload);
+    },
     (error) => this.emitter.emit("error", error),
     (warning) =>
       this.emitter.emit(
@@ -117,8 +119,8 @@ export class GatewayPlugin implements GatewayPluginContract {
   }
 
   connect(resume = false): void {
-    this.reconnectTimer.stop();
-    this.heartbeatTimers.stop();
+    this.stopReconnectTimer();
+    this.stopHeartbeat();
     if (this.isConnecting) {
       return;
     }
@@ -132,29 +134,6 @@ export class GatewayPlugin implements GatewayPluginContract {
     this.ws = this.createWebSocket(ensureGatewayParams(baseUrl));
     this.isConnecting = true;
     this.isConnected = false;
-    this.setupWebSocket(resume);
-  }
-
-  disconnect(): void {
-    this.shouldReconnect = false;
-    this.reconnectTimer.stop();
-    this.heartbeatTimers.stop();
-    this.outboundLimiter.clear();
-    this.ws?.close(1000, "Client disconnect");
-    this.ws = null;
-    this.isConnecting = false;
-    this.isConnected = false;
-    this.reconnectAttempts = 0;
-    this.consecutiveResumeFailures = 0;
-    this.voiceStateCache.clear();
-    this.selfUserId = null;
-  }
-
-  protected createWebSocket(url: string): ws.WebSocket {
-    return new WebSocket(url, DISCORD_GATEWAY_WS_CLIENT_OPTIONS);
-  }
-
-  private setupWebSocket(resume: boolean): void {
     const socket = this.ws;
     if (!socket) {
       return;
@@ -175,14 +154,90 @@ export class GatewayPlugin implements GatewayPluginContract {
         this.emitter.emit("error", new Error("Invalid gateway payload"));
         return;
       }
-      this.handlePayload(payload, resume, socket);
+      if (payload.s !== null && payload.s !== undefined) {
+        this.sequence = payload.s;
+      }
+      switch (payload.op) {
+        case GatewayOpcodes.Hello: {
+          const intervalMs =
+            asSafeIntegerInRange(asOptionalRecord(payload.d)?.heartbeat_interval, {
+              min: 1,
+              max: MAX_TIMER_TIMEOUT_MS,
+            }) ?? 45_000;
+          this.stopHeartbeat();
+          const scheduleHeartbeatCycle = () => {
+            this.heartbeatInterval = setTimeout(() => {
+              this.heartbeatInterval = undefined;
+              if (!this.lastHeartbeatAck) {
+                this.emitter.emit("error", new Error("Gateway heartbeat ACK timeout"));
+                this.scheduleReconnect({ reason: "zombie", preferResume: true });
+                return;
+              }
+              this.lastHeartbeatAck = false;
+              this.sendHeartbeat();
+              scheduleHeartbeatCycle();
+            }, intervalMs);
+            this.heartbeatInterval.unref();
+          };
+          this.firstHeartbeatTimeout = setTimeout(
+            () => {
+              this.firstHeartbeatTimeout = undefined;
+              this.lastHeartbeatAck = false;
+              this.sendHeartbeat();
+              scheduleHeartbeatCycle();
+            },
+            Math.max(0, intervalMs * Math.random()),
+          );
+          this.firstHeartbeatTimeout.unref();
+          const resumeState = resume ? this.getResumeState() : null;
+          if (resumeState) {
+            this.send(
+              {
+                op: GatewayOpcodes.Resume,
+                d: {
+                  token: this.client?.options.token ?? "",
+                  session_id: resumeState.sessionId,
+                  seq: resumeState.sequence,
+                },
+              },
+              true,
+            );
+          } else {
+            void this.identifyWithConcurrency(socket).catch(this.emitAsyncError);
+          }
+          break;
+        }
+        case GatewayOpcodes.HeartbeatAck:
+          this.lastHeartbeatAck = true;
+          break;
+        case GatewayOpcodes.Heartbeat:
+          this.sendHeartbeat();
+          break;
+        case GatewayOpcodes.Dispatch:
+          void this.handleDispatch(payload).catch(this.emitAsyncError);
+          break;
+        case GatewayOpcodes.InvalidSession:
+          if (!payload.d) {
+            this.resetSessionState();
+          }
+          this.scheduleReconnect({
+            reason: "invalid-session",
+            preferResume: payload.d,
+            minDelayMs:
+              INVALID_SESSION_MIN_DELAY_MS + Math.floor(Math.random() * INVALID_SESSION_JITTER_MS),
+          });
+          break;
+        case GatewayOpcodes.Reconnect:
+          this.scheduleReconnect({ reason: "reconnect-opcode", preferResume: true });
+          break;
+      }
     });
     socket.on("close", (code) => {
       if (socket !== this.ws) {
         return;
       }
       const closeCode = code as GatewayCloseCodes;
-      this.heartbeatTimers.stop();
+      this.stopHeartbeat();
       this.outboundLimiter.clear();
       this.isConnecting = false;
       this.isConnected = false;
@@ -213,64 +268,23 @@ export class GatewayPlugin implements GatewayPluginContract {
     });
   }
 
-  private handlePayload(
-    payload: GatewayReceivePayload,
-    resume: boolean,
-    sourceSocket?: ws.WebSocket,
-  ): void {
-    if (payload.s !== null && payload.s !== undefined) {
-      this.sequence = payload.s;
-    }
-    switch (payload.op) {
-      case GatewayOpcodes.Hello: {
-        this.startHeartbeat(
-          asSafeIntegerInRange(asOptionalRecord(payload.d)?.heartbeat_interval, {
-            min: 1,
-            max: MAX_TIMER_TIMEOUT_MS,
-          }) ?? 45_000,
-        );
-        const resumeState = resume ? this.getResumeState() : null;
-        if (resumeState) {
-          this.send(
-            {
-              op: GatewayOpcodes.Resume,
-              d: {
-                token: this.client?.options.token ?? "",
-                session_id: resumeState.sessionId,
-                seq: resumeState.sequence,
-              },
-            },
-            true,
-          );
-        } else {
-          void this.identifyWithConcurrency(sourceSocket).catch(this.emitAsyncError);
-        }
-        break;
-      }
-      case GatewayOpcodes.HeartbeatAck:
-        this.lastHeartbeatAck = true;
-        break;
-      case GatewayOpcodes.Heartbeat:
-        this.sendHeartbeat();
-        break;
-      case GatewayOpcodes.Dispatch:
-        void this.handleDispatch(payload).catch(this.emitAsyncError);
-        break;
-      case GatewayOpcodes.InvalidSession:
-        if (!payload.d) {
-          this.resetSessionState();
-        }
-        this.scheduleReconnect({
-          reason: "invalid-session",
-          preferResume: payload.d,
-          minDelayMs:
-            INVALID_SESSION_MIN_DELAY_MS + Math.floor(Math.random() * INVALID_SESSION_JITTER_MS),
-        });
-        break;
-      case GatewayOpcodes.Reconnect:
-        this.scheduleReconnect({ reason: "reconnect-opcode", preferResume: true });
-        break;
-    }
+  disconnect(): void {
+    this.shouldReconnect = false;
+    this.stopReconnectTimer();
+    this.stopHeartbeat();
+    this.outboundLimiter.clear();
+    this.ws?.close(1000, "Client disconnect");
+    this.ws = null;
+    this.isConnecting = false;
+    this.isConnected = false;
+    this.reconnectAttempts = 0;
+    this.consecutiveResumeFailures = 0;
+    this.voiceStateCache.clear();
+    this.selfUserId = null;
+  }
+
+  protected createWebSocket(url: string): ws.WebSocket {
+    return new WebSocket(url, DISCORD_GATEWAY_WS_CLIENT_OPTIONS);
   }
 
   private emitAsyncError = (error: unknown): void => {
@@ -280,51 +294,47 @@ export class GatewayPlugin implements GatewayPluginContract {
     );
   };
 
-  private startHeartbeat(intervalMs: number): void {
-    this.heartbeatTimers.start({
-      intervalMs,
-      isAcked: () => this.lastHeartbeatAck,
-      onHeartbeat: () => this.sendHeartbeat(),
-      onAckTimeout: () => {
-        this.emitter.emit("error", new Error("Gateway heartbeat ACK timeout"));
-        this.scheduleReconnect({ reason: "zombie", preferResume: true });
-      },
-    });
+  private stopHeartbeat(): void {
+    for (const key of ["heartbeatInterval", "firstHeartbeatTimeout"] as const) {
+      clearTimeout(this[key]);
+      this[key] = undefined;
+    }
+  }
+
+  private stopReconnectTimer(): void {
+    clearTimeout(this.reconnectTimeout);
+    this.reconnectTimeout = undefined;
   }
 
   private sendHeartbeat(): void {
     if (!this.ws || this.ws.readyState !== READY_STATE_OPEN) {
       return;
     }
-    this.lastHeartbeatAck = false;
     this.send({ op: GatewayOpcodes.Heartbeat, d: this.sequence }, true);
   }
 
-  private identify(): void {
-    this.send(
-      {
-        op: GatewayOpcodes.Identify,
-        d: {
-          token: this.client?.options.token ?? "",
-          intents: this.options.intents ?? 0,
-          properties: { os: process.platform, browser: "openclaw", device: "openclaw" },
+  private identifyWithConcurrency(socket: ws.WebSocket): Promise<void> {
+    return sharedGatewayIdentifyLimiter.schedule(() => {
+      if (socket !== this.ws) {
+        return false;
+      }
+      if (socket.readyState !== READY_STATE_OPEN) {
+        this.scheduleReconnect({ reason: "identify", preferResume: false });
+        return false;
+      }
+      this.send(
+        {
+          op: GatewayOpcodes.Identify,
+          d: {
+            token: this.client?.options.token ?? "",
+            intents: this.options.intents ?? 0,
+            properties: { os: process.platform, browser: "openclaw", device: "openclaw" },
+          },
         },
-      },
-      true,
-    );
-  }
-
-  private async identifyWithConcurrency(sourceSocket?: ws.WebSocket): Promise<void> {
-    await sharedGatewayIdentifyLimiter.wait();
-    const socket = sourceSocket ?? this.ws;
-    if (!socket || socket !== this.ws) {
-      return;
-    }
-    if (socket.readyState !== READY_STATE_OPEN) {
-      this.scheduleReconnect({ reason: "identify", preferResume: false });
-      return;
-    }
-    this.identify();
+        true,
+      );
+      return true;
+    });
   }
 
   send(payload: GatewaySendPayload | GatewayReceivePayload, skipRateLimit = false): void {
@@ -339,13 +349,6 @@ export class GatewayPlugin implements GatewayPluginContract {
       );
     }
     this.outboundLimiter.send(serialized, { critical: skipRateLimit });
-  }
-
-  private sendSerializedGatewayEvent(serialized: string): void {
-    if (!this.ws || this.ws.readyState !== READY_STATE_OPEN) {
-      throw new Error("Discord gateway socket is not open");
-    }
-    this.ws.send(serialized);
   }
 
   private async handleDispatch(payload: GatewayDispatchPayload): Promise<void> {
@@ -378,8 +381,6 @@ export class GatewayPlugin implements GatewayPluginContract {
         adapter?.onVoiceStateUpdate(payload.d);
       }
     }
-    // MESSAGE_CREATE is the durable-ingress raw-envelope boundary. Its listener
-    // maps structures only after the queue claim; other events retain eager mapping.
     const data =
       payload.t === GatewayDispatchEvents.MessageCreate
         ? payload.d
@@ -406,8 +407,8 @@ export class GatewayPlugin implements GatewayPluginContract {
     if (!this.shouldReconnect) {
       return;
     }
-    this.heartbeatTimers.stop();
-    this.reconnectTimer.stop();
+    this.stopHeartbeat();
+    this.stopReconnectTimer();
     this.ws?.close();
     this.ws = null;
     this.isConnecting = false;
@@ -424,8 +425,6 @@ export class GatewayPlugin implements GatewayPluginContract {
       return;
     }
     let shouldResume = options.preferResume && this.getResumeState() !== null;
-    // Abnormal closes can leave a cached session permanently rejected. READY or RESUMED
-    // resets this streak; after the threshold, discard the poisoned session and IDENTIFY.
     if (shouldResume && this.consecutiveResumeFailures >= RESUME_FAILURE_THRESHOLD) {
       this.resetSessionState();
       shouldResume = false;
@@ -447,9 +446,12 @@ export class GatewayPlugin implements GatewayPluginContract {
       "debug",
       `Gateway reconnect scheduled in ${delay}ms (${options.reason}, resume=${String(shouldResume)})`,
     );
-    this.reconnectTimer.schedule(delay, () => {
+    this.stopReconnectTimer();
+    this.reconnectTimeout = setTimeout(() => {
+      this.reconnectTimeout = undefined;
       this.connect(shouldResume);
-    });
+    }, delay);
+    this.reconnectTimeout.unref();
   }
 
   updatePresence(data: UpdatePresenceData): void {

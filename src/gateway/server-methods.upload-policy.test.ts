@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { createGatewayMethodRegistry } from "./methods/registry.js";
-import { handleGatewayRequest } from "./server-methods.js";
-import type { GatewayClient } from "./server-methods/client-types.js";
+import {
+  authorizationClient,
+  dispatchAuthorizationRequest,
+} from "./server-methods.authorization.test-support.js";
 import { createLazyCoreHandlers } from "./server-methods/lazy-core-handlers.js";
-import type { GatewayRequestHandler } from "./server-methods/types.js";
+import type { GatewayRequestContext, GatewayRequestHandler } from "./server-methods/types.js";
 
 const attachment = { type: "image", mimeType: "image/png", content: "cGljdHVyZQ==" };
 const uploads: Array<[string, Record<string, unknown>]> = [
@@ -17,6 +19,7 @@ const uploads: Array<[string, Record<string, unknown>]> = [
     "sessions.steer",
     "sessions.companion.ask",
   ].map((method): [string, Record<string, unknown>] => [method, { attachments: [attachment] }]),
+  ["chat.imageUpload", { sessionKey: "agent:main:upload-policy", content: "aGVsbG8=" }],
   ["terminal.upload", { name: "report.txt", contentBase64: "aGVsbG8=" }],
   ["users.setAvatar", { avatarBase64: "cGljdHVyZQ==" }],
   ["agents.create", { avatar: "data:image/png;base64,cGljdHVyZQ==" }],
@@ -34,18 +37,17 @@ const uploads: Array<[string, Record<string, unknown>]> = [
 ];
 
 function setup(config: OpenClawConfig = {}, synthetic = false) {
-  const client: GatewayClient = {
-    connect: {
-      minProtocol: 1,
-      maxProtocol: 1,
-      role: "operator",
-      scopes: ["operator.admin"],
-      client: { id: "test", mode: "test", platform: "test", version: "1" },
-    },
-    ...(synthetic ? { internal: { syntheticClient: true as const } } : {}),
-  };
+  const client = authorizationClient(
+    "upload-test",
+    ["operator.admin"],
+    synthetic ? { internal: { syntheticClient: true } } : {},
+  );
   let currentConfig = config;
   const getConfig = () => currentConfig;
+  const context = {
+    getRuntimeConfig: getConfig,
+    getCommittedRuntimeConfig: getConfig,
+  } as GatewayRequestContext;
   const handler = vi.fn<GatewayRequestHandler>(({ respond }) => respond(true, { accepted: true }));
   async function dispatch(
     method: string,
@@ -59,8 +61,6 @@ function setup(config: OpenClawConfig = {}, synthetic = false) {
         : {}),
       ...params,
     };
-    const respond = vi.fn();
-    // Exercise the real router; replace only the upload side effect.
     const methodRegistry = createGatewayMethodRegistry([
       {
         name: method,
@@ -70,17 +70,7 @@ function setup(config: OpenClawConfig = {}, synthetic = false) {
         profileAccess: "independent",
       },
     ]);
-    await handleGatewayRequest({
-      req: { type: "req", id: "upload-test", method, params: requestParams },
-      respond,
-      client,
-      isWebchatConnect: () => false,
-      context: { getRuntimeConfig: getConfig, getCommittedRuntimeConfig: getConfig } as Parameters<
-        typeof handleGatewayRequest
-      >[0]["context"],
-      methodRegistry,
-    });
-    return respond;
+    return dispatchAuthorizationRequest(method, requestParams, { client, context, methodRegistry });
   }
   return {
     handler,
@@ -141,20 +131,18 @@ describe("Gateway upload admission", () => {
   });
   it("rejects an upload disabled while its lazy handler prepares", async () => {
     const test = setup();
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createEnteredGate();
     const lazy = createLazyCoreHandlers({
       methods: ["terminal.upload"],
       loadHandlers: async () => {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
         return { "terminal.upload": test.handler };
       },
     });
     const pending = test.dispatch("terminal.upload", {}, lazy["terminal.upload"]);
-    await entered.promise;
+    await gate.entered;
     test.setConfig({ gateway: { uploads: { enabled: false } } });
-    release.resolve();
+    gate.release();
     expectDisabled(await pending);
     expect(test.handler).not.toHaveBeenCalled();
   });

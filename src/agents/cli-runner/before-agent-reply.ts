@@ -11,6 +11,7 @@ import { prepareAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
 import { resolveCliBackendConfig } from "../cli-backends.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent-runner/types.js";
 import { cliBackendLog, formatCliBackendOutputDigest } from "./log.js";
+import { startCliHookExecution } from "./turn-admission.js";
 import type { RunCliAgentParams } from "./types.js";
 
 export async function runCliBeforeAgentReply(
@@ -18,8 +19,6 @@ export async function runCliBeforeAgentReply(
   assertCurrent?: () => void,
 ): Promise<EmbeddedAgentRunResult | undefined> {
   const hookStartedAt = Date.now();
-  // Prompt-only inference cannot enter agent hooks: they may replace the turn
-  // or add side effects before the exact zero-tool process even starts.
   const hookResult =
     params.isolatedCompletion || params.controlOperation
       ? undefined
@@ -33,30 +32,28 @@ export async function runCliBeforeAgentReply(
             jobId: params.jobId,
             agentId: params.agentId,
             sessionKey: params.sessionKey,
-            heartbeatEventQueueSessionKey: params.heartbeatEventQueueSessionKey,
             sessionId: params.sessionId,
             workspaceDir: params.workspaceDir,
             trigger: params.trigger,
+            inputProvenance: params.inputProvenance,
             ...buildAgentHookContextChannelFields(params),
-            ...buildAgentHookContextIdentityFields({
-              trigger: params.trigger,
-              senderId: params.senderId,
-              chatId: params.chatId,
-              channelContext: params.channelContext,
-            }),
+            ...buildAgentHookContextIdentityFields(params),
           },
-          onDispatch: () =>
+          onDispatch: async () => {
+            await startCliHookExecution(params, assertCurrent);
             params.onExecutionPhase?.({
               phase: "before_agent_reply",
               provider: params.provider,
               model: params.model ?? "",
-            }),
+            });
+          },
           onDeclined: () =>
             params.onExecutionPhase?.({
               phase: "runtime_plugins",
               provider: params.provider,
               model: params.model ?? "",
             }),
+          diagnosticOwner: params.diagnosticOwner,
         });
   if (hookResult?.handled) {
     const finalText = hookResult.reply?.text ?? "";

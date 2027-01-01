@@ -35,9 +35,6 @@ const MATRIX_REPLACEMENT_FAULT_RULE_ID = "matrix-streaming-replacement-failure";
 export async function runStreamingReplacementRetentionScenario(
   context: MatrixQaScenarioContext,
 ): Promise<MatrixQaScenarioExecution> {
-  if (!context.installFaultRule) {
-    throw new Error("Matrix streaming replacement QA requires in-place fault injection");
-  }
   const { client, startSince } = await primeMatrixQaDriverScenarioClient(context);
   const waitForReplacementEvent = (
     predicate: (event: MatrixQaObservedEvent) => boolean,
@@ -57,8 +54,6 @@ export async function runStreamingReplacementRetentionScenario(
       });
   const firstText = `@room ${buildMatrixStreamingPreviewFinalText("MATRIX_QA_RETAINED_DRAFT")}`;
   const firstToken = firstText.split(" ")[1]!;
-  // Keep the first replacement unavailable throughout both turns. HTTP 400 is
-  // terminal in the Matrix SDK; 503 would retry after a timed fault was removed.
   const faultRule = context.installFaultRule({
     id: MATRIX_REPLACEMENT_FAULT_RULE_ID,
     match: (request) =>
@@ -181,8 +176,6 @@ export async function runStreamingReplacementRetentionScenario(
 }
 
 function buildMatrixReplacementPrompt(sutUserId: string, finalText: string) {
-  // This fixture emits a short preview separately before the oversized final;
-  // generic partial streaming can finish before Matrix creates any draft.
   return `${sutUserId} Final-only marker streaming QA check: reply exactly \`${finalText}\`.`;
 }
 

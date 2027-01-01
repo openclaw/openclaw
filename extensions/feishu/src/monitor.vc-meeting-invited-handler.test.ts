@@ -25,6 +25,7 @@ const createEventDispatcherMock = vi.hoisted(() => vi.fn());
 const monitorWebSocketMock = vi.hoisted(() => vi.fn(async () => {}));
 const monitorWebhookMock = vi.hoisted(() => vi.fn(async () => {}));
 const createFeishuThreadBindingManagerMock = vi.hoisted(() => vi.fn(() => ({ stop: vi.fn() })));
+const sendCardFeishuMock = vi.hoisted(() => vi.fn(async () => ({ messageId: "m1", chatId: "c1" })));
 const dedupMocks = vi.hoisted(() => ({
   claimUnprocessedFeishuMessage: vi.fn<typeof FeishuDedupModule.claimUnprocessedFeishuMessage>(),
   warmupDedupFromPluginState: vi.fn(async () => 0),
@@ -50,6 +51,11 @@ vi.mock("./thread-bindings.js", () => ({
 vi.mock("./dedup.js", async () => ({
   ...(await vi.importActual<typeof FeishuDedupModule>("./dedup.js")),
   ...dedupMocks,
+}));
+
+vi.mock("./send.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./send.js")>()),
+  sendCardFeishu: sendCardFeishuMock,
 }));
 
 function buildConfig(): ClawdbotConfig {
@@ -117,6 +123,7 @@ const vcEnvelope = {
 beforeEach(() => {
   vi.clearAllMocks();
   handleFeishuMessageMock.mockReset().mockResolvedValue(undefined);
+  sendCardFeishuMock.mockReset().mockResolvedValue({ messageId: "m1", chatId: "c1" });
   feishuDedupeState.guard = createChannelReplayGuard<string | null | undefined>({
     dedupe: { ttlMs: 24 * 60 * 60 * 1000, memoryMaxSize: 1000 },
     buildReplayKey: (key) => key,
@@ -149,7 +156,14 @@ function createHandler(options?: {
   });
 }
 
-function startMonitor(vcAutoJoin?: boolean) {
+async function withMonitor(
+  run: (monitor: {
+    stop: () => Promise<void>;
+    runtime: ReturnType<typeof createRuntimeSpies>;
+  }) => Promise<void>,
+  vcAutoJoin?: boolean,
+) {
+  const runtime = createRuntimeSpies();
   const started = createDeferred<void>();
   const finish = createDeferred<void>();
   monitorWebSocketMock.mockImplementationOnce(async () => {
@@ -162,8 +176,18 @@ function startMonitor(vcAutoJoin?: boolean) {
     botOpenIdSource: { kind: "prefetched", botOpenId: "ou_bot" },
     fireAndForget: false,
     channelRuntime: buildChannelRuntime(),
+    runtime,
   });
-  return { started: started.promise, finish: finish.resolve, monitor };
+  const stop = async () => {
+    finish.resolve();
+    await monitor;
+  };
+  try {
+    await started.promise;
+    await run({ stop, runtime });
+  } finally {
+    await stop();
+  }
 }
 
 describe("createFeishuVcMeetingInvitedHandler", () => {
@@ -207,10 +231,8 @@ describe("createFeishuVcMeetingInvitedHandler", () => {
   });
 });
 
-describe("monitorSingleAccount VC event registration", () => {
+describe("monitorSingleAccount synthetic event registration", () => {
   beforeEach(() => {
-    vi.clearAllMocks();
-    dedupMocks.warmupDedupFromPluginState.mockResolvedValue(0);
     dispatcher = new EventDispatcher({});
     createEventDispatcherMock.mockReturnValue(dispatcher);
     setFeishuRuntime(
@@ -220,16 +242,50 @@ describe("monitorSingleAccount VC event registration", () => {
     );
   });
 
+  const menuEnvelope = (eventKey: string, timestamp: string) => ({
+    schema: "2.0",
+    header: { event_type: "application.bot.menu_v6" },
+    event: {
+      event_key: eventKey,
+      timestamp,
+      operator: { operator_id: { open_id: "ou_user1", user_id: "user_1", union_id: "union_1" } },
+    },
+  });
+
+  it("falls back to the legacy /menu synthetic message path for unrelated bot menu keys", async () => {
+    await withMonitor(async () => {
+      await dispatcher.invoke(menuEnvelope("custom-key", "1700000000002"));
+
+      expect(handleFeishuMessageMock).toHaveBeenCalledOnce();
+      expect(handleFeishuMessageMock.mock.calls[0]?.[0]).toMatchObject({
+        botOpenId: "ou_bot",
+        event: { message: { content: '{"text":"/menu custom-key"}' } },
+      });
+      expect(sendCardFeishuMock).not.toHaveBeenCalled();
+    });
+  });
+
+  it("reports a fallback failure without reopening the committed menu event", async () => {
+    await withMonitor(async ({ runtime }) => {
+      const event = menuEnvelope("quick-actions", "1700000000004");
+      sendCardFeishuMock.mockRejectedValueOnce(new Error("launcher unavailable"));
+      handleFeishuMessageMock.mockRejectedValueOnce(new Error("fallback failed"));
+      await dispatcher.invoke(event);
+      expect(runtime.error).toHaveBeenCalledWith(
+        "feishu[default]: error handling bot menu event: Error: fallback failed",
+      );
+      await dispatcher.invoke(event);
+
+      expect(sendCardFeishuMock).toHaveBeenCalledOnce();
+      expect(handleFeishuMessageMock).toHaveBeenCalledOnce();
+    });
+  });
+
   it("keeps meeting invitations inert until the live account opts in", async () => {
-    const { started, finish, monitor } = startMonitor();
-    try {
-      await started;
+    await withMonitor(async () => {
       await expect(dispatcher.invoke(vcEnvelope)).resolves.toBeUndefined();
       expect(handleFeishuMessageMock).not.toHaveBeenCalled();
-    } finally {
-      finish();
-      await monitor;
-    }
+    });
   });
 
   it("abandons deferred invitation ownership when the account transport ends", async () => {
@@ -241,16 +297,13 @@ describe("monitorSingleAccount VC event registration", () => {
     handleFeishuMessageMock.mockImplementation(async ({ turnAdoptionLifecycle }) => {
       await turnAdoptionLifecycle?.onAdopted();
     });
-    const { started, finish, monitor } = startMonitor(true);
-    try {
-      await started;
+    await withMonitor(async ({ stop }) => {
       await dispatcher.invoke(vcEnvelope);
       const key = dedupMocks.claimUnprocessedFeishuMessage.mock.calls[0]?.[0].messageId;
       expect((await feishuDedupeState.guard.claim(key, { namespace: "default" })).kind).toBe(
         "inflight",
       );
-      finish();
-      await monitor;
+      await stop();
       expect(lifecycle?.abortSignal.aborted).toBe(true);
       expect(() => lifecycle?.onAdopted()).toThrow();
       await dispatcher.invoke(vcEnvelope);
@@ -258,9 +311,6 @@ describe("monitorSingleAccount VC event registration", () => {
       await createHandler()(vcEvent);
       expect(handleFeishuMessageMock).toHaveBeenCalledTimes(2);
       expect(await feishuDedupeState.guard.hasRecent(key, { namespace: "default" })).toBe(true);
-    } finally {
-      finish();
-      await monitor;
-    }
+    }, true);
   });
 });

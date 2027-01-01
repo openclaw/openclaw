@@ -6,7 +6,7 @@ import {
   resolveDiscordAccount,
   type ResolvedDiscordAccount,
 } from "./accounts.js";
-import { RequestClient } from "./internal/rest.js";
+import { RequestClient, resolveDiscordWaitSignal } from "./internal/rest.js";
 import { getGateway } from "./monitor/gateway-registry.js";
 import { resolveDiscordProxyFetchForAccount } from "./proxy-fetch.js";
 import { createDiscordRetryRunner } from "./retry.js";
@@ -69,7 +69,7 @@ export function createDiscordRestClient(opts: DiscordClientOpts) {
     ? proxyContext.account
     : resolveDiscordAccount({ cfg: resolvedCfg, accountId: opts.accountId });
   const token = explicitToken ?? resolveToken(account);
-  const { rest, signal, timeoutMs } = opts;
+  const { rest, signal, callerSignal, timeoutMs } = opts;
   if (rest) {
     return { token, rest, account };
   }
@@ -80,6 +80,7 @@ export function createDiscordRestClient(opts: DiscordClientOpts) {
     rest: new RequestClient(token, {
       ...(proxyFetch ? { fetch: proxyFetch } : {}),
       ...(signal ? { signal } : {}),
+      ...(callerSignal ? { callerSignal } : {}),
       ...(timeoutMs !== undefined ? { timeout: timeoutMs } : {}),
     }),
     account,
@@ -91,12 +92,10 @@ export function createDiscordClient(opts: DiscordClientOpts) {
   const account = normalizeDiscordToken(opts.token, "channels.discord.token")
     ? resolveDiscordAccount({ cfg: opts.cfg, accountId: opts.accountId })
     : restAccount;
-  // Explicit-token REST clients retain their normalized gateway identity; outbound
-  // projection consumers use the canonical configured account returned below.
   const request = createDiscordRetryRunner({
     retry: opts.retry,
     verbose: opts.verbose,
-    signal: opts.signal,
+    signal: resolveDiscordWaitSignal(opts),
     isGatewayDisconnected: () => {
       const gateway = getGateway(restAccount.accountId);
       return gateway !== undefined && !gateway.isConnected;

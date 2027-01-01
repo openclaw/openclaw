@@ -1,24 +1,31 @@
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentContextPruningConfig } from "../../config/types.agent-defaults.js";
-import { serializeCacheTtlToolResultProjections } from "./cache-ttl-checkpoint.js";
+import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
+import { serializeCacheTtlToolResultProjections as snapshot } from "./cache-ttl-checkpoint.js";
 import { appendAttemptCacheTtlIfNeeded } from "./run/attempt-thread-helpers.js";
 import {
   clearEmbeddedSessionPromptStates,
-  createToolResultPromptProjectionState,
-  retainEmbeddedSessionPromptState,
+  createToolResultPromptProjectionState as newState,
+  retainEmbeddedSessionPromptState as retainState,
+  type ToolResultPromptProjectionState,
 } from "./session-prompt-state.js";
 import {
+  projectToolResultMessages,
   pruneExpiredCacheTtlToolResults,
-  reconcileToolResultPromptProjectionState,
+  reconcileToolResultPromptProjectionState as reconcile,
   resolveCacheTtlPruningSettings,
-  restoreCacheTtlToolResultProjections,
+  restoreCacheTtlToolResultProjections as restore,
   truncateOversizedToolResultsInMessages as truncate,
 } from "./tool-result-truncation.js";
 
 afterEach(() =>
   clearEmbeddedSessionPromptStates(["ordinary-turn-teardown", "cache-ttl-soft", "cache-ttl-hard"]),
 );
+const replayToolResultPromptProjections = (
+  messages: AgentMessage[],
+  state: ToolResultPromptProjectionState,
+) => projectToolResultMessages({ messages, projectionState: newState(state) }).messages;
 const NOW = 1_000_000;
 const checkpoint = (data: unknown) => [{ type: "custom", customType: "openclaw.cache-ttl", data }];
 
@@ -57,12 +64,7 @@ function prunableHistory(oldTools: AgentMessage[]): AgentMessage[] {
     user("first"),
     assistant(),
     ...oldTools,
-    user("second"),
-    assistant(),
-    user("third"),
-    assistant(),
-    user("fourth"),
-    assistant(),
+    ...["second", "third", "fourth"].flatMap((text) => [user(text), assistant()]),
   ];
 }
 
@@ -71,9 +73,7 @@ function addNewRound(history: AgentMessage[]): AgentMessage[] {
     ...history,
     assistant(),
     tool({ id: "new", text: "b".repeat(5_000) }),
-    assistant(),
-    assistant(),
-    assistant(),
+    ...Array.from({ length: 3 }, () => assistant()),
   ];
 }
 
@@ -96,7 +96,7 @@ function project(messages: AgentMessage[], options: PruningOptions = {}): AgentM
     lastCacheTouchAt: NOW - 300_000,
     dropThinkingBlocksForEstimate: false,
     now: NOW,
-    projectionState: createToolResultPromptProjectionState(),
+    projectionState: newState(),
     pruneNewRounds: true,
     ...options,
   });
@@ -117,11 +117,130 @@ function toolText(messages: AgentMessage[], id: string): string {
 }
 
 describe("cache-TTL tool-result projection", () => {
+  it.each(["soft", "hard", "restored-hard", "restored-text"] as const)(
+    "freezes owned %s content without reinspecting its descriptors",
+    (mode) => {
+      const state = newState();
+      const key = "tool:old:42";
+      const messages = prunableHistory(
+        Array.from({ length: mode === "hard" ? 18 : 1 }, (_, index) =>
+          tool({ id: index === 0 ? "old" : `old-${index}`, text: "x".repeat(6_000) }),
+        ),
+      );
+      if (mode === "restored-hard") {
+        restore(
+          state,
+          checkpoint({
+            prunedToolResults: [{ key, mode: "hard", placeholder: "[restored]" }],
+          }),
+        );
+      }
+      using descriptors = vi.spyOn(Object, "getOwnPropertyDescriptor");
+      if (mode === "restored-text") {
+        restore(
+          state,
+          checkpoint({
+            prunedToolResults: [],
+            frozenToolResults: [{ key, sourceHash: "source", texts: ["first", "second"] }],
+          }),
+        );
+      } else {
+        project(messages, { projectionState: state });
+      }
+      const inspected = new Set(descriptors.mock.calls.map(([value]) => value));
+      descriptors.mockRestore();
+      const projection = state.replacements.get(key)!;
+      const payload = projection.cacheTtl ? projection.content : projection.texts;
+      expect(Object.isFrozen(payload)).toBe(true);
+      expect(inspected.has(payload)).toBe(false);
+      expect(Reflect.set(payload, "0", "rewritten")).toBe(false);
+      expect(toolText(messages, "old")).toBe("x".repeat(6_000));
+      const texts = projection.cacheTtl
+        ? projection.content.map((block) => {
+            expect(Object.isFrozen(block)).toBe(true);
+            expect(inspected.has(block)).toBe(false);
+            expect(Reflect.set(block, "text", "rewritten")).toBe(false);
+            return block.type === "text" ? block.text : "";
+          })
+        : projection.texts;
+      expect(texts).toEqual(
+        mode === "restored-text"
+          ? ["first", "second"]
+          : [
+              expect.stringContaining(
+                mode === "restored-hard"
+                  ? "[restored]"
+                  : mode === "hard"
+                    ? "content cleared"
+                    : "Tool result trimmed",
+              ),
+            ],
+      );
+    },
+  );
+
+  it.each(["mutable", "shallow", "deep"])(
+    "invalidates rewritten %s sources without losing another session's projection",
+    (mode) => {
+      const block = { type: "text" as const, text: "original".repeat(1_000) };
+      let source = { ...tool({ id: "same" }), content: [block] };
+      if (mode === "shallow") {
+        Object.freeze(source.content);
+        Object.freeze(source);
+      } else if (mode === "deep") {
+        freezeJsonSnapshot(source);
+      }
+      const state = newState();
+      const other = newState();
+      const otherMessages = [freezeJsonSnapshot(tool({ id: "same", text: "other".repeat(1_000) }))];
+      const sent = truncate([source], 128_000, 500, 1_000, state).messages;
+      const otherSent = truncate(otherMessages, 128_000, 500, 1_000, other).messages;
+      reconcile([source], state);
+      expect(replayToolResultPromptProjections([source], state)).toEqual(sent);
+      if (mode === "deep") {
+        source = freezeJsonSnapshot({ ...source, content: [{ type: "text", text: "rewritten" }] });
+      } else {
+        block.text = "rewritten";
+      }
+      reconcile([source], state);
+      reconcile(otherMessages, other);
+      expect(state.sourceHashByKey.size).toBe(0);
+      expect(state.replacements.size).toBe(0);
+      expect(replayToolResultPromptProjections([source], state)).toEqual([source]);
+      expect(replayToolResultPromptProjections(otherMessages, other)).toEqual(otherSent);
+    },
+  );
+
+  it.each(["cache-TTL", "aggregate"])(
+    "replays %s bytes for a fork without pruning new results or changing parent state",
+    (kind) => {
+      const state = newState();
+      const history = prunableHistory([
+        tool({ id: "old", text: "a".repeat(100_000) }),
+        tool({ id: "older", text: "c".repeat(100_000) }),
+      ]);
+      const sent =
+        kind === "cache-TTL"
+          ? project(history, { projectionState: state })
+          : truncate(history, 128_000, 100_000, 1_000, state).messages;
+      expect(toolText(sent, "old").length).toBeLessThan(100_000);
+      const freshResult = tool({ id: "fresh", text: "b".repeat(100_000) });
+      const before = structuredClone(state);
+
+      expect(replayToolResultPromptProjections([...history, freshResult], state)).toEqual([
+        ...sent,
+        freshResult,
+      ]);
+      expect(state).toEqual(before);
+      expect(toolText(history, "old")).toBe("a".repeat(100_000));
+    },
+  );
+
   it("preserves ordinary projected bytes across turn teardown and compaction", () => {
     const maxChars = 4_000;
     const sessionId = "ordinary-turn-teardown";
 
-    using initialLease = retainEmbeddedSessionPromptState(sessionId);
+    using initialLease = retainState(sessionId);
     const state = initialLease.state.toolResults;
     const history: AgentMessage[] = [user("start")];
     let sent: AgentMessage[] = [];
@@ -133,28 +252,27 @@ describe("cache-TTL tool-result projection", () => {
       sent = truncate(history, 128_000, maxChars, 8_000, state).messages;
     }
     expect(sent.filter((message) => message.role === "toolResult")).toHaveLength(3);
-    expect(toolText(sent, "batch-0")).toContain("truncated");
+    expect(toolText(sent, "batch-0")).toContain("chars omitted");
     expect(
       [0, 1, 2].reduce((sum, batch) => sum + toolText(sent, `batch-${batch}`).length, 0),
     ).toBeGreaterThan(8_000);
-    const markerData = JSON.stringify(serializeCacheTtlToolResultProjections(state));
+    const markerData = JSON.stringify(snapshot(state));
     const entries = checkpoint(JSON.parse(markerData));
     initialLease[Symbol.dispose]();
-    using restoredLease = retainEmbeddedSessionPromptState(sessionId);
+    using restoredLease = retainState(sessionId);
     const restored = restoredLease.state.toolResults;
     expect(restored).not.toBe(state);
-    restoreCacheTtlToolResultProjections(restored, entries);
-    expect(
-      JSON.stringify(truncate(history, 128_000, maxChars, 8_000, restored).messages) ===
-        JSON.stringify(sent),
-    ).toBe(true);
+    restore(restored, entries);
+    expect(JSON.stringify(truncate(history, 128_000, maxChars, 8_000, restored).messages)).toBe(
+      JSON.stringify(sent),
+    );
     const compacted = [user("summary"), ...history.slice(-2)];
-    reconcileToolResultPromptProjectionState(compacted, restored);
+    reconcile(compacted, restored);
     expect(restored).toMatchObject({ frozen: { size: 1 }, replacements: { size: 1 } });
-    const compactedSnapshot = serializeCacheTtlToolResultProjections(restored);
+    const compactedSnapshot = snapshot(restored);
     expect(JSON.stringify(compactedSnapshot)).not.toContain("batch-0");
-    const reopened = createToolResultPromptProjectionState();
-    restoreCacheTtlToolResultProjections(reopened, [{ ...entries[0], data: compactedSnapshot }]);
+    const reopened = newState();
+    restore(reopened, [{ ...entries[0], data: compactedSnapshot }]);
     expect(truncate(compacted, 128_000, maxChars, 8_000, reopened).messages).toEqual([
       user("summary"),
       ...sent.slice(-2),
@@ -172,7 +290,7 @@ describe("cache-TTL tool-result projection", () => {
           tool({ id: `tool-${index}`, text: `${index}:` + "x".repeat(6_000), image: true }),
         ),
       );
-      using initialLease = retainEmbeddedSessionPromptState(sessionId);
+      using initialLease = retainState(sessionId);
       const state = initialLease.state.toolResults;
       truncate(messages, 1_000, 5_500, 100_000, state);
       let pruningRounds = 0;
@@ -194,6 +312,7 @@ describe("cache-TTL tool-result projection", () => {
           entries.push({ type: "custom", customType, data: JSON.parse(serialized) });
         },
       };
+      using _ = vi.spyOn(Date, "now").mockReturnValueOnce(NOW);
       await appendAttemptCacheTtlIfNeeded({
         sessionManager,
         config: { agents: { defaults: { contextPruning: { mode: "cache-ttl" } } } },
@@ -203,7 +322,6 @@ describe("cache-TTL tool-result projection", () => {
         compactionOccurredThisAttempt: false,
         isCacheTtlEligibleProvider: () => true,
         toolResultPromptProjectionState: state,
-        now: NOW,
       });
       expect(entries.at(-1)?.data).toMatchObject({
         timestamp: NOW,
@@ -211,12 +329,11 @@ describe("cache-TTL tool-result projection", () => {
           expect.objectContaining({ key: expect.stringContaining("tool-0"), mode }),
         ]),
       });
-      // The marker carries keys only; pruned bytes never enter the transcript.
       expect(JSON.stringify(entries.at(-1)?.data)).not.toContain("x".repeat(20));
       clearEmbeddedSessionPromptStates([sessionId]);
-      using restartedLease = retainEmbeddedSessionPromptState(sessionId);
+      using restartedLease = retainState(sessionId);
       const restarted = restartedLease.state.toolResults;
-      restoreCacheTtlToolResultProjections(restarted, entries);
+      restore(restarted, entries);
       const restored = project(messages, {
         projectionState: restarted,
         lastCacheTouchAt: NOW,
@@ -226,45 +343,45 @@ describe("cache-TTL tool-result projection", () => {
       expect(pruningRounds).toBe(1);
       expect(truncate(restored, 1_000, 2_500, 100_000, restarted).messages).toEqual(sent);
       const compacted = [user("summary"), ...messages.slice(-4)];
-      reconcileToolResultPromptProjectionState(compacted, restarted);
+      reconcile(compacted, restarted);
       expect(restarted.replacements.size).toBe(0);
-      restoreCacheTtlToolResultProjections(restarted, entries);
+      restore(restarted, entries);
       project(compacted, { projectionState: restarted, lastCacheTouchAt: NOW });
       expect(restarted).toMatchObject({
         replacements: { size: 0 },
         restoredCacheTtl: { size: 0 },
       });
       clearEmbeddedSessionPromptStates([sessionId]);
-      using resetLease = retainEmbeddedSessionPromptState(sessionId);
+      using resetLease = retainState(sessionId);
       expect(resetLease.state.toolResults.replacements.size).toBe(0);
     },
   );
 
   it("keeps pruned bytes when a later result makes a tool identity ambiguous", () => {
     const messages = prunableHistory([tool({ id: "reused", text: "a".repeat(5_000) })]);
-    const state = createToolResultPromptProjectionState();
+    const state = newState();
     const sent = project(messages, { projectionState: state });
-    const entries = checkpoint(serializeCacheTtlToolResultProjections(state));
+    const entries = checkpoint(snapshot(state));
     const expanded = [...messages, tool({ id: "reused", text: "b".repeat(5_000) })];
     const continued = project(expanded, { projectionState: state, lastCacheTouchAt: NOW });
     expect(JSON.stringify(continued.slice(0, messages.length))).toBe(JSON.stringify(sent));
-    const restarted = createToolResultPromptProjectionState();
-    restoreCacheTtlToolResultProjections(restarted, entries);
+    const restarted = newState();
+    restore(restarted, entries);
     const restored = project(expanded, { projectionState: restarted, lastCacheTouchAt: NOW });
     expect(JSON.stringify(restored)).toBe(JSON.stringify(continued));
   });
 
   it("preserves a restored soft projection with non-array content on later replay", () => {
-    const state = createToolResultPromptProjectionState();
-    restoreCacheTtlToolResultProjections(
-      state,
-      checkpoint({ prunedToolResults: [{ key: "tool:old:42", mode: "soft" }] }),
-    );
+    const state = newState();
+    restore(state, checkpoint({ prunedToolResults: [{ key: "tool:old:42", mode: "soft" }] }));
     // SAFETY: older malformed plugin content is handled by the existing replay guard.
-    const original = { ...tool({ id: "old" }), content: null } as unknown as AgentMessage;
+    const original = freezeJsonSnapshot({
+      ...tool({ id: "old" }),
+      content: null,
+    }) as unknown as AgentMessage;
     truncate([original], 128_000, 5_000, 20_000, state);
     const result = truncate(
-      [{ ...original, content: [] } as AgentMessage],
+      [freezeJsonSnapshot({ ...original, content: [] }) as AgentMessage],
       128_000,
       5_000,
       20_000,
@@ -276,18 +393,18 @@ describe("cache-TTL tool-result projection", () => {
   it.each(["server", "TTL"])(
     "gates new %s pruning rounds without undoing live or restored projections",
     (owner) => {
-      const state = createToolResultPromptProjectionState();
+      const state = newState();
       const history = prunableHistory([tool({ id: "old", text: "a".repeat(5_000) })]);
       const first = project(history, { projectionState: state });
-      const entries = checkpoint(serializeCacheTtlToolResultProjections(state));
+      const entries = checkpoint(snapshot(state));
       const expanded = addNewRound(history);
       const gate = owner === "server" ? { pruneNewRounds: false } : { lastCacheTouchAt: NOW };
       const live = project(expanded, { projectionState: state, ...gate });
       expect(toolText(live, "old")).toBe(toolText(first, "old"));
       expect(toolText(live, "new")).toBe("b".repeat(5_000));
       if (owner === "server") {
-        const restarted = createToolResultPromptProjectionState();
-        restoreCacheTtlToolResultProjections(restarted, entries);
+        const restarted = newState();
+        restore(restarted, entries);
         const restored = project(expanded, { projectionState: restarted, ...gate });
         expect(toolText(restored, "old")).toBe(toolText(first, "old"));
         expect(toolText(restored, "new")).toBe("b".repeat(5_000));
@@ -344,5 +461,81 @@ describe("cache-TTL tool-result projection", () => {
     expect(
       project(messages, { contextWindowTokens: 20_000, dropThinkingBlocksForEstimate: true }),
     ).toBe(messages);
+  });
+
+  it("preserves visible spill-file pointers on hard-clear and across checkpoint restore", () => {
+    const fullSpillPath = "/tmp/openclaw-exec-full.log";
+    const partialSpillPath = "/tmp/openclaw-exec-partial.log";
+    const hiddenSpillPath = "/tmp/openclaw-exec-hidden.log";
+    const makeSpillTool = (
+      id: string,
+      path: string,
+      opts?: { visible?: boolean; truncated?: boolean; chars?: number },
+    ): AgentMessage =>
+      ({
+        ...tool({
+          id,
+          text:
+            opts?.visible === false
+              ? "z".repeat(6_000)
+              : `${"h".repeat(2_500)}\nFull output: ${path}\n${"t".repeat(2_500)}`,
+        }),
+        details: {
+          spill: {
+            path,
+            ...(opts?.truncated ? { truncated: true } : {}),
+            ...(opts?.chars !== undefined ? { chars: opts.chars } : {}),
+          },
+        },
+      }) as AgentMessage;
+
+    const state = newState();
+    const messages = prunableHistory([
+      makeSpillTool("spill-full", fullSpillPath),
+      makeSpillTool("spill-partial", partialSpillPath, { truncated: true, chars: 12_345 }),
+      makeSpillTool("spill-hidden", hiddenSpillPath, { visible: false }),
+      ...Array.from({ length: 16 }, (_, index) =>
+        tool({ id: `filler-${index}`, text: "x".repeat(6_000) }),
+      ),
+    ]);
+
+    const pruned = project(messages, { projectionState: state });
+    const fullText = toolText(pruned, "spill-full");
+    expect(fullText).toContain("[Old tool result content cleared]");
+    expect(fullText).toContain(`full output preserved — Full output: ${fullSpillPath}`);
+
+    const partialText = toolText(pruned, "spill-partial");
+    expect(partialText).toContain("[Old tool result content cleared]");
+    expect(partialText).toContain(
+      `partial output preserved — Full output: ${partialSpillPath} (first 12345 chars)`,
+    );
+
+    const hiddenText = toolText(pruned, "spill-hidden");
+    expect(hiddenText).toBe("[Old tool result content cleared]");
+    expect(hiddenText).not.toContain(hiddenSpillPath);
+
+    // Checkpoint restore replays identical hard-cleared spill pointers across restarts.
+    const restored = newState();
+    restore(restored, checkpoint(snapshot(state)));
+    const replayed = project(messages, { projectionState: restored, pruneNewRounds: false });
+    expect(toolText(replayed, "spill-full")).toBe(fullText);
+    expect(toolText(replayed, "spill-partial")).toBe(partialText);
+    expect(toolText(replayed, "spill-hidden")).toBe(hiddenText);
+  });
+
+  it("preserves a middle-placed spill pointer when soft-pruning slices out the middle", () => {
+    const spillPath = "/tmp/openclaw-exec-middle.log";
+    const middleSpill: AgentMessage = {
+      ...tool({
+        id: "soft-middle",
+        text: `${"a".repeat(2_000)}\n… [lines 40-180 folded — Full output: ${spillPath}]\n${"b".repeat(2_000)}`,
+      }),
+      details: { spill: { path: spillPath } },
+    } as AgentMessage;
+
+    const pruned = project(prunableHistory([middleSpill]), { contextWindowTokens: 2_000 });
+    const text = toolText(pruned, "soft-middle");
+    expect(text).toContain("[Tool result trimmed:");
+    expect(text).toContain(`Full output: ${spillPath}`);
   });
 });

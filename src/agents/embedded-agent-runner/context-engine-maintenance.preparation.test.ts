@@ -9,13 +9,14 @@ import {
   trackAsyncWork,
 } from "../../shared/async-work-scope.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
+import { expectCallCount as expectCalls } from "../../test-utils/mock-call-assertions.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { waitForSessionMaintenance } from "../session-maintenance/coordinator.js";
 import {
   createBackgroundMaintenanceEngine,
   createMaintenanceGate as gate,
 } from "./context-engine-maintenance.fixtures.test-support.js";
 import { runContextEngineMaintenance } from "./context-engine-maintenance.js";
-import { resetDeferredTurnMaintenanceStateForTest } from "./context-engine-maintenance.test-support.js";
 const enqueueMaintenance = commandQueue.enqueueCommandInLane;
 vi.mock("./context-engine-capabilities.js", () => ({
   resolveContextEngineCapabilities: () => ({}),
@@ -102,26 +103,18 @@ function fixture(failQueue = false) {
   };
 }
 
-function expectCalls(count: number, ...mocks: Array<ReturnType<typeof vi.fn>>) {
-  for (const mock of mocks) {
-    expect(mock).toHaveBeenCalledTimes(count);
-  }
-}
-
 let sql: ReturnType<typeof observeMainThreadSql>;
 
 beforeEach(() => {
   vi.restoreAllMocks();
   sql = observeMainThreadSql();
   resetCommandQueueStateForTest();
-  resetDeferredTurnMaintenanceStateForTest();
 });
 afterEach(() => {
   try {
     sql.expectIdle();
   } finally {
     sql.restore();
-    resetDeferredTurnMaintenanceStateForTest();
     resetCommandQueueStateForTest();
   }
 });
@@ -151,16 +144,14 @@ it("reserves one tracked owner before synchronous queue reentry", async () => {
 it("releases generation leases inside closing cleanup after abort descendants settle", async () => {
   const f = fixture();
   const parent = new AsyncWorkScope();
-  const aborted = createDeferred();
-  const finishAbort = createDeferred();
+  const abortGate = createEnteredGate();
   const abortCompleted = vi.fn();
   let released = false;
   f.dispose.mockImplementation(async () => {
     f.disposal.entered.resolve();
     getAsyncWorkSignal()!.addEventListener("abort", () => {
       void trackAsyncWork(async () => {
-        aborted.resolve();
-        await finishAbort.promise;
+        await abortGate.hold();
         expect(released).toBe(false);
         abortCompleted();
       });
@@ -180,13 +171,13 @@ it("releases generation leases inside closing cleanup after abort descendants se
     await f.disposal.entered.promise;
     f.disposal.release.resolve();
     f.factory.resolve();
-    await aborted.promise;
+    await abortGate.entered;
     expect(released).toBe(false);
-    finishAbort.resolve();
+    abortGate.release();
     await Promise.all(f.deferred);
     expect(released).toBe(true);
   } finally {
-    finishAbort.resolve();
+    abortGate.release();
     await f[Symbol.asyncDispose]();
     await parent.drain();
   }

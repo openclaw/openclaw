@@ -5,7 +5,6 @@ import { Value } from "typebox/value";
 import { AgentActivityItemSchema } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { runCliAgent } from "../../agents/cli-runner.js";
 import { cliAssistantItemId } from "../../agents/cli-runner/assistant-identity.js";
-import { stripOpenClawMcpToolPrefix } from "../../agents/cli-runner/tool-policy.js";
 import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
 import type { MediaImageLayout } from "../../agents/embedded-agent-runner/run/prompt-image-metadata.js";
 import { extractToolResultText } from "../../agents/embedded-agent-tool-results.js";
@@ -17,6 +16,7 @@ import {
   type FastModeAutoProgressState,
 } from "../../agents/fast-mode.js";
 import { isAgentRunRestartAbortReason } from "../../agents/run-termination.js";
+import { stripOpenClawMcpToolPrefix } from "../../agents/tool-display-call.js";
 import { inferToolMetaFromArgsCore, isCommandBearingToolCall } from "../../agents/tool-display.js";
 import { normalizeAgentPlanSteps } from "../../channels/streaming.js";
 import type { AgentEventPayload } from "../../infra/agent-events.js";
@@ -30,6 +30,7 @@ import {
   createAgentEventDeliveryStartOrder,
   type AgentEventBridgeParams,
 } from "./agent-event-bridge.js";
+import { takeFastModeAutoOff, takeFastModeAutoReset } from "./fast-mode-auto-progress.js";
 
 type RunCliAgentInternalParams = RunCliAgentParams & {
   awaitSessionDiffBaseline?: () => Promise<void>;
@@ -137,7 +138,6 @@ function readToolEventPayload(evt: AgentEventPayload): CliToolEventPayload | und
   };
 }
 
-/** CLI result summaries use start-event metadata; full verbosity also carries raw output. */
 export function createCliToolSummaryTracker(params: {
   detailMode?: "explain" | "raw";
   commandDetailsVisible: boolean;
@@ -202,14 +202,10 @@ type RunCliAgentWithLifecycleParams = {
   lifecycleGeneration?: string;
   runParams: RunCliAgentInternalParams;
   startedAt?: number;
+  onExecutionTime?: (startedAt: number) => void;
   onAgentRunStart?: () => void;
+  onCliLaunch?: () => void;
   suppressAssistantBridge?: boolean;
-  /**
-   * Stamped before every delivered CLI progress event (assistant, reasoning,
-   * tool, commentary, fast-mode). Callers wire this to the reply operation's
-   * activity evidence; per-callback stamps at call sites drift and a missed
-   * stamp lets stale-takeover reclaim a healthy run.
-   */
   onActivity?: () => void;
   preserveProgressCallbackStartOrder?: boolean;
   onAssistantText?: (text: string) => Promise<boolean | void>;
@@ -241,8 +237,8 @@ export function runCliAgentWithLifecycle(
 async function runCliAgentWithLifecycleInternal(
   params: RunCliAgentWithLifecycleParams,
 ): Promise<EmbeddedAgentRunResult> {
-  const startedAt = params.startedAt ?? Date.now();
-  const fastModeStartedAtMs = params.runParams.fastModeStartedAtMs ?? startedAt;
+  const fastModeStartedAtMs =
+    params.runParams.fastModeStartedAtMs ?? params.startedAt ?? Date.now();
   const fastModeAutoOnSeconds =
     params.runParams.fastModeAutoOnSeconds ?? DEFAULT_FAST_MODE_AUTO_ON_SECONDS;
   const fastModeAutoProgressState: FastModeAutoProgressState = params.runParams
@@ -272,35 +268,49 @@ async function runCliAgentWithLifecycleInternal(
         text: summary,
         channelData: { openclawProgressKind: FAST_MODE_AUTO_PROGRESS_KIND },
       });
-    } catch {
-      // Progress hints are best-effort; a channel failure must not fail the agent turn.
-    }
+    } catch {}
   };
-  const maybeAnnounceFastModeAutoOff = async () => {
-    if (params.runParams.fastMode !== "auto" || fastModeAutoProgressState.offAnnounced) {
-      return;
-    }
-    const next = resolveFastModeForElapsed({
+  const resolveCurrentFastMode = () =>
+    resolveFastModeForElapsed({
       mode: "auto",
       startedAtMs: fastModeStartedAtMs,
       fastAutoOnSeconds: fastModeAutoOnSeconds,
     });
-    if (next.enabled) {
+  const maybeAnnounceFastModeAutoOff = async () => {
+    const next = takeFastModeAutoOff(
+      params.runParams.fastMode,
+      fastModeAutoProgressState,
+      resolveCurrentFastMode,
+    );
+    if (next) {
+      await emitFastModeAutoProgress(next);
+    }
+  };
+  let startedAt: number | undefined;
+  const recordExecutionTime = () => {
+    if (startedAt === undefined) {
+      startedAt = params.startedAt ?? Date.now();
+      params.onExecutionTime?.(startedAt);
+    }
+    return startedAt;
+  };
+  let lifecycleStarted = false;
+  const startLifecycle = () => {
+    if (lifecycleStarted) {
       return;
     }
-    fastModeAutoProgressState.offAnnounced = true;
-    await emitFastModeAutoProgress(next);
+    params.onAgentRunStart?.();
+    lifecycleStarted = true;
+    emitAgentEvent({
+      runId: params.runId,
+      ...(params.runParams.agentId ? { agentId: params.runParams.agentId } : {}),
+      ...(params.runParams.sessionKey ? { sessionKey: params.runParams.sessionKey } : {}),
+      ...(params.runParams.sessionId ? { sessionId: params.runParams.sessionId } : {}),
+      ...(params.lifecycleGeneration ? { lifecycleGeneration: params.lifecycleGeneration } : {}),
+      stream: "lifecycle",
+      data: { phase: "start", startedAt: recordExecutionTime() },
+    });
   };
-  params.onAgentRunStart?.();
-  emitAgentEvent({
-    runId: params.runId,
-    ...(params.runParams.agentId ? { agentId: params.runParams.agentId } : {}),
-    ...(params.runParams.sessionKey ? { sessionKey: params.runParams.sessionKey } : {}),
-    ...(params.runParams.sessionId ? { sessionId: params.runParams.sessionId } : {}),
-    ...(params.lifecycleGeneration ? { lifecycleGeneration: params.lifecycleGeneration } : {}),
-    stream: "lifecycle",
-    data: { phase: "start", startedAt },
-  });
   const progressStartOrder = createAgentEventDeliveryStartOrder({
     preserveCallbackStartOrder: params.preserveProgressCallbackStartOrder === true,
   });
@@ -323,12 +333,24 @@ async function runCliAgentWithLifecycleInternal(
   let finalReasoningText: string | undefined;
   let lastReasoningText: string | undefined;
   let lastProgressTokens: number | undefined;
+  let waitingForSlot = false;
+  const endSlotWait = async () => {
+    if (!waitingForSlot) {
+      return;
+    }
+    waitingForSlot = false;
+    await params.onItemEvent?.({
+      itemId: "model-wait",
+      kind: "model-wait",
+      phase: "end",
+      suppressDurableProgress: true,
+    });
+  };
   const bridges = [
-    // Silent runs still need activity evidence for the stale-takeover window.
     params.onActivity
       ? createAgentEventBridge<Record<string, never>>({
           runId: params.runId,
-          read: () => ({}),
+          read: (event) => (event.stream === "lifecycle" ? undefined : {}),
           deliver: async () => {
             params.onActivity?.();
           },
@@ -423,6 +445,30 @@ async function runCliAgentWithLifecycleInternal(
           : undefined;
       },
     }),
+    createProgressBridge<boolean>("run_status", {
+      read: ({ data }) =>
+        data.phase === "waiting_for_model" && data.reason === "slot"
+          ? true
+          : data.phase === "starting_model"
+            ? false
+            : undefined,
+      deliver: params.onItemEvent
+        ? async (waiting) => {
+            if (!waiting) {
+              await endSlotWait();
+            } else if (!waitingForSlot) {
+              waitingForSlot = true;
+              await params.onItemEvent?.({
+                itemId: "model-wait",
+                kind: "model-wait",
+                phase: "update",
+                progressText: "Message queued. It will send automatically when a slot opens.",
+                suppressDurableProgress: true,
+              });
+            }
+          }
+        : undefined,
+    }),
     createProgressBridge("item", {
       read: (evt) =>
         evt.data.kind !== "preamble" && Value.Check(AgentActivityItemSchema, evt.data)
@@ -455,15 +501,38 @@ async function runCliAgentWithLifecycleInternal(
     }),
   ].filter((bridge): bridge is AgentEventBridge => bridge !== undefined);
   try {
-    // CLI backends own native tool execution, so attribution must settle before launch.
     await params.runParams.awaitSessionDiffBaseline?.();
     const rawResult = await runCliAgent({
       ...params.runParams,
+      beforePrompt: params.runParams.beforePrompt
+        ? async () => {
+            await params.runParams.beforePrompt?.();
+            recordExecutionTime();
+          }
+        : undefined,
+      onExecutionPhase: (info) => {
+        if (info.phase === "before_agent_reply") {
+          recordExecutionTime();
+        }
+        if (
+          !lifecycleStarted &&
+          (info.phase === "process_spawned" || info.phase === "model_call_started")
+        ) {
+          params.onCliLaunch?.();
+          startLifecycle();
+        }
+        if (lifecycleStarted || info.phase === "before_agent_reply") {
+          params.runParams.onExecutionPhase?.(info);
+        }
+      },
       emitCommentaryText: params.runParams.emitCommentaryText ?? Boolean(params.onCommentaryText),
     });
     const restartAbortReason = params.runParams.abortSignal?.reason;
     if (isAgentRunRestartAbortReason(restartAbortReason)) {
       throw restartAbortReason;
+    }
+    if (!lifecycleStarted && !rawResult.meta.aborted) {
+      startLifecycle();
     }
     const result = params.transformResult?.(rawResult) ?? rawResult;
     await stopAgentEventBridges(bridges);
@@ -492,18 +561,16 @@ async function runCliAgentWithLifecycleInternal(
     await params.onErrorBeforeLifecycle?.(err);
     throw err;
   } finally {
-    if (
-      params.runParams.isFinalFallbackAttempt !== false &&
-      params.runParams.fastMode === "auto" &&
-      fastModeAutoProgressState.offAnnounced &&
-      !fastModeAutoProgressState.resetAnnounced
-    ) {
-      fastModeAutoProgressState.resetAnnounced = true;
-      await emitFastModeAutoProgress({
-        enabled: true,
-        elapsedSeconds: 0,
-        fastAutoOnSeconds: fastModeAutoOnSeconds,
-      });
+    await endSlotWait().catch(() => undefined);
+    if (params.runParams.isFinalFallbackAttempt !== false) {
+      const reset = takeFastModeAutoReset(
+        params.runParams.fastMode,
+        fastModeAutoProgressState,
+        fastModeAutoOnSeconds,
+      );
+      if (reset) {
+        await emitFastModeAutoProgress(reset);
+      }
     }
   }
 }

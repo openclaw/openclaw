@@ -4,7 +4,10 @@ import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { expect, onTestFinished, vi } from "vitest";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { resolveCronListSnapshotRevision } from "../../cron/list-snapshot-revision.js";
+import {
+  resolveCronListSnapshotRevision,
+  resolveCronListSnapshotRows,
+} from "../../cron/list-snapshot-revision.js";
 import type { CronRuntimeAuthority } from "../../cron/runtime-authority.js";
 import type { CronService } from "../../cron/service.js";
 import type { CronJob } from "../../cron/types.js";
@@ -93,14 +96,15 @@ export function createCronTestContext(
         async (
           id: string,
           patch: Partial<CronJob>,
-          precondition: (job: CronJob, nowMs: number) => void | Promise<void>,
+          precondition: Parameters<CronService["updateWithPrecondition"]>[2],
           opts?: MutationOptions,
         ) => {
           const job = jobs.find((candidate) => candidate.id === id);
           if (!job) {
             throw new Error(`unknown automation id: ${id}`);
           }
-          await precondition(job, Date.now());
+          const validation = await precondition(job, Date.now());
+          await validation?.readDelivery();
           captureAuthority(opts);
           return await update(id, patch);
         },
@@ -118,6 +122,7 @@ export function createCronTestContext(
       waitForManualRun: vi.fn(async () => false),
       getDefaultAgentId: vi.fn(() => "main"),
       getJob: vi.fn((id: string) => jobs.find((job) => job.id === id)),
+      getLoadedJobs: vi.fn(() => jobs),
       prepareWake: vi.fn(async () => undefined),
       wake: vi.fn(async (opts: Parameters<CronService["wake"]>[0]) => {
         opts.commitGuard?.();
@@ -146,7 +151,11 @@ export function createCronTestContext(
         const nextOffset = offset + pageJobs.length;
         return {
           jobs: freezeJsonSnapshot(structuredClone(pageJobs)),
-          snapshotRevision: resolveCronListSnapshotRevision(filteredJobs),
+          selectedJobIds: matchesJob ? new Set(filteredJobs.map((job) => job.id)) : undefined,
+          snapshotRevision: resolveCronListSnapshotRevision(
+            filteredJobs,
+            resolveCronListSnapshotRows(filteredJobs),
+          ),
           total,
           offset,
           limit,
@@ -183,6 +192,29 @@ export function createCronJob(overrides: Partial<CronJob> = {}): CronJob {
     state: {},
     ...overrides,
   };
+}
+
+export function cronAccountPolicy(ownerSessionKey: string, ownerAccountId = "default") {
+  return { version: 1, mode: "account", ownerSessionKey, ownerAccountId } as const;
+}
+
+export function expectCronReply(
+  respond: ReturnType<typeof vi.fn>,
+  payload: unknown,
+  call: "any" | "once" | "last" = "any",
+) {
+  const assertion = expect(respond);
+  if (call === "once") {
+    assertion.toHaveBeenCalledExactlyOnceWith(true, payload, undefined);
+  } else if (call === "last") {
+    assertion.toHaveBeenLastCalledWith(true, payload, undefined);
+  } else {
+    assertion.toHaveBeenCalledWith(true, payload, undefined);
+  }
+}
+
+export function expectCronFailure(respond: ReturnType<typeof vi.fn>, error: unknown) {
+  expect(respond).toHaveBeenCalledWith(false, undefined, error);
 }
 
 export function pluginEntries(...ids: string[]): OpenClawConfig["plugins"] {

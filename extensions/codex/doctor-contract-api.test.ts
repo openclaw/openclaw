@@ -83,7 +83,7 @@ async function bindingFixture(
     binding?: Record<string, unknown>;
     legacySharedRoot?: boolean;
     sessionIndex?: Record<string, unknown>;
-    session?: [key: string, fields?: Record<string, unknown>];
+    session?: readonly [key: string, fields?: Record<string, unknown>];
     storeRoot?: "agent" | "fixed";
     threadId?: string;
   } = {},
@@ -155,7 +155,6 @@ async function bindingFixture(
 }
 
 afterEach(async () => {
-  // Agent leases depend on shared state. Close in this order before removing Windows fixtures.
   await closeOpenClawAgentDatabasesAsync();
   await closeOpenClawStateDatabaseAsync();
   closeOpenClawAgentDatabasesForTest();
@@ -166,6 +165,26 @@ afterEach(async () => {
 });
 
 describe("codex doctor contract", () => {
+  it("reports and removes the retired loop-detection relay switch", () => {
+    const appServer = { requestTimeoutMs: 120_000, mode: "guardian" };
+    const original = codexConfig({
+      appServer: { ...appServer, loopDetectionPreToolUseRelay: false },
+    });
+    const rule = legacyConfigRules.find(
+      (candidate) =>
+        candidate.match(original.plugins.entries.codex.config.appServer) &&
+        candidate.message.includes("loopDetectionPreToolUseRelay"),
+    );
+    expect(rule?.message).toContain("openclaw doctor --fix");
+
+    const result = normalizeCompatibilityConfig({ cfg: original });
+
+    expect(result.config).toEqual(codexConfig({ appServer }));
+    expect(result.changes).toEqual([
+      "Removed retired plugins.entries.codex.config.appServer.loopDetectionPreToolUseRelay; the tool repeat guard runs in the OpenClaw agent loop.",
+    ]);
+  });
+
   it("reports and removes retired turn idle settings without changing the run budget", () => {
     const legacy = { turnCompletionIdleTimeoutMs: 123_456 };
     const defaults = { timeoutSeconds: 42 };
@@ -244,6 +263,79 @@ describe("codex doctor contract", () => {
       await fs.access(`${fixture.sidecarPath}.migrated`);
     },
   );
+
+  it("ignores unrelated agent directories while discovering binding sidecars", async () => {
+    const fixture = await bindingFixture("session-current", {
+      session: ["agent:main:session-1", { updatedAt: 1 }],
+      threadId: "thread-1",
+    });
+    await fs.mkdir(path.join(fixture.stateDir, "agents", "ops.backup"), { recursive: true });
+    const config = {
+      agents: { ownership: "explicit" as const, entries: { main: {}, ops: {} } },
+    };
+    const writeLegacy = async (
+      dirName: string,
+      indexKey: string,
+      sessionId: string,
+      threadId: string,
+    ) => {
+      const dir = path.join(fixture.stateDir, "agents", dirName, "sessions");
+      await fs.mkdir(dir, { recursive: true });
+      const transcript = path.join(dir, `${sessionId}.jsonl`);
+      await fs.writeFile(
+        transcript,
+        `${JSON.stringify({ type: "session", id: sessionId })}\n`,
+        "utf8",
+      );
+      await writeJson(path.join(dir, "sessions.json"), {
+        [indexKey]: legacySession(sessionId, { updatedAt: 1 }),
+      });
+      const sidecar = `${transcript}.codex-app-server.json`;
+      await writeJson(sidecar, {
+        schemaVersion: 2,
+        threadId,
+        sessionFile: transcript,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        pluginAppPolicyContext: { fingerprint: "policy-1", apps: {}, pluginAppIds: {} },
+      });
+      return { dir, sidecar };
+    };
+    const ops = await writeLegacy("ops", "agent:ops:session-ops", "session-ops", "thread-ops");
+    const ghost = await writeLegacy("客服", "legacy", "session-ghost", "thread-ghost");
+    const ghostIndex = { legacy: legacySession("session-ghost", { updatedAt: 1 }) };
+    const store = openBindingStore(fixture.env);
+
+    const result = await fixture.migrate({ config });
+    expect(result.changes).toEqual([
+      "Migrated 2 Codex app-server binding sidecar(s) to plugin state and archived the legacy sources",
+    ]);
+    expect(result.warnings).toEqual([]);
+    await expect(
+      store.lookup(sessionBindingKey("session-current", "agent:main:session-1")),
+    ).resolves.toMatchObject({
+      state: "active",
+      sessionId: "session-current",
+      binding: { threadId: "thread-1" },
+    });
+    await expect(
+      store.lookup(sessionBindingKey("session-ops", "agent:ops:session-ops", "ops")),
+    ).resolves.toMatchObject({
+      state: "active",
+      sessionId: "session-ops",
+      binding: { threadId: "thread-ops" },
+    });
+    await expectArchived(fixture.sidecarPath);
+    await expectArchived(ops.sidecar);
+    await expectRetained(ghost.sidecar);
+    const keys = (await store.entries()).map((entry) => entry.key);
+    expect(keys.some((key) => key.includes("session-ghost"))).toBe(false);
+    expect(await readJson(path.join(ghost.dir, "sessions.json"))).toEqual(ghostIndex);
+
+    await expect(fixture.migrate({ config })).resolves.toEqual(unchanged);
+    await expectArchived(ops.sidecar);
+    await expectRetained(ghost.sidecar);
+    expect(await readJson(path.join(ghost.dir, "sessions.json"))).toEqual(ghostIndex);
+  });
 
   it("imports and archives shipped binding sidecars", async () => {
     const fixture = await bindingFixture("session-current", {
@@ -381,20 +473,6 @@ describe("codex doctor contract", () => {
     expect(JSON.stringify(stored)).not.toContain("legacy-secret");
     await expectArchived(fixture.sidecarPath);
     await expect(fixture.migrate()).resolves.toEqual(unchanged);
-  });
-
-  it("rejects an explicit session file locator outside the session directory", async () => {
-    const sessionKey = "agent:main:stale-locator";
-    const fixture = await bindingFixture("stale-locator", {
-      session: [sessionKey, { sessionFile: "../outside.jsonl" }],
-    });
-
-    const result = await fixture.migrate();
-
-    expectWarning(result, "invalid locator");
-    await expectRetained(fixture.sidecarPath);
-    expect(fixture.readSession(sessionKey)).toBeUndefined();
-    await expect(openBindingStore(fixture.env).entries()).resolves.toEqual([]);
   });
 
   it("deduplicates session-store aliases before classifying binding ownership", async () => {
@@ -550,32 +628,29 @@ describe("codex doctor contract", () => {
     expect(await readJson(fixture.storePath)).not.toHaveProperty(`${sessionKey}.agentHarnessId`);
   });
 
-  it("archives zero-owner sidecars without changing cleared conversation state", async () => {
-    const fixture = await bindingFixture("orphan-cleared");
-    const existing: StoredCodexAppServerBinding = { version: 1, state: "cleared", retired: true };
-    const store = openBindingStore(fixture.env);
-    await store.register(fixture.conversationKey, existing);
-
-    await expect(fixture.migrate()).resolves.toEqual(migrated);
-    await expectArchived(fixture.sidecarPath);
-    await expect(store.lookup(fixture.conversationKey)).resolves.toEqual(existing);
-    await expect(fixture.migration.detectLegacyState(fixture.params)).resolves.toBeNull();
-    await expect(fixture.migrate()).resolves.toEqual(unchanged);
-  });
-
-  it("ignores metadata-only session rows when proving zero ownership", async () => {
-    const fixture = await bindingFixture("orphan-metadata-row", {
-      sessionIndex: {
-        "agent:main:metadata-only": {
-          label: "Waiting for first turn",
-          updatedAt: 1,
+  it.each([false, true])(
+    "archives metadata-only zero-owner sidecars (cleared state: %s)",
+    async (cleared) => {
+      const fixture = await bindingFixture("orphan-cleared", {
+        sessionIndex: {
+          "agent:main:metadata-only": { label: "Waiting for first turn", updatedAt: 1 },
         },
-      },
-    });
+      });
+      const existing: StoredCodexAppServerBinding = { version: 1, state: "cleared", retired: true };
+      const store = openBindingStore(fixture.env);
+      if (cleared) {
+        await store.register(fixture.conversationKey, existing);
+      }
 
-    await expect(fixture.migrate()).resolves.toEqual(migrated);
-    await expectArchived(fixture.sidecarPath);
-  });
+      await expect(fixture.migrate()).resolves.toEqual(migrated);
+      await expectArchived(fixture.sidecarPath);
+      if (cleared) {
+        await expect(store.lookup(fixture.conversationKey)).resolves.toEqual(existing);
+      }
+      await expect(fixture.migration.detectLegacyState(fixture.params)).resolves.toBeNull();
+      await expect(fixture.migrate()).resolves.toEqual(unchanged);
+    },
+  );
 
   it("retains a zero-owner sidecar when canonical plugin state is malformed", async () => {
     const fixture = await bindingFixture("orphan-invalid-state");
@@ -590,43 +665,63 @@ describe("codex doctor contract", () => {
     await expect(store.lookup(fixture.conversationKey)).resolves.toEqual(malformed);
   });
 
-  it("retains mixed Codex and foreign ambiguous binding owners", async () => {
-    const fixture = await bindingFixture("shared", {
-      sessionIndex: {
-        "agent:main:first": legacySession("first", {
-          sessionFile: "shared.jsonl",
-          agentHarnessId: "codex",
-        }),
-        "agent:main:second": legacySession("second", {
-          sessionFile: "shared.jsonl",
-          agentHarnessId: "pi",
-        }),
+  it.each([
+    {
+      name: "stale-locator",
+      options: {
+        session: ["agent:main:stale-locator", { sessionFile: "../outside.jsonl" }] as const,
       },
-    });
-
+      reason: "invalid locator",
+    },
+    {
+      name: "shared",
+      options: {
+        sessionIndex: Object.fromEntries(
+          ["codex", "pi"].map((agentHarnessId, i) => [
+            `agent:main:owner-${i}`,
+            legacySession(`owner-${i}`, { sessionFile: "shared.jsonl", agentHarnessId }),
+          ]),
+        ),
+      },
+      reason: "2 matching session owners make ownership ambiguous",
+    },
+    {
+      name: "foreign",
+      options: { session: ["agent:main:foreign", { agentHarnessId: "pi" }] as const },
+      reason: "owned by agent harness pi",
+    },
+  ])("retains $name sidecars without importing plugin state", async ({ name, options, reason }) => {
+    const fixture = await bindingFixture(name, options);
     const result = await fixture.migrate();
-
-    expectWarning(result, "2 matching session owners make ownership ambiguous");
-    await fs.access(fixture.sidecarPath);
+    if (name === "foreign") {
+      expect(result).toEqual({
+        changes: [],
+        warnings: [],
+        notices: [expect.stringContaining(reason)],
+      });
+    } else {
+      expectWarning(result, reason);
+    }
+    await expectRetained(fixture.sidecarPath);
     await expect(openBindingStore(fixture.env).entries()).resolves.toEqual([]);
-  });
-
-  it("retains a sidecar owned by a foreign harness without importing plugin state", async () => {
-    const fixture = await bindingFixture("foreign", {
-      session: ["agent:main:foreign", { agentHarnessId: "pi" }],
-    });
-
-    const result = await fixture.migrate();
-
-    expect(result.changes).toEqual([]);
-    expect(result.warnings).toEqual([]);
-    expect(result.notices).toEqual([expect.stringContaining("owned by agent harness pi")]);
-    await fs.access(fixture.sidecarPath);
-    await expect(openBindingStore(fixture.env).entries()).resolves.toEqual([]);
+    if (name === "stale-locator") {
+      expect(fixture.readSession("agent:main:stale-locator")).toBeUndefined();
+    }
   });
 
   it.each([
     { contents: "{", detail: "invalid JSON", label: "invalid JSON" },
+    {
+      contents: Buffer.concat([
+        Buffer.from(
+          '{"agent:main:unknown-owner":{"sessionId":"unknown-owner","lifecycleRevision":"',
+        ),
+        Buffer.from([0xff]),
+        Buffer.from('"}}'),
+      ]),
+      detail: "UTF-8",
+      label: "malformed UTF-8",
+    },
     {
       contents: JSON.stringify({
         "agent:main:invalid": { sessionId: "invalid", agentHarnessId: 42 },
@@ -656,7 +751,57 @@ describe("codex doctor contract", () => {
 
     expectWarning(result, "session index");
     expect(result.warnings[0]).toContain(detail);
+    if (detail === "UTF-8") {
+      expect(result.warningDisposition).toBe("recoverable");
+    }
+    expect(await fs.readFile(externalStore)).toEqual(
+      typeof contents === "string" ? Buffer.from(contents) : contents,
+    );
     await expectRetained(fixture.sidecarPath);
+    await expect(openBindingStore(fixture.env).entries()).resolves.toEqual([]);
+  });
+
+  it("retains malformed UTF-8 binding sidecars without importing replacement characters", async () => {
+    const fixture = await bindingFixture("utf8-sidecar", { threadId: "corrupt-thread" });
+    const source = await fs.readFile(fixture.sidecarPath);
+    source[source.indexOf("corrupt-thread")] = 0xff;
+    await fs.writeFile(fixture.sidecarPath, source);
+
+    const result = await fixture.migrate();
+
+    expectWarning(result, "UTF-8");
+    expect(result.warningDisposition).toBe("recoverable");
+    expect(await fs.readFile(fixture.sidecarPath)).toEqual(source);
+    await expectRetained(fixture.sidecarPath);
+    await expect(openBindingStore(fixture.env).entries()).resolves.toEqual([]);
+  });
+
+  it("reports malformed UTF-8 external indexes when no sidecar can be discovered", async () => {
+    const fixture = await bindingFixture("utf8-external-index");
+    const externalDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-codex-external-"));
+    fixtureDirs.push(externalDir);
+    const externalStore = path.join(externalDir, "sessions.json");
+    const externalSidecar = path.join(externalDir, path.basename(fixture.sidecarPath));
+    await fs.rename(fixture.sidecarPath, externalSidecar);
+    await fs.rename(fixture.transcriptPath, path.join(externalDir, "utf8-external-index.jsonl"));
+    const source = Buffer.concat([
+      Buffer.from(
+        '{"agent:main:external":{"sessionId":"utf8-external-index","lifecycleRevision":"',
+      ),
+      Buffer.from([0xff]),
+      Buffer.from('"}}'),
+    ]);
+    await fs.writeFile(externalStore, source);
+    const params = { ...fixture.params, config: { session: { store: externalStore } } };
+
+    const detected = await fixture.migration.detectLegacyState(params);
+    const result = await fixture.migration.migrateLegacyState(params);
+
+    expect(detected?.preview.join("\n")).toContain("UTF-8");
+    expectWarning(result, "UTF-8");
+    expect(result.warningDisposition).toBe("recoverable");
+    expect(await fs.readFile(externalStore)).toEqual(source);
+    await expectRetained(externalSidecar);
     await expect(openBindingStore(fixture.env).entries()).resolves.toEqual([]);
   });
 
@@ -678,14 +823,11 @@ describe("codex doctor contract", () => {
       threadId: "thread-escaped",
     });
     await fs.symlink(outsideDir, path.join(outerDir, "escaped"));
-    // A missing transcript through an escaping symlink must resolve its existing ancestor.
     await writeJson(externalStore, {
       "agent:main:foreign": legacySession("foreign", { sessionFile: "escaped/foreign.jsonl" }),
     });
     const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
     const params = {
-      // The store directory is exactly stateDir's parent. It stays indexed-only,
-      // and its explicit locator cannot escape that directory.
       config: { session: { store: externalStore } },
       env,
       stateDir,

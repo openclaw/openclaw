@@ -7,51 +7,79 @@ title: "Multiple gateways"
 doc-schema-version: 1
 ---
 
-Most setups need one Gateway - a single Gateway handles multiple messaging connections and agents. Run separate Gateways with isolated profiles/ports only when you need stronger isolation or redundancy (e.g., a rescue bot).
+Most people need one Gateway. It can run many agents and channels. Run a second one for stronger isolation, or as a rescue bot that can repair the first.
 
 ## Rescue-bot quickstart
 
-The simplest rescue-bot setup:
-
-- Keep the main bot on the default profile.
-- Run the rescue bot on `--profile rescue`, with its own Telegram bot token.
-- Put the rescue bot on a different base port, e.g. `19789`.
-
-This keeps the rescue bot able to debug or apply config changes if the primary bot is down. Leave at least 120 ports between base ports so derived sandbox/browser/CDP ports never collide. Each instance reaches base + 110: its browser control port is base + 2, and that port's CDP range runs to base + 110.
+A rescue bot can fix the config of your main bot when it is down. Give it its own installation, profile, Telegram bot, and port. With its own installation, a bad update of the main bot can't take out both:
 
 ```bash
-# Rescue bot (separate Telegram bot, separate profile, port 19789)
-openclaw --profile rescue onboard
-openclaw --profile rescue gateway install --port 19789
+# Rescue bot (own installation, own profile, port 19789)
+npm install -g --prefix ~/openclaw-rescue openclaw@latest --allow-scripts=openclaw
+~/openclaw-rescue/bin/openclaw --profile rescue onboard
+~/openclaw-rescue/bin/openclaw --profile rescue gateway install --port 19789
 ```
 
-If your main bot is already running, that's usually all you need. If onboarding already installed the rescue service, skip the final `gateway install`.
+On npm 11.15 and earlier, or on Windows, see [Give a profile its own installation](#give-a-profile-its-own-installation) for the differences.
 
-During `openclaw --profile rescue onboard`:
+Skip the last command if onboarding already installed the service.
 
-- Use a separate Telegram bot token, dedicated to the rescue account. It is easy to keep operator-only, it stays independent from the main bot's channel and app install, and it gives a simple DM-based recovery path.
-- Keep the `rescue` profile name.
-- Use a base port at least 120 higher than the main bot.
-- Accept the default rescue workspace unless you already manage one yourself.
+During onboarding:
 
-### What `--profile rescue onboard` changes
+- Create a separate Telegram bot and use its token.
+- Use a port at least 120 higher than the main bot.
+- Accept the default workspace, `~/.openclaw-rescue/workspace`.
 
-`--profile rescue onboard` runs the normal onboarding flow but writes everything into a separate profile, so the rescue bot gets its own:
+<a id="what-profile-rescue-onboard-changes" />
 
-- Profile/config file
-- State directory
-- Workspace (default: `~/.openclaw/workspace-rescue`)
-- Managed service name
-- Base port (plus derived ports)
-- Telegram bot token
+The `rescue` profile has its own config, state directory, workspace, service, and port. Your main bot does not change.
 
-Prompts are otherwise identical to normal onboarding.
+### Repairing the main bot
+
+In a terminal, run `command -v openclaw` to get the full path of the main bot's command. Tell the rescue bot to use that path with `--profile default`, for example:
+
+```bash
+/path/to/openclaw --profile default doctor --fix
+/path/to/openclaw --profile default gateway restart
+```
+
+Use `~/openclaw-rescue/bin/openclaw` only with `--profile rescue`. If it is older than the main bot, it can't start or restart the main bot, and trying can block the rescue bot's own updates. If that happened, run the `npm install` command above again.
+
+### Updating with a rescue bot
+
+Update the main bot first, from the app or with `openclaw update`. The rescue bot keeps running. Check that the main bot works, then update the rescue bot:
+
+```bash
+~/openclaw-rescue/bin/openclaw --profile rescue update
+```
+
+If the update succeeded, bring the rescue command to the same version. Otherwise `gateway restart` can be refused:
+
+```bash
+npm install -g --prefix ~/openclaw-rescue openclaw@latest --allow-scripts=openclaw
+```
+
+On the beta or extended-stable channel, replace `latest` with the version that the update printed.
+
+### If both bots share one installation
+
+An update of the main bot can then also stop the rescue bot or move it to the new version. To avoid this, [give the rescue bot its own installation](#give-a-profile-its-own-installation).
+
+Until then, stop the rescue bot before you update:
+
+```bash
+openclaw --profile rescue gateway stop --force
+openclaw update
+openclaw --profile rescue doctor --fix
+openclaw --profile rescue gateway status
+openclaw --profile rescue gateway start
+```
+
+`--force` is needed without an interactive terminal, for example in a script over SSH. Doctor may start the rescue Gateway itself, so check the status first. See [How updates run](/cli/update/how-updates-run).
 
 ## General multi-gateway setup
 
-The same isolation pattern works for any pair or group of Gateways on one host. Give each extra Gateway its own named profile and base port.
-
-`openclaw setup` runs onboarding on a profile that is not configured yet. It does the same first-run job as the `onboard` command used for the rescue bot above. Use `onboard` when you want the onboarding flow on a profile that is already configured.
+Give each extra Gateway its own profile and port:
 
 ```bash
 # main (default profile)
@@ -63,24 +91,37 @@ openclaw --profile ops setup
 openclaw --profile ops gateway --port 19789
 ```
 
-Named profiles on both sides also work:
-
-```bash
-openclaw --profile main setup
-openclaw --profile main gateway --port 18789
-
-openclaw --profile ops setup
-openclaw --profile ops gateway --port 19789
-```
-
-Services follow the same pattern:
+To install them as services:
 
 ```bash
 openclaw gateway install
 openclaw --profile ops gateway install --port 19789
 ```
 
-Use the rescue-bot quickstart for a fallback operator lane. Use the general profile pattern for multiple long-lived Gateways across different channels, tenants, workspaces, or operational roles.
+### Give a profile its own installation
+
+Profiles that share one installation can block each other's updates. After you update one profile, the shared `openclaw` command can switch to that profile's release, and updating another profile can then be refused. Give each profile you want to update on its own a separate installation.
+
+This example moves the `ops` profile. Its settings and chats stay where they are. Use the port the profile already has:
+
+```bash
+npm install -g --prefix ~/openclaw-ops openclaw@latest --allow-scripts=openclaw
+~/openclaw-ops/bin/openclaw --profile ops gateway status
+```
+
+Compare the two versions in the output. If `CLI version` is older than `Gateway version`, install the Gateway's version first, for example with `openclaw@beta` instead of `openclaw@latest`. Then replace the service:
+
+```bash
+~/openclaw-ops/bin/openclaw --profile ops gateway install --force --port 19789
+```
+
+If the new installation is too old for the profile's config or database, this is refused and the old Gateway keeps running. Install a newer version the same way and try again.
+
+If you run the Gateway in a terminal, skip the last command. Stop the Gateway there and start it again with `~/openclaw-ops/bin/openclaw --profile ops gateway --port 19789`.
+
+On npm 11.15 and earlier, omit `--allow-scripts=openclaw`. On Windows, use `$HOME\openclaw-ops` as the prefix and `& "$HOME\openclaw-ops\openclaw.cmd"` as the command in PowerShell.
+
+From then on, always use this command for the profile, including for updates. After each successful update to a published release, run the `npm install` command again with the version that the update printed, so that the command matches the Gateway.
 
 ## Isolation checklist
 
@@ -94,31 +135,30 @@ Keep these unique per Gateway instance:
 | `gateway.port` (or `--port`)      | Unique per instance                  |
 | Derived sandbox/browser/CDP ports | See below                            |
 
-Sharing any of these causes config, state, or port conflicts. Gateway startup
-enforces unique state-directory ownership, including when
-`OPENCLAW_ALLOW_MULTI_GATEWAY=1` is set.
+A named profile sets the first three for you. Two Gateways can never share a state directory, even with `OPENCLAW_ALLOW_MULTI_GATEWAY=1`.
 
 <Warning>
-`OPENCLAW_STATE_DIR` alone does not isolate a managed Gateway service. Service names follow the profile, not the state directory. For onboarding or service-install tests, use a dedicated named profile and unique ports, or an isolated machine. Do not install or restart the default service against a temporary state directory.
+`OPENCLAW_STATE_DIR` alone does not isolate a managed Gateway service. Service names follow the profile, not the state directory. To test an install, use a named profile and another port. Do not install or restart the default service with a temporary state directory.
 </Warning>
 
 ## Port mapping (derived)
 
-Base port = `gateway.port` (or `OPENCLAW_GATEWAY_PORT` / `--port`).
+Each Gateway uses several ports, counted from its base port (`gateway.port`, `OPENCLAW_GATEWAY_PORT`, or `--port`):
 
-- Sandbox host listener port = base + 1 when the isolated widget/MCP App host is active (unless `mcp.apps.sandboxPort` overrides it).
-- Browser control service port = base + 2 (loopback only).
-- Hosted widget documents and A2UI renderer assets are served on the Gateway HTTP server itself (same port as `gateway.port`).
-- Browser profile CDP ports auto-allocate from `browser control port + 9` through `+ 108`.
+| Port               | Used for                                                                          |
+| ------------------ | --------------------------------------------------------------------------------- |
+| base               | The Gateway                                                                       |
+| base + 1           | Isolated widgets and MCP Apps, when active. Override with `mcp.apps.sandboxPort`. |
+| base + 2           | Browser control, local only                                                       |
+| base + 11 to + 110 | Browser profiles                                                                  |
 
-Override any of these in config or env and you must keep them unique per instance.
+Keep base ports at least 120 apart so that they do not overlap.
 
-## Browser/CDP notes (common footgun)
+<a id="browser-cdp-notes-common-footgun" />
 
-- Do **not** pin `browser.cdpUrl` to the same value on multiple instances.
-- Each instance needs its own browser control port and CDP range (derived from its gateway port).
-- For explicit CDP ports, set `browser.profiles.<name>.cdpPort` per instance.
-- For remote Chrome, use `browser.profiles.<name>.cdpUrl` (per profile, per instance).
+## Browser ports
+
+If you set browser ports yourself, use different values for each Gateway. This applies to `browser.cdpUrl`, `browser.profiles.<name>.cdpPort`, and `browser.profiles.<name>.cdpUrl`.
 
 ## Manual env example
 
@@ -132,6 +172,8 @@ OPENCLAW_STATE_DIR=~/.openclaw-rescue \
 openclaw gateway --port 19789
 ```
 
+Set both variables in the environment that starts the second Gateway, as absolute paths. Otherwise it can confirm an update that was meant for the first one.
+
 ## Quick checks
 
 ```bash
@@ -143,9 +185,9 @@ openclaw --profile rescue status
 openclaw --profile rescue browser status
 ```
 
-- `gateway status --deep` catches stale launchd/systemd/schtasks services from older installs.
-- `doctor --deep` also reports when a recognizable service definition or native service manager could not be inspected. Restore inspection access and rerun Doctor; an incomplete scan does not prove that no other service exists. Inspection warnings never authorize service cleanup.
-- `gateway probe` warning text such as `multiple reachable gateway identities detected` is expected in two cases. You intentionally run more than one isolated gateway, or OpenClaw cannot prove that reachable check targets are the same gateway. An SSH tunnel, proxy URL, or configured remote URL to the same gateway is one gateway with multiple transports, even when transport ports differ.
+- `gateway status --deep` finds leftover services from older installs.
+- `gateway probe` can warn about `multiple reachable gateway identities detected`. This is expected when you run more than one Gateway, or when OpenClaw cannot tell that two addresses reach the same one.
+- If `doctor --deep` could not inspect a service, fix the access and rerun it. There may be a service it did not see.
 
 ## Related
 

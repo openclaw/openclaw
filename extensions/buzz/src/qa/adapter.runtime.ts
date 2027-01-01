@@ -9,7 +9,6 @@ import { parseBuzzQaCredentialPayload, readBuzzQaCredentialFile } from "./creden
 import { createBuzzQaRelayDriver } from "./relay-client.js";
 
 type AdapterFactory = NonNullable<QaRunnerCliRegistration["adapterFactory"]>;
-type FactoryContext = Parameters<AdapterFactory["create"]>[0];
 type AdapterDefinition = Awaited<ReturnType<AdapterFactory["create"]>>;
 
 const BUZZ_GATEWAY_ACCOUNT_ID = "default";
@@ -50,7 +49,7 @@ async function waitForBuzzChannelRunning(params: {
 }
 
 export async function createBuzzQaTransportAdapter(
-  context: FactoryContext,
+  context: Parameters<AdapterFactory["create"]>[0],
 ): Promise<AdapterDefinition> {
   const options = context.adapterOptions ?? {};
   const credentialFile = readNonBlankString(options.credentialFile);
@@ -95,8 +94,6 @@ export async function createBuzzQaTransportAdapter(
   const accountId = options.sutAccountId?.trim() || "sut";
   const nativeMessageIds = new Map<string, string>();
   const busMessageIds = new Map<string, string>();
-  // QA scenarios own the logical target while Buzz uses one physical group room.
-  // Preserve both logical fields so outbound matching sees the conversation it sent.
   let logicalConversationId = credentials.roomId;
   let logicalConversationKind: QaBusConversationKind = "group";
   let relayDriver: Awaited<ReturnType<typeof createBuzzQaRelayDriver>>;
@@ -111,9 +108,6 @@ export async function createBuzzQaTransportAdapter(
       if (busId) {
         return busId;
       }
-      // A fast relay response can arrive before sendInbound records the
-      // published event's portable id. Preserve native reply relations until
-      // that canonical mapping is available instead of dropping them.
       await sleep(10);
     }
     throw new Error(`Buzz QA could not resolve the portable id for native message ${nativeId}.`);
@@ -207,7 +201,6 @@ export async function createBuzzQaTransportAdapter(
       }) as Pick<OpenClawConfig, "channels" | "messages">,
     waitReady: async ({ gateway, timeoutMs, pollIntervalMs }) =>
       await waitForBuzzChannelRunning({
-        // QA config uses the default account; the bus keeps its portable SUT label.
         accountId: BUZZ_GATEWAY_ACCOUNT_ID,
         gateway,
         timeoutMs,

@@ -1,11 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { isEmbeddedStandaloneModule } from "../../cli-invocation.mjs";
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { registerSignalExitFinalizer } from "../cli/signal-exit-barrier.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { setProcessRuntimeWorkerResolver } from "./runtime-worker-process-generation.js";
 
 export type RuntimeWorkerGeneration = {
   resolve(url: URL): URL;
-  /** Join accepted work before native termination; a slow close warning never releases custody. */
   retain(owner: object, settle: () => Promise<void | (() => Promise<void>)>): void;
 };
 
@@ -14,14 +15,25 @@ const scope = resolveGlobalSingleton(
   Symbol.for("openclaw.runtimeWorkerGeneration"),
   () => new AsyncLocalStorage<GenerationScope>(),
 );
-/** Capture before queues or detached pool contexts discard the caller's scope. */
+export function captureRuntimeWorkerGenerationContext() {
+  const captured: GenerationScope = { generation: scope.getStore()?.generation };
+  return <T>(operation: () => T): T => scope.run(captured, operation);
+}
+
+export function resolveRuntimeWorkerGenerationUrl(
+  url: URL,
+  generation: RuntimeWorkerGeneration | undefined,
+): URL {
+  return isEmbeddedStandaloneModule(url.href) ? url : (generation?.resolve(url) ?? url);
+}
+
 export function captureRuntimeWorkerSource(url: URL): {
   moduleUrl: URL;
   runtimeGeneration?: RuntimeWorkerGeneration;
 } {
   const generation = scope.getStore()?.generation;
-  const bound = generation?.resolve(url);
-  return bound && bound.href !== url.href
+  const bound = resolveRuntimeWorkerGenerationUrl(url, generation);
+  return bound.href !== url.href
     ? { moduleUrl: bound, runtimeGeneration: generation }
     : { moduleUrl: url };
 }
@@ -56,8 +68,6 @@ export async function withRuntimeWorkerGeneration<T>(
             "retained updater worker termination is still pending after settlement; waiting for native retirement before releasing the runtime",
           );
         }
-        // The grace period bounds diagnostics, not ownership. Even a sibling
-        // settlement failure must join the native retirement already accepted.
         const terminated = observed ?? (await termination);
         if (failures.length) {
           const reason = "retained updater workers did not settle; keep it until the workers stop";
@@ -77,11 +87,20 @@ export async function withRuntimeWorkerGeneration<T>(
         await release();
       })());
     };
-    // Signal owners drain mutation/recovery barriers before retiring worker code.
     const unregister = registerSignalExitFinalizer(settleGeneration);
     try {
       outcome = {
-        value: await operation((resolve) => {
+        value: await operation((bound) => {
+          const produced = new Set<string>();
+          const resolve = (url: URL) => {
+            if (produced.has(url.href)) {
+              return url;
+            }
+            const resolved = bound(url);
+            produced.add(resolved.href);
+            return resolved;
+          };
+          setProcessRuntimeWorkerResolver(resolve);
           current.generation = Object.freeze({
             resolve,
             retain(owner: object, settle: Parameters<RuntimeWorkerGeneration["retain"]>[1]) {
@@ -106,6 +125,7 @@ export async function withRuntimeWorkerGeneration<T>(
       throw error;
     } finally {
       unregister();
+      setProcessRuntimeWorkerResolver(undefined);
     }
     if ("error" in outcome) {
       throw outcome.error;

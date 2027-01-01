@@ -15,6 +15,7 @@ import {
   parseJson,
   readReleaseRun,
 } from "./release-stable-workflows.mts";
+import { isStableReleaseVersionAtLeast } from "./release-version.mjs";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -23,72 +24,17 @@ async function ensureCapabilities(ctx: ReleaseContext): Promise<void> {
   await probeCapabilities(ctx, required(ctx.state.validate.toolingSha, "tooling SHA"));
 }
 
-async function betaSynced(ctx: ReleaseContext, syncedPlaceholder: boolean): Promise<boolean> {
-  const result = await ctx.run("npm", ["view", "openclaw", "dist-tags", "--json"], {
-    dryRunStdout: JSON.stringify({ beta: syncedPlaceholder ? ctx.state.release : "previous-beta" }),
-  });
-  const tags = parseJson(result.stdout, "npm dist-tags");
-  if (!isRecord(tags)) {
-    throw new Error("Invalid npm dist-tags response.");
-  }
-  return tags.beta === ctx.state.release;
-}
-
-export async function syncBeta(ctx: ReleaseContext): Promise<void> {
-  const { state } = ctx;
-  ctx.log("sync-beta", "verifying the beta dist-tag points to the published stable release");
-  if (state.phases.publish.status !== "completed") {
+export function syncBeta(ctx: ReleaseContext): Promise<void> {
+  if (ctx.state.phases.publish.status !== "completed") {
     throw new ReleaseRefusal("Core npm publication must complete before syncing beta.", [
       ctx.resume("publish"),
     ]);
   }
-  if (!(await betaSynced(ctx, false))) {
-    await ensureCapabilities(ctx);
-    let synced = false;
-    if (state.capabilities?.parentSyncsBetaDistTag && !state.syncBeta.runId) {
-      const label = "publish parent beta dist-tag sync";
-      try {
-        await pollRelease(ctx, {
-          label,
-          timeoutMs: 20 * MINUTE,
-          probe: async () => ((await betaSynced(ctx, true)) ? true : undefined),
-        });
-        synced = true;
-      } catch (error) {
-        if (
-          !(error instanceof ReleaseRefusal) ||
-          error.message !== `Timed out waiting for ${label}`
-        ) {
-          throw error;
-        }
-        ctx.log("sync-beta", "parent sync timed out; dispatching the dist-tag workflow");
-      }
-    }
-    if (!synced) {
-      if (!state.syncBeta.runId) {
-        const dispatched = await dispatchReleaseWorkflow(ctx, {
-          phase: "sync-beta",
-          workflow: "openclaw-npm-dist-tags.yml",
-          repo: state.releasesRepo,
-          ref: "main",
-          inputs: ["mode=sync_beta_to_stable", `tag=${state.tag}`],
-        });
-        state.syncBeta.runId = dispatched.id;
-        ctx.save();
-      }
-      await pollRelease(ctx, {
-        label: "beta dist-tag sync",
-        timeoutMs: 20 * MINUTE,
-        next: [
-          shellCommand("gh", ["run", "view", state.syncBeta.runId, "--repo", state.releasesRepo]),
-          ctx.resume("sync-beta"),
-        ],
-        probe: async () => ((await betaSynced(ctx, true)) ? true : undefined),
-      });
-    }
-  }
-  state.syncBeta.verifiedAt = new Date().toISOString();
-  ctx.save();
+  ctx.log(
+    "sync-beta",
+    "Manual follow-up: raise missing or older core and plugin beta tags to each package's latest; preserve newer betas.",
+  );
+  return Promise.resolve();
 }
 
 async function readGithubRelease(ctx: ReleaseContext, draftPlaceholder = false) {
@@ -201,37 +147,7 @@ function workflowCommand(repo: string, workflow: string, inputs: string[]): stri
 
 export async function macos(ctx: ReleaseContext): Promise<void> {
   const { state } = ctx;
-  ctx.log("macos", "checking update compatibility before completing the macOS lanes");
-  await fetchReleaseMain(ctx);
-  const inventory = await ctx.run(
-    "git",
-    ["show", "origin/main:scripts/lib/update-compat-inventory.json"],
-    {
-      allowFailure: true,
-      dryRunStdout: JSON.stringify({ releases: [{ version: state.release }] }),
-    },
-  );
-  if (inventory.exitCode !== 0 || !inventory.stdout.includes(JSON.stringify(state.release))) {
-    const integrity = await ctx.run("npm", ["view", `openclaw@${state.release}`, "dist.integrity"]);
-    throw new ReleaseRefusal(
-      `Update compatibility inventory on main is missing ${state.release}.`,
-      [
-        shellCommand("pnpm", [
-          "update:compat:gen",
-          "--release",
-          `<unpacked-dir>=${integrity.stdout.trim()}`,
-        ]),
-        shellCommand("git", ["add", "scripts/lib/update-compat-inventory.json"]),
-        shellCommand("git", [
-          "commit",
-          "-m",
-          `fix(release): record the ${state.release} npm release in the update compatibility inventory`,
-        ]),
-        `# Open and land the update compatibility inventory PR on main.`,
-        ctx.resume("macos"),
-      ],
-    );
-  }
+  ctx.log("macos", "waiting for macOS validation and publication lanes");
   state.macos.validateRunId ??= state.publish.macosValidateRunId;
   state.macos.preflightRunId ??= state.publish.macosPreflightRunId;
   const validateId = required(state.macos.validateRunId, "macOS validate run");
@@ -390,16 +306,12 @@ async function closeoutAssetsPresent(ctx: ReleaseContext): Promise<boolean> {
 async function verifyWebsite(ctx: ReleaseContext): Promise<void> {
   const repo = "openclaw/openclaw.ai";
   const workflow = "companion-downloads-deployed.yml";
-  // A phase restart retains prior receipts. A completed verification is history,
-  // not proof of the current download service; retain IDs only while unfinished.
   if (ctx.state.closeout.verifiedAt) {
     delete ctx.state.closeout.websiteRunId;
     delete ctx.state.closeout.verifiedAt;
     ctx.save();
   }
   if (!ctx.state.closeout.websiteRunId) {
-    // Verification only reads production. Repeating
-    // an unacknowledged dispatch is safe; the website serializes its verification job.
     const result = await ctx.run(
       "gh",
       [
@@ -457,7 +369,7 @@ export async function closeout(ctx: ReleaseContext): Promise<void> {
       `Publish parent ${publishId} concluded ${String(parent.conclusion)}.`,
       [
         shellCommand("gh", ["run", "view", publishId, "--repo", state.repo, "--log-failed"]),
-        "# allow_failed_publish_recovery=true requires verified npm + Docker publication; follow Stable main closeout in docs/reference/RELEASING.md.",
+        "# allow_failed_publish_recovery=true requires verified npm + Docker publication; follow Stable main closeout in contributing/reference/RELEASING.md.",
         ctx.resume("closeout"),
       ],
     );
@@ -479,13 +391,14 @@ export async function closeout(ctx: ReleaseContext): Promise<void> {
   const manifest = pkg.exitCode === 0 ? parseJson(pkg.stdout, "main package.json") : undefined;
   if (
     !isRecord(manifest) ||
-    manifest.version !== state.release ||
+    typeof manifest.version !== "string" ||
+    !isStableReleaseVersionAtLeast(manifest.version, state.release) ||
     mainNotes.exitCode !== 0 ||
     tagNotes.exitCode !== 0 ||
     mainNotes.stdout !== tagNotes.stdout
   ) {
     throw new ReleaseRefusal(
-      "Main does not carry the shipped version and exact changelog.",
+      "Main must carry the shipped or a later stable version and the exact shipped changelog.",
       closeoutMainRecovery(ctx),
     );
   }

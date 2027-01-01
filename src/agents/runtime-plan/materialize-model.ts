@@ -15,6 +15,8 @@ import {
 } from "../provider-model-route.js";
 import type { AgentRuntimeAuthPlan } from "./types.js";
 
+const emptyRoutedConfig: OpenClawConfig = {};
+
 export type RuntimeRouteModel = {
   provider?: string;
   id?: string;
@@ -72,22 +74,29 @@ function validatePreparedTarget(params: PreparedRuntimeModelTarget): void {
   }
 }
 
-/** Validates supplied final metadata without preparing credentials or resolving another model. */
 export function validatePreparedRuntimeModel<Model extends RuntimeRouteModel>(
   params: PreparedRuntimeModelTarget & { model: Model },
 ): Model {
   validatePreparedTarget(params);
-  const { model, route } = params;
+  const { route } = params;
   if (route && !modelMatchesPreparedTarget({ ...params, route })) {
     throw new Error(
       `Caller-provided ${params.provider}/${params.modelId} metadata does not match its prepared ${route.authRequirement} route.`,
     );
   }
+  return validateModelRetirement(params);
+}
+
+function validateModelRetirement<Model extends RuntimeRouteModel>(
+  params: PreparedRuntimeModelTarget & { model: Model },
+): Model {
+  const { model, route } = params;
   const suppression = resolveBuiltInModelSuppressionFromManifest({
     provider: model.provider ?? params.provider,
     id: model.id ?? params.modelId,
     baseUrl: model.baseUrl,
-    config: params.config,
+    api: route?.api,
+    config: params.config ?? (route ? emptyRoutedConfig : undefined),
     workspaceDir: params.workspaceDir,
     metadataSnapshot: params.metadataSnapshot,
   });
@@ -101,7 +110,6 @@ export function validatePreparedRuntimeModel<Model extends RuntimeRouteModel>(
   return model;
 }
 
-/** Resolves the exact model tuple selected by a prepared runtime auth plan. */
 export async function materializePreparedRuntimeModel<Model extends RuntimeRouteModel>(params: {
   plan: AgentRuntimeAuthPlan;
   provider: string;
@@ -110,7 +118,6 @@ export async function materializePreparedRuntimeModel<Model extends RuntimeRoute
   workspaceDir?: string;
   metadataSnapshot?: PluginMetadataSnapshot;
   model?: Model;
-  /** Re-resolve when a later auth candidate changes credential-scoped model metadata. */
   forceResolve?: boolean;
   rejectMismatchedModel?: boolean;
   resolveModel(
@@ -118,12 +125,9 @@ export async function materializePreparedRuntimeModel<Model extends RuntimeRoute
   ): Promise<{ model?: Model | null; error?: string }>;
 }): Promise<Model | undefined> {
   const route = params.plan.modelRoute;
-  const config = route
-    ? projectProviderModelRouteConfig({ provider: params.provider, config: params.config, route })
-    : params.config;
-  const target = { ...params, route, config };
+  const target = { ...params, route };
   const validateFinalModel = (model: Model | undefined): Model | undefined =>
-    model ? validatePreparedRuntimeModel({ ...target, model }) : undefined;
+    model ? validateModelRetirement({ ...target, model }) : undefined;
   if (!route && !params.forceResolve) {
     return validateFinalModel(params.model);
   }
@@ -142,7 +146,9 @@ export async function materializePreparedRuntimeModel<Model extends RuntimeRoute
   }
 
   const resolved = await params.resolveModel({
-    config: config ?? {},
+    config: route
+      ? projectProviderModelRouteConfig({ provider: params.provider, config: params.config, route })
+      : (params.config ?? {}),
     authProfileId: params.plan.forwardedAuthProfileId,
     authProfileMode: route
       ? resolveProviderModelRouteMaterializationAuthMode({
@@ -159,6 +165,6 @@ export async function materializePreparedRuntimeModel<Model extends RuntimeRoute
           : `Unable to rematerialize ${params.provider}/${params.modelId} for its resolved auth profile.`),
     );
   }
-  // Validate only the final route: an API credential may replace retired subscription metadata.
+  validatePreparedTarget(target);
   return validateFinalModel(resolved.model);
 }

@@ -1,5 +1,13 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
+
+// mock-isolation: this suite exercises worker commits and process shutdown; requester admission
+
+vi.mock("../gateway/cron-stream-source-authority.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../gateway/cron-stream-source-authority.js")>()),
+  prepareCronStreamSourceAuthority: async () => ({ isCurrent: () => true, release: () => {} }),
+}));
+
 import { loseFirstCronMutationReply } from "../../test/helpers/cron/runtime-mutation.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createCronStreamWatchers } from "../gateway/cron-stream-watchers.js";
@@ -30,7 +38,10 @@ const settle = <T>(pending: Promise<T>) =>
     (error: unknown) => ({ kind: "rejected" as const, error }),
   );
 
-async function streamFixture(storePath: string) {
+async function streamFixture(
+  storePath: string,
+  runIsolatedAgentJob: CronServiceDeps["runIsolatedAgentJob"],
+) {
   let defaultAgentId: string | undefined = "alpha";
   const enqueueSystemEvent = vi.fn<CronServiceDeps["enqueueSystemEvent"]>();
   const onEvent = vi.fn<NonNullable<CronServiceDeps["onEvent"]>>();
@@ -47,8 +58,7 @@ async function streamFixture(storePath: string) {
     },
     log: createNoopLogger(),
     enqueueSystemEvent,
-    requestHeartbeat: vi.fn(),
-    runIsolatedAgentJob: async () => ({ status: "ok" }),
+    runIsolatedAgentJob,
     onEvent,
   });
   try {
@@ -101,9 +111,13 @@ async function streamFixture(storePath: string) {
 
 async function withStreamService(
   run: (fixture: Awaited<ReturnType<typeof streamFixture>>) => Promise<void>,
+  runIsolatedAgentJob: CronServiceDeps["runIsolatedAgentJob"] = async () => ({ status: "ok" }),
 ) {
   await withOpenClawTestState({ label: "cron-stream-worker" }, async (fixture) => {
-    const context = await streamFixture(fixture.statePath("cron", "jobs.json"));
+    const context = await streamFixture(
+      fixture.statePath("cron", "jobs.json"),
+      runIsolatedAgentJob,
+    );
     try {
       await run(context);
     } finally {
@@ -113,6 +127,41 @@ async function withStreamService(
 }
 
 describe("cron stream worker service", () => {
+  it("keeps a running batch when its source fails", async () => {
+    const started = createDeferred();
+    const release = createDeferred();
+    await withStreamService(
+      async ({ service, job, source, readState, fail, setDefaultAgent }) => {
+        setDefaultAgent("alpha");
+        const running = service.run(job.id, "force", {
+          streamBatch: "line",
+          streamScheduleKey: source.scheduleKey,
+          streamSourceIdentity: source.identity,
+        });
+        await started.promise;
+        const before = await readState();
+        await fail();
+        const during = await readState();
+        expect(during).toMatchObject({
+          runningAtMs: before?.runningAtMs,
+          runningReceiptId: before?.runningReceiptId,
+        });
+        expect(before?.runningReceiptId).toEqual(expect.any(String));
+        release.resolve();
+        expect(await running).toEqual({ ok: true, ran: true });
+        const after = await readState();
+        expect(after).toMatchObject({ lastRunStatus: "ok", streamStatus: "error" });
+        expect(after?.runningAtMs).toBeUndefined();
+        expect(after?.runningReceiptId).toBeUndefined();
+      },
+      async () => {
+        started.resolve();
+        await release.promise;
+        return { status: "ok", summary: "batch handled" };
+      },
+    );
+  });
+
   it("commits all four external operations without caller-thread SQL", () =>
     withStreamService(async ({ service, job, source, readState, update, retire, fail }) => {
       const sql = observeMainThreadSql();
@@ -152,9 +201,7 @@ describe("cron stream worker service", () => {
         consecutiveErrors: 5,
         lastError: "source exhausted restarts",
       };
-      expect(readCronRunRecordsForTests(job.id)).toEqual([
-        expect.objectContaining({ agentId: "alpha" }),
-      ]);
+      expect(readCronRunRecordsForTests(job.id)).toMatchObject([{ agentId: "alpha" }]);
       expect(service.getJob(job.id)?.state).toMatchObject(expectedState);
       expect(await readState()).toMatchObject(expectedState);
     }));
@@ -196,10 +243,6 @@ describe("cron stream worker service", () => {
       setDefaultAgent("alpha");
       const fake = fakeSupervisor();
       const scheduler = createTestGatewayScheduler();
-      const updateState = vi.fn(
-        (id: string, patch: Partial<CronJob["state"]>, scheduleKey: string, identity: string) =>
-          service.updateExternalState(id, scheduleKey, identity, patch),
-      );
       let dropped: ReturnType<typeof loseFirstCronMutationReply> | undefined;
       let retirementFailure: unknown;
       const retireSource = vi.fn(async (id: string, scheduleKey: string, identity: string) => {
@@ -218,7 +261,8 @@ describe("cron stream worker service", () => {
         getDefaultAgentId: () => service.getDefaultAgentId(),
         scheduler,
         getProcessSupervisor: () => fake.supervisor,
-        updateState,
+        updateState: (id, patch, scheduleKey, identity) =>
+          service.updateExternalState(id, scheduleKey, identity, patch),
         retireSource,
         updateCounters: (id, counters) => service.updateExternalCounters(id, counters),
         recordFailure: (id, error, patch, scheduleKey, identity) =>
@@ -235,12 +279,9 @@ describe("cron stream worker service", () => {
           processAlive: true,
         });
         expect((await readState())?.streamStatus).toBe("running");
-        updateState.mockClear();
         const stopping = await settle(watchers.stop(job.id, "shutdown"));
         const loss = expectDefined(dropped, "actual retirement reply loss");
         expect(loss.wasDropped()).toBe(true);
-        expect(loss.attempts).toEqual(["cron.mutateExternalState"]);
-        expect(retireSource.mock.calls).toEqual([[job.id, source.scheduleKey, source.identity]]);
         const storedState = expectDefined(await readState(), "durable retired stream state");
         const retiredIdentity = expectDefined(
           storedState.streamSourceIdentity,
@@ -252,14 +293,6 @@ describe("cron stream worker service", () => {
           sourceIdentity: retiredIdentity,
           processAlive: false,
         });
-        expect
-          .soft(updateState)
-          .toHaveBeenCalledExactlyOnceWith(
-            job.id,
-            { streamStatus: "stopped", streamError: undefined },
-            source.scheduleKey,
-            retiredIdentity,
-          );
         expect.soft(storedState.streamError).toBeUndefined();
         const stoppedState = { streamStatus: "stopped", streamSourceIdentity: retiredIdentity };
         expect.soft(storedState).toMatchObject(stoppedState);

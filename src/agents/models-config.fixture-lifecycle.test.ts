@@ -10,8 +10,8 @@ beforeAll(async () => {
     beforeEach: (hook: Hook) => setup.push(hook),
     afterEach: (hook: Hook) => teardown.push(hook),
   }));
+  // mock-isolation: Exercise environment restoration without resetting process-wide config state.
   vi.doMock("../config/config.js", () => ({
-    clearConfigCache: () => {},
     clearRuntimeConfigSnapshot: () => {},
   }));
   vi.doMock("../plugins/loader.test-fixtures.js", () => ({
@@ -62,7 +62,6 @@ describe("models-config fixture environment restoration", () => {
         for (const hook of teardown.toReversed()) {
           await hook();
         }
-        // Assert before the outer guard restores the worker's real environment.
         expect(Object.hasOwn(process.env, "HOME")).toBe(testCase.originalHome !== undefined);
         expect(process.env.HOME).toBe(testCase.originalHome);
         expect(process.env.OPENCLAW_AGENT_DIR).toBe(testCase.originalAgentDir);

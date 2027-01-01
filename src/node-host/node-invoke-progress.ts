@@ -51,7 +51,9 @@ export function createNodeInvokeProgressWriter(params: {
         seq,
         chunk,
       },
-      params.signal ? { signal: params.signal } : undefined,
+      params.signal || params.frame.traceparent
+        ? { signal: params.signal, traceparent: params.frame.traceparent }
+        : undefined,
     );
     seq += 1;
   };
@@ -77,12 +79,12 @@ export function createNodeInvokeProgressWriter(params: {
       return;
     }
     heartbeatQueued = true;
-    const delayMs = Math.max(0, heartbeatIntervalMs - (Date.now() - lastProgressAt));
+    const delayMs = Math.max(0, heartbeatIntervalMs - (performance.now() - lastProgressAt));
     heartbeatTimer = setTimeout(() => {
       heartbeatTimer = undefined;
       void enqueue(async () => {
         await sendChunk("");
-        lastProgressAt = Date.now();
+        lastProgressAt = performance.now();
       }).finally(() => {
         heartbeatQueued = false;
         if ((heartbeatDirty || recurringHeartbeats) && !stopped) {
@@ -98,7 +100,7 @@ export function createNodeInvokeProgressWriter(params: {
       if (!text || stopped) {
         return queue;
       }
-      lastProgressAt = Date.now();
+      lastProgressAt = performance.now();
       return enqueue(() => sendText(text));
     },
     queueHeartbeat,

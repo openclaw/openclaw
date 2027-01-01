@@ -5,12 +5,7 @@ import { hasNodeErrorCode } from "../../infra/path-guards.js";
 import { createStagedInputPathMatcher } from "../../media/staged-inputs.js";
 import { getOrCreatePromise } from "../../shared/lazy-promise.js";
 import { MAX_WORKSPACE_INVENTORY_ENTRIES } from "./workspace-inventory-limits.js";
-import {
-  hasPathAncestor,
-  manifestNodes,
-  sameEntry,
-  type WorkspaceNode,
-} from "./workspace-manifest-comparison.js";
+import { hasPathAncestor, sameEntry, type WorkspaceNode } from "./workspace-manifest-comparison.js";
 import type {
   WorkspaceManifestValueInputs,
   WorkspaceManifestValueOutputs,
@@ -19,7 +14,6 @@ import { workspacePathAncestors } from "./workspace-path-ancestors.js";
 import {
   isDerivedWorkspacePath,
   isRuntimeOwnedWorkspacePath,
-  buildCacheInputPaths,
 } from "./workspace-path-exclusions.js";
 import {
   directoryContainsOnlyWorkspaceEntries,
@@ -57,8 +51,6 @@ async function localWorkspaceDescendantPaths(
         throw new Error("Gateway workspace manifest paths exceed their byte limit");
       }
       if (isRuntimeOwnedWorkspacePath(childPath)) {
-        // Runtime-owned paths are excluded edits, not disposable cache children.
-        // Surface their presence as a conflict before replacing an ancestor.
         if (hasPathAncestor(nonDirectoryReplacements, childPath)) {
           paths.push(childPath);
         }
@@ -80,23 +72,14 @@ async function localWorkspaceDescendantPaths(
 export async function preflightWorkspaceApplyImpl(
   params: Omit<WorkspaceManifestValueInputs["workspace.reconcile.preflight"], "hashes">,
 ): Promise<WorkspaceManifestValueOutputs["workspace.reconcile.preflight"]["value"]> {
-  const excludeBuildCaches =
-    params.base.buildCacheInputs !== undefined || params.current.buildCacheInputs !== undefined;
+  const excludeBuildCaches = params.buildCacheInputs !== undefined;
   const staged = createStagedInputPathMatcher(await openFsSafeRoot(params.root));
-  const retained = buildCacheInputPaths([
-    ...(params.base.buildCacheInputs ?? []),
-    ...(params.current.buildCacheInputs ?? []),
-  ]);
+  const retained = new Set(params.buildCacheInputs);
   const isRetainedInput = async (entryPath: string) =>
     retained.has(entryPath) || (await staged(entryPath));
-  const baseNodes = manifestNodes(params.base);
-  const currentNodes = manifestNodes(params.current);
-  const manifestPaths = [...new Set([...baseNodes.keys(), ...currentNodes.keys()])];
-  const changed = new Set(
-    manifestPaths.filter(
-      (entryPath) => !sameEntry(baseNodes.get(entryPath), currentNodes.get(entryPath)),
-    ),
-  );
+  const baseNodes = new Map(params.baseNodes);
+  const currentNodes = new Map(params.currentNodes);
+  const changed = new Set(params.changedPaths);
   const structurallyReplacedDirectories = new Set(
     [...changed].filter(
       (entryPath) =>
@@ -114,8 +97,6 @@ export async function preflightWorkspaceApplyImpl(
       localStructuralRoots.push(entryPath);
     }
   }
-  // Traverse disjoint replacement roots once with one shared budget. A manifest
-  // lists every nested directory, so walking from each changed path is quadratic.
   const localStructuralPaths = await localWorkspaceDescendantPaths(
     params.root,
     localStructuralRoots,
@@ -127,8 +108,6 @@ export async function preflightWorkspaceApplyImpl(
   const applyPaths = new Set<string>();
   const conflicts = new Set<string>();
   const blockingConflicts = new Set<string>();
-  // Node snapshots may be shared only inside this pass. Separate preflight
-  // calls are concurrency fences and must stat paths again.
   const localNodes = new Map<string, Promise<WorkspaceNode>>();
   const localNode = (entryPath: string): Promise<WorkspaceNode> =>
     getOrCreatePromise(localNodes, entryPath, () => localWorkspaceNode(params.root, entryPath));
@@ -138,8 +117,6 @@ export async function preflightWorkspaceApplyImpl(
     }
     const currentNode = currentNodes.get(entryPath);
     if (currentNode === undefined) {
-      // This preflight runs in a Git worker. Avoid a threadpool round trip for
-      // every already-absent deletion without caching facts across passes.
       try {
         if (!lstatSync(localPath(params.root, entryPath), { throwIfNoEntry: false })) {
           continue;
@@ -221,7 +198,6 @@ export async function preflightWorkspaceApplyImpl(
       }
     }
   }
-  // Lift descendant conflicts before a file/symlink replacement can erase them.
   const conflictsBeforeLifting = [...conflicts];
   for (const conflictPath of conflictsBeforeLifting) {
     for (const ancestor of workspacePathAncestors(conflictPath)) {

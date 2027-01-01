@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { runCommandWithTimeout, type SpawnResult } from "../process/exec.js";
+import { runCommandWithTimeout } from "../process/exec.js";
+import { createCommandResult as commandResult } from "../test-utils/npm-spec-install-test-helpers.js";
+import { expectText } from "../test-utils/text-assertions.js";
 import { inspectWindowsGatewayFirewall } from "./windows-gateway-firewall-diagnostics.js";
 
 type InspectOptions = Parameters<typeof inspectWindowsGatewayFirewall>[0];
@@ -12,18 +14,6 @@ beforeEach(() => {
   vi.mocked(runCommandWithTimeout).mockReset();
 });
 afterEach(() => vi.restoreAllMocks());
-
-function commandResult(overrides: Partial<SpawnResult> = {}): SpawnResult {
-  return {
-    code: 0,
-    stdout: "",
-    stderr: "",
-    signal: null,
-    killed: false,
-    termination: "exit",
-    ...overrides,
-  };
-}
 
 function inspect(
   runner: FirewallCommandRunner,
@@ -254,10 +244,7 @@ it("avoids follow-up probes for disabled local rules", async () => {
 it("retains managed ActiveStore rules", async () => {
   const runner = vi.fn<FirewallCommandRunner>(async (argv) => {
     const command = argv.join(" ");
-    expect(command).toContain("requestedPolicyStoreSourceTypes");
-    expect(command).toContain("-ieq");
-    expect(command).toContain("GroupPolicy");
-    expect(command).toContain("MDM");
+    expectText(command, ["requestedPolicyStoreSourceTypes", "-ieq", "GroupPolicy", "MDM"]);
     return commandResult({
       stdout: quickPayloadJson({
         state: statePayload({ AllowLocalFirewallRules: "False" }, "NotConfigured"),

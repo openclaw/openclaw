@@ -34,13 +34,11 @@ export function inspectNostrIngressEvent(event: unknown): { eventId: string; lan
   };
 }
 
-/** Convert the retired persisted LRU seed into durable completion tombstones. */
 export async function migrateNostrLegacyRecentEventIds(params: {
   queue: ChannelIngressQueue<NostrIngressPayload>;
   eventIds: readonly string[];
-  migratedAt?: number;
 }): Promise<void> {
-  const migratedAt = params.migratedAt ?? Date.now();
+  const migratedAt = Date.now();
   for (const eventId of new Set(params.eventIds)) {
     if (!eventId.trim()) {
       continue;

@@ -5,7 +5,10 @@ import { withTempDir } from "../test-utils/temp-dir.js";
 import { withMockedWindowsPlatform } from "../test-utils/vitest-spies.js";
 import { runCommandWithTimeout } from "./exec.js";
 import { spawnTerminalPty } from "./terminal-pty.js";
-import { resolveSafeChildProcessInvocation, resolveWindowsCommandShim } from "./windows-command.js";
+import {
+  resolveSafeChildProcessInvocation,
+  resolveWindowsChildCommand,
+} from "./windows-command.js";
 
 const windowsIt = it.extend<{ cwd: string }>({
   cwd: async ({ task: _task }, use) =>
@@ -32,9 +35,11 @@ async function writeArgvFixture(cwd: string, file: string, script = stdoutScript
 }
 
 it("leaves Linux commands unchanged", () => {
-  const platform = "linux";
-  const cmdCommands = ["pnpm"];
-  expect(resolveWindowsCommandShim({ command: "pnpm", platform, cmdCommands })).toBe("pnpm");
+  using platform = vi.spyOn(process, "platform", "get");
+  platform.mockReturnValue("linux");
+  expect(resolveWindowsChildCommand("pnpm", { command: "pnpm", resolution: "direct" })).toBe(
+    "pnpm",
+  );
 });
 
 type Dir = string | undefined;
@@ -74,30 +79,42 @@ windowsIt("honors PATHEXT precedence before package-manager shim fallback", ({ c
   });
 });
 
+windowsIt("preserves trailing cwd whitespace for relative PATH", async ({ cwd }) => {
+  const childCwd = path.join(cwd, "cwd ");
+  await mkdir(childCwd, { recursive: true });
+  await writeFile(path.join(childCwd, "tool.exe"), "");
+  expect(resolveCommand(["tool.exe"], { PATH: ".", PATHEXT: ".EXE" }, childCwd).command).toBe(
+    path.join(childCwd, "tool.exe"),
+  );
+});
+
+windowsIt("uses process cwd for blank cwd and relative PATH", ({ cwd }) => {
+  using cwdSpy = vi.spyOn(process, "cwd");
+  cwdSpy.mockReturnValue(cwd);
+  expect(resolveCommand(["tool.exe"], { PATH: "bin", PATHEXT: ".EXE" }, "   ").command).toBe(
+    path.join(cwd, "bin", "tool.exe"),
+  );
+});
+
 describe.runIf(process.platform === "win32")("Windows batch argv preservation", () => {
-  const ordinary = ["alpha", "omega"];
-  const cases = [
-    ordinary,
-    ["two words", "omega"],
-    ["", "omega"],
-    ["alpha", "", "omega"],
-    ["alpha", ""],
-    ["two\twords", "omega"],
-    ["\t", "omega"],
-    ['say "hello"', "omega"],
-    ["left^right", "omega"],
-    ["C:\\two words\\", "omega"],
-    ['left^"right', "omega"],
-    ['left\\"right', "omega"],
-    ['left\\\\"right', "omega"],
-    ["(round)", "[square]", "{curly}", "semi;colon", "eq=sign", "comma,value", "bang!"],
-  ];
-  it.each([
-    ...cases.map((args) => ["argv with ^caret.cmd", args] as const),
-    ...["argv.cmd", "argv with spaces.cmd"].map((file) => [file, ordinary] as const),
-  ])(
-    "preserves argv through %s: %j",
-    (file, args) =>
+  const args = [
+    ["", "alpha", "", "two words", "two\twords", "\t", 'say "hello"'],
+    ["left^right", "C:\\two words\\", 'left^"right', 'left\\"right', 'left\\\\"right'],
+    [
+      "(round)",
+      "[square]",
+      "{curly}",
+      "semi;colon",
+      "eq=sign",
+      "comma,value",
+      "bang!",
+      "omega",
+      "",
+    ],
+  ].flat();
+  it.each(["argv.cmd", "argv with spaces.cmd", "argv with ^caret.cmd"])(
+    "preserves literal, empty and quoted argv through %s",
+    (file) =>
       withTempDir("openclaw-batch-argv-", async (cwd) => {
         const command = await writeArgvFixture(cwd, file);
         const result = await runCommandWithTimeout([command, ...args], { cwd, timeoutMs: 5_000 });
@@ -111,10 +128,10 @@ describe.runIf(process.platform === "win32")("Windows batch argv preservation", 
     "preserves literal arguments through a real PTY running %s",
     (file) =>
       withTempDir("openclaw-batch-argv-pty-", async (cwd) => {
-        const args =
+        const ptyArgs =
           file === "node.exe"
             ? ["alpha", "", "two words", "two\twords", "A&B", "100%", "left|right", "<in", ">out"]
-            : cases.flat();
+            : args;
         const script = path.join(cwd, "argv.cjs");
         const output = path.join(cwd, "received.json");
         const source =
@@ -125,7 +142,7 @@ describe.runIf(process.platform === "win32")("Windows batch argv preservation", 
         );
         const pty = await spawnTerminalPty({
           file: command,
-          args: file === "node.exe" ? [script, ...args] : args,
+          args: file === "node.exe" ? [script, ...ptyArgs] : ptyArgs,
           cwd,
           env: Object.fromEntries(entries),
           cols: 120,
@@ -137,7 +154,7 @@ describe.runIf(process.platform === "win32")("Windows batch argv preservation", 
         });
         try {
           await vi.waitFor(() => expect(exitCode).toBe(0), { timeout: 5_000 });
-          expect(JSON.parse(await readFile(output, "utf8"))).toEqual(args);
+          expect(JSON.parse(await readFile(output, "utf8"))).toEqual(ptyArgs);
         } finally {
           if (exitCode === undefined) {
             pty.kill();

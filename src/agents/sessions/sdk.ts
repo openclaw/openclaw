@@ -1,17 +1,15 @@
-/** Assembles an agent session from the run owner's selected model and prepared resources. */
+import { markModelPayloadObserver } from "@openclaw/ai/internal/model-request-body";
 import { clampThinkingLevel } from "@openclaw/ai/internal/runtime";
+import { setInternalToolRepeatPolicy } from "../../../packages/agent-core/src/internal-hooks.js";
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
+import type { SessionMetadataCommit } from "../../config/sessions/transcript-write-context-store.js";
 import {
   SessionTranscriptWriterClaimReboundError,
   withSessionMetadataPublication,
   withSessionTranscriptWriteAssertion,
-  type SessionMetadataCommit,
 } from "../../config/sessions/transcript-write-context.js";
-import { bindStreamLlmRuntime } from "../../llm/model-runtime-binding.js";
-import type { Message, Model } from "../../llm/types.js";
+import type { Model } from "../../llm/types.js";
 import { sanitizeCompactionReplayMessages } from "../compaction-replay.js";
-import { applyLocalNoAuthHeaders } from "../model-auth-markers.js";
-import { resolveProviderRequestPolicy } from "../provider-attribution.js";
 import {
   Agent,
   type AgentMessage,
@@ -19,45 +17,36 @@ import {
   type AgentTool,
   type ThinkingLevel,
 } from "../runtime/index.js";
-import {
-  setInternalBeforeToolBatch,
-  type InternalBeforeToolBatchHook,
-} from "../runtime/internal-hooks.js";
 import type { AgentSessionConfig } from "./agent-session-types.js";
 import { AgentSession } from "./agent-session.js";
 import type { ExtensionRunner } from "./extensions/index.js";
-import { convertToLlm } from "./messages.js";
-import { getModelRegistryRuntime } from "./model-registry-runtime.js";
+import { convertToLlmWithBlockImages } from "./messages.js";
 import { sessionManagerReadInitialContext } from "./session-manager-current-turn.js";
 import { SessionMetadataCommittedError } from "./session-manager-metadata-error.js";
 import { sessionManagerAppendInitialMetadata } from "./session-manager-metadata.js";
-import type { SettingsManager } from "./settings-manager.js";
-import { isInstallTelemetryEnabled } from "./telemetry.js";
+import { sessionManagerReadTranscriptBranch } from "./session-manager-view-types.js";
+import { createSessionStreamFn } from "./session-stream.js";
 
 export interface CreateAgentSessionOptions extends Omit<
   AgentSessionConfig,
   "agent" | "cwd" | "extensionRunnerRef" | "allowedToolNames"
 > {
-  beforeToolBatch?: InternalBeforeToolBatchHook;
-  /** Execution directory; defaults to the prepared session's directory. */
+  initialHistoryGuard?: boolean;
+  toolRepeatPolicy?: Parameters<typeof setInternalToolRepeatPolicy>[1];
   cwd?: string;
 
-  /** Model already selected by the run owner. */
   model: Model;
-  /** Admitted thinking level, clamped to the selected model capabilities. */
   thinkingLevel: ThinkingLevel;
   thinkingExplicit?: boolean;
 
-  /** Runtime-owned allowlist; extensions cannot expand it. */
   tools: string[];
-  /** Hydrate an authorized tool deferred out of the current provider-visible tool set. */
   resolveDeferredTool?: AgentOptions["resolveDeferredTool"];
 }
 
 function createSessionPrepareNextTurnWithContext(
   getAgent: () => Agent,
 ): NonNullable<AgentOptions["prepareNextTurnWithContext"]> {
-  let activeRunMessages: AgentMessage[] | undefined;
+  let activeRunMessages: WeakRef<AgentMessage[]> | undefined;
   let effectiveModel: Model | undefined;
   let effectiveThinkingLevel: ThinkingLevel | undefined;
   let lastSessionModel: Model | undefined;
@@ -69,9 +58,9 @@ function createSessionPrepareNextTurnWithContext(
 
   return async (turn, signal) => {
     const agent = getAgent();
-    const firstTurnInRun = activeRunMessages !== turn.newMessages;
+    const firstTurnInRun = activeRunMessages?.deref() !== turn.newMessages;
     if (firstTurnInRun) {
-      activeRunMessages = turn.newMessages;
+      activeRunMessages = new WeakRef(turn.newMessages);
       effectiveModel = agent.state.model;
       effectiveThinkingLevel = agent.state.thinkingLevel;
     }
@@ -85,7 +74,6 @@ function createSessionPrepareNextTurnWithContext(
     const sessionPromptChanged = firstTurnInRun || sessionPrompt !== lastSessionPrompt;
     const sessionToolsChanged = firstTurnInRun || !sameTools(sessionTools, lastSessionTools);
 
-    // Loop-only hook updates persist for the run; fresh session state wins only after it changes.
     effectiveModel =
       previousSnapshot?.model ?? (sessionModelChanged ? agent.state.model : effectiveModel);
     effectiveThinkingLevel =
@@ -114,83 +102,6 @@ function createSessionPrepareNextTurnWithContext(
   };
 }
 
-function getAttributionHeaders(
-  model: Model,
-  settingsManager: SettingsManager,
-): Record<string, string> | undefined {
-  // SDK-backed session streams do not all consult the attribution policy, so forward its
-  // documented header set as caller headers. Hidden (spec-only) attribution stays with the
-  // transports that verify it. Like the transport-side policy, this ignores install telemetry.
-  const { attributionHeaders, allowsHiddenAttribution } = resolveProviderRequestPolicy({
-    provider: model.provider,
-    api: model.api,
-    baseUrl: model.baseUrl,
-  });
-  if (attributionHeaders && !allowsHiddenAttribution) {
-    return attributionHeaders;
-  }
-
-  if (!isInstallTelemetryEnabled(settingsManager)) {
-    return undefined;
-  }
-
-  const baseUrl = model.baseUrl ?? "";
-
-  if (
-    model.provider === "cloudflare-workers-ai" ||
-    model.provider === "cloudflare-ai-gateway" ||
-    baseUrl.includes("api.cloudflare.com") ||
-    baseUrl.includes("gateway.ai.cloudflare.com")
-  ) {
-    return {
-      "User-Agent": "openclaw",
-    };
-  }
-
-  return undefined;
-}
-
-// Fork replay retains this transport after disposal; never capture the session's options or scope.
-function createSessionStreamFn(
-  modelRegistry: CreateAgentSessionOptions["modelRegistry"],
-  settingsManager: SettingsManager,
-  thinkingExplicit: boolean | undefined,
-): NonNullable<AgentOptions["streamFn"]> {
-  const modelRegistryRuntime = getModelRegistryRuntime(modelRegistry);
-  const streamFn: NonNullable<AgentOptions["streamFn"]> = async (
-    modelResult,
-    context,
-    optionsLocal,
-  ) => {
-    const auth = await modelRegistry.getApiKeyAndHeaders(modelResult);
-    if (!auth.ok) {
-      throw new Error(auth.error);
-    }
-    // Isolated session streams bypass the process-default stream facade.
-    await import("../ai-transport-runtime-host.js");
-    optionsLocal?.signal?.throwIfAborted();
-    const providerRetrySettings = settingsManager.getProviderRetrySettings();
-    const attributionHeaders = getAttributionHeaders(modelResult, settingsManager);
-    const providerOptions = {
-      ...optionsLocal,
-      openclawThinkingExplicit: thinkingExplicit,
-      apiKey: auth.apiKey,
-      timeoutMs: optionsLocal?.timeoutMs ?? providerRetrySettings.timeoutMs,
-      maxRetryDelayMs: optionsLocal?.maxRetryDelayMs ?? providerRetrySettings.maxRetryDelayMs,
-      headers: applyLocalNoAuthHeaders(
-        modelResult.api,
-        auth.apiKey,
-        attributionHeaders || auth.headers || optionsLocal?.headers
-          ? { ...attributionHeaders, ...auth.headers, ...optionsLocal?.headers }
-          : undefined,
-      ),
-    };
-    return modelRegistryRuntime.llmRuntime.streamSimple(modelResult, context, providerOptions);
-  };
-  bindStreamLlmRuntime(streamFn, modelRegistryRuntime.llmRuntime);
-  return streamFn;
-}
-
 export async function createAgentSession(
   options: CreateAgentSessionOptions,
 ): Promise<{ session: AgentSession }> {
@@ -209,47 +120,17 @@ export async function createAgentSession(
     }
   };
 
-  const existingSession = await sessionManager[sessionManagerReadInitialContext]();
+  const existingSession = await sessionManager[sessionManagerReadInitialContext]({
+    historyGuard: options.initialHistoryGuard,
+  });
   assertInitialSessionCurrent();
   const hasExistingSession = existingSession.messages.length > 0;
-  const hasThinkingEntry = sessionManager
-    .getBranch()
-    .some((entry) => entry.type === "thinking_level_change");
+  const hasThinkingEntry = sessionManager[sessionManagerReadTranscriptBranch]().some(
+    (entry) => entry.type === "thinking_level_change",
+  );
 
   const model = options.model;
   const thinkingLevel = clampThinkingLevel(model, options.thinkingLevel) as ThinkingLevel;
-
-  const convertToLlmWithBlockImages = (messages: AgentMessage[]): Message[] => {
-    const converted = convertToLlm(messages);
-    // Check setting dynamically so mid-session changes take effect
-    if (!settingsManager.getBlockImages()) {
-      return converted;
-    }
-    return converted.map((msg) => {
-      if (msg.role !== "user" && msg.role !== "toolResult") {
-        return msg;
-      }
-      const content = msg.content;
-      if (!Array.isArray(content) || !content.some((c) => c.type === "image")) {
-        return msg;
-      }
-      const filteredContent = content
-        .map((c) =>
-          c.type === "image" ? { type: "text" as const, text: "Image reading is disabled." } : c,
-        )
-        .filter((c, i, arr) => {
-          const previous = arr.at(i - 1);
-          return !(
-            c.type === "text" &&
-            c.text === "Image reading is disabled." &&
-            i > 0 &&
-            previous?.type === "text" &&
-            previous.text === "Image reading is disabled."
-          );
-        });
-      return Object.assign({}, msg, { content: filteredContent });
-    });
-  };
 
   const extensionRunnerRef: { current?: ExtensionRunner } = {};
   const runWithSessionWriteSettlement = async <T>(run: () => Promise<T> | T): Promise<T> =>
@@ -264,17 +145,22 @@ export async function createAgentSession(
       thinkingLevel,
       tools: [],
     },
-    convertToLlm: convertToLlmWithBlockImages,
+    convertToLlm: (messages) =>
+      convertToLlmWithBlockImages(messages, settingsManager.getBlockImages()),
     streamFn: createSessionStreamFn(modelRegistry, settingsManager, options.thinkingExplicit),
-    onPayload: async (payload) => {
-      const runner = extensionRunnerRef.current;
-      if (!runner?.hasHandlers("before_provider_request")) {
-        return payload;
-      }
-      return await runWithSessionWriteSettlement(
-        async () => await runner.emitBeforeProviderRequest(payload),
-      );
-    },
+    onPayload: markModelPayloadObserver(
+      async (payload: unknown) => {
+        const runner = extensionRunnerRef.current;
+        if (!runner?.hasHandlers("before_provider_request")) {
+          return payload;
+        }
+        return await runWithSessionWriteSettlement(
+          async () => await runner.emitBeforeProviderRequest(payload),
+        );
+      },
+      undefined,
+      () => !extensionRunnerRef.current?.hasHandlers("before_provider_request"),
+    ),
     onResponse: async (response) => {
       const runner = extensionRunnerRef.current;
       if (!runner?.hasHandlers("after_provider_response")) {
@@ -305,12 +191,12 @@ export async function createAgentSession(
     thinkingBudgets: settingsManager.getThinkingBudgets(),
     maxRetryDelayMs: settingsManager.getProviderRetrySettings().maxRetryDelayMs,
   });
-  setInternalBeforeToolBatch(agent, options.beforeToolBatch);
+  if (options.toolRepeatPolicy) {
+    setInternalToolRepeatPolicy(agent, options.toolRepeatPolicy);
+  }
 
   let metadataCommit: SessionMetadataCommit | undefined;
   const initializeMetadata = () => {
-    // Prepared history needs no write permit when its initial metadata already exists.
-    // Otherwise restoration waits behind unrelated writes, including reclamation.
     if (hasExistingSession && hasThinkingEntry) {
       return Promise.resolve();
     }
@@ -339,10 +225,11 @@ export async function createAgentSession(
           initializeMetadata,
         )
       : initializeMetadata());
-    // Cleanup can yield after the last append, before this factory exposes its session.
     assertInitialSessionCurrent();
     if (hasExistingSession) {
-      agent.state.messages = sanitizeCompactionReplayMessages(existingSession.messages);
+      agent.state.messages = sanitizeCompactionReplayMessages(existingSession.messages, {
+        preserveSignedThinking: options.preserveSignedThinkingBeforeCompaction,
+      });
     }
   } catch (cause) {
     if (cause instanceof SessionMetadataCommittedError || !metadataCommit) {

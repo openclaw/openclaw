@@ -5,12 +5,11 @@ import type {
   TranscriptUtterance as ProjectedTranscriptUtterance,
 } from "../../packages/gateway-protocol/src/schema/transcripts.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
-import type { TranscriptSourceLocator } from "./provider-types.js";
 import { sanitizeTranscriptSourceLocator } from "./source-locator.js";
 import { normalizeExportText } from "./store-artifacts.js";
 import type { TranscriptReadEntry, TranscriptReadNotes } from "./store-types.js";
+import type { TranscriptSourceLocator } from "./types.js";
 
-/** Only public locator fields cross the Gateway; provider-private keys stay in the archive. */
 export function projectTranscriptSource(
   source: TranscriptSourceLocator,
 ): TranscriptSessionSummary["source"] {
@@ -81,12 +80,10 @@ export function projectTranscriptNotes(
     source: summary?.source,
     model: summary?.model,
     utteranceCount: summary?.utteranceCount ?? 0,
-    // Stored Markdown is the canonical CLI rendering; reading never exports files.
     markdown: projectTranscriptMarkdown(stored.markdown),
   };
 }
 
-/** Downloads and reader pages share an allowlist; raw provider metadata stays local. */
 export function projectTranscriptUtterance(
   utterance: ProjectedTranscriptUtterance,
 ): ProjectedTranscriptUtterance {

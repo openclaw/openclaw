@@ -50,7 +50,6 @@ Show what ran, failed, or was canceled, and how to recover after an interruption
 Contribution rules:
 
 - One PR = one issue/topic. Do not bundle multiple unrelated fixes/features.
-- PRs over ~5,000 changed lines are reviewed only in exceptional circumstances.
 - Do not open large batches of tiny PRs at once; each PR has review cost.
 - For very small related fixes, grouping into one focused PR is encouraged.
 
@@ -78,10 +77,26 @@ Security policy and reporting:
 We prioritize secure defaults, but also expose clear knobs for trusted high-power workflows.
 
 Privacy follows the same default rule.
-OpenClaw sends no usage analytics, tracking identifiers, or telemetry attribution to the project unless the operator turned that on themselves.
+OpenClaw sends no tracking identifiers to the project. Usage analytics and telemetry attribution require operator opt-in, except for the bounded update checks, update-outcome reports, and ClawHub source labels described below.
 This rule governs what leaves your install. It is not a rule about shared Gateways: when you join a team Gateway, the people you share it with see the work you do there, and features like Git co-author credit exist to attribute that work to you.
-The setup wizard offers optional anonymous feature statistics, with no selected by default; the daily update check reports version and platform and can be disabled.
+The setup wizard offers optional anonymous feature statistics, with no selected by default. Update checks and bounded terminal update-outcome reports are on by default under the existing update-request controls: `update.checkOnStart: false` or `OPENCLAW_NO_AUTO_UPDATE=1` disables both. Feature-statistics opt-out and `DO_NOT_TRACK` do not disable these update requests. Outcomes contain release versions and fixed platform, installation, timing-bucket, verification, and failure categories, never identifiers, raw logs, or diagnostic prose. An outcome payload is sent only after the configured receiver advertises support for isolated outcome storage.
+Requests to ClawHub carry a source label by default: a plugin install, and a plugin search from the Control UI, names the OpenClaw surface it started from, such as `openclaw-cli` or `openclaw-control-ui`. The label is a fixed value with no user, device, session, or conversation identifier, and `CLAWHUB_DISABLE_TELEMETRY=1` removes it.
 See [Usage telemetry and update checks](https://docs.openclaw.ai/gateway/telemetry).
+
+## Third-party hosting and model provider docs
+
+OpenClaw docs explain how to run OpenClaw, not where to buy hosting or model access.
+Keep shared instructions vendor-neutral. Providers should publish their own deployment guides.
+
+We decline new vendor-specific guides, provider listings, and one-click deployment templates or links by default.
+We make exceptions only for:
+
+- Self-managed deployments on established infrastructure providers the OpenClaw Foundation (OCF) has explicitly selected for documentation.
+- Instructions needed to use an integration OpenClaw implements and maintains. Compatibility with a supported API alone does not qualify.
+- Guides OCF has explicitly approved for providers with an established relationship with the project. Each guide needs a named owner who will retest the setup as the service changes.
+
+Existing listings are neither endorsements nor precedents for adding others.
+Corrections to existing guides, listings, templates, and links are welcome. Adding another service to an existing page still counts as a new listing.
 
 ## Plugins & Memory
 
@@ -154,6 +169,7 @@ It is widely known, fast to iterate in, and easy to read, modify, and extend.
 - New core skills when they can live on [ClawHub](https://clawhub.ai/)
 - Full-doc translation sets for all docs (deferred; we plan AI-generated translations later)
 - Vendor-specific service integrations in core; use plugins or companion projects
+- New third-party hosting and model provider guides, listings, or one-click deployment templates or links outside the [documentation exceptions](#third-party-hosting-and-model-provider-docs)
 - Cloud-based sandbox providers as OpenClaw plugins; implement provider support in [Crabbox](https://github.com/openclaw/crabbox) instead
 - Wrapper channels around already supported channels without a clear capability or security gap
 - MCP work that duplicates existing MCP, ACPX, plugin, or ClawHub paths without a clear product or security gap

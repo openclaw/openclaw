@@ -5,12 +5,10 @@ import { readCodexPluginConfig, resolveCodexAppServerRuntimeOptions } from "./co
 import { buildCodexAppServerUsageSnapshot } from "./rate-limits.js";
 import { readCodexAppServerUsage } from "./request.js";
 
-/** Handles the synthetic usage credential for a Codex-backed OpenAI route. */
 export async function fetchCodexAppServerUsageSnapshot(
   ctx: ProviderFetchUsageSnapshotContext,
   options: {
     pluginConfig?: unknown;
-    readUsage?: typeof readCodexAppServerUsage;
   } = {},
 ): Promise<ProviderUsageSnapshot | null> {
   if (ctx.token !== CODEX_APP_SERVER_AUTH_MARKER) {
@@ -19,7 +17,7 @@ export async function fetchCodexAppServerUsageSnapshot(
   const appServer = resolveCodexAppServerRuntimeOptions({
     pluginConfig: readCodexPluginConfig(options.pluginConfig),
   });
-  const usage = await (options.readUsage ?? readCodexAppServerUsage)({
+  const usage = await readCodexAppServerUsage({
     timeoutMs: ctx.timeoutMs,
     signal: ctx.signal,
     agentDir: ctx.agentDir,
@@ -27,7 +25,8 @@ export async function fetchCodexAppServerUsageSnapshot(
     config: ctx.config,
     startOptions: appServer.start,
   });
-  const snapshot = buildCodexAppServerUsageSnapshot(usage.rateLimits);
+  const built = buildCodexAppServerUsageSnapshot(usage.rateLimits);
+  const snapshot = usage.updatedAt ? { ...built, updatedAt: usage.updatedAt } : built;
   const accountEmail = ctx.email ?? usage.accountEmail;
   return accountEmail && !snapshot.error ? { ...snapshot, accountEmail } : snapshot;
 }

@@ -1,4 +1,3 @@
-// Reads HTTP request and response bodies with timeout and byte limits.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { clearTimeout as clearNodeTimeout, setTimeout as setNodeTimeout } from "node:timers";
 import {
@@ -24,15 +23,21 @@ export {
 export const DEFAULT_WEBHOOK_MAX_BODY_BYTES = 1024 * 1024;
 const DEFAULT_WEBHOOK_BODY_TIMEOUT_MS = 30_000;
 
+export async function prepareBlobRequestBody(body: Blob, headersInit?: HeadersInit) {
+  const headers = new Headers(headersInit);
+  if (!headers.has("content-length")) {
+    headers.set("content-length", String(body.size));
+  }
+  if (!headers.has("content-type") && body.type) {
+    headers.set("content-type", body.type);
+  }
+  return { headers, bytes: await body.bytes() };
+}
+
 export type RequestBodyLimitErrorCode =
   | "PAYLOAD_TOO_LARGE"
   | "REQUEST_BODY_TIMEOUT"
   | "CONNECTION_CLOSED";
-
-type RequestBodyLimitErrorInit = {
-  code: RequestBodyLimitErrorCode;
-  message?: string;
-};
 
 const REQUEST_BODY_LIMIT_ERRORS = {
   PAYLOAD_TOO_LARGE: { message: "PayloadTooLarge", status: 413, text: "Payload too large" },
@@ -52,8 +57,8 @@ export class RequestBodyLimitError extends Error {
   readonly code: RequestBodyLimitErrorCode;
   readonly statusCode: number;
 
-  constructor(init: RequestBodyLimitErrorInit) {
-    super(init.message ?? REQUEST_BODY_LIMIT_ERRORS[init.code].message);
+  constructor(init: { code: RequestBodyLimitErrorCode }) {
+    super(REQUEST_BODY_LIMIT_ERRORS[init.code].message);
     this.name = "RequestBodyLimitError";
     this.code = init.code;
     this.statusCode = REQUEST_BODY_LIMIT_ERRORS[init.code].status;
@@ -88,7 +93,6 @@ export type ReadRequestBodyOptions = {
   maxBytes: number;
   timeoutMs?: number;
   encoding?: BufferEncoding;
-  /** Pause instead of destroying on size/timeout failures so a caller can flush a response first. */
   destroyOnLimit?: boolean;
 };
 
@@ -105,8 +109,6 @@ function stopRequestBodyAfterLimit(req: IncomingMessage, destroyOnLimit: boolean
     return;
   }
   if (destroyOnLimit) {
-    // Limit violations are expected user input; destroying with an Error causes
-    // an async 'error' event which can crash the process if no listener remains.
     req.destroy();
     return;
   }
@@ -259,24 +261,20 @@ export async function readJsonBodyWithLimit(
   }
 }
 
-type RequestBodyLimitGuard = {
-  dispose: () => void;
-  isTripped: () => boolean;
-  code: () => RequestBodyLimitErrorCode | null;
-};
-
-type RequestBodyLimitGuardOptions = {
-  maxBytes: number;
-  timeoutMs?: number;
-  responseFormat?: "json" | "text";
-  responseText?: Partial<Record<RequestBodyLimitErrorCode, string>>;
-};
-
 export function installRequestBodyLimitGuard(
   req: IncomingMessage,
   res: ServerResponse,
-  options: RequestBodyLimitGuardOptions,
-): RequestBodyLimitGuard {
+  options: {
+    maxBytes: number;
+    timeoutMs?: number;
+    responseFormat?: "json" | "text";
+    responseText?: Partial<Record<RequestBodyLimitErrorCode, string>>;
+  },
+): {
+  dispose: () => void;
+  isTripped: () => boolean;
+  code: () => RequestBodyLimitErrorCode | null;
+} {
   const { maxBytes, timeoutMs } = resolveRequestBodyLimitValues(options);
   const responseFormat = options.responseFormat ?? "json";
   const customText = options.responseText ?? {};

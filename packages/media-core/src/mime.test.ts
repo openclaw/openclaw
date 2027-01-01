@@ -4,18 +4,16 @@ import { mediaKindFromMime } from "./constants.js";
 import {
   detectMime,
   extensionForMime,
-  FILE_TYPE_SNIFF_MAX_BYTES,
   getFileExtension,
   imageMimeFromFormat,
   isAudioFileName,
   isGifMedia,
+  isNativeAudioFileHint,
   kindFromMime,
   mimeTypeFromFilePath,
   normalizeMimeType,
-  sliceMimeSniffBuffer,
 } from "./mime.js";
 
-// file-type classifies this generic ISO-BMFF brand as video/mp4 without track metadata.
 const ISOM_BRAND_BUFFER = Buffer.from(
   "0000001c6674797069736f6d0000000069736f6d0000000000000000",
   "hex",
@@ -80,6 +78,7 @@ describe("mime detection", () => {
 
   it.each([
     { hints: { filePath: "file.xlsx" }, expected: XLSX_MIME },
+    { hints: { filePath: "document.hwpx" }, expected: "application/hwp+zip" },
     { hints: { filePath: "fake.png" }, expected: "application/zip" },
     { hints: { headerMime: "image/png" }, expected: "application/zip" },
     { hints: { headerMime: "application/epub+zip" }, expected: "application/epub+zip" },
@@ -99,7 +98,7 @@ describe("mime detection", () => {
   );
 
   it.each([
-    ["a2ui.bundle.js", "text/javascript"],
+    ["widget.bundle.js", "text/javascript"],
     ["config.yml", "application/yaml"],
     ["config.yaml", "application/yaml"],
     ["report.html", "text/html"],
@@ -185,11 +184,52 @@ describe("mime detection", () => {
     expect(await detectMime({ buffer })).toBe("audio/x-caf");
   });
 
-  it("caps dependency sniffing to a bounded prefix", () => {
-    const small = Buffer.alloc(32);
-    const large = Buffer.alloc(FILE_TYPE_SNIFF_MAX_BYTES + 16);
-    expect(sliceMimeSniffBuffer(small)).toBe(small);
-    expect(sliceMimeSniffBuffer(large)).toHaveLength(FILE_TYPE_SNIFF_MAX_BYTES);
+  it.each([
+    ["The free plan includes 10 projects.\n", "notes.txt", "text/plain"],
+    ["\ufeffThe free plan includes 10 projects.\n", "notes.txt", "text/plain"],
+    ["How wide should the café menu be?\n", "layout.md", "text/markdown"],
+    ["BMI,weight,height\n21.4,65,1.74\n", "data.csv", "text/csv"],
+    ["GIFs to send\n", "todo.txt", "text/plain"],
+    ["BMI: 21.4\n", "config.yaml", "application/yaml"],
+  ])("keeps readable text %j ahead of a weak media match", async (text, filePath, mime) => {
+    const utf8 = Buffer.from(text);
+    expect(await detectMime({ buffer: utf8, filePath })).toBe(mime);
+    expect(await detectMime({ buffer: utf8, headerMime: mime })).toBe(mime);
+  });
+
+  it("uses the text hint even when a media declaration comes first", async () => {
+    const buffer = Buffer.from("The free plan includes 10 projects.\n");
+    const additionalMimeHints = ["video/quicktime", "text/plain"];
+    expect(await detectMime({ buffer, additionalMimeHints })).toBe("text/plain");
+  });
+
+  it.each([
+    ["GIF87a", Buffer.from("GIF87a"), "image/gif"],
+    ["GIF89a", Buffer.from("GIF89a"), "image/gif"],
+    ["BMP", Buffer.from("424d3a0000000000000036000000", "hex"), "image/bmp"],
+    ["QuickTime free atom", Buffer.from("0000000866726565", "hex"), "video/quicktime"],
+    [
+      "QuickTime atom with a printable size",
+      Buffer.from("202020206d6461740000000165888400", "hex"),
+      "video/quicktime",
+    ],
+    ["PDF", Buffer.from("%PDF-1.7\n"), "application/pdf"],
+  ])("keeps %s bytes ahead of text metadata", async (_label, buffer, expected) => {
+    expect(await detectMime({ buffer, filePath: "spoof.txt", headerMime: "text/plain" })).toBe(
+      expected,
+    );
+  });
+
+  it("does not inspect ZIP metadata beyond the 1 MiB sniffing limit", async () => {
+    const zip = new JSZip();
+    zip.file("padding.bin", Buffer.alloc(1024 * 1024));
+    zip.file(
+      "[Content_Types].xml",
+      `<Types><Override PartName="/word/document.xml" ContentType="${DOCX_MIME}.main+xml"/></Types>`,
+    );
+    zip.file("word/document.xml", "<xml/>");
+    const buffer = await zip.generateAsync({ type: "nodebuffer", compression: "STORE" });
+    expect(await detectMime({ buffer })).toBe("application/zip");
   });
 });
 
@@ -232,6 +272,19 @@ describe("mimeTypeFromFilePath", () => {
   });
 });
 
+describe("isNativeAudioFileHint", () => {
+  it.each([
+    [" AUDIO/WAVE; codecs=pcm ", "clip.bin", true],
+    ["audio/mp3", undefined, true],
+    ["application/octet-stream", "clip.WAV", true],
+    ["", "clip.MP3", true],
+    ["audio/ogg", "clip.ogg", false],
+    ["text/plain", "clip.wav.txt", false],
+  ] as const)("estimates recording space for %s and %s", (mime, fileName, expected) => {
+    expect(isNativeAudioFileHint(mime, fileName)).toBe(expected);
+  });
+});
+
 describe("extensionForMime", () => {
   it.each([
     ["image/jpeg", ".jpg"],
@@ -248,6 +301,7 @@ describe("extensionForMime", () => {
     ["audio/mp4", ".m4a"],
     [" VIDEO/VND.AVI; codec=DIVX ", ".avi"],
     ["application/xml", ".xml"],
+    ["application/hwp+zip", ".hwpx"],
     ["video/unknown", undefined],
     [undefined, undefined],
   ])("maps %s to extension", (mime, expected) => {
@@ -288,7 +342,6 @@ describe("normalizeMimeType", () => {
 });
 
 describe("prototype-named mime keys", () => {
-  // Untrusted headers must not resolve inherited Object.prototype members.
   it.each(["__proto__", "constructor"])("normalizeMimeType(%s) stays a plain string", (input) => {
     expect(normalizeMimeType(input)).toBe(input);
   });

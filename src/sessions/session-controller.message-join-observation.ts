@@ -1,0 +1,13 @@
+import type { SessionEntry } from "../config/sessions/types.js";
+import { captureReplyExecutionSelection } from "./session-controller.execution-selection.js";
+
+export function captureReplyMessageJoinObservation(params: {
+  run: Parameters<typeof captureReplyExecutionSelection>[0]["run"];
+  sessionEntry: Partial<SessionEntry> | undefined;
+}) {
+  return {
+    executionSelection: captureReplyExecutionSelection(params),
+  };
+}
+
+export type ReplyMessageJoinObservation = ReturnType<typeof captureReplyMessageJoinObservation>;

@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { resolveThinkingProfile } from "../auto-reply/thinking.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -9,10 +9,13 @@ import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.
 import * as providerPolicy from "../plugins/provider-policy-surface.js";
 import { prepareModelCatalogThinkingPolicies } from "../plugins/provider-thinking.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
-import { isSmallModel } from "../shared/model-param-b.js";
 import { makeModel } from "./embedded-agent-runner/model.test-harness.js";
 import {
-  type ModelCatalogRoutePolicy,
+  prepareModelRunCapabilities,
+  resolvePreparedModelThinkingCompat,
+} from "./model-catalog-lookup.js";
+import { overlayCatalogMetadata } from "./model-catalog-metadata.js";
+import {
   projectModelCatalogEntryForRoute,
   createConfiguredModelCatalogOverridesResolver,
 } from "./model-catalog-route.js";
@@ -23,6 +26,7 @@ import {
   buildConfiguredModelCatalog,
   createModelVisibilityPolicyWithFallbacks,
 } from "./model-selection-shared.js";
+import { openAIModelCatalogRoutePolicy } from "./openai-model-routes.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -31,10 +35,14 @@ type OverlayCase = [string, Partial<ModelDefinitionConfig>, boolean, ("api" | "b
 const capturedRoute = { api: "openai-responses", baseUrl: "https://captured.example/v1" } as const;
 const configuredEndpoint = "https://configured.example/v1";
 const thinkingOwner = "fixture-thinking-owner";
-const routePolicy: ModelCatalogRoutePolicy = {
-  resolveIdentity: ({ provider, id }) => ({ id, key: `${provider}/${id}` }),
-  matchesRoute: modelTransportRoutesMatch,
-};
+beforeEach(() => {
+  vi.spyOn(openAIModelCatalogRoutePolicy, "resolveIdentity").mockImplementation(
+    ({ provider, id }) => ({ id, key: `${provider}/${id}` }),
+  );
+  vi.spyOn(openAIModelCatalogRoutePolicy, "matchesRoute").mockImplementation(
+    modelTransportRoutesMatch,
+  );
+});
 
 function modelConfig<T>(
   models: T[],
@@ -61,13 +69,11 @@ function project(
         authRequirement: "api-key",
         requestTransportOverrides: "none",
       },
-      policy: routePolicy,
     },
-    overrides: createConfiguredModelCatalogOverridesResolver({ cfg, policy: routePolicy })(entry),
+    overrides: createConfiguredModelCatalogOverridesResolver({ cfg })(entry),
   });
 }
 
-// Materialize optional fields so absence and explicit undefined keep their original equality semantics.
 function expectFields<T>(entry: T, expected: Partial<T>) {
   const actual = { ...expected };
   for (const key in expected) {
@@ -75,6 +81,48 @@ function expectFields<T>(entry: T, expected: Partial<T>) {
   }
   expect(actual).toEqual(expected);
 }
+
+it("prepares embedded thinking only from the configured transport", () => {
+  const provider = "route-fixture";
+  const id = "selected";
+  const observed = { thinkingFormat: "openai" as const, supportedReasoningEfforts: ["high"] };
+  const entry = { provider, id, name: id, ...capturedRoute, compat: observed };
+  const limited = { supportedReasoningEfforts: ["low"] };
+  const refreshed = { supportedReasoningEfforts: ["medium"] };
+  const normalized = { ...capturedRoute, baseUrl: `${capturedRoute.baseUrl}/` };
+  const changed = { ...capturedRoute, baseUrl: configuredEndpoint };
+  for (const [route, compat, expected] of [
+    [changed, undefined, undefined],
+    [changed, limited, limited],
+    [{ ...capturedRoute, api: "openai-completions" }, undefined, undefined],
+    [normalized, undefined, { ...observed, ...refreshed }],
+    [normalized, limited, { ...observed, ...limited }],
+  ] as const) {
+    const cfg = modelConfig([{ ...makeModel(id), reasoning: true, compat }], route);
+    const configured = buildConfiguredModelCatalog({ cfg, manifestPlugins: [] });
+    const { catalog } = createModelVisibilityPolicyWithFallbacks({
+      cfg,
+      defaultProvider: provider,
+      fallbackModels: [],
+      manifestPlugins: [],
+      catalog: [{ ...entry, catalogReasoningEfforts: true }],
+    });
+    expect(catalog[0]).toMatchObject(capturedRoute);
+    expect(configured[0]).toMatchObject(route);
+    const { modelThinkingCapability } = prepareModelRunCapabilities({
+      entry: catalog[0],
+      configuredEntry: configured[0],
+      agentRuntime: "openclaw",
+    });
+    expect(
+      resolvePreparedModelThinkingCompat({
+        capability: modelThinkingCapability,
+        model: { provider, id, ...route, compat: refreshed },
+        agentRuntime: "openclaw",
+      }),
+    ).toEqual(expected);
+  }
+});
 
 it.each([undefined, 4_000_000_000])(
   "keeps discovered parameter counts with their configured physical route (override %s)",
@@ -100,10 +148,41 @@ it.each([undefined, 4_000_000_000])(
       const matchesConfiguredRoute = baseUrl === capturedRoute.baseUrl;
       expect(projected.parameterCount).toBe(matchesConfiguredRoute ? 4_000_000_000 : undefined);
       expect(runtimeEntry.parameterCount).toBe(projected.parameterCount);
-      expect(isSmallModel(runtimeEntry)).toBe(matchesConfiguredRoute);
     }
   },
 );
+
+it("keeps a catalog family only where the configured route serves the declared model", () => {
+  const captured = {
+    ...capturedRoute,
+    provider: "route-fixture",
+    id: "compact-chat",
+    name: "Compact Chat",
+    family: "meta",
+  };
+  const familyFor = (route: Partial<ModelDefinitionConfig>) =>
+    buildConfiguredModelCatalog({
+      cfg: modelConfig([{ ...makeModel("compact-chat"), ...route }]),
+      catalog: [captured],
+      manifestPlugins: [],
+    })[0]?.family;
+  expect(familyFor({})).toBe("meta");
+  expect(familyFor({ baseUrl: `${capturedRoute.baseUrl}/` })).toBe("meta");
+  expect(familyFor({ baseUrl: configuredEndpoint })).toBeUndefined();
+  expect(familyFor({ api: "openai-completions" })).toBeUndefined();
+
+  const overlayFamily = (override: Partial<ModelCatalogEntry> = {}) =>
+    overlayCatalogMetadata(captured, { ...captured, family: undefined, ...override }).family;
+  expect(overlayFamily()).toBe("meta");
+  expect(overlayFamily({ baseUrl: configuredEndpoint })).toBeUndefined();
+  expect(overlayFamily({ baseUrl: configuredEndpoint, family: "zai" })).toBe("zai");
+
+  const cfg = modelConfig([makeModel("compact-chat")]);
+  const { entry, runtimeEntry } = project(cfg, captured, [captured], {
+    baseUrl: "https://different.example/v1",
+  });
+  expect([entry.family, runtimeEntry.family]).toEqual(["meta", "meta"]);
+});
 
 it.each<OverlayCase>([
   [
@@ -116,7 +195,7 @@ it.each<OverlayCase>([
     {
       baseUrl: `${capturedRoute.baseUrl}/`,
       params: { configured: true },
-      thinkingLevelMap: { off: null, max: "max" },
+      thinkingLevelMap: { max: "max" },
     },
     false,
   ],
@@ -242,8 +321,9 @@ it.each<OverlayCase>([
         input: override.input ?? (hasDonor ? ["text", "image"] : undefined),
         contextWindow: override.contextWindow ?? (hasDonor ? 128_000 : undefined),
         contextTokens: override.contextTokens ?? (hasDonor ? 96_000 : undefined),
-        thinkingLevelMap:
-          override.thinkingLevelMap ?? (hasDonor ? { off: null, high: "high" } : undefined),
+        thinkingLevelMap: hasDonor
+          ? { off: null, high: "high", ...override.thinkingLevelMap }
+          : override.thinkingLevelMap,
         thinkingPolicyProvider: hasDonor ? thinkingOwner : undefined,
       });
       expect(

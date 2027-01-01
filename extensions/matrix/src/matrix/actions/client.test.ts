@@ -1,4 +1,3 @@
-// Matrix tests cover client plugin behavior.
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createMockMatrixClient,
@@ -102,7 +101,6 @@ describe("action client helpers", () => {
       cfg: TEST_CFG,
       timeoutMs: undefined,
       accountId: undefined,
-      startClient: false,
       role: "transient",
     });
   });

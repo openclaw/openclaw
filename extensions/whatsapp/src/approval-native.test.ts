@@ -1,4 +1,5 @@
 import { createNativeApprovalTestFixture } from "openclaw/plugin-sdk/channel-test-helpers";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { describe, expect, it } from "vitest";
 import { whatsappApprovalCapability } from "./approval-native.js";
 
@@ -7,10 +8,7 @@ const fixture = createNativeApprovalTestFixture({
   capability: whatsappApprovalCapability,
   buildConfig: (options = {}) => {
     const { channel, approvals } = options;
-    return {
-      channels: { whatsapp: { enabled: true, ...channel } },
-      approvals,
-    };
+    return { channels: { whatsapp: { enabled: true, ...channel } }, approvals };
   },
 });
 const { buildConfig, buildExecRequest, buildPluginRequest, checks } = fixture;
@@ -160,30 +158,72 @@ describe("whatsapp approval capability", () => {
 
   it("allows group-origin emoji approvals only after exec forwarding and approvers are configured", async () => {
     const request = buildExecRequest("120363401234567890@g.us");
-    const withoutApprovers = buildConfig({ approvals: { exec: { enabled: true } } });
-    const withApprovers = buildConfig({
-      channel: { allowFrom: ["+15551230000"] },
-      approvals: { exec: { enabled: true } },
-    });
-
-    expect(
-      await whatsappApprovalCapability.nativeAsync?.resolveOriginTarget?.({
-        cfg: withoutApprovers,
+    const resolveOrigin = (allowFrom?: string[]) =>
+      whatsappApprovalCapability.nativeAsync?.resolveOriginTarget?.({
+        cfg: buildConfig({
+          channel: allowFrom ? { allowFrom } : undefined,
+          approvals: { exec: { enabled: true } },
+        }),
         accountId: "default",
         approvalKind: "exec",
         request,
-      }),
-    ).toBeNull();
-    expect(
-      await whatsappApprovalCapability.nativeAsync?.resolveOriginTarget?.({
-        cfg: withApprovers,
-        accountId: "default",
-        approvalKind: "exec",
-        request,
-      }),
-    ).toEqual({
+      });
+    expect(await resolveOrigin()).toBeNull();
+    expect(await resolveOrigin(["+15551230000"])).toEqual({
       to: "120363401234567890@g.us",
       accountId: "default",
+    });
+  });
+
+  describe("named-account group isolation thread", () => {
+    const group = "120363401234567890@g.us";
+    const isolationThread = "whatsapp-account-work";
+    const cfg: OpenClawConfig = {
+      channels: {
+        whatsapp: {
+          enabled: true,
+          accounts: {
+            work: { enabled: true, allowFrom: ["+15551230000"] },
+            other: { enabled: true, allowFrom: ["+15551230000"] },
+          },
+        },
+      },
+      approvals: { plugin: { enabled: true } },
+    };
+    const request = buildPluginRequest(group, {
+      turnSourceAccountId: "work",
+      turnSourceThreadId: isolationThread,
+      sessionKey: `agent:main:whatsapp:group:${group}:thread:${isolationThread}`,
+    });
+    const suppress = (
+      target: Partial<{ to: string; accountId: string; threadId: string; source: string }>,
+    ) =>
+      whatsappApprovalCapability.delivery?.shouldSuppressForwardingFallbackAsync?.({
+        cfg,
+        approvalKind: "plugin",
+        target: {
+          channel: "whatsapp",
+          to: group,
+          accountId: "work",
+          threadId: isolationThread,
+          source: "session",
+          ...target,
+        } as never,
+        request,
+      });
+
+    it("suppresses forwarding to the same group thread that native delivery already covers", async () => {
+      expect(await suppress({})).toBe(true);
+    });
+
+    it.each([
+      [
+        "another account's group session",
+        { accountId: "other", threadId: "whatsapp-account-other" },
+      ],
+      ["a different group", { to: "120363409999999999@g.us" }],
+    ])("keeps forwarding fallback for %s", async (_name, target) => {
+      expect(await suppress(target)).toBe(false);
     });
   });
 });

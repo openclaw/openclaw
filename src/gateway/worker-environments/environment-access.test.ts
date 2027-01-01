@@ -1,14 +1,14 @@
 import { createServer } from "node:http";
-import { setImmediate as nextTurn } from "node:timers/promises";
-import { queryObjects } from "node:v8";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "../../../packages/gateway-client/src/websocket.js";
+import { listenLoopback } from "../../../test/helpers/gateway-integration-fixtures.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
+import { expectCollected } from "../../test-utils/retention.js";
 import * as observeBridge from "../desktop/observe-bridge.js";
 import { STALE_WORKER_BUILD_REASON } from "./admission.js";
 import { registerRecordedInferenceAccessTests } from "./environment-access.inference.suite.js";
@@ -19,9 +19,37 @@ import { createWorkerNodePortalCarrier } from "./portal-node-carrier.js";
 import * as support from "./service.test-support.js";
 import { createWorkerEnvironmentStore } from "./store.js";
 import { createWorkerTunnelManager, type WorkerTunnelManager } from "./tunnel.js";
-import { measureLaunchTurn, readLaunchToolNames } from "./worker-turn-launcher.test-support.js";
 
 type WorkerEnvironmentServiceError = support.WorkerEnvironmentServiceError;
+
+async function rejectProcessObservation(): Promise<never> {
+  throw new Error("Process observation is not configured in this fixture");
+}
+
+function createConnectedTunnelManager(stop: WorkerTunnelManager["stop"]) {
+  return {
+    status: () => "connected" as const,
+    start: vi.fn(),
+    stop,
+    stopAll: vi.fn(async () => {}),
+  } as unknown as WorkerTunnelManager;
+}
+
+function createWorkspaceTunnel(request: Parameters<WorkerTunnelManager["start"]>[0]) {
+  return {
+    environmentId: request.environmentId,
+    ownerEpoch: request.ownerEpoch,
+    runWorkspaceCommand: vi.fn(),
+    syncWorkspace: vi.fn(),
+    stop: async () => {},
+  };
+}
+
+function recordProviderDestroy(order: string[]) {
+  return async () => {
+    order.push("provider-destroy");
+  };
+}
 
 describe("worker environment service", () => {
   support.setupWorkerEnvironmentServiceSuite();
@@ -38,9 +66,12 @@ describe("worker environment service", () => {
         return workerService.reconcileDesktopPolicy();
       }
     }
-    await new RetiredPublisher().publish();
-    await nextTurn();
-    expect(queryObjects(RetiredPublisher)).toBe(0);
+    const publisherRef = await (async () => {
+      const publisher = new RetiredPublisher();
+      await publisher.publish();
+      return new WeakRef(publisher);
+    })();
+    await expectCollected(publisherRef);
     expect(workerService.list()).toEqual([]);
   });
 
@@ -59,9 +90,7 @@ describe("worker environment service", () => {
     } as unknown as WorkerTunnelManager;
     const nodeTunnelManager = {
       status: () => "stopped" as const,
-      observeProcesses: vi.fn(async () => {
-        throw new Error("Process observation is not configured in this fixture");
-      }),
+      observeProcesses: vi.fn(rejectProcessObservation),
       start: vi.fn(),
       stop: vi.fn(async () => {}),
       stopAll: vi.fn(async () => await nodeShutdown.promise),
@@ -200,13 +229,7 @@ describe("worker environment service", () => {
       status: () => tunnelStatus,
       start: vi.fn(async (request) => {
         tunnelStatus = "connected";
-        return {
-          environmentId: request.environmentId,
-          ownerEpoch: request.ownerEpoch,
-          runWorkspaceCommand: vi.fn(),
-          syncWorkspace: vi.fn(),
-          stop: async () => {},
-        };
+        return createWorkspaceTunnel(request);
       }),
       stop: vi.fn(async () => {
         tunnelStatus = "stopped";
@@ -215,9 +238,7 @@ describe("worker environment service", () => {
       stopAll: vi.fn(async () => {}),
     } as unknown as WorkerTunnelManager;
     const provider = support.createProvider({
-      destroy: async () => {
-        order.push("provider-destroy");
-      },
+      destroy: recordProviderDestroy(order),
     });
     const workerService = support.createService(provider, { tunnelManager });
 
@@ -300,7 +321,6 @@ describe("worker environment service", () => {
       });
       support.testState.config.cloudWorkers!.desktop = initiallyEnabled;
       const workerService = support.createService(support.createProvider(), { tunnelManager });
-      // Config publication can admit a request before its policy reconciliation runs.
       support.testState.config.cloudWorkers!.desktop = true;
       const observed = await workerService.observeDesktop({
         environmentId: record.environmentId,
@@ -318,14 +338,8 @@ describe("worker environment service", () => {
       server.on("upgrade", (request, socket, head) => {
         observeBridge.handleDesktopObserveUpgrade(request, socket, head, { registry });
       });
-      await new Promise<void>((resolve) => {
-        server.listen(0, "127.0.0.1", resolve);
-      });
-      const address = server.address();
-      if (!address || typeof address === "string") {
-        throw new Error("Expected desktop observer server address");
-      }
-      const observer = new WebSocket(`ws://127.0.0.1:${address.port}${observed.wsPath}`);
+      const origin = await listenLoopback(server, "ws");
+      const observer = new WebSocket(`${origin}${observed.wsPath}`);
       try {
         await new Promise<void>((resolve, reject) => {
           observer.once("open", () => reject(new Error("Retired desktop ticket was accepted")));
@@ -372,9 +386,7 @@ describe("worker environment service", () => {
       } as unknown as WorkerTunnelManager;
       const nodeTunnelManager = {
         status: () => "connecting" as const,
-        observeProcesses: vi.fn(async () => {
-          throw new Error("Process observation is not configured in this fixture");
-        }),
+        observeProcesses: vi.fn(rejectProcessObservation),
         start,
         stop: vi.fn(async () => {}),
         stopAll: vi.fn(async () => {}),
@@ -423,7 +435,6 @@ describe("worker environment service", () => {
           })
         : environment;
       const sshStopCallsBeforeStart = sshStop.mock.calls.length;
-      // Keep the monotonic clock shared with real SQLite workers on its native epoch.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const starting = workerService.startTunnel({
         environmentId: environment.environmentId,
@@ -464,19 +475,10 @@ describe("worker environment service", () => {
     });
     const tunnelManager = {
       status: () => "stopped" as const,
-      observeProcesses: vi.fn(async () => {
-        throw new Error("Process observation is not configured in this fixture");
-      }),
-      start: vi.fn(async (request: Parameters<WorkerTunnelManager["start"]>[0]) => ({
-        environmentId: request.environmentId,
-        ownerEpoch: request.ownerEpoch,
-        measureLaunchTurn,
-        readLaunchToolNames,
-        launchTurn: vi.fn(),
-        runWorkspaceCommand: vi.fn(),
-        syncWorkspace: vi.fn(),
-        stop: async () => {},
-      })),
+      observeProcesses: vi.fn(rejectProcessObservation),
+      start: vi.fn(async (request: Parameters<WorkerTunnelManager["start"]>[0]) =>
+        createWorkspaceTunnel(request),
+      ),
       stop: vi.fn(async () => {}),
       stopAll: vi.fn(async () => {}),
     } as unknown as WorkerTunnelManager;
@@ -509,12 +511,7 @@ describe("worker environment service", () => {
     const stop = vi.fn(async (_environmentId: string, _ownerEpoch?: number) => {
       expect(support.testState.store.get("worker-isolation-change")?.sharedHost).toBe(false);
     });
-    const tunnelManager = {
-      status: () => "connected" as const,
-      start: vi.fn(),
-      stop,
-      stopAll: vi.fn(async () => {}),
-    } as unknown as WorkerTunnelManager;
+    const tunnelManager = createConnectedTunnelManager(stop);
     const provider = support.createProvider({
       inspect: async () => ({ status: "active", sharedHost: true }),
     });
@@ -624,34 +621,30 @@ describe("worker environment service", () => {
       }));
       const launchApp = vi.fn(async () => {});
       const order: string[] = [];
-      const nodeDesktopCarrier = {
-        bindRuntime: vi.fn(),
-        observe,
-        launchApp,
-        stop: vi.fn(async () => {
-          order.push("node-desktop-stop");
-        }),
-        stopAll: vi.fn(async () => {}),
-      } as unknown as WorkerNodeDesktopCarrier;
       const workerService = support.createService(
         support.createProvider({
           allowsDesktopResize,
           ...(node
             ? {
-                destroy: async () => {
-                  order.push("provider-destroy");
-                },
+                destroy: recordProviderDestroy(order),
               }
             : {}),
         }),
         node
           ? {
-              nodeDesktopCarrier: providerAvailable
-                ? nodeDesktopCarrier
-                : ({
-                    observe,
-                    stopAll: vi.fn(async () => {}),
-                  } as unknown as WorkerNodeDesktopCarrier),
+              nodeDesktopCarrier: {
+                ...(providerAvailable
+                  ? {
+                      bindRuntime: vi.fn(),
+                      launchApp,
+                      stop: vi.fn(async () => {
+                        order.push("node-desktop-stop");
+                      }),
+                    }
+                  : {}),
+                observe,
+                stopAll: vi.fn(async () => {}),
+              } as unknown as WorkerNodeDesktopCarrier,
             }
           : { tunnelManager: createStoppedTunnelManager({ acquire }) },
       );
@@ -750,7 +743,7 @@ describe("worker environment service", () => {
     ).rejects.toMatchObject({
       code: "invalid_state",
       message:
-        "worker desktop observe is disabled; enable the Desktop lab in Control UI Settings -> Labs (config: cloudWorkers.desktop)",
+        "worker desktop observe is disabled; enable the Desktop lab under Settings -> Labs in the OpenClaw app (config: cloudWorkers.desktop)",
     });
     support.testState.config.cloudWorkers!.desktop = true;
 
@@ -833,12 +826,7 @@ describe("worker environment service", () => {
   it("fences a draining tunnel before reporting an unavailable provider", async () => {
     await support.seedReady("worker-provider-missing");
     const stop = vi.fn(async (_environmentId: string, _ownerEpoch?: number) => {});
-    const tunnelManager = {
-      status: () => "connected" as const,
-      start: vi.fn(),
-      stop,
-      stopAll: vi.fn(async () => {}),
-    } as unknown as WorkerTunnelManager;
+    const tunnelManager = createConnectedTunnelManager(stop);
     const workerService = support.createService(support.createProvider(), { tunnelManager });
     support.testState.providersEnabled = false;
 
@@ -859,9 +847,7 @@ describe("worker environment service", () => {
     const order: string[] = [];
     const tunnelManager = {
       status: () => "connecting" as const,
-      observeProcesses: vi.fn(async () => {
-        throw new Error("Process observation is not configured in this fixture");
-      }),
+      observeProcesses: vi.fn(rejectProcessObservation),
       start: vi.fn(() => pendingStart),
       stop: vi.fn(async () => {
         order.push("tunnel-stop");
@@ -870,9 +856,7 @@ describe("worker environment service", () => {
       stopAll: vi.fn(async () => {}),
     } as unknown as WorkerTunnelManager;
     const provider = support.createProvider({
-      destroy: async () => {
-        order.push("provider-destroy");
-      },
+      destroy: recordProviderDestroy(order),
     });
     const workerService = support.createService(provider, { tunnelManager });
 

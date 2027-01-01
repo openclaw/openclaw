@@ -5,6 +5,7 @@ import { sha256Hex as sourceName } from "@openclaw/normalization-core/node-crypt
 import { resolveStateDir } from "../../config/state-dir.js";
 import { gitNullConfigPath } from "../../infra/git-exec.js";
 import { mergeProcessEnv } from "../../infra/process-env.js";
+import { withWorktreeMutationLease } from "./allocation.js";
 import { listGitWorktrees, requireGit, worktreePathExists } from "./git.js";
 import { readPendingWorktrees } from "./pending-slots.js";
 import { readRegistryWorktrees } from "./registry-read.js";
@@ -19,6 +20,27 @@ const INITIAL_COMMIT_ID = createHash("sha1")
 
 function sourceParent(env: NodeJS.ProcessEnv): string {
   return path.join(resolveStateDir(env), "worktree-sources", "empty");
+}
+
+function sourceGitOptions(params: {
+  env: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
+  commitGuard: () => void;
+}) {
+  const gitEnv = Object.fromEntries(
+    Object.entries(mergeProcessEnv([process.env, params.env])).filter(
+      ([key]) => !key.toUpperCase().startsWith("GIT_"),
+    ),
+  );
+  gitEnv.GIT_CONFIG_NOSYSTEM = "1";
+  gitEnv.GIT_CONFIG_GLOBAL = gitNullConfigPath();
+  gitEnv.GIT_NO_REPLACE_OBJECTS = "1";
+  return {
+    baseEnv: gitEnv,
+    env: gitEnv,
+    signal: params.signal,
+    beforeRun: params.commitGuard,
+  };
 }
 
 async function hasEmptySourceLayout(sourceRoot: string): Promise<boolean> {
@@ -45,7 +67,28 @@ async function validateSource(
   }
 }
 
-/** Called under the managed-worktree allocation lease, including source publication. */
+export async function isEmptyWorktreeSource(params: {
+  env: NodeJS.ProcessEnv;
+  ownerId: string;
+  repoRoot: string;
+  signal?: AbortSignal;
+  commitGuard: () => void;
+}): Promise<boolean> {
+  params.commitGuard();
+  const parent = sourceParent(params.env);
+  if (!(await worktreePathExists(parent))) {
+    return false;
+  }
+  const expected = path.join(await fs.realpath(parent), sourceName(params.ownerId), "workspace");
+  params.commitGuard();
+  if (path.relative(expected, params.repoRoot) !== "") {
+    return false;
+  }
+  await validateSource(expected, sourceGitOptions(params));
+  params.commitGuard();
+  return true;
+}
+
 export async function ensureEmptyWorktreeSource(params: {
   env: NodeJS.ProcessEnv;
   ownerId: string;
@@ -55,21 +98,7 @@ export async function ensureEmptyWorktreeSource(params: {
   const { env, commitGuard } = params;
   const context = captureWorktreeRunEndContext(env);
   const sourceDirectory = sourceParent(context.environment);
-  // Isolate each session's Git metadata and configuration from other tasks.
-  const gitEnv = Object.fromEntries(
-    Object.entries(mergeProcessEnv([process.env, env])).filter(
-      ([key]) => !key.toUpperCase().startsWith("GIT_"),
-    ),
-  );
-  gitEnv.GIT_CONFIG_NOSYSTEM = "1";
-  gitEnv.GIT_CONFIG_GLOBAL = gitNullConfigPath();
-  gitEnv.GIT_NO_REPLACE_OBJECTS = "1";
-  const gitOptions = {
-    baseEnv: gitEnv,
-    env: gitEnv,
-    signal: params.signal,
-    beforeRun: commitGuard,
-  };
+  const gitOptions = sourceGitOptions(params);
   params.signal?.throwIfAborted();
   commitGuard();
   await fs.mkdir(sourceDirectory, { recursive: true, mode: 0o700 });
@@ -80,7 +109,7 @@ export async function ensureEmptyWorktreeSource(params: {
       (await readPendingWorktrees(context.environment)).some(
         ({ record }) => path.relative(sourceRoot, record.repoRoot) === "",
       ) ||
-      (await readRegistryWorktrees(context.environment, {}, context)).some(
+      (await readRegistryWorktrees(context.environment, { unordered: true }, context)).some(
         (record) => path.relative(sourceRoot, record.repoRoot) === "",
       );
     context.admission.assertCurrent();
@@ -135,13 +164,24 @@ export async function ensureEmptyWorktreeSource(params: {
   return sourceRoot;
 }
 
-/** Called under the allocation lease after failed creation or final snapshot expiry. */
 export async function removeUnusedEmptyWorktreeSource(params: {
   env: NodeJS.ProcessEnv;
   record: Pick<ManagedWorktreeRecord, "repoRoot" | "ownerKind" | "ownerId"> & { id?: string };
   signal?: AbortSignal;
   commitGuard: () => void;
 }): Promise<void> {
+  if (params.record.ownerKind !== "session" || !params.record.ownerId) {
+    return;
+  }
+  return withWorktreeMutationLease(
+    { ...params, id: `empty-source:${params.record.ownerId}`, waitBudget: { remainingMs: 0 } },
+    (guard) => removeUnusedSource({ ...params, ...guard }),
+  );
+}
+
+async function removeUnusedSource(
+  params: Parameters<typeof removeUnusedEmptyWorktreeSource>[0],
+): Promise<void> {
   const { env, record, commitGuard } = params;
   const context = captureWorktreeRunEndContext(env);
   const sourceDirectory = sourceParent(context.environment);
@@ -164,7 +204,7 @@ export async function removeUnusedEmptyWorktreeSource(params: {
   ) {
     return;
   }
-  const records = await readRegistryWorktrees(context.environment, {}, context);
+  const records = await readRegistryWorktrees(context.environment, { unordered: true }, context);
   context.admission.assertCurrent();
   params.signal?.throwIfAborted();
   commitGuard();

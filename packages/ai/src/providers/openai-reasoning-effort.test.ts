@@ -1,13 +1,27 @@
-// Verifies model-specific OpenAI reasoning-effort normalization and disablement.
 import { describe, expect, it } from "vitest";
 import {
   isOpenAIGpt56Model,
   resolveOpenAIReasoningEffortForModel,
+  resolveOpenAIReasoningEffortMapping,
   resolveOpenAISupportedReasoningEfforts,
   supportsOpenAIReasoningEffort,
 } from "./openai-reasoning-effort.js";
 
 describe("OpenAI reasoning effort support", () => {
+  it.each([
+    { id: "gpt-6.3-astra", api: "openai-responses" },
+    { id: "gpt-6.2-astra", api: "openai-completions" },
+    { id: "gpt-6.2-sol", api: "openai-completions" },
+    { id: "gpt-6.2-astra", api: "openai-responses" },
+    { id: "gpt-6.2-sol", api: "openai-responses" },
+    { id: "openai/gpt-6.2-sol", api: "openai-completions" },
+    { id: "gpt-6.2-astra", api: "openclaw-openai-completions-transport" },
+  ])("preserves $id max reasoning on $api without catalog metadata", (model) => {
+    expect(resolveOpenAIReasoningEffortForModel({ model, effort: "max" })).toBe("max");
+    expect(resolveOpenAIReasoningEffortForModel({ model, effort: "minimal" })).toBe("low");
+    expect(supportsOpenAIReasoningEffort(model, "none")).toBe(false);
+  });
+
   it("uses xhigh for the completions transport max contract", () => {
     const model = {
       provider: "openai",
@@ -73,5 +87,31 @@ describe("OpenAI reasoning effort support", () => {
 
     expect(resolveOpenAISupportedReasoningEfforts(model)).toEqual([]);
     expect(resolveOpenAIReasoningEffortForModel({ model, effort: "high" })).toBeUndefined();
+  });
+
+  it.each(["toString", "constructor", "valueOf"])(
+    "ignores inherited Object.prototype key %s in reasoning effort maps",
+    (effort) => {
+      const fallbackMap = { high: "High" };
+      const model = { compat: { supportedReasoningEfforts: ["Low", "High"] } };
+      const disabled = { compat: { supportsReasoningEffort: false } };
+      expect(resolveOpenAIReasoningEffortForModel({ model, effort, fallbackMap })).toBe("Low");
+      expect(
+        resolveOpenAIReasoningEffortForModel({ model: disabled, effort, fallbackMap }),
+      ).toBeUndefined();
+      expect(resolveOpenAIReasoningEffortMapping(effort, fallbackMap)).toBeUndefined();
+    },
+  );
+
+  it("keeps own keys and null-prototype maps working", () => {
+    const model = { compat: { supportedReasoningEfforts: ["Low", "High"] } };
+    const fallbackMap = { toString: "High" };
+    const nullMap: Record<string, string> = Object.assign(Object.create(null), fallbackMap);
+    expect(resolveOpenAIReasoningEffortMapping("toString", fallbackMap)).toBe("High");
+    expect(resolveOpenAIReasoningEffortMapping("toString", nullMap)).toBe("High");
+    expect(resolveOpenAIReasoningEffortMapping("constructor", nullMap)).toBeUndefined();
+    expect(resolveOpenAIReasoningEffortForModel({ model, effort: "toString", fallbackMap })).toBe(
+      "High",
+    );
   });
 });

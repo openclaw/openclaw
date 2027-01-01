@@ -1,17 +1,12 @@
 import { existsSync } from "node:fs";
 import { constants, StatementSync } from "node:sqlite";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeEach, expect, it, vi } from "vitest";
 import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import type { AuthProfileCredential } from "../agents/auth-profiles/types.js";
-import {
-  executeSqliteQuerySync,
-  executeSqliteQueryTakeFirstSync,
-  getNodeSqliteKysely,
-} from "../infra/kysely-sync.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { closeOpenClawStateDatabaseByPath } from "./openclaw-state-db-cache.js";
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
-import type { DB } from "./openclaw-state-db.generated.js";
 import {
   openOpenClawStateDatabase,
   runOpenClawStateWriteTransaction,
@@ -26,6 +21,7 @@ import {
   readUserModelAccountSummary,
   readSelectedUserModelAccount,
   readUserModelAuthProfile,
+  readUserProfileAuthLinksAsync,
   setUserProfileAuthLink,
   updateUserModelAuthProfile,
   type UserProfileAuthLink,
@@ -34,7 +30,6 @@ import { readUserModelAccountCommand } from "./user-model-accounts.read.worker.j
 import { captureUserProfileModelAccountLinksAuthority } from "./user-profile-events.js";
 import { linkEmail, mergeProfiles, setAvatar } from "./user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "./user-profiles.js";
-import type { UserProfilesDatabase } from "./user-profiles.types.js";
 import { useUserStateFixture } from "./user-state.test-support.js";
 
 const stateOptions = useUserStateFixture("user-model-accounts-");
@@ -47,17 +42,11 @@ function hasPrivateAccountState(profileId: string): boolean {
   const { db } = openOpenClawStateDatabase(options);
   return (
     tableExists(db, "secret_store_entries") &&
-    executeSqliteQueryTakeFirstSync(
-      db,
-      getNodeSqliteKysely<Pick<DB, "secret_store_entries">>(db)
-        .selectFrom("secret_store_entries")
-        .select("name")
-        .where("scope_kind", "=", "identity")
-        .where("scope_id", "=", profileId)
-        .where((eb) =>
-          eb.or([eb("name", "=", "model-accounts"), eb("name", "like", "model-account:%")]),
-        ),
-    ) !== undefined
+    db
+      .prepare(`SELECT name FROM secret_store_entries
+      WHERE scope_kind = 'identity' AND scope_id = ?
+        AND (name = 'model-accounts' OR name LIKE 'model-account:%')`)
+      .get(profileId) !== undefined
   );
 }
 
@@ -82,18 +71,10 @@ function connect(
   ownerProfileId: string,
   credential: AuthProfileCredential,
   assertCurrent = () => {},
+  replacement?: ReturnType<typeof readSelectedUserModelAccount>,
 ) {
-  return connectUserModelAccount({ ownerProfileId, credential, assertCurrent }, options);
-}
-
-function connectToken(ownerProfileId: string, token = "synthetic-personal-token") {
   return connectUserModelAccount(
-    {
-      ownerProfileId,
-      credential: tokenCredential(token),
-      replacement: readSelectedUserModelAccount(ownerProfileId, "anthropic", options),
-      assertCurrent() {},
-    },
+    { ownerProfileId, credential, assertCurrent, replacement },
     options,
   );
 }
@@ -111,7 +92,13 @@ function owner(email = "alice@example.test") {
       setUserProfileAuthLink({ profileId: id, provider, authProfileId }, options),
     connect: (credential: AuthProfileCredential, assertCurrent?: () => void) =>
       connect(id, credential, assertCurrent),
-    token: (token?: string) => connectToken(id, token),
+    token: (token?: string) =>
+      connect(
+        id,
+        tokenCredential(token),
+        undefined,
+        readSelectedUserModelAccount(id, "anthropic", options),
+      ),
     read: (authProfileId: string) => readUserModelAuthProfile(authProfileId, options),
     update: (authProfileId: string, mutate: Parameters<typeof updateUserModelAuthProfile>[1]) =>
       updateUserModelAuthProfile(authProfileId, mutate, options),
@@ -179,8 +166,15 @@ it("reads one-statement default links and refreshes cached links after committed
     await expect(listUserProfileAuthLinksAsync(profileId, options)).resolves.toEqual(expected);
   };
   const linked = [{ provider: "anthropic", authProfileId, updatedAt: expect.any(Number) }];
+  const cold = await readUserProfileAuthLinksAsync(alice.id, options);
+  expect(cold.links).toEqual(linked);
+  expectDefined(cold.links[0], "selected account").provider = "changed";
   await expectLinks(alice.id, linked);
+  const warm = await readUserProfileAuthLinksAsync(alice.id, options);
+  expect(warm.isCurrent).toBe(cold.isCurrent);
+  expect(warm.isCurrent()).toBe(true);
   alice.clear("anthropic");
+  expect(warm.isCurrent()).toBe(false);
   await expectLinks(alice.id, []);
   alice.link("anthropic", authProfileId);
   await expectLinks(bob.id, []);
@@ -243,13 +237,9 @@ it.each(["direct", "merged", "missing target", "unflattened chain"])(
         kind === "unflattened chain"
           ? ensureProfileForEmail("owner-successor@example.test", options).id
           : "missing-profile";
-      // Simulate damaged persisted lineage; only the merge writer may flatten it.
-      executeSqliteQuerySync(
-        db,
-        getNodeSqliteKysely<UserProfilesDatabase>(db)
-          .updateTable("user_profiles")
-          .set({ merged_into: successor })
-          .where("id", "=", kind === "missing target" ? source.id : target.id),
+      db.prepare("UPDATE user_profiles SET merged_into = ? WHERE id = ?").run(
+        successor,
+        kind === "missing target" ? source.id : target.id,
       );
     }
     requireNativeSqliteDatabase(db).setAuthorizer((action, table, column) =>
@@ -305,6 +295,15 @@ it.each([
     },
     `${labelPrefix}🤖`,
     labelPrefix,
+  ),
+  labelCase(
+    {
+      ...apiKeyCredential("synthetic-personal-api-key"),
+      provider: "openrouter",
+      metadata: { authFlow: "oauth-pkce", userId: "user_synthetic" },
+    },
+    "OpenRouter user_synthetic",
+    "OpenRouter",
   ),
   ...["\ud83e", "\udd16"].map((surrogate) =>
     labelCase(tokenCredential(), `${labelPrefix}${surrogate}`, `${labelPrefix}\ufffd`),

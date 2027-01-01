@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createQaBusState } from "./bus-state.js";
+import { createQaBusWaiterStore } from "./bus-waiters.js";
 import {
   createQaStateBackedTransportAdapter,
   waitForQaTransportAccountReady,
@@ -7,28 +8,40 @@ import {
 } from "./qa-transport.js";
 
 type State = ReturnType<typeof createQaBusState>;
+let state: State;
+beforeEach(() => {
+  state = createQaBusState();
+});
+function inbound(text: string, accountId = "default", id = "alice") {
+  return state.addInboundMessage({
+    accountId,
+    conversation: { id, kind: "direct" },
+    senderId: id,
+    text,
+  });
+}
 function outbound(
-  state: State,
+  bus: State,
   text: string,
   overrides: Partial<Parameters<State["addOutboundMessage"]>[0]> = {},
 ) {
-  return state.addOutboundMessage({ accountId: "default", to: "dm:alice", text, ...overrides });
+  return bus.addOutboundMessage({ accountId: "default", to: "dm:alice", text, ...overrides });
 }
-function edit(state: State, messageId: string, text: string) {
-  return state.editMessage({ accountId: "default", messageId, text });
+function edit(bus: State, messageId: string, text: string) {
+  return bus.editMessage({ accountId: "default", messageId, text });
 }
 
 function createAdapter(
-  state: State,
+  bus: State,
   overrides: Partial<Parameters<typeof createQaStateBackedTransportAdapter>[1]> = {},
 ) {
-  return createQaStateBackedTransportAdapter(state, {
+  return createQaStateBackedTransportAdapter(bus, {
     id: "live",
     label: "Live",
     accountId: "sut",
     requiredPluginIds: [],
     supportedActions: [],
-    sendInbound: async (input) => state.addInboundMessage(input),
+    sendInbound: async (input) => bus.addInboundMessage(input),
     createGatewayConfig: () => ({}),
     waitReady: async () => undefined,
     buildAgentDelivery: ({ target }) => ({
@@ -44,7 +57,7 @@ function createAdapter(
 }
 
 function waitForSequence(
-  state: State,
+  bus: State,
   input: Partial<Parameters<typeof waitForQaTransportOutboundSequence>[0]["input"]> = {},
 ) {
   return waitForQaTransportOutboundSequence({
@@ -57,7 +70,7 @@ function waitForSequence(
       timeoutMs: 25,
       ...input,
     },
-    readEvents: () => state.getSnapshot().events,
+    readEvents: () => bus.getSnapshot().events,
   });
 }
 
@@ -87,13 +100,126 @@ describe("waitForQaTransportAccountReady", () => {
 });
 
 describe("createQaStateBackedTransportAdapter", () => {
-  it("runs transport reset before clearing shared state", async () => {
-    const state = createQaBusState();
-    state.addInboundMessage({
-      conversation: { id: "alice", kind: "direct" },
-      senderId: "alice",
-      text: "hello",
+  describe("outbound deadline", () => {
+    const match = {
+      conversation: { id: "alice", kind: "direct" as const },
+      textIncludes: "Identity",
+      sinceIndex: 1,
+      timeoutMs: 70,
+    };
+    beforeEach(() => {
+      vi.useFakeTimers();
+      outbound(state, "Identity", { accountId: "sut" });
+      return () => {
+        vi.useRealTimers();
+      };
     });
+
+    it("finds a repeat published during send before the wait starts", async () => {
+      const adapter = createAdapter(state, {
+        sendInbound: async (input) => {
+          const receipt = state.addInboundMessage(input);
+          outbound(state, "Identity", { accountId: "sut", replyToId: receipt.id });
+          return receipt;
+        },
+      });
+      const receipt = await adapter.sendInbound({
+        conversation: match.conversation,
+        senderId: "alice",
+        text: "/whoami",
+      });
+      await expect(adapter.waitForOutbound(match)).resolves.toMatchObject({
+        replyToId: receipt.id,
+      });
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("observes a fresh repeat in the last interval, ignoring earlier rows and other routes", async () => {
+      const pending = createAdapter(state).waitForOutbound(match);
+      await vi.advanceTimersByTimeAsync(10);
+      outbound(state, "Identity", { accountId: "sut", to: "dm:bob" });
+      await vi.advanceTimersByTimeAsync(59);
+      const reply = outbound(state, "Identity", { accountId: "sut", timestamp: 1 });
+      const result = expect(pending).resolves.toEqual(reply);
+      await vi.advanceTimersByTimeAsync(1);
+      await result;
+    });
+
+    it("uses publication time even when a pending long poll consumes the remaining budget", async () => {
+      const longPoll = state.waitForCursorAdvance(1, 200, () => {
+        vi.setSystemTime(Date.now() + 2);
+        return true;
+      });
+      const pending = createAdapter(state).waitForOutbound(match);
+      await vi.advanceTimersByTimeAsync(69);
+      const reply = outbound(state, "Identity", { accountId: "sut" });
+      await longPoll;
+      await expect(pending).resolves.toEqual(reply);
+    });
+
+    it("times out without a publication and stops checking the bus", async () => {
+      const read = vi.fn(state.getSnapshot);
+      const store = createQaBusWaiterStore(read);
+      const pending = createAdapter({ ...state, waitForMatch: store.waitForMatch }).waitForOutbound(
+        match,
+      );
+      const result = expect(pending).rejects.toThrow("timed out after 70ms");
+      await vi.advanceTimersByTimeAsync(70);
+      await result;
+      read.mockClear();
+      store.settle();
+      expect(read).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("cancels on bus reset", async () => {
+      const pending = createAdapter(state).waitForOutbound(match);
+      state.reset();
+      await expect(pending).rejects.toThrow("qa-bus reset");
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("rejects a backdated publication when the timeout callback is delayed", async () => {
+      const pending = createAdapter(state).waitForOutbound(match);
+      const result = expect(pending).rejects.toThrow("timed out after 70ms");
+      await vi.advanceTimersByTimeAsync(1);
+      vi.setSystemTime(Date.now() + 70);
+      outbound(state, "Identity", { accountId: "sut", timestamp: 1 });
+      await vi.advanceTimersByTimeAsync(70);
+      await result;
+    });
+
+    it("checks health while the bus stays quiet", async () => {
+      const assertTransportHealthy = vi.fn();
+      const pending = createAdapter(state, { assertTransportHealthy }).waitForOutbound({
+        ...match,
+        timeoutMs: 200,
+      });
+      const result = expect(pending).rejects.toThrow("transport stopped");
+      assertTransportHealthy.mockImplementation(() => {
+        throw new Error("transport stopped");
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      await result;
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("propagates transport failure instead of accepting a matching publication", async () => {
+      const assertTransportHealthy = vi.fn();
+      const pending = createAdapter(state, { assertTransportHealthy }).waitForOutbound(match);
+      const result = expect(pending).rejects.toThrow("transport stopped");
+      await vi.advanceTimersByTimeAsync(10);
+      assertTransportHealthy.mockImplementation(() => {
+        throw new Error("transport stopped");
+      });
+      outbound(state, "Identity", { accountId: "sut" });
+      await vi.advanceTimersByTimeAsync(60);
+      await result;
+    });
+  });
+
+  it("runs transport reset before clearing shared state", async () => {
+    inbound("hello");
     const resetTransport = vi.fn(() => {
       expect(state.getSnapshot().messages).toHaveLength(1);
     });
@@ -121,7 +247,6 @@ describe("createQaStateBackedTransportAdapter", () => {
   });
 
   it("adds redacted transport and bus-kind evidence to outbound timeouts", async () => {
-    const state = createQaBusState();
     state.addInboundMessage(
       {
         accountId: "sut",
@@ -153,7 +278,6 @@ describe("createQaStateBackedTransportAdapter", () => {
 
 describe("waitForQaTransportOutboundSequence", () => {
   it("returns preview and final edit events for one threaded message", async () => {
-    const state = createQaBusState();
     state.createThread({ conversationId: "qa-room", createdBy: "alice", title: "QA thread" });
     const preview = outbound(state, "preview", {
       senderId: "openclaw",
@@ -174,7 +298,6 @@ describe("waitForQaTransportOutboundSequence", () => {
     { description: "before the final marker", failureBeforeFinal: true },
     { description: "after the final marker", failureBeforeFinal: false },
   ])("rejects an owned-account failure reply $description", async ({ failureBeforeFinal }) => {
-    const state = createQaBusState();
     const preview = outbound(state, "owned preview");
     const addFailure = () =>
       outbound(state, "⚠️ agent failed before reply: provider rejected this request", {
@@ -193,23 +316,15 @@ describe("waitForQaTransportOutboundSequence", () => {
   });
 
   it("ignores stale, foreign-account, and inbound failure replies", async () => {
-    const state = createQaBusState();
     outbound(state, "⚠️ agent failed before reply: stale failure", { isError: true });
     const sinceCursor = state.getSnapshot().cursor;
 
-    state.addOutboundMessage({
+    outbound(state, "⚠️ agent failed before reply: foreign account failure", {
       accountId: "other",
-      to: "dm:alice",
       isError: true,
-      text: "⚠️ agent failed before reply: foreign account failure",
     });
-    const inbound = state.addInboundMessage({
-      accountId: "default",
-      conversation: { id: "alice", kind: "direct" },
-      senderId: "alice",
-      text: "⚠️ agent failed before reply: inbound failure",
-    });
-    edit(state, inbound.id, "⚠️ agent failed before reply: edited inbound failure");
+    const received = inbound("⚠️ agent failed before reply: inbound failure");
+    edit(state, received.id, "⚠️ agent failed before reply: edited inbound failure");
     const preview = outbound(state, "owned preview");
     edit(state, preview.id, "final marker");
 
@@ -220,7 +335,6 @@ describe("waitForQaTransportOutboundSequence", () => {
   });
 
   it("does not accept a matching preview that is deleted during final settling", async () => {
-    const state = createQaBusState();
     const preview = outbound(state, "preview", { senderId: "openclaw" });
     edit(state, preview.id, "final marker");
     setTimeout(() => {
@@ -233,7 +347,6 @@ describe("waitForQaTransportOutboundSequence", () => {
   });
 
   it("does not count an already-final send as a preview", async () => {
-    const state = createQaBusState();
     outbound(state, "stale preview", { senderId: "openclaw" });
     const sinceCursor = state.getSnapshot().cursor;
     const final = outbound(state, "final marker", { senderId: "openclaw" });
@@ -245,25 +358,15 @@ describe("waitForQaTransportOutboundSequence", () => {
   });
 
   it("ignores foreign-account and inbound edit events when proving a final reply", async () => {
-    const state = createQaBusState();
     const expected = outbound(state, "owned preview");
     edit(state, expected.id, "final marker");
 
-    const foreign = state.addOutboundMessage({
-      accountId: "other",
-      to: "dm:alice",
-      text: "foreign preview",
-    });
+    const foreign = outbound(state, "foreign preview", { accountId: "other" });
     state.editMessage({ accountId: "other", messageId: foreign.id, text: "final marker" });
 
-    const inbound = state.addInboundMessage({
-      accountId: "default",
-      conversation: { id: "alice", kind: "direct" },
-      senderId: "alice",
-      text: "inbound original",
-    });
-    edit(state, inbound.id, "inbound preview");
-    edit(state, inbound.id, "final marker");
+    const received = inbound("inbound original");
+    edit(state, received.id, "inbound preview");
+    edit(state, received.id, "final marker");
 
     await expect(waitForSequence(state, { timeoutMs: 50 })).resolves.toMatchObject({
       events: [{ kind: "sent" }, { kind: "edited" }],

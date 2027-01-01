@@ -2,8 +2,9 @@ import { Option, type Command } from "commander";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import type { ChannelSetupFieldMetadata } from "../channels/plugins/setup-contract.js";
 import { parseAccountSelector } from "../commands/channels/account-selector.js";
+import { parseChannelSelector } from "../commands/channels/channel-selector.js";
 import { danger } from "../globals.js";
-import { getCommandArgsWithRootOptions } from "../infra/cli-root-options.js";
+import { FLAG_TERMINATOR, getCommandArgsWithRootOptions } from "../infra/cli-root-options.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { defaultRuntime } from "../runtime.js";
 import { resolveCliArgvInvocation } from "./argv-invocation.js";
@@ -26,32 +27,6 @@ function getChannelSetupOptionSwitches(option: Option): string[] {
   return [option.short, option.long].filter((flag): flag is string => Boolean(flag));
 }
 
-function resolveChannelSetupFlagArity(flags: string): Exclude<ChannelSetupFlagArity, "conflict"> {
-  return /<[^>]+>|\[[^\]]+\]/u.test(flags) ? "value" : "boolean";
-}
-
-function buildChannelSetupFlagArityMap(
-  options: readonly ChannelSetupCliOption[],
-): Map<string, ChannelSetupFlagArity> {
-  const arityBySwitch = new Map<string, ChannelSetupFlagArity>();
-  const addSwitch = (flag: string, arity: Exclude<ChannelSetupFlagArity, "conflict">) => {
-    const existing = arityBySwitch.get(flag);
-    arityBySwitch.set(flag, existing === undefined || existing === arity ? arity : "conflict");
-  };
-  for (const option of options) {
-    const arity = resolveChannelSetupFlagArity(option.flags);
-    for (const flag of getChannelSetupOptionSwitches(new Option(option.flags))) {
-      addSwitch(flag, arity);
-    }
-    if (option.negatedFlags) {
-      for (const flag of getChannelSetupOptionSwitches(new Option(option.negatedFlags))) {
-        addSwitch(flag, "boolean");
-      }
-    }
-  }
-  return arityBySwitch;
-}
-
 async function resolveChannelsAddChannelFromArgv(argv: string[]): Promise<string | undefined> {
   const normalizedArgv = normalizeWindowsArgv(argv);
   const args = getCommandArgsWithRootOptions(normalizedArgv, {
@@ -65,7 +40,7 @@ async function resolveChannelsAddChannelFromArgv(argv: string[]): Promise<string
   let explicitChannel: string | undefined;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
-    if (!arg || arg === "--") {
+    if (!arg || arg === FLAG_TERMINATOR) {
       break;
     }
     if (arg === "--channel") {
@@ -90,7 +65,10 @@ async function resolveChannelsAddChannelFromArgv(argv: string[]): Promise<string
   let channelFlagArities: Map<string, ChannelSetupFlagArity> | undefined;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
-    if (!arg || arg === "--") {
+    if (arg === FLAG_TERMINATOR) {
+      return args[index + 1];
+    }
+    if (!arg) {
       break;
     }
     if (CHANNEL_ADD_SHARED_VALUE_OPTIONS.has(arg)) {
@@ -104,16 +82,32 @@ async function resolveChannelsAddChannelFromArgv(argv: string[]): Promise<string
       continue;
     }
     if (arg.startsWith("-")) {
-      // Shipped `channels add` accepted channel flags before a positional id by registering every
-      // channel option. Lazily inspect serialized all-channel metadata for arity only; actual
-      // option registration remains scoped to the selected channel.
       if (!channelFlagArities) {
         const { resolveChannelSetupCliOptionMetadata } =
           await import("../channels/plugins/cli-add-options.js");
         const { optionCandidates } = resolveChannelSetupCliOptionMetadata(undefined, {
           includeAll: true,
         });
-        channelFlagArities = buildChannelSetupFlagArityMap(optionCandidates);
+        const arityBySwitch = new Map<string, ChannelSetupFlagArity>();
+        const addSwitch = (flag: string, arity: Exclude<ChannelSetupFlagArity, "conflict">) => {
+          const existing = arityBySwitch.get(flag);
+          arityBySwitch.set(
+            flag,
+            existing === undefined || existing === arity ? arity : "conflict",
+          );
+        };
+        for (const option of optionCandidates) {
+          const arity = /<[^>]+>|\[[^\]]+\]/u.test(option.flags) ? "value" : "boolean";
+          for (const flag of getChannelSetupOptionSwitches(new Option(option.flags))) {
+            addSwitch(flag, arity);
+          }
+          if (option.negatedFlags) {
+            for (const flag of getChannelSetupOptionSwitches(new Option(option.negatedFlags))) {
+              addSwitch(flag, "boolean");
+            }
+          }
+        }
+        channelFlagArities = arityBySwitch;
       }
       const equalsIndex = arg.indexOf("=");
       const optionSwitch = equalsIndex === -1 ? arg : arg.slice(0, equalsIndex);
@@ -131,54 +125,8 @@ async function resolveChannelsAddChannelFromArgv(argv: string[]): Promise<string
   return undefined;
 }
 
-function resolveChannelsAddOptions(
-  channelArg: string | undefined,
-  opts: Record<string, unknown>,
-  command: Pick<Command, "getOptionValueSource">,
-  params?: {
-    preserveLegacyDefaults?: boolean;
-    /** Attribute names whose empty Commander defaults should be dropped (legacy int options). */
-    dropEmptyLegacyDefaultsForAttributeNames?: ReadonlySet<string>;
-  },
-): Record<string, unknown> {
-  const forwardedOpts = Object.fromEntries(
-    Object.entries(opts).filter(([key, value]) => {
-      const source = command.getOptionValueSource(key);
-      if (source === "cli") {
-        return true;
-      }
-      // Legacy plugins still install manifest defaults through Commander.
-      // Keep those values. Drop empty-string defaults only for int options so
-      // omitted ints are not treated as explicitly blank user input, while
-      // empty text defaults remain valid plugin metadata.
-      if (params?.preserveLegacyDefaults !== true || source !== "default" || value === undefined) {
-        return false;
-      }
-      if (value === "") {
-        return !params.dropEmptyLegacyDefaultsForAttributeNames?.has(key);
-      }
-      return true;
-    }),
-  );
-  return {
-    ...forwardedOpts,
-    channel: forwardedOpts.channel ?? channelArg,
-  };
-}
-
 const optionNamesRemove = ["channel", "account", "delete"] as const;
 const CHANNEL_ADD_SELECTION_OPTION_NAMES = new Set(["agent", "channel"]);
-
-type RegisterChannelsCliOptions = {
-  includeSetupOptions?: boolean;
-};
-
-type AddChannelSetupOptionsParams = {
-  channelId?: string;
-  includeAll?: boolean;
-};
-
-type ChannelSetupOptionRegistration = Awaited<ReturnType<typeof addChannelSetupOptions>>;
 
 const LEGACY_CHANNEL_SETUP_OPTIONS: readonly ChannelSetupCliOption[] = [
   { flags: "--token <token>", description: "Channel token or credential payload" },
@@ -236,51 +184,10 @@ function addChannelSetupOption(
   }
 }
 
-function shouldRegisterChannelSetupOptions(
-  argv: string[] = process.argv,
-  options: RegisterChannelsCliOptions = {},
-): boolean {
-  // Channel-specific setup flags are expensive to load and only needed on `channels add`.
-  if (options.includeSetupOptions) {
-    return true;
-  }
-  const { commandPath } = resolveCliArgvInvocation(normalizeWindowsArgv(argv));
-  return commandPath[0] === "channels" && commandPath[1] === "add";
-}
-
-async function addChannelSetupOptions(command: Command, params: AddChannelSetupOptionsParams = {}) {
-  const { resolveChannelSetupCliOptionMetadata } =
-    await import("../channels/plugins/cli-add-options.js");
-  const selected = params.channelId?.trim().toLowerCase();
-  const { options, selectedChannel, valueMetadataByAttributeName } =
-    resolveChannelSetupCliOptionMetadata(selected, {
-      includeAll: params.includeAll,
-    });
-  const seenFlags = new Set(command.options.flatMap(getChannelSetupOptionSwitches));
-  for (const option of options) {
-    addChannelSetupOption(command, option, seenFlags);
-  }
-  if (params.includeAll || (selected && selectedChannel?.setup === undefined)) {
-    for (const option of LEGACY_CHANNEL_SETUP_OPTIONS) {
-      addChannelSetupOption(command, option, seenFlags);
-    }
-  }
-  const legacyIntDefaultAttributeNames = new Set<string>();
-  for (const [attributeName, metadata] of valueMetadataByAttributeName) {
-    if (metadata.valueType === "int") {
-      legacyIntDefaultAttributeNames.add(attributeName);
-    }
-  }
-  return {
-    preserveLegacyDefaults: !selected || !selectedChannel?.setup,
-    dropEmptyLegacyDefaultsForAttributeNames: legacyIntDefaultAttributeNames,
-  };
-}
-
 export async function registerChannelsCli(
   program: Command,
   argv: string[] = process.argv,
-  options: RegisterChannelsCliOptions = {},
+  options: { includeSetupOptions?: boolean } = {},
 ) {
   const channelNames = formatCliChannelOptions();
   const channels = program
@@ -333,14 +240,19 @@ export async function registerChannelsCli(
     .command("capabilities")
     .description("Show provider capabilities (intents/scopes + supported features)")
     .option("--agent <id>", "Agent owner for channel discovery")
-    .option("--channel <name>", `Channel (${formatCliChannelOptions(["all"])})`)
+    .option(
+      "--channel <name>",
+      `Channel (${formatCliChannelOptions(["all"])})`,
+      parseChannelSelector,
+    )
     .option("--account <id>", "Account id (only with --channel)", parseAccountSelector)
     .option("--target <dest>", "Channel target for permission audit (Discord channel:<id>)")
     .option("--timeout <ms>", "Timeout in ms", "10000")
     .option("--json", "Output JSON", false)
     .action(async (opts, command) => {
       await runCommandWithRuntime(defaultRuntime, async () => {
-        const { channelsCapabilitiesCommand } = await import("../commands/channels.js");
+        const { channelsCapabilitiesCommand } =
+          await import("../commands/channels/capabilities.js");
         await channelsCapabilitiesCommand(
           { ...opts, agent: resolveStringOption(command, "agent") },
           defaultRuntime,
@@ -352,7 +264,7 @@ export async function registerChannelsCli(
     .command("resolve")
     .description("Resolve channel/user names to IDs")
     .argument("<entries...>", "Entries to resolve (names or ids)")
-    .option("--channel <name>", `Channel (${channelNames})`)
+    .option("--channel <name>", `Channel (${channelNames})`, parseChannelSelector)
     .option("--account <id>", "Account id (accountId)", parseAccountSelector)
     .option("--agent <id>", "Agent owner for channel resolution")
     .addOption(
@@ -363,7 +275,7 @@ export async function registerChannelsCli(
     .option("--json", "Output JSON", false)
     .action(async (entries, opts, command) => {
       await runCommandWithRuntime(defaultRuntime, async () => {
-        const { channelsResolveCommand } = await import("../commands/channels.js");
+        const { channelsResolveCommand } = await import("../commands/channels/resolve.js");
         await channelsResolveCommand(
           {
             agent: resolveStringOption(command, "agent"),
@@ -381,12 +293,16 @@ export async function registerChannelsCli(
   channels
     .command("logs")
     .description("Show recent channel logs from the gateway log file")
-    .option("--channel <name>", `Channel (${formatCliChannelOptions(["all"])}; default: all)`)
+    .option(
+      "--channel <name>",
+      `Channel (${formatCliChannelOptions(["all"])}; default: all)`,
+      parseChannelSelector,
+    )
     .option("--lines <n>", "Number of lines (default: 200)", "200")
     .option("--json", "Output JSON", false)
     .action(async (opts) => {
       await runCommandWithRuntime(defaultRuntime, async () => {
-        const { channelsLogsCommand } = await import("../commands/channels.js");
+        const { channelsLogsCommand } = await import("../commands/channels/logs.js");
         await channelsLogsCommand(opts);
       });
     });
@@ -455,42 +371,85 @@ export async function registerChannelsCli(
     .option("--account <id>", "Account id (default when omitted)")
     .option("--name <name>", "Display name for this account");
 
-  let channelSetupRegistration: ChannelSetupOptionRegistration = {
-    preserveLegacyDefaults: true,
-    dropEmptyLegacyDefaultsForAttributeNames: new Set(),
-  };
+  let preserveLegacyDefaults = true;
+  const legacyIntDefaultAttributeNames = new Set<string>();
   const selectedChannelId = await resolveChannelsAddChannelFromArgv(argv);
-  if (
-    shouldRegisterChannelSetupOptions(argv, options) &&
-    (selectedChannelId !== undefined || options.includeSetupOptions)
-  ) {
-    channelSetupRegistration = await addChannelSetupOptions(addCommand, {
-      channelId: selectedChannelId,
+  let registerSetupOptions = options.includeSetupOptions;
+  if (!registerSetupOptions) {
+    const { commandPath } = resolveCliArgvInvocation(normalizeWindowsArgv(argv));
+    registerSetupOptions = commandPath[0] === "channels" && commandPath[1] === "add";
+  }
+  if (registerSetupOptions && (selectedChannelId !== undefined || options.includeSetupOptions)) {
+    const { resolveChannelSetupCliOptionMetadata } =
+      await import("../channels/plugins/cli-add-options.js");
+    const selected = selectedChannelId?.trim().toLowerCase();
+    const {
+      options: setupOptions,
+      selectedChannel,
+      valueMetadataByAttributeName,
+    } = resolveChannelSetupCliOptionMetadata(selected, {
       includeAll: options.includeSetupOptions,
     });
+    const seenFlags = new Set(addCommand.options.flatMap(getChannelSetupOptionSwitches));
+    for (const option of setupOptions) {
+      addChannelSetupOption(addCommand, option, seenFlags);
+    }
+    if (options.includeSetupOptions || (selected && selectedChannel?.setup === undefined)) {
+      for (const option of LEGACY_CHANNEL_SETUP_OPTIONS) {
+        addChannelSetupOption(addCommand, option, seenFlags);
+      }
+    }
+    for (const [attributeName, metadata] of valueMetadataByAttributeName) {
+      if (metadata.valueType === "int") {
+        legacyIntDefaultAttributeNames.add(attributeName);
+      }
+    }
+    preserveLegacyDefaults = !selected || !selectedChannel?.setup;
   }
 
-  addCommand.action(async (channelArg: string | undefined, opts, command: Command) => {
-    await runCommandWithRuntime(defaultRuntime, async () => {
-      const { channelsAddCommand } = await import("../commands/channels.js");
-      const hasFlags = hasExplicitOptions(
-        command,
-        command.options
-          .map((option) => option.attributeName())
-          .filter((name) => !CHANNEL_ADD_SELECTION_OPTION_NAMES.has(name)),
-      );
-      await channelsAddCommand(
-        {
-          ...resolveChannelsAddOptions(channelArg, opts, command, channelSetupRegistration),
-          agent: resolveStringOption(command, "agent"),
-        },
-        defaultRuntime,
-        {
-          hasFlags,
-        },
-      );
-    });
-  });
+  addCommand.action(
+    async (
+      channelArg: string | undefined,
+      opts: { channel?: string; [key: string]: unknown },
+      command: Command,
+    ) => {
+      await runCommandWithRuntime(defaultRuntime, async () => {
+        const { channelsAddCommand } = await import("../commands/channels/add.js");
+        const hasFlags = hasExplicitOptions(
+          command,
+          command.options
+            .map((option) => option.attributeName())
+            .filter((name) => !CHANNEL_ADD_SELECTION_OPTION_NAMES.has(name)),
+        );
+        const forwardedOpts = Object.fromEntries(
+          Object.entries(opts).filter(([key, value]) => {
+            const source = command.getOptionValueSource(key);
+            if (source === "cli") {
+              return true;
+            }
+            if (!preserveLegacyDefaults || source !== "default" || value === undefined) {
+              return false;
+            }
+            if (value === "") {
+              return !legacyIntDefaultAttributeNames.has(key);
+            }
+            return true;
+          }),
+        );
+        await channelsAddCommand(
+          {
+            ...forwardedOpts,
+            channel: opts.channel ?? channelArg,
+            agent: resolveStringOption(command, "agent"),
+          },
+          defaultRuntime,
+          {
+            hasFlags,
+          },
+        );
+      });
+    },
+  );
 
   channels
     .command("remove")
@@ -501,7 +460,7 @@ export async function registerChannelsCli(
     .option("--delete", "Delete config entries (no prompt)", false)
     .action(async (opts, command) => {
       await runCommandWithRuntime(defaultRuntime, async () => {
-        const { channelsRemoveCommand } = await import("../commands/channels.js");
+        const { channelsRemoveCommand } = await import("../commands/channels/remove.js");
         const hasFlags = hasExplicitOptions(command, optionNamesRemove);
         await channelsRemoveCommand(
           { ...opts, agent: resolveStringOption(command, "agent") },

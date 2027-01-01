@@ -15,7 +15,11 @@ import {
   normalizeOptionalString,
   normalizeStringifiedOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveDefaultGoogleChatAccountId, resolveGoogleChatAccount } from "./accounts.js";
+import {
+  resolveDefaultGoogleChatAccountId,
+  resolveGoogleChatAccount,
+  validateServiceAccountJson,
+} from "./accounts.js";
 
 const t = createSetupTranslator();
 
@@ -26,7 +30,6 @@ const USE_ENV_FLAG = "__googlechatUseEnv";
 const AUTH_METHOD_FLAG = "__googlechatAuthMethod";
 
 type GoogleChatTextInput = NonNullable<ChannelSetupWizard["textInputs"]>[number];
-type GoogleChatTextInputKey = GoogleChatTextInput["inputKey"];
 
 const promptAllowFrom = createPromptParsedAllowFromForAccount({
   defaultAccountId: resolveDefaultGoogleChatAccountId,
@@ -65,7 +68,7 @@ const googlechatDmPolicy = createChannelDmPolicy({
 });
 
 function createServiceAccountTextInput(params: {
-  inputKey: GoogleChatTextInputKey;
+  inputKey: GoogleChatTextInput["inputKey"];
   message: string;
   placeholder: string;
   authMethod: "file" | "inline";
@@ -78,7 +81,12 @@ function createServiceAccountTextInput(params: {
     shouldPrompt: ({ credentialValues }) =>
       credentialValues[USE_ENV_FLAG] !== "1" &&
       credentialValues[AUTH_METHOD_FLAG] === params.authMethod,
-    validate: ({ value }) => (normalizeStringifiedOptionalString(value) ? undefined : "Required"),
+    validate: ({ value }) =>
+      !normalizeStringifiedOptionalString(value)
+        ? "Required"
+        : params.authMethod === "inline"
+          ? (validateServiceAccountJson(value) ?? undefined)
+          : undefined,
     normalizeValue: ({ value }) => normalizeStringifiedOptionalString(value) ?? "",
     applySet: async ({ cfg, accountId, value }) =>
       applySetupAccountConfigPatch({

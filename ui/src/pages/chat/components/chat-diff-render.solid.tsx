@@ -1,6 +1,8 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
+import { registerChatToolLabelsEnglish } from "../../../i18n/locales/en-chat-tool-labels.ts";
 import type { ToolCardOutcome } from "../../../lib/chat/chat-types.ts";
 import {
   projectDiffCodeFolds,
@@ -13,25 +15,32 @@ import {
   type SessionSplitDiffRow,
 } from "../../../lib/chat/session-diff-split.ts";
 import type { DiffFilePaths, DiffLine } from "../../../lib/chat/tool-call-diff.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import type { DiffHighlightToken } from "./chat-diff-highlight.runtime.ts";
 import { DiffStatChips } from "./chat-diff-stat.solid.tsx";
+
+registerEnglishCatalog(registerChatToolLabelsEnglish);
+
+registerEnglishCatalog(registerChatSessionOptionalEnglish);
+
+export const DIFF_SKIP_MARKER = "⋯";
 
 export function createDiffPresentation(props: {
   active?: boolean;
   lines: readonly DiffLine[];
   file: DiffFilePaths;
   rows?: readonly SessionSplitDiffRow[];
+  wordDiffs?: boolean;
 }) {
   const sourceLines = createMemo(() => props.lines);
-  // Gap expansion retains original line objects; preserve their manual folds,
-  // while every newly discovered region starts open. A new patch has a new owner.
   const [closed, setClosed] = createSignal<ReadonlySet<DiffLine>>((previous) => {
     const present = new Set(sourceLines());
     return new Set([...(previous ?? [])].filter((line) => present.has(line)));
   });
   const rows = createMemo(() => props.rows ?? pairSessionDiffLines(props.lines));
-  const changes = createMemo(() => diffLineChangeRanges(rows()));
+  const changes = createMemo(() =>
+    props.wordDiffs === false ? null : diffLineChangeRanges(rows()),
+  );
   const syntaxSource = createMemo(
     () => ({
       lines: sourceLines(),
@@ -56,7 +65,6 @@ export function createDiffPresentation(props: {
       <Show when={props.active === false ? null : syntaxSource()} keyed>
         {(source) => {
           onSettled(() => {
-            // Disclosure parks prepared syntax and manual folds without doing hidden work.
             if (syntax()?.source === source) {
               return undefined;
             }
@@ -91,7 +99,7 @@ export function createDiffPresentation(props: {
   const syntaxFolds = createMemo(() => prepared()?.folds ?? []);
   const rendered = createMemo(() => {
     const result = new Map(highlighted());
-    for (const [line, ranges] of changes()) {
+    for (const [line, ranges] of changes() ?? []) {
       const parts: DiffHighlightToken[] = [];
       let offset = 0;
       let rangeIndex = 0;
@@ -176,7 +184,6 @@ export function createDiffPresentation(props: {
     });
   return {
     SyntaxLifetime,
-    rows,
     visibility,
     closed,
     toggle,
@@ -209,26 +216,26 @@ export type DiffPresentation = ReturnType<typeof createDiffPresentation>;
 export function DiffFoldToggle(props: { line: DiffLine; presentation: DiffPresentation }) {
   const fold = () => props.presentation.visibility().starts.get(props.line);
   return (
-    <>
-      {fold() && (
+    <Show when={fold()}>
+      {(current) => (
         <button
           type="button"
           class="session-diff__code-toggle"
           aria-label={t(
-            props.presentation.closed().has(fold()!.key)
+            props.presentation.closed().has(current().key)
               ? "chat.sessionDiff.expandCodeRegion"
               : "chat.sessionDiff.collapseCodeRegion",
             { line: String(props.line.lineNo ?? "") },
           )}
-          aria-expanded={props.presentation.closed().has(fold()!.key) ? "false" : "true"}
-          onClick={() => props.presentation.toggle(fold()!)}
+          aria-expanded={props.presentation.closed().has(current().key) ? "false" : "true"}
+          onClick={() => props.presentation.toggle(current())}
         >
           <Icon
-            name={props.presentation.closed().has(fold()!.key) ? "chevronRight" : "chevronDown"}
+            name={props.presentation.closed().has(current().key) ? "chevronRight" : "chevronDown"}
           />
         </button>
       )}
-    </>
+    </Show>
   );
 }
 export function DiffFoldPlaceholder(props: { fold: DiffCodeFold; presentation: DiffPresentation }) {
@@ -250,7 +257,6 @@ export function DiffBlock(props: {
   outcome?: ToolCardOutcome;
   renderSkip?: (line: DiffLine) => JSX.Element;
   file?: DiffFilePaths;
-  rows?: readonly SessionSplitDiffRow[];
   presentation?: DiffPresentation;
 }) {
   const initialPresentation = untrack(() => props.presentation);
@@ -263,12 +269,9 @@ export function DiffBlock(props: {
       get file() {
         return props.file ?? { path: "" };
       },
-      get rows() {
-        return props.rows;
-      },
     });
   const renderLine = presentation.renderLine;
-  const hasLineNumbers = () => props.lines.some((line) => line.lineNo !== undefined);
+  const hasLineNumbers = createMemo(() => props.lines.some((line) => line.lineNo !== undefined));
   return (
     <>
       {!initialPresentation && <presentation.SyntaxLifetime />}
@@ -300,16 +303,13 @@ export function DiffBlock(props: {
                 </span>
                 <span class="chat-diff__text">
                   {line.kind === "skip"
-                    ? (props.renderSkip?.(line) ?? line.text) || "⋯"
+                    ? (props.renderSkip?.(line) ?? line.text) || DIFF_SKIP_MARKER
                     : renderLine(line)}
                 </span>
               </div>
-              {presentation.visibility().placeholders.get(line) && (
-                <DiffFoldPlaceholder
-                  fold={presentation.visibility().placeholders.get(line)!}
-                  presentation={presentation}
-                />
-              )}
+              <Show when={presentation.visibility().placeholders.get(line)}>
+                {(fold) => <DiffFoldPlaceholder fold={fold()} presentation={presentation} />}
+              </Show>
             </>
           )}
         </For>

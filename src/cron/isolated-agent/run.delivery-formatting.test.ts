@@ -1,39 +1,23 @@
-// Cron announce runs receive the delivery channel's formatting hints as trusted system metadata.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { learningProgress } from "../../agents/knowledge-scribe-scope.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resetPluginRuntimeStateForTest } from "../../plugins/runtime.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
-import { mockCall } from "../../test-utils/mock-call-assertions.js";
 import { makeIsolatedAgentJobFixture, makeIsolatedAgentParamsFixture } from "./job-fixtures.js";
-import {
-  clearFastTestEnv,
-  loadRunCronIsolatedAgentTurn,
-  mockRunCronFallbackPassthrough,
-  resetRunCronIsolatedAgentTurnHarness,
-  resolveCronDeliveryPlanMock,
-  resolveDeliveryTargetMock,
-  restoreFastTestEnv,
-  runEmbeddedAgentMock,
-} from "./run.test-harness.js";
+import { setupRunCronIsolatedAgentTurnSuite } from "./run.suite-helpers.js";
+import * as harness from "./run.test-harness.js";
 
-const runCronIsolatedAgentTurn = await loadRunCronIsolatedAgentTurn();
+const runCronIsolatedAgentTurn = await harness.loadRunCronIsolatedAgentTurn();
 
-const cfg = {
+const cfg: OpenClawConfig = {
   channels: {
-    telegram: {
-      accounts: {
-        rich: { richMessages: true },
-        plain: { richMessages: false },
-      },
-    },
+    telegram: { accounts: { rich: { richMessages: true }, plain: { richMessages: false } } },
   },
-} as OpenClawConfig;
+};
 
-// The Telegram plugin is not active: the first announcement after startup bootstraps it
-// into a caller-owned registry, like a cold Gateway.
 const { bootstrapOutboundChannelPluginMock } = vi.hoisted(() => ({
   bootstrapOutboundChannelPluginMock: vi.fn(),
 }));
@@ -70,68 +54,83 @@ function bootstrapTelegramWithFormattingHints() {
   );
 }
 
-type EmbeddedRunFormatting = {
-  extraSystemPrompt?: string;
-};
-
-async function runCron(delivery: Record<string, unknown>, accountId?: string) {
-  mockRunCronFallbackPassthrough();
-  resolveCronDeliveryPlanMock.mockReturnValue({
-    requested: delivery.mode === "announce",
-    ...delivery,
-  });
-  resolveDeliveryTargetMock.mockResolvedValue({
-    ok: true,
-    channel: "telegram",
-    to: "-100123",
-    accountId,
-    threadId: 7,
-    mode: "explicit",
-  });
-  await runCronIsolatedAgentTurn(
-    makeIsolatedAgentParamsFixture({
-      cfg,
-      job: makeIsolatedAgentJobFixture({
-        id: "daily-digest",
-        name: "Daily digest",
-        schedule: { kind: "every", everyMs: 60_000 },
-        payload: { kind: "agentTurn", message: "post the digest" },
-        delivery,
-      }),
-      message: "post the digest",
-      sessionKey: "cron:daily-digest",
-    }),
-  );
-  const run = mockCall(runEmbeddedAgentMock)[0] as EmbeddedRunFormatting;
-  return run.extraSystemPrompt;
-}
-
 describe("runCronIsolatedAgentTurn delivery formatting hints", () => {
-  let previousFastTestEnv: string | undefined;
-
+  setupRunCronIsolatedAgentTurnSuite();
   beforeEach(() => {
-    previousFastTestEnv = clearFastTestEnv();
-    resetRunCronIsolatedAgentTurnHarness();
     resetPluginRuntimeStateForTest();
     bootstrapTelegramWithFormattingHints();
   });
 
-  afterEach(() => {
-    restoreFastTestEnv(previousFastTestEnv);
-    resetPluginRuntimeStateForTest();
-  });
+  afterEach(resetPluginRuntimeStateForTest);
 
-  it.each([{ accountId: "rich", markup: "markdown_telegram_rich", rule: "Telegram rich ON." }])(
-    "gives an announce run the $accountId account's formatting contract",
-    async ({ accountId, markup, rule }) => {
-      const prompt = await runCron(
-        { mode: "announce", channel: "telegram", to: "-100123", accountId },
-        accountId,
+  it.each([true, false])(
+    "delivers the full learning announcement only when verified: %s",
+    async (verified) => {
+      harness.mockRunCronFallbackPassthrough();
+      const delivery = { mode: "announce", channel: "telegram", to: "-100123" };
+      harness.resolveCronDeliveryPlanMock.mockReturnValue({ requested: true, ...delivery });
+      harness.resolveDeliveryTargetMock.mockResolvedValue({
+        ...delivery,
+        ok: true,
+        mode: "explicit",
+      });
+      const message =
+        "Settings:\n- Conversations: active only, from any time.\n- Keep caught up: continue while work remains and wake on new chat activity.\n";
+      const helpers = await vi.importActual<typeof import("./helpers.js")>("./helpers.js");
+      harness.resolveCronPayloadOutcomeMock.mockImplementationOnce(
+        helpers.resolveCronPayloadOutcome,
       );
-      expect(prompt?.split("### Delivery Format")).toHaveLength(2);
-      expect(prompt).toContain('"schema": "openclaw.delivery_format.v1"');
-      expect(prompt).toContain(`"text_markup": "${markup}"`);
-      expect(prompt).toContain(rule);
+      const report = "Scribe status: on — 8 learned, 0 skipped, 0 incomplete, 12 remaining";
+      const payloads = [
+        { text: "requested details", isReasoning: true },
+        { text: report, mediaUrl: "https://example.invalid/report.png" },
+      ];
+      harness.runEmbeddedAgentMock.mockResolvedValueOnce({ payloads, meta: { durationMs: 1 } });
+      const result = await learningProgress.run(
+        verified ? { report, advanced: true, remaining: 12 } : {},
+        () =>
+          runCronIsolatedAgentTurn(
+            makeIsolatedAgentParamsFixture({
+              cfg,
+              message,
+              job: makeIsolatedAgentJobFixture({
+                delivery,
+                declarationKey: "knowledge:scribe:conversations",
+                payload: { kind: "agentTurn", message, includeReasoning: true },
+              }),
+            }),
+          ),
+      );
+      const error = "Learning could not verify progress. Check Recent runs.";
+      const status = verified ? "ok" : "error";
+      expect(harness.dispatchCronDeliveryMock.mock.calls[0]?.[0]).toMatchObject({
+        deliveryRequested: true,
+        deliveryPayloads: verified ? payloads : [{ text: error }],
+        undeliveredRunStatus: status,
+      });
+      expect(result).toMatchObject(verified ? { status, summary: report } : { status, error });
     },
   );
+  it("gives an announce run the rich account's formatting contract", async () => {
+    harness.mockRunCronFallbackPassthrough();
+    const delivery = { mode: "announce", channel: "telegram", to: "-100123", accountId: "rich" };
+    harness.resolveCronDeliveryPlanMock.mockReturnValue({ requested: true, ...delivery });
+    harness.resolveDeliveryTargetMock.mockResolvedValue({
+      ...delivery,
+      ok: true,
+      threadId: 7,
+      mode: "explicit",
+    });
+    await runCronIsolatedAgentTurn(
+      makeIsolatedAgentParamsFixture({
+        cfg,
+        job: makeIsolatedAgentJobFixture({ delivery }),
+      }),
+    );
+    const prompt = harness.runEmbeddedAgentMock.mock.calls[0]?.[0].extraSystemPrompt;
+    expect(prompt?.split("### Delivery Format")).toHaveLength(2);
+    expect(prompt).toContain('"schema": "openclaw.delivery_format.v1"');
+    expect(prompt).toContain('"text_markup": "markdown_telegram_rich"');
+    expect(prompt).toContain("Telegram rich ON.");
+  });
 });

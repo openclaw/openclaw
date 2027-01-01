@@ -19,10 +19,10 @@ import {
   normalizePluginsConfig,
   resolveEffectiveEnableState,
 } from "../../../plugins/config-state.js";
-import { formatSourceBundledPluginNotice } from "../../../plugins/dev-source-root.js";
 import {
   attachPluginInstallTransaction,
   copyPluginInstallTransactionRequest,
+  resolvePluginInstallTransactionRequest,
   retainPluginInstallTransaction,
   withPluginInstallTransactions,
 } from "../../../plugins/install-transaction.js";
@@ -30,7 +30,7 @@ import { PLUGIN_INSTALL_ERROR_CODE } from "../../../plugins/install-types.js";
 import { hashStableJson } from "../../../plugins/installed-plugin-index-hash.js";
 import { resolveInstalledPluginIndexPolicyHash } from "../../../plugins/installed-plugin-index-policy.js";
 import { writePersistedInstalledPluginIndexInstallRecordsWithLease } from "../../../plugins/installed-plugin-index-records.js";
-import { readPersistedInstalledPluginIndexSync } from "../../../plugins/installed-plugin-index-store.js";
+import { readPersistedInstalledPluginIndex } from "../../../plugins/installed-plugin-index-store.js";
 import {
   clearRetainedManagedNpmInstallMarker,
   hasRetainedManagedNpmInstallMarker,
@@ -40,8 +40,13 @@ import { resolveTrustedSourceLinkedOfficialClawHubInstall } from "../../../plugi
 import { VERSION_BOUND_RUNTIME_PLUGIN_IDS } from "../../../plugins/official-runtime-plugins.js";
 import { isPayloadMissing } from "../../../plugins/payload-verification.js";
 import {
-  withPluginLifecycleLease,
-  type PluginLifecycleLeaseContext,
+  createPluginCache,
+  withPluginCache,
+  retirePluginCache,
+} from "../../../plugins/plugin-cache.js";
+import {
+  withPluginLifecycleLeaseAsync,
+  type PluginMetadataLeaseContext,
 } from "../../../plugins/plugin-lifecycle-lease.js";
 import {
   isClawHubTrustSkippedOutcome,
@@ -62,7 +67,7 @@ import {
 import {
   forceNpmInstallRecordRepair,
   installPathsEqual,
-  recordMatchesBundledPackage,
+  planBundledInstallRecordRepair,
   resolveSafeBrokenOfficialInstallRemovalPath,
 } from "./missing-configured-plugin-install.records.js";
 import {
@@ -77,20 +82,13 @@ type PluginInstallRepairWarning = {
 
 type RepairMissingPluginInstallsResult = {
   changes: string[];
-  /** User-facing notices from successful repairs that still need operator review. */
   notices?: string[];
   warnings: string[];
-  /** Unresolved consent errors, kept typed for update finalization. */
   outcomes?: PluginUpdateOutcome[];
   repairedPluginIds?: string[];
-  /** Successful install-record or package repairs that invalidate retained metadata. */
   pluginInventoryChanged?: true;
-  /** User-facing details for repairs explicitly deferred until post-core convergence. */
   deferredRepairDetails?: string[];
-  /** Plugin ids whose install repair failed and should be preserved from cleanup passes. */
   failedPluginIds?: string[];
-  /** Complete post-repair records, including baseline mutations. Subsequent
-   * index writes must use this map instead of the caller's stale snapshot. */
   records: Record<string, PluginInstallRecord>;
 };
 
@@ -102,8 +100,6 @@ type PluginInstallRepairOptions = {
   onCapabilityConsent?: PluginCapabilityConsentHandler;
   onWarning?: (warning: PluginInstallRepairWarning) => void;
   beforePersistentEffect?: () => void | Promise<void>;
-  /** Earlier post-core sync/npm records replace the disk snapshot so their
-   * pending changes survive this repair's merged index write. */
   baselineRecords?: Record<string, PluginInstallRecord>;
 };
 
@@ -137,70 +133,149 @@ export async function repairMissingPluginInstallsForIds(
   );
 }
 
+type MissingPluginInstallPlanParams = PluginInstallRepairOptions & {
+  pluginIds: ReadonlySet<string>;
+  channelIds: ReadonlySet<string>;
+  blockedPluginIds?: ReadonlySet<string>;
+  repairVersionDrift?: boolean;
+};
+
+async function planMissingPluginInstallNoOp(
+  params: MissingPluginInstallPlanParams,
+): Promise<RepairMissingPluginInstallsResult | undefined> {
+  const cache = createPluginCache();
+  try {
+    return await withPluginCache(cache, async () => {
+      const env = params.env ?? process.env;
+      const context = await resolveConfiguredPluginInstallContext({
+        cfg: params.cfg,
+        env,
+        configuredPluginIds: params.pluginIds,
+        configuredChannelIds: params.channelIds,
+        blockedPluginIds: params.blockedPluginIds,
+      });
+      const { records, persistedRecords } = context;
+      const recordPlan = planBundledInstallRecordRepair(context);
+      let hasVersionWarning = false;
+      const { driftedPluginIds } = resolveConfiguredPluginRepairVersions({
+        cfg: params.cfg,
+        env,
+        context,
+        repairVersionDrift: params.repairVersionDrift,
+        onWarning: () => {
+          hasVersionWarning = true;
+        },
+      });
+      const deferred = context.collectDeferredRepairs(records);
+      if (
+        records === persistedRecords &&
+        !hasVersionWarning &&
+        context.stalePathInstallPluginIds.size === 0 &&
+        recordPlan.nextRecords === records &&
+        deferred.repairPluginIds.length === 0 &&
+        context.collectRecordedRepairs(records, deferred.pluginIds, driftedPluginIds).length ===
+          0 &&
+        !context
+          .collectInstallCandidates(records, deferred.pluginIds)
+          .some((candidate) =>
+            resolveConfiguredPluginCandidateRepair({ candidate, records, env, context }),
+          )
+      ) {
+        return {
+          changes: [],
+          warnings: [],
+          records,
+          ...(recordPlan.notices.length ? { notices: recordPlan.notices } : {}),
+          ...(recordPlan.sourceOutcomes.length ? { outcomes: recordPlan.sourceOutcomes } : {}),
+        };
+      }
+      return undefined;
+    });
+  } finally {
+    await retirePluginCache(cache);
+  }
+}
+
+export async function isMissingPluginInstallRepairNoOpForIds(params: {
+  cfg: OpenClawConfig;
+  env?: NodeJS.ProcessEnv;
+  pluginIds: Iterable<string>;
+  channelIds?: Iterable<string>;
+  blockedPluginIds?: Iterable<string>;
+}): Promise<boolean> {
+  return (
+    (await planMissingPluginInstallNoOp({
+      cfg: params.cfg,
+      env: params.env,
+      pluginIds: new Set(normalizeTrimmedStringList([...params.pluginIds])),
+      channelIds: new Set(normalizeTrimmedStringList([...(params.channelIds ?? [])])),
+      blockedPluginIds: new Set(normalizeTrimmedStringList([...(params.blockedPluginIds ?? [])])),
+    })) !== undefined
+  );
+}
+
 async function repairMissingPluginInstalls(
-  params: PluginInstallRepairOptions & {
-    pluginIds: ReadonlySet<string>;
-    channelIds: ReadonlySet<string>;
-    blockedPluginIds?: ReadonlySet<string>;
-    repairVersionDrift?: boolean;
-  },
+  params: MissingPluginInstallPlanParams,
 ): Promise<RepairMissingPluginInstallsResult> {
-  // Baseline, awaited review, package publication, and the index write share one generation.
-  return await withPluginLifecycleLease({ env: params.env }, (lease) =>
-    withPluginInstallTransactions(
-      params,
-      () => lease.assertOwned(),
-      async (owned, assertCurrent) => {
-        const dependencyRepairMarkers = new Map<string, string>();
-        let result: RepairMissingPluginInstallsResult | undefined;
-        let failure: unknown;
-        try {
-          result = await repairMissingPluginInstallsWithLease(
-            owned,
-            lease,
-            dependencyRepairMarkers,
-            assertCurrent,
-          );
-        } catch (error) {
-          failure = error;
-        }
-        // Markers belong to this repair only; never remove pre-existing retention.
-        const cleanupErrors: unknown[] = [];
-        for (const [pluginId, packageDir] of dependencyRepairMarkers) {
-          if (result?.repairedPluginIds?.includes(pluginId)) {
-            continue;
-          }
-          try {
-            await clearRetainedManagedNpmInstallMarker(packageDir, assertCurrent);
-          } catch (error) {
-            cleanupErrors.push(error);
-          }
-        }
-        if (!result) {
-          if (cleanupErrors.length > 0) {
-            throw new AggregateError(
-              [failure, ...cleanupErrors],
-              "Plugin dependency repair failed and its retention markers could not be cleared.",
-            );
-          }
-          throw failure;
-        }
-        result.warnings.push(
-          ...cleanupErrors.map(
-            (error) => `Failed to clear dependency repair retention marker: ${String(error)}`,
-          ),
+  if (!params.baselineRecords) {
+    const noOp = await planMissingPluginInstallNoOp(params);
+    if (noOp) {
+      return noOp;
+    }
+  }
+  return await withPluginLifecycleLeaseAsync({ env: params.env }, (lease) =>
+    withPluginInstallTransactions(params, lease, async (owned, assertCurrent, prepareEffect) => {
+      const dependencyRepairMarkers = new Map<string, string>();
+      let result: RepairMissingPluginInstallsResult | undefined;
+      let failure: unknown;
+      try {
+        result = await repairMissingPluginInstallsWithLease(
+          owned,
+          lease,
+          dependencyRepairMarkers,
+          assertCurrent,
+          prepareEffect,
         );
-        return result;
-      },
-    ),
+      } catch (error) {
+        failure = error;
+      }
+      const cleanupErrors: unknown[] = [];
+      for (const [pluginId, packageDir] of dependencyRepairMarkers) {
+        if (result?.repairedPluginIds?.includes(pluginId)) {
+          continue;
+        }
+        try {
+          await clearRetainedManagedNpmInstallMarker(packageDir, prepareEffect);
+        } catch (error) {
+          assertCurrent();
+          cleanupErrors.push(error);
+        }
+      }
+      if (!result) {
+        if (cleanupErrors.length > 0) {
+          throw new AggregateError(
+            [failure, ...cleanupErrors],
+            "Plugin dependency repair failed and its retention markers could not be cleared.",
+          );
+        }
+        throw failure;
+      }
+      result.warnings.push(
+        ...cleanupErrors.map(
+          (error) => `Failed to clear dependency repair retention marker: ${String(error)}`,
+        ),
+      );
+      return result;
+    }),
   );
 }
 
 async function repairMissingPluginInstallsWithLease(
   params: Parameters<typeof repairMissingPluginInstalls>[0],
-  lease: PluginLifecycleLeaseContext,
+  lease: PluginMetadataLeaseContext,
   dependencyRepairMarkers: Map<string, string>,
   assertCurrent: () => void,
+  prepareEffect: () => void | Promise<void>,
 ): Promise<RepairMissingPluginInstallsResult> {
   const env = params.env ?? process.env;
   const installContext = await resolveConfiguredPluginInstallContext({
@@ -213,9 +288,7 @@ async function repairMissingPluginInstallsWithLease(
   });
   const {
     knownIds,
-    bundledPluginsById,
     configuredPluginIdsWithStaleDescriptors,
-    operatorManagedPluginIds,
     stalePathInstallPluginIds,
     records,
     persistedRecords,
@@ -223,15 +296,19 @@ async function repairMissingPluginInstallsWithLease(
     installedPluginIdsWithRepairablePackageDiagnostics,
     installedPluginIdsWithStaleVersionBoundRuntimePackages,
     installedPluginMissingRequiredDependencies,
+    sourceCheckoutReplacements,
   } = installContext;
-  const changes: string[] = [];
-  const notices: string[] = [];
+  const {
+    changes,
+    notices,
+    sourceOutcomes,
+    nextRecords: plannedRecords,
+  } = planBundledInstallRecordRepair(installContext);
   const warnings: string[] = [];
   const warn = (message: string, pluginId?: string) => {
     warnings.push(message);
     params.onWarning?.({ message, ...(pluginId ? { pluginId } : {}) });
   };
-  const sourceOutcomes: PluginUpdateOutcome[] = [];
   const deferredRepairDetails: string[] = [];
   const failedPlugins = new Map<string, PluginUpdateOutcome | undefined>();
   const repairedPluginIds = new Set<string>();
@@ -243,12 +320,12 @@ async function repairMissingPluginInstallsWithLease(
       repairVersionDrift: params.repairVersionDrift,
       onWarning: warn,
     });
-  let nextRecords = records;
+  let nextRecords = plannedRecords;
   const normalizedPluginConfig = normalizePluginsConfig(params.cfg.plugins);
   const recordFailure = (pluginId: string, messages: string[], code?: string) => {
-    // A later failed attempt does not resolve an earlier consent refusal.
     let outcome = failedPlugins.get(pluginId);
     const retainedEnabledInstall =
+      !sourceCheckoutReplacements.has(pluginId) &&
       (code === PLUGIN_CAPABILITY_CONSENT_REQUIRED ||
         code === PLUGIN_INSTALL_ERROR_CODE.NPM_METADATA_FAILURE) &&
       knownIds.has(pluginId) &&
@@ -262,7 +339,6 @@ async function repairMissingPluginInstallsWithLease(
         config: normalizedPluginConfig,
         rootConfig: params.cfg,
       }).enabled;
-    // Deferred replacements leave the installed artifact for the caller's payload smoke check.
     if (retainedEnabledInstall) {
       notices.push(
         `Kept installed plugin "${pluginId}"; replacement deferred. ${messages.join(" ")}`,
@@ -277,33 +353,6 @@ async function repairMissingPluginInstallsWithLease(
     }
     failedPlugins.set(pluginId, outcome);
   };
-
-  for (const [pluginId, record] of Object.entries(records)) {
-    const bundled = bundledPluginsById.get(pluginId);
-    if (
-      operatorManagedPluginIds.has(pluginId) ||
-      !bundled ||
-      !recordMatchesBundledPackage(record, bundled)
-    ) {
-      continue;
-    }
-    if (bundled.preserveExternalInstallRecord) {
-      const message = formatSourceBundledPluginNotice(pluginId);
-      notices.push(message);
-      sourceOutcomes.push({
-        pluginId,
-        status: "unchanged",
-        code: "source-bundled-plugin",
-        message,
-      });
-      continue;
-    }
-    if (nextRecords === records) {
-      nextRecords = { ...records };
-    }
-    delete nextRecords[pluginId];
-    changes.push(`Removed stale managed install record for bundled plugin "${pluginId}".`);
-  }
 
   for (const pluginId of stalePathInstallPluginIds) {
     changes.push(
@@ -327,7 +376,6 @@ async function repairMissingPluginInstallsWithLease(
   const missingRecordedPluginIds = missingRecordedPlugins.map(([pluginId]) => pluginId);
 
   if (missingRecordedPluginIds.length > 0) {
-    // Dropping resolved fields forces an installer attempt, not a record mutation.
     const repairRecords = { ...nextRecords };
     for (const [pluginId, record] of missingRecordedPlugins) {
       const missingDependencies = installedPluginMissingRequiredDependencies.get(pluginId);
@@ -345,13 +393,12 @@ async function repairMissingPluginInstallsWithLease(
         await params.beforePersistentEffect?.();
         assertCurrent();
         if (!hasRetainedManagedNpmInstallMarker(missingDependencies.rootDir)) {
-          // Track before writing so partial marker writes are recovered by this owner.
           dependencyRepairMarkers.set(pluginId, missingDependencies.rootDir);
           await markRetainedManagedNpmInstall({
             packageDir: missingDependencies.rootDir,
             pluginId,
             reason: "doctor-missing-required-dependencies",
-            assertCurrent,
+            assertCurrent: prepareEffect,
           });
         }
       }
@@ -473,8 +520,6 @@ async function repairMissingPluginInstallsWithLease(
           env,
         })
       : null;
-    // Capture the old payload before replacement planning yields. Its pathname
-    // can be reused before the index commits; cleanup must never adopt that replacement.
     const assertRemovalPath = removalPath ? capturePathRemovalGuard(removalPath) : undefined;
     const removalParent = removalPath ? path.dirname(removalPath) : undefined;
     const assertRemovalParent =
@@ -515,8 +560,6 @@ async function repairMissingPluginInstallsWithLease(
       ) {
         const assertRetirementOwned = retainMutationAuthority(() => {
           assertCurrent();
-          // Operators may link the extensions root. Keep both that alias and
-          // its canonical directory pinned so retirement cannot adopt a replacement.
           assertRemovalParent();
           if (realpathSync(removalParent) !== removalParentReal) {
             throw new FsSafeError("path-mismatch", "plugin retirement parent changed");
@@ -528,8 +571,6 @@ async function repairMissingPluginInstallsWithLease(
           });
           assertRemovalPath();
         });
-        // The old path is outside the replacement transaction. Retire it only
-        // after the index commits, so a failed write can roll back to the old payload.
         retainPluginInstallTransaction(
           params,
           attachPluginInstallTransaction(
@@ -537,7 +578,6 @@ async function repairMissingPluginInstallsWithLease(
             {
               commit: async () => {
                 await params.beforePersistentEffect?.();
-                // Planning may yield; authority refusal must not become a cleanup warning.
                 assertRetirementOwned();
                 try {
                   await removePathWithinRoot({
@@ -575,7 +615,17 @@ async function repairMissingPluginInstallsWithLease(
       repairedPluginIds.add(candidate.pluginId);
       failedPlugins.delete(candidate.pluginId);
     }
-    if (installed.failedPluginId) {
+    const sourceCheckoutDir = sourceCheckoutReplacements.get(candidate.pluginId);
+    if (installed.failedPluginId && sourceCheckoutDir) {
+      recordFailure(
+        installed.failedPluginId,
+        [
+          ...installed.warnings,
+          `Plugin "${candidate.pluginId}" still uses the OpenClaw source-checkout copy at ${sourceCheckoutDir}. Run ${formatCliCommand(`openclaw plugins install ${candidate.npmSpec ?? candidate.clawhubSpec} --force`, env)} to replace it.`,
+        ],
+        installed.code,
+      );
+    } else if (installed.failedPluginId) {
       recordFailure(installed.failedPluginId, installed.warnings, installed.code);
     } else {
       for (const message of installed.warnings) {
@@ -584,14 +634,13 @@ async function repairMissingPluginInstallsWithLease(
     }
   }
 
-  const persistedIndexOptions = { config: params.cfg, env, filePath: lease.databasePath, lease };
-  // An explicit baseline may include earlier unpersisted sync/npm changes;
-  // commit it even when this repair made no further changes.
-  if (nextRecords !== persistedRecords || params.baselineRecords) {
+  if (
+    resolvePluginInstallTransactionRequest(params)?.cohort?.deferRecordPublication !== true &&
+    (nextRecords !== persistedRecords || params.baselineRecords)
+  ) {
+    const persistedIndexOptions = { config: params.cfg, env, filePath: lease.databasePath, lease };
     if (params.beforePersistentEffect) {
-      const persistedIndex = readPersistedInstalledPluginIndexSync(persistedIndexOptions);
-      // Republishing an unchanged baseline preserves the index contract without
-      // starting a protected update or stopping a healthy Gateway.
+      const persistedIndex = await readPersistedInstalledPluginIndex(persistedIndexOptions);
       if (
         !persistedIndex ||
         hashStableJson(nextRecords) !== hashStableJson(persistedIndex.installRecords) ||
@@ -600,7 +649,7 @@ async function repairMissingPluginInstallsWithLease(
         await params.beforePersistentEffect();
       }
     }
-    lease.assertOwned();
+    await lease.assertOwned();
     await writePersistedInstalledPluginIndexInstallRecordsWithLease(
       nextRecords,
       persistedIndexOptions,

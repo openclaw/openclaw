@@ -1,13 +1,23 @@
+import "../../test-utils/prepare-compiled-subprocesses.js";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { startCatalogRecoveryMcpServer } from "../../agents/agent-bundle-mcp-catalog-recovery.test-support.js";
+import {
+  acquireSessionMcpRuntime,
+  disposeAllSessionMcpRuntimes,
+  peekSessionMcpRuntime,
+  setSessionMcpRuntimeScheduler,
+} from "../../agents/agent-bundle-mcp-manager-api.js";
+import { releaseSessionMcpRuntime } from "../../agents/agent-bundle-mcp-manager-cleanup.js";
 import { withAgentDeletion } from "../../agents/agent-lifecycle-registry.js";
 import {
   clearTestEmbeddedRun as clearActiveEmbeddedRun,
   registerTestEmbeddedRun as setActiveEmbeddedRun,
   createEmbeddedRunHandle,
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
+import { createTestCheckpoint, createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -29,12 +39,14 @@ import {
 } from "../../sessions/session-controller.rpc-sources.js";
 import type { AgentDeletionInput } from "../../state/agent-deletion-journal-transport.js";
 import * as deletionJournals from "../../state/agent-deletion-journal.js";
+import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import { resumeAgentDeletions } from "../server-agent-deletion-recovery.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { startGatewayEventSubscriptions } from "../server-runtime-subscriptions.js";
 import { createSubscriptionTestFixture } from "../server-runtime-subscriptions.test-support.js";
+import { withAgentTerminalOpenAdmission } from "../terminal/open-admission.js";
 import { TerminalSessionManager } from "../terminal/session-manager.js";
 import {
   agentTerminalOwner,
@@ -106,8 +118,7 @@ it.each(["commits", "rolls back", "retries failed rollback persistence"] as cons
       registration.initializeTiming();
       expect(registration.markExecutionStarted()).toBe(true);
       const aborted = createDeferred();
-      const terminalSettled = createDeferred();
-      const finishExecution = createDeferred();
+      const executionGate = createEnteredGate();
       let terminalPersistence: Promise<void> | undefined;
       registration.controller.signal.addEventListener("abort", () => aborted.resolve(), {
         once: true,
@@ -124,14 +135,13 @@ it.each(["commits", "rolls back", "retries failed rollback persistence"] as cons
         registration.cleanup();
         terminalPersistence = entry.adapter.projectSessionTerminalPersistence;
         await terminalPersistence?.catch(() => {});
-        terminalSettled.resolve();
-        await finishExecution.promise;
+        await executionGate.hold();
       })();
       trackSessionControllerSourceWork(entry.input, execution);
       const deleting = deleteGatewayAgent("doomed", true, context);
       const deletionResult = Promise.allSettled([deleting]);
       try {
-        await awaitGateBeforeSettlement(terminalSettled.promise, deleting, "cancellation skipped");
+        await executionGate.waitForEntry(deleting, "cancellation skipped");
         expect(terminalPersistence).toBeInstanceOf(Promise);
         expect(getRpcSourceForGateway(runId, getGatewayContextResolver(entry.input), target)).toBe(
           entry,
@@ -154,7 +164,7 @@ it.each(["commits", "rolls back", "retries failed rollback persistence"] as cons
                 .spyOn(sessionPatches, "applySessionEntryTargetOperation")
                 .mockRejectedValueOnce(persistenceError)
             : undefined;
-        finishExecution.resolve();
+        executionGate.release();
         await execution;
         if (outcome !== "commits") {
           await expect(deleting).rejects.toBe(failedReplay ? persistenceError : cleanupError);
@@ -180,7 +190,7 @@ it.each(["commits", "rolls back", "retries failed rollback persistence"] as cons
         expect(isRpcSourceRegistered(entry)).toBe(false);
       } finally {
         aborted.resolve();
-        finishExecution.resolve();
+        executionGate.release();
         await execution;
         await deletionResult;
         registration.cleanup();
@@ -267,7 +277,7 @@ it("preserves another agent's replacement run and admissions in a shared store d
     const original = createEmbeddedRunHandle({ runId: "original" });
     const replacementAbort = vi.fn(() => clearActiveEmbeddedRun(sessionId, replacement));
     const replacement = createEmbeddedRunHandle({ runId: "replacement", abort: replacementAbort });
-    const entered = createDeferred();
+    const entered = createTestCheckpoint();
     const inventory =
       createDeferred<
         Awaited<ReturnType<typeof sessionInventory.readSessionEntrySummariesInWorker>>
@@ -283,7 +293,7 @@ it("preserves another agent's replacement run and admissions in a shared store d
     const activeInterrupted = vi.fn(() => active?.release());
     const pendingInterrupted = vi.fn();
     try {
-      await awaitGateBeforeSettlement(entered.promise, draining, "drain skipped session inventory");
+      await entered.waitBefore(draining, "drain skipped session inventory");
       clearActiveEmbeddedRun(sessionId, original);
       setActiveEmbeddedRun(sessionId, replacement, "agent:keeper:active", undefined, "keeper");
       const admission = {
@@ -362,15 +372,10 @@ it.each([false, true])(
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
         for (const [index, key] of keys.entries()) {
-          expectTerminalOpen(
-            await terminals.open(
-              baseOpenRequest({
-                agentId: "doomed",
-                owner: agentTerminalOwner(key, sessionId, "doomed"),
-                createBackend: async () => ptys[index]!,
-              }),
-            ),
-          );
+          await openTerminal(terminals, ptys[index]!, {
+            agentId: "doomed",
+            owner: agentTerminalOwner(key, sessionId, "doomed"),
+          });
         }
         const context = createDirectChatContext({
           workerEnvironmentService,
@@ -394,6 +399,197 @@ it.each([false, true])(
         vi.useRealTimers();
         admission.release();
         await controls.stop();
+      }
+    }),
+);
+
+async function openTerminal(
+  terminals: TerminalSessionManager,
+  pty: ReturnType<typeof makeFakePty>,
+  options: Parameters<typeof baseOpenRequest>[0],
+) {
+  return expectTerminalOpen(
+    await terminals.open(baseOpenRequest({ ...options, createBackend: async () => pty })),
+  );
+}
+
+it("keeps deletion draining until every connection terminal exits, without touching a survivor", () =>
+  withOpenClawTestState({ label: "agent-delete-terminals" }, async (state) => {
+    const workspace = state.path("workspace-doomed");
+    const witness = "still owned by terminal work";
+    await fs.mkdir(workspace);
+    await fs.writeFile(`${workspace}/witness.txt`, witness);
+    await configureDeletionAgents(state, workspace, { skipBootstrap: true });
+    expect(
+      await sessionInventory.readSessionEntrySummariesInWorker({
+        agentId: "doomed",
+        storePath: `${state.sessionsDir("doomed")}/sessions.json`,
+      }),
+    ).toEqual([]);
+    const { context, stop } = createDeletionCron(state);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const terminals = new TerminalSessionManager({
+      emit: () => {},
+      withOpenAdmission: withAgentTerminalOpenAdmission,
+      detachGraceMs: 60_000,
+    });
+    context.terminalSessions = terminals;
+    const ptys = [makeFakePty(), makeFakePty(), makeFakePty()];
+    const pendingPty = makeFakePty();
+    const backend = createDeferred<typeof pendingPty>();
+    const request = baseOpenRequest({ agentId: "doomed", createBackend: () => backend.promise });
+    const opening = terminals.open(request);
+    const keeper = makeFakePty();
+    const killed = createTestCheckpoint();
+    const kill = ptys[0]!.kill.bind(ptys[0]);
+    ptys[0]!.kill = () => {
+      kill();
+      killed.resolve();
+    };
+    let deleting: ReturnType<typeof deleteGatewayAgent> | undefined;
+    try {
+      for (const [index, pty] of ptys.entries()) {
+        const opened = await openTerminal(terminals, pty, {
+          agentId: "doomed",
+          owner: { kind: "conn", connId: `doomed-${index}` },
+          cwd: workspace,
+        });
+        if (index === 1) {
+          terminals.handleDisconnect("doomed-1");
+        } else if (index === 2) {
+          expect(terminals.close("doomed-2", opened.sessionId)).toBe(true);
+        }
+      }
+      const survivor = await openTerminal(terminals, keeper, {
+        agentId: "keeper",
+        owner: { kind: "conn", connId: "keeper" },
+      });
+      deleting = deleteGatewayAgent("doomed", true, context);
+      const settled = vi.fn();
+      void deleting.then(settled, settled);
+      await killed.waitBefore(deleting, "deletion skipped connection terminals");
+      backend.resolve(pendingPty);
+      await expect(opening).resolves.toMatchObject({ ok: false, code: "closed" });
+      expect(pendingPty.killed).toBe(true);
+      await expect(terminals.open(baseOpenRequest({ agentId: "doomed" }))).resolves.toMatchObject({
+        ok: false,
+        code: "closed",
+      });
+      expect(ptys[1]!.killed).toBe(true);
+      expect(keeper.killed).toBe(false);
+      for (const index of [0, 1]) {
+        ptys[index]!.emitExit(0);
+      }
+      expect(settled).not.toHaveBeenCalled();
+      expect(await fs.readFile(`${workspace}/witness.txt`, "utf8")).toBe(witness);
+      expect(terminals.write("keeper", survivor.sessionId, "still usable")).toBe(true);
+      ptys[2]!.emitExit(0);
+      expect(await deletionJournals.readAgentDeletionJournalAsync("doomed")).toMatchObject({
+        phase: "draining",
+        cleanupCompleted: false,
+      });
+      expect(settled).not.toHaveBeenCalled();
+      pendingPty.emitExit(0);
+      await expect(deleting).resolves.toMatchObject({ ok: true, failed: [] });
+      expect(await deletionJournals.readAgentDeletionJournalAsync("doomed")).toMatchObject({
+        cleanupCompleted: true,
+      });
+      await expect(fs.stat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(keeper.killed).toBe(false);
+      expect(terminals.write("keeper", survivor.sessionId, "survived deletion")).toBe(true);
+    } finally {
+      backend.resolve(pendingPty);
+      await opening;
+      pendingPty.emitExit(0);
+      for (const pty of ptys) {
+        pty.emitExit(0);
+      }
+      await Promise.allSettled([deleting]);
+      terminals.disposeAll();
+      keeper.emitExit(0);
+      vi.useRealTimers();
+      await stop();
+    }
+  }));
+
+it.each(["keyed", "unkeyed"])(
+  "joins an idle %s MCP transport without a session row, preserving a surviving agent",
+  (kind) =>
+    withOpenClawTestState({ label: "agent-delete-mcp" }, async (state) => {
+      const termination = createDeferred();
+      const doomed = await startCatalogRecoveryMcpServer("doomed", {
+        holdTermination: termination.promise,
+      });
+      const keeper = await startCatalogRecoveryMcpServer("keeper");
+      keeper.allowCalls();
+      const scheduler = createTestGatewayScheduler();
+      let draining: Promise<void> | undefined;
+      try {
+        await disposeAllSessionMcpRuntimes();
+        await setSessionMcpRuntimeScheduler(scheduler);
+        const cfg = {
+          agents: {
+            ownership: "explicit" as const,
+            entries: {
+              keeper: { workspace: state.workspaceDir },
+              doomed: { workspace: state.path("doomed") },
+            },
+          },
+        };
+        await state.writeConfig(cfg);
+        setRuntimeConfigSnapshot(cfg);
+        const runtimes = [];
+        for (const [agentId, server] of [
+          ["doomed", doomed],
+          ["keeper", keeper],
+        ] as const) {
+          const sessionKey = `agent:${agentId}:idle`;
+          if (agentId === "keeper") {
+            await sessionPatches.replaceSessionEntry(
+              { agentId, env: state.env, sessionKey },
+              { sessionId: agentId, updatedAt: 1 },
+            );
+          }
+          const lease = await acquireSessionMcpRuntime({
+            sessionId: agentId,
+            sessionKey: kind === "unkeyed" && agentId === "doomed" ? undefined : sessionKey,
+            agentId,
+            workspaceDir: state.path(agentId),
+            cfg: {
+              plugins: { enabled: false },
+              mcp: { servers: { fixture: { url: server.url, transport: "streamable-http" } } },
+            },
+            manifestRegistry: { plugins: [] },
+          });
+          await lease.runtime.getCatalog();
+          await releaseSessionMcpRuntime(lease);
+          runtimes.push(lease.runtime);
+        }
+        const settled = vi.fn();
+        draining = drainAgentDeletionRuns("doomed", cfg, createDirectChatContext(), () => {});
+        void draining.then(settled, settled);
+        await awaitGateBeforeSettlement(
+          doomed.terminationStarted,
+          draining,
+          "agent deletion skipped the idle MCP runtime",
+        );
+        expect(settled).not.toHaveBeenCalled();
+        expect(keeper.terminationCount()).toBe(0);
+        await expect(runtimes[1]!.callTool("fixture", "probe", {})).resolves.toMatchObject({
+          structuredContent: { revision: "keeper-1" },
+        });
+        termination.resolve();
+        await draining;
+        expect(doomed.terminationCount()).toBe(1);
+        expect(peekSessionMcpRuntime({ sessionId: "doomed" })).toBeUndefined();
+        expect(peekSessionMcpRuntime({ sessionId: "keeper" })).toBe(runtimes[1]);
+        expect(keeper.terminationCount()).toBe(0);
+      } finally {
+        termination.resolve();
+        await Promise.allSettled([draining]);
+        await disposeAllSessionMcpRuntimes();
+        await scheduler.stop();
+        await Promise.all([doomed.close(), keeper.close()]);
       }
     }),
 );

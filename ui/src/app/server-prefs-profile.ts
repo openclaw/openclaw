@@ -4,21 +4,18 @@ import {
   setBackgroundPreferenceIdentity,
 } from "./settings-background.ts";
 
-type ProfileAppearancePrefs = {
-  profileId: string;
-  scope: string;
-  prefs: ServerUiPrefs;
-};
 export type ProfilePreferencesReadOptions = {
   isCurrent: () => boolean;
 };
 
-// The asynchronous reader borrows this same owner, never a copied publication state.
 export type ProfilePreferencesState = {
-  appearance: ProfileAppearancePrefs | null;
+  appearance: {
+    profileId: string;
+    scope: string;
+    prefs: ServerUiPrefs;
+  } | null;
   identity: { profileId: string; scope: string } | null;
   requestId: number;
-  // Cached refreshes survive newer reads, but not write or identity invalidation.
   invalidationId: number;
 };
 export const profilePreferencesState: ProfilePreferencesState = {
@@ -28,7 +25,6 @@ export const profilePreferencesState: ProfilePreferencesState = {
   invalidationId: 0,
 };
 
-// Eager identity updates and the deferred reader share this owner and request generation.
 const state = profilePreferencesState;
 
 export function resolveProfilePreferenceScope(scope: string, profileId?: string | null): string {
@@ -59,7 +55,6 @@ export function rememberProfileAppearanceIdentity(
   return setBackgroundPreferenceIdentity(scope, profileId);
 }
 
-/** A commit retires older reads without discarding the current projection. */
 export function invalidateProfileAppearanceReads(clearSnapshot = false): void {
   state.requestId += 1;
   state.invalidationId += 1;

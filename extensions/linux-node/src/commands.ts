@@ -1,21 +1,49 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { clamp } from "openclaw/plugin-sdk/number-runtime";
 import type {
   OpenClawPluginNodeHostCommand,
   OpenClawPluginNodeHostCommandAvailabilityContext,
 } from "openclaw/plugin-sdk/plugin-entry";
-import { runCommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
-import { asFiniteNumber as readFiniteNumber } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolvePreferredOpenClawTmpDir, withTempWorkspace } from "openclaw/plugin-sdk/temp-path";
-import { clamp } from "openclaw/plugin-sdk/text-utility-runtime";
+import { runCommandWithTimeout, type SpawnResult } from "openclaw/plugin-sdk/process-runtime";
 import {
-  assertToolResult,
-  formatToolError,
-  isCapabilityEnabledForHost,
-  parseParams,
-} from "./command-utils.js";
-import type { ResolvedLinuxNodePluginConfig } from "./config.js";
+  asFiniteNumber as readFiniteNumber,
+  truncateUtf16Safe,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
+import { safeParseJsonRecord } from "openclaw/plugin-sdk/string-normalization-runtime";
+import { resolvePreferredOpenClawTmpDir, withTempWorkspace } from "openclaw/plugin-sdk/temp-path";
+import {
+  resolveLinuxNodePluginConfigFromHost,
+  type ResolvedLinuxNodePluginConfig,
+} from "./config.js";
 import { resolveExecutable } from "./executables.js";
+
+function parseParams(paramsJSON: string | null | undefined): Record<string, unknown> {
+  return safeParseJsonRecord(paramsJSON ?? "") ?? {};
+}
+
+function formatToolError(result: SpawnResult): string {
+  const detail = result.stderr.trim() || result.stdout.trim();
+  return detail
+    ? truncateUtf16Safe(detail.replaceAll(/\s+/gu, " "), 300)
+    : `exit ${result.code ?? "unknown"}`;
+}
+
+function assertToolResult(result: SpawnResult, code: string): void {
+  if (result.termination === "timeout" || result.termination === "no-output-timeout") {
+    throw new Error(`${code}: command timed out`);
+  }
+  if (result.code !== 0) {
+    throw new Error(`${code}: ${formatToolError(result)}`);
+  }
+}
+
+function isCapabilityEnabledForHost(
+  context: OpenClawPluginNodeHostCommandAvailabilityContext,
+  capability: keyof ResolvedLinuxNodePluginConfig,
+): boolean {
+  return resolveLinuxNodePluginConfigFromHost(context.config)?.[capability].enabled === true;
+}
 
 const GEOCLUE_DEMO_PATHS = [
   "/usr/libexec/geoclue-2.0/demos/where-am-i",
@@ -24,23 +52,10 @@ const GEOCLUE_DEMO_PATHS = [
 const GEOCLUE_TIMESTAMP_RESOLUTION_MS = 1000;
 
 function isLocationDisabledOutput(output: string): boolean {
-  // GeoClue reports both an explicit disable and, on headless hosts without an
-  // authorization agent, an access-denied error; both mean "not permitted here".
   return /Geolocation disabled|disallowed, no agent|AccessDenied|not authorized/iu.test(output);
 }
 
-function parseLocationOutput(
-  output: string,
-  maxAgeMs?: number,
-): {
-  lat: number;
-  lon: number;
-  accuracyMeters: number;
-  altitudeMeters?: number;
-  speedMps?: number;
-  headingDeg?: number;
-  timestamp: string;
-} | null {
+function parseLocationOutput(output: string, maxAgeMs?: number) {
   const blocks = output.split(/\nNew location:\s*\n/gu);
   for (const block of blocks.toReversed()) {
     const latitude = /Latitude:\s*([-+\d.]+)/u.exec(block)?.[1];
@@ -92,7 +107,6 @@ function parseLocationOutput(
 }
 
 const MAX_GATEWAY_PAYLOAD_BYTES = 25 * 1024 * 1024;
-// The base64 field sits inside payloadJSON and the node.invoke response frame.
 const MAX_GATEWAY_ENVELOPE_BYTES = 64 * 1024;
 const MAX_BASE64_BYTES = MAX_GATEWAY_PAYLOAD_BYTES - MAX_GATEWAY_ENVELOPE_BYTES;
 const MAX_MEDIA_RAW_BYTES = Math.floor(MAX_BASE64_BYTES / 4) * 3;
@@ -168,12 +182,9 @@ async function listLinuxVideoDevices(ffmpeg: string): Promise<VideoDevice[]> {
         outputCapture: "tail",
       },
     );
-    // FFmpeg intentionally exits after listing formats. Format rows prove the
-    // node supports video capture; the process exit code does not.
     if (!/\b(?:Raw|Compressed)\s*:/u.test(`${probe.stdout}\n${probe.stderr}`)) {
       continue;
     }
-    // The sysfs label is cosmetic; a successful capture probe already identified the device.
     const name = await fs
       .readFile(path.join("/sys/class/video4linux", entry, "name"), "utf8")
       .then((value) => value.trim())
@@ -308,8 +319,6 @@ export function createLinuxNodeCommands(
         }
         const device = await selectVideoDevice(params.deviceId, ffmpeg);
         const maxWidthRaw = readFiniteNumber(params.maxWidth);
-        // Honor small downscale requests, but floor to 2 so the proportional `-2`
-        // height in the scale filter never rounds to a non-positive dimension.
         const maxWidth =
           maxWidthRaw && maxWidthRaw > 0 ? Math.max(2, Math.floor(maxWidthRaw)) : 1600;
         const quality = clamp(readFiniteNumber(params.quality) ?? 0.9, 0.05, 1);
@@ -425,14 +434,7 @@ export function createLinuxNodeCommands(
         isCapabilityEnabledForHost(context, "location") &&
         findWhereAmI(context.env) !== null,
       handle: async (paramsJSON) => {
-        if (platform !== "linux") {
-          throw new Error("LOCATION_DISABLED: Linux node host required");
-        }
-        if (!config.location.enabled) {
-          throw new Error(
-            "LOCATION_DISABLED: enable plugins.entries.linux-node.config.location.enabled and restart the node service",
-          );
-        }
+        assertLinuxCapability("location", "LOCATION_DISABLED");
         const whereAmI = findWhereAmI();
         if (!whereAmI) {
           throw new Error("LOCATION_UNAVAILABLE: where-am-i not found");
@@ -450,8 +452,6 @@ export function createLinuxNodeCommands(
         let streamedOutput = "";
         let observedTimestamps = 0;
         const result = await runCommandWithTimeout(
-          // where-am-i `-t` is "exit after T seconds" (a process timeout), not the
-          // `-i` time-threshold (update throttle, default 0), so no fix is withheld.
           [whereAmI, "-t", String(Math.ceil(timeoutMs / 1000)), "-a", String(desiredAccuracy)],
           {
             timeoutMs: timeoutMs + 3000,

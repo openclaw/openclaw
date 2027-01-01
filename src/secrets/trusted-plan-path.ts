@@ -2,7 +2,72 @@ import fsSync, { type Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { readOwnerAndDaclBatch, type OwnerAndDaclResult } from "@openclaw/fs-safe/permissions";
-import { trustedWindowsPlanPathFailure } from "./trusted-plan-path-policy.js";
+
+const TRUSTED_INSTALLER = "s-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+const TRUSTED_OWNERS = new Set(["s-1-5-18", "s-1-5-32-544"]);
+const WRITE_RIGHTS = 0x500d0156;
+const KNOWN_RIGHTS = 0xf01f01ff;
+const SAFE_DIRECTORY_RIGHTS = 0xa01200af;
+
+function trustedWindowsPlanPathFailure(
+  facts: OwnerAndDaclResult,
+  options: { directory: boolean; allowChildCreation: boolean; allowTrustedInstaller: boolean },
+): string | undefined {
+  if (facts.status !== "supported" || !facts.complete) {
+    return "permissions could not be verified";
+  }
+  const owner = facts.ownerSid.toLowerCase();
+  const user = facts.currentUserSid.toLowerCase();
+  if (
+    !(facts.isLocal && (owner === user || TRUSTED_OWNERS.has(owner))) &&
+    !(options.allowTrustedInstaller && owner === TRUSTED_INSTALLER)
+  ) {
+    return "path is not owned by the current user or root";
+  }
+  const grants = facts.aces.filter((ace) => {
+    const sid = ace.sid.toLowerCase();
+    return (
+      ace.aceType === "allow" &&
+      !ace.flags.inheritOnly &&
+      sid !== user &&
+      !TRUSTED_OWNERS.has(sid) &&
+      sid !== TRUSTED_INSTALLER
+    );
+  });
+  if (!facts.daclPresent) {
+    return "path is writable by another user";
+  }
+  if (!grants.some((ace) => (ace.mask & WRITE_RIGHTS) !== 0)) {
+    return undefined;
+  }
+  const safeRights = options.allowChildCreation
+    ? SAFE_DIRECTORY_RIGHTS
+    : SAFE_DIRECTORY_RIGHTS & ~0x6;
+  if (
+    options.directory &&
+    grants.every((ace) => {
+      const rights = ace.mask & KNOWN_RIGHTS;
+      return rights !== 0 && (rights & ~safeRights) === 0;
+    })
+  ) {
+    return undefined;
+  }
+  return "path is writable by another user";
+}
+
+export function describeUntrustedPosixPath(
+  stat: Pick<Stats, "mode" | "uid">,
+  kind: "directory" | "file" | "symlink",
+): string | undefined {
+  const uid = process.getuid?.();
+  if (uid === undefined || (stat.uid !== uid && stat.uid !== 0)) {
+    return "path is not owned by the current user or root";
+  }
+  const sticky = kind === "directory" && (stat.mode & 0o1000) !== 0;
+  return kind !== "symlink" && (stat.mode & 0o022) !== 0 && !sticky
+    ? "path is writable by another user"
+    : undefined;
+}
 
 async function readShebangInterpreter(targetPath: string): Promise<string | undefined> {
   const handle = await fs.open(targetPath, "r");
@@ -75,18 +140,12 @@ async function assertTrustedPathChain(
         allowTrustedInstaller: index > 0 || options.allowWindowsTargetTrustedInstaller === true,
       });
     } else {
-      const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
-      if (uid === undefined || (after.uid !== uid && after.uid !== 0)) {
-        failure = "path is not owned by the current user or root";
-      } else if ((after.mode & 0o022) !== 0 && !(directory && (after.mode & 0o1000) !== 0)) {
-        failure = "path is writable by another user";
-      }
+      failure = describeUntrustedPosixPath(after, directory ? "directory" : "file");
     }
     if (failure) {
       throw new Error(`${failure}: ${currentPath}`);
     }
   }
-  // Recheck from the trusted root toward the target after the full chain is known.
   for (const entry of entries.toReversed()) {
     const current = await fs.lstat(entry.path);
     if (
@@ -124,7 +183,6 @@ async function assertTrustedPath(
       throw new Error(`script interpreter may not use env indirection: ${resolvedPath}`);
     }
     const resolvedInterpreter = await assertTrustedPath(interpreter, validatedScripts);
-    // The kernel launches the literal shebang path, so aliases cannot use an unverified link.
     if (resolvedInterpreter !== interpreter) {
       throw new Error(`script interpreter path must be fully resolved: ${interpreter}`);
     }

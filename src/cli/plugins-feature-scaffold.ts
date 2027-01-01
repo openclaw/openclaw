@@ -1,17 +1,25 @@
 import fs from "node:fs";
 import path from "node:path";
 import { VERSION } from "../version.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
+import {
+  CLAWHUB_GUIDANCE,
+  CLAWHUB_VALIDATE,
+  PLUGIN_PACKAGE_FILES,
+} from "./plugins-clawhub-scaffold.js";
 
 export function writeFeaturePluginScaffold(params: {
   rootDir: string;
   id: string;
   name: string;
+  reloadGuidance: string;
 }): void {
   if (!/^[a-z][a-z0-9-]*$/u.test(params.id)) {
-    throw new Error(
+    throwExpectedCliError(
       "Feature plugin ids must start with a lowercase letter and contain lowercase letters, digits, or hyphens.",
     );
   }
+  fs.mkdirSync(path.join(params.rootDir, "src"), { recursive: true });
   const literal = JSON.stringify;
   const toolName = `${params.id.replaceAll("-", "_")}_analyze`;
   const description = `Analyze drafts with ${params.name} tools and native UI.`;
@@ -24,13 +32,18 @@ export function writeFeaturePluginScaffold(params: {
         private: true,
         scripts: {
           build: "tsc -p tsconfig.json && openclaw plugins build",
-          validate: "openclaw plugins validate --json",
+          validate: `npm run build && openclaw plugins validate --json && ${CLAWHUB_VALIDATE}`,
           pack: "openclaw plugins pack --json",
         },
-        files: ["dist", "openclaw.plugin.json", "README.md"],
+        files: PLUGIN_PACKAGE_FILES,
         peerDependencies: { openclaw: `>=${VERSION}` },
         dependencies: { typebox: "^1.3.17" },
-        devDependencies: { openclaw: "latest", esbuild: "0.28.2", typescript: "7.0.2" },
+        devDependencies: {
+          clawhub: "latest",
+          openclaw: "latest",
+          esbuild: "0.28.2",
+          typescript: "7.0.2",
+        },
         openclaw: {
           extensions: ["./dist/index.js"],
           controlUi: "./src/control-ui.ts",
@@ -156,6 +169,7 @@ export default defineControlUiPlugin({
   },
 });
 `,
+    "src/styles.d.ts": 'declare module "*.css";',
     "src/control-ui.css": `.feature-draft-page, .feature-draft-composer { display: grid; gap: 16px; padding: 24px; color: var(--text); }
 .feature-draft-page textarea, .feature-draft-composer textarea { min-height: 140px; padding: 12px; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; font: inherit; }
 .feature-draft-page button, .feature-draft-composer button { justify-self: start; padding: 8px 14px; border-radius: 6px; color: var(--accent-foreground, var(--text)); background: var(--accent); border: 0; font: inherit; }
@@ -168,6 +182,7 @@ export default defineControlUiPlugin({
         description,
         version: "0.1.0",
         configSchema: { type: "object", properties: {}, additionalProperties: false },
+        reload: { turnHandover: true },
         activation: { onStartup: true },
         contracts: { tools: [toolName] },
       },
@@ -178,26 +193,29 @@ export default defineControlUiPlugin({
 
 This OpenClaw feature plugin includes a typed draft-analysis operation, a model tool, a native page, and a composer replacement. The browser entry owns its DOM and uses the host's standard draft and send operations.
 
+${params.reloadGuidance}
+
 ## Build and install
 
 \`\`\`sh
 npm install
-npm run build
 npm run validate
 openclaw plugins install .
 \`\`\`
 
 Installation applies the plugin in the running local Gateway. If the Gateway is stopped, start it to load the saved installation.
 
-For native UI, enable **Settings > Labs > Custom plugin UI** (\`gateway.controlUi.experimental.customPlugins: true\`), then restart the Gateway and reload the browser tab. This setting is off by default; backend installation does not require it.
+Native UI is available by default once the plugin is enabled, with no Labs opt-in. An existing advanced native UI opt-out remains honored; see https://docs.openclaw.ai/plugins/feature-plugins#enable-custom-plugin-ui.
 
 Select ${params.name} in the Control UI sidebar. Open **Plugins > Customize UI** and choose Draft composer to try the replacement; choose Built-in to restore it.
 
-For agent-requested activation, run \`npm run pack\`. The receipt contains the exact archive path and SHA-256 digest for \`plugin_activate_artifact\`. Approval applies to those bundled bytes and does not enable Custom plugin UI. The archive has no install scripts or package dependencies; backend activation applies through the running Gateway.
+For agent-requested activation, run \`npm run pack\`. The receipt contains the exact archive path and SHA-256 digest for \`plugin_activate_artifact\`. Approval applies to those bundled bytes, including their native UI; existing advanced native UI opt-outs remain honored. The archive has no install scripts or package dependencies; backend activation applies through the running Gateway.
 
 After browser-only changes, run the build again and use **Plugins > Customize UI > Reload plugin UI** as an administrator. After editing installed backend source, run \`openclaw plugins reload ${params.id}\`. Rebuild compiled code before reloading; for a copied installation, reinstall the rebuilt package. Plugin install and update commands apply changes through the running Gateway. Native plugins run trusted code in the Gateway and browser; install only code you trust.
 
 Keep browser imports on the browser-safe \`control-ui\` and \`feature-contract\` SDK entrypoints. Bundle framework dependencies with the plugin. Return a dispose handle for DOM, subscriptions, and other resources; check the view's abort signal after asynchronous work.
+
+${CLAWHUB_GUIDANCE}
 `,
   };
   for (const [file, text] of Object.entries(files)) {

@@ -1,9 +1,7 @@
-import type { Locator } from "playwright";
 import { expect, it } from "vitest";
+import { sourceConfigSnapshot } from "../lib/config/config-snapshot.test-support.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
-import { openPicker } from "../test-helpers/select-picker-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
-import { configSnapshot, expectText } from "./model-setup-fixtures.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Models settings layout and discovery" });
 
@@ -35,7 +33,7 @@ const gatewayScenario = {
         { id: "work", name: "Work" },
       ],
     },
-    "config.get": configSnapshot(config, "models-layout"),
+    "config.get": sourceConfigSnapshot(config, "models-layout"),
     "models.list": catalog,
     "models.authStatus": {
       ts: Date.now(),
@@ -60,45 +58,117 @@ const gatewayScenario = {
   },
 };
 
-const option = (picker: Locator, value: string) =>
-  picker.locator(`[role="option"][data-value="${value}"]`);
-
 suite.define(() => {
+  it("shows both long model names in full on mobile", async () => {
+    await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
+      const prefix = "Studio documentation review with extended multimodal context: ";
+      const variants = models.map(({ id, provider }) => ({ id, provider, name: prefix + id }));
+      await installMockGateway(page, { models: variants });
+      await page.goto(suite.server.baseUrl + "settings/model-providers");
+      await page.getByRole("button", { name: /^Model:/ }).click();
+      for (const { name } of variants) {
+        const label = page.getByRole("option").getByText(name, { exact: true });
+        expect(await label.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+      }
+    });
+  });
+
+  it.each([
+    [390, 844],
+    [820, 1180],
+    [1180, 820],
+    [1440, 900],
+  ])(
+    "shows both runtime names in the picker and the saved fallback at %i × %i",
+    async (width, height) => {
+      await suite.withPage(
+        { viewport: { width, height }, isMobile: width === 390, hasTouch: true, locale: "en-US" },
+        async ({ page }) => {
+          const name = "Studio documentation review extended context";
+          const ref = "openai/studio-review";
+          const entry = {
+            ...models[0],
+            id: "studio-review",
+            name,
+            defaultModelRuntimes: {
+              base: { agentRuntime: { id: "openclaw", source: "model" }, available: true },
+              alternatives: [{ agentRuntime: { id: "codex", source: "model" }, available: true }],
+            },
+          };
+          const saved = {
+            agents: {
+              defaults: {
+                ...config.agents.defaults,
+                model: { primary: "openai/gpt-5.5", fallbacks: [ref] },
+                models: { [ref]: { agentRuntime: { id: "codex" } } },
+              },
+            },
+          };
+          const gw = await installMockGateway(page, {
+            ...gatewayScenario,
+            methodResponses: {
+              ...gatewayScenario.methodResponses,
+              "models.list": { ...catalog, models: [...models, entry] },
+              "config.patch": { ok: true, config: saved, hash: "saved" },
+            },
+          });
+          await page.goto(suite.server.baseUrl + "settings/model-providers");
+          const defaults = page.locator(".model-providers__defaults");
+          const trigger = defaults.getByRole("button", { name: /^Fallback model:/ });
+          await trigger.tap();
+          const list = defaults.getByRole("listbox");
+          const variants = list.getByRole("option").filter({ hasText: name });
+          await expect.poll(() => variants.count()).toBe(2);
+          for (const [i, runtime] of ["OpenClaw", "Codex"].entries()) {
+            const label = variants.nth(i).locator(".picker-select__split-label");
+            expect(await label.getAttribute("title")).toBe(name + " · " + runtime);
+            const tail = label.locator("span").last();
+            expect((await tail.textContent())?.trim()).toBe("· " + runtime);
+            expect(await label.evaluate((e) => e.getBoundingClientRect().height)).toBeLessThan(25);
+            expect(
+              await label.evaluate(
+                (e) =>
+                  e.lastElementChild!.getBoundingClientRect().right <=
+                  e.getBoundingClientRect().right + 1,
+              ),
+            ).toBe(true);
+          }
+          const overflow = (el: Element) => el.scrollWidth - el.clientWidth;
+          expect(
+            await variants
+              .locator(".picker-select__label")
+              .evaluateAll((els) => els.map((el) => el.scrollWidth - el.clientWidth)),
+          ).toEqual([0, 0]);
+          await gw.setMethodResponse("config.get", sourceConfigSnapshot(saved, "saved"));
+          await variants.filter({ hasText: "Codex" }).tap();
+          await gw.waitForRequest("config.patch");
+          await expect.poll(() => trigger.textContent()).toContain(name + " · Codex");
+          expect(await trigger.locator(".picker-select__label").evaluate(overflow)).toBe(0);
+          expect(await trigger.locator(".picker-select__split-label").getAttribute("title")).toBe(
+            name + " · Codex",
+          );
+        },
+      );
+    },
+  );
   it.each([1440, 1100, 768, 640, 390])(
-    "Models page keeps controls separate and publishes discovery into a passive picker at %ipx",
+    "Models page keeps controls separate during discovery at %ipx",
     async (width) => {
       await suite.withPage(
         { locale: "en-US", serviceWorkers: "block", viewport: { width, height: 1000 } },
         async ({ page }) => {
           const gateway = await installMockGateway(page, gatewayScenario);
           await page.goto(`${suite.server.baseUrl}settings/model-providers`);
-          const defaults = page.locator(".model-providers__defaults");
-          const picker = (role: string) =>
-            defaults.locator(`openclaw-select-picker:has(#model-providers-${role}-model)`);
           const primary = page.getByRole("button", { name: /^Model: GPT-5.5/ });
           await primary.waitFor();
+          const moreSettings = page.locator("[data-models-more-settings]");
+          if ((await moreSettings.getAttribute("aria-expanded")) !== "true") {
+            await moreSettings.click();
+          }
           expect(await primary.textContent()).not.toContain("alex@example.com");
           expect(await primary.locator(".picker-select__description").count()).toBe(0);
-          const utility = page.getByRole("button", { name: /^Utility Model: Auto/ });
-          await expectText(utility, "GPT-5 mini");
-          expect(await utility.textContent()).not.toContain("alex@example.com");
-          await utility.click();
-          const utilityPicker = picker("utility");
-          await expect
-            .poll(() =>
-              utilityPicker
-                .locator('[role="option"][aria-selected="true"] .picker-select__description')
-                .textContent(),
-            )
-            .toContain("alex@example.com");
-          await page.keyboard.press("Escape");
-          const decision = picker("decision");
-          await expectText(decision.locator(".picker-select__trigger"), "Jev");
-          await openPicker(decision);
-          expect(await option(decision, "typesafe/jev-latest").count()).toBe(1);
-          await page.keyboard.press("Escape");
           const rows = await page
-            .locator(".model-providers__defaults .settings-row")
+            .locator(".model-providers__defaults .settings-row:not([data-models-more-settings])")
             .evaluateAll((elements) =>
               elements.map((row) => {
                 const label = row.querySelector(".settings-row__text")!.getBoundingClientRect();
@@ -106,32 +176,19 @@ suite.define(() => {
                   .querySelector(".settings-row__control")!
                   .getBoundingClientRect();
                 return {
-                  role: (
-                    row.querySelector(".model-providers__label-with-help > span:first-child") ??
-                    row.querySelector(".settings-row__title")
-                  )?.textContent?.trim(),
                   sideBySide: label.right <= control.left && label.bottom > control.top,
                   stacked: label.bottom <= control.top,
                 };
               }),
             );
-          expect(rows.map((row) => row.role)).toEqual([
-            "Model",
-            "Utility Model",
-            "Utility Fallback Model",
-            "Decision Model",
-            "Fallback Model",
-            "Thinking",
-            "Fast Mode",
-          ]);
-          expect(rows.every((row) => (width > 768 ? row.sideBySide : row.stacked))).toBe(true);
+          expect(rows.every((row) => (width > 640 ? row.sideBySide : row.stacked))).toBe(true);
           await page
             .locator(".settings-sidebar openclaw-agent-select")
             .waitFor({ state: "attached" });
           expect(await page.locator(".content openclaw-agent-select").count()).toBe(0);
           expect(await page.locator(".settings-sidebar openclaw-agent-select").count()).toBe(1);
           const bounds = await page
-            .locator("[data-models-connect], .model-providers__refresh-button")
+            .locator("[data-models-login-discover], .model-providers__refresh-button")
             .evaluateAll((buttons) =>
               buttons.map((button) => {
                 const { x, y, width: buttonWidth, height } = button.getBoundingClientRect();
@@ -151,44 +208,31 @@ suite.define(() => {
               expect(overlaps).toBe(false);
             }
           }
+          const access = page.getByRole("heading", { name: "Providers", exact: true });
+          const section = page.locator(".settings-section").filter({ has: access });
+          const group = section.locator(":scope > .settings-group");
+          expect((await access.boundingBox())!.x).toBe((await group.boundingBox())!.x);
           await primary.scrollIntoViewIfNeeded();
           const beforeDiscovery = await primary.boundingBox();
-          const requestsBeforeOpen = await gateway.getRequests("models.list");
           await primary.click();
           await page.locator('.model-providers__defaults [role="listbox"]').first().waitFor();
-          expect(await gateway.getRequests("models.list")).toEqual(requestsBeforeOpen);
-          expect(
-            await option(defaults.locator("openclaw-select-picker").first(), "openai/gpt-5.5")
-              .locator(".picker-select__description")
-              .textContent(),
-          ).toContain("alex@example.com");
-          await gateway.setMethodResponse("models.list", {
-            ...catalog,
-            pendingProviders: ["openai"],
-          });
-          await gateway.emitGatewayEvent("chat.metadata.changed", {});
-          const progress = page.locator('.model-providers__catalog-progress[role="status"]');
-          await progress.waitFor();
-          expect(await primary.boundingBox()).toEqual(beforeDiscovery);
-          expect(await progress.locator('[aria-hidden="true"]').count()).toBe(1);
           await gateway.setMethodResponse("models.list", {
             ...catalog,
             models: [
               ...models,
-              { id: "account-new", name: "New account model", provider: "openai", available: true },
+              { id: "published", name: "Published model", provider: "openai", available: true },
             ],
+            pendingProviders: ["openai"],
           });
           await gateway.emitGatewayEvent("chat.metadata.changed", {});
-          await expect.poll(() => progress.count()).toBe(0);
-          await option(
-            defaults.locator("openclaw-select-picker").first(),
-            "openai/account-new",
-          ).waitFor({ state: "visible" });
-          expect(await primary.getAttribute("aria-expanded")).toBe("true");
-          expect(await primary.textContent()).toContain("GPT-5.5");
-          await openPicker(decision);
-          expect(await option(decision, "openai/account-new").count()).toBe(0);
-          expect(await decision.locator(".picker-select__trigger").textContent()).toContain("Jev");
+          await page
+            .locator('.model-providers__defaults [role="option"][data-value="openai/published"]')
+            .first()
+            .waitFor();
+          const progress = page.locator('.model-providers__catalog-progress[role="status"]');
+          expect(await progress.count()).toBe(0);
+          expect(await primary.boundingBox()).toEqual(beforeDiscovery);
+          await page.keyboard.press("Escape");
         },
       );
     },

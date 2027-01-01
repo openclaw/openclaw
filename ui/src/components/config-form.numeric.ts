@@ -38,10 +38,6 @@ function decimalStringRational(value: string): DecimalRational | undefined {
   };
 }
 
-function decimalRationalsEqual(left: DecimalRational, right: DecimalRational): boolean {
-  return left.numerator * right.denominator === right.numerator * left.denominator;
-}
-
 export function isConfigFormDecimalNumberString(value: string): boolean {
   return CONFIG_FORM_DECIMAL_NUMBER_RE.test(value.trim());
 }
@@ -65,12 +61,11 @@ export function coerceConfigFormNumberString(
     return value;
   }
   const decimalSpelling = Number.isInteger(parsed) ? undefined : decimalRational(parsed);
-  // Integer-valued doubles need bit-exact comparison: shortest-decimal output
-  // can hide a rounded integer. Fractional values retain decimal-spelling
-  // comparison so ordinary JSON decimals such as 0.10 keep their old type.
   const matchesRepresentedValue = Number.isInteger(parsed)
     ? authored.numerator === BigInt(parsed) * authored.denominator
-    : decimalSpelling && decimalRationalsEqual(authored, decimalSpelling);
+    : decimalSpelling &&
+      authored.numerator * decimalSpelling.denominator ===
+        decimalSpelling.numerator * authored.denominator;
   if (!matchesRepresentedValue) {
     return value;
   }
@@ -81,8 +76,6 @@ export function formatConfigFormNumber(value: number): string {
   return Number.isInteger(value) ? BigInt(value).toString() : String(value);
 }
 
-// Keep this decimal-spelling form for JSON Schema step arithmetic; scalar
-// integer coercion uses BigInt above to detect hidden rounding.
 export function decimalRational(value: number): DecimalRational | undefined {
   if (!Number.isFinite(value)) {
     return undefined;

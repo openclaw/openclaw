@@ -1,28 +1,86 @@
-import { createSignal, onSettled } from "solid-js";
-import { listen } from "./listener.ts";
+import { createSignal, onCleanup, onSettled } from "solid-js";
+import { createSharedObserver, listen } from "./listener.ts";
 
-/** A browser capability that follows changes and releases its listener with the owner. */
-export function createMediaQuery(query: string, fallback = false) {
-  const [matches, setMatches] = createSignal(fallback);
-  onSettled(() => {
-    const media = window.matchMedia?.(query);
-    if (!media) {
-      return undefined;
-    }
-    const update = () => setMatches(media.matches);
-    update();
-    return listen(media, "change", update);
-  });
-  return matches;
+type BooleanListener = (value: boolean) => void;
+type MediaSubscription = { media: MediaQueryList; readers: number };
+const mediaQueries = new WeakMap<Document, Map<string, MediaSubscription>>();
+
+function createBooleanObserver<T extends EventTarget>(type: string, read: (target: T) => boolean) {
+  const subscribe = createSharedObserver<T, [boolean]>((target, deliver) =>
+    listen(target, type, () => deliver(read(target))),
+  );
+  return {
+    subscribe,
+    signal(target: T, initial: boolean | "current" = "current") {
+      const [value, setValue] = createSignal(initial === "current" ? read(target) : initial);
+      onSettled(() => {
+        const stop = subscribe(target, setValue);
+        setValue(read(target));
+        return stop;
+      });
+      return value;
+    },
+  };
 }
 
-/** Whether the document can present work; refresh on setup in case it changed before settlement. */
-export function createDocumentVisibility() {
-  const [visible, setVisible] = createSignal(document.visibilityState !== "hidden");
-  onSettled(() => {
-    const update = () => setVisible(document.visibilityState !== "hidden");
-    update();
-    return listen(document, "visibilitychange", update);
+const mediaChanges = createBooleanObserver("change", (media: MediaQueryList) => media.matches);
+const visibility = createBooleanObserver(
+  "visibilitychange",
+  (doc: Document) => doc.visibilityState !== "hidden",
+);
+
+function retainMediaQuery(query: string) {
+  const ownerDocument = document;
+  const queries = mediaQueries.get(ownerDocument) ?? new Map<string, MediaSubscription>();
+  let subscription = queries.get(query);
+  if (!subscription) {
+    subscription = { media: ownerDocument.defaultView!.matchMedia(query), readers: 0 };
+    queries.set(query, subscription);
+    mediaQueries.set(ownerDocument, queries);
+  }
+  const current = subscription;
+  current.readers += 1;
+  onCleanup(() => {
+    current.readers -= 1;
+    if (current.readers === 0) {
+      queries.delete(query);
+      if (queries.size === 0) {
+        mediaQueries.delete(ownerDocument);
+      }
+    }
   });
-  return visible;
+  return current.media;
+}
+
+export function createMediaQuerySource(query: string) {
+  const media = retainMediaQuery(query);
+  const stops = new Set<() => void>();
+  onCleanup(() => {
+    for (const stop of stops) {
+      stop();
+    }
+    stops.clear();
+  });
+  return {
+    read: () => media.matches,
+    subscribe(listener: BooleanListener) {
+      const stop = mediaChanges.subscribe(media, listener);
+      stops.add(stop);
+      return () => {
+        if (stops.delete(stop)) {
+          stop();
+        }
+      };
+    },
+  };
+}
+
+export function createMediaQuery(query: string, initial: boolean | "current" = false) {
+  return mediaChanges.signal(retainMediaQuery(query), initial);
+}
+
+export const subscribeDocumentVisibility = visibility.subscribe;
+
+export function createDocumentVisibility() {
+  return visibility.signal(document);
 }

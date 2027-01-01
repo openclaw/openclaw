@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint, createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import * as sessionFork from "../../auto-reply/reply/session-fork.js";
 import {
   createSessionEntryWithTranscript,
@@ -20,7 +20,6 @@ import {
   registerProjectRegistry,
   selectStoredProjectRegistry,
 } from "../../projects/project-registry.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { disposeOpenClawAgentDatabaseByPath } from "../../state/openclaw-agent-db-disposal.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
@@ -32,15 +31,15 @@ import { closeOpenClawStateDatabaseByPathAsync } from "../../state/openclaw-stat
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import * as profileReader from "../../state/user-profile-list.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
-import { captureGatewayOperatorRunAuthority } from "../operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { initializeRepository } from "../server.sessions.create.projects.test-support.js";
 import { createGatewaySession } from "../session-create-service.js";
 import * as creationTarget from "../session-create-target.js";
+import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
 import { resolveSessionMutationAuthorization } from "../session-sharing.js";
-import { sessionCreateHandlers } from "./sessions-create.js";
-import { sessionMutationHandlers } from "./sessions-mutations.js";
+import { startSessionMutationRequest } from "./sessions-mutations.native-consent.test-support.js";
 import * as patchDiscovery from "./sessions-patch-discovery.js";
-import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js";
+import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
 export function registerSessionOperatorPreparationTests(fixture: {
   context: () => GatewayRequestContext;
@@ -52,26 +51,6 @@ export function registerSessionOperatorPreparationTests(fixture: {
   const entry = (key: string) => loadSessionEntry(scope(key));
   const transcript = (key: string, sessionId: string) =>
     loadTranscriptEvents({ ...scope(key), sessionId });
-  const operator = () => fixture.personClient(fixture.profileId(), ["operator.admin"]);
-  const contextFor = (client: GatewayClient) => {
-    const context = fixture.context();
-    context.getClientConnIds = (filter) =>
-      new Set(
-        client.connId && !client.invalidated && (!filter || filter(client)) ? [client.connId] : [],
-      );
-    return context;
-  };
-  const operatorOptions = (caller: GatewayClient, context: GatewayRequestContext) => ({
-    cfg: context.getRuntimeConfig(),
-    getCurrentConfig: context.getRuntimeConfig,
-    agentId: "main",
-    model: "openai/gpt-5.6-sol",
-    commandSource: "test",
-    requestingOperatorProfileId: fixture.profileId(),
-    requestingOperatorScopes: caller.connect.scopes,
-    loadGatewayModelCatalogSnapshot: () =>
-      context.loadGatewayModelCatalogSnapshot({ agentId: "main" }),
-  });
   const sessionHeader = expect.arrayContaining([expect.objectContaining({ type: "session" })]);
   const incognitoResponse = [
     true,
@@ -80,50 +59,59 @@ export function registerSessionOperatorPreparationTests(fixture: {
       entry: { incognito: true },
     },
   ];
-  const startRequest = (
-    method: "sessions.create" | "sessions.patch" | "sessions.patchMany",
-    params: Record<string, unknown>,
-    caller: GatewayClient,
-    context: GatewayRequestContext,
-    requestId: string,
-    authorize = true,
-  ) => {
-    const authorization = authorize
-      ? resolveSessionMutationAuthorization({
-          method,
-          client: caller,
-          context,
-          requestParams: params,
-        })
-      : undefined;
-    if (authorization) {
-      expect(authorization.error).toBeNull();
-    }
-    const responses: Parameters<RespondFn>[] = [];
-    const handler = (
-      method === "sessions.create" ? sessionCreateHandlers : sessionMutationHandlers
-    )[method]!;
-    const running = Promise.resolve(
-      handler({
-        req: { type: "req", id: requestId, method, params },
-        params,
-        client: caller,
-        context,
-        isWebchatConnect: () => true,
-        ...(authorization && {
-          hasCurrentClientAuthority: () => !caller.invalidated,
-          sessionMutationAuthorization: authorization.authorization,
-        }),
-        respond: (...response) => {
-          responses.push(response);
-        },
-      }),
-    );
-    return { responses, running };
-  };
   const cases = (["sessions.patch", "sessions.patchMany", "sessions.create"] as const).flatMap(
     (method) => (["params", "caller", "target"] as const).map((change) => ({ method, change })),
   );
+  function preparedOperator() {
+    const caller = fixture.personClient(fixture.profileId(), ["operator.admin"]);
+    const context = fixture.context();
+    context.getClientConnIds = (filter) =>
+      new Set(
+        caller.connId && !caller.invalidated && (!filter || filter(caller)) ? [caller.connId] : [],
+      );
+    return {
+      caller,
+      context,
+      options: () => ({
+        cfg: context.getRuntimeConfig(),
+        getCurrentConfig: context.getRuntimeConfig,
+        agentId: "main",
+        model: "openai/gpt-5.6-sol",
+        commandSource: "test",
+        requestingOperatorProfileId: fixture.profileId(),
+        requestingOperatorScopes: caller.connect.scopes,
+        loadGatewayModelCatalogSnapshot: () =>
+          context.loadGatewayModelCatalogSnapshot({ agentId: "main" }),
+      }),
+      start: (
+        method: "sessions.create" | "sessions.patch" | "sessions.patchMany",
+        params: Record<string, unknown>,
+        requestId: string,
+        authorize = true,
+      ) => {
+        const authorization = authorize
+          ? resolveSessionMutationAuthorization({
+              method,
+              client: caller,
+              context,
+              requestParams: params,
+            })
+          : undefined;
+        if (authorization) {
+          expect(authorization.error).toBeNull();
+        }
+        return startSessionMutationRequest(method, params, {
+          req: { type: "req", id: requestId, method, params },
+          client: caller,
+          context,
+          ...(authorization && {
+            hasCurrentClientAuthority: () => !caller.invalidated,
+            sessionMutationAuthorization: authorization.authorization,
+          }),
+        });
+      },
+    };
+  }
   describe("session mutation operator preparation", () => {
     it.for([
       ...cases,
@@ -145,8 +133,7 @@ export function registerSessionOperatorPreparationTests(fixture: {
         }
         const before = entry(key);
         const otherBefore = entry(otherKey);
-        const caller = operator();
-        const context = contextFor(caller);
+        const { caller, start } = preparedOperator();
         const patch = { model: "openai/gpt-5.6-sol", label: `capture-${method}-${change}` };
         const target = { key };
         const params: Record<string, unknown> =
@@ -163,8 +150,7 @@ export function registerSessionOperatorPreparationTests(fixture: {
                       incognito: true,
                     }
                   : { key, ...patch };
-        const entered = createDeferredCore();
-        const resume = createDeferredCore();
+        const gate = createEnteredGate();
         const releases: ReturnType<typeof vi.fn>[] = [];
         const prepare = profileReader.prepareUserProfileIdentity;
         const spy = vi
@@ -174,11 +160,10 @@ export function registerSessionOperatorPreparationTests(fixture: {
             const release = vi.fn(prepared.release);
             prepared.release = release;
             releases.push(release);
-            entered.resolve();
-            await resume.promise;
+            await gate.hold();
             return prepared;
           });
-        const selectedTarget = createDeferredCore();
+        const selectedTarget = createTestCheckpoint();
         const recordTarget = async <T>(read: Promise<T>) => {
           const selected = await read;
           selectedTarget.resolve();
@@ -196,7 +181,7 @@ export function registerSessionOperatorPreparationTests(fixture: {
               : vi
                   .spyOn(patchDiscovery, "discoverSessionPatchTargets")
                   .mockImplementation((...args) => recordTarget(discoverTargets(...args)));
-        const request = startRequest(method, params, caller, context, key);
+        const request = start(method, params, key);
         const { responses } = request;
         const running = request.running.then(
           () => undefined,
@@ -204,19 +189,11 @@ export function registerSessionOperatorPreparationTests(fixture: {
         );
         let replacement: typeof before;
         try {
-          await awaitGateBeforeSettlement(
-            entered.promise,
-            request.running,
-            "Handler settled before profile preparation",
-          );
+          await gate.waitForEntry(request.running, "Handler settled before profile preparation");
           if (targetReadSpy) {
-            // Profile readiness does not mean the independent worker target read has completed.
-            await withinTest(
-              awaitGateBeforeSettlement(
-                selectedTarget.promise,
-                running,
-                "Handler settled before selecting the original target",
-              ),
+            await selectedTarget.waitBefore(
+              running,
+              "Handler settled before selecting the original target",
               signal,
             );
           }
@@ -234,7 +211,7 @@ export function registerSessionOperatorPreparationTests(fixture: {
             params.key = otherKey;
             params.model = patch.model;
           }
-          resume.resolve();
+          gate.release();
           const error = await running;
           if (change === "durable" || change === "incognito" || change === "explicit-incognito") {
             expect(error).toBeUndefined();
@@ -274,30 +251,80 @@ export function registerSessionOperatorPreparationTests(fixture: {
             expect(release).toHaveBeenCalledOnce();
           }
         } finally {
-          resume.resolve();
+          gate.release();
           await running;
           spy.mockRestore();
           targetReadSpy?.mockRestore();
         }
       },
     );
+    it.each([
+      ["sessions.patch", "model"],
+      ["sessions.patchMany", "model"],
+      ["sessions.patch", "label"],
+      ["sessions.patchMany", "label"],
+    ] as const)(
+      "keeps %s %s patches authorized while creating their own missing session database",
+      async (method, field) => {
+        const agentId = `cold-${method === "sessions.patch" ? "patch" : "batch"}-${field}`;
+        const storePath = resolveOpenClawAgentSqlitePath({ agentId });
+        try {
+          const { caller, context } = preparedOperator();
+          caller.connect.scopes = ["operator.write"];
+          const cfg = context.getRuntimeConfig();
+          cfg.agents!.entries![agentId] = {};
+          const key = `agent:${agentId}:dashboard:missing-store`;
+          const patch =
+            field === "model" ? { model: "openai/gpt-5.6-sol" } : { label: "Cold first session" };
+          const params =
+            method === "sessions.patchMany" ? { targets: [{ key }], patch } : { key, ...patch };
+          await expect(fs.stat(storePath)).rejects.toMatchObject({ code: "ENOENT" });
+          const resolved = await resolveSessionMutationAuthorizationAsync({
+            method,
+            client: caller,
+            context,
+            requestParams: params,
+          });
+          using _ = {
+            [Symbol.dispose]: () => resolved.authorization?.release?.(),
+          };
+          expect(resolved.error).toBeNull();
+          expect(resolved.authorization).toBeDefined();
+          const { responses, running } = startSessionMutationRequest(method, params, {
+            client: caller,
+            context,
+            hasCurrentClientAuthority: () => !caller.invalidated,
+            sessionMutationAuthorization: resolved.authorization,
+          });
+          await running;
+          expect(responses).toHaveLength(1);
+          const response = responses[0]!;
+          expect(response[0], JSON.stringify(response)).toBe(true);
+          expect(response[2]).toBeUndefined();
+          expect(response[1]).toMatchObject(
+            method === "sessions.patchMany" ? { outcomes: [{ key, ok: true }] } : { key },
+          );
+          expect(loadSessionEntry({ agentId, sessionKey: key, storePath })).toMatchObject({
+            ...(field === "model"
+              ? { providerOverride: "openai", modelOverride: "gpt-5.6-sol" }
+              : { label: "Cold first session" }),
+            createdActor: { type: "human", id: fixture.profileId() },
+          });
+        } finally {
+          await disposeOpenClawAgentDatabaseByPath(storePath);
+        }
+      },
+    );
     it("creates a logical secondary agent session in the main agent's missing exact shared store", async () => {
       const storePath = path.join(sessionDirs.make(), "shared.sqlite");
       try {
-        const caller = operator();
-        const context = contextFor(caller);
+        const { context, start } = preparedOperator();
         const cfg = context.getRuntimeConfig();
         cfg.session = { ...cfg.session, store: storePath };
         await expect(fs.stat(storePath)).rejects.toMatchObject({ code: "ENOENT" });
         const key = "agent:work:dashboard:shared-physical-main";
         const params = { agentId: "work", key, model: "openai/gpt-5.6-sol" };
-        const { responses, running } = startRequest(
-          "sessions.create",
-          params,
-          caller,
-          context,
-          key,
-        );
+        const { responses, running } = start("sessions.create", params, key);
         await running;
         expect(responses).toHaveLength(1);
         expect(responses[0]?.[0], JSON.stringify(responses[0])).toBe(true);
@@ -322,8 +349,7 @@ export function registerSessionOperatorPreparationTests(fixture: {
       const root = sessionDirs.make();
       const repoRoot = await initializeRepository(root, "project");
       const project = await registerProjectRegistry({ path: repoRoot });
-      const caller = operator();
-      const context = contextFor(caller);
+      const { caller, context, options } = preparedOperator();
       const key = "agent:main:dashboard:captured-project-creation";
       const statePath = resolveOpenClawStateSqlitePath();
       const agentPath = resolveOpenClawAgentSqlitePath({ agentId: "main" });
@@ -334,14 +360,13 @@ export function registerSessionOperatorPreparationTests(fixture: {
           await closeOpenClawStateDatabaseByPathAsync(statePath);
         }
       };
-      // Retire normal-scope actors before acquiring the existing-schema policy.
       await closeDatabases();
       await withExistingOpenClawStateSchema({ path: statePath }, async () => {
-        const preparation = captureGatewayOperatorRunAuthority({ client: caller, context });
+        const preparation = prepareGatewayOperatorRunAuthority({ client: caller, context });
         void preparation.catch(() => {});
         try {
           const result = await createGatewaySession({
-            ...operatorOptions(caller, context),
+            ...options(),
             key,
             operatorAuthority: preparation,
             prepareLifecycle: async () => {
@@ -370,25 +395,17 @@ export function registerSessionOperatorPreparationTests(fixture: {
           try {
             (await preparation.catch(() => undefined))?.release();
           } finally {
-            // Captured worker contexts must drain before their schema scope retires.
             await closeDatabases();
           }
         }
       });
     });
     it("preserves fresh System incognito creation", async () => {
-      const caller = operator();
+      const { caller, start } = preparedOperator();
       delete caller.authenticatedUserProfile;
       caller.internal = { operatorRoleActor: { kind: "system" } };
       const params = { agentId: "main", incognito: true, model: "openai/gpt-5.6-sol" };
-      const { responses, running } = startRequest(
-        "sessions.create",
-        params,
-        caller,
-        contextFor(caller),
-        "system-incognito",
-        false,
-      );
+      const { responses, running } = start("sessions.create", params, "system-incognito", false);
       await running;
       expect(responses[0]).toMatchObject(incognitoResponse);
     });
@@ -434,8 +451,7 @@ export function registerSessionOperatorPreparationTests(fixture: {
             now: i + 1,
           })),
         });
-        const caller = operator();
-        const context = contextFor(caller);
+        const { caller, context, options } = preparedOperator();
         const prepareFork = sessionFork.prepareSessionForkFromParent;
         const revoked = new Error("original creation source ended before entry commit");
         const runOutsideCreation = AsyncLocalStorage.snapshot();
@@ -472,7 +488,6 @@ export function registerSessionOperatorPreparationTests(fixture: {
               if (ending === "source-and-retry") {
                 source.abort(revoked);
               } else if (ending === "parent-replaced") {
-                // The competing parent writer must not borrow the child's actor binding.
                 parentReplacement = await runOutsideCreation(async () => {
                   await upsertSessionEntryCore(scope(parentKey), {
                     ...parentEntry,
@@ -484,7 +499,7 @@ export function registerSessionOperatorPreparationTests(fixture: {
               }
               return prepared;
             });
-          const preparation = captureGatewayOperatorRunAuthority({
+          const preparation = prepareGatewayOperatorRunAuthority({
             client: caller,
             context,
             invocationAuthority: {
@@ -495,7 +510,7 @@ export function registerSessionOperatorPreparationTests(fixture: {
           void preparation.catch(() => {});
           try {
             return await createGatewaySession({
-              ...operatorOptions(caller, context),
+              ...options(),
               key: fork && incognito ? undefined : childKey,
               parentSessionKey: fork ? parentKey : undefined,
               fork,

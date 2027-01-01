@@ -14,14 +14,16 @@ import {
   getCommanderErrorCommandNames,
   getCommanderErrorCommandPath,
 } from "./commander-parse-facts.js";
-import { getCoreCliCommandsWithSubcommands } from "./core-command-descriptors.js";
+import { getCoreCliCommandDescriptors } from "./core-command-descriptors.js";
 import { formatCliParseErrorOutput } from "./error-output.js";
 import { getSubCliCommandMetadata } from "./subcli-command-metadata.js";
 
 const CLI_NAME_PATTERN = escapeRegExp(CLI_NAME);
 const CLI_LOG_LEVEL_VALUES = ALLOWED_LOG_LEVELS.join("|");
 const ROOT_COMMANDS_WITH_SUBCOMMANDS = new Set([
-  ...getCoreCliCommandsWithSubcommands(),
+  ...getCoreCliCommandDescriptors()
+    .filter((descriptor) => descriptor.hasSubcommands)
+    .map((descriptor) => descriptor.name),
   ...getSubCliCommandMetadata()
     .filter((descriptor) => descriptor.hasSubcommands)
     .map((descriptor) => descriptor.name),
@@ -38,7 +40,7 @@ const EXAMPLES = [
   ["openclaw channels add", "Add or update a chat channel account with guided prompts."],
   ["openclaw channels status", "See connected messaging accounts and login state."],
   ["openclaw --dev gateway", "Run a dev Gateway (isolated state/config) on ws://127.0.0.1:19001."],
-  ["openclaw gateway run --force", "Start the Gateway and replace anything bound to its port."],
+  ["openclaw gateway run --force", "Start the Gateway after stopping another program on its port."],
   ["openclaw models status", "Show model/provider auth health before running agents."],
   ["openclaw plugins list", "Inspect enabled, disabled, and installed plugins."],
   [
@@ -52,7 +54,6 @@ const EXAMPLES = [
 ] as const;
 
 export function formatProgramHelpOutput(str: string): string {
-  // Commander emits plain section labels; decorate them after command-specific help renders.
   let output = str;
   const isRootHelp = new RegExp(
     `^Usage:\\s+${CLI_NAME_PATTERN}\\s+\\[options\\]\\s+\\[command\\]\\s*$`,
@@ -127,7 +128,7 @@ export function configureProgramHelp(
     },
     writeErr: (str) => {
       const message = formatProgramHelpOutput(str);
-      process.stderr.write(formatConsoleDiagnosticBlock({ level: "error", message }));
+      process.stderr.write(formatConsoleDiagnosticBlock({ message }));
     },
     outputError: (str, write) => {
       write(
@@ -164,6 +165,6 @@ export function configureProgramHelp(
       return "";
     }
     const docs = formatDocsLink("/cli", "docs.openclaw.ai/cli");
-    return `\n${theme.heading("Examples:")}\n${fmtExamples}\n\n${theme.muted("Docs:")} ${docs}\n`;
+    return `\n${theme.heading("Examples:")}\n${fmtExamples}\n\n${theme.muted("Docs:")} ${docs}\n${theme.muted("Support:")} https://community.openclaw.ai/\n`;
   });
 }

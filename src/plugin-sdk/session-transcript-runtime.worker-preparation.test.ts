@@ -11,7 +11,7 @@ import {
 } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { readTranscriptEventRows } from "../config/sessions/session-accessor.sqlite-read.js";
 import { appendExpectedSessionTranscriptTurn as appendTurn } from "../config/sessions/session-accessor.sqlite-transcript-turn.js";
-import { appendTranscriptMessageSnapshotSync } from "../config/sessions/session-accessor.sqlite-transcript-write.js";
+import { appendTranscriptMessageSnapshotSync } from "../config/sessions/session-accessor.sqlite-transcript-write.kernel.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import { captureSessionEntryReadSource } from "../config/sessions/session-entry-read-source.js";
 import type { SessionSourceAssertion } from "../config/sessions/session-source-authority.js";
@@ -117,8 +117,7 @@ it("retains callback ordering and names each migration once per plugin across re
         }
       }
       for (const [message] of warning.mock.calls) {
-        expect(message).toContain("Final compatibility day: 2026-12-31");
-        expect(message).toContain("first January 2027 stable release");
+        expect(message).toContain("removal is pending until published plugins have migrated");
       }
     } finally {
       warning.mockRestore();
@@ -257,7 +256,6 @@ it.each([false, true])("rechecks sources after foreign replay=%s", async (foreig
     });
     const assertion: SessionSourceAssertion = Object.assign(legacyGuard, {
       async prepareSessionSource() {
-        // This separate native connection commits after the worker's first duplicate check.
         if (foreignReplay) {
           appendExternal(scope, "foreign-message", message);
         }
@@ -302,7 +300,7 @@ it("rejects an async prepared message after a foreign transcript write", async (
     });
     const message = { role: "assistant", content: "prepared", idempotencyKey: "prepared" };
     const appending = f.appendTurn(message, prepare, "prepared");
-    await expect(appending).rejects.toThrow("SQLite transcript changed while preparing rewrite");
+    await expect(appending).rejects.toThrow("Transcript changed while preparing rewrite");
     expect(f.messages().map((event) => event.id)).toEqual(["foreign"]);
   });
 });

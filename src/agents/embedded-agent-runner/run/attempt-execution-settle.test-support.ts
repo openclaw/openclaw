@@ -1,5 +1,6 @@
 import path from "node:path";
 import { vi, type Mock } from "vitest";
+import { makeUserMessage } from "../../../../test/helpers/user-message.js";
 import {
   loadSessionEntryReadOnly,
   loadTranscriptEvents,
@@ -10,6 +11,7 @@ import { withOwnedSessionTranscriptWrites } from "../../../config/sessions/trans
 import type { OpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { createTestAdmittedRunContext } from "../../admitted-run-context.test-support.js";
 import { SessionManager } from "../../sessions/session-manager.js";
+import { createUsageFixture } from "../../test-helpers/usage-fixtures.js";
 import { createAttemptNestedToolActivityState } from "./attempt-nested-tool-activity.js";
 import type { runEmbeddedAttemptSettledPhase } from "./attempt-settle.js";
 import { createEmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle.js";
@@ -37,6 +39,7 @@ export function createFixture(mocks: {
     getCurrentAttemptAssistant: vi.fn(() => undefined),
     getHeartbeatToolResponse: vi.fn(() => undefined),
     getItemLifecycle: vi.fn(() => ({ startedCount: 0, completedCount: 0, activeCount: 0 })),
+    getLastAssistantMessageStartIndex: vi.fn(() => 0),
     getLastAssistantTextMessageIndex: vi.fn(() => undefined),
     getKeptAnswer: vi.fn(() => undefined),
     getLastAssistantUsage: vi.fn(() => undefined),
@@ -50,7 +53,6 @@ export function createFixture(mocks: {
     getMessagingToolSourceReplyPayloads: vi.fn(() => []),
     getSourceReplyDelivered: vi.fn(() => undefined),
     getSourceReplyDeliveryState: vi.fn(() => undefined),
-    endsWithSourceProgress: vi.fn(() => false),
     getPendingToolMediaReply: vi.fn(() => undefined),
     getToolAutoDeliveryMediaUrls: vi.fn(() => []),
     getReplayState: vi.fn(() => ({ replayInvalid: false, hadPotentialSideEffects: false })),
@@ -78,14 +80,7 @@ export function createFixture(mocks: {
       api: "openai-responses",
       provider: "openai",
       model: "model",
-      usage: {
-        input: 1,
-        output: 2,
-        cacheRead: 0,
-        cacheWrite: 0,
-        totalTokens: 3,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-      },
+      usage: createUsageFixture(1, 2, 3),
       stopReason: "stop",
       timestamp: 100,
     },
@@ -138,6 +133,7 @@ export function createFixture(mocks: {
       stopAcceptingSteerMessages: vi.fn(),
       getBeforeAgentFinalizeRevisionReason,
       getBeforeAgentFinalizeRevisionEntryId,
+      getFinalPresentation: () => undefined,
     },
     timeout: {
       getRunAbortDeadlineAtMs: vi.fn(() => 123),
@@ -165,14 +161,14 @@ export function createFixture(mocks: {
     },
     cacheTrace,
     contextGuards: {
-      checkMidTurnPrecheck: vi.fn(),
+      observeRequestPressure: vi.fn(async () => ({
+        estimatedPromptTokens: 0,
+        source: "transcript_estimate",
+      })),
       getAfterTurnCheckpoint: vi.fn(() => 2),
-      takePendingMidTurnPrecheckRequest: vi.fn(() => null),
     },
     preparedUserTurnMessage: {
-      role: "user",
-      content: "hello",
-      timestamp: 100,
+      ...makeUserMessage("hello", 100),
       __openclaw: { senderName: "Alice" },
     },
     sessionManager,
@@ -180,7 +176,7 @@ export function createFixture(mocks: {
     state: sessionRuntimeState,
     toolResultPromptProjectionState,
     trajectoryRecorder,
-    transcriptPolicy: { appendOnlyRuntimeContext: true },
+    transcriptPolicy: {},
     transport: {
       effectiveAgentTransport: "sse",
       effectiveExtraParams: {},
@@ -189,7 +185,7 @@ export function createFixture(mocks: {
     },
   };
   // SAFETY: Mocked preparation phases omit unrelated runtime fields; this fixture
-  // supplies settlement's exercised state, and persistence cases install a real manager.
+
   const input = {
     attempt: {
       admittedRunContext: createTestAdmittedRunContext("run-1"),
@@ -290,10 +286,8 @@ export function createFixture(mocks: {
   mocks.clearActiveEmbeddedRun.mockImplementation(() => order.push("clear-active-run"));
 
   return {
-    cacheTrace,
     clearTimers,
     detachBackend,
-    getBeforeAgentFinalizeRevisionReason,
     input,
     order,
     queueHandle,
@@ -301,8 +295,6 @@ export function createFixture(mocks: {
     sessionManager,
     sessionRuntimeState,
     state,
-    subscription,
-    trajectoryRecorder,
     unsubscribe,
   };
 }
@@ -310,8 +302,8 @@ export function createFixture(mocks: {
 export async function createPersistedImageNoteFixture(
   mocks: Parameters<typeof createFixture>[0],
   testState: OpenClawTestState,
-  storage: "file-backed" | "incognito" = "file-backed",
-  reopen = false,
+  storage: "file-backed" | "incognito",
+  reopen: boolean,
 ) {
   const fixture = createFixture(mocks);
   const target = {

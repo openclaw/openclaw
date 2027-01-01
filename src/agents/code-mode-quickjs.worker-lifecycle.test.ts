@@ -2,14 +2,13 @@ import { writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import * as workerUrls from "openclaw/plugin-sdk/process-runtime";
+import { resolveRuntimeWorkerUrl, WorkerTaskPool } from "openclaw/plugin-sdk/process-runtime";
 import { afterEach, assert, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { observeWorkerActivity } from "../../test/helpers/worker-activity.js";
 import { resolveBundledPublicSurfaceLocation } from "../plugin-sdk/facade-loader.js";
 import * as executorPlugins from "../plugins/code-mode-executor.js";
 import type { CodeModeExecutor } from "./code-mode-executor-types.js";
-import { CodeModeOutputState } from "./code-mode-json.js";
 import { resolveCodeModeConfig } from "./code-mode-runtime.js";
 import { activeRuns, disposeAllCodeModeRuns } from "./code-mode-state.js";
 import { createCatalogCodeModeHarness } from "./code-mode.test-support.js";
@@ -25,17 +24,20 @@ assert(executorArtifact, "QuickJS executor public artifact is unavailable");
 const { codeModeExecutor } = await vi.importActual<{ codeModeExecutor: CodeModeExecutor }>(
   executorArtifact.modulePath,
 );
+const productionWorkerUrl = resolveRuntimeWorkerUrl({
+  currentModuleUrl: pathToFileURL(executorArtifact.modulePath).href,
+  sourceWorkerName: "src/code-mode.worker",
+  distWorkerPath: "extensions/code-mode-quickjs/src/code-mode.worker.js",
+});
 
 afterEach(disposeAllCodeModeRuns);
 
 it.each(["exec", "resume"] as const)(
   "terminates a real CPU-active %s worker when its catalog closes",
   async (phase) => {
-    // Finish hooks stop workers before restoring spies and releasing files.
     const dir = useAutoCleanupTempDirTracker(onTestFinished).make("code-mode-catalog-cpu-");
     const channelName = `catalog-cpu-${phase}-${crypto.randomUUID()}`;
     const executing = observeWorkerActivity(channelName);
-    // Keep the real executor in Vitest's graph so the worker URL spy observes it.
     const resolveExecutor = vi
       .spyOn(executorPlugins, "resolvePluginCodeModeExecutor")
       .mockReturnValue(codeModeExecutor);
@@ -48,16 +50,10 @@ it.each(["exec", "resume"] as const)(
       expect(parked.status).toBe("waiting");
     }
     const workerUrl = pathToFileURL(path.join(dir, "observed-worker.mts"));
-    const originalResolveWorker = workerUrls.resolveRuntimeWorkerUrl;
-    const resolveWorker = vi
-      .spyOn(workerUrls, "resolveRuntimeWorkerUrl")
-      .mockImplementation((params) => {
-        const productionWorkerUrl = originalResolveWorker(params);
-        const quickJsPath = createRequire(productionWorkerUrl).resolve("quickjs-wasi");
-        // Observe the real QuickJS interrupt callback, not merely thread startup.
-        writeFileSync(
-          workerUrl,
-          `
+    const quickJsPath = createRequire(productionWorkerUrl).resolve("quickjs-wasi");
+    writeFileSync(
+      workerUrl,
+      `
         import { BroadcastChannel, threadId } from "node:worker_threads";
         const channel = new BroadcastChannel(${JSON.stringify(channelName)});
         const { QuickJS } = await import(${JSON.stringify(pathToFileURL(quickJsPath).href)});
@@ -77,10 +73,18 @@ it.each(["exec", "resume"] as const)(
         }
         await import(${JSON.stringify(productionWorkerUrl.href)});
       `,
-        );
-        return workerUrl;
-      });
-    onTestFinished(() => resolveWorker.mockRestore());
+    );
+    const fixturePool = new WorkerTaskPool({
+      workerUrl,
+      workerClass: "compute",
+      sharedCompute: true,
+    });
+    const fixtureRun = fixturePool.run.bind(fixturePool);
+    const run = vi.spyOn(WorkerTaskPool.prototype, "run").mockImplementation(fixtureRun);
+    onTestFinished(async () => {
+      run.mockRestore();
+      await fixturePool.close();
+    });
     const execution =
       phase === "exec" ? h.run("while (true) {}", "cpu") : h.resume(parked, "resume-cpu");
     onTestFinished(async () => {
@@ -90,7 +94,6 @@ it.each(["exec", "resume"] as const)(
     const worker = await executing;
     clearToolSearchCatalog(h.ctx);
     expect(await execution).toMatchObject({ status: "failed", code: "aborted" });
-    // The worker that reported CPU activity must stop before abort settles.
     expect(worker.threadId).toBe(-1);
     expect(activeRuns.size).toBe(0);
     expect(h.catalogRef.onDispose).toBeUndefined();
@@ -99,7 +102,6 @@ it.each(["exec", "resume"] as const)(
 
 it.each([
   ["returned values", 'return "x".repeat(2_048);', "completed"],
-  ["output and value", 'text("x".repeat(700)); return "y".repeat(700);', "completed"],
   ["suspended output", 'text("x".repeat(2_048)); await yield_control();', "waiting"],
   ["failed output", 'text("x".repeat(2_048)); throw new Error("boom");', "failed"],
 ] as const)(
@@ -133,9 +135,5 @@ it.each([
       result.status === "failed" ? Buffer.byteLength(JSON.stringify(result.error)) : 0;
     expect(Math.max(outputBytes, valueBytes)).toBeLessThanOrEqual(1_024);
     expect(outputBytes + valueBytes + errorBytes).toBeLessThanOrEqual(2 * 1_024);
-    const state = new CodeModeOutputState(1_024);
-    state.append(result.output);
-    const projected = state.take(result.status === "waiting" ? {} : result);
-    expect(JSON.stringify(projected)).toContain("rerun with narrower args");
   },
 );

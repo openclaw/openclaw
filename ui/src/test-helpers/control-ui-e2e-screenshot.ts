@@ -6,14 +6,10 @@ export async function waitForControlUiProofSurface(
   surface: Locator,
   content: readonly Locator[],
 ): Promise<void> {
-  // Lazy hosts can have boxes before their meaningful children have loaded.
   await Promise.all(content.map((locator) => locator.waitFor()));
-  // Preserve Playwright screenshot preparation: late fonts change glyphs and boxes.
   await surface.evaluate(async (element) => {
     await element.ownerDocument.fonts.ready;
   });
-  // Ancestor transforms affect captured pixels even when the surface has no animation.
-  // Settle that presentation chain, including shadow hosts, without waiting on descendants.
   await expect
     .poll(() =>
       surface.evaluate((element) => {
@@ -54,19 +50,12 @@ export async function takeControlUiViewportScreenshot(
 }
 
 async function captureControlUiViewport(page: Page): Promise<Buffer> {
-  // CDP repaints the current viewport but does not settle semantic presentation.
-  // Keep capture independent of unrelated dashboard RPCs and descendant motion.
-  const session = await page.context().newCDPSession(page);
-  try {
-    const result = await session.send("Page.captureScreenshot", {
-      captureBeyondViewport: false,
-      format: "png",
-      fromSurface: true,
-    });
-    return Buffer.from(result.data, "base64");
-  } finally {
-    await session.detach();
-  }
+  return page.screenshot({
+    fullPage: false,
+    animations: "allow",
+    caret: "initial",
+    scale: "device",
+  });
 }
 
 export async function takeControlUiElementScreenshot(
@@ -75,7 +64,6 @@ export async function takeControlUiElementScreenshot(
   content: readonly Locator[],
 ): Promise<Buffer> {
   await waitForControlUiProofSurface(surface, content);
-  // Playwright's scroll waits for stable geometry without changing the hover target.
   await surface.scrollIntoViewIfNeeded();
   const frame = await captureControlUiFrame(page, [surface]);
   return frame.elements[0]!.png;
@@ -149,7 +137,6 @@ export async function takeControlUiScreenshotFrame(
           const current = JSON.stringify({ images, presentation, scroll });
           const stable = current === previous;
           previous = current;
-          // A recenter can expose another lazy image; repeat readiness, never captures.
           const ready =
             stable &&
             requestedScroll !== null &&
@@ -159,8 +146,6 @@ export async function takeControlUiScreenshotFrame(
           if (!ready) {
             return false;
           }
-          // A renderer can replace a target while its intersection is pending.
-          // Keep the final readiness read inside preparation, not after polling.
           settled = await inspect();
           return (
             settled.presentation.every((target) => target.visible && target.sameTarget) &&
@@ -215,8 +200,6 @@ async function inspectControlUiFrameTargets(
       const previous = targetElements.get(target);
       targetElements.set(target, element);
       try {
-        // Retain one DOM identity across the asynchronous intersection delivery
-        // and Playwright's frame-relative bounds read; never re-resolve a locator.
         const presentation = await element.evaluate((node, previousNode) => {
           if (!(node instanceof Element)) {
             throw new Error("Proof target must be an element");
@@ -329,8 +312,6 @@ async function createControlUiFramePreparation(page: Page, disableAnimations: bo
         if (!staticFrame) {
           return;
         }
-        // Finite effects and their completion handlers settle before removing the
-        // transition layers, which can otherwise retain fractional shadow paints.
         for (const root of roots()) {
           if (transitionStyles.has(root)) {
             continue;
@@ -351,7 +332,6 @@ async function createControlUiFramePreparation(page: Page, disableAnimations: bo
               if (source !== (image.currentSrc || image.src) || !image.isConnected) {
                 return;
               }
-              // A completed broken image is also a settled, visible UI state.
               if (!image.complete || image.naturalWidth !== 0) {
                 throw error;
               }
@@ -403,7 +383,7 @@ async function inspectControlUiProofScroll(target: Locator, shouldCenter: boolea
   ).scroll;
 }
 
-async function waitForControlUiFrameLayout(targets: readonly Locator[]): Promise<void> {
+export async function waitForControlUiFrameLayout(targets: readonly Locator[]): Promise<void> {
   await expect
     .poll(async () =>
       (
@@ -415,7 +395,6 @@ async function waitForControlUiFrameLayout(targets: readonly Locator[]): Promise
     .toBe(true);
 }
 
-// Serialized by Playwright: keep the shared geometry reader inside this function.
 async function inspectProofGeometry(element: Element, mode: "read" | "center" | "settle") {
   const geometry = () => {
     const rows: Array<[Element, ...number[]]> = [];
@@ -431,7 +410,6 @@ async function inspectProofGeometry(element: Element, mode: "read" | "center" | 
     if (!element.isConnected) {
       return { scroll: null, settled: false };
     }
-    // Record achieved centering in this task, not a later reset.
     if (mode === "center") {
       element.scrollIntoView({ behavior: "instant", block: "center", inline: "center" });
     }
@@ -441,7 +419,6 @@ async function inspectProofGeometry(element: Element, mode: "read" | "center" | 
   let stableFrames = 0;
   for (let frame = 0; frame < 60; frame += 1) {
     await new Promise<void>((resolve) => {
-      // Intersection delivery continues when fixtures pause the application clock.
       const observer = new IntersectionObserver(() => {
         observer.disconnect();
         resolve();
@@ -506,7 +483,7 @@ async function captureControlUiFrame(
     }
     return rect;
   });
-  // Keep the prepared presentation in place while taking one unclipped frame.
+  const deviceScale = await page.evaluate(() => window.devicePixelRatio);
   const png = await captureControlUiViewport(page);
   expect(
     await Promise.all(elements.map((element) => element.boundingBox())),
@@ -514,9 +491,17 @@ async function captureControlUiFrame(
   ).toEqual(rectangles);
   const image = photon.PhotonImage.new_from_byteslice(png);
   try {
-    // Backing dimensions can round independently at fractional device scales.
-    const scaleX = image.get_width() / viewport.width;
-    const scaleY = image.get_height() / viewport.height;
+    const width = image.get_width();
+    const height = image.get_height();
+    expect(Math.abs(width - viewport.width * deviceScale), "Proof frame width").toBeLessThanOrEqual(
+      1,
+    );
+    expect(
+      Math.abs(height - viewport.height * deviceScale),
+      "Proof frame height",
+    ).toBeLessThanOrEqual(1);
+    const scaleX = width / viewport.width;
+    const scaleY = height / viewport.height;
     expect(scaleX, "Proof frame horizontal scale").toBeGreaterThan(0);
     expect(scaleY, "Proof frame vertical scale").toBeGreaterThan(0);
     return {
@@ -524,8 +509,8 @@ async function captureControlUiFrame(
       elements: rectangles.map((rect) => {
         const x = Math.floor(rect.x * scaleX);
         const y = Math.floor(rect.y * scaleY);
-        const right = Math.ceil((rect.x + rect.width) * scaleX);
-        const bottom = Math.ceil((rect.y + rect.height) * scaleY);
+        const right = Math.min(width, Math.ceil((rect.x + rect.width) * scaleX));
+        const bottom = Math.min(height, Math.ceil((rect.y + rect.height) * scaleY));
         const crop = photon.crop(image, x, y, right, bottom);
         try {
           expect([crop.get_width(), crop.get_height()]).toEqual([right - x, bottom - y]);

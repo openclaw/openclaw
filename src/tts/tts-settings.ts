@@ -1,14 +1,9 @@
-// Lightweight TTS settings resolution shared by agent prompts, status, and speech runtime.
 import { asNonArrayRecord, isRecord } from "../../packages/normalization-core/src/record-coerce.js";
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "../../packages/normalization-core/src/string-coerce.js";
-import {
-  getRuntimeConfigSnapshot,
-  getRuntimeConfigSourceSnapshot,
-  selectApplicableRuntimeConfig,
-} from "../config/runtime-snapshot.js";
+import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type {
   OpenClawConfig,
   ResolvedTtsPersona,
@@ -19,12 +14,12 @@ import type {
 } from "../config/types.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { normalizeSpeechProviderId } from "./provider-registry-core.js";
-import type { SpeechProviderConfig } from "./provider-types.js";
 import { withSpeakerSelectionCompat } from "./speaker.js";
 import { normalizeTtsAutoMode } from "./tts-auto-mode.js";
 import {
   isTtsConfigReservedKey,
   readTtsPrefs,
+  readTtsPrefsAsync,
   resolveEffectiveTtsConfig,
   resolveTtsAutoModeFromPrefs,
   resolveTtsPrefsPathValue,
@@ -33,10 +28,11 @@ import {
 } from "./tts-config.js";
 import { DEFAULT_MAX_TEXT_LENGTH } from "./tts-limits.js";
 import type { PreparedTtsPreferences } from "./tts-preferences.js";
+import type { SpeechProviderConfig } from "./tts-runtime-types.js";
 import type { ResolvedTtsConfig, ResolvedTtsModelOverrides } from "./tts-types.js";
 
 export type { ResolvedTtsConfig, ResolvedTtsModelOverrides };
-export { readTtsPrefs, type TtsUserPrefs } from "./tts-config.js";
+export { readTtsPrefs, readTtsPrefsAsync, type TtsUserPrefs } from "./tts-config.js";
 
 export const DEFAULT_TTS_TIMEOUT_MS = 30_000;
 const DEFAULT_TTS_MAX_LENGTH = 1500;
@@ -77,16 +73,6 @@ export function resolveModelOverridePolicy(
   };
 }
 
-export function resolveTtsRuntimeConfig(cfg: OpenClawConfig): OpenClawConfig {
-  return (
-    selectApplicableRuntimeConfig({
-      inputConfig: cfg,
-      runtimeConfig: getRuntimeConfigSnapshot(),
-      runtimeSourceConfig: getRuntimeConfigSourceSnapshot(),
-    }) ?? cfg
-  );
-}
-
 export function asProviderConfig(value: unknown): SpeechProviderConfig {
   return withSpeakerSelectionCompat(asNonArrayRecord(value));
 }
@@ -107,20 +93,21 @@ function normalizeProviderConfigMap(
 }
 
 function collectTtsPersonas(raw: TtsConfig): Record<string, ResolvedTtsPersona> {
-  const personas: Record<string, ResolvedTtsPersona> = {};
+  const entries: [string, ResolvedTtsPersona][] = [];
   for (const [id, persona] of Object.entries(raw.personas ?? {})) {
     const normalizedId = normalizeTtsPersonaId(id);
     if (!normalizedId) {
       continue;
     }
-    personas[normalizedId] = {
+    const resolved = {
       ...persona,
       id: normalizedId,
       provider: normalizeConfiguredSpeechProviderId(persona.provider) ?? persona.provider,
       providers: normalizeProviderConfigMap(persona.providers),
     };
+    entries.push([normalizedId, resolved]);
   }
-  return personas;
+  return Object.fromEntries(entries);
 }
 
 function collectDirectProviderConfigEntries(raw: TtsConfig): Record<string, SpeechProviderConfig> {
@@ -142,7 +129,7 @@ export function resolveTtsConfig(
   cfgInput: OpenClawConfig,
   contextOrAgentId?: string | TtsConfigResolutionContext,
 ): ResolvedTtsConfig {
-  const cfg = resolveTtsRuntimeConfig(cfgInput);
+  const cfg = selectLiveRuntimeConfig(cfgInput);
   const raw: TtsConfig = resolveEffectiveTtsConfig(cfg, contextOrAgentId);
   const providerSource = raw.provider ? "config" : "default";
   const timeoutMs = raw.timeoutMs ?? DEFAULT_TTS_TIMEOUT_MS;
@@ -166,12 +153,11 @@ export function resolveTtsConfig(
   };
 }
 
-/** Resolves a prepared preference path without reading the state database. */
 export function resolveTtsPrefsPath(
   config: ResolvedTtsConfig,
   preparedTtsPreferences: PreparedTtsPreferences,
 ): string;
-/** @deprecated Use resolveTtsPrefsPathAsync or pass awaited prepareTtsPreferences(). Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use resolveTtsPrefsPathAsync or pass awaited prepareTtsPreferences(). Removal is pending until published plugins have migrated. */
 export function resolveTtsPrefsPath(
   config: ResolvedTtsConfig,
   preparedTtsPreferences?: PreparedTtsPreferences,
@@ -239,80 +225,76 @@ function resolveTtsPersonaIdFromPrefs(
   return config.persona;
 }
 
+function resolveConfiguredTtsPersona(config: ResolvedTtsConfig, id: string | undefined) {
+  return id && Object.hasOwn(config.personas, id) ? config.personas[id] : undefined;
+}
+
 export function resolveTtsPersonaFromPrefs(
   config: ResolvedTtsConfig,
   prefs: TtsUserPrefs,
 ): ResolvedTtsPersona | undefined {
   const personaId = resolveTtsPersonaIdFromPrefs(config, prefs);
-  return personaId ? config.personas[personaId] : undefined;
+  return resolveConfiguredTtsPersona(config, personaId);
 }
 
-export type TtsProviderPreference = {
-  provider: TtsProvider;
-  source: "prefs" | "persona" | "config";
-};
-
-type ResolvedTtsSettingsSnapshot = {
-  autoMode: TtsAutoMode;
-  config: ResolvedTtsConfig;
-  maxLength: number;
-  persona?: ResolvedTtsPersona;
-  personaId?: string;
-  preferredProvider?: TtsProvider;
-  providerPreference?: TtsProviderPreference;
-  prefsPath: string;
-  summarize: boolean;
-};
-
-export function resolveTtsSettingsSnapshot(params: {
+type TtsSettingsSnapshotParams = {
   cfg: OpenClawConfig;
   preparedTtsPreferences?: PreparedTtsPreferences;
   sessionAuto?: string;
   agentId?: string;
   channelId?: string;
   accountId?: string;
-}): ResolvedTtsSettingsSnapshot {
-  const config = resolveTtsConfig(params.cfg, {
-    agentId: params.agentId,
-    channelId: params.channelId,
-    accountId: params.accountId,
-  });
+};
+
+export function resolveTtsSettingsSnapshot(params: TtsSettingsSnapshotParams) {
+  const config = resolveTtsConfig(params.cfg, params);
   const prefsPath = resolveTtsPrefsPath(config, params.preparedTtsPreferences);
-  const prefs = readTtsPrefs(prefsPath);
+  return projectTtsSettingsSnapshot(params.sessionAuto, config, prefsPath, readTtsPrefs(prefsPath));
+}
+
+export async function resolveTtsSettingsSnapshotAsync(params: TtsSettingsSnapshotParams) {
+  const config = resolveTtsConfig(params.cfg, params);
+  const prefsPath = await resolveTtsPrefsPathAsync(config, params.preparedTtsPreferences);
+  return projectTtsSettingsSnapshot(
+    params.sessionAuto,
+    config,
+    prefsPath,
+    await readTtsPrefsAsync(prefsPath),
+  );
+}
+
+function projectTtsSettingsSnapshot(
+  sessionAuto: string | undefined,
+  config: ResolvedTtsConfig,
+  prefsPath: string,
+  prefs: TtsUserPrefs,
+) {
   const personaId = resolveTtsPersonaIdFromPrefs(config, prefs);
-  const persona = personaId ? config.personas[personaId] : undefined;
-  const prefsProvider = normalizeConfiguredSpeechProviderId(prefs.tts?.provider);
-  const personaProvider = normalizeConfiguredSpeechProviderId(persona?.provider);
-  const configuredProvider = config.providerSource === "config" ? config.provider : undefined;
-  const providerPreference: TtsProviderPreference | undefined = prefsProvider
-    ? { provider: prefsProvider, source: "prefs" }
-    : personaProvider
-      ? { provider: personaProvider, source: "persona" }
-      : configuredProvider
-        ? { provider: configuredProvider, source: "config" }
-        : undefined;
+  const persona = resolveConfiguredTtsPersona(config, personaId);
+  const preferredProvider =
+    normalizeConfiguredSpeechProviderId(prefs.tts?.provider) ??
+    normalizeConfiguredSpeechProviderId(persona?.provider) ??
+    (config.providerSource === "config" ? config.provider : undefined);
   return {
     autoMode:
-      normalizeTtsAutoMode(params.sessionAuto) ?? resolveTtsAutoModeFromPrefs(prefs) ?? config.auto,
+      normalizeTtsAutoMode(sessionAuto) ?? resolveTtsAutoModeFromPrefs(prefs) ?? config.auto,
     config,
     maxLength: prefs.tts?.maxLength ?? DEFAULT_TTS_MAX_LENGTH,
     ...(persona ? { persona } : {}),
     ...(personaId ? { personaId } : {}),
-    ...(providerPreference
-      ? { preferredProvider: providerPreference.provider, providerPreference }
-      : {}),
+    ...(preferredProvider ? { preferredProvider } : {}),
+    prefs,
     prefsPath,
     summarize: prefs.tts?.summarize ?? DEFAULT_TTS_SUMMARIZE,
   };
 }
 
-/** Builds the hint from an awaited preference-path preparation without state-database reads. */
 export function buildTtsSystemPromptHint(
   cfg: OpenClawConfig,
   agentId: string | undefined,
   options: { messageToolOnly?: boolean; preparedTtsPreferences: PreparedTtsPreferences },
 ): string | undefined;
-/** @deprecated Await api.runtime.tts.buildSystemPromptHintAsync. Bundled callers can pass awaited prepareTtsPreferences(). Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Await api.runtime.tts.buildSystemPromptHintAsync. Bundled callers can pass awaited prepareTtsPreferences(). Removal is pending until published plugins have migrated. */
 export function buildTtsSystemPromptHint(
   cfg: OpenClawConfig,
   agentId?: string,
@@ -331,15 +313,25 @@ export function buildTtsSystemPromptHint(
         "api.runtime.tts.buildSystemPromptHintAsync (bundled callers can also pass awaited prepareTtsPreferences())",
     });
   }
-  const settings = resolveTtsSettingsSnapshot({
-    cfg,
-    agentId,
-    preparedTtsPreferences: options?.preparedTtsPreferences,
-  });
+  return renderTtsSystemPromptHint(
+    resolveTtsSettingsSnapshot({
+      cfg,
+      agentId,
+      preparedTtsPreferences: options?.preparedTtsPreferences,
+    }),
+    options?.messageToolOnly,
+  );
+}
+
+function renderTtsSystemPromptHint(
+  settings: ReturnType<typeof resolveTtsSettingsSnapshot>,
+  messageToolOnly?: boolean,
+): string | undefined {
   if (settings.autoMode === "off") {
     return undefined;
   }
-  const structured = options?.messageToolOnly === true;
+  const structured = messageToolOnly === true;
+  const overrides = settings.config.modelOverrides.enabled;
   const autoHint =
     settings.autoMode === "inbound"
       ? "Only use TTS when the user's last message includes audio/voice."
@@ -357,26 +349,32 @@ export function buildTtsSystemPromptHint(
     `Keep spoken text ≤${settings.maxLength} chars to avoid auto-summary (summary ${settings.summarize ? "on" : "off"}).`,
     structured
       ? "If workspace context (especially MEMORY.md) tells you not to use TTS or to use a local voice workflow, follow that workspace instruction instead."
-      : "If workspace context (especially MEMORY.md) tells you not to use [[tts:...]] or to use a local/non-tagged voice workflow, follow that workspace instruction instead.",
+      : overrides || settings.autoMode === "tagged"
+        ? "If workspace context (especially MEMORY.md) tells you not to use [[tts:...]] or to use a local/non-tagged voice workflow, follow that workspace instruction instead."
+        : undefined,
     structured
       ? "Use message(action=send) with voiceText and optional voiceProvider/voiceId."
-      : "Use [[tts:...]] and optional [[tts:text]]...[[/tts:text]] to control voice/expressiveness.",
+      : overrides
+        ? "Use [[tts:...]] and optional [[tts:text]]...[[/tts:text]] to control voice/expressiveness."
+        : undefined,
   ]
     .filter(Boolean)
     .join("\n");
 }
 
-/** Prepares machine preferences through their worker owner before rendering the hint. */
 export async function buildTtsSystemPromptHintAsync(
   cfg: OpenClawConfig,
   agentId?: string,
   options?: { messageToolOnly?: boolean; preparedTtsPreferences?: PreparedTtsPreferences },
 ): Promise<string | undefined> {
-  const preparedTtsPreferences = await prepareTtsPreferencesForConfig(
-    resolveTtsConfig(cfg, agentId),
-    options?.preparedTtsPreferences,
+  return renderTtsSystemPromptHint(
+    await resolveTtsSettingsSnapshotAsync({
+      cfg,
+      agentId,
+      preparedTtsPreferences: options?.preparedTtsPreferences,
+    }),
+    options?.messageToolOnly,
   );
-  return buildTtsSystemPromptHint(cfg, agentId, { ...options, preparedTtsPreferences });
 }
 
 export function isTtsEnabled(
@@ -401,7 +399,7 @@ export function listTtsPersonas(config: ResolvedTtsConfig): ResolvedTtsPersona[]
 export async function resolveTtsPersonaList(cfg: OpenClawConfig) {
   const config = resolveTtsConfig(cfg);
   const prefsPath = await resolveTtsPrefsPathAsync(config);
-  const active = getTtsPersona(config, prefsPath);
+  const active = resolveTtsPersonaFromPrefs(config, await readTtsPrefsAsync(prefsPath));
   return {
     active: active?.id ?? null,
     personas: listTtsPersonas(config).map((persona) => ({

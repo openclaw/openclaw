@@ -11,7 +11,7 @@ if [ -n "${OPENCLAW_PR_GITHUB_SNAPSHOT_ROOT:-}" ]; then
         return 1
       fi
     done
-    for pr_gh_snapshot_path in pr-lib/github.sh pr-lib/github.mjs pr-lib/gh-api-preflight.mjs lib/plain-gh.mjs lib/direct-run.mjs; do
+    for pr_gh_snapshot_path in pr-lib/github.sh pr-lib/github.mjs pr-lib/git-invocation.mjs pr-lib/gh-api-preflight.mjs lib/plain-gh.mjs lib/direct-run.mjs windows-cmd-helpers.mjs; do
       if [ ! -f "$pr_gh_snapshot_root/scripts/$pr_gh_snapshot_path" ] ||
         [ -L "$pr_gh_snapshot_root/scripts/$pr_gh_snapshot_path" ] ||
         ! cmp -s "$pr_gh_source_scripts/$pr_gh_snapshot_path" "$pr_gh_snapshot_root/scripts/$pr_gh_snapshot_path"; then
@@ -24,6 +24,16 @@ if [ -n "${OPENCLAW_PR_GITHUB_SNAPSHOT_ROOT:-}" ]; then
   fi
 fi
 unset pr_gh_snapshot_root pr_gh_source_scripts pr_gh_snapshot_path
+
+pr_runtime_phase() {
+  # Standalone callers can source these libraries without the wrapper bootstrap.
+  if [ "${OPENCLAW_PR_PHASE_TIMINGS:-}" = 1 ] && declare -F pr_time_phase >/dev/null; then
+    pr_time_phase "$@"
+  else
+    shift
+    "$@"
+  fi
+}
 
 pr_gh_run() (
   local route="$1" filter="" filtered=0

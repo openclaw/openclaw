@@ -1,7 +1,16 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { rotateAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
 import { rotateAgentRunRegistryLifecycleGeneration } from "../../../infra/agent-run-registry.js";
+import { expectCollected } from "../../../test-utils/retention.js";
+import {
+  addSession,
+  deleteSession,
+  getSession,
+  markExited,
+  markProcessAwaitedByYield,
+} from "../../bash-process-registry.js";
+import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { copySubagentRunRuntimeOwner as copyOwner } from "../registry/subagent-run-generation.js";
 import { transferFollowupCohort } from "./session-followup-cohort.js";
@@ -10,6 +19,12 @@ import {
   getFollowupForCohort,
   promoteFollowupYield,
 } from "./session-followup-completion.js";
+
+const logInfo = vi.hoisted(() => vi.fn());
+vi.mock("../../../logger.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../logger.js")>()),
+  logInfo,
+}));
 
 let owner: SessionFollowupCompletion;
 let controller: AbortController;
@@ -33,6 +48,10 @@ beforeEach(() => {
         controller.signal.throwIfAborted();
         return run();
       },
+      runWithRequester: (run) => {
+        controller.signal.throwIfAborted();
+        return run();
+      },
     },
   });
   owner.markAccepted("first");
@@ -43,6 +62,75 @@ afterEach(() => {
 });
 
 const yielded = { status: "ok", yielded: true, terminalReply: { disposition: "empty" } } as const;
+
+it("releases a cancelled self-followup's turn context while its command is running", async () => {
+  owner.close();
+  controller = new AbortController();
+  owner = SessionFollowupCompletion.bind({
+    ...owner.request,
+    targetSessionKey: owner.request.requesterSessionKey,
+    custody: { ...owner.request.custody, signal: controller.signal, release: noop },
+  });
+  owner.markAccepted(owner.runId);
+  const command = createProcessSessionFixture({ id: "self-followup-command", backgrounded: true });
+  command.notifySessionTarget = {
+    sessionId: owner.request.requesterSessionId,
+    generation: "origin",
+    sessionKey: owner.request.targetSessionKey,
+  };
+  addSession(command);
+  try {
+    await markProcessAwaitedByYield(command, owner.runId);
+    const turnScope = new AsyncLocalStorage<object>();
+    const settle = async () => {
+      const turn = { runId: owner.runId };
+      await expect(turnScope.run(turn, () => owner.settle(owner.runId, yielded))).resolves.toEqual({
+        kind: "yielded",
+      });
+      return new WeakRef(turn);
+    };
+    const turn = await settle();
+    owner.finishExecution(owner.runId);
+    controller.abort();
+    await expectCollected(turn);
+    expect(getSession(command.id)?.exited).toBe(false);
+  } finally {
+    markExited(command, 0, null, "completed");
+    deleteSession(command.id);
+  }
+});
+
+it("logs the run id and reason when a yielded self-followup's command ends without resuming it", async () => {
+  owner.close();
+  controller = new AbortController();
+  owner = SessionFollowupCompletion.bind({
+    ...owner.request,
+    targetSessionKey: owner.request.requesterSessionKey,
+    custody: { ...owner.request.custody, signal: controller.signal, release: noop },
+  });
+  owner.markAccepted(owner.runId);
+  const command = createProcessSessionFixture({ id: "trail-command", backgrounded: true });
+  command.notifySessionTarget = {
+    sessionId: owner.request.requesterSessionId,
+    generation: "origin",
+    sessionKey: owner.request.targetSessionKey,
+  };
+  addSession(command);
+  logInfo.mockClear();
+  try {
+    await markProcessAwaitedByYield(command, owner.runId);
+    expect(await owner.settle(owner.runId, yielded)).toEqual({ kind: "yielded" });
+    owner.finishExecution(owner.runId);
+    markExited(command, 0, null, "completed");
+    await vi.waitFor(() =>
+      expect(logInfo).toHaveBeenCalledWith(
+        `followup: yielded run ${owner.runId} resolved (commands ended without resuming).`,
+      ),
+    );
+  } finally {
+    deleteSession(command.id);
+  }
+});
 
 async function yieldCohort(requesterTurnRunId = "first", rearmGeneration = 1, finish = true) {
   const entry: SubagentRunRecord = {
@@ -106,37 +194,26 @@ it.each(["replacement", "cleared wake", "cleared adopted wake"] as const)(
 );
 
 it("publishes to exactly one consumer after the caller joins physical execution cleanup", async () => {
-  const cleanupEntered = createDeferred();
-  const cleanupReleased = createDeferred();
   let published = false;
   const taken = owner.take().then((reply) => {
     published = true;
     return reply;
   });
-  const settled = (async () => {
-    const decision = await owner.settle("first", final);
-    cleanupEntered.resolve();
-    await cleanupReleased.promise;
-    owner.finishExecution("first");
-    return decision;
-  })();
   try {
-    await awaitGateBeforeSettlement(cleanupEntered.promise, settled, "Completion skipped cleanup");
+    expect(await owner.settle("first", final)).toEqual({ kind: "terminal", reply: final });
+    await Promise.resolve();
     expect(published).toBe(false);
-    cleanupReleased.resolve();
-    expect(await settled).toEqual({ kind: "terminal", reply: final });
+    owner.finishExecution("first");
     await expect(taken).resolves.toEqual(final);
     expect(published).toBe(true);
     await expect(owner.take()).rejects.toThrow("consumer");
   } finally {
-    cleanupReleased.resolve();
-    await Promise.allSettled([settled]);
     owner.close();
     await Promise.allSettled([taken]);
   }
 });
 
-it.each(["terminal", "uncommitted yield", "inline timeout"] as const)(
+it.each(["uncommitted yield", "inline timeout"] as const)(
   "settles only the admitted successor across committed yields: %s",
   async (mode) => {
     if (mode === "inline timeout") {
@@ -210,3 +287,35 @@ it.each([
     expect(release).toHaveBeenCalledOnce();
   },
 );
+
+it("materializes retained cancellation errors before notifying observers without replacing them", async () => {
+  const cause = new Error("requester changed");
+  const reason = new Error("custody revoked", { cause });
+  const formatted = new Set<Error>();
+  const prepareStackTrace = Object.getOwnPropertyDescriptor(Error, "prepareStackTrace");
+  Error.prepareStackTrace = (error) => {
+    formatted.add(error);
+    return `${error.name}: ${error.message}`;
+  };
+  let formattedAtAbort = false;
+  owner.signal.addEventListener("abort", () => {
+    formattedAtAbort = formatted.has(reason) && formatted.has(cause);
+  });
+  const taken = owner.take().catch((error: unknown) => error);
+  try {
+    owner.close(reason);
+    expect(formattedAtAbort).toBe(true);
+    expect(owner.signal.reason).toBe(reason);
+    expect(await taken).toBe(reason);
+    expect(reason.message).toBe("custody revoked");
+    expect(reason.cause).toBe(cause);
+    expect(release).toHaveBeenCalledOnce();
+  } finally {
+    if (prepareStackTrace) {
+      Object.defineProperty(Error, "prepareStackTrace", prepareStackTrace);
+    } else {
+      Reflect.deleteProperty(Error, "prepareStackTrace");
+    }
+    await taken;
+  }
+});

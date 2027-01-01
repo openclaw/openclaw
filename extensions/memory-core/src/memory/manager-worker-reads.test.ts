@@ -2,8 +2,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { readTranscriptStatsBatchReadOnlySync } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import * as memoryStorage from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import { readTranscriptStatsBatchReadOnlySync } from "openclaw/plugin-sdk/memory-core-host-transcript-stats";
 import { openOpenClawAgentDatabase } from "openclaw/plugin-sdk/sqlite-runtime";
 import { observeHostDataSql } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { describe, expect, it, vi } from "vitest";
@@ -37,10 +37,12 @@ describe("memory manager retained worker reads", () => {
     const config = memoryConfig();
     const initial = await getFreshManager(config, "cli");
     await initial.sync({ reason: "baseline", force: true });
-    fixtures
-      .memoryIndexFixtureWriter(initial)
-      .prepare("UPDATE memory_index_sources SET hash = ''")
-      .run();
+    fixtures.memoryIndexFixtureWriter(initial).exec(`
+      BEGIN IMMEDIATE;
+      UPDATE memory_index_sources SET hash = '';
+      UPDATE memory_index_state SET revision = revision + 1 WHERE id = 1;
+      COMMIT;
+    `);
     await initial.close();
     using observed = observeSql();
     const manager = await getFreshManager(config, "cli");
@@ -54,7 +56,6 @@ describe("memory manager retained worker reads", () => {
     using observed = observeSql();
     using emitWarning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
     const warn = memoryStorage.warnPluginSdkDeprecation;
-    // Isolate the warning budget from fixture writers that also use legacy status.
     using scopedWarning = vi.spyOn(memoryStorage, "warnPluginSdkDeprecation");
     scopedWarning.mockImplementation((params) =>
       warn({ ...params, pluginId: "memory-status-compat" }),
@@ -92,8 +93,9 @@ describe("memory manager retained worker reads", () => {
         { code: "DEP_PLUGIN_SDK", type: "DeprecationWarning" },
       ],
     ]);
-    expect(String(statusWarnings()[0]?.[0])).toContain("Final compatibility day: 2026-12-31");
-    expect(String(statusWarnings()[0]?.[0])).toContain("first January 2027 stable release");
+    expect(String(statusWarnings()[0]?.[0])).toContain(
+      "removal is pending until published plugins have migrated",
+    );
   });
 
   it("keeps transcript statistics off the host during session catch-up", async () => {

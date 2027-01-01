@@ -2,6 +2,8 @@ import { resolveSessionAgentIdStrict } from "openclaw/plugin-sdk/agent-scope-run
 import {
   readSessionResetRecallCutoff,
   loadArchivedSessionsAsync,
+  loadMemorySearchSessionStore,
+  parseUsageCountedSessionIdFromFileName,
 } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import {
   resolveCanonicalMainSessionKey,
@@ -13,7 +15,6 @@ import { resolveStorePath } from "openclaw/plugin-sdk/session-store-paths";
 import { sessionDeliveryOrigin } from "openclaw/plugin-sdk/session-store-runtime";
 import {
   extractTranscriptIdentityFromSessionsMemoryHit,
-  loadCombinedSessionStoreForGatewayAsync,
   resolveTranscriptStemToSessionKeys,
 } from "openclaw/plugin-sdk/session-transcript-hit";
 import {
@@ -22,15 +23,9 @@ import {
   resolveEffectiveSessionToolsVisibility,
   resolveSandboxSessionToolsVisibility,
 } from "openclaw/plugin-sdk/session-visibility";
-import {
-  normalizeOptionalLowercaseString as normalizeAgentIdForCompare,
-  normalizeOptionalString,
-} from "openclaw/plugin-sdk/string-coerce-runtime";
+import { normalizeOptionalLowercaseString as normalizeAgentIdForCompare } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { isActiveMemoryRecallSessionKey } from "./active-memory-recall-session.js";
-import {
-  readSessionArchiveReasonFromHitPath,
-  type SessionResetRecallCutoff,
-} from "./session-reset-recall-metadata.js";
+import type { SessionResetRecallCutoff } from "./session-reset-recall-metadata.js";
 
 function isGlobalSessionKeyForSharedScope(cfg: OpenClawConfig, key: string): boolean {
   return cfg.session?.scope === "global" && key.trim().toLowerCase() === "global";
@@ -38,22 +33,14 @@ function isGlobalSessionKeyForSharedScope(cfg: OpenClawConfig, key: string): boo
 
 type ConversationRecallContext = NonNullable<OpenClawPluginToolContext["conversationRecall"]>;
 
-type SessionStore = Awaited<ReturnType<typeof loadCombinedSessionStoreForGatewayAsync>>["store"];
+type SessionStore = Awaited<ReturnType<typeof loadMemorySearchSessionStore>>["store"];
 
 function isSameStoredTranscript(
-  // Keep the existing file-alias privacy check even though the public store type omits locators.
-  anchor: (SessionStore[string] & { sessionFile?: unknown }) | undefined,
-  candidate: (SessionStore[string] & { sessionFile?: unknown }) | undefined,
+  anchor: SessionStore[string] | undefined,
+  candidate: SessionStore[string] | undefined,
 ): boolean {
-  if (!anchor || !candidate) {
-    return false;
-  }
-  const anchorSessionId = anchor.sessionId?.trim();
-  const anchorSessionFile = normalizeOptionalString(anchor.sessionFile);
-  return Boolean(
-    (anchorSessionId && candidate.sessionId?.trim() === anchorSessionId) ||
-    (anchorSessionFile && normalizeOptionalString(candidate.sessionFile) === anchorSessionFile),
-  );
+  const anchorSessionId = anchor?.sessionId.trim();
+  return Boolean(anchorSessionId && candidate?.sessionId.trim() === anchorSessionId);
 }
 
 function isPrivateConversation(params: {
@@ -75,14 +62,10 @@ function isPrivateConversation(params: {
     return false;
   }
   const prefix = `agent:${params.agentId.trim().toLowerCase()}:`;
-  // Shared global sessions (session.scope="global") are one identity for every
-  // sender; direct chat metadata does not make them private conversations.
   if (key === "global" || key === `${prefix}global`) {
     return false;
   }
   if (key.startsWith(`${prefix}explicit:`)) {
-    // Gateway UI turns persist direct metadata before prompt hooks run. Requiring
-    // it distinguishes private UI sessions from headless/model-run explicit keys.
     return chatTypes.length > 0 && chatTypes.every((chatType) => chatType === "direct");
   }
   if (
@@ -104,9 +87,6 @@ function anchorAliasesArePrivate(params: {
   anchorSessionKey: string;
   anchorEntry: SessionStore[string] | undefined;
 }): boolean {
-  // The anchor/destination must satisfy the same all-alias fail-closed policy as
-  // candidate sources: a direct key whose transcript identity also lives under a
-  // group/channel alias would leak recalled private context into a shared surface.
   return Object.entries(params.store).every(
     ([key, entry]) =>
       key === params.anchorSessionKey ||
@@ -155,11 +135,8 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
   sandboxed: boolean;
   hits: MemorySearchResult[];
   conversationRecall?: ConversationRecallContext;
-  /** Trusted control-plane calls may authorize only hits already scoped to this agent. */
   trustedAgentScope?: boolean;
 }): Promise<MemorySearchResult[]> {
-  // Session visibility owns transcript hits only. Loading the catalog here for
-  // memory-only results decodes every saved session prompt on the Gateway loop.
   if (!params.hits.some((hit) => hit.source === "sessions")) {
     return params.conversationRecall?.corpus === "sessions" ? [] : params.hits;
   }
@@ -177,15 +154,18 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
     : undefined;
   const scopedAgentId = params.agentId?.trim() || requesterAgentId;
 
+  const identities = new Map(
+    params.hits
+      .filter((hit) => hit.source === "sessions")
+      .map((hit) => [hit.path, extractTranscriptIdentityFromSessionsMemoryHit(hit.path)] as const),
+  );
   const archiveNames = [
     ...new Set(
       params.hits.flatMap((hit) => {
-        const identity =
-          hit.source === "sessions"
-            ? extractTranscriptIdentityFromSessionsMemoryHit(hit.path)
-            : undefined;
-        const archiveName = hit.path.replace(/\\/g, "/").split("/").at(-1);
-        return identity?.archived && archiveName ? [archiveName] : [];
+        const name = identities.get(hit.path)?.archived
+          ? hit.path.replace(/\\/g, "/").split("/").at(-1)
+          : undefined;
+        return name ? [name] : [];
       }),
     ),
   ];
@@ -216,16 +196,51 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
       })
     : null;
 
-  const { store: combinedSessionStore, storePath } = await loadCombinedSessionStoreForGatewayAsync(
-    params.cfg,
-    scopedAgentId ? { agentId: scopedAgentId } : {},
-  );
-
   const conversationRecall = params.conversationRecall;
   const trustedAgentScope = Boolean(
     params.trustedAgentScope && scopedAgentId && !params.requesterSessionKey && !conversationRecall,
   );
+  if (!params.requesterSessionKey && !trustedAgentScope) {
+    return conversationRecall?.corpus === "sessions"
+      ? []
+      : params.hits.filter((hit) => hit.source !== "sessions");
+  }
   const anchorSessionKey = conversationRecall?.anchorSessionKey.trim();
+  const sessionKeys = new Set(archives.map((archive) => archive.sessionKey));
+  if (anchorSessionKey) {
+    sessionKeys.add(anchorSessionKey);
+  }
+  const sessionIds = new Set<string>();
+  for (const [path, identity] of identities) {
+    if (!identity) {
+      continue;
+    }
+    const archive = identity.archived
+      ? archivedSessionsByName.get(path.replace(/\\/g, "/").split("/").at(-1) ?? "")
+      : undefined;
+    if (archive?.sessionKey) {
+      continue;
+    }
+    if (identity.archived && identity.ownerAgentId) {
+      sessionKeys.add(`agent:${identity.ownerAgentId}:${identity.stem}`);
+    }
+    const stem = archive?.sessionId ?? identity.stem;
+    sessionIds.add(stem);
+    const parsedId = parseUsageCountedSessionIdFromFileName(
+      stem.endsWith(".jsonl") ? stem : `${stem}.jsonl`,
+    );
+    if (parsedId) {
+      sessionIds.add(parsedId);
+    }
+  }
+  const { store: combinedSessionStore, storePath } = await loadMemorySearchSessionStore(
+    params.cfg,
+    {
+      agentId: scopedAgentId,
+      sessionKeys: [...sessionKeys],
+      sessionIds: [...sessionIds],
+    },
+  );
   const recallAgentId = anchorSessionKey
     ? resolveSessionAgentIdStrict({ sessionKey: anchorSessionKey, config: params.cfg })
     : undefined;
@@ -279,8 +294,6 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
 
   const isSessionKeyAllowed = (key: string, allowAnchorTranscript = false): boolean => {
     if (!conversationRecall || !anchorSessionKey || !recallAgentId) {
-      // A bare global key is local to the selected agent store. Reattach that
-      // owner before applying visibility or non-default agents look cross-agent.
       const visibilityKey =
         scopedAgentId && isGlobalSessionKeyForSharedScope(params.cfg, key)
           ? `agent:${scopedAgentId}:global`
@@ -288,8 +301,6 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
       return trustedAgentScope || guard?.check(visibilityKey).allowed === true;
     }
     const candidateEntry = combinedSessionStore[key];
-    // Canonical and legacy alias keys can identify one transcript. Exclude the
-    // live anchor, but let prior archived generations pass the privacy checks below.
     if (
       !allowAnchorTranscript &&
       (key === anchorSessionKey || isSameStoredTranscript(anchorEntry, candidateEntry))
@@ -309,30 +320,18 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
     });
   };
 
-  const expandRecallAliasKeys = (keys: string[]): string[] => {
-    // Recall must judge every store key for the canonical transcript identity,
-    // including group/channel aliases that were not in the initial key set.
-    const expanded = new Set(keys);
-    for (const key of keys) {
-      const entry = combinedSessionStore[key];
-      if (!entry) {
-        continue;
-      }
-      for (const [candidateKey, candidateEntry] of Object.entries(combinedSessionStore)) {
-        if (isSameStoredTranscript(entry, candidateEntry)) {
-          expanded.add(candidateKey);
-        }
-      }
-    }
-    return [...expanded];
-  };
-
   const areSessionKeysAllowed = (keys: string[], allowAnchorTranscript = false): boolean => {
-    // Product recall fails closed when aliases disagree about privacy. Ordinary
-    // session-tool visibility keeps its existing any-visible-alias behavior.
-    return conversationRecall
-      ? expandRecallAliasKeys(keys).every((key) => isSessionKeyAllowed(key, allowAnchorTranscript))
-      : keys.some((key) => isSessionKeyAllowed(key));
+    if (!conversationRecall) {
+      return keys.some((key) => isSessionKeyAllowed(key));
+    }
+    return (
+      keys.every((key) => isSessionKeyAllowed(key, allowAnchorTranscript)) &&
+      Object.entries(combinedSessionStore).every(
+        ([key, candidate]) =>
+          !keys.some((source) => isSameStoredTranscript(combinedSessionStore[source], candidate)) ||
+          isSessionKeyAllowed(key, allowAnchorTranscript),
+      )
+    );
   };
 
   const next: MemorySearchResult[] = [];
@@ -343,15 +342,15 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
       }
       continue;
     }
-    if (!trustedAgentScope && (!params.requesterSessionKey || (!guard && !conversationRecall))) {
-      continue;
-    }
-    const identity = extractTranscriptIdentityFromSessionsMemoryHit(hit.path);
+    const identity = identities.get(hit.path);
     if (!identity) {
       continue;
     }
-    const archiveReason = readSessionArchiveReasonFromHitPath(hit.path);
-    if (conversationRecall && archiveReason === "deleted") {
+    const archiveName = identity.archived
+      ? hit.path.replace(/\\/g, "/").split("/").at(-1)
+      : undefined;
+    let allowResetAnchor = archiveName?.startsWith(`${identity.stem}.jsonl.reset.`) ?? false;
+    if (conversationRecall && identity.archived && !allowResetAnchor) {
       continue;
     }
     const normalizedScopedAgentId = normalizeAgentIdForCompare(scopedAgentId);
@@ -379,9 +378,7 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
     const archivedOwnerAgentId = archivedOwnerMatchesScope
       ? (identity.ownerAgentId ?? scopedAgentId)
       : undefined;
-    const canonicalArchive = identity.archived
-      ? archivedSessionsByName.get(hit.path.replace(/\\/g, "/").split("/").at(-1) ?? "")
-      : undefined;
+    const canonicalArchive = archiveName ? archivedSessionsByName.get(archiveName) : undefined;
     const resolvedKeys = canonicalArchive?.sessionKey
       ? [canonicalArchive.sessionKey]
       : resolveTranscriptStemToSessionKeys({
@@ -401,7 +398,6 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
       }
       continue;
     }
-    let allowResetAnchor = false;
     const anchorSessionId = anchorEntry?.sessionId?.trim();
     if (
       conversationRecall &&
@@ -414,8 +410,7 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
       const cutoff = await resolveAnchorResetCutoff();
       allowResetAnchor = cutoff?.state === "valid" && hit.endLine < cutoff.cutoffLine;
     }
-    const allowed = areSessionKeysAllowed(keys, archiveReason === "reset" || allowResetAnchor);
-    if (!allowed) {
+    if (!areSessionKeysAllowed(keys, allowResetAnchor)) {
       continue;
     }
     next.push(hit);

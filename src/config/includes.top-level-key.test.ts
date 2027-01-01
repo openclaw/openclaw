@@ -1,29 +1,10 @@
-import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { resolveConfigIncludes, resolveConfigIncludesForTopLevelKey } from "./includes.js";
 import {
-  type IncludeResolver,
-  resolveConfigIncludes,
-  resolveConfigIncludesForTopLevelKey,
-} from "./includes.js";
-
-const CONFIG_DIR = path.join(path.parse(process.cwd()).root, "config");
-const DEFAULT_BASE_PATH = path.join(CONFIG_DIR, "openclaw.json");
-
-function configPath(name: string): string {
-  return path.join(CONFIG_DIR, name);
-}
-
-function createMockResolver(files: Record<string, unknown>): IncludeResolver {
-  return {
-    readFile: (filePath) => {
-      if (filePath in files) {
-        return JSON.stringify(files[filePath]);
-      }
-      throw new Error(`ENOENT: no such file: ${filePath}`);
-    },
-    parseJson: JSON.parse,
-  };
-}
+  CONFIG_FILE as DEFAULT_BASE_PATH,
+  configPath,
+  createMockResolver,
+} from "./includes.test-support.js";
 
 function resolve(obj: unknown, files: Record<string, unknown> = {}) {
   return resolveConfigIncludes(obj, DEFAULT_BASE_PATH, createMockResolver(files));
@@ -37,8 +18,6 @@ function nested(depth: number, key: "x" | "0", leaf: unknown = "leaf"): unknown 
   return value;
 }
 
-// Walks the resolved tree iteratively: a recursive toEqual would overflow the
-// test's own call stack at the depths under test.
 function expectNestedPath(value: unknown, depth: number, key: string, leaf: unknown): void {
   let current = value;
   for (let i = 0; i < depth; i += 1) {
@@ -84,8 +63,6 @@ describe("resolveConfigIncludes deep nesting", () => {
   });
 
   it("resolves deep nesting carried across the include file chain", () => {
-    // The $include sits 480 levels deep and its file adds 100 more; the
-    // segments and their sum must resolve without any per-document budget.
     const obj = nested(480, "x", { $include: "./deep.json" });
     const files = { [configPath("deep.json")]: nested(100, "x") };
     expectNestedPath(resolve(obj, files), 580, "x", "leaf");

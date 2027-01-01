@@ -1,4 +1,3 @@
-// Matrix tests cover direct management plugin behavior.
 import { describe, expect, it, vi } from "vitest";
 import {
   inspectMatrixDirectRooms,
@@ -156,7 +155,6 @@ describe("promoteMatrixDirectRoomCandidate", () => {
     expect(result).toEqual({
       classifyAsDirect: true,
       repaired: true,
-      roomId: "!fresh:example.org",
       reason: "promoted",
     });
     expectDirectMappingWrite(setAccountData, "@alice:example.org", ["!fresh:example.org"]);
@@ -205,7 +203,6 @@ describe("promoteMatrixDirectRoomCandidate", () => {
     expect(result).toEqual({
       classifyAsDirect: true,
       repaired: false,
-      roomId: "!mapped:example.org",
       reason: "already-mapped",
     });
     expect(setAccountData).not.toHaveBeenCalled();
@@ -228,7 +225,6 @@ describe("promoteMatrixDirectRoomCandidate", () => {
     expect(result).toEqual({
       classifyAsDirect: true,
       repaired: false,
-      roomId: "!fresh:example.org",
       reason: "repair-failed",
     });
   });
@@ -258,15 +254,8 @@ describe("promoteMatrixDirectRoomCandidate", () => {
 
   it("serializes concurrent m.direct writes so distinct mappings are not lost", async () => {
     let directContent: Record<string, string[]> = {};
-    let releaseFirstWrite: (() => void) | undefined;
-    const firstWriteStarted = new Promise<void>((resolve) => {
-      releaseFirstWrite = () => {
-        resolve();
-      };
-    });
-    if (!releaseFirstWrite) {
-      throw new Error("Expected first m.direct write release callback to be initialized");
-    }
+    const { promise: firstWriteStarted, resolve: releaseFirstWrite } =
+      Promise.withResolvers<void>();
     let writeCount = 0;
     const setAccountData = vi.fn(async (_eventType: string, content: Record<string, string[]>) => {
       writeCount += 1;

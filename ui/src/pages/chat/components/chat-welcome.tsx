@@ -1,24 +1,21 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, For, Show } from "solid-js";
-import type { AgentsListResult, SessionsListResult } from "../../../api/types.ts";
+import { For, Show } from "solid-js";
+import type { AgentsListResult } from "../../../api/types.ts";
 import { createBackgroundLayoutRef } from "../../../components/session-background-layout-context.tsx";
 import { AgentIdentityAvatar } from "../../../components/solid/identity-avatar.tsx";
-import { Kbd } from "../../../components/solid/kbd.tsx";
-import "../../../components/openclaw-mascot.ts";
-import { registerCommandPaletteEnglish } from "../../../i18n/locales/en-command-palette.ts";
+import { registerChatWelcomeEnglish } from "../../../i18n/locales/en-chat-welcome.ts";
 import { formatRelativeTimestamp } from "../../../lib/format.ts";
-import { i18nRevision, t } from "../../../lib/reactive/i18n.ts";
+import { t } from "../../../lib/reactive/i18n.ts";
+import type { UiSessionDefaultsHost } from "../../../lib/sessions/session-key.ts";
 import {
-  resolveUiSelectedGlobalAgentId,
-  type UiSessionDefaultsHost,
-} from "../../../lib/sessions/session-key.ts";
-import {
-  prepareWelcomeRecentSessions,
   resolveAssistantDisplayAvatar,
+  resolveWelcomeSuggestionKeys,
   type WelcomeRecentSession,
+  type WelcomeSuggestionAuth,
 } from "./chat-welcome.ts";
+import "../../../components/openclaw-mascot.css";
 
-registerCommandPaletteEnglish();
+registerChatWelcomeEnglish();
 
 export type ChatWelcomeIdentityProps = {
   currentAgentId?: string;
@@ -26,7 +23,9 @@ export type ChatWelcomeIdentityProps = {
   assistantName: string;
   assistantAvatar: string | null;
   assistantAvatarUrl?: string | null;
+  assistantAvatarSource?: string | null;
   sessionHost?: UiSessionDefaultsHost | null;
+  operatorAuth?: WelcomeSuggestionAuth;
   modelSetupRequired?: boolean;
   onModelSetup?: () => void;
   onDraftChange: (next: string) => void;
@@ -35,50 +34,34 @@ export type ChatWelcomeIdentityProps = {
 };
 
 export type ChatWelcomeProps = {
-  /** Existing agent picker, shown in the new-session welcome heading. */
   assistantNameControl?: JSX.Element;
-  /** Hero hint override; defaults to the chat slash-command hint. */
+  assistantNameRef?: (name: HTMLDivElement) => void;
+  assistantAvatarControl?: JSX.Element;
   hint?: JSX.Element;
-  /** Rendered between the hero and the recents (the new-session draft composer). */
   composer?: JSX.Element;
-  /** Hide recents and suggestions when the surrounding flow must stay ephemeral. */
   hideSecondaryContent?: boolean;
-  /** Visually retire secondary content while the new-session draft is active. */
   fadeSecondaryContent?: boolean;
-  sessions?: SessionsListResult | null;
-  sessionKey?: string;
-} & ChatWelcomeIdentityProps;
+} & ChatWelcomeIdentityProps &
+  Pick<AgentsListResult["agents"][number], "description" | "recommendedPrompts">;
 
-const WELCOME_SUGGESTION_KEYS = [
-  "chat.welcome.suggestions.whatCanYouDo",
-  "chat.welcome.suggestions.summarizeRecentSessions",
-  "chat.welcome.suggestions.configureChannel",
-  "chat.welcome.suggestions.checkSystemHealth",
-];
-
-/** The start-screen welcome block, shared by the empty chat and the new-session draft. */
 export function ChatWelcome(
-  props: ChatWelcomeProps & { preparedRecents?: readonly WelcomeRecentSession[] },
+  props: ChatWelcomeProps & {
+    preparedRecents?: readonly WelcomeRecentSession[];
+    recentsPending?: boolean;
+  },
 ) {
   const welcomeRef = createBackgroundLayoutRef("welcome");
-  const recentSessions = createMemo(() => {
-    if (props.preparedRecents) {
-      return props.preparedRecents;
-    }
-    i18nRevision();
-    return prepareWelcomeRecentSessions(
-      props.sessions,
-      props.sessionKey,
-      resolveUiSelectedGlobalAgentId(props.sessionHost ?? {}),
-    );
-  });
   return (
     <Show
       when={!props.modelSetupRequired}
       fallback={
         <div ref={welcomeRef} class="agent-chat__welcome agent-chat__welcome--setup" role="alert">
           <div class="agent-chat__welcome-clawd" aria-hidden="true">
-            <openclaw-mascot mood="idle" prop:size={112} />
+            <openclaw-mascot
+              ref={() => void import("../../../components/openclaw-mascot.tsx")}
+              mood="idle"
+              prop:size={112}
+            />
           </div>
           <h2>{t("modelSetup.required.title")}</h2>
           <p class="agent-chat__hint">{t("modelSetup.required.body")}</p>
@@ -92,28 +75,38 @@ export function ChatWelcome(
     >
       <div ref={welcomeRef} class="agent-chat__welcome" style="--agent-color: var(--accent)">
         <div class="agent-chat__welcome-identity">
-          <span
-            class="agent-chat__welcome-avatar"
-            role="img"
-            aria-label={props.assistantName || "Assistant"}
+          <Show
+            when={props.assistantAvatarControl}
+            fallback={
+              <span
+                class="agent-chat__welcome-avatar"
+                role="img"
+                aria-label={props.assistantName || t("chat.messages.agentName")}
+              >
+                <AgentIdentityAvatar agent={resolveAssistantDisplayAvatar(props)} />
+              </span>
+            }
           >
-            <AgentIdentityAvatar agent={resolveAssistantDisplayAvatar(props)} />
-          </span>
+            {props.assistantAvatarControl}
+          </Show>
           <div class="agent-chat__welcome-identity-copy">
             <h2 class={props.assistantNameControl ? "sr-only" : undefined}>
-              {props.assistantName || "Assistant"}
+              {props.assistantName || t("chat.messages.agentName")}
             </h2>
             <Show when={props.assistantNameControl}>
-              <div class="agent-chat__welcome-name">{props.assistantNameControl}</div>
+              <div
+                ref={(element) => props.assistantNameRef?.(element)}
+                class="agent-chat__welcome-name"
+              >
+                {props.assistantNameControl}
+              </div>
             </Show>
-            <p class="agent-chat__hint">
-              {props.hint ?? (
-                <>
-                  {t("chat.welcome.hintBeforeShortcut")} <Kbd keys="/" />{" "}
-                  {t("chat.welcome.hintAfterShortcut")}
-                </>
-              )}
-            </p>
+            <Show when={props.description}>
+              {(description) => <p class="agent-chat__description muted">{description()}</p>}
+            </Show>
+            <Show when={props.hint}>
+              <p class="agent-chat__hint">{props.hint}</p>
+            </Show>
           </div>
         </div>
         {props.composer}
@@ -130,41 +123,61 @@ export function ChatWelcome(
           >
             <div class="agent-chat__welcome-secondary-inner">
               <Show
-                when={recentSessions().length > 0}
+                when={props.preparedRecents?.length}
                 fallback={
-                  <div class="agent-chat__suggestions">
-                    <For each={WELCOME_SUGGESTION_KEYS}>
-                      {(key) => (
-                        <button
-                          type="button"
-                          class="agent-chat__suggestion"
-                          onClick={() => {
-                            props.onDraftChange(t(key));
-                            props.onSend();
-                          }}
-                        >
-                          {t(key)}
-                        </button>
-                      )}
-                    </For>
-                  </div>
+                  <Show when={!props.recentsPending}>
+                    <div class="agent-chat__suggestions">
+                      <For
+                        each={
+                          props.recommendedPrompts?.length
+                            ? props.recommendedPrompts
+                            : resolveWelcomeSuggestionKeys(props.operatorAuth).map((key) => t(key))
+                        }
+                      >
+                        {(prompt) => (
+                          <button
+                            type="button"
+                            class="agent-chat__suggestion"
+                            onClick={() => {
+                              props.onDraftChange(prompt);
+                              props.onSend();
+                            }}
+                          >
+                            {prompt}
+                          </button>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
                 }
               >
                 <div class="agent-chat__recents">
                   <div class="agent-chat__recents-title">{t("chat.welcome.recentSessions")}</div>
-                  <For each={recentSessions()}>
+                  <For
+                    each={props.preparedRecents}
+                    keyed={(row) => JSON.stringify([row.key, row.sessionId])}
+                  >
                     {(row) => (
                       <button
                         type="button"
-                        class="agent-chat__recent"
-                        onClick={() => props.onOpenSession?.(row.key)}
+                        class={["agent-chat__recent", { "is-unread": row().unread }]}
+                        onClick={() => props.onOpenSession?.(row().key)}
                       >
-                        <span class="agent-chat__recent-name">{row.name}</span>
-                        <Show when={row.subtitle}>
-                          {(subtitle) => <span class="agent-chat__recent-sub">{subtitle()}</span>}
+                        <Show when={row().unread}>
+                          <span
+                            class="agent-chat__recent-unread"
+                            role="img"
+                            aria-label={t("sessionsView.unread")}
+                          />
                         </Show>
+                        <span class="agent-chat__recent-copy">
+                          <span class="agent-chat__recent-name">{row().name}</span>
+                          <Show when={row().subtitle}>
+                            {(subtitle) => <span class="agent-chat__recent-sub">{subtitle()}</span>}
+                          </Show>
+                        </span>
                         <span class="agent-chat__recent-time">
-                          {formatRelativeTimestamp(row.updatedAt, { fallback: "" })}
+                          {formatRelativeTimestamp(row().updatedAt, { fallback: "" })}
                         </span>
                       </button>
                     )}

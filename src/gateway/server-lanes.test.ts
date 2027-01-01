@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { resolveGlobalLane } from "../agents/embedded-agent-runner/lanes.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getBackgroundWorkSnapshot } from "../process/background-work.js";
 import {
@@ -16,16 +17,68 @@ const applyConfig = (config: OpenClawConfig, gatewayStart = false) =>
   applyGatewayLaneConcurrency(resolveGatewayLaneConcurrency(config), { gatewayStart });
 
 afterEach(async () => {
-  if (vi.isFakeTimers()) {
-    await vi.runOnlyPendingTimersAsync();
-    vi.clearAllTimers();
-  }
-  vi.useRealTimers();
-  // Startup drains this process-global state; isolate subsequent lane assertions.
   const { resetSessionSuspensionStateForTest } =
     await import("../agents/session-suspension.test-support.js");
   resetSessionSuspensionStateForTest();
   resetCommandQueueStateForTest();
+});
+
+it("runs speech from unrelated chats and calls up to the configured agent limit", async () => {
+  applyConfig({ agents: { defaults: { maxConcurrent: 2 } } }, true);
+  const release = createDeferred();
+  const started: string[] = [];
+  const runs = (
+    [
+      ["first", "voice"],
+      ["second", "voice"],
+      ["third", "talk"],
+    ] as const
+  ).map(([chat, lane]) =>
+    enqueueCommandInLane(`session:${chat}`, () =>
+      enqueueCommandInLane(resolveGlobalLane(lane), async () => {
+        started.push(chat);
+        await release.promise;
+      }),
+    ),
+  );
+  try {
+    await vi.waitFor(() => expect(started).toEqual(["first", "second"]));
+    expect(getCommandLaneSnapshot("talk").queuedCount).toBe(1);
+  } finally {
+    release.resolve();
+    await Promise.all(runs);
+  }
+  expect(started).toEqual(["first", "second", "third"]);
+});
+
+it("restores interrupted work at the configured agent concurrency without consuming interactive slots", async () => {
+  applyConfig({ agents: { defaults: { maxConcurrent: 6 } } }, true);
+  const release = createDeferred();
+  const started: number[] = [];
+  const runs = Array.from({ length: 7 }, (_, index) =>
+    enqueueCommandInLane(CommandLane.RestartRecovery, async () => {
+      started.push(index);
+      await release.promise;
+    }),
+  );
+  try {
+    await vi.waitFor(() => expect(started).toEqual([0, 1, 2, 3, 4, 5]));
+    expect(getCommandLaneSnapshot(CommandLane.RestartRecovery)).toMatchObject({
+      activeCount: 6,
+      queuedCount: 1,
+      maxConcurrent: 6,
+    });
+    await expect(enqueueCommandInLane(CommandLane.Main, async () => "interactive")).resolves.toBe(
+      "interactive",
+    );
+    applyConfig({ agents: { defaults: { maxConcurrent: 2 } } });
+    expect(getCommandLaneSnapshot(CommandLane.RestartRecovery).maxConcurrent).toBe(2);
+    expect(started).toHaveLength(6);
+  } finally {
+    release.resolve();
+    await Promise.all(runs);
+  }
+  expect(started).toEqual([0, 1, 2, 3, 4, 5, 6]);
 });
 
 it("restores the suspended shared nested lane to its default concurrency on startup", async () => {

@@ -38,8 +38,6 @@ export function createDetectedBinaryStatus(params: {
     async resolveStatusLines({ cfg, accountId, configured }: SetupStatusParams): Promise<string[]> {
       const binaryPath = params.resolveBinaryPath({ cfg, accountId });
       const detected = await detectBinary(binaryPath);
-      // Report config state and binary detection separately; users can be
-      // configured but still missing the CLI binary required for runtime use.
       return [
         `${params.channelLabel}: ${configured ? params.configuredLabel : params.unconfiguredLabel}`,
         `${params.binaryLabel}: ${detected ? "found" : "missing"} (${binaryPath})`,
@@ -82,31 +80,6 @@ export function createCliPathTextInput(params: {
   };
 }
 
-/**
- * Creates delegated status resolvers backed by a lazily loaded setup wizard.
- */
-export function createDelegatedSetupWizardStatusResolvers(
-  loadWizard: () => Promise<ChannelSetupWizard>,
-): Pick<
-  ChannelSetupWizardStatus,
-  "resolveStatusLines" | "resolveSelectionHint" | "resolveQuickstartScore"
-> {
-  return {
-    async resolveStatusLines(params) {
-      return (await loadWizard()).status.resolveStatusLines?.(params) ?? [];
-    },
-    async resolveSelectionHint(params) {
-      return await (await loadWizard()).status.resolveSelectionHint?.(params);
-    },
-    async resolveQuickstartScore(params) {
-      return await (await loadWizard()).status.resolveQuickstartScore?.(params);
-    },
-  };
-}
-
-/**
- * Delegates a text input's `shouldPrompt` check to a lazily loaded setup wizard.
- */
 export function createDelegatedTextInputShouldPrompt(params: {
   loadWizard: () => Promise<ChannelSetupWizard>;
   inputKey: ChannelSetupWizardTextInput["inputKey"];

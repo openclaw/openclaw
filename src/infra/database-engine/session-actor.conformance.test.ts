@@ -4,6 +4,7 @@ import { appendSessionManagerActor } from "../../agents/sessions/session-manager
 import {
   appendTranscriptEvent,
   appendTranscriptMessage,
+  readTranscriptMutationAtSync,
   replaceSessionEntry,
   waitForSessionTranscriptProjection,
 } from "../../config/sessions/session-accessor.js";
@@ -182,12 +183,14 @@ describe
           appendSessionManagerActor({
             actor,
             toolResult: false,
+            message: input.kind === "message" ? { role: "user" } : null,
             assertCurrent() {},
             append: input,
           });
         return {
           actor,
           scope,
+          readMutationAt: () => withEngineStoreAdmission(() => readTranscriptMutationAtSync(scope)),
           append: (content: string, initialize = false) =>
             append({
               kind: "message",
@@ -260,10 +263,14 @@ describe
           error: { message: "synthetic live authority revocation" },
         });
         const afterRefusal = await first.actor.read(authority);
-        expect(afterRefusal.entry?.updatedAt).toBe(543);
-        // Both engines invalidate attempted-write witnesses, even when the data rolls back.
-        expect(afterRefusal.writeToken).not.toBe(beforeRefusal.writeToken);
-        expect(afterRefusal.version).not.toEqual(beforeRefusal.version);
+        expect(afterRefusal.entry).toEqual(beforeRefusal.entry);
+        if (agentEngine === "sqlite") {
+          expect(afterRefusal.writeToken).toBe(beforeRefusal.writeToken);
+          expect(afterRefusal.version).toEqual(beforeRefusal.version);
+        } else {
+          expect(afterRefusal.writeToken).not.toBe(beforeRefusal.writeToken);
+          expect(afterRefusal.version).not.toEqual(beforeRefusal.version);
+        }
 
         assert(appended.committed.kind === "message");
         assert(appended.committed.value.snapshot.ok);
@@ -304,16 +311,27 @@ describe
         ]);
         const beforePartialPair = first.actor.snapshot(authority);
         assert(beforePartialPair);
+        expect(beforePartialPair.transcript.version).toMatchObject({
+          generation: afterRefusal.transcript.version.generation,
+          rawSeq: (afterRefusal.transcript.version.rawSeq ?? -1) + 2,
+        });
+        expect(beforePartialPair.transcript.version.updatedAt).toBeGreaterThan(
+          afterRefusal.transcript.version.updatedAt!,
+        );
+        expect(first.readMutationAt()).toBe(beforePartialPair.transcript.version.updatedAt);
         await expect(first.appendInitialMetadata("refused-model")).rejects.toThrow(
           "Initial thinking metadata was not persisted: transcript-event-not-appended",
         );
         expect(readRows()).toEqual(rowsBeforePartialPair);
         const afterPartialPair = await first.actor.read(authority);
         expect(afterPartialPair.entry).toEqual(beforePartialPair.entry);
+        expect(afterPartialPair.transcript.version).toEqual(beforePartialPair.transcript.version);
+        expect(first.readMutationAt()).toBe(beforePartialPair.transcript.version.updatedAt);
         expect(afterPartialPair.transcript.watermark).toEqual(
           beforePartialPair.transcript.watermark,
         );
-        expect(afterPartialPair.pendingInputs).toEqual(beforePartialPair.pendingInputs);
+        expect(beforePartialPair.hasUnconsumedInputs).toBe(false);
+        expect(afterPartialPair.hasUnconsumedInputs).toBe(false);
 
         const anchor = (
           await readSessionTranscriptAnchorsAsync(first.scope, { entryIds: [firstMessageId] })
@@ -357,7 +375,7 @@ describe
         expect(readRows()).toEqual(rowsBeforePartialPair);
         const beforeFusion = await first.actor.read(authority);
         expect(beforeFusion.transcript.version).toEqual(afterPartialPair.transcript.version);
-        const fused = await appendProjection("Final transformed input");
+        const fused = await appendProjection("Captured input");
         assert(fused.kind === "committed");
         expect(fused.failure).toBeUndefined();
         const transcript = fused.receipt.transcript;
@@ -367,7 +385,7 @@ describe
         expect(transcript.append?.modelPromptProjection?.result.message).toMatchObject({
           role: "user",
           content: "first input",
-          __openclaw: { modelPromptProjection: { version: 1, text: "Final transformed input" } },
+          __openclaw: { modelPromptProjection: { version: 1, text: "Captured input" } },
         });
         expect(transcript.appendedEvents?.map(({ event }) => event)).toMatchObject([
           { id: "runtime-context", parentId: "initial-thinking" },
@@ -378,6 +396,9 @@ describe
           value: { ...transcript.after, leafEventId: "runtime-context" },
         });
         expect(first.actor.snapshot(authority)?.transcript.version).toEqual(transcript.after);
+        const unchanged = await appendProjection("Captured input");
+        assert(unchanged.kind === "committed");
+        expect(unchanged.receipt.transcript.after).toEqual(transcript.after);
       } finally {
         await first.actor.release();
       }
@@ -396,7 +417,7 @@ describe
               role: "user",
               content: "first input",
               __openclaw: {
-                modelPromptProjection: { version: 1, text: "Final transformed input" },
+                modelPromptProjection: { version: 1, text: "Captured input" },
               },
             },
           },

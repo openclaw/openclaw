@@ -2,7 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, beforeAll, beforeEach, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as configModule from "../../config/config.js";
-import { createConfigFileSnapshot } from "../../config/io.snapshot-shared.js";
+import { createSnapshot } from "../../config/mutate.test-support.js";
 import {
   getRuntimeConfigAppliedHash,
   setRuntimeConfigAppliedHash,
@@ -13,6 +13,7 @@ import { resetPluginStateStoreForTests } from "../../plugin-state/plugin-state-s
 import { getCommandLaneSnapshot } from "../../process/command-queue.js";
 import { resetCommandQueueStateForTest } from "../../process/command-queue.test-support.js";
 import { CommandLane } from "../../process/lanes.js";
+import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import { SystemAgentChatEngine } from "../../system-agent/chat-engine.js";
 import {
   createSystemAgentVerifiedInferenceTestFixture,
@@ -87,27 +88,20 @@ export function useSystemAgentGatewayTestFixture() {
   let fixture:
     | Awaited<ReturnType<typeof createSystemAgentVerifiedInferenceTestFixture>>
     | undefined;
-  const systemAgentTempDirs = useAutoCleanupTempDirTracker(afterEach);
+  const systemAgentTempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+    afterEach(async () => {
+      await closeOpenClawStateDatabaseAsync();
+      cleanup();
+    }),
+  );
   let previousAppliedHash: string | null = null;
-  const requireFixture = () =>
-    expectDefined(fixture, "verified inference fixture was not initialized");
-  const requireVerifiedInferenceFixture = () => requireFixture().binding;
+  const requireVerifiedInferenceFixture = () =>
+    expectDefined(fixture, "verified inference fixture was not initialized").binding;
   const installVerifiedConfigReader = () => {
-    vi.spyOn(configModule, "readConfigFileSnapshot").mockResolvedValue(
-      createConfigFileSnapshot({
-        exists: true,
-        valid: true,
-        path: "/tmp/openclaw.json",
-        hash: "verified-config",
-        raw: null,
-        parsed: verifiedConfig,
-        runtimeConfig: verifiedConfig,
-        sourceConfig: verifiedConfig,
-        issues: [],
-        warnings: [],
-        legacyIssues: [],
-      }),
-    );
+    vi.spyOn(configModule, "readConfigFileSnapshot").mockResolvedValue({
+      ...createSnapshot({ sourceConfig: verifiedConfig, hash: "verified-config", raw: null }),
+      includedPaths: [],
+    });
   };
 
   function makeVerifiedEngine(): SystemAgentChatEngine {
@@ -193,6 +187,7 @@ export async function callChat(
 ): Promise<RespondCall> {
   const { calls, respond } = makeRespond();
   await systemAgentHandler("openclaw.chat")({
+    req: { type: "req", id: "system-agent-chat", method: "openclaw.chat" },
     params,
     respond,
     context,

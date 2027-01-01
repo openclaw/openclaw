@@ -114,7 +114,6 @@ it("continues a persistent upstream fork on its secondary home and native model 
         return { status: "unsubscribed" };
       case "thread/inject_items":
         assert(Array.isArray(requestParams.items) && requestParams.items.length > 0);
-        // Injection does not manufacture native TurnStarted boundaries.
         return {};
       default:
         throw new Error(`Unexpected Codex request: ${method}`);
@@ -228,7 +227,10 @@ it("continues a persistent upstream fork on its secondary home and native model 
     const binding = await startOrResumeThread({
       bindingStore,
       client: selected.client,
-      params: { ...attempt, authProfileId: connection.requestAuthProfileId },
+      params: {
+        ...attempt,
+        authProfileId: connection.usesSupervisionConnection ? undefined : attempt.authProfileId,
+      },
       cwd: root,
       appServer: connection.appServer,
       dynamicTools,
@@ -249,16 +251,14 @@ it("continues a persistent upstream fork on its secondary home and native model 
     const expectNativeRequest = (method: string, request: unknown) =>
       expect(native.request).toHaveBeenCalledWith(method, request, expect.anything());
     expectNativeRequest("thread/unsubscribe", { threadId: "thread-secondary-0" });
-    // Native unsubscribe detaches the client; idle retention still owns the thread.
     expect(nativeThreads.has("thread-secondary-0")).toBe(true);
-    // Configuration must reach thread/start; persisted fingerprints alone cannot install tools.
     expectNativeRequest(
       "thread/start",
       expect.objectContaining({
         model: nativeModel,
         modelProvider: "openai",
         dynamicTools,
-        developerInstructions,
+        developerInstructions: `<thread_policy>\n${developerInstructions}\n</thread_policy>`,
       }),
     );
     expectNativeRequest("thread/inject_items", {

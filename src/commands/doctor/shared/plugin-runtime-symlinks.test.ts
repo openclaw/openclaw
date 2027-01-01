@@ -1,11 +1,14 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as terminal from "../../../../packages/terminal-core/src/note.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { hasErrnoCode } from "../../../infra/errno.js";
+import { createMacosAppInstallOwner } from "../../test-runtime-config-helpers.js";
 import { writePluginJson } from "./missing-configured-plugin-install.fixtures.test-support.js";
 import {
   collectStalePluginRuntimeSymlinkHealthFindings,
+  noteStalePluginRuntimeSymlinks,
   removeStalePluginRuntimeSymlinks,
 } from "./plugin-runtime-symlinks.js";
 
@@ -37,7 +40,10 @@ async function tryDirectorySymlink(target: string, link: string): Promise<boolea
 }
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
 let tempDir: string;
 let packageRoot: string;
 
@@ -46,6 +52,48 @@ beforeEach(async () => {
   packageRoot = path.join(tempDir, "prefix", "node_modules", "openclaw");
   await fs.mkdir(packageRoot, { recursive: true });
 });
+
+async function linkMissingRuntime() {
+  const target = path.join(tempDir, "plugin-runtime-deps", "missing");
+  return tryDirectorySymlink(target, path.join(path.dirname(packageRoot), "missing"));
+}
+
+it.runIf(process.platform !== "win32")(
+  "keeps the lint profile in stale link repair hints",
+  async ({ skip }) => {
+    if (!(await linkMissingRuntime())) {
+      skip("Directory symlinks unavailable");
+    }
+    vi.stubEnv("OPENCLAW_PROFILE", "work");
+    const [finding] = await collectStalePluginRuntimeSymlinkHealthFindings({
+      packageRoot,
+      env: { OPENCLAW_PROFILE: "default" },
+    });
+    expect(finding?.fixHint).toContain("`openclaw --profile default doctor --fix`");
+    const [devFinding] = await collectStalePluginRuntimeSymlinkHealthFindings({
+      packageRoot,
+      env: { OPENCLAW_PROFILE: "dev" },
+    });
+    expect(devFinding?.fixHint).toContain("`openclaw doctor --fix`");
+  },
+);
+
+it.runIf(process.platform !== "win32")(
+  "keeps the active profile in the stale link repair note",
+  async ({ skip }) => {
+    if (!(await linkMissingRuntime())) {
+      skip("Directory symlinks unavailable");
+    }
+    vi.stubEnv("OPENCLAW_PROFILE", "work");
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    const note = vi.spyOn(terminal, "note").mockImplementation(() => {});
+    await noteStalePluginRuntimeSymlinks(packageRoot);
+    expect(note.mock.calls[0]?.[0]).toContain("`openclaw --profile work doctor --fix`");
+    vi.stubEnv("OPENCLAW_PROFILE", "dev");
+    await noteStalePluginRuntimeSymlinks(packageRoot);
+    expect(note.mock.calls[1]?.[0]).toContain("`openclaw doctor --fix`");
+  },
+);
 
 it.runIf(process.platform !== "win32")(
   "preserves POSIX relative runtime links across directory symlinks and ..",
@@ -59,7 +107,6 @@ it.runIf(process.platform !== "win32")(
     await fs.mkdir(path.join(physicalRoot, "current"), { recursive: true });
     await writePackage(dependency, contents);
     await fs.symlink(path.join(physicalRoot, "current"), path.join(runtimeRoot, "current"), "dir");
-    // Keep .. in the stored link: POSIX follows the directory symlink before ascending.
     const target = `${path.relative(path.dirname(link), runtimeRoot)}/current/../dep`;
     await fs.symlink(target, link, "dir");
     expect(await readPackage(link)).toBe(contents);
@@ -84,18 +131,12 @@ it.each([
     const legacyRoot = path.join(tempDir, "state", "plugin-runtime-deps");
     const missingTarget = path.join(legacyRoot, "openclaw-slack/node_modules/@slack/web-api");
     const scopeRoot = path.join(path.dirname(packageRoot), scope);
-    const packageName = scope ? `${scope}/web-api` : "web-api";
     const staleLink = path.join(scopeRoot, "web-api");
     const liveTarget = path.join(legacyRoot, "openclaw-live", "node_modules", "@slack", "bolt");
     const liveLink = path.join(scopeRoot, "bolt");
 
     if (hostOwned) {
-      writePluginJson(packageRoot, "openclaw-install-owner.json", {
-        schemaVersion: 1,
-        owner: "macos-app",
-        displayName: "OpenClaw.app",
-        updateHint: "Update OpenClaw.app to update this Gateway.",
-      });
+      writePluginJson(packageRoot, "openclaw-install-owner.json", createMacosAppInstallOwner());
     }
     await fs.mkdir(scopeRoot, { recursive: true });
     await writePackage(liveTarget, '{"name":"live-runtime"}\n');
@@ -111,17 +152,8 @@ it.each([
     await fs.mkdir(packageDirectory);
     await fs.symlink(missingTarget, nestedLink, "dir");
 
-    const finding = {
-      checkId: "core/doctor/stale-plugin-runtime-symlinks",
-      severity: "warning",
-      message: `Stale plugin-runtime symlink ${packageName} points at ${missingTarget}.`,
-      path: staleLink,
-      target: staleLink,
-      requirement: "stale-plugin-runtime-symlink-removed",
-      fixHint: "Run `openclaw doctor --fix` to remove stale plugin-runtime symlinks.",
-    };
     expect(await collectStalePluginRuntimeSymlinkHealthFindings({ packageRoot })).toEqual(
-      hostOwned ? [] : [finding],
+      hostOwned ? [] : [expect.objectContaining({ path: staleLink })],
     );
     await expectSymlinksPresent(staleLink, liveLink);
     expect(await removeStalePluginRuntimeSymlinks(packageRoot)).toEqual({
@@ -163,7 +195,6 @@ it.each(["symlink", "file", "target"] as const)(
       if (replacement === "target") {
         await writePackage(missingTarget, contents);
       } else {
-        // Retain the old inode so the replacement cannot reuse its identity.
         await fs.rename(staleLink, originalLink);
         await (replacement === "symlink"
           ? fs.symlink(liveTarget, staleLink, "dir")
@@ -172,13 +203,9 @@ it.each(["symlink", "file", "target"] as const)(
       return pending;
     });
     const result = await removeStalePluginRuntimeSymlinks(packageRoot);
-    expect({ replaced, ...result }).toEqual({
-      replaced: true,
-      changes: [],
-      warnings: [
-        expect.stringContaining(`Failed to remove stale plugin-runtime symlink ${staleLink}:`),
-      ],
-    });
+    expect(replaced).toBe(true);
+    expect(result.changes).toEqual([]);
+    expect(result.warnings).toHaveLength(1);
     if (replacement === "file") {
       expect(await fs.readFile(staleLink, "utf8")).toBe(contents);
     } else {

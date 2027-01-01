@@ -15,15 +15,16 @@ const MAX_MEMBER_DISPLAY_NAMES = 4096;
 
 export function createMatrixRoomInfoResolver(client: MatrixClient) {
   const memberDisplayNameCache = new Map<string, string>();
+  const currentRoomNameCache = new Map<string, { value: string | undefined; resolved: boolean }>();
 
   function createRoomStateResolver<T>(
     eventType: string,
     project: (state: Record<string, unknown> | undefined) => T,
+    cache = new Map<string, { value: T; resolved: boolean }>(),
   ) {
-    const cache = new Map<string, { value: T; resolved: boolean }>();
     return async (roomId: string) => {
       const cached = cache.get(roomId);
-      if (cached) {
+      if (cached?.resolved) {
         return cached;
       }
       let state: Record<string, unknown> | undefined;
@@ -45,6 +46,11 @@ export function createMatrixRoomInfoResolver(client: MatrixClient) {
   const getRoomName = createRoomStateResolver("m.room.name", (state) =>
     typeof state?.name === "string" ? state.name : undefined,
   );
+  const getCurrentRoomName = createRoomStateResolver(
+    "m.room.name",
+    (state) => (typeof state?.name === "string" ? state.name : undefined),
+    currentRoomNameCache,
+  );
   const getRoomAliases = createRoomStateResolver("m.room.canonical_alias", (state) => ({
     canonicalAlias: typeof state?.alias === "string" ? state.alias : undefined,
     altAliases: Array.isArray(state?.alt_aliases)
@@ -54,9 +60,13 @@ export function createMatrixRoomInfoResolver(client: MatrixClient) {
 
   const getRoomInfo = async (
     roomId: string,
-    opts: { includeAliases?: boolean } = {},
+    opts: { includeAliases?: boolean; currentName?: boolean } = {},
   ): Promise<MatrixRoomInfo> => {
-    const { value: name, resolved: nameResolved } = await getRoomName(roomId);
+    const firstName = await getRoomName(roomId);
+    const { value: name, resolved: nameResolved } =
+      opts.currentName && currentRoomNameCache.has(roomId)
+        ? await getCurrentRoomName(roomId)
+        : firstName;
     if (!opts.includeAliases) {
       return { name, altAliases: [], nameResolved, aliasesResolved: false };
     }
@@ -74,8 +84,6 @@ export function createMatrixRoomInfoResolver(client: MatrixClient) {
     try {
       memberState = await client.getRoomStateEvent(roomId, "m.room.member", userId);
     } catch {
-      // A transient homeserver failure is not authoritative room state; retry
-      // the next lookup instead of pinning the fallback user ID for the session.
       return userId;
     }
     const displayName =
@@ -88,9 +96,19 @@ export function createMatrixRoomInfoResolver(client: MatrixClient) {
     memberDisplayNameCache.delete(`${roomId}:${userId}`);
   };
 
+  const invalidateRoomName = (roomId: string): void => {
+    setBoundedMap(
+      currentRoomNameCache,
+      roomId,
+      { value: undefined, resolved: false },
+      MAX_ROOM_INFO,
+    );
+  };
+
   return {
     getRoomInfo,
     getMemberDisplayName,
     invalidateMemberDisplayName,
+    invalidateRoomName,
   };
 }

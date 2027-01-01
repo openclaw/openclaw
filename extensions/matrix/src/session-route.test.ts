@@ -48,24 +48,19 @@ function createStoredDirectDmSession(
   const accountId = params.accountId === null ? undefined : (params.accountId ?? "ops");
   const to = params.to ?? "room:!dm:example.org";
   const chatType = params.chatType ?? "direct";
-  const accountMetadata = accountId ? { accountId } : {};
-  const nativeMetadata = {
-    ...(params.nativeChannelId ? { nativeChannelId: params.nativeChannelId } : {}),
-    ...(params.nativeDirectUserId ? { nativeDirectUserId: params.nativeDirectUserId } : {}),
-  };
   return {
     sessionId: "sess-1",
     updatedAt: Date.now(),
     chatType,
     delivery: normalizeSessionDeliveryState({
       origin: {
+        ...params,
+        accountId,
         chatType,
         from: params.from ?? "matrix:@alice:example.org",
         to,
-        ...nativeMetadata,
-        ...accountMetadata,
       },
-      context: { channel: "matrix", to, ...accountMetadata },
+      context: { channel: "matrix", to, accountId },
     }),
   };
 }
@@ -80,7 +75,7 @@ function resolveUserRoute(params: {
   return resolveMatrixOutboundSessionRoute({
     cfg: params.cfg,
     agentId: "main",
-    ...(params.accountId ? { accountId: params.accountId } : {}),
+    accountId: params.accountId,
     currentSessionKey: params.currentSessionKey ?? currentDmSessionKey,
     target,
     resolvedTarget: { to: target, kind: "user", source: "normalized" },
@@ -202,8 +197,21 @@ describe("resolveMatrixOutboundSessionRoute", () => {
     expect(route.sessionKey).toBe(`agent:main:matrix:channel:!ops:example.org:thread:${threadId}`);
   });
 
+  it("does not open a thread session for a reply target that is not a Matrix event", async () => {
+    const route = expectRoute(
+      await resolveMatrixOutboundSessionRoute({
+        cfg: {},
+        agentId: "main",
+        target: "room:!ops:example.org",
+        replyToId: "4f1c2d3e-0000-4000-8000-00000000abcd",
+      }),
+    );
+
+    expect(route.threadId).toBeUndefined();
+    expect(route.sessionKey).toBe("agent:main:matrix:channel:!ops:example.org");
+  });
+
   it("claims a room version 12 room id (no :server suffix) as canonical when DMs are room-scoped", async () => {
-    // Room version 12 (MSC4291) dropped the trailing ":server" from room IDs.
     const route = await resolveMatrixOutboundSessionRoute({
       cfg: { channels: { matrix: perRoomDmMatrixConfig } },
       agentId: "main",

@@ -2,23 +2,21 @@ import type { Turn as SDKTurn } from "openai/resources/beta/agents/sessions/turn
 import { createAgentHarnessAssistantMessage } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   classifyAgentHarnessTerminalOutcome,
-  embeddedAgentLog,
   normalizeUsage,
   type AgentHarnessAttemptParamsV2,
   type AgentHarnessAttemptResult,
-  type AgentMessage,
   type NormalizedUsage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { calculateCost, type AssistantMessage } from "openclaw/plugin-sdk/llm";
+import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
+import type { SessionTurnHistory } from "openclaw/plugin-sdk/session-transcript-runtime";
 import {
   isAgentsApiTerminalTurn,
   type AgentsApiEvent,
   type AgentsApiItem,
 } from "./agentsapi-client.js";
 import { AgentsApiNativeToolProjection } from "./agentsapi-native-tool-projection.js";
-import { readAgentsApiFinalText } from "./agentsapi-text.js";
+import { readAgentsApiFinalItems, readAgentsApiFinalText } from "./agentsapi-text.js";
 import {
-  appendAgentsApiTranscriptMessage,
   canRecordAgentsApiTranscriptText,
   iterateAgentsApiTranscriptItems,
   joinTextParts,
@@ -33,11 +31,18 @@ type AgentsApiReply = {
   usage?: NormalizedUsage;
   assistantUsage: AssistantMessage["usage"];
 };
+type AssistantRow = AssistantMessage & {
+  idempotencyKey: string;
+  openclawStreamFallback?: unknown;
+  openclawDisplayContent?: unknown;
+};
+
 type NativeTextState = {
   turnId: string;
   item: AgentsApiItem;
   terminal: boolean;
   completionObserved: boolean;
+  saved: boolean;
   texts: Map<number, string>;
   summaries: Map<number, string>;
   recoveredPartial: boolean;
@@ -45,13 +50,12 @@ type NativeTextState = {
   lastAssistantText?: string;
 };
 
-/** Native identities keep saved-state recovery and live events on the same projection. */
 export class AgentsApiMessageProjection {
   readonly reply: AgentsApiReply = { assistantUsage: makeAgentsApiZeroUsage() };
   private readonly items = new Map<string, NativeTextState>();
   private readonly turnByItem = new Map<string, string>();
-  private readonly unknownTypes = new Set<string>();
-  private readonly usageByTurn = new Map<string, NormalizedUsage>();
+  private usageByTurn = new Map<string, NormalizedUsage>();
+  private environmentLost = false;
   private canonicalUsageRecorded = false;
   private readonly nativeTools: AgentsApiNativeToolProjection;
   private visibleAssistantItemId: string | undefined;
@@ -61,17 +65,18 @@ export class AgentsApiMessageProjection {
   private classification: AgentHarnessAttemptResult["agentHarnessResultClassification"];
   private timestamp = Date.now();
   private presentationEnabled = true;
-  private transcriptOrderingGapReported = false;
   private readonly recordedGatewayCallIds = new Set<string>();
 
   constructor(
     private readonly params: AgentHarnessAttemptParamsV2,
+    private readonly history: SessionTurnHistory,
     private readonly remoteSessionId: string,
     private readonly emitEvent: (event: AgentEvent) => void | Promise<void>,
     private readonly assertCurrent: () => void,
   ) {
     this.nativeTools = new AgentsApiNativeToolProjection(
       params,
+      history,
       remoteSessionId,
       (event) => this.emit(event),
       assertCurrent,
@@ -104,42 +109,22 @@ export class AgentsApiMessageProjection {
   }
 
   recordUsage(model: AgentHarnessAttemptParamsV2["model"], turns: SDKTurn[]): void {
-    // Canonical usage replaces observed usage by admitted turn identity. A failed
-    // or partial REST read cannot discard terminal-event usage for omitted turns.
-    const contributions = new Map(this.usageByTurn);
-    for (const turn of new Map(turns.map((record) => [record.id, record])).values()) {
-      const normalized = normalizeUsage(turn.usage);
-      if (normalized) {
-        contributions.set(turn.id, normalized);
-      }
-    }
     this.canonicalUsageRecorded = true;
-    const aggregated = aggregateAgentsApiUsage(model, contributions.values());
+    const aggregated = aggregateAgentsApiUsage(model, turns, this.usageByTurn);
+    this.usageByTurn = aggregated.contributions;
     this.reply.usage = aggregated.usage;
     this.reply.assistantUsage = aggregated.assistantUsage;
   }
 
-  get tokenUsage(): NormalizedUsage | undefined {
-    if (this.canonicalUsageRecorded) {
-      return this.reply.usage;
+  takeUsage(countedTurns = new Set<string>()): NormalizedUsage {
+    const uncounted = new Map([...this.usageByTurn].filter(([id]) => !countedTurns.has(id)));
+    if (this.usageByTurn.size && !uncounted.size) {
+      return {};
     }
-    const usage: NormalizedUsage = { contextUsage: { state: "unavailable" } };
-    for (const contribution of this.usageByTurn.values()) {
-      for (const bucket of [
-        "input",
-        "output",
-        "cacheRead",
-        "cacheWrite",
-        "reasoningTokens",
-        "total",
-      ] as const) {
-        const value = contribution[bucket];
-        if (value !== undefined) {
-          usage[bucket] = (usage[bucket] ?? 0) + value;
-        }
-      }
+    for (const id of uncounted.keys()) {
+      countedTurns.add(id);
     }
-    return usage;
+    return aggregateAgentsApiUsage(this.params.model, [], uncounted).usage;
   }
 
   async observe(event: AgentsApiEvent): Promise<void> {
@@ -181,10 +166,7 @@ export class AgentsApiMessageProjection {
         event.part?.type === "output_text")
     ) {
       const state = this.eventItem(event);
-      if (!state || state.terminal) {
-        return;
-      }
-      if (state.recoveredPartial && !event.type.endsWith(".done")) {
+      if (!state) {
         return;
       }
       const index = event.content_index ?? 0;
@@ -199,10 +181,7 @@ export class AgentsApiMessageProjection {
     }
     if (event.type.startsWith("agent.session.turn.reasoning_summary_")) {
       const state = this.eventItem(event);
-      if (!state || state.terminal) {
-        return;
-      }
-      if (state.recoveredPartial && !event.type.endsWith(".done")) {
+      if (!state) {
         return;
       }
       const index = event.summary_index ?? 0;
@@ -218,10 +197,6 @@ export class AgentsApiMessageProjection {
     }
     if (event.type.startsWith("agent.session.environment.")) {
       await this.emitEnvironment(event);
-      return;
-    }
-    if (!INTERNAL_EVENT_TYPES.has(event.type)) {
-      this.recordUnknownType(event.type);
     }
   }
 
@@ -230,32 +205,18 @@ export class AgentsApiMessageProjection {
     this.recordedGatewayCallIds.add(`${turnId}:${callId}`);
   }
 
-  reportTranscriptOrderingGap(): void {
-    this.assertCurrent();
-    if (this.transcriptOrderingGapReported) {
-      return;
-    }
-    this.transcriptOrderingGapReported = true;
-    embeddedAgentLog.warn(
-      "Agents API saved transcript prefix is unavailable; host input and tool receipts retain their existing placement",
-    );
-  }
-
   async reconcile(
     turn: NativeTurn,
     items: AgentsApiItem[],
     options: { presentation?: boolean } = {},
-  ): Promise<boolean> {
+  ): Promise<void> {
     this.assertCurrent();
     if (this.finalTurnId) {
-      return true;
+      return;
     }
     const previousPresentation = this.presentationEnabled;
-    // Cancellation reconciliation runs only after the stream is retired. It
-    // records canonical facts under the original owner, without reopening output.
     this.presentationEnabled = previousPresentation && options.presentation !== false;
     try {
-      let transcriptReady = true;
       const terminalTurn = isAgentsApiTerminalTurn(turn.status);
       for (const projected of iterateAgentsApiTranscriptItems(
         turn.id,
@@ -265,10 +226,7 @@ export class AgentsApiMessageProjection {
         this.recordedGatewayCallIds,
         (itemId) => this.items.get(this.identity(turn.id, itemId))?.completionObserved === true,
       )) {
-        const { item, terminal } = projected;
-        transcriptReady = projected.transcriptReady;
-        // Settlement preserves available records even when an earlier native
-        // item is unresolved. Their order is explicitly best effort in that case.
+        const { item, terminal, transcriptReady } = projected;
         await this.recordItem(
           turn.id,
           item,
@@ -286,23 +244,14 @@ export class AgentsApiMessageProjection {
           }
           state.terminal = true;
         }
-        const remainingReady = await this.nativeTools.reconcileRemaining(
-          turn.id,
-          turn.status,
-          new Set(items.map((item) => item.id)),
-        );
-        transcriptReady = remainingReady && transcriptReady;
-        if (!transcriptReady) {
-          this.reportTranscriptOrderingGap();
-        }
+        await this.nativeTools.reconcileRemaining(turn.id, turn.status);
       }
-      return transcriptReady;
     } finally {
       this.presentationEnabled = previousPresentation;
     }
   }
 
-  async commit(turn: NativeTurn, items: AgentsApiItem[]): Promise<void> {
+  async commit(turn: NativeTurn, items: AgentsApiItem[], { close = true } = {}): Promise<void> {
     this.assertCurrent();
     if (this.finalTurnId) {
       if (this.finalTurnId !== turn.id) {
@@ -310,44 +259,47 @@ export class AgentsApiMessageProjection {
       }
       return;
     }
-    if (!(await this.reconcile(turn, items))) {
-      this.reportTranscriptOrderingGap();
-    }
+    await this.reconcile(turn, items);
     await this.endReasoning();
     const text = readAgentsApiFinalText(items);
+    if (!this.canonicalUsageRecorded) {
+      this.recordUsage(this.params.model, []);
+    }
     const assistant = createAgentHarnessAssistantMessage(this.attribution(), text, {
-      tokenUsage: this.tokenUsage,
       aborted: turn.status === "cancelled",
       promptError: turn.error?.message,
       timestamp: this.nextTimestamp(),
     });
-    if (this.canonicalUsageRecorded) {
-      assistant.usage = this.reply.assistantUsage;
-    } else {
-      if (this.usageByTurn.size > 0) {
-        calculateCost(this.params.model, assistant.usage);
-      }
-      this.reply.usage = normalizeUsage(assistant.usage);
-      this.reply.assistantUsage = assistant.usage;
-    }
+    assistant.usage = this.reply.assistantUsage;
     this.classification = classifyAgentHarnessTerminalOutcome({
       assistantTexts: [text],
       reasoningText: this.reasoningText(),
       promptError: turn.error,
       turnCompleted: isAgentsApiTerminalTurn(turn.status),
     });
+    const finals = readAgentsApiFinalItems(items).map((item) => ({
+      item,
+      state: this.items.get(this.identity(turn.id, item.id)),
+    }));
+    const unsaved = finals.filter(({ state }) => !state?.saved).map(({ item }) => item);
+    const remainder = readAgentsApiFinalText(unsaved);
     const replyItemId = `agentsapi:${this.remoteSessionId}:${turn.id}:reply`;
     if (text) {
-      const assistantItemIds = this.visibleAssistantItemId
-        ? [this.visibleAssistantItemId, replyItemId]
-        : [replyItemId];
-      this.reply.lastAssistant = await this.append(
-        {
-          ...assistant,
-          idempotencyKey: `agentsapi:${this.remoteSessionId}:${turn.id}`,
-        },
-        assistantItemIds,
-      );
+      const saved =
+        close &&
+        (await this.append(
+          {
+            ...assistant,
+            ...(unsaved.length < finals.length
+              ? remainder
+                ? { content: [{ type: "text", text: remainder }] }
+                : { openclawDisplayContent: [], excludeFromContext: true }
+              : {}),
+            idempotencyKey: `agentsapi:${this.remoteSessionId}:${turn.id}`,
+          },
+          [...finals.map(({ item }) => this.identity(turn.id, item.id)), replyItemId],
+        ));
+      this.reply.lastAssistant = { ...(saved || assistant), content: assistant.content };
       this.assertCurrent();
       await this.params.onAssistantMessageStart?.();
       this.assertCurrent();
@@ -366,7 +318,6 @@ export class AgentsApiMessageProjection {
     if (this.reply.usage?.total === undefined) {
       return;
     }
-    // Tool termination suppresses another reply, but must retain its billing.
     await this.append({
       ...createAgentHarnessAssistantMessage(this.attribution(), "", {
         aborted: false,
@@ -406,7 +357,6 @@ export class AgentsApiMessageProjection {
       return;
     }
     if (item.type !== "message" && item.type !== "reasoning") {
-      this.recordUnknownType(`item:${item.type}`);
       return;
     }
     const id = this.identity(turnId, item.id);
@@ -420,6 +370,7 @@ export class AgentsApiMessageProjection {
         item,
         terminal: false,
         completionObserved: false,
+        saved: false,
         texts: new Map(),
         summaries: new Map(),
         recoveredPartial: false,
@@ -431,8 +382,6 @@ export class AgentsApiMessageProjection {
     if (!canonical && terminal) {
       state.completionObserved = true;
     }
-    // Saved state has no replay cursor. A recovered partial item stays on
-    // snapshots until its authoritative completion; new items stream normally.
     if (canonical && !terminal) {
       state.recoveredPartial = true;
     }
@@ -442,25 +391,34 @@ export class AgentsApiMessageProjection {
       }
       await this.emitAssistant(state, terminal);
       if (
-        canonical &&
-        recordTranscript &&
-        canRecordAgentsApiTranscriptText(item, enclosingStatus, state.completionObserved) &&
-        item.phase === "commentary" &&
-        joinTextParts(state.texts)
+        state.saved ||
+        !recordTranscript ||
+        !(terminal || canonical) ||
+        !canRecordAgentsApiTranscriptText(item, enclosingStatus, state.completionObserved) ||
+        !joinTextParts(state.texts)
       ) {
-        await this.append({
-          ...createAgentHarnessAssistantMessage(this.attribution(), joinTextParts(state.texts), {
+        state.terminal = terminal;
+        return;
+      }
+      const text = joinTextParts(state.texts);
+      const commentary = item.phase === "commentary";
+      await this.saveText(
+        state,
+        {
+          ...createAgentHarnessAssistantMessage(this.attribution(), text, {
             aborted: false,
             timestamp: this.nextTimestamp(),
           }),
-          openclawStreamFallback: {
-            replacementText: joinTextParts(state.texts),
-            source: "segment",
-            itemId: id,
-          },
-          idempotencyKey: `${id}:commentary`,
-        });
-      }
+          ...(item.phase === "final_answer" && !["failed", "incomplete"].includes(item.status ?? "")
+            ? {}
+            : {
+                stopReason: "toolUse",
+                openclawStreamFallback: { replacementText: text, source: "segment", itemId: id },
+              }),
+          idempotencyKey: `${id}:${commentary ? "commentary" : "answer"}`,
+        },
+        commentary ? undefined : [id],
+      );
     } else if (item.type === "reasoning") {
       if (terminal || canonical || state.summaries.size === 0) {
         state.summaries = readTextParts(item.summary, "summary_text");
@@ -469,12 +427,12 @@ export class AgentsApiMessageProjection {
       if (terminal) {
         const text = joinTextParts(state.summaries);
         if (
-          canonical &&
+          !state.saved &&
           recordTranscript &&
           canRecordAgentsApiTranscriptText(item, enclosingStatus, state.completionObserved) &&
           text
         ) {
-          await this.append({
+          await this.saveText(state, {
             ...createAgentHarnessAssistantMessage(this.attribution(), "", {
               aborted: false,
               timestamp: this.nextTimestamp(),
@@ -598,36 +556,23 @@ export class AgentsApiMessageProjection {
 
   private async emitEnvironment(event: AgentsApiEvent): Promise<void> {
     const status = event.type.slice("agent.session.environment.".length);
-    if (!ENVIRONMENT_TITLES.has(status)) {
-      this.recordUnknownType(event.type);
+    const reconnected = status === "connected" && this.environmentLost;
+    if (status !== "disconnected" && status !== "failed" && !reconnected) {
       return;
     }
+    this.environmentLost = status === "disconnected";
     await this.emit({
       stream: "item",
       data: {
         itemId: `agentsapi:${this.remoteSessionId}:environment`,
         kind: "environment",
-        title: ENVIRONMENT_TITLES.get(status),
-        phase: status === "pending" ? "start" : "end",
+        title: `Agent environment ${status}`,
+        phase: "end",
         ...(status === "disconnected"
           ? { summary: "Connection unavailable" }
-          : {
-              status:
-                status === "failed" ? "failed" : status === "pending" ? "running" : "completed",
-            }),
+          : { status: reconnected ? "completed" : "failed" }),
         source: "agentsapi",
       },
-    });
-  }
-
-  private recordUnknownType(type: string): void {
-    const safeType = type.replace(/[^a-zA-Z0-9_.:-]/gu, "?").slice(0, 128);
-    if (this.unknownTypes.size >= 20 || this.unknownTypes.has(safeType)) {
-      return;
-    }
-    this.unknownTypes.add(safeType);
-    embeddedAgentLog.debug("Agents API projection omitted an unfamiliar native type", {
-      type: safeType,
     });
   }
 
@@ -636,7 +581,10 @@ export class AgentsApiMessageProjection {
       throw new Error("Agents API output event has no item identity");
     }
     const turnId = event.turn_id ?? this.turnByItem.get(event.item_id);
-    return turnId ? this.items.get(this.identity(turnId, event.item_id)) : undefined;
+    const state = turnId ? this.items.get(this.identity(turnId, event.item_id)) : undefined;
+    return state && !state.terminal && (!state.recoveredPartial || event.type.endsWith(".done"))
+      ? state
+      : undefined;
   }
 
   private identity(turnId: string, itemId: string): string {
@@ -661,44 +609,32 @@ export class AgentsApiMessageProjection {
     this.assertCurrent();
   }
 
-  private append<TMessage extends AgentMessage>(
-    message: TMessage,
-    assistantItemIds?: readonly string[],
-  ): Promise<TMessage> {
-    return appendAgentsApiTranscriptMessage(
-      this.params,
-      message,
-      this.assertCurrent,
-      assistantItemIds,
-    );
+  private async saveText(
+    state: NativeTextState,
+    message: AssistantRow,
+    itemIds?: readonly string[],
+  ): Promise<void> {
+    this.assertCurrent();
+    state.saved = true;
+    try {
+      await this.history.append([message], { itemIds, onlyUnsaved: true });
+    } catch (error) {
+      state.saved = false;
+      throw error;
+    }
+    this.assertCurrent();
+  }
+
+  private async append(
+    message: AssistantRow,
+    itemIds?: readonly string[],
+  ): Promise<AssistantMessage> {
+    this.assertCurrent();
+    const [saved] = await this.history.append([message], { itemIds });
+    this.assertCurrent();
+    if (saved?.message.role !== "assistant") {
+      throw new Error("Agents API reply was not saved");
+    }
+    return { ...saved.message, usage: message.usage };
   }
 }
-
-const INTERNAL_EVENT_TYPES = new Set([
-  "error",
-  "agent.session.created",
-  "agent.session.idle",
-  "agent.session.in_progress",
-  "agent.session.requires_action",
-  "agent.session.failed",
-  "agent.session.error",
-  "agent.session.turn.created",
-  "agent.session.turn.in_progress",
-  "agent.session.turn.completed",
-  "agent.session.turn.failed",
-  "agent.session.turn.cancelled",
-  "agent.session.turn.content_part.added",
-  "agent.session.turn.content_part.done",
-  // Native delegation remains disabled until child history and settlement exist.
-  "agent.session.subagent.active",
-  "agent.session.subagent.closed",
-  "agent.session.subagent.created",
-]);
-
-const ENVIRONMENT_TITLES = new Map([
-  ["pending", "Agent environment starting"],
-  ["ready", "Agent environment ready"],
-  ["connected", "Agent environment connected"],
-  ["disconnected", "Agent environment disconnected"],
-  ["failed", "Agent environment failed"],
-]);

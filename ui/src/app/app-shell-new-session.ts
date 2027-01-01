@@ -1,4 +1,6 @@
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
+import { newSessionSearch } from "../pages/new-session/location.ts";
+import type { ShellNavigationCapability } from "./app-shell-navigation.ts";
 import type { ApplicationContext } from "./context.ts";
 import type { ControlUiReadinessOutlet } from "./control-ui-readiness.ts";
 
@@ -8,10 +10,9 @@ export interface ShellNewSessionHost extends Pick<HTMLElement, "isConnected"> {
   readonly onboardingMode: boolean;
   navDrawerElement?: HTMLElement;
   pendingNativeNewSession: boolean;
-  openNewSession(agentId: string): void;
+  readonly shellNavigation: Pick<ShellNavigationCapability, "openNewSession">;
 }
 
-/** Native startup may queue navigation; a keyboard action belongs to the ready surface only. */
 export function openShellNewSession(
   host: ShellNewSessionHost,
   source: "native" | "shortcut",
@@ -41,7 +42,12 @@ export function openShellNewSession(
   ) {
     return false;
   }
-  host.openNewSession(context.agentSelection.state.selectedId ?? "");
+  const agent = context.agentSelection.state.selectedId ?? "";
+  context.newSessionFocus =
+    source === "shortcut" && host.routeOutlet
+      ? { composerSearch: newSessionSearch(agent) }
+      : undefined;
+  host.shellNavigation.openNewSession(agent);
   if (source === "shortcut") {
     host.routeOutlet?.renderedElement?.("openclaw-new-session-page")?.focusComposer();
   }

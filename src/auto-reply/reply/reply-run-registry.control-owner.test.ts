@@ -1,14 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
 import { resolveActiveReplyRunOwnerForSignal } from "../../sessions/session-controller.barriers.js";
 import type { ReplyBackendHandle } from "../../sessions/session-controller.contracts.js";
-import {
-  ReplyRunSuccessorAdmissionBlockedError,
-  getSessionControllerOperation,
-} from "../../sessions/session-controller.js";
+import { getSessionControllerOperation } from "../../sessions/session-controller.js";
 import { captureCurrentReplyMessageInjectionTarget } from "../../sessions/session-controller.message-injection.js";
-import { waitForReplyRunSuccessorAdmission } from "../../sessions/session-controller.wait.js";
-import { SESSION_WATCHDOG_CLEANUP_MS } from "../../sessions/session-controller.watchdog-state.js";
 import {
   createTestReplyOperation,
   queueReplyMessageInjectionTarget,
@@ -67,6 +61,12 @@ it.each([
     "message_tool_only",
     "source_reply_delivery_mode_mismatch",
   ],
+  [
+    "sourceReplyDeliveryMode",
+    "automatic",
+    "message_tool_only",
+    "source_reply_delivery_mode_mismatch",
+  ],
   ["sourceReplyDeliveryMode", "message_tool_only", "message_tool_only", undefined],
   ["terminalReplyExpectation", "required", "optional", "reply_expectation_mismatch"],
   ["terminalReplyExpectation", "optional", "required", "reply_expectation_mismatch"],
@@ -96,71 +96,39 @@ it.each([
   }
 });
 
-it.each([false, true])(
-  "settles producer handoff before delivery can admit a successor (cleanup expired=%s)",
-  async (cleanupExpired) => {
-    const { controller, operation, owner } = controlled("session-1", true);
-    const persistence = createDeferred();
-    const delivery = createDeferred();
-    const producerError = new Error("Producer rejected its partial reply");
-    const started = vi.fn();
-    const ownerSettled = vi.fn();
-    void operation.ownerSettlement.then(ownerSettled);
-    let handoff: Promise<void> | undefined;
-    try {
-      expect(
-        owner?.handoff((producerCompleted) => {
-          handoff = producerCompleted.then(async (error) => {
-            expect(error).toBe(producerError);
-            started();
-            await persistence.promise;
-          });
-          return handoff;
-        }),
-      ).toBe(true);
-
-      controller.abort();
-      if (cleanupExpired) {
-        await expect(
-          operation.watchdog.tick(Date.now() + SESSION_WATCHDOG_CLEANUP_MS),
-        ).resolves.toMatchObject({ action: "blocked" });
-        expect(getSessionControllerOperation(sessionKey)).toBe(operation);
-      }
-      operation.fail("run_failed", producerError);
-      operation.fail("run_failed", new Error("Later cleanup failure"));
-      await Promise.resolve();
-      expect(started).not.toHaveBeenCalled();
-      expect(() => createOperation()).toThrow();
-
-      operation.completeWithAfterClearBarrier(delivery.promise);
-      await Promise.resolve();
-      expect(started).toHaveBeenCalledOnce();
-      expect(() => createOperation()).toThrow(ReplyRunSuccessorAdmissionBlockedError);
-      const nextAdmission = waitForReplyRunSuccessorAdmission(operation.key, null);
-      if (cleanupExpired) {
-        // Raw delivery settlement cannot settle the separately owned handoff fence.
-        delivery.resolve();
-        await operation.ownerSettlement;
-        expect(() => createOperation()).toThrow(ReplyRunSuccessorAdmissionBlockedError);
-      }
-      persistence.resolve();
-      await handoff;
-      await expect(nextAdmission).resolves.toMatchObject({ settled: true });
-
-      // Delivery may await this successor, but retains its own settlement receipt.
-      if (!cleanupExpired) {
-        expect(ownerSettled).not.toHaveBeenCalled();
-      }
-      createOperation("successor").complete();
-      delivery.resolve();
-      await operation.ownerSettlement;
-      expect(owner?.handoff(async () => {})).toBe(false);
-    } finally {
-      persistence.resolve();
-      delivery.resolve();
-      operation.complete();
-      await operation.ownerSettlement;
+it.each(["required", "optional", "result-required", undefined] as const)(
+  "keeps a mismatched input out of a %s reply owner",
+  async (terminalReplyExpectation) => {
+    const queueMessage = vi.fn(async () => {});
+    const operation = createTestReplyOperation({
+      sessionKey,
+      sessionId: "session-reply-expectation",
+      resetTriggered: false,
+    });
+    operation.attachBackend({
+      kind: "embedded",
+      terminalReplyExpectation,
+      cancel: vi.fn(),
+      queueMessage,
+    });
+    operation.setPhase("running");
+    const target = captureCurrentReplyMessageInjectionTarget(operation.key);
+    if (!target) {
+      throw new Error("Expected a live message injection target");
     }
+    await expect(
+      queueReplyMessageInjectionTarget(target, "different input", {
+        terminalReplyExpectation:
+          (terminalReplyExpectation ?? "required") === "optional" ? "required" : "optional",
+      }),
+    ).resolves.toEqual({ status: "rejected", reason: "reply_expectation_mismatch" });
+    expect(queueMessage).not.toHaveBeenCalled();
+    await expect(
+      queueReplyMessageInjectionTarget(target, "matching input", {
+        terminalReplyExpectation,
+      }),
+    ).resolves.toEqual({ status: "accepted" });
+    expect(queueMessage).toHaveBeenCalledOnce();
   },
 );
 

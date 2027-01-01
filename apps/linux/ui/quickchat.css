@@ -42,6 +42,13 @@ button:focus-visible {
   transition: opacity 120ms ease-in, transform 120ms ease-in;
 }
 
+.composer:not(.has-reply) {
+  display: grid;
+  grid-template:
+    "status" auto
+    "well" auto / minmax(0, 1fr);
+}
+
 body.shown .composer {
   opacity: 1;
   transform: scale(1);
@@ -50,6 +57,7 @@ body.shown .composer {
 }
 
 .composer-well {
+  grid-area: well;
   padding: 12px;
   border-radius: 18px;
   background: var(--bg-elevated);
@@ -85,6 +93,7 @@ body.shown .composer {
 }
 
 .agent-chip {
+  grid-area: well;
   position: absolute;
   z-index: 1;
   top: 16px;
@@ -267,6 +276,7 @@ body.shown .composer {
 }
 
 .composer.has-error > .status {
+  grid-area: status;
   display: block;
   margin: 8px 14px 0;
 }

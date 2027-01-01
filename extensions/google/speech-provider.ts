@@ -13,11 +13,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveGoogleEnvApiKey } from "./gemini-auth.js";
 import type { GoogleGenerateContentResponse } from "./generate-content-response.js";
-import {
-  readGoogleTtsSpeakers,
-  buildGoogleInteractionsTtsBody,
-  splitGoogleTtsDialogue,
-} from "./speech-dialogue.js";
+import { GOOGLE_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 import {
   assertSupportedGoogleTtsModel,
   DEFAULT_GOOGLE_TTS_MODEL,
@@ -30,6 +26,94 @@ import {
   normalizeGoogleTtsVoiceName,
 } from "./speech-models.js";
 import { GOOGLE_PREBUILT_VOICES } from "./voice-catalog.js";
+
+type GoogleTtsDialogueSpeaker = {
+  speaker: string;
+  voice: string;
+  style?: string;
+};
+
+function readGoogleTtsSpeakers(value: unknown): GoogleTtsDialogueSpeaker[] | undefined {
+  if (value == null) {
+    return undefined;
+  }
+  if (!Array.isArray(value)) {
+    throw new Error(
+      "Google TTS speakers must be an array of exactly two { speaker, voice } entries.",
+    );
+  }
+  const speakers = value.map((entry, index) => {
+    const record = asOptionalRecord(entry);
+    const speaker = normalizeOptionalString(record?.speaker ?? record?.name);
+    const voice = normalizeOptionalString(record?.voice ?? record?.voiceName);
+    const style = normalizeOptionalString(record?.style);
+    if (!speaker || !voice) {
+      throw new Error(`Google TTS speakers[${index}] needs a speaker name and a voice.`);
+    }
+    return {
+      speaker,
+      voice,
+      ...(style ? { style } : {}),
+    };
+  });
+  if (speakers.length !== 2) {
+    throw new Error("Google TTS multi-speaker requires exactly two speakers.");
+  }
+  if (new Set(speakers.map((speaker) => speaker.speaker)).size !== 2) {
+    throw new Error("Google TTS speakers must use two different speaker names.");
+  }
+  return speakers;
+}
+
+function splitGoogleTtsDialogue(
+  text: string,
+  speakers: readonly GoogleTtsDialogueSpeaker[],
+): Array<{ speaker: string; text: string }> | undefined {
+  const names = new Set(speakers.map((speaker) => speaker.speaker));
+  const turns: Array<{ speaker: string; text: string }> = [];
+  const lead: string[] = [];
+  for (const line of text.replace(/\r\n?/g, "\n").split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      continue;
+    }
+    const labeled = /^([^:\n]{1,80}):([\s\S]*)$/u.exec(trimmed);
+    const speaker = labeled?.[1]?.trim();
+    if (labeled && speaker && names.has(speaker)) {
+      const spoken = labeled[2]?.trim();
+      if (!spoken) {
+        continue;
+      }
+      if (turns.length === 0 && lead.length > 0) {
+        turns.push({ speaker, text: lead.splice(0).join(" ") });
+      }
+      const previous = turns.at(-1);
+      if (previous?.speaker === speaker) {
+        previous.text = `${previous.text} ${spoken}`;
+      } else {
+        turns.push({ speaker, text: spoken });
+      }
+      continue;
+    }
+    const previous = turns.at(-1);
+    if (previous) {
+      previous.text = `${previous.text} ${trimmed}`;
+    } else {
+      lead.push(trimmed);
+    }
+  }
+  if (turns.length === 0) {
+    return undefined;
+  }
+  return turns;
+}
+
+function composeGoogleInteractionsSpeechStyle(
+  parts: Array<string | undefined>,
+): string | undefined {
+  const style = parts.filter((part): part is string => part !== undefined).join("\n\n");
+  return style || undefined;
+}
 
 const GOOGLE_TTS_CHANNELS = 1;
 
@@ -114,20 +198,6 @@ function wrapPcm16MonoToWav(pcm: Buffer, sampleRate = GOOGLE_TTS_SAMPLE_RATE): B
   header.writeUInt32LE(pcm.length, 40);
 
   return Buffer.concat([header, pcm]);
-}
-
-function extractOpenClawGoogleAudioProfileTranscript(text: string): string | undefined {
-  if (!isOpenClawGoogleAudioProfilePrompt(text)) {
-    return undefined;
-  }
-  // The wrapper emits the delimiter as its own line after a blank line and the transcript is
-  // always the last section, so the first structural delimiter wins. A later "### TRANSCRIPT"
-  // inside the spoken text is content, not structure.
-  const match = /\n\n### TRANSCRIPT(?:\n|$)/u.exec(text);
-  if (!match) {
-    return undefined;
-  }
-  return text.slice(match.index + match[0].length).trim() || undefined;
 }
 
 function stripWavContainerToPcm(audio: Buffer): Buffer {
@@ -243,7 +313,7 @@ const parseDirectiveToken = createSpeechDirectiveParser({
 
 type GoogleTtsSynthesisRequest = Pick<
   SpeechSynthesisRequest,
-  "cfg" | "providerConfig" | "providerOverrides" | "text" | "timeoutMs"
+  "cfg" | "providerConfig" | "providerOverrides" | "text" | "timeoutMs" | "signal"
 >;
 
 async function synthesizeConfiguredGoogleTts(req: GoogleTtsSynthesisRequest): Promise<Buffer> {
@@ -272,19 +342,18 @@ async function synthesizeConfiguredGoogleTts(req: GoogleTtsSynthesisRequest): Pr
     personaPrompt: config.personaPrompt,
     timeoutMs: req.timeoutMs,
   };
+  assertSupportedGoogleTtsModel(params.model);
+  const interactions = isGoogleInteractionsTtsModel(params.model);
+  const dialogue = params.speakers
+    ? splitGoogleTtsDialogue(params.text, params.speakers)
+    : undefined;
+  if (!interactions && dialogue) {
+    throw new Error(
+      "Google TTS multi-speaker dialogue requires gemini-3.8-flash-tts or gemini-3.8-flash-lite-tts.",
+    );
+  }
   return retryAsync(
     async () => {
-      assertSupportedGoogleTtsModel(params.model);
-      const interactions = isGoogleInteractionsTtsModel(params.model);
-      if (
-        !interactions &&
-        params.speakers &&
-        splitGoogleTtsDialogue(params.text, params.speakers)
-      ) {
-        throw new Error(
-          "Google TTS multi-speaker dialogue requires gemini-3.8-flash-tts or gemini-3.8-flash-lite-tts.",
-        );
-      }
       const { assertOkOrThrowProviderError, postJsonRequest, readProviderJsonResponse } =
         await import("openclaw/plugin-sdk/provider-http");
       const { resolveGoogleGenerativeAiHttpRequestConfig } = await import("./http-request.js");
@@ -298,13 +367,74 @@ async function synthesizeConfiguredGoogleTts(req: GoogleTtsSynthesisRequest): Pr
           transport: "http",
         });
 
+      let interactionsBody: Record<string, unknown> | undefined;
+      if (interactions) {
+        let content: Array<Record<string, unknown>>;
+        if (dialogue) {
+          content = dialogue.map((turn) => {
+            const cast = params.speakers?.find((speaker) => speaker.speaker === turn.speaker);
+            const style = composeGoogleInteractionsSpeechStyle([
+              cast?.style,
+              params.audioProfile,
+              params.personaPrompt,
+            ]);
+            return {
+              type: "text",
+              text: turn.text,
+              annotations: [
+                { type: "speech_metadata", speaker: turn.speaker, ...(style ? { style } : {}) },
+              ],
+            };
+          });
+        } else {
+          const style = composeGoogleInteractionsSpeechStyle([
+            params.audioProfile,
+            params.personaPrompt,
+          ]);
+          const speaker = params.speakerName;
+          const textBlock: Record<string, unknown> = { type: "text", text: params.text };
+          if (style || speaker) {
+            textBlock.annotations = [
+              {
+                type: "speech_metadata",
+                ...(speaker ? { speaker } : {}),
+                ...(style ? { style } : {}),
+              },
+            ];
+          }
+          content = [textBlock];
+        }
+        interactionsBody = {
+          model: params.model,
+          store: false,
+          input: [{ type: "user_input", content }],
+          response_format: {
+            type: "audio",
+            mime_type: "audio/l16",
+            sample_rate: GOOGLE_TTS_SAMPLE_RATE,
+          },
+          generation_config: dialogue
+            ? {
+                speech_config: {
+                  mode: "conversational",
+                  speakers: params.speakers?.map((speaker) => ({
+                    speaker: speaker.speaker,
+                    voice: speaker.voice,
+                  })),
+                },
+              }
+            : {
+                speech_config: [{ voice: params.voiceName }],
+              },
+        };
+      }
       const { response: res, release } = await postJsonRequest({
         url: interactions
           ? `${baseUrl}/interactions`
           : `${baseUrl}/models/${params.model}:generateContent`,
         headers,
         body: interactions
-          ? buildGoogleInteractionsTtsBody(params)
+          ? interactionsBody
           : {
               contents: [
                 {
@@ -312,10 +442,8 @@ async function synthesizeConfiguredGoogleTts(req: GoogleTtsSynthesisRequest): Pr
                   parts: [
                     {
                       text: [
-                        normalizeOptionalString(params.audioProfile),
-                        normalizeOptionalString(params.speakerName)
-                          ? `Speaker name: ${params.speakerName}`
-                          : undefined,
+                        params.audioProfile,
+                        params.speakerName ? `Speaker name: ${params.speakerName}` : undefined,
                         params.text,
                       ]
                         .filter((part): part is string => part !== undefined)
@@ -336,6 +464,7 @@ async function synthesizeConfiguredGoogleTts(req: GoogleTtsSynthesisRequest): Pr
               },
             },
         timeoutMs: params.timeoutMs,
+        signal: req.signal,
         fetchFn: fetch,
         pinDns: false,
         allowPrivateNetwork,
@@ -345,7 +474,9 @@ async function synthesizeConfiguredGoogleTts(req: GoogleTtsSynthesisRequest): Pr
       try {
         if (!res.ok) {
           try {
-            await assertOkOrThrowProviderError(res, "Google TTS failed");
+            await assertOkOrThrowProviderError(res, "Google TTS failed", {
+              requestHeaders: headers,
+            });
           } catch (err) {
             const message = err instanceof Error ? err.message : String(err);
             if (res.status >= 500 && res.status < 600) {
@@ -440,7 +571,6 @@ export function buildGoogleSpeechProvider(): SpeechProviderPlugin {
         : { model: normalizeGoogleTtsModel(params.modelId) }),
     }),
     listVoices: async () => GOOGLE_PREBUILT_VOICES.map((voice) => ({ id: voice, name: voice })),
-    // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
     prepareSynthesis: (ctx) => {
@@ -449,8 +579,14 @@ export function buildGoogleSpeechProvider(): SpeechProviderPlugin {
       const model = normalizeGoogleTtsModel(overrides.model ?? config.model);
       assertSupportedGoogleTtsModel(model);
       if (isGoogleInteractionsTtsModel(model)) {
-        // Gemini 3.8 speaks the transcript verbatim; the persona label is not delivery style.
-        const transcript = extractOpenClawGoogleAudioProfileTranscript(ctx.text);
+        if (!isOpenClawGoogleAudioProfilePrompt(ctx.text)) {
+          return undefined;
+        }
+        const match = /\n\n### TRANSCRIPT(?:\n|$)/u.exec(ctx.text);
+        if (!match) {
+          return undefined;
+        }
+        const transcript = ctx.text.slice(match.index + match[0].length).trim();
         return transcript ? { text: transcript } : undefined;
       }
       const shouldWrap =
@@ -486,26 +622,26 @@ export function buildGoogleSpeechProvider(): SpeechProviderPlugin {
     },
     synthesize: async (req) => {
       const pcm = await synthesizeConfiguredGoogleTts(req);
-      if (req.target === "voice-note") {
+      const voiceCompatible = req.target === "voice-note";
+      // Only file playback follows the profile. Direct non-file synthesis keeps
+      // its container, and the telephony entry point below returns raw PCM.
+      const outputFormat =
+        req.target === "audio-file"
+          ? GOOGLE_SPEECH_DEFAULTS.outputFormat
+          : voiceCompatible
+            ? "opus"
+            : "wav";
+      let audioBuffer = wrapPcm16MonoToWav(pcm);
+      if (outputFormat === "opus") {
         const { transcodeAudioBufferToOpus } = await import("openclaw/plugin-sdk/media-runtime");
-        return {
-          audioBuffer: await transcodeAudioBufferToOpus({
-            audioBuffer: wrapPcm16MonoToWav(pcm),
-            inputExtension: "wav",
-            tempPrefix: "tts-google-",
-            timeoutMs: req.timeoutMs,
-          }),
-          outputFormat: "opus",
-          fileExtension: ".opus",
-          voiceCompatible: true,
-        };
+        audioBuffer = await transcodeAudioBufferToOpus({
+          audioBuffer,
+          inputExtension: "wav",
+          tempPrefix: "tts-google-",
+          timeoutMs: req.timeoutMs,
+        });
       }
-      return {
-        audioBuffer: wrapPcm16MonoToWav(pcm),
-        outputFormat: "wav",
-        fileExtension: ".wav",
-        voiceCompatible: false,
-      };
+      return { audioBuffer, outputFormat, fileExtension: `.${outputFormat}`, voiceCompatible };
     },
     synthesizeTelephony: async (req) => {
       const pcm = await synthesizeConfiguredGoogleTts(req);

@@ -2,7 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { SessionsDeleteParams } from "../../packages/gateway-protocol/src/schema/sessions.js";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { addSession } from "../agents/bash-process-registry.js";
+import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
+import { resetProcessRegistryForTests } from "../agents/bash-process-registry.test-support.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import {
   applySessionEntryLifecycleMutation,
   loadExactSessionEntry,
@@ -15,8 +18,8 @@ import {
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import { listOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.test-support.js";
-import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { clearCronJobActive, markCronJobActive } from "./active-jobs.js";
+import { cronTestDeps, cronTestInput } from "./service.fixture-builders.test-support.js";
 import { CronService } from "./service.js";
 import { setupCronServiceSuite } from "./service.test-harness.js";
 import * as cronCleanup from "./service/locked.js";
@@ -77,15 +80,10 @@ async function setup(initialSession?: string, options: JobOptions = {}) {
   const target = { agentId: "main", storePath: sessionStorePath };
   const createCron = () =>
     new CronService({
-      scheduler: createTestGatewayScheduler(),
-      storePath,
-      cronEnabled: true,
+      ...cronTestDeps({ storePath, nowMs: undefined }),
       defaultAgentId: "main",
       resolveSessionStorePath: () => sessionStorePath,
       log: logger,
-      enqueueSystemEvent: vi.fn(),
-      requestHeartbeat: vi.fn(),
-      runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
     });
   const read = (sessionKey: string) => loadExactSessionEntry({ ...target, sessionKey });
   const write = (sessionKey: string, sessionId: string) => {
@@ -104,23 +102,20 @@ async function setup(initialSession?: string, options: JobOptions = {}) {
 }
 
 function addJob(cron: CronService, id: string, overrides: JobOptions = {}) {
-  return cron.add({
-    id,
-    name: id,
-    enabled: true,
-    schedule: { kind: "every", everyMs: 60_000 },
-    sessionTarget: "isolated",
-    wakeMode: "next-heartbeat",
-    payload: { kind: "agentTurn", message: "work" },
-    ...overrides,
-  });
+  return cron.add(
+    cronTestInput({
+      id,
+      name: id,
+      payload: { kind: "agentTurn", message: "work" },
+      ...overrides,
+    }),
+  );
 }
 
 describe("CronService.remove session cleanup", () => {
   let cleanupInFlight: Promise<unknown> | undefined;
 
   afterEach(async () => {
-    // This nested hook drains writes before the parent closes SQLite and deletes stores.
     if (cleanupInFlight) {
       await Promise.allSettled([cleanupInFlight]);
       cleanupInFlight = undefined;
@@ -141,36 +136,19 @@ describe("CronService.remove session cleanup", () => {
     ).toBe(false);
   });
 
-  it("removes only the deleted isolated job's base session", async () => {
-    const { cron, job, sessionKey, read, write } = await setup("base-session");
+  it("removes only the base session without holding the cron lock on the lifecycle writer", async () => {
+    const { cron, job, sessionKey, read, write, scope } = await setup("contended-session");
     const runSessionKey = `${sessionKey}:run:retained-run`;
     const otherSessionKey = "agent:main:cron:other-job";
     await write(runSessionKey, "run-session");
     await write(otherSessionKey, "other-session");
-
-    await expect(cron.remove(job.id)).resolves.toEqual({ ok: true, removed: true });
-
-    expect([read(sessionKey), read(runSessionKey), read(otherSessionKey)]).toMatchObject([
-      undefined,
-      { entry: { sessionId: "run-session" } },
-      { entry: { sessionId: "other-session" } },
-    ]);
-  });
-
-  it("releases the cron lock before waiting for the session lifecycle writer", async () => {
-    const { cron, job, sessionKey, read, scope } = await setup("contended-session");
-
-    const writerEntered = createDeferred();
-    const releaseWriter = createDeferred();
+    const writerEnteredGate = createEnteredGate();
     const heldWriter = runExclusiveSqliteSessionWrite(
       scope,
-      async () => {
-        writerEntered.resolve();
-        await releaseWriter.promise;
-      },
+      writerEnteredGate.wait,
       "session.transcript.batch",
     );
-    await writerEntered.promise;
+    await writerEnteredGate.entered;
 
     const removal = cron.remove(job.id);
     const unrelatedAdd = addJob(cron, "unrelated-during-session-cleanup");
@@ -178,12 +156,60 @@ describe("CronService.remove session cleanup", () => {
     try {
       await expect(unrelatedAdd).resolves.toMatchObject({ id: "unrelated-during-session-cleanup" });
     } finally {
-      releaseWriter.resolve();
+      writerEnteredGate.release();
       await heldWriter;
-      await Promise.all([removal, unrelatedAdd]);
+      await Promise.all([
+        expect(removal).resolves.toEqual({ ok: true, removed: true }),
+        unrelatedAdd,
+      ]);
     }
+    expect([read(sessionKey), read(runSessionKey), read(otherSessionKey)]).toMatchObject([
+      undefined,
+      { entry: { sessionId: "run-session" } },
+      { entry: { sessionId: "other-session" } },
+    ]);
+  });
 
-    expect(read(sessionKey)).toBeUndefined();
+  it("stops the commands its runs left running", async () => {
+    onTestFinished(resetProcessRegistryForTests);
+    const { cron, job, sessionKey } = await setup("commands-session");
+    const start = (scopeKey: string) => {
+      const command = createProcessSessionFixture({ id: scopeKey, backgrounded: true });
+      command.scopeKey = scopeKey;
+      command.adopted = { stop: async () => ({ status: "stopped" }) };
+      addSession(command);
+      return command;
+    };
+    const left = [`${sessionKey}:run:first`, `${sessionKey}:run:second`, `${sessionKey}:trigger`];
+    const commands = [...left, "agent:main:cron:other-job:run:first"].map(start);
+
+    await cron.remove(job.id);
+
+    expect(commands.map((command) => command.cancellationRequested)).toEqual([
+      true,
+      true,
+      true,
+      undefined,
+    ]);
+  });
+
+  it("names a command it could not stop and keeps the chat", async () => {
+    onTestFinished(resetProcessRegistryForTests);
+    const { cron, job, sessionKey, read } = await setup("refused-session", { enabled: false });
+    const command = createProcessSessionFixture({ id: "refused", backgrounded: true });
+    command.scopeKey = `${sessionKey}:trigger`;
+    command.pid = 4321;
+    command.adopted = {
+      stop: async () => {
+        command.cleanupUncertain = true;
+        return { status: "uncertain", reason: "SIGKILL failed (EPERM)" };
+      },
+    };
+    addSession(command);
+
+    await expect(cron.remove(job.id)).rejects.toThrow("(pid 4321)");
+
+    expect(read(sessionKey)?.entry.sessionId).toBe("refused-session");
   });
 
   it("reports failed session cleanup after removal and preserves the session for retry", async () => {

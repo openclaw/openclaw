@@ -76,7 +76,7 @@ async function sendMatrixQaImageAttachment(context: MatrixQaScenarioContext, men
     since: startSince,
     timeoutMs: context.timeoutMs,
   });
-  return { attachmentEvent, client, driverEventId, roomId, startSince, triggerBody };
+  return { attachmentEvent, client, driverEventId, roomId };
 }
 
 export async function runImageUnderstandingAttachmentScenario(context: MatrixQaScenarioContext) {
@@ -308,7 +308,6 @@ export async function runGeneratedImageDeliveryScenario(context: MatrixQaScenari
     event.originServerTs >= triggerSentAt;
   const matched = await client.waitForOptionalRoomEvent({
     observedEvents: context.observedEvents,
-    // The start cursor can still receive delayed images from an earlier run.
     predicate: isGeneratedImageEvent,
     roomId,
     since: startSince,

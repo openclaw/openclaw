@@ -1,17 +1,26 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { FailoverError } from "../../agents/failover-error.js";
+import { AgentHarnessModelRequestPolicyError } from "../../agents/harness/errors.js";
 import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
+import {
+  createDiagnosticTraceContext,
+  getActiveDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../../infra/diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../../infra/diagnostic-trace-propagation.js";
 import { createDiagnosticLogRecordCapture } from "../../logging/test-helpers/diagnostic-log-capture.js";
 import { createWarnLogCapture } from "../../logging/test-helpers/warn-log-capture.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 
 const runIsolatedCompletion = vi.hoisted(() => vi.fn());
 const resolveSimpleCompletionSelectionForAgent = vi.hoisted(() => vi.fn());
 
 vi.mock("../../agents/isolated-completion.js", () => ({ runIsolatedCompletion }));
-vi.mock("../../agents/simple-completion-runtime.js", () => ({
+// mock-isolation: Keep label fallback tests independent of real provider and catalog state.
+vi.mock("../../agents/simple-completion-selection.js", () => ({
   resolveSimpleCompletionSelectionForAgent,
 }));
 
@@ -30,13 +39,16 @@ const params = {
   utilityModelRef: "openai/gpt-mini@work",
   regularModelRef: "openai/gpt-main@work",
   preferredProfile: "work",
+  timeoutMs: 15_000,
 };
-const generate = (overrides: Partial<ConversationLabelParams> = {}) =>
+const generate = (overrides: Partial<ConversationLabelParams>) =>
   generateConversationLabel({ ...baseParams, ...overrides });
 const fallback = (
-  overrides: Partial<Parameters<typeof generateConversationLabelWithFallback>[0]> = {},
+  overrides: Partial<Parameters<typeof generateConversationLabelWithFallback>[0]>,
 ) => generateConversationLabelWithFallback({ ...params, ...overrides });
 const attemptedModels = () => runIsolatedCompletion.mock.calls.map(([request]) => request.model);
+const attemptedRoutes = (...fields: string[]) =>
+  runIsolatedCompletion.mock.calls.map(([request]) => fields.map((field) => request[field]));
 const unavailable = () =>
   new FailoverError("Fixture server unavailable", { reason: "server_error" });
 function expectCompletion(request: Record<string, unknown>) {
@@ -79,20 +91,65 @@ beforeEach(() => {
 });
 
 describe("generateConversationLabel", () => {
-  it("uses utility backups for implicit thread and topic labels", async () => {
-    runIsolatedCompletion
-      .mockRejectedValueOnce(unavailable())
-      .mockResolvedValueOnce({ text: "Garden planning" });
+  it("uses utility backups for implicit thread and topic labels", async ({ onTestFinished }) => {
+    const exported: (string | undefined)[] = [];
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({
+        resolveTraceContext: () => undefined,
+        startBackgroundCompletion(trace) {
+          exported.push(trace.spanId);
+          return () => {};
+        },
+      }),
+    );
+    const parents = new Set<string | undefined>();
+    runIsolatedCompletion.mockImplementation(async ({ model }) => {
+      parents.add(getActiveDiagnosticTraceContext()?.spanId);
+      if (model === "gpt-mini") {
+        throw unavailable();
+      }
+      return { text: "Garden planning" };
+    });
 
     await expect(
       generate({
         cfg: modelConfig("openai/gpt-main", "openai/gpt-mini", ["openai/utility-backup"]),
         agentId: "main",
-        userMessage: "Plan a garden.",
-        prompt: "Generate a label.",
       }),
     ).resolves.toBe("Garden planning");
-    expect(attemptedModels()).toEqual(["gpt-mini", "utility-backup"]);
+    expect([...parents]).toEqual([expect.any(String)]);
+    expect(exported).toEqual([...parents]);
+    expect(attemptedRoutes("model", "streamParamsMode")).toEqual([
+      ["gpt-mini", undefined],
+      ["utility-backup", undefined],
+    ]);
+  });
+
+  it("marks an empty label attempt as failed without changing its result", async ({
+    onTestFinished,
+  }) => {
+    const end = vi.fn();
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({
+        resolveTraceContext: () => undefined,
+        startBackgroundCompletion: () => end,
+      }),
+    );
+    runIsolatedCompletion.mockResolvedValue({ text: "  " });
+    await expect(generate({ modelRef: "openai/gpt-main" })).resolves.toBeNull();
+    expect(runIsolatedCompletion).toHaveBeenCalledOnce();
+    expect(end).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
+  it("does not try another model after a policy blocks the text", async () => {
+    runIsolatedCompletion.mockRejectedValue(new AgentHarnessModelRequestPolicyError());
+    await expect(
+      generate({
+        cfg: modelConfig("openai/gpt-main", "openai/gpt-mini", ["openai/utility-backup"]),
+        agentId: "main",
+      }),
+    ).rejects.toThrow(AgentHarnessModelRequestPolicyError);
+    expect(attemptedRoutes("model")).toEqual([["gpt-mini"]]);
   });
 
   it("warns once per model per minute without exposing provider errors or title source", async () => {
@@ -106,8 +163,11 @@ describe("generateConversationLabel", () => {
       prompt: "Generate a title",
       userMessage: "Private title source",
     };
+    const request = createDiagnosticTraceContext();
     const expectFailure = () =>
-      expect(generate(warningParams)).rejects.toThrow("conversation label generation failed");
+      expect(runWithDiagnosticTraceContext(request, () => generate(warningParams))).rejects.toThrow(
+        "conversation label generation failed",
+      );
     try {
       await expectFailure();
       now += 30_000;
@@ -120,6 +180,7 @@ describe("generateConversationLabel", () => {
       );
       expect(warnings).toHaveLength(2);
       for (const warning of warnings) {
+        expect(warning.trace).toEqual(request);
         expect(warning.message).toContain("warning-provider/always-thinking");
         expect(warning.message).toContain("utilityModel");
         expect(JSON.stringify(warning)).not.toMatch(
@@ -133,13 +194,45 @@ describe("generateConversationLabel", () => {
     }
   });
 
+  it("makes no utility attempt or warning when the role refuses every utility model", async () => {
+    const warningLog = createWarnLogCapture("conversation-label");
+    const logs = createDiagnosticLogRecordCapture();
+    const cfg = {
+      agents: {
+        entries: { main: {} },
+        defaults: modelConfig("openai/gpt-main", "openai/gpt-mini", []).agents.defaults,
+      },
+    };
+    const operatorAuthority = createTestOperatorAuthority({
+      profileId: "label-guest",
+      scopes: ["operator.write"],
+      modelPolicy: prepareOperatorModelPolicy({
+        cfg,
+        policy: { sourceAgent: "main", allow: ["openai/gpt-main"] },
+        manifestPlugins: [],
+      }),
+    });
+    try {
+      await expect(generate({ cfg, agentId: "main", operatorAuthority })).resolves.toBe(
+        "Topic label",
+      );
+      await logs.flush();
+      expect(
+        logs.records.filter((record) => record.message.includes("Conversation label generation")),
+      ).toEqual([]);
+      expectCompletion({ model: "gpt-main", operatorAuthority });
+    } finally {
+      logs.cleanup();
+      warningLog.cleanup();
+    }
+  });
+
   it.each<{ primary: string; sessionRuntime?: string }>([
     { primary: "claude-sonnet" },
     { primary: "claude-opus", sessionRuntime: "openclaw" },
   ])(
     "keeps the utility label on its selected runtime ($primary, session=$sessionRuntime)",
     async ({ primary, sessionRuntime }) => {
-      const utilityModel = "anthropic/claude-haiku";
       const cfg = {
         agents: {
           defaults: {
@@ -164,11 +257,10 @@ describe("generateConversationLabel", () => {
           ...baseParams,
           cfg,
           agentId: "main",
-          utilityModelRef: utilityModel,
+          timeoutMs: 15_000,
+          utilityModelRef: "anthropic/claude-haiku",
           regularModelRef: `anthropic/${primary}`,
           agentHarnessRuntimeOverride: sessionRuntime,
-          prompt: "Return a session title.",
-          userMessage: "Plan a garden.",
         }),
       );
       expectCompletion({
@@ -178,15 +270,137 @@ describe("generateConversationLabel", () => {
     },
   );
 
-  it("uses one explicit model and timeout when supplied", async () => {
-    await generate({ modelRef: "anthropic/claude-haiku@team", timeoutMs: 900 });
+  it.each([
+    [undefined, undefined, 15_000],
+    [0, undefined, 15_000],
+    [500, undefined, 500],
+    [45_000, undefined, 45_000],
+    [45_000, 900, 900],
+    [500, 0, 500],
+  ] as const)(
+    "dispatches conversation-label %s or explicit %s milliseconds independently of session-title",
+    async (configured, timeoutMs, expected) => {
+      vi.useFakeTimers();
+      try {
+        await generate({
+          cfg: {
+            timeouts: {
+              "session-title": 1_000,
+              ...(configured === undefined ? {} : { "conversation-label": configured }),
+            },
+          },
+          modelRef: "anthropic/claude-haiku@team",
+          timeoutMs,
+        });
+        expectCompletion({
+          provider: "anthropic",
+          model: "claude-haiku",
+          authProfileId: "team",
+          timeoutMs: expected,
+          streamParams: { temperature: 0.2 },
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
-    expectCompletion({
-      provider: "anthropic",
-      model: "claude-haiku",
-      authProfileId: "team",
-      timeoutMs: 900,
-    });
+  it.each([
+    [undefined, undefined, 15_000],
+    [4_000, undefined, 4_000],
+    [4_000, 60_000, 60_000],
+  ] as const)(
+    "gives each utility fallback the full budget (conversation-label: %s, caller: %s)",
+    async (configured, timeoutMs, expected) => {
+      vi.useFakeTimers();
+      try {
+        runIsolatedCompletion
+          .mockImplementationOnce(async () => {
+            vi.advanceTimersByTime(expected - 1_000);
+            throw unavailable();
+          })
+          .mockImplementationOnce(async () => {
+            vi.advanceTimersByTime(2_000);
+            return { text: "Recovered thread title" };
+          });
+        await expect(
+          generate({
+            cfg: {
+              ...modelConfig(undefined, "openai/gpt-mini", ["openai/gpt-backup"]),
+              timeouts: {
+                "session-title": 1_000,
+                ...(configured === undefined ? {} : { "conversation-label": configured }),
+              },
+            },
+            timeoutMs,
+          }),
+        ).resolves.toBe("Recovered thread title");
+        expect(attemptedRoutes("model", "timeoutMs")).toEqual([
+          ["gpt-mini", expected],
+          ["gpt-backup", expected],
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("keeps the full default for the main model after a slow utility failure", async () => {
+    vi.useFakeTimers();
+    try {
+      runIsolatedCompletion
+        .mockImplementationOnce(async () => {
+          vi.advanceTimersByTime(14_000);
+          throw unavailable();
+        })
+        .mockResolvedValueOnce({ text: "Primary title" });
+      await expect(fallback({})).resolves.toBe("Primary title");
+      expect(attemptedRoutes("model", "timeoutMs")).toEqual([
+        ["gpt-mini", 15_000],
+        ["gpt-main", 15_000],
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("spends only the remaining budget on the main model and aborts it at the original deadline", async () => {
+    vi.useFakeTimers();
+    const started = createDeferredCore();
+    try {
+      runIsolatedCompletion
+        .mockImplementationOnce(async () => {
+          vi.advanceTimersByTime(600);
+          throw unavailable();
+        })
+        .mockImplementationOnce(({ abortSignal }: { abortSignal: AbortSignal }) => {
+          started.resolve();
+          return new Promise((_, reject) => {
+            abortSignal.addEventListener(
+              "abort",
+              () =>
+                reject(
+                  abortSignal.reason instanceof Error ? abortSignal.reason : new Error("Aborted"),
+                ),
+              { once: true },
+            );
+          });
+        });
+      const label = fallback({
+        deadline: performance.now() + 1_000,
+        cfg: { timeouts: { "conversation-label": 200 } },
+      });
+      const rejected = expect(label).rejects.toThrow();
+      await started.promise;
+      expect(attemptedRoutes("model", "timeoutMs")).toEqual([
+        ["gpt-mini", 1_000],
+        ["gpt-main", 400],
+      ]);
+      await vi.advanceTimersByTimeAsync(400);
+      await rejected;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each(["retired", "aborted"] as const)(
@@ -218,6 +432,29 @@ describe("generateConversationLabel", () => {
     },
   );
 
+  it("stops the utility chain when its owner retires during an attempt", async () => {
+    const retired = new Error("The title owner retired.");
+    let current = true;
+    runIsolatedCompletion.mockImplementation(async (request: { assertCurrent?: () => void }) => {
+      request.assertCurrent?.();
+      current = false;
+      request.assertCurrent?.();
+      return { text: "Stale title" };
+    });
+    const label = generate({
+      cfg: modelConfig("openai/gpt-main", "openai/gpt-mini", ["openai/utility-backup"]),
+      agentId: "main",
+      abortSignal: new AbortController().signal,
+      assertCurrent() {
+        if (!current) {
+          throw retired;
+        }
+      },
+    });
+    await expect(label).rejects.toBe(retired);
+    expect(attemptedModels()).toEqual(["gpt-mini"]);
+  });
+
   it("bounds without splitting surrogate pairs", async () => {
     runIsolatedCompletion.mockResolvedValue({ text: `${"a".repeat(11)}😀tail` });
 
@@ -234,7 +471,29 @@ describe("generateConversationLabelWithFallback", () => {
     expect(attemptedModels()).toEqual(["gpt-mini", "gpt-main"]);
   });
 
-  it.each(["utility backup", "regular model", "exhausted"] as const)(
+  it("re-runs the regular model with the session runtime override after a utility attempt without it", async () => {
+    runIsolatedCompletion.mockImplementation(
+      async (request: { model?: string; agentHarnessRuntimeOverride?: string }) => {
+        if (request.model === "gpt-main" && request.agentHarnessRuntimeOverride === "codex") {
+          return { text: "Runtime recovery label" };
+        }
+        throw unavailable();
+      },
+    );
+    await expect(
+      fallback({
+        cfg: modelConfig(undefined, "openai/gpt-mini", ["openai/gpt-main"]),
+        agentHarnessRuntimeOverride: "codex",
+      }),
+    ).resolves.toBe("Runtime recovery label");
+    expect(attemptedRoutes("model", "agentHarnessRuntimeOverride")).toEqual([
+      ["gpt-mini", "codex"],
+      ["gpt-main", undefined],
+      ["gpt-main", "codex"],
+    ]);
+  });
+
+  it.each(["regular model", "exhausted"] as const)(
     "uses the utility chain before the existing label recovery: %s",
     async (outcome) => {
       const cfg = modelConfig(
@@ -242,32 +501,31 @@ describe("generateConversationLabelWithFallback", () => {
         "label-test/utility",
         ["label-test/utility-backup"],
       );
+      const parents = new Set<string | undefined>();
       runIsolatedCompletion.mockImplementation(async ({ model }) => {
-        if (
-          (model === "utility-backup" && outcome === "utility backup") ||
-          (model === "main" && outcome === "regular model")
-        ) {
+        parents.add(getActiveDiagnosticTraceContext()?.spanId);
+        if (model === "main" && outcome === "regular model") {
           return { text: "Garden planning" };
         }
         throw unavailable();
       });
 
-      const label = fallback({
-        cfg,
-        utilityModelRef: "label-test/utility",
-        regularModelRef: "label-test/main",
-      });
+      const dashboard = createDiagnosticTraceContext();
+      const label = runWithDiagnosticTraceContext(dashboard, () =>
+        fallback({
+          cfg,
+          utilityModelRef: "label-test/utility",
+          regularModelRef: "label-test/main",
+        }),
+      );
 
       if (outcome === "exhausted") {
         await expect(label).rejects.toThrow("conversation label generation failed");
       } else {
         await expect(label).resolves.toBe("Garden planning");
       }
-      expect(attemptedModels()).toEqual(
-        outcome === "utility backup"
-          ? ["utility", "utility-backup"]
-          : ["utility", "utility-backup", "main"],
-      );
+      expect(attemptedModels()).toEqual(["utility", "utility-backup", "main"]);
+      expect([...parents]).toEqual([dashboard.spanId]);
     },
   );
 
@@ -275,19 +533,16 @@ describe("generateConversationLabelWithFallback", () => {
     const cfg = {
       agents: {
         entries: { main: {} },
-        defaults: {
-          model: "label-test/regular",
-          utilityModel: {
-            primary: "label-test/utility",
-            fallbacks: hasFallback ? ["label-test/backup"] : [],
-          },
-        },
+        defaults: modelConfig(
+          "label-test/regular",
+          "label-test/utility",
+          hasFallback ? ["label-test/backup"] : [],
+        ).agents.defaults,
       },
     };
-    const operatorAuthority = createAdmittedRunOperatorAuthority({
+    const operatorAuthority = createTestOperatorAuthority({
       profileId: "label-reader",
       scopes: ["operator.write"],
-      assertCurrent: () => {},
       modelPolicy: prepareOperatorModelPolicy({
         cfg,
         policy: {
@@ -338,13 +593,7 @@ describe("generateConversationLabelWithFallback", () => {
     await expect(
       fallback({ utilityModelRef: row.utilityModelRef, agentHarnessRuntimeOverride: "codex" }),
     ).resolves.toBe("Primary title");
-    expect(
-      runIsolatedCompletion.mock.calls.map(([request]) => [
-        request.provider,
-        request.agentHarnessRuntimeOverride,
-        request.authProfileId,
-      ]),
-    ).toEqual([
+    expect(attemptedRoutes("provider", "agentHarnessRuntimeOverride", "authProfileId")).toEqual([
       [row.provider, row.runtime, row.profile],
       ["openai", "codex", "work"],
     ]);
@@ -359,7 +608,10 @@ describe("generateConversationLabelWithFallback", () => {
 
   it("uses the regular candidate directly when no utility model exists", async () => {
     const { utilityModelRef: _utilityModelRef, ...regularOnlyParams } = params;
-    await generateConversationLabelWithFallback(regularOnlyParams);
-    expect(runIsolatedCompletion.mock.calls[0]?.[0]?.model).toBe("gpt-main");
+    await generateConversationLabelWithFallback({
+      ...regularOnlyParams,
+      streamParamsMode: "preferred",
+    });
+    expectCompletion({ model: "gpt-main", streamParamsMode: "preferred" });
   });
 });

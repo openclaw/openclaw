@@ -5,7 +5,10 @@ import type { Worker } from "node:worker_threads";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
-import { writeSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry-store.js";
+import {
+  deleteSessionEntryRows,
+  writeSessionEntry,
+} from "../../config/sessions/session-accessor.sqlite-entry-store.js";
 import {
   replaceSessionEntry,
   replaceSessionEntrySync,
@@ -15,11 +18,15 @@ import { memorySessionActorOwners } from "../../config/sessions/session-actor-me
 import { readSessionEntriesFromStoreInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
-import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import {
+  openOpenClawAgentDatabase,
+  runOpenClawAgentWriteTransaction,
+} from "../../state/openclaw-agent-db.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { createCronRunContinuationSession } from "./run-session-state.js";
 import { loadCronSessionEntryLatest, prepareCronSession } from "./session.js";
 
 let state: OpenClawTestState;
@@ -107,7 +114,7 @@ it("captures store ownership before dispatch without host SQLite", async () => {
     updatedAt: 1,
     sessionStartedAt: 1,
     skillsSnapshot: { prompt: "complete saved prompt", skills: [] },
-    subagentRecovery: { wedgedAt: 1, wedgedReason: "Synthetic recovery tombstone" },
+    lastRunId: "synthetic-retained-run",
   };
   replaceSessionEntrySync({ agentId: "main", env: state.env, storePath, sessionKey }, entry);
   const input = readInput(sessionKey, storePath, false);
@@ -154,12 +161,10 @@ it.each(["revoked", "redirected"])("rejects a %s read at dispatch", async (inter
   const database = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
   const sessionKey = `agent:main:cron:${interruption}`;
   writeSessionEntry(database, sessionKey, { sessionId: "original-source", updatedAt: 1 });
-  // Exercise worker dispatch rather than the retained row-facts hit.
   sessionChanges.invalidate({ sessionKey, storePath: database.path, factsInvalidated: true });
   let storePath = database.path;
   let closing: Promise<boolean> | undefined;
   if (interruption === "revoked") {
-    // Closing must not inherit the read's writer FIFO context.
     const runExternalClose = AsyncLocalStorage.snapshot();
     observed.dispatch = () => {
       observed.dispatch = undefined;
@@ -192,4 +197,232 @@ it.each(["revoked", "redirected"])("rejects a %s read at dispatch", async (inter
     await closing;
     expect(fs.existsSync(database.path)).toBe(true);
   }
+});
+
+it("reclaims eligible ready cron run rows with tightened policy, rejects invalid ones, and avoids recreating deleted rows", async () => {
+  const resumeId = "resume-target";
+  const rev = "rev-1";
+  const now = Date.now();
+  const baseKey = "agent:main:cron:resume-valid";
+  const runKey = `${baseKey}:run:${resumeId}`;
+  replaceSessionEntrySync(
+    { agentId: "main", env: state.env, sessionKey: baseKey },
+    { sessionId: "base-sess", updatedAt: 50, label: "Renamed", permissionMode: "read-only" },
+  );
+  const database = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
+  for (const basePersisted of [false, true] as const) {
+    replaceSessionEntrySync(
+      { agentId: "main", env: state.env, sessionKey: runKey },
+      {
+        sessionId: resumeId,
+        updatedAt: 100,
+        lifecycleRevision: rev,
+        permissionMode: "workspace",
+        cliSessionBindings: { "claude-cli": { sessionId: "cli-1" } },
+        cronRunContinuation: { lifecycleRevision: rev, phase: "ready", basePersisted },
+      },
+    );
+    const prepared = await withoutHostSql(() =>
+      prepareCronSession({
+        cfg: { session: { reset: { mode: "none" } } },
+        agentId: "main",
+        sessionKey: baseKey,
+        nowMs: now,
+        forceNew: true,
+        resumeSessionId: resumeId,
+      }),
+    );
+    expect(prepared.isNewSession).toBe(false);
+    expect(prepared.sessionEntry).toMatchObject({
+      sessionId: resumeId,
+      lifecycleRevision: rev,
+      label: "Renamed",
+      permissionMode: "read-only",
+      cliSessionBindings: { "claude-cli": { sessionId: "cli-1" } },
+    });
+    expect(prepared.sessionEntry.cronRunContinuation).toBeUndefined();
+    const continuation = createCronRunContinuationSession({
+      cronSession: { ...prepared, lifecycleRevision: rev },
+      runSessionKey: runKey,
+      sandbox: "required",
+    });
+    await continuation.initialize();
+    expect(await loadCronSessionEntryLatest(database.path, runKey)).toMatchObject({
+      sessionId: resumeId,
+      permissionMode: "read-only",
+      sandbox: "required",
+      cronRunContinuation: { lifecycleRevision: rev, phase: "running" },
+    });
+  }
+
+  replaceSessionEntrySync(
+    { agentId: "main", env: state.env, sessionKey: runKey },
+    {
+      sessionId: resumeId,
+      updatedAt: 100,
+      lifecycleRevision: rev,
+      cronRunContinuation: { lifecycleRevision: rev, phase: "ready", basePersisted: false },
+    },
+  );
+  const racePrepared = await withoutHostSql(() =>
+    prepareCronSession({
+      cfg: { session: { reset: { mode: "none" } } },
+      agentId: "main",
+      sessionKey: baseKey,
+      nowMs: now,
+      forceNew: true,
+      resumeSessionId: resumeId,
+    }),
+  );
+  runOpenClawAgentWriteTransaction((db) => deleteSessionEntryRows(db, runKey), {
+    agentId: "main",
+    env: state.env,
+  });
+  sessionChanges.invalidate({
+    sessionKey: runKey,
+    storePath: database.path,
+    factsInvalidated: true,
+  });
+  await expect(
+    createCronRunContinuationSession({
+      cronSession: { ...racePrepared, lifecycleRevision: rev },
+      runSessionKey: runKey,
+    }).initialize(),
+  ).rejects.toThrow();
+  expect(await loadCronSessionEntryLatest(database.path, runKey)).toBeUndefined();
+
+  const invalid: Array<[string, Record<string, unknown> | undefined]> = [
+    ["missing", undefined],
+    [
+      "archived",
+      {
+        sessionId: resumeId,
+        updatedAt: 1,
+        archivedAt: 2,
+        cronRunContinuation: { lifecycleRevision: rev, phase: "ready", basePersisted: false },
+      },
+    ],
+    [
+      "running",
+      {
+        sessionId: resumeId,
+        updatedAt: 1,
+        cronRunContinuation: { lifecycleRevision: rev, phase: "running", basePersisted: false },
+      },
+    ],
+    [
+      "continuing",
+      {
+        sessionId: resumeId,
+        updatedAt: 1,
+        cronRunContinuation: { lifecycleRevision: rev, phase: "continuing", basePersisted: false },
+      },
+    ],
+    [
+      "owned",
+      {
+        sessionId: resumeId,
+        updatedAt: 1,
+        cronRunContinuation: {
+          lifecycleRevision: rev,
+          phase: "ready",
+          basePersisted: false,
+          ownerRunId: "other",
+        },
+      },
+    ],
+    [
+      "mismatched",
+      {
+        sessionId: "wrong-id",
+        updatedAt: 1,
+        cronRunContinuation: { lifecycleRevision: rev, phase: "ready", basePersisted: false },
+      },
+    ],
+  ];
+  for (const [label, row] of invalid) {
+    const key = `agent:main:cron:resume-invalid-${label}`;
+    if (row) {
+      replaceSessionEntrySync(
+        { agentId: "main", env: state.env, sessionKey: `${key}:run:${resumeId}` },
+        row as never,
+      );
+    }
+    const input = {
+      cfg: { session: { reset: { mode: "none" as const } } },
+      agentId: "main",
+      sessionKey: key,
+      nowMs: now,
+      forceNew: true,
+      resumeSessionId: resumeId,
+    };
+    await expect(prepareCronSession({ ...input, requireResume: true }), label).rejects.toThrow(
+      "The interrupted automation session is unavailable",
+    );
+    const fresh = await prepareCronSession(input);
+    expect(fresh.isNewSession, label).toBe(true);
+    expect(fresh.sessionEntry.sessionId, label).not.toBe(resumeId);
+  }
+});
+
+it("resumes an interrupted cron run with the authority it left off with", async () => {
+  const resumeId = "resume-authority";
+  const rev = "rev-authority";
+  const baseKey = "agent:main:cron:resume-authority";
+  const runKey = `${baseKey}:run:${resumeId}`;
+  const toolPolicy = {
+    inheritedToolPolicyVersion: 1 as const,
+    inheritedToolPolicySource: "sender" as const,
+    inheritedToolAllow: ["read", "exec"],
+    inheritedToolDeny: ["gateway"],
+    delegatedToolPolicy: {
+      requesterSessionKey: "agent:main:main",
+      targetAgentId: "main",
+      deny: ["gateway"],
+      requesterDeny: ["gateway"],
+    },
+  };
+  replaceSessionEntrySync(
+    { agentId: "main", env: state.env, sessionKey: baseKey },
+    { sessionId: "base-authority", updatedAt: 50, thinkingLevel: "high" },
+  );
+  replaceSessionEntrySync(
+    { agentId: "main", env: state.env, sessionKey: runKey },
+    {
+      sessionId: resumeId,
+      updatedAt: 100,
+      lifecycleRevision: rev,
+      thinkingLevel: "high",
+      permissionMode: "read-only",
+      sandbox: "required",
+      elevatedLevel: "full",
+      sendPolicy: "allow",
+      spawnedCwd: "/elsewhere",
+      ...toolPolicy,
+      cronRunContinuation: { lifecycleRevision: rev, phase: "ready", basePersisted: false },
+    },
+  );
+  const prepared = await withoutHostSql(() =>
+    prepareCronSession({
+      cfg: { session: { reset: { mode: "none" } } },
+      agentId: "main",
+      sessionKey: baseKey,
+      nowMs: Date.now(),
+      forceNew: true,
+      resumeSessionId: resumeId,
+      requireResume: true,
+    }),
+  );
+  expect(prepared.isNewSession).toBe(false);
+  expect(prepared.sessionEntry).toMatchObject({
+    sessionId: resumeId,
+    lifecycleRevision: rev,
+    thinkingLevel: "high",
+    permissionMode: "read-only",
+    sandbox: "required",
+    ...toolPolicy,
+  });
+  expect(prepared.sessionEntry.elevatedLevel).toBeUndefined();
+  expect(prepared.sessionEntry.sendPolicy).toBeUndefined();
+  expect(prepared.sessionEntry.spawnedCwd).toBeUndefined();
 });

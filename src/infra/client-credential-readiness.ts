@@ -5,10 +5,14 @@ import { resolveStateDir } from "../config/paths.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { chunkItems } from "../utils/chunk-items.js";
 import { readIndependentClientCredentialSource } from "./client-credential-native-bootstrap.js";
+import { resolveLegacyClientCredentialSources } from "./client-credential-paths.js";
 import {
   CLIENT_CREDENTIAL_LEGACY_KEYS,
   emptyClientCredentialReceipt,
+  isSameClientCredentialFile,
+  isSameIndependentClientCredentialIdentity,
   parseClientCredentialReceipt,
+  parseStoredClientCredentialReceipt,
   readClientCredentialFileIdentity,
   serializeClientCredentialReceipt,
   type ClientCredentialReceipt,
@@ -25,10 +29,17 @@ import {
 import { readSqliteUserVersion } from "./sqlite-user-version.js";
 import { StartupMaintenanceRequiredError } from "./startup-maintenance-required.js";
 
+export class ClientCredentialMigrationRequiredError extends StartupMaintenanceRequiredError {
+  constructor(
+    message = "Client credential migration is incomplete or stale; run openclaw doctor --fix before using this client.",
+  ) {
+    super("state-migrations", message);
+    this.name = "ClientCredentialMigrationRequiredError";
+  }
+}
+
 function notReady(): Error {
-  return new Error(
-    "Client credential migration is incomplete or stale; run openclaw doctor --fix before using this client.",
-  );
+  return new ClientCredentialMigrationRequiredError();
 }
 
 type ClientCredentialReceiptState = {
@@ -44,9 +55,7 @@ function assertSupportedVersion(version: number): void {
   }
 }
 
-/** The receipt is a cross-process migration-phase guard, including in-place copied → complete transitions. */
 export function readClientCredentialAdmission(database: DatabaseSync): {
-  version: number;
   stored: ClientCredentialReceiptState | null;
 } {
   let row: Record<string, SQLOutputValue> | undefined;
@@ -61,7 +70,6 @@ export function readClientCredentialAdmission(database: DatabaseSync): {
   `)
         .get();
   } catch (error) {
-    // A newer schema may change the receipt's SQL shape before this query can read its version.
     assertSupportedVersion(readSqliteUserVersion(database));
     throw error;
   }
@@ -71,7 +79,6 @@ export function readClientCredentialAdmission(database: DatabaseSync): {
   assertSupportedVersion(row.user_version);
   const localPath = database.location();
   return {
-    version: row.user_version,
     stored:
       row.source_store === null
         ? null
@@ -89,6 +96,15 @@ export function readClientCredentialReceipt(
   database: DatabaseSync,
   rootPath?: string,
 ): ClientCredentialReceiptState | null {
+  const stored = readStoredClientCredentialReceipt(database, rootPath, false);
+  return stored ? { phase: stored.phase, receipt: stored.receipt } : null;
+}
+
+export function readStoredClientCredentialReceipt(
+  database: DatabaseSync,
+  rootPath: string | undefined,
+  repairRestoredIdentity: boolean,
+): (ClientCredentialReceiptState & { repaired: boolean }) | null {
   const db = getNodeSqliteKysely<ClientCredentialDatabase>(database);
   const row = executeSqliteQueryTakeFirstSync(
     database,
@@ -98,9 +114,10 @@ export function readClientCredentialReceipt(
   return row
     ? {
         phase: row.phase,
-        receipt: parseClientCredentialReceipt(
+        ...parseStoredClientCredentialReceipt(
           row.source_store,
           rootPath ?? (localPath ? path.dirname(path.dirname(localPath)) : undefined),
+          repairRestoredIdentity,
         ),
       }
     : null;
@@ -142,46 +159,38 @@ function assertClientCredentialLegacyReady(
   const db = database ? getNodeSqliteKysely<ClientCredentialDatabase>(database) : undefined;
   const receipt =
     knownReceipt ?? (database ? readClientCredentialReceipt(database)?.receipt : undefined);
-  const filenames = {
-    primary: "device",
-    node: "node-device",
-    shareExtension: "share-device",
-  } as const;
-  for (const profile of ["primary", "node", "shareExtension"] as const) {
-    for (const kind of ["identity", "auth"] as const) {
-      if (receipt?.legacyImports[`${kind}:${profile}`]) {
-        continue;
-      }
-      const filename = `${filenames[profile]}${kind === "auth" ? "-auth" : ""}.json`;
-      const pathname = path.join(resolveStateDir(env), "identity", filename);
+  for (const {
+    profile,
+    kind,
+    sourcePath,
+    claimPath,
+    nativeClaimPath,
+  } of resolveLegacyClientCredentialSources(resolveStateDir(env))) {
+    if (receipt?.legacyImports[`${kind}:${profile}`]) {
+      continue;
+    }
+    if ([sourcePath, claimPath, nativeClaimPath].some((candidate) => fs.existsSync(candidate))) {
       if (
-        [pathname, `${pathname}.doctor-importing`, `${pathname}.native-importing`].some(
-          (candidate) => fs.existsSync(candidate),
+        kind === "identity" &&
+        database &&
+        db &&
+        executeSqliteQueryTakeFirstSync(
+          database,
+          db
+            .selectFrom("device_identities")
+            .select("identity_key")
+            .where("identity_key", "=", profile),
         )
       ) {
-        if (
-          kind === "identity" &&
-          database &&
-          db &&
-          executeSqliteQueryTakeFirstSync(
-            database,
-            db
-              .selectFrom("device_identities")
-              .select("identity_key")
-              .where("identity_key", "=", profile),
-          )
-        ) {
-          continue;
-        }
-        throw new StartupMaintenanceRequiredError(
-          "state-migrations",
-          "Legacy client credentials require migration; run openclaw doctor --fix before using this client.",
-        );
+        continue;
       }
-      if (sealAbsent && receipt) {
-        receipt.legacyImports[`${kind}:${profile}`] = { sha256: null };
-        changed = true;
-      }
+      throw new ClientCredentialMigrationRequiredError(
+        "Legacy client credentials require migration; run openclaw doctor --fix before using this client.",
+      );
+    }
+    if (sealAbsent && receipt) {
+      receipt.legacyImports[`${kind}:${profile}`] = { sha256: null };
+      changed = true;
     }
   }
   if (changed && receipt && database) {
@@ -221,10 +230,8 @@ function prepareClientCredentialReceipt(
     const previous = stored.receipt.sharedFile!;
     const source = readIndependentClientCredentialSource(previous.path);
     if (
-      source.identity !== stored.receipt.source.identity ||
-      source.file.path !== previous.path ||
-      source.file.dev !== previous.dev ||
-      source.file.ino !== previous.ino ||
+      !isSameIndependentClientCredentialIdentity(stored.receipt.source.identity, source.file) ||
+      !isSameClientCredentialFile(previous, source.file) ||
       source.sha256 !== stored.receipt.source.sha256
     ) {
       if (readOnly) {
@@ -233,7 +240,6 @@ function prepareClientCredentialReceipt(
         );
       }
       const db = getNodeSqliteKysely<ClientCredentialDatabase>(database);
-      // A restored native source replaces its derived rows. Consumed JSON stays consumed.
       executeSqliteQuerySync(database, db.deleteFrom("device_auth_tokens"));
       executeSqliteQuerySync(database, db.deleteFrom("device_identities"));
       executeSqliteQuerySync(database, db.deleteFrom("gateway_origin_device_tokens"));
@@ -253,24 +259,28 @@ function prepareClientCredentialReceipt(
       };
       stored.receipt.sharedFile = source.file;
       writeClientCredentialReceipt(database, stored.receipt, "complete");
+    } else if (!readOnly && source.file.dev !== previous.dev) {
+      stored.receipt.source.identity = source.identity;
+      stored.receipt.sharedFile = source.file;
+      writeClientCredentialReceipt(database, stored.receipt, "complete");
     }
   } else {
     const previous = stored.receipt.sharedFile;
     if (
       previous === null
         ? sharedFile !== null
-        : sharedFile === null ||
-          previous.path !== sharedFile.path ||
-          previous.dev !== sharedFile.dev ||
-          previous.ino !== sharedFile.ino
+        : sharedFile === null || !isSameClientCredentialFile(previous, sharedFile)
     ) {
       throw notReady();
+    }
+    if (!readOnly && previous && sharedFile && previous.dev !== sharedFile.dev) {
+      stored.receipt.sharedFile = sharedFile;
+      writeClientCredentialReceipt(database, stored.receipt, "complete");
     }
   }
   return stored;
 }
 
-/** Canonical receipts never open the selected Gateway database. */
 export function assertClientCredentialStoreReady(
   database: DatabaseSync,
   env: NodeJS.ProcessEnv,
@@ -279,7 +289,6 @@ export function assertClientCredentialStoreReady(
   prepareClientCredentialReceipt(database, env, initialize);
 }
 
-/** Admit once under the local owner's existing transaction and native custody. */
 export function admitClientCredentialStore(
   database: DatabaseSync,
   env: NodeJS.ProcessEnv,
@@ -288,7 +297,7 @@ export function admitClientCredentialStore(
     readOnly: boolean;
     stored?: ClientCredentialReceiptState | null;
   },
-): void {
+): ClientCredentialReceipt {
   const stored = prepareClientCredentialReceipt(
     database,
     env,
@@ -297,4 +306,5 @@ export function admitClientCredentialStore(
     options.stored,
   );
   assertClientCredentialLegacyReady(database, env, !options.readOnly, stored.receipt);
+  return stored.receipt;
 }

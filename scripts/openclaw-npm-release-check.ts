@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { bundledModuleRegions } from "./lib/bundled-module-regions.mjs";
 import { resolveNpmJsonEntries } from "./lib/npm-json-output.mts";
 import { readPositiveEnvInt } from "./lib/numeric-options.mjs";
 import {
@@ -30,6 +31,7 @@ type PackageJson = {
   optionalDependencies?: Record<string, string>;
   peerDependencies?: Record<string, string>;
   peerDependenciesMeta?: Record<string, { optional?: boolean }>;
+  openclaw?: { schemaVersions?: { state?: number } };
 };
 
 const EXPECTED_REPOSITORY_URL = "https://github.com/openclaw/openclaw";
@@ -40,8 +42,9 @@ const REQUIRED_PACKED_PATHS = [
   ...WORKSPACE_TEMPLATE_PACK_PATHS,
 ];
 const CONTROL_UI_ASSET_PREFIX = "dist/control-ui/assets/";
+const PRIVATE_QA_SOURCE_PREFIX = "extensions/qa-lab/";
 const FORBIDDEN_PRIVATE_QA_CONTENT_MARKERS = [
-  "//#region extensions/qa-lab/",
+  `//#region ${PRIVATE_QA_SOURCE_PREFIX}`,
   "qa-channel/runtime-api.js",
   "qa-channel.js",
   "qa-channel-protocol.js",
@@ -79,6 +82,15 @@ function pathContainsPackedTestCargo(packedPath: string): boolean {
   // Root docs ship Markdown reference material; topic directories such as
   // "test" are not runtime test cargo. Dependency fixtures remain disallowed.
   if (normalizedPath.startsWith("docs/") && normalizedPath.endsWith(".md")) {
+    return false;
+  }
+  // Playwright's bundled component-testing skill uses these specs as starter templates.
+  if (
+    normalizedPath ===
+      "node_modules/playwright-core/lib/tools/skills/playwright-component-testing/templates/react/button.spec.ts" ||
+    normalizedPath ===
+      "node_modules/playwright-core/lib/tools/skills/playwright-component-testing/templates/vue/button.spec.ts"
+  ) {
     return false;
   }
   if (PACKED_TEST_CARGO_FILE_RE.test(normalizedPath)) {
@@ -505,9 +517,11 @@ export function collectForbiddenPackedContentErrors(
     } catch {
       continue;
     }
-    const matchedMarker = FORBIDDEN_PRIVATE_QA_CONTENT_MARKERS.find((marker) =>
-      content.includes(marker),
-    );
+    const matchedMarker =
+      FORBIDDEN_PRIVATE_QA_CONTENT_MARKERS.find((marker) => content.includes(marker)) ??
+      [...bundledModuleRegions(content)].find((match) =>
+        match[1]?.startsWith(PRIVATE_QA_SOURCE_PREFIX),
+      )?.[0];
     if (!matchedMarker) {
       continue;
     }
@@ -529,10 +543,29 @@ export function collectPackedTestCargoErrors(paths: Iterable<string>): string[] 
   return errors.toSorted((left, right) => left.localeCompare(right));
 }
 
+export function collectStateSchemaVersionErrors(
+  pkg: Pick<PackageJson, "openclaw">,
+  source: string,
+): string[] {
+  const code = /^export const OPENCLAW_STATE_SCHEMA_VERSION = (\d+);$/mu.exec(source)?.[1];
+  const manifest = pkg.openclaw?.schemaVersions?.state;
+  return code !== undefined && manifest === Number(code)
+    ? []
+    : [
+        `package.json openclaw.schemaVersions.state must match OPENCLAW_STATE_SCHEMA_VERSION before release; found ${manifest ?? "<missing>"} and ${code ?? "<missing>"}. Set the package.json value to the code's version.`,
+      ];
+}
+
 async function main(): Promise<number> {
   const pkg = JSON.parse(readFileSync("package.json", "utf8")) as PackageJson;
   const skipPackValidation = shouldSkipPackedTarballValidation();
-  const metadataErrors = collectReleasePackageMetadataErrors(pkg);
+  const metadataErrors = [
+    ...collectReleasePackageMetadataErrors(pkg),
+    ...collectStateSchemaVersionErrors(
+      pkg,
+      readFileSync("src/state/openclaw-schema-versions.ts", "utf8"),
+    ),
+  ];
   const tagErrors = collectReleaseTagErrors({
     packageVersion: pkg.version ?? "",
     releaseTag: process.env.RELEASE_TAG ?? "",

@@ -17,7 +17,6 @@ export function warnLegacySessionBindingMethod(
   });
 }
 
-/** Projects plugin-owned lifecycle facts without normalizing its identity or expiry policy. */
 export function projectThreadBindingRecord(
   record: {
     accountId: string;
@@ -36,7 +35,6 @@ export function projectThreadBindingRecord(
     metadata?: (lifecycleMetadata: Record<string, unknown>) => Record<string, unknown>;
   },
 ): SessionBindingRecord {
-  // Keep persisted projection bytes aligned with the worker's conversation capture.
   const { channel, ...conversation } = params.conversation;
   const metadata = {
     agentId: record.agentId,
@@ -58,7 +56,6 @@ export function projectThreadBindingRecord(
   };
 }
 
-/** Internal synchronous projections still consumed by the core binding service. */
 function createAccountScopedBindingAdapter<T>(params: {
   channel: string;
   accountId: string;
@@ -68,11 +65,9 @@ function createAccountScopedBindingAdapter<T>(params: {
   listBySessionKey: (targetSessionKey: string) => T[];
   getByConversation: (ref: ConversationRef) => T | null | undefined;
   touchConversation: (conversationId: string, at?: number) => unknown;
-  touchConversationAsync?: (conversationId: string, at?: number) => Promise<unknown>;
   unbindConversation: (conversationId: string, reason: string) => T | null | Promise<T | null>;
   unbindBySessionKey: (targetSessionKey: string, reason: string) => T[] | Promise<T[]>;
 }): SessionBindingAdapter {
-  const touchAsync = params.touchConversationAsync;
   const conversationIdFromBinding = (bindingId?: string) =>
     resolveThreadBindingConversationIdFromBindingId({ accountId: params.accountId, bindingId });
   return {
@@ -96,16 +91,6 @@ function createAccountScopedBindingAdapter<T>(params: {
         params.touchConversation(conversationId, at);
       }
     },
-    ...(touchAsync
-      ? {
-          touchAsync: async (bindingId: string, at?: number) => {
-            const conversationId = conversationIdFromBinding(bindingId);
-            if (conversationId) {
-              await touchAsync(conversationId, at);
-            }
-          },
-        }
-      : {}),
     unbind: async (input) => {
       if (input.targetSessionKey?.trim()) {
         return (await params.unbindBySessionKey(input.targetSessionKey, input.reason)).map(
@@ -121,11 +106,9 @@ function createAccountScopedBindingAdapter<T>(params: {
   };
 }
 
-/** Keeps worker operations and legacy synchronous compatibility views on the same owner. */
 export function createAccountScopedBindingAdapterV2<T>(
   params: Parameters<typeof createAccountScopedBindingAdapter<T>>[0] & {
     assertCurrent: () => void;
-    /** Reads one coherent published projection and certifies its source until consumption. */
     inspectByConversations: (refs: readonly ConversationRef[]) => {
       records: readonly (T | null | undefined)[];
       assertCurrent: () => void;

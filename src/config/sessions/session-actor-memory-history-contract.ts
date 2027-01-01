@@ -3,41 +3,54 @@ import type {
   SessionTranscriptProjectionSelectionResults,
 } from "../../gateway/session-transcript-read.types.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
+import type { VisibleMessageDeltaReadOptions } from "./session-accessor.sqlite-contract.js";
 import type {
   SessionTranscriptRawDeltaLimits,
   SessionTranscriptRawDeltaResult,
-  SessionTranscriptVisibleMessageDeltaLimits,
   SessionTranscriptVisibleMessageDeltaResult,
 } from "./session-accessor.types.js";
+import type { MemoryHistoryBatch } from "./session-actor-memory-history-batch.js";
 import type {
   SessionActorMemoryHistoryFactsReads,
   SessionActorMemoryAnchorReads,
 } from "./session-actor-memory-history-facts-contract.js";
 import type {
+  SessionContextSeedRequest,
   PreparedSessionTranscriptHydration,
   SessionModelContextLimits,
   SessionTranscriptModelContext,
   SessionTranscriptContextSnapshot,
+  SessionTranscriptContextSelection,
 } from "./session-history-read.types.js";
+import type {
+  SessionTranscriptReplayGroup,
+  SessionTranscriptReplaySelection,
+} from "./session-transcript-replay.types.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 
 type Target = { sessionId?: string; admission?: UserTurnTranscriptAdmissionReceipt };
 type ProjectionReads = {
   [Key in keyof SessionTranscriptProjectionSelectionResults as `session.history.${Key}`]: {
     input: Target & Omit<Extract<SessionTranscriptProjectionSelection, { kind: Key }>, "kind">;
-    output: SessionTranscriptProjectionSelectionResults[Key];
+    output: Key extends "by-ids"
+      ? MemoryHistoryBatch
+      : SessionTranscriptProjectionSelectionResults[Key];
   };
 };
 
 export type SessionActorMemoryHistoryReads = ProjectionReads &
   SessionActorMemoryHistoryFactsReads &
   SessionActorMemoryAnchorReads & {
+    "session.history.replay-groups": {
+      input: Target & { selection: SessionTranscriptReplaySelection };
+      output: SessionTranscriptReplayGroup[];
+    };
     "session.history.hydrate": {
-      input: Target & { limits?: { maxBytes: number; maxEvents: number }; maxEventBytes?: number };
+      input: Target & { limits?: SessionTranscriptContextSelection; maxEventBytes?: number };
       output: PreparedSessionTranscriptHydration;
     };
     "session.history.context-messages": {
-      input: Target;
+      input: Target & { seed?: SessionContextSeedRequest };
       output: SessionTranscriptContextSnapshot;
     };
     "session.history.context": {
@@ -49,7 +62,7 @@ export type SessionActorMemoryHistoryReads = ProjectionReads &
       output: SessionTranscriptRawDeltaResult;
     };
     "session.history.visible-delta": {
-      input: Target & { limits: SessionTranscriptVisibleMessageDeltaLimits };
+      input: Target & { limits: VisibleMessageDeltaReadOptions };
       output: SessionTranscriptVisibleMessageDeltaResult;
     };
   };

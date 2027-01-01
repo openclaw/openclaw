@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import { makeEmbeddedRunnerAttempt } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
+import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
 import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js";
 import { useFinalizationAdmission } from "./settled-finalization-harness.test-support.js";
 import { prepareTerminalWithSettledTurnFinalization } from "./settled-turn-finalization.js";
@@ -27,8 +28,6 @@ vi.mock("../../harness/selection.js", () => ({
 vi.mock("../../../plugin-sdk/session-transcript-runtime.js", () => ({
   appendAssistantMirrorMessageByIdentity: mocks.append,
 }));
-// This suite stubs persistence; resolve its synthetic paths without opening a
-// host database. The runner boundary suite uses the real resolver and SQLite.
 // mock-isolation: synthetic session targets must not open the host session database.
 vi.mock("../../run-session-target.js", () => ({
   resolveAgentRunSessionTarget: vi.fn(
@@ -130,6 +129,7 @@ describe("settled-turn finalization after an earlier tool failure", () => {
         skipPreparedUserTurnMessage: true,
         suppressNextUserMessagePersistence: true,
       });
+      expect(preparedAttempt.prompt).toContain(TOOL_FAILURE_INSTRUCTION);
       expect(settledAttempt).toBe(attempt);
       expect(result.finalizationOutcome).toBe(outcome);
       expect(mocks.append).not.toHaveBeenCalled();

@@ -1,7 +1,8 @@
-import { loadDeviceIdentityIfPresentAsync } from "../infra/device-identity-async.js";
-import { assertNoPendingLegacyExecApprovals } from "../infra/exec-approvals-migration-gate.js";
+import { prepareStartupClientCredentials } from "../commands/startup-client-credentials.js";
+import { resolveStateDir } from "../config/state-dir.js";
+import { restoreCodexRuntimeFileModes } from "../state/openclaw-state-db-permissions.js";
 
 export async function ensureNodeHostStateReady(): Promise<void> {
-  assertNoPendingLegacyExecApprovals();
-  await loadDeviceIdentityIfPresentAsync();
+  restoreCodexRuntimeFileModes(resolveStateDir());
+  await prepareStartupClientCredentials();
 }

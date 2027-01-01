@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import type { Result } from "@openclaw/normalization-core/result";
 import {
@@ -5,18 +6,18 @@ import {
   errorShape,
   type ErrorShape,
 } from "../../packages/gateway-protocol/src/index.js";
+import { isEmptyWorktreeSource } from "../agents/worktrees/empty-source.js";
 import { prepareSessionEntryMutationDatabases } from "../config/sessions/session-accessor.entry-mutation.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { SessionEntryCreateWithTranscriptOptions } from "../config/sessions/session-accessor.types.js";
-import {
-  acquireSessionActorStorage,
-  getSessionActorStorageBinding,
-} from "../config/sessions/session-actor-storage-binding.js";
+import { acquireSessionActorStorage } from "../config/sessions/session-actor-storage-acquisition.js";
+import { getSessionActorStorageBinding } from "../config/sessions/session-actor-storage-binding.js";
 import {
   composeSessionSourceAssertion,
   sessionEntryCommitGuardOptions,
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
+import { sessionWorktreeSetupConsent } from "../config/sessions/session-worktree-intent.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
@@ -38,7 +39,9 @@ import {
   captureSessionMutationRouting,
   prepareSessionMutationFacts,
 } from "./session-sharing-preparation.js";
+import type { SessionFactsRequest } from "./session-sharing-target.types.js";
 import type { GatewaySessionStoreTarget } from "./session-utils-store.types.js";
+import { createSessionWorktreeBinding } from "./session-worktree-binding.js";
 import { prepareSessionWorktree } from "./session-worktree-preparation.js";
 
 type PreparedLifecycleTarget = {
@@ -47,7 +50,6 @@ type PreparedLifecycleTarget = {
   release(): void | Promise<void>;
 };
 
-/** Retain the canonical targets across asynchronous authority preparation and mutation. */
 export function prepareGatewaySessionLifecycleTargets(params: {
   cfg: OpenClawConfig;
   getCurrentConfig?: () => OpenClawConfig;
@@ -60,7 +62,7 @@ export function prepareGatewaySessionLifecycleTargets(params: {
   targets: readonly {
     target: Pick<GatewaySessionStoreTarget, "agentId" | "canonicalKey" | "storePath">;
     entry?: Pick<SessionEntry, "sessionId" | "lifecycleRevision">;
-    storageReady?: Promise<{ assertCurrent(): void }>;
+    storageReady?: SessionFactsRequest["storageReady"];
   }[];
 }) {
   const cfg = params.cfg;
@@ -94,7 +96,14 @@ export function prepareGatewaySessionLifecycleTargets(params: {
       : undefined;
   const databasePreparation = databaseCustody?.preparations[0]!.then((prepared) => {
     preparedDatabase = prepared;
+    return prepared;
   });
+  void databasePreparation?.catch(() => {});
+  const databaseSource = databaseCustody?.sources[0];
+  const databaseReadiness =
+    databaseSource && databasePreparation
+      ? { ...databaseSource, ready: databasePreparation }
+      : databasePreparation;
   const preparations = params.targets.map(
     async ({ target, entry, storageReady }, index): Promise<PreparedLifecycleTarget> => {
       const memory = isIncognitoSessionKey(target.canonicalKey)
@@ -122,9 +131,21 @@ export function prepareGatewaySessionLifecycleTargets(params: {
         };
       }
       let preparedStorage: { assertCurrent(): void } | undefined;
-      const targetStorageReady = storageReady?.then((prepared) => {
-        preparedStorage = prepared;
-      });
+      const observeStorage = <Prepared extends void | { assertCurrent(): void }>(
+        prepared: Prepared,
+      ) => {
+        preparedStorage = prepared || undefined;
+        return prepared;
+      };
+      const targetStorageReady =
+        storageReady && "ready" in storageReady
+          ? { ...storageReady, ready: storageReady.ready.then(observeStorage) }
+          : storageReady?.then(observeStorage);
+      const readiness =
+        targetStorageReady && "ready" in targetStorageReady
+          ? targetStorageReady.ready
+          : targetStorageReady;
+      void readiness?.catch(() => {});
       const selected = { ...target };
       const originalIdentity = {
         sessionId: entry?.sessionId,
@@ -140,7 +161,7 @@ export function prepareGatewaySessionLifecycleTargets(params: {
         sessionKey: selected.canonicalKey,
         agentId: selected.agentId,
         allowMissing: true,
-        storageReady: targetStorageReady ?? databasePreparation,
+        storageReady: targetStorageReady ?? databaseReadiness,
       });
       let sessionId = originalIdentity.sessionId;
       let lifecycleRevision = originalIdentity.lifecycleRevision;
@@ -303,7 +324,10 @@ export function resolveSessionCreateLifecycleIntentError(
 }
 
 export function resolveSessionCreateChildIntentError(
-  params: Pick<CreateGatewaySessionParams, "fork" | "forkFrom" | "spawnDepth" | "spawnToolPolicy">,
+  params: Pick<
+    CreateGatewaySessionParams,
+    "fork" | "forkFrom" | "nestUnderParent" | "sidebarRoot" | "spawnDepth" | "spawnToolPolicy"
+  >,
   parentSessionKey: string | undefined,
 ): ErrorShape | undefined {
   if (params.fork === true && !parentSessionKey) {
@@ -311,6 +335,12 @@ export function resolveSessionCreateChildIntentError(
   }
   if (params.forkFrom && params.fork !== true) {
     return errorShape(ErrorCodes.INVALID_REQUEST, "forkFrom requires fork=true");
+  }
+  if (params.nestUnderParent && (!parentSessionKey || params.sidebarRoot)) {
+    return errorShape(
+      ErrorCodes.INVALID_REQUEST,
+      "nestUnderParent requires parentSessionKey and cannot be combined with sidebarRoot: true",
+    );
   }
   if (params.spawnDepth !== undefined) {
     if (!Number.isInteger(params.spawnDepth) || params.spawnDepth < 1) {
@@ -326,28 +356,43 @@ export function resolveSessionCreateChildIntentError(
   return undefined;
 }
 
-/** Bind prepared workspace facts and consume setup intent only after successful preparation. */
 export function projectPreparedSessionWorkspace(
   existingEntry: SessionEntry | undefined,
   params: {
     projectId?: string;
     pendingProjectGitUrl?: string;
     pendingWorktree?: SessionEntry["pendingWorktree"];
+    setupDatabaseIdentity?: string;
+    entry: Pick<SessionEntry, "sessionId" | "lifecycleRevision">;
     spawnedCwd?: string;
     preparedLifecycle?: PreparedGatewaySessionLifecycle;
   },
 ): Partial<SessionEntry> {
-  const { projectId, pendingProjectGitUrl, pendingWorktree, spawnedCwd, preparedLifecycle } =
-    params;
+  const { pendingProjectGitUrl, pendingWorktree, spawnedCwd, preparedLifecycle } = params;
+  const projectId = params.projectId ?? preparedLifecycle?.projectId;
   const createdNewEntry = existingEntry === undefined;
+  const setupConsent =
+    pendingWorktree &&
+    sessionWorktreeSetupConsent(
+      preparedLifecycle?.worktreeSetupSource,
+      params.setupDatabaseIdentity,
+      {
+        sessionId: params.entry.sessionId,
+        lifecycleRevision: params.entry.lifecycleRevision,
+        projectId,
+        pendingProjectGitUrl,
+      },
+      pendingWorktree,
+    );
   const recovered =
     preparedLifecycle?.worktree &&
     (existingEntry?.pendingWorktree || existingEntry?.pendingProjectGitUrl);
   return {
     ...(createdNewEntry && projectId ? { projectId } : {}),
     ...(createdNewEntry && pendingProjectGitUrl ? { pendingProjectGitUrl } : {}),
-    ...(createdNewEntry && pendingWorktree ? { pendingWorktree } : {}),
-    // Creation owns cwd adoption; public patching does not grant this authority.
+    ...(createdNewEntry && pendingWorktree
+      ? { pendingWorktree: { ...pendingWorktree, setupConsent } }
+      : {}),
     ...(spawnedCwd ? { spawnedCwd } : {}),
     ...(preparedLifecycle?.worktree ? { worktree: preparedLifecycle.worktree } : {}),
     ...(preparedLifecycle?.repositoryWorkspaceId
@@ -359,7 +404,6 @@ export function projectPreparedSessionWorkspace(
   };
 }
 
-/** Join recorded commit actions even when the enclosing source scope fails during cleanup. */
 export async function settleGatewaySessionLifecycleCommit<T>(
   commit: Promise<T>,
   afterCommit: readonly (() => void | Promise<void>)[],
@@ -401,19 +445,24 @@ export async function rollbackGatewaySessionPreparation(params: {
   }
 }
 
-/** Publish accepted workspace ownership before releasing preparation; roll back only unbound work. */
 export async function commitPreparedSessionWorkspace(params: {
   prepared: PreparedGatewaySessionLifecycle;
+  signal?: AbortSignal;
   target: { agentId: string; sessionKey: string; storePath: string };
   assertCurrent: SessionSourceAssertion;
   assertEntry: (entry: SessionEntry) => void;
   projectId?: string;
+  priorWorkspace?: SessionEntry["priorWorkspace"];
   clearPendingIntent?: boolean;
   onCommitted?: () => void;
   missingSessionMessage: string;
 }): Promise<SessionEntry> {
   const { prepared } = params;
-  const bind = async (assertSourceCurrent: SessionSourceAssertion) => {
+  const bind = async (assertSourceCurrent: SessionSourceAssertion, sourceSignal?: AbortSignal) => {
+    const signal =
+      params.signal && sourceSignal
+        ? AbortSignal.any([params.signal, sourceSignal])
+        : (params.signal ?? sourceSignal);
     const assertCurrent = composeSessionSourceAssertion([
       params.assertCurrent,
       assertSourceCurrent,
@@ -427,7 +476,9 @@ export async function commitPreparedSessionWorkspace(params: {
           ...(params.projectId ? { projectId: params.projectId } : {}),
           sessionRoot: prepared.sessionRoot,
           spawnedCwd: prepared.spawnedCwd,
+          spawnedWorkspaceDir: undefined,
           ...(prepared.worktree ? { worktree: prepared.worktree } : {}),
+          ...(params.priorWorkspace ? { priorWorkspace: params.priorWorkspace } : {}),
           ...(params.clearPendingIntent
             ? { pendingProjectGitUrl: undefined, pendingWorktree: undefined }
             : {}),
@@ -435,6 +486,7 @@ export async function commitPreparedSessionWorkspace(params: {
       },
       {
         ...sessionEntryCommitGuardOptions(assertCurrent),
+        signal,
         requireWriteSuccess: true,
         skipMaintenance: true,
         onCommitted: params.onCommitted,
@@ -448,12 +500,28 @@ export async function commitPreparedSessionWorkspace(params: {
     }
     return entry;
   } catch (error) {
+    if (prepared.worktree) {
+      const { withSessionEntryReadOnlyInWorker } =
+        await import("../config/sessions/session-entry-read-runtime.js");
+      const bound = await withSessionEntryReadOnlyInWorker(
+        params.target,
+        () => {},
+        async (read) => {
+          if (!read.ok) {
+            throw read.error;
+          }
+          return read.value?.worktree?.id === prepared.worktree?.id;
+        },
+      );
+      if (bound) {
+        throw error;
+      }
+    }
     await prepared.rollback?.();
     throw error;
   }
 }
 
-/** Adopt only a session-owned workspace; never replace an accepted external source. */
 export async function ensureSessionWorkspaceForPlacement(params: {
   cfg: OpenClawConfig;
   target: { agentId: string; canonicalKey: string; storePath: string; storeKeys: string[] };
@@ -462,6 +530,7 @@ export async function ensureSessionWorkspaceForPlacement(params: {
   signal?: AbortSignal;
   onCommitted?: () => void;
   canPrepare: () => boolean;
+  reuseOnly?: boolean;
 }): Promise<SessionEntry> {
   const { target, entry } = params;
   return await runSessionMutation({
@@ -506,19 +575,45 @@ export async function ensureSessionWorkspaceForPlacement(params: {
           "Worker execution needs a session-owned workspace; create a managed-workspace session rather than dropping the current workspace.",
         );
       }
-      const prepared = await prepareSessionWorktree({
-        cfg: params.cfg,
-        target: { ...target, key: target.canonicalKey, entry },
-        workspace: { kind: "empty" },
-        runSetupScript: false,
-        signal: params.signal,
-        commitGuard: params.assertCurrent,
-      });
-      if (!prepared.ok) {
-        throw new Error(prepared.error.message);
+      let prepared: PreparedGatewaySessionLifecycle;
+      if (params.reuseOnly) {
+        const { managedWorktrees } = await loadWorkerPlacementSessionRuntimeModule();
+        const live = await managedWorktrees.findLiveByOwner("session", target.canonicalKey);
+        if (
+          !live ||
+          !(await fs.lstat(live.path).catch(() => undefined))?.isDirectory() ||
+          !(await isEmptyWorktreeSource({
+            env: process.env,
+            ownerId: target.canonicalKey,
+            repoRoot: live.repoRoot,
+            signal: params.signal,
+            commitGuard: params.assertCurrent,
+          }))
+        ) {
+          return entry;
+        }
+        prepared = {
+          spawnedCwd: live.path,
+          sessionRoot: await fs.realpath(live.path),
+          worktree: createSessionWorktreeBinding(live, live.repoRoot, entry.worktree),
+        };
+      } else {
+        const result = await prepareSessionWorktree({
+          cfg: params.cfg,
+          target: { ...target, key: target.canonicalKey, entry },
+          workspace: { kind: "empty" },
+          runSetupScript: false,
+          signal: params.signal,
+          commitGuard: params.assertCurrent,
+        });
+        if (!result.ok) {
+          throw new Error(result.error.message);
+        }
+        prepared = result.value;
       }
       return await commitPreparedSessionWorkspace({
-        prepared: prepared.value,
+        prepared,
+        signal: params.signal,
         onCommitted: params.onCommitted,
         target: { ...target, sessionKey: target.canonicalKey },
         assertCurrent: params.assertCurrent,

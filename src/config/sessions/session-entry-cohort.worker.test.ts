@@ -1,10 +1,16 @@
 import { expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { prepareEmbeddedRunSession } from "../../agents/embedded-agent-runner/run/session-bootstrap.js";
 import { createTestReplyOperation } from "../../auto-reply/reply/reply-run-registry.test-helpers.js";
-import { bindReplyOperationDatabaseAdmission } from "../../auto-reply/reply/reply-turn-database-admission.js";
+import { bindReplyAdmissionRelease } from "../../auto-reply/reply/reply-turn-admission-lifecycle.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.session-reader.js";
+import {
+  acquireReplyOperationSessionActor,
+  lifecycleAdmissionByOperation,
+} from "../../sessions/session-controller.state.js";
+import { waitForReplyRunSuccessorAdmission } from "../../sessions/session-controller.wait.js";
 import * as readOnly from "../../state/openclaw-agent-db-readonly.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { createAgentWorkerTestLoaders } from "../../state/openclaw-agent-execution-operations.test-support.js";
@@ -16,12 +22,30 @@ import { loadSessionEntryForAdmission } from "./session-accessor.sqlite-entry-ad
 import * as entryCache from "./session-accessor.sqlite-entry-cache.js";
 import { writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 import { replaceSessionEntrySync } from "./session-accessor.sqlite-entry.js";
+import { assignSessionOwner } from "./session-accessor.sqlite-owner.js";
 import { recordSessionParticipant } from "./session-accessor.sqlite-participants.native.js";
 import { readTranscriptContextVersionInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import { replaceTranscriptEventsSync } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import type { SessionEntryCohortRequest } from "./session-entry-read.types.js";
 import { addSessionMember, removeSessionMember } from "./session-sharing-store.native.js";
-import { projectionLane } from "./session-transcript-worker-resources.js";
+import { messageEvent } from "./transcript-message.test-support.js";
+
+async function entryReader(
+  database: ReturnType<typeof openOpenClawAgentDatabase>,
+  env: NodeJS.ProcessEnv,
+) {
+  const context: AgentWorkerOperationContext = {
+    open: () => database,
+    options: { agentId: database.agentId, path: database.path, env },
+    admit: () => {},
+    writeTransaction: () => {
+      throw new Error("A fact read cannot write");
+    },
+  };
+  const operations = await createAgentWorkerTestLoaders(context)["session.entry.read"]();
+  return (request: Parameters<(typeof operations)["session.entry.read"]>[0]) =>
+    operations["session.entry.read"](request, context);
+}
 
 it("retains complete reply-initialization cohorts and observes parent edits, reparenting and creation", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
@@ -138,6 +162,216 @@ it("retains complete reply-initialization cohorts and observes parent edits, rep
   });
 });
 
+it("keeps a turn's session read when other sessions are saved meanwhile, and refuses real changes", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
+    const database = openOpenClawAgentDatabase({ agentId: "main", env });
+    const sessionKey = "agent:main:starting";
+    const otherKey = "agent:main:other";
+    const scope = { agentId: "main", env, storePath: database.path, sessionKey };
+    const entry = { sessionId: "starting", lifecycleRevision: "original", updatedAt: 1 };
+    replaceSessionEntrySync(scope, entry);
+    let duringRead = (_attempt: number) => {};
+    let afterReply = (_attempt: number) => {};
+    let attempts = 0;
+    const capture = executionOwner.captureOpenClawAgentDatabaseExecutionAsync;
+    const executions = vi
+      .spyOn(executionOwner, "captureOpenClawAgentDatabaseExecutionAsync")
+      .mockImplementation(async (...args) => {
+        const execution = await capture(...args);
+        const runExisting = execution.runExisting.bind(execution);
+        execution.runExisting = (source, operation, options) =>
+          runExisting(
+            source,
+            (worker) =>
+              operation({
+                execute: async (command, requestOptions) => {
+                  const pending = worker.execute(command, requestOptions);
+                  if (command.type === "session.entry.read") {
+                    attempts += 1;
+                    duringRead(attempts);
+                  }
+                  const result = await pending;
+                  if (command.type === "session.entry.read") {
+                    afterReply(attempts);
+                  }
+                  return result;
+                },
+              }),
+            options,
+          );
+        return execution;
+      });
+    const admission = await loadSessionEntryForAdmission(scope);
+    try {
+      const claim = admission.databaseClaim;
+      if (!("reader" in claim) || !claim.reader) {
+        throw new Error("Expected an admitted session reader");
+      }
+      const reader = claim.reader;
+      let updatedAt = 1;
+      const saveOther = () =>
+        replaceSessionEntrySync(
+          { ...scope, sessionKey: otherKey },
+          { sessionId: "other", updatedAt: ++updatedAt },
+        );
+      const consumed = vi.fn();
+      const read = (assertCaller = () => {}) => {
+        attempts = 0;
+        saveOther();
+        return reader.withRead(
+          { sessionKeys: [sessionKey], includeMembers: true, includeAuthProfileSource: true },
+          assertCaller,
+          (result, assertCurrent) => {
+            assertCurrent();
+            consumed(result);
+            return result.entries;
+          },
+        );
+      };
+
+      for (const overlaps of [1, 2]) {
+        consumed.mockClear();
+        duringRead = (attempt) => {
+          if (attempt <= overlaps) {
+            saveOther();
+          }
+        };
+        await expect(read()).resolves.toMatchObject([
+          { sessionKey, entry: { sessionId: "starting", lifecycleRevision: "original" } },
+        ]);
+        expect(attempts).toBe(1);
+        expect(consumed).toHaveBeenCalledOnce();
+      }
+
+      consumed.mockClear();
+      duringRead = saveOther;
+      await expect(read()).resolves.toMatchObject([
+        { sessionKey, entry: { sessionId: "starting", lifecycleRevision: "original" } },
+      ]);
+      expect(attempts).toBe(1);
+      expect(consumed).toHaveBeenCalledOnce();
+
+      consumed.mockClear();
+      duringRead = (attempt) => {
+        saveOther();
+        if (attempt <= 6) {
+          replaceSessionEntrySync(scope, { ...entry, updatedAt: 100 + attempt });
+        }
+      };
+      await expect(read()).resolves.toMatchObject([{ sessionKey, entry: { updatedAt: 106 } }]);
+      expect(attempts).toBe(7);
+      expect(consumed).toHaveBeenCalledOnce();
+      consumed.mockClear();
+
+      addSessionMember(scope, { identityId: "stays", addedBy: "owner", addedAt: 1 });
+      addSessionMember(scope, { identityId: "leaves", addedBy: "owner", addedAt: 1 });
+      const newOwner = { type: "human", id: "new-owner" } as const;
+      const accessChanges = [
+        {
+          change: () => removeSessionMember(scope, "leaves"),
+          expected: { members: { [sessionKey]: [{ identityId: "stays" }] } },
+        },
+        {
+          change: () =>
+            database.db
+              .prepare("UPDATE session_members SET identity_id = 'renamed' WHERE session_key = ?")
+              .run(sessionKey),
+          expected: { members: { [sessionKey]: [{ identityId: "renamed" }] } },
+        },
+        {
+          change: () =>
+            assignSessionOwner(scope, {
+              owner: newOwner,
+              assignedBy: { type: "human", id: "admin" },
+            }),
+          expected: { entries: [{ sessionKey, entry: { owner: { actor: newOwner } } }] },
+        },
+        {
+          change: () => replaceSessionEntrySync(scope, { ...entry, visibility: "read-only" }),
+          expected: { entries: [{ sessionKey, entry: { visibility: "read-only" } }] },
+        },
+      ];
+      for (const { change, expected } of accessChanges) {
+        consumed.mockClear();
+        duringRead = saveOther;
+        afterReply = (attempt) => {
+          if (attempt === 1) {
+            change();
+          }
+        };
+        await read();
+        expect(attempts).toBe(2);
+        expect(consumed).toHaveBeenCalledOnce();
+        expect(consumed.mock.calls[0]?.[0]).toMatchObject(expected);
+      }
+      afterReply = () => {};
+      consumed.mockClear();
+
+      const parentKey = "agent:main:late-parent";
+      replaceSessionEntrySync(scope, { ...entry, parentSessionKey: parentKey });
+      attempts = 0;
+      saveOther();
+      afterReply = (attempt) => {
+        if (attempt === 2) {
+          replaceSessionEntrySync(
+            { ...scope, sessionKey: parentKey },
+            { sessionId: "late-parent", updatedAt: 1 },
+          );
+        }
+      };
+      await expect(
+        reader.withRead(
+          { sessionKeys: [sessionKey], replyInitializationSessionKey: sessionKey },
+          () => {},
+          (result) => result.entries.map((row) => row.sessionKey),
+        ),
+      ).resolves.toEqual([sessionKey, parentKey]);
+      afterReply = () => {};
+
+      duringRead = (attempt) => {
+        replaceSessionEntrySync(scope, { ...entry, updatedAt: 200 + attempt });
+      };
+      await expect(read()).rejects.toThrow("changed during read");
+      expect(attempts).toBe(8);
+      expect(consumed).not.toHaveBeenCalled();
+
+      let allowed = true;
+      duringRead = () => {
+        saveOther();
+        allowed = false;
+      };
+      await expect(
+        read(() => {
+          if (!allowed) {
+            throw new Error("Caller lost access");
+          }
+        }),
+      ).rejects.toThrow("Caller lost access");
+      expect(attempts).toBe(1);
+
+      duringRead = (attempt) => {
+        if (attempt === 1) {
+          replaceSessionEntrySync(scope, { ...entry, lifecycleRevision: "successor" });
+        }
+      };
+      await expect(read()).rejects.toThrow("changed during read");
+
+      replaceSessionEntrySync(scope, entry);
+      duringRead = (attempt) => {
+        saveOther();
+        if (attempt === 1) {
+          database.db.prepare("DELETE FROM session_nodes WHERE session_key = ?").run(sessionKey);
+        }
+      };
+      await expect(read()).rejects.toThrow("changed during read");
+      expect(consumed).not.toHaveBeenCalled();
+    } finally {
+      await admission.databaseClaim.release();
+      executions.mockRestore();
+    }
+  });
+});
+
 it.each([false, true])("reads complete cold entry facts with lifecycle=%s", async (lifecycle) => {
   await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
     const database = openOpenClawAgentDatabase({ agentId: "main", env });
@@ -156,36 +390,31 @@ it.each([false, true])("reads complete cold entry facts with lifecycle=%s", asyn
     };
     recordSessionParticipant(scope, contribution);
     addSessionMember(scope, { identityId: "member", addedBy: "owner", addedAt: 3 });
-    const context: AgentWorkerOperationContext = {
-      open: () => database,
-      options: { agentId: "main", path: database.path, env },
-      admit: () => {},
-      writeTransaction: () => {
-        throw new Error("A fact read cannot write");
-      },
-    };
-    const operations = await createAgentWorkerTestLoaders(context)["session.entry.read"]();
+    const readEntry = await entryReader(database, env);
     const read = (snapshotFields?: SessionEntryCohortRequest["snapshotFields"]) =>
-      operations["session.entry.read"](
-        {
-          sessionKeys: [sessionKey, "agent:main:absent"],
-          snapshotFields,
-          includeMembers: true,
-          includeParticipantRecords: true,
-          ...(lifecycle ? { lifecycleSessionKey: sessionKey } : {}),
-        },
-        context,
-      );
+      checkedRead({
+        sessionKeys: [sessionKey, "agent:main:absent"],
+        snapshotFields,
+        includeMembers: true,
+        includeParticipantRecords: true,
+        ...(lifecycle ? { lifecycleSessionKey: sessionKey } : {}),
+      });
     const statements = trackSqliteStatementExecutions(
       requireNativeSqliteDatabase(database.db),
       ["all"],
       () => "all",
     );
     const transactions = vi.spyOn(database.db, "exec");
-    try {
-      const first = read();
+    const checkedRead = (request: SessionEntryCohortRequest) => {
+      statements.counts.all = 0;
+      transactions.mockClear();
+      const result = readEntry(request);
       expect(statements.counts.all).toBe(1);
       expect(transactions.mock.calls).toEqual([]);
+      return result;
+    };
+    try {
+      const first = read();
       expect(first.entries).toMatchObject([
         {
           sessionKey,
@@ -214,25 +443,17 @@ it.each([false, true])("reads complete cold entry facts with lifecycle=%s", asyn
       expect(first.lifecycleTimestamps).toEqual(
         lifecycle ? { sessionStartedAt: 1, lastInteractionAt: undefined } : {},
       );
-      statements.counts.all = 0;
       expect(read([]).entries[0]?.entry.skillsSnapshot).toBeUndefined();
-      expect(statements.counts.all).toBe(1);
-      statements.counts.all = 0;
-      const target = operations["session.entry.read"](
-        {
-          sessionKeys: [sessionKey],
-          runtimeTarget: { agentId: "main", sessionId: "fused", sessionKey },
-        },
-        context,
-      );
+      const target = checkedRead({
+        sessionKeys: [sessionKey],
+        runtimeTarget: { agentId: "main", sessionId: "fused", sessionKey },
+      });
       expect(target.runtimeTarget).toEqual({
         agentId: "main",
         sessionId: "fused",
         sessionKey,
         storePath: database.path,
       });
-      expect(statements.counts.all).toBe(1);
-      expect(transactions.mock.calls).toEqual([]);
       recordSessionParticipant(scope, { ...contribution, promptedAt: 4 });
       removeSessionMember(scope, "member");
       replaceSessionEntrySync(scope, {
@@ -240,15 +461,11 @@ it.each([false, true])("reads complete cold entry facts with lifecycle=%s", asyn
         updatedAt: 5,
         sessionStartedAt: 5,
       });
-      statements.counts.all = 0;
-      transactions.mockClear();
       const next = read();
       expect(next.members).toEqual({ [sessionKey]: [] });
       expect(next.participantRecords?.[sessionKey]).toMatchObject([
         { contributionCount: 2, firstPromptedAt: 2, lastPromptedAt: 4 },
       ]);
-      expect(statements.counts.all).toBe(1);
-      expect(transactions.mock.calls).toEqual([]);
       expect(next.lifecycleTimestamps).toEqual(
         lifecycle ? { sessionStartedAt: 5, lastInteractionAt: undefined } : {},
       );
@@ -295,22 +512,9 @@ it("prepares bounded facts on one admitted source and refreshes after sibling an
     });
     replaceTranscriptEventsSync(scope, [
       { type: "session", id: "cohort", version: 3, timestamp: 123 },
-      {
-        type: "message",
-        id: "question",
-        parentId: null,
-        message: { role: "user", content: "cohort input" },
-      },
+      messageEvent("question", null, { role: "user", content: "cohort input" }),
     ]);
-    const context: AgentWorkerOperationContext = {
-      open: () => database,
-      options: { agentId: "main", path: database.path, env },
-      admit: () => {},
-      writeTransaction: () => {
-        throw new Error("Cohort reads cannot open a write transaction");
-      },
-    };
-    const operations = await createAgentWorkerTestLoaders(context)["session.entry.read"]();
+    const readEntry = await entryReader(database, env);
     const request: SessionEntryCohortRequest = {
       sessionKeys: [sessionKey],
       runtimeTarget: { agentId: "logical", sessionId: "retained", sessionKey },
@@ -328,7 +532,7 @@ it("prepares bounded facts on one admitted source and refreshes after sibling an
         includeWatermark: true,
       },
     };
-    const read = (input = request) => operations["session.entry.read"](input, context);
+    const read = (input = request) => readEntry(input);
     const first = read();
     expect(first.coldArchives).toEqual([]);
     expect(first.entries.map(({ sessionKey: key }) => key)).toEqual([sessionKey, parentKey]);
@@ -380,7 +584,6 @@ it("prepares bounded facts on one admitted source and refreshes after sibling an
         anchors: [{ entryId: "question" }],
       });
       expect(repeated.counts.participants).toBe(0);
-      // The cohort loads its row once; anchors consume that same snapshot.
       expect(repeated.counts.entry).toBeLessThanOrEqual(1);
       writeSessionEntry(database, sessionKey, { ...entry, lifecycleRevision: "updated" });
       expect(() => read(replayRequest)).toThrow("writer claim");
@@ -446,8 +649,7 @@ it("prepares bounded facts on one admitted source and refreshes after sibling an
       .mockImplementation(() => {
         throw new Error("An admitted cohort must not open a second read connection");
       });
-    // Compare warm standalone reads after their original canonical admission has settled.
-    operations["session.entry.read"]({ sessionKey }, context);
+    readEntry({ sessionKey });
     const transactionCommands: string[] = [];
     const exec = database.db.exec.bind(database.db);
     const transactions = vi.spyOn(database.db, "exec").mockImplementation((statement) => {
@@ -467,7 +669,7 @@ it("prepares bounded facts on one admitted source and refreshes after sibling an
             : null,
     );
     try {
-      const standalone = operations["session.entry.read"]({ sessionKey }, context);
+      const standalone = readEntry({ sessionKey });
       expect(standalone.entries).toMatchObject([{ sessionKey, entry: { sessionId: "cohort" } }]);
       expect(standalone.source).toEqual(first.source);
       expect(standalone.databaseIdentity).toEqual(first.databaseIdentity);
@@ -482,7 +684,6 @@ it("prepares bounded facts on one admitted source and refreshes after sibling an
       expect(sql.counts.fresh).toBe(0);
       expect(sql.counts.authSchema).toBe(0);
       expect(transactionCommands).toEqual(["BEGIN", "COMMIT"]);
-      // A known write cannot hide a sibling's earlier commit on the next use.
       writeSessionEntry(database, parentKey, { sessionId: "parent", updatedAt: 2 });
       sql.counts.fresh = 0;
       transactionCommands.length = 0;
@@ -521,8 +722,8 @@ it("prepares bounded facts on one admitted source and refreshes after sibling an
         }),
       ).toThrow("must belong to its entry cohort");
       expect(() =>
-        read({ ...request, sessionKeys: Array.from({ length: 64 }, (_, i) => `agent:main:${i}`) }),
-      ).toThrow("at most 64");
+        read({ ...request, sessionKeys: Array.from({ length: 512 }, (_, i) => `agent:main:${i}`) }),
+      ).toThrow("at most 512");
       expect(() =>
         read({ ...request, expected: { incarnation: "another-native-owner", sessions: [] } }),
       ).toThrow("changed during read");
@@ -540,6 +741,72 @@ it("prepares bounded facts on one admitted source and refreshes after sibling an
   });
 });
 
+it("reports each pending reply admission operation until it settles", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const sessionKey = "agent:main:release-diagnostic";
+    const scope = { agentId: "main", env: state.env, sessionKey };
+    const sessionId = "release-diagnostic";
+    replaceSessionEntrySync(scope, { sessionId, updatedAt: 1 });
+    const { databaseClaim } = await loadSessionEntryForAdmission(scope);
+    const operation = createTestReplyOperation({ sessionKey, sessionId });
+    const inspect = bindReplyAdmissionRelease({
+      operation,
+      sessionKey,
+      sessionId,
+      admission: undefined,
+      databaseClaim,
+    });
+    const actorGate = createDeferred();
+    const actorEntered = createDeferred();
+    const claimGate = createDeferred();
+    const claimEntered = createDeferred();
+    try {
+      const afterTransition = lifecycleAdmissionByOperation.get(operation)?.afterTransition;
+      if (!afterTransition || !("kind" in databaseClaim) || !databaseClaim.afterTransition) {
+        throw new Error("Expected an admitted reply handoff");
+      }
+      const transition = createDeferred<never>();
+      vi.spyOn(databaseClaim, "afterTransition").mockReturnValueOnce(transition.promise);
+      const pending = afterTransition({ current: { sessionId: "successor" } });
+      expect(inspect()).toBe("reply-session-handoff");
+      const failure = new Error("Synthetic handoff failure");
+      transition.reject(failure);
+      await expect(pending).rejects.toBe(failure);
+      expect(inspect()).toBeUndefined();
+
+      const actor = await acquireReplyOperationSessionActor(operation);
+      if (!actor) {
+        throw new Error("Expected an admitted reply actor");
+      }
+      const releaseActor = actor.release.bind(actor);
+      vi.spyOn(actor, "release").mockImplementationOnce(async () => {
+        actorEntered.resolve();
+        await actorGate.promise;
+        await releaseActor();
+      });
+      const releaseClaim = databaseClaim.release.bind(databaseClaim);
+      vi.spyOn(databaseClaim, "release").mockImplementationOnce(async () => {
+        claimEntered.resolve();
+        await claimGate.promise;
+        await releaseClaim();
+      });
+      expect(inspect()).toBeUndefined();
+      operation.complete();
+      await actorEntered.promise;
+      expect(inspect()).toBe("reply-actor-release");
+      actorGate.resolve();
+      await claimEntered.promise;
+      expect(inspect()).toBe("reply-database-release");
+    } finally {
+      actorGate.resolve();
+      claimGate.resolve();
+      operation.complete();
+      await waitForReplyRunSuccessorAdmission(operation.key, null);
+    }
+    expect(inspect()).toBeUndefined();
+  });
+});
+
 it("prepares the admitted run target with its entry and refuses source loss after target preparation", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const sessionKey = "agent:bootstrap:cohort";
@@ -547,16 +814,17 @@ it("prepares the admitted run target with its entry and refuses source loss afte
     replaceSessionEntrySync(scope, { sessionId: "bootstrap", updatedAt: 1 });
     const admission = await loadSessionEntryForAdmission(scope);
     const operation = createTestReplyOperation({ sessionKey, sessionId: "bootstrap" });
-    const bound = bindReplyOperationDatabaseAdmission(
+    bindReplyAdmissionRelease({
       operation,
-      { sessionKey },
-      undefined,
-      admission.databaseClaim,
-    );
+      sessionKey,
+      sessionId: operation.sessionId,
+      admission: undefined,
+      databaseClaim: admission.databaseClaim,
+    });
     const reader = getReplyOperationSessionReader(operation);
     if (!reader) {
-      await admission.databaseClaim.release();
       operation.complete();
+      await waitForReplyRunSuccessorAdmission(operation.key, null);
       throw new Error("Expected an admitted bootstrap reader");
     }
     const controller = new AbortController();
@@ -581,21 +849,6 @@ it("prepares the admitted run target with its entry and refuses source loss afte
     };
     const withRead = reader.withRead.bind(reader);
     const reads = vi.spyOn(reader, "withRead");
-    const runRequest = projectionLane.pool.run.bind(projectionLane.pool);
-    let runtimeTargets = 0;
-    const requests = vi.spyOn(projectionLane.pool, "run").mockImplementation(async (...args) => {
-      const reply = await runRequest(...args);
-      if (
-        reply.ok &&
-        typeof reply.value === "object" &&
-        reply.value !== null &&
-        "kind" in reply.value &&
-        reply.value.kind === "session-runtime-target"
-      ) {
-        runtimeTargets++;
-      }
-      return reply;
-    });
     try {
       const prepared = await prepareEmbeddedRunSession(input);
       expect(prepared.sessionAdmission?.entry.sessionId).toBe("bootstrap");
@@ -605,7 +858,6 @@ it("prepares the admitted run target with its entry and refuses source loss afte
         sessionKey,
       });
       expect(reads).toHaveBeenCalledTimes(1);
-      expect(runtimeTargets).toBe(0);
 
       const interrupted = new Error("bootstrap source ended after target preparation");
       reads.mockImplementationOnce(async (...args) => {
@@ -616,9 +868,11 @@ it("prepares the admitted run target with its entry and refuses source loss afte
       await expect(prepareEmbeddedRunSession(input)).rejects.toBe(interrupted);
     } finally {
       reads.mockRestore();
-      requests.mockRestore();
-      await bound.releaseWorkerDatabaseClaim?.();
       operation.complete();
+      expect(await waitForReplyRunSuccessorAdmission(operation.key, null)).toMatchObject({
+        settled: true,
+      });
+      expect(admission.databaseClaim.isCurrent()).toBe(false);
     }
   });
 });

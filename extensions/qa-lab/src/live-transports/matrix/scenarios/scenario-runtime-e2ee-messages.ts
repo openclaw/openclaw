@@ -1,4 +1,3 @@
-// Qa Matrix plugin module implements message scenario runtime E2EE behavior.
 import { randomUUID } from "node:crypto";
 import {
   buildMatrixQaImageUnderstandingPrompt,
@@ -50,19 +49,11 @@ export async function runMatrixQaE2eeBasicReplyScenario(
 export async function runMatrixQaE2eeStateAfterMissingEncryptionScenario(
   context: MatrixQaScenarioContext,
 ): Promise<MatrixQaScenarioExecution> {
-  if (!context.restartGatewayAfterStateMutation) {
-    throw new Error("Matrix E2EE state_after QA scenario requires hard gateway restart support");
-  }
-  if (!context.installFaultRule) {
-    throw new Error("Matrix E2EE state_after QA scenario requires in-place fault injection");
-  }
   const accountId = context.sutAccountId ?? "sut";
   const faultRule = context.installFaultRule(
     buildSyncStateAfterMissingEncryptionFaultRule(context.sutAccessToken),
   );
   try {
-    // Keep the configured homeserver URL stable so the Matrix client reuses
-    // its existing crypto identity while every post-restart /sync crosses the fault rule.
     await context.restartGatewayAfterStateMutation(async () => undefined, {
       timeoutMs: context.timeoutMs,
       waitAccountId: accountId,
@@ -155,9 +146,6 @@ export async function runMatrixQaE2eeThreadFollowUpScenario(
 export async function runMatrixQaE2eeRestartResumeScenario(
   context: MatrixQaScenarioContext,
 ): Promise<MatrixQaScenarioExecution> {
-  if (!context.restartGateway) {
-    throw new Error("Matrix E2EE restart scenario requires gateway restart support");
-  }
   const restartGateway = context.restartGateway;
   return await withMatrixQaIsolatedE2eeDriverRoom(
     context,

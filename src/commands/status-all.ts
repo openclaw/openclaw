@@ -1,3 +1,4 @@
+import { stat } from "node:fs/promises";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -5,6 +6,8 @@ import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text
 import { getTerminalTableWidth } from "../../packages/terminal-core/src/table.js";
 import { isRich, theme } from "../../packages/terminal-core/src/theme.js";
 import { resolveNodeExecEligibility } from "../agents/exec-defaults.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
+import { getSelectedCliProfile } from "../cli/profile.js";
 import { withProgress, type ProgressReporter } from "../cli/progress.js";
 import { readConfigFileSnapshot, resolveGatewayPort } from "../config/config.js";
 import { formatConfigIssueLine } from "../config/issue-format.js";
@@ -36,10 +39,10 @@ import {
   withPluginDiagnosticsReport,
 } from "../plugins/status.js";
 import type { RuntimeEnv } from "../runtime.js";
+import { SECRET_DEGRADATION_RETRY_HINT } from "../secrets/runtime-degraded-state.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import { buildWorkspaceSkillReadiness } from "../skills/discovery/status.js";
 import { getRemoteSkillEligibility } from "../skills/runtime/remote.js";
-import { formatDeliveryQueueHealthLine } from "./health-format.js";
 import {
   buildStatusChannelsTableRows,
   statusChannelsTableColumns,
@@ -52,12 +55,16 @@ import {
   statusAgentsTableColumns,
   statusOverviewTableColumns,
 } from "./status-all/report-tables.js";
-import { appendStatusReportHeading, appendStatusReportTable } from "./status-all/text-report.js";
+import {
+  appendStatusDeliveryHealth,
+  appendStatusReportHeading,
+  appendStatusReportTable,
+} from "./status-all/text-report.js";
 import { resolveStatusDatabaseEngines } from "./status-database-engines.js";
 import { buildStatusAllOverviewRows } from "./status-overview-rows.ts";
-import { countActiveStatusAgents } from "./status-overview-values.js";
+import { buildStatusSecretDiagnostics, countActiveStatusAgents } from "./status-overview-values.js";
 import {
-  reportStatusScanFailure,
+  reportStatusScanFailureUnlessInterrupted,
   resolveStatusServiceSummaries,
   resolveStatusUsageSummary,
   resolveStatusGatewayDiagnosticsSafe,
@@ -120,7 +127,6 @@ function countDeliveryEvent(snapshot: DeliveryDiagnosticsLike, type: string): nu
 }
 
 function latestDeliveryEventAgeMs(snapshot: DeliveryDiagnosticsLike): number | null {
-  // Only inbound/dispatch lifecycle events count as delivery freshness signals.
   const latestTs = (snapshot.events ?? [])
     .filter((event) =>
       [
@@ -139,27 +145,23 @@ function latestDeliveryEventAgeMs(snapshot: DeliveryDiagnosticsLike): number | n
 }
 
 async function readStatusAllLogTails() {
-  const logPaths = (() => {
-    try {
-      // macOS supervised installs write stdout/stderr differently than node-managed gateway logs.
-      return process.platform === "darwin"
+  let logPaths;
+  try {
+    logPaths =
+      process.platform === "darwin"
         ? resolveGatewaySupervisorLogPaths(process.env)
         : resolveGatewayLogPaths(process.env);
-    } catch {
-      return null;
-    }
-  })();
-  if (logPaths) {
-    const restartLogPath = resolveGatewayRestartLogPath(process.env);
-    const readStderr = process.platform !== "darwin";
-    const [stderrTail, stdoutTail, restartTail] = await Promise.all([
-      readStderr ? readFileTailLines(logPaths.stderrPath, 40) : [],
-      readFileTailLines(logPaths.stdoutPath, 40),
-      readFileTailLines(restartLogPath, 30),
-    ]);
-    return { logPaths, restartLogPath, readStderr, stderrTail, stdoutTail, restartTail };
+  } catch {
+    return null;
   }
-  return null;
+  const restartLogPath = resolveGatewayRestartLogPath(process.env);
+  const readStderr = process.platform !== "darwin";
+  const [stderrTail, stdoutTail, restartTail] = await Promise.all([
+    readStderr ? readFileTailLines(logPaths.stderrPath, 40) : [],
+    readFileTailLines(logPaths.stdoutPath, 40),
+    readFileTailLines(restartLogPath, 30),
+  ]);
+  return { logPaths, restartLogPath, readStderr, stderrTail, stdoutTail, restartTail };
 }
 
 async function resolveStatusAllLocalDiagnosis(params: {
@@ -198,8 +200,10 @@ async function resolveStatusAllLocalDiagnosis(params: {
         ]);
 
   params.progress.setLabel("Checking local state…");
-  // These probes are intentionally best-effort so status-all can still print a partial report.
-  const sentinel = await readRestartSentinelReadOnly().catch(() => null);
+  let sentinelUnavailable = false;
+  const sentinel = await readRestartSentinelReadOnly(process.env, () => {
+    sentinelUnavailable = true;
+  }).catch(() => undefined);
   const lastErr = await readLastGatewayErrorLine(process.env).catch(() => null);
   const port = resolveGatewayPort(overview.cfg);
   const bindHost = await resolveGatewayBindHost(
@@ -211,23 +215,21 @@ async function resolveStatusAllLocalDiagnosis(params: {
   }).catch(() => null);
   params.progress.tick();
 
-  const controlPlaneWorkspace = resolvePluginControlPlaneWorkspace({
+  const { workspaceDir, agentId } = resolvePluginControlPlaneWorkspace({
     config: overview.cfg,
     env: process.env,
   });
-  const defaultWorkspace = controlPlaneWorkspace.workspaceDir ?? null;
   let skillReadiness: ReturnType<typeof buildWorkspaceSkillReadiness> | null = null;
-  if (defaultWorkspace != null) {
-    try {
-      // Skill eligibility depends on whether the default agent may request node exec.
+  try {
+    if (workspaceDir && (!params.nodeOnlyGateway || (await stat(workspaceDir)).isDirectory())) {
       const nodeSkills = resolveNodeExecEligibility({
         cfg: overview.cfg,
         execApprovals: loadExecApprovalsReadOnly(),
-        agentId: controlPlaneWorkspace.agentId,
+        agentId,
       });
-      skillReadiness = buildWorkspaceSkillReadiness(defaultWorkspace, {
+      skillReadiness = buildWorkspaceSkillReadiness(workspaceDir, {
         config: overview.cfg,
-        agentId: controlPlaneWorkspace.agentId,
+        agentId,
         eligibility: {
           nodeSkills,
           remote: getRemoteSkillEligibility({
@@ -235,10 +237,8 @@ async function resolveStatusAllLocalDiagnosis(params: {
           }),
         },
       });
-    } catch {
-      // Preserve a partial report when local skill inspection fails.
     }
-  }
+  } catch {}
   const pluginCompatibility = await withPluginDiagnosticsReport(
     { config: overview.cfg },
     (report) => buildPluginCompatibilityNotices({ report }),
@@ -249,8 +249,8 @@ async function resolveStatusAllLocalDiagnosis(params: {
     diagnosis: {
       snap,
       remoteUrlMissing: overview.gatewaySnapshot.remoteUrlMissing,
-      secretDiagnostics: overview.secretDiagnostics,
       sentinel,
+      sentinelUnavailable: sentinelUnavailable || sentinel === undefined,
       lastErr,
       port,
       portUsage,
@@ -274,7 +274,6 @@ async function resolveStatusAllLocalDiagnosis(params: {
   };
 }
 
-/** Runs the full read-only status report and writes it to the runtime logger. */
 export async function statusAllCommand(
   runtime: RuntimeEnv,
   opts: StatusGatewayProbeBudget & { usage?: boolean; agent?: string },
@@ -289,9 +288,8 @@ export async function statusAllCommand(
       },
       showSecrets: false,
       runtime,
-      // status --all can afford gateway overrides so channel summaries reflect live runtime state.
       useGatewayCallOverridesForChannelsStatus: true,
-      includeAdvertisedControlUiLinks: true,
+      textOverview: true,
       progress,
       labels: {
         loadingConfig: "Loading config…",
@@ -302,7 +300,7 @@ export async function statusAllCommand(
         queryingChannelStatus: "Querying gateway…",
         summarizingChannels: "Summarizing channels…",
       },
-    }).catch((error: unknown) => reportStatusScanFailure(error, runtime, opts?.timeoutMs));
+    });
     progress.setLabel("Checking services…");
     const [daemon, nodeService] = await resolveStatusServiceSummaries(opts.timeoutMs);
     const nodeOnlyGateway = await resolveNodeOnlyGatewayInfo({
@@ -357,12 +355,16 @@ export async function statusAllCommand(
       nodeOnlyGateway,
       databaseEngines,
     };
+    const secretDiagnostics = buildStatusSecretDiagnostics(
+      summary.degradedSecretOwners ?? [],
+      overview.secretDiagnostics,
+    );
     const overviewRows = buildStatusAllOverviewRows({
       surface: overviewSurface,
       osLabel: overview.osSummary.label,
       configPath,
       summary,
-      secretDiagnosticsCount: overview.secretDiagnostics.length,
+      secretDiagnosticsCount: secretDiagnostics.length,
       updateRows,
       agentStatus,
     });
@@ -392,8 +394,6 @@ export async function statusAllCommand(
     }
     lines.push(heading("OpenClaw status --all"));
     const report = { lines, heading, width: tableWidth };
-    const overviewColumns = [...statusOverviewTableColumns];
-    // Prepare every styled row before table rendering so callbacks retain their existing order.
     const channelColumns = statusChannelsTableColumns.map((column) =>
       column.key === "Detail" ? Object.assign({}, column, { minWidth: 28 }) : column,
     );
@@ -414,7 +414,7 @@ export async function statusAllCommand(
     const agentColumns = [...statusAgentsTableColumns];
     const agentRows = buildStatusAgentTableRows({ agentStatus, ok, warn });
 
-    appendStatusReportTable(report, "Overview", overviewColumns, overviewRows);
+    appendStatusReportTable(report, "Overview", [...statusOverviewTableColumns], overviewRows);
     appendStatusReportTable(report, "Channels", channelColumns, channelRows);
     for (const detail of details) {
       appendStatusReportTable(report, detail.title, detail.columns, detail.rows);
@@ -446,7 +446,12 @@ export async function statusAllCommand(
       emitDetail(
         sanitizeTerminalText(redactStatusSecrets(redactSensitiveUrlLikeString(diagnostic.detail))),
       );
-      emitDetail(`Retry: ${diagnostic.retry}`);
+      const profile = getSelectedCliProfile();
+      const retry = formatRecoveryCommand(diagnostic.retry, {
+        OPENCLAW_PROFILE: profile,
+        OPENCLAW_CONTAINER_HINT: profile ? undefined : process.env.OPENCLAW_CONTAINER_HINT,
+      });
+      emitDetail(`Retry: ${retry}`);
     };
 
     lines.push("");
@@ -461,7 +466,6 @@ export async function statusAllCommand(
     if (diagnosis.snap) {
       const status = !diagnosis.snap.exists ? "fail" : diagnosis.snap.valid ? "ok" : "warn";
       emitCheck(`Config: ${diagnosis.snap.path ?? "(unknown)"}`, status);
-      // Length-prefix the path to keep arbitrary path/message pairs distinct.
       const uniqueIssues = dedupeByKey(
         [...(diagnosis.snap.legacyIssues ?? []), ...(diagnosis.snap.issues ?? [])],
         (issue) => `${issue.path.length}:${issue.path}${issue.message}`,
@@ -478,14 +482,13 @@ export async function statusAllCommand(
     }
 
     emitCheck(
-      `Secret diagnostics (${diagnosis.secretDiagnostics.length})`,
-      diagnosis.secretDiagnostics.length === 0 ? "ok" : "warn",
+      `Secret diagnostics (${secretDiagnostics.length})`,
+      secretDiagnostics.length === 0 ? "ok" : "warn",
     );
-    emitLimited(
-      diagnosis.secretDiagnostics,
-      10,
-      (diagnostic) => `  - ${muted(redactStatusSecrets(diagnostic))}`,
-    );
+    emitLimited(secretDiagnostics, 10, (diagnostic) => `  - ${muted(diagnostic)}`);
+    if (summary.degradedSecretOwners?.length) {
+      emitDetail(`Retry: ${SECRET_DEGRADATION_RETRY_HINT}`);
+    }
 
     if (diagnosis.sentinel?.payload) {
       emitCheck("Restart sentinel present", "warn");
@@ -499,15 +502,16 @@ export async function statusAllCommand(
       if (updateRestartValue) {
         emitDetail(`Update restart: ${updateRestartValue}`);
       }
-      for (const line of formatUpdateRestartActionLines(diagnosis.sentinel.payload)) {
+      for (const line of formatUpdateRestartActionLines(diagnosis.sentinel.payload, diagnosis)) {
         emitDetail(line);
       }
+    } else if (diagnosis.sentinelUnavailable) {
+      emitCheck("Restart sentinel: unknown (could not read restart state)", "warn");
     } else {
       emitCheck("Restart sentinel: none", "ok");
     }
 
     const lastErrClean = normalizeOptionalString(diagnosis.lastErr) ?? "";
-    // Restart logs sometimes end with a single brace from truncated JSON; suppress that noise.
     const isTrivialLastErr = lastErrClean.length < 8;
     if (lastErrClean && !isTrivialLastErr) {
       lines.push("");
@@ -693,8 +697,9 @@ export async function statusAllCommand(
         diagnosis.channelIssues.length === 0 ? "ok" : "warn",
       );
       emitLimited(diagnosis.channelIssues, 12, (issue) => {
-        const fixText = issue.fix ? ` · fix: ${issue.fix}` : "";
-        return `  - ${issue.channel}[${issue.accountId}] ${issue.kind}: ${issue.message}${fixText}`;
+        return sanitizeTerminalText(
+          `  - ${issue.channel}[${issue.accountId}] ${issue.kind}: ${issue.message}${issue.fix ? ` · fix: ${issue.fix}` : ""}`,
+        );
       });
     } else if (diagnosis.nodeOnlyGateway) {
       emitCheck(
@@ -721,16 +726,14 @@ export async function statusAllCommand(
           emitDetail(redactStatusSecrets(diagnosis.health.error));
         }
       } else {
-        const deliveryQueueLine = formatDeliveryQueueHealthLine(diagnosis.health);
-        if (deliveryQueueLine) {
-          emitCheck(redactStatusSecrets(deliveryQueueLine), "warn");
-        }
+        appendStatusDeliveryHealth(diagnosis.health, emitCheck, emitDetail);
       }
     }
 
     lines.push("");
     lines.push(muted("Pasteable debug report. Auth tokens redacted."));
-    lines.push("Troubleshooting: https://docs.openclaw.ai/troubleshooting");
+    lines.push("Troubleshooting: https://docs.openclaw.ai/help/troubleshooting");
+    lines.push("Support: https://community.openclaw.ai/");
     lines.push("");
 
     if (usage) {
@@ -740,5 +743,5 @@ export async function statusAllCommand(
     progress.setLabel("Rendering…");
     runtime.log(lines.join("\n"));
     progress.tick();
-  });
+  }).catch((error: unknown) => reportStatusScanFailureUnlessInterrupted(error, runtime, opts));
 }

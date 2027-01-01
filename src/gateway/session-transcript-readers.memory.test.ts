@@ -3,12 +3,16 @@ import { afterEach, expect, it, vi } from "vitest";
 import { buildConversationIdentity } from "../config/sessions/conversation-identity.js";
 import { registerConversationAddresses } from "../config/sessions/conversation-registry.js";
 import type { SessionActorAuthority } from "../config/sessions/session-actor-contract.js";
+import * as navigation from "../config/sessions/session-actor-memory-history-navigation.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import { runWithSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import { readSessionActorStorageResult } from "../config/sessions/session-actor-storage-result.js";
+import { captureSessionActorTranscriptRead } from "../config/sessions/session-actor-transcript-read.js";
 import type { SessionMetadataOperations } from "../config/sessions/session-manager-write-contract.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import { attachChatHistoryReplyMessages } from "./chat-history-reply-messages.js";
 import { readSessionHistorySnapshotAsync } from "./session-history-state.js";
+import { createSessionActorTranscriptReader } from "./session-transcript-memory-reader.js";
 import { readSessionPreviewItemsFromTranscriptAsync } from "./session-transcript-preview.js";
 import {
   readRecentSessionMessagesWithStatsAsync as readRecent,
@@ -28,18 +32,11 @@ import {
 import { readSessionTitleFieldsFromTranscriptAsync } from "./session-transcript-title-reader.js";
 import { readSessionTitleFieldsFromTranscript } from "./session-transcript-title-reader.worker.js";
 
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Gateway memory history opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Gateway memory history allocated a worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Gateway memory history opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Gateway memory history allocated a worker"));
 
 const env = { OPENCLAW_STATE_DIR: "/synthetic/gateway-memory-history" };
 const authority: SessionActorAuthority = { assertCurrent() {}, authorize() {} };
@@ -236,6 +233,35 @@ it("serves queued writes through pages, exact reads, accounting, summaries, and 
   });
 });
 
+it.each([false, true])(
+  "never returns partial usage while scanning artifacts (oversized: %s)",
+  async (oversized) => {
+    const { scope, appendMessage } = await fixture();
+    await appendMessage("middle", "answer", {
+      role: "assistant",
+      content: oversized ? "x".repeat(9 * 1024 * 1024) : "Small",
+      usage: { input: 900, output: 1 },
+    });
+    await appendMessage("tail", "middle", {
+      role: "assistant",
+      content: [{ type: "file", fileName: "after.txt", mimeType: "text/plain", data: "eA==" }],
+      usage: { input: 100, output: 1, usageReport: { state: "available" } },
+    });
+    expect(await artifacts(scope)).toMatchObject({
+      artifacts: [{ title: "after.txt", messageSeq: 4 }],
+    });
+    if (oversized) {
+      await expect(usage(scope)).rejects.toThrow(
+        "Chat history message exceeds the 8388608-byte page limit",
+      );
+    } else {
+      expect(await usage(scope)).toMatchObject({
+        usage: { inputTokens: 1010, usageReport: { state: "available" } },
+      });
+    }
+  },
+);
+
 it("reads sibling and cross-agent windows while absent history stays absent", async () => {
   const root = await fixture();
   const sibling = await fixture("two");
@@ -305,6 +331,75 @@ it("hides out-of-page coordination errors and reveals output after an in-process
     });
     const after = await readSessionHistorySnapshotAsync({ target: scope, limit: 1 });
     expect(messageIds(after.history.messages)).toEqual(["visible-result"]);
+    const reader = createSessionActorTranscriptReader(captureSessionActorTranscriptRead(scope)!);
+    const results = await reader.readSessionMessagesByIdsAsync(scope, {
+      messageIds: ["visible-result", "coordination-error", "answer"],
+      options: { historyVisibility: { requireVisible: true } },
+    });
+    expect(results).toMatchObject([
+      { found: true, message: { content: "Visible result" } },
+      { found: false, historyHidden: true },
+      { found: true, message: { content: "Answer one" } },
+    ]);
+  });
+});
+
+it("prepares one admitted navigation for distinct reply previews and their visibility", async () => {
+  const { run, scope, appendMessage } = await fixture("replies");
+  const ids = Array.from({ length: 24 }, (_, index) => `target-${index}`);
+  for (const [index, id] of ids.entries()) {
+    await appendMessage(id, ids[index - 1] ?? "answer", {
+      role: "assistant",
+      content: index === 0 ? "z".repeat(2 * 1024 * 1024) : `Original ${id}`,
+      __openclaw: { runId: `run-${index}` },
+    });
+  }
+  await run(async () => {
+    const readers = createSessionActorTranscriptReader(captureSessionActorTranscriptRead(scope)!);
+    const targets = [...ids.toReversed(), "missing", "target-3"];
+    const messages = targets.map((replyToId) => ({
+      role: "user",
+      content: "Reply",
+      __openclaw: { replyToId },
+    }));
+    using prepare = vi.spyOn(navigation, "createSessionActorMemoryHistoryNavigation");
+    const enriched = await attachChatHistoryReplyMessages(
+      messages,
+      {
+        sessionAgentId: scope.agentId,
+        canonicalKey: scope.sessionKey,
+        sessionId: scope.sessionId,
+        storePath: scope.storePath,
+        entry: undefined,
+        provider: undefined,
+        max: targets.length,
+        maxHistoryBytes: 100_000,
+        effectiveMaxChars: 10_000,
+        offset: undefined,
+        messageId: undefined,
+      },
+      { readers },
+    );
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(enriched).toMatchObject(
+      targets.map((replyToId) => ({
+        __openclaw: {
+          replyToId,
+          replyToMessage:
+            replyToId === "missing"
+              ? { ok: false, unavailableReason: "not_found" }
+              : {
+                  ok: true,
+                  message: {
+                    content:
+                      replyToId === "target-0"
+                        ? `${"z".repeat(500)}\n...(truncated)...`
+                        : `Original ${replyToId}`,
+                  },
+                },
+        },
+      })),
+    );
   });
 });
 
@@ -323,6 +418,39 @@ it("preserves exact-message visibility and cancellation at the Gateway reader bo
     );
   });
 });
+
+it("captures memory page and exact-read options without duplicating the Gateway snapshot", async () => {
+  const { run, scope } = await fixture("capture", "main", true);
+  await run(async () => {
+    using clones = vi.spyOn(globalThis, "structuredClone");
+    const pageOptions = { offset: 0, maxMessages: 1 };
+    const page = readPage(scope, pageOptions);
+    const pageCaptures = clones.mock.calls.filter(([value]) =>
+      isRecord(value) && "options" in value
+        ? isRecord(value.options) && "maxMessages" in value.options
+        : isRecord(value) && "maxMessages" in value,
+    );
+    pageOptions.offset = 1;
+    pageOptions.maxMessages = 2;
+    expect(await readIds(page)).toEqual(["answer"]);
+    expect.soft(pageCaptures).toHaveLength(1);
+
+    clones.mockClear();
+    const exactOptions = {
+      historyVisibility: { sessionStartedAt: Date.parse("2026-10-11T00:01:00.000Z") },
+    };
+    const exact = readById(scope, "answer", exactOptions);
+    const exactCaptures = clones.mock.calls.filter(([value]) =>
+      isRecord(value) && "options" in value
+        ? isRecord(value.options) && "historyVisibility" in value.options
+        : isRecord(value) && "historyVisibility" in value,
+    );
+    exactOptions.historyVisibility.sessionStartedAt = 0;
+    expect(await exact).toEqual({ found: false, oversized: false, historyHidden: true });
+    expect(exactCaptures).toHaveLength(2);
+  });
+});
+
 it("reads unbound Gateway transcript state after an in-process append without creating missing owners", async () => {
   const target = await fixture();
   expect(await readCount(target.scope)).toBe(2);
@@ -348,5 +476,11 @@ it("reads unbound Gateway transcript state after an in-process append without cr
     storePath: resolveIncognitoOpenClawAgentSqlitePath({ agentId: "absent", env }),
   };
   expect(await readCount(missing)).toBe(0);
+  const emptyTitles = await readSessionTitleFieldsFromTranscriptAsync(missing);
+  expect(emptyTitles).toEqual({ firstUserMessage: null, lastMessagePreview: null });
+  expect(await readSessionTitleFieldsFromTranscriptAsync(missing)).toBe(emptyTitles);
+  expect(readSessionTitleFieldsFromTranscript(missing)).toBe(
+    readSessionTitleFieldsFromTranscript(missing),
+  );
   expect(memorySessionActorOwners.list()).toHaveLength(1);
 });

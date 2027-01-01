@@ -1,12 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import type { WorkerInferenceTerminalOutcome } from "../../../packages/gateway-protocol/src/schema/worker-inference.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { collectErrorGraphCandidates } from "../../infra/errors.js";
 import {
   hasSqliteWorkerOutcomeUnknown,
   SqliteWorkerError,
 } from "../../infra/sqlite-worker-contract.js";
 import { parseApiErrorInfo } from "../../shared/assistant-error-format.js";
+import { expectCallCount, expectNoCalls } from "../../test-utils/mock-call-assertions.js";
 import type { WorkerInferenceExecutor } from "./connection-identity.js";
 import { createWorkerInferenceManager } from "./inference.js";
 import {
@@ -18,20 +20,27 @@ import {
   IDENTITY,
   identityFor,
   makeManager,
-  type Manager,
   REQUEST,
-  SESSION_TARGET,
+  startInference as start,
   terminalFrames,
   waitForFast,
 } from "./inference.test-support.js";
 
-function start(instance: Manager, overrides: Partial<Parameters<Manager["start"]>[0]> = {}) {
-  return instance.start({
-    identity: IDENTITY,
-    request: REQUEST,
-    sessionTarget: SESSION_TARGET,
-    sink: overrides.sink ?? createSink().sink,
-    ...overrides,
+function setup(executor: WorkerInferenceExecutor = async () => DONE) {
+  const store = createMemoryStore();
+  const begin = vi.spyOn(store, "begin");
+  const complete = vi.spyOn(store, "complete");
+  const cancelPending = vi.spyOn(store, "cancelPending");
+  const execute = vi.fn(executor);
+  return { begin, complete, cancelPending, execute, instance: makeManager(execute, store) };
+}
+
+function revalidationFailure(kind: "ordinary" | "outcome-unknown", stage: string) {
+  return new Error(`${stage} revalidation failed`, {
+    cause:
+      kind === "outcome-unknown"
+        ? new SqliteWorkerError(`${stage} native result lost`, "outcome-unknown")
+        : undefined,
   });
 }
 
@@ -67,11 +76,10 @@ describe("worker inference manager", () => {
           refused = error;
         }
       };
-      const store = createMemoryStore();
-      const begin = vi.spyOn(store, "begin");
-      const complete = vi.spyOn(store, "complete");
-      const cancelPending = vi.spyOn(store, "cancelPending");
-      // Synthetic controls; the SQLite refusal/reply-loss proof lives in inference-store.test.ts.
+      const { begin, complete, cancelPending, instance } = setup((params) => {
+        providerEntered.resolve(params);
+        return stage === "execute" ? release.promise : Promise.resolve(DONE);
+      });
       if (stage === "complete") {
         complete.mockImplementation(async (_input, assertCurrent) => {
           operationEntered.resolve();
@@ -88,11 +96,6 @@ describe("worker inference manager", () => {
           throw native;
         });
       }
-      const execute = vi.fn<WorkerInferenceExecutor>((params) => {
-        providerEntered.resolve(params);
-        return stage === "execute" ? release.promise : Promise.resolve(DONE);
-      });
-      const instance = makeManager(execute, store);
       const sink = createSink();
       const revalidate = () => {
         if (invalid) {
@@ -166,7 +169,6 @@ describe("worker inference manager", () => {
         invalid = false;
         release.resolve(DONE);
         if (drain) {
-          // Accepted drains must start even when an earlier assertion fails.
           drain.start();
           await Promise.allSettled([cancellation, drain.drained, instance.stop()]);
           drain.release();
@@ -180,30 +182,24 @@ describe("worker inference manager", () => {
   it.each(["claimed", "replay"] as const)(
     "coalesces pending %s turns without publishing before each sink launches",
     async (kind) => {
-      const begun = createDeferred();
-      const allowBegin = createDeferred();
-      const providerStarted = createDeferred();
-      const finishProvider = createDeferred();
-      const store = createMemoryStore();
-      const begin = vi.spyOn(store, "begin").mockImplementation(async () => {
-        begun.resolve();
-        await allowBegin.promise;
-        return kind === "replay" ? { kind, outcome: DONE } : { kind };
-      });
-      const execute = vi.fn<WorkerInferenceExecutor>(async ({ emit }) => {
+      const beginGate = createEnteredGate();
+      const providerGate = createEnteredGate();
+      const { begin, execute, instance } = setup(async ({ emit }) => {
         emit({ type: "text_delta", contentIndex: 0, delta: "first" });
-        providerStarted.resolve();
-        await finishProvider.promise;
+        await providerGate.hold();
         emit({ type: "text_delta", contentIndex: 0, delta: "second" });
         return DONE;
       });
-      const instance = makeManager(execute, store);
+      begin.mockImplementation(async () => {
+        await beginGate.hold();
+        return kind === "replay" ? { kind, outcome: DONE } : { kind };
+      });
       const first = createSink("first");
       const second = createSink("second");
       const pendingFirst = accept(instance, { sink: first.sink }, false);
-      await begun.promise;
+      await beginGate.entered;
       const pendingSecond = accept(instance, { sink: second.sink }, false);
-      allowBegin.resolve();
+      beginGate.release();
       const [acceptedFirst, acceptedSecond] = await Promise.all([pendingFirst, pendingSecond]);
       expect(begin).toHaveBeenCalledOnce();
       expect(execute).not.toHaveBeenCalled();
@@ -217,8 +213,8 @@ describe("worker inference manager", () => {
       expect(execute).not.toHaveBeenCalled();
       acceptedSecond.launch();
       if (kind === "claimed") {
-        await providerStarted.promise;
-        finishProvider.resolve();
+        await providerGate.entered;
+        providerGate.release();
         expect(execute).toHaveBeenCalledOnce();
         expect(second.frames[0]).toMatchObject({ payload: { event: { delta: "first" } } });
       } else {
@@ -236,20 +232,13 @@ describe("worker inference manager", () => {
   it.each(["ordinary", "outcome-unknown"] as const)(
     "retains %s stream revalidation failure without mutating an unknown outcome",
     async (failureKind) => {
-      const failure =
-        failureKind === "outcome-unknown"
-          ? new Error("revalidation failed", {
-              cause: new SqliteWorkerError("revalidation result lost", "outcome-unknown"),
-            })
-          : new Error("revalidation unavailable");
+      const failure = revalidationFailure(failureKind, "stream");
       const entered = createDeferred<Parameters<WorkerInferenceExecutor>[0]>();
       const finished = createDeferred<WorkerInferenceTerminalOutcome>();
-      const store = createMemoryStore();
-      const complete = vi.spyOn(store, "complete");
-      const instance = makeManager(async (params) => {
+      const { complete, instance } = setup(async (params) => {
         entered.resolve(params);
         return await finished.promise;
-      }, store);
+      });
       let current = true;
       const sink = createSink();
       await accept(instance, {
@@ -288,18 +277,8 @@ describe("worker inference manager", () => {
   it.each(["ordinary", "outcome-unknown"] as const)(
     "rejects a non-admitted start with its original %s authority failure",
     async (failureKind) => {
-      const failure =
-        failureKind === "outcome-unknown"
-          ? new Error("initial revalidation failed", {
-              cause: new SqliteWorkerError("initial native result lost", "outcome-unknown"),
-            })
-          : new Error("initial revalidation unavailable");
-      const store = createMemoryStore();
-      const begin = vi.spyOn(store, "begin");
-      const complete = vi.spyOn(store, "complete");
-      const cancelPending = vi.spyOn(store, "cancelPending");
-      const execute = vi.fn<WorkerInferenceExecutor>(async () => DONE);
-      const instance = makeManager(execute, store);
+      const failure = revalidationFailure(failureKind, "initial");
+      const { begin, complete, cancelPending, execute, instance } = setup();
       const sink = createSink();
       try {
         await expect(
@@ -318,9 +297,7 @@ describe("worker inference manager", () => {
             },
           }),
         ).rejects.toBe(failure);
-        expect(begin).not.toHaveBeenCalled();
-        expect(complete).not.toHaveBeenCalled();
-        expect(execute).not.toHaveBeenCalled();
+        expectNoCalls(begin, complete, execute);
         expect(sink.frames).toEqual([]);
         expect(instance.hasSession(REQUEST.sessionId)).toBe(false);
         await expect(
@@ -351,24 +328,14 @@ describe("worker inference manager", () => {
   it.each(["ordinary", "outcome-unknown"] as const)(
     "retains %s begin-guard revalidation without completing inference",
     async (failureKind) => {
-      const failure =
-        failureKind === "outcome-unknown"
-          ? new Error("begin revalidation failed", {
-              cause: new SqliteWorkerError("begin native result lost", "outcome-unknown"),
-            })
-          : new Error("begin revalidation unavailable");
-      const entered = createDeferred();
-      const release = createDeferred();
-      const store = createMemoryStore();
-      const begin = vi.spyOn(store, "begin").mockImplementation(async (_input, assertCurrent) => {
-        entered.resolve();
-        await release.promise;
+      const failure = revalidationFailure(failureKind, "begin");
+      const gate = createEnteredGate();
+      const { begin, complete, execute, instance } = setup();
+      begin.mockImplementation(async (_input, assertCurrent) => {
+        await gate.hold();
         assertCurrent?.();
         return { kind: "claimed" };
       });
-      const complete = vi.spyOn(store, "complete");
-      const execute = vi.fn<WorkerInferenceExecutor>(async () => DONE);
-      const instance = makeManager(execute, store);
       let invalid = false;
       const started = start(instance, {
         revalidate: () => {
@@ -378,9 +345,9 @@ describe("worker inference manager", () => {
           return null;
         },
       });
-      await entered.promise;
+      await gate.entered;
       invalid = true;
-      release.resolve();
+      gate.release();
       expect(await started).toEqual({ ok: false, reason: "provider-error" });
       const drain = instance.reserveSessionDrain(REQUEST.sessionId);
       drain.start();
@@ -388,8 +355,7 @@ describe("worker inference manager", () => {
       drain.release();
       await expect(instance.stop()).rejects.toBe(failure);
       expect(begin).toHaveBeenCalledOnce();
-      expect(complete).not.toHaveBeenCalled();
-      expect(execute).not.toHaveBeenCalled();
+      expectNoCalls(complete, execute);
     },
   );
 
@@ -442,6 +408,72 @@ describe("worker inference manager", () => {
     expect(terminalFrames(replay.frames)[0]?.payload.outcome).toEqual(outcome);
     expect(execute).toHaveBeenCalledOnce();
     await instance.stop();
+  });
+
+  it("keeps execution-owned mutations out of the retry and terminal identity", async () => {
+    const entered = createDeferred();
+    const result = createDeferred<WorkerInferenceTerminalOutcome>();
+    const { instance, begin, execute } = setup(({ request }) => {
+      request.turnId = "executor-local-turn";
+      request.context.messages.length = 0;
+      entered.resolve();
+      return result.promise;
+    });
+    const wire = JSON.stringify({
+      ...REQUEST,
+      context: { messages: [{ role: "user", content: "original", timestamp: 1 }] },
+    });
+    const retry = createSink("retry");
+    try {
+      await accept(instance, { request: JSON.parse(wire) });
+      await entered.promise;
+      expect(
+        (await accept(instance, { request: JSON.parse(wire), sink: retry.sink })).result,
+      ).toEqual({ status: "accepted" });
+      result.resolve(DONE);
+      expect((await retry.terminal).payload).toMatchObject({
+        turnId: REQUEST.turnId,
+        outcome: DONE,
+      });
+      expect(begin).toHaveBeenCalledOnce();
+      expect(execute).toHaveBeenCalledOnce();
+    } finally {
+      result.resolve(DONE);
+      await instance.stop();
+    }
+  });
+
+  it("uses the exact JSON UTF-8 limit, including escaped characters", async () => {
+    const request = {
+      ...REQUEST,
+      context: {
+        systemPrompt: '🐚é\0\n\t\\"\ud800',
+        messages: [{ role: "user" as const, content: "synthetic", timestamp: 1 }],
+      },
+      options: { temperature: 1e-7 },
+    };
+    const size = Buffer.byteLength(JSON.stringify(request));
+    for (const requestMaxBytes of [size, size - 1]) {
+      const store = createMemoryStore();
+      const begin = vi.spyOn(store, "begin");
+      const instance = createWorkerInferenceManager({
+        execute: async () => DONE,
+        store,
+        requestMaxBytes,
+      });
+      try {
+        const response = await start(instance, { request });
+        if (requestMaxBytes === size) {
+          expect(response).toMatchObject({ ok: true, result: { status: "accepted" } });
+          expect(begin).toHaveBeenCalledOnce();
+        } else {
+          expect(response).toEqual({ ok: false, reason: "invalid-context" });
+          expect(begin).not.toHaveBeenCalled();
+        }
+      } finally {
+        await instance.stop();
+      }
+    }
   });
 
   it("rejects oversized and concurrent turns", async () => {
@@ -578,14 +610,12 @@ describe("worker inference manager", () => {
         successorDrain.start();
         await expect(successorDrain.drained).resolves.toBeUndefined();
         successorDrain.release();
-        expect(begin).toHaveBeenCalledTimes(2);
-        expect(complete).toHaveBeenCalledTimes(2);
+        expectCallCount(2, begin, complete);
         expect(await start(instance, { sink: retry.sink })).toEqual({
           ok: false,
           reason: "provider-error",
         });
-        expect(begin).toHaveBeenCalledTimes(2);
-        expect(complete).toHaveBeenCalledTimes(2);
+        expectCallCount(2, begin, complete);
         await expect(instance.stop()).rejects.toBe(failure);
       } else {
         if (!retried.ok) {

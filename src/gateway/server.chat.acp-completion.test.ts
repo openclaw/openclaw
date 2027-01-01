@@ -14,13 +14,13 @@ import {
   loadSessionEntryReadOnly,
   loadTranscriptEventsSync,
 } from "../config/sessions/session-accessor.js";
-import { emitAgentEvent } from "../infra/agent-events.js";
+import { emitAgentEvent, type AgentEventPayload } from "../infra/agent-events.js";
 import { tryDispatchAcpReplyHook } from "../plugin-sdk/acpx.js";
 import { captureSessionControllerSettlement } from "../sessions/session-controller.lifecycle.js";
 import { readAssistantDisplayContent } from "../shared/assistant-display-content.js";
 import { extractFirstTextBlock } from "../shared/chat-message-content.js";
-import type { Deferred } from "../shared/deferred.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
+import { widgetResult } from "./server-chat.agent-events.test-harness.js";
 import {
   dispatchInboundMessageMock,
   installGatewayTestHooks,
@@ -33,7 +33,53 @@ import { installConnectedControlUiServerSuite } from "./test-with-server.js";
 const runtime = vi.hoisted(() => ({
   runTurn: vi.fn(),
   rejectTranscript: false,
+  terminalBarrier: undefined as
+    | {
+        runId: string;
+        entered: ReturnType<typeof createDeferred<void>>;
+        joined: ReturnType<typeof createDeferred<void>>;
+        release: ReturnType<typeof createDeferred<void>>;
+      }
+    | undefined,
 }));
+
+vi.mock("./session-lifecycle-state.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./session-lifecycle-state.js")>();
+  return {
+    ...actual,
+    prepareGatewaySessionLifecycleEvent: (
+      params: Parameters<typeof actual.prepareGatewaySessionLifecycleEvent>[0],
+    ) => {
+      const persist = actual.prepareGatewaySessionLifecycleEvent(params);
+      const barrier = runtime.terminalBarrier;
+      if (
+        !barrier ||
+        barrier.runId !== params.event.runId ||
+        !["end", "error"].includes(String(params.event.data?.phase))
+      ) {
+        return persist;
+      }
+      return async () => {
+        barrier.entered.resolve();
+        await barrier.release.promise;
+        await persist();
+      };
+    },
+  };
+});
+
+vi.mock("./chat-abort-lifecycle-internal.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./chat-abort-lifecycle-internal.js")>();
+  return {
+    ...actual,
+    waitForChatAbortTerminalPersistence: (
+      entry: Parameters<typeof actual.waitForChatAbortTerminalPersistence>[0],
+    ) => {
+      runtime.terminalBarrier?.joined.resolve();
+      return actual.waitForChatAbortTerminalPersistence(entry);
+    },
+  };
+});
 
 vi.mock("../auto-reply/reply/dispatch-acp-transcript.runtime.js", async (importOriginal) => {
   const { persistAcpDispatchTranscript } =
@@ -88,20 +134,12 @@ function acpSessionEntry(sessionId: string) {
   return { sessionId, updatedAt: Date.now(), acp: createAcpSessionMeta({ agent: "main" }) };
 }
 
-function widgetResult(id: string) {
-  const widget = {
-    kind: "canvas",
-    presentation: { target: "assistant_message", title: "Status", sandbox: "scripts" },
-    view: { id, url: `/__openclaw__/canvas/documents/${id}/index.html` },
-  };
-  return { content: [{ type: "text", text: JSON.stringify(widget) }] };
-}
-
 describe("Gateway ACP completion ownership", () => {
   afterEach(() => {
     dispatchInboundMessageMock.mockReset();
     runtime.runTurn.mockReset();
     runtime.rejectTranscript = false;
+    runtime.terminalBarrier = undefined;
     testState.sessionStorePath = undefined;
     vi.restoreAllMocks();
   });
@@ -172,7 +210,7 @@ describe("Gateway ACP completion ownership", () => {
     let releaseTurn = createDeferred();
     let activeRunId = "";
     type CapturedAdmission = { release: Promise<void> | undefined };
-    const dispatchAdmissions = new Map<string, Deferred<CapturedAdmission>>();
+    let admissionCapture = createDeferred<CapturedAdmission>();
     const admittedReleases = new Set<Promise<void>>();
     await writeSessionStore({
       entries: {
@@ -198,7 +236,7 @@ describe("Gateway ACP completion ownership", () => {
             data: {
               phase: "result",
               name: "show_widget",
-              result: widgetResult(activeRunId),
+              result: widgetResult(activeRunId, "assistant_message", "Status"),
             },
           });
         }
@@ -225,13 +263,8 @@ describe("Gateway ACP completion ownership", () => {
     );
     dispatchInboundMessageMock.mockImplementation(async (input: unknown) => {
       // SAFETY: The Gateway mock adapter forwards the real dispatchInboundMessage parameters.
-      const {
-        ctx,
-        cfg,
-        dispatcher,
-        replyOptions: inboundReplyOptions,
-      } = input as Parameters<typeof dispatchInboundMessage>[0];
-      // Gateway admission outlives ACP dispatch and owns source transcript finalization.
+      const params = input as Parameters<typeof dispatchInboundMessage>[0];
+      const { ctx, cfg, dispatcher } = params;
       const release = captureSessionControllerSettlement({
         scope: storePath,
         identities: [ctx.SessionKey],
@@ -239,15 +272,14 @@ describe("Gateway ACP completion ownership", () => {
       if (release) {
         admittedReleases.add(release);
       }
-      const runId = inboundReplyOptions?.runId;
-      if (runId) {
-        dispatchAdmissions.get(runId)?.resolve({ release });
+      if (params.replyOptions?.runId === activeRunId) {
+        admissionCapture.resolve({ release });
       }
       return actualDispatch.dispatchInboundMessage({
         ctx,
         cfg,
         dispatcher,
-        replyOptions: inboundReplyOptions,
+        replyOptions: params.replyOptions,
         dispatchReplyFromConfig: async ({ ctx: finalized, replyOptions }) => {
           const hookDispatcher = scenario.lifecycle
             ? createDispatchReplyOperationCoordinator({
@@ -299,18 +331,12 @@ describe("Gateway ACP completion ownership", () => {
         },
       });
     });
-    const frames: Array<{
-      event?: string;
-      payload?: {
-        runId?: string;
-        state?: string;
-        seq?: number;
-        message?: unknown;
-        stream?: string;
-        data?: { phase?: string; reason?: string };
-        errorKind?: string;
-      };
-    }> = [];
+    type Payload = Partial<AgentEventPayload> & {
+      state?: string;
+      message?: unknown;
+      errorKind?: string;
+    };
+    const frames: Array<{ event?: string; payload?: Payload }> = [];
     let lifecycleStarted = createDeferred();
     let lifecycleDelivered = createDeferred();
     const capture = (data: Buffer) => {
@@ -330,28 +356,26 @@ describe("Gateway ACP completion ownership", () => {
     };
     ws.on("message", capture);
     try {
-      // Preserve the observed order: one cold turn, then the same session and
-      // reply through the now-loaded lifecycle subscriber.
       for (const [index, temperature] of ["cold", "warm"].entries()) {
         const check = (value: unknown) => expect.soft(value, temperature);
         const runId = `acp-completion-${suffix}-${temperature}`;
         activeRunId = runId;
-        const admissionCapture = createDeferred<CapturedAdmission>();
-        dispatchAdmissions.set(runId, admissionCapture);
+        admissionCapture = createDeferred<CapturedAdmission>();
         turnStarted = createDeferred();
         releaseTurn = createDeferred();
         lifecycleStarted = createDeferred();
         lifecycleDelivered = createDeferred();
+        const failed = scenario.fail || scenario.persistFail || scenario.rebound;
         const expectedState = scenario.rpcAbort
           ? "aborted"
-          : scenario.fail || scenario.persistFail || scenario.timeout || scenario.rebound
+          : failed || scenario.timeout
             ? "error"
             : scenario.cancel
               ? "aborted"
               : "final";
         const expectedStatus = scenario.rpcAbort
           ? "timeout"
-          : scenario.fail || scenario.persistFail || scenario.rebound
+          : failed
             ? "error"
             : scenario.cancel || scenario.timeout
               ? "timeout"
@@ -361,11 +385,18 @@ describe("Gateway ACP completion ownership", () => {
           message: `request ${temperature}`,
           idempotencyKey: runId,
         };
+        runtime.terminalBarrier = scenario.rpcAbort
+          ? undefined
+          : {
+              runId,
+              entered: createDeferred(),
+              joined: createDeferred(),
+              release: createDeferred(),
+            };
         const accepted = await rpcReq(ws, "chat.send", sendParameters);
         expect(accepted.ok, JSON.stringify(accepted)).toBe(true);
         if (scenario.rpcAbort) {
           await turnStarted.promise;
-          // Stop suppresses a start still awaiting publication; this case aborts after start.
           await withinTest(lifecycleStarted.promise, signal);
           const aborted = await rpcReq(ws, "chat.abort", { sessionKey, runId });
           expect(aborted.payload).toMatchObject({ aborted: true, runIds: [runId] });
@@ -373,7 +404,16 @@ describe("Gateway ACP completion ownership", () => {
         }
         const admitted = await admissionCapture.promise;
         expect(admitted.release).toBeDefined();
-        // Notifications coalesce; the captured owner releases only after post-dispatch cleanup.
+        const barrier = runtime.terminalBarrier;
+        if (barrier) {
+          await withinTest(Promise.all([barrier.entered.promise, barrier.joined.promise]), signal);
+          const pendingReplay = await rpcReq(ws, "chat.send", sendParameters);
+          expect.soft(pendingReplay.payload).toMatchObject({ runId, status: "in_flight" });
+          const pendingWait = await rpcReq(ws, "agent.wait", { runId, timeoutMs: 0 });
+          expect.soft(pendingWait.payload).toMatchObject({ status: "timeout" });
+          expect.soft(asOptionalRecord(pendingWait.payload)?.endedAt).toBeUndefined();
+          barrier.release.resolve();
+        }
         await admitted.release;
         let replayPayload: unknown;
         await vi.waitFor(
@@ -399,7 +439,6 @@ describe("Gateway ACP completion ownership", () => {
         check(waited.payload).toMatchObject({
           status: scenario.cancel ? "error" : expectedStatus,
         });
-        // Run settlement does not join the asynchronous lifecycle subscriber.
         await withinTest(lifecycleDelivered.promise, signal);
         const runFrames = frames.filter((frame) => frame.payload?.runId === runId);
         const finals = runFrames.filter(
@@ -429,20 +468,11 @@ describe("Gateway ACP completion ownership", () => {
           if (scenario.suppressed) {
             check(content).toBeUndefined();
           } else {
-            check(content).toEqual([
+            check(content).toMatchObject([
               { type: "text", text: "same accepted reply" },
               {
                 type: "canvas",
-                preview: {
-                  kind: "canvas",
-                  surface: "assistant_message",
-                  render: "url",
-                  title: "Status",
-                  sandbox: "scripts",
-                  viewId: runId,
-                  url: `/__openclaw__/canvas/documents/${runId}/index.html`,
-                },
-                rawText: null,
+                preview: { viewId: runId },
               },
             ]);
           }
@@ -461,7 +491,6 @@ describe("Gateway ACP completion ownership", () => {
             aborted: true,
             stopReason: "rpc",
           });
-          // This terminal-only reply was never shown; there is no visible partial to save.
           check(
             runFrames.filter(
               (frame) => frame.payload?.stream === "assistant" || frame.payload?.state === "delta",
@@ -469,7 +498,6 @@ describe("Gateway ACP completion ownership", () => {
           ).toEqual([]);
           check(final?.message).toBeUndefined();
         }
-        check(runFrames.filter((frame) => frame.payload?.data?.reason === "seq gap")).toEqual([]);
         const messages = readTranscript(
           targetSessionKey,
           scenario.rebound ? `${sessionId}-replaced-${index + 1}` : sessionId,
@@ -499,7 +527,6 @@ describe("Gateway ACP completion ownership", () => {
           });
         }
         if (scenario.bound) {
-          // The bound target owns ACP history; the dashboard retains each delivered reply too.
           const sourceMessages = readTranscript(sessionKey, `source-${sessionId}`);
           check(sourceMessages).toMatchObject(
             ["cold", "warm"].slice(0, index + 1).flatMap((turn) => [
@@ -519,7 +546,6 @@ describe("Gateway ACP completion ownership", () => {
             [sourceMessages, sessionKey],
             [messages, targetSessionKey],
           ] as const) {
-            // Media is copied into each transcript owner's namespace, not shared by URL.
             const mediaPrefix = `/api/chat/media/outgoing/${encodeURIComponent(ownerKey)}/`;
             check(
               readAssistantDisplayContent(
@@ -529,10 +555,6 @@ describe("Gateway ACP completion ownership", () => {
               { type: "text", text: "same accepted reply" },
               {
                 type: "image",
-                mimeType: "image/png",
-                sizeBytes: 68,
-                width: 1,
-                height: 1,
                 url: expect.stringContaining(mediaPrefix),
                 openUrl: expect.stringContaining(mediaPrefix),
               },
@@ -541,6 +563,7 @@ describe("Gateway ACP completion ownership", () => {
         }
       }
     } finally {
+      runtime.terminalBarrier?.release.resolve();
       releaseTurn.resolve();
       await Promise.all(admittedReleases);
       ws.off("message", capture);

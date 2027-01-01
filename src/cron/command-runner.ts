@@ -1,6 +1,11 @@
 import { finiteSecondsToTimerSafeMilliseconds } from "@openclaw/normalization-core/number-coercion";
 import { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply.js";
+import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
+import { emitCronCommandTrace } from "../infra/diagnostic-events.js";
+import { getCronExecutionTrace } from "../infra/diagnostic-trace-propagation.js";
 import { beginLifecycleWriteCustody } from "../infra/lifecycle-write-custody.js";
+import { resolveShellCommandLaunch } from "../infra/node-shell.js";
+import { resolveCurrentOpenClawCliInvocation } from "../infra/openclaw-cli-invocation.js";
 import { hasCommandProcessCleanupError, type SpawnResult } from "../process/exec-result.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -91,7 +96,6 @@ function buildDiagnostics(params: {
   };
 }
 
-/** Executes a cron command payload without starting an agent/model run. */
 export async function runCronCommandJob(params: {
   job: CronJob;
   abortSignal?: AbortSignal;
@@ -113,25 +117,33 @@ export async function runCronCommandJob(params: {
   }
 
   const command = formatCommand(payload.argv);
+  const trace = getCronExecutionTrace(params.job.id);
+  const startedAt = trace ? Date.now() : 0;
   const noOutputTimeoutMs = secondsToMs(payload.noOutputTimeoutSeconds);
-  const releaseCustody = isScheduledBackupCommand(params.job)
-    ? beginLifecycleWriteCustody("backup")
-    : undefined;
+  const scheduledBackup = isScheduledBackupCommand(params.job);
+  const releaseCustody = scheduledBackup ? beginLifecycleWriteCustody("backup") : undefined;
   let failure: unknown;
+  const produced: { result?: SpawnResult } = {};
+  let completed = false;
+  let timedOut = false;
   try {
-    // Scope settlement replaces an already-produced command result with its cleanup
-    // failure. Keep that result so the command's own outcome stays terminal while
-    // the cleanup uncertainty is recorded beside it and still reaches custody.
-    const produced: { result?: SpawnResult } = {};
     let result: SpawnResult;
     let cleanupFailure: Error | undefined;
     try {
       result = await withCommandProcessScope(async () => {
-        produced.result = await runCommandWithTimeout(payload.argv, {
+        const backup = scheduledBackup
+          ? resolveCurrentOpenClawCliInvocation(payload.argv.slice(1))
+          : undefined;
+        const launch = resolveShellCommandLaunch(
+          backup ? [backup.command, ...backup.args] : payload.argv,
+        );
+        const env = backup?.env ? { ...payload.env, ...backup.env } : payload.env;
+        produced.result = await runCommandWithTimeout(launch.argv, {
+          ...(launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
           timeoutMs: secondsToMs(payload.timeoutSeconds) ?? DEFAULT_COMMAND_TIMEOUT_MS,
           ...(payload.cwd ? { cwd: payload.cwd } : {}),
           ...(payload.input !== undefined ? { input: payload.input } : {}),
-          ...(payload.env ? { env: payload.env } : {}),
+          ...(env ? { env } : {}),
           ...(noOutputTimeoutMs !== undefined ? { noOutputTimeoutMs } : {}),
           ...(payload.outputMaxBytes !== undefined
             ? { maxOutputBytes: payload.outputMaxBytes }
@@ -139,6 +151,7 @@ export async function runCronCommandJob(params: {
           preserveOutputLine: isCronCommandActionCriticalLine,
           ...(params.abortSignal ? { signal: params.abortSignal } : {}),
           killProcessTree: true,
+          hostBoundTree: releaseCustody ? "require-extinction" : "release-on-success",
         });
         return produced.result;
       });
@@ -155,13 +168,10 @@ export async function runCronCommandJob(params: {
       params.abortSignal.reason.name === "TimeoutError"
         ? "timeout"
         : result.termination;
-    const ok =
-      result.code === 0 &&
-      !result.killed &&
-      termination !== "timeout" &&
-      termination !== "no-output-timeout" &&
-      termination !== "signal";
+    timedOut = termination === "timeout" || termination === "no-output-timeout";
+    const ok = result.code === 0 && !result.killed && !timedOut && termination !== "signal";
     const status: CronRunStatus = ok && !cleanupFailure ? "ok" : "error";
+    const silent = !result.stdoutTruncatedBytes && result.stdout.trim() === SILENT_REPLY_TOKEN;
     const rawSummary = buildCronCommandSummary({
       stdout: result.stdout,
       stderr: result.stderr,
@@ -193,9 +203,14 @@ export async function runCronCommandJob(params: {
           : termination === "exit" && typeof result.code === "number" && result.code !== 0
             ? ({ kind: "command-exit", exitCode: result.code } as const)
             : undefined;
+    completed = status === "ok";
     return {
       status,
-      ...(prepared ? { replyDisposition: prepared.terminalReply.disposition } : {}),
+      ...(silent
+        ? { replyDisposition: "silent" as const }
+        : prepared
+          ? { replyDisposition: prepared.terminalReply.disposition }
+          : {}),
       ...(error ? { error } : {}),
       ...(failureNotificationDetail
         ? {
@@ -203,7 +218,9 @@ export async function runCronCommandJob(params: {
             errorClassification:
               failureNotificationDetail.kind === "command-timeout"
                 ? ({ kind: "reason", reason: "timeout" } as const)
-                : ({ kind: "permanent" } as const),
+                : cleanupFailure
+                  ? ({ kind: "permanent" } as const)
+                  : ({ kind: "permanent", recovery: "schedule" } as const),
           }
         : ok && cleanupFailure
           ? { errorClassification: { kind: "permanent" as const } }
@@ -228,7 +245,7 @@ export async function runCronCommandJob(params: {
       status: "error",
       error,
       ...(err instanceof Error && "code" in err && err.code === "ENOENT"
-        ? { errorClassification: { kind: "permanent" as const } }
+        ? { errorClassification: { kind: "permanent", recovery: "enable" } as const }
         : {}),
       diagnostics: {
         summary: error,
@@ -245,5 +262,20 @@ export async function runCronCommandJob(params: {
     };
   } finally {
     releaseCustody?.(failure);
+    if (trace) {
+      const result = produced.result;
+      emitCronCommandTrace({
+        type: "exec.process.completed",
+        trace,
+        target: "host",
+        mode: "child",
+        outcome: completed ? "completed" : "failed",
+        durationMs: Math.max(0, Date.now() - startedAt),
+        commandLength: command.length,
+        exitCode: result?.code ?? undefined,
+        exitSignal: result?.signal ?? undefined,
+        timedOut,
+      });
+    }
   }
 }

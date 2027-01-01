@@ -19,20 +19,19 @@ import {
   type WorkspaceStateIdentity,
 } from "./workspace-state-identity.js";
 import { workspaceStatePublication } from "./workspace-state-publication.js";
+import {
+  WORKSPACE_SETUP_STATE_VERSION,
+  type WorkspaceAttestation,
+  type WorkspaceSetupState,
+  type WorkspaceStateSnapshot,
+} from "./workspace-state-types.js";
 
-export const WORKSPACE_SETUP_STATE_VERSION = 1 as const;
 const WORKSPACE_ATTESTATION_RECENT_MS = 24 * 60 * 60 * 1000;
 export const WORKSPACE_LEGACY_STATE_MIGRATION_KIND = "legacy-workspace-setup-files";
 export const WORKSPACE_CONTENT_RELOCATION_MIGRATION_KIND = "workspace-content-relocation";
 const MAX_WORKSPACE_ATTESTATION_FILENAME_LENGTH = 255;
 const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/u;
-// Attested names are joined onto the workspace dir and read back, so keep the
-// accepted set closed rather than denying unsafe forms one at a time: a plain
-// ASCII markdown basename excludes separators, traversal, colons, NUL, and the
-// Win32 superscript/`CONIN$` device aliases in one rule.
 const SAFE_ATTESTATION_BASENAME = /^[A-Za-z0-9._-]+\.md$/u;
-// Win32 keeps these stems special even with an extension, so `NUL.md` names a
-// device rather than a workspace file; the charset above cannot catch them.
 const WINDOWS_RESERVED_DEVICE_STEMS = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])$/iu;
 
 export function isSafeWorkspaceAttestationFilename(filename: string): boolean {
@@ -61,25 +60,6 @@ export function assertCanonicalIntegerTimestamp(value: number, label: string): v
   }
 }
 
-export type WorkspaceSetupState = {
-  version: typeof WORKSPACE_SETUP_STATE_VERSION;
-  bootstrapSeededAt?: string;
-  setupCompletedAt?: string;
-};
-
-export type WorkspaceAttestation = {
-  attestedAtMs: number;
-  generatedHashes: ReadonlyMap<string, string>;
-};
-
-export type WorkspaceStateSnapshot = {
-  identity: WorkspaceStateIdentity;
-  setupExists: boolean;
-  setupUpdatedAtMs?: number;
-  setup: WorkspaceSetupState;
-  attestation?: WorkspaceAttestation;
-};
-
 export type WorkspaceStateDatabase = Pick<
   OpenClawStateKyselyDatabase,
   | "workspace_setup_state"
@@ -91,7 +71,7 @@ export type WorkspaceStateDatabase = Pick<
 
 export type WorkspaceStateDatabaseHandle = Pick<OpenClawStateDatabase, "db" | "path">;
 
-export function workspacePathEntryExists(workspaceDir: string): boolean {
+function workspacePathEntryExists(workspaceDir: string): boolean {
   try {
     fs.lstatSync(path.resolve(resolveUserPath(workspaceDir)));
     return true;
@@ -106,11 +86,17 @@ type WorkspaceIdentityResolution = {
   missingAliasKeys: string[];
 };
 
+export type WorkspacePathFacts = {
+  aliases: WorkspaceStateIdentity[];
+  pathEntryExisted: boolean;
+};
+
 export function resolveWorkspaceIdentityFromDatabase(params: {
   workspaceDir: string;
   database: WorkspaceStateDatabaseHandle;
+  pathFacts?: WorkspacePathFacts;
 }): WorkspaceIdentityResolution {
-  const aliases = resolveWorkspaceStateAliases(params.workspaceDir);
+  const aliases = params.pathFacts?.aliases ?? resolveWorkspaceStateAliases(params.workspaceDir);
   const canonicalIdentity = aliases.at(-1)!;
   const kysely = getNodeSqliteKysely<WorkspaceStateDatabase>(params.database.db);
   const rows = executeSqliteQuerySync(
@@ -135,10 +121,8 @@ export function resolveWorkspaceIdentityFromDatabase(params: {
     if (rowIdentity.workspaceKey !== row.workspace_key) {
       throw new Error("workspace path alias target is invalid");
     }
-    // A repointed alias can also resolve to an already initialized workspace.
-    // Report the repairable alias failure before the two owners look like corruption.
     if (
-      workspacePathEntryExists(params.workspaceDir) &&
+      (params.pathFacts?.pathEntryExisted ?? workspacePathEntryExists(params.workspaceDir)) &&
       rowIdentity.workspaceKey !== canonicalIdentity.workspaceKey
     ) {
       throw new WorkspaceAliasRepointedError({
@@ -213,7 +197,7 @@ export function registerWorkspaceStateAliasIdentitiesInTransaction(params: {
       params.database.db,
       kysely.insertInto("workspace_path_aliases").values(missing),
     );
-    workspaceStatePublication.stagePostimages(params.database.db, [true]);
+    workspaceStatePublication.stageDeletions(params.database.db, ["aliases"]);
   }
 }
 
@@ -250,8 +234,6 @@ export function readWorkspaceStateSnapshotFromDatabase(params: {
       .selectAll()
       .where("workspace_key", "=", identity.workspaceKey),
   );
-  // A NULL path marks a legacy orphan attestation; the first live access to a
-  // matching workspace adopts it, so only a differing recorded path collides.
   if (setupRow?.workspace_path != null && setupRow.workspace_path !== identity.workspacePath) {
     throw new Error("workspace state key collision");
   }
@@ -284,8 +266,6 @@ export function readWorkspaceStateSnapshotFromDatabase(params: {
         .orderBy("filename", "asc"),
     ).rows;
     for (const row of hashRows) {
-      // Validate names structurally rather than against today's bootstrap set:
-      // retiring a seeded file must not make an existing attestation unreadable.
       if (
         !isSafeWorkspaceAttestationFilename(row.filename) ||
         !SHA256_HEX_PATTERN.test(row.sha256)
@@ -305,6 +285,7 @@ export function readWorkspaceStateSnapshotFromDatabase(params: {
     setup: {
       version: WORKSPACE_SETUP_STATE_VERSION,
       ...(setupRow?.bootstrap_seeded_at ? { bootstrapSeededAt: setupRow.bootstrap_seeded_at } : {}),
+      ...(setupRow?.bootstrap_deferred === 1 ? { bootstrapDeferred: true } : {}),
       ...(setupRow?.setup_completed_at ? { setupCompletedAt: setupRow.setup_completed_at } : {}),
     },
     ...(attestationPresent
@@ -338,6 +319,7 @@ export type WorkspaceAttestationInput = {
 export function replaceWorkspaceAttestationInDatabase(
   database: WorkspaceStateDatabaseHandle,
   params: WorkspaceAttestationInput,
+  pathFacts?: WorkspacePathFacts,
 ): WorkspaceAttestation {
   assertCanonicalIntegerTimestamp(params.attestedAtMs, "attestation");
   if (params.nowMs !== undefined) {
@@ -351,12 +333,11 @@ export function replaceWorkspaceAttestationInDatabase(
   const sortedHashes = [...params.generatedHashes.entries()].toSorted(([left], [right]) =>
     left.localeCompare(right),
   );
-  // Capture the comparison clock only after BEGIN IMMEDIATE acquires the
-  // writer lock, so a newer committed row cannot look future-dated.
   const updatedAtMs = params.nowMs ?? Date.now();
   const resolution = resolveWorkspaceIdentityFromDatabase({
     workspaceDir: params.workspaceDir,
     database,
+    pathFacts,
   });
   const identity = resolution.identity;
   const snapshot = readWorkspaceStateSnapshotFromDatabase({ identity, database });
@@ -375,7 +356,6 @@ export function replaceWorkspaceAttestationInDatabase(
   }
   const kysely = getNodeSqliteKysely<WorkspaceStateDatabase>(database.db);
   const values = {
-    // Heals the NULL path on adopted legacy orphan attestation rows.
     workspace_path: identity.workspacePath,
     attested_at_ms: params.attestedAtMs,
     attestation_updated_at_ms: updatedAtMs,
@@ -390,7 +370,6 @@ export function replaceWorkspaceAttestationInDatabase(
       })
       .onConflict((conflict) => conflict.column("workspace_key").doUpdateSet(values)),
   );
-  workspaceStatePublication.stagePostimages(database.db, [true]);
   const committedHashes = snapshot.attestation?.generatedHashes;
   if (
     committedHashes?.size !== params.generatedHashes.size ||
@@ -421,10 +400,12 @@ export function replaceWorkspaceAttestationInDatabase(
     aliases: resolution.aliases,
     updatedAtMs,
   });
-  return {
+  const attestation = {
     attestedAtMs: params.attestedAtMs,
     generatedHashes: new Map(sortedHashes),
   };
+  workspaceStatePublication.stagePostimages(database.db, [{ ...snapshot, attestation }]);
+  return attestation;
 }
 
 export function deleteWorkspaceStateRowsInDatabase(
@@ -483,7 +464,7 @@ export function deleteWorkspaceStateRowsInDatabase(
       kysely.deleteFrom(table).where("workspace_key", "=", workspaceKey),
     );
   }
-  workspaceStatePublication.stagePostimages(database.db, [true]);
+  workspaceStatePublication.stageDeletions(database.db, [workspaceKey]);
 }
 
 export function recentWorkspaceAttestation(
@@ -494,8 +475,6 @@ export function recentWorkspaceAttestation(
     return undefined;
   }
   const ageMs = nowMs - attestation.attestedAtMs;
-  // Clock rollback must not turn disappearance protection into permission to
-  // reseed. A healthy workspace refreshes the future-dated row below.
   if (ageMs > WORKSPACE_ATTESTATION_RECENT_MS) {
     return undefined;
   }
