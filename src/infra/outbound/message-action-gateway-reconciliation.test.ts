@@ -215,11 +215,12 @@ describe("runMessageAction plugin dispatch", () => {
         cfg: createEnabledMessageActionConfig("gatewaychat"),
         action: "dice",
         params: { channel: "gatewaychat", target: "user-123" },
-        gateway: { clientName: "cli", mode: "cli", timeoutMs: 30_000, request },
+        gateway: { clientName: "cli", mode: "cli", timeoutMs: 600_000, request },
         dryRun: false,
       });
 
       expect(request).toHaveBeenCalledTimes(2);
+      expect(readMockCallArg(request, "gateway roll call").timeoutMs).toBe(30_000);
       for (const index of [0, 1]) {
         expect(readMockCallArg(request, "gateway roll call", index).params).toMatchObject({
           action: "dice",

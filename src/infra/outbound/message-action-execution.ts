@@ -276,10 +276,10 @@ export async function executeGatewayAction(
     };
     const { callGatewayLeastPrivilege } = await loadMessageGatewayRuntime();
     const gateway = resolveOutboundMessageGatewayOptions(messageGateway);
-    const timeoutMs =
-      actionParams.action === "send"
-        ? Math.min(gateway.timeoutMs, MESSAGE_ACTION_INITIAL_SEND_TIMEOUT_MAX_MS)
-        : gateway.timeoutMs;
+    const rejoinsAfterTimeout = actionParams.action === "send" || actionParams.action === "dice";
+    const timeoutMs = rejoinsAfterTimeout
+      ? Math.min(gateway.timeoutMs, MESSAGE_ACTION_INITIAL_SEND_TIMEOUT_MAX_MS)
+      : gateway.timeoutMs;
     const call = {
       ...gateway,
       method: "message.action",
@@ -304,10 +304,7 @@ export async function executeGatewayAction(
         { checkAfter: false },
       );
     } catch (error) {
-      if (
-        (actionParams.action !== "send" && actionParams.action !== "dice") ||
-        !(await isUnsettledGatewayRequestTimeout(error))
-      ) {
+      if (!rejoinsAfterTimeout || !(await isUnsettledGatewayRequestTimeout(error))) {
         throw error;
       }
       throwIfAborted(abortSignal);
