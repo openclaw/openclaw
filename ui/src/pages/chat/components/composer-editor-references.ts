@@ -14,15 +14,74 @@ import {
 } from "./composer-editor-web-links.ts";
 
 export type NativeComposerEdit = { kind: "type" | "delete"; value: string };
-type NativeComposerStep = {
+export type NativeComposerStep = {
+  revertedType?: string;
   inputType: string;
   before: ComposerMentionSnapshot;
   after: ComposerMentionSnapshot;
 };
-export type NativeComposerHistory = {
+type NativeComposerHistory = {
   applied: NativeComposerStep[];
   redo: NativeComposerStep[];
 };
+
+function recordUndo({ applied, redo }: NativeComposerHistory, reverted: NativeComposerStep) {
+  const last = applied.at(-1);
+  const restored = reverted.before.value;
+  const boundary = applied.findLastIndex(
+    ({ before, after }) => before.value === restored || after.value === restored,
+  );
+  if (boundary >= 0) {
+    applied.length = applied[boundary]?.after.value === restored ? boundary + 1 : boundary;
+  } else if (last?.after.value === reverted.after.value) {
+    applied.pop();
+  }
+  redo.push(
+    last?.before.value === restored && last.after.value === reverted.after.value ? last : reverted,
+  );
+}
+
+function replayJournal(
+  journal: readonly NativeComposerStep[],
+  editOrigin?: ComposerMentionSnapshot,
+) {
+  const history: NativeComposerHistory = { applied: [], redo: [] };
+  const { applied, redo } = history;
+  for (const step of journal) {
+    const { before, after, inputType } = step;
+    if (inputType === "historyUndo") {
+      recordUndo(history, {
+        before: after,
+        after: before,
+        inputType: step.revertedType ?? inputType,
+      });
+      continue;
+    }
+    if (inputType === "historyRedo") {
+      const next = redo.pop();
+      applied.push(
+        next?.before.value === before.value && next.after.value === after.value ? next : step,
+      );
+      continue;
+    }
+    redo.length = 0;
+    const last = applied.at(-1);
+    if (
+      inputType.startsWith("delete") &&
+      last?.inputType === "insertText" &&
+      last.after.value === before.value &&
+      last.before.value === after.value
+    ) {
+      applied.pop();
+    } else {
+      applied.push(step);
+    }
+  }
+  if (editOrigin) {
+    redo.length = 0;
+  }
+  return history;
+}
 
 function nativeDraftHistory(
   paste: NativeComposerHistory,
@@ -86,7 +145,7 @@ export function mountReferenceComposerEditor(
   reason?: "transfer" | "completion",
   editing?: NativeComposerEdit,
   previousInput?: ComposerMentionSnapshot,
-  paste?: NativeComposerHistory,
+  journal?: readonly NativeComposerStep[],
   editOrigin?: ComposerMentionSnapshot,
 ) {
   const people = readHumanMentions(input.value, mentions()) ?? [];
@@ -117,8 +176,14 @@ export function mountReferenceComposerEditor(
       ? previousInput
       : undefined;
   const editHistory = (current: ComposerMentionSnapshot) => {
-    if (paste) {
-      const recorded = nativeDraftHistory(paste, current, links, editOrigin, beforeCompletion);
+    if (journal?.length) {
+      const recorded = nativeDraftHistory(
+        replayJournal(journal, editOrigin),
+        current,
+        links,
+        editOrigin,
+        beforeCompletion,
+      );
       if (recorded) {
         return recorded;
       }

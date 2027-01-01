@@ -131,8 +131,36 @@ it("keeps a pasted query visible at the end of an active URL edit", async () => 
   );
   expect(f.input.value).toBe(`${raw}?view=compact`);
   expect(chip()).toBeNull();
+  expect(undo(f.view())).toBe(true);
+  expect(f.input.value).toBe(raw);
+  expect(f.view().state.selection.main.head).toBe(raw.length);
+  expect(chip()).toBeNull();
+  expect(redo(f.view())).toBe(true);
+  expect(f.view().contentDOM.textContent).toContain(`${raw}?view=compact`);
+  expect(f.view().state.selection.main.head).toBe(`${raw}?view=compact`.length);
+  expect(chip()).toBeNull();
   await userEvent.keyboard("&page=2 ");
   expect(chip()?.getAttribute("title")).toBe(`${raw}?view=compact&page=2`);
+});
+
+it("keeps an unopened URL compact when redoing its paste", async () => {
+  const raw = "https://example.org/releases?view=compact";
+  const f = fixture("$clawhub ");
+  await expect.poll(() => readComposerEditor(f.input)).toBeDefined();
+  focusComposerInput(f.input);
+  const at = f.input.value.length;
+  selectComposerInput(f.input, at, at);
+  const data = new DataTransfer();
+  data.setData("text/plain", raw);
+  f.view().contentDOM.dispatchEvent(
+    new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }),
+  );
+  const chip = () => f.surface.querySelector(".chat-composer-web-link");
+  expect(chip()?.getAttribute("title")).toBe(raw);
+  expect(undo(f.view())).toBe(true);
+  expect(chip()).toBeNull();
+  expect(redo(f.view())).toBe(true);
+  expect(chip()?.getAttribute("title")).toBe(raw);
 });
 
 it("keeps the caret visible after replacing the host of a revealed URL", async () => {

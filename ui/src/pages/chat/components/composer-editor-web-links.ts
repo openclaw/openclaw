@@ -1,4 +1,4 @@
-import { EditorState, StateField } from "@codemirror/state";
+import { EditorState, MapMode, StateField } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType } from "@codemirror/view";
 import { findMarkdownCodeSpans } from "../../../../../packages/markdown-core/src/markdown-code-regions.js";
 import { createIconElement } from "../../../components/markdown-icon.ts";
@@ -36,7 +36,11 @@ class WebLinkChip extends WidgetType {
   }
 }
 
-export function webLinkDecorations(text: string, editingAt?: number, interiorOnly = false) {
+export function webLinkDecorations(
+  text: string,
+  editingAt?: number,
+  revealEndFrom: "any" | number | null = "any",
+) {
   if (!webScheme.test(text)) {
     return null;
   }
@@ -52,7 +56,9 @@ export function webLinkDecorations(text: string, editingAt?: number, interiorOnl
       if (
         editingAt !== undefined &&
         editingAt > from &&
-        (editingAt < to || (!interiorOnly && !/\s/u.test(text.slice(to, editingAt))))
+        (editingAt < to ||
+          (editingAt === to && revealEndFrom === from) ||
+          (revealEndFrom === "any" && !/\s/u.test(text.slice(to, editingAt))))
       ) {
         editing = { from, to: Math.max(to, editingAt) };
         return [];
@@ -120,11 +126,14 @@ export const composerWebLinkExtension = StateField.define<ReturnType<typeof webL
       tr.isUserEvent("delete") ||
       !tr.docChanged ||
       (paste && active && selection.from > active.from && selection.to <= active.to);
-    const interiorOnly = tr.isUserEvent("undo") || tr.isUserEvent("redo") || (paste && !editing);
+    if (tr.isUserEvent("undo") || tr.isUserEvent("redo")) {
+      const from = active ? tr.changes.mapPos(active.from, 1, MapMode.TrackAfter) : null;
+      return webLinkDecorations(tr.newDoc.toString(), head, from);
+    }
     return webLinkDecorations(
       tr.newDoc.toString(),
-      editing || interiorOnly ? head : undefined,
-      interiorOnly,
+      editing || paste ? head : undefined,
+      editing ? "any" : null,
     );
   },
   provide: (field) =>

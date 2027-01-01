@@ -1,6 +1,6 @@
 import type {
   NativeComposerEdit,
-  NativeComposerHistory,
+  NativeComposerStep,
 } from "../../pages/chat/components/composer-editor-references.ts";
 import type { HumanMention } from "../chat/chat-types.ts";
 import { HUMAN_MENTION_CLIPBOARD_TYPE, readHumanMentions } from "../chat/human-mentions.ts";
@@ -19,11 +19,10 @@ function isStandaloneInsertion(inputType: string) {
   return inputType !== "insertText" && inputType?.startsWith("insert");
 }
 
-type NativeStep = NativeComposerHistory["applied"][number];
 const maxHistorySteps = 32;
 const maxHistoryCharacters = 512 * 1024;
 
-function retainStep(steps: NativeStep[], step: NativeStep) {
+function retainStep(steps: NativeComposerStep[], step: NativeComposerStep) {
   steps.push(step);
   let characters = 0;
   const cutoff = steps.findLastIndex(({ before, after }, index) => {
@@ -33,23 +32,6 @@ function retainStep(steps: NativeStep[], step: NativeStep) {
   if (cutoff >= 0) {
     steps.splice(0, Math.min(cutoff + 1, steps.length - 1));
   }
-}
-
-function recordUndo({ applied, redo }: NativeComposerHistory, reverted: NativeStep) {
-  const last = applied.at(-1);
-  const restored = reverted.before.value;
-  const boundary = applied.findLastIndex(
-    ({ before, after }) => before.value === restored || after.value === restored,
-  );
-  if (boundary >= 0) {
-    applied.length = applied[boundary]?.after.value === restored ? boundary + 1 : boundary;
-  } else if (last?.after.value === reverted.after.value) {
-    applied.pop();
-  }
-  retainStep(
-    redo,
-    last?.before.value === restored && last.after.value === reverted.after.value ? last : reverted,
-  );
 }
 
 export function createReferenceComposerBinding(
@@ -69,16 +51,17 @@ export function createReferenceComposerBinding(
       | { inputType: string; origin: NonNullable<typeof entryHistory>; end: number }
       | undefined;
     let startsGroup = false;
-    let pasteOrigin: (NativeComposerHistory & { hasUrl: boolean }) | undefined;
+    const journal: NativeComposerStep[] = [];
+    let hadUrl = false;
     const loader = createIdleImport(
       () => import("../../pages/chat/components/composer-editor-references.ts"),
     );
     let editor: ReturnType<ReferenceComposerFeature["mountReferenceComposerEditor"]>;
     let skillProbe:
-      | ReturnType<typeof import("../chat/skill-references.ts").createNativeSkillProbe>
+      | ReturnType<typeof import("../chat/native-skill-probe.ts").createNativeSkillProbe>
       | undefined;
     const skillsLoader = createIdleImport(
-      () => import("../chat/skill-references.ts"),
+      () => import("../chat/native-skill-probe.ts"),
       (module) => {
         skillProbe = module.createNativeSkillProbe(node, requestActivation, native.signal);
         requestActivation();
@@ -96,12 +79,12 @@ export function createReferenceComposerBinding(
           reason,
           editing,
           previousInput,
-          pasteOrigin?.hasUrl ? pasteOrigin : undefined,
+          webScheme.test(node.value) ? journal : undefined,
           group?.origin,
         );
         if (editor) {
           entryHistory = previousInput = group = undefined;
-          pasteOrigin = undefined;
+          journal.length = 0;
           editing = undefined;
           native.abort();
           skillsLoader.dispose();
@@ -158,75 +141,36 @@ export function createReferenceComposerBinding(
       const hasUrl = webScheme.test(node.value);
       if (hasUrl || !hasCompletedSkill()) {
         entryHistory = snapshot();
-        if (
-          previousInput &&
-          event.inputType === "historyUndo" &&
-          (pasteOrigin || (prior && hasUrl))
-        ) {
-          pasteOrigin ??= { applied: [], redo: [], hasUrl };
-          recordUndo(pasteOrigin, {
-            inputType: prior?.inputType ?? event.inputType,
-            before: entryHistory,
-            after: previousInput,
-          });
-        } else {
-          const redo = event.inputType === "historyRedo" ? pasteOrigin?.redo.pop() : undefined;
+        if (previousInput) {
+          const { inputType } = event;
+          const history = inputType?.startsWith("history");
           if (
-            !redo &&
-            pasteOrigin &&
-            !pasteOrigin.hasUrl &&
+            !history &&
+            !hadUrl &&
             hasUrl &&
-            event.inputType !== "insertFromPaste" &&
-            pasteOrigin.applied.some(({ after }) => webScheme.test(after.value))
+            inputType !== "insertFromPaste" &&
+            journal.some((step) => webScheme.test(step.after.value))
           ) {
-            pasteOrigin = undefined;
-          } else if (!redo && pasteOrigin) {
-            pasteOrigin.redo.length = 0;
+            journal.length = 0;
           }
-          if (
-            previousInput &&
-            !event.inputType?.startsWith("history") &&
-            !continues &&
-            prior &&
-            prior.origin.value !== previousInput.value
-          ) {
-            pasteOrigin ??= { applied: [], redo: [], hasUrl };
-            const last = pasteOrigin.applied.at(-1);
-            if (
-              prior.inputType.startsWith("delete") &&
-              last?.inputType === "insertText" &&
-              last.after.value === prior.origin.value &&
-              last.before.value === previousInput.value
-            ) {
-              pasteOrigin.applied.pop();
-            } else {
-              retainStep(pasteOrigin.applied, {
-                inputType: prior.inputType,
-                before: prior.origin,
-                after: previousInput,
-              });
-            }
+          if (!history && !continues && prior && prior.origin.value !== previousInput.value) {
+            retainStep(journal, {
+              inputType: prior.inputType,
+              before: prior.origin,
+              after: previousInput,
+            });
           }
-          if (
-            pasteOrigin &&
-            redo &&
-            redo.before.value === previousInput?.value &&
-            redo.after.value === entryHistory.value
-          ) {
-            retainStep(pasteOrigin.applied, redo);
-          } else if (previousInput && (isStandaloneInsertion(event.inputType) || redo)) {
-            pasteOrigin ??= { applied: [], redo: [], hasUrl };
-            retainStep(pasteOrigin.applied, {
-              inputType: event.inputType,
+          if (history || isStandaloneInsertion(inputType)) {
+            retainStep(journal, {
+              inputType,
               before: previousInput,
               after: entryHistory,
+              revertedType: prior?.inputType,
             });
           }
         }
       }
-      if (pasteOrigin) {
-        pasteOrigin.hasUrl = hasUrl;
-      }
+      hadUrl = hasUrl;
       return hasUrl;
     }
     listen(
@@ -267,8 +211,9 @@ export function createReferenceComposerBinding(
         if (entryHistory?.value !== node.value) {
           group = undefined;
           startsGroup = false;
-          if (pasteOrigin) {
-            entryHistory = previousInput = pasteOrigin = undefined;
+          if (journal.length) {
+            journal.length = 0;
+            entryHistory = previousInput = undefined;
             editing = undefined;
           }
         }
