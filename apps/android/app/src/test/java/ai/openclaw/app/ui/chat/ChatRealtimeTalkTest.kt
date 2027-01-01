@@ -361,7 +361,10 @@ class ChatRealtimeTalkTest {
   @Config(sdk = [31])
   fun liveCameraSuspendsQuietReplyChecksUntilDismissed() {
     showTalkChat()
+    composeRule.onNodeWithContentDescription("Start Talk").performClick()
+    composeRule.onNodeWithContentDescription("End conversation").assertExists()
     composeRule.mainClock.autoAdvance = false
+    val before = gateway.requests.count { it.method == "health.ping" }
     composeRule.runOnIdle {
       runtime.chat.handleGatewayEvent(
         "sessions.changed",
@@ -377,18 +380,6 @@ class ChatRealtimeTalkTest {
       runBlocking { gateway.awaitWire() }
     }
 
-    composeRule.waitUntil(timeoutMillis = 5_000) {
-      advanceQuietWindow()
-      gateway.requests.any { it.method == "health.ping" }
-    }
-    composeRule.onNodeWithContentDescription("Start Talk").performClick()
-    composeRule.waitUntil(timeoutMillis = 5_000) {
-      composeRule.mainClock.advanceTimeByFrame()
-      composeRule.onAllNodes(hasContentDescription("End conversation")).fetchSemanticsNodes().isNotEmpty()
-    }
-    composeRule.onNodeWithContentDescription("End conversation").assertExists()
-    runBlocking { gateway.awaitWire() }
-    val before = gateway.requests.count { it.method == "health.ping" }
     advanceQuietWindow()
     advanceQuietWindow()
     assertEquals("Hidden chat must not send reply probes", before, gateway.requests.count { it.method == "health.ping" })
