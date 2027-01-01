@@ -5,6 +5,7 @@ import { loadSettings } from "../app/settings.ts";
 import type { AuthenticatedUser } from "../app/user-profile.ts";
 import { presenceViewerLastActivity, profilePresenceViewer } from "../lib/presence-users.ts";
 import { navigationDestination } from "../plugins/navigation-sections.ts";
+import { sidebarVisibleRowsInOrder } from "./app-sidebar-personal-navigation.ts";
 import { readSidebarBrandPresentation, type AppSidebarRenderHost } from "./app-sidebar-render.tsx";
 import type { SidebarVisibleSections } from "./app-sidebar-session-projection.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
@@ -13,6 +14,7 @@ import { sidebarSessionBadgeFacts } from "./session-row-badge-presentation.ts";
 import { resolveSidebarSessionRowSubtitle } from "./session-row-subtitle.ts";
 import { isIncognitoInboxEntry, newInboxCount } from "./sidebar-attention-entries.ts";
 import { resolveSidebarOnline, sidebarOnlineOrder } from "./sidebar-online-state.ts";
+import { groupedSidebarWindowKeys } from "./sidebar-session-window.tsx";
 import {
   parseSidebarSnapshot,
   snapshotSections,
@@ -92,13 +94,7 @@ export function captureSidebarSnapshotModel(
   rows: SidebarRecentSession[],
   view: SidebarVisibleSections,
 ): SidebarSnapshotModel | null {
-  const rowFloor = host.scroll?.rowFloor() ?? 32;
-  const windowKeys = view.grouped
-    ? view.grouped.visibleRows
-        .slice(0, Math.ceil(window.innerHeight / rowFloor))
-        .map((row) => row.key)
-    : host.scroll?.windowKeys();
-  if (!windowKeys || host.sessionOrganizer.draggingSession) {
+  if (host.sessionOrganizer.draggingSession) {
     return null;
   }
   const bootRoster = context.sessions.captureBootRoster();
@@ -106,7 +102,6 @@ export function captureSidebarSnapshotModel(
   if (!bootRoster || !agents) {
     return null;
   }
-  const zone = host.reconciledSidebarZone(rows);
   const ownerId = host.sessionOwnerFilterId;
   const roster = host.sessionData.rosterSnapshot;
   if (
@@ -117,6 +112,18 @@ export function captureSidebarSnapshotModel(
     (host.sidebarAgentsMode === "roster" && roster?.error !== null) ||
     (context.plugins.registryStatus !== "complete" && !host.sidebarPluginSnapshot)
   ) {
+    return null;
+  }
+  const zone = host.reconciledSidebarZone(rows);
+  const rowFloor = host.scroll?.rowFloor() ?? 32;
+  const windowKeys = view.grouped
+    ? groupedSidebarWindowKeys(
+        host,
+        sidebarVisibleRowsInOrder(zone, view.grouped.visibleRows, host),
+        rowFloor,
+      )
+    : host.scroll?.windowKeys();
+  if (!windowKeys) {
     return null;
   }
   const online = sidebarOnlineOrder(host);

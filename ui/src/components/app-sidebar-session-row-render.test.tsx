@@ -1,10 +1,12 @@
 /* @vitest-environment jsdom */
 
+import { createRouter, definePage } from "@openclaw/uirouter";
 import type { JSX } from "@solidjs/web";
 import { createSignal, flush } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
+import { routePageSpec, type RouteId } from "../app-route-paths.ts";
 import { makeBootRoster } from "../app/bootstrap.test-support.ts";
 import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
 import { createTestSessionCapability } from "../lib/sessions/session-capability.test-support.ts";
@@ -84,6 +86,43 @@ async function createCachedHost() {
   const { sidebar: host } = await mountSidebarContext(context);
   return { host, context, dom: domProbe(host) };
 }
+
+it("marks only an exact deep link during the initial cached chat load", async () => {
+  const { host, context } = await createCachedHost();
+  const page = { renderSolid: () => null };
+  const loading = createDeferred<typeof page>();
+  const router = createRouter<RouteId, typeof context, typeof page>({
+    routes: [definePage({ ...routePageSpec("chat"), component: () => loading.promise })],
+  });
+  const original = window.location.href;
+  onTestFinished(() => {
+    window.history.replaceState(null, "", original);
+    router.stop();
+    loading.resolve(page);
+  });
+  host.router = router;
+  host.activeRouteId = "chat";
+  host.sessionKey = "";
+  host.basePath = "/app";
+  const key = "agent:main:dashboard:release";
+  const rows = snapshotSessions([projectSidebarSession({ key, label: "Release" })]);
+  host.restoreSidebarSnapshot({
+    ...emptySnapshot,
+    entries: ["session:" + key],
+    pinnedSessions: rows,
+    windowKeys: [key],
+  });
+  const ready = router.navigate("chat", context);
+  window.history.replaceState(null, "", "/app/chat/main/release");
+  expect(host.sidebarRouteSelection().highlightedKey).toBeNull();
+  window.history.replaceState(null, "", "/app/chat/main/dashboard/release");
+  expect(host.sidebarRouteSelection().highlightedKey).toBe(key);
+  loading.resolve(page);
+  await ready;
+  expect(host.sidebarRouteSelection().highlightedKey).toBeNull();
+  host.sessionKey = "agent:main:next";
+  expect(host.sidebarRouteSelection().highlightedKey).toBe(host.sessionKey);
+});
 
 function observeHost(host: AppSidebarOwner) {
   const [revision, setRevision] = createSignal(0);

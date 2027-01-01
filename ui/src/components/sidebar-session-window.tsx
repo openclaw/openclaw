@@ -10,6 +10,39 @@ import { SidebarScrollContext } from "./sidebar-context-controller.ts";
 type WindowItem = { row: SidebarRecentSession; index: number; top: number; height: number };
 type GeometrySignature = [boolean] | [boolean, GeometrySignature[], string[]];
 
+type WindowHost = Pick<
+  SessionListHost,
+  "selectedSessionKeys" | "sessionOrganizer" | "sidebarMenus" | "sidebarRouteSelection"
+>;
+
+function retained(
+  host: WindowHost,
+  row: SidebarRecentSession,
+  highlighted: string | null,
+  focused?: string,
+): boolean {
+  return (
+    row.key === highlighted ||
+    row.key === focused ||
+    host.selectedSessionKeys.has(row.key) ||
+    host.sessionOrganizer.draggingSessionKey === row.key ||
+    host.sidebarMenus.sessionMenu?.session.key === row.key ||
+    row.children.some((child) => retained(host, child, highlighted, focused))
+  );
+}
+
+export function groupedSidebarWindowKeys(
+  host: WindowHost,
+  rows: readonly SidebarRecentSession[],
+  rowFloor: number,
+) {
+  const { highlightedKey } = host.sidebarRouteSelection();
+  const size = Math.ceil(window.innerHeight / rowFloor);
+  return rows
+    .filter((row, index) => index < size || retained(host, row, highlightedKey))
+    .map((row) => row.key);
+}
+
 export function createSidebarSessionWindow(
   rows: () => readonly SidebarRecentSession[],
   host: () => SessionListHost,
@@ -20,17 +53,6 @@ export function createSidebarSessionWindow(
   const [rowFloor, setRowFloor] = createSignal(scroll?.rowFloor() ?? 32);
   const [focusedKey, setFocusedKey] = createSignal<string>();
   const [view, setView] = createSignal<{ items: WindowItem[]; height: number }>();
-  const retained = (
-    row: SidebarRecentSession,
-    focused: string | undefined,
-    highlighted: string | null,
-  ): boolean =>
-    row.key === highlighted ||
-    row.key === focused ||
-    host().selectedSessionKeys.has(row.key) ||
-    host().sessionOrganizer.draggingSessionKey === row.key ||
-    host().sidebarMenus.sessionMenu?.session.key === row.key ||
-    row.children.some((child) => retained(child, focused, highlighted));
   const describe = (
     row: SidebarRecentSession,
   ): { height: number; signature: GeometrySignature } => {
@@ -68,7 +90,7 @@ export function createSidebarSessionWindow(
         height: description.height,
         signature: JSON.stringify(description.signature),
         retained:
-          retained(row, focusedKey(), highlightedKey) ||
+          retained(host(), row, highlightedKey, focusedKey()) ||
           (focusedIndex >= 0 && Math.abs(index - focusedIndex) <= 1),
       };
     });
@@ -125,7 +147,7 @@ export function createSidebarSessionWindow(
       (item, index) =>
         (index >= start && index < end) ||
         current[index]!.retained ||
-        retained(item.row, focusedKey(), highlightedKey),
+        retained(host(), item.row, highlightedKey, focusedKey()),
     );
   };
   const publish = () => {

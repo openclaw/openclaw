@@ -2,6 +2,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { isSystemCreatedSessionRow } from "../../../src/shared/session-list-visibility.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { DEFAULT_SETTINGS_ROUTE, serializeSidebarEntry } from "../app-navigation.ts";
+import { sessionRefFromPath } from "../app-session-route-paths.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { createQuestionPromptState } from "../app/question-prompt.ts";
 import type { PresencePayload } from "../app/user-profile.ts";
@@ -482,11 +483,32 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     return readSidebarNavigationRoute(this, this.navigationRouteMemos);
   }
 
+  private initialSidebarRouteKey(): string | null {
+    const state = this.router?.getState();
+    if (
+      state?.status !== "loading" ||
+      state.matches.length ||
+      state.pendingMatches[0]?.routeId !== this.activeRouteId
+    ) {
+      return null;
+    }
+    const target = sessionRefFromPath(
+      this.ownerDocument.location.pathname,
+      this.basePath,
+      this.sidebarSnapshot?.routingDefaults.mainKey,
+    );
+    return target?.kind === "literal" &&
+      !target.slugCandidate &&
+      target.namespace === this.activeRouteId
+      ? target.sessionKey
+      : null;
+  }
+
   /** Which rows the route marks; rows read it at render time, never from their projection. */
   sidebarRouteSelection(): SidebarRouteSelection {
     if (this.sidebarSnapshot) {
       // A saved sidebar marks the route's own row, without lookups or highlight rules.
-      const key = this.getRouteSessionKey() || null;
+      const key = this.getRouteSessionKey() || this.initialSidebarRouteKey();
       return this.routeSelectionMemo.read(
         () => [key],
         () => markSidebarRoute(key, key),

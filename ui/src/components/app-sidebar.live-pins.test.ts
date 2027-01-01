@@ -231,12 +231,59 @@ it("captures the current grouped roster and pins without persisting the temporar
     const saved = snapshot();
     expect(saved?.sections.map(({ id }) => id)).not.toContain("running");
     expect(saved?.pinnedSessions.map(({ key }) => key)).toEqual([pin.key]);
+    expect(saved?.windowKeys).toContain(pin.key);
     expect(labels()).toContain("Final notes");
     expect(sidebar.textContent).not.toContain("Final notes");
     sidebar.toggleRunningSessions();
     await settleLitElement(sidebar);
     expect(sidebar.textContent).toContain("Final notes");
     expect(snapshot()?.sections).toEqual(saved?.sections);
+  } finally {
+    disposeRoster(mounted);
+  }
+});
+
+it("keeps the routed tree beyond the first window when saving while filtered", async () => {
+  const rows: GatewaySessionRow[] = Array.from({ length: 60 }, (_, i) => ({
+    key: "agent:main:task-" + i,
+    sessionId: "task-" + i,
+    kind: "direct",
+    label: "Task " + i,
+    category: "Group " + Math.floor(i / 12),
+    updatedAt: 100 - i,
+  }));
+  const target = rows.at(-3)!;
+  const parent = rows.at(-2)!;
+  const child = rows.at(-1)!;
+  parent.childSessions = [child.key];
+  child.category = undefined;
+  child.parentSessionKey = parent.key;
+  child.spawnedBy = parent.key;
+  const mounted = await mountRoster(
+    (method, params) => {
+      if (method !== "sessions.list") {
+        return {};
+      }
+      const children = params && typeof params === "object" && "spawnedBy" in params;
+      return sessionsResult(children && params.spawnedBy === parent.key ? [child] : rows);
+    },
+    { defaultId: "main", mainKey: "main", scope: "per-sender", agents: [{ id: "main" }] },
+  );
+  const { sidebar, context } = mounted;
+  try {
+    Object.assign(context.plugins, { registryStatus: "complete" });
+    sidebar.connected = true;
+    sidebar.activeRouteId = "chat";
+    sidebar.sessionKey = target.key;
+    sidebar.toggleRunningSessions();
+    await settleLitElement(sidebar);
+    const saved = () => sidebar.captureSidebarSnapshot()?.windowKeys;
+    expect(saved()).toContain(target.key);
+    expect(saved()).not.toContain(parent.key);
+    sidebar.sessionKey = child.key;
+    await settleLitElement(sidebar);
+    expect(saved()).toContain(parent.key);
+    expect(saved()).not.toContain(target.key);
   } finally {
     disposeRoster(mounted);
   }
