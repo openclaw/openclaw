@@ -665,3 +665,64 @@ it("keeps a scheduler notice between the streamed answer and duplicate terminal 
   expect(history).not.toContain("CONSUMED REQUEST");
   expect(history).not.toContain("Streamed answer");
 });
+
+it("keeps a queued restart input when a post-checkpoint compaction summary is prepended", () => {
+  const oldRequest = { role: "user" as const, content: "OLD REQUEST", timestamp: 1 };
+  const oldAnswer = {
+    ...createAgentHarnessAssistantMessage(
+      { api: "openai-responses", provider: "openai", modelId: "fixture" },
+      "Old answer",
+      { aborted: false, timestamp: 5 },
+    ),
+    idempotencyKey: "agentsapi:session-1:turn-0:answer",
+  };
+  const queuedRequest = { role: "user" as const, content: "QUEUED REQUEST", timestamp: 10 };
+  const latestAnswer = {
+    ...createAgentHarnessAssistantMessage(
+      { api: "openai-responses", provider: "openai", modelId: "fixture" },
+      "Latest answer",
+      { aborted: false, timestamp: 20 },
+    ),
+    idempotencyKey: "agentsapi:session-1:turn-1:answer",
+  };
+  const compactionTimestamp = "2027-01-01T00:00:02.000Z";
+  const compactionTime = Date.parse(compactionTimestamp);
+  const summary = {
+    role: "compactionSummary" as const,
+    summary: "Summary after checkpoint",
+    tokensBefore: 100,
+    timestamp: compactionTime,
+  };
+  const entries = [
+    { id: "old", type: "message", message: oldRequest },
+    { id: "old-answer", type: "message", message: oldAnswer },
+    { id: "queued", type: "message", message: queuedRequest },
+    { id: "latest-answer", type: "message", message: latestAnswer },
+    {
+      id: "compaction",
+      type: "compaction",
+      timestamp: compactionTimestamp,
+      summary: "Summary after checkpoint",
+      firstKeptEntryId: "queued",
+      tokensBefore: 100,
+    },
+  ];
+  const checkpoint = findAgentsApiCompletedCheckpoint(entries, "session-1");
+  expect(checkpoint?.key).toBe("agentsapi:session-1:turn-1:answer");
+  for (const projectedEntries of [undefined, entries]) {
+    const history = buildAgentsApiHistoryContext(
+      [summary, queuedRequest, latestAnswer],
+      "session-1",
+      8192,
+      undefined,
+      checkpoint,
+      projectedEntries,
+      true,
+    );
+    expect(history).toContain("Summary after checkpoint");
+    expect(history).toContain("QUEUED REQUEST");
+    expect(history).not.toContain("OLD REQUEST");
+    expect(history).not.toContain("Old answer");
+    expect(history).not.toContain("Latest answer");
+  }
+});

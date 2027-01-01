@@ -139,6 +139,11 @@ function messageAliases(message: unknown): string[] {
   return [];
 }
 
+function isContextSummaryMessage(message: unknown): boolean {
+  const role = isRecord(message) ? message.role : undefined;
+  return role === "compactionSummary" || role === "branchSummary";
+}
+
 function entryAliases(entry: Record<string, unknown>): string[] {
   if (entry.type === "message") {
     return messageAliases(entry.message);
@@ -423,11 +428,16 @@ export function buildAgentsApiHistoryContext(
   let selectedMessages: (typeof messages)[number][] | undefined;
   if (prefix && completedCheckpoint) {
     let sourceStart = -1;
+    let chronologicalStart = -1;
     let filteredMessages: (typeof messages)[number][] | undefined;
     if (completedCheckpoint.afterEntryIds.length && projectedSourceIds) {
       const afterEntryIds = new Set(completedCheckpoint.afterEntryIds);
       sourceStart = projectedSourceIds.findIndex((id) => id !== undefined && afterEntryIds.has(id));
       if (sourceStart >= 0) {
+        chronologicalStart = projectedSourceIds.findIndex(
+          (id, index) =>
+            id !== undefined && afterEntryIds.has(id) && !isContextSummaryMessage(messages[index]),
+        );
         filteredMessages = messages.filter((_, index) => {
           const id = projectedSourceIds[index];
           return id !== undefined ? afterEntryIds.has(id) : index >= sourceStart;
@@ -435,7 +445,7 @@ export function buildAgentsApiHistoryContext(
       }
     }
     if (filteredMessages) {
-      restartBoundary = sourceStart;
+      restartBoundary = chronologicalStart >= 0 ? chronologicalStart : messages.length;
       let first = 0;
       while (
         first < filteredMessages.length &&
@@ -446,14 +456,22 @@ export function buildAgentsApiHistoryContext(
       selectedMessages = filteredMessages.slice(first);
     } else {
       const after = new Set(completedCheckpoint.after);
-      const matchedIndex = after.size
-        ? messages.findIndex((message) => messageAliases(message).some((alias) => after.has(alias)))
-        : -1;
-      if (matchedIndex >= 0) {
-        restartBoundary = matchedIndex;
-        const matchedMessages = messages.filter((message) =>
-          messageAliases(message).some((alias) => after.has(alias)),
-        );
+      const matchedMessages: (typeof messages)[number][] = [];
+      let chronologicalMatch = -1;
+      if (after.size) {
+        for (let index = 0; index < messages.length; index += 1) {
+          const message = messages[index];
+          if (!message || !messageAliases(message).some((alias) => after.has(alias))) {
+            continue;
+          }
+          matchedMessages.push(message);
+          if (chronologicalMatch < 0 && !isContextSummaryMessage(message)) {
+            chronologicalMatch = index;
+          }
+        }
+      }
+      if (matchedMessages.length) {
+        restartBoundary = chronologicalMatch >= 0 ? chronologicalMatch : messages.length;
         let first = 0;
         while (
           first < matchedMessages.length &&
@@ -496,13 +514,16 @@ export function buildAgentsApiHistoryContext(
     if (previousCheckpoint.afterEntryIds.length && projectedSourceIds) {
       const afterEntryIds = new Set(previousCheckpoint.afterEntryIds);
       afterPrevious = projectedSourceIds.findIndex(
-        (id) => id !== undefined && afterEntryIds.has(id),
+        (id, index) =>
+          id !== undefined && afterEntryIds.has(id) && !isContextSummaryMessage(messages[index]),
       );
     }
     if (afterPrevious < 0 && previousCheckpoint.after.length) {
       const after = new Set(previousCheckpoint.after);
-      afterPrevious = messages.findIndex((message) =>
-        messageAliases(message).some((alias) => after.has(alias)),
+      afterPrevious = messages.findIndex(
+        (message) =>
+          !isContextSummaryMessage(message) &&
+          messageAliases(message).some((alias) => after.has(alias)),
       );
     }
     if (afterPrevious < 0) {
