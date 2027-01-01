@@ -134,8 +134,6 @@ export async function runStaleSyncReplayDedupeScenario(context: MatrixQaScenario
   });
 
   const noReplyWindowMs = resolveMatrixQaNoReplyWindowMs(context.timeoutMs);
-  // Start the replay watch before sending fresh traffic. Both waits share the driver
-  // observer, so a fresh reply need not wait for (or end) the full duplicate window.
   const noDuplicate = client
     .waitForOptionalRoomEvent({
       observedEvents: context.observedEvents,

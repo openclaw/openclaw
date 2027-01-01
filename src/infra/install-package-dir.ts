@@ -107,7 +107,6 @@ function describeInstallSourceOverlap(params: {
     (input) => input !== undefined,
   );
   for (const input of inputs) {
-    // Protect both the link entry (including through an aliased parent) and its referent.
     if (
       isPathStrictlyInside(params.targetDir, input) ||
       isPathStrictlyInside(targetDir, resolvePathViaExistingAncestorSync(input)) ||

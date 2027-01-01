@@ -89,8 +89,6 @@ const gitCommandEnv = () => ({
   }),
 });
 
-// A Git export deliberately omits history and local edits. Unlike a directory
-// install, even replacing the source itself with the staged copy loses data.
 async function assertGitReplacementSafe(url: string, target: string, timeoutMs?: number) {
   const targetStat = await fs.stat(target, { bigint: true }).catch((error: unknown) => {
     if (!hasNodeErrorCode(error, "ENOENT")) {
@@ -102,7 +100,6 @@ async function assertGitReplacementSafe(url: string, target: string, timeoutMs?:
   }
   const refuse = () =>
     new Error("Cannot safely replace this skill from local Git. Use a different --as name.");
-  // Do not mistake an insteadOf rewrite to a local checkout for a network clone.
   const resolved = await runCommandWithTimeout(["git", "ls-remote", "--get-url", "--", url], {
     ...gitCommandEnv(),
     timeoutMs: timeoutMs ?? 120_000,
@@ -113,9 +110,6 @@ async function assertGitReplacementSafe(url: string, target: string, timeoutMs?:
   if (/^(?:https?|ssh|git):\/\//i.test(url) || /^[^/@:\s]+@[^/:\s]+:/.test(url)) {
     return;
   }
-  // Only allow a verifiably separate, ordinary checkout. Avoid URL normalization
-  // changing Git's path, and refuse indirection rather than following gitfiles,
-  // shared object stores or links that may themselves be removed with the target.
   try {
     const fileUrl = /^file:\/\//i.test(url);
     const local = fileUrl ? fileURLToPath(url) : url;

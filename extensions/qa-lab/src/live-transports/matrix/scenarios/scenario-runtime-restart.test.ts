@@ -33,7 +33,6 @@ it.each([false, true])(
       gatewayStateDir: "unused-state",
       restartGatewayAfterStateMutation: async (mutate) => {
         await mutate({ stateDir: "unused-state" });
-        // Leave room for both checks within 90s only if they overlap.
         await new Promise<void>((resolve) => {
           setTimeout(resolve, 79_000);
         });
