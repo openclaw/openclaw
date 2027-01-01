@@ -3674,7 +3674,7 @@ setup_is_pending() {
 
 offer_resume_setup() {
     local answer
-    is_promptable || return 1
+    is_promptable && has_visible_prompt_output || return 1
     answer="$(prompt_choice "Setup is not finished. Resume setup? [Y/n]")" || return 1
     case "$answer" in
         ""|[Yy]|[Yy][Ee][Ss]) return 0 ;;

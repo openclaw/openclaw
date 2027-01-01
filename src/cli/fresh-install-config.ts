@@ -1,5 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { ConfigFileSnapshot } from "../config/types.openclaw.js";
+import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { isNativeSessionCatalogOptOutOnly } from "../plugins/native-session-catalog-config.js";
 
 const UNCONFIGURED_CONFIG_IGNORED_KEYS = new Set(["$schema", "meta"]);
@@ -34,6 +34,15 @@ export function isUnconfiguredConfigSource(sourceConfig: Record<string, unknown>
       (key === "wizard" && isIncompleteWizardConfig(value)) ||
       (key === "plugins" && isFirstWritePluginsConfig(value)),
   );
+}
+
+export async function isInitialSetupUnfinished(config: OpenClawConfig): Promise<boolean> {
+  if (!config.wizard?.securityAcknowledgedAt || config.gateway?.mode !== undefined) {
+    return false;
+  }
+  const { listAgentIds, resolveAgentEffectiveModelPrimary } =
+    await import("../agents/agent-scope.js");
+  return !listAgentIds(config).some((id) => resolveAgentEffectiveModelPrimary(config, id));
 }
 
 export async function shouldStartLocalOnboarding(

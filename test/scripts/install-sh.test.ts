@@ -1972,6 +1972,11 @@ EOF
       message: "Setup is not finished; run openclaw onboard to resume",
     },
     {
+      name: "prints the next step when output is captured",
+      visible: false,
+      message: "Setup is not finished; run openclaw onboard to resume",
+    },
+    {
       name: "prints the next step without a terminal",
       promptable: false,
       message: "Setup is not finished; run openclaw onboard to resume",
@@ -2000,6 +2005,7 @@ EOF
     ({
       answer = "",
       promptable = true,
+      visible = true,
       noOnboard = false,
       upgrade = true,
       status = "pending",
@@ -2043,6 +2049,7 @@ fi
             openclaw_command_for_user() { echo openclaw; }
             gateway_service_refresh_plan() { echo unloaded; }
             has_controlling_tty() { [[ "$SCENARIO_PROMPTABLE" == 1 ]]; }
+            has_visible_prompt_output() { [[ "$SCENARIO_VISIBLE" == 1 ]]; }
             controlling_tty_path() { echo /dev/null; }
             prompt_choice() { printf '%s\\n' "$SCENARIO_ANSWER"; }
             resolve_openclaw_version() { echo 2026.12.20-test; }
@@ -2060,6 +2067,7 @@ fi
             SCENARIO_PROMPTABLE: promptable ? "1" : "0",
             SCENARIO_STATUS: status,
             SCENARIO_UPGRADE: upgrade ? "1" : "0",
+            SCENARIO_VISIBLE: visible ? "1" : "0",
             TERM: "dumb",
           },
         );

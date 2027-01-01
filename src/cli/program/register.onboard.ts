@@ -7,7 +7,7 @@ import type { RuntimeEnv } from "../../runtime.js";
 import { formatErrorMessage, runCommandWithRuntime } from "../cli-utils.js";
 import { formatCliCommand } from "../command-format.js";
 import { inheritOptionFromParent, listExplicitOptionFlagsExcept } from "../command-options.js";
-import { shouldStartLocalOnboarding } from "../fresh-install-config.js";
+import { isInitialSetupUnfinished, shouldStartLocalOnboarding } from "../fresh-install-config.js";
 import { parseGatewayPortOption } from "../gateway-port-option.js";
 import { formatDocsHelp } from "../help-format.js";
 
@@ -33,16 +33,10 @@ async function isLocalSetupPending(): Promise<boolean> {
           invalidConfig.formatInvalidConfigDetails(snapshot.issues),
         );
   }
-  if (await shouldStartLocalOnboarding(snapshot)) {
-    return true;
-  }
-  const config = snapshot.sourceConfig;
-  if (!config.wizard?.securityAcknowledgedAt || config.gateway?.mode !== undefined) {
-    return false;
-  }
-  const { listAgentIds, resolveAgentEffectiveModelPrimary } =
-    await import("../../agents/agent-scope.js");
-  return !listAgentIds(config).some((id) => resolveAgentEffectiveModelPrimary(config, id));
+  return (
+    (await shouldStartLocalOnboarding(snapshot)) ||
+    (await isInitialSetupUnfinished(snapshot.sourceConfig))
+  );
 }
 
 async function validateRecommendationParentOptions(

@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { formatCliCommand } from "../cli/command-format.js";
-import { isUnconfiguredConfigSource } from "../cli/fresh-install-config.js";
+import {
+  isInitialSetupUnfinished,
+  isUnconfiguredConfigSource,
+} from "../cli/fresh-install-config.js";
 import { hasResolvedRosterBeforeMigrations } from "../config/agent-roster-provenance.js";
 import { formatConfigIssueLines } from "../config/issue-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -87,6 +90,8 @@ async function runGuidedOnboardingFlow(
   const unconfigured = isUnconfiguredConfigSource(
     snapshot.sourceConfigBeforeMigrations ?? existingConfig,
   );
+  const setupUnfinished = await isInitialSetupUnfinished(existingConfig);
+  const gatewayConfigured = Boolean(existingConfig.gateway) && !setupUnfinished;
   const custodianMode = (deps.handoffMode ?? "hatch") === "hatch";
   const localOnboarding = custodianMode
     ? await import("../state/local-onboarding-state.js")
@@ -141,7 +146,7 @@ async function runGuidedOnboardingFlow(
   const replacePreviousSetup =
     !snapshot.exists ||
     (previousLocalSetup?.status === "pending" && localSetup === undefined) ||
-    (previousLocalSetup?.status === "completed" && unconfigured);
+    (previousLocalSetup?.status === "completed" && (unconfigured || setupUnfinished));
   const handoffAgentId = firstAgent?.team
     ? normalizeAgentId(firstAgent.name)
     : resumingSetup && hasAuthoredRoster
@@ -283,7 +288,7 @@ async function runGuidedOnboardingFlow(
     const activationParams = setupAgentId ? { ...params, agentId: setupAgentId } : params;
     if (
       !localOnboarding ||
-      (!resumingSetup && (existingConfig.gateway || detection?.setupComplete === true))
+      (!resumingSetup && (gatewayConfigured || detection?.setupComplete === true))
     ) {
       return await activateInference(activationParams);
     }
@@ -403,7 +408,7 @@ async function runGuidedOnboardingFlow(
     channelsCommand: await formatUserCliCommand("channels add"),
     dashboardCommand: await formatUserCliCommand("dashboard"),
   });
-  if (localOnboarding && (resumingSetup || (!existingConfig.gateway && !detection.setupComplete))) {
+  if (localOnboarding && (resumingSetup || (!gatewayConfigured && !detection.setupComplete))) {
     const { withConfigMutationExclusive } = await import("../config/config.js");
     await withConfigMutationExclusive(async (sourceConfig) => claimLocalSetup(sourceConfig));
   }
@@ -448,7 +453,7 @@ async function runGuidedOnboardingFlow(
   }
 
   const alreadyConfigured =
-    localSetup?.status !== "pending" && Boolean(detection?.setupComplete || existingConfig.gateway);
+    localSetup?.status !== "pending" && Boolean(detection?.setupComplete || gatewayConfigured);
   let gatewayRunsWithoutTerminal = false;
   let gatewayReady = false;
   const { resolveSetupWorkspaceSelection } = await import("../wizard/setup.workspace.js");
