@@ -536,6 +536,9 @@ async function executeAgentRun(
                   : {}),
               },
               cronCreatorAuthority: prepared.cronCreatorAuthority,
+              validateCommittedInput: directUserRequest
+                ? prepared.userTurn.recorder?.validateCommittedReplay
+                : undefined,
               ingressOpts: {
                 assertSourceCurrent: params.executionSource,
                 skillLibraryAuthoring,

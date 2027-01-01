@@ -311,9 +311,10 @@ export async function recordAgentsApiNativeHistory(
 export function countAgentsApiUndeliveredInputs(
   entries: ReturnType<SessionManager["getBranch"]>,
   nativeSessionId: string,
-  turnId: string,
+  turn: Turn,
+  afterRestart: boolean,
 ): number {
-  const turnKey = `agentsapi:${nativeSessionId}:${turnId}`;
+  const turnKey = `agentsapi:${nativeSessionId}:${turn.id}`;
   const messages = entries.flatMap((entry) =>
     entry.type === "message" ? [asOptionalRecord(entry.message)] : [],
   );
@@ -326,12 +327,16 @@ export function countAgentsApiUndeliveredInputs(
   const previousTurn = keys.findLastIndex(
     (key) =>
       key.startsWith("agentsapi:") &&
-      ![`${turnKey}:`, `agentsapi:tool:${turnId}:`].some((own) => key.startsWith(own)),
+      ![`${turnKey}:`, `agentsapi:tool:${turn.id}:`].some((own) => key.startsWith(own)),
   );
-  return messages
+  const inputs = messages
     .slice(previousTurn + 1)
     .filter(
       (message) =>
         message?.role === "user" && asOptionalRecord(message.provenance)?.sourceTool !== "restart",
-    ).length;
+    );
+  const endedBefore = ((turn.completed_at ?? Infinity) + 1) * 1_000;
+  const unsent =
+    afterRestart && inputs.some((message) => Number(message?.timestamp) >= endedBefore);
+  return unsent ? 0 : inputs.length;
 }
