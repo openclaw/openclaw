@@ -160,6 +160,41 @@ class RoomChatTranscriptCacheTest {
       }
     }
 
+  @Test
+  fun questionAskedWithoutWaitingStaysOutsideFoldedWorkAfterOfflineReload() =
+    runTest {
+      val controller =
+        createChatController { method, _ ->
+          if (method == "chat.history") {
+            """{"messages":[
+            {"role":"user","content":"Deploy the build","timestamp":1000},
+            {"role":"assistant","content":"Looking at the build","openclawAsyncDelivery":{"itemId":"note-1"},"timestamp":2000},
+            {"role":"assistant","content":"Where should I deploy?","openclawAsyncDelivery":{"itemId":"ask-1","questions":[{"title":"Where should I deploy?","options":["Staging","Production"]}]},"timestamp":3000},
+            {"role":"assistant","content":"Running the tests meanwhile","timestamp":4000}
+          ]}"""
+          } else {
+            emptyChatGatewayResponse(method)
+          }
+        }
+      controller.load("agent:main:dashboard:test")
+      advanceUntilIdle()
+      val live = controller.messages.value
+      saveTranscript(live)
+      for (history in listOf(live, loadTranscript())) {
+        val timeline =
+          prepareChatHistory(history, "agent:main:dashboard:test", "agent:main:main").buildTimeline(0, emptyList(), null)
+        assertEquals(
+          listOf("Running the tests meanwhile", "Where should I deploy?", "Deploy the build"),
+          timeline.items.filterIsInstance<ChatTimelineItem.Message>().map {
+            it.message.content
+              .single()
+              .text
+          },
+        )
+        assertEquals(1, timeline.items.filterIsInstance<ChatTimelineItem.WorkedSummary>().size)
+      }
+    }
+
   @After
   fun tearDown() {
     database.close()
