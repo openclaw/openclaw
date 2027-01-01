@@ -156,13 +156,18 @@ it.each([
   });
   sock.signalRepository.lidMapping.getPNForLID.mockResolvedValue("999@s.whatsapp.net");
   const direct = (remoteJid: string, id: string, message: proto.IMessage) => ({
-    key: { remoteJid, fromMe: false, id },
+    key: {
+      remoteJid,
+      fromMe: false,
+      id,
+      participant: id === "edited" ? "999@s.whatsapp.net" : undefined,
+    },
     message: proto.Message.fromObject(message),
   });
   try {
     sock.ev.emit("messages.upsert", {
       type: "notify",
-      messages: ["edited", "withdrawn", "ordinary"].map((id) =>
+      messages: ["ordinary", "edited", "withdrawn"].map((id) =>
         direct(original, id, {
           extendedTextMessage: {
             text: `${id} follow-up`,
@@ -175,6 +180,11 @@ it.each([
       ),
     });
     await waitForMessageCalls(onMessage, 3);
+    for (let index = 0; index < 497; index += 1) {
+      cacheInboundMessageMeta(DEFAULT_ACCOUNT_ID, original, `cache-fill-${index}`, {
+        body: `Quote ${index}`,
+      });
+    }
     sock.ev.emit("messages.upsert", {
       type: "notify",
       messages: [
@@ -195,15 +205,25 @@ it.each([
     });
     await waitForInboundWorkDrained();
     expect(onMessage).toHaveBeenCalledTimes(3);
-    expect(
-      lookupInboundMessageMetaForTarget(DEFAULT_ACCOUNT_ID, "999@s.whatsapp.net", "edited"),
-    ).toMatchObject({ remoteJid: original, body: "Delivery Friday", fromMe: false });
+    expect({
+      edited: lookupInboundMessageMetaForTarget(DEFAULT_ACCOUNT_ID, "999@s.whatsapp.net", "edited"),
+      ordinary: lookupInboundMessageMetaForTarget(
+        DEFAULT_ACCOUNT_ID,
+        "999@s.whatsapp.net",
+        "ordinary",
+      )?.body,
+    }).toMatchObject({
+      edited: {
+        remoteJid: original,
+        body: "Delivery Friday",
+        fromMe: false,
+        participant: "999@s.whatsapp.net",
+      },
+      ordinary: "ordinary follow-up",
+    });
     expect(
       lookupInboundMessageMetaForTarget(DEFAULT_ACCOUNT_ID, "999@s.whatsapp.net", "withdrawn"),
     ).toBeUndefined();
-    expect(
-      lookupInboundMessageMetaForTarget(DEFAULT_ACCOUNT_ID, "999@s.whatsapp.net", "ordinary")?.body,
-    ).toBe("ordinary follow-up");
   } finally {
     await listener.close();
   }

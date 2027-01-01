@@ -464,9 +464,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
           input.admission.accountId,
           quotedJid,
           input.event.id,
-          input.event.revision === "revoke"
-            ? null
-            : { body: input.payload.body, participant: input.platform.senderJid },
+          input.event.revision === "revoke" ? null : { body: input.payload.body },
         );
       }
     }
