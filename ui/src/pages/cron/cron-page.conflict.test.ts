@@ -99,13 +99,12 @@ it("forgets a name you typed and put back before leaving", async () => {
 
 it("forgets the draft when its save finishes after you left", async () => {
   let current = scheduledJob("saving-job", { name: "Old name", configRevision: "first" });
-  let finish!: () => void;
-  const held = new Promise<void>((resolve) => (finish = resolve));
+  const held = Promise.withResolvers<void>();
   const request = cronRpc({
     "cron.list": () => harness.cronListResponse([current]),
     "cron.get": () => current,
     "cron.update": async () => {
-      await held;
+      await held.promise;
       current = { ...current, name: "New name", configRevision: "second" };
       return current;
     },
@@ -116,7 +115,7 @@ it("forgets the draft when its save finishes after you left", async () => {
   await page.settle();
   page.submitForm();
   await leaveToList(page);
-  finish();
+  held.resolve();
   await harness.waitForCronPage(() => expect(page.cron.cronJobs[0]?.name).toBe("New name"));
   await page.settle();
   await harness.editJob(page, current.id);
