@@ -1092,6 +1092,8 @@ it("checks its own stream orphans on the selected Docker daemon", async () => {
   const privateId = "7".repeat(64);
   const otherOwnedId = "8".repeat(64);
   let failInspection = false;
+  let failRefresh = false;
+  let inventoryCount = 0;
   const original = vi.mocked(execContainer).getMockImplementation()!;
   vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
     if (engine.globalArgs?.[1] === previous.globalArgs[1]) {
@@ -1099,8 +1101,12 @@ it("checks its own stream orphans on the selected Docker daemon", async () => {
     }
     if (args[0] === "ps" && args.includes("label=openclaw.sessionKey=shared")) {
       expect(args.join(" ")).toContain("openclaw.streamStore");
+      if (failRefresh && ++inventoryCount > 1) {
+        throw new Error("Docker inventory refresh unavailable");
+      }
       return result(
         `${"c".repeat(64)}\tother-stream\tlegacy\t${"f".repeat(64)}\t${"d".repeat(64)}\n` +
+          (failRefresh ? `${"9".repeat(64)}\told-browser-shared\tlegacy\n` : "") +
           (listed
             ? `${id}\towned-stream\tlegacy\t${scope}\t${"e".repeat(64)}\n` +
               `${otherOwnedId}\tsecond-owned-stream\tlegacy\t${scope}\t${"e".repeat(64)}\n`
@@ -1136,6 +1142,23 @@ it("checks its own stream orphans on the selected Docker daemon", async () => {
     false,
   );
   expect(timeout).not.toHaveBeenCalledWith(30_000);
+  failRefresh = true;
+  const failedRefresh = await expectSandboxWorkspaceRecovery(
+    prepare(),
+    /Could not check the selected Docker daemon/u,
+  );
+  const message = administratorMessage(failedRefresh);
+  expect(message).toContain("Docker inventory refresh unavailable");
+  expect(message).toContain(
+    `old-browser-shared (${"9".repeat(64)}) has no matching registry owner`,
+  );
+  expect(message).toContain(`owned-stream (${id}) was found without a matching registry owner`);
+  expect(message).toContain(
+    `second-owned-stream (${otherOwnedId}) was found without a matching registry owner`,
+  );
+  expect(message.split("Until recovery finishes, an older sandbox")).toHaveLength(2);
+  expect(message).not.toContain("other-stream");
+  failRefresh = false;
   await updateBrowserRegistry({ ...legacy(), containerName: "old-browser-shared", cdpPort: 0 });
   failInspection = true;
   await expectSandboxWorkspaceRecovery(

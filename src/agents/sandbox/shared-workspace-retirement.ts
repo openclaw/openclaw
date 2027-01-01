@@ -154,8 +154,14 @@ function unresolvedStream(runtime: Runtime, child: { name: string; id: string })
   );
 }
 
-function missingRegistryOwner(runtime: { name: string; id: string }): Error {
-  const detail = `Previous shared sandbox ${runtime.name} (${runtime.id}) has no matching registry owner. Preserve needed runtime files and retire it through its original Gateway or engine before retrying.`;
+function missingRegistryOwner(
+  runtime: { name: string; id: string },
+  verifyPresence = false,
+): Error {
+  const subject = `Previous shared sandbox ${runtime.name} (${runtime.id})`;
+  const detail = verifyPresence
+    ? `${subject} was found without a matching registry owner. Restore the original engine and retry to check whether it still needs recovery.`
+    : `${subject} has no matching registry owner. Preserve needed runtime files and retire it through its original Gateway or engine before retrying.`;
   return new Error(`${detail}\n\n${previousWorkspaceWarning}`, { cause: new Error(detail) });
 }
 
@@ -846,7 +852,15 @@ export async function retireLegacySharedSandboxes(
           ),
         );
       }
-      listed = await readInventory(selected);
+      try {
+        listed = await readInventory(selected);
+      } catch (error) {
+        retainFailure(error);
+        for (const unknown of listed.filter(unregistered)) {
+          retainFailure(missingRegistryOwner(unknown, matchesStreamStore(unknown)));
+        }
+        return;
+      }
     }
     for (const unknown of listed.filter(unregistered)) {
       const error = missingRegistryOwner(unknown);
