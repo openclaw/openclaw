@@ -16,7 +16,9 @@ import { isIncognitoSessionKey, normalizeAgentId } from "../routing/session-key.
 import { resolvePreferredSessionKeyForSessionIdMatches } from "../sessions/session-id-resolution.js";
 import { usageCreatorKey } from "../sessions/usage-session-owners.js";
 import { createUsageCalendar, type UsageCalendar } from "../shared/usage-calendar.js";
+import { hasExactCreatorModelSelection } from "../shared/usage-creator-model.js";
 import { rankUsageOverviewPageRows } from "../shared/usage-overview.js";
+import type { UsageCreatorModel } from "../shared/usage-types.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {
   decodeSessionNodeUsageFacts,
@@ -115,6 +117,7 @@ function keptActor(facts: KeptFacts): SessionEntry["createdActor"] {
 
 type UsageOverviewSqlReport = {
   creatorScoped?: boolean;
+  creatorModelTokens?: Array<UsageOverviewSqlCreator & { tokens: number; provider?: string }>;
   population: number;
   instances: number;
   pending: number;
@@ -969,7 +972,20 @@ UNION ALL SELECT ${columns({
         num: sql`rdays.day`,
         totals: totals("rdays"),
       })} FROM rdays JOIN ps ON ps.row_id = rdays.row_id${prefixes} WHERE ${admitted} AND rdays.day IS NOT NULL GROUP BY ${byPrefix}${creator}, rdays.day`;
-  const attributionGroups = sql`${creatorTotals}
+  const pair = params.page.creatorModel;
+  const modelGroup =
+    pair && hasExactCreatorModelSelection(pair)
+      ? sql`
+UNION ALL SELECT ${columns({ kind: "creator-model", k1: sql`a.creator_id`, k2: sql`m.provider`, num: sql`sum(m.total_tokens)` })}
+  FROM pop JOIN rowattr a ON a.row_id = pop.row_id
+  CROSS JOIN session_usage_models m ON m.source_id = pop.source_id
+  WHERE pop.state < 2 AND ${reported(sql`m.quarter_time`)}
+    ${pair.provider !== undefined ? sql`AND m.provider = ${pair.provider ?? ""}` : sql``}
+    ${pair.model !== undefined ? sql`AND m.model = ${pair.model ?? ""}` : sql``}
+    ${selectedDays ? sql`AND pop.row_id < ${keptStart} AND ${timedDay(sql`m.quarter_time`)} IN ${selectedDays}` : sql``}
+  GROUP BY a.creator_id, m.provider`
+      : sql``;
+  const attributionGroups = sql`${creatorTotals}${modelGroup}
 UNION ALL SELECT ${columns({
     kind: prefixed("creator-activity"),
     k1: creator,
@@ -1041,7 +1057,7 @@ UNION ALL SELECT ${columns({ kind: "sel-source", k1: sql`json_group_array(DISTIN
       : sql`
 session_usage_sources AS (${noRows(["source_id", "session_id", "rollup_key", "rollup_facts", "rollup_updated_at", "facts_updated_at", "pricing_fingerprint", "checkpoint_generation", "applied_seq", "timed", "scanned_at"])}),
 session_usage_quarters AS (${noRows(["source_id", "quarter_time", "messages_total", "errors", "first_offset_ms", "last_offset_ms", "missing_cost_entries", ...TOTAL_COLUMNS])}),
-session_usage_models AS (${noRows(["source_id", "quarter_time", "provider", "model", "missing_cost_entries"])}),
+session_usage_models AS (${noRows(["source_id", "quarter_time", "provider", "model", "total_tokens", "missing_cost_entries"])}),
 session_usage_tools AS (${noRows(["source_id", "quarter_time", "tool", "calls"])}),`
   }
 rowattr AS MATERIALIZED (
@@ -1379,6 +1395,16 @@ UNION ALL SELECT ${columns({
       errors: summary?.errors ?? 0,
     },
     ...groupsOf(""),
+    ...(pair
+      ? {
+          creatorModelTokens: of("creator-model").map((row) =>
+            Object.assign({}, creatorOf(row), {
+              provider: row.k2 ?? undefined,
+              tokens: Number(row.num),
+            }),
+          ),
+        }
+      : {}),
     creatorOptions,
     ...(summedMatch
       ? {
@@ -1600,6 +1626,7 @@ function readUsageOverviewPageEntriesInDatabase(
 }
 
 export type UsageOverviewSqlPageOrder = {
+  creatorModel?: UsageCreatorModel;
   creatorsOnly?: boolean;
   size: number;
   sort: "recent" | "tokens" | "cost" | "messages" | "errors";

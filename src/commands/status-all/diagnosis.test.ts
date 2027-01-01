@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";
+import { withEnvAsync } from "../../test-utils/env.js";
 import { createStatusHealth, createStatusScanResultFixture } from "../status.test-support.ts";
 import { createTestConfigSnapshot } from "../test-runtime-config-helpers.js";
 import {
@@ -13,6 +14,12 @@ import {
 function availableDiagnostics(value: unknown) {
   return { ok: true as const, value };
 }
+
+const cliProfile = vi.hoisted((): { selected?: string } => ({}));
+vi.mock("../../cli/profile.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../cli/profile.js")>()),
+  getSelectedCliProfile: () => cliProfile.selected,
+}));
 
 describe("statusAllCommand diagnosis", () => {
   setupStatusAllReportTest();
@@ -332,6 +339,34 @@ describe("statusAllCommand diagnosis", () => {
     );
   });
 
+  it.each([
+    ["lab", undefined, "openclaw --profile lab"],
+    ["default", undefined, "openclaw --profile default"],
+    ["lab", "staging", "openclaw --profile lab"],
+    [undefined, undefined, "openclaw"],
+    [undefined, "staging", "openclaw --container staging"],
+  ])(
+    "keeps diagnostic retries on selected profile %s with container hint %s",
+    async (selected, container, cli) => {
+      const failedProbe = { ok: false as const, error: "offline" };
+      mocks.resolveStatusGatewayDiagnosticsSafe.mockResolvedValueOnce(failedProbe);
+      mocks.resolveStatusGatewayDiagnosticsSafe.mockResolvedValueOnce(failedProbe);
+      cliProfile.selected = selected;
+      try {
+        const output = await withEnvAsync(
+          { OPENCLAW_PROFILE: selected ?? "inherited", OPENCLAW_CONTAINER_HINT: container },
+          reportText,
+        );
+        expect(output.match(/Retry: .*/gu)).toEqual([
+          `Retry: ${cli} gateway stability --type telemetry.exporter`,
+          `Retry: ${cli} gateway stability`,
+        ]);
+      } finally {
+        cliProfile.selected = undefined;
+      }
+    },
+  );
+
   it("renders failed diagnostics as unavailable instead of empty", async () => {
     const failedProbe = {
       ok: false as const,
@@ -341,7 +376,7 @@ describe("statusAllCommand diagnosis", () => {
     mocks.resolveStatusGatewayDiagnosticsSafe.mockResolvedValueOnce(failedProbe);
     mocks.resolveStatusGatewayDiagnosticsSafe.mockResolvedValueOnce(failedProbe);
 
-    const output = await reportText();
+    const output = await withEnvAsync({ OPENCLAW_CONTAINER_HINT: undefined }, reportText);
     expectReport(
       output,
       [

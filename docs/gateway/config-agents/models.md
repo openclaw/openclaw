@@ -87,7 +87,7 @@ The Qwen video plugin makes one video of up to 10 seconds from up to 1 image or 
 
 ### Utility model
 
-`utilityModel` handles short tasks: chat and thread titles, [Activity recaps](/web/control-ui/settings#activity-tab), [detailed notifications](/web/notifications#choose-what-reaches-each-device), [progress narration](/concepts/progress-drafts#status-headline), and transcript summaries.
+`utilityModel` handles short tasks: chat and thread titles, [Activity recaps](/web/control-ui/settings#activity-tab), [detailed notifications](/web/notifications#choose-what-reaches-each-device), [progress narration](/concepts/progress-drafts#status-headline), and transcript summaries. It also [summarizes a long chat](/reference/prompt-caching#idle-summary) when you return after its cache expired and no summary is ready, but only if the utility model or one of its fallbacks uses the chat's own provider and account.
 
 <Warning>
 These tasks send content to the utility model's provider: up to the first 1,000 characters of your message for titles, your request and tool summaries for narration, recent messages for recaps, and the final reply for notifications. Secrets in narration are not masked. Choose a provider that meets your privacy and cost needs.
@@ -226,7 +226,7 @@ A model profile supplies behavior defaults, such as prompt parts and runtime set
 }
 ```
 
-An agent's own `modelProfile` overrides the default, and `"auto"` restores automatic selection for that agent. Your message, session, and parameter settings still win over the profile. An unknown or incompatible profile is an error. Changes apply on the next run.
+An agent's own `modelProfile` overrides the default, and `"auto"` restores automatic selection for that agent. Your message, session, and parameter settings still win over the profile. An unknown or incompatible profile is an error, with one exception: when the default names a profile that the run's runtime doesn't support, such as `openclaw/small` for a Codex subagent, that run uses automatic selection instead. Changes apply on the next run.
 
 With automatic selection, models that report at most 20 billion parameters can get `openclaw/small`, a [shorter prompt](/gateway/local-models#small-model-profile). If your model does not report its size, select that profile yourself.
 

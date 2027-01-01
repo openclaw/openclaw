@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDashboardTool } from "../agents/tools/dashboard-tool.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -27,6 +28,7 @@ import {
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
 import { clearGatewayMaintenanceHandles } from "./server-maintenance-lifecycle.js";
+import { requestContext } from "./server-methods/sessions-read-cache.test-support.js";
 import { registerGatewayCronStartupTests } from "./server-runtime-services.cron.test-support.js";
 import {
   createLog,
@@ -118,6 +120,33 @@ describe("server-runtime-services", () => {
     expect(cronReconciliation.complete).toHaveBeenCalledOnce();
     expect(logCron.error).not.toHaveBeenCalled();
     expect(getActiveGatewayRootWorkCount()).toBe(0);
+  });
+
+  it("starts the upstream monitor on its own Gateway", async () => {
+    const context = requestContext({});
+    context.resolveGatewayContext = () => context;
+    context.broadcastToConnIds = vi.fn();
+    const clock = createGatewaySchedulerClock();
+    const scheduler = createTestGatewayScheduler(clock.clock);
+    hoisted.startSessionUpstreamMonitor.mockImplementationOnce(() => {
+      scheduler.schedule({
+        id: "monitor",
+        delayMs: 1,
+        run: async () => {
+          await createDashboardTool({ agentSessionKey: "agent:main:monitor" }).execute("focus", {
+            action: "focus_tab",
+            tabId: "main",
+          });
+        },
+      });
+      return { stop: hoisted.stopSessionUpstreamMonitor };
+    });
+    activateScheduledServicesForTest({
+      resolveGatewayContext: context.resolveGatewayContext,
+      scheduler,
+    });
+    await clock.advanceBy(1);
+    expect(context.broadcastToConnIds).toHaveBeenCalledOnce();
   });
 
   it.each(["session recovery", "session retry"] as const)(

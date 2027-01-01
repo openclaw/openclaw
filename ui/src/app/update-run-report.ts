@@ -12,6 +12,7 @@ import {
   classifyUpdateRunCause,
   type UpdateRunCause,
 } from "../../../src/infra/update-run-cause.ts";
+import { LEGACY_UPDATE_RUN_EXPIRED_REASON } from "../../../src/infra/update-run-legacy-expiry.js";
 import { updateRunFailureObservation } from "../../../src/infra/update-run-notice.ts";
 import type { UpdateRunRecord, UpdateRunStep } from "../../../src/infra/update-run-record.ts";
 import { updateRunWarningMessages } from "../../../src/infra/update-run-step.ts";
@@ -23,6 +24,7 @@ import { t } from "../i18n/index.ts";
 import { registerUpdateActionsEnglish } from "../i18n/locales/en-update-actions.ts";
 import { registerUpdateHistoryEnglish } from "../i18n/locales/en-update-history.ts";
 import { resolveKnownUpdateGuidance } from "./update-guidance.ts";
+import type { UpdateFailureTriage } from "./update-overlay-helpers.ts";
 
 registerUpdateActionsEnglish();
 registerUpdateHistoryEnglish();
@@ -421,4 +423,29 @@ export function updateDiagnostics(
   add(t("updates.run.recovery"), run.verification.recovery?.reason);
   add(t("updates.run.recordedAction"), run.origin.nextAction);
   return parts.join("\n\n");
+}
+
+export function projectRunFailure(run: UpdateRunRecord): UpdateFailureTriage {
+  const failure = describeUpdateFailure(run);
+  const step = run.steps.findLast((entry) => entry.status === "failed");
+  return {
+    id: run.runId,
+    reconciledRecord: { id: run.runId, timestampMs: run.finishedAtMs ?? run.updatedAtMs },
+    outcome: "failed",
+    banner: {
+      tone: run.reason === LEGACY_UPDATE_RUN_EXPIRED_REASON ? "warn" : "danger",
+      text: [failure.summary, failure.next].filter(Boolean).join(" "),
+    },
+    attempt: {
+      timestampMs: run.finishedAtMs ?? run.updatedAtMs,
+      status: run.status,
+      reason: run.reason ?? "unexpected-error",
+      installKind: run.target.kind ?? null,
+      beforeVersion: run.before.version ?? null,
+      beforeSha: run.before.sha ?? null,
+      afterVersion: run.after.version ?? null,
+      afterSha: run.after.sha ?? null,
+      failure: step ? { step: step.step, detail: step.detail ?? "" } : null,
+    },
+  };
 }

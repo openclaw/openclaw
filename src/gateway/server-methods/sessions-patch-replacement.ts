@@ -11,14 +11,18 @@ import {
 import type { SessionMetadataField } from "../../config/sessions/session-accessor.sqlite-replacement-types.js";
 import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
 import type { SessionLabelOwnerIndex } from "../../config/sessions/session-entry-selection.js";
+import { SqliteSessionMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
 import { adoptPersistedSessionSnapshot } from "../../config/sessions/session-snapshot-merge.js";
+import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { parseSessionLabel } from "../../sessions/session-label.js";
 import type { AgentDatabaseRegistryChange } from "../../state/openclaw-agent-db-contract.js";
 import { isSessionStatusModelPatchOrigin } from "../session-model-patch-origin.js";
 import { hasSessionReadAccessChanged } from "../session-sharing-policy.js";
+import { SESSION_PATCH_ADDRESS_KEYS } from "./session-unread-ack.js";
 import type { SessionPatchCatalogResult } from "./sessions-patch-catalog-preparation.js";
 import type { SessionPatchDiagnostics } from "./sessions-patch-diagnostics.js";
+import { unexpectedPatchError } from "./sessions-patch-errors.js";
 import type {
   MutationOutcome,
   GroupAdmissionResult,
@@ -85,6 +89,7 @@ export function prepareSessionPatchReplacement(params: {
   };
 }
 
+const RENAME_KEYS = new Set([...SESSION_PATCH_ADDRESS_KEYS, "label"]);
 const FIELD_PATCH_KEYS = new Set([
   "key",
   "agentId",
@@ -191,6 +196,24 @@ export function createSessionPatchGroupWriter(params: {
     ) => {
       for (const replacement of projected?.replacements ?? []) {
         const entry = entries.get(replacement.sessionKey);
+        if (
+          entry &&
+          params.targets.length === 1 &&
+          requestedLabel.ok &&
+          entry.label === requestedLabel.label &&
+          first.initialEntry &&
+          first.initialEntry.label !== entry.label &&
+          isSameSessionOccurrence(first.initialEntry, entry) &&
+          first.canonicalKey === replacement.sessionKey &&
+          !replacement.previousSessionKeys.length &&
+          !isIncognitoSessionKey(first.canonicalKey) &&
+          Object.entries(patch).every(
+            ([key, value]) => value === undefined || RENAME_KEYS.has(key),
+          ) &&
+          getDatabaseEngineInput("agent")
+        ) {
+          first.rowAlreadyPublished = true;
+        }
         const receipt = projected?.archiveReceipts?.get(replacement.sessionKey);
         if (
           receipt &&
@@ -206,6 +229,18 @@ export function createSessionPatchGroupWriter(params: {
         if (entry && store.fieldPatch) {
           adoptPersistedSessionSnapshot(replacement.entry, entry);
           params.onResponseBaseline?.(patchDiffBaselines?.get(replacement.sessionKey));
+        }
+        if (!entry && store.fieldPatch && projected?.result.kind === "complete") {
+          const index = params.targets.findIndex(
+            (target) => target.canonicalKey === replacement.sessionKey,
+          );
+          projected.result.outcomes[index] = {
+            ok: false,
+            error: unexpectedPatchError(
+              replacement.sessionKey,
+              new SqliteSessionMutationConflictError("sessions.patch"),
+            ),
+          };
         }
       }
     };
