@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import path from "node:path";
 import { buffer } from "node:stream/consumers";
 import type { Page } from "playwright-core";
@@ -21,6 +22,7 @@ const RECEIVER = "agent:main:dashboard:receiver";
 const TEXT = "/help add the new setting.";
 const BUSY = "agent:main:dashboard:busy";
 const COORDINATOR = "agent:main:dashboard:coordinator";
+const HELD = "Please look at the failed build.";
 const WAITING = ["Please check the login page.", "Please skip the old page."] as const;
 
 describe("sending an undelivered message again through a real Gateway", () => {
@@ -29,6 +31,7 @@ describe("sending an undelivered message again through a real Gateway", () => {
   const busy = createDeferred();
   const release = createDeferred();
   let sends = 0;
+  const holds = new Map<string, ReturnType<typeof createDeferred>>();
   const suite = createControlUiE2eSuite({
     name: "Send again real Gateway",
     startServerBeforeBrowser: true,
@@ -36,8 +39,23 @@ describe("sending an undelivered message again through a real Gateway", () => {
       const provider = await listenChatProvider((request, response) => {
         void (async () => {
           const body = (await buffer(request)).toString();
-          if (body.includes(TEXT)) {
+          const turn = body.includes('"name":"sessions_send"');
+          if (turn && body.includes(TEXT)) {
             requests.push(body);
+          }
+          const tell = turn && /TELL-CHAT ([\w:-]+)/u.exec(body)?.[1];
+          if (tell && !body.includes("function_call_output")) {
+            writeToolCall(response, "sessions_send", {
+              sessionKey: tell,
+              message: HELD,
+              mode: "followup",
+              timeoutSeconds: 0,
+            });
+            return;
+          }
+          const hold = turn && holds.get(/HOLD-CHAT ([\w:-]+)/u.exec(body)?.[1] ?? "");
+          if (hold) {
+            await hold.promise;
           }
           if (
             body.includes("COORDINATOR-TASK") &&
@@ -92,6 +110,49 @@ describe("sending an undelivered message again through a real Gateway", () => {
     },
   });
 
+  const create = async (key: string) =>
+    JSON.parse(await callGateway(instance, "sessions.create", { key, agentId: "main" })) as {
+      sessionId: string;
+    };
+  const seedNotSent = async (sender: string, receiver: string) => {
+    const { sessionId } = await create(sender);
+    await create(receiver);
+    const result = {
+      runId: "send-docs",
+      status: "error",
+      sessionKey: receiver,
+      error: "The Gateway stopped before this message reached the other chat.",
+      notSent: true,
+    };
+    for (const message of [
+      { role: "user", content: "Tell the docs chat." },
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "toolCall",
+            id: "call_1",
+            name: "sessions_send",
+            arguments: { sessionKey: receiver, message: `\u0007${TEXT}` },
+          },
+        ],
+      },
+      {
+        role: "toolResult",
+        toolCallId: "call_1",
+        toolName: "sessions_send",
+        content: [{ type: "text", text: JSON.stringify(result) }],
+        details: result,
+        isError: true,
+      },
+    ]) {
+      await appendTranscriptMessage(
+        { agentId: "main", sessionKey: sender, sessionId, env: instance.env },
+        { message: { timestamp: Date.now(), ...message } },
+      );
+    }
+  };
+
   suite.define(() => {
     it("delivers one copy after a double click in one tab and a click in another", (test) =>
       suite.runScenario(test, {
@@ -100,46 +161,7 @@ describe("sending an undelivered message again through a real Gateway", () => {
           suite.withPage(
             { viewport: { width: 1280, height: 900 }, locale: "en-US", serviceWorkers: "block" },
             async ({ page }) => {
-              const create = async (key: string) =>
-                JSON.parse(
-                  await callGateway(instance, "sessions.create", { key, agentId: "main" }),
-                ) as { sessionId: string };
-              const { sessionId } = await create(SENDER);
-              await create(RECEIVER);
-              const result = {
-                runId: "send-docs",
-                status: "error",
-                sessionKey: RECEIVER,
-                error: "The Gateway stopped before this message reached the other chat.",
-                notSent: true,
-              };
-              for (const message of [
-                { role: "user", content: "Tell the docs chat." },
-                {
-                  role: "assistant",
-                  content: [
-                    {
-                      type: "toolCall",
-                      id: "call_1",
-                      name: "sessions_send",
-                      arguments: { sessionKey: RECEIVER, message: `\u0007${TEXT}` },
-                    },
-                  ],
-                },
-                {
-                  role: "toolResult",
-                  toolCallId: "call_1",
-                  toolName: "sessions_send",
-                  content: [{ type: "text", text: JSON.stringify(result) }],
-                  details: result,
-                  isError: true,
-                },
-              ]) {
-                await appendTranscriptMessage(
-                  { agentId: "main", sessionKey: SENDER, sessionId, env: instance.env },
-                  { message: { timestamp: Date.now(), ...message } },
-                );
-              }
+              await seedNotSent(SENDER, RECEIVER);
               const card = (tab: Page) => tab.locator(".chat-group--sent-message");
               const again = (tab: Page) => card(tab).getByRole("button", { name: /^Send again/u });
               const url = controlUiSessionUrl(suite.server.baseUrl, SENDER, "chat");
@@ -175,7 +197,7 @@ describe("sending an undelivered message again through a real Gateway", () => {
               expect(
                 messages.filter((message) => JSON.stringify(message).includes(TEXT)),
               ).toHaveLength(1);
-              expect(requests).toHaveLength(1);
+              await expect.poll(() => requests.length, { timeout: 30_000 }).toBe(1);
               expect(requests[0]!.split(TEXT)).toHaveLength(2);
               await page.goto(controlUiSessionUrl(suite.server.baseUrl, RECEIVER, "chat"));
               await page.locator(".chat-group.assistant").getByText("Setting added.").waitFor();
@@ -275,5 +297,106 @@ describe("sending an undelivered message again through a real Gateway", () => {
             },
           ),
       }));
+
+    it.for([
+      { name: "after it was sent again", waits: false, killed: false },
+      { name: "while the message waits", waits: true, killed: false },
+      { name: "while the message waits, after a hard stop", waits: true, killed: true },
+    ])("says that the receiving chat was deleted $name", ({ name, waits, killed }, test) =>
+      suite.runScenario(test, {
+        retainedState: () => instance.stateDir,
+        run: () =>
+          suite.withPage(
+            { viewport: { width: 1280, height: 900 }, locale: "en-US", serviceWorkers: "block" },
+            async ({ page }) => {
+              const id = `${waits ? "waiting" : "resent"}${killed ? "-killed" : ""}`;
+              const sender = `agent:main:dashboard:sender-${id}`;
+              const receiver = `agent:main:dashboard:receiver-${id}`;
+              const hold = createDeferred();
+              const label = page.locator(".chat-group--sent-message .chat-reply-attribution");
+              const again = page.getByRole("button", { name: /^Send again/u });
+              const shows = async (state: RegExp, buttons = 0) => {
+                await expect
+                  .poll(() => label.allInnerTexts(), { timeout: 30_000 })
+                  .toEqual([expect.stringMatching(state)]);
+                await expect.poll(() => again.count(), { timeout: 10_000 }).toBe(buttons);
+              };
+              const open = async () => {
+                await page.goto(controlUiSessionUrl(suite.server.baseUrl, sender, "chat"));
+                await waitForControlUiGatewayReady(page);
+              };
+              const restart = async () => {
+                const child = instance.child!;
+                const exited = once(child, "exit");
+                child.kill("SIGKILL");
+                await exited;
+                await instance.stopGateway();
+                await instance.startGateway();
+              };
+              const send = (sessionKey: string, message: string) =>
+                callGateway(instance, "chat.send", {
+                  sessionKey,
+                  message,
+                  deliver: false,
+                  idempotencyKey: randomUUID(),
+                });
+              try {
+                if (waits) {
+                  holds.set(receiver, hold);
+                  await create(sender);
+                  await create(receiver);
+                  await send(receiver, `HOLD-CHAT ${receiver}`);
+                  await send(sender, `TELL-CHAT ${receiver}`);
+                } else {
+                  await seedNotSent(sender, receiver);
+                }
+                await page.goto(suite.server.baseUrl);
+                await pairFixture(page, instance);
+                await open();
+                if (waits) {
+                  await shows(/^Queued message/u);
+                } else {
+                  await shows(/^Message not sent/u, 1);
+                  await again.click();
+                  await shows(/^Sent message/u);
+                }
+                if (killed) {
+                  await restart();
+                  await open();
+                  await shows(/^Queued message/u);
+                }
+                await expect
+                  .poll(
+                    () =>
+                      callGateway(instance, "sessions.delete", {
+                        key: receiver,
+                        deleteTranscript: true,
+                      }).then(
+                        () => "deleted",
+                        (error: unknown) => String(error),
+                      ),
+                    { timeout: 60_000, interval: 1_000 },
+                  )
+                  .toBe("deleted");
+                hold.resolve();
+                await shows(/^Chat deleted/u);
+                await page.screenshot({ path: path.join(suite.artifactDir, `deleted-${id}.png`) });
+                await open();
+                await shows(/^Chat deleted/u);
+                await create(receiver);
+                await restart();
+                await open();
+                await shows(/^Chat deleted/u);
+                const { messages } = JSON.parse(
+                  await callGateway(instance, "chat.history", { sessionKey: receiver, limit: 50 }),
+                ) as { messages: unknown[] };
+                expect(messages, name).toEqual([]);
+              } finally {
+                hold.resolve();
+              }
+            },
+          ),
+      }),
+    );
   });
 });
