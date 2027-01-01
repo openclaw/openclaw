@@ -44,12 +44,12 @@ export type BundledSandboxSkillsManifest = {
 export type BundledSandboxSkillSource = {
   packageRoot: string;
   relativePath: string;
+  predecessors?: string[];
   retained?: SyncedSkillGeneration;
   retentionUnavailable?: true;
 } & (
   | {
       kind: "ready";
-      predecessors?: string[];
       revision: string;
       files: Awaited<ReturnType<typeof readSkillBundleTree>>;
     }
@@ -309,13 +309,14 @@ export async function prepareBundledSandboxSkillSources(
       continue;
     }
     const { entry, source, relativePath } = candidate;
-    const recorded = manifest?.skills[relativePath];
+    const record = manifest?.skills[relativePath];
+    const recorded = record?.name === entry.skill.name ? record : undefined;
     let missing = candidate.missingDocument;
     if (!missing) {
       try {
         const files = await readSkillBundleTree(source, shouldSyncSkillPath, packagedTreeOptions);
         const revision = prepareSkillBundle(files).revision;
-        if (recorded?.name === entry.skill.name && revision === recorded.revision) {
+        if (revision === recorded?.revision) {
           prepared.set(entry, {
             kind: "ready",
             packageRoot,
@@ -333,7 +334,7 @@ export async function prepareBundledSandboxSkillSources(
     }
     let exact = coldGenerations.get(entry);
     if (missing && exact === undefined) {
-      if (recorded?.name !== entry.skill.name) {
+      if (!recorded) {
         continue;
       }
       const identity = JSON.stringify([resolveSkillKey(entry), entry.skill.name]);
@@ -349,6 +350,7 @@ export async function prepareBundledSandboxSkillSources(
       kind: "pending",
       packageRoot,
       relativePath,
+      predecessors: missing ? undefined : recorded?.predecessors,
       ...(exact === null ? { retentionUnavailable: true } : { retained: exact }),
       reason:
         "Packaged skill runtime identity is unavailable. Repair this OpenClaw installation before upgrading its sandbox skills.",

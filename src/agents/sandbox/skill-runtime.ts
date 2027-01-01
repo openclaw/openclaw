@@ -204,6 +204,42 @@ exit 3`,
   return !("engine" in owner) || (await inspectRuntimeImage(owner, signal)) === image;
 }
 
+async function probePackagedNode(
+  owner: ContainerSkillRuntimeOwner,
+  signal: AbortSignal,
+  runtime: Extract<SandboxSkillRuntimeAdmission, { kind: "bundled" }>,
+  verifyDigest: boolean,
+): Promise<SandboxSkillRuntimeAdmission> {
+  const digest = verifyDigest
+    ? ',sha256:require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync(process.execPath)).digest("hex")'
+    : "";
+  const probe = await owner.runRuntimeProbe({
+    script: `exec ${SANDBOX_JS_EXEC} "$1" --no-addons -e 'process.stdout.write(JSON.stringify({platform:process.platform,arch:process.arch,version:process.versions.node${digest}}))'`,
+    args: [runtime.executable],
+    allowFailure: true,
+    signal,
+  });
+  owner.assertCurrent();
+  signal.throwIfAborted();
+  if (probe.code !== 0) {
+    return {
+      kind: "pending",
+      reason: `Packaged Node could not run. Preserve sandbox data, add ${INSTALLED_RUNTIME} to your image, then use openclaw sandbox recreate.`,
+    };
+  }
+  const actual = parseReply(probe.stdout);
+  if (
+    !isRecord(actual) ||
+    actual.platform !== "linux" ||
+    actual.arch !== runtime.arch ||
+    actual.version !== runtime.version ||
+    (verifyDigest && actual.sha256 !== LINUX_NODE_RUNTIME_TARGETS[runtime.arch].executableSha256)
+  ) {
+    throw new Error("Sandbox helper runtime did not match the packaged executable identity.");
+  }
+  return runtime;
+}
+
 export async function admitSandboxSkillRuntime(params: {
   backend?: SandboxBackendHandle;
   guestSkillsDir: string;
@@ -270,7 +306,7 @@ export async function admitSandboxSkillRuntime(params: {
       verified?.stamp === cached.stamp &&
       path.posix.join(params.guestSkillsDir, verified.executable) === cached.runtime.executable
     ) {
-      return cached.runtime;
+      return await probePackagedNode(owner, signal, cached.runtime, false);
     }
     admittedRuntimes.delete(admissionKey);
     if (!verified && params.requiredRuntime) {
@@ -345,29 +381,23 @@ export async function admitSandboxSkillRuntime(params: {
   if (params.requiredRuntime && params.requiredRuntime.executable !== executable) {
     throw new Error("Retained sandbox runtime did not match its verified path.");
   }
-  const probe = await owner.runRuntimeProbe({
-    script:
-      `exec ${SANDBOX_JS_EXEC} ` +
-      '"$1" --no-addons -e \'const fs=require("node:fs"),crypto=require("node:crypto");process.stdout.write(JSON.stringify({platform:process.platform,arch:process.arch,version:process.versions.node,sha256:crypto.createHash("sha256").update(fs.readFileSync(process.execPath)).digest("hex")}))\'',
-    args: [executable],
-    allowFailure: true,
+  const admittedRuntime = await probePackagedNode(
+    owner,
     signal,
-  });
-  owner.assertCurrent();
-  signal.throwIfAborted();
-  if (probe.code !== 0) {
-    return {
-      kind: "pending",
-      reason: `Packaged Node could not run. Preserve sandbox data, add ${INSTALLED_RUNTIME} to your image, then use openclaw sandbox recreate.`,
-    };
+    {
+      kind: "bundled",
+      image,
+      container: owner.containerId,
+      arch,
+      version: NODE_RUNTIME_VERSION,
+      executable,
+    },
+    true,
+  );
+  if (admittedRuntime.kind !== "bundled") {
+    return admittedRuntime;
   }
-  const actual = parseReply(probe.stdout);
   if (
-    !isRecord(actual) ||
-    actual.platform !== "linux" ||
-    actual.arch !== arch ||
-    actual.version !== NODE_RUNTIME_VERSION ||
-    actual.sha256 !== LINUX_NODE_RUNTIME_TARGETS[arch].executableSha256 ||
     (await inspectRuntimeImage(owner, signal)) !== image ||
     (await compareSandboxMountPlan({
       engine: owner.engine,
@@ -376,17 +406,9 @@ export async function admitSandboxSkillRuntime(params: {
       signal,
     })) !== "match"
   ) {
-    throw new Error("Sandbox helper runtime did not match the packaged executable identity.");
+    throw new Error("Sandbox image or skills mount changed during runtime admission.");
   }
   owner.assertCurrent();
-  const admittedRuntime: Extract<SandboxSkillRuntimeAdmission, { kind: "bundled" }> = {
-    kind: "bundled",
-    image,
-    container: owner.containerId,
-    arch,
-    version: NODE_RUNTIME_VERSION,
-    executable,
-  };
   admittedRuntimes.set(admissionKey, { runtime: admittedRuntime, stamp: verified.stamp });
   pruneMapToMaxSize(admittedRuntimes, 64);
   return admittedRuntime;

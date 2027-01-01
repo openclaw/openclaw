@@ -27,49 +27,56 @@ export type SyncedSkillGeneration = {
   runtime: SandboxSkillRuntimeInvocation;
 };
 
+type SyncedSkillSelection = Pick<SyncedSkillGeneration, "contextKey" | "identity" | "skillName"> & {
+  destination: string | null;
+};
+
 export type SyncedSkillRuntime = {
   generations: SyncedSkillGeneration[];
-  legacyRetirements?: (Pick<
-    SyncedSkillGeneration,
-    "contextKey" | "identity" | "destination" | "skillName"
-  > & { replacement: string })[];
+  selections?: SyncedSkillSelection[];
+  legacyRetirements?: (SyncedSkillSelection & { destination: string; replacement: string })[];
 };
+
+function validDestination(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(value);
+}
+
+function validSelection(row: unknown): row is SyncedSkillSelection & Record<string, unknown> {
+  return (
+    isRecord(row) &&
+    typeof row.contextKey === "string" &&
+    /^[a-f0-9]{64}$/u.test(row.contextKey) &&
+    typeof row.identity === "string" &&
+    typeof row.skillName === "string" &&
+    row.skillName.length > 0 &&
+    (row.destination === null || validDestination(row.destination))
+  );
+}
 
 export function parseSyncedSkillRuntime(value: unknown): SyncedSkillRuntime | undefined {
   if (
     !isRecord(value) ||
     !Array.isArray(value.generations) ||
+    (value.selections !== undefined &&
+      (!Array.isArray(value.selections) || !value.selections.every(validSelection))) ||
     (value.legacyRetirements !== undefined &&
       (!Array.isArray(value.legacyRetirements) ||
         value.legacyRetirements.some(
           (retirement) =>
-            !isRecord(retirement) ||
-            typeof retirement.contextKey !== "string" ||
-            !/^[a-f0-9]{64}$/u.test(retirement.contextKey) ||
-            typeof retirement.identity !== "string" ||
-            typeof retirement.destination !== "string" ||
-            !/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(retirement.destination) ||
-            typeof retirement.replacement !== "string" ||
-            !/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(retirement.replacement) ||
-            typeof retirement.skillName !== "string" ||
-            !retirement.skillName,
+            !validSelection(retirement) ||
+            retirement.destination === null ||
+            !validDestination(retirement.replacement),
         ))) ||
     value.generations.some(
       (generation) =>
-        !isRecord(generation) ||
-        typeof generation.contextKey !== "string" ||
-        !/^[a-f0-9]{64}$/u.test(generation.contextKey) ||
-        typeof generation.identity !== "string" ||
-        typeof generation.destination !== "string" ||
-        !/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(generation.destination) ||
+        !validSelection(generation) ||
+        generation.destination === null ||
         typeof generation.origin !== "string" ||
         !/^(skills|custodian-skills)\/[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(generation.origin) ||
         typeof generation.revision !== "string" ||
         !/^[a-f0-9]{64}$/u.test(generation.revision) ||
         typeof generation.sourceRevision !== "string" ||
         !/^[a-f0-9]{64}$/u.test(generation.sourceRevision) ||
-        typeof generation.skillName !== "string" ||
-        !generation.skillName ||
         !isRecord(generation.runtime) ||
         (generation.runtime.kind !== "installed" && generation.runtime.kind !== "bundled") ||
         (generation.runtime.family !== "node" && generation.runtime.family !== "bun") ||
@@ -84,7 +91,7 @@ export function parseSyncedSkillRuntime(value: unknown): SyncedSkillRuntime | un
   return value as SyncedSkillRuntime;
 }
 
-function generationSlot(row: Pick<SyncedSkillGeneration, "contextKey" | "identity">) {
+export function generationSlot(row: Pick<SyncedSkillGeneration, "contextKey" | "identity">) {
   return JSON.stringify([row.contextKey, row.identity]);
 }
 
@@ -115,10 +122,14 @@ export async function planSkillRetirement(
   verifyNode: (arch: LinuxNodeRuntimeArch) => Promise<boolean>,
 ) {
   const live = new Map(qualified.map((row) => [generationSlot(row), row]));
+  const selected = new Map(
+    runtime.selections?.map((row) => [generationSlot(row), row.destination]),
+  );
   const verified = skillRetirementCandidates(runtime);
   const interpreters = new Map<LinuxNodeRuntimeArch, boolean>();
   for (const [key, replacement] of verified) {
     if (
+      (selected.has(key) && selected.get(key) !== replacement.destination) ||
       !isDeepStrictEqual(live.get(key), replacement) ||
       !(await isIntactGeneration(directory, replacement))
     ) {

@@ -559,9 +559,15 @@ const sessionFor = (
   });
 
 it.runIf(process.platform === "linux" || process.platform === "darwin")(
-  "probes installed SSH helpers without seeding, refreshing, or staging files",
+  "checks SSH helpers from the seeded workspace on first use without uploading skills",
   async () => {
     const root = await fs.realpath(tempDirs.make("remote-skill-probe-"));
+    const workspace = path.join(root, "source");
+    const skillsWorkspaceDir = path.join(root, "materialized");
+    await writeFile(path.join(workspace, "seed.txt"), "seeded");
+    await writeFile(path.join(skillsWorkspaceDir, "skills", "demo", "SKILL.md"), "later");
+    const bootstrap = sessionFor(root);
+    const seed = vi.spyOn(bootstrap, "uploadDirectory");
     const node = path.join(root, "node");
     const session = sessionFor(root, undefined, {
       PATH: root,
@@ -570,15 +576,15 @@ it.runIf(process.platform === "linux" || process.platform === "darwin")(
     const dispose = vi.spyOn(session, "dispose");
     const upload = vi.spyOn(session, "uploadDirectory");
     const runCommand = vi.spyOn(session, "runCommand");
-    const cfg = sandboxConfig(root);
+    const cfg = sandboxConfig(path.join(root, "remote"));
     cfg.docker.env = { PATH: root, CHECK_ENV: "ssh-exec" };
-    const backend = await createBackend(root, async () => session, { cfg });
+    const createSession = vi
+      .fn<() => Promise<RemoteShellSandboxSession>>()
+      .mockResolvedValueOnce(bootstrap)
+      .mockResolvedValue(session);
+    const backend = await createBackend(workspace, createSession, { cfg, skillsWorkspaceDir });
     const stage = vi.fn();
     const params = { backend, rootIdentity: root, guestSkillsDir: "/workspace/skills", stage };
-    expect(await admitSandboxSkillRuntime(params)).toMatchObject({
-      kind: "pending",
-      reason: expect.stringContaining("non-interactive SSH"),
-    });
     const runtime = path.join(root, "actual-node");
     await fs.symlink(resolveTestNodeExecPath(), runtime);
     await fs.writeFile(
@@ -586,20 +592,26 @@ it.runIf(process.platform === "linux" || process.platform === "darwin")(
       [
         "#!/bin/sh",
         '[ "$CHECK_ENV" = ssh-exec ] && [ -n "$HOME" ] || exit 9',
-        'if [ -d "$HOME" ] && [ "$HOME" != "$PWD" ]; then exit 8; fi',
+        '[ "$PWD" = "$HOME" ] && [ -f seed.txt ] || exit 8',
         'exec "${0%/*}/actual-node" "$@"',
       ].join("\n"),
       { mode: 0o755 },
     );
     const requiredRuntime = { kind: "installed", family: "node", executable: node } as const;
     expect(await admitSandboxSkillRuntime(params)).toMatchObject(requiredRuntime);
-    expect((await fs.readdir(root)).toSorted()).toEqual(["actual-node", "node"]);
-    await fs.mkdir(backend.workdir, { recursive: true });
+    expect(seed).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ localDir: workspace, signal: expect.any(AbortSignal) }),
+    );
+    await expectText(path.join(backend.workdir, "seed.txt"), "seeded");
     expect(await admitSandboxSkillRuntime({ ...params, requiredRuntime })).toMatchObject(
       requiredRuntime,
     );
     await fs.unlink(node);
     await fs.unlink(runtime);
+    expect(await admitSandboxSkillRuntime(params)).toMatchObject({
+      kind: "pending",
+      reason: expect.stringContaining("non-interactive SSH"),
+    });
     expect(await admitSandboxSkillRuntime({ ...params, requiredRuntime })).toMatchObject({
       kind: "pending",
     });
@@ -613,7 +625,8 @@ it.runIf(process.platform === "linux" || process.platform === "darwin")(
     expect(dispose).toHaveBeenCalledTimes(4);
     expect(upload).not.toHaveBeenCalled();
     expect(stage).not.toHaveBeenCalled();
-    expect(await fs.readdir(backend.workdir)).toEqual([]);
+    expect(seed).toHaveBeenCalledOnce();
+    expect(await fs.readdir(backend.workdir)).toEqual(["seed.txt"]);
   },
 );
 

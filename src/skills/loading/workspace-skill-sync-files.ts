@@ -233,7 +233,11 @@ export async function runSkillsSyncFilesystem(
       );
       const next = {
         ...manifest,
-        runtime: { generations, ...(legacyRetirements?.length ? { legacyRetirements } : {}) },
+        runtime: {
+          generations,
+          ...(runtime.selections?.length ? { selections: runtime.selections } : {}),
+          ...(legacyRetirements?.length ? { legacyRetirements } : {}),
+        },
       };
       const obsolete = new Set([
         ...runtime.generations.map((row) => row.destination),
