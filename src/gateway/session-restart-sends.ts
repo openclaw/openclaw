@@ -6,6 +6,8 @@ import { appendTranscriptMessage } from "../config/sessions/session-accessor.sql
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import { readSessionSubmittedInput } from "../config/sessions/session-pending-input-source.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isStateDatabaseAdmissionClosedError } from "../infra/sqlite-error-diagnostics.js";
+import { OpenClawStateOwnershipError } from "../infra/sqlite-lifecycle-errors.js";
 import { buildAgentMainSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
 import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
 import { buildRunUserTurnIdempotencyKey } from "../sessions/user-turn-transcript.js";
@@ -61,48 +63,61 @@ export async function settleInterruptedSends(params: {
       if (send.name !== "sessions_send" || !key || !parseAgentSessionKey(key) || !sendRunId) {
         continue;
       }
-      const target = await resolveGatewaySessionStoreTargetInWorker({ cfg, env, key });
-      const sessionKey = target.canonicalKey;
-      const entry = target.store[sessionKey];
-      const sessionId = entry?.sessionId;
-      if (
-        !sessionId ||
-        args?.mode === "notify" ||
-        isCronRunSessionKey(sessionKey) ||
-        sessionKey === params.completionOwnerSessionKey
-      ) {
-        continue;
-      }
-      const receiver = {
-        agentId: target.agentId,
-        sessionKey,
-        sessionId,
-        storePath: target.storePath,
-      };
-      const received = await readSessionSubmittedInput(
-        receiver,
-        buildRunUserTurnIdempotencyKey(sendRunId),
-        { includeSource: true },
-      );
-      if (!received) {
-        const { messages: recent, totalMessages } = await readRecentSessionMessagesWithStatsAsync(
-          receiver,
-          { maxMessages: 50 },
-        );
-        const knownSince =
-          recent.length >= totalMessages
-            ? entry?.sessionStartedAt
-            : asOptionalRecord(recent[0])?.timestamp;
-        const { items, total } = await listSessionPendingInputs(receiver);
-        const stored = JSON.stringify([recent, items]);
+      let sessionKey: string;
+      let received: { state?: string } | undefined;
+      try {
+        const target = await resolveGatewaySessionStoreTargetInWorker({ cfg, env, key });
+        sessionKey = target.canonicalKey;
+        const entry = target.store[sessionKey];
+        const sessionId = entry?.sessionId;
         if (
-          !(Number(knownSince) <= Number(message.timestamp)) ||
-          total > items.length ||
-          stored.includes(sendRunId.split(".")[0]!) ||
-          stored.includes(JSON.stringify(args?.message ?? "").slice(1, -1))
+          !sessionId ||
+          args?.mode === "notify" ||
+          isCronRunSessionKey(sessionKey) ||
+          sessionKey === params.completionOwnerSessionKey
         ) {
           continue;
         }
+        const receiver = {
+          agentId: target.agentId,
+          sessionKey,
+          sessionId,
+          storePath: target.storePath,
+        };
+        received = await readSessionSubmittedInput(
+          receiver,
+          buildRunUserTurnIdempotencyKey(sendRunId),
+          { includeSource: true },
+        );
+        if (!received) {
+          const { messages: recent, totalMessages } = await readRecentSessionMessagesWithStatsAsync(
+            receiver,
+            { maxMessages: 50 },
+          );
+          const knownSince =
+            recent.length >= totalMessages
+              ? entry?.sessionStartedAt
+              : asOptionalRecord(recent[0])?.timestamp;
+          const { items, total } = await listSessionPendingInputs(receiver);
+          const stored = JSON.stringify([recent, items]);
+          if (
+            !(Number(knownSince) <= Number(message.timestamp)) ||
+            total > items.length ||
+            stored.includes(sendRunId.split(".")[0]!) ||
+            stored.includes(JSON.stringify(args?.message ?? "").slice(1, -1))
+          ) {
+            continue;
+          }
+        }
+      } catch (error) {
+        params.assertCurrent();
+        if (
+          isStateDatabaseAdmissionClosedError(error) ||
+          error instanceof OpenClawStateOwnershipError
+        ) {
+          throw error;
+        }
+        continue;
       }
       const sent = Boolean(received && received.state !== "cancelled");
       const details = {

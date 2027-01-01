@@ -56,7 +56,7 @@ export function watchSentMessage(
         inputRunIds: [runId, resendRunId(runId)],
       })
       .catch(() => undefined);
-    if (!reply?.inputReceipts) {
+    if (!reply?.inputReceipts || (!reply.sessionId && reply.sessionCreatedAt !== null)) {
       return undefined;
     }
     const find = (id: string) => reply.inputReceipts?.find((entry) => entry.runId === id);
