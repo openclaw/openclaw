@@ -273,6 +273,7 @@ function createLoadedThreadBindingManager(
       previous: existingLocal,
       next: null,
       persist: unbindParams.persist ?? persist,
+      requireDurable: unbindParams.requireDurable,
       assertCurrent: () => {
         assertManagerCurrent();
         unbindParams.assertCurrent?.();
@@ -511,6 +512,7 @@ function createLoadedThreadBindingManager(
             previous: existingValue,
             next: record,
             persist,
+            requireDurable: bindParams.requireDurable,
             assertCurrent: () => {
               assertManagerCurrent();
               if (!nativeBindingCreated) {
@@ -562,6 +564,7 @@ function createLoadedThreadBindingManager(
           }
           const entry = await unbindThread({
             assertCurrent: unbindParams.assertCurrent,
+            requireDurable: unbindParams.requireDurable,
             threadId: binding.threadId,
             reason: unbindParams.reason,
             sendFarewell: unbindParams.sendFarewell,

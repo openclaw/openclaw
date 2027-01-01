@@ -132,6 +132,7 @@ export function createThreadBindingSessionAdapter(params: {
         introText: normalizeOptionalString(metadata.introText),
         metadata,
         lifetime,
+        requireDurable: input.requireDurable,
         ...(assertCurrent ? { assertCurrent } : {}),
       });
       return bound ? serializeBinding(bound) : null;
@@ -162,10 +163,10 @@ export function createThreadBindingSessionAdapter(params: {
       params.manager.touchThreadSync({ threadId, at, persist: true }),
     touchConversationAsync: (threadId, at) =>
       params.manager.touchThread({ threadId, at, persist: true }),
-    unbindConversation: (threadId, reason, assertCurrent) =>
-      params.manager.unbindThread({ threadId, reason, assertCurrent }),
-    unbindBySessionKey: (targetSessionKey, reason, assertCurrent) =>
-      params.manager.unbindBySessionKey({ targetSessionKey, reason, assertCurrent }),
+    unbindConversation: (threadId, reason, options) =>
+      params.manager.unbindThread({ threadId, reason, ...options }),
+    unbindBySessionKey: (targetSessionKey, reason, options) =>
+      params.manager.unbindBySessionKey({ targetSessionKey, reason, ...options }),
   });
 }
 

@@ -301,7 +301,7 @@ async function initializeThreadBindingManager(
     accountId,
     capabilities: {
       placements: ["current", "child"],
-      durable: true,
+      ...(persist ? { durable: true as const } : {}),
     },
     bind: (input) => {
       const prepared = {
@@ -469,7 +469,7 @@ async function initializeThreadBindingManager(
       manager.updateConversationSync(conversationId, (current) => ({ ...current, lastActivityAt }));
     },
     touchConversationAsync: manager.touchConversation,
-    unbindConversation: (conversationId, reason, assertCurrent) =>
+    unbindConversation: (conversationId, reason, { assertCurrent }) =>
       manager.unbindConversation({
         conversationId,
         reason,
@@ -477,7 +477,7 @@ async function initializeThreadBindingManager(
         throwOnPersistError: true,
         assertCurrent,
       }),
-    unbindBySessionKey: (targetSessionKey, reason, assertCurrent) =>
+    unbindBySessionKey: (targetSessionKey, reason, { assertCurrent }) =>
       manager.unbindBySessionKey({
         targetSessionKey,
         reason,

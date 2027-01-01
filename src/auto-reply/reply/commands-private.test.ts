@@ -152,7 +152,7 @@ beforeEach(() => {
       onRouteStep?.("bind");
       input.assertCurrent?.();
       bindAttempted = true;
-      if (bindFailure) {
+      if (bindFailure && input.requireDurable) {
         throw typeof bindFailure === "string" ? new Error(bindFailure) : bindFailure;
       }
       const existing = records.findIndex(
@@ -181,7 +181,7 @@ beforeEach(() => {
     unbind: async (input) => {
       onRouteStep?.("unbind");
       input.assertCurrent?.();
-      if (unbindFailure) {
+      if (unbindFailure && input.requireDurable) {
         throw typeof unbindFailure === "string" ? new Error(unbindFailure) : unbindFailure;
       }
       if (unbindRemovesNothing) {

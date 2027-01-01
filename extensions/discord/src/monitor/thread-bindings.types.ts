@@ -39,6 +39,7 @@ export type ThreadBindingManager = {
   ) => ThreadBindingRecord | null;
   bindTarget: (params: {
     assertCurrent?: () => void;
+    requireDurable?: boolean;
     threadId?: string | number;
     channelId?: string;
     createThread?: boolean;
@@ -56,6 +57,7 @@ export type ThreadBindingManager = {
   }) => Promise<ThreadBindingRecord | null>;
   unbindThread: (params: {
     assertCurrent?: () => void;
+    requireDurable?: boolean;
     threadId: string;
     expected?: ThreadBindingRecord;
     persist?: boolean;
@@ -65,6 +67,7 @@ export type ThreadBindingManager = {
   }) => Promise<ThreadBindingRecord | null>;
   unbindBySessionKey: (params: {
     assertCurrent?: () => void;
+    requireDurable?: boolean;
     targetSessionKey: string;
     targetKind?: ThreadBindingTargetKind;
     reason?: string;

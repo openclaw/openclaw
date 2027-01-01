@@ -44,6 +44,7 @@ export type SessionBindingBindInput = {
   metadata?: Record<string, unknown>;
   ttlMs?: number;
   lifetime?: SessionBindingLifetime;
+  requireDurable?: boolean;
   assertCurrent?: () => void;
 };
 
@@ -52,6 +53,7 @@ export type SessionBindingUnbindInput = {
   targetSessionKey?: string;
   scope?: SessionBindingScope;
   reason: string;
+  requireDurable?: boolean;
   assertCurrent?: () => void;
 };
 

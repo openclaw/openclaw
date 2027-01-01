@@ -176,6 +176,7 @@ async function startPrivateSession(
           : { [RETURN_SESSION_KEY]: params.sessionKey }),
       },
       lifetime: { idleTimeoutMs: 0, maxAgeMs: 0 },
+      requireDurable: true,
       assertCurrent,
     });
   } catch (error) {
@@ -255,6 +256,7 @@ export async function closePrivateSession(
       bindingId: bound.bindingId,
       scope: bound.conversation,
       reason: "private-off",
+      requireDurable: true,
       assertCurrent,
     });
     if (!removed.some((record) => record.bindingId === bound.bindingId)) {
@@ -454,6 +456,7 @@ async function restoreBinding(
     ...input,
     placement: "current",
     conversation,
+    requireDurable: true,
     assertCurrent,
   });
 }

@@ -98,6 +98,7 @@ When you build a binding record:
 - Declare `capabilities.durable` only when bindings survive a Gateway restart and never expire with
   both limits at `0`. `/private` relies on it.
 - In `bind` and `unbind`, call `input.assertCurrent` right before saving. If it throws, save nothing.
+- When `requireDurable` is true, reject a `bind` or `unbind` you can't save. Don't keep it in memory.
 - Keep `metadata.agentId` for agent-owned targets with an unscoped session key such as `global`.
 
 ## Native conversation forks

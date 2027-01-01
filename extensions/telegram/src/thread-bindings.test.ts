@@ -318,6 +318,16 @@ describe("telegram thread bindings", () => {
     },
   );
 
+  it.each([
+    { persist: true, durable: true },
+    { persist: false, durable: undefined },
+  ])("declares durable bindings only when it saves them (persist=$persist)", async (testCase) => {
+    const manager = await createManager({ accountId: "durable", persist: testCase.persist });
+    expect(
+      getSessionBindingService().getCapabilities(conversationFor(manager.accountId)).durable,
+    ).toBe(testCase.durable);
+  });
+
   it("reports an unconfirmed removal as unconfirmed when the caller also loses access", async () => {
     const manager = await createManager({ accountId: "unconfirmed" });
     const bound = await bind(manager.accountId, "agent:main:subagent:unconfirmed");
