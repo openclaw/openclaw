@@ -15,6 +15,7 @@ import { appendSessionTranscriptReport } from "../config/sessions/session-access
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
 import { readSessionQueuedInputPage } from "../config/sessions/session-pending-input-history.js";
 import { retireLegacyOwedOutput } from "../config/sessions/session-pending-input-legacy-output.js";
+import { readSessionPendingInputReceiptsInWorker } from "../config/sessions/session-pending-input-receipts.js";
 import { preparePendingInputStore } from "../config/sessions/session-pending-input-store.js";
 import {
   isOwedExecOutputForRetirement,
@@ -63,6 +64,7 @@ import { queuedChatInputAdmission } from "./queued-chat-input-admission.js";
 import { dispatchGatewayRequestInProcess } from "./server-in-process-dispatch.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
+import { withSessionSendDelivery } from "./session-send-delivery.js";
 import { prepareSessionSystemTurnAuthority } from "./session-sharing-authorization-async.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-worker.js";
 
@@ -197,8 +199,12 @@ export async function deliverUnreadSend(
     page = await readSessionQueuedInputPage(target, { before: page.nextBefore });
   }
   const row = find();
+  const consumed = async () =>
+    (await readSessionPendingInputReceiptsInWorker(target, { runIds: [runId] })).some(
+      (input) => input.runId === runId && input.state === "consumed",
+    );
   if (!row) {
-    return true;
+    return consumed();
   }
   const assertCurrent = () => {};
   try {
@@ -212,8 +218,13 @@ export async function deliverUnreadSend(
         assertCurrent,
         ownsInput: (other) => other.run_id !== runId,
       });
-      if (deferred) throw deferred.error;
-    } else await recoverSessionSend(context, target, row, message, undefined, assertCurrent);
+      if (deferred) {
+        throw deferred.error;
+      }
+      return consumed();
+    }
+    await recoverSessionSend(context, target, row, message, undefined, assertCurrent);
+
     return true;
   } catch (error) {
     context.logGateway.warn(`Unread message ${runId} was not delivered: ${String(error)}`);
@@ -684,23 +695,25 @@ export async function continueSessionQueuedInputs(
       // These are ordinary user turns. Keep the original queue position and
       // run ID instead of sending a new background event after the restart.
       const relay = "ownerRelay" in source ? source.ownerRelay : undefined;
-      if (relay) {
-        if (
-          message.provenance?.kind !== "external_user" ||
+      const sending =
+        relay &&
+        (await readSendingSession(
+          context,
+          {
+            sourceSessionKey: relay.sessionKey,
+            sourceAgentId: relay.agentId,
+            acceptedAt: row.accepted_at,
+          },
+          assertCurrent,
+        ));
+      if (
+        relay &&
+        (message.provenance?.kind !== "external_user" ||
           message.provenance.sourceTool !== "sessions_send" ||
           !context.isSessionOrchestrator?.(relay.agentId) ||
-          !(await readSendingSession(
-            context,
-            {
-              sourceSessionKey: relay.sessionKey,
-              sourceAgentId: relay.agentId,
-              acceptedAt: row.accepted_at,
-            },
-            assertCurrent,
-          ))
-        ) {
-          throw new Error("The original sending chat is no longer authorized.");
-        }
+          !sending)
+      ) {
+        throw new Error("The original sending chat is no longer authorized.");
       }
       const agentRequest = "agentRequest" in source ? source.agentRequest : undefined;
       admitted = await restoreGatewayQueuedOperatorRecovery({
@@ -798,47 +811,77 @@ export async function continueSessionQueuedInputs(
               isCurrent: () => true,
             },
           },
-          () =>
-            dispatchGatewayRequestInProcess(
-              agentReplay ? "agent" : "chat.send",
-              agentReplay ?? {
-                agentId: target.agentId,
-                sessionKey: target.sessionKey,
-                sessionId: target.sessionId,
-                idempotencyKey: row.run_id,
-                deliver: message["__openclaw"]?.chatSendDelivery?.deliver,
-                originatingChannel: message["__openclaw"]?.chatSendDelivery?.originatingChannel,
-                originatingTo: message["__openclaw"]?.chatSendDelivery?.originatingTo,
-                originatingAccountId: message["__openclaw"]?.chatSendDelivery?.originatingAccountId,
-                originatingThreadId: message["__openclaw"]?.chatSendDelivery?.originatingThreadId,
-                thinking: message["__openclaw"]?.chatSendRuntime?.thinking,
-                fastMode: message["__openclaw"]?.chatSendRuntime?.fastMode,
-                fastAutoOnSeconds: message["__openclaw"]?.chatSendRuntime?.fastAutoOnSeconds,
-                timeoutMs: message["__openclaw"]?.chatSendRuntime?.timeoutMs,
-                replyToId: normalizeOptionalString(message["__openclaw"]?.replyToId),
-                message:
-                  extractTextFromChatContent(message.content, { joinWith: "\n" }) ||
-                  MEDIA_ONLY_USER_TEXT,
-                ...(message["__openclaw"]?.suppressCommandInterpretation === true
-                  ? { suppressCommandInterpretation: true }
-                  : {}),
-                ...(message["__openclaw"]?.widgetPrompt === true ? { widgetPrompt: true } : {}),
-                ...(relay && {
-                  systemInputProvenance: message.provenance,
-                  suppressCommandInterpretation: true,
-                }),
-                queueMode: "followup",
-              },
-              {
-                context,
-                client,
-                signal: options.signal,
-                expectFinal: Boolean(relay),
-                onExecution: (pending) => {
-                  execution = pending;
+          () => {
+            const dispatch = () =>
+              dispatchGatewayRequestInProcess(
+                agentReplay ? "agent" : "chat.send",
+                agentReplay ?? {
+                  agentId: target.agentId,
+                  sessionKey: target.sessionKey,
+                  sessionId: target.sessionId,
+                  idempotencyKey: row.run_id,
+                  deliver: message["__openclaw"]?.chatSendDelivery?.deliver,
+                  originatingChannel: message["__openclaw"]?.chatSendDelivery?.originatingChannel,
+                  originatingTo: message["__openclaw"]?.chatSendDelivery?.originatingTo,
+                  originatingAccountId:
+                    message["__openclaw"]?.chatSendDelivery?.originatingAccountId,
+                  originatingThreadId: message["__openclaw"]?.chatSendDelivery?.originatingThreadId,
+                  thinking: message["__openclaw"]?.chatSendRuntime?.thinking,
+                  fastMode: message["__openclaw"]?.chatSendRuntime?.fastMode,
+                  fastAutoOnSeconds: message["__openclaw"]?.chatSendRuntime?.fastAutoOnSeconds,
+                  timeoutMs: message["__openclaw"]?.chatSendRuntime?.timeoutMs,
+                  replyToId: normalizeOptionalString(message["__openclaw"]?.replyToId),
+                  message:
+                    extractTextFromChatContent(message.content, { joinWith: "\n" }) ||
+                    MEDIA_ONLY_USER_TEXT,
+                  ...(message["__openclaw"]?.suppressCommandInterpretation === true
+                    ? { suppressCommandInterpretation: true }
+                    : {}),
+                  ...(message["__openclaw"]?.widgetPrompt === true ? { widgetPrompt: true } : {}),
+                  ...(relay && {
+                    systemInputProvenance: message.provenance,
+                    suppressCommandInterpretation: true,
+                  }),
+                  queueMode: "followup",
                 },
-              },
-            ),
+                {
+                  context,
+                  client,
+                  signal: options.signal,
+                  expectFinal: Boolean(relay),
+                  onExecution: (pending) => {
+                    execution = pending;
+                  },
+                },
+              );
+            return relay && sending
+              ? withSessionSendDelivery(
+                  {
+                    delivery: {
+                      version: 1,
+                      runId: row.run_id,
+                      sandboxed: false,
+                      message:
+                        extractTextFromChatContent(message.content, {
+                          normalizeText: (text) => text,
+                        }) || MEDIA_ONLY_USER_TEXT,
+                      source: {
+                        agentId: sending.sender.agentId,
+                        sessionKey: sending.sender.canonicalKey,
+                        sessionId: sending.entry.sessionId,
+                        lifecycleRevision: sending.entry.lifecycleRevision,
+                      },
+                      target: {
+                        agentId: target.agentId,
+                        sessionKey: target.sessionKey,
+                        sessionId: target.sessionId,
+                      },
+                    },
+                  },
+                  dispatch,
+                )
+              : dispatch();
+          },
         );
       } finally {
         const release = admitted.release;
