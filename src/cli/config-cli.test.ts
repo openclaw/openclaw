@@ -843,7 +843,7 @@ describe("config cli", () => {
       [
         "leading equals",
         "=SYNTHETIC_PROVIDER_ENV_SECRET",
-        "--provider-env entries must use KEY=***",
+        "--provider-env entries must use NAME=VALUE.",
       ],
       [
         "whitespace key",

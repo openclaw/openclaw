@@ -137,6 +137,7 @@ it.each<[string | string[], string, boolean?]>([
   ["scripts/lib/macos-mlx-settings-producer.mts", "Node Macos MacosNode"],
   ["test/scripts/macos-mlx-settings-producer.test.ts", "Node Macos MacosNode"],
   ["skills/skill-creator/scripts/test_quick_validate.py", "Node SkillsPython"],
+  [".pre-commit-config.yaml", "Node SkillsPython"],
   [".github/workflows/ci.yml", "Node Windows UiTests"],
   ["scripts/lib/ci-test-runtime.mts", "Node UiTests"],
   ["scripts/ci-xcodebuild.py", "Node IosBuild"],

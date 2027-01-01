@@ -10,6 +10,7 @@ import { openExternalUrlSafe } from "../lib/open-external-url.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import RecoveryDialog from "./browser-auth-recovery-dialog.tsx";
 import {
+  browserSignIn,
   notifyBrowserAuthRestored,
   bindBrowserHttpFailures,
   bindBrowserHttpAuthorization,
@@ -202,6 +203,8 @@ export function startBrowserAuthRecovery(
         if (refused) {
           signInRequired = true;
           probeResult = openedSignIn ? "sign-in" : undefined;
+          browserSignIn.refused = true;
+          dispatchEvent(new Event("openclaw:sign-in-refused"));
           showDialog();
         } else if (
           response.ok &&
@@ -209,6 +212,7 @@ export function startBrowserAuthRecovery(
         ) {
           const recovered = signInRequired;
           signInRequired = false;
+          browserSignIn.refused = false;
           dismissed = false;
           openedSignIn = false;
           dialog?.close();

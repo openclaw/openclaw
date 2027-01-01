@@ -47,14 +47,17 @@ it("keeps offline custody through credential input, writes, order changes, and r
     const ttyMock = createCliTtyMock([process.stdin]);
     ttyMock.set(true);
     vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
+    const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {
+      expect(captureGatewayStateOwner(databasePath)).toBeUndefined();
+    });
     const errors = vi.spyOn(defaultRuntime, "error").mockImplementation(() => undefined);
     vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
       throw new ExitError(code, errors.mock.calls.flat().join("\n"));
     });
-    const run = async (args: string[]) => {
+    const run = async (args: string[], modelsOptions: string[] = []) => {
       const program = new Command().enablePositionalOptions();
       registerModelsCli(program);
-      await program.parseAsync(["models", "auth", ...args], { from: "user" });
+      await program.parseAsync(["models", ...modelsOptions, "auth", ...args], { from: "user" });
       expect(captureGatewayStateOwner(databasePath)).toBeUndefined();
     };
     const readStore = () => loadAuthProfileStoreWithoutExternalProfiles(state.agentDir());
@@ -97,6 +100,22 @@ it("keeps offline custody through credential input, writes, order changes, and r
       expect(defaultRuntime.log).toHaveBeenCalledWith(
         "Auth profile order override: synthetic:backup, synthetic:manual",
       );
+
+      await run(["order", "set", "--provider", "synthetic", profileId, "--json"]);
+      expect(loadPersistedAuthProfileState(state.agentDir()).order?.synthetic).toEqual([profileId]);
+      await run(["order", "clear", "--provider", "synthetic"], ["--json"]);
+      expect(loadPersistedAuthProfileState(state.agentDir()).order?.synthetic).toBeUndefined();
+      expect(readStore().order?.synthetic).toEqual(inheritedOrder);
+      expect(json.mock.calls.map(([value]) => value)).toEqual([
+        { agentId: "main", provider: "synthetic", order: [profileId] },
+        { agentId: "main", provider: "synthetic", order: inheritedOrder },
+      ]);
+      json.mockRestore();
+      const readback = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+      await run(["order", "get", "--provider", "synthetic", "--json"]);
+      expect(readback.mock.calls.map(([value]) => value)).toEqual([
+        expect.objectContaining({ agentId: "main", provider: "synthetic", order: inheritedOrder }),
+      ]);
 
       await run(["logout", profileId, "--yes"]);
       expect(readStore().profiles[profileId]).toBeUndefined();

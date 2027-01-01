@@ -633,12 +633,16 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
 
         const diagnostics = renderGatewayPortHealthDiagnostics(health);
         const waitSeconds = unmanagedRestartWait?.timeoutSeconds ?? restartWaitSeconds;
-        const timeoutLine = `Timed out after ${waitSeconds}s waiting for gateway port ${unmanagedPort} to become healthy.`;
+        const timeoutLine = `Timed out after ${waitSeconds}s waiting for gateway port ${health.portUsage.port} to become healthy.`;
         reportHealthFailure([timeoutLine], diagnostics);
 
         fail(
           `Gateway restart timed out after ${waitSeconds}s waiting for health checks.`,
-          [formatCliCommand("openclaw gateway status --deep"), formatCliCommand("openclaw doctor")],
+          [
+            formatCliCommand(
+              `openclaw gateway status --deep --no-probe --port ${health.portUsage.port}`,
+            ),
+          ],
           activationAccepted ? "restart-health-failed" : undefined,
         );
         throw new Error("unreachable after gateway restart health failure");

@@ -322,7 +322,7 @@ describe("deliverLineAutoReply HTTP recovery", () => {
     const lineData = card();
     const pushMessagesLine = createRejectRichBatch();
     createDeps({
-      chunkMarkdownText: () => chunks,
+      chunkText: () => chunks,
       pushMessagesLine: pushMessagesLine as LineAutoReplyDeps["pushMessagesLine"],
     });
 
@@ -392,7 +392,7 @@ describe("deliverLineAutoReply HTTP recovery", () => {
       const lineData = card(["A"]);
       const uncertain = new Error("reply transport failed");
       const { replyMessageLine, pushMessagesLine } = createDeps({
-        chunkMarkdownText: () => chunks,
+        chunkText: () => chunks,
       });
       const firstIds = ["id5", "id6", "id7", "id8", "id9"];
       const lastIds = lastPartial ? ["id10"] : ["id10", "id11"];
@@ -503,7 +503,7 @@ describe("deliverLineAutoReply HTTP recovery", () => {
     const lineData = card(["A"]);
     const pushMessagesLine = createRejectRichBatch();
     createDeps({
-      chunkMarkdownText: () => chunks,
+      chunkText: () => chunks,
       pushMessagesLine: pushMessagesLine as LineAutoReplyDeps["pushMessagesLine"],
     });
 

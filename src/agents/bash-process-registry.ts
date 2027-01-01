@@ -104,6 +104,7 @@ export interface ProcessSession {
   parentAwaitsReply?: () => boolean;
   resumesYieldedRun?: boolean;
   yieldWaiterRunId?: string;
+  resumeOwnerRunId?: string;
   yieldWakeListeners?: Set<(adopted: boolean) => void>;
   runWaitsForExit?: true;
   notifyOnExit?: boolean;
@@ -852,6 +853,12 @@ export function listExecSessionsForCancellation(): ProcessSession[] {
         .concat([...finishedSessions.values()]),
     ),
   ];
+}
+
+export function listActiveExecOutputPaths(): string[] {
+  return Array.from(activeExecSessions.values()).flatMap(
+    ({ session }) => session.outputFile?.path ?? [],
+  );
 }
 
 export async function waitForExecSession(session: ProcessSession): Promise<void> {

@@ -286,6 +286,9 @@ export function createRelayAgentRunRegistration(
       ) {
         throw new Error("Realtime provider cancelled the tool call before run registration");
       }
+      if (callId && session.toolCalls.isStopped(callId)) {
+        throw new Error("The chat was stopped before this voice request started");
+      }
     };
     const assertCurrent = () => {
       assertCallerCurrent();
@@ -297,6 +300,9 @@ export function createRelayAgentRunRegistration(
       const source = captureRelayVoiceSessionSource(session);
       return await withClientVoiceSessionSettlement(
         async () => {
+          if (callId && session.keptQueuedRunIds?.has(params.runId)) {
+            session.toolCalls.clearStopped(callId);
+          }
           assertCallerCurrent();
           if (callId && !session.toolCalls.tryAdmit([callId])) {
             throw new Error("Realtime relay tool-call session limit exceeded");

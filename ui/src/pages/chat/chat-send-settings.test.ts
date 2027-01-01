@@ -175,7 +175,7 @@ it("sends without waiting for the background roster", async () => {
     expect(getPendingChatPickerPatch(host, host.sessionKey)).toBeUndefined();
     await handleSendChat(host);
     expect(host.request.mock.calls.some(([method]) => method === "sessions.patch")).toBe(false);
-    expectRpc(host.request, "chat.send", expect.objectContaining({ message }));
+    expectRpc(host.request, "chat.send", expect.objectContaining({ message }), false);
   } finally {
     roster.resolve(createSessionsListResult());
     await refresh;
@@ -215,6 +215,7 @@ it.each(["success", "failure"] as const)(
           host.request,
           "chat.send",
           expect.objectContaining({ message: "use my confirmed model" }),
+          false,
         ),
       );
       expect(getPendingChatPickerPatch(host, host.sessionKey)).toBeUndefined();

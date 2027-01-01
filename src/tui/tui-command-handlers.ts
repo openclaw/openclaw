@@ -534,7 +534,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
           incarnation = captureTuiSessionIncarnation(state);
           await refreshSessionInfo();
         } else {
-          await loadHistory();
+          await loadHistory("reset");
         }
         if (incarnation.isCurrent()) {
           chatLog.addSystem(`session ${state.currentSessionKey} reset`);
@@ -1059,8 +1059,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       }
       if (isBtw) {
         if (rekeyed) {
-          forgetRunId?.(runId);
-          noteLocalBtwRunId?.(acceptedRunId);
+          noteLocalBtwRunId?.(acceptedRunId, runId);
         }
         return;
       }

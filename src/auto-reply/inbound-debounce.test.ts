@@ -375,6 +375,29 @@ describe("createInboundDebouncer", () => {
     await debouncer.drain();
   });
 
+  it("cancels nothing when the filter throws on a later batch", async () => {
+    const onCancel = vi.fn();
+    const { debouncer, started, entered, release } = createBlockedDebouncer({
+      shouldDebounce: () => false,
+      serializeImmediate: true,
+      onCancel,
+    });
+    const work = ["1", "2", "3"].map((id) => debouncer.enqueue({ key: "a", id }));
+    await entered.promise;
+    expect(() =>
+      debouncer.cancelKeyWhere("a", (item) => {
+        if (item.id === "3") {
+          throw new Error("filter failed");
+        }
+        return true;
+      }),
+    ).toThrow("filter failed");
+    expect(onCancel).not.toHaveBeenCalled();
+    release.resolve();
+    await Promise.all([...work, debouncer.drain()]);
+    expect(started).toEqual(["1", "2", "3"]);
+  });
+
   it("keeps rejected immediate items queued", async () => {
     const canceled: string[][] = [];
     const { debouncer, started, entered, release } = createBlockedDebouncer({

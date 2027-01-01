@@ -12,6 +12,7 @@ import {
   readParentForkUsage,
 } from "./session-accessor.sqlite-parent-fork.js";
 import { prepareTranscriptEventReadQuery } from "./session-accessor.sqlite-read.js";
+import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import { findLastCompletedForkIndex } from "./session-parent-fork-completion.js";
@@ -25,6 +26,26 @@ const MAX_TAIL_ROWS = 256;
 const MAX_TAIL_CHARS = 8 * 1024 * 1024;
 
 /** Decides from the newest usable token count and the rows after it. Undefined: read the whole chat. */
+export function needsParentForkIndex(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  parentEntry: SessionEntry,
+  options: ParentForkTailOptions = {},
+): boolean {
+  const cut = executeSqliteQueryTakeFirstSync(
+    database.db,
+    getSessionKysely(database.db)
+      .selectFrom("transcript_event_identities")
+      .select("seq")
+      .where("session_id", "=", parentEntry.sessionId)
+      .where("event_type", "in", ["compaction", "reset"])
+      .limit(1),
+  );
+  return (
+    cut !== undefined &&
+    decideSqliteParentForkFromTail(database, parentEntry, options)?.status !== "skip"
+  );
+}
+
 export function decideSqliteParentForkFromTail(
   database: Pick<OpenClawAgentDatabase, "db">,
   parentEntry: SessionEntry,
