@@ -8,6 +8,7 @@ import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { createSessionConversationTestRegistry } from "../../test-utils/session-conversation-registry.js";
 import type { GatewaySessionListRow } from "./sessions-helpers.js";
+import { SESSIONS_SEND_TRUNCATION_NOTE } from "./sessions-send-helpers.js";
 import { runSessionsSendA2AFlow } from "./sessions-send-tool.a2a.js";
 
 const callGatewayMock = vi.hoisted(() => vi.fn());
@@ -148,16 +149,22 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     { destination: "requester", delivered: false },
     { destination: "source", delivered: true },
     { destination: "source", delivered: false, silent: true },
+    { destination: "source", delivered: false, heartbeat: true },
+    { destination: "source", delivered: false, unavailable: true },
+    { destination: "requester", delivered: false, unavailable: true },
   ])(
-    "retains cutoff replies for $destination (delivered: $delivered, silent: $silent)",
-    async ({ destination, delivered, silent }) => {
+    "retains cutoff replies for $destination (delivered: $delivered, silent: $silent, heartbeat: $heartbeat, unavailable: $unavailable)",
+    async ({ destination, delivered, silent, heartbeat, unavailable }) => {
+      const preview = `${"a".repeat(4_095)}…`;
       const full = `${"a".repeat(5_000)}TAIL`;
       const transport = callGatewayMock.getMockImplementation()!;
       callGatewayMock.mockImplementation(async (options: CallGatewayOptions) =>
         options.method === "chat.history"
           ? {
               messages: [
-                { role: "assistant", __openclaw: { runId: "run-test" }, content: full },
+                ...(unavailable
+                  ? []
+                  : [{ role: "assistant", __openclaw: { runId: "run-test" }, content: full }]),
                 {
                   role: "assistant",
                   __openclaw: { runId: "other-run" },
@@ -173,7 +180,7 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
         error: "output limit",
         terminalReply: silent
           ? { disposition: "silent" }
-          : { disposition: "visible", text: `${"a".repeat(4_095)}…` },
+          : { disposition: "visible", text: heartbeat ? "HEARTBEAT_OK" : preview },
         ...(delivered ? { terminalReceipt: deliveredReceipt("run-test") } : {}),
       });
       const notify = vi.fn<NonNullable<FlowOptions["deliverRequesterReply"]>>(async () => {});
@@ -192,8 +199,20 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
       });
       expect(result).toMatchObject({
         message:
-          delivered || silent ? expect.not.stringContaining(full) : expect.stringContaining(full),
+          delivered || silent || heartbeat || unavailable
+            ? expect.not.stringContaining(full)
+            : expect.stringContaining(full),
       });
+      expect(result).toMatchObject({ message: expect.not.stringContaining("HEARTBEAT_OK") });
+      expect(result).toMatchObject({
+        message: expect.not.stringContaining(SESSIONS_SEND_TRUNCATION_NOTE),
+      });
+      if (unavailable) {
+        expect(result).toMatchObject({ message: expect.stringContaining(preview) });
+        if (destination === "requester") {
+          expect(result).toMatchObject({ extraSystemPrompt: SESSIONS_SEND_TRUNCATION_NOTE });
+        }
+      }
       expect(notify).toHaveBeenCalledTimes(destination === "requester" ? 1 : 0);
       expect(gatewayCalls.filter((call) => call.method === "send")).toHaveLength(
         destination === "source" ? 1 : 0,

@@ -100,20 +100,18 @@ export async function runSessionsSendA2AFlow(params: {
         callGateway: gatewayCall,
       }));
     }
+    if (reply?.trim() === HEARTBEAT_TOKEN) {
+      reply = undefined;
+    }
     if (failure) {
-      reply = [
-        formatSessionsSendDeliveryFailureNotice({
-          displayKey: params.displayKey,
-          error: wait.error,
-          sourceReplyDelivered: wait.sourceReplyDelivered,
-          stopReason: wait.stopReason,
-          replyText: reply,
-        }),
-        reply && replyTruncated ? SESSIONS_SEND_TRUNCATION_NOTE : undefined,
-      ]
-        .filter(Boolean)
-        .join("\n\n");
-    } else if (!reply?.trim() || reply.trim() === HEARTBEAT_TOKEN) {
+      reply = formatSessionsSendDeliveryFailureNotice({
+        displayKey: params.displayKey,
+        error: wait.error,
+        sourceReplyDelivered: wait.sourceReplyDelivered,
+        stopReason: wait.stopReason,
+        replyText: reply,
+      });
+    } else if (!reply?.trim()) {
       return;
     }
 
@@ -210,7 +208,10 @@ export async function runSessionsSendA2AFlow(params: {
     if (deliverRequesterReply) {
       await deliverRequesterReply(
         failure
-          ? { message: reply }
+          ? {
+              message: reply,
+              ...(replyTruncated ? { extraSystemPrompt: SESSIONS_SEND_TRUNCATION_NOTE } : {}),
+            }
           : {
               message: reply,
               extraSystemPrompt: `A child session returned the result of your earlier sessions_send request. ${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION} This result is delivered once; your response will not be sent back to the child.${replyTruncated ? ` ${SESSIONS_SEND_TRUNCATION_NOTE}` : ""}`,
