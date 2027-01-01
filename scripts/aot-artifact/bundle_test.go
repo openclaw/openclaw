@@ -139,6 +139,7 @@ func TestGlobalMetadata(t *testing.T) {
 		{},
 		{"charset": "ISO-IR 8859 1 1998"},
 		{"hdrcharset": "ISO-IR 10646 2000 UTF-8", "comment": "résumé"},
+		{"hdrcharset": ""},
 	} {
 		var raw bytes.Buffer
 		w := tar.NewWriter(&raw)

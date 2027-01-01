@@ -42,9 +42,9 @@ The selected Actions artifact contains one file, `toolchain.tar.gz`. Its gzip ta
 contains only regular files/directories under `toolchain/`; links and special
 files are rejected. Global PAX headers can be empty or carry a file
 character set, comments, owner information and timestamps. For header names,
-omit `hdrcharset` or declare the default `ISO-IR 10646 2000 UTF-8`. Binary
-and unknown global header encodings are rejected. A file or directory must
-follow the metadata. Include `toolchain/bin/bun` and the compiler's required
+omit `hdrcharset`, leave it empty to reset the encoding, or declare the
+default `ISO-IR 10646 2000 UTF-8`. Binary and unknown global header encodings
+are rejected. A file or directory must follow the metadata. Include `toolchain/bin/bun` and the compiler's required
 adjacent resources with their original relative layout, plus this exact
 `toolchain/manifest.json`:
 
