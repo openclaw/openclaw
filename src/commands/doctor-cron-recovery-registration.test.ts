@@ -276,7 +276,7 @@ it("does not complete a backup borrowed from another startup repair", async () =
 });
 
 it.each([false, true])(
-  "keeps the cron copy protected through the initiating update (attributed: %s)",
+  "keeps the cron copy protected until the initiating update verifies (env-attributed: %s)",
   async (attributed) => {
     await withOpenClawTestState({ label: "cron-recovery-initiating" }, async (state) => {
       const cfg = { agents: { ownership: "explicit" as const, entries: { main: {} } } };
@@ -322,14 +322,21 @@ it.each([false, true])(
           },
           { env: state.env },
         );
-      verify(initiating.runId);
-      finishUpdateRun(initiating.runId, { status: "succeeded" }, { env: state.env });
       const inventory = () => collectRecoveryInventory({ cfg, env: state.env });
       expect(inventory().report.artifacts).toContainEqual(
         expect.objectContaining({
           path: backups[0],
           outcome: "protected",
-          reason: "awaiting-later-completed-update",
+          reason: "unfinished-update-run",
+        }),
+      );
+      verify(initiating.runId);
+      finishUpdateRun(initiating.runId, { status: "succeeded" }, { env: state.env });
+      expect(inventory().report.artifacts).toContainEqual(
+        expect.objectContaining({
+          path: backups[0],
+          outcome: "candidate",
+          reason: "verified-update-backup",
         }),
       );
       const completedAt = inventory().references.get(backups[0]!)![0]!.run.manifest.completedAt!;

@@ -14,7 +14,7 @@ import {
   type SessionSqliteMigrationTargetManifest,
 } from "../infra/session-sqlite-migration-manifest.js";
 import { UPDATE_RUN_ID_PATTERN } from "../infra/update-displaced-database-receipt.js";
-import { getUpdateRun } from "../infra/update-run-reader.js";
+import { findActiveUpdateRun, getUpdateRun } from "../infra/update-run-reader.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { VERSION } from "../version.js";
@@ -69,14 +69,19 @@ export function recordDoctorMigrationBackups(
   );
   const candidateRunId = env.OPENCLAW_UPDATE_RUN_ID?.trim();
   let updateRunId: string | undefined;
-  if (candidateRunId && UPDATE_RUN_ID_PATTERN.test(candidateRunId)) {
-    try {
+  try {
+    if (candidateRunId && UPDATE_RUN_ID_PATTERN.test(candidateRunId)) {
       const run = getUpdateRun(candidateRunId, { env });
       updateRunId =
         run?.status === "running" && run.finishedAtMs === null ? candidateRunId : undefined;
-    } catch {
-      updateRunId = undefined;
     }
+    if (!updateRunId) {
+      const active = findActiveUpdateRun({ env });
+      updateRunId =
+        active?.status === "running" && active.finishedAtMs === null ? active.runId : undefined;
+    }
+  } catch {
+    updateRunId = undefined;
   }
   getOpenClawDatabaseMaintenanceScope()?.assertAdmission();
   writeSessionSqliteMigrationManifest({

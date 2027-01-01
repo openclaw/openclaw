@@ -333,11 +333,7 @@ export function collectRecoveryInventory(params: {
     const ownerRunIds = [...new Set(refs.map(updateRunIdOf))];
     const runOutcome = ownerRunIds.some((runId) => runId !== undefined)
       ? ownerRunIds.length === 1
-        ? (ownership?.classify(
-            ownerRunIds[0]!,
-            refs[0]!.target.sqlitePath,
-            refs.every((ref) => ref.move.artifact?.reason === "pre-cron-repair-backup"),
-          ) ?? {
+        ? (ownership?.classify(ownerRunIds[0]!, refs[0]!.target.sqlitePath) ?? {
             outcome: "protected" as const,
             reason: "unreadable-update-history",
           })
