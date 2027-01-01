@@ -133,7 +133,7 @@ internal fun SettingsShellScreen(
           title = nativeString("Sign out"),
           icon = ImageVector.vectorResource(R.drawable.ic_symbol_logout),
           detail = nativeString("Return to setup"),
-          onClick = viewModel::returnToGatewaySetup,
+          onClick = { onRouteChange(SettingsRoute.SignOut) },
         )
       }
       SettingsGroup {

@@ -37,6 +37,8 @@ internal data class ChatVideoPoster(
 
 private const val POSTER_CACHE_BYTES = 16 * 1024 * 1024
 private const val POSTER_READ_LIMIT_BYTES = 16L * 1024L * 1024L
+private const val POSTER_BLOCK_BYTES = 256 * 1024
+private const val POSTER_BLOCKS_KEPT = 8
 private const val POSTER_MAX_DIMENSION = 960
 
 private val posterReads = Mutex()
@@ -105,13 +107,14 @@ private fun readChatVideoPoster(source: MediaDataSource): ChatVideoPoster? =
     }
   }
 
+// Android reads a video header in small pieces from scattered places. One request per block keeps that from
+// becoming one connection per piece.
 @OptIn(UnstableApi::class)
 private class ChatPosterDataSource(
   private val factory: DataSource.Factory,
   private val uri: String,
 ) : MediaDataSource() {
-  private var source: DataSource? = null
-  private var nextPosition = 0L
+  private val blocks = LruCache<Long, ByteArray>(POSTER_BLOCKS_KEPT)
   private var length = C.LENGTH_UNSET.toLong()
   private var remainingBudget = POSTER_READ_LIMIT_BYTES
 
@@ -123,7 +126,7 @@ private class ChatPosterDataSource(
 
   @Synchronized
   override fun getSize(): Long {
-    if (source == null) openAt(0L)
+    block(0L)
     return length
   }
 
@@ -135,33 +138,39 @@ private class ChatPosterDataSource(
     size: Int,
   ): Int {
     if (size == 0) return 0
-    if (stopped || remainingBudget <= 0L || length in 0L..position) return -1
-    if (source == null || nextPosition != position) openAt(position)
-    val read = checkNotNull(source).read(buffer, offset, size)
-    if (read == C.RESULT_END_OF_INPUT) return -1
-    nextPosition += read
-    remainingBudget -= read
+    if (stopped || length in 0L..position) return -1
+    val block = block(position / POSTER_BLOCK_BYTES) ?: return -1
+    val start = (position % POSTER_BLOCK_BYTES).toInt()
+    if (start >= block.size) return -1
+    val read = minOf(size, block.size - start)
+    block.copyInto(buffer, offset, start, start + read)
     return read
   }
 
-  @Synchronized
-  override fun close() {
-    source?.close()
-    source = null
-  }
+  override fun close() = Unit
 
-  private fun openAt(position: Long) {
-    source?.close()
-    val opened = factory.createDataSource()
-    source = opened
-    val spec =
-      DataSpec
-        .Builder()
-        .setUri(uri.toUri())
-        .setPosition(position)
-        .build()
-    val available = opened.open(spec)
-    if (length < 0L && available >= 0L) length = position + available
-    nextPosition = position
+  private fun block(index: Long): ByteArray? = blocks.get(index) ?: loadBlock(index)?.also { blocks.put(index, it) }
+
+  private fun loadBlock(index: Long): ByteArray? {
+    if (stopped || remainingBudget <= 0L) return null
+    val position = index * POSTER_BLOCK_BYTES
+    val spec = DataSpec.Builder().setUri(uri.toUri()).setPosition(position)
+    if (length >= 0L) spec.setLength(minOf(POSTER_BLOCK_BYTES.toLong(), length - position))
+    val source = factory.createDataSource()
+    try {
+      val available = source.open(spec.build())
+      if (length < 0L && available >= 0L) length = position + available
+      val block = ByteArray(POSTER_BLOCK_BYTES)
+      var filled = 0
+      while (filled < block.size && !stopped) {
+        val read = source.read(block, filled, block.size - filled)
+        if (read == C.RESULT_END_OF_INPUT) break
+        filled += read
+      }
+      remainingBudget -= filled
+      return block.copyOf(filled)
+    } finally {
+      source.close()
+    }
   }
 }

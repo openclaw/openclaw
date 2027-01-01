@@ -26,7 +26,6 @@ import {
   markBackgrounded,
   waitForExecScope,
 } from "../agents/bash-process-registry.js";
-import { OUTPUT_LIMIT_WITHOUT_ANSWER_TEXT } from "../agents/embedded-agent-runner/run/incomplete-turn-resolution.js";
 import {
   MISSING_REPLY_NOTICE_TEXT,
   MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
@@ -774,7 +773,8 @@ export function registerWorkerManagedExecLifecycleTests<Gateway extends WorkerMa
               error: {
                 missing: MISSING_REPLY_NOTICE_TEXT,
                 "missing-after-side-effects": MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
-                "output-limit": OUTPUT_LIMIT_WITHOUT_ANSWER_TEXT,
+                "output-limit":
+                  "⚠️ The model reached its output token limit before generating an answer. Please try again.",
               }[missingAnswer],
             },
           },
