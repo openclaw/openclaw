@@ -16,6 +16,12 @@ final class RootSidebarPresentation {
         set {
             guard self.presented != newValue else { return }
             self.presented = newValue
+            // A resize that turns back stays one; a slide cannot start from the middle of it.
+            let resizesPage = self.runningResizes > 0 || !self.chatPane.canSlide
+            if self.resizesPage != resizesPage { self.resizesPage = resizesPage }
+            self.chatPane.animation = resizesPage ? nil : RootSidebarCardMotion.animation(presenting: newValue)
+            self.chatPane.isSlideCut = false
+            self.chatPane.isInset = newValue
             self.withMutation(keyPath: \.isPresented) {}
         }
     }
@@ -23,6 +29,19 @@ final class RootSidebarPresentation {
     /// Follows `isPresented` once the toggle animation settles. Content that pauses or
     /// restyles behind the drawer reads this, so its work never delays the animation.
     var isSettledPresented: Bool
+
+    /// A drawer pan holds the card, or let go of it and it hasn't landed yet. The sidebar shows its activity
+    /// rings while a pan reveals it.
+    var isTracking = false
+
+    /// The latest toggle resizes the page beside a persistent sidebar on every frame instead of sliding it.
+    private(set) var resizesPage = false
+
+    /// Resizes that have not ended. SwiftUI can split one toggle into several, and turning back adds more.
+    @ObservationIgnored fileprivate var runningResizes = 0
+
+    /// Tells the chat's composer about the sidebar beside it.
+    @ObservationIgnored let chatPane: OpenClawChatPane
 
     /// The menu button's top in the window. iOS moves the vertical bar's buttons down, for example below a
     /// Live Activity, without changing the safe area.
@@ -34,6 +53,14 @@ final class RootSidebarPresentation {
     init(isPresented: Bool) {
         self.presented = isPresented
         self.isSettledPresented = isPresented
+        self.chatPane = OpenClawChatPane(isInset: isPresented)
+    }
+
+    /// Shows or hides the sidebar as part of a new window layout, without a slide.
+    func place(isPresented: Bool) {
+        self.isPresented = isPresented
+        self.isSettledPresented = isPresented
+        self.chatPane.animation = nil
     }
 }
 
@@ -47,14 +74,16 @@ struct RootSidebarShell<Sidebar: View, Detail: View>: View {
     let openingRegion: SidebarDrawerGesturePolicy.OpeningRegion
     let reduceMotion: Bool
     let animation: Animation?
+    /// The page takes its final width at once beside a persistent sidebar, and Core Animation slides it there.
+    var slidesPage = false
     let onShow: () -> Void
     let onHide: () -> Void
     let sidebar: Sidebar
     let detail: Detail
     let contentSafeAreaInsets: EdgeInsets
 
-    /// Card displacement of the pan in flight; the drawer's per-frame state lives only here.
-    @State private var dragOffset: CGFloat = 0
+    /// Slides the card. The drawer's per-frame state lives only in the card's layers.
+    @State private var cardMotion = RootSidebarCardMotion()
 
     var body: some View {
         ZStack(alignment: .leading) {
@@ -63,8 +92,6 @@ struct RootSidebarShell<Sidebar: View, Detail: View>: View {
             self.sidebarLayer
                 .modifier(RootSidebarLayerPresentation(
                     presentation: self.presentation,
-                    dragOffset: self.dragOffset,
-                    sidebarWidth: self.sidebarWidth,
                     isDrawerLayout: self.isDrawerLayout,
                     reduceMotion: self.reduceMotion,
                     animation: self.animation))
@@ -76,15 +103,32 @@ struct RootSidebarShell<Sidebar: View, Detail: View>: View {
                 // Beside the vertical bar the footer is in the rail; any other sidebar keeps it above the keyboard.
                 .ignoresSafeArea(.keyboard, edges: self.isDrawerLayout && self.verticalToolbarEdge != nil ? .all : [])
 
-            self.detail
-                .modifier(RootSidebarContentCard(
+            // The card spans the screen, so its corners and shadow sit at the screen edge and its pages paint
+            // behind the system bars. Its content keeps the safe areas.
+            RootSidebarCard(
+                motion: self.cardMotion,
+                content: RootSidebarCardContent(
+                    detail: self.detail,
                     presentation: self.presentation,
-                    dragOffset: self.dragOffset,
                     sidebarWidth: self.sidebarWidth,
                     isDrawerLayout: self.isDrawerLayout,
+                    slidesPage: self.slidesPage,
+                    animation: self.animation))
+                .ignoresSafeArea(.container)
+                .background {
+                    RootSidebarCardMotionDriver(
+                        motion: self.cardMotion,
+                        presentation: self.presentation,
+                        sidebarWidth: self.sidebarWidth,
+                        isDrawerLayout: self.isDrawerLayout,
+                        slidesPage: self.slidesPage,
+                        reduceMotion: self.reduceMotion)
+                }
+                .modifier(RootSidebarContentCard(
+                    presentation: self.presentation,
+                    isDrawerLayout: self.isDrawerLayout,
                     reduceMotion: self.reduceMotion,
-                    animation: self.animation,
-                    contentSafeAreaInsets: self.contentSafeAreaInsets))
+                    animation: self.animation))
                 .zIndex(1)
 
             RootSidebarDismissalLayer(
@@ -99,14 +143,12 @@ struct RootSidebarShell<Sidebar: View, Detail: View>: View {
         // that pops to the root cannot open the drawer with the same touch.
         .modifier(RootSidebarDrawerGestures(
             presentation: self.presentation,
-            sidebarWidth: self.sidebarWidth,
             isDrawerLayout: self.isDrawerLayout,
             openingRegion: self.openingRegion,
             reduceMotion: self.reduceMotion,
             opensTowardLeading: self.verticalToolbarEdge == .leading,
-            onChanged: { offset in
-                withTransaction(\.tracksVelocity, true) { self.dragOffset = offset }
-            },
+            settleAction: { [cardMotion] in cardMotion.action(for: $0, translation: $1, velocity: $2) },
+            onChanged: { [cardMotion] offset in cardMotion.track(dragOffset: offset) },
             onEnded: self.settleDrag))
         .background {
             if self.isDrawerLayout {
@@ -130,10 +172,9 @@ struct RootSidebarShell<Sidebar: View, Detail: View>: View {
             }
     }
 
-    /// Releases the card from the finger and settles it in one animated transaction.
-    private func settleDrag(_ action: SidebarDrawerGesturePolicy.Action) {
+    /// Releases the card from the finger; it slides on with the pan's velocity.
+    private func settleDrag(_ action: SidebarDrawerGesturePolicy.Action, velocity: CGFloat) {
         withAnimation(self.animation) {
-            self.dragOffset = 0
             switch action {
             case .open:
                 self.onShow()
@@ -143,18 +184,90 @@ struct RootSidebarShell<Sidebar: View, Detail: View>: View {
                 break
             }
         }
+        self.cardMotion.endTracking(isPresented: self.presentation.isPresented, velocity: velocity)
+    }
+}
+
+/// The detail as the card shows it: full size on the canvas, under the system bars in the drawer layout.
+private struct RootSidebarCardContent<Detail: View>: View {
+    let detail: Detail
+    let presentation: RootSidebarPresentation
+    let sidebarWidth: CGFloat
+    let isDrawerLayout: Bool
+    let slidesPage: Bool
+    let animation: Animation?
+
+    var body: some View {
+        self.detail
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            // RootTabs always supplies its shared NavigationStack here. Expanding
+            // that stack paints destination backgrounds through the rounded safe
+            // areas while navigation chrome keeps destination content inset.
+            .background(OpenClawProBackground())
+            .ignoresSafeArea(.container, edges: self.isDrawerLayout ? .vertical : [])
+            .modifier(RootSidebarContentInset(
+                presentation: self.presentation,
+                sidebarWidth: self.sidebarWidth,
+                isDrawerLayout: self.isDrawerLayout,
+                slidesPage: self.slidesPage,
+                animation: self.animation))
+    }
+}
+
+/// Makes room for a persistent sidebar inside the card. Resizing the card itself moves its hosting view off the
+/// screen edge for a moment, and iOS then lays its vertical bar out across the top until the slide ends.
+private struct RootSidebarContentInset: ViewModifier {
+    let presentation: RootSidebarPresentation
+    let sidebarWidth: CGFloat
+    let isDrawerLayout: Bool
+    let slidesPage: Bool
+    let animation: Animation?
+
+    func body(content: Content) -> some View {
+        // Change only geometry, never the detail's structural identity, when
+        // crossing the breakpoint or toggling a persistent sidebar.
+        let slidesPage = self.slidesPage && !self.presentation.resizesPage
+        content
+            .padding(.leading, !self.isDrawerLayout && self.presentation.isPresented ? self.sidebarWidth : 0)
+            .modifier(RootSidebarSettlement(
+                presentation: self.presentation,
+                isActive: !self.isDrawerLayout && !slidesPage,
+                animation: slidesPage ? nil : self.animation))
+    }
+}
+
+/// Reports a transition that SwiftUI animates as settled when it ends.
+private struct RootSidebarSettlement: ViewModifier {
+    let presentation: RootSidebarPresentation
+    let isActive: Bool
+    let animation: Animation?
+
+    func body(content: Content) -> some View {
+        let isPresented = self.presentation.isPresented
+        content
+            .transaction(value: isPresented) { transaction in
+                guard self.isActive else { return }
+                ChatScrollSignpost.sidebarDrawer(&transaction)
+                self.presentation.runningResizes += 1
+                transaction.addAnimationCompletion {
+                    self.presentation.runningResizes -= 1
+                    guard self.presentation.runningResizes == 0 else { return }
+                    self.presentation.isSettledPresented = self.presentation.isPresented
+                }
+            }
+            .animation(self.animation, value: isPresented)
     }
 }
 
 private struct RootSidebarDrawerGestures: ViewModifier {
     let presentation: RootSidebarPresentation
-    let sidebarWidth: CGFloat
     let isDrawerLayout: Bool
     let openingRegion: SidebarDrawerGesturePolicy.OpeningRegion
     let reduceMotion: Bool
     let opensTowardLeading: Bool
+    let settleAction: (SidebarDrawerGesturePolicy.Intent, CGFloat, CGFloat) -> SidebarDrawerGesturePolicy.Action
     let onChanged: (CGFloat) -> Void
-    let onEnded: (SidebarDrawerGesturePolicy.Action) -> Void
+    let onEnded: (SidebarDrawerGesturePolicy.Action, CGFloat) -> Void
 
     func body(content: Content) -> some View {
         let policy = SidebarDrawerGesturePolicy(
@@ -174,43 +287,28 @@ private struct RootSidebarDrawerGestures: ViewModifier {
         SidebarDrawerPanGesture(
             intent: intent,
             policy: policy,
-            sidebarWidth: self.sidebarWidth,
             opensTowardLeading: self.opensTowardLeading,
+            settleAction: self.settleAction,
             onChanged: self.onChanged,
             onEnded: self.onEnded)
     }
 }
 
 private struct RootSidebarLayerPresentation: ViewModifier {
-    @Environment(\.colorScheme) private var colorScheme
-
     let presentation: RootSidebarPresentation
-    let dragOffset: CGFloat
-    let sidebarWidth: CGFloat
     let isDrawerLayout: Bool
     let reduceMotion: Bool
     let animation: Animation?
 
     func body(content: Content) -> some View {
         let isPresented = self.presentation.isPresented
-        let reveal = self.sidebarWidth > 0 ? RootTabs.sidebarContentOffset(
-            sidebarWidth: self.sidebarWidth,
-            isVisible: isPresented,
-            dragOffset: self.dragOffset,
-            reduceMotion: self.reduceMotion) / self.sidebarWidth : 1
-        let shade = self.colorScheme == .dark ? 0.24 : 0.14
+        // A drawer starts its rings once it has opened, or while a pan reveals it,
+        // so starting them never competes with the slide.
+        let ringsVisible = self.isDrawerLayout
+            ? self.presentation.isSettledPresented || self.presentation.isTracking
+            : isPresented || self.presentation.isSettledPresented
         return content
-            .environment(
-                \.sessionActivityRingsVisible,
-                isPresented || self.presentation.isSettledPresented ||
-                    (self.isDrawerLayout && reveal > 0))
-            .overlay {
-                if self.isDrawerLayout, !self.reduceMotion {
-                    Color.black.opacity(shade * (1 - min(1, max(0, Double(reveal)))))
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-            }
+            .environment(\.sessionActivityRingsVisible, ringsVisible)
             .opacity(!isPresented && (!self.isDrawerLayout || self.reduceMotion) ? 0 : 1)
             .accessibilityHidden(!isPresented)
             .allowsHitTesting(isPresented)
@@ -219,94 +317,25 @@ private struct RootSidebarLayerPresentation: ViewModifier {
 }
 
 private struct RootSidebarContentCard: ViewModifier {
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openClawHasVerticalToolbar) private var hasVerticalToolbar
-    @Environment(\.openClawVerticalToolbarEdge) private var verticalToolbarEdge
-    @Environment(\.displayScale) private var displayScale
 
     let presentation: RootSidebarPresentation
-    let dragOffset: CGFloat
-    let sidebarWidth: CGFloat
     let isDrawerLayout: Bool
     let reduceMotion: Bool
     let animation: Animation?
-    let contentSafeAreaInsets: EdgeInsets
 
     func body(content: Content) -> some View {
         let isPresented = self.presentation.isPresented
-        let fades = self.reduceMotion && !self.hasVerticalToolbar
-        let offset = self.isDrawerLayout
-            ? RootTabs.sidebarContentOffset(
-                sidebarWidth: self.sidebarWidth,
-                isVisible: isPresented,
-                dragOffset: self.dragOffset,
-                reduceMotion: fades)
-            : 0
-        let progress = self.sidebarWidth > 0 ? offset / self.sidebarWidth : 0
-        let shade = self.hasVerticalToolbar ? 0 : min(1, max(0, Double(progress)))
-        let shape = RootSidebarContentClipShape(progress: progress, safeAreaInsets: self.contentSafeAreaInsets)
+        let fades = self.isDrawerLayout && self.reduceMotion && !self.hasVerticalToolbar
         return content
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            // RootTabs always supplies its shared NavigationStack here. Expanding
-            // that stack paints destination backgrounds through the rounded safe
-            // areas while navigation chrome keeps destination content inset.
-            .background(OpenClawProBackground())
-            .ignoresSafeArea(.container, edges: self.isDrawerLayout ? .vertical : [])
-            // The vertical bar's controls stay usable beside the open drawer; the dismissal layer covers the rest.
-            .allowsHitTesting(!self.isDrawerLayout || !isPresented || self.hasVerticalToolbar)
-            .overlay {
-                // Mounted only while it draws: at zero opacity SwiftUI still exposed this full-screen layer as a
-                // blank accessibility element in front of every control, despite accessibilityHidden.
-                if shade > 0 {
-                    OpenClawProBackground()
-                        .opacity(shade * 0.24)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-            }
-            // Keep the chat card round at the screen edge, including behind system bars.
-            .clipShape(shape)
-            .overlay {
-                if self.isDrawerLayout, self.colorScheme == .dark {
-                    shape.stroke(.white.opacity(shade * 0.12), lineWidth: 1 / self.displayScale)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-            }
-            .shadow(color: .black.opacity(shade * 0.14), radius: 14, x: -4)
-            .modifier(RootSidebarCardOffset(
-                offset: self.isDrawerLayout && self.hasVerticalToolbar
-                    ? min(offset, self.sidebarWidth - RootSideRail.coveredCardOverlap)
-                    : offset,
-                direction: self.verticalToolbarEdge == .leading ? -1 : 1))
-            // Change only geometry, never the detail's structural identity, when
-            // crossing the breakpoint or toggling a persistent sidebar.
-            .padding(.leading, !self.isDrawerLayout && isPresented ? self.sidebarWidth : 0)
-            .opacity(self.isDrawerLayout && fades && isPresented ? 0 : 1)
+            .allowsHitTesting(!fades || !isPresented)
+            .opacity(fades && isPresented ? 0 : 1)
             .accessibilityHidden(self.isDrawerLayout && isPresented)
-            .transaction(value: isPresented) { transaction in
-                ChatScrollSignpost.sidebarDrawer(&transaction)
-                transaction.addAnimationCompletion {
-                    self.presentation.isSettledPresented = self.presentation.isPresented
-                }
-            }
-            .animation(self.reduceMotion && self.hasVerticalToolbar ? nil : self.animation, value: isPresented)
-    }
-}
-
-/// Moves the card away from the vertical bar's edge without letting the closing spring carry it past rest. The card
-/// has to keep touching the bar's screen edge, or iOS briefly swaps its vertical bar for a horizontal one.
-private struct RootSidebarCardOffset: ViewModifier, Animatable {
-    nonisolated var offset: CGFloat
-    let direction: CGFloat
-
-    nonisolated var animatableData: CGFloat {
-        get { self.offset }
-        set { self.offset = newValue }
-    }
-
-    func body(content: Content) -> some View {
-        content.offset(x: self.direction * max(0, self.offset))
+            // A card that moves ends its own transition when it lands.
+            .modifier(RootSidebarSettlement(
+                presentation: self.presentation,
+                isActive: fades,
+                animation: self.animation))
     }
 }
 
@@ -371,29 +400,8 @@ private struct RootSidebarDismissalLayer: View {
     }
 }
 
-struct RootSidebarContentClipShape: Shape {
-    var progress: CGFloat
-    let safeAreaInsets: EdgeInsets
-
-    var animatableData: CGFloat {
-        get { self.progress }
-        set { self.progress = newValue }
-    }
-
-    func path(in rect: CGRect) -> Path {
-        let bounds = CGRect(
-            x: rect.minX - self.safeAreaInsets.leading,
-            y: rect.minY - self.safeAreaInsets.top,
-            width: rect.width + self.safeAreaInsets.leading + self.safeAreaInsets.trailing,
-            height: rect.height + self.safeAreaInsets.top + self.safeAreaInsets.bottom)
-        // Grow the corners quickly as the card leaves the edge, then translate it at that shape.
-        let radius = 52 * min(1, max(0, self.progress * 3))
-        return RoundedRectangle(cornerRadius: radius, style: .continuous).path(in: bounds)
-    }
-}
-
 /// UIKit grants a navigation controller its system minimum layout margins only
-/// while its view touches the screen edge. The sidebar shell slides the detail card away
+/// while its view touches the screen edge. A sidebar moves the detail card away
 /// from that edge, which zeroes the margins and pins native large titles flush
 /// against the card. Owning the margins explicitly keeps them stable at any offset.
 struct SidebarNavigationMarginAnchor: UIViewRepresentable {

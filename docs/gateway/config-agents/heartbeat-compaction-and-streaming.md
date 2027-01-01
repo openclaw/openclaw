@@ -65,7 +65,7 @@ Doctor may also write two keys during an upgrade. Leave them in place:
 }
 ```
 
-Compaction replaces older history with a summary, written by the session's own model. See [Compaction](/concepts/compaction).
+Compaction replaces older history with a summary. The session's own model writes it, except after a long break without a ready summary, when a utility model from the same provider and account does. See [Compaction](/concepts/compaction).
 
 | Key                                     | Default   | Effect                                                                                                                                                                                                                                                                                                                                                                               |
 | --------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

@@ -98,7 +98,7 @@ export function applyJobResult(
   result: CronJobRunResult &
     Pick<
       CronRunFinalizationOutcome,
-      "errorReason" | "hasNoticeOverflow" | "onceDisarmBlocked" | "triggerEval" | "ifEnabledRun"
+      "errorReason" | "hasNoticeOverflow" | "onceDisarmBlocked" | "ifEnabledRun"
     >,
   opts: {
     eventPlan?: CronRunEventPlan;
@@ -107,6 +107,7 @@ export function applyJobResult(
     triggeredCronRetryAfterMs?: number;
     scheduleOwnership?: CronScheduleOwnership;
     scheduleOwnershipAtMs?: number;
+    releasedRetryAtMs?: number;
     replacedOneShot?: boolean;
     replay?: boolean;
     replaySchedule?: { nextRunAtMs?: number };
@@ -180,7 +181,7 @@ export function applyJobResult(
       delivery: result.delivery,
       delivered: result.delivered,
       deliveryAttempted: result.deliveryAttempted,
-      error: result.deliveryError ?? result.error,
+      error: result.deliveryError,
       deliverySuppressionReason: result.deliverySuppressionReason,
     });
   const primaryDelivery = opts.primaryDelivery ?? deliveryState;
@@ -245,7 +246,7 @@ export function applyJobResult(
     state,
     job,
     result.delivery?.resolved,
-    result.triggerEval?.fired !== false,
+    result.deliveryAttempted === true,
   );
   if (result.status === "error") {
     if (runFailed && !opts.replacedOneShot) {
@@ -348,7 +349,7 @@ export function applyJobResult(
       job.enabled = false;
       job.state.nextRunAtMs = undefined;
       if (!opts.replay) {
-        const notice = cronNotificationJob(job);
+        const notice = cronNotificationJob(job, result);
         const { agentId, sessionKey } = resolveCronNotificationQueueOwner(notice, "auto-disabled");
         opts.deferredNotifications.push({
           kind: "auto-disabled",
@@ -421,7 +422,7 @@ export function applyJobResult(
       opts.deferredNotifications.push({
         kind: "auto-disabled",
         skipRepairAfterPost: true,
-        job: cronNotificationJob(job),
+        job: cronNotificationJob(job, runFailed ? result : undefined),
         text: `Automation "${job.name || job.id}" is ${finished ? "finished and now off" : "now off"}. Its last run in Automations says why.\nTo start it again, ask here or turn it back on in Automations.`,
       });
     } else if (permanentFailure && (isPluginCommandCronJob(job) || (ownerRefused && !canRecover))) {
@@ -614,7 +615,11 @@ export function applyJobResult(
       } else {
         job.state.nextRunAtMs = nextRunAtMs;
         job.state.pacedNextRunAtMs = previousScheduleState.pacedNextRunAtMs;
-        job.state.forcePreservedNextRunAtMs = nextRunAtMs;
+        job.state.forcePreservedNextRunAtMs =
+          nextRunAtMs ??
+          (runFailed && permanentFailure?.recovery === "enable"
+            ? opts.releasedRetryAtMs
+            : undefined);
       }
     } else if (result.status === "error" && isJobEnabled(job)) {
       const retryDecision = resolveTransientCronRetryDecision({
@@ -866,6 +871,7 @@ export function applyOutcomeToAuthoritativeJob(
     request?: {
       preserveCadence: boolean;
       scheduleOwnershipAtMs: number;
+      releasedRetryAtMs?: number;
       onExitWatcherCompletion?: boolean;
     };
   },
@@ -894,7 +900,7 @@ export function applyOutcomeToAuthoritativeJob(
           wasEnabled &&
           !isJobEnabled(job) &&
           (job.schedule.kind === "at" || job.state.oneShotEnded === true),
-        runAtMs: result.startedAt,
+        result,
         deferredNotifications: opts.deferredNotifications,
       });
     }
@@ -954,6 +960,7 @@ export function applyOutcomeToAuthoritativeJob(
     triggeredCronRetryAfterMs:
       triggerOwnership === "current" ? opts.triggeredCronRetryAfterMs : undefined,
     scheduleOwnershipAtMs: opts.request?.scheduleOwnershipAtMs,
+    releasedRetryAtMs: opts.request?.releasedRetryAtMs,
     replacedOneShot: result.activeJobMarker?.oneShotMoved === true && job.schedule.kind === "at",
     onExitWatcherCompletion: opts.request?.onExitWatcherCompletion,
     oneShotFailedAttempts: opts.oneShotFailedAttempts,

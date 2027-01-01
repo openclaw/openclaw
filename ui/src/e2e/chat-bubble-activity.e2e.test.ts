@@ -211,7 +211,9 @@ suite.define(() => {
         ["18px", "4px", "18px", "18px"],
         ["18px", "18px", "18px", "18px"],
       ]);
-      expect(geometry.find((group) => group.role === "assistant")?.corners).toEqual([
+      expect(
+        geometry.filter((group) => group.role === "assistant").flatMap((group) => group.corners),
+      ).toEqual([
         ["4px", "18px", "18px", "18px"],
         ["18px", "18px", "18px", "18px"],
         ["18px", "18px", "18px", "18px"],

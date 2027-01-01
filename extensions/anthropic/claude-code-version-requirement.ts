@@ -1,5 +1,3 @@
-import { parseClaudeCodeVersion } from "./cli-shared.js";
-
 type StoredRequirement = { version: string; learnedAt: number };
 
 export type ClaudeCodeVersionStore = {
@@ -8,6 +6,10 @@ export type ClaudeCodeVersionStore = {
 };
 
 const KEY = "anthropic-oauth";
+
+export function parseClaudeCodeVersion(versionOutput: string | undefined): string | undefined {
+  return versionOutput?.match(/(?:^|\s)(\d+\.\d+\.\d+)(?=$|\s)/u)?.[1];
+}
 
 function newer(a: string | undefined, b: string | undefined): string | undefined {
   const pa = parseClaudeCodeVersion(a)?.split(".").map(Number);

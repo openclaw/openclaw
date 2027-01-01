@@ -38,10 +38,13 @@ export async function readDescendantSubagentFallbackReply(params: {
   }
 
   const replies: string[] = [];
-  const latestRuns = descendants
+  const newestFirst = descendants
     .toSorted((a, b) => (a.execution.endedAt ?? 0) - (b.execution.endedAt ?? 0))
-    .slice(-4);
-  for (const entry of latestRuns) {
+    .toReversed();
+  for (const entry of newestFirst) {
+    if (replies.length === 4) {
+      break;
+    }
     const terminalReply = entry.completion?.terminalReply;
     const joinedReply =
       readJoinedSubagentReplyText(entry.completion) ??
@@ -51,7 +54,7 @@ export async function readDescendantSubagentFallbackReply(params: {
         ? entry.completion?.resultText?.trim()
         : undefined);
     if (joinedReply && !isSilentReplyText(joinedReply)) {
-      replies.push(joinedReply);
+      replies.unshift(joinedReply);
       continue;
     }
     if (terminalReply?.disposition !== "visible" || !terminalReply.text) {
@@ -61,7 +64,7 @@ export async function readDescendantSubagentFallbackReply(params: {
       terminalReply.text.endsWith("…") && entry.execution.outcome?.status === "ok"
         ? await readSubagentRunFinalAnswer(entry).catch(() => undefined)
         : undefined;
-    replies.push(answer?.trim() || terminalReply.text);
+    replies.unshift(answer?.trim() || terminalReply.text);
   }
   return replies.length ? replies.join("\n\n") : undefined;
 }

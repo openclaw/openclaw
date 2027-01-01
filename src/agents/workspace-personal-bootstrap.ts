@@ -4,7 +4,7 @@ import {
   hasMultipleSessionSharingIdentities,
   isUserProfileCatalogReady,
   prepareUserProfileCatalog,
-  readUserProfileIdentity,
+  readUserProfileId,
 } from "../state/user-profile-list.js";
 import { resolveUserPath } from "../utils.js";
 import {
@@ -26,7 +26,7 @@ export async function loadPersonalUserBootstrapFile(
     if (!hasMultipleSessionSharingIdentities()) {
       return undefined;
     }
-    const canonicalId = readUserProfileIdentity(profileId)?.profileId;
+    const canonicalId = readUserProfileId(profileId);
     if (!canonicalId || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(canonicalId)) {
       return undefined;
     }
@@ -43,10 +43,7 @@ export async function loadPersonalUserBootstrapFile(
       }
       return undefined;
     }
-    if (
-      !hasMultipleSessionSharingIdentities() ||
-      readUserProfileIdentity(profileId)?.profileId !== canonicalId
-    ) {
+    if (!hasMultipleSessionSharingIdentities() || readUserProfileId(profileId) !== canonicalId) {
       return undefined;
     }
     const file = createLoadedWorkspaceBootstrapFile(DEFAULT_USER_FILENAME, filePath, loaded, true);

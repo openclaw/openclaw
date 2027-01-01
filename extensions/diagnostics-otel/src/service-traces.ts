@@ -445,8 +445,9 @@ export function createDiagnosticsTraceRuntime(
     scheme: "http" | "https",
   ) => {
     const knownMethod = HTTP_METHODS.has(method);
+    const name = knownMethod ? method : "HTTP";
     const span = spanWithDuration(
-      knownMethod ? method : "HTTP",
+      name,
       {
         "http.request.method": knownMethod ? method : "_OTHER",
         "url.scheme": scheme,
@@ -462,9 +463,13 @@ export function createDiagnosticsTraceRuntime(
     if (request.spanId) {
       activeGatewayHttpSpans.set(request.spanId, span);
     }
-    return (statusCode?: number, failed?: boolean) => {
+    return (statusCode?: number, failed?: boolean, route?: string) => {
       if (request.spanId && !activeGatewayHttpSpans.delete(request.spanId)) {
         return;
+      }
+      if (route) {
+        span.setAttribute("http.route", route);
+        span.updateName(`${name} ${route}`);
       }
       if (statusCode !== undefined) {
         span.setAttribute("http.response.status_code", statusCode);
