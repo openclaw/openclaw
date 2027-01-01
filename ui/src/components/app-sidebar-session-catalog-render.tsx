@@ -465,16 +465,9 @@ export function renderSessionCatalogGroups(params: SessionCatalogGroupsParams) {
   const canCreateSession = createMemo(() => readCatalog().capabilities.startTerminal === true);
   const errorMessages = createMemo(() => catalogErrorMessages(readCatalog()));
   const hasError = createMemo(() => errorMessages().length > 0);
-  const retry = () => {
-    const catalog = readCatalog();
-    return (
-      (flat() || catalog.requiresFreshList) &&
-      (sessionCatalogFailed(catalog) ||
-        (catalog.requiresFreshList &&
-          catalog.error &&
-          !catalog.hosts.some((host) => host.sessions.length || host.nextCursor)))
-    );
-  };
+  const retryFresh = () => readCatalog().requiresFreshList && hasError();
+  const retry = () =>
+    flat() ? sessionCatalogFailed(readCatalog()) || (retryFresh() && !hasMore()) : retryFresh();
   const catalogNotice = createMemo(() => {
     const catalog = readCatalog();
     const messages = new Set<string>();

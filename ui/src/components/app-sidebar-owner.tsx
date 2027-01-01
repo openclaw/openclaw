@@ -570,6 +570,16 @@ export class AppSidebarOwner
       const rail = renderSidebarRail(this);
       const toolbar = renderSessionListToolbar(this);
       const menus = this.sidebarMenus.render(this);
+      const retryCatalogDiscovery = createMemo(
+        () =>
+          this.sessionsRunningOnly &&
+          this.sessionCatalogRowsVisible &&
+          this.sessionsStatusFilter !== "snoozed" &&
+          this.sessionData.sessionCatalogRefreshStatus.error &&
+          !this.visibleSessionCatalogs().some(
+            (catalog) => catalog.requiresFreshList && catalog.error,
+          ),
+      );
       return (
         <aside
           class="sidebar sidebar--rail"
@@ -659,8 +669,19 @@ export class AppSidebarOwner
                 <Show when={!this.contextualSidebar && this.sessionsStatusFilter !== "archived"}>
                   <PanelRefreshStatus
                     status={this.sessionData.sessionCatalogRefreshStatus}
+                    role={retryCatalogDiscovery() ? "status" : undefined}
                     {...{ className: "sidebar-session-error sidebar-session-catalog-error" }}
                   />
+                  <Show when={retryCatalogDiscovery()}>
+                    <button
+                      type="button"
+                      class="sidebar-session-catalog-load-more"
+                      disabled={this.sessionData.sessionCatalogLive.requestGeneration !== null}
+                      onClick={() => void this.sessionData.refreshSessionCatalogs()}
+                    >
+                      {t("chat.sidebar.sessionSources")} · {t("common.retry")}
+                    </button>
+                  </Show>
                 </Show>
                 <Show when={this.gatewayStatus?.kind === "reconnecting"}>
                   <div class="sidebar-shell__connection">

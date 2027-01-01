@@ -76,7 +76,6 @@ export interface SessionListHost {
     | "loadMoreSessionCatalog"
     | "presenceInstanceId"
     | "presencePayload"
-    | "refreshSessionCatalogs"
     | "refreshSidebarSessions"
     | "retryChildSessions"
     | "wakeSidebarSessions"

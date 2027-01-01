@@ -6,6 +6,7 @@ import { InlineAlert } from "./inline-alert.tsx";
 
 export function PanelRefreshStatus(props: {
   status: RefreshStatus;
+  role?: "alert" | "status";
   errorMessage?: string;
   className?: JSX.ClassValue;
 }) {
@@ -16,7 +17,11 @@ export function PanelRefreshStatus(props: {
   return (
     <>
       {!props.status.awaitingGateway && (error() || props.status.stale) ? (
-        <InlineAlert tone={error() ? "danger" : "warning"} class={props.className}>
+        <InlineAlert
+          tone={error() ? "danger" : "warning"}
+          role={props.role}
+          class={props.className}
+        >
           {error() ? <span>{error()}</span> : undefined}
           {error() && props.status.stale ? <br /> : undefined}
           {props.status.stale ? <strong>{t("common.staleData")}</strong> : undefined}

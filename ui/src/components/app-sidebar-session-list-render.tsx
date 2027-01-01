@@ -207,11 +207,6 @@ export function renderSessionList(params: {
     }
     return !includesCatalogs() || areSessionCatalogsSettled(host().sessionData, sources);
   };
-  const retryCatalogDiscovery = () =>
-    host().sessionsRunningOnly &&
-    includesCatalogs() &&
-    host().sessionData.sessionCatalogRefreshStatus.error &&
-    !runningCatalogs().some((catalog) => catalog.requiresFreshList && catalog.error);
   let list: HTMLDivElement;
   return renderSessionListFrame(
     host,
@@ -222,16 +217,6 @@ export function renderSessionList(params: {
           <params.catalogRenderer host={host()} snapshot={params.catalogs} catalog={catalog()} />
         )}
       </For>
-      <Show when={retryCatalogDiscovery()}>
-        <button
-          type="button"
-          class="sidebar-session-catalog-load-more"
-          disabled={host().sessionData.sessionCatalogLive.requestGeneration !== null}
-          onClick={() => void host().sessionData.refreshSessionCatalogs()}
-        >
-          {t("chat.sidebar.sessionSources")} · {t("common.retry")}
-        </button>
-      </Show>
       <RosterLoadMore
         host={host()}
         hasMore={params.nativeSessionsHaveMore}

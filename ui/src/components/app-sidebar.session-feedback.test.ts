@@ -1096,10 +1096,50 @@ describe("sidebar session feedback", () => {
     },
   );
 
+  it.each(["grouped", "running"])(
+    "rechecks partial shared rows without a cursor in the %s sidebar",
+    async (view) => {
+      const { sidebar, enableCatalog, reply, request } = await emptyCatalogFixture();
+      const first = matchingCatalog();
+      const catalog = first.catalogs[0]!;
+      catalog.requiresFreshList = true;
+      const host = catalog.hosts[0]!;
+      host.sessions[0]!.status = "active";
+      host.error = { code: "FILTER_PARTIAL", message: "Only some matches are available" };
+      reply(async () => first);
+      enableCatalog();
+      await vi.waitFor(() => expect(sidebar.textContent).toContain("Catalog conversation"));
+      if (view === "running") {
+        sidebar.toggleRunningSessions();
+        await expectHint(sidebar);
+      }
+      const retry = await pageButton(sidebar, catalogMore);
+      expect(retry.textContent).toContain("Retry");
+      const pending = createDeferred<SessionsCatalogListResult>();
+      request.mockClear();
+      reply(() => pending.promise);
+      retry.click();
+      await vi.waitFor(() => expect(sidebar.textContent).not.toContain("Catalog conversation"));
+      const reads = request.mock.calls.filter(([method]) => method === "sessions.catalog.list");
+      expect(reads).toHaveLength(1);
+      expect(reads[0]![1]).not.toHaveProperty("cursors");
+      const current = matchingCatalog();
+      current.catalogs[0]!.requiresFreshList = true;
+      Object.assign(current.catalogs[0]!.hosts[0]!.sessions[0]!, {
+        name: "Rechecked conversation",
+        status: "active",
+      });
+      pending.resolve(current);
+      await vi.waitFor(() => expect(sidebar.textContent).toContain("Rechecked conversation"));
+      expect(sidebar.querySelector(catalogMore)).toBeNull();
+      expect(sidebar.textContent).not.toContain("Only some matches are available");
+    },
+  );
+
   it("retries an initial discovery failure without a catalog to page", async () => {
     const { sidebar, enableCatalog, reply } = await emptyCatalogFixture();
     reply(async () => {
-      throw new Error("Cannot reach source");
+      throw new Error("Cannot reach source: token=fixture-only");
     });
     enableCatalog();
     await vi.waitFor(() =>
@@ -1109,13 +1149,20 @@ describe("sidebar session feedback", () => {
     await expectHint(sidebar);
     const retry = await pageButton(sidebar, ".sidebar-session-catalog-load-more");
     expect(retry.textContent).toContain("Retry");
+    const reason = retry.previousElementSibling;
+    expect(reason?.getAttribute("role")).toBe("status");
+    expect(reason?.textContent).toContain("Cannot reach source");
+    expect(sidebar.textContent).not.toContain("fixture-only");
+    expect(sidebar.textContent?.match(/Cannot reach source/g)).toHaveLength(1);
     const pending = createDeferred<SessionsCatalogListResult>();
     reply(() => pending.promise);
     retry.click();
     await expectHint(sidebar);
+    expect(retry.disabled).toBe(true);
     pending.resolve(matchingCatalog());
     await vi.waitFor(() => expect(sidebar.textContent).toContain(hint));
     expect(sidebar.querySelector(".sidebar-session-catalog-load-more")).toBeNull();
+    expect(sidebar.textContent).not.toContain("Cannot reach source");
   });
 
   it("does not offer or wait for pages in a hidden source", async () => {
