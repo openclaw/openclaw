@@ -169,6 +169,15 @@ it("requires consistent synthetic metadata, a fresh output and supported cohort 
   expect(readFileSync(filename).equals(original)).toBe(true);
 });
 
+it.skipIf(process.platform === "win32")("rejects an output path through a regular file", () => {
+  const { cwd, results, generate } = fixture();
+  const marker = path.join(cwd, "marker");
+  writeFileSync(marker, "preserve");
+  expect(generate(["--output", `${marker}/../.local/results`], 1).stderr).toContain("ENOTDIR");
+  expect(existsSync(results)).toBe(false);
+  expect(readFileSync(marker, "utf8")).toBe("preserve");
+});
+
 it("keeps the foreground preparation under the physical .local directory", () => {
   const { cwd, filename, results, generate, refuse } = fixture();
   const outside = path.join(cwd, "outside");
