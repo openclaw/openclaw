@@ -31,6 +31,7 @@ import { applyImplicitAgentRosterDefaults } from "../config/implicit-agent-roste
 import type { OpenClawConfigWithLegacyRoster } from "../config/legacy.roster.js";
 import { loadPinnedRuntimeConfigAsync } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { hasConfiguredModelProvider } from "../plugins/provider-config-owner.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import { formatConcreteConfigPath } from "../shared/dot-path.js";
@@ -417,16 +418,28 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
           }),
         )
       : undefined;
+    const catalog = lease.snapshot.modelCatalog;
     if (
       nativeModel.resolveNativeOwnedRuntimeModel({
-        catalog: lease.snapshot.modelCatalog,
+        catalog,
         provider,
         modelId: model,
         runtimeId,
-      }) ||
-      (harnessProvider && runtimeId === harnessProvider)
+      })
     ) {
       return undefined;
+    }
+    if (harnessProvider && runtimeId === harnessProvider) {
+      const hasNativeCatalogResponse =
+        catalog.nativeProviderOutcomes?.[runtimeId]?.some(
+          (entry) => entry.provider === provider && entry.status !== "unavailable",
+        ) ||
+        catalog.routeVariants.some(
+          (entry) => entry.provider === provider && entry.nativeRuntime === runtimeId,
+        );
+      if (!hasNativeCatalogResponse) {
+        return undefined;
+      }
     }
     const stores = lease.snapshot.createStores();
     const resolution = await lease.run(() =>
@@ -440,7 +453,8 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
         workspaceDir,
       }),
     );
-    return resolution.model
+    return resolution.model &&
+      (resolution.model.baseUrl?.trim() || !hasConfiguredModelProvider({ config, provider }))
       ? undefined
       : (resolution.error ?? `Unknown model: ${provider}/${model}`);
   };

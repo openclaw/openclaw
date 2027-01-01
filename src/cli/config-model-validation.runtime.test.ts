@@ -337,14 +337,16 @@ describe("config model validation with provider runtime", () => {
   });
 
   it.each([
-    { stateName: "enabled", enabled: true, supported: true },
-    { stateName: "off by default", enabled: false, supported: false },
-    { stateName: "app disabled", enabled: true, supported: false },
+    { stateName: "ready", enabled: true, supported: true, status: "ready" },
+    { stateName: "offline", enabled: true, supported: true, status: "unavailable" },
+    { stateName: "off by default", enabled: false, supported: false, status: "ready" },
+    { stateName: "app disabled", enabled: true, supported: false, status: "ready" },
   ])(
     "validates a harness-owned model against its runtime ($stateName)",
-    async ({ enabled, supported }) => {
+    async ({ enabled, supported, status }) => {
       await withProviderFixtures(async ({ config, state, imported }) => {
         const bundled = state.path("bundled");
+        const modelIds = status === "ready" ? ["listed-model", "sibling"] : [];
         const harness = writePlugin({
           id: "harness-fixture",
           dir: path.join(bundled, "harness-fixture"),
@@ -357,6 +359,10 @@ module.exports = { id: "harness-fixture", register(api) {
     authBootstrap: "harness",
     autoSelection: { providerIds: ["acp-fixture"] },
     supports: () => (${JSON.stringify(supported ? { supported: true } : { supported: false, reason: "app disabled" })}),
+    loadModelCatalog: async () => ({
+      entries: ${JSON.stringify(modelIds)}.map(id => ({ id, name: id, provider: "acp-fixture", nativeRuntime: "acp-fixture" })),
+      outcomes: [{ provider: "acp-fixture", status: ${JSON.stringify(status)} }],
+    }),
     runAttempt: async () => ({ ok: false, error: "unused" }),
   });
 } };`,
@@ -383,9 +389,9 @@ module.exports = { id: "harness-fixture", register(api) {
           { OPENCLAW_BUNDLED_PLUGINS_DIR: bundled, OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined },
           async () => {
             clearPluginMetadataLifecycleCaches();
-            expect((await check("acp-fixture/any-model")).errors).toHaveLength(supported ? 0 : 1);
+            expect((await check("acp-fixture/sibling")).errors).toHaveLength(supported ? 0 : 1);
             const models = () =>
-              requireKnownModelProvider(config, { provider: "acp-fixture", model: "any-model" });
+              requireKnownModelProvider(config, { provider: "acp-fixture", model: "sibling" });
             if (enabled) {
               expect(models().status).toBe("uncatalogued-provider");
             } else {
@@ -395,14 +401,20 @@ module.exports = { id: "harness-fixture", register(api) {
             expect((await check("pin-alpha/typo-model")).errors).toHaveLength(1);
             const entries = [buildCatalogModel("listed-model", { contextTokens: 64_000 })];
             config.models = { providers: { "acp-fixture": { baseUrl: "", models: entries } } };
-            expect((await check("acp-fixture/any-model")).errors).toHaveLength(supported ? 0 : 1);
+            expect((await check("acp-fixture/sibling")).errors).toHaveLength(supported ? 0 : 1);
+            expect((await check("acp-fixture/siblin")).errors).toHaveLength(
+              status === "unavailable" ? 0 : 1,
+            );
+            expect((await check("acp-fixture/listed-model")).errors).toHaveLength(
+              supported ? 0 : 1,
+            );
             if (supported) {
-              config.agents!.defaults!.models = {
-                "acp-fixture/any-model": { agentRuntime: { id: "openclaw" } },
-              };
-              expect((await check("acp-fixture/any-model")).errors).toEqual([
-                expect.stringContaining("Unknown model: acp-fixture/any-model"),
-              ]);
+              for (const ref of ["acp-fixture/sibling", "acp-fixture/listed-model"]) {
+                config.agents!.defaults!.models = { [ref]: { agentRuntime: { id: "openclaw" } } };
+                expect((await check(ref)).errors).toEqual([
+                  expect.stringContaining(`Unknown model: ${ref}`),
+                ]);
+              }
             }
             config.models = {
               providers: {
@@ -410,6 +422,7 @@ module.exports = { id: "harness-fixture", register(api) {
               },
             };
             expect(isAgentHarnessProvider("acp-fixture", config)).toBe(false);
+            expect((await check("acp-fixture/listed-model")).errors).toEqual([]);
           },
         );
       });
