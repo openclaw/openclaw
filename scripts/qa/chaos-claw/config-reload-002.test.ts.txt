@@ -1,0 +1,143 @@
+import assert from "node:assert/strict";
+import { readFile, rename, writeFile } from "node:fs/promises";
+import { it } from "vitest";
+import { withinTest } from "../../test/helpers/promise.js";
+import { getRuntimeConfig } from "../config/io.js";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { GatewayScheduler } from "../infra/gateway-scheduler.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
+import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { diffGatewayReloadPaths } from "./config-diff.js";
+import { buildGatewayReloadPlan, listConfigReloadRefinementPrefixes } from "./config-reload-plan.js";
+import { createTestChannelManager, createTestChannelRegistry, createTestPlugin } from "./server-channels.test-support.js";
+import { createHotReloadHandlerTestParams, enableChannelReloadsForTest } from "./server-reload-handlers.config.test-support.js";
+import { createGatewayReloadHandlers } from "./server-reload-hot.js";
+
+const TITLE="stops only the disabled account and preserves its running sibling through suppressed reload";
+const channel="telegram", target="amber", sibling="birch";
+const config=(enabled:boolean):OpenClawConfig=>({channels:{telegram:{accounts:{amber:{enabled},birch:{enabled:true}}}}});
+type Phase="startup"|"disable"|"suppressed"|"cleanup";
+it(TITLE,{retry:0,timeout:90000},async({signal})=>{
+  const bind={validation:process.env.CASE_HEAD,product:process.env.CASE_PRODUCT,tree:process.env.CASE_TREE,
+    run:process.env.CASE_RUN,attempt:process.env.CASE_ATTEMPT};
+  const bound=<T,>(p:PromiseLike<T>)=>withinTest(p,AbortSignal.any([signal,AbortSignal.timeout(20000)]));
+  let stage="setup",phase:Phase="startup",adapterCount=0,observed=0;
+  try{
+    const witness=await withOpenClawTestState({label:"folio-channel-reload"},async(state)=>{
+      resetGatewayWorkAdmission();
+      const restoreEnv=enableChannelReloadsForTest(),scheduler=new GatewayScheduler();
+      const starts=new Map<string,AbortSignal>(),adapter:string[]=[],requests:string[]=[],outcomes:string[]=[];
+      let ready!:()=>void;const opened=new Promise<void>(r=>{ready=r;});
+      function record(kind:string,id:string){
+        assert.ok(id===target||id===sibling);assert.ok(adapter.length<20);
+        adapter.push(phase+":"+kind+":"+id);adapterCount++;
+      }
+      const plugin=createTestPlugin({
+        id:channel,listAccountIds:c=>Object.keys(c.channels?.telegram?.accounts??{}),
+        resolveAccount:(c,id)=>({enabled:c.channels?.telegram?.accounts?.[id??"default"]?.enabled===true,configured:true}),
+        includeDescribeAccount:false,
+        startAccount:async({accountId:id,abortSignal:s})=>{
+          record("start",id);assert.ok(!starts.has(id)&&!s.aborted);starts.set(id,s);
+          await new Promise<void>(resolve=>{
+            s.addEventListener("abort",()=>{record("abort",id);resolve();},{once:true});
+            if(starts.size===2)ready();
+          });record("exit",id);
+        },
+        stopAccount:async({accountId:id})=>{record("stop",id);},
+      });
+      plugin.reload={configPrefixes:["channels.telegram"],accountScopedRestart:true};
+      const registry=createTestChannelRegistry(plugin);
+      setActivePluginRegistry(registry);
+      const manager=createTestChannelManager({channelIds:[channel],scheduler,getPluginRegistry:()=>registry,getRuntimeConfig});
+      const params=createHotReloadHandlerTestParams({
+        scheduler,deps:{},getPluginRegistry:()=>registry,
+        startChannel:async(...args)=>{
+          requests.push(phase+":start:"+args[0]+":"+args[1]);
+          const m=await manager.startChannel(...args);
+          for(const [id,out] of m)outcomes.push(phase+":"+id+":"+out.status+":"+("reason" in out?out.reason:"none"));
+          return m;
+        },
+        stopChannel:async(...args)=>{
+          requests.push(phase+":stop:"+args[0]+":"+args[1]);return manager.stopChannel(...args);
+        },
+        releaseChannelRouteHandoffs:manager.releaseChannelRouteHandoffs,
+        pruneInactiveChannelAccountState:manager.pruneInactiveChannelAccountState,
+        getChannelAutostartSuppression:manager.getAutostartSuppression,
+        reloadPlugins:async()=>{throw Error("Unexpected plugin reload");},
+        requestRecoveryRestart:()=>{throw Error("Unexpected recovery");},
+      });
+      const reload=createGatewayReloadHandlers(params);
+      const readConfig=async(value:OpenClawConfig)=>{
+        await state.writeConfig(value);
+        const read:OpenClawConfig=JSON.parse(await readFile(state.configPath,"utf8"));assert.deepEqual(read,value);return read;
+      };
+      function snapshot(){
+        const rows=manager.getRuntimeSnapshot().channelAccounts[channel];
+        assert.ok(rows);assert.deepEqual(Object.keys(rows).sort(),[target,sibling]);
+        return [target,sibling].map(id=>{
+          const row=rows[id], s=starts.get(id);assert.ok(s);assert.equal(row.accountId,id);
+          assert.equal(typeof row.running,"boolean");assert.equal(typeof row.enabled,"boolean");
+          return {id,enabled:row.enabled,running:row.running,task:manager.hasCurrentAccountTask(channel,id),
+            aborted:s.aborted,retry:manager.isAutoRestartScheduled(channel,id)};
+        });
+      }
+      try{
+        stage="startup";const initial=await readConfig(config(true));setRuntimeConfigSnapshot(initial,initial);
+        await bound(manager.startChannels());await bound(opened);
+        const firstSignal=starts.get(sibling);assert.ok(firstSignal);
+        const base=snapshot();
+        const expected=(enabled:boolean,running:boolean,id:string)=>({id,enabled,running,task:running,aborted:!running,retry:false});
+        assert.deepEqual(base,[expected(true,true,target),expected(true,true,sibling)]);
+        const openings=adapter.slice();assert.deepEqual(openings.slice().sort(),["startup:start:amber","startup:start:birch"]);
+        const steps=[];
+        for(const label of ["disable","suppressed"] as const){
+          phase=label;stage=label;const suppressed=label==="suppressed",before=snapshot();
+          if(suppressed){
+            assert.deepEqual(before,[expected(false,false,target),expected(true,true,sibling)]);
+            manager.setAutostartSuppression({reason:"crash-loop-breaker",message:"Fixture suppression"});
+          }
+          const reason=manager.getAutostartSuppression()?.reason??null;
+          assert.equal(reason,suppressed?"crash-loop-breaker":null);
+          const previous=getRuntimeConfig(),candidate=await readConfig(config(suppressed));
+          assert.equal(previous.channels?.telegram?.accounts?.amber?.enabled,!suppressed);
+          const paths=diffGatewayReloadPaths(previous,candidate,listConfigReloadRefinementPrefixes());
+          const plan=buildGatewayReloadPlan(paths,{previousConfig:previous,candidateConfig:candidate,
+            previousCompareConfig:previous,candidateCompareConfig:candidate});
+          const scopes=[...(plan.restartChannelAccounts??[])].map(([c,ids])=>[c,[...ids]]);
+          assert.deepEqual(paths,["channels.telegram.accounts.amber.enabled"]);assert.deepEqual(plan.changedPaths,paths);
+          assert.deepEqual(scopes,[[channel,[target]]]);assert.equal(plan.restartGateway,false);
+          assert.equal(plan.reloadPlugins,false);assert.equal(plan.restartChannels.size,0);
+          const ai=adapter.length,ri=requests.length,oi=outcomes.length;
+          const applied=await bound(reload.applyHotReload(plan,candidate,{
+            sourceConfig:candidate,isCurrent:()=>true,publish:async(commit)=>{setRuntimeConfigSnapshot(candidate,candidate);await commit();},
+          }));
+          assert.equal(applied,"applied");assert.deepEqual(getRuntimeConfig().channels,candidate.channels);
+          const after=snapshot();assert.deepEqual(after,[expected(suppressed,false,target),expected(true,true,sibling)]);
+          assert.equal(starts.get(sibling),firstSignal);assert.equal(firstSignal.aborted,false);
+          const managerCalls=requests.slice(ri),managerResults=outcomes.slice(oi),adapterCalls=adapter.slice(ai);
+          const stop=label+":stop:telegram:amber",start=label+":start:telegram:amber";
+          assert.deepEqual(managerCalls,suppressed?[stop]:[stop,start]);
+          assert.deepEqual(managerResults,suppressed?[]:["disable:amber:skipped:disabled"]);
+          // The scoped stop of an enabled but idle account may use the adapter's cleanup fallback.
+          // This is not a second running task: the retained first target signal remains aborted.
+          assert.deepEqual(adapterCalls.slice().sort(),suppressed?["suppressed:stop:amber"]:
+            ["disable:abort:amber","disable:exit:amber","disable:stop:amber"]);
+          assert.equal(manager.getAutostartSuppression()?.reason??null,reason);
+          steps.push({label,paths,scopes,whole:[...plan.restartChannels],applied,reason,before,after,managerCalls,managerResults,adapterCalls,
+            sameSiblingSignal:starts.get(sibling)===firstSignal});observed++;
+        }
+        return {base,openings,steps};
+      }finally{
+        phase="cleanup";
+        try{reload.stopRestartRetries();await withinTest(manager.stopChannel(channel),AbortSignal.timeout(12000));}
+        finally{await scheduler.stop();clearRuntimeConfigSnapshot();resetPluginRuntimeStateForTest();resetGatewayWorkAdmission();restoreEnv();}
+      }
+    });
+    const data=JSON.stringify({...bind,...witness});assert.ok(Buffer.byteLength(data)<=6000);
+    await writeFile("/evidence/case.tmp",data,{flag:"wx"});await rename("/evidence/case.tmp","/evidence/case.json");stage="complete";
+  }finally{
+    await writeFile("/evidence/diagnostic.json",JSON.stringify({...bind,stage,observed,adapterCount:Math.min(20,adapterCount)}),{flag:"wx"});
+  }
+});

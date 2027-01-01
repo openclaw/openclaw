@@ -119,11 +119,11 @@ jobs:
  authorize_agent_tools_031:
   name: Authorize agent-tools-031
   if: inputs.qa_profile == 'agent-tools-031'
-  permissions:
+  permissions: &q1
     contents: read
   runs-on: ubuntu-24.04
   timeout-minutes: 2
-  outputs:
+  outputs: &q0
     authorized: ${{ steps.gate.outputs.authorized }}
     deadline: ${{ steps.gate.outputs.deadline }}
   steps:
@@ -135,454 +135,442 @@ jobs:
       WORKFLOW_SHA: ${{ github.workflow_sha }}
       HOSTED: ${{ runner.environment }}
     with:
-      retries: 0
-      script: |
-        const parent = "85298f061f02f1586d964f4ee551b44445df3994", priorHead = "15caa9091cf33cb4634def09d779712a16c3cd41";
-        const repo = "openclaw/openclaw", file = ".github/workflows/qa-profile-evidence.yml";
-        const branch = "validation/chaos-claw-healthy-abe3dc4a", current = context.sha;
-        const prior = 52995519841, firstTrial = 52999231761;
-        const deadline = performance.now()+80000;
-        let calls = 0, bytes = 0, check = "origin";
-        const ok = v => { if (!v) throw Error("hold"); };
-        const timeout = () => { const left = Math.floor(deadline-performance.now()); ok(left>0); return AbortSignal.timeout(left); };
-        const get = async (label,path,prefix=false) => {
-          check=label; ok(++calls<=8);
-          const r=await fetch("https://api.github.com/repos/"+repo+path,{
-            redirect:"error", signal:timeout(),
-            headers:{Accept:"application/vnd.github+json","User-Agent":"openclaw-qa-agent-tools-031","X-GitHub-Api-Version":"2022-11-28"}});
-          core.info(label+" HTTP="+r.status);
-          ok(r.status===200 && !r.headers.has("retry-after") && (prefix || !r.headers.has("link")));
-          const remaining=r.headers.get("x-ratelimit-remaining");
-          ok(/^\d+$/.test(remaining||"") && Number(remaining)>=8-calls);
-          const parts=[]; let size=0;
-          for await (const part of r.body) {size+=part.length; bytes+=part.length;ok(size<=262144 && bytes<=2097152 && performance.now()<deadline);parts.push(part);}
-          return JSON.parse(Buffer.concat(parts).toString("utf8"));
+     retries: 0
+     script: |
+      const parent = "85298f061f02f1586d964f4ee551b44445df3994", priorHead = "15caa9091cf33cb4634def09d779712a16c3cd41";
+      const repo = "openclaw/openclaw", file = ".github/workflows/qa-profile-evidence.yml";
+      const branch = "validation/chaos-claw-healthy-abe3dc4a", current = context.sha;
+      const prior = 52995519841, firstTrial = 52999231761;
+      const deadline = performance.now()+80000;
+      let calls = 0, bytes = 0, check = "origin";
+      const ok = v => { if (!v) throw Error("hold"); };
+      const timeout = () => { const left = Math.floor(deadline-performance.now()); ok(left>0); return AbortSignal.timeout(left); };
+      const get = async (label,path,prefix=false) => {
+        check=label; ok(++calls<=8);
+        const r=await fetch("https://api.github.com/repos/"+repo+path,{
+          redirect:"error", signal:timeout(),
+          headers:{Accept:"application/vnd.github+json","User-Agent":"openclaw-qa-agent-tools-031","X-GitHub-Api-Version":"2022-11-28"}});
+        core.info(label+" HTTP="+r.status);
+        ok(r.status===200 && !r.headers.has("retry-after") && (prefix || !r.headers.has("link")));
+        const remaining=r.headers.get("x-ratelimit-remaining");
+        ok(/^\d+$/.test(remaining||"") && Number(remaining)>=8-calls);
+        const parts=[]; let size=0;
+        for await (const part of r.body) {size+=part.length; bytes+=part.length;ok(size<=262144 && bytes<=2097152 && performance.now()<deadline);parts.push(part);}
+        return JSON.parse(Buffer.concat(parts).toString("utf8"));
+      };
+      try {
+        const i=context.payload.inputs||{}, a=context.actor, ref="refs/heads/"+branch;
+        ok(context.eventName==="workflow_dispatch" && context.repo.owner+"/"+context.repo.repo===repo &&
+          context.ref===ref && process.env.WORKFLOW_REF===repo+"/"+file+"@"+ref && process.env.WORKFLOW_SHA===current &&
+          /^[a-f0-9]{40}$/.test(current) && current!==parent && /^[a-z0-9][a-z0-9-]{0,38}$/i.test(a) &&
+          process.env.GITHUB_RUN_ATTEMPT==="1" && process.env.HOSTED==="github-hosted" &&
+          process.env.RUNNER_OS==="Linux" && process.env.RUNNER_ARCH==="X64" && i.qa_profile==="agent-tools-031" &&
+          i.ref===current && i.expected_sha===current && i.trusted_ref===parent && String(i.allow_failures)==="false" &&
+          !i.journal_xz && !i.runner_group);
+        check="actor-permission";
+        const perm=await github.rest.repos.getCollaboratorPermissionLevel({...context.repo,username:a,
+          request:{retries:0,signal:timeout()}});
+        ok(["write","maintain","admin"].includes(perm.data.permission));
+        // Coordinator precondition outside these eight reads: after remote signature verification,
+        // retain total_count=0 and zero rows for the all-date, all-branch repository-level
+        // /actions/runs?head_sha=<this exact SHA>&per_page=2 BEFORE dispatch. Not a runner fetch.
+        const commits=await get("ordered-signatures","/commits?sha="+current+"&per_page=3&page=1",true);
+        const heads=[current,parent,priorHead],parents=[parent,priorHead,"eabf6a6a7e49724e40ac26af7039c0044ddc7faf"];
+        ok(Array.isArray(commits) && commits.length===3 && new Set(heads).size===3);
+        for(let n=0;n<3;n++){const c=commits[n];ok(c.sha===heads[n] && c.parents?.length===1 && c.parents[0].sha===parents[n] &&
+          c.commit?.verification?.verified===true && c.commit.verification.reason==="valid");}
+        const oneRun=async(head,profile,id,live)=>{
+          const result=await get(live?"unique-child":head===priorHead?"unique-predecessor":"unique-first-trial","/actions/workflows/qa-profile-evidence.yml/runs?event=workflow_dispatch&head_sha="+head+"&per_page=2&page=1");
+          ok(result.total_count===1 && result.workflow_runs?.length===1);const r=result.workflow_runs[0];
+          ok(r.id===id && r.head_sha===head && r.run_attempt===1 && r.path===file && r.event==="workflow_dispatch" &&
+            Number.isSafeInteger(r.workflow_id) && r.workflow_id>0 && r.repository?.full_name===repo && r.head_repository?.full_name===repo &&
+            r.head_branch===branch && r.actor?.login===a && r.triggering_actor?.login===a && r.display_title==="QA Profile Evidence "+profile+" "+head);
+          ok(live?r.status!=="completed" && r.conclusion===null:r.status==="completed" && r.conclusion===(head===priorHead?"success":"failure"));
+          return r;
         };
-        try {
-          const i=context.payload.inputs||{}, a=context.actor, ref="refs/heads/"+branch;
-          ok(context.eventName==="workflow_dispatch" && context.repo.owner+"/"+context.repo.repo===repo &&
-            context.ref===ref && process.env.WORKFLOW_REF===repo+"/"+file+"@"+ref && process.env.WORKFLOW_SHA===current &&
-            /^[a-f0-9]{40}$/.test(current) && current!==parent && /^[a-z0-9][a-z0-9-]{0,38}$/i.test(a) &&
-            process.env.GITHUB_RUN_ATTEMPT==="1" && process.env.HOSTED==="github-hosted" &&
-            process.env.RUNNER_OS==="Linux" && process.env.RUNNER_ARCH==="X64" && i.qa_profile==="agent-tools-031" &&
-            i.ref===current && i.expected_sha===current && i.trusted_ref===parent && String(i.allow_failures)==="false" &&
-            !i.journal_xz && !i.runner_group);
-          check="actor-permission";
-          const perm=await github.rest.repos.getCollaboratorPermissionLevel({...context.repo,username:a,
-            request:{retries:0,signal:timeout()}});
-          ok(["write","maintain","admin"].includes(perm.data.permission));
-          // Coordinator precondition outside these eight reads: after remote signature verification,
-          // retain total_count=0 and zero rows for the all-date, all-branch repository-level
-          // /actions/runs?head_sha=<this exact SHA>&per_page=2 BEFORE dispatch. Not a runner fetch.
-          const commits=await get("ordered-signatures","/commits?sha="+current+"&per_page=3&page=1",true);
-          const heads=[current,parent,priorHead],parents=[parent,priorHead,"eabf6a6a7e49724e40ac26af7039c0044ddc7faf"];
-          ok(Array.isArray(commits) && commits.length===3 && new Set(heads).size===3);
-          for(let n=0;n<3;n++){const c=commits[n];ok(c.sha===heads[n] && c.parents?.length===1 && c.parents[0].sha===parents[n] &&
-            c.commit?.verification?.verified===true && c.commit.verification.reason==="valid");}
-          const oneRun=async(head,profile,id,live)=>{
-            const result=await get(live?"unique-child":head===priorHead?"unique-predecessor":"unique-first-trial","/actions/workflows/qa-profile-evidence.yml/runs?event=workflow_dispatch&head_sha="+head+"&per_page=2&page=1");
-            ok(result.total_count===1 && result.workflow_runs?.length===1);const r=result.workflow_runs[0];
-            ok(r.id===id && r.head_sha===head && r.run_attempt===1 && r.path===file && r.event==="workflow_dispatch" &&
-              Number.isSafeInteger(r.workflow_id) && r.workflow_id>0 && r.repository?.full_name===repo && r.head_repository?.full_name===repo &&
-              r.head_branch===branch && r.actor?.login===a && r.triggering_actor?.login===a && r.display_title==="QA Profile Evidence "+profile+" "+head);
-            ok(live?r.status!=="completed" && r.conclusion===null:r.status==="completed" && r.conclusion===(head===priorHead?"success":"failure"));
-            return r;
-          };
-          const previous=await oneRun(priorHead,"agent-tools-051",prior,false);
-          const attempted=await oneRun(parent,"agent-tools-031",firstTrial,false);
-          const fresh=await oneRun(current,"agent-tools-031",context.runId,true);
-          const created=Date.parse(fresh.created_at);
-          ok(previous.workflow_id===fresh.workflow_id && attempted.workflow_id===fresh.workflow_id &&
-            Date.parse(previous.created_at)<=Date.parse(attempted.created_at) && Date.parse(attempted.created_at)<=created);
-          const jobs=await get("predecessor-jobs","/actions/runs/"+prior+"/attempts/1/jobs?per_page=100&page=1");
-          ok(jobs.total_count===28 && jobs.jobs?.length===28 && new Set(jobs.jobs.map(j=>j.id)).size===28);
-          for(const j of jobs.jobs)ok(Number.isSafeInteger(j.id) && j.run_id===prior && j.run_attempt===1 &&
-            j.head_sha===priorHead && j.status==="completed" && j.conclusion===([164088572503,164088653101].includes(j.id)?"success":"skipped"));
-          const job=(id,name)=>{const hits=jobs.jobs.filter(j=>j.name===name);ok(hits.length===1 && hits[0].id===id);return hits[0];};
-          const step=(j,n,name,conclusion="success")=>{const hits=j.steps.filter(s=>s.name===name);ok(hits.length===1 && hits[0].number===n &&
-            hits[0].status==="completed" && hits[0].conclusion===conclusion);};
-          step(job(164088572503,"Authorize agent-tools-051"),2,"Verify direct dispatch and parent evidence");
-          const ran=job(164088653101,"Verify writable PTY idle and resumed output");
-          step(ran,6,"Observe one offline PTY case");step(ran,7,"Retain only the bounded verified receipt");
-          const arts=await get("predecessor-artifacts","/actions/runs/"+prior+"/artifacts?per_page=100&page=1");
-          ok(arts.total_count===1 && arts.artifacts?.length===1);const z=arts.artifacts[0];
-          ok(z.id===18341992888 && z.name==="agent-tools-051-"+priorHead+"-"+prior+"-1" && z.expired===false &&
-            z.digest==="sha256:53ec3faf564f021329dece3e313934816fae69fc788190423327bccfc6a78901" && z.workflow_run?.id===prior &&
-            z.workflow_run.head_sha===priorHead && z.workflow_run.head_branch===branch);
-          const trialJobs=await get("first-trial-jobs","/actions/runs/"+firstTrial+"/attempts/1/jobs?per_page=100&page=1");
-          ok(trialJobs.total_count===30 && trialJobs.jobs?.length===30 && new Set(trialJobs.jobs.map(j=>j.id)).size===30);
-          for(const j of trialJobs.jobs)ok(Number.isSafeInteger(j.id) && j.run_id===firstTrial && j.run_attempt===1 &&
-            j.head_sha===parent && j.status==="completed" && j.conclusion===(j.id===164100959509?"success":j.id===164101019243?"failure":"skipped"));
-          const trialJob=(id,name)=>{const hits=trialJobs.jobs.filter(j=>j.name===name);ok(hits.length===1 && hits[0].id===id);return hits[0];};
-          step(trialJob(164100959509,"Authorize agent-tools-031"),2,"Verify direct dispatch and parent evidence");
-          const firstRan=trialJob(164101019243,"Verify confirmed foreground survivor handoff");
-          step(firstRan,6,"Observe one offline survivor handoff","failure");step(firstRan,7,"Retain only the bounded verified receipt");
-          const trialArtifacts=await get("first-trial-artifacts","/actions/runs/"+firstTrial+"/artifacts?per_page=100&page=1");
-          ok(trialArtifacts.total_count===1 && trialArtifacts.artifacts?.length===1);const firstZip=trialArtifacts.artifacts[0];
-          ok(firstZip.id===18343333493 && firstZip.name==="agent-tools-031-"+parent+"-"+firstTrial+"-1" && firstZip.expired===false &&
-            firstZip.digest==="sha256:0ecd0b3aa25e00e3e9c66c419015b2ec5e927152763a4294315851e1131a6a61" &&
-            firstZip.workflow_run?.id===firstTrial && firstZip.workflow_run.head_sha===parent && firstZip.workflow_run.head_branch===branch);
-          ok(calls===8 && performance.now()<deadline && Number.isFinite(created) && created<=Date.now() && Date.now()<created+1800000);
-          core.setOutput("deadline",String(Math.floor(created/1000)+1800));core.setOutput("authorized","true");
-        } catch {core.setFailed("agent-tools-031 HOLD: "+check);}
+        const previous=await oneRun(priorHead,"agent-tools-051",prior,false);
+        const attempted=await oneRun(parent,"agent-tools-031",firstTrial,false);
+        const fresh=await oneRun(current,"agent-tools-031",context.runId,true);
+        const created=Date.parse(fresh.created_at);
+        ok(previous.workflow_id===fresh.workflow_id && attempted.workflow_id===fresh.workflow_id &&
+          Date.parse(previous.created_at)<=Date.parse(attempted.created_at) && Date.parse(attempted.created_at)<=created);
+        const jobs=await get("predecessor-jobs","/actions/runs/"+prior+"/attempts/1/jobs?per_page=100&page=1");
+        ok(jobs.total_count===28 && jobs.jobs?.length===28 && new Set(jobs.jobs.map(j=>j.id)).size===28);
+        for(const j of jobs.jobs)ok(Number.isSafeInteger(j.id) && j.run_id===prior && j.run_attempt===1 &&
+          j.head_sha===priorHead && j.status==="completed" && j.conclusion===([164088572503,164088653101].includes(j.id)?"success":"skipped"));
+        const job=(id,name)=>{const hits=jobs.jobs.filter(j=>j.name===name);ok(hits.length===1 && hits[0].id===id);return hits[0];};
+        const step=(j,n,name,conclusion="success")=>{const hits=j.steps.filter(s=>s.name===name);ok(hits.length===1 && hits[0].number===n &&
+          hits[0].status==="completed" && hits[0].conclusion===conclusion);};
+        step(job(164088572503,"Authorize agent-tools-051"),2,"Verify direct dispatch and parent evidence");
+        const ran=job(164088653101,"Verify writable PTY idle and resumed output");
+        step(ran,6,"Observe one offline PTY case");step(ran,7,"Retain only the bounded verified receipt");
+        const arts=await get("predecessor-artifacts","/actions/runs/"+prior+"/artifacts?per_page=100&page=1");
+        ok(arts.total_count===1 && arts.artifacts?.length===1);const z=arts.artifacts[0];
+        ok(z.id===18341992888 && z.name==="agent-tools-051-"+priorHead+"-"+prior+"-1" && z.expired===false &&
+          z.digest==="sha256:53ec3faf564f021329dece3e313934816fae69fc788190423327bccfc6a78901" && z.workflow_run?.id===prior &&
+          z.workflow_run.head_sha===priorHead && z.workflow_run.head_branch===branch);
+        const trialJobs=await get("first-trial-jobs","/actions/runs/"+firstTrial+"/attempts/1/jobs?per_page=100&page=1");
+        ok(trialJobs.total_count===30 && trialJobs.jobs?.length===30 && new Set(trialJobs.jobs.map(j=>j.id)).size===30);
+        for(const j of trialJobs.jobs)ok(Number.isSafeInteger(j.id) && j.run_id===firstTrial && j.run_attempt===1 &&
+          j.head_sha===parent && j.status==="completed" && j.conclusion===(j.id===164100959509?"success":j.id===164101019243?"failure":"skipped"));
+        const trialJob=(id,name)=>{const hits=trialJobs.jobs.filter(j=>j.name===name);ok(hits.length===1 && hits[0].id===id);return hits[0];};
+        step(trialJob(164100959509,"Authorize agent-tools-031"),2,"Verify direct dispatch and parent evidence");
+        const firstRan=trialJob(164101019243,"Verify confirmed foreground survivor handoff");
+        step(firstRan,6,"Observe one offline survivor handoff","failure");step(firstRan,7,"Retain only the bounded verified receipt");
+        const trialArtifacts=await get("first-trial-artifacts","/actions/runs/"+firstTrial+"/artifacts?per_page=100&page=1");
+        ok(trialArtifacts.total_count===1 && trialArtifacts.artifacts?.length===1);const firstZip=trialArtifacts.artifacts[0];
+        ok(firstZip.id===18343333493 && firstZip.name==="agent-tools-031-"+parent+"-"+firstTrial+"-1" && firstZip.expired===false &&
+          firstZip.digest==="sha256:0ecd0b3aa25e00e3e9c66c419015b2ec5e927152763a4294315851e1131a6a61" &&
+          firstZip.workflow_run?.id===firstTrial && firstZip.workflow_run.head_sha===parent && firstZip.workflow_run.head_branch===branch);
+        ok(calls===8 && performance.now()<deadline && Number.isFinite(created) && created<=Date.now() && Date.now()<created+1800000);
+        core.setOutput("deadline",String(Math.floor(created/1000)+1800));core.setOutput("authorized","true");
+      } catch {core.setFailed("agent-tools-031 HOLD: "+check);}
 
  authorize_agent_tools_004:
   name: Authorize agent-tools-004
   if: inputs.qa_profile == 'agent-tools-004'
-  permissions:
-    contents: read
+  permissions: *q1
   runs-on: ubuntu-24.04
   timeout-minutes: 2
-  outputs:
-    authorized: ${{ steps.gate.outputs.authorized }}
-    deadline: ${{ steps.gate.outputs.deadline }}
+  outputs: *q0
   steps:
   - name: Verify direct dispatch and parent evidence
     id: gate
     uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
     env: *qa-dispatch-identity
     with:
-      retries: 0
-      script: |
-        const parent = "27bd213deb9ba77f4390b19211bfccf2469ebecc", firstHead = "876b4522fe28ed2bb2e3d452763c7487c5dddddb", priorHead = "18ff074435694c202a16d39b8b557b102c72b4a1";
-        const repo = "openclaw/openclaw", file = ".github/workflows/qa-profile-evidence.yml";
-        const branch = "validation/chaos-claw-healthy-abe3dc4a", current = context.sha;
-        const prior = 53001377439, firstTrial = 53009506059, secondTrial = 53014094087;
-        const deadline = performance.now()+80000;
-        let calls = 0, bytes = 0, check = "origin";
-        const ok = v => { if (!v) throw Error("hold"); };
-        const timeout = () => { const left = Math.floor(deadline-performance.now()); ok(left>0); return AbortSignal.timeout(left); };
-        const get = async (label,path,prefix=false) => {
-          check=label; ok(++calls<=11);
-          const r=await fetch("https://api.github.com/repos/"+repo+path,{
-            redirect:"error", signal:timeout(),
-            headers:{Accept:"application/vnd.github+json","User-Agent":"openclaw-qa-agent-tools-004","X-GitHub-Api-Version":"2022-11-28"}});
-          core.info(label+" HTTP="+r.status);
-          ok(r.status===200 && !r.headers.has("retry-after") && (prefix || !r.headers.has("link")));
-          const remaining=r.headers.get("x-ratelimit-remaining");
-          ok(/^\d+$/.test(remaining||"") && Number(remaining)>=14-calls);
-          const parts=[]; let size=0;
-          for await (const part of r.body) {size+=part.length; bytes+=part.length;ok(size<=262144 && bytes<=2097152 && performance.now()<deadline);parts.push(part);}
-          return JSON.parse(Buffer.concat(parts).toString("utf8"));
+     retries: 0
+     script: |
+      const parent = "27bd213deb9ba77f4390b19211bfccf2469ebecc", firstHead = "876b4522fe28ed2bb2e3d452763c7487c5dddddb", priorHead = "18ff074435694c202a16d39b8b557b102c72b4a1";
+      const repo = "openclaw/openclaw", file = ".github/workflows/qa-profile-evidence.yml";
+      const branch = "validation/chaos-claw-healthy-abe3dc4a", current = context.sha;
+      const prior = 53001377439, firstTrial = 53009506059, secondTrial = 53014094087;
+      const deadline = performance.now()+80000;
+      let calls = 0, bytes = 0, check = "origin";
+      const ok = v => { if (!v) throw Error("hold"); };
+      const timeout = () => { const left = Math.floor(deadline-performance.now()); ok(left>0); return AbortSignal.timeout(left); };
+      const get = async (label,path,prefix=false) => {
+        check=label; ok(++calls<=11);
+        const r=await fetch("https://api.github.com/repos/"+repo+path,{
+          redirect:"error", signal:timeout(),
+          headers:{Accept:"application/vnd.github+json","User-Agent":"openclaw-qa-agent-tools-004","X-GitHub-Api-Version":"2022-11-28"}});
+        core.info(label+" HTTP="+r.status);
+        ok(r.status===200 && !r.headers.has("retry-after") && (prefix || !r.headers.has("link")));
+        const remaining=r.headers.get("x-ratelimit-remaining");
+        ok(/^\d+$/.test(remaining||"") && Number(remaining)>=14-calls);
+        const parts=[]; let size=0;
+        for await (const part of r.body) {size+=part.length; bytes+=part.length;ok(size<=262144 && bytes<=2097152 && performance.now()<deadline);parts.push(part);}
+        return JSON.parse(Buffer.concat(parts).toString("utf8"));
+      };
+      try {
+        const i=context.payload.inputs||{}, a=context.actor, ref="refs/heads/"+branch;
+        ok(context.eventName==="workflow_dispatch" && context.repo.owner+"/"+context.repo.repo===repo &&
+          context.ref===ref && process.env.WORKFLOW_REF===repo+"/"+file+"@"+ref && process.env.WORKFLOW_SHA===current &&
+          /^[a-f0-9]{40}$/.test(current) && current!==parent && /^[a-z0-9][a-z0-9-]{0,38}$/i.test(a) &&
+          process.env.GITHUB_RUN_ATTEMPT==="1" && process.env.HOSTED==="github-hosted" &&
+          process.env.RUNNER_OS==="Linux" && process.env.RUNNER_ARCH==="X64" && i.qa_profile==="agent-tools-004" &&
+          i.ref===current && i.expected_sha===current && i.trusted_ref===parent && String(i.allow_failures)==="false" &&
+          !i.journal_xz && !i.runner_group);
+        check="actor-permission";
+        const perm=await github.rest.repos.getCollaboratorPermissionLevel({...context.repo,username:a,
+          request:{retries:0,signal:timeout()}});
+        ok(["write","maintain","admin"].includes(perm.data.permission));
+        // Coordinator precondition outside these eleven reads: after remote signature verification,
+        // retain total_count=0 and zero rows for the all-date, all-branch repository-level
+        // /actions/runs?head_sha=<this exact SHA>&per_page=2 BEFORE dispatch. Not a runner fetch.
+        const commits=await get("ordered-signatures","/commits?sha="+current+"&per_page=4&page=1",true);
+        const heads=[current,parent,firstHead,priorHead],parents=[parent,firstHead,priorHead,"85298f061f02f1586d964f4ee551b44445df3994"];
+        ok(Array.isArray(commits) && commits.length===4 && new Set(heads).size===4);
+        for(let n=0;n<4;n++){const c=commits[n];ok(c.sha===heads[n] && c.parents?.length===1 && c.parents[0].sha===parents[n] &&
+          c.commit?.verification?.verified===true && c.commit.verification.reason==="valid");}
+        const oneRun=async(head,profile,id,live)=>{
+          const result=await get(live?"unique-child":head===priorHead?"unique-predecessor":head===firstHead?"unique-first-trial":"unique-second-trial","/actions/workflows/qa-profile-evidence.yml/runs?event=workflow_dispatch&head_sha="+head+"&per_page=2&page=1");
+          ok(result.total_count===1 && result.workflow_runs?.length===1);const r=result.workflow_runs[0];
+          ok(r.id===id && r.head_sha===head && r.run_attempt===1 && r.path===file && r.event==="workflow_dispatch" &&
+            Number.isSafeInteger(r.workflow_id) && r.workflow_id>0 && r.repository?.full_name===repo && r.head_repository?.full_name===repo &&
+            r.head_branch===branch && r.actor?.login===a && r.triggering_actor?.login===a && r.display_title==="QA Profile Evidence "+profile+" "+head);
+          ok(live?r.status!=="completed" && r.conclusion===null:r.status==="completed" && r.conclusion==="failure");
+          return r;
         };
-        try {
-          const i=context.payload.inputs||{}, a=context.actor, ref="refs/heads/"+branch;
-          ok(context.eventName==="workflow_dispatch" && context.repo.owner+"/"+context.repo.repo===repo &&
-            context.ref===ref && process.env.WORKFLOW_REF===repo+"/"+file+"@"+ref && process.env.WORKFLOW_SHA===current &&
-            /^[a-f0-9]{40}$/.test(current) && current!==parent && /^[a-z0-9][a-z0-9-]{0,38}$/i.test(a) &&
-            process.env.GITHUB_RUN_ATTEMPT==="1" && process.env.HOSTED==="github-hosted" &&
-            process.env.RUNNER_OS==="Linux" && process.env.RUNNER_ARCH==="X64" && i.qa_profile==="agent-tools-004" &&
-            i.ref===current && i.expected_sha===current && i.trusted_ref===parent && String(i.allow_failures)==="false" &&
-            !i.journal_xz && !i.runner_group);
-          check="actor-permission";
-          const perm=await github.rest.repos.getCollaboratorPermissionLevel({...context.repo,username:a,
-            request:{retries:0,signal:timeout()}});
-          ok(["write","maintain","admin"].includes(perm.data.permission));
-          // Coordinator precondition outside these eleven reads: after remote signature verification,
-          // retain total_count=0 and zero rows for the all-date, all-branch repository-level
-          // /actions/runs?head_sha=<this exact SHA>&per_page=2 BEFORE dispatch. Not a runner fetch.
-          const commits=await get("ordered-signatures","/commits?sha="+current+"&per_page=4&page=1",true);
-          const heads=[current,parent,firstHead,priorHead],parents=[parent,firstHead,priorHead,"85298f061f02f1586d964f4ee551b44445df3994"];
-          ok(Array.isArray(commits) && commits.length===4 && new Set(heads).size===4);
-          for(let n=0;n<4;n++){const c=commits[n];ok(c.sha===heads[n] && c.parents?.length===1 && c.parents[0].sha===parents[n] &&
-            c.commit?.verification?.verified===true && c.commit.verification.reason==="valid");}
-          const oneRun=async(head,profile,id,live)=>{
-            const result=await get(live?"unique-child":head===priorHead?"unique-predecessor":head===firstHead?"unique-first-trial":"unique-second-trial","/actions/workflows/qa-profile-evidence.yml/runs?event=workflow_dispatch&head_sha="+head+"&per_page=2&page=1");
-            ok(result.total_count===1 && result.workflow_runs?.length===1);const r=result.workflow_runs[0];
-            ok(r.id===id && r.head_sha===head && r.run_attempt===1 && r.path===file && r.event==="workflow_dispatch" &&
-              Number.isSafeInteger(r.workflow_id) && r.workflow_id>0 && r.repository?.full_name===repo && r.head_repository?.full_name===repo &&
-              r.head_branch===branch && r.actor?.login===a && r.triggering_actor?.login===a && r.display_title==="QA Profile Evidence "+profile+" "+head);
-            ok(live?r.status!=="completed" && r.conclusion===null:r.status==="completed" && r.conclusion==="failure");
-            return r;
-          };
-          const previous=await oneRun(priorHead,"agent-tools-031",prior,false);
-          const attempted=await oneRun(firstHead,"agent-tools-004",firstTrial,false);
-          const latest=await oneRun(parent,"agent-tools-004",secondTrial,false);
-          const fresh=await oneRun(current,"agent-tools-004",context.runId,true);
-          const created=Date.parse(fresh.created_at);
-          ok(previous.workflow_id===fresh.workflow_id && attempted.workflow_id===fresh.workflow_id && latest.workflow_id===fresh.workflow_id &&
-            Date.parse(previous.created_at)<=Date.parse(attempted.created_at) && Date.parse(attempted.created_at)<=Date.parse(latest.created_at) && Date.parse(latest.created_at)<=created);
-          const jobs=await get("predecessor-jobs","/actions/runs/"+prior+"/attempts/1/jobs?per_page=100&page=1");
-          ok(jobs.total_count===30 && jobs.jobs?.length===30 && new Set(jobs.jobs.map(j=>j.id)).size===30);
-          for(const j of jobs.jobs)ok(Number.isSafeInteger(j.id) && j.run_id===prior && j.run_attempt===1 &&
-            j.head_sha===priorHead && j.status==="completed" && j.conclusion===(j.id===164108197652?"success":j.id===164108274696?"failure":"skipped"));
-          const job=(id,name)=>{const hits=jobs.jobs.filter(j=>j.name===name);ok(hits.length===1 && hits[0].id===id);return hits[0];};
-          const step=(j,n,name,conclusion="success")=>{const hits=j.steps.filter(s=>s.name===name);ok(hits.length===1 && hits[0].number===n &&
-            hits[0].status==="completed" && hits[0].conclusion===conclusion);};
-          step(job(164108197652,"Authorize agent-tools-031"),2,"Verify direct dispatch and parent evidence");
-          const ran=job(164108274696,"Verify confirmed foreground survivor handoff");
-          step(ran,6,"Observe one offline survivor handoff","failure");step(ran,7,"Retain only the bounded verified receipt");
-          const arts=await get("predecessor-artifacts","/actions/runs/"+prior+"/artifacts?per_page=100&page=1");
-          ok(arts.total_count===1 && arts.artifacts?.length===1);const z=arts.artifacts[0];
-          ok(z.id===18345211125 && z.name==="agent-tools-031-"+priorHead+"-"+prior+"-1" && z.expired===false &&
-            z.digest==="sha256:df0ad6b347ce94c86990773bc9725ef686bd80b5b497383a7ef6c1ca40147113" && z.workflow_run?.id===prior &&
-            z.workflow_run.head_sha===priorHead && z.workflow_run.head_branch===branch);
-          const checkTrial=async(label,head,run,authId,trialId,artifactId,digest)=>{
-            const trialJobs=await get(label+"-jobs","/actions/runs/"+run+"/attempts/1/jobs?per_page=100&page=1");
-            ok(trialJobs.total_count===32 && trialJobs.jobs?.length===32 && new Set(trialJobs.jobs.map(j=>j.id)).size===32);
-            for(const j of trialJobs.jobs)ok(Number.isSafeInteger(j.id) && j.run_id===run && j.run_attempt===1 &&
-              j.head_sha===head && j.status==="completed" && j.conclusion===(j.id===authId?"success":j.id===trialId?"failure":"skipped"));
-            const trialJob=(id,name)=>{const hits=trialJobs.jobs.filter(j=>j.name===name);ok(hits.length===1 && hits[0].id===id);return hits[0];};
-            step(trialJob(authId,"Authorize agent-tools-004"),2,"Verify direct dispatch and parent evidence");
-            const firstRan=trialJob(trialId,"Verify steered input acknowledgment at a WebChat recipient");
-            step(firstRan,6,"Observe one offline steered WebChat yield","failure");step(firstRan,7,"Retain only the bounded verified receipt");
-            const trialArtifacts=await get(label+"-artifacts","/actions/runs/"+run+"/artifacts?per_page=100&page=1");
-            ok(trialArtifacts.total_count===1 && trialArtifacts.artifacts?.length===1);const firstZip=trialArtifacts.artifacts[0];
-            ok(firstZip.id===artifactId && firstZip.name==="agent-tools-004-"+head+"-"+run+"-1" && firstZip.expired===false &&
-              firstZip.digest===("sha256:"+digest) &&
-              firstZip.workflow_run?.id===run && firstZip.workflow_run.head_sha===head && firstZip.workflow_run.head_branch===branch);
-          };
-          await checkTrial("first-trial",firstHead,firstTrial,164135498799,164135553446,18348542505,"1a7e0442933160bd340072cec2841eae76831c9180d72ec06cc0c3104cd0c469");
-          await checkTrial("second-trial",parent,secondTrial,164150850148,164150912137,18349719621,"fd221dc1fedd08616ebd03ec2ab46a8462220f8ce593c2653e1e40fddab689ec");
-          ok(calls===11 && performance.now()<deadline && Number.isFinite(created) && created<=Date.now() && Date.now()<created+1800000);
-          core.setOutput("deadline",String(Math.floor(created/1000)+1800));core.setOutput("authorized","true");
-        } catch {core.setFailed("agent-tools-004 HOLD: "+check);}
+        const previous=await oneRun(priorHead,"agent-tools-031",prior,false);
+        const attempted=await oneRun(firstHead,"agent-tools-004",firstTrial,false);
+        const latest=await oneRun(parent,"agent-tools-004",secondTrial,false);
+        const fresh=await oneRun(current,"agent-tools-004",context.runId,true);
+        const created=Date.parse(fresh.created_at);
+        ok(previous.workflow_id===fresh.workflow_id && attempted.workflow_id===fresh.workflow_id && latest.workflow_id===fresh.workflow_id &&
+          Date.parse(previous.created_at)<=Date.parse(attempted.created_at) && Date.parse(attempted.created_at)<=Date.parse(latest.created_at) && Date.parse(latest.created_at)<=created);
+        const jobs=await get("predecessor-jobs","/actions/runs/"+prior+"/attempts/1/jobs?per_page=100&page=1");
+        ok(jobs.total_count===30 && jobs.jobs?.length===30 && new Set(jobs.jobs.map(j=>j.id)).size===30);
+        for(const j of jobs.jobs)ok(Number.isSafeInteger(j.id) && j.run_id===prior && j.run_attempt===1 &&
+          j.head_sha===priorHead && j.status==="completed" && j.conclusion===(j.id===164108197652?"success":j.id===164108274696?"failure":"skipped"));
+        const job=(id,name)=>{const hits=jobs.jobs.filter(j=>j.name===name);ok(hits.length===1 && hits[0].id===id);return hits[0];};
+        const step=(j,n,name,conclusion="success")=>{const hits=j.steps.filter(s=>s.name===name);ok(hits.length===1 && hits[0].number===n &&
+          hits[0].status==="completed" && hits[0].conclusion===conclusion);};
+        step(job(164108197652,"Authorize agent-tools-031"),2,"Verify direct dispatch and parent evidence");
+        const ran=job(164108274696,"Verify confirmed foreground survivor handoff");
+        step(ran,6,"Observe one offline survivor handoff","failure");step(ran,7,"Retain only the bounded verified receipt");
+        const arts=await get("predecessor-artifacts","/actions/runs/"+prior+"/artifacts?per_page=100&page=1");
+        ok(arts.total_count===1 && arts.artifacts?.length===1);const z=arts.artifacts[0];
+        ok(z.id===18345211125 && z.name==="agent-tools-031-"+priorHead+"-"+prior+"-1" && z.expired===false &&
+          z.digest==="sha256:df0ad6b347ce94c86990773bc9725ef686bd80b5b497383a7ef6c1ca40147113" && z.workflow_run?.id===prior &&
+          z.workflow_run.head_sha===priorHead && z.workflow_run.head_branch===branch);
+        const checkTrial=async(label,head,run,authId,trialId,artifactId,digest)=>{
+          const trialJobs=await get(label+"-jobs","/actions/runs/"+run+"/attempts/1/jobs?per_page=100&page=1");
+          ok(trialJobs.total_count===32 && trialJobs.jobs?.length===32 && new Set(trialJobs.jobs.map(j=>j.id)).size===32);
+          for(const j of trialJobs.jobs)ok(Number.isSafeInteger(j.id) && j.run_id===run && j.run_attempt===1 &&
+            j.head_sha===head && j.status==="completed" && j.conclusion===(j.id===authId?"success":j.id===trialId?"failure":"skipped"));
+          const trialJob=(id,name)=>{const hits=trialJobs.jobs.filter(j=>j.name===name);ok(hits.length===1 && hits[0].id===id);return hits[0];};
+          step(trialJob(authId,"Authorize agent-tools-004"),2,"Verify direct dispatch and parent evidence");
+          const firstRan=trialJob(trialId,"Verify steered input acknowledgment at a WebChat recipient");
+          step(firstRan,6,"Observe one offline steered WebChat yield","failure");step(firstRan,7,"Retain only the bounded verified receipt");
+          const trialArtifacts=await get(label+"-artifacts","/actions/runs/"+run+"/artifacts?per_page=100&page=1");
+          ok(trialArtifacts.total_count===1 && trialArtifacts.artifacts?.length===1);const firstZip=trialArtifacts.artifacts[0];
+          ok(firstZip.id===artifactId && firstZip.name==="agent-tools-004-"+head+"-"+run+"-1" && firstZip.expired===false &&
+            firstZip.digest===("sha256:"+digest) &&
+            firstZip.workflow_run?.id===run && firstZip.workflow_run.head_sha===head && firstZip.workflow_run.head_branch===branch);
+        };
+        await checkTrial("first-trial",firstHead,firstTrial,164135498799,164135553446,18348542505,"1a7e0442933160bd340072cec2841eae76831c9180d72ec06cc0c3104cd0c469");
+        await checkTrial("second-trial",parent,secondTrial,164150850148,164150912137,18349719621,"fd221dc1fedd08616ebd03ec2ab46a8462220f8ce593c2653e1e40fddab689ec");
+        ok(calls===11 && performance.now()<deadline && Number.isFinite(created) && created<=Date.now() && Date.now()<created+1800000);
+        core.setOutput("deadline",String(Math.floor(created/1000)+1800));core.setOutput("authorized","true");
+      } catch {core.setFailed("agent-tools-004 HOLD: "+check);}
 
  authorize_agent_tools_005:
   name: Authorize agent-tools-005
   if: inputs.qa_profile == 'agent-tools-005'
-  permissions:
-    contents: read
+  permissions: *q1
   runs-on: ubuntu-24.04
   timeout-minutes: 2
-  outputs:
-    authorized: ${{ steps.gate.outputs.authorized }}
-    deadline: ${{ steps.gate.outputs.deadline }}
+  outputs: *q0
   steps:
   - name: Verify direct dispatch and parent evidence
     id: gate
     uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
     env: *qa-dispatch-identity
     with:
-      retries: 0
-      script: |
-        const parent = "69a619b495a4f51dfc64ee1c343519426961bc13", secondHead = "b8e14ae5ed81e23d7e460f48753048ff8dffd982", firstHead = "f66e7b21ec6c9dc40271a16d9919daf5b7468652", priorHead = "fd8eeacb7230101b7b2b76357fef6c65c3bc35e0";
-        const repo = "openclaw/openclaw", file = ".github/workflows/qa-profile-evidence.yml";
-        const branch = "validation/chaos-claw-healthy-abe3dc4a", current = context.sha;
-        const prior = 53016674644, firstTrial = 53021298773, secondTrial = 53025924693, thirdTrial = 53028930872;
-        const deadline = performance.now()+80000;
-        let calls = 0, bytes = 0, check = "origin";
-        const ok = v => { if (!v) throw Error("hold"); };
-        const timeout = () => { const left = Math.floor(deadline-performance.now()); ok(left>0); return AbortSignal.timeout(left); };
-        const get = async (label,path,prefix=false) => {
-          check=label; ok(++calls<=14);
-          const r=await fetch("https://api.github.com/repos/"+repo+path,{
-            redirect:"error", signal:timeout(),
-            headers:{Accept:"application/vnd.github+json","User-Agent":"openclaw-qa-agent-tools-005","X-GitHub-Api-Version":"2022-11-28"}});
-          core.info(label+" HTTP="+r.status);
-          ok(r.status===200 && !r.headers.has("retry-after") && (prefix || !r.headers.has("link")));
-          const remaining=r.headers.get("x-ratelimit-remaining");
-          ok(/^\d+$/.test(remaining||"") && Number(remaining)>=17-calls);
-          const parts=[]; let size=0;
-          for await (const part of r.body) {size+=part.length; bytes+=part.length;ok(size<=262144 && bytes<=2097152 && performance.now()<deadline);parts.push(part);}
-          return JSON.parse(Buffer.concat(parts).toString("utf8"));
+     retries: 0
+     script: |
+      const parent = "69a619b495a4f51dfc64ee1c343519426961bc13", secondHead = "b8e14ae5ed81e23d7e460f48753048ff8dffd982", firstHead = "f66e7b21ec6c9dc40271a16d9919daf5b7468652", priorHead = "fd8eeacb7230101b7b2b76357fef6c65c3bc35e0";
+      const repo = "openclaw/openclaw", file = ".github/workflows/qa-profile-evidence.yml";
+      const branch = "validation/chaos-claw-healthy-abe3dc4a", current = context.sha;
+      const prior = 53016674644, firstTrial = 53021298773, secondTrial = 53025924693, thirdTrial = 53028930872;
+      const deadline = performance.now()+80000;
+      let calls = 0, bytes = 0, check = "origin";
+      const ok = v => { if (!v) throw Error("hold"); };
+      const timeout = () => { const left = Math.floor(deadline-performance.now()); ok(left>0); return AbortSignal.timeout(left); };
+      const get = async (label,path,prefix=false) => {
+        check=label; ok(++calls<=14);
+        const r=await fetch("https://api.github.com/repos/"+repo+path,{
+          redirect:"error", signal:timeout(),
+          headers:{Accept:"application/vnd.github+json","User-Agent":"openclaw-qa-agent-tools-005","X-GitHub-Api-Version":"2022-11-28"}});
+        core.info(label+" HTTP="+r.status);
+        ok(r.status===200 && !r.headers.has("retry-after") && (prefix || !r.headers.has("link")));
+        const remaining=r.headers.get("x-ratelimit-remaining");
+        ok(/^\d+$/.test(remaining||"") && Number(remaining)>=17-calls);
+        const parts=[]; let size=0;
+        for await (const part of r.body) {size+=part.length; bytes+=part.length;ok(size<=262144 && bytes<=2097152 && performance.now()<deadline);parts.push(part);}
+        return JSON.parse(Buffer.concat(parts).toString("utf8"));
+      };
+      try {
+        const i=context.payload.inputs||{}, a=context.actor, ref="refs/heads/"+branch;
+        ok(context.eventName==="workflow_dispatch" && context.repo.owner+"/"+context.repo.repo===repo &&
+          context.ref===ref && process.env.WORKFLOW_REF===repo+"/"+file+"@"+ref && process.env.WORKFLOW_SHA===current &&
+          /^[a-f0-9]{40}$/.test(current) && current!==parent && /^[a-z0-9][a-z0-9-]{0,38}$/i.test(a) &&
+          process.env.GITHUB_RUN_ATTEMPT==="1" && process.env.HOSTED==="github-hosted" &&
+          process.env.RUNNER_OS==="Linux" && process.env.RUNNER_ARCH==="X64" && i.qa_profile==="agent-tools-005" &&
+          i.ref===current && i.expected_sha===current && i.trusted_ref===parent && String(i.allow_failures)==="false" &&
+          !i.journal_xz && !i.runner_group);
+        check="actor-permission";
+        const perm=await github.rest.repos.getCollaboratorPermissionLevel({...context.repo,username:a,
+          request:{retries:0,signal:timeout()}});
+        ok(["write","maintain","admin"].includes(perm.data.permission));
+        // Coordinator precondition outside these fourteen reads: after remote signature verification,
+        // retain total_count=0 and zero rows for the all-date, all-branch repository-level
+        // /actions/runs?head_sha=<this exact SHA>&per_page=2 BEFORE dispatch. Not a runner fetch.
+        const commits=await get("ordered-signatures","/commits?sha="+current+"&per_page=5&page=1",true);
+        const heads=[current,parent,secondHead,firstHead,priorHead],parents=[parent,secondHead,firstHead,priorHead,"27bd213deb9ba77f4390b19211bfccf2469ebecc"];
+        ok(Array.isArray(commits) && commits.length===5 && new Set(heads).size===5);
+        for(let n=0;n<5;n++){const c=commits[n];ok(c.sha===heads[n] && c.parents?.length===1 && c.parents[0].sha===parents[n] &&
+          c.commit?.verification?.verified===true && c.commit.verification.reason==="valid");}
+        const oneRun=async(head,profile,id,live)=>{
+          const result=await get(live?"unique-child":head===priorHead?"unique-predecessor":head===firstHead?"unique-first-trial":head===secondHead?"unique-second-trial":"unique-third-trial","/actions/workflows/qa-profile-evidence.yml/runs?event=workflow_dispatch&head_sha="+head+"&per_page=2&page=1");
+          ok(result.total_count===1 && result.workflow_runs?.length===1);const r=result.workflow_runs[0];
+          ok(r.id===id && r.head_sha===head && r.run_attempt===1 && r.path===file && r.event==="workflow_dispatch" &&
+            Number.isSafeInteger(r.workflow_id) && r.workflow_id>0 && r.repository?.full_name===repo && r.head_repository?.full_name===repo &&
+            r.head_branch===branch && r.actor?.login===a && r.triggering_actor?.login===a && r.display_title==="QA Profile Evidence "+profile+" "+head);
+          ok(live?r.status!=="completed" && r.conclusion===null:r.status==="completed" && r.conclusion==="failure");
+          return r;
         };
-        try {
-          const i=context.payload.inputs||{}, a=context.actor, ref="refs/heads/"+branch;
-          ok(context.eventName==="workflow_dispatch" && context.repo.owner+"/"+context.repo.repo===repo &&
-            context.ref===ref && process.env.WORKFLOW_REF===repo+"/"+file+"@"+ref && process.env.WORKFLOW_SHA===current &&
-            /^[a-f0-9]{40}$/.test(current) && current!==parent && /^[a-z0-9][a-z0-9-]{0,38}$/i.test(a) &&
-            process.env.GITHUB_RUN_ATTEMPT==="1" && process.env.HOSTED==="github-hosted" &&
-            process.env.RUNNER_OS==="Linux" && process.env.RUNNER_ARCH==="X64" && i.qa_profile==="agent-tools-005" &&
-            i.ref===current && i.expected_sha===current && i.trusted_ref===parent && String(i.allow_failures)==="false" &&
-            !i.journal_xz && !i.runner_group);
-          check="actor-permission";
-          const perm=await github.rest.repos.getCollaboratorPermissionLevel({...context.repo,username:a,
-            request:{retries:0,signal:timeout()}});
-          ok(["write","maintain","admin"].includes(perm.data.permission));
-          // Coordinator precondition outside these fourteen reads: after remote signature verification,
-          // retain total_count=0 and zero rows for the all-date, all-branch repository-level
-          // /actions/runs?head_sha=<this exact SHA>&per_page=2 BEFORE dispatch. Not a runner fetch.
-          const commits=await get("ordered-signatures","/commits?sha="+current+"&per_page=5&page=1",true);
-          const heads=[current,parent,secondHead,firstHead,priorHead],parents=[parent,secondHead,firstHead,priorHead,"27bd213deb9ba77f4390b19211bfccf2469ebecc"];
-          ok(Array.isArray(commits) && commits.length===5 && new Set(heads).size===5);
-          for(let n=0;n<5;n++){const c=commits[n];ok(c.sha===heads[n] && c.parents?.length===1 && c.parents[0].sha===parents[n] &&
-            c.commit?.verification?.verified===true && c.commit.verification.reason==="valid");}
-          const oneRun=async(head,profile,id,live)=>{
-            const result=await get(live?"unique-child":head===priorHead?"unique-predecessor":head===firstHead?"unique-first-trial":head===secondHead?"unique-second-trial":"unique-third-trial","/actions/workflows/qa-profile-evidence.yml/runs?event=workflow_dispatch&head_sha="+head+"&per_page=2&page=1");
-            ok(result.total_count===1 && result.workflow_runs?.length===1);const r=result.workflow_runs[0];
-            ok(r.id===id && r.head_sha===head && r.run_attempt===1 && r.path===file && r.event==="workflow_dispatch" &&
-              Number.isSafeInteger(r.workflow_id) && r.workflow_id>0 && r.repository?.full_name===repo && r.head_repository?.full_name===repo &&
-              r.head_branch===branch && r.actor?.login===a && r.triggering_actor?.login===a && r.display_title==="QA Profile Evidence "+profile+" "+head);
-            ok(live?r.status!=="completed" && r.conclusion===null:r.status==="completed" && r.conclusion==="failure");
-            return r;
-          };
-          const previous=await oneRun(priorHead,"agent-tools-004",prior,false);
-          const attempted=await oneRun(firstHead,"agent-tools-005",firstTrial,false);
-          const second=await oneRun(secondHead,"agent-tools-005",secondTrial,false);
-          const latest=await oneRun(parent,"agent-tools-005",thirdTrial,false);
-          const fresh=await oneRun(current,"agent-tools-005",context.runId,true);
-          const created=Date.parse(fresh.created_at);
-          ok(previous.workflow_id===fresh.workflow_id && attempted.workflow_id===fresh.workflow_id && second.workflow_id===fresh.workflow_id && latest.workflow_id===fresh.workflow_id &&
-            Date.parse(previous.created_at)<=Date.parse(attempted.created_at) && Date.parse(attempted.created_at)<=Date.parse(second.created_at) && Date.parse(second.created_at)<=Date.parse(latest.created_at) && Date.parse(latest.created_at)<=created);
-          const jobs=await get("predecessor-jobs","/actions/runs/"+prior+"/attempts/1/jobs?per_page=100&page=1");
-          ok(jobs.total_count===32 && jobs.jobs?.length===32 && new Set(jobs.jobs.map(j=>j.id)).size===32);
-          for(const j of jobs.jobs)ok(Number.isSafeInteger(j.id) && j.run_id===prior && j.run_attempt===1 &&
-            j.head_sha===priorHead && j.status==="completed" && j.conclusion===(j.id===164159460447?"success":j.id===164159557271?"failure":"skipped"));
-          const job=(id,name)=>{const hits=jobs.jobs.filter(j=>j.name===name);ok(hits.length===1 && hits[0].id===id);return hits[0];};
-          const step=(j,n,name,conclusion="success")=>{const hits=j.steps.filter(s=>s.name===name);ok(hits.length===1 && hits[0].number===n &&
-            hits[0].status==="completed" && hits[0].conclusion===conclusion);};
-          step(job(164159460447,"Authorize agent-tools-004"),2,"Verify direct dispatch and parent evidence");
-          const ran=job(164159557271,"Verify steered input acknowledgment at a WebChat recipient");
-          step(ran,6,"Observe one offline steered WebChat yield","failure");step(ran,7,"Retain only the bounded verified receipt");
-          const arts=await get("predecessor-artifacts","/actions/runs/"+prior+"/artifacts?per_page=100&page=1");
-          ok(arts.total_count===1 && arts.artifacts?.length===1);const z=arts.artifacts[0];
-          ok(z.id===18351850500 && z.name==="agent-tools-004-"+priorHead+"-"+prior+"-1" && z.expired===false &&
-            z.digest==="sha256:33f5e21fdfe0f67191138fc2b4a4eda1e3e581e067ec913e95a66dfa78c67a15" && z.workflow_run?.id===prior &&
-            z.workflow_run.head_sha===priorHead && z.workflow_run.head_branch===branch);
-          const checkTrial=async(label,head,run,authId,trialId,artifactId,digest)=>{
-            const trialJobs=await get(label+"-jobs","/actions/runs/"+run+"/attempts/1/jobs?per_page=100&page=1");
-            ok(trialJobs.total_count===34 && trialJobs.jobs?.length===34 && new Set(trialJobs.jobs.map(j=>j.id)).size===34);
-            for(const j of trialJobs.jobs)ok(Number.isSafeInteger(j.id) && j.run_id===run && j.run_attempt===1 &&
-              j.head_sha===head && j.status==="completed" && j.conclusion===(j.id===authId?"success":j.id===trialId?"failure":"skipped"));
-            const trialJob=(id,name)=>{const hits=trialJobs.jobs.filter(j=>j.name===name);ok(hits.length===1 && hits[0].id===id);return hits[0];};
-            step(trialJob(authId,"Authorize agent-tools-005"),2,"Verify direct dispatch and parent evidence");
-            const firstRan=trialJob(trialId,"Verify nested child-only wait and completion delivery");
-            step(firstRan,6,"Observe one offline nested child wait","failure");step(firstRan,7,"Retain only the bounded verified receipt");
-            const trialArtifacts=await get(label+"-artifacts","/actions/runs/"+run+"/artifacts?per_page=100&page=1");
-            ok(trialArtifacts.total_count===1 && trialArtifacts.artifacts?.length===1);const firstZip=trialArtifacts.artifacts[0];
-            ok(firstZip.id===artifactId && firstZip.name==="agent-tools-005-"+head+"-"+run+"-1" && firstZip.expired===false &&
-              firstZip.digest===("sha256:"+digest) &&
-              firstZip.workflow_run?.id===run && firstZip.workflow_run.head_sha===head && firstZip.workflow_run.head_branch===branch);
-          };
-          await checkTrial("first-trial",firstHead,firstTrial,164174978761,164175055640,18353655624,"37e96403886746c5eda1f5c41dbf778650d40cf88c439a3fc98b4251a866c484");
-          await checkTrial("second-trial",secondHead,secondTrial,164190300814,164190376593,18353948758,"2e391de5df83318ff0eb07983bba5b6699bc44fd2d6cdd1890e22547641d6884");
-          await checkTrial("third-trial",parent,thirdTrial,164200268954,164200339595,18356895730,"fb330723fe43b29a00d8af267aca838ee159aa72f481f0aa367ddcb511d00236");
-          ok(calls===14 && performance.now()<deadline && Number.isFinite(created) && created<=Date.now() && Date.now()<created+1800000);
-          core.setOutput("deadline",String(Math.floor(created/1000)+1800));core.setOutput("authorized","true");
-        } catch {core.setFailed("agent-tools-005 HOLD: "+check);}
+        const previous=await oneRun(priorHead,"agent-tools-004",prior,false);
+        const attempted=await oneRun(firstHead,"agent-tools-005",firstTrial,false);
+        const second=await oneRun(secondHead,"agent-tools-005",secondTrial,false);
+        const latest=await oneRun(parent,"agent-tools-005",thirdTrial,false);
+        const fresh=await oneRun(current,"agent-tools-005",context.runId,true);
+        const created=Date.parse(fresh.created_at);
+        ok(previous.workflow_id===fresh.workflow_id && attempted.workflow_id===fresh.workflow_id && second.workflow_id===fresh.workflow_id && latest.workflow_id===fresh.workflow_id &&
+          Date.parse(previous.created_at)<=Date.parse(attempted.created_at) && Date.parse(attempted.created_at)<=Date.parse(second.created_at) && Date.parse(second.created_at)<=Date.parse(latest.created_at) && Date.parse(latest.created_at)<=created);
+        const jobs=await get("predecessor-jobs","/actions/runs/"+prior+"/attempts/1/jobs?per_page=100&page=1");
+        ok(jobs.total_count===32 && jobs.jobs?.length===32 && new Set(jobs.jobs.map(j=>j.id)).size===32);
+        for(const j of jobs.jobs)ok(Number.isSafeInteger(j.id) && j.run_id===prior && j.run_attempt===1 &&
+          j.head_sha===priorHead && j.status==="completed" && j.conclusion===(j.id===164159460447?"success":j.id===164159557271?"failure":"skipped"));
+        const job=(id,name)=>{const hits=jobs.jobs.filter(j=>j.name===name);ok(hits.length===1 && hits[0].id===id);return hits[0];};
+        const step=(j,n,name,conclusion="success")=>{const hits=j.steps.filter(s=>s.name===name);ok(hits.length===1 && hits[0].number===n &&
+          hits[0].status==="completed" && hits[0].conclusion===conclusion);};
+        step(job(164159460447,"Authorize agent-tools-004"),2,"Verify direct dispatch and parent evidence");
+        const ran=job(164159557271,"Verify steered input acknowledgment at a WebChat recipient");
+        step(ran,6,"Observe one offline steered WebChat yield","failure");step(ran,7,"Retain only the bounded verified receipt");
+        const arts=await get("predecessor-artifacts","/actions/runs/"+prior+"/artifacts?per_page=100&page=1");
+        ok(arts.total_count===1 && arts.artifacts?.length===1);const z=arts.artifacts[0];
+        ok(z.id===18351850500 && z.name==="agent-tools-004-"+priorHead+"-"+prior+"-1" && z.expired===false &&
+          z.digest==="sha256:33f5e21fdfe0f67191138fc2b4a4eda1e3e581e067ec913e95a66dfa78c67a15" && z.workflow_run?.id===prior &&
+          z.workflow_run.head_sha===priorHead && z.workflow_run.head_branch===branch);
+        const checkTrial=async(label,head,run,authId,trialId,artifactId,digest)=>{
+          const trialJobs=await get(label+"-jobs","/actions/runs/"+run+"/attempts/1/jobs?per_page=100&page=1");
+          ok(trialJobs.total_count===34 && trialJobs.jobs?.length===34 && new Set(trialJobs.jobs.map(j=>j.id)).size===34);
+          for(const j of trialJobs.jobs)ok(Number.isSafeInteger(j.id) && j.run_id===run && j.run_attempt===1 &&
+            j.head_sha===head && j.status==="completed" && j.conclusion===(j.id===authId?"success":j.id===trialId?"failure":"skipped"));
+          const trialJob=(id,name)=>{const hits=trialJobs.jobs.filter(j=>j.name===name);ok(hits.length===1 && hits[0].id===id);return hits[0];};
+          step(trialJob(authId,"Authorize agent-tools-005"),2,"Verify direct dispatch and parent evidence");
+          const firstRan=trialJob(trialId,"Verify nested child-only wait and completion delivery");
+          step(firstRan,6,"Observe one offline nested child wait","failure");step(firstRan,7,"Retain only the bounded verified receipt");
+          const trialArtifacts=await get(label+"-artifacts","/actions/runs/"+run+"/artifacts?per_page=100&page=1");
+          ok(trialArtifacts.total_count===1 && trialArtifacts.artifacts?.length===1);const firstZip=trialArtifacts.artifacts[0];
+          ok(firstZip.id===artifactId && firstZip.name==="agent-tools-005-"+head+"-"+run+"-1" && firstZip.expired===false &&
+            firstZip.digest===("sha256:"+digest) &&
+            firstZip.workflow_run?.id===run && firstZip.workflow_run.head_sha===head && firstZip.workflow_run.head_branch===branch);
+        };
+        await checkTrial("first-trial",firstHead,firstTrial,164174978761,164175055640,18353655624,"37e96403886746c5eda1f5c41dbf778650d40cf88c439a3fc98b4251a866c484");
+        await checkTrial("second-trial",secondHead,secondTrial,164190300814,164190376593,18353948758,"2e391de5df83318ff0eb07983bba5b6699bc44fd2d6cdd1890e22547641d6884");
+        await checkTrial("third-trial",parent,thirdTrial,164200268954,164200339595,18356895730,"fb330723fe43b29a00d8af267aca838ee159aa72f481f0aa367ddcb511d00236");
+        ok(calls===14 && performance.now()<deadline && Number.isFinite(created) && created<=Date.now() && Date.now()<created+1800000);
+        core.setOutput("deadline",String(Math.floor(created/1000)+1800));core.setOutput("authorized","true");
+      } catch {core.setFailed("agent-tools-005 HOLD: "+check);}
 
  authorize_agent_tools_003:
   name: Authorize agent-tools-003
   if: inputs.qa_profile == 'agent-tools-003'
-  permissions:
-    contents: read
+  permissions: *q1
   runs-on: ubuntu-24.04
   timeout-minutes: 2
-  outputs:
-    authorized: ${{ steps.gate.outputs.authorized }}
-    deadline: ${{ steps.gate.outputs.deadline }}
+  outputs: *q0
   steps:
   - name: Verify direct dispatch and parent evidence
     id: gate
     uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
     env: *qa-dispatch-identity
     with:
-      retries: 0
-      script: |
-        const parent = "f27096c8216fe49ff6c33b2b76d80bcc4e02487d", firstHead = "9f20df7cf8df5ea91e850f24190728cba31f51c7", priorHead = "074f0d6023693e10bbb96b345e2c7246261bc934";
-        const repo = "openclaw/openclaw", file = ".github/workflows/qa-profile-evidence.yml";
-        const branch = "validation/chaos-claw-healthy-abe3dc4a", current = context.sha;
-        const prior = 53031245052, firstTrial = 53036952935, secondTrial = 53038668712;
-        const deadline = performance.now()+80000;
-        let calls = 0, bytes = 0, check = "origin";
-        const ok = v => { if (!v) throw Error("hold"); };
-        const timeout = () => { const left = Math.floor(deadline-performance.now()); ok(left>0); return AbortSignal.timeout(left); };
-        const get = async (label,path,prefix=false) => {
-          check=label; ok(++calls<=11);
-          const r=await fetch("https://api.github.com/repos/"+repo+path,{
-            redirect:"error", signal:timeout(),
-            headers:{Accept:"application/vnd.github+json","User-Agent":"openclaw-qa-agent-tools-003","X-GitHub-Api-Version":"2022-11-28"}});
-          core.info(label+" HTTP="+r.status);
-          ok(r.status===200 && !r.headers.has("retry-after") && (prefix || !r.headers.has("link")));
-          const remaining=r.headers.get("x-ratelimit-remaining");
-          ok(/^\d+$/.test(remaining||"") && Number(remaining)>=14-calls);
-          const parts=[]; let size=0;
-          for await (const part of r.body) {size+=part.length; bytes+=part.length;ok(size<=262144 && bytes<=2097152 && performance.now()<deadline);parts.push(part);}
-          return JSON.parse(Buffer.concat(parts).toString("utf8"));
+     retries: 0
+     script: |
+      const parent = "f27096c8216fe49ff6c33b2b76d80bcc4e02487d", firstHead = "9f20df7cf8df5ea91e850f24190728cba31f51c7", priorHead = "074f0d6023693e10bbb96b345e2c7246261bc934";
+      const repo = "openclaw/openclaw", file = ".github/workflows/qa-profile-evidence.yml";
+      const branch = "validation/chaos-claw-healthy-abe3dc4a", current = context.sha;
+      const prior = 53031245052, firstTrial = 53036952935, secondTrial = 53038668712;
+      const deadline = performance.now()+80000;
+      let calls = 0, bytes = 0, check = "origin";
+      const ok = v => { if (!v) throw Error("hold"); };
+      const timeout = () => { const left = Math.floor(deadline-performance.now()); ok(left>0); return AbortSignal.timeout(left); };
+      const get = async (label,path,prefix=false) => {
+        check=label; ok(++calls<=11);
+        const r=await fetch("https://api.github.com/repos/"+repo+path,{
+          redirect:"error", signal:timeout(),
+          headers:{Accept:"application/vnd.github+json","User-Agent":"openclaw-qa-agent-tools-003","X-GitHub-Api-Version":"2022-11-28"}});
+        core.info(label+" HTTP="+r.status);
+        ok(r.status===200 && !r.headers.has("retry-after") && (prefix || !r.headers.has("link")));
+        const remaining=r.headers.get("x-ratelimit-remaining");
+        ok(/^\d+$/.test(remaining||"") && Number(remaining)>=14-calls);
+        const parts=[]; let size=0;
+        for await (const part of r.body) {size+=part.length; bytes+=part.length;ok(size<=262144 && bytes<=2097152 && performance.now()<deadline);parts.push(part);}
+        return JSON.parse(Buffer.concat(parts).toString("utf8"));
+      };
+      try {
+        const i=context.payload.inputs||{}, a=context.actor, ref="refs/heads/"+branch;
+        ok(context.eventName==="workflow_dispatch" && context.repo.owner+"/"+context.repo.repo===repo &&
+          context.ref===ref && process.env.WORKFLOW_REF===repo+"/"+file+"@"+ref && process.env.WORKFLOW_SHA===current &&
+          /^[a-f0-9]{40}$/.test(current) && current!==parent && /^[a-z0-9][a-z0-9-]{0,38}$/i.test(a) &&
+          process.env.GITHUB_RUN_ATTEMPT==="1" && process.env.HOSTED==="github-hosted" &&
+          process.env.RUNNER_OS==="Linux" && process.env.RUNNER_ARCH==="X64" && i.qa_profile==="agent-tools-003" &&
+          i.ref===current && i.expected_sha===current && i.trusted_ref===parent && String(i.allow_failures)==="false" &&
+          !i.journal_xz && !i.runner_group);
+        check="actor-permission";
+        const perm=await github.rest.repos.getCollaboratorPermissionLevel({...context.repo,username:a,
+          request:{retries:0,signal:timeout()}});
+        ok(["write","maintain","admin"].includes(perm.data.permission));
+        // Coordinator precondition outside these eleven reads: after remote signature verification,
+        // retain total_count=0 and zero rows for the all-date, all-branch repository-level
+        // /actions/runs?head_sha=<this exact SHA>&per_page=2 BEFORE dispatch. Not a runner fetch.
+        const commits=await get("ordered-signatures","/commits?sha="+current+"&per_page=4&page=1",true);
+        const heads=[current,parent,firstHead,priorHead],parents=[parent,firstHead,priorHead,"69a619b495a4f51dfc64ee1c343519426961bc13"];
+        ok(Array.isArray(commits) && commits.length===4 && new Set(heads).size===4);
+        for(let n=0;n<4;n++){const c=commits[n];ok(c.sha===heads[n] && c.parents?.length===1 && c.parents[0].sha===parents[n] &&
+          c.commit?.verification?.verified===true && c.commit.verification.reason==="valid");}
+        const oneRun=async(head,profile,id,live)=>{
+          const result=await get(live?"unique-child":head===priorHead?"unique-predecessor":head===firstHead?"unique-first-trial":"unique-second-trial","/actions/workflows/qa-profile-evidence.yml/runs?event=workflow_dispatch&head_sha="+head+"&per_page=2&page=1");
+          ok(result.total_count===1 && result.workflow_runs?.length===1);const r=result.workflow_runs[0];
+          ok(r.id===id && r.head_sha===head && r.run_attempt===1 && r.path===file && r.event==="workflow_dispatch" &&
+            Number.isSafeInteger(r.workflow_id) && r.workflow_id>0 && r.repository?.full_name===repo && r.head_repository?.full_name===repo &&
+            r.head_branch===branch && r.actor?.login===a && r.triggering_actor?.login===a && r.display_title==="QA Profile Evidence "+profile+" "+head);
+          ok(live?r.status!=="completed" && r.conclusion===null:r.status==="completed" && r.conclusion===(head===priorHead?"success":"failure"));
+          return r;
         };
-        try {
-          const i=context.payload.inputs||{}, a=context.actor, ref="refs/heads/"+branch;
-          ok(context.eventName==="workflow_dispatch" && context.repo.owner+"/"+context.repo.repo===repo &&
-            context.ref===ref && process.env.WORKFLOW_REF===repo+"/"+file+"@"+ref && process.env.WORKFLOW_SHA===current &&
-            /^[a-f0-9]{40}$/.test(current) && current!==parent && /^[a-z0-9][a-z0-9-]{0,38}$/i.test(a) &&
-            process.env.GITHUB_RUN_ATTEMPT==="1" && process.env.HOSTED==="github-hosted" &&
-            process.env.RUNNER_OS==="Linux" && process.env.RUNNER_ARCH==="X64" && i.qa_profile==="agent-tools-003" &&
-            i.ref===current && i.expected_sha===current && i.trusted_ref===parent && String(i.allow_failures)==="false" &&
-            !i.journal_xz && !i.runner_group);
-          check="actor-permission";
-          const perm=await github.rest.repos.getCollaboratorPermissionLevel({...context.repo,username:a,
-            request:{retries:0,signal:timeout()}});
-          ok(["write","maintain","admin"].includes(perm.data.permission));
-          // Coordinator precondition outside these eleven reads: after remote signature verification,
-          // retain total_count=0 and zero rows for the all-date, all-branch repository-level
-          // /actions/runs?head_sha=<this exact SHA>&per_page=2 BEFORE dispatch. Not a runner fetch.
-          const commits=await get("ordered-signatures","/commits?sha="+current+"&per_page=4&page=1",true);
-          const heads=[current,parent,firstHead,priorHead],parents=[parent,firstHead,priorHead,"69a619b495a4f51dfc64ee1c343519426961bc13"];
-          ok(Array.isArray(commits) && commits.length===4 && new Set(heads).size===4);
-          for(let n=0;n<4;n++){const c=commits[n];ok(c.sha===heads[n] && c.parents?.length===1 && c.parents[0].sha===parents[n] &&
-            c.commit?.verification?.verified===true && c.commit.verification.reason==="valid");}
-          const oneRun=async(head,profile,id,live)=>{
-            const result=await get(live?"unique-child":head===priorHead?"unique-predecessor":head===firstHead?"unique-first-trial":"unique-second-trial","/actions/workflows/qa-profile-evidence.yml/runs?event=workflow_dispatch&head_sha="+head+"&per_page=2&page=1");
-            ok(result.total_count===1 && result.workflow_runs?.length===1);const r=result.workflow_runs[0];
-            ok(r.id===id && r.head_sha===head && r.run_attempt===1 && r.path===file && r.event==="workflow_dispatch" &&
-              Number.isSafeInteger(r.workflow_id) && r.workflow_id>0 && r.repository?.full_name===repo && r.head_repository?.full_name===repo &&
-              r.head_branch===branch && r.actor?.login===a && r.triggering_actor?.login===a && r.display_title==="QA Profile Evidence "+profile+" "+head);
-            ok(live?r.status!=="completed" && r.conclusion===null:r.status==="completed" && r.conclusion===(head===priorHead?"success":"failure"));
-            return r;
-          };
-          const previous=await oneRun(priorHead,"agent-tools-005",prior,false);
-          const attempted=await oneRun(firstHead,"agent-tools-003",firstTrial,false);
-          const second=await oneRun(parent,"agent-tools-003",secondTrial,false);
-          const fresh=await oneRun(current,"agent-tools-003",context.runId,true);
-          const created=Date.parse(fresh.created_at);
-          ok(previous.workflow_id===fresh.workflow_id && attempted.workflow_id===fresh.workflow_id && second.workflow_id===fresh.workflow_id &&
-            Date.parse(previous.created_at)<=Date.parse(attempted.created_at) && Date.parse(attempted.created_at)<=Date.parse(second.created_at) && Date.parse(second.created_at)<=created);
-          const jobs=await get("predecessor-jobs","/actions/runs/"+prior+"/attempts/1/jobs?per_page=100&page=1");
-          ok(jobs.total_count===34 && jobs.jobs?.length===34 && new Set(jobs.jobs.map(j=>j.id)).size===34);
-          for(const j of jobs.jobs)ok(Number.isSafeInteger(j.id) && j.run_id===prior && j.run_attempt===1 &&
-            j.head_sha===priorHead && j.status==="completed" && j.conclusion===([164207945936,164208028526].includes(j.id)?"success":"skipped"));
-          const job=(id,name)=>{const hits=jobs.jobs.filter(j=>j.name===name);ok(hits.length===1 && hits[0].id===id);return hits[0];};
-          const step=(j,n,name,conclusion="success")=>{const hits=j.steps.filter(s=>s.name===name);ok(hits.length===1 && hits[0].number===n &&
-            hits[0].status==="completed" && hits[0].conclusion===conclusion);};
-          step(job(164207945936,"Authorize agent-tools-005"),2,"Verify direct dispatch and parent evidence");
-          const ran=job(164208028526,"Verify nested child-only wait and completion delivery");
-          step(ran,6,"Observe one offline nested child wait");step(ran,7,"Retain only the bounded verified receipt");
-          const arts=await get("predecessor-artifacts","/actions/runs/"+prior+"/artifacts?per_page=100&page=1");
-          ok(arts.total_count===1 && arts.artifacts?.length===1);const z=arts.artifacts[0];
-          ok(z.id===18357004382 && z.name==="agent-tools-005-"+priorHead+"-"+prior+"-1" && z.expired===false &&
-            z.digest==="sha256:757e592ef95077275bc110215e0e88fbdba2f4a2883b75a279dc79ae066ad8cf" && z.workflow_run?.id===prior &&
-            z.workflow_run.head_sha===priorHead && z.workflow_run.head_branch===branch);
-          const trialJobs=await get("first-trial-jobs","/actions/runs/"+firstTrial+"/attempts/1/jobs?per_page=100&page=1");
-          ok(trialJobs.total_count===36 && trialJobs.jobs?.length===36 && new Set(trialJobs.jobs.map(j=>j.id)).size===36);
-          for(const j of trialJobs.jobs)ok(Number.isSafeInteger(j.id) && j.run_id===firstTrial && j.run_attempt===1 &&
-            j.head_sha===firstHead && j.status==="completed" && j.conclusion===(j.id===164226838793?"success":j.id===164226912002?"failure":"skipped"));
-          const trialJob=(id,name)=>{const hits=trialJobs.jobs.filter(j=>j.name===name);ok(hits.length===1 && hits[0].id===id);return hits[0];};
-          step(trialJob(164226838793,"Authorize agent-tools-003"),2,"Verify direct dispatch and parent evidence");
-          const firstRan=trialJob(164226912002,"Verify the paused earlier child and delivered continuation");
-          step(firstRan,6,"Observe one offline paused-child roster and continuation","failure");step(firstRan,7,"Retain only the bounded verified receipt");
-          const trialArtifacts=await get("first-trial-artifacts","/actions/runs/"+firstTrial+"/artifacts?per_page=100&page=1");
-          ok(trialArtifacts.total_count===1 && trialArtifacts.artifacts?.length===1);const firstZip=trialArtifacts.artifacts[0];
-          ok(firstZip.id===18359034959 && firstZip.name==="agent-tools-003-"+firstHead+"-"+firstTrial+"-1" && firstZip.expired===false &&
-            firstZip.digest==="sha256:5e697d056b26dec2a74c7da046022a06f78db6c70d93340cad247c853410b52a" &&
-            firstZip.workflow_run?.id===firstTrial && firstZip.workflow_run.head_sha===firstHead && firstZip.workflow_run.head_branch===branch);
-          const secondJobs=await get("second-trial-jobs","/actions/runs/"+secondTrial+"/attempts/1/jobs?per_page=100&page=1");
-          ok(secondJobs.total_count===36 && secondJobs.jobs?.length===36 && new Set(secondJobs.jobs.map(j=>j.id)).size===36);
-          for(const j of secondJobs.jobs)ok(Number.isSafeInteger(j.id) && j.run_id===secondTrial && j.run_attempt===1 &&
-            j.head_sha===parent && j.status==="completed" && j.conclusion===(j.id===164232469614?"success":j.id===164232531175?"failure":"skipped"));
-          const secondJob=(id,name)=>{const hits=secondJobs.jobs.filter(j=>j.name===name);ok(hits.length===1 && hits[0].id===id);return hits[0];};
-          step(secondJob(164232469614,"Authorize agent-tools-003"),2,"Verify direct dispatch and parent evidence");
-          const secondRan=secondJob(164232531175,"Verify the paused earlier child and delivered continuation");
-          step(secondRan,6,"Observe one offline paused-child roster and continuation","failure");step(secondRan,7,"Retain only the bounded verified receipt");
-          const secondArtifacts=await get("second-trial-artifacts","/actions/runs/"+secondTrial+"/artifacts?per_page=100&page=1");
-          ok(secondArtifacts.total_count===1 && secondArtifacts.artifacts?.length===1);const secondZip=secondArtifacts.artifacts[0];
-          ok(secondZip.id===18361060117 && secondZip.name==="agent-tools-003-"+parent+"-"+secondTrial+"-1" && secondZip.expired===false &&
-            secondZip.digest==="sha256:aa4e331ea27303aaac47d755866d816eb2daaae1c2d60b6fe68ec3353d7f9dde" &&
-            secondZip.workflow_run?.id===secondTrial && secondZip.workflow_run.head_sha===parent && secondZip.workflow_run.head_branch===branch);
-          ok(calls===11 && performance.now()<deadline && Number.isFinite(created) && created<=Date.now() && Date.now()<created+1800000);
-          core.setOutput("deadline",String(Math.floor(created/1000)+1800));core.setOutput("authorized","true");
-        } catch {core.setFailed("agent-tools-003 HOLD: "+check);}
+        const previous=await oneRun(priorHead,"agent-tools-005",prior,false);
+        const attempted=await oneRun(firstHead,"agent-tools-003",firstTrial,false);
+        const second=await oneRun(parent,"agent-tools-003",secondTrial,false);
+        const fresh=await oneRun(current,"agent-tools-003",context.runId,true);
+        const created=Date.parse(fresh.created_at);
+        ok(previous.workflow_id===fresh.workflow_id && attempted.workflow_id===fresh.workflow_id && second.workflow_id===fresh.workflow_id &&
+          Date.parse(previous.created_at)<=Date.parse(attempted.created_at) && Date.parse(attempted.created_at)<=Date.parse(second.created_at) && Date.parse(second.created_at)<=created);
+        const jobs=await get("predecessor-jobs","/actions/runs/"+prior+"/attempts/1/jobs?per_page=100&page=1");
+        ok(jobs.total_count===34 && jobs.jobs?.length===34 && new Set(jobs.jobs.map(j=>j.id)).size===34);
+        for(const j of jobs.jobs)ok(Number.isSafeInteger(j.id) && j.run_id===prior && j.run_attempt===1 &&
+          j.head_sha===priorHead && j.status==="completed" && j.conclusion===([164207945936,164208028526].includes(j.id)?"success":"skipped"));
+        const job=(id,name)=>{const hits=jobs.jobs.filter(j=>j.name===name);ok(hits.length===1 && hits[0].id===id);return hits[0];};
+        const step=(j,n,name,conclusion="success")=>{const hits=j.steps.filter(s=>s.name===name);ok(hits.length===1 && hits[0].number===n &&
+          hits[0].status==="completed" && hits[0].conclusion===conclusion);};
+        step(job(164207945936,"Authorize agent-tools-005"),2,"Verify direct dispatch and parent evidence");
+        const ran=job(164208028526,"Verify nested child-only wait and completion delivery");
+        step(ran,6,"Observe one offline nested child wait");step(ran,7,"Retain only the bounded verified receipt");
+        const arts=await get("predecessor-artifacts","/actions/runs/"+prior+"/artifacts?per_page=100&page=1");
+        ok(arts.total_count===1 && arts.artifacts?.length===1);const z=arts.artifacts[0];
+        ok(z.id===18357004382 && z.name==="agent-tools-005-"+priorHead+"-"+prior+"-1" && z.expired===false &&
+          z.digest==="sha256:757e592ef95077275bc110215e0e88fbdba2f4a2883b75a279dc79ae066ad8cf" && z.workflow_run?.id===prior &&
+          z.workflow_run.head_sha===priorHead && z.workflow_run.head_branch===branch);
+        const trialJobs=await get("first-trial-jobs","/actions/runs/"+firstTrial+"/attempts/1/jobs?per_page=100&page=1");
+        ok(trialJobs.total_count===36 && trialJobs.jobs?.length===36 && new Set(trialJobs.jobs.map(j=>j.id)).size===36);
+        for(const j of trialJobs.jobs)ok(Number.isSafeInteger(j.id) && j.run_id===firstTrial && j.run_attempt===1 &&
+          j.head_sha===firstHead && j.status==="completed" && j.conclusion===(j.id===164226838793?"success":j.id===164226912002?"failure":"skipped"));
+        const trialJob=(id,name)=>{const hits=trialJobs.jobs.filter(j=>j.name===name);ok(hits.length===1 && hits[0].id===id);return hits[0];};
+        step(trialJob(164226838793,"Authorize agent-tools-003"),2,"Verify direct dispatch and parent evidence");
+        const firstRan=trialJob(164226912002,"Verify the paused earlier child and delivered continuation");
+        step(firstRan,6,"Observe one offline paused-child roster and continuation","failure");step(firstRan,7,"Retain only the bounded verified receipt");
+        const trialArtifacts=await get("first-trial-artifacts","/actions/runs/"+firstTrial+"/artifacts?per_page=100&page=1");
+        ok(trialArtifacts.total_count===1 && trialArtifacts.artifacts?.length===1);const firstZip=trialArtifacts.artifacts[0];
+        ok(firstZip.id===18359034959 && firstZip.name==="agent-tools-003-"+firstHead+"-"+firstTrial+"-1" && firstZip.expired===false &&
+          firstZip.digest==="sha256:5e697d056b26dec2a74c7da046022a06f78db6c70d93340cad247c853410b52a" &&
+          firstZip.workflow_run?.id===firstTrial && firstZip.workflow_run.head_sha===firstHead && firstZip.workflow_run.head_branch===branch);
+        const secondJobs=await get("second-trial-jobs","/actions/runs/"+secondTrial+"/attempts/1/jobs?per_page=100&page=1");
+        ok(secondJobs.total_count===36 && secondJobs.jobs?.length===36 && new Set(secondJobs.jobs.map(j=>j.id)).size===36);
+        for(const j of secondJobs.jobs)ok(Number.isSafeInteger(j.id) && j.run_id===secondTrial && j.run_attempt===1 &&
+          j.head_sha===parent && j.status==="completed" && j.conclusion===(j.id===164232469614?"success":j.id===164232531175?"failure":"skipped"));
+        const secondJob=(id,name)=>{const hits=secondJobs.jobs.filter(j=>j.name===name);ok(hits.length===1 && hits[0].id===id);return hits[0];};
+        step(secondJob(164232469614,"Authorize agent-tools-003"),2,"Verify direct dispatch and parent evidence");
+        const secondRan=secondJob(164232531175,"Verify the paused earlier child and delivered continuation");
+        step(secondRan,6,"Observe one offline paused-child roster and continuation","failure");step(secondRan,7,"Retain only the bounded verified receipt");
+        const secondArtifacts=await get("second-trial-artifacts","/actions/runs/"+secondTrial+"/artifacts?per_page=100&page=1");
+        ok(secondArtifacts.total_count===1 && secondArtifacts.artifacts?.length===1);const secondZip=secondArtifacts.artifacts[0];
+        ok(secondZip.id===18361060117 && secondZip.name==="agent-tools-003-"+parent+"-"+secondTrial+"-1" && secondZip.expired===false &&
+          secondZip.digest==="sha256:aa4e331ea27303aaac47d755866d816eb2daaae1c2d60b6fe68ec3353d7f9dde" &&
+          secondZip.workflow_run?.id===secondTrial && secondZip.workflow_run.head_sha===parent && secondZip.workflow_run.head_branch===branch);
+        ok(calls===11 && performance.now()<deadline && Number.isFinite(created) && created<=Date.now() && Date.now()<created+1800000);
+        core.setOutput("deadline",String(Math.floor(created/1000)+1800));core.setOutput("authorized","true");
+      } catch {core.setFailed("agent-tools-003 HOLD: "+check);}
 
  authorize_chat_state_019:
   name: Authorize chat-state-019
   if: inputs.qa_profile == 'chat-state-019'
-  permissions:
-    contents: read
+  permissions: *q1
   runs-on: ubuntu-24.04
   timeout-minutes: 2
-  outputs:
-    authorized: ${{ steps.gate.outputs.authorized }}
-    deadline: ${{ steps.gate.outputs.deadline }}
+  outputs: *q0
   steps:
   - name: Verify direct dispatch and parent evidence
     id: gate
@@ -683,13 +671,10 @@ jobs:
  authorize_chat_state_014:
   name: Authorize chat-state-014
   if: inputs.qa_profile == 'chat-state-014'
-  permissions:
-    contents: read
+  permissions: *q1
   runs-on: ubuntu-24.04
   timeout-minutes: 2
-  outputs:
-    authorized: ${{ steps.gate.outputs.authorized }}
-    deadline: ${{ steps.gate.outputs.deadline }}
+  outputs: *q0
   steps:
   - name: Verify direct dispatch and parent evidence
     id: gate
@@ -775,13 +760,10 @@ jobs:
  authorize_plugin_lifecycle_001:
   name: Authorize plugin-lifecycle-001
   if: inputs.qa_profile == 'plugin-lifecycle-001'
-  permissions:
-    contents: read
+  permissions: *q1
   runs-on: ubuntu-24.04
   timeout-minutes: 2
-  outputs:
-    authorized: ${{ steps.gate.outputs.authorized }}
-    deadline: ${{ steps.gate.outputs.deadline }}
+  outputs: *q0
   steps:
   - name: Verify direct dispatch and parent evidence
     id: gate
@@ -862,13 +844,10 @@ jobs:
  authorize_agent_tools_037:
   name: Authorize agent-tools-037
   if: inputs.qa_profile == 'agent-tools-037'
-  permissions:
-    contents: read
+  permissions: *q1
   runs-on: ubuntu-24.04
   timeout-minutes: 2
-  outputs:
-    authorized: ${{ steps.gate.outputs.authorized }}
-    deadline: ${{ steps.gate.outputs.deadline }}
+  outputs: *q0
   steps:
   - name: Verify direct dispatch and parent evidence
     id: gate
@@ -978,13 +957,10 @@ jobs:
  authorize_config_reload_001:
   name: Authorize config-reload-001
   if: inputs.qa_profile == 'config-reload-001'
-  permissions:
-    contents: read
+  permissions: *q1
   runs-on: ubuntu-24.04
   timeout-minutes: 2
-  outputs:
-    authorized: ${{ steps.gate.outputs.authorized }}
-    deadline: ${{ steps.gate.outputs.deadline }}
+  outputs: *q0
   steps:
   - name: Verify direct dispatch and parent evidence
     id: gate
@@ -1067,16 +1043,102 @@ jobs:
           core.setOutput("deadline",String(Math.floor(created/1000)+1800));core.setOutput("authorized","true");
         } catch {core.setFailed("config-reload-001 HOLD: "+check);}
 
+ authorize_config_reload_002:
+  name: Authorize config-reload-002
+  if: inputs.qa_profile == 'config-reload-002'
+  permissions: *q1
+  runs-on: ubuntu-24.04
+  timeout-minutes: 2
+  outputs: *q0
+  steps:
+  - name: Verify direct dispatch and parent evidence
+    id: gate
+    uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+    env: *qa-dispatch-identity
+    with:
+      retries: 0
+      script: |
+        const parent = "3632a3512f034c17bda57c37af5a64ff542571ea";
+        const repo = "openclaw/openclaw", file = ".github/workflows/qa-profile-evidence.yml";
+        const branch = "validation/chaos-claw-healthy-abe3dc4a", current = context.sha;
+        const prior = 53067437652;
+        const deadline = performance.now()+80000;
+        let calls = 0, bytes = 0, check = "origin";
+        const ok = v => { if (!v) throw Error("hold"); };
+        const timeout = () => { const left = Math.floor(deadline-performance.now()); ok(left>0); return AbortSignal.timeout(left); };
+        const get = async (label,path,prefix=false) => {
+          check=label; ok(++calls<=5);
+          const r=await fetch("https://api.github.com/repos/"+repo+path,{
+            redirect:"error", signal:timeout(),
+            headers:{Accept:"application/vnd.github+json","User-Agent":"openclaw-qa-config-reload-002","X-GitHub-Api-Version":"2022-11-28"}});
+          core.info(label+" HTTP="+r.status);
+          ok(r.status===200 && !r.headers.has("retry-after") && (prefix || !r.headers.has("link")));
+          const remaining=r.headers.get("x-ratelimit-remaining");
+          ok(/^\d+$/.test(remaining||"") && Number(remaining)>=8-calls);
+          const parts=[]; let size=0;
+          for await (const part of r.body) {size+=part.length; bytes+=part.length;ok(size<=262144 && bytes<=2097152 && performance.now()<deadline);parts.push(part);}
+          return JSON.parse(Buffer.concat(parts).toString("utf8"));
+        };
+        try {
+          const i=context.payload.inputs||{}, a=context.actor, ref="refs/heads/"+branch;
+          ok(context.eventName==="workflow_dispatch" && context.repo.owner+"/"+context.repo.repo===repo &&
+            context.ref===ref && process.env.WORKFLOW_REF===repo+"/"+file+"@"+ref && process.env.WORKFLOW_SHA===current &&
+            /^[a-f0-9]{40}$/.test(current) && current!==parent && /^[a-z0-9][a-z0-9-]{0,38}$/i.test(a) &&
+            process.env.GITHUB_RUN_ATTEMPT==="1" && process.env.HOSTED==="github-hosted" &&
+            process.env.RUNNER_OS==="Linux" && process.env.RUNNER_ARCH==="X64" && i.qa_profile==="config-reload-002" &&
+            i.ref===current && i.expected_sha===current && i.trusted_ref===parent && String(i.allow_failures)==="false" &&
+            !i.journal_xz && !i.runner_group);
+          check="actor-permission";
+          const perm=await github.rest.repos.getCollaboratorPermissionLevel({...context.repo,username:a,
+            request:{retries:0,signal:timeout()}});
+          ok(["write","maintain","admin"].includes(perm.data.permission));
+          // Coordinator precondition outside these five reads: after remote signature verification,
+          // retain total_count=0 and zero rows for the all-date, all-branch repository-level
+          // /actions/runs?head_sha=<this exact SHA>&per_page=2 BEFORE dispatch. Not a runner fetch.
+          const commits=await get("ordered-signatures","/commits?sha="+current+"&per_page=2&page=1",true);
+          const heads=[current,parent],parents=[parent,"cc409c275669a5b0154dacace5deaeb2a74378b3"];
+          ok(Array.isArray(commits) && commits.length===2 && new Set(heads).size===2);
+          for(let n=0;n<2;n++){const c=commits[n];ok(c.sha===heads[n] && c.parents?.length===1 && c.parents[0].sha===parents[n] &&
+            c.commit?.verification?.verified===true && c.commit.verification.reason==="valid");}
+          const oneRun=async(head,profile,id,live)=>{
+            const result=await get(live?"unique-child":"unique-predecessor","/actions/workflows/qa-profile-evidence.yml/runs?event=workflow_dispatch&head_sha="+head+"&per_page=2&page=1");
+            ok(result.total_count===1 && result.workflow_runs?.length===1);const r=result.workflow_runs[0];
+            ok(r.id===id && r.head_sha===head && r.run_attempt===1 && r.path===file && r.event==="workflow_dispatch" &&
+              Number.isSafeInteger(r.workflow_id) && r.workflow_id>0 && r.repository?.full_name===repo && r.head_repository?.full_name===repo &&
+              r.head_branch===branch && r.actor?.login===a && r.triggering_actor?.login===a && r.display_title==="QA Profile Evidence "+profile+" "+head);
+            ok(live?r.status!=="completed" && r.conclusion===null:r.status==="completed" && r.conclusion==="success");
+            return r;
+          };
+          const previous=await oneRun(parent,"config-reload-001",prior,false);
+          const fresh=await oneRun(current,"config-reload-002",context.runId,true);
+          const created=Date.parse(fresh.created_at);
+          ok(previous.workflow_id===fresh.workflow_id && Date.parse(previous.created_at)<=created);
+          const jobs=await get("predecessor-jobs","/actions/runs/"+prior+"/attempts/1/jobs?per_page=100&page=1");
+          ok(jobs.total_count===48 && jobs.jobs?.length===48 && new Set(jobs.jobs.map(j=>j.id)).size===48);
+          for(const j of jobs.jobs)ok(Number.isSafeInteger(j.id) && j.run_id===prior && j.run_attempt===1 &&
+            j.head_sha===parent && j.status==="completed" && j.conclusion===(j.id===164326782736?"success":j.id===164326840561?"success":"skipped"));
+          const job=(id,name)=>{const hits=jobs.jobs.filter(j=>j.name===name);ok(hits.length===1 && hits[0].id===id);return hits[0];};
+          const step=(j,n,name,conclusion="success")=>{const hits=j.steps.filter(s=>s.name===name);ok(hits.length===1 && hits[0].number===n &&
+            hits[0].status==="completed" && hits[0].conclusion===conclusion);};
+          step(job(164326782736,"Authorize config-reload-001"),2,"Verify direct dispatch and parent evidence");
+          const ran=job(164326840561,"Verify superseded and applied config revisions");
+          step(ran,6,"Observe two overlapping config patches on an offline Gateway","success");step(ran,7,"Retain only the bounded verified receipt");
+          const arts=await get("predecessor-artifacts","/actions/runs/"+prior+"/artifacts?per_page=100&page=1");
+          ok(arts.total_count===1 && arts.artifacts?.length===1);const z=arts.artifacts[0];
+          ok(z.id===18371069302 && z.size_in_bytes===1919 && z.name==="config-reload-001-"+parent+"-"+prior+"-1" && z.expired===false &&
+            z.digest==="sha256:f8b1b4ea3ed76cf5d7cbc70cc1075c4a62bf8ec491b6c81dec85eabf48d52d96" && z.workflow_run?.id===prior &&
+            z.workflow_run.head_sha===parent && z.workflow_run.head_branch===branch);
+          ok(calls===5 && performance.now()<deadline && Number.isFinite(created) && created<=Date.now() && Date.now()<created+1800000);
+          core.setOutput("deadline",String(Math.floor(created/1000)+1800));core.setOutput("authorized","true");
+        } catch {core.setFailed("config-reload-002 HOLD: "+check);}
+
  authorize_skill_snapshot_002:
   name: Authorize skill-snapshot-002
   if: inputs.qa_profile == 'skill-snapshot-002'
-  permissions:
-    contents: read
+  permissions: *q1
   runs-on: ubuntu-24.04
   timeout-minutes: 2
-  outputs:
-    authorized: ${{ steps.gate.outputs.authorized }}
-    deadline: ${{ steps.gate.outputs.deadline }}
+  outputs: *q0
   steps:
   - name: Verify direct dispatch and parent evidence
     id: gate
@@ -1162,13 +1224,10 @@ jobs:
  authorize_agent_tools_051:
   name: Authorize agent-tools-051
   if: inputs.qa_profile == 'agent-tools-051'
-  permissions:
-    contents: read
+  permissions: *q1
   runs-on: ubuntu-24.04
   timeout-minutes: 2
-  outputs:
-    authorized: ${{ steps.gate.outputs.authorized }}
-    deadline: ${{ steps.gate.outputs.deadline }}
+  outputs: *q0
   steps:
   - name: Verify direct dispatch and parent evidence
     id: gate
@@ -1254,13 +1313,10 @@ jobs:
  authorize_agent_tools_049:
   name: Authorize agent-tools-049
   if: inputs.qa_profile == 'agent-tools-049'
-  permissions:
-    contents: read
+  permissions: *q1
   runs-on: ubuntu-24.04
   timeout-minutes: 2
-  outputs:
-    authorized: ${{ steps.gate.outputs.authorized }}
-    deadline: ${{ steps.gate.outputs.deadline }}
+  outputs: *q0
   steps:
   - name: Verify direct dispatch and parent evidence
     id: gate
@@ -1346,13 +1402,10 @@ jobs:
  authorize_chat_state_006:
   name: Authorize chat-state-006
   if: inputs.qa_profile == 'chat-state-006'
-  permissions:
-    contents: read
+  permissions: *q1
   runs-on: ubuntu-24.04
   timeout-minutes: 2
-  outputs:
-    authorized: ${{ steps.gate.outputs.authorized }}
-    deadline: ${{ steps.gate.outputs.deadline }}
+  outputs: *q0
   steps:
   - name: Verify direct dispatch and parent evidence
     id: gate
@@ -1450,13 +1503,10 @@ jobs:
  authorize_chat_state_012:
   name: Authorize chat-state-012
   if: inputs.qa_profile == 'chat-state-012'
-  permissions:
-    contents: read
+  permissions: *q1
   runs-on: ubuntu-24.04
   timeout-minutes: 2
-  outputs:
-    authorized: ${{ steps.gate.outputs.authorized }}
-    deadline: ${{ steps.gate.outputs.deadline }}
+  outputs: *q0
   steps:
   - name: Verify direct dispatch and parent evidence
     id: gate
@@ -1574,7 +1624,7 @@ jobs:
         } catch {core.setFailed("chat-state-012 HOLD: "+check);}
 
  authorize_actor:
-  if: inputs.qa_profile != 'config-reload-001' && inputs.qa_profile != 'agent-tools-037' && inputs.qa_profile != 'plugin-lifecycle-001' && inputs.qa_profile != 'chat-state-014' && inputs.qa_profile != 'skill-snapshot-002' && inputs.qa_profile != 'chat-state-019' && inputs.qa_profile != 'chat-state-012' && inputs.qa_profile != 'chat-state-006' && inputs.qa_profile != 'agent-tools-049' && inputs.qa_profile != 'agent-tools-051' && inputs.qa_profile != 'agent-tools-031' && inputs.qa_profile != 'agent-tools-004' && inputs.qa_profile != 'agent-tools-005' && inputs.qa_profile != 'agent-tools-003'
+  if: inputs.qa_profile != 'config-reload-002' && inputs.qa_profile != 'config-reload-001' && inputs.qa_profile != 'agent-tools-037' && inputs.qa_profile != 'plugin-lifecycle-001' && inputs.qa_profile != 'chat-state-014' && inputs.qa_profile != 'skill-snapshot-002' && inputs.qa_profile != 'chat-state-019' && inputs.qa_profile != 'chat-state-012' && inputs.qa_profile != 'chat-state-006' && inputs.qa_profile != 'agent-tools-049' && inputs.qa_profile != 'agent-tools-051' && inputs.qa_profile != 'agent-tools-031' && inputs.qa_profile != 'agent-tools-004' && inputs.qa_profile != 'agent-tools-005' && inputs.qa_profile != 'agent-tools-003'
   name: Authorize workflow actor
   timeout-minutes: 2
   runs-on: &linux_runner_ubuntu >-
@@ -2362,8 +2412,7 @@ jobs:
     github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chaos-claw-checks' &&
     needs.authorize_actor.outputs.authorized == 'true'
   runs-on: ubuntu-24.04
-  permissions:
-    contents: read
+  permissions: *q1
   timeout-minutes: 20
   steps:
   - name: Require the exact dispatch commit
@@ -2578,11 +2627,10 @@ jobs:
     needs.authorize_actor.outputs.authorized == 'true'
   runs-on: ubuntu-24.04
   timeout-minutes: 30
-  permissions:
-    contents: read
+  permissions: *q1
   steps:
   - name: Bind one manual healthy control
-    env:
+    env: &q3
       REQUESTED: ${{ inputs.ref }}
       EXPECTED: ${{ inputs.expected_sha }}
       PARENT: ${{ inputs.trusted_ref }}
@@ -2600,7 +2648,7 @@ jobs:
       fetch-depth: 23
       persist-credentials: false
   - name: Verify exact input scope
-    env:
+    env: &q6
       PARENT: ${{ inputs.trusted_ref }}
     run: |
       set -euo pipefail
@@ -2665,14 +2713,10 @@ jobs:
     needs.authorize_actor.outputs.authorized == 'true'
   runs-on: ubuntu-24.04
   timeout-minutes: 15
-  permissions:
-    contents: read
+  permissions: *q1
   steps:
   - name: Bind one read-only comparison
-    env:
-      REQUESTED: ${{ inputs.ref }}
-      EXPECTED: ${{ inputs.expected_sha }}
-      PARENT: ${{ inputs.trusted_ref }}
+    env: *q3
     run: |
       set -euo pipefail
       [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
@@ -2687,8 +2731,7 @@ jobs:
       fetch-depth: 17
       persist-credentials: false
   - name: Verify exact input scope
-    env:
-      PARENT: ${{ inputs.trusted_ref }}
+    env: *q6
     run: |
       set -euo pipefail
       [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
@@ -2717,9 +2760,10 @@ jobs:
       mapfile -t owned < "$out/expected"
       sha256sum "${owned[@]}" pnpm-lock.yaml > "$out/inputs.sha256"
       echo '295f7048f08323653002d5de898f944dd83fd25b167ae6793a3372296aff32f1  pnpm-lock.yaml' | sha256sum --check
-  - name: Install pinned tools
+  - &qa-shared-step-3
+    name: Install pinned tools
     uses: ./.github/actions/setup-node-env
-    with:
+    with: &q7
       node-version: "24.24.0"
       frozen-lockfile: "true"
       install-bun: "false"
@@ -2794,14 +2838,10 @@ jobs:
     needs.authorize_actor.outputs.authorized == 'true'
   runs-on: ubuntu-24.04
   timeout-minutes: 15
-  permissions:
-    contents: read
+  permissions: *q1
   steps:
   - name: Bind one offline lineage run
-    env:
-      REQUESTED: ${{ inputs.ref }}
-      EXPECTED: ${{ inputs.expected_sha }}
-      PARENT: ${{ inputs.trusted_ref }}
+    env: *q3
     run: |
       set -euo pipefail
       [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
@@ -2816,8 +2856,7 @@ jobs:
       fetch-depth: 19
       persist-credentials: false
   - name: Verify exact input scope
-    env:
-      PARENT: ${{ inputs.trusted_ref }}
+    env: *q6
     run: |
       set -euo pipefail
       [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
@@ -2849,13 +2888,7 @@ jobs:
       mapfile -t owned < "$out/expected"
       sha256sum "${owned[@]}" pnpm-lock.yaml > "$out/inputs.sha256"
       echo '295f7048f08323653002d5de898f944dd83fd25b167ae6793a3372296aff32f1  pnpm-lock.yaml' | sha256sum --check
-  - name: Install pinned tools
-    uses: ./.github/actions/setup-node-env
-    with:
-      node-version: "24.24.0"
-      frozen-lockfile: "true"
-      install-bun: "false"
-      cache-mode: "off"
+  - *qa-shared-step-3
   - name: Check new lineage cases only
     timeout-minutes: 5
     shell: bash
@@ -2926,20 +2959,16 @@ jobs:
     needs.authorize_actor.outputs.authorized == 'true'
   runs-on: ubuntu-24.04
   timeout-minutes: 15
-  permissions:
-    contents: read
+  permissions: *q1
   steps:
   - &qa-checkout-1
     uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    with:
+    with: &q8
       ref: ${{ github.sha }}
       fetch-depth: 2
       persist-credentials: false
   - name: Verify approved harness and save only the fixture delta
-    env:
-      REQUESTED: ${{ inputs.ref }}
-      EXPECTED: ${{ inputs.expected_sha }}
-      PARENT: ${{ inputs.trusted_ref }}
+    env: *q3
     run: |
       set -euo pipefail
       [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
@@ -2969,12 +2998,9 @@ jobs:
       echo '4ad221c054e8f8961652d2dfcc6a8ca8c8528040f62f6851ec446cb99eb84d01  pnpm-lock.yaml' | sha256sum -c -
       echo '49ebfe3074144315e0c92688c7e0c48bd4f33b4e437cf54a5f28498e086e9650  src/gateway/server.chat-history-cursor.test.ts' | sha256sum -c -
       git diff --exit-code --quiet HEAD
-  - uses: ./.github/actions/setup-node-env
-    with:
-      node-version: "24.24.0"
-      frozen-lockfile: "true"
-      install-bun: "false"
-      cache-mode: "off"
+  - &qa-shared-step-4
+    uses: ./.github/actions/setup-node-env
+    with: *q7
   - name: Check saved cursor after a same-session edit
     timeout-minutes: 10
     run: |
@@ -3044,21 +3070,14 @@ jobs:
     github.actor == 'roboclaw-bot' && github.triggering_actor == 'roboclaw-bot'
   runs-on: ubuntu-24.04
   timeout-minutes: 29
-  permissions:
-    contents: read
+  permissions: *q1
   steps:
   - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     timeout-minutes: 2
-    with:
-      ref: ${{ github.sha }}
-      fetch-depth: 2
-      persist-credentials: false
+    with: *q8
   - name: Bind one reviewed H09 workflow change to its sole signed parent
     timeout-minutes: 1
-    env:
-      REQUESTED: ${{ inputs.ref }}
-      EXPECTED: ${{ inputs.expected_sha }}
-      PARENT: ${{ inputs.trusted_ref }}
+    env: *q3
     run: |
       set -euo pipefail
       umask 077
@@ -3074,7 +3093,7 @@ jobs:
       sha256sum .github/workflows/qa-profile-evidence.yml > "$RUNNER_TEMP/cc-viewer/harness.sha256"
   - name: Claim the exclusive H09 stage
     timeout-minutes: 1
-    env:
+    env: &q5
       H09_RUNNER_ENVIRONMENT: ${{ runner.environment }}
     run: |
       set -euo pipefail
@@ -3222,11 +3241,7 @@ jobs:
       git diff --exit-code --quiet HEAD
   - uses: ./.github/actions/setup-node-env
     timeout-minutes: 5
-    with:
-      node-version: "24.24.0"
-      frozen-lockfile: "true"
-      install-bun: "false"
-      cache-mode: "off"
+    with: *q7
   - uses: ./.github/actions/setup-test-bun
     timeout-minutes: 2
     with:
@@ -4233,8 +4248,7 @@ jobs:
       sha256sum -c - <<< "e3448aa6202c4f06c19b933298d079bed5ec08ccbd8141ea098aeea8de838c2a  $box/manifest.json"
   - name: Measure one isolated backup status case under the original work clock
     timeout-minutes: 19
-    env:
-      H09_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+    env: *q5
     run: |
       set -euo pipefail
       umask 077
@@ -4407,8 +4421,7 @@ jobs:
   - name: Remove only the identified H09 stage
     if: always()
     timeout-minutes: 1
-    env:
-      H09_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+    env: *q5
     run: |
       set -euo pipefail
       umask 077
@@ -4540,8 +4553,7 @@ jobs:
       H09_STAGE_CONTROL
   - name: Confirm stage absence and seal H09 evidence
     timeout-minutes: 1
-    env:
-      H09_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+    env: *q5
     run: |
       set -euo pipefail
       umask 077
@@ -4703,15 +4715,11 @@ jobs:
     needs.authorize_actor.outputs.authorized == 'true'
   runs-on: ubuntu-24.04
   timeout-minutes: 15
-  permissions:
-    contents: read
+  permissions: *q1
   steps:
   - *qa-checkout-1
   - name: Verify approved harness and save only the fixture delta
-    env:
-      REQUESTED: ${{ inputs.ref }}
-      EXPECTED: ${{ inputs.expected_sha }}
-      PARENT: ${{ inputs.trusted_ref }}
+    env: *q3
     run: |
       set -euo pipefail
       [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
@@ -4741,12 +4749,7 @@ jobs:
       echo '4ad221c054e8f8961652d2dfcc6a8ca8c8528040f62f6851ec446cb99eb84d01  pnpm-lock.yaml' | sha256sum -c -
       echo 'ed3afe65bbf948f0176de8dee4dab4acc3fc38b08687c3043d2aca23810abd0a  ui/src/app/browser-telemetry.runtime.ts' | sha256sum -c -
       git diff --exit-code --quiet HEAD
-  - uses: ./.github/actions/setup-node-env
-    with:
-      node-version: "24.24.0"
-      frozen-lockfile: "true"
-      install-bun: "false"
-      cache-mode: "off"
+  - *qa-shared-step-4
   - name: Verify pristine and extended export assertions
     timeout-minutes: 7
     run: |
@@ -4815,15 +4818,11 @@ jobs:
     needs.authorize_actor.outputs.authorized == 'true'
   runs-on: ubuntu-24.04
   timeout-minutes: 15
-  permissions:
-    contents: read
+  permissions: *q1
   steps:
   - *qa-checkout-1
   - name: Pin this check and the existing synthetic discovery journal
-    env:
-      REQUESTED: ${{ inputs.ref }}
-      EXPECTED: ${{ inputs.expected_sha }}
-      PARENT: ${{ inputs.trusted_ref }}
+    env: *q3
     run: |
       set -euo pipefail
       [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
@@ -4852,7 +4851,8 @@ jobs:
       (work/"discovery.jsonl").chmod(0o400)
       (work/"cc-evidence"/"journal.sha256").write_text(digest+"\n")
       PY
-  - uses: ./.github/actions/setup-node-env
+  - &qa-shared-step-5
+    uses: ./.github/actions/setup-node-env
     with:
       node-version: "24.24.0"
       install-bun: "false"
@@ -4934,15 +4934,11 @@ jobs:
     needs.authorize_actor.outputs.authorized == 'true'
   runs-on: ubuntu-24.04
   timeout-minutes: 30
-  permissions:
-    contents: read
+  permissions: *q1
   steps:
   - *qa-checkout-1
   - name: Bind the manual dispatch to the reviewed candidate and retained public journal
-    env:
-      REQUESTED: ${{ inputs.ref }}
-      EXPECTED: ${{ inputs.expected_sha }}
-      PARENT: ${{ inputs.trusted_ref }}
+    env: *q3
     run: |
       set -euo pipefail
       [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
@@ -5113,12 +5109,7 @@ jobs:
       git diff --exit-code --quiet
       echo '4ad221c054e8f8961652d2dfcc6a8ca8c8528040f62f6851ec446cb99eb84d01  pnpm-lock.yaml' | sha256sum --check
       sha256sum pnpm-lock.yaml scripts/qa/chaos-claw/lineage-planner.ts > "$out/inputs.sha256"
-  - uses: ./.github/actions/setup-node-env
-    with:
-      node-version: "24.24.0"
-      install-bun: "false"
-      frozen-lockfile: "true"
-      cache-mode: "off"
+  - *qa-shared-step-5
   - name: Run the combined offline checks without live QA
     timeout-minutes: 23
     run: |
@@ -5191,15 +5182,14 @@ jobs:
     github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chat-state-039' &&
     needs.authorize_actor.outputs.authorized == 'true' && needs.authorize_actor.outputs.deadline != ''
   runs-on: ubuntu-24.04
-  permissions:
-    contents: read
+  permissions: *q1
   timeout-minutes: 28
   env:
     DEADLINE: ${{ needs.authorize_actor.outputs.deadline }}
   steps:
   - &qa-dispatch-window
     name: Check remaining dispatch window
-    env:
+    env: &q2
       HOSTED_KIND: ${{ runner.environment }}
     run: |
       set -euo pipefail
@@ -5246,7 +5236,8 @@ jobs:
       path: ${{ runner.temp }}/chat-state-039/receipt.json
       if-no-files-found: error
       retention-days: 7
-  - name: Confirm the dispatch evidence window did not expire
+  - &qa-shared-step-1
+    name: Confirm the dispatch evidence window did not expire
     run: test "$(date -u +%s)" -lt "$DEADLINE"
 
  queue_105:
@@ -5256,8 +5247,7 @@ jobs:
     github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'queue-105' &&
     needs.authorize_actor.outputs.authorized == 'true' && needs.authorize_actor.outputs.deadline != ''
   runs-on: ubuntu-24.04
-  permissions:
-    contents: read
+  permissions: *q1
   timeout-minutes: 28
   env:
     DEADLINE: ${{ needs.authorize_actor.outputs.deadline }}
@@ -5298,8 +5288,7 @@ jobs:
       path: ${{ runner.temp }}/queue-105/receipt.json
       if-no-files-found: error
       retention-days: 7
-  - name: Confirm the dispatch evidence window did not expire
-    run: test "$(date -u +%s)" -lt "$DEADLINE"
+  - *qa-shared-step-1
 
  queue_105_ui_prep:
   name: Qualify the offline Chromium and runtime build prerequisites
@@ -5308,8 +5297,7 @@ jobs:
     github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'queue-105-ui-prep' &&
     needs.authorize_actor.outputs.authorized == 'true' && needs.authorize_actor.outputs.deadline != ''
   runs-on: ubuntu-26.04
-  permissions:
-    contents: read
+  permissions: *q1
   timeout-minutes: 28
   env:
     DEADLINE: ${{ needs.authorize_actor.outputs.deadline }}
@@ -5333,7 +5321,7 @@ jobs:
       SHA256
   - *qa-checkout-3
   - name: Qualify both images, offline browser and exact runtime build once
-    env:
+    env: &q4
       Q105_PREP_RUNNER_KIND: ${{ runner.environment }}
     run: bash harness/scripts/qa/chaos-claw/queue-105-ui-prep-run.sh
   - name: Retain only the bounded verified receipt
@@ -5344,8 +5332,7 @@ jobs:
       path: ${{ runner.temp }}/queue-105-ui-prep/receipt.json
       if-no-files-found: error
       retention-days: 7
-  - name: Confirm the dispatch evidence window did not expire
-    run: test "$(date -u +%s)" -lt "$DEADLINE"
+  - *qa-shared-step-1
 
  queue_105_ui:
   name: Verify saved queued history in a fresh Chromium tab
@@ -5354,8 +5341,7 @@ jobs:
     github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'queue-105-ui' &&
     needs.authorize_actor.outputs.authorized == 'true' && needs.authorize_actor.outputs.deadline != ''
   runs-on: ubuntu-26.04
-  permissions:
-    contents: read
+  permissions: *q1
   timeout-minutes: 28
   env:
     DEADLINE: ${{ needs.authorize_actor.outputs.deadline }}
@@ -5385,8 +5371,7 @@ jobs:
       persist-credentials: false
   - name: Build and observe one offline browser case
     id: trial
-    env:
-      Q105_PREP_RUNNER_KIND: ${{ runner.environment }}
+    env: *q4
     run: bash harness/scripts/qa/chaos-claw/queue-105-ui-run.sh
   - name: Retain only the bounded verified receipt
     if: ${{ !cancelled() && steps.trial.outputs.receipt_ready == 'true' }}
@@ -5397,8 +5382,7 @@ jobs:
       path: ${{ runner.temp }}/queue-105-ui/receipt.json
       if-no-files-found: error
       retention-days: 7
-  - name: Confirm the dispatch evidence window did not expire
-    run: test "$(date -u +%s)" -lt "$DEADLINE"
+  - *qa-shared-step-1
 
  responses_phases_235877:
   name: Verify real Responses phases through a Chromium reload
@@ -5407,8 +5391,7 @@ jobs:
     github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'responses-phases-235877' &&
     needs.authorize_actor.outputs.authorized == 'true' && needs.authorize_actor.outputs.deadline != ''
   runs-on: ubuntu-26.04
-  permissions:
-    contents: read
+  permissions: *q1
   timeout-minutes: 28
   env:
     DEADLINE: ${{ needs.authorize_actor.outputs.deadline }}
@@ -5438,8 +5421,7 @@ jobs:
       persist-credentials: false
   - name: Build and observe one offline browser case
     id: trial
-    env:
-      Q105_PREP_RUNNER_KIND: ${{ runner.environment }}
+    env: *q4
     run: bash harness/scripts/qa/chaos-claw/responses-phases-235877-run.sh
   - name: Retain only the bounded verified receipt
     if: ${{ !cancelled() && steps.trial.outputs.receipt_ready == 'true' }}
@@ -5450,8 +5432,7 @@ jobs:
       path: ${{ runner.temp }}/responses-phases-235877/receipt.json
       if-no-files-found: error
       retention-days: 7
-  - name: Confirm the dispatch evidence window did not expire
-    run: test "$(date -u +%s)" -lt "$DEADLINE"
+  - *qa-shared-step-1
 
  child_result_pending:
   name: Verify child result while a follow-up remains pending
@@ -5460,8 +5441,7 @@ jobs:
     github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'child-result-while-followup-pending' &&
     needs.authorize_actor.outputs.authorized == 'true' && needs.authorize_actor.outputs.deadline != ''
   runs-on: ubuntu-26.04
-  permissions:
-    contents: read
+  permissions: *q1
   timeout-minutes: 28
   env:
     DEADLINE: ${{ needs.authorize_actor.outputs.deadline }}
@@ -5491,8 +5471,7 @@ jobs:
       persist-credentials: false
   - name: Observe one offline Gateway case
     id: trial
-    env:
-      HOSTED_KIND: ${{ runner.environment }}
+    env: *q2
     run: bash harness/scripts/qa/chaos-claw/child-result-while-followup-pending-run.sh
   - name: Retain only the bounded verified receipt
     if: ${{ !cancelled() && steps.trial.outputs.receipt_ready == 'true' }}
@@ -5503,8 +5482,7 @@ jobs:
       path: ${{ runner.temp }}/child-result-while-followup-pending/receipt.json
       if-no-files-found: error
       retention-days: 7
-  - name: Confirm the dispatch evidence window did not expire
-    run: test "$(date -u +%s)" -lt "$DEADLINE"
+  - *qa-shared-step-1
 
  agent_tools_031:
   name: Verify confirmed foreground survivor handoff
@@ -5513,8 +5491,7 @@ jobs:
     github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'agent-tools-031' &&
     needs.authorize_agent_tools_031.outputs.authorized == 'true' && needs.authorize_agent_tools_031.outputs.deadline != ''
   runs-on: ubuntu-26.04
-  permissions:
-    contents: read
+  permissions: *q1
   timeout-minutes: 28
   env:
     DEADLINE: ${{ needs.authorize_agent_tools_031.outputs.deadline }}
@@ -5559,8 +5536,7 @@ jobs:
       persist-credentials: false
   - name: Observe one offline survivor handoff
     id: trial
-    env:
-      HOSTED_KIND: ${{ runner.environment }}
+    env: *q2
     run: bash harness/scripts/qa/chaos-claw/agent-tools-031-run.sh
   - name: Retain only the bounded verified receipt
     if: ${{ !cancelled() && steps.trial.outputs.receipt_ready == 'true' }}
@@ -5571,8 +5547,7 @@ jobs:
       path: ${{ runner.temp }}/agent-tools-031/receipt.json
       if-no-files-found: error
       retention-days: 7
-  - name: Confirm the dispatch evidence window did not expire
-    run: test "$(date -u +%s)" -lt "$DEADLINE"
+  - *qa-shared-step-1
 
  agent_tools_004:
   name: Verify steered input acknowledgment at a WebChat recipient
@@ -5581,8 +5556,7 @@ jobs:
     github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'agent-tools-004' &&
     needs.authorize_agent_tools_004.outputs.authorized == 'true' && needs.authorize_agent_tools_004.outputs.deadline != ''
   runs-on: ubuntu-26.04
-  permissions:
-    contents: read
+  permissions: *q1
   timeout-minutes: 28
   env:
     DEADLINE: ${{ needs.authorize_agent_tools_004.outputs.deadline }}
@@ -5628,8 +5602,7 @@ jobs:
       persist-credentials: false
   - name: Observe one offline steered WebChat yield
     id: trial
-    env:
-      HOSTED_KIND: ${{ runner.environment }}
+    env: *q2
     run: bash harness/scripts/qa/chaos-claw/agent-tools-004-run.sh
   - name: Retain only the bounded verified receipt
     if: ${{ !cancelled() && steps.trial.outputs.receipt_ready == 'true' }}
@@ -5640,8 +5613,7 @@ jobs:
       path: ${{ runner.temp }}/agent-tools-004/receipt.json
       if-no-files-found: error
       retention-days: 7
-  - name: Confirm the dispatch evidence window did not expire
-    run: test "$(date -u +%s)" -lt "$DEADLINE"
+  - *qa-shared-step-1
 
  agent_tools_005:
   name: Verify nested child-only wait and completion delivery
@@ -5650,8 +5622,7 @@ jobs:
     github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'agent-tools-005' &&
     needs.authorize_agent_tools_005.outputs.authorized == 'true' && needs.authorize_agent_tools_005.outputs.deadline != ''
   runs-on: ubuntu-26.04
-  permissions:
-    contents: read
+  permissions: *q1
   timeout-minutes: 28
   env:
     DEADLINE: ${{ needs.authorize_agent_tools_005.outputs.deadline }}
@@ -5697,8 +5668,7 @@ jobs:
       persist-credentials: false
   - name: Observe one offline nested child wait
     id: trial
-    env:
-      HOSTED_KIND: ${{ runner.environment }}
+    env: *q2
     run: bash harness/scripts/qa/chaos-claw/agent-tools-005-run.sh
   - name: Retain only the bounded verified receipt
     if: ${{ !cancelled() && steps.trial.outputs.receipt_ready == 'true' }}
@@ -5709,8 +5679,7 @@ jobs:
       path: ${{ runner.temp }}/agent-tools-005/receipt.json
       if-no-files-found: error
       retention-days: 7
-  - name: Confirm the dispatch evidence window did not expire
-    run: test "$(date -u +%s)" -lt "$DEADLINE"
+  - *qa-shared-step-1
 
  agent_tools_003:
   name: Verify the paused earlier child and delivered continuation
@@ -5719,8 +5688,7 @@ jobs:
     github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'agent-tools-003' &&
     needs.authorize_agent_tools_003.outputs.authorized == 'true' && needs.authorize_agent_tools_003.outputs.deadline != ''
   runs-on: ubuntu-26.04
-  permissions:
-    contents: read
+  permissions: *q1
   timeout-minutes: 28
   env:
     DEADLINE: ${{ needs.authorize_agent_tools_003.outputs.deadline }}
@@ -5760,8 +5728,7 @@ jobs:
       persist-credentials: false
   - name: Observe one offline paused-child roster and continuation
     id: trial
-    env:
-      HOSTED_KIND: ${{ runner.environment }}
+    env: *q2
     run: bash harness/scripts/qa/chaos-claw/agent-tools-003-run.sh
   - name: Retain only the bounded verified receipt
     if: ${{ !cancelled() && steps.trial.outputs.receipt_ready == 'true' }}
@@ -5772,8 +5739,7 @@ jobs:
       path: ${{ runner.temp }}/agent-tools-003/receipt.json
       if-no-files-found: error
       retention-days: 7
-  - name: Confirm the dispatch evidence window did not expire
-    run: test "$(date -u +%s)" -lt "$DEADLINE"
+  - *qa-shared-step-1
 
  chat_state_019:
   name: Verify the bounded Claude catalog copy
@@ -5782,8 +5748,7 @@ jobs:
     github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chat-state-019' &&
     needs.authorize_chat_state_019.outputs.authorized == 'true' && needs.authorize_chat_state_019.outputs.deadline != ''
   runs-on: ubuntu-26.04
-  permissions:
-    contents: read
+  permissions: *q1
   timeout-minutes: 28
   env:
     DEADLINE: ${{ needs.authorize_chat_state_019.outputs.deadline }}
@@ -5822,8 +5787,7 @@ jobs:
       persist-credentials: false
   - name: Observe the bounded CLI import and its control
     id: trial
-    env:
-      HOSTED_KIND: ${{ runner.environment }}
+    env: *q2
     run: bash harness/scripts/qa/chaos-claw/chat-state-019-run.sh
   - name: Retain only the bounded verified receipt
     if: ${{ !cancelled() && steps.trial.outputs.receipt_ready == 'true' }}
@@ -5834,8 +5798,7 @@ jobs:
       path: ${{ runner.temp }}/chat-state-019/receipt.json
       if-no-files-found: error
       retention-days: 7
-  - name: Confirm the dispatch evidence window did not expire
-    run: test "$(date -u +%s)" -lt "$DEADLINE"
+  - *qa-shared-step-1
 
  chat_state_014:
   name: Verify queued follow-up survives missing branch rejection
@@ -5844,8 +5807,7 @@ jobs:
     github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chat-state-014' &&
     needs.authorize_chat_state_014.outputs.authorized == 'true' && needs.authorize_chat_state_014.outputs.deadline != ''
   runs-on: ubuntu-26.04
-  permissions:
-    contents: read
+  permissions: *q1
   timeout-minutes: 28
   env:
     DEADLINE: ${{ needs.authorize_chat_state_014.outputs.deadline }}
@@ -5889,8 +5851,7 @@ jobs:
       persist-credentials: false
   - name: Observe one offline missing branch switch
     id: trial
-    env:
-      HOSTED_KIND: ${{ runner.environment }}
+    env: *q2
     run: bash harness/scripts/qa/chaos-claw/chat-state-014-run.sh
   - name: Retain only the bounded verified receipt
     if: ${{ !cancelled() && steps.trial.outputs.receipt_ready == 'true' }}
@@ -5901,8 +5862,7 @@ jobs:
       path: ${{ runner.temp }}/chat-state-014/receipt.json
       if-no-files-found: error
       retention-days: 7
-  - name: Confirm the dispatch evidence window did not expire
-    run: test "$(date -u +%s)" -lt "$DEADLINE"
+  - *qa-shared-step-1
 
  plugin_lifecycle_001:
   name: Verify incompatible local plugin rejection and registry continuity
@@ -5911,8 +5871,7 @@ jobs:
     github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'plugin-lifecycle-001' &&
     needs.authorize_plugin_lifecycle_001.outputs.authorized == 'true' && needs.authorize_plugin_lifecycle_001.outputs.deadline != ''
   runs-on: ubuntu-26.04
-  permissions:
-    contents: read
+  permissions: *q1
   timeout-minutes: 28
   env:
     DEADLINE: ${{ needs.authorize_plugin_lifecycle_001.outputs.deadline }}
@@ -5950,8 +5909,7 @@ jobs:
       persist-credentials: false
   - name: Observe one offline incompatible archive rejection
     id: trial
-    env:
-      HOSTED_KIND: ${{ runner.environment }}
+    env: *q2
     run: bash harness/scripts/qa/chaos-claw/plugin-lifecycle-001-run.sh
   - name: Retain only the bounded verified receipt
     if: ${{ !cancelled() && steps.trial.outputs.receipt_ready == 'true' }}
@@ -5962,8 +5920,7 @@ jobs:
       path: ${{ runner.temp }}/plugin-lifecycle-001/receipt.json
       if-no-files-found: error
       retention-days: 7
-  - name: Confirm the dispatch evidence window did not expire
-    run: test "$(date -u +%s)" -lt "$DEADLINE"
+  - *qa-shared-step-1
 
  agent_tools_037:
   name: Verify local TUI manual-action handoffs
@@ -5972,8 +5929,7 @@ jobs:
     github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'agent-tools-037' &&
     needs.authorize_agent_tools_037.outputs.authorized == 'true' && needs.authorize_agent_tools_037.outputs.deadline != ''
   runs-on: ubuntu-26.04
-  permissions:
-    contents: read
+  permissions: *q1
   timeout-minutes: 28
   env:
     DEADLINE: ${{ needs.authorize_agent_tools_037.outputs.deadline }}
@@ -6019,8 +5975,7 @@ jobs:
       persist-credentials: false
   - name: Observe five real local TUI manual-action prompts
     id: trial
-    env:
-      HOSTED_KIND: ${{ runner.environment }}
+    env: *q2
     run: bash harness/scripts/qa/chaos-claw/agent-tools-037-run.sh
   - name: Retain only the bounded verified receipt
     if: ${{ !cancelled() && steps.trial.outputs.receipt_ready == 'true' }}
@@ -6031,8 +5986,7 @@ jobs:
       path: ${{ runner.temp }}/agent-tools-037/receipt.json
       if-no-files-found: error
       retention-days: 7
-  - name: Confirm the dispatch evidence window did not expire
-    run: test "$(date -u +%s)" -lt "$DEADLINE"
+  - *qa-shared-step-1
 
  config_reload_001:
   name: Verify superseded and applied config revisions
@@ -6041,8 +5995,7 @@ jobs:
     github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'config-reload-001' &&
     needs.authorize_config_reload_001.outputs.authorized == 'true' && needs.authorize_config_reload_001.outputs.deadline != ''
   runs-on: ubuntu-26.04
-  permissions:
-    contents: read
+  permissions: *q1
   timeout-minutes: 28
   env:
     DEADLINE: ${{ needs.authorize_config_reload_001.outputs.deadline }}
@@ -6080,8 +6033,7 @@ jobs:
       persist-credentials: false
   - name: Observe two overlapping config patches on an offline Gateway
     id: trial
-    env:
-      HOSTED_KIND: ${{ runner.environment }}
+    env: *q2
     run: bash harness/scripts/qa/chaos-claw/config-reload-001-run.sh
   - name: Retain only the bounded verified receipt
     if: ${{ !cancelled() && steps.trial.outputs.receipt_ready == 'true' }}
@@ -6092,8 +6044,65 @@ jobs:
       path: ${{ runner.temp }}/config-reload-001/receipt.json
       if-no-files-found: error
       retention-days: 7
-  - name: Confirm the dispatch evidence window did not expire
-    run: test "$(date -u +%s)" -lt "$DEADLINE"
+  - *qa-shared-step-1
+
+ config_reload_002:
+  name: Verify scoped channel account reload
+  needs: authorize_config_reload_002
+  if: >-
+    github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'config-reload-002' &&
+    needs.authorize_config_reload_002.outputs.authorized == 'true' && needs.authorize_config_reload_002.outputs.deadline != ''
+  runs-on: ubuntu-26.04
+  permissions: *q1
+  timeout-minutes: 28
+  env:
+    DEADLINE: ${{ needs.authorize_config_reload_002.outputs.deadline }}
+  steps:
+  - *qa-dispatch-window
+  - *qa-checkout-6
+  - name: Verify signed child scope
+    working-directory: harness
+    run: |
+      set -euo pipefail
+      parent=3632a3512f034c17bda57c37af5a64ff542571ea
+      [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$parent" ]]
+      # Same public signer as the verified, immutable parent. Ephemeral trust file only.
+      signer="$RUNNER_TEMP/reload-allowed-signers"
+      printf '%s\n' 'qa ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGlfoeXJWO5tYfjGOoPYSvd1iAz3ZOYQ/DLbvYwPXNPH' > "$signer"
+      [[ "$(git show -s --format=%P "$parent")" == "cc409c275669a5b0154dacace5deaeb2a74378b3" ]]
+      for commit in "$parent" "$GITHUB_SHA"; do
+        git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$signer" verify-commit "$commit"
+      done
+      changed=(.github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/config-reload-002-run.sh scripts/qa/chaos-claw/config-reload-002-verify.py scripts/qa/chaos-claw/config-reload-002.test.ts.txt)
+      git diff --name-only --no-renames "$parent" HEAD | cmp - <(printf '%s\n' "${changed[@]}" | LC_ALL=C sort)
+      for file in "${changed[@]}"; do
+        [[ -f "$file" && ! -L "$file" ]] || exit 1
+        [[ "$(git ls-tree HEAD -- "$file" | cut -d' ' -f1)" == 100644 ]] || exit 1
+      done
+      sha256sum -c --strict --status <<'SHA256'
+      4025c08c542d958a82fd8ca0d04a09d5826a7458643ab16cbed800a4466e6f3d  scripts/qa/chaos-claw/config-reload-002-run.sh
+      0e8a2ac097903b7149b74ef2db0843608012e3950c95e17455dedf2bba22bebf  scripts/qa/chaos-claw/config-reload-002-verify.py
+      30b12a735456444d44b0762b910a891385050608be0afa1544040e932518abac  scripts/qa/chaos-claw/config-reload-002.test.ts.txt
+      SHA256
+  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    with:
+      ref: 9fc9fdfdf08d492774a9582d31ff6b7aab563c49
+      path: source
+      persist-credentials: false
+  - name: Observe scoped reload on two local channel accounts
+    id: trial
+    env: *q2
+    run: bash harness/scripts/qa/chaos-claw/config-reload-002-run.sh
+  - name: Retain only the bounded verified receipt
+    if: ${{ !cancelled() && steps.trial.outputs.receipt_ready == 'true' }}
+    timeout-minutes: 1
+    uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+    with:
+      name: config-reload-002-${{ github.sha }}-${{ github.run_id }}-1
+      path: ${{ runner.temp }}/config-reload-002/receipt.json
+      if-no-files-found: error
+      retention-days: 7
+  - *qa-shared-step-1
 
  skill_snapshot_002:
   name: Verify local skill source and instruction precedence
@@ -6102,8 +6111,7 @@ jobs:
     github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'skill-snapshot-002' &&
     needs.authorize_skill_snapshot_002.outputs.authorized == 'true' && needs.authorize_skill_snapshot_002.outputs.deadline != ''
   runs-on: ubuntu-26.04
-  permissions:
-    contents: read
+  permissions: *q1
   timeout-minutes: 28
   env:
     DEADLINE: ${{ needs.authorize_skill_snapshot_002.outputs.deadline }}
@@ -6141,8 +6149,7 @@ jobs:
       persist-credentials: false
   - name: Read the selected skill across three discovery states
     id: trial
-    env:
-      HOSTED_KIND: ${{ runner.environment }}
+    env: *q2
     run: bash harness/scripts/qa/chaos-claw/skill-snapshot-002-run.sh
   - name: Retain only the bounded verified receipt
     if: ${{ !cancelled() && steps.trial.outputs.receipt_ready == 'true' }}
@@ -6153,8 +6160,7 @@ jobs:
       path: ${{ runner.temp }}/skill-snapshot-002/receipt.json
       if-no-files-found: error
       retention-days: 7
-  - name: Confirm the dispatch evidence window did not expire
-    run: test "$(date -u +%s)" -lt "$DEADLINE"
+  - *qa-shared-step-1
 
  agent_tools_051:
   name: Verify writable PTY idle and resumed output
@@ -6163,8 +6169,7 @@ jobs:
     github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'agent-tools-051' &&
     needs.authorize_agent_tools_051.outputs.authorized == 'true' && needs.authorize_agent_tools_051.outputs.deadline != ''
   runs-on: ubuntu-26.04
-  permissions:
-    contents: read
+  permissions: *q1
   timeout-minutes: 28
   env:
     DEADLINE: ${{ needs.authorize_agent_tools_051.outputs.deadline }}
@@ -6202,8 +6207,7 @@ jobs:
       persist-credentials: false
   - name: Observe one offline PTY case
     id: trial
-    env:
-      HOSTED_KIND: ${{ runner.environment }}
+    env: *q2
     run: bash harness/scripts/qa/chaos-claw/agent-tools-051-run.sh
   - name: Retain only the bounded verified receipt
     if: ${{ !cancelled() && steps.trial.outputs.receipt_ready == 'true' }}
@@ -6214,8 +6218,7 @@ jobs:
       path: ${{ runner.temp }}/agent-tools-051/receipt.json
       if-no-files-found: error
       retention-days: 7
-  - name: Confirm the dispatch evidence window did not expire
-    run: test "$(date -u +%s)" -lt "$DEADLINE"
+  - *qa-shared-step-1
 
  agent_tools_049:
   name: Verify one collector deadline across two Code Mode forms
@@ -6224,8 +6227,7 @@ jobs:
     github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'agent-tools-049' &&
     needs.authorize_agent_tools_049.outputs.authorized == 'true' && needs.authorize_agent_tools_049.outputs.deadline != ''
   runs-on: ubuntu-26.04
-  permissions:
-    contents: read
+  permissions: *q1
   timeout-minutes: 28
   env:
     DEADLINE: ${{ needs.authorize_agent_tools_049.outputs.deadline }}
@@ -6263,8 +6265,7 @@ jobs:
       persist-credentials: false
   - name: Observe one offline collector case
     id: trial
-    env:
-      HOSTED_KIND: ${{ runner.environment }}
+    env: *q2
     run: bash harness/scripts/qa/chaos-claw/agent-tools-049-run.sh
   - name: Retain only the bounded verified receipt
     if: ${{ !cancelled() && steps.trial.outputs.receipt_ready == 'true' }}
@@ -6275,8 +6276,7 @@ jobs:
       path: ${{ runner.temp }}/agent-tools-049/receipt.json
       if-no-files-found: error
       retention-days: 7
-  - name: Confirm the dispatch evidence window did not expire
-    run: test "$(date -u +%s)" -lt "$DEADLINE"
+  - *qa-shared-step-1
 
  chat_state_006:
   name: Verify a connected Queue drains the reordered rows
@@ -6285,8 +6285,7 @@ jobs:
     github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chat-state-006' &&
     needs.authorize_chat_state_006.outputs.authorized == 'true' && needs.authorize_chat_state_006.outputs.deadline != ''
   runs-on: ubuntu-26.04
-  permissions:
-    contents: read
+  permissions: *q1
   timeout-minutes: 28
   env:
     DEADLINE: ${{ needs.authorize_chat_state_006.outputs.deadline }}
@@ -6325,8 +6324,7 @@ jobs:
       persist-credentials: false
   - name: Build and observe one offline browser case
     id: trial
-    env:
-      Q105_PREP_RUNNER_KIND: ${{ runner.environment }}
+    env: *q4
     run: bash harness/scripts/qa/chaos-claw/chat-state-006-run.sh
   - name: Retain only the bounded verified receipt
     if: ${{ !cancelled() && steps.trial.outputs.receipt_ready == 'true' }}
@@ -6337,8 +6335,7 @@ jobs:
       path: ${{ runner.temp }}/chat-state-006/receipt.json
       if-no-files-found: error
       retention-days: 7
-  - name: Confirm the dispatch evidence window did not expire
-    run: test "$(date -u +%s)" -lt "$DEADLINE"
+  - *qa-shared-step-1
 
  chat_state_012:
   name: Verify a rewind preserves the previous branch and restores the editor
@@ -6347,8 +6344,7 @@ jobs:
     github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chat-state-012' &&
     needs.authorize_chat_state_012.outputs.authorized == 'true' && needs.authorize_chat_state_012.outputs.deadline != ''
   runs-on: ubuntu-26.04
-  permissions:
-    contents: read
+  permissions: *q1
   timeout-minutes: 28
   env:
     DEADLINE: ${{ needs.authorize_chat_state_012.outputs.deadline }}
@@ -6388,8 +6384,7 @@ jobs:
       persist-credentials: false
   - name: Build and observe one offline browser case
     id: trial
-    env:
-      Q105_PREP_RUNNER_KIND: ${{ runner.environment }}
+    env: *q4
     run: bash harness/scripts/qa/chaos-claw/chat-state-012-run.sh
   - name: Retain only the bounded verified receipt
     if: ${{ !cancelled() && steps.trial.outputs.receipt_ready == 'true' }}
@@ -6400,8 +6395,7 @@ jobs:
       path: ${{ runner.temp }}/chat-state-012/receipt.json
       if-no-files-found: error
       retention-days: 7
-  - name: Confirm the dispatch evidence window did not expire
-    run: test "$(date -u +%s)" -lt "$DEADLINE"
+  - *qa-shared-step-1
 
  validate_selected_ref:
   name: Validate selected ref
@@ -6627,7 +6621,8 @@ jobs:
       git checkout --detach "$EXPECTED_WORKFLOW_SHA"
       test "$(git rev-parse HEAD)" = "$EXPECTED_WORKFLOW_SHA"
 
-  - name: Setup Node environment
+  - &qa-shared-step-6
+    name: Setup Node environment
     uses: ./.github/actions/setup-node-env
     with:
       cache-mode: off
@@ -6681,7 +6676,8 @@ jobs:
           --config.package-import-method=copy \
           --config.side-effects-cache=true
 
-  - name: Build private QA runtime
+  - &qa-shared-step-2
+    name: Build private QA runtime
     env:
       NODE_OPTIONS: --max-old-space-size=8192
     run: pnpm build qaRuntime
@@ -6724,8 +6720,7 @@ jobs:
   needs: [validate_selected_ref, plan_qa_profile]
   runs-on: *linux_runner_medium
   timeout-minutes: 150
-  permissions:
-    contents: read
+  permissions: *q1
   environment: qa-live-shared
   strategy:
     fail-fast: false
@@ -6752,7 +6747,8 @@ jobs:
 
   - *checkout_selected_qa_revision
 
-  - name: Install selected dependencies
+  - &qa-shared-step-7
+    name: Install selected dependencies
     shell: bash
     working-directory: selected
     run: |
@@ -6802,11 +6798,7 @@ jobs:
       [[ -n "${OPENCLAW_QA_CONVEX_SITE_URL:-}" ]] || { echo "Missing required qa-live-shared secret: OPENCLAW_QA_CONVEX_SITE_URL" >&2; exit 1; }
       [[ -n "${OPENCLAW_QA_CONVEX_SECRET_CI:-}" ]] || { echo "Missing required qa-live-shared secret: OPENCLAW_QA_CONVEX_SECRET_CI" >&2; exit 1; }
 
-  - name: Build private QA runtime
-    env:
-      NODE_OPTIONS: --max-old-space-size=8192
-    run: pnpm build qaRuntime
-    working-directory: selected
+  - *qa-shared-step-2
 
   - name: Ensure Playwright Chromium
     working-directory: selected
@@ -6994,47 +6986,13 @@ jobs:
 
   - *restore_trusted_qa_harness
 
-  - name: Setup Node environment
-    uses: ./.github/actions/setup-node-env
-    with:
-      cache-mode: off
-      node-version: ${{ env.NODE_VERSION }}
-      install-bun: "false"
-      install-deps: "false"
+  - *qa-shared-step-6
 
   - *checkout_selected_qa_revision
 
-  - name: Install selected dependencies
-    shell: bash
-    working-directory: selected
-    run: |
-      set -euo pipefail
-      selected_home="${RUNNER_TEMP}/openclaw-qa-selected-home"
-      mkdir -p "$selected_home"
-      env -i \
-        CI=true \
-        COREPACK_HOME="${selected_home}/.cache/corepack" \
-        HOME="$selected_home" \
-        LANG=C.UTF-8 \
-        NPM_CONFIG_USERCONFIG=/dev/null \
-        PATH="$PATH" \
-        PNPM_CONFIG_PACKAGE_IMPORT_METHOD=copy \
-        RUNNER_TEMP="$RUNNER_TEMP" \
-        pnpm install \
-          --store-dir "$RUNNER_TEMP/openclaw-qa-selected-pnpm-store" \
-          --prefer-offline \
-          --frozen-lockfile \
-          --config.ignore-scripts=false \
-          --config.engine-strict=false \
-          --config.enable-pre-post-scripts=true \
-          --config.package-import-method=copy \
-          --config.side-effects-cache=true
+  - *qa-shared-step-7
 
-  - name: Build private QA runtime
-    env:
-      NODE_OPTIONS: --max-old-space-size=8192
-    run: pnpm build qaRuntime
-    working-directory: selected
+  - *qa-shared-step-2
 
   - name: Download QA profile shard evidence
     id: download_shards
