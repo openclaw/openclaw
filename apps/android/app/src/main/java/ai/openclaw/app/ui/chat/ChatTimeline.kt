@@ -14,6 +14,7 @@ import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 internal data class ChatTimelineTool(
   val key: String,
   val activity: ChatToolActivity,
+  val recordedResultFailed: Boolean? = if (activity.result != null) activity.isError else null,
 ) {
   val identity: Pair<String, String?> get() = key to activity.toolCallId
 }
@@ -612,6 +613,7 @@ private class TranscriptTool(
   var runId: String?,
   var pending: Boolean,
   var lastFailureMessageIndex: Int,
+  var hasRecordedResult: Boolean,
 )
 
 private class TranscriptMessageTools {
@@ -667,6 +669,7 @@ private fun projectTranscriptToolActivity(messages: List<ChatMessage>): List<Tra
         owner.activity = mergeToolActivity(owner.activity, tool)
         // A received result settles the call even when its display text is empty.
         owner.pending = false
+        owner.hasRecordedResult = true
         if (tool.activityPrepared) {
           owner.lastFailureMessageIndex = if (owner.activity.requiresReply) messageIndex else -1
         } else if (!owner.activity.activityPrepared && tool.isError) {
@@ -682,7 +685,7 @@ private fun projectTranscriptToolActivity(messages: List<ChatMessage>): List<Tra
         if (!emptyOrphan) {
           val preparedStatus = tool.activity?.takeIf { it.phase == "end" }?.status
           val settled = result || tool.result != null || preparedStatus in setOf("completed", "failed", "blocked", "skipped")
-          val projection = TranscriptTool(tool, message.runId, !settled, if (tool.requiresReply) messageIndex else -1)
+          val projection = TranscriptTool(tool, message.runId, !settled, if (tool.requiresReply) messageIndex else -1, result || tool.result != null)
           projected[messageIndex].displayedTools.add(projection)
           projected[messageIndex].relatedTools.add(projection)
           if (!result) tool.toolCallId?.let { calls.getOrPut(it) { mutableMapOf() }[message.runId] = projection }
@@ -717,9 +720,10 @@ private fun coalesceToolActivity(
     val previous = merged[key]
     merged[key] =
       if (previous == null) {
-        ChatTimelineTool(part.presentationKey(source, index), part.activity)
+        ChatTimelineTool(part.presentationKey(source, index), part.activity, if (part.hasRecordedResult) part.activity.isError else null)
       } else {
-        previous.copy(activity = mergeToolActivity(previous.activity, part.activity))
+        val activity = mergeToolActivity(previous.activity, part.activity)
+        previous.copy(activity = activity, recordedResultFailed = if (previous.recordedResultFailed != null || part.hasRecordedResult) activity.isError else null)
       }
   }
   return merged.values.toList()

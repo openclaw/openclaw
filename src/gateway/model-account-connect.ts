@@ -322,13 +322,13 @@ export function createModelAccountConnectService(options: {
   };
 
   return {
-    /** @deprecated Await listLinksAsync; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+    /** @deprecated Await listLinksAsync; removal is pending until published plugins have migrated. */
     listLinks(action: ModelAccountConnectAction): UsersListAuthLinksResult {
       warnModelAccountConnectDeprecation("listLinks");
       assertRunning(action);
       return { links: nativeAccounts.listUserProfileAuthLinks(action.owner) };
     },
-    /** @deprecated Await linkAsync; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+    /** @deprecated Await linkAsync; removal is pending until published plugins have migrated. */
     link(action: ModelAccountConnectAction, authProfileId: string): UsersLinkAuthProfileResult {
       warnModelAccountConnectDeprecation("link");
       assertRunning(action);
@@ -339,7 +339,7 @@ export function createModelAccountConnectService(options: {
         : resolveSharedAuthProfileProvider(options.getConfig(), authProfileId);
       return setLinkNative(action, requireLinkableProvider(provider, authProfileId), authProfileId);
     },
-    /** @deprecated Await unlinkAsync; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+    /** @deprecated Await unlinkAsync; removal is pending until published plugins have migrated. */
     unlink(action: ModelAccountConnectAction, provider: string): UsersUnlinkAuthProfileResult {
       warnModelAccountConnectDeprecation("unlink");
       assertRunning(action);
@@ -352,7 +352,7 @@ export function createModelAccountConnectService(options: {
       options.onChanged?.();
       return { links };
     },
-    /** @deprecated Await listAsync; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+    /** @deprecated Await listAsync; removal is pending until published plugins have migrated. */
     list(action: ModelAccountConnectAction, cursor?: string): UsersListModelAccountsResult {
       warnModelAccountConnectDeprecation("list");
       assertRunning(action);
@@ -362,7 +362,7 @@ export function createModelAccountConnectService(options: {
         links: nativeAccounts.listUserProfileAuthLinks(action.owner),
       };
     },
-    /** @deprecated Await selectAsync; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+    /** @deprecated Await selectAsync; removal is pending until published plugins have migrated. */
     select(
       action: ModelAccountConnectAction,
       authProfileId: string,
@@ -377,13 +377,13 @@ export function createModelAccountConnectService(options: {
         authProfileId,
       );
     },
-    /** @deprecated Await statusAsync; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+    /** @deprecated Await statusAsync; removal is pending until published plugins have migrated. */
     status(action: ModelAccountConnectAction, connectId: string): UsersAuthConnectStatusResult {
       warnModelAccountConnectDeprecation("status");
       const operation = findOperation(action, connectId);
       return operation ? projectResult(action, operation) : { status: "expired" };
     },
-    /** @deprecated Await cancelAsync; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+    /** @deprecated Await cancelAsync; removal is pending until published plugins have migrated. */
     cancel(action: ModelAccountConnectAction, connectId: string): UsersAuthConnectStatusResult {
       warnModelAccountConnectDeprecation("cancel");
       const operation = cancelOperation(action, connectId);

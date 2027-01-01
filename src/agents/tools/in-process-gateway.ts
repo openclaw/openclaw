@@ -6,7 +6,10 @@ import {
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
-import { readScheduledRequesterProfileId } from "../../cron/execution-context-registry.js";
+import {
+  readScheduledRequesterCeiling,
+  readScheduledRequesterProfileId,
+} from "../../cron/execution-context-registry.js";
 import { createCronMutationCompletion } from "../../cron/mutation-completion.js";
 import type { AgentRuntimeIdentity } from "../../gateway/agent-runtime-identity-token.js";
 import type { CallGatewayOptions } from "../../gateway/call.js";
@@ -540,13 +543,25 @@ export async function callInProcessGatewayToolWithCreation<T = Record<string, un
   options: Omit<InProcessGatewayCallOptions, "onExecution"> = {},
 ): Promise<T> {
   const caller = getGatewayToolCallerIdentity();
+  const operatorProfileId = resolveGatewayToolOperatorSelection().operatorAuthority?.profileId;
+  const scheduledProfileId = operatorProfileId
+    ? undefined
+    : readScheduledRequesterProfileId(caller);
+  const scopeLimit = scheduledProfileId && readScheduledRequesterCeiling(caller)?.scopes;
   const requesterProfileId =
-    resolveGatewayToolOperatorSelection().operatorAuthority?.profileId ??
-    readScheduledRequesterProfileId(caller) ??
+    operatorProfileId ??
+    scheduledProfileId ??
     creation.requesterProfileId ??
     requesterCreatorProfileId(caller?.requesterOrigin);
   const trustedCreation =
-    creation.via === "spawn" && requesterProfileId ? { ...creation, requesterProfileId } : creation;
+    creation.via === "spawn" && requesterProfileId
+      ? {
+          ...creation,
+          requesterProfileId,
+          ...(scheduledProfileId ? { startedByAutomation: true as const } : {}),
+          ...(scopeLimit ? { scopeLimit } : {}),
+        }
+      : creation;
   return await callInProcessGatewayToolBound(method, params, {
     ...options,
     sessionCreation: trustedCreation,

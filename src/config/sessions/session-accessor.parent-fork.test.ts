@@ -16,6 +16,7 @@ import * as agentExecution from "../../state/openclaw-agent-execution.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { parseSqliteSessionFileMarker } from "./legacy-sqlite-marker.js";
 import {
+  appendTranscriptMessage,
   forkSessionAtMessage,
   forkSessionEntryFromParentTarget,
   forkSessionFromParentTranscript,
@@ -167,6 +168,12 @@ async function forkFixture(parentId: string, events: Record<string, unknown>[]) 
   await seedParentTranscript(storePath, parentId, [header(parentId, root), ...events]);
   const fork = await forkChildTranscript(storePath, parentId);
   return {
+    scope: {
+      agentId: "main",
+      sessionId: fork.sessionId,
+      sessionKey: "agent:main:child",
+      storePath,
+    },
     records: () => childEvents(storePath, fork.sessionId),
     open: () => openForkedChildSession(storePath, fork),
   };
@@ -257,6 +264,20 @@ it.each([undefined, "missing-ancestor"])(
     expect(JSON.stringify(forkedEntries)).not.toContain("side delivery");
   },
 );
+
+it("admits a recording at the visible leaf even when a fork appends after metadata", async () => {
+  const { scope, open, records } = await forkFixture("recorded-fork", [
+    messageEvent("visible", null, "assistant", "Earlier"),
+    metadata("hidden", "visible"),
+    leafEvent("selection", "hidden", "visible", { appendParentId: "hidden", appendMode: "side" }),
+  ]);
+  await open();
+  await appendTranscriptMessage(scope, {
+    recordingLeaf: "visible",
+    message: { role: "user", content: "Recording", timestamp: 2, idempotencyKey: "clip:user" },
+  });
+  expect((await records()).at(-1)).toMatchObject({ type: "message", parentId: "hidden" });
+});
 
 it("keeps opaque append-parent metadata on the active fork branch", async () => {
   const { records, open } = await forkFixture("parent-opaque", [

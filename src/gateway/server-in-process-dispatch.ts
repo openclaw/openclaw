@@ -202,6 +202,7 @@ export async function dispatchGatewayRequestInProcessRaw(
           bindInProcessRequestMutationAuthority(
             {
               req,
+              responseTransport: "in-process",
               requestEntry: entry,
               client: options.client,
               parentHttpRequestAuthority: options.parentHttpRequestAuthority,

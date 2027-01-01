@@ -220,7 +220,7 @@ class CommandPaletteLogicTest {
       composeRule.onNode(hasText(nativeString("Licenses")) and hasClickAction()).assertDoesNotExist()
       composeRule.onNode(hasText(nativeString("About")) and hasClickAction()).performScrollTo().performClick()
       composeRule.onNode(hasText(nativeString("Licenses")) and hasClickAction()).performScrollTo().performClick()
-      composeRule.onNodeWithText(nativeString("OpenClaw appreciates its partners in the open-source community.")).assertIsDisplayed()
+      composeRule.onNodeWithText("AndroidX Compose").performScrollTo().assertIsDisplayed()
       assertRuntimeUnchanged()
     }
   }

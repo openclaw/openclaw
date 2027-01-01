@@ -161,7 +161,7 @@ import type {
 } from "./session-transcript-inventory.types.js";
 import type { SessionTranscriptProjectionReceipt } from "./session-transcript-projection-facts.types.js";
 import type { SessionTranscriptReplayGroup } from "./session-transcript-replay.types.js";
-import type { SessionTranscriptSearchResult } from "./session-transcript-search.types.js";
+import type { SessionTranscriptSearchReadResult } from "./session-transcript-search.types.js";
 import type { SessionTranscriptWorkerReadError } from "./session-transcript-worker-error.types.js";
 import type {
   SessionSqliteTargetWorkerInput,
@@ -527,7 +527,7 @@ export type SessionTranscriptWorkerValues = SessionTranscriptInventoryWorkerValu
       kind: "session-archive-pruning";
       result: SessionArchivePruningSnapshot;
     };
-    "transcript-search": { kind: "transcript-search"; result: SessionTranscriptSearchResult };
+    "transcript-search": { kind: "transcript-search"; result: SessionTranscriptSearchReadResult };
     "transcript-match": {
       kind: "transcript-match";
       result: { event: TranscriptEvent } | undefined;
@@ -715,10 +715,10 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     readMaintenanceUsage: CancellableSessionHistoryReader<"session-maintenance-usage">;
     searchTranscripts: (
       params: SessionTranscriptSearchWorkerInput["params"],
-      readIndexStatus: (signal: AbortSignal) => Promise<boolean>,
       filterCandidates?: import("./session-transcript-search.types.js").SessionTranscriptSearchFilter,
       onDispatch?: () => void,
-    ) => Promise<SessionTranscriptSearchResult>;
+      signal?: AbortSignal,
+    ) => Promise<SessionTranscriptSearchReadResult>;
     assertCurrent: () => void;
     run: (
       prepare: () => Omit<SessionTranscriptHistoryWorkerInput, "database">,

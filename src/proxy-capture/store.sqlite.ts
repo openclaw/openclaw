@@ -257,7 +257,7 @@ class DebugProxyCaptureStoreImpl extends DebugProxyCaptureKernel {
   }
 }
 
-/** @deprecated Use AsyncDebugProxyCaptureStore for worker-backed shared-state access. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use AsyncDebugProxyCaptureStore for worker-backed shared-state access. Removal is pending until published plugins have migrated. */
 export type DebugProxyCaptureStore = Omit<DebugProxyCaptureStoreImpl, "persistPayload"> & {
   persistPayload(data: Buffer, contentType?: string): CaptureBlobRecord | SharedCaptureBlobRecord;
 };
@@ -275,7 +275,7 @@ type DebugProxyCaptureStoreConstructor = {
   new (options?: DebugProxyCaptureStoreOptions): SharedDebugProxyCaptureStore;
 };
 
-/** @deprecated Acquire shared-state storage with acquireDebugProxyCaptureStoreAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Acquire shared-state storage with acquireDebugProxyCaptureStoreAsync. Removal is pending until published plugins have migrated. */
 export const DebugProxyCaptureStore =
   DebugProxyCaptureStoreImpl as unknown as DebugProxyCaptureStoreConstructor;
 
@@ -311,12 +311,12 @@ function getDebugProxyCaptureStoreImpl(
   return store;
 }
 
-/** @deprecated Use acquireDebugProxyCaptureStoreAsync for shared-state access. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use acquireDebugProxyCaptureStoreAsync for shared-state access. Removal is pending until published plugins have migrated. */
 export function getDebugProxyCaptureStore(
   dbPath: string,
   blobDir: string,
 ): LegacyDebugProxyCaptureStore;
-/** @deprecated Use acquireDebugProxyCaptureStoreAsync for shared-state access. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use acquireDebugProxyCaptureStoreAsync for shared-state access. Removal is pending until published plugins have migrated. */
 export function getDebugProxyCaptureStore(
   options?: DebugProxyCaptureStoreOptions,
 ): SharedDebugProxyCaptureStore;
@@ -332,7 +332,7 @@ export function getDebugProxyCaptureStore(
   return getDebugProxyCaptureStoreImpl(optionsOrDbPath, legacyBlobDir);
 }
 
-/** @deprecated Await each async capture lease's release instead. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Await each async capture lease's release instead. Removal is pending until published plugins have migrated. */
 export function closeDebugProxyCaptureStore(): void {
   warnPluginSdkDeprecation({
     family: "proxy-capture-store",
@@ -349,7 +349,7 @@ export function closeDebugProxyCaptureStore(): void {
   }
 }
 
-/** @deprecated Use acquireDebugProxyCaptureStoreAsync for shared-state access. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use acquireDebugProxyCaptureStoreAsync for shared-state access. Removal is pending until published plugins have migrated. */
 export function acquireDebugProxyCaptureStore(
   dbPath: string,
   blobDir: string,
@@ -357,7 +357,7 @@ export function acquireDebugProxyCaptureStore(
   store: LegacyDebugProxyCaptureStore;
   release: () => void;
 };
-/** @deprecated Use acquireDebugProxyCaptureStoreAsync for shared-state access. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use acquireDebugProxyCaptureStoreAsync for shared-state access. Removal is pending until published plugins have migrated. */
 export function acquireDebugProxyCaptureStore(options?: DebugProxyCaptureStoreOptions): {
   store: SharedDebugProxyCaptureStore;
   release: () => void;

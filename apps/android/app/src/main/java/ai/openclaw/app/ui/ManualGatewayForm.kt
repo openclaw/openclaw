@@ -105,7 +105,6 @@ internal class ManualGatewayFormState(
   ) {
     this.address = address
     tlsChoice = tls
-    secret = ""
     error = null
   }
 

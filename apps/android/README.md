@@ -36,8 +36,7 @@ forward the separate Gateway authentication header. See
 [HTTP authentication behind a proxy](https://docs.openclaw.ai/gateway/config-gateway#http-authentication-behind-a-proxy).
 
 Newer Gateways advertise support for independent HTTP credentials. Android then
-retains the proxy login while authenticating image and source-preview requests
-to the Gateway. Older Gateways keep their existing behavior. If chat connects
+retains the proxy login while authenticating image requests to the Gateway. Older Gateways keep their existing behavior. If chat connects
 but images fail, update the Gateway and check that the proxy forwards
 `X-OpenClaw-Gateway-Authorization` unchanged on every Gateway-owned route.
 

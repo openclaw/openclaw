@@ -1,7 +1,7 @@
 import { performance } from "node:perf_hooks";
 import {
   areDiagnosticsEnabledForProcess,
-  emitDiagnosticEvent,
+  emitDiagnosticPhaseCompleted,
   type DiagnosticPhaseDetails,
   type DiagnosticPhaseSnapshot,
 } from "../infra/diagnostic-events.js";
@@ -42,21 +42,11 @@ export function getRecentDiagnosticPhases(completedAfter: number): DiagnosticPha
     .slice(-6);
 }
 
-function recordDiagnosticPhase(snapshot: DiagnosticPhaseSnapshot): void {
-  pushRecentPhase(snapshot);
-  if (!areDiagnosticsEnabledForProcess()) {
-    return;
-  }
-  emitDiagnosticEvent({
-    type: "diagnostic.phase.completed",
-    ...snapshot,
-  });
-}
-
 export async function withDiagnosticPhase<T>(
   name: string,
   run: () => Promise<T> | T,
   details?: DiagnosticPhaseDetails,
+  record?: (phase: DiagnosticPhaseSnapshot) => boolean,
 ): Promise<T> {
   const active: ActiveDiagnosticPhase = {
     name,
@@ -76,7 +66,7 @@ export async function withDiagnosticPhase<T>(
     const cpuSystemMs = roundMetric(cpu.system / 1_000, 1);
     const cpuTotalMs = roundMetric(cpuUserMs + cpuSystemMs, 1);
     activePhaseStack = activePhaseStack.filter((entry) => entry !== active);
-    recordDiagnosticPhase({
+    const snapshot = {
       name,
       startedAt: active.startedAt,
       endedAt,
@@ -86,7 +76,11 @@ export async function withDiagnosticPhase<T>(
       cpuTotalMs,
       cpuCoreRatio: roundMetric(cpuTotalMs / Math.max(1, durationMs), 3),
       details: active.details,
-    });
+    };
+    pushRecentPhase(snapshot);
+    if (areDiagnosticsEnabledForProcess()) {
+      emitDiagnosticPhaseCompleted(snapshot, record?.(snapshot) ? "local" : "all");
+    }
   }
 }
 

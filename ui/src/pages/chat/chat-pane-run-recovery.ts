@@ -44,7 +44,7 @@ export function bindChatPaneRunRecovery(
   const selected = () => selectedChatSessionRow(state);
   return createChatPaneRunRecoveryActions(state, {
     ...options,
-    latestFailedRunId: () => chatFailureRunId(state.chatRunError, selected()),
+    latestFailedRunId: () => chatFailureRunId(state.chatRunError, selected(), state.chatMessages),
     runFailureModelsAction: modelSettingsAgentId
       ? (provider) =>
           readModelProviderSettingsAction(
@@ -132,9 +132,16 @@ export function createChatPaneRunRecoveryActions(
   const canAct = (runId: string) => ownsFailure(runId) && !state.chatSending;
   const continuation =
     "Continue from where you stopped. Check which actions already completed before retrying anything.";
+  let sending = false;
   const sendContinuation = (runId: string) => {
+    if (sending) {
+      return;
+    }
+    sending = true;
     options.cancelRetry?.();
-    void state.handleSendChat(continuation, { recoveryRunId: runId });
+    void state.handleSendChat(continuation, { recoveryRunId: runId }).finally(() => {
+      sending = false;
+    });
   };
   const canContinueProviderFailure = (notice: RunFailureNotice) => {
     const { runId, cause } = notice;
