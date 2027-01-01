@@ -1,6 +1,7 @@
 import path from "node:path";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
+import { assertNpxSetupReady } from "../cli/install-completeness.js";
 import { resolveGatewayPort } from "../config/config.js";
 import { isConfigReadFailure } from "../config/io.invalid-config.js";
 import { resolveStateDir } from "../config/paths.js";
@@ -11,6 +12,7 @@ import { assertSupportedRuntime } from "../infra/runtime-guard.js";
 import { resolveProviderMatch } from "../plugins/provider-auth-choice-helpers.js";
 import {
   type ProviderAuthChoiceMetadata,
+  resolveManifestProviderAuthChoice,
   resolveManifestProviderAuthChoices,
 } from "../plugins/provider-auth-choices.js";
 import { resolveProviderInstallCatalogEntries } from "../plugins/provider-install-catalog.js";
@@ -426,9 +428,22 @@ const GUIDED_SAFE_ONBOARD_KEYS = new Set([
   "agentName",
   "team",
   "tui",
+  "gatewayBindDisplay",
   "skipUi",
   "suppressGatewayTokenOutput",
 ]);
+
+/** Guided setup owns the free start: it keeps the free model and saves the account separately. */
+function resolveFreeStart(opts: OnboardOptions): string | undefined {
+  const choice =
+    opts.authChoice === undefined
+      ? undefined
+      : resolveManifestProviderAuthChoice(opts.authChoice, {
+          env: process.env,
+          includeUntrustedWorkspacePlugins: false,
+        });
+  return choice?.onboardingFree ? choice.choiceId : undefined;
+}
 
 function wantsClassicInteractiveSetup(opts: OnboardOptions): boolean {
   if (opts.classic === true) {
@@ -438,7 +453,11 @@ function wantsClassicInteractiveSetup(opts: OnboardOptions): boolean {
     return true;
   }
   return Object.entries(opts).some(
-    ([key, value]) => !GUIDED_SAFE_ONBOARD_KEYS.has(key) && value !== undefined && value !== false,
+    ([key, value]) =>
+      !GUIDED_SAFE_ONBOARD_KEYS.has(key) &&
+      value !== undefined &&
+      value !== false &&
+      !(key === "authChoice" && resolveFreeStart(opts)),
   );
 }
 
@@ -496,6 +515,13 @@ export async function setupWizardCommand(
     );
     return;
   }
+  const freeStart = normalizedOpts.nonInteractive ? undefined : resolveFreeStart(normalizedOpts);
+  if (freeStart && wantsClassicInteractiveSetup(normalizedOpts)) {
+    reject(
+      `--auth-choice ${normalizedOpts.authChoice} uses guided setup. Remove options that need classic setup, such as --classic, --mode, or --skip-channels.`,
+    );
+    return;
+  }
   if (normalizedOpts.classic && normalizedOpts.nonInteractive) {
     reject(
       "--classic cannot be combined with --non-interactive. Remove --non-interactive to open the classic wizard, or remove --classic for automated setup.",
@@ -519,7 +545,10 @@ export async function setupWizardCommand(
     return;
   }
 
-  if (normalizedOpts.resetScope && !VALID_RESET_SCOPES.has(normalizedOpts.resetScope)) {
+  if (
+    normalizedOpts.resetScope !== undefined &&
+    !VALID_RESET_SCOPES.has(normalizedOpts.resetScope)
+  ) {
     reject(
       `Invalid --reset-scope. Use "config", "config+creds+sessions", or "full". Run ${formatCliCommand("openclaw onboard --reset --reset-scope config")} for a config-only reset.`,
     );
@@ -576,6 +605,7 @@ export async function setupWizardCommand(
     }
   }
 
+  await assertNpxSetupReady(import.meta.url);
   let foregroundGateway: Promise<void> | undefined;
   const runSetup = normalizedOpts.nonInteractive
     ? (await import("./onboard-non-interactive.js")).runNonInteractiveSetup
@@ -584,7 +614,8 @@ export async function setupWizardCommand(
       : async (setupOpts: OnboardOptions, setupRuntime: RuntimeEnv) => {
           const { runGuidedOnboarding } = await import("./onboard-guided.js");
           const ready = createDeferredCore();
-          const guided = runGuidedOnboarding(setupOpts, setupRuntime, {
+          const guidedOpts = freeStart ? { ...setupOpts, authChoice: freeStart } : setupOpts;
+          const guided = runGuidedOnboarding(guidedOpts, setupRuntime, {
             onForegroundGatewayReady: () => {
               foregroundGateway = guided;
               ready.resolve();
@@ -610,13 +641,13 @@ export async function setupWizardCommand(
         snapshot.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID")
       ) {
         reject(
-          "Cannot determine the source database from an unreadable config. Repair the config before using onboard --reset. For a file-only reset without onboarding, use openclaw reset --scope config.",
+          `Cannot determine the source database from an unreadable config. Repair the config before using onboard --reset. For a file-only reset without onboarding, use ${formatRecoveryCommand("openclaw reset --scope config")}.`,
         );
         return;
       }
       if (Object.values(resolveDatabaseFamilyEngines(snapshot.config)).includes("postgres")) {
         reject(
-          "Onboarding reset retains database state and cannot discard its PostgreSQL routing. Rerun without --reset, or use openclaw database port --to sqlite before resetting.",
+          `Onboarding reset retains database state and cannot discard its PostgreSQL routing. Rerun without --reset, or use ${formatRecoveryCommand("openclaw database port --to sqlite")} before resetting.`,
         );
         return;
       }

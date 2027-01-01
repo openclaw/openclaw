@@ -177,7 +177,10 @@ suite.define(() => {
       await expectCount(page, '.sidebar-automations a[href*="?new"]', 0);
 
       await openAutomation(page, readOnlyJob.id);
-      await page.getByRole("note").filter({ hasText: "owner with automation access" }).waitFor();
+      await page
+        .getByRole("note")
+        .filter({ hasText: "Only this automation’s owner or an administrator can change it." })
+        .waitFor();
       await expectCount(page, ".cron-job-menu", 0);
       expect(
         await page.locator('[data-test-id="cron-detail-description"]').textContent(),

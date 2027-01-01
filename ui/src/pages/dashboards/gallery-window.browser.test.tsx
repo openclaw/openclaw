@@ -262,3 +262,33 @@ it("keeps ownership through modeled tab deactivation but yields to a real focus 
   await expect.poll(request).toBeUndefined();
   expect(document.activeElement).toBe(other);
 });
+
+it("keeps the dashboard filters and a nonempty search in reach at phone zoom", async () => {
+  await page.viewport(160, 320);
+  const { container, unmount } = mountSolid(() => (
+    <main class="content content--hub-header">
+      <DashboardsView
+        data={{
+          result: sessionsResult([{ key: "agent:main:gallery", kind: "direct", updatedAt: 1 }]),
+          error: null,
+          basePath: "",
+          fallbackAgentId: "main",
+          agents: [],
+          mainKey: "main",
+          globalScope: false,
+        }}
+        filters={{ view: "list", group: "author", sort: "updated", ownerIds: [], query: "N" }}
+        handlers={{ onFilterChange: () => {} }}
+      />
+    </main>
+  ));
+  onTestFinished(unmount);
+  const tools = container.querySelector<HTMLElement>(".dashboards-tools")!;
+  for (const label of ["Filter by author", "Display"]) {
+    const button = tools.querySelector(`button[aria-label="${label}"]`)!;
+    const { left, right } = button.getBoundingClientRect();
+    expect(left).toBeGreaterThanOrEqual(0);
+    expect(right).toBeLessThanOrEqual(window.innerWidth);
+  }
+  expect(tools.querySelector("input")!.clientWidth).toBeGreaterThan(0);
+});

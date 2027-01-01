@@ -1,26 +1,19 @@
-import { GOOGLE_VIDEO_SLOT_OMISSION } from "openclaw/plugin-sdk/provider-transport-runtime";
-import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  assertGoogleRequestSize,
+  fitGoogleAudioHistory,
+  GOOGLE_REQUEST_BYTES_EXCLUSIVE,
+  GOOGLE_VIDEO_SLOT_OMISSION,
+  replaceGooglePartWithText,
+} from "openclaw/plugin-sdk/provider-transport-runtime";
 import type { GoogleGenerateContentRequest } from "./transport-stream-types.js";
 
-const GOOGLE_REQUEST_BYTES_EXCLUSIVE = 20_000_000;
-
-export function assertGoogleRequestSize(bytes: number): void {
-  if (bytes >= GOOGLE_REQUEST_BYTES_EXCLUSIVE) {
-    throw new Error(
-      `Google request body must be smaller than ${GOOGLE_REQUEST_BYTES_EXCLUSIVE} bytes`,
-    );
-  }
-}
-
-export function replaceGooglePartWithText(part: Record<string, unknown>, text: string): void {
-  Object.keys(part).forEach((key) => Reflect.deleteProperty(part, key));
-  part.text = text;
-}
+export { assertGoogleRequestSize, replaceGooglePartWithText };
 
 export function serializeGoogleRequest(
   request: GoogleGenerateContentRequest,
   videoSlots: Record<string, unknown>[],
   historicalAudio?: WeakSet<object>,
+  originalContents?: GoogleGenerateContentRequest["contents"],
 ): string {
   let body = JSON.stringify(request);
   for (const slot of videoSlots.toReversed()) {
@@ -34,48 +27,5 @@ export function serializeGoogleRequest(
   if (bytes < GOOGLE_REQUEST_BYTES_EXCLUSIVE) {
     return body;
   }
-  return fitGoogleAudioHistory(request, bytes, historicalAudio);
-}
-
-function fitGoogleAudioHistory(
-  request: GoogleGenerateContentRequest,
-  initialBytes: number,
-  historicalAudio?: WeakSet<object>,
-): string {
-  let bytes = initialBytes;
-  const turns = Array.isArray(request.contents) ? request.contents : [];
-  const omission = "(audio omitted: recording history limit reached)";
-  const replacementBytes = Buffer.byteLength(JSON.stringify({ text: omission }));
-  for (const turn of turns) {
-    if (turn.role !== "user" || !Array.isArray(turn.parts)) {
-      continue;
-    }
-    for (const part of turn.parts) {
-      if (
-        !isRecord(part) ||
-        !isRecord(part.inlineData) ||
-        typeof part.inlineData.mimeType !== "string" ||
-        !part.inlineData.mimeType.startsWith("audio/")
-      ) {
-        continue;
-      }
-      if (!historicalAudio?.has(part)) {
-        throw new Error(
-          "Google's request size limit includes encoded audio and chat history. Send fewer or shorter recordings, or start a new chat.",
-        );
-      }
-      bytes -= Buffer.byteLength(JSON.stringify(part)) - replacementBytes;
-      replaceGooglePartWithText(part, omission);
-      if (bytes < GOOGLE_REQUEST_BYTES_EXCLUSIVE) {
-        break;
-      }
-    }
-    if (bytes < GOOGLE_REQUEST_BYTES_EXCLUSIVE) {
-      break;
-    }
-  }
-  assertGoogleRequestSize(bytes);
-  const body = JSON.stringify(request);
-  assertGoogleRequestSize(Buffer.byteLength(body));
-  return body;
+  return fitGoogleAudioHistory(request, bytes, historicalAudio, originalContents);
 }

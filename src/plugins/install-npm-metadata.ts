@@ -36,7 +36,6 @@ export async function resolveTrustedOfficialPrereleaseResolution(params: {
   resolvedPrereleaseVersion: string;
   timeoutMs?: number;
   signal?: AbortSignal;
-  killProcessTree?: boolean;
 }): Promise<TrustedOfficialPrereleaseResolution | null> {
   if (!params.spec.name.startsWith("@openclaw/")) {
     return null;
@@ -45,7 +44,6 @@ export async function resolveTrustedOfficialPrereleaseResolution(params: {
     packageName: params.spec.name,
     timeoutMs: params.timeoutMs,
     signal: params.signal,
-    killProcessTree: params.killProcessTree,
   });
   if (!semverVersions) {
     return null;
@@ -206,7 +204,6 @@ export async function findNewestCompatibleNpmResolution(params: {
     packageName: params.packageName,
     timeoutMs: params.timeoutMs,
     signal: params.signal,
-    killProcessTree: true,
   });
   if (!versions) {
     params.onListFailure?.();

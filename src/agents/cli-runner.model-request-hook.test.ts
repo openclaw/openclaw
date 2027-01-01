@@ -109,6 +109,46 @@ describe("before_model_request on CLI runtimes", () => {
     },
   );
 
+  it.each(["before_model_request", "llm_input"] as const)(
+    "awaits asynchronous command start before the %s reader",
+    async (hookName) => {
+      const reader = vi.fn();
+      initializeGlobalHookRunner(
+        createMockPluginRegistry([{ hookName, handler: reader, conversationAccessAllowed: true }]),
+      );
+      supervisorSpawnMock.mockResolvedValueOnce(
+        createManagedRun({ ...createSuccessfulProcessExit(), stdout: "ok" }),
+      );
+      const context = cliContext();
+      const started = vi.fn();
+      context.params.onCommandStart = async () => {
+        await Promise.resolve();
+        started();
+      };
+      await runPreparedCliAgent(context);
+      expect(reader).toHaveBeenCalledOnce();
+      expect(started).toHaveBeenCalledBefore(reader);
+    },
+  );
+
+  it("does not publish an early start for a skipped incognito input reader", async () => {
+    const reader = vi.fn();
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "llm_input", handler: reader }]),
+    );
+    const context = cliContext();
+    context.params.sessionKey = "agent:main:dashboard:incognito-test";
+    const onCommandStart = vi.fn(async () => {});
+    context.params.onCommandStart = onCommandStart;
+    supervisorSpawnMock.mockResolvedValueOnce(
+      createManagedRun({ ...createSuccessfulProcessExit(), stdout: "ok" }),
+    );
+    await runPreparedCliAgent(context);
+    expect(reader).not.toHaveBeenCalled();
+    expect(onCommandStart).toHaveBeenCalledOnce();
+    expect(supervisorSpawnMock).toHaveBeenCalledOnce();
+  });
+
   it("screens the CLI turn once and sends the replacement prompt", async () => {
     const seen: unknown[] = [];
     initializeGlobalHookRunner(
@@ -197,7 +237,7 @@ describe("before_model_request on CLI runtimes", () => {
       }),
       signal: new AbortController().signal,
       context: {
-        params: { workspaceDir: "/tmp" },
+        params: { runId: "run", workspaceDir: "/tmp" },
         backendResolved: { id: "claude-cli" },
         beforeModelRequest: createCliRunModelRequestGate({
           hookRunner,
@@ -224,8 +264,10 @@ describe("before_model_request on CLI runtimes", () => {
     });
     const event = handler.mock.calls[0]?.[0] as { messages?: unknown[] } | undefined;
     expect(event?.messages?.at(-1)).toMatchObject({ role: "user", content: handback });
-    expect(queueMessage).toHaveBeenCalledWith("[held]", expect.any(Function), {
-      promptContext: { prependContext: "[held context]" },
-    });
+    expect(queueMessage).toHaveBeenCalledWith(
+      "[held]",
+      expect.any(Function),
+      expect.objectContaining({ promptContext: { prependContext: "[held context]" } }),
+    );
   });
 });

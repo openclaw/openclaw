@@ -900,6 +900,171 @@ describe("signal createSignalEventHandler inbound context", () => {
     expect(capture.ctx?.To).toBe("+15550002222");
   });
 
+  describe("messages deferred to an active run", () => {
+    const deferNext = (
+      mode: "steer" | "followup",
+      result: Partial<TestDispatchResult> = {},
+      beforeResult?: (params: DispatchInboundMessageMockParams) => Promise<unknown>,
+    ) =>
+      dispatchInboundMessageMock.mockImplementationOnce(async (params) => {
+        await beforeResult?.(params);
+        return {
+          queuedFinal: false,
+          counts: { tool: 0, block: 0, final: 0 },
+          deferredToActiveRun: mode,
+          ...result,
+        };
+      });
+    const settleReactions = async () => {
+      for (let tick = 0; tick < 5; tick += 1) {
+        await nextTimerTick();
+      }
+    };
+
+    it.each([undefined, "group-mentions"] as const)(
+      "marks a joined direct message with one 👍 (scope %s)",
+      async (ackReactionScope) => {
+        deferNext("steer");
+        await receiveDirectMessage(
+          createTestHandler({ cfg: createDirectConfig({ messages: { ackReactionScope } }) }),
+        );
+        await settleReactions();
+        expect(sendReactionSignalMock.mock.calls).toEqual([
+          ["+15550002222", 1700000000001, "👍", expect.any(Object)],
+        ]);
+        expect(sendReactionSignalMock.mock.calls[0]?.[3]).not.toHaveProperty("groupId");
+      },
+    );
+
+    it("marks a joined group message by author, timestamp and group", async () => {
+      deferNext("steer");
+      await receiveGroupMessage(createTestHandler({ cfg: createDirectConfig() }), "also this");
+      await settleReactions();
+      expect(sendReactionSignalMock.mock.calls).toEqual([
+        [
+          "",
+          1700000000000,
+          "👍",
+          expect.objectContaining({ groupId: "g1", targetAuthor: "+15550001111" }),
+        ],
+      ]);
+    });
+
+    it("marks the newest message of a joined debounced batch", async () => {
+      deferNext("steer");
+      const handler = createTestHandler({
+        cfg: createDirectConfig({ messages: { inbound: { debounceMs: 20 } } }),
+      });
+      await receiveDirectMessage(handler, { timestamp: 1700000000001 });
+      await receiveDirectMessage(handler, { timestamp: 1700000000002 });
+      await vi.waitFor(() => expect(sendReactionSignalMock).toHaveBeenCalled());
+      await settleReactions();
+      expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();
+      expect(sendReactionSignalMock.mock.calls.map((call) => [call[1], call[2]])).toEqual([
+        [1700000000002, "👍"],
+      ]);
+    });
+
+    it.each([
+      { name: "waits for its own turn", mode: "followup" as const },
+      { name: "has denied replies", result: { sendPolicyDenied: true } },
+      {
+        name: "gets replies only through the message tool",
+        result: { sourceReplyDeliveryMode: "message_tool_only" as const },
+      },
+      { name: "has acknowledgements off", messages: { ackReactionScope: "off" as const } },
+      { name: "has a direct scope", messages: { ackReactionScope: "direct" as const } },
+      { name: "has a group-all scope", messages: { ackReactionScope: "group-all" as const } },
+      { name: "has an all scope", messages: { ackReactionScope: "all" as const } },
+      { name: "has an empty ackReaction", messages: { ackReaction: "" } },
+      { name: "has account reactions off", signal: { reactionLevel: "off" as const } },
+      { name: "has no timestamp", timestamp: undefined },
+    ])("adds no 👍 when the message $name", async (testCase) => {
+      deferNext(testCase.mode ?? "steer", testCase.result);
+      const handler = createTestHandler({
+        cfg: createDirectConfig({
+          messages: testCase.messages,
+          signal: { accounts: { work: testCase.signal ?? {} } },
+        }),
+        accountId: "work",
+      });
+      await receiveDirectMessage(
+        handler,
+        "timestamp" in testCase ? { timestamp: testCase.timestamp } : {},
+      );
+      await settleReactions();
+      expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();
+      expect(sendReactionSignalMock).not.toHaveBeenCalled();
+    });
+
+    it("keeps the status reaction on a joined message, even if a tool starts later", async () => {
+      let startTool: (() => unknown) | undefined;
+      deferNext("steer", {}, async (params) => {
+        startTool = () => params.replyOptions?.onToolStart?.({ name: "exec" });
+        await settleReactions();
+      });
+      const handler = createTestHandler({
+        cfg: createStatusReactionConfig({
+          messages: {
+            ackReactionScope: "group-mentions",
+            groupChat: { mentionPatterns: ["@bot"] },
+          },
+        }),
+      });
+      await receiveGroupMessage(handler, "@bot also this");
+      await settleReactions();
+      await startTool?.();
+      await settleReactions();
+      const emojis = sentReactionEmojis();
+      expect(emojis[0]).toBe("👀");
+      expect(emojis.at(-1)).toBe("👀");
+      expect(emojis).not.toContain("❌");
+      expect(emojis).not.toContain("👍");
+    });
+
+    it.each([
+      [new Error("Signal RPC -32602: private daemon text +15550001111 g1"), "Signal RPC -32602"],
+      [new Error("Signal REST 400: private daemon text +15550001111 g1"), "Signal REST 400"],
+      [
+        new Error("Signal HTTP exceeded deadline after 10000ms"),
+        "Signal HTTP exceeded deadline after 10000ms",
+      ],
+      [Object.assign(new Error("connect private-host"), { code: "ECONNREFUSED" }), "ECONNREFUSED"],
+      [new Error("Signal REST request timed out"), "Signal REST request timed out"],
+      [
+        new Error("Signal RPC returned malformed JSON (status 502)"),
+        "Signal RPC returned malformed JSON (status 502)",
+      ],
+      [new Error("Signal RPC private text +15550001111: g1"), "unknown error"],
+      [
+        new TypeError("fetch failed", {
+          cause: Object.assign(new Error("connect private-host"), { code: "ECONNREFUSED" }),
+        }),
+        "ECONNREFUSED",
+      ],
+      [new Error("private daemon text +15550001111 g1"), "unknown error"],
+    ])("logs a failed 👍 without private details: %s", async (error, reason) => {
+      const handler = createTestHandler({ cfg: createDirectConfig() });
+      for (const [kind, receive] of [
+        ["direct", () => receiveMessage(handler, { message: "also this" })],
+        ["group", () => receiveGroupMessage(handler, "also this")],
+      ] as const) {
+        logVerboseMock.mockClear();
+        deferNext("steer");
+        sendReactionSignalMock.mockRejectedValueOnce(error);
+        await receive();
+        await settleReactions();
+        expect(
+          logVerboseMock.mock.calls
+            .map(([line]) => String(line))
+            .filter((line) => line.includes("joined reaction")),
+        ).toEqual([`signal: ${kind} joined reaction failed: ${reason}`]);
+      }
+      expect(sendReactionSignalMock).toHaveBeenCalledTimes(2);
+      expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it("keeps pending group history structured while current text stays command-clean", async () => {
     const groupHistories = new Map([
       [
@@ -1061,49 +1226,63 @@ describe("signal createSignalEventHandler inbound context", () => {
     );
   });
 
-  it("checks approval reactions before dropping defaultTo-only senders at the generic access gate", async () => {
-    approvalReactionMocks.maybeResolveSignalApprovalReaction.mockResolvedValueOnce(true);
-    const cfg = {
-      messages: { inbound: { debounceMs: 0 } },
-      channels: {
-        signal: {
-          dmPolicy: "allowlist",
-          allowFrom: [],
-          defaultTo: "+15550001111",
+  it.each(["allowlist", "pairing"] as const)(
+    "checks %s approval reactions during a store-read failure",
+    async (dmPolicy) => {
+      approvalReactionMocks.maybeResolveSignalApprovalReaction.mockResolvedValueOnce(true);
+      const cfg = {
+        messages: { inbound: { debounceMs: 0 } },
+        channels: {
+          signal: {
+            dmPolicy,
+            allowFrom: [],
+            defaultTo: "+15550001111",
+          },
         },
-      },
-    };
-    const handler = createTestHandler({
-      cfg: cfg as OpenClawConfig,
-      dmPolicy: "allowlist",
-      allowFrom: [],
-      reactionMode: "all",
-    });
+      };
+      const runtime = createPluginRuntimeMock();
+      const ingress = runtime.channel.inbound.ingress;
+      const createResolver = ingress.createResolver;
+      vi.spyOn(ingress, "createResolver").mockImplementation((params) =>
+        createResolver({
+          ...params,
+          readStoreAllowFrom: async () => {
+            throw new Error("approval list unavailable");
+          },
+        }),
+      );
+      const handler = createSignalEventHandler(
+        createBaseSignalEventHandlerDeps(
+          { cfg: cfg as OpenClawConfig, dmPolicy, allowFrom: [], reactionMode: "all" },
+          runtime,
+        ),
+      );
 
-    await handler(
-      createSignalReceiveEvent({
-        reactionMessage: {
-          emoji: "👍",
+      await handler(
+        createSignalReceiveEvent({
+          reactionMessage: {
+            emoji: "👍",
+            targetAuthor: "+15550009999",
+            targetSentTimestamp: 1700000000000,
+          },
+        }),
+      );
+
+      expect(approvalReactionMocks.maybeResolveSignalApprovalReaction).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cfg,
+          accountId: "default",
+          conversationKey: "+15550001111",
+          messageId: "1700000000000",
+          reactionKey: "👍",
+          actorId: "+15550001111",
           targetAuthor: "+15550009999",
-          targetSentTimestamp: 1700000000000,
-        },
-      }),
-    );
-
-    expect(approvalReactionMocks.maybeResolveSignalApprovalReaction).toHaveBeenCalledWith(
-      expect.objectContaining({
-        cfg,
-        accountId: "default",
-        conversationKey: "+15550001111",
-        messageId: "1700000000000",
-        reactionKey: "👍",
-        actorId: "+15550001111",
-        targetAuthor: "+15550009999",
-      }),
-    );
-    expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
-    expect(enqueueSystemEventMock).not.toHaveBeenCalled();
-  });
+        }),
+      );
+      expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+      expect(enqueueSystemEventMock).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["allowlist", "allowlist_quote"] as const)(
     "renders quote-only native mentions subject to %s visibility",

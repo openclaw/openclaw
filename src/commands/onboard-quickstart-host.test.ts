@@ -173,7 +173,7 @@ it("opens the welcome only after the foreground Gateway is ready", async () => {
     expect.objectContaining({ sessionKey }),
   );
   expect(h.runtime.log).toHaveBeenCalledWith(
-    expect.stringContaining("/chat/ada/dashboard/already-saved"),
+    expect.stringContaining("path=%2Fchat%2Fada%2Fdashboard%2Falready-saved"),
   );
 });
 
@@ -317,6 +317,22 @@ it("npx foreground summary formats both background and reopen commands", async (
     `Run ${cli} to open the TUI, or ${cli} dashboard to reopen the web dashboard.`,
   );
 });
+
+it.each(["durable", "npx"] as const)(
+  "%s foreground summary preserves explicit default profile in install hint",
+  async (kind) => {
+    vi.stubEnv("OPENCLAW_PROFILE", "default");
+    const cli = kind === "npx" ? `npx openclaw@${VERSION}` : "openclaw";
+    const log = await captureSummary({
+      kind,
+      tuiCommand: cli,
+      dashboardCommand: `${cli} dashboard`,
+    });
+    expect(log).toHaveBeenCalledWith(
+      `To keep the Gateway running in the background later: ${cli} --profile default gateway install`,
+    );
+  },
+);
 
 it.each([
   [

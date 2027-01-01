@@ -191,7 +191,7 @@ it.each([
           "Automation creation is not granted",
         );
       }
-      for (const method of ["cron.add", "cron.status", "cron.runs", "wake"]) {
+      for (const method of ["cron.add", "cron.status", "wake"]) {
         if (kind === "local" || callerScopedCreation) {
           expect(management.mint(method)).toBeUndefined();
         } else {
@@ -199,6 +199,11 @@ it.each([
             "Use the Automations page for other actions",
           );
         }
+      }
+      if (kind === "local" || callerScopedCreation) {
+        expect(management.mint("cron.runs")).toMatchObject({ runId });
+      } else {
+        expect(() => management.mint("cron.runs")).toThrow("management-only");
       }
       const requester = bindCronRequesterGrant(runId);
       if (kind === "unknown" && !callerScopedCreation) {

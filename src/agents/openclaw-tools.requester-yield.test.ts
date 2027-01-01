@@ -15,10 +15,13 @@ import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { captureRuntimeConfigAsyncReader, type OpenClawConfig } from "../config/config.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { derivePersistedSessionLifecyclePatch } from "../config/sessions/session-run-lifecycle-projection.js";
+import { resolvePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
 import { bindScheduledExecutionContext } from "../cron/execution-context-registry.js";
 import type { ScheduledExecutionContext } from "../cron/scheduled-occurrence.js";
+import { createContext } from "../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
+import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import * as stateWorker from "../state/openclaw-state-worker-store.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
@@ -227,6 +230,26 @@ function watcherTool(options: NonNullable<Parameters<typeof createOpenClawCoding
   );
 }
 
+function coordinatorTools(options: Parameters<typeof createTestOpenClawTools>[0]) {
+  const gateway = createContext();
+  gateway.startupRequiredAgentId = "main";
+  return withPluginRuntimeGatewayContextResolver(
+    () => gateway,
+    () => createTestOpenClawTools(options),
+  );
+}
+
+it("keeps the opening brief when coordinator policy denies sessions_send", () => {
+  const { config } = sessionConfig();
+  const tools = coordinatorTools({
+    sessionKey: "agent:main:dashboard:root",
+    config: { ...config, tools: { ...config.tools, deny: ["sessions_send"] } },
+  });
+  const create = requireTool(tools, "sessions_create");
+  expect(create.parameters).toHaveProperty("properties.message");
+  expect(create.description).not.toContain("sessions_send");
+});
+
 describe("requester yield ownership", () => {
   beforeEach(async () => {
     await resetSubagentRegistryForTests();
@@ -358,21 +381,22 @@ describe("requester yield ownership", () => {
       });
     }
     const onYield = vi.fn();
-    const tools = createTestOpenClawTools({
+    const tools = coordinatorTools({
       config,
       sessionKey,
       sessionId: "envelope-session",
       runId,
       onYield,
     });
-    await expectYield(requireTool(tools, "sessions_yield"), child ? "yielded" : "nothing_pending", {
-      waitFor: "message",
-    });
+    const yieldTool = requireTool(tools, "sessions_yield");
+    await expectYield(yieldTool, child ? "yielded" : "nothing_pending", { waitFor: "message" });
     expect(tools.some((tool) => tool.name === "sessions_send")).toBe(!child);
     if (child) {
+      expect(yieldTool.parameters).toHaveProperty("properties.waitFor");
       expect(onYield).toHaveBeenCalledWith("Turn yielded.", undefined, true);
       expect(getSubagentRunByRunId(runId)?.requesterSettleWake?.pauseNotice).toBeDefined();
     } else {
+      expect(yieldTool.parameters).not.toHaveProperty("properties.waitFor");
       expect(onYield).not.toHaveBeenCalled();
     }
   });
@@ -788,16 +812,29 @@ describe("requester yield ownership", () => {
     expect(onYield).toHaveBeenCalledOnce();
   });
 
-  it("keeps the yield after handing current children to the completion batch", async () => {
+  it("returns this turn's command before handing current children to the completion batch", async () => {
     const sessionKey = "agent:main:subagent:watcher";
     await seedNativeChild({ runId: "run-watcher", childSessionKey: sessionKey });
     await seedRequiredChild(sessionKey, { requesterTurnRunId: "run-watcher" });
     const probe = backgroundProcess(sessionKey);
     probe.agentId = "main";
+    probe.startedByRunId = "run-watcher";
+    probe.exitWakeAfterYield = true;
     markExited(probe, 0, null, "completed");
     const onYield = vi.fn();
-    await expectYield(watcherTool({ onYield }), "yielded");
+    const tool = watcherTool({ onYield, claimYieldCompletion: () => true });
+    const result = await tool.execute("check", {});
+    expect(result.details).toMatchObject({
+      status: "exec_exited",
+      message: expect.stringContaining("call sessions_yield again"),
+      results: [{ sessionId: probe.id }],
+    });
+    expect(onYield).not.toHaveBeenCalled();
+    expect(getSubagentRunByRunId("run-child")?.requesterTurnYielded).not.toBe(true);
+    acknowledgeInternalToolResult(result);
+    await expectYield(tool, "yielded");
     expect(onYield).toHaveBeenCalledOnce();
+    expect(getSubagentRunByRunId("run-child")?.requesterTurnYielded).toBe(true);
   });
 
   it.each(["running", "finished"])(
@@ -939,10 +976,14 @@ describe("requester yield ownership", () => {
   ] as const)(
     "re-pauses a task turn only for a wake-armed earlier-partition child ($leaf, exec=$exec, silent=$silent)",
     async ({ leaf, exec, silent, expected }) => {
+      const runnerStorePath = resolvePhysicalSessionStorePath({
+        sessionKey: "agent:main:main",
+        agentId: "main",
+      });
       const runner = await seedNativeChild({
         runId: "run-runner",
         childSessionKey: "agent:main:subagent:runner",
-        requesterStorePath: "store-main",
+        requesterStorePath: runnerStorePath,
         expectsCompletionMessage: !silent,
       });
       if (leaf !== "none") {
@@ -950,7 +991,10 @@ describe("requester yield ownership", () => {
           runId: "run-leaf",
           childSessionKey: "agent:main:subagent:leaf",
           requesterTurnRunId: undefined,
-          requesterStorePath: "store-main",
+          requesterStorePath: resolvePhysicalSessionStorePath({
+            sessionKey: runner.childSessionKey,
+            agentId: "main",
+          }),
         });
         if (leaf !== "unarmed") {
           await armEarlierPartitionWake("run-leaf", leaf === "paused");
@@ -1069,7 +1113,10 @@ describe("requester yield ownership", () => {
 
   it("resumes a later turn truthfully after an earlier turn spawned and yielded", async () => {
     const requesterSessionKey = "agent:main:dashboard:coordination";
-    const { storePath } = sessionConfig();
+    const storePath = resolvePhysicalSessionStorePath({
+      sessionKey: requesterSessionKey,
+      agentId: "main",
+    });
     const turn2Entry = {
       sessionId: "requester-session",
       lifecycleRevision: "requester-revision",
@@ -1123,7 +1170,7 @@ describe("requester yield ownership", () => {
       const result = await turn2.execute("yield-turn-2", { waitFor });
       expect(result.details).toMatchObject({
         status: "already_pending",
-        message: expect.stringContaining("already yielded for 1 child session"),
+        message: expect.stringContaining("(wake registered)"),
         pendingChildren: [
           {
             runId: child.runId,

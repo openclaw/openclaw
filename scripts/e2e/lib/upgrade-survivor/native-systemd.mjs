@@ -53,6 +53,7 @@ if (system) {
   for (const relative of [
     "e2e/lib/upgrade-survivor/native-systemd-contract.mjs",
     "e2e/lib/upgrade-survivor/observations.mjs",
+    "e2e/lib/upgrade-survivor/written-schemas.mjs",
     "lib/release-version.mjs",
     "lib/update-receipt.mjs",
   ]) {

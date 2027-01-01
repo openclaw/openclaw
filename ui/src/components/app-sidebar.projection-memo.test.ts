@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance
 import { createDeferred } from "../../../test/helpers/promise.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { makeBootRoster } from "../app/bootstrap.test-support.ts";
+import { startNativeGatewayHealthReporting } from "../app/native-gateway-health.runtime.ts";
 import type { ApplicationOverlaySnapshot } from "../app/overlays-types.ts";
 import * as sessionRename from "../lib/session-rename.ts";
 import { captureBootRoster } from "../lib/sessions/session-boot-roster.ts";
@@ -97,7 +98,21 @@ const session = (name: string, fields: Partial<GatewaySessionRow> = {}): Gateway
 
 const createQuestionClient = () => createTestGatewayClient(vi.fn(async () => ({ questions: [] })));
 
-async function mount(rows: GatewaySessionRow[]) {
+function startBadgeReporting(
+  context: Parameters<typeof startNativeGatewayHealthReporting>[0],
+): () => void {
+  Reflect.set(window, "__OPENCLAW_NATIVE_UNREAD_BADGE__", true);
+  const stop = startNativeGatewayHealthReporting(context);
+  return () => {
+    stop();
+    Reflect.deleteProperty(window, "__OPENCLAW_NATIVE_UNREAD_BADGE__");
+  };
+}
+
+async function mount(
+  rows: GatewaySessionRow[],
+  prepare?: (context: ReturnType<typeof createContext>) => void,
+) {
   const sessions = createSessionsHarness("main", []);
   const publish = (next: GatewaySessionRow[]) =>
     sessions.publishList({
@@ -115,6 +130,7 @@ async function mount(rows: GatewaySessionRow[]) {
     sessions.sessions,
     makeBootRoster({ agents: [{ id: "main" }, { id: "work" }] }),
   );
+  prepare?.(context);
   const overlayListeners = new Set<(snapshot: ApplicationOverlaySnapshot) => void>();
   context.overlays.subscribe = (listener) => {
     overlayListeners.add(listener);
@@ -215,8 +231,8 @@ it("reuses live roster IDs while admitting restored cards separately", async () 
   const { sidebar } = await mountRoster();
   sidebar.sidebarAgentsMode = "roster";
   const owner = getAppSidebarOwner(sidebar.hostElement)!;
-  await vi.waitFor(() => expect(owner.sessionData.rosterSnapshot?.membershipReady).toBe(true));
   await settleRoster(sidebar);
+  await vi.waitFor(() => expect(owner.sessionData.rosterSnapshot?.membershipReady).toBe(true));
   const roster = owner.sessionData.rosterSnapshot!;
   const readId = vi.fn((id: string) => id);
   const cards = roster.cards.map((card) => ({
@@ -247,8 +263,8 @@ it("retains membership across reorders and drops agents replaced by duplicate ca
   const { sidebar } = await mountRoster();
   sidebar.sidebarAgentsMode = "roster";
   const owner = getAppSidebarOwner(sidebar.hostElement)!;
-  await vi.waitFor(() => expect(owner.sessionData.rosterSnapshot?.membershipReady).toBe(true));
   await settleRoster(sidebar);
+  await vi.waitFor(() => expect(owner.sessionData.rosterSnapshot?.membershipReady).toBe(true));
   const live = owner.rosterSessionSource!;
   const reversed = live.agentIds.toReversed();
   const cards = reversed.map((id) => ({ id, name: id, mainKey: `agent:${id}:main` }));
@@ -418,8 +434,8 @@ it("shares one navigation read across roster Homes per publication", async () =>
   ]);
   sidebar.sidebarAgentsMode = "roster";
   const owner = getAppSidebarOwner(sidebar.hostElement)!;
-  await vi.waitFor(() => expect(owner.mainSessionRow("working")?.agentId).toBe("working"));
   await settleRoster(sidebar);
+  await vi.waitFor(() => expect(owner.mainSessionRow("working")?.agentId).toBe("working"));
   owner.shouldPublishSessionData();
   const homes = vi.spyOn(owner, "projectHomeSession");
   const navigation = vi.spyOn(owner, "getSessionNavigationState");
@@ -830,6 +846,52 @@ describe("sidebar projection memo", () => {
       expect(row(rows[39]!.key)).not.toBeNull();
     },
   );
+
+  it("keeps the All agents Dock count while Sessions is hidden", async () => {
+    const { sidebar } = await mountRoster(undefined, undefined, undefined, [
+      rosterHome("main", Date.now()),
+      rosterHome("working", Date.now(), { unread: true }),
+    ]);
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    const stop = startBadgeReporting(owner.sessionDataContext);
+    onTestFinished(stop);
+    sidebar.sidebarAgentsMode = "roster";
+    await settleRoster(sidebar);
+    const unread = () => Reflect.get(window, "__OPENCLAW_NATIVE_GATEWAY_HEALTH__").unreadSessions;
+    await waitForSolid(() => expect(unread()).toBe(1));
+    for (const hidden of [{ navigationView: "online" }, { navigationVisible: false }]) {
+      Object.assign(sidebar, hidden);
+      await settleRoster(sidebar);
+      owner.sessionData.requestSessionDataUpdate();
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => resolve());
+      });
+      expect(owner.sessionData.rosterSnapshot).toBeDefined();
+      expect(unread()).toBe(1);
+    }
+    Reflect.set(window, "__OPENCLAW_NATIVE_UNREAD_BADGE__", false);
+    window.dispatchEvent(new Event("openclaw:native-unread-badge-changed"));
+    expect(owner.sessionData.rosterSnapshot).toBeUndefined();
+  });
+
+  it("updates the Dock for remote reads with the sessions panel hidden", async () => {
+    const first = session("first", { unread: true });
+    const second = session("second", { unread: true });
+    let stop: (() => void) | undefined;
+    onTestFinished(() => stop?.());
+    const { sidebar, publish } = await mount([first, second], (context) => {
+      stop = startBadgeReporting(context);
+    });
+    const unread = () => Reflect.get(window, "__OPENCLAW_NATIVE_GATEWAY_HEALTH__").unreadSessions;
+    await waitForSolid(() => expect(unread()).toBe(2));
+    await update(sidebar, { navigationView: "online" });
+    const read = { ...first, unread: false };
+    publish([read, second]);
+    await waitForSolid(() => expect(unread()).toBe(1));
+    await update(sidebar, { navigationVisible: false });
+    publish([read, { ...second, unread: false }]);
+    await waitForSolid(() => expect(unread()).toBeUndefined());
+  });
 
   it("keeps the shared zone parked while navigation is hidden", async () => {
     const rows = [session("first"), session("second")];
@@ -1787,9 +1849,11 @@ describe("sidebar projection memo", () => {
     await settleLitElement(sidebar);
     expect(row(target.key)?.textContent).toContain("First activity");
     await vi.advanceTimersByTimeAsync(500);
+    const sections = vi.spyOn(SidebarSessionProjection.prototype, "project");
     const resolveAttention = vi.spyOn(sidebar.attention, "resolve");
     narrate("Second activity");
     await settleLitElement(sidebar);
+    expect(sections).not.toHaveBeenCalled();
     expect(row(target.key)?.textContent).toContain("First activity");
     expect(resolveAttention).not.toHaveBeenCalled();
     const parent = sidebar.hostElement.parentElement!;
@@ -1799,14 +1863,14 @@ describe("sidebar projection memo", () => {
     narrate("Second activity");
     await settleLitElement(sidebar);
     projectRows.mockClear();
-    const sections = vi.spyOn(SidebarSessionProjection.prototype, "project");
+    sections.mockClear();
     await advanceSidebarTime(sidebar, 1_499);
     expect(row(target.key)?.textContent).toContain("First activity");
     expect(sections).not.toHaveBeenCalled();
     await advanceSidebarTime(sidebar, 1);
     expect(row(target.key)?.textContent).toContain("Second activity");
     expect(row(target.key)?.textContent).not.toContain("First activity");
-    expect(sections).toHaveBeenCalledTimes(1);
+    expect(sections).not.toHaveBeenCalled();
     expect(projectRows).not.toHaveBeenCalled();
   });
 });

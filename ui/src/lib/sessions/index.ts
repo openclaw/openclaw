@@ -24,7 +24,7 @@ import { createSessionDeletions } from "./session-deletions.ts";
 import { createSessionEventSubscriptionOwner } from "./session-event-subscription.ts";
 import { createSessionGitHubPublication } from "./session-github-publication.ts";
 import { createSessionGroupCatalog } from "./session-group-catalog.ts";
-import { normalizeAgentId, parseAgentSessionKey } from "./session-key.ts";
+import { isSubagentSessionKey, normalizeAgentId, parseAgentSessionKey } from "./session-key.ts";
 import {
   agentActivityKeys,
   isPrimarySessionListQuery,
@@ -641,6 +641,12 @@ export function createSessionCapability(
       primarySnapshotApplied,
       affectsPrimary: eventObservation.affectsPrimary,
       affectedLists: eventObservation.lists,
+      workingOwners:
+        isSubagentSessionKey(eventInfo?.key) &&
+        (status === "queued" || status === "running" || eventInfo?.hasActiveRun === true) &&
+        Array.isArray(session?.childOwnerSessionKeys)
+          ? session.childOwnerSessionKeys
+          : undefined,
       readAt:
         session?.unread === false &&
         payload?.reason === "patch" &&
@@ -708,6 +714,7 @@ export function createSessionCapability(
     observeList: roster.observeList,
     listSnapshot: roster.listSnapshot,
     setNavigationRosterVisible: roster.setNavigationRosterVisible,
+    setBackgroundLists: roster.setBackgroundLists,
     subscribeList: (scope, listener) => {
       if (!roster.isPrimaryList(scope)) {
         return roster.subscribeList(scope, listener);

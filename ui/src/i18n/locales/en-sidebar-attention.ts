@@ -2,29 +2,21 @@ import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
 const enSidebarAttention = {
-  connection: {
-    scopeUpgrade: {
-      guidance: "Ask an admin to approve this browser in Devices.",
-      roleGuidance: "Only admins can manage access. Ask an admin for access.",
-      request: "Request admin",
-      requesting: "Requesting admin access…",
-      requestingAction: "Requesting…",
-      pending:
-        "Ask an admin to approve this browser in Devices or run {command} on the Gateway. Retry checks the same request. Cancel stops waiting.",
-      retry: "Retry",
-      cancel: "Cancel",
-      rejected: "The admin access request wasn’t approved. Select Retry to request access again.",
-      expired: "The admin access request expired. Select Retry to request access again.",
-      error: "Couldn’t request admin access. Try again. {error}",
-    },
-  },
   attention: {
+    reefFriend: "Friend request from @{peer}",
+    reefInbound: "Review message from @{peer}",
+    reefOutbound: "Review message to @{peer}",
+    reefInboundGroup: "{count} messages from @{peer} need review",
+    reefOutboundGroup: "{count} messages to @{peer} need review",
     dismissItem: "Dismiss {item}",
     dismissShown: "Dismiss shown",
     emptyTitle: "No requests or alerts yet.",
     issues: "Notifications",
     issueCount: "{count} notification",
     issueCountPlural: "{count} notifications",
+    newCount: "{count} new notification",
+    newCountPlural: "{count} new notifications",
+    newRow: "New",
     tabs: {
       label: "Notification categories",
       all: "All",
@@ -93,6 +85,9 @@ const enSidebarAttention = {
       conversation: "Conversation",
       failed: "Couldn’t send your message.",
       held: "Your message needs review",
+      heldGroup: "{count} of your messages need review",
+      failedGroup: "Couldn’t send {count} messages.",
+      commandFailedGroup: "Couldn’t complete {count} commands.",
       commandFailed: "Couldn’t complete your command.",
       review: "Review in chat",
       reviewShort: "Review",
@@ -104,9 +99,6 @@ const enSidebarAttention = {
 } satisfies TranslationMap;
 
 export const registerSidebarAttentionEnglish = Object.assign(
-  () => {
-    Object.assign(en.connection, enSidebarAttention.connection);
-    Object.assign(en.attention, enSidebarAttention.attention);
-  },
+  () => Object.assign(en.attention, enSidebarAttention.attention),
   { catalog: enSidebarAttention },
 );
