@@ -105,6 +105,18 @@ it.each([false, true])(
   },
 );
 
+it("waits ten seconds between checks", async () => {
+  const { gateway } = await mountFailedPane();
+  for (let second = 0; second < 11 && gateway.checks === 0; second += 1) {
+    await vi.advanceTimersToNextTimerAsync();
+  }
+  expect(gateway.checks).toBe(1);
+  await vi.advanceTimersByTimeAsync(9_999);
+  expect(gateway.checks).toBe(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(gateway.checks).toBe(2);
+});
+
 it("keeps checking when the full load still fails", async () => {
   const { gateway, pane } = await mountFailedPane();
   gateway.check = () => ({ messages: [newer], sessionId });
