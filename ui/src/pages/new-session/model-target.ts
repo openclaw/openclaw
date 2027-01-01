@@ -23,6 +23,7 @@ import {
 } from "../../lib/chat/model-select-state.ts";
 import {
   normalizeThinkingOptionValue,
+  hasConfirmedThinkingLevels,
   resolveThinkingDisplayProfile,
   resolveThinkingProfileForSession,
   type ChatThinkingTarget,
@@ -355,7 +356,8 @@ export function reconcileDraftModelSelection(params: {
   catalog: ModelCatalogEntry[];
   modelSelectionPolicy?: ModelCatalogResult["modelSelectionPolicy"];
   recoverEffortLevels?: boolean;
-  catalogIncomplete?: boolean;
+  refreshFailed?: boolean;
+  pendingProviders?: readonly string[];
 }): {
   model: string;
   agentRuntime?: string;
@@ -424,14 +426,27 @@ export function reconcileDraftModelSelection(params: {
   const display = params.recoverEffortLevels
     ? resolveThinkingDisplayProfile(...thinkingArgs)
     : undefined;
+  const incomplete =
+    !targetEntry ||
+    params.refreshFailed ||
+    params.pendingProviders?.some((pending) => normalizeChatModelProviderId(pending) === provider);
   const provisional =
-    (!targetEntry || params.catalogIncomplete) &&
-    display?.thinkingLevels?.some((level) => level.fallback);
+    incomplete &&
+    display?.thinkingLevels?.some((level) => level.fallback) &&
+    !hasConfirmedThinkingLevels(display.thinkingLevels);
+  const { model, modelProvider, agentRuntime } = thinkingArgs[0];
+  const listed = params.recoverEffortLevels
+    ? resolveThinkingDisplayProfile(
+        { model, modelProvider, agentRuntime },
+        undefined,
+        params.catalog,
+      )?.thinkingLevels
+    : undefined;
+  const offered = hasConfirmedThinkingLevels(listed) ? listed : display?.thinkingLevels;
   const recovered =
     provisional ||
-    (display?.thinkingLevels?.some((level) => !level.fallback && matches(level)) &&
-      (targetEntry?.reasoning !== false ||
-        display?.thinkingLevels?.some(({ id }) => id !== "off")));
+    (offered?.some((level) => !level.fallback && matches(level)) &&
+      (targetEntry?.reasoning !== false || offered.some(({ id }) => id !== "off")));
   const supported = resolveThinkingProfileForSession(...thinkingArgs)?.thinkingLevels?.some(
     matches,
   );

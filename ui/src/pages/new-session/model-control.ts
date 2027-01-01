@@ -541,8 +541,8 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         defaults: this.pendingContext?.sessions.state.result?.defaults,
         modelSelectionPolicy: policy,
         catalog: this.catalog,
-        catalogIncomplete:
-          this.metadataState.refreshFailed || Boolean(this.metadataState.pendingProviders?.length),
+        refreshFailed: this.metadataState.refreshFailed,
+        pendingProviders: this.metadataState.pendingProviders,
         linkedModel,
       },
       !linkedModel &&

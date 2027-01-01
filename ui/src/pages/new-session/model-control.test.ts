@@ -1572,20 +1572,54 @@ it("sends a saved level while a listed default model still has placeholder level
 });
 
 it.each([
-  { saved: "medium", expected: undefined },
-  { saved: "high", expected: "high" },
-])("restores only a confirmed level of a mandatory model: $saved", async ({ saved, expected }) => {
-  const mandatory = {
-    ...recoveredSol,
-    reasoning: false,
-    thinkingLevels: [...placeholderLevels(["medium"]), ...levels(["high", "ultra"])],
-  };
+  { saved: "medium", pending: [], expected: undefined },
+  { saved: "medium", pending: ["other"], expected: undefined },
+  { saved: "medium", pending: ["openai"], expected: undefined },
+  { saved: "high", pending: [], expected: "high" },
+  { saved: "high", pending: ["other"], expected: "high" },
+])(
+  "restores only a confirmed level of a mandatory model: $saved, pending $pending",
+  async (row) => {
+    const mandatory = {
+      ...recoveredSol,
+      reasoning: false,
+      thinkingLevels: [...placeholderLevels(["medium"]), ...levels(["high", "ultra"])],
+    };
+    const draft = openCreate(
+      { models: [mandatory], pendingProviders: row.pending },
+      { model: "openai/gpt-5.6-sol", thinkingLevel: row.saved },
+    );
+    await draft.settle();
+    expect(draft.sent()).toBe(row.expected);
+  },
+);
+
+it.each([
+  { pending: ["openai"], expected: "xhigh" },
+  { pending: ["other"], expected: undefined },
+])("keeps a level over placeholders only while $pending is the model's provider", async (row) => {
+  const provisional = { ...recoveredSol, thinkingLevels: placeholderLevels(["low", "high"]) };
   const draft = openCreate(
-    { models: [mandatory] },
-    { model: "openai/gpt-5.6-sol", thinkingLevel: saved },
+    { models: [provisional], pendingProviders: row.pending },
+    { model: "openai/gpt-5.6-sol", thinkingLevel: "xhigh" },
   );
   await draft.settle();
-  expect(draft.sent()).toBe(expected);
+  expect(draft.sent()).toBe(row.expected);
+});
+
+it.each([
+  { saved: "high", offered: ["off", "ultra"], expected: undefined },
+  { saved: "high", offered: [], expected: undefined },
+  { saved: "high", offered: ["high", "ultra"], expected: "high" },
+  { saved: "ultra", offered: ["off", "ultra"], expected: "ultra" },
+])("checks $saved against the model list $offered over a stale roster", async (row) => {
+  const draft = openCreate(
+    { models: [{ ...recoveredSol, reasoning: false, thinkingLevels: levels(row.offered) }] },
+    { thinkingLevel: row.saved },
+    confirmedRoster,
+  );
+  await draft.settle();
+  expect(draft.sent()).toBe(row.expected);
 });
 
 it("clears a picked Off with Default once the model lists only Off", async () => {
