@@ -1,3 +1,4 @@
+import { runWithMessageTraceScope } from "../infra/diagnostic-events.js";
 import {
   isSessionRunActive,
   isSessionRunActiveForKey,
@@ -45,12 +46,14 @@ export function createDiagnosticMessageLifecycle(
       if (!canTrackSessionState(ref)) {
         return;
       }
-      logMessageQueued({
-        sessionId: ref.sessionId,
-        sessionKey: ref.sessionKey,
-        channel: params.channel,
-        source: params.source,
-      });
+      runWithMessageTraceScope({ processingStartedAtMs: startedAtMs }, () =>
+        logMessageQueued({
+          sessionId: ref.sessionId,
+          sessionKey: ref.sessionKey,
+          channel: params.channel,
+          source: params.source,
+        }),
+      );
       logSessionStateChange({
         sessionId: ref.sessionId,
         sessionKey: ref.sessionKey,

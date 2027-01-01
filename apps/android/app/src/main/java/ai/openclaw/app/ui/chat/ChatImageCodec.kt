@@ -32,7 +32,7 @@ import kotlin.math.roundToInt
 
 private const val CHAT_ATTACHMENT_MAX_WIDTH = 1600
 private const val CHAT_ATTACHMENT_START_QUALITY = 85
-private const val CHAT_DECODE_MAX_DIMENSION = 1600
+internal const val CHAT_DECODE_MAX_DIMENSION = 1600
 private const val CHAT_IMAGE_CACHE_BYTES = 16 * 1024 * 1024
 private const val VIDEO_THUMBNAIL_MAX_DIMENSION = 192
 private const val VIDEO_THUMBNAIL_QUALITY = 72

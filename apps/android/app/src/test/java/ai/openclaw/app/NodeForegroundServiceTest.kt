@@ -2412,6 +2412,7 @@ class NodeForegroundServiceTest {
   fun buildNotificationSetsLaunchIntent() {
     val service = Robolectric.buildService(NodeForegroundService::class.java).get()
     val notification = buildNotification(service)
+    assertEquals(R.drawable.ic_notification, notification.smallIcon.resId)
 
     val pendingIntent = notification.contentIntent
     assertNotNull(pendingIntent)
