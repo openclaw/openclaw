@@ -369,7 +369,10 @@ async function ensureSandboxBrowserContainer(
   const files = mountPlan.pinnedBinds;
   const verifyRunning = async (observed: typeof state) => {
     if (observed.exists && observed.running && (files || browserDockerCfg.binds?.length)) {
-      await checkDockerBindReceipts(containerName, observed, files, { browser: retained });
+      await checkDockerBindReceipts(containerName, observed, files, {
+        browser: retained,
+        noVncEnabled,
+      });
       params.assertCurrent?.();
     }
   };

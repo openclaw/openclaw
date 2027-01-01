@@ -502,6 +502,12 @@ function hasWorkspaceAccess(file: string, mode: number) {
 }
 
 export class GatewayShellError extends Error {
+  static unverified() {
+    return new GatewayShellError(
+      "Cannot verify the Gateway shell. Check its path and executable permissions, then retry.",
+    );
+  }
+
   static changed() {
     return new GatewayShellError(
       "The Gateway shell changed. Check the shell installation and retry.",
@@ -510,7 +516,12 @@ export class GatewayShellError extends Error {
 }
 
 export function assertGatewayShellPin(file: string, stat: fs.BigIntStats) {
-  const current = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+  let current: fs.BigIntStats | undefined;
+  try {
+    current = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+  } catch {
+    throw GatewayShellError.unverified();
+  }
   if (
     !current ||
     current.dev !== stat.dev ||
@@ -586,9 +597,7 @@ function checkGatewayShellFile(
     if (error instanceof GatewayShellError) {
       throw error;
     }
-    throw new GatewayShellError(
-      "Cannot verify the Gateway shell. Check its path and executable permissions, then retry.",
-    );
+    throw GatewayShellError.unverified();
   }
 }
 
@@ -604,7 +613,7 @@ export async function resolveShellReceiver(
   shell: string,
   cwd: string,
   env: NodeJS.ProcessEnv,
-  requested?: { cwd: string; env: NodeJS.ProcessEnv },
+  requestedCwd = cwd,
 ) {
   const file = shell.includes("/")
     ? path.isAbsolute(shell)
@@ -618,8 +627,8 @@ export async function resolveShellReceiver(
     throw new GatewayShellError("Cannot find the Gateway shell. Check the shell path and retry.");
   }
   const receiver = { file, ...(await verifyGatewayShellFile(file)) };
-  if (requested && !path.isAbsolute(shell)) {
-    const actual = await resolveShellReceiver(shell, requested.cwd, requested.env);
+  if (requestedCwd !== cwd && !path.isAbsolute(shell)) {
+    const actual = await resolveShellReceiver(shell, requestedCwd, env);
     if (actual.realPath !== receiver.realPath) {
       throw new GatewayShellError(
         "The relative Gateway shell depends on the command directory or PATH. Use an absolute shell path or the default working directory and retry.",

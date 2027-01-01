@@ -457,11 +457,7 @@ async function openTerminalSessionWithSource(
     let shell = spawnPlan.shell;
     if (catalogPlan?.kind === "local" && process.platform !== "win32" && !path.isAbsolute(shell)) {
       const selected = await waitForTerminalOpenDeadline(
-        () =>
-          resolveShellReceiver(shell, refreshedLaunch.plan.cwd, defaultEnv, {
-            cwd: spawnPlan.cwd,
-            env: terminalEnv,
-          }),
+        () => resolveShellReceiver(shell, refreshedLaunch.plan.cwd, terminalEnv, spawnPlan.cwd),
         deadline,
       );
       shell = selected.file;

@@ -84,6 +84,22 @@ async function expectMounts(
 }
 
 describe("managed mount plan", () => {
+  it("checks daemon-only writable mappings and detects a newly visible backing", async () => {
+    const link = path.join(root, "agent", "data", "link");
+    fs.symlinkSync("/outside/tool", link);
+    const plan = await prepare("rw", {
+      binds: ["/host/agent/data/link:/tool:rw", "/outside/docs:/docs:ro"],
+    });
+    const mapped = namespaceBind("/host/agent/data/link", "/tool");
+    assertDockerBindsCurrent(plan.pinnedBinds, [mapped]);
+    expect(() =>
+      assertDockerBindsCurrent(plan.pinnedBinds, [{ ...mapped, writable: false }]),
+    ).toThrow(/link.*tool.*recreate/i);
+    fs.unlinkSync(link);
+    fs.writeFileSync(link, "visible");
+    expect(() => assertDockerBindsCurrent(plan.pinnedBinds)).toThrow(/link.*tool.*recreate/i);
+  });
+
   it("allows edits but detects replacement or disappearance before a delayed launch", async () => {
     vi.mocked(resolveDockerSourceNamespace).mockResolvedValue(undefined);
     const file = path.join(root, "agent/data/runner");

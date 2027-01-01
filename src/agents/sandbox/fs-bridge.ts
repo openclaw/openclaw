@@ -131,7 +131,7 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
     for (const mount of mountsByContainer) {
       const views = pinnedBinds
         ?.filter((bind) => bind.destination === mount.containerRoot)
-        .map((bind) => bind.file);
+        .flatMap((bind) => bind.file ?? []);
       this.writeRoots.set(mount.containerRoot, views?.length ? views : [mount.hostRoot]);
     }
     bindMountedWriter(this, (file, workspaceOnly) => {

@@ -206,12 +206,7 @@ export async function getShellConfig(): Promise<ShellConfig> {
 
 export async function bindGatewayShell(cwd: string, env: NodeJS.ProcessEnv, defaultCwd = cwd) {
   const selected = await getShellConfig();
-  const initial = await resolveShellReceiver(
-    selected.shell,
-    defaultCwd,
-    env,
-    cwd === defaultCwd ? undefined : { cwd, env },
-  );
+  const initial = await resolveShellReceiver(selected.shell, defaultCwd, env, cwd);
   const config = { ...selected, shell: initial.file };
   Object.freeze(config.args);
   Object.freeze(config);

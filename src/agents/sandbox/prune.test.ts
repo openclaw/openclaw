@@ -374,7 +374,12 @@ describe("maybePruneSandboxes", () => {
     const browser = { ...browserEntry(), workspaceDir: "/synthetic/legacy-workspace" };
     let now = Date.now();
     vi.spyOn(Date, "now").mockImplementation(() => now);
-    const pending = { id: "a".repeat(64), startedAt: "2026-01-01T00:00:00Z", entry: browser };
+    const pending = {
+      id: "a".repeat(64),
+      startedAt: "2026-01-01T00:00:00Z",
+      entry: browser,
+      noVncEnabled: true,
+    };
     const observed = { exists: true, running: true, ...pending };
     browserDocker.containerState.mockResolvedValue(observed);
     registryMocks.readRegistry.mockResolvedValue({ entries: [] });
@@ -402,8 +407,12 @@ describe("maybePruneSandboxes", () => {
     browserDocker.containerState.mockResolvedValueOnce({ ...observed, startedAt: "later" });
     await prune();
     expect(browserDocker.execContainer).not.toHaveBeenCalled();
+    browserDocker.execContainer.mockResolvedValueOnce({ stdout: "active\n" });
     await prune();
-    expect(browserDocker.execContainer).toHaveBeenCalledExactlyOnceWith(
+    expect(browserDocker.execContainer.mock.calls.map(([, args]) => args[0])).toEqual(["exec"]);
+    browserDocker.execContainer.mockResolvedValueOnce({ stdout: "idle\n" });
+    await prune();
+    expect(browserDocker.execContainer).toHaveBeenLastCalledWith(
       browserDocker.DOCKER_SANDBOX_ENGINE,
       ["stop", pending.id],
       expect.objectContaining({ assertCurrent: expect.any(Function) }),

@@ -23,13 +23,20 @@ export type InspectedSandboxMount = {
 };
 
 type BindMapping = { source: string; destination: string };
-export type PinnedDockerBind = BindMapping & {
+type ProjectedBind = BindMapping & {
   file: string;
   identity?: string;
   directory: boolean;
   ordinaryDirectory?: boolean;
   namespace?: readonly InspectedSandboxMount[];
 };
+export type PinnedDockerBind =
+  | ProjectedBind
+  | (BindMapping & {
+      file: undefined;
+      identity?: never;
+      namespace: readonly InspectedSandboxMount[];
+    });
 
 export function unverifiedDockerBind({ source, destination }: BindMapping): Error {
   return new Error(
@@ -130,10 +137,15 @@ export function resolvePinnedDockerBinds(
     }
     const source = normalizeSandboxHostPath(bind.host);
     const mapping = { source, destination };
-    const visible: PinnedDockerBind[] = [];
+    const projections = new Set(projectDockerSource(source, namespace));
+    if (namespace && projections.size === 0) {
+      pinned.push({ ...mapping, namespace, file: undefined });
+      continue;
+    }
+    const visible: ProjectedBind[] = [];
     let hidden = false;
     const missing: PinnedDockerBind[] = [];
-    for (const file of new Set(projectDockerSource(source, namespace))) {
+    for (const file of projections) {
       if (!file) {
         hidden = true;
         continue;
@@ -170,18 +182,25 @@ export function assertDockerBindsCurrent(
 ) {
   for (const bind of files ?? []) {
     const actual = mounts?.find((mount) => mount.destination === bind.destination);
+    const projections = bind.namespace && new Set(projectDockerSource(bind.source, bind.namespace));
+    if (
+      mounts &&
+      (bind.file === undefined || !bind.ordinaryDirectory || actual) &&
+      (actual?.type !== "bind" || !actual.writable || actual.source !== bind.source)
+    ) {
+      throw unverifiedDockerBind(bind);
+    }
+    if (bind.file === undefined) {
+      if (projections?.size) {
+        throw unverifiedDockerBind(bind);
+      }
+      continue;
+    }
     const current = bindIdentity(bind.file);
     if (!bind.identity && current?.directory) {
       bind.identity = current.identity;
     }
-    if (
-      (mounts &&
-        (!bind.ordinaryDirectory || actual) &&
-        (actual?.type !== "bind" || !actual.writable || actual.source !== bind.source)) ||
-      (bind.namespace &&
-        !new Set(projectDockerSource(bind.source, bind.namespace)).has(bind.file)) ||
-      current?.identity !== bind.identity
-    ) {
+    if ((projections && !projections.has(bind.file)) || current?.identity !== bind.identity) {
       throw unverifiedDockerBind(bind);
     }
   }

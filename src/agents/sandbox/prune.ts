@@ -288,6 +288,25 @@ async function pruneSandboxBrowsers(
         }
         await guard?.prepareHost?.();
         assertStopCurrent();
+        if (pending.noVncEnabled || current.noVncPort) {
+          const { stdout } = await execContainer(
+            DOCKER_SANDBOX_ENGINE,
+            [
+              "exec",
+              state.id,
+              "/usr/bin/awk",
+              'BEGIN { port = ENVIRON["OPENCLAW_BROWSER_NOVNC_PORT"] } ' +
+                '$4 == "01" && $2 ~ sprintf(":%04X$", port) { active = 1; exit } ' +
+                'END { print port && !active ? "idle" : "active" }',
+              "/proc/net/tcp",
+            ],
+            { assertCurrent: assertStopCurrent, prepareCurrent: guard?.prepareHost },
+          );
+          assertStopCurrent();
+          if (stdout.trim() !== "idle") {
+            return;
+          }
+        }
         await stopCachedBrowserBridgesForContainer(containerName, assertStopCurrent);
         assertStopCurrent();
         await execContainer(DOCKER_SANDBOX_ENGINE, ["stop", state.id], {

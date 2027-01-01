@@ -581,11 +581,12 @@ it.each([
 
 it
   .skipIf(process.platform === "win32")
-  .each(["before consumption", "after consumption", "on PTY fallback"])(
+  .each(["before consumption", "after consumption", "on PTY fallback", "to a symlink loop"])(
   "preserves standing grant usage when the shell changes %s",
   async (when) => {
     await prepareCronRun();
     const fallback = when === "on PTY fallback";
+    const loop = when === "to a symlink loop";
     if (fallback) {
       await expect(runNativeCron(await runCron())).resolves.toMatchObject({ status: "completed" });
       fs.unlinkSync(path.join(workdir, "cron-native-effects.txt"));
@@ -600,11 +601,18 @@ it
       fs.writeFileSync(shell, '#!/bin/sh\nexec /bin/sh "$@"\n', { flag: "wx", mode: 0o700 });
     install();
     vi.stubEnv("SHELL", shell);
-    const pty = fallback
-      ? vi
-          .spyOn(getProcessSupervisor(), "spawn")
-          .mockRejectedValueOnce(new Error("PTY unavailable"))
-      : undefined;
+    const supervisor = getProcessSupervisor();
+    const spawn = supervisor.spawn.bind(supervisor);
+    using launches = vi.spyOn(supervisor, "spawn");
+    if (fallback) {
+      launches.mockRejectedValueOnce(new Error("PTY unavailable"));
+    } else if (loop) {
+      launches.mockImplementationOnce((input) => {
+        fs.renameSync(shell, shell + ".old");
+        fs.symlinkSync(shell, shell);
+        return spawn(input);
+      });
+    }
     const prepare = cronGrant.prepareCronStandingGrantConsumption;
     const delayed = vi
       .spyOn(cronGrant, "prepareCronStandingGrantConsumption")
@@ -616,7 +624,7 @@ it
         return {
           ...prepared,
           async consume(...input: Parameters<typeof prepared.consume>) {
-            if (pty && !pty.mock.calls.length) {
+            if (loop || (fallback && !launches.mock.calls.length)) {
               return prepared.consume(...input);
             }
             const result =
@@ -642,8 +650,8 @@ it
         { command: grantCommand, awaitResults: true, pty: fallback },
         controller.signal,
       );
-      if (pty) {
-        expect(pty.mock.calls.map(([input]) => input.mode)).toEqual(["pty"]);
+      if (fallback) {
+        expect(launches.mock.calls.map(([input]) => input.mode)).toEqual(["pty"]);
       }
       expect(fs.existsSync(shell + ".old")).toBe(true);
       expect(result.details.status).toBe("failed");
@@ -659,7 +667,6 @@ it
       expect(readNativeEffects()).toBe("cron-native-launch");
       expect(await readGrantUseCounts()).toEqual([uses + 1]);
     } finally {
-      pty?.mockRestore();
       delayed.mockRestore();
       vi.unstubAllEnvs();
     }

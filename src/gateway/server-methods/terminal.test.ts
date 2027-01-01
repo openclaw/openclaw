@@ -502,6 +502,25 @@ describe("terminal gateway policy", () => {
   });
 
   it.skipIf(process.platform === "win32")(
+    "opens a bare shell supplied by the catalog PATH",
+    async () => {
+      const bin = tempDirs.make("terminal-catalog-bin-");
+      const shell = path.join(bin, "catalog-sh");
+      writeFileSync(shell, "#!/bin/sh\n", { mode: 0o700 });
+      installTerminalCatalog(async () => ({ ...localPlan(), pathEnv: bin }));
+      const { opts, sessions, resolveTerminalLaunchPolicy } = makeOpts(catalogParams());
+      resolveTerminalLaunchPolicy.mockReturnValue({
+        ok: true,
+        plan: { agentId: "main", cwd: process.cwd(), shell: "catalog-sh", args: [] },
+      });
+      await runTerminal("terminal.open", opts);
+      expect(sessions.open).toHaveBeenCalledWith(
+        expect.objectContaining({ shell, env: expect.objectContaining({ PATH: bin }) }),
+      );
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "rejects a catalog directory that selects a different relative shell",
     async () => {
       const cwd = tempDirs.make("terminal-default-");

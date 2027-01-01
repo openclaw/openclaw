@@ -168,7 +168,7 @@ export async function ensureSandboxContainer<T>(
 
 const legacyBrowsers = new Map<
   string,
-  { entry: SandboxBrowserRegistryEntry; id: string; startedAt: string }
+  { entry: SandboxBrowserRegistryEntry; id: string; startedAt: string; noVncEnabled?: boolean }
 >();
 
 export function pendingBrowserIdleStop(entry: SandboxBrowserRegistryEntry) {
@@ -189,7 +189,11 @@ export async function checkDockerBindReceipts(
   name: string,
   state: Extract<Awaited<ReturnType<typeof containerState>>, { exists: true }>,
   files: readonly PinnedDockerBind[] = [],
-  { started, browser }: { started?: boolean; browser?: SandboxBrowserRegistryEntry } = {},
+  {
+    started,
+    browser,
+    noVncEnabled,
+  }: { started?: boolean; browser?: SandboxBrowserRegistryEntry; noVncEnabled?: boolean } = {},
 ) {
   const { readConfigMachineStateAsync, writeConfigMachineStateAsync } =
     await import("../../state/config-machine-state-async.js");
@@ -206,7 +210,7 @@ export async function checkDockerBindReceipts(
     const entry = hashTextSha256(JSON.stringify([state.id, mount.source, mount.destination]));
     const views = files.filter((file) => file.destination === mount.destination);
     const bind = views[0];
-    if (!bind) {
+    if (bind?.file === undefined) {
       if (previous?.[entry]) {
         throw unverifiedDockerBind(mount);
       }
@@ -227,7 +231,12 @@ export async function checkDockerBindReceipts(
         (bind.ordinaryDirectory || (browser && !bind.directory && bind.identity))
       ) {
         if (browser && state.running) {
-          legacyBrowsers.set(name, { entry: browser, id: state.id, startedAt: state.startedAt });
+          legacyBrowsers.set(name, {
+            entry: browser,
+            id: state.id,
+            startedAt: state.startedAt,
+            noVncEnabled,
+          });
         }
         throw new Error(
           `Cannot verify running writable Docker bind ${bind.source} -> ${bind.destination} after upgrade. ` +
@@ -242,7 +251,7 @@ export async function checkDockerBindReceipts(
   }
   if (started) {
     for (const bind of files) {
-      if (!bind.directory && bind.identity) {
+      if (bind.file !== undefined && !bind.directory && bind.identity) {
         await recordWritableShellBind(bind.file, bind.identity);
       }
     }
