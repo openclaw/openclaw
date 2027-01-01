@@ -2,6 +2,7 @@
 
 package ai.openclaw.app
 
+import ai.openclaw.app.chat.ChatDisplayOptions
 import ai.openclaw.app.gateway.GatewayBasicProxyAuthorization
 import ai.openclaw.app.gateway.GatewayBootstrapHandoff
 import ai.openclaw.app.gateway.GatewayCustomHeaders
@@ -273,6 +274,18 @@ class SecurePrefs(
   val voiceWakeWords: StateFlow<List<String>> = _voiceWakeWords
 
   private val _speakerEnabled = MutableStateFlow(plainPrefs.getBoolean("voice.speakerEnabled", true))
+
+  private val mutableChatDisplayOptions =
+    MutableStateFlow(
+      ChatDisplayOptions(
+        showToolCalls = plainPrefs.getBoolean(chatDisplayKey(ChatDisplayPreference.ToolCalls), true),
+        keepCommentary = plainPrefs.getBoolean(chatDisplayKey(ChatDisplayPreference.Commentary), true),
+      ),
+    )
+  internal val chatDisplayOptions: StateFlow<ChatDisplayOptions> = mutableChatDisplayOptions
+
+  private val _chatWrapCodeLines = MutableStateFlow(plainPrefs.getBoolean("chat.wrapCodeLines", true))
+  val chatWrapCodeLines: StateFlow<Boolean> = _chatWrapCodeLines
   val speakerEnabled: StateFlow<Boolean> = _speakerEnabled
   private val talkChimes = TalkChime.entries.associateWith { MutableStateFlow(plainPrefs.getBoolean(it.key, true)) }
 
@@ -951,6 +964,60 @@ class SecurePrefs(
   fun setVoiceWakeEnabled(value: Boolean) = _voiceWakeEnabled.persistBoolean(voiceWakeEnabledKey, value)
 
   fun setVoiceWakeWords(words: List<String>) = _voiceWakeWords.persistStringList(voiceWakeWordsKey, VoiceWakePreferences.sanitizeTriggerWords(words))
+
+  fun setChatWrapCodeLines(value: Boolean) = _chatWrapCodeLines.persistBoolean("chat.wrapCodeLines", value)
+
+  private fun chatDisplayKey(preference: ChatDisplayPreference) = "chat.display.${preference.key}"
+
+  // A choice not yet confirmed by the Gateway it was made for outranks the shared one, across restarts and read-only access.
+  private fun chatDisplayOwedKey(preference: ChatDisplayPreference) = "chat.display.owed.${preference.key}"
+
+  /** The Gateway that has not accepted this phone's choice yet, or null when the choice is a shared one. */
+  internal fun chatDisplayPreferenceOwedTo(preference: ChatDisplayPreference): String? = plainPrefs.getString(chatDisplayOwedKey(preference), null)
+
+  internal fun chatDisplayPreference(preference: ChatDisplayPreference): Boolean =
+    when (preference) {
+      ChatDisplayPreference.ToolCalls -> mutableChatDisplayOptions.value.showToolCalls
+      ChatDisplayPreference.Commentary -> mutableChatDisplayOptions.value.keepCommentary
+    }
+
+  @Synchronized
+  internal fun setChatDisplayPreference(
+    preference: ChatDisplayPreference,
+    value: Boolean,
+  ) = saveChatDisplayPreference(preference, value, owedTo = gatewayRegistry.activeStableId.value.orEmpty())
+
+  @Synchronized
+  internal fun adoptChatDisplayPreference(
+    preference: ChatDisplayPreference,
+    value: Boolean,
+  ) {
+    if (chatDisplayPreferenceOwedTo(preference) == null) saveChatDisplayPreference(preference, value, owedTo = null)
+  }
+
+  @Synchronized
+  internal fun markChatDisplayPreferenceShared(
+    preference: ChatDisplayPreference,
+    value: Boolean,
+  ) {
+    if (chatDisplayPreference(preference) == value) saveChatDisplayPreference(preference, value, owedTo = null)
+  }
+
+  private fun saveChatDisplayPreference(
+    preference: ChatDisplayPreference,
+    value: Boolean,
+    owedTo: String?,
+  ) {
+    val next =
+      when (preference) {
+        ChatDisplayPreference.ToolCalls -> mutableChatDisplayOptions.value.copy(showToolCalls = value)
+        ChatDisplayPreference.Commentary -> mutableChatDisplayOptions.value.copy(keepCommentary = value)
+      }
+    mutableChatDisplayOptions.persist(next) {
+      putBoolean(chatDisplayKey(preference), value)
+      putString(chatDisplayOwedKey(preference), owedTo)
+    }
+  }
 
   fun setSpeakerEnabled(value: Boolean) = _speakerEnabled.persistBoolean("voice.speakerEnabled", value)
 

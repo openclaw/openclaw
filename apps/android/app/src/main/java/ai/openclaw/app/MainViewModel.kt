@@ -4,6 +4,7 @@ import ai.openclaw.app.chat.ChatActiveRunPresentation
 import ai.openclaw.app.chat.ChatCommandEntry
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
+import ai.openclaw.app.chat.ChatDisplayOptions
 import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatHistoryPaging
 import ai.openclaw.app.chat.ChatMessage
@@ -762,6 +763,9 @@ class MainViewModel internal constructor(
   val chatOutboxPresentationRestored: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.outboxPresentationRestored }
   internal val chatMessageSpeech: StateFlow<MessageSpeechState?> =
     runtimeState(initial = null) { it.messageSpeechState }
+  internal val chatDisplayOptions: StateFlow<ChatDisplayOptions> = prefs.chatDisplayOptions
+  val chatWrapCodeLines: StateFlow<Boolean> = prefs.chatWrapCodeLines
+  internal val chatVerbosity: StateFlow<ChatVerbosityState> = runtimeState(initial = ChatVerbosityState()) { it.chatSettings.verbosity }
   internal val execApprovalInbox: StateFlow<GatewayExecApprovalInboxState> =
     runtimeState(initial = GatewayExecApprovalInboxState()) { it.execApprovalInbox }
 
@@ -1743,6 +1747,24 @@ class MainViewModel internal constructor(
   fun removePairedDevice(deviceId: String): Unit = ensureRuntime().removePairedDevice(deviceId)
 
   fun refreshExecApprovals(): Unit = ensureRuntime().refreshExecApprovals()
+
+  fun setChatWrapCodeLines(value: Boolean): Unit = prefs.setChatWrapCodeLines(value)
+
+  internal fun setChatDisplayPreference(
+    preference: ChatDisplayPreference,
+    value: Boolean,
+  ) {
+    prefs.setChatDisplayPreference(preference, value)
+    val runtime = runtimeRef.value ?: return
+    viewModelScope.launch(Dispatchers.Default) { runtime.chatSettings.share(preference) }
+  }
+
+  fun refreshChatVerbosity() {
+    val runtime = ensureRuntime()
+    viewModelScope.launch(Dispatchers.Default) { runtime.chatSettings.refresh() }
+  }
+
+  internal suspend fun saveChatVerbosity(value: ChatVerbosity): Boolean = withContext(Dispatchers.Default) { ensureRuntime().chatSettings.saveVerbosity(value) }
 
   fun resolveExecApproval(
     id: String,
