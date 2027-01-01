@@ -97,7 +97,7 @@ describe("isolated cron child wait and the reply watchdog", () => {
 
   const minutes = (count: number) => count * 60_000;
 
-  function startChildWait(home: string, announces = false) {
+  function startChildWait(home: string, announces = false, quietHelper = false) {
     const phases: string[] = [];
     const storePath = path.join(home, "agents", "main", "sessions", "sessions.json");
     resolveCronSessionMock.mockReturnValue(makeCronSession({ storePath }));
@@ -117,10 +117,17 @@ describe("isolated cron child wait and the reply watchdog", () => {
     runEmbeddedAgentMock.mockImplementation(async () => {
       operation = getCurrentSessionControllerOwner();
       return {
-        payloads: [{ text: "NO_REPLY" }],
-        meta: { agentMeta: {}, terminalReply: { disposition: "silent" } },
+        payloads: [{ text: quietHelper ? "Parent report" : "NO_REPLY" }],
+        meta: {
+          agentMeta: {},
+          terminalReply: { disposition: quietHelper ? "visible" : "silent" },
+        },
         acceptedSessionSpawns: [
-          { runId: child.runId, childSessionKey: child.childSessionKey, collector: true },
+          {
+            runId: child.runId,
+            childSessionKey: child.childSessionKey,
+            ...(quietHelper ? { expectsCompletionMessage: false } : { collector: true }),
+          },
         ],
       };
     });
@@ -173,9 +180,12 @@ describe("isolated cron child wait and the reply watchdog", () => {
     });
   });
 
-  it("reports a result ready only after the child it waited for reports", async () => {
+  it.each([
+    ["a helper that owes a result", false],
+    ["a quiet helper", true],
+  ])("reports a result ready only after %s finishes", async (_name, quietHelper) => {
     await withTempCronHome(async (home) => {
-      const run = startChildWait(home, true);
+      const run = startChildWait(home, true, quietHelper);
       await run.waiting();
       expect(run.phases).not.toContain("result_ready");
       run.finishChild();

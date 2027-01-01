@@ -11,6 +11,7 @@ import {
   loadRunCronIsolatedAgentTurn,
   makeCronSession,
   mockRunCronFallbackPassthrough,
+  patchSessionEntryMock,
   resolveAllowedModelRefMock,
   resolveConfiguredModelRefMock,
   resolveCronDeliveryPlanMock,
@@ -84,7 +85,7 @@ describe("runCronIsolatedAgentTurn token budget", () => {
     expect(result).toMatchObject({ status: "ok", usage: { total_tokens: 1_200 } });
   });
 
-  it("reports a finished result before it starts the delivery", async () => {
+  it("delivers a finished result when the limit passes while the session is saved", async () => {
     resolveCronSessionMock.mockReturnValue(makeCronSession());
     mockRunCronFallbackPassthrough();
     resolveCronDeliveryPlanMock.mockReturnValue({
@@ -93,21 +94,34 @@ describe("runCronIsolatedAgentTurn token budget", () => {
       channel: "telegram",
       to: "123456",
     });
-    runEmbeddedAgentMock.mockResolvedValueOnce({
-      payloads: [{ text: "done" }],
-      meta: { agentMeta: {} },
+    const limit = new AbortController();
+    let finished = false;
+    let windowGranted = false;
+    let savesAfterFinish = 0;
+    const save = patchSessionEntryMock.getMockImplementation()!;
+    patchSessionEntryMock.mockImplementation(async (...args) => {
+      if (finished) {
+        savesAfterFinish += 1;
+        if (!windowGranted) {
+          limit.abort(new Error("time limit"));
+        }
+      }
+      return await save(...args);
     });
-    const phases: string[] = [];
+    runEmbeddedAgentMock.mockImplementationOnce(async () => {
+      finished = true;
+      return { payloads: [{ text: "done" }], meta: { agentMeta: {} } };
+    });
 
     await runCronIsolatedAgentTurn({
       ...budgetJob(1_000),
+      abortSignal: limit.signal,
       onExecutionPhase: ({ phase }) => {
-        expect(dispatchCronDeliveryMock).not.toHaveBeenCalled();
-        phases.push(phase);
+        windowGranted ||= phase === "result_ready";
       },
     });
 
-    expect(phases).toContain("result_ready");
+    expect(savesAfterFinish).toBeGreaterThan(0);
     expect(dispatchCronDeliveryMock).toHaveBeenCalledTimes(1);
   });
 
