@@ -8,7 +8,7 @@ hidden: true
 <a id="macos-%2F-linux" /><a id="windows" /><a id="create-a-sandbox" /><a id="run-onboarding" />
 
 These steps are for an existing sandbox created with Daytona CLI 0.x. Use the
-[0.x CLI](https://www.daytona.com/docs/v0/cli) (`daytona-v0`), not the 2.x CLI.
+[0.x CLI](https://www.daytona.io/docs/tools/cli#installation) (`daytona-v0`), not the 2.x CLI.
 Substitute your sandbox name and Gateway port for `openclaw` and `18789`.
 For a new deployment, see [Linux server](/vps).
 
@@ -23,10 +23,17 @@ If the Gateway did not start, [start it once](#start-the-gateway).
 
 ## Stop and resume the sandbox
 
-To stop an idle sandbox, run `daytona-v0 stop openclaw` on your computer. To
-resume it, run `daytona-v0 start openclaw`, then [reconnect](#reconnect) and
-start the Gateway if needed. Check Daytona's retention and billing settings for
-your sandbox; stopping it does not necessarily eliminate all charges.
+Before stopping, check your sandbox's auto-delete and retention settings in
+Daytona. An auto-delete interval of `0` deletes the sandbox immediately when it
+stops; other enabled intervals can delete it later. [Back up OpenClaw](/install/backups)
+and any other important sandbox data to a safe location outside the sandbox. Do
+not stop it if you need to retain the sandbox and cannot confirm its retention.
+See [Daytona's sandbox lifecycle documentation](https://www.daytona.io/docs/sandboxes#auto-delete-sandboxes)
+for details. Stopping a sandbox does not necessarily eliminate all charges.
+
+Once you have confirmed it is safe to stop, run `daytona-v0 stop openclaw` on
+your computer. To resume a retained sandbox, run `daytona-v0 start openclaw`,
+then [reconnect](#reconnect) and start the Gateway if needed.
 
 <a id="allow-the-preview-url-origin" /><a id="troubleshooting" /><a id="security" />
 
