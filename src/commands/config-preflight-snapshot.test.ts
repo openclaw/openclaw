@@ -173,6 +173,50 @@ it("projects included legacy config for startup without rewriting source", async
   });
 });
 
+it.each([false, true])(
+  "reports the plugin blocking legacy roster repair without rewriting config (include=%s)",
+  async (included) => {
+    await withDoctorConfigPreflightHome(async (home) => {
+      const configPath = writeConfig(home, {
+        gateway: included ? { $include: "gateway.json" } : { mode: "local" },
+        agents: {
+          defaults: { model: { primary: "openai/gpt-4.1-mini" } },
+          entries: { main: {}, worker: {} },
+        },
+        plugins: {
+          allow: ["team-reports"],
+          entries: { "team-reports": { enabled: true, config: {} } },
+        },
+      });
+      const includePath = path.join(path.dirname(configPath), "gateway.json");
+      const includedRaw = '{ "mode": "local" }\n';
+      if (included) {
+        fs.writeFileSync(includePath, includedRaw);
+      }
+      const before = fs.readFileSync(configPath, "utf8");
+      await using snapshots = createConfigPreflightSnapshotReader();
+      const result = await readAdmittedConfigSnapshot({
+        env: process.env,
+        readSnapshot: () => snapshots.read({ ...metadataOptions, purpose: "startup" }),
+      });
+      expect(result.snapshot).toMatchObject({
+        valid: false,
+        issues: expect.arrayContaining([
+          expect.objectContaining({ path: "plugins.entries.team-reports.config.github" }),
+          expect.objectContaining({ path: "agents.ownership" }),
+        ]),
+      });
+      expect(result.snapshot.raw).toBe(before);
+      expect(fs.readFileSync(configPath, "utf8")).toBe(before);
+      expect(fs.existsSync(`${configPath}.bak`)).toBe(false);
+      if (included) {
+        expect(fs.readFileSync(includePath, "utf8")).toBe(includedRaw);
+        expect(fs.existsSync(`${includePath}.bak`)).toBe(false);
+      }
+    });
+  },
+);
+
 it("preserves a proven schema failure while completing plugin metadata", async () => {
   await withDoctorConfigPreflightHome(async (home) => {
     writeConfig(home, { gateway: { mode: "local" } });

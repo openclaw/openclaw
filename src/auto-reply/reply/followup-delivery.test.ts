@@ -243,6 +243,24 @@ describe("resolveFollowupDeliveryDecision", () => {
       text: "Report",
       outcome: "deduped",
     },
+    { name: "only a file", media: ["https://example.com/a.pdf"], outcome: "deduped" },
+    {
+      name: "only a file without proof that it arrived",
+      media: ["https://example.com/a.pdf"],
+      unproven: true,
+      outcome: "missing",
+    },
+    {
+      name: "only several files",
+      media: ["https://example.com/a.pdf", "https://example.com/b.pdf"],
+      outcome: "deduped",
+    },
+    {
+      name: "only the file of a captioned send",
+      media: ["https://example.com/a.pdf"],
+      caption: "Here is the report.",
+      outcome: "deduped",
+    },
     {
       name: "a partly sent album",
       media: ["https://example.com/a.jpg"],
@@ -266,33 +284,79 @@ describe("resolveFollowupDeliveryDecision", () => {
       outcome: "reply",
     },
     { name: "an empty reply after a failed send", failed: true, outcome: "missing" },
+    {
+      name: "nothing after a sent file",
+      media: ["https://example.com/a.pdf"],
+      unanswered: true,
+      outcome: "missing",
+    },
+    {
+      name: "a file with speech that was not sent yet",
+      media: ["https://example.com/a.pdf"],
+      speech: true,
+      outcome: "speech",
+    },
   ] as {
     name: string;
     media?: string[];
     text?: string;
+    caption?: string;
     partial?: true;
+    unproven?: true;
     failed?: true;
+    unanswered?: true;
+    speech?: true;
     steer?: true;
     stateless?: true;
     outcome: string;
   }[])(
     "settles a queued reply that repeats $name as $outcome",
-    async ({ media, text, partial, failed, steer, stateless, outcome }) => {
+    async ({
+      media,
+      text,
+      caption = text,
+      partial,
+      unproven,
+      failed,
+      unanswered,
+      speech,
+      steer,
+      stateless,
+      outcome,
+    }) => {
       const execution = createSettledExecution(text ?? "");
       Object.assign(execution.outcome.result, {
         sourceReplyDeliveryState: stateless ? undefined : "missing",
-        messagingToolSentTexts: failed || !text ? [] : [text],
+        messagingToolSentTexts: failed || !caption ? [] : [caption],
         messagingToolSentMediaUrls: failed ? [] : (media ?? []),
         messagingToolSentTargets: failed
           ? []
-          : [{ ...sourceReplyTarget, text, mediaUrls: media, partialDelivery: partial }],
+          : [
+              {
+                ...sourceReplyTarget,
+                text: caption,
+                mediaUrls: media,
+                partialDelivery: partial,
+                allMediaDelivered: !unproven,
+              },
+            ],
       });
-      const payloads = text || media ? [{ text, mediaUrls: media }] : [];
+      const payload = setReplyPayloadMetadata(
+        { text, mediaUrls: media },
+        speech ? { tts: { tagged: true, text: "Spoken." } } : {},
+      );
+      const payloads = !unanswered && (text || media) ? [payload] : [];
       const turn = createTurn();
       if (steer) {
         noteReplyOperationSteeredUserInput(turn.operation);
       }
       const decision = await decide(turn, execution, createAccounting(payloads));
+      if (outcome === "speech") {
+        const [reply] = decision.kind === "deliver" ? decision.payloads : [];
+        expect(reply?.mediaUrls).toBeUndefined();
+        expect(getReplyPayloadMetadata(reply ?? {})?.tts?.text).toBe("Spoken.");
+        return;
+      }
       expect(decision).toMatchObject(
         outcome === "deduped"
           ? silent
@@ -406,6 +470,97 @@ describe("resolveFollowupDeliveryDecision", () => {
       });
       expect(delivery).toMatchObject({ kind: "completed", payloads: [{ text: expected }] });
       expect(sourceDispatcher).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    {
+      name: "a silent yield in full mode",
+      mode: "full" as const,
+      meta: { durationMs: 0, yielded: true as const },
+      payloads: [] as ReplyPayload[],
+      expectSilent: true,
+    },
+    {
+      name: "a silent continuation in tokens mode",
+      mode: "tokens" as const,
+      meta: { durationMs: 0, continuationPending: true as const },
+      payloads: [] as ReplyPayload[],
+      expectSilent: true,
+    },
+    {
+      name: "a yielded turn with an explicit acknowledgment",
+      mode: "tokens" as const,
+      meta: { durationMs: 0, yielded: true as const, yieldAcknowledgment: "Still checking." },
+      payloads: [] as ReplyPayload[],
+      expectSilent: false,
+      expectedPayloads: [{ text: "Still checking.\nUsage: 1.2k in / 40 out" }],
+    },
+    {
+      name: "a media-only queued reply",
+      mode: "tokens" as const,
+      meta: { durationMs: 0 },
+      payloads: [{ mediaUrl: "https://example.invalid/chart.png" }],
+      expectSilent: false,
+      expectedPayloads: [
+        { mediaUrl: "https://example.invalid/chart.png" },
+        { text: "Usage: 1.2k in / 40 out", isStatusNotice: true },
+      ],
+    },
+    {
+      name: "a completed automatic reply deduplicated against a message-tool send",
+      mode: "tokens" as const,
+      meta: { durationMs: 0 },
+      finalText: "Done",
+      dedupedMessageToolText: "Done",
+      payloads: [{ text: "Done" }] as ReplyPayload[],
+      expectSilent: false,
+      expectedPayloads: [{ text: "Usage: 1.2k in / 40 out", isStatusNotice: true }],
+    },
+  ])(
+    "skips queued usage footers only on empty pending turns: $name",
+    async ({
+      mode,
+      meta,
+      finalText,
+      dedupedMessageToolText,
+      payloads,
+      expectSilent,
+      expectedPayloads,
+    }) => {
+      const turn = createTurn({ config: { messages: { responseUsage: mode } } });
+      turn.queued.run.terminalReplyExpectation = "required";
+      const execution = createSettledExecution(finalText);
+      execution.outcome.result.meta = { ...execution.outcome.result.meta, ...meta };
+      if (meta.continuationPending) {
+        execution.outcome.result.messagingToolSentTargets = [progressTarget];
+      }
+      if (dedupedMessageToolText) {
+        execution.outcome.result.messagingToolSentTexts = [dedupedMessageToolText];
+        execution.outcome.result.messagingToolSentTargets = [
+          { ...sourceReplyTarget, text: dedupedMessageToolText, sourceReplyFinal: false },
+        ];
+      }
+      const usage = { input: 1200, output: 40, total: 1240 };
+      const preparePricing = vi.fn(async () => ({
+        resolve: () => undefined,
+        fingerprint: () => "unpriced-followup-fixture",
+      }));
+      const decision = await decide(
+        turn,
+        execution,
+        createAccounting(payloads, {
+          usage,
+          preparePricing,
+          replyUsageState: { provider: "anthropic", model: "claude", usage },
+        }),
+      );
+      if (expectSilent) {
+        expect(decision).toEqual(silent);
+        expect(preparePricing).not.toHaveBeenCalled();
+      } else {
+        expect(decision).toMatchObject({ kind: "deliver", payloads: expectedPayloads });
+      }
     },
   );
 

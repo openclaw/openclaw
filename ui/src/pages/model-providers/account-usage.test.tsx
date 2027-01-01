@@ -31,6 +31,7 @@ function mount(request: ReturnType<typeof createGatewayRequestMock>) {
   const [scope, setScope] = createSignal<AccountUsageScope>({
     client,
     agentId: "main",
+    method: "codex.accountUsage",
     revision: 0,
   });
   const view = mountSolid(() => {

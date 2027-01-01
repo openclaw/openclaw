@@ -11,12 +11,14 @@ import type {
 import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
 import { registerNodeSqliteDisposeCallback } from "../infra/kysely-sync-cache-state.js";
 import { sqlPublicationAnchor, type EngineConnection } from "../infra/sql-connection.js";
+import { isSqliteFullError } from "../infra/sqlite-error-diagnostics.js";
 import {
   resolveHistoryAnchorPageRange,
   resolveTranscriptPageEnd,
 } from "../sessions/transcript-anchor-page.js";
 import { createTranscriptDisplaySource } from "../sessions/transcript-display-position.js";
 import type { TranscriptReadWindow } from "../sessions/transcript-read-window.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import {
   dropPreSessionStartAnnouncePairs,
   isPreSessionStartAssistantMessage,
@@ -38,7 +40,10 @@ import {
   readChatHistoryPaginationKey,
   readIncrementalChatHistoryTail,
 } from "./session-history-tail.js";
-import { filterSessionMessageHistoryVisibility } from "./session-transcript-read-kernel.js";
+import {
+  filterSessionMessageHistoryVisibility,
+  projectReplyPreview,
+} from "./session-transcript-read-kernel.js";
 import type {
   ReadSessionMessageByIdResult,
   SessionTranscriptPageOptions,
@@ -66,7 +71,10 @@ type CachedIndex = {
   leafEventId: string | null;
 };
 const indexes = new Map<string, CachedIndex>();
-const MAX_INDEXES = 8;
+const pendingBuilds = new Map<string, Promise<void>>();
+const MIN_INDEXES = 8;
+const MAX_INDEXES = 32;
+const MAX_INDEX_FILE_BYTES = 1024 * 1024 * 1024;
 
 function retire(identity: string): void {
   const cached = indexes.get(identity);
@@ -167,6 +175,20 @@ export async function prepareCliSessionHistoryReader(
   params: ChatHistoryPageParams,
   readers: Readers,
 ) {
+  try {
+    return await prepareReader(params, readers);
+  } catch (error) {
+    if (params.entry?.incognito || indexes.size <= MIN_INDEXES || !isSqliteFullError(error)) {
+      throw error;
+    }
+    while (indexes.size > MIN_INDEXES) {
+      retire(indexes.keys().next().value!);
+    }
+    return prepareReader(params, readers);
+  }
+}
+
+async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
   if (params.ignoreCliSessionImports) {
     return undefined;
   }
@@ -221,6 +243,13 @@ export async function prepareCliSessionHistoryReader(
     retire(identity);
     cached = undefined;
   }
+  const buildKey = revision?.database ? JSON.stringify([identity, key]) : undefined;
+  const findPending = () => (buildKey ? pendingBuilds.get(buildKey) : undefined);
+  for (let pending = findPending(); !cached && pending; pending = findPending()) {
+    await pending;
+    const built = indexes.get(identity);
+    cached = built?.database === revision?.database && built?.key === key ? built : undefined;
+  }
   const assertCurrent = async () => {
     if (!revision || !readRevision) {
       return;
@@ -238,6 +267,10 @@ export async function prepareCliSessionHistoryReader(
       params.entry?.incognito === true
         ? new MemoryCliSessionHistoryIndex()
         : new CliSessionHistoryIndex();
+    const build = createDeferredCore();
+    if (buildKey) {
+      pendingBuilds.set(buildKey, build.promise);
+    }
     try {
       const coverage = nativeAnswerCoverage();
       const complete = await visitClaudeCliSessionMessages(
@@ -331,8 +364,17 @@ export async function prepareCliSessionHistoryReader(
           ),
         };
         indexes.set(identity, cached);
-        while (indexes.size > MAX_INDEXES) {
-          retire(indexes.keys().next().value!);
+        let fileBytes = 0;
+        for (const { index: held } of indexes.values()) {
+          fileBytes += held.fileBytes;
+        }
+        while (
+          indexes.size > MIN_INDEXES &&
+          (indexes.size > MAX_INDEXES || fileBytes > MAX_INDEX_FILE_BYTES)
+        ) {
+          const [oldest, { index: held }] = indexes.entries().next().value!;
+          fileBytes -= held.fileBytes;
+          retire(oldest);
         }
       } else {
         cached = { key, index, readWindow, displaySource, leafEventId, release: () => {} };
@@ -340,6 +382,11 @@ export async function prepareCliSessionHistoryReader(
     } catch (error) {
       index.close();
       throw error;
+    } finally {
+      if (buildKey) {
+        pendingBuilds.delete(buildKey);
+      }
+      build.resolve();
     }
   }
   if (cached.database) {
@@ -522,18 +569,28 @@ export async function prepareCliSessionHistoryReader(
       },
     },
   };
-  prepared.readers.readSessionMessageByIdAsync = (...args) =>
-    readCanonicalOrImportedMessage(readers, args, () => readIndexedMessage(...args));
+  prepared.readers.readSessionMessageByIdAsync = async (...args) => {
+    const local = await readers.readSessionMessageByIdAsync(...args);
+    return needsImportedMessage(local) ? readIndexedMessage(...args) : local;
+  };
+  prepared.readers.readSessionMessagesByIdsAsync = async (readScope, batch, signal) => {
+    const results = await readers.readSessionMessagesByIdsAsync(readScope, batch, signal);
+    for (const [offset, local] of results.entries()) {
+      if (needsImportedMessage(local)) {
+        results[offset] = projectReplyPreview(
+          await readIndexedMessage(readScope, batch.messageIds[offset]!, batch.options),
+          batch,
+          prepared.readers,
+        );
+      }
+    }
+    return results;
+  };
   return prepared;
 }
 
-async function readCanonicalOrImportedMessage(
-  readers: Readers,
-  args: Parameters<Readers["readSessionMessageByIdAsync"]>,
-  readImported: (missing: ReadSessionMessageByIdResult) => Promise<ReadSessionMessageByIdResult>,
-): Promise<ReadSessionMessageByIdResult> {
-  const local = await readers.readSessionMessageByIdAsync(...args);
-  return local.found || local.historyHidden ? local : readImported(local);
+function needsImportedMessage(local: ReadSessionMessageByIdResult) {
+  return !local.found && !local.historyHidden;
 }
 
 export async function readChatHistoryMessageFromReaders(
@@ -551,16 +608,14 @@ export async function readChatHistoryMessageFromReaders(
     allowResetArchiveFallback: true,
     historyVisibility: { sessionStartedAt: params.entry?.sessionStartedAt },
   };
-  return readCanonicalOrImportedMessage(
-    readers,
-    [scope, params.messageId, options],
-    async (missing) => {
-      const cli = await prepareCliSessionHistoryReader(params, readers);
-      try {
-        return cli ? await cli.readIndexedMessage(scope, params.messageId, options) : missing;
-      } finally {
-        cli?.dispose();
-      }
-    },
-  );
+  const local = await readers.readSessionMessageByIdAsync(scope, params.messageId, options);
+  if (!needsImportedMessage(local)) {
+    return local;
+  }
+  const cli = await prepareCliSessionHistoryReader(params, readers);
+  try {
+    return cli ? await cli.readIndexedMessage(scope, params.messageId, options) : local;
+  } finally {
+    cli?.dispose();
+  }
 }

@@ -83,6 +83,7 @@ export async function preflightOpenClawDatabaseSchemaContexts(options: {
     }
     for (const database of result.indeterminate) {
       const identity = canonicalDatabaseIdentity(database);
+      delete incompatible.get(identity)?.readerFloor;
       if (!incompatible.has(identity) && !indeterminate.has(identity)) {
         indeterminate.set(identity, database);
       }

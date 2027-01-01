@@ -42,6 +42,7 @@ export const createTelegramHandlers = (
         params: { ...params, nativeCommandCallbackDispatcher },
         message,
         authorization,
+        cancelPending: inboundPipeline.cancelPending,
       });
       const eventBindings = createTelegramEventBindings(pipelineContext);
       eventBindings.registerChatMembership();

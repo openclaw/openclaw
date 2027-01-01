@@ -6,15 +6,17 @@ import type { SystemRunApprovalPlan } from "../infra/exec-approvals.js";
 import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
 import {
   buildCwdBoundHashedArgPattern,
-  isInstalledGitShell,
+  isInstalledGitExecutable,
   isPosixScriptShell,
   isShellApplet,
   isVerifiedShellApplet,
+  matchesCwdBoundArgPattern,
   realpathForExec,
   resolveCommandResolutionFromArgv,
   resolveExternalLauncher,
 } from "../infra/exec-command-resolution.js";
 import {
+  extractEnvAssignmentKeysFromDispatchWrappers,
   isBlockedShellWrapperCommand,
   isShellWrapperInvocation,
 } from "../infra/exec-wrapper-resolution.js";
@@ -23,6 +25,7 @@ import {
   sanitizeHostExecEnv,
   sanitizeSystemRunEnvOverrides,
 } from "../infra/host-env-security.js";
+import { resolvePowerShellFileOperand } from "../infra/shell-inline-command.js";
 import {
   APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE,
   resolveMutableFileOperandSnapshot,
@@ -70,6 +73,26 @@ export function buildEnvOverrideRejectionMessage(params: {
   return `SYSTEM_RUN_DENIED: environment override rejected (${details.join("; ")})`;
 }
 
+export function getEnvAssignmentError(argv: string[]): string | undefined {
+  const envAssignmentKeys = extractEnvAssignmentKeysFromDispatchWrappers(argv);
+  const envAssignmentOverrides =
+    envAssignmentKeys.length > 0
+      ? Object.fromEntries(envAssignmentKeys.map((key) => [key, "1"]))
+      : undefined;
+  const envAssignmentDiagnostics = inspectHostExecEnvOverrides({
+    overrides: envAssignmentOverrides,
+    blockPathOverrides: true,
+  });
+  if (envAssignmentDiagnostics.rejectedOverrideBlockedKeys.length > 0) {
+    const keys = envAssignmentDiagnostics.rejectedOverrideBlockedKeys;
+    const guidance = keys.some((key) => key.toUpperCase() === "PYTHONPLATLIBDIR")
+      ? " Remove the assignment and retry with a Python interpreter packaged for your library layout."
+      : " Remove the listed assignments and retry.";
+    return `SYSTEM_RUN_DENIED: command env assignment rejected (blocked env assignment keys: ${keys.join(", ")})${guidance}`;
+  }
+  return undefined;
+}
+
 function buildSystemRunPrepareCoverageEnv(params: {
   argv: string[];
   env?: Record<string, string> | null;
@@ -93,7 +116,10 @@ function buildSystemRunPrepareCoverageEnv(params: {
   });
   return {
     ok: true,
-    env: sanitizeHostExecEnv({ overrides: envOverrides, blockPathOverrides: true }),
+    env: sanitizeHostExecEnv({
+      overrides: envOverrides,
+      blockPathOverrides: true,
+    }),
   };
 }
 
@@ -160,9 +186,10 @@ export async function hardenApprovedExecutionPaths(params: {
   if (applet && !(await isVerifiedShellApplet(execution))) {
     return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
   }
-  const pinnedExecutable = applet
-    ? execution.resolvedPath
-    : (execution?.resolvedRealPath ?? execution?.resolvedPath);
+  const pinnedExecutable =
+    applet || resolvePowerShellFileOperand(params.argv)
+      ? execution?.resolvedPath
+      : (execution?.resolvedRealPath ?? execution?.resolvedPath);
   if (!pinnedExecutable) {
     return {
       ok: false,
@@ -201,7 +228,16 @@ export async function buildSystemRunApprovalPlan(
   if (command.argv.length === 0) {
     return { ok: false, message: "command required" };
   }
-  if (bindApproval && command.shellPayload === null && isBlockedShellWrapperCommand(command.argv)) {
+  const assignmentError = getEnvAssignmentError(command.argv);
+  if (assignmentError) {
+    return { ok: false, message: assignmentError };
+  }
+  if (
+    bindApproval &&
+    command.shellPayload === null &&
+    isBlockedShellWrapperCommand(command.argv) &&
+    !resolvePowerShellFileOperand(unwrapArgvForMutableOperand(command.argv).argv)
+  ) {
     return {
       ok: false,
       reason: "unsupported-command-shape",
@@ -259,15 +295,22 @@ export async function buildSystemRunApprovalPlan(
           continue;
         }
         if (!launchers.length && resolvedPath && hardening.cwd) {
-          if (await isInstalledGitShell(execution)) {
+          if (await isInstalledGitExecutable(execution, "shell")) {
             continue;
           }
           const hash = buildCwdBoundHashedArgPattern(argv, hardening.cwd, process.platform);
           if (
-            allowlist.some((entry) => entry.pattern === resolvedPath && entry.argPattern === hash)
+            allowlist.some(
+              (entry) => entry.pattern === resolvedPath && matchesCwdBoundArgPattern(entry, hash),
+            )
           ) {
             continue;
           }
+          return {
+            ok: false,
+            message:
+              "SYSTEM_RUN_DENIED: approval cannot verify the shell launcher. No approval request was created. Use a trusted installation of the intended shell where the node account cannot change the launcher, its directory or any symlinks. Then review the command interactively with that absolute path and the same working directory.",
+          };
         }
         return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
       }

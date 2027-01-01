@@ -480,6 +480,50 @@ it.each(["cooldown", "missing"] as const)("fails closed for generic %s profiles"
   );
 });
 
+it("numbers saved accounts with the caller's auth alias context", () => {
+  const model = "grok-4";
+  const now = Date.now();
+  const soon = now + 600_000;
+  const last = now + 3_600_000;
+  const limited = (at: number) => ({
+    cooldownUntil: at,
+    cooldownReason: "rate_limit" as const,
+    cooldownModel: model,
+    rateLimitReset: { at, model },
+  });
+  const store = authStore(
+    {
+      "xai:a": createApiKeyCredential("fixture-legacy", "synthetic"),
+      "xai:b": xaiKey("synthetic-b"),
+      "xai:c": xaiKey("synthetic-c"),
+    },
+    { xai: ["xai:b", "xai:c"] },
+  );
+  store.usageStats = { "xai:b": limited(last), "xai:c": limited(soon) };
+  expectAuthError({
+    provider: "xai",
+    modelId: model,
+    authProfileStore: store,
+    config: { plugins: { allow: ["fixture-alias"] } },
+    metadataSnapshot: createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "fixture-alias",
+          origin: "workspace",
+          providerAuthAliases: { "fixture-legacy": "xai" },
+        },
+      ],
+    }),
+  }).toThrow(
+    expect.objectContaining({
+      rateLimitAccounts: {
+        earliest: { account: 3, at: soon },
+        latest: { account: 2, at: last },
+      },
+    }),
+  );
+});
+
 it("keeps a pinned pending OAuth fence ahead of siblings", () => {
   const prepared = prepare({
     provider: "xai",
@@ -703,6 +747,79 @@ it("does not unlock direct fallback when profiles cool down before dispatch", ()
     ),
   ).toEqual([false, true]);
 });
+
+it("resumes a declared direct fallback after overlapping cooldowns only for the attempted profile", () => {
+  const store = authStore({ "openai:cooling": apiKey("earlier"), "openai:used": apiKey("used") });
+  const now = Date.now();
+  store.usageStats = {
+    "openai:cooling": { cooldownUntil: now + 60_000 },
+    "openai:used": { cooldownUntil: now + 300_000 },
+  };
+  const input = {
+    config: openAIConfig({ apiKey: "configured-platform-key" }),
+    authProfileStore: store,
+  };
+  const rateLimitRotation = {
+    provider: "openai",
+    modelId: "gpt-5.5",
+    previousProfileId: "openai:used",
+    source: { kind: "direct", evidence: "provider-config", authorization: "declared" },
+  } as const;
+  expectAuthError(input).toThrow();
+  const resumed = prepare({ ...input, rateLimitRotation });
+  expect(resumed.attempts.map((attempt) => attempt.kind)).toEqual(["direct"]);
+  expect(resumed.resumedRotation).toEqual({ priorProfileAttempted: true });
+  expectAuthError({
+    ...input,
+    rateLimitRotation: { ...rateLimitRotation, previousProfileId: "openai:gone" },
+  }).toThrow();
+  expectAuthError({
+    ...input,
+    rateLimitRotation: {
+      ...rateLimitRotation,
+      source: { ...rateLimitRotation.source, authorization: "ambient" },
+    },
+  }).toThrow();
+  expectAuthError({ ...input, rateLimitRotation, allowAuthProfileFallback: false }).toThrow();
+  expectAuthError({
+    ...input,
+    rateLimitRotation,
+    authProfileStore: authStore({}),
+  }).toThrow("no longer available");
+});
+
+it.each(["runtime", "live subscription", "renewable", "token sharing", "expired grant"] as const)(
+  "upgrade account choice (%s)",
+  (scenario) => {
+    const profileId = "openai:chatgpt";
+    const key = "openai:platform";
+    const shared = scenario === "token sharing";
+    const other = scenario === "live subscription";
+    const backup = "openai:other";
+    const { plan, attempts } = prepare({
+      profiles: {
+        [key]: apiKey(),
+        [backup]: oauth(),
+        [profileId]: oauth({
+          expires: shared ? Date.now() + 3_600_000 : 1,
+          ...(shared ? { authFlow: "chatgpt-token-sharing" } : {}),
+          ...(scenario === "expired grant" ? { refreshExpiresAt: 1 } : {}),
+        }),
+      },
+      ...(scenario === "runtime"
+        ? { routeIntent: { runtimeId: "openclaw", source: "explicit" as const } }
+        : { order: { openai: other ? [backup, key, profileId] : [key, backup, profileId] } }),
+      savedSubscription: { profileId, authRequirement: shared ? "api-key" : "subscription" },
+    });
+    const expected = scenario === "expired grant" ? key : other ? backup : profileId;
+    expect(plan.forwardedAuthProfileId).toBe(expected);
+    expect(plan.forwardedAuthProfileSource).toBe("auto");
+    if (scenario === "renewable") {
+      expect(attempts.map((attempt) => attempt.profileId)).toEqual([profileId, key, backup]);
+      expect(plan.forwardedAuthProfileCandidateIds).toEqual([profileId]);
+    }
+  },
+);
 
 it("preserves explicit environment endpoints", () => {
   expect(

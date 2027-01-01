@@ -15,6 +15,20 @@ type BootRecordChange = {
   replacement?: BootRecordOwner;
   retiredOwner?: BootRecordOwner;
 };
+let tabUsesToken: boolean | undefined;
+
+export function selectBootRecordSignIn(authMethod: string | undefined): void {
+  tabUsesToken = authMethod === undefined ? undefined : authMethod === "token";
+}
+
+const bootRecordKey = (scope: string | undefined, token?: boolean) =>
+  BOOT_RECORD_PREFIX + scope + (token ? "#token" : "");
+
+const bootRecordKeys = (scope: string | undefined) => [
+  bootRecordKey(scope),
+  bootRecordKey(scope, true),
+];
+
 const retirementListeners = new Set<(change: BootRecordChange) => void>();
 export function subscribeBootRecordChanges(
   listener: (change: BootRecordChange) => void,
@@ -146,8 +160,11 @@ export function readBootRecord(
   credentialForMethod: (method: string) => string | null | undefined,
 ): BootRecord | null {
   const storage = getSafeLocalStorage();
-  const key = BOOT_RECORD_PREFIX + scope;
+  let key = bootRecordKey(scope, true);
   try {
+    if (storage?.getItem(key) == null || !credentialForMethod("token")) {
+      key = bootRecordKey(scope);
+    }
     const json = storage?.getItem(key);
     if (json == null) {
       return null;
@@ -175,14 +192,15 @@ export function readBootRecord(
 
 export function readBootRecordProfileId(scope: string, recoveryScope: string): string | undefined {
   try {
-    const record = parseBootRecord(
-      getSafeLocalStorage()?.getItem(BOOT_RECORD_PREFIX + scope) ?? null,
-      scope,
-    );
-    return record?.recoveryScope === recoveryScope &&
-      Date.now() - record.savedAt <= BOOT_RECORD_MAX_AGE
-      ? (record.profileId ?? undefined)
-      : undefined;
+    const storage = getSafeLocalStorage();
+    const record = bootRecordKeys(scope)
+      .map((key) => parseBootRecord(storage?.getItem(key) ?? null, scope))
+      .find(
+        (entry) =>
+          entry?.recoveryScope === recoveryScope &&
+          Date.now() - entry.savedAt <= BOOT_RECORD_MAX_AGE,
+      );
+    return record?.profileId ?? undefined;
   } catch {
     return undefined;
   }
@@ -195,19 +213,20 @@ export function retirePendingBootRecord(scope: string | undefined, owner: BootRe
 }
 
 function removeOwnedBootRecord(scope: string | undefined, owner: BootRecordOwner): void {
-  try {
-    const storage = getSafeLocalStorage();
-    const key = BOOT_RECORD_PREFIX + scope;
-    const raw = storage?.getItem(key);
-    const record: unknown = raw ? JSON.parse(raw) : null;
-    if (
-      isBootRecord(record) &&
-      record.scope === scope &&
-      sameBootRecordOwner(bootRecordOwner(record), owner)
-    ) {
-      storage?.removeItem(key);
-    }
-  } catch {}
+  for (const key of bootRecordKeys(scope)) {
+    try {
+      const storage = getSafeLocalStorage();
+      const raw = storage?.getItem(key);
+      const record: unknown = raw ? JSON.parse(raw) : null;
+      if (
+        isBootRecord(record) &&
+        record.scope === scope &&
+        sameBootRecordOwner(bootRecordOwner(record), owner)
+      ) {
+        storage?.removeItem(key);
+      }
+    } catch {}
+  }
 }
 
 export function clearBootRecords(scope?: string, owner?: BootRecordOwner): void {
@@ -225,7 +244,7 @@ export function clearBootRecords(scope?: string, owner?: BootRecordOwner): void 
       return;
     }
     if (scope !== undefined) {
-      storage.removeItem(BOOT_RECORD_PREFIX + scope);
+      bootRecordKeys(scope).forEach((key) => storage.removeItem(key));
       return;
     }
     for (let index = storage.length - 1; index >= 0; index -= 1) {
@@ -281,7 +300,7 @@ function flushBootRecord(): void {
     return;
   }
   const storage = getSafeLocalStorage();
-  const key = BOOT_RECORD_PREFIX + record.scope;
+  const key = bootRecordKey(record.scope, record.authMethod === "token");
   try {
     const agents = {
       ...record.agents,
@@ -299,6 +318,16 @@ function flushBootRecord(): void {
       removeOwnedBootRecord(record.scope, bootRecordOwner(record));
     } else if (storage) {
       storage.setItem(key, json);
+      const ordinaryKey = bootRecordKey(record.scope);
+      const earlier =
+        key !== ordinaryKey && parseBootRecord(storage.getItem(ordinaryKey), record.scope);
+      if (
+        earlier &&
+        earlier.authMethod === "token" &&
+        !sameBootRecordOwner(bootRecordOwner(earlier), bootRecordOwner(record))
+      ) {
+        storage.removeItem(ordinaryKey);
+      }
       notifyBootRecordChange({ scope: record.scope, replacement: bootRecordOwner(record) });
     }
   } catch {
@@ -322,11 +351,23 @@ if (
     if (event.key !== null && !event.key.startsWith(BOOT_RECORD_PREFIX)) {
       return;
     }
-    const scope = event.key?.slice(BOOT_RECORD_PREFIX.length);
+    const token = event.key?.endsWith("#token");
+    const scope = event.key?.slice(BOOT_RECORD_PREFIX.length).replace(/#token$/, "");
+    const previous = parseBootRecord(event.oldValue, scope);
+    const ownRecordSaved =
+      tabUsesToken && getSafeLocalStorage()?.getItem(bootRecordKey(scope, true));
+    if (
+      tabUsesToken !== undefined &&
+      token !== tabUsesToken &&
+      (event.newValue === null
+        ? ownRecordSaved && previous && Date.now() - previous.savedAt > BOOT_RECORD_MAX_AGE
+        : !previous || (tabUsesToken && (previous.authMethod !== "token" || ownRecordSaved)))
+    ) {
+      return;
+    }
     const next = parseBootRecord(event.newValue, scope);
     const replacement =
       next && Date.now() - next.savedAt <= BOOT_RECORD_MAX_AGE ? bootRecordOwner(next) : undefined;
-    const previous = parseBootRecord(event.oldValue, scope);
     const retiredOwner = previous ? bootRecordOwner(previous) : undefined;
     if (
       (!scope || pending?.scope === scope) &&

@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { resolveGlobalLane } from "../agents/embedded-agent-runner/lanes.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getBackgroundWorkSnapshot } from "../process/background-work.js";
 import {
@@ -20,6 +21,34 @@ afterEach(async () => {
     await import("../agents/session-suspension.test-support.js");
   resetSessionSuspensionStateForTest();
   resetCommandQueueStateForTest();
+});
+
+it("runs speech from unrelated chats and calls up to the configured agent limit", async () => {
+  applyConfig({ agents: { defaults: { maxConcurrent: 2 } } }, true);
+  const release = createDeferred();
+  const started: string[] = [];
+  const runs = (
+    [
+      ["first", "voice"],
+      ["second", "voice"],
+      ["third", "talk"],
+    ] as const
+  ).map(([chat, lane]) =>
+    enqueueCommandInLane(`session:${chat}`, () =>
+      enqueueCommandInLane(resolveGlobalLane(lane), async () => {
+        started.push(chat);
+        await release.promise;
+      }),
+    ),
+  );
+  try {
+    await vi.waitFor(() => expect(started).toEqual(["first", "second"]));
+    expect(getCommandLaneSnapshot("talk").queuedCount).toBe(1);
+  } finally {
+    release.resolve();
+    await Promise.all(runs);
+  }
+  expect(started).toEqual(["first", "second", "third"]);
 });
 
 it("restores interrupted work at the configured agent concurrency without consuming interactive slots", async () => {

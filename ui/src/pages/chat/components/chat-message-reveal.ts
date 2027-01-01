@@ -1,6 +1,3 @@
-import type { Virtualizer } from "@tanstack/virtual-core";
-import { resolveScrollBehavior } from "../../../lib/scroll-behavior.ts";
-import type { TranscriptOffsetState } from "./chat-transcript-offset-observer.ts";
 import type { TranscriptMessageTarget } from "./chat-transcript-session.ts";
 
 type RevealRows = { byId: ReadonlyMap<string, string>; byKey: ReadonlyMap<string, string> };
@@ -19,104 +16,35 @@ export class ChatMessageReveal {
     this.committed = this.candidate = emptyRows;
   }
 
-  start(
-    target: TranscriptMessageTarget,
-    state: Pick<TranscriptOffsetState, "scrollCommand">,
-    virtualizer: Virtualizer<HTMLDivElement, HTMLElement>,
-    rowIndexes: ReadonlyMap<string, number>,
-    prepare: () => void,
-  ): boolean {
-    const row = rowFor(this.committed, target) ?? rowFor(this.candidate, target);
-    if (!row) {
-      return false;
-    }
-    prepare();
-    state.scrollCommand = { behavior: resolveScrollBehavior(), target: "message", message: target };
-    const index = rowIndexes.get(row);
-    if (index !== undefined) {
-      virtualizer.scrollToIndex(index, { align: "center" });
-    }
-    return true;
+  rowKey(target: TranscriptMessageTarget): string | undefined {
+    return rowFor(this.committed, target) ?? rowFor(this.candidate, target);
   }
 
-  complete(
-    root: Node | null,
-    state: Pick<TranscriptOffsetState, "scrollCommand">,
-    virtualizer: Virtualizer<HTMLDivElement, HTMLElement>,
-    rowIndexesByKey: ReadonlyMap<string, number>,
-  ): void {
-    const command = state.scrollCommand;
-    if (command?.target !== "message") {
-      return;
-    }
-    if (this.reveal(root, command, state, virtualizer)) {
-      return;
-    }
-    const rowKey = rowFor(this.committed, command.message);
-    const rowIndex = rowKey ? rowIndexesByKey.get(rowKey) : undefined;
-    if (rowIndex !== undefined) {
-      virtualizer.scrollToIndex(rowIndex, { align: "center" });
-    }
-  }
-
-  private reveal(
-    root: Node | null,
-    { message, behavior }: { message: TranscriptMessageTarget; behavior: ScrollBehavior },
-    state: Pick<TranscriptOffsetState, "scrollCommand">,
-    virtualizer: Virtualizer<HTMLDivElement, HTMLElement>,
-  ): boolean {
+  find(root: Node | null, target: TranscriptMessageTarget): HTMLElement | undefined {
     const bubble =
-      typeof message !== "string"
-        ? this.messageElements.get(message.messageKey)
+      typeof target !== "string"
+        ? this.messageElements.get(target.messageKey)
         : [...this.messageElements.values()].find(
             (candidate) =>
               root?.contains(candidate) &&
-              (candidate.dataset.entryId ?? candidate.dataset.messageId) === message,
+              (candidate.dataset.entryId ?? candidate.dataset.messageId) === target,
           );
-    const element = virtualizer.scrollElement;
-    if (
-      !bubble ||
-      !root?.contains(bubble) ||
-      !element ||
-      bubble.closest(".chat-virtual-row[data-prepared-row]")
-    ) {
-      return false;
-    }
+    return bubble && root?.contains(bubble) ? bubble : undefined;
+  }
+
+  mark(
+    root: Node,
+    bubble: HTMLElement,
+    target: TranscriptMessageTarget,
+    behavior: ScrollBehavior,
+  ): void {
     this.clear();
-    const rect = bubble.getBoundingClientRect();
-    const offset =
-      element.scrollTop +
-      rect.top -
-      element.getBoundingClientRect().top -
-      element.clientTop +
-      (rect.height - element.clientHeight) / 2;
-    const messageKey = bubble.dataset.messageId;
-    const rowKey = messageKey ? this.committed.byKey.get(messageKey) : undefined;
-    state.scrollCommand = {
-      behavior,
-      target: "message-offset",
-      anchor:
-        messageKey && rowKey
-          ? {
-              messageKey,
-              rowKey,
-              top:
-                element.clientTop + (element.clientHeight - rect.height) / 2 + Math.min(0, offset),
-            }
-          : undefined,
-    };
-    virtualizer.scrollToOffset(offset, { behavior });
-    const duration = behavior === "auto" ? 1_000 : 1_200;
+    const duration = behavior === "smooth" ? 1_200 : 1_000;
     const elements = [bubble];
-    if (typeof message !== "string" && message.matchedKeys) {
-      for (const key of message.matchedKeys) {
+    if (typeof target !== "string" && target.matchedKeys) {
+      for (const key of target.matchedKeys) {
         const part = this.messageElements.get(key);
-        if (
-          part &&
-          part !== bubble &&
-          root.contains(part) &&
-          !part.closest(".chat-virtual-row[data-prepared-row]")
-        ) {
+        if (part && part !== bubble && root.contains(part)) {
           elements.push(part);
         }
       }
@@ -129,7 +57,6 @@ export class ChatMessageReveal {
       elements,
       timer: window.setTimeout(() => this.clear(), duration),
     };
-    return true;
   }
 
   clear(): void {

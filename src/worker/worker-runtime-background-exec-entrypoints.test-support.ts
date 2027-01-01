@@ -36,6 +36,11 @@ export const workerBackgroundExecEntrypoints = {
     sourceWorkerName: "../plugin-sdk/provider-model-metadata",
     distWorkerPath: "plugin-sdk/provider-model-metadata.js",
   },
+  providerThinkingRuntime: {
+    currentModuleUrl,
+    sourceWorkerName: "../plugin-sdk/provider-thinking-runtime",
+    distWorkerPath: "plugin-sdk/provider-thinking-runtime.js",
+  },
   stringCoerceRuntime: {
     currentModuleUrl,
     sourceWorkerName: "../plugin-sdk/string-coerce-runtime",

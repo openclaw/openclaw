@@ -716,6 +716,13 @@
   display: block;
 }
 
+/* The shared plugin host is boxless; size the chat frame only while it is mounted. */
+.chat-attachment-plugin-preview__frame:has(> openclaw-plugin-view) {
+  width: min(100%, 40rem);
+  height: clamp(15rem, 42dvh, 26rem);
+  margin-block-start: var(--chat-block-gap);
+}
+
 .chat-assistant-attachment-card {
   --chat-attachment-border: var(--border-strong);
   --chat-attachment-surface: var(--bg);

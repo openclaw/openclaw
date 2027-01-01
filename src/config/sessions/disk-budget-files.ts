@@ -87,43 +87,9 @@ async function readSqliteDatabaseFiles(
   return files;
 }
 
-export async function excludeDoctorMigrationBackups(
-  storePath: string,
-  files: readonly SessionsDirFileStat[],
-): Promise<SessionsDirFileStat[]> {
-  const candidates = listSqliteTargetCandidatePathsForSessionStorePath(storePath);
-  const databasePaths =
-    candidates.length > 1
-      ? [
-          candidates[0]!,
-          ...(await import("./session-sqlite-target.js"))
-            .listOwnedSqliteTargets(candidates)
-            .map((target) => target.path),
-        ]
-      : candidates;
-  const backupSources = new Set<string>();
-  for (const databasePath of databasePaths) {
-    backupSources.add(databasePath);
-    backupSources.add(canonicalizePathForComparison(databasePath));
-  }
-  return files.filter(
-    (file) =>
-      ![...backupSources].some((databasePath) =>
-        isDoctorMigrationBackupPath(databasePath, file.path),
-      ),
-  );
-}
-
-export async function readSessionPhysicalDiskUsage(
-  storePath: string,
-): Promise<SessionPhysicalDiskUsage> {
+export async function readSessionDiskBudgetFiles(storePath: string) {
   const sessionsDir = resolveSessionArtifactDirectory(storePath);
-  const sessionsDirFiles = await excludeDoctorMigrationBackups(
-    storePath,
-    await readSessionsDirFiles(sessionsDir),
-  );
-  const coldArchiveFiles = await readSessionsDirFiles(path.join(sessionsDir, "cold"));
-  const promptBlobFiles = await readSessionPromptBlobFiles(sessionsDir);
+  const entries = await readSessionsDirFiles(sessionsDir);
   const candidates = listSqliteTargetCandidatePathsForSessionStorePath(storePath);
   const trajectoryDatabases =
     candidates.length > 1
@@ -132,6 +98,22 @@ export async function readSessionPhysicalDiskUsage(
   const databasePaths = trajectoryDatabases
     ? [...new Set([candidates[0]!, ...trajectoryDatabases.map((target) => target.path)])]
     : candidates;
+  const backupSources = [
+    ...new Set(databasePaths.flatMap((file) => [file, canonicalizePathForComparison(file)])),
+  ];
+  const files = entries.filter(
+    (file) => !backupSources.some((source) => isDoctorMigrationBackupPath(source, file.path)),
+  );
+  return { sessionsDir, files, databasePaths, trajectoryDatabases };
+}
+
+export async function readSessionPhysicalDiskUsage(
+  storePath: string,
+): Promise<SessionPhysicalDiskUsage> {
+  const { sessionsDir, files, databasePaths, trajectoryDatabases } =
+    await readSessionDiskBudgetFiles(storePath);
+  const coldArchiveFiles = await readSessionsDirFiles(path.join(sessionsDir, "cold"));
+  const promptBlobFiles = await readSessionPromptBlobFiles(sessionsDir);
   const databaseFiles = await readSqliteDatabaseFiles(databasePaths);
   const databaseMetadataPaths = new Set(
     databasePaths.flatMap((databasePath) =>
@@ -142,12 +124,7 @@ export async function readSessionPhysicalDiskUsage(
     databaseFiles.filter((file) => file.path.endsWith("-wal")).map((file) => file.canonicalPath),
   );
   const uniqueFiles = new Map<string, SessionsDirFileStat>();
-  for (const file of [
-    ...sessionsDirFiles,
-    ...coldArchiveFiles,
-    ...promptBlobFiles,
-    ...databaseFiles,
-  ]) {
+  for (const file of [...files, ...coldArchiveFiles, ...promptBlobFiles, ...databaseFiles]) {
     if (!databaseMetadataPaths.has(file.canonicalPath)) {
       uniqueFiles.set(file.canonicalPath, file);
     }

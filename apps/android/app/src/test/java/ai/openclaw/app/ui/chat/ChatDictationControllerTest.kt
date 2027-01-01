@@ -192,6 +192,13 @@ class ChatDictationControllerTest {
       assertNull(result.await())
       assertEquals(ChatDictationState.Idle, controller.state.value)
       assertEquals(1, released)
+
+      val interrupted = async(start = CoroutineStart.UNDISPATCHED) { controller.start() }
+      recognizer.emit(ChatDictationRecognitionEvent.PartialTranscript("keep"))
+      recognizer.emit(ChatDictationRecognitionEvent.PartialTranscript(" "))
+      controller.interrupt()
+      assertEquals("keep", interrupted.await())
+      assertEquals(2, released)
     }
 
   @Test
