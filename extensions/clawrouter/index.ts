@@ -407,15 +407,20 @@ export default defineSingleProviderPluginEntry({
           return undefined;
         }
         if (status === 402 || status === 403) {
-          const routeCode = status === 402 ? "provider_budget_exhausted" : "model_not_allowed";
-          if (code === routeCode) {
+          const routeCodes =
+            status === 402
+              ? ["provider_budget_exhausted"]
+              : ["model_not_allowed", "oauth_not_allowed_for_organization"];
+          if (code && routeCodes.includes(code)) {
             return "route_unavailable";
           }
           if (code === undefined || code === String(status)) {
             try {
-              const prefix = status === 402 ? /^402(?:\s+|:\s*)/ : /^403:\s*/;
+              const prefix = status === 402 ? /^402(?:\s+|:\s*)/ : /^403(?:\s+|:\s*)/;
               const body = readRecord(JSON.parse(errorMessage.replace(prefix, "")));
-              if (readRecord(body?.error)?.code === routeCode) {
+              const error = readRecord(body?.error);
+              const errorCode = error?.code ?? readRecord(error?.details)?.error_code;
+              if (typeof errorCode === "string" && routeCodes.includes(errorCode)) {
                 return "route_unavailable";
               }
             } catch {}
