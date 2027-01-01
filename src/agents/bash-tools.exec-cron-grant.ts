@@ -188,6 +188,10 @@ export async function prepareCronStandingGrantConsumption(
         }
         return result;
       } catch (error) {
+        if (pendingUse && !refusedExpiredGrant) {
+          terminal = true;
+          throw error;
+        }
         releaseSpawn();
         if (refusedExpiredGrant) {
           return { outcome: "expired" };

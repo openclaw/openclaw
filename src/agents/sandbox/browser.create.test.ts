@@ -714,6 +714,43 @@ describe("sandbox browser lifecycle", () => {
     expect(bridgeMocks.startBrowserBridgeServer).not.toHaveBeenCalled();
   });
 
+  it("defers a retained writable browser file to idle recovery without refreshing use", async () => {
+    const source = path.join(testWorkspaceDir, "settings");
+    writeFileSync(source, "saved");
+    const cfg = buildConfig(false);
+    cfg.browser.binds = [source + ":/settings:rw"];
+    const configHash = await computeTestBrowserHash({
+      cfg,
+      createArgsEpoch: SANDBOX_DOCKER_CREATE_ARGS_EPOCH,
+    });
+    seedExistingBrowser(configHash, "existing-cdp-token");
+    const entry = {
+      containerName: browserName,
+      sessionKey: scopeKey,
+      createdAtMs: 1,
+      lastUsedAtMs: 2,
+      image: cfg.browser.image,
+      configHash,
+      cdpPort: 49100,
+    };
+    registryMocks.readBrowserRegistry.mockResolvedValue({ entries: [entry] });
+    const state = browserState();
+    state.mounts = [{ type: "bind", source, destination: "/settings", writable: true }];
+    dockerContainerState.mockResolvedValue(state);
+    const { pendingBrowserIdleStop, clearBrowserIdleStop } = await import("./docker.js");
+    try {
+      await expect(ensureTestSandboxBrowser({ cfg })).rejects.toThrow(/settings.*idle stop/);
+      expect(pendingBrowserIdleStop(entry)).toMatchObject({
+        id: state.id,
+        startedAt: state.startedAt,
+      });
+      expect(updateBrowserRegistry).not.toHaveBeenCalled();
+      expect(dockerCalls("stop")).toHaveLength(0);
+    } finally {
+      clearBrowserIdleStop(entry);
+    }
+  });
+
   it("restarts a stopped browser only while its bind sources pass the creation check", async () => {
     const outside = tempDirs.make("openclaw-browser-outside-");
     const source = path.join(testWorkspaceDir, "cache");

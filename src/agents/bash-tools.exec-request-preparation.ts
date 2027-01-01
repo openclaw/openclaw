@@ -557,11 +557,14 @@ export function resolvePreparedExecEnvironment(params: {
 
   let shellPathBaseline: string | undefined;
   if (!params.sandbox && params.host === "gateway" && !requestedEnv?.PATH) {
-    const shellPath = getShellPathFromLoginShell({
-      assertShell: params.assertLoginShell,
-      env: process.env,
-      timeoutMs: resolveShellEnvFallbackTimeoutMs(process.env),
-    });
+    const shellPath = getShellPathFromLoginShell(
+      {
+        assertShell: params.assertLoginShell,
+        env: process.env,
+        timeoutMs: resolveShellEnvFallbackTimeoutMs(process.env),
+      },
+      "optional",
+    );
     applyShellPath(env, shellPath);
     shellPathBaseline = env.PATH;
   }

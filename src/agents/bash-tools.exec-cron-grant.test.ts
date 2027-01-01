@@ -577,17 +577,32 @@ it.each([
   },
 );
 
-it.skipIf(process.platform === "win32").each(["before", "after"])(
-  "leaves a standing grant unused when its shell changes %s consumption",
+it
+  .skipIf(process.platform === "win32")
+  .each(["before consumption", "after consumption", "on PTY fallback"])(
+  "preserves standing grant usage when the shell changes %s",
   async (when) => {
     await prepareCronRun();
+    const fallback = when === "on PTY fallback";
+    if (fallback) {
+      await expect(runNativeCron(await runCron())).resolves.toMatchObject({ status: "completed" });
+      fs.unlinkSync(path.join(workdir, "cron-native-effects.txt"));
+    }
     const initial = await listCronStandingGrants();
-    expect(initial).toMatchObject([{ useCount: 0, lastUsedAtMs: null }]);
+    const uses = fallback ? 1 : 0;
+    expect(initial).toMatchObject([
+      { useCount: uses, lastUsedAtMs: fallback ? expect.any(Number) : null },
+    ]);
     const shell = path.join(workdir, "sh");
     const install = () =>
       fs.writeFileSync(shell, '#!/bin/sh\nexec /bin/sh "$@"\n', { flag: "wx", mode: 0o700 });
     install();
     vi.stubEnv("SHELL", shell);
+    const pty = fallback
+      ? vi
+          .spyOn(getProcessSupervisor(), "spawn")
+          .mockRejectedValueOnce(new Error("PTY unavailable"))
+      : undefined;
     const prepare = cronGrant.prepareCronStandingGrantConsumption;
     const delayed = vi
       .spyOn(cronGrant, "prepareCronStandingGrantConsumption")
@@ -599,7 +614,11 @@ it.skipIf(process.platform === "win32").each(["before", "after"])(
         return {
           ...prepared,
           async consume(...input: Parameters<typeof prepared.consume>) {
-            const result = when === "after" ? await prepared.consume(...input) : undefined;
+            if (pty && !pty.mock.calls.length) {
+              return prepared.consume(...input);
+            }
+            const result =
+              when === "after consumption" ? await prepared.consume(...input) : undefined;
             fs.renameSync(shell, shell + ".old");
             install();
             return result ?? prepared.consume(...input);
@@ -618,13 +637,16 @@ it.skipIf(process.platform === "win32").each(["before", "after"])(
       });
       const result = await tool.execute(
         "late",
-        { command: grantCommand, awaitResults: true },
+        { command: grantCommand, awaitResults: true, pty: fallback },
         controller.signal,
       );
+      if (pty) {
+        expect(pty.mock.calls.map(([input]) => input.mode)).toEqual(["pty"]);
+      }
       expect(fs.existsSync(shell + ".old")).toBe(true);
       expect(result.details.status).toBe("failed");
       expect(await listCronStandingGrants()).toEqual(initial);
-      await expectNoNativeEffects(0);
+      await expectNoNativeEffects(uses);
       fs.renameSync(shell + ".old", shell);
       const retry = await tool.execute(
         "restored",
@@ -633,8 +655,9 @@ it.skipIf(process.platform === "win32").each(["before", "after"])(
       );
       expect(retry.details.status).toBe("completed");
       expect(readNativeEffects()).toBe("cron-native-launch");
-      expect(await readGrantUseCounts()).toEqual([1]);
+      expect(await readGrantUseCounts()).toEqual([uses + 1]);
     } finally {
+      pty?.mockRestore();
       delayed.mockRestore();
       vi.unstubAllEnvs();
     }

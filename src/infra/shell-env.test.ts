@@ -599,7 +599,9 @@ describe("shell env fallback", () => {
         });
       expect(resolve("sh")).toEqual({ executable: "/bin/sh" });
       expect(() => resolve("missing-executable")).toThrow(GatewayShellError);
-      expect(assertShell).toHaveBeenCalledTimes(2);
+      expect(api.getShellPathFromLoginShell({ env, assertShell }, "optional")).toBeNull();
+      expect(() => api.getShellPathFromLoginShell({ env, assertShell })).toThrow(GatewayShellError);
+      expect(assertShell).toHaveBeenCalledTimes(4);
       expect(syncExec).not.toHaveBeenCalled();
     },
   );

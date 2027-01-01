@@ -222,7 +222,10 @@ export async function checkDockerBindReceipts(
       JSON.stringify([state.startedAt, identities.length === 1 ? bind.identity : identities]),
     );
     if (!started && previous?.[entry] !== receipt) {
-      if (bind.ordinaryDirectory && !previous?.[entry]) {
+      if (
+        !previous?.[entry] &&
+        (bind.ordinaryDirectory || (browser && !bind.directory && bind.identity))
+      ) {
         if (browser && state.running) {
           legacyBrowsers.set(name, { entry: browser, id: state.id, startedAt: state.startedAt });
         }

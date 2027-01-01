@@ -389,11 +389,14 @@ export async function withLoginShellPathCheck<T>(
   return check ? pathCheck.run(check, run) : run();
 }
 
-export function getShellPathFromLoginShell(opts: {
-  assertShell?: (shell: string) => void;
-  env: NodeJS.ProcessEnv;
-  timeoutMs?: number;
-}): string | null {
+export function getShellPathFromLoginShell(
+  opts: {
+    assertShell?: (shell: string) => void;
+    env: NodeJS.ProcessEnv;
+    timeoutMs?: number;
+  },
+  mode: "required" | "optional" = "required",
+): string | null {
   if (cachedShellPath !== undefined) {
     return cachedShellPath;
   }
@@ -402,11 +405,19 @@ export function getShellPathFromLoginShell(opts: {
     return cachedShellPath;
   }
 
-  const probe = probeLoginShellEnv({
-    ...opts,
-    purpose: "path",
-    assertShell: opts.assertShell ?? pathCheck.getStore(),
-  });
+  let probe: LoginShellEnvProbeResult;
+  try {
+    probe = probeLoginShellEnv({
+      ...opts,
+      purpose: "path",
+      assertShell: opts.assertShell ?? pathCheck.getStore(),
+    });
+  } catch (error) {
+    if (mode === "optional" && error instanceof GatewayShellError) {
+      return null;
+    }
+    throw error;
+  }
   if (!probe.ok) {
     return null;
   }
@@ -475,15 +486,7 @@ export function resolveExecutableFromUserShellPath(
   if (direct && opts.strategy === "fallback") {
     return { executable: direct };
   }
-  let shellPath: string | null;
-  try {
-    shellPath = getShellPathFromLoginShell(opts);
-  } catch (error) {
-    if (direct && error instanceof GatewayShellError) {
-      return { executable: direct };
-    }
-    throw error;
-  }
+  const shellPath = getShellPathFromLoginShell(opts, direct ? "optional" : "required");
   if (!shellPath) {
     return direct ? { executable: direct } : undefined;
   }

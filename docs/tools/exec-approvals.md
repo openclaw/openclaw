@@ -41,9 +41,9 @@ The executing host (Gateway, macOS app or headless node) checks approvals.
   Unrestricted writes can affect future commands. After exposure, restrict access and verify
   or restore a trusted installation. Restarting or removing links or containers
   won't undo edits.
-- After an upgrade, an unverified writable directory can block access to a running sandbox. Scheduled runs may
-  be missed. Let work finish, wait for idle stop or stop the sandbox normally, then retry for
-  a verified start.
+- After an upgrade, an unverified writable mount can block new work in a running sandbox.
+  Scheduled runs may be missed. Let work finish, wait for idle stop or stop the sandbox
+  normally, then retry for a verified start.
 - If Docker bind verification fails, expose the source directory to the Gateway without covering
   mounts. Verify it and recreate the sandbox, or use read-only access when possible.
 
