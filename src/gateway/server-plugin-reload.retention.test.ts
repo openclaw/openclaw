@@ -78,7 +78,9 @@ it.each([
       retainRetirement: vi.fn(),
     });
     const ids = new Set([pluginRecord.id]);
-    if (retries) pluginRetryTimeouts.set(instance, retries);
+    if (retries) {
+      pluginRetryTimeouts.set(instance, retries);
+    }
     const releaseReservation = cleanup.assertResourceHandoff(ids, retries > 0, new Set([instance]));
     expect(instance.replacementPending).toBe(true);
     const status = vi.fn();
