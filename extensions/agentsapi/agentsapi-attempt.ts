@@ -314,10 +314,10 @@ export async function runAgentsApiAttempt(
       retained?.scope === historyScope && retained.nativeSessionId === remoteSessionId
         ? retained.messages
         : undefined;
-    const resumesTurn =
-      retainedMessages !== undefined ||
-      (params.inputProvenance?.kind === "internal_system" &&
-        params.inputProvenance.sourceTool === "restart");
+    const afterRestart =
+      params.inputProvenance?.kind === "internal_system" &&
+      params.inputProvenance.sourceTool === "restart";
+    const resumesTurn = retainedMessages !== undefined || afterRestart;
     const readHistory = async () => {
       assertCurrent();
       if (preparedHistory) {
@@ -360,6 +360,7 @@ export async function runAgentsApiAttempt(
         params.model.contextWindow ??
         128_000,
       admittedMessage,
+      afterRestart,
     );
     assertCurrent();
     firstProgressDeadline = createAgentHarnessAttemptDeadlineController({
@@ -444,12 +445,13 @@ export async function runAgentsApiAttempt(
       signal: controller.signal,
       assertCurrent,
       onSettled: beginSettlement,
-      countUndeliveredInputs: async (turnId) =>
+      countUndeliveredInputs: async (turn) =>
         resumesTurn
           ? countAgentsApiUndeliveredInputs(
               (await SessionManager.openAsync(target, params.workspaceDir)).getBranch(),
               remoteSessionId!,
-              turnId,
+              turn,
+              afterRestart,
             )
           : 0,
       onReconcile: (turn, items) =>

@@ -37,7 +37,11 @@ type Missed = {
   items: Array<Partial<AgentsApiItem>>;
   firstRead?: "fails" | "hangs";
   closesLater?: boolean;
+  endedEarlier?: boolean;
+  firstLookupFails?: boolean;
 };
+
+const secondsFromNow = (seconds: number) => Math.ceil(Date.now() / 1_000) + seconds;
 
 const command = (id: string) => ({
   type: "command_execution",
@@ -58,7 +62,8 @@ function createService(
         createTurn({
           id: "turn-1",
           status: missed.turn,
-          ...(missed.turn === "in_progress" ? { completed_at: null } : {}),
+          completed_at:
+            missed.turn === "in_progress" ? null : secondsFromNow(missed.endedEarlier ? -60 : 60),
         }),
       ]
     : [];
@@ -130,9 +135,14 @@ function createService(
   vi.spyOn(client, "turn").mockImplementation(async (_session, id) =>
     turns.find((turn) => turn.id === id)!,
   );
-  vi.spyOn(client, "turns").mockImplementation(async (_session, _signal, after, latest) =>
-    latest ? turns.slice(-1) : turns.slice(turns.findIndex((turn) => turn.id === after) + 1),
-  );
+  let lookupFails = missed?.firstLookupFails;
+  vi.spyOn(client, "turns").mockImplementation(async (_session, _signal, after, latest) => {
+    if (latest && lookupFails) {
+      lookupFails = false;
+      throw OpenAI.APIError.generate(503, undefined, "unavailable", new Headers());
+    }
+    return latest ? turns.slice(-1) : turns.slice(turns.findIndex((turn) => turn.id === after) + 1);
+  });
   let firstRead = missed?.firstRead;
   vi.spyOn(client, "items").mockImplementation(async (_session, turnId, signal) => {
     const problem = firstRead;
@@ -255,7 +265,7 @@ const harness = createTurnHistoryHarness<
     afterRestart?: true;
     retried?: true;
     outputs?: "drops" | "hangs" | "is unavailable";
-    unsent?: "last" | "answer saved later";
+    unsent?: "last" | "answer saved later" | "after a late answer";
   },
   Awaited<ReturnType<typeof runAgentsApiAttempt>>
 >(async (run, play, options) => {
@@ -308,6 +318,9 @@ const harness = createTurnHistoryHarness<
     );
   }
   const target = { ...run.scope, sessionEntry: undefined };
+  const promptRecorder = options?.afterRestart
+    ? run.steerRecorder("CONTINUE", restart)
+    : run.promptRecorder;
   const params = createAttemptParams({
     ...target,
     sessionTarget: target,
@@ -325,7 +338,7 @@ const harness = createTurnHistoryHarness<
         stream === "command_output" && data.phase === "end" ? `result:${data.output}` : data.text,
       );
     },
-    userTurnTranscriptRecorder: run.promptRecorder,
+    userTurnTranscriptRecorder: promptRecorder,
     ...(options?.afterRestart && {
       inputProvenance: { kind: "internal_system", sourceTool: "restart" },
     }),
@@ -342,18 +355,41 @@ const harness = createTurnHistoryHarness<
         idempotencyKey: `agentsapi:${id}`,
       },
     ]);
+  const saveAnswer = async (id: string) =>
+    await createSessionTurnHistory(target).append([
+      {
+        ...createAgentHarnessToolCallMessage(
+          { api: "openai-agents", provider: "openai", modelId: params.model.id },
+          { id, name: "bash" },
+          1,
+        ),
+        content: [{ type: "text", text: "LATE ANSWER" }],
+        stopReason: "stop",
+        idempotencyKey: `agentsapi:${id}:answer`,
+      },
+    ]);
   if (options?.afterRestart) {
     await run.steerRecorder("EARLIER").persistApproved();
     await saveEarlier("tool:turn-1:gateway:call");
   }
   if (options?.unsent) {
-    await saveEarlier("session-fixture:turn-1:before");
+    await saveAnswer(
+      options.unsent === "after a late answer"
+        ? "session-fixture:turn-0:late"
+        : "session-fixture:turn-1:before",
+    );
     await run.steerRecorder("NEXT").persistApproved();
     if (options.unsent === "answer saved later") {
-      await saveEarlier("session-fixture:turn-1:after");
+      await saveAnswer("session-fixture:turn-1:after");
     }
   }
-  let binding: AgentsApiBinding | undefined;
+  if (options?.afterRestart) {
+    await promptRecorder.persistApproved();
+  }
+  let binding: AgentsApiBinding | undefined = options?.missed && {
+    sessionId: "session-fixture",
+    configFingerprint: "",
+  };
   const histories = new WeakMap();
   const attempt = async () =>
     await runInHarnessToolAuthorityForTest(params, "agentsapi", (admitted) =>
@@ -376,6 +412,9 @@ const harness = createTurnHistoryHarness<
     result = await attempt();
   }
   await service.finished();
+  expect(vi.spyOn(AgentsApiClient.prototype, "create").mock.calls).toHaveLength(
+    options?.missed ? 0 : 1,
+  );
   return result;
 });
 
@@ -740,6 +779,18 @@ it.each([
     [asked, answered],
   ],
   [
+    "a message that was never sent when an older answer was saved before it",
+    { afterRestart: true, unsent: "after a late answer" },
+    [asked, answered],
+    { endedEarlier: true },
+  ],
+  [
+    "a message that was never sent when the first lookup after the restart failed",
+    { afterRestart: true, unsent: "after a late answer", retried: true },
+    [asked, answered],
+    { endedEarlier: true, firstLookupFails: true },
+  ],
+  [
     "a message that was never sent but repeats words of an earlier one",
     { afterRestart: true, unsent: "last" },
     [input("EARLIER, NEXT"), answered],
@@ -755,12 +806,16 @@ it.each([
     { afterRestart: true },
     [asked, { ...answered, status: "incomplete" }],
   ],
-] as const)("asks the model for %s", async (_name, options, items) => {
+] as const)("asks the model for %s", async (_name, options, items, remote?: Partial<Missed>) => {
   const result = await harness.run(
     async ({ finish }) => await finish("NEW ANSWER"),
-    { ...options, missed: { turn: "completed", items: [...items] } },
+    { ...options, missed: { turn: "completed", items: [...items], ...remote } },
     "afterRestart" in options ? restart : undefined,
   );
   expect(sentMessages()).toBe(1);
+  if ("unsent" in options) {
+    const [sent] = vi.spyOn(AgentsApiClient.prototype, "message").mock.calls;
+    expect(JSON.stringify(sent?.[1])).toContain("NEXT");
+  }
   expect(result.assistantTexts).toEqual(["NEW ANSWER"]);
 });
