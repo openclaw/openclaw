@@ -3,7 +3,11 @@ import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { getGatewayResourceProfile } from "../../infra/gateway-resource-profile.js";
-import { readHostFreeMemoryBytes, readProcessMemory } from "../../infra/host-memory.js";
+import {
+  readHostFreeMemoryBytes,
+  readLinuxFreeSwapBytes,
+  readProcessMemory,
+} from "../../infra/host-memory.js";
 import type {
   CliBackendLiveSessionCapability,
   CliBackendLiveSessionCloseReason,
@@ -156,9 +160,15 @@ function tryReserveSlot(
   if (floor > 0) {
     const extra = occupied >= BASE_LIVE_SESSIONS;
     const hostFree = readHostFreeMemoryBytes();
-    const free = extra ? Math.min(hostFree, readProcessMemory().availableBytes ?? 0) : hostFree;
     const required = floor + (extra ? BYTES_PER_LIVE_SESSION : 0);
     const reserved = extra ? launching.size * BYTES_PER_LIVE_SESSION : 0;
+    const swapWeight = context.params.config?.agents?.defaults?.cliLiveSessionSwapWeight ?? 0;
+    const swap =
+      swapWeight > 0 && hostFree - reserved < required
+        ? Math.min(floor, readLinuxFreeSwapBytes() * swapWeight)
+        : 0;
+    const available = hostFree + swap;
+    const free = extra ? Math.min(available, readProcessMemory().availableBytes ?? 0) : available;
     if (free - reserved < required) {
       if (canWait) {
         if (!activeRetirementCount() && evictOneIdleSession()) {
