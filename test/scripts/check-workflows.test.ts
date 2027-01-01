@@ -358,7 +358,10 @@ describe("check-workflows", () => {
       const { temp, config, configPath } = workflowFixture();
       writeFileSync(
         configPath,
-        ('ci: {!!str <<: "literal", &digits "0123": &label "no", *label : "0123"}\n' + config)
+        (
+          'ci: {!!str <<: "literal", 0123: plain, &digits "0123": &label "no", *label : "0123"}\n' +
+          config
+        )
           .replace("- id: actionlint", "- id: actionlint\n        files: &selector 0129")
           .replace(
             "- id: zizmor",
@@ -383,7 +386,7 @@ describe("check-workflows", () => {
       expect(selected).toContain('"description": "<<"');
       expect(selected).toContain('"<<": "literal"');
       expect(parse(selected, { schema: "yaml-1.1" })).toMatchObject({
-        ci: { "<<": "literal", "0123": "no", no: "0123" },
+        ci: { "<<": "literal", "83": "plain", "0123": "no", no: "0123" },
         repos: [
           {
             hooks: [
@@ -1252,7 +1255,7 @@ describe("check-workflows", () => {
         const warmed = "warmed " + realpathSync(home);
         expect(repeat(inactive)).toBe(warmed);
         expect(repeat({ ...inactive, alias: "other", stages: ["manual"] })).toBe(warmed);
-        for (const language of [
+        for (const hookLanguage of [
           "system",
           "unsupported",
           "script",
@@ -1261,14 +1264,14 @@ describe("check-workflows", () => {
           "fail",
           "docker_image",
         ]) {
-          expect(repeat({ language }), language).toBe(warmed);
+          expect(repeat({ language: hookLanguage }), hookLanguage).toBe(warmed);
         }
         const scripts = path.join(base, "hook scripts");
         mkdirSync(scripts, { mode: 0o700 });
         const script = path.join(scripts, "scanner");
         writeFileSync(script, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
-        for (const language of ["script", "unsupported_script"]) {
-          const command = { language, entry: '"hook scripts/scanner" --offline' };
+        for (const hookLanguage of ["script", "unsupported_script"]) {
+          const command = { language: hookLanguage, entry: '"hook scripts/scanner" --offline' };
           expect(repeat(command)).toBe(warmed);
           for (const target of [script, scripts]) {
             chmodSync(target, 0o770);

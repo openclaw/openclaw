@@ -3,7 +3,15 @@ import { spawnSync } from "node:child_process";
 import { hash } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
-import { isScalar, parseDocument, Scalar, type SchemaOptions, stringify, visit } from "yaml";
+import {
+  isScalar,
+  parseDocument,
+  Scalar,
+  Schema,
+  type SchemaOptions,
+  stringify,
+  visit,
+} from "yaml";
 import { z } from "zod";
 import { chunkFormatFilesForCommand } from "./lib/format-command-batches.mts";
 import { parseStrictIntegerOption } from "./lib/strict-integer-option.ts";
@@ -132,14 +140,38 @@ const workflowConfig = z.looseObject({
 
 const hookSchema: SchemaOptions = { schema: "failsafe", customTags: ["bool", "null"] };
 
+const runnerTags = new Schema({ schema: "yaml-1.1" }).tags;
+const stringTag = "tag:yaml.org,2002:str";
+
+function scalarTag(node: Scalar) {
+  if (node.tag) {
+    return node.tag;
+  }
+  if (node.type === Scalar.PLAIN) {
+    const text = node.source ?? String(node.value);
+    return runnerTags.find((tag) => tag.test?.test(text))?.tag ?? stringTag;
+  }
+  return stringTag;
+}
+
 function readWorkflowConfig() {
-  const document = parseDocument(readFileSync(configPath, "utf8"), { ...hookSchema, merge: true });
-  if (document.errors.length) {
-    throw document.errors[0];
+  const document = parseDocument(readFileSync(configPath, "utf8"), {
+    ...hookSchema,
+    merge: true,
+    uniqueKeys(left, right) {
+      if (!isScalar(left) || !isScalar(right)) {
+        return left === right;
+      }
+      return left.value === right.value && scalarTag(left) === scalarTag(right);
+    },
+  });
+  const [error] = document.errors;
+  if (error) {
+    throw error;
   }
   visit(document, {
     Scalar(_key, node) {
-      if (node.tag === "tag:yaml.org,2002:str") {
+      if (node.tag === stringTag) {
         node.type = Scalar.QUOTE_DOUBLE;
       }
     },
@@ -147,33 +179,26 @@ function readWorkflowConfig() {
   const config = workflowConfig.parse(document.toJS());
 
   visit(document, {
-    Alias(_key, alias) {
-      const target = alias.resolve(document);
-      if (isScalar(target)) {
-        const scalar = target.clone();
-        delete scalar.anchor;
-        return scalar;
+    Scalar(_key, node) {
+      if (typeof node.value === "symbol" || scalarTag(node) === stringTag) {
+        return;
       }
-      return undefined;
+      const value = new Scalar(node.source || String(node.value));
+      value.type = node.type === Scalar.PLAIN ? Scalar.PLAIN : Scalar.QUOTE_DOUBLE;
+      value.tag = node.tag;
+      node.value = value;
     },
   });
-  visit(document, {
-    Scalar(key, node) {
-      if (key !== "key") {
-        const value = new Scalar(node.source || String(node.value));
-        value.type = node.type === Scalar.PLAIN ? Scalar.PLAIN : Scalar.QUOTE_DOUBLE;
-        value.tag = node.tag;
-        node.value = value;
-      }
-    },
-  });
-  const source: { repos: { hooks: unknown[] }[] } = document.toJS();
+  const source: Map<unknown, unknown> = document.toJS({ mapAsMap: true });
   return { config, source };
 }
 
 const checkoutLanguages = new Set(["system", "unsupported", "docker_image", "fail", "pygrep"]);
 
-function hookCacheRequirement(language: string, active: boolean) {
+function hookCacheRequirement(
+  language: string,
+  active: boolean,
+): "checkout" | "script" | "environment" {
   if (!active || checkoutLanguages.has(language)) {
     return "checkout";
   }
@@ -203,16 +228,23 @@ function workflowPlan(
 ) {
   const { repos, ...settings } = config;
   const matches: typeof repos = [];
+  const sources = source.get("repos") as Map<unknown, unknown>[];
   const projected = [];
   for (const [index, entry] of repos.entries()) {
     if (entry.repo !== repo) {
       continue;
     }
-    const original = source.repos[index]!;
     const hooks = entry.hooks.flatMap((hook, i) => (hook.id === tool ? [i] : []));
     if (hooks.length) {
       matches.push({ ...entry, hooks: hooks.map((i) => entry.hooks[i]!) });
-      projected.push({ ...original, hooks: hooks.map((i) => original.hooks[i]) });
+      const original = sources[index]!;
+      const definitions = original.get("hooks") as unknown[];
+      projected.push(
+        new Map(original).set(
+          "hooks",
+          hooks.map((i) => definitions[i]),
+        ),
+      );
     }
   }
   if (!matches.length) {
@@ -237,10 +269,11 @@ function workflowPlan(
   return {
     kind: "configured" as const,
     tool,
-    configText: stringify(
-      { ...source, repos: projected },
-      { schema: "failsafe", defaultKeyType: Scalar.QUOTE_DOUBLE, lineWidth: 0 },
-    ),
+    configText: stringify(new Map(source).set("repos", projected), {
+      schema: "failsafe",
+      defaultStringType: Scalar.QUOTE_DOUBLE,
+      lineWidth: 0,
+    }),
     caches: hooks.map((hook) => {
       const stages = hook.stages?.length ? hook.stages : settings.default_stages;
       const selected = !stages || stages.includes("pre-commit") || stages.includes("commit");
