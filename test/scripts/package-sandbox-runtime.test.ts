@@ -213,6 +213,7 @@ it.each(["absent", "undeclared"])(
 
 it("verifies declared cached assets and records a whole-tree revision offline", async () => {
   const directory = await packageFixture(true);
+  await fs.mkdir(path.join(directory, "skills/old-helper/scripts"), { recursive: true });
   const destination = await preparedArchive(directory);
   const original = await fs.readFile(destination);
   const fetchSource = vi.fn();
@@ -317,6 +318,15 @@ it("cancels source postbuild and settles a real streaming download without publi
     });
     await attempt;
   }
+});
+
+it("keeps cached runtime bytes if it cannot publish the empty declaration", async () => {
+  const directory = await packageFixture(false);
+  const destination = await preparedArchive(directory);
+  const bytes = await fs.readFile(destination);
+  await fs.mkdir(path.join(directory, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST));
+  await expect(preparePackagedSandboxRuntime(directory)).rejects.toThrow();
+  expect(await fs.readFile(destination)).toEqual(bytes);
 });
 
 it("withdraws a previous declaration and its unused generated archive", async () => {
