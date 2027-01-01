@@ -105,6 +105,7 @@ export interface ProcessSession {
   notifyDeliveryContext?: DeliveryContext;
   notifySessionTarget?: SessionEventTarget;
   diagnosticTrace?: DiagnosticTraceContext;
+  restartTraceparent?: string;
   execDelivery?: ExecExitDelivery;
   // Null means this command already used its one stall notice.
   stallNotice?: SessionEventReceipt | null;
@@ -341,6 +342,15 @@ export function listAwaitedExitsInDelivery(): ProcessSession[] {
   const finalizing = listFinishedSessions().filter((session) => session.finalizing === true);
   return [...new Set([...finalizing, ...exitsInDelivery.keys()])].filter((session) =>
     isExitResultAwaited(session),
+  );
+}
+
+export function hasAwaitedExecResultFromRun(runId: string): boolean {
+  return [...listRunningSessions(), ...listAwaitedExitsInDelivery()].some(
+    (session) =>
+      matchesExecRequestTurn({ runId: session.startedByRunId }, { runId }) &&
+      (exitsInDelivery.has(session) || (hasExitWake(session) && !session.exitWakeAfterYield)) &&
+      isExitResultAwaited(session),
   );
 }
 

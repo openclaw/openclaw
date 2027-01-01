@@ -3404,10 +3404,10 @@ class ChatController internal constructor(
     }
   }
 
-  internal fun homeSessionKey(): String? {
+  internal fun homeSessionKey(selectedAgentId: String? = null): String? {
     val routing = sessionRouting()
     if (routing?.mainSessionKey == "global") return "global"
-    val agentId = resolveAgentIdForSessionKey(_sessionKey.value) ?: return routing?.mainSessionKey
+    val agentId = selectedAgentId ?: resolveAgentIdForSessionKey(_sessionKey.value) ?: return routing?.mainSessionKey
     if (routing == null) {
       val home =
         _sessions.value.firstOrNull {
@@ -8227,6 +8227,7 @@ class ChatController internal constructor(
     }
   }
 
+  /** Each person has one reaction. The others are taken back only after the new one is saved. */
   fun setMessageReaction(
     messageId: String,
     emoji: String,
@@ -8247,7 +8248,10 @@ class ChatController internal constructor(
 
         fun isCurrent(): Boolean = isCurrentReactionTarget(target) && reactionState.isCurrent(write)
 
-        runCatchingCancellable {
+        suspend fun save(
+          emoji: String,
+          remove: Boolean,
+        ): List<ChatReactionSummary> {
           val params =
             SessionReactionsSetParams(
               sessionKey = target.selection.sessionKey,
@@ -8268,6 +8272,15 @@ class ChatController internal constructor(
           check(result.messageId == messageId) { "Reaction response belongs to another message" }
           val reactions = result.reactions.map { it.toChatReactionSummary() }
           publishGatewayState(lease, ::isCurrent) { reactionState.applyWrite(write, reactions) }
+          return reactions
+        }
+
+        runCatchingCancellable {
+          val saved = save(emoji, remove)
+          val viewerId = _reactionViewerId.value
+          if (!remove && viewerId != null) {
+            saved.filter { it.emoji != emoji && it.identities.any { person -> person.id == viewerId } }.forEach { save(it.emoji, remove = true) }
+          }
         }.onFailure { err ->
           publishGatewayState(lease, ::isCurrent) { updateErrorText(err.message) }
         }
@@ -9159,7 +9172,6 @@ class ChatController internal constructor(
       deliveryMirror = parseChatDeliveryMirror(obj["openclawDeliveryMirror"]),
       usage = parseChatMessageUsage(obj),
       cost = parseChatMessageCost(obj),
-      sourceTools = parseChatSourceTools(obj, role),
     )
   }
 
@@ -9295,6 +9307,7 @@ class ChatController internal constructor(
       hasSharingRoleMetadata = "sharingRole" in obj,
       hasVisibilityMetadata = "visibility" in obj,
       unread = obj["unread"].asBooleanOrNull(),
+      createdAt = obj["createdAt"].asLongOrNull(),
       lastReadAt = obj["lastReadAt"].asLongOrNull(),
       markedUnreadAt = obj["markedUnreadAt"].asLongOrNull(),
       hasMarkedUnreadMetadata = "markedUnreadAt" in obj,
@@ -9673,7 +9686,10 @@ class ChatController internal constructor(
       unreadActivationObserved = true
       unreadActivationMarkedUnreadAt = entry.markedUnreadAt
     }
-    if (entry.unread == false) {
+    val neverRead =
+      entry.lastActivityAt != null && entry.createdAt == null && entry.lastReadAt == null &&
+        reactionAccess.canWrite && entry.sharingRole != "viewer"
+    if (entry.unread == false && !neverRead) {
       unreadActivationMarkedUnreadAt = null
       unreadPatchRequested = false
       return
@@ -9682,7 +9698,7 @@ class ChatController internal constructor(
     if (markedUnreadAt != null && markedUnreadAt != unreadActivationMarkedUnreadAt) {
       return
     }
-    if (entry.unread != true || unreadPatchRequested) return
+    if ((entry.unread != true && !neverRead) || unreadPatchRequested) return
     // switchSession acknowledges before _sessionKey updates; background upserts only
     // re-acknowledge the session that is currently open.
     if (requireActive && key != _sessionKey.value) return
@@ -9974,7 +9990,7 @@ internal fun parseChatMessageContent(el: JsonElement): ChatMessageContent? {
         return null
       }
       val path = preview.nonBlankString("url") ?: return null
-      if (!ChatWidgetUrlResolver.supportsTarget(path)) return null
+      if (!ChatWidgetUrlResolver.supportsTarget(path) && parseYouTubeVideo(path) == null) return null
       ChatMessageContent(
         type = "canvas",
         widget =
@@ -10771,6 +10787,7 @@ internal fun mergeChatSessionEntry(
     hasSharingRoleMetadata = existing.hasSharingRoleMetadata || next.hasSharingRoleMetadata,
     hasVisibilityMetadata = existing.hasVisibilityMetadata || next.hasVisibilityMetadata,
     unread = next.unread ?: existing.unread,
+    createdAt = next.createdAt ?: existing.createdAt,
     lastReadAt = next.lastReadAt ?: existing.lastReadAt,
     markedUnreadAt =
       if (next.hasMarkedUnreadMetadata) next.markedUnreadAt else existing.markedUnreadAt,

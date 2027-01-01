@@ -1,52 +1,36 @@
 package ai.openclaw.app.ui.chat
 
-import ai.openclaw.app.GatewayModelSummary
-import ai.openclaw.app.GatewayModelUnavailableReason
 import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatCommandEntry
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatMentionCandidate
-import ai.openclaw.app.chat.ChatPermissionMode
 import ai.openclaw.app.chat.ChatProgressCard
 import ai.openclaw.app.chat.ChatThinkingLevelOption
 import ai.openclaw.app.chat.ChatThinkingLevelSelection
 import ai.openclaw.app.chat.VoiceNoteRecorderState
-import ai.openclaw.app.currentAppLanguage
 import ai.openclaw.app.i18n.NativeText
 import ai.openclaw.app.i18n.joinedNativeText
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.nativeText
 import ai.openclaw.app.i18n.resolveNativeTextResource
-import ai.openclaw.app.providerDisplayName
-import ai.openclaw.app.providerQualifiedRef
 import ai.openclaw.app.ui.design.ClawActionButton
 import ai.openclaw.app.ui.design.ClawPanel
 import ai.openclaw.app.ui.design.ClawPlainIconButton
-import ai.openclaw.app.ui.design.ClawPrimaryButton
-import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawTheme
-import ai.openclaw.app.ui.design.ProviderBrandIcon
 import ai.openclaw.app.ui.localizedUppercase
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.DragInteraction
-import androidx.compose.foundation.interaction.Interaction
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -65,8 +49,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -75,37 +57,17 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AdminPanelSettings
-import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Cloud
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.GppMaybe
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Policy
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -119,9 +81,7 @@ import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -142,9 +102,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -154,7 +112,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -162,7 +119,6 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
-import kotlin.math.roundToInt
 import kotlin.math.sin
 
 internal enum class ChatComposerPrimaryAction {
@@ -239,6 +195,7 @@ internal fun ChatComposer(
   permissionLabel: String,
   permissionsEnabled: Boolean,
   offlineNotice: ChatOfflineNoticeKind,
+  gatewayName: String,
   offlineStatus: String,
   activeRunCount: Int,
   shareStaging: Boolean,
@@ -276,7 +233,6 @@ internal fun ChatComposer(
   onFixConnection: () -> Unit,
   onRetryConnection: () -> Unit,
   onOpenProvidersModels: () -> Unit,
-  onCopyDiagnostics: () -> Unit,
   onAbort: () -> Unit,
   onSend: () -> Unit,
 ) {
@@ -340,20 +296,13 @@ internal fun ChatComposer(
     if (recordVoiceNoteEnabled && (dictationState as? ChatDictationState.Failure)?.reason == ChatDictationFailure.Unavailable) {
       TextButton(onClick = onStartVoiceNote) { Text(voiceNoteRecordLabel()) }
     }
-    if (offlineNotice == ChatOfflineNoticeKind.Panel || (detailsExpanded && offlineNotice == ChatOfflineNoticeKind.Reconnecting)) {
-      ChatOfflineNotice(
-        status = offlineStatus,
-        onFixConnection = onFixConnection,
-        onCopyDiagnostics = onCopyDiagnostics,
-      )
-    } else {
-      val retrying = offlineNotice == ChatOfflineNoticeKind.Reconnecting
-      AnimatedVisibility(visible = retrying, enter = fadeIn(tween(240)), exit = fadeOut(tween(260))) {
-        Box(Modifier.fillMaxWidth().padding(bottom = 4.dp), contentAlignment = Alignment.Center) {
-          ChatReconnectPill(retrying, onRetryConnection) { onDetailsExpandedChange(true) }
-        }
-      }
-    }
+    ChatConnectionNotice(
+      notice = offlineNotice,
+      gatewayName = gatewayName,
+      reason = offlineStatus,
+      onRetry = onRetryConnection,
+      onOpenSettings = onFixConnection,
+    )
     progressCard?.let { card ->
       ProgressCardPill(card, activeRunCount > 0, progressCardPaused, Modifier.fillMaxWidth().heightIn(max = availableHeight), attachedProgress && !detailsExpanded)
     }
@@ -572,18 +521,15 @@ internal fun ChatComposer(
           }
         },
         middle = {
-          if (onOpenDetails != null && !detailsExpanded && offlineNotice == ChatOfflineNoticeKind.Panel) {
-            TextButton(onClick = onOpenDetails, contentPadding = PaddingValues(horizontal = 4.dp)) {
-              Text(
-                text = nativeString("Gateway offline"),
-                style = ClawTheme.type.caption,
-                color = ClawTheme.colors.warning,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-          } else if (onOpenDetails != null && !detailsExpanded && offlineNotice == ChatOfflineNoticeKind.Reconnecting) {
-            ChatReconnectPill(true, onRetryConnection, onOpenDetails)
+          if (onOpenDetails != null && !detailsExpanded && offlineNotice != ChatOfflineNoticeKind.None) {
+            ChatConnectionNotice(
+              notice = offlineNotice,
+              gatewayName = gatewayName,
+              reason = offlineStatus,
+              onRetry = onRetryConnection,
+              onOpenSettings = onFixConnection,
+              compact = true,
+            )
           } else if (model != null) {
             ChatComposerModelLabel(
               model = model,
@@ -860,75 +806,6 @@ internal fun ComposerWarning(
       modifier = Modifier.weight(1f),
     )
     action()
-  }
-}
-
-@Composable
-private fun ChatReconnectPill(
-  enabled: Boolean,
-  onRetry: () -> Unit,
-  onDetails: () -> Unit,
-) {
-  Surface(
-    shape = CircleShape,
-    color = ClawTheme.colors.surfaceRaised,
-    border = BorderStroke(1.dp, ClawTheme.colors.border),
-    shadowElevation = 2.dp,
-  ) {
-    Row(
-      modifier =
-        Modifier
-          .combinedClickable(
-            enabled = enabled,
-            role = Role.Button,
-            onClickLabel = nativeString("Retry connection"),
-            onClick = onRetry,
-            onLongClickLabel = nativeString("Details"),
-            onLongClick = onDetails,
-          ).heightIn(min = 44.dp)
-          .padding(horizontal = 16.dp),
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Box(Modifier.width(20.dp), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = ClawTheme.colors.textMuted)
-      }
-      Text(
-        text = nativeString("Reconnecting…"),
-        style = ClawTheme.type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
-        color = ClawTheme.colors.text,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
-    }
-  }
-}
-
-@Composable
-private fun ChatOfflineNotice(
-  status: String,
-  onFixConnection: () -> Unit,
-  onCopyDiagnostics: () -> Unit,
-) {
-  ClawPanel(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp)) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      Text(
-        text = nativeString("Gateway offline"),
-        style = ClawTheme.type.caption,
-        color = ClawTheme.colors.warning,
-      )
-      Text(
-        text = status,
-        style = ClawTheme.type.caption,
-        color = ClawTheme.colors.textMuted,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
-      )
-      Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        ClawPrimaryButton(text = nativeString("Fix connection"), icon = Icons.Default.Cloud, onClick = onFixConnection, modifier = Modifier.fillMaxWidth())
-        ClawSecondaryButton(text = nativeString("Copy diagnostics"), icon = Icons.Default.ContentCopy, onClick = onCopyDiagnostics, modifier = Modifier.fillMaxWidth())
-      }
-    }
   }
 }
 

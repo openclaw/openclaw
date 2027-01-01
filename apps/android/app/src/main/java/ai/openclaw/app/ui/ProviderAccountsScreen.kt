@@ -14,6 +14,7 @@ import ai.openclaw.app.providerDisplayName
 import ai.openclaw.app.ui.design.ClawPrimaryButton
 import ai.openclaw.app.ui.design.ClawRow
 import ai.openclaw.app.ui.design.ClawSecondaryButton
+import ai.openclaw.app.ui.design.ClawSectionLabel
 import ai.openclaw.app.ui.design.ClawStatus
 import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTextButton
@@ -355,7 +356,7 @@ internal fun ColumnScope.AccountLimitsContent(
   } else {
     CatalogPanel { AccountMeters(usage.windows) }
   }
-  CatalogSectionLabel(nativeString("Account"))
+  ClawSectionLabel(nativeString("Account"), Modifier.padding(start = 12.dp, top = 20.dp, end = 12.dp, bottom = 6.dp))
   CatalogFacts(
     listOf(
       nativeString("Access") to providerAccessLabel(account.access),
@@ -374,9 +375,9 @@ internal fun ColumnScope.AccountLimitsContent(
 private fun AccountMeters(windows: List<GatewayProviderUsageWindow>) {
   BoxWithConstraints(Modifier.fillMaxWidth()) {
     if (maxWidth < 512.dp) {
-      Column(Modifier.padding(vertical = 4.dp), Arrangement.spacedBy(4.dp)) { windows.forEach { AccountMeter(it, Modifier.fillMaxWidth()) } }
+      Column { windows.forEach { AccountMeter(it, Modifier.fillMaxWidth()) } }
     } else {
-      Column(Modifier.padding(vertical = 4.dp), Arrangement.spacedBy(4.dp)) {
+      Column {
         windows.chunked(2).forEach { pair ->
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { pair.forEach { AccountMeter(it, Modifier.weight(1f)) } }
         }
@@ -391,16 +392,15 @@ private fun AccountMeter(
   modifier: Modifier,
 ) {
   val bar = RoundedCornerShape(8.dp)
-  Column(modifier.semantics(mergeDescendants = true) {}.padding(12.dp)) {
+  Column(modifier.semantics(mergeDescendants = true) {}.padding(horizontal = 12.dp, vertical = 16.dp)) {
     FlowRow(
       modifier = Modifier.fillMaxWidth(),
       horizontalArrangement = Arrangement.SpaceBetween,
       verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-      Text(usageWindowTitle(window), Modifier.alignByBaseline(), style = ClawTheme.type.body.copy(fontWeight = FontWeight.SemiBold), color = ClawTheme.colors.text)
+      Text(usageWindowTitle(window), style = ClawTheme.type.body.copy(fontWeight = FontWeight.SemiBold), color = ClawTheme.colors.text)
       Text(
         nativeString("\$percent% used", window.usedPercent.toInt()),
-        Modifier.alignByBaseline(),
         style = ClawTheme.type.label.copy(fontWeight = FontWeight.Bold, lineHeight = 21.sp, fontFeatureSettings = "tnum"),
         color = ClawTheme.colors.text,
       )

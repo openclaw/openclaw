@@ -57,9 +57,9 @@ function managedFixture(options: Parameters<typeof createManagedNpmPlugin>[0]) {
   const { stateDir, id: pluginId, packageName, version } = options;
   return {
     ...managed,
-    persistIndex: async () => {
+    persistIndex: async (recordId = pluginId) => {
       const index = createCurrentIndexWithNpmRecord({
-        pluginId,
+        pluginId: recordId,
         packageName,
         packageDir: managed.packageDir,
         version,
@@ -79,7 +79,9 @@ function bundledParams(stateDir: string, rootDir: string, id: string, version: s
   };
 }
 
-function createBundledNpmFixture(options: { version?: string; packageLock?: boolean } = {}) {
+function createBundledNpmFixture(
+  options: { version?: string; packageLock?: boolean; json5Manifest?: boolean } = {},
+) {
   const stateDir = makeTempDir();
   const bundledDir = path.join(stateDir, "bundled", "bundled-demo");
   fs.mkdirSync(bundledDir, { recursive: true });
@@ -90,6 +92,12 @@ function createBundledNpmFixture(options: { version?: string; packageLock?: bool
     version: options.version ?? "2026.5.2",
     packageLock: options.packageLock,
   });
+  if (options.json5Manifest) {
+    fs.writeFileSync(
+      path.join(managed.packageDir, "openclaw.plugin.json"),
+      "// JSON5\n{ id: 'bundled-demo', configSchema: { type: 'object' }, }\n",
+    );
+  }
   return {
     stateDir,
     bundledDir,
@@ -233,8 +241,8 @@ describe("maybeRepairPluginRegistryState", () => {
     ).resolves.toEqual([]);
   });
 
-  it("maps stale managed npm bundled plugin shadows to structured findings", async () => {
-    const { stateDir, managed, params } = createBundledNpmFixture();
+  it("maps stale managed npm bundled plugin shadows with JSON5 manifests to structured findings", async () => {
+    const { stateDir, managed, params } = createBundledNpmFixture({ json5Manifest: true });
     await writePersistedInstalledPluginIndex(createCurrentIndex(), { stateDir });
 
     const issues = await detectPluginRegistryHealthIssues({
@@ -594,8 +602,20 @@ describe("maybeRepairPluginRegistryState", () => {
   it("keeps a managed plugin available for rollback until post-core repair", async () => {
     const { stateDir, bundledDir, managed, params } = createBundledNpmFixture({
       packageLock: true,
+      json5Manifest: true,
     });
-    const { installRecords } = await managed.persistIndex();
+    const npmRecord = (pluginId: string) =>
+      createCurrentIndexWithNpmRecord({
+        pluginId,
+        packageName: "@openclaw/bundled-demo",
+        packageDir: managed.packageDir,
+        version: "2026.5.2",
+      }).installRecords;
+    const installRecords = {
+      ...npmRecord("bundled-demo"),
+      ...npmRecord("@openclaw/bundled-demo"),
+    };
+    await writePersistedInstalledPluginIndex(createCurrentIndex(installRecords), { stateDir });
     const env = hermeticEnv({
       OPENCLAW_STATE_DIR: stateDir,
       OPENCLAW_BUNDLED_PLUGINS_DIR: path.dirname(bundledDir),
@@ -690,6 +710,80 @@ describe("maybeRepairPluginRegistryState", () => {
         packageVersion: "2026.5.3",
       }),
     ]);
+  });
+
+  it("removes a JSON5 shadow together with the record stored under its npm name", async () => {
+    const { stateDir, managed, params } = createBundledNpmFixture({ json5Manifest: true });
+    await managed.persistIndex("@openclaw/bundled-demo");
+
+    await maybeRepairPluginRegistryState({ ...params, prompter: { shouldRepair: true } });
+
+    expect(fs.existsSync(managed.packageDir)).toBe(false);
+    expect((await readRequiredPersistedInstalledPluginIndex(stateDir)).installRecords).toEqual({});
+  });
+
+  it.each<{
+    name: string;
+    kept: boolean;
+    installPath: (fixture: ReturnType<typeof createBundledNpmFixture>) => string | undefined;
+  }>([
+    {
+      name: "keeps a same-id record at a separate install",
+      kept: true,
+      installPath: ({ stateDir }) => {
+        const installDir = path.join(stateDir, "separate");
+        fs.mkdirSync(installDir);
+        return installDir;
+      },
+    },
+    {
+      name: "keeps a same-id record whose path cannot be inspected",
+      kept: true,
+      installPath: ({ stateDir }) => {
+        const loop = path.join(stateDir, "loop");
+        fs.symlinkSync(loop, loop, "junction");
+        return loop;
+      },
+    },
+    {
+      name: "removes a same-id record that links to the shadow",
+      kept: false,
+      installPath: ({ stateDir, managed }) => {
+        const alias = path.join(stateDir, "alias");
+        fs.symlinkSync(managed.packageDir, alias, "junction");
+        return alias;
+      },
+    },
+    {
+      name: "removes a same-id record whose path was already missing",
+      kept: false,
+      installPath: ({ stateDir }) => path.join(stateDir, "gone"),
+    },
+    {
+      name: "removes a same-id record without a path",
+      kept: false,
+      installPath: () => undefined,
+    },
+  ])("$name during stale bundled repair", async ({ kept, installPath }) => {
+    const fixture = createBundledNpmFixture();
+    const { stateDir, managed, params } = fixture;
+    const record: PluginInstallRecord = { source: "path", installPath: installPath(fixture) };
+    const unrelatedRecord: PluginInstallRecord = {
+      source: "path",
+      installPath: path.join(stateDir, "other-gone"),
+    };
+    await writePersistedInstalledPluginIndex(
+      createCurrentIndex({ "bundled-demo": record, "other-demo": unrelatedRecord }),
+      { stateDir },
+    );
+
+    await maybeRepairPluginRegistryState({ ...params, prompter: { shouldRepair: true } });
+
+    expect(fs.existsSync(managed.packageDir)).toBe(false);
+    expect((await readRequiredPersistedInstalledPluginIndex(stateDir)).installRecords).toEqual({
+      ...(kept ? { "bundled-demo": record } : {}),
+      "other-demo": unrelatedRecord,
+    });
   });
 
   it.each([false, true])(

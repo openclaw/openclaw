@@ -91,6 +91,11 @@ const enChatSession = {
     },
     sessionHeader: {
       sideChat: "Side chat",
+      sideChats: "Side chats in this chat",
+      newSideChat: "New side chat",
+      newSideChatShort: "New",
+      sideChatBehind: "The main chat has moved on.",
+      sideChatStartNew: "Start new",
       people: "People",
       participants: "Participants",
       mentionRejected: "Couldn’t insert the mention. Return to the message box and try again.",

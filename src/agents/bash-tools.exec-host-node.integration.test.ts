@@ -23,9 +23,14 @@ import {
 import { sha256Hex } from "../infra/crypto-digest.js";
 import { applyAllowAlwaysDecision } from "../infra/exec-approvals-allow-always.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
-import { readExecApprovalsSnapshot } from "../infra/exec-approvals.js";
+import * as execApprovals from "../infra/exec-approvals.js";
+import {
+  createExecApprovalPolicySnapshot,
+  readExecApprovalsSnapshot,
+} from "../infra/exec-approvals.js";
 import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
+import * as commandResolution from "../infra/exec-command-resolution.js";
 import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
 import * as execHost from "../infra/exec-host.js";
 import * as jsonlSocket from "../infra/jsonl-socket.js";
@@ -46,8 +51,10 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { withMockedWindowsPlatform } from "../test-utils/vitest-spies.js";
 import { createOperationalRunInstanceRef } from "./admitted-run-context.js";
 import { projectAgentToolsExecPolicy } from "./agent-tools.execution-policy.js";
+import { analyzeNodeApprovalRequirement } from "./bash-tools.exec-host-node-phases.js";
 import { executeNodeHostCommand } from "./bash-tools.exec-host-node.js";
 import type { ExecuteNodeHostCommandParams } from "./bash-tools.exec-host-node.types.js";
 import { resolvePreparedExecEnvironment } from "./bash-tools.exec-request-preparation.js";
@@ -1104,6 +1111,47 @@ it.each([
   },
 );
 
+it.skipIf(process.platform === "win32").each([
+  { app: true, prefix: "/usr/bin/nice -n 1" },
+  { app: false, prefix: "/usr/bin/nice -n 1" },
+  { app: false, prefix: "/usr/bin/../bin/nice -n 1" },
+  { app: true, prefix: "/usr/bin/env" },
+  { app: false, prefix: "/usr/bin/env" },
+])(
+  "offers permanent approval only where the shell payload can be replayed ($prefix, companion=$app)",
+  async ({ app, prefix }) => {
+    nodeHost.app = app;
+    onTestCleanup(() => {
+      nodeHost.app = false;
+    });
+    saveRules([]);
+    using capability = vi.spyOn(jsonlSocket, "requestJsonlSocket").mockResolvedValue(true);
+    using companion = vi.spyOn(execHost, "requestExecHostViaSocket").mockResolvedValue({
+      ok: true,
+      payload: { exitCode: 0, success: true, timedOut: false, stdout: "ok", stderr: "" },
+    });
+    const command = prefix + " " + request.command;
+    const run = () => executeWithApproval({ command });
+    resolveDecision({ decision: app ? "allow-once" : "allow-always" });
+    expect((await run()).details.status).toBe("completed");
+    expect(capability).toHaveBeenCalledTimes(app ? 1 : 0);
+    const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
+    if (app) {
+      expect(companion.mock.calls[0]?.[0].request).toMatchObject({
+        command: ["/bin/sh", "-c", command],
+        approvalDecision: "allow-once",
+      });
+      expect(approval).toMatchObject({ unavailableDecisions: ["allow-always"] });
+    } else {
+      expect(companion).not.toHaveBeenCalled();
+      expect(approval?.unavailableDecisions).toBeUndefined();
+    }
+    rpc.mockClear();
+    expect((await run()).details.status).toBe("completed");
+    expect(calledRpc("exec.approval.request")).toBe(app);
+  },
+);
+
 it("lets a companion finish approval without extending the five-second command", async () => {
   nodeHost.app = true;
   onTestCleanup(() => {
@@ -1215,9 +1263,455 @@ it("keeps lookup changes inside the substitution while requiring approval", asyn
 });
 
 it("denies caller allowlist/off misses before dispatch to a permissive node", async () => {
-  await expect(execute({ security: "allowlist" })).rejects.toThrow("allowlist");
+  await expect(execute({ security: "allowlist" })).rejects.toThrow(
+    /^exec denied: host=node allowlist miss \(ask=off\)$/,
+  );
   expect(invokeCount).toBe(0);
 });
+
+it.skipIf(process.platform === "win32")(
+  "uses the prepared node lookup and local grants for bare launchers",
+  async () => {
+    const invoke = rpc.getMockImplementation();
+    if (!invoke) {
+      throw new Error("missing node transport fixture");
+    }
+    const run = (prefix: string) =>
+      execute({ security: "allowlist", ask: "off", command: prefix + " " + request.command });
+    const child = { pattern: printfRealPath };
+    const policy = { security: "full", ask: "off" } as const;
+    saveRules([child], policy);
+    await expect(run("nice -n 1")).rejects.toThrow("allowlist");
+    expect((await run("env")).details.status).toBe("completed");
+    const allowlistOnly = { security: "allowlist", ask: "off" } as const;
+    saveRules([child], allowlistOnly);
+    expect((await run("/usr/bin/./env")).details.status).toBe("completed");
+    await expect(run("/usr/bin/./nice -n 1")).rejects.toThrow("allowlist");
+    saveRules([child, { pattern: "/usr/bin/*" }], allowlistOnly);
+    expect((await run("/usr/bin/nice -n 1")).details.status).toBe("completed");
+    expect((await run("/usr/bin/./nice -n 1")).details.status).toBe("completed");
+    saveRules([child, { pattern: "nice" }], policy);
+    expect((await run("nice -n 1")).details.status).toBe("completed");
+    saveRules([child, { pattern: "/usr/bin/nice" }], policy);
+    expect((await run("nice -n 1")).details.status).toBe("completed");
+    let legacy = false;
+    let captured: unknown;
+    rpc.mockImplementation(async (method, options, params) => {
+      const response = await invoke(method, options, params);
+      if (method === "node.invoke" && params.command === "system.run.prepare") {
+        const coverage = response.payload.allowAlwaysCoverage;
+        if (legacy) {
+          delete coverage.dispatch;
+          for (const rule of coverage.patterns) {
+            rule.argPattern = rule.argPattern?.replace(":v2:", ":v1:");
+          }
+        } else if (captured) {
+          coverage.dispatch = captured;
+        } else {
+          captured = coverage.dispatch;
+        }
+      }
+      return response;
+    });
+    expect((await run("env nice -n 1")).details.status).toBe("completed");
+    await expect(run("nice -n 1 env")).rejects.toThrow("allowlist");
+    await expect(run("/usr/bin/nice -n 1")).rejects.toThrow("allowlist");
+    await expect(run("env nice -n 2")).rejects.toThrow("allowlist");
+    const other = path.join(request.workdir, "other");
+    await fs.mkdir(other);
+    await expect(
+      execute({
+        security: "allowlist",
+        ask: "off",
+        command: "env nice -n 1 " + request.command,
+        workdir: other,
+      }),
+    ).rejects.toThrow("allowlist");
+    legacy = true;
+    expect((await run("nice -n 1")).details.status).toBe("completed");
+    saveRules([child], policy);
+    await expect(run("nice -n 1")).rejects.toThrow("allowlist");
+    await expect(run("env")).rejects.toThrow("installed path for env");
+    expect((await run("/usr/bin/env")).details.status).toBe("completed");
+    expect(invokeCount).toBe(9);
+  },
+);
+
+it.each(["powershell.exe", "Program Files/PowerShell/7/pwsh.exe"])(
+  "saves and checks a wrapped PowerShell file through the stock cmd transport with %s",
+  checkWrappedPowerShellFile,
+);
+
+async function checkWrappedPowerShellFile(name: string) {
+  const cwd = request.workdir;
+  const launcher = path.join(cwd, "nice.exe");
+  const receiver = path.join(cwd, name);
+  await fs.mkdir(path.dirname(receiver), { recursive: true });
+  const script = path.join(cwd, "report.ps1");
+  for (const file of [launcher, receiver, script]) {
+    await fs.writeFile(file, "", { mode: 0o700 });
+  }
+  const argv = [launcher, "-n", "3", receiver, "-NoProfile", "-File", script, "ok"];
+  const command = formatExecCommand(argv);
+  const invoke = rpc.getMockImplementation();
+  if (!invoke) {
+    throw new Error("missing node transport fixture");
+  }
+  rpc.mockImplementation(async (method, options, params) => {
+    if (method === "node.invoke") {
+      return withMockedWindowsPlatform(() => invoke(method, options, params));
+    }
+    const result = await invoke(method, options, params);
+    if (method === "node.list") {
+      result.nodes[0].platform = "win32";
+    }
+    return result;
+  });
+  using installed = vi
+    .spyOn(commandResolution, "isInstalledPowerShell")
+    .mockImplementation(async (execution) => execution?.resolvedRealPath === receiver);
+  using launches = vi.spyOn(nodeCommand, "runCommand").mockResolvedValue({
+    exitCode: 0,
+    success: true,
+    timedOut: false,
+    stdout: "ok",
+    stderr: "",
+    truncated: false,
+  });
+  saveRules([]);
+  resolveDecision({ decision: "allow-always" });
+  expect((await executeWithApproval({ command })).details.status).toBe("completed");
+  expect(launches.mock.calls[0]?.[0]).toEqual(argv);
+  expect(
+    rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2].unavailableDecisions,
+  ).toBeUndefined();
+  const saved = readExecApprovalsSnapshot().file.agents?.main?.allowlist ?? [];
+  expect(saved.map((rule) => rule.pattern)).toEqual([
+    launcher,
+    script,
+    expect.stringMatching(/^=node-command:/),
+  ]);
+  const policy = { security: "allowlist", ask: "off" } as const;
+  const run = () => execute({ ...policy, command });
+  saveRules(saved, policy);
+  rpc.mockClear();
+  using commit = vi.spyOn(execApprovals, "commitExecAuthorizationLocked");
+  const replay = await run();
+  expect(calledRpc("exec.approval.request")).toBe(false);
+  expect(commit.mock.calls[0]?.[0]).toMatchObject({
+    authorization: { allowlistSatisfied: true, requireDurableAllowlistApproval: true },
+    matches: [{ pattern: launcher }, { pattern: script }],
+  });
+  if (process.platform === "win32") {
+    expect(replay.details.status).toBe("completed");
+    expect(launches.mock.calls[1]?.[0]).toEqual(argv);
+  } else {
+    await expect(commit.mock.results[0]?.value).rejects.toThrow(/changed before execution/);
+    expect(replay.details.status).toBe("failed");
+    expect(launches).toHaveBeenCalledTimes(1);
+  }
+  for (const missing of saved) {
+    saveRules(
+      saved.filter((entry) => entry !== missing),
+      policy,
+    );
+    await expect(run()).rejects.toThrow(/allowlist|approval/);
+  }
+  saveRules(saved, policy);
+  for (const changed of [
+    command + " extra",
+    command.replace("-n 3", "-n 4"),
+    command.replace("-NoProfile ", ""),
+  ]) {
+    await expect(execute({ ...policy, command: changed })).rejects.toThrow(/allowlist|approval/);
+  }
+  installed.mockResolvedValue(false);
+  await expect(run()).rejects.toThrow(/allowlist|approval/);
+  expect(invokeCount).toBe(2);
+}
+
+it.each([true, false])(
+  "reuses only complete Windows node wrapper approvals (bare=%s)",
+  async (bare) => {
+    const platform = "win32";
+    const agentId = "main";
+    const cwd = "C:\\work";
+    const policy = { security: "allowlist", ask: "off" } as const;
+    const launcher = "C:\\tools\\nice.exe";
+    const child = "C:\\tools\\report.exe";
+    const args = [bare ? "report.exe" : child, "ok"];
+    const wrapped = [bare ? "nice.exe" : launcher, "-n", "3", ...args];
+    const command = wrapped.join(" ");
+    const argv = buildNodeShellCommand(command, platform);
+    const commandText = formatExecCommand(argv);
+    const grant = (pattern: string, tokens: string[]) => ({
+      pattern,
+      argPattern: buildCwdBoundHashedArgPattern(tokens, cwd, platform),
+    });
+    const wrapperRule = grant(launcher, wrapped);
+    const childRule = grant(child, args);
+    const patterns = [wrapperRule, childRule];
+    const analyze = async (reported = patterns, saved = patterns, complete = true) => {
+      const file = applyAllowAlwaysDecision({
+        agentId,
+        file: { version: 1, defaults: policy },
+        decision: { kind: "patterns", patterns: saved, commandText },
+      });
+      if (!file) {
+        throw new Error("missing Windows approval");
+      }
+      return analyzeNodeApprovalRequirement({
+        request: { ...request, ...policy, command, workdir: cwd, agentId },
+        target: { nodeId: "windows", env: {}, argv, platform, supportsSystemRunPrepare: true },
+        prepared: {
+          argv,
+          rawCommand: commandText,
+          cwd,
+          agentId,
+          sessionKey: undefined,
+          execPolicy: policy,
+          plan: {
+            argv,
+            commandText,
+            commandPreview: command,
+            cwd,
+            agentId,
+            sessionKey: null,
+            policySnapshot: createExecApprovalPolicySnapshot({ file, agentId }),
+          },
+          allowAlwaysCoverage: { complete, patterns: reported },
+        },
+        hostSecurity: policy.security,
+        hostAsk: policy.ask,
+      });
+    };
+    for (const saved of [[childRule], [wrapperRule]]) {
+      expect((await analyze(patterns, saved)).durableApprovalSatisfied).toBe(false);
+    }
+    for (const reported of [
+      [childRule],
+      [wrapperRule],
+      [childRule, wrapperRule],
+      [grant(launcher, [...wrapped, "changed"]), childRule],
+      [wrapperRule, grant(child, [...args, "changed"])],
+      [grant("C:\\tools\\env.exe", wrapped), childRule],
+      [
+        grant(launcher, wrapped),
+        {
+          ...childRule,
+          argPattern: buildCwdBoundHashedArgPattern(args, "C:\\elsewhere", platform),
+        },
+      ],
+    ]) {
+      const result = await analyze(reported, reported);
+      expect(result.durableApprovalSatisfied).toBe(false);
+      expect(result.allowAlwaysPersistence.kind).toBe("one-shot");
+    }
+    expect(
+      (await analyze([grant("C:\\other\\nice.exe", wrapped), childRule])).durableApprovalSatisfied,
+    ).toBe(false);
+    expect((await analyze(patterns, patterns, false)).durableApprovalSatisfied).toBe(false);
+    if (!bare) {
+      const target = "C:\\tools\\real\\nice.exe";
+      const pair = [
+        {
+          pattern: target,
+          argPattern: buildCwdBoundHashedArgPattern(wrapped, cwd, platform, {
+            kind: "executable",
+            executableName: "nice",
+            rawExecutable: launcher,
+            resolvedPath: launcher,
+            resolvedRealPath: target,
+          }),
+        },
+        childRule,
+      ];
+      expect((await analyze(pair, pair)).durableApprovalSatisfied).toBe(true);
+      expect((await analyze(patterns, pair)).durableApprovalSatisfied).toBe(false);
+    }
+    const result = await analyze();
+    expect(result.durableApprovalSatisfied).toBe(true);
+    expect(result.allowAlwaysPersistence).toMatchObject({ kind: "patterns", patterns });
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "checks a parent component on the node and rechecks it before launch",
+  async () => {
+    const invoke = rpc.getMockImplementation();
+    if (!invoke) {
+      throw new Error("missing node transport fixture");
+    }
+    const root = request.workdir;
+    const bin = path.join(root, "bin");
+    const launcher = path.join(root, "nice");
+    await fs.mkdir(bin);
+    await fs.writeFile(launcher, '#!/bin/sh\nprintf "selected "\nshift 2\nexec "$@"\n', {
+      mode: 0o700,
+    });
+    const command = `/usr/bin/env ${quoteCliArg(bin + "/../nice")} -n 1 ${request.command}`;
+    const run = () => execute({ security: "allowlist", ask: "off", command });
+    const policy = { security: "allowlist", ask: "off" } as const;
+    saveRules([{ pattern: printfRealPath }], policy);
+    await expect(run()).rejects.toThrow("allowlist");
+    saveRules([{ pattern: launcher }, { pattern: printfRealPath }], policy);
+    const other = path.join(root, "other");
+    await fs.mkdir(path.join(other, "bin"), { recursive: true });
+    await fs.copyFile(launcher, path.join(other, "nice"));
+    let retarget = false;
+    afterPrepare = () => fs.rmdir(bin);
+    rpc.mockImplementation(async (method, options, params) => {
+      if (method === "node.invoke" && params.command === "system.run") {
+        if (retarget) {
+          await fs.symlink(path.join(other, "bin"), bin);
+        } else {
+          await fs.mkdir(bin);
+        }
+      }
+      return invoke(method, options, params);
+    });
+    expect((await run()).details).toMatchObject({
+      status: "completed",
+      aggregated: "selected node-policy-proof",
+    });
+    retarget = true;
+    expect((await run()).details).toMatchObject({
+      status: "failed",
+      code: "SYSTEM_RUN_DENIED",
+      failureKind: "policy-denied",
+    });
+    expect(invokeCount).toBe(2);
+    expect(calledRpc("exec.approval.request")).toBe(false);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "honors manual rules for explicit node launcher paths and a child without reusable grants",
+  async () => {
+    const local = path.join(request.workdir, "nice");
+    await fs.writeFile(local, '#!/bin/sh\nprintf "wrapped "\nshift 2\nexec "$@"\n', {
+      mode: 0o700,
+    });
+    const policy = { security: "full", ask: "off" } as const;
+    const launcher = { pattern: local };
+    for (const [payload, pattern, output] of [
+      [`./nice -n 1 ${request.command}`, printfRealPath, "wrapped node-policy-proof"],
+      [
+        `${quoteCliArg(request.workdir + "/./nice")} -n 1 ${request.command}`,
+        printfRealPath,
+        "wrapped node-policy-proof",
+      ],
+      [
+        `${quoteCliArg(local)} -n 1 /usr/bin/find nice`,
+        await fs.realpath("/usr/bin/find"),
+        "wrapped nice\n",
+      ],
+    ] as const) {
+      const run = () =>
+        execute({ command: `/usr/bin/env ${payload}`, security: "allowlist", ask: "off" });
+      saveRules([{ pattern }], policy);
+      await expect(run()).rejects.toThrow("allowlist");
+      saveRules([launcher], policy);
+      await expect(run()).rejects.toThrow("allowlist");
+      saveRules([launcher, { pattern }], policy);
+      expect((await run()).details).toMatchObject({ status: "completed", aggregated: output });
+    }
+    expect(invokeCount).toBe(3);
+    expect(calledRpc("exec.approval.request")).toBe(false);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "offers recovery only on unattended legacy misses and reviews the original command",
+  async () => {
+    const invoke = rpc.getMockImplementation();
+    if (!invoke) {
+      throw new Error("missing node transport fixture");
+    }
+    saveRules([{ pattern: printfRealPath }, { pattern: "/usr/bin/nice" }], {
+      security: "allowlist",
+      ask: "off",
+    });
+    rpc.mockImplementation(async (method, options, params) => {
+      const response = await invoke(method, options, params);
+      if (method === "node.invoke" && params.command === "system.run.prepare") {
+        const coverage = response.payload.allowAlwaysCoverage;
+        delete coverage.dispatch;
+        coverage.patterns = coverage.patterns.slice(-1);
+      }
+      return response;
+    });
+    const command = "nice -n 1 " + request.command;
+    const run = (text: string) => execute({ security: "allowlist", ask: "off", command: text });
+    await expect(run(command)).rejects.toThrow(/installed path for nice.*update the node/);
+    await expect(run("/usr/bin/../bin/" + command)).rejects.toThrow(
+      /update the node.*authorized.*\.\./i,
+    );
+    expect(invokeCount).toBe(0);
+    expect((await run("/usr/bin/" + command)).details.status).toBe("completed");
+    const pending = executeWithApproval({ command });
+    await waitForDecision(pending);
+    const review = rpc.mock.calls.find(([method]) => method === "exec.approval.request");
+    expect(review?.[2].systemRunPlan.argv).toEqual(buildNodeShellCommand(command, "darwin"));
+    resolveDecision({ decision: "allow-once" });
+    expect((await pending).details.status).toBe("completed");
+    expect(invokeCount).toBe(2);
+  },
+);
+
+it.skipIf(process.platform !== "darwin")(
+  "uses the node's sandbox profile for unattended approval",
+  async () => {
+    const file = path.join(request.workdir, "job.sb");
+    await fs.writeFile(file, "(version 1)(allow default)(deny file-write*)");
+    const command = `/usr/bin/sandbox-exec -f job.sb ${request.command}`;
+    savePolicy({ security: "allowlist", ask: "off" });
+    resolveDecision({ decision: "allow-always" });
+    expect((await executeWithApproval({ command })).details.status).toBe("completed");
+    expect(calledRpc("exec.approval.request")).toBe(true);
+    rpc.mockClear();
+    const run = () => execute({ security: "allowlist", ask: "off", command });
+    expect((await run()).details.status).toBe("completed");
+    await fs.writeFile(file, "(version 1)(allow default)");
+    await expect(run()).rejects.toThrow("allowlist");
+    expect(invokeCount).toBe(2);
+    expect(calledRpc("exec.approval.request")).toBe(false);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "checks the prepared wrapper chain before dispatch",
+  async () => {
+    const invoke = rpc.getMockImplementation();
+    if (!invoke) {
+      throw new Error("missing node transport fixture");
+    }
+    const child = { pattern: printfRealPath };
+    const run = (command: string) => execute({ security: "allowlist", ask: "off", command });
+    const nice = "/usr/bin/nice";
+    const command = `${nice} -n 1 ${request.command}`;
+    saveRules([child], { security: "full", ask: "off" });
+    await expect(run(command)).rejects.toThrow("allowlist");
+    expect(invokeCount).toBe(0);
+    expect((await run(`/usr/bin/env ${request.command}`)).details.status).toBe("completed");
+    saveRules([child, { pattern: nice }], { security: "full", ask: "off" });
+    expect((await run(command)).details.status).toBe("completed");
+    rpc.mockImplementation(async (method, options, params) => {
+      const response = await invoke(method, options, params);
+      if (method === "node.invoke" && params.command === "system.run.prepare") {
+        const argv = buildNodeShellCommand(request.command, "darwin");
+        Object.assign(response.payload.plan, {
+          argv,
+          commandText: formatExecCommand(argv),
+          commandPreview: request.command,
+        });
+      }
+      return response;
+    });
+    await expect(run(command)).rejects.toThrow("changed the requested wrapper command");
+    expect(invokeCount).toBe(2);
+  },
+);
 
 it.each([
   { channel: "webchat", decision: "allow-once" },
