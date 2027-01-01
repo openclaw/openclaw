@@ -8,6 +8,7 @@ import type {
   QaMaturityScores,
   QaMaturityTaxonomySurface,
 } from "../../extensions/qa-lab/src/scorecard-taxonomy.js";
+import { channelSurfaceId } from "./maturity-inventory.mts";
 
 function surfaceCoverageIds(surface: QaMaturityTaxonomySurface) {
   return surface.categories.flatMap((category) =>
@@ -86,12 +87,17 @@ export function evidenceConfidence(
       continue;
     }
     const channel = entry.execution?.channel;
-    if (!entry.coverage.length && channel) {
-      const labels = transports.get(channel.id) ?? new Set<string>();
+    const surfaceId =
+      channel && !entry.coverage.length
+        ? (channelSurfaceId(channel.id) ??
+          surfaces.find((surface) => surface.family === "channel" && surface.id === channel.id)?.id)
+        : undefined;
+    if (surfaceId) {
+      const labels = transports.get(surfaceId) ?? new Set<string>();
       labels.add(
         status === "fail" ? "Failed checks (channel only)" : "Blocked checks (channel only)",
       );
-      transports.set(channel.id, labels);
+      transports.set(surfaceId, labels);
     }
     const coverage =
       containment && "binding" in entry
@@ -113,7 +119,7 @@ export function evidenceConfidence(
     const passing = rows.reduce((sum, row) => sum + row.coverageIds.fulfilled, 0);
     const failed = ids.some((id) => exceptions.get(id)?.has("fail"));
     const blocked = ids.some((id) => exceptions.get(id)?.has("blocked"));
-    const labels = surface.family === "channel" ? [...(transports.get(surface.id) ?? [])] : [];
+    const labels = [...(transports.get(surface.id) ?? [])];
     if (failed) {
       labels.push("Failed checks");
     }

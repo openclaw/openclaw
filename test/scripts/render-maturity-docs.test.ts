@@ -852,6 +852,36 @@ describe("maturity docs renderer CLI", () => {
     );
   });
 
+  it("attributes setup diagnostics to dedicated and grouped channel surfaces", () => {
+    const { outputDir, evidenceDir, evidencePath, evidence } = evidenceFixture({
+      entries: [
+        { id: "msteams", status: "fail" },
+        { id: "irc", status: "blocked" },
+        { id: "voice-call", status: "fail" },
+      ],
+      scorecard: allProfileScorecardFixture(3),
+    });
+    const entries = evidence.entries.map((entry) => ({
+      ...entry,
+      coverage: [],
+      execution: {
+        runner: "host",
+        environment: { ref: null, os: "linux", nodeVersion: process.version },
+        provider: { id: "fixture", live: false, model: { name: null, ref: null } },
+        channel: { id: entry.test.id, live: false },
+        packageSource: { kind: "source-checkout" },
+        artifacts: [],
+      },
+    }));
+    fs.writeFileSync(evidencePath, JSON.stringify({ ...evidence, entries }));
+    const result = renderEvidence(outputDir, evidenceDir, "--allow-failures", "--strict-inputs");
+    expect(result.status, result.stderr).toBe(0);
+    const md = readRenderedDoc(path.join(outputDir, "maturity/scorecard.md"));
+    expect(md).toMatch(/\| Microsoft Teams \| .*Failed checks \(channel only\) \|/u);
+    expect(md).toMatch(/\| Voice Call channel \| .*Failed checks \(channel only\) \|/u);
+    expect(md).toMatch(/\| Community channel cohort \| .*Blocked checks \(channel only\) \|/u);
+  });
+
   it("separates review dates, matched baselines, unscored previews and check outcomes", () => {
     const dir = tempDirs.make("openclaw-maturity-scope-");
     const taxonomyPath = path.join(dir, "taxonomy.yaml");
