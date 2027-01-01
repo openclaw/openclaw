@@ -251,7 +251,9 @@ describe("session event target custody", () => {
             ...createChannelTestPluginBase({ id: "telegram" }),
             messaging: {
               transformReplyPayload: ({ payload }) => {
-                if (payload.text === "failed answer") throw cause;
+                if (payload.text === "failed answer") {
+                  throw cause;
+                }
                 return payload;
               },
             },
@@ -345,7 +347,9 @@ describe("session event target custody", () => {
             const direct =
               mode === "direct-preparation" ? createReplyDispatcher(dispatcherOptions) : undefined;
             if (direct) {
-              for (const payload of payloads) direct.sendFinalReply(payload);
+              for (const payload of payloads) {
+                direct.sendFinalReply(payload);
+              }
               direct.markComplete();
               await direct.waitForDelivery?.();
             }
@@ -366,7 +370,9 @@ describe("session event target custody", () => {
             } else {
               await expect(observed).rejects.toBe(cause);
             }
-            if (mode === "queued-preparation") operation.fail("run_failed", cause);
+            if (mode === "queued-preparation") {
+              operation.fail("run_failed", cause);
+            }
             await direct?.waitForIdle();
           }
           return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
