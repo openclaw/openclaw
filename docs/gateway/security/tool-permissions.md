@@ -38,7 +38,15 @@ For an agent that handles untrusted content, deny these:
 
 ## Owner authority after network reads
 
-An owner can ask the agent to read a web page and then make a change in the same turn, for example look up a GitHub profile and assign a role. Web content is still [untrusted input](/gateway/security/prompt-injection). It cannot approve actions, and tool policy, scopes, sandbox limits, and approvals still apply.
+Reading a web page or other outside content doesn't take tools away from the run that read it, or from the sub-agents it starts.
+
+- An owner can ask the agent to read a web page and then make a change in the same turn, for example look up a GitHub profile and assign a role.
+- An owner's own [automation](/automation/cron-jobs) keeps the owner-only tools, such as `nodes`, `portal` and `gateway`. This applies when it runs in its own session, its owner has admin access at the start of the run, and the job was not saved with less than admin access.
+- Any other run keeps the tools it started with, and a sub-agent gets the same tools whether or not its parent read outside content.
+
+These tools stay available after the read, so a planted instruction in a page that the model follows can use them. `gateway` can read config, restart and update the Gateway, and, with the default tool profile, read and set a profile's role. `plugins` can enable, disable, reload or uninstall plugins. To keep these tools away from a job, limit its [tool list](/automation/cron-jobs/payloads#param-tools).
+
+Web content is still [untrusted input](/gateway/security/prompt-injection). It cannot approve actions, and tool policy, scopes, sandbox limits, and approvals still apply.
 
 ## Cross-provider messaging
 
@@ -132,8 +140,10 @@ Set `agents.defaults.sandbox.workspaceAccess` to `"ro"` or `"none"`, and deny `w
 
 | Key                                   | Default | Meaning                                                                                   |
 | ------------------------------------- | ------- | ----------------------------------------------------------------------------------------- |
-| `tools.exec.applyPatch.workspaceOnly` | `true`  | `apply_patch` can change workspace files only, even without a sandbox.                    |
+| `tools.exec.applyPatch.workspaceOnly` | `false` | Set `true` to restrict host patches to the workspace.                                     |
 | `tools.fs.workspaceOnly`              | Unset   | `true` limits `read`, `write`, `edit`, `apply_patch`, and image loading to the workspace. |
+
+Session permission modes can override both settings. Required workspace roots and sandbox limits still apply. See [apply_patch settings](/tools/apply-patch#settings).
 
 Do not use a broad folder such as your home directory as a workspace. It would expose `~/.openclaw`.
 

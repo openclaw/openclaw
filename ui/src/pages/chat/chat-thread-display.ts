@@ -9,11 +9,13 @@ import { groupMessages } from "./chat-thread-grouping.ts";
 import { timestampAfterVisibleItems } from "./chat-thread-items.ts";
 import { coalesceToolActivityMessages } from "./chat-tool-activity-coalesce.ts";
 import type { TranscriptSearchQuery } from "./chat-transcript-query.ts";
-import type { ChatReasoning } from "./tool-stream-contract.ts";
+import type { ChatReasoning, ChatRunContinuation } from "./tool-stream-contract.ts";
 
 export type ChatThreadDisplayProps = {
   runId?: string | null;
   soleActiveRunId?: string;
+  /** The background wake now running, until its first saved reply records it. */
+  liveContinuation?: ChatRunContinuation | null;
   reasoning?: ChatReasoning | null;
   showReasoning?: boolean;
   stream: string | null;
@@ -35,7 +37,7 @@ export function groupChatDisplayItems(
   streamOnset?: Extract<ChatItem, { kind: "stream" }>,
 ): Array<ChatItem | MessageGroup> {
   const projectYields = (source: ChatItem[], complete?: ChatItem[]) =>
-    projectSessionsYieldItems(source, props.showToolCalls, complete);
+    projectSessionsYieldItems(source, props.showToolCalls, complete, props.liveContinuation);
   const completionHidden = hidden ? new Set(hidden) : undefined;
   const items = projectRunFailureStreaks(
     projectSubagentCompletions(

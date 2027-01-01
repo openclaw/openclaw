@@ -8,6 +8,7 @@ import {
   StateDatabaseOfflineMaintenanceError,
 } from "../infra/gateway-state-owner-record.js";
 import { UpdateSchemaRefusalError } from "../state/openclaw-update-schema-refusal.js";
+import { createCommandSecretError } from "./command-secret-failure.js";
 import { ExpectedCliError } from "./expected-cli-error.js";
 import {
   formatCliFailureLines,
@@ -248,6 +249,16 @@ it.each(["Error", "GatewayClientRequestError"])("shows Gateway refusal reasons: 
   ]);
 });
 
+it("keeps an agents add owner refusal on one terminal line and preserves its JSON message", () => {
+  const message = 'Invalid --workspace: "file\nname"';
+  const error = Object.assign(new Error(message), {
+    name: "LocalStateOwnerError",
+    code: "OWNER_REFUSED",
+  });
+  expect(failure(error, ["agents", "add"])).toEqual(['Invalid --workspace: "file\\nname"']);
+  expect(formatCliJsonFailure(error).error.message).toBe(message);
+});
+
 it("emits expected guidance only when not already written even with debug output", () => {
   const options = {
     message: "bad input",
@@ -336,5 +347,40 @@ it.each([false, true])(
       expect(lines).toContain("[openclaw] Stack:");
       expect(lines).toContain("[openclaw] Error: boom");
     }
+  },
+);
+
+it.each([
+  {
+    gateway: undefined,
+    reason:
+      "Couldn't resolve models.providers.openrouter.apiKey. Make the environment variable, file, or other secret source available where you run this command, then try again.",
+  },
+  {
+    gateway: "unsupported",
+    reason:
+      "Couldn't resolve models.providers.openrouter.apiKey, and the running Gateway doesn't support resolving secrets for this command. Update the Gateway or make the environment variable, file, or other secret source available where you run this command, then try again.",
+  },
+  {
+    gateway: "failed",
+    reason:
+      "Couldn't resolve models.providers.openrouter.apiKey, and the request to the Gateway failed. Check the Gateway connection or make the environment variable, file, or other secret source available where you run this command, then try again.",
+  },
+] as const)(
+  "names the unresolved secret and its recovery with Gateway state $gateway",
+  ({ gateway, reason }) => {
+    const message = "models status: failed (transport detail)";
+    const error = createCommandSecretError(message, {
+      paths: ["models.providers.openrouter.apiKey"],
+      gateway,
+      cause: new Error("transport cause"),
+    });
+    expect(failure(error, ["models", "status"])).toEqual([
+      "[openclaw] The CLI command failed.",
+      `[openclaw] Reason: ${reason}`,
+      "[openclaw] For help, run `openclaw doctor`.",
+    ]);
+    expect(formatCliJsonFailure(error).error.message).toBe(message);
+    expect(failure(error, ["models", "status"], true).join("\n")).toContain("transport cause");
   },
 );

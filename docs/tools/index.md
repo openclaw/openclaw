@@ -52,7 +52,7 @@ This table lists common tools, not all of them.
 | Sessions and agents     | Inspect sessions, delegate work, orchestrate collectors, steer another run, or report status | `sessions_*`, `agents_wait`, `subagents`, `agents_list`, `session_status`, `get_goal`, `create_goal`, `update_goal` | [Goal](/tools/goal), [Swarm](/tools/swarm), [Sub-agents](/tools/subagents), [Session tool](/concepts/session-tool)            |
 | Automation              | Schedule work or respond to background events                                                | `automations` (`cron` alias)                                                                                        | [Automation](/automation)                                                                                                     |
 | Gateway and nodes       | Inspect Gateway state or paired target devices                                               | `gateway`, `nodes`                                                                                                  | [Gateway configuration](/gateway/configuration), [Nodes](/nodes)                                                              |
-| Plugin lifecycle        | Inspect, install, enable, disable, remove, or reload plugins                                 | `plugins`                                                                                                           | [Agent plugin management](/plugins/manage-plugins#manage-plugins-from-an-agent-conversation)                                  |
+| Plugin lifecycle        | Inspect, enable, disable, remove, or reload plugins                                          | `plugins`                                                                                                           | [Agent plugin management](/plugins/manage-plugins#manage-plugins-from-an-agent-conversation)                                  |
 | Media                   | Analyze, generate, or speak media                                                            | `view_image`, `image_generate`, `music_generate`, `video_generate`, `tts`                                           | [Media overview](/tools/media-overview)                                                                                       |
 | Large OpenClaw catalogs | Search, call, and combine many eligible tools without sending every schema to the model      | `exec`, `wait`, `tool_search`, `tool_describe`, `dispatch_action`                                                   | [Code Mode](/tools/code-mode), [Tool Search](/tools/tool-search)                                                              |
 
@@ -123,6 +123,16 @@ more pages. The file is temporary. Treat channel content in it as untrusted.
 `maxImages` limits the list (default 20). Codex sessions use Codex's own version, which accepts one
 local `path`.
 
+### Listen to a local recording
+
+Turn on **Settings → Labs → Audio recordings** and choose a model with **Audio input**.
+Ask the agent to read a local WAV or MP3 by path. The existing `read` tool uses the same
+file permissions as a text read. It sends the sound to the selected model, not a transcript.
+
+Keep recordings under 16 MiB in total per turn. Providers can have lower limits. OpenClaw
+saves a notice instead of the sound. Ask the agent to read the file again in a later turn.
+Codex can retain the recording in its own thread.
+
 ## Large tool results
 
 Every tool result has a size limit before the model sees it. The limit depends on the model's
@@ -139,7 +149,10 @@ characters left out. OpenClaw saves the full result to a file that the notice na
 `Full output: <path>`, and the agent can `read` it in parts. The file is in
 `openclaw-tool-output-<uid>/` in the OS temp directory, or in the workspace for sandboxed sessions.
 Only that conversation can read it. Deleting the conversation with its transcript removes it, but
-`/reset` does not.
+`/reset` does not. Outside sandboxes, OpenClaw also removes a conversation's files after 30 days
+without activity there, except those of running commands. If the agent then opens one, it is told
+that the saved output expired. Loose `openclaw-exec-*.log` files in the temp directory expire 30 days
+after their last write.
 
 <a id="extend-capabilities" />
 

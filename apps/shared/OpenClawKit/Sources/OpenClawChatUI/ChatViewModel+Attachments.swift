@@ -4,7 +4,7 @@ import Foundation
 import OpenClawKit
 import UniformTypeIdentifiers
 
-private enum ChatAttachmentReadError: Error {
+enum ChatAttachmentReadError: Error {
     case tooLarge
     case unreadable
 }
@@ -12,7 +12,7 @@ private enum ChatAttachmentReadError: Error {
 extension OpenClawChatViewModel {
     static let maxAttachmentBytes = 5_000_000
     /// Bound memory for resize input independently of the encoded upload budget.
-    private static let maxImageSourceBytes = 64 * 1024 * 1024
+    nonisolated static let maxImageSourceBytes = 64 * 1024 * 1024
 
     public func addAttachments(urls: [URL]) {
         self.addAttachments(urls: urls, for: nil)
@@ -134,6 +134,12 @@ extension OpenClawChatViewModel {
         String(format: String(localized: "Couldn’t attach %@."), name)
     }
 
+    /// A video the regular upload could take, picked before the chat exists to receive it.
+    static func firstMessageTooLargeMessage(_ fileName: String) -> String {
+        let format = String(localized: "%@ is too large for the first message. Remove it, send, then add it again.")
+        return String(format: format, fileName)
+    }
+
     static func tooLargeMessage(_ fileName: String, preparation: UUID?) -> String {
         preparation == nil
             ? String(format: String(localized: "Too large to send: %@"), fileName)
@@ -194,20 +200,28 @@ extension OpenClawChatViewModel {
         limits: GatewayAttachmentLimits,
         preparation: UUID? = nil) -> Bool
     {
-        // Original video bytes travel separately. Non-video selections must still fit the chat frame.
+        // Original video bytes travel separately. Non-video selections must still fit the chat frame. A chat that
+        // doesn't exist yet sends everything inside the request that creates it.
+        let uploadLimit = self.isAwaitingSessionOpen ? nil : limits.maxVideoUploadBytes
         var remainingInline = limits.maxBytes
-        var remaining = limits.maxVideoUploadBytes ?? limits.maxBytes
+        var remaining = uploadLimit ?? limits.maxBytes
         for attachment in candidates {
-            let separate = limits.maxVideoUploadBytes != nil && attachment.mimeType.hasPrefix("video/")
+            let separate = uploadLimit != nil && attachment.mimeType.hasPrefix("video/")
             let available = separate ? remaining : min(remaining, remainingInline)
-            let individualLimit = separate ? (limits.maxVideoUploadBytes ?? limits.maxBytes) : limits.maxBytes
+            let individualLimit = separate ? (uploadLimit ?? limits.maxBytes) : limits.maxBytes
             guard attachment.data.count <= available else {
                 // The chat error keeps the file name; a tile says what a person calls it.
                 let name = preparation == nil ? attachment.fileName : Self.displayName(attachment)
+                let uploadsLater = self.isAwaitingSessionOpen && attachment.mimeType.hasPrefix("video/") &&
+                    limits.maxVideoUploadBytes.map { attachment.data.count <= $0 } == true
                 // On a tile, say whether the file is too large on its own or only with what is already attached.
-                let message = preparation != nil && attachment.data.count <= individualLimit
-                    ? String(format: String(localized: "%@ is too large to send with the other attachments."), name)
-                    : Self.tooLargeMessage(name, preparation: preparation)
+                let message = if uploadsLater {
+                    Self.firstMessageTooLargeMessage(name)
+                } else if preparation != nil, attachment.data.count <= individualLimit {
+                    String(format: String(localized: "%@ is too large to send with the other attachments."), name)
+                } else {
+                    Self.tooLargeMessage(name, preparation: preparation)
+                }
                 self.reportAttachmentFailure(message, preparation: preparation)
                 return false
             }
@@ -251,7 +265,8 @@ extension OpenClawChatViewModel {
             guard let contentType = UTType(mimeType: attachment.mimeType) else { return nil }
             let isImage = contentType.conforms(to: .image)
             let isDocument = attachment.mimeType.hasPrefix("application/") || attachment.mimeType.hasPrefix("text/")
-            let limit = isDocument ? GatewayAttachmentLimits.legacyClientFallback.maxBytes : Self.maxAttachmentBytes
+            let limit = isDocument || attachment.mimeType.hasPrefix("audio/")
+                ? GatewayAttachmentLimits.legacyClientFallback.maxBytes : Self.maxAttachmentBytes
             guard attachment.data.utf8.count <= ((limit + 2) / 3) * 4,
                   let data = Data(base64Encoded: attachment.data),
                   data.count <= limit
@@ -265,8 +280,9 @@ extension OpenClawChatViewModel {
                 preview: isImage ? OpenClawPlatformImage(data: data) : nil)
         }
         guard incomplete || self.attachments.count < (editorAttachments?.count ?? 0) else { return }
-        self.composerNoticesBySession[self.visibleComposerKey] = String(
+        let notice = String(
             localized: "An attachment could not be loaded. Review the message and reattach the file before sending.")
+        self.composerNoticesBySession[self.visibleComposerKey] = .missingAttachment(notice)
     }
 
     /// What the composer shows: everything except what a send took at its tap.
@@ -333,59 +349,69 @@ extension OpenClawChatViewModel {
         applyDeferredExternalStateIfReady()
     }
 
-    /// Stages a recorded m4a voice note and removes its temporary file.
-    public func addVoiceNoteAttachment(fileURL: URL, durationSeconds: Double) async {
-        let normalizedDuration = durationSeconds.isFinite
-            ? min(max(0, durationSeconds), OpenClawVoiceNoteRecorder.maximumDurationSeconds)
-            : 0
-        // The recording is gone once read, so its tile has no retry.
+    @discardableResult
+    public func addVoiceNoteAttachment(fileURL: URL, durationSeconds: Double) async -> Bool {
+        let duration = durationSeconds.isFinite ? max(0, durationSeconds) : 0
         let preparation = self.beginAttachmentPreparation(
             fileName: fileURL.lastPathComponent,
             mimeType: "audio/mp4",
-            durationSeconds: normalizedDuration)
+            durationSeconds: duration)
         self.beginAttachmentStaging()
         defer {
-            try? FileManager.default.removeItem(at: fileURL)
             self.preparingAttachments.removeAll { $0.id == preparation && $0.failure == nil }
             self.endAttachmentStaging()
         }
 
+        let limits = await self.transport.attachmentLimits() ?? .legacyClientFallback
+        guard let attachment = await self.readVoiceNote(
+            fileURL, duration: duration, limits: limits, preparation: preparation),
+            self.stageAttachment(attachment, limits: limits, preparation: preparation)
+        else { return false }
+        try? FileManager.default.removeItem(at: fileURL)
+        return true
+    }
+
+    func sendVoiceNote(_ recording: OpenClawVoiceNoteRecording) async -> Bool {
+        let session = self.currentSessionSnapshot()
+        let limits = await self.transport.attachmentLimits() ?? .legacyClientFallback
+        guard let attachment = await self.readVoiceNote(
+            recording.fileURL, duration: recording.durationSeconds, limits: limits),
+            self.canSendSeparateAttachment else { return false }
+        guard await self.sendSeparateAttachment(attachment, in: session) else { return false }
+        try? FileManager.default.removeItem(at: recording.fileURL)
+        return true
+    }
+
+    private func readVoiceNote(
+        _ fileURL: URL,
+        duration: Double,
+        limits: GatewayAttachmentLimits,
+        preparation: UUID? = nil) async -> OpenClawPendingAttachment?
+    {
         let data: Data
         do {
-            data = try await Task.detached(priority: .userInitiated) {
-                try Data(contentsOf: fileURL)
-            }.value
+            data = try await Self.readAttachmentData(from: fileURL, maximumBytes: limits.maxBytes)
+        } catch ChatAttachmentReadError.tooLarge {
+            self.reportAttachmentFailure(
+                String(localized: "Voice note is too large to send."),
+                preparation: preparation)
+            return nil
         } catch {
-            // The recording is deleted once read, so the tile offers no retry, only another recording.
             chatUILogger.error("voice note read failed: \(error.localizedDescription, privacy: .public)")
             self.reportAttachmentFailure(
                 String(localized: "Couldn’t attach voice note. Try recording again."),
                 preparation: preparation)
-            return
+            return nil
         }
 
-        guard data.count <= Self.maxAttachmentBytes else {
-            // `maxAttachmentBytes` is 5 MB.
-            self.reportAttachmentFailure(
-                preparation == nil
-                    ? String(localized: "Voice note exceeds the 5 MB attachment limit")
-                    : String(localized: "Voice note is over the 5 MB limit. Record a shorter one."),
-                preparation: preparation)
-            return
-        }
-
-        let limits = await self.transport.attachmentLimits() ?? .legacyClientFallback
-        self.stageAttachment(
-            OpenClawPendingAttachment(
-                url: nil,
-                data: data,
-                fileName: fileURL.lastPathComponent,
-                mimeType: "audio/mp4",
-                preview: nil,
-                durationSeconds: normalizedDuration,
-                id: preparation ?? UUID()),
-            limits: limits,
-            preparation: preparation)
+        return OpenClawPendingAttachment(
+            url: nil,
+            data: data,
+            fileName: fileURL.lastPathComponent,
+            mimeType: "audio/mp4",
+            preview: nil,
+            durationSeconds: duration.isFinite ? max(0, duration) : 0,
+            id: preparation ?? UUID())
     }
 
     func loadAttachments(
@@ -743,23 +769,31 @@ extension OpenClawChatViewModel {
 
     private nonisolated static func readAttachmentData(from url: URL, maximumBytes: Int) async throws -> Data {
         try await Task.detached(priority: .userInitiated) {
-            guard url.isFileURL else { throw ChatAttachmentReadError.unreadable }
-            let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
-            guard values.isRegularFile == true else { throw ChatAttachmentReadError.unreadable }
-            if let fileSize = values.fileSize, fileSize > maximumBytes {
-                throw ChatAttachmentReadError.tooLarge
-            }
-            let handle = try FileHandle(forReadingFrom: url)
-            defer { try? handle.close() }
-            // A file can grow after the metadata check; enforce the source
-            // budget on the bytes actually read, before resizing or encoding.
-            let data = try handle.read(upToCount: maximumBytes + 1) ?? Data()
-            if data.count > maximumBytes {
-                throw ChatAttachmentReadError.tooLarge
-            }
-            guard !data.isEmpty else { throw ChatAttachmentReadError.unreadable }
-            return data
+            try self.readBoundedData(from: url, maximumBytes: maximumBytes)
         }.value
+    }
+
+    nonisolated static func readImageSource(from url: URL) throws -> Data {
+        try self.readBoundedData(from: url, maximumBytes: self.maxImageSourceBytes)
+    }
+
+    private nonisolated static func readBoundedData(from url: URL, maximumBytes: Int) throws -> Data {
+        guard url.isFileURL else { throw ChatAttachmentReadError.unreadable }
+        let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+        guard values.isRegularFile == true else { throw ChatAttachmentReadError.unreadable }
+        if let fileSize = values.fileSize, fileSize > maximumBytes {
+            throw ChatAttachmentReadError.tooLarge
+        }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        // A file can grow after the metadata check; enforce the source
+        // budget on the bytes actually read, before resizing or encoding.
+        let data = try handle.read(upToCount: maximumBytes + 1) ?? Data()
+        if data.count > maximumBytes {
+            throw ChatAttachmentReadError.tooLarge
+        }
+        guard !data.isEmpty else { throw ChatAttachmentReadError.unreadable }
+        return data
     }
 
     private nonisolated static func videoPreview(url: URL) async

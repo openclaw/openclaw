@@ -188,6 +188,14 @@ describe("session index scheduling", () => {
     expect(harness.syncCalls).toHaveLength(4);
   });
 
+  it("lets a search restart the rebuild after automatic retries stop", async () => {
+    await append("stopped");
+    harness["sessionRetryAt"] = Infinity;
+    harness["requestIndexRecovery"]();
+    await advanceSessionTime(1);
+    expect(harness.syncCalls).toEqual([{ reason: "reconcile" }]);
+  });
+
   it("backs off handled fallback failures, yields to turns, and stops retrying until new activity", async () => {
     const target = await append("fallback");
     const sessionFile = "/tmp/fallback.jsonl";
@@ -243,11 +251,18 @@ describe("session index scheduling", () => {
     harness["recordFullReindexFailure"](false);
     deferForRebuildCooldown = true;
     activity.listener?.(false);
+    await vi.advanceTimersToNextTimerAsync();
+    await harness.waitForSessionSync();
+    expect(index).toHaveBeenCalledTimes(4);
+
+    await advanceSessionTime(59_999);
+    expect(index).toHaveBeenCalledTimes(4);
     await advanceSessionTime(1);
-    expect(index).toHaveBeenCalledTimes(4);
-    await advanceSessionTime(59_998);
-    expect(index).toHaveBeenCalledTimes(4);
-    await advanceSessionTime(2);
     expect(index).toHaveBeenCalledTimes(5);
+    expect(harness.syncCalls.at(-1)).toEqual({ reason: "session-startup-catchup" });
+
+    await advanceSessionTime(1);
+    expect(index).toHaveBeenCalledTimes(6);
+    expect(harness.syncCalls.at(-1)).toEqual(delta(target));
   });
 });

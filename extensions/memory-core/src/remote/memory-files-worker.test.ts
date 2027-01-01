@@ -222,3 +222,47 @@ it("preserves the malformed diary error code across the remote file protocol", a
   await worker;
   expect(JSON.parse(String(output.read())).error.code).toBe("ERR_INVALID_UTF8");
 });
+
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "reports unreadable folders only to callers that ask for a partial listing",
+  async () => {
+    const remote = fixture.state.workspaceDir;
+    const locked = path.join(remote, "memory", "locked");
+    await fs.mkdir(locked, { recursive: true });
+    await fs.writeFile(path.join(remote, "memory", "note.md"), "note\n");
+    const replies: string[] = [];
+    const files = createWorkspaceMemoryFileClient({
+      workspaceDir: path.join(remote, "gateway"),
+      remoteWorkspaceDir: remote,
+      signal: new AbortController().signal,
+      subscribe: async () => {},
+      request: async (line) => {
+        const output = new PassThrough();
+        await serveMemoryFiles({ workspace: remote, input: Readable.from([line]), output });
+        const reply = String(output.read());
+        replies.push(reply);
+        return reply;
+      },
+    });
+    await files.listFiles(remote);
+    expect(replies.at(-1)).not.toContain("unreadable");
+    await fs.chmod(locked, 0o000);
+    try {
+      await expect(files.listFiles(remote)).rejects.toThrow("memory source scan failed");
+      const unreadable = vi.fn();
+      const listed = await files.listFiles(
+        remote,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        unreadable,
+      );
+      expect(listed.map((file) => path.basename(file))).toEqual(["note.md"]);
+      expect(unreadable.mock.calls).toEqual([["memory/locked", "EACCES"]]);
+    } finally {
+      await fs.chmod(locked, 0o755);
+    }
+  },
+);

@@ -221,6 +221,7 @@ class ChatRealtimeTalkTest {
       ClawDesignTheme {
         ChatScreen(
           viewModel = model,
+          offlineNotice = ChatOfflineNoticeKind.None,
           talkActive = false,
           showSidebarButton = true,
           onOpenSidebar = {},

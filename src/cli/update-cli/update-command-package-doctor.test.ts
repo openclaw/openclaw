@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as backupConfigCapture from "../../infra/backup-config-capture.js";
 import { GatewayStateOwnerContentionError } from "../../infra/gateway-state-owner.js";
 import { runPackagePostInstallVerification } from "../../infra/package-update-verification-step.js";
@@ -43,12 +43,13 @@ import { updateResult } from "./update-command-maintenance-fixtures.test-support
 import { runPackageUpdateDoctor } from "./update-command-package.js";
 import { completeUpdateCommandRun, createUpdateRunProgress } from "./update-command-run.js";
 
+const tempDirs = createTempDirTracker();
 afterEach(async () => {
   vi.useRealTimers();
   await closeStateDatabaseForTest();
   vi.restoreAllMocks();
+  tempDirs.cleanup();
 });
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const updateRun = (env: NodeJS.ProcessEnv) => ({
   runId: createUpdateRun({ trigger: "cli" }, { env }).runId,
   env,
@@ -209,7 +210,7 @@ it.each(["missing", "malformed", "newer-schema", "changed-during-capture"] as co
     const operatorInclude = '{"level":"debug"}\n';
     const completeGraph = includeState === "newer-schema";
     const databasePath = resolveOpenClawStateSqlitePath(env);
-    const newerSchema = OPENCLAW_STATE_SCHEMA_VERSION + 1;
+    const newerSchema = OPENCLAW_STATE_SCHEMA_VERSION + 2;
     await fs.writeFile(env.OPENCLAW_CONFIG_PATH, originalRaw);
     if (includeState === "malformed") {
       await fs.writeFile(includePath, '{"level": }\n');

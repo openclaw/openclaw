@@ -331,6 +331,9 @@ function handleNoticeEvent(host: ToolStreamHost, payload: AgentEventPayload): bo
         ? `warning:${payload.seq}`
         : `${threadId ?? "thread"}:${turnId ?? "turn"}:${correlationId}`);
   const current = host.guardianNotices ?? [];
+  if (current.some((notice) => notice.key === noticeKey && notice.source === "webchat")) {
+    return true;
+  }
   const kind =
     phase === "strict_review_required"
       ? "strict-review-required"

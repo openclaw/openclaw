@@ -137,6 +137,11 @@
       "class": "core-runtime",
       "risk": ["native", "process-execution", "service-manager"]
     },
+    "@opentelemetry/api": {
+      "owner": "core:mcp-acp",
+      "class": "core-runtime",
+      "risk": ["telemetry"]
+    },
     "@opentelemetry/semantic-conventions": {
       "owner": "provider:mistral",
       "class": "default-runtime-initially",

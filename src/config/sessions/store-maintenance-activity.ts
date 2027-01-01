@@ -1,6 +1,7 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
   isAcpSessionKey,
+  isCronRunSessionKey,
   isCronSessionKey,
   isSubagentSessionKey,
   parseAgentSessionKey,
@@ -11,6 +12,10 @@ export function isGatewayModelRunSessionKey(sessionKey: string): boolean {
   return /^agent:([^:\s]+):explicit:model-run-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
     sessionKey,
   );
+}
+
+export function isCronBaseSessionKey(sessionKey: string): boolean {
+  return isCronSessionKey(sessionKey) && !isCronRunSessionKey(sessionKey);
 }
 
 export function getSessionMaintenanceActivityAt(

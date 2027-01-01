@@ -42,7 +42,7 @@ import {
   resolveManifestModelCatalogProviderAliasMetadata,
 } from "./model.static-catalog.js";
 import { createPreparedConfiguredRuntimeModelLookup } from "./model.static-id.js";
-import { mapThinkingLevel, mapThinkingLevelForProvider } from "./utils.js";
+import { prepareEmbeddedThinking } from "./utils.js";
 
 const provider = "route-compat-fixture";
 const agentDir = join(tmpdir(), provider);
@@ -1027,7 +1027,7 @@ describe("model route compatibility", () => {
       expect(selected).not.toBe(previous);
       previous = selected;
       const { profileId, common } = selected.modelProfile.resolved;
-      expect(profileId).toBe(baseUrl ? "openclaw/gpt-5" : "openclaw/openai-gpt-5");
+      expect(profileId).toBe(baseUrl ? "openclaw/gpt-5" : "openclaw/openai-gpt-5-6-sol");
       const defaults = common?.behavior?.chat?.defaults;
       expect([defaults?.tools?.parallelCalls, defaults?.generation?.verbosity]).toStrictEqual(
         baseUrl ? [undefined, undefined] : [true, "low"],
@@ -1081,7 +1081,7 @@ describe("model route compatibility", () => {
         level: "high",
       });
       expect(selected).toMatchObject({ requestedLevel: "high", level: "high", supported: true });
-      const reasoning = mapThinkingLevel(mapThinkingLevelForProvider(selected.level, model));
+      const reasoning = prepareEmbeddedThinking(selected.level, model).agentCoreThinkingLevel;
       const request = buildOpenAIResponsesParams(model, { messages: [] }, { reasoning });
       expect(request).toMatchObject({ model: id, reasoning: { effort } });
       expect(request).not.toHaveProperty("reasoning_effort");

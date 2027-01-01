@@ -2133,7 +2133,7 @@ describe("openclaw state database", () => {
   it("retains refused snapshot cleanup for lifecycle retry without hiding the schema error", async () => {
     const { databasePath } = createStateFixture();
 
-    const futureVersion = OPENCLAW_STATE_SCHEMA_VERSION + 1;
+    const futureVersion = OPENCLAW_STATE_SCHEMA_VERSION + 2;
     const source = openNativeDatabase(databasePath);
     source.exec(`PRAGMA user_version = ${futureVersion}`);
     source.close();
@@ -2893,7 +2893,7 @@ describe("openclaw state database", () => {
     const { options, databasePath } = createStateFixture();
     createUnsafeIndexDrift(databasePath);
     const db = openNativeDatabase(databasePath);
-    db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1};`);
+    db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 2};`);
     db.close();
 
     const firstFailure = captureFailure(() => openOpenClawStateDatabase(options));

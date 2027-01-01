@@ -652,9 +652,3 @@
     line-height: 1.35;
   }
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .approval-page__spinner {
-    animation: none;
-  }
-}

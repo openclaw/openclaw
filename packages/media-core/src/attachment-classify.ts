@@ -1,5 +1,11 @@
 import { MIMEType } from "node:util";
-import { detectMime, isZipContainerMime, mimeTypeFromFilePath, normalizeMimeType } from "./mime.js";
+import {
+  detectMimeWithSniff,
+  isTextMime,
+  isZipContainerMime,
+  mimeTypeFromFilePath,
+  normalizeMimeType,
+} from "./mime.js";
 
 export type AttachmentClass =
   | "text"
@@ -16,7 +22,6 @@ export type AttachmentClassification = {
   charset?: string;
 };
 
-const TEXT_APPLICATION_MIME = /^application\/(?:json|javascript|xml|yaml|x-yaml)$/;
 const DOCUMENT_MIME =
   /^application\/(?:pdf|msword|x-cfb|vnd\.(?:apple\.(?:keynote|numbers|pages)|ms-.+|oasis\.opendocument\..+|openxmlformats-officedocument\..+))$/;
 const ARCHIVE_MIME =
@@ -28,12 +33,7 @@ export function attachmentClassFromMime(mime?: string | null): AttachmentClass {
   if (!normalized) {
     return "binary";
   }
-  if (
-    normalized.startsWith("text/") ||
-    TEXT_APPLICATION_MIME.test(normalized) ||
-    normalized.endsWith("+json") ||
-    normalized.endsWith("+xml")
-  ) {
+  if (isTextMime(normalized)) {
     return "text";
   }
   if (normalized.startsWith("image/")) {
@@ -125,7 +125,7 @@ export async function classifyAttachmentBytes(params: {
   additionalMimeHints?: readonly (string | null | undefined)[];
   name?: string | null;
 }): Promise<AttachmentClassification> {
-  const mime = await detectMime({
+  const { mime, sniffed: magicMime } = await detectMimeWithSniff({
     buffer: params.buffer,
     headerMime: params.declaredMime,
     additionalMimeHints: params.additionalMimeHints,
@@ -168,7 +168,6 @@ export async function classifyAttachmentBytes(params: {
     }
     return charset ? { mime, class: detectedClass, charset } : { mime, class: detectedClass };
   }
-  const magicMime = await detectMime({ buffer: params.buffer });
   if (magicMime && magicMime === mime && attachmentClassFromMime(magicMime) === "binary") {
     return { mime: magicMime, class: "binary" };
   }

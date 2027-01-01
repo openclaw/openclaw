@@ -330,6 +330,7 @@ async function reportReleases(candidate: string, runDir: string): Promise<void> 
         label,
         changes,
         omittedProviders: omitted,
+        unavailable: [...new Set([...(before.unavailable ?? []), ...(after.unavailable ?? [])])],
         rows: Math.max(before.rows.length, after.rows.length),
       };
     }),

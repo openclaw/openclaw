@@ -29,12 +29,12 @@ it.each([
   {
     loadFails: false,
     message:
-      "This automation changed before your edits could be saved. Review the latest settings shown here, then reapply your edits.",
+      "The owner or an administrator changed this automation while you were editing. Your text is still here. Saving again replaces their change.",
   },
   {
     loadFails: true,
     message:
-      "This automation changed before your edits could be saved. Copy your edits before reloading the page, then review the latest settings in Edit before reapplying them.",
+      "This automation changed, but the latest version couldn’t load. Your edits are still here. Try again.",
   },
 ])(
   "localizes stale save recovery feedback (load fails: $loadFails)",
@@ -57,10 +57,15 @@ it.each([
     state.cronJobs = [job];
     startCronEdit(state, job);
     state.cronForm.name = "Draft";
+    state.cronFormEdited = true;
     await addCronJob(state);
-    const key = loadFails ? "cron.saveConflictReloadFailed" : "cron.saveConflictReloaded";
-    expect.soft(translate).toHaveBeenCalledWith(key, undefined);
+    if (loadFails) {
+      expect.soft(translate).toHaveBeenCalledWith("cron.changedOnGatewayLoadFailed", undefined);
+    } else {
+      expect.soft(translate).toHaveBeenCalledWith("cron.saveConflict", { name: "" });
+    }
+    expect(state.cronForm.name).toBe("Draft");
     expect(state.cronEditingJob?.configRevision).toBe(loadFails ? "stale" : "current");
-    expect(getCronFeedback(state, "cronError")).toBe(message);
+    expect(getCronFeedback(state, loadFails ? "cronError" : "cronNotice")).toBe(message);
   },
 );

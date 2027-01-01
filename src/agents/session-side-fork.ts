@@ -503,7 +503,7 @@ export async function runSessionSideFork(
           model: _sideModel,
           authorityRunId: _authorityRunId,
           owner: _owner,
-          prompt: _prompt,
+          prompt,
           tools: _tools,
           optionalTools: _optionalTools,
           forkModel: _forkModel,
@@ -513,8 +513,11 @@ export async function runSessionSideFork(
           explicitModel: _explicitModel,
           ...hostAttempt
         } = params;
+        // Native tools cannot be narrowed to a limited policy, so such a chat gets a tool-free answer.
         const toolCalls =
-          params.readOnly || (params.tools.length === 0 && !params.optionalTools?.length)
+          params.readOnly ||
+          toolsAllow?.length === 0 ||
+          (params.tools.length === 0 && !params.optionalTools?.length)
             ? ("deny" as const)
             : undefined;
         const host = createAgentHarnessHostCapabilities({
@@ -551,6 +554,7 @@ export async function runSessionSideFork(
         let forkResultPromise: Promise<SessionSideForkResult> | undefined;
         const sideParams = {
           ...hostAttempt,
+          ...(typeof prompt === "string" ? {} : { question: prompt.sideQuestion }),
           ...(toolCalls ? { toolCalls } : {}),
           hostCapabilities: host.capabilities,
           sandbox,
