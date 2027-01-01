@@ -434,6 +434,7 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
         }
         if (snapshot) {
           assistantText.retireBuffer(snapshot, savedItemIds);
+          assistantText.trimSavedReplies(snapshot);
         }
         return projectBuffer(snapshot, { final: true });
       };

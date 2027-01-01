@@ -1,7 +1,9 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import type { ExecCommandAnalysis } from "./exec-command-analysis-types.js";
+import type { ExecCommandAnalysis, ExecCommandSegment } from "./exec-command-analysis-types.js";
 import { resolveCommandResolutionFromArgv } from "./exec-command-resolution.js";
+import { buildNodeShellCommand } from "./node-shell.js";
 import { resolvePowerShellInvocation } from "./shell-inline-command.js";
+import { formatExecCommand } from "./shell-wrapper-resolution.js";
 
 const WINDOWS_UNSUPPORTED_TOKENS = new Set([
   "&",
@@ -120,8 +122,53 @@ const POWERSHELL_INVOKE_PATTERNS = ['"', "'", ""].map((quote) => ({
   pattern: new RegExp(`${POWERSHELL_INVOKE_PREFIX}${quote}(.+)${quote}$`, "is"),
 }));
 
+const POWERSHELL_CALL_OPERATOR = /^&\s+(.+)$/s;
+
+export function isDirectWindowsShellPayload(command: string): boolean {
+  const source = command.trim();
+  return (
+    stripWindowsShellWrapper(source) === (source.match(POWERSHELL_CALL_OPERATOR)?.[1] ?? source)
+  );
+}
+
+export function isLiteralWindowsDispatch(
+  command: string,
+  segment: ExecCommandSegment,
+  transport?: string[],
+): boolean {
+  const { argv, resolution } = segment;
+  if (
+    !resolution?.dispatch ||
+    resolution.policyBlocked ||
+    (transport && !isNodeCmdTransport(transport, command)) ||
+    formatExecCommand(argv) !== command
+  ) {
+    return false;
+  }
+  const receiver = resolution.effectiveArgv;
+  return argv.every((arg, index) => {
+    if (/^[a-zA-Z0-9_./:\\=-]*$/u.test(arg)) {
+      return true;
+    }
+    return Boolean(
+      transport &&
+      receiver &&
+      index === argv.length - receiver.length &&
+      arg === receiver[0] &&
+      /^(?:[a-z]:)?[\\/][a-z0-9_.\\/ -]+[\\/]pwsh\.exe$/iu.test(arg) &&
+      receiver[1]?.toLowerCase() === "-noprofile" &&
+      receiver[2]?.toLowerCase() === "-file",
+    );
+  });
+}
+
+export function isNodeCmdTransport(argv: string[], command: string): boolean {
+  const transport = buildNodeShellCommand(command, "win32");
+  return argv.length === transport.length && transport.every((arg, index) => argv[index] === arg);
+}
+
 function stripWindowsShellWrapperOnce(command: string): string {
-  const psCallMatch = command.match(/^&\s+(.+)$/s);
+  const psCallMatch = command.match(POWERSHELL_CALL_OPERATOR);
   if (psCallMatch?.[1]) {
     return psCallMatch[1];
   }

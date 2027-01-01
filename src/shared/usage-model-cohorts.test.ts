@@ -208,6 +208,7 @@ it("leaves day, hour, session, recent and non-model predicates on the general pa
     { query: "provider:synthetic" },
     { query: "has:context" },
     { query: "unknown:value" },
+    { creatorModel: { model: "Alpha", provider: "synthetic" } },
     { selectedDays: [date] },
     { selectedHours: [12] },
     { selectedSessions: ["a"] },

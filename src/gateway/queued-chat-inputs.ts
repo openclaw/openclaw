@@ -60,7 +60,7 @@ import { INTERNAL_MESSAGE_CHANNEL, isBrowserCopilotClient } from "../utils/messa
 import { UNDELIVERED_SEND_NOTICE_SOURCE } from "./chat-display-projection.sanitize.js";
 import { decodeQueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { restoreGatewayQueuedOperatorRecovery } from "./operator-run-recovery.js";
-import { queuedChatInputAdmission } from "./queued-chat-input-admission.js";
+import { isInputPaused, queuedChatInputAdmission } from "./queued-chat-input-admission.js";
 import { dispatchGatewayRequestInProcess } from "./server-in-process-dispatch.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
@@ -183,6 +183,7 @@ function isQueuedInputPaused(
   context: GatewayRequestContext,
   target: Target,
   row: SessionPendingInputRow,
+  profileId: string | undefined,
 ): boolean {
   const entry = runWithoutSessionActorStorage(
     () =>
@@ -192,7 +193,7 @@ function isQueuedInputPaused(
         key: target.sessionKey,
       })?.entry,
   );
-  return row.accepted_at <= (entry?.queuePausedAt ?? 0);
+  return isInputPaused(entry, row.accepted_at, profileId);
 }
 
 export async function deliverUnreadSend(
@@ -387,7 +388,8 @@ async function recoverSessionSend(
           expectedTarget,
           recoverQueuedInput: row,
           recoveredInputProvenance: message.provenance,
-          isInputPaused: () => isQueuedInputPaused(context, target, row),
+          isInputPaused: () =>
+            isQueuedInputPaused(context, target, row, authority?.authority.profileId),
           assertCurrent,
           abortSignal: signal,
         },
@@ -684,7 +686,9 @@ export async function continueSessionQueuedInputs(
       }
       // A person's message never waits for older command results: each of those can take a turn.
       const source = decodeQueuedOperatorRecoverySource(JSON.parse(row.origin_source_json));
-      const agentRequest = "agentRequest" in source ? source.agentRequest : undefined;
+      const savedRequest = "agentRequest" in source ? source.agentRequest : undefined;
+      const { toolsAllow, ...request } = savedRequest ?? {};
+      const agentRequest = savedRequest && request;
       admitted = await restoreGatewayQueuedOperatorRecovery({
         agentId: target.agentId,
         context,
@@ -700,6 +704,7 @@ export async function continueSessionQueuedInputs(
         authenticatedUserProfile: admitted.authenticatedUserProfile,
         operatorRoleActor: { kind: "operator", profileId: authority.profileId },
         operatorRunAuthority: authority,
+        pluginSubagentToolsAllow: toolsAllow,
         scopes: [...authority.scopes],
       });
       const agentReplay = agentRequest && {
