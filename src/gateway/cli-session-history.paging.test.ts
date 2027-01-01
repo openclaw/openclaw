@@ -36,6 +36,7 @@ import {
 import { readChatHistoryPageKernel } from "./chat-history-page-kernel.js";
 import { CliSessionHistoryIndex } from "./cli-session-history-index.worker.js";
 import * as claudeSource from "./cli-session-history.claude-snapshot.js";
+import { readClaudeCliFallbackSeed } from "./cli-session-history.claude.js";
 import { prepareCliSessionHistoryReader, type CliHistoryReaders } from "./cli-session-history.js";
 import { claudeUser, cliMeta, withClaudeProjectsDir } from "./cli-session-history.test-support.js";
 import { createReadonlySessionHistoryReader } from "./session-history-readonly-reader.js";
@@ -215,18 +216,22 @@ const captures = {
 `),
 };
 const call = { type: "tool_use", id: "read-1", name: "Read", input: {} };
+const readResult = { type: "tool_result", tool_use_id: call.id, content: "done" };
 const { twoTools, loopback } = captures;
 const report = { ...loopback[5]!, parentUuid: twoTools[6]!.uuid };
 const parallel = [...twoTools.slice(0, 5), loopback[4]!, twoTools[6]!, report, twoTools[7]!];
-it("pairs parallel calls in a normal Claude session", () =>
-  withClaudeProjectsDir(async ({ filePath, readMessages }) => {
-    const calls = parallel.slice(-4);
+it("pairs parallel calls and mixed records in a normal Claude session", () =>
+  withClaudeProjectsDir(async ({ filePath, readMessages, sessionId, projectsDir }) => {
+    const note = textBlock("Checking.");
+    const mixed = captured("mixed", "response", note, call);
+    const calls = [...parallel.slice(-4), mixed, claudeUser([readResult], { uuid: "done" })];
     await fs.writeFile(filePath, calls.map((row) => JSON.stringify(row)).join("\n"));
-    const pair = (id: string) => ({ content: [{ id }, { type: "tool_result", tool_use_id: id }] });
-    expect(await readMessages()).toMatchObject([
-      pair("toolu_send_fixture"),
-      pair("toolu_011DvF8GpUgqGd47qbHRgTVo"),
-    ]);
+    const pair = (id: string) => [{ id }, { type: "tool_result", tool_use_id: id }];
+    const read = pair("toolu_011DvF8GpUgqGd47qbHRgTVo");
+    const expected = [pair("toolu_send_fixture"), read, [note, ...pair(call.id)]];
+    expect((await readMessages()).map((row) => row.content)).toMatchObject(expected);
+    const seed = await readClaudeCliFallbackSeed({ cliSessionId: sessionId, projectsDir });
+    expect(seed?.recentTurns.map((row) => row.content)).toMatchObject(expected);
   }));
 const variants = {
   ...captures,
@@ -303,10 +308,9 @@ it.each(["leading", "mixed", "separate"])(
       const leading = kind === "leading",
         separate = kind === "separate";
       const content = leading ? [call, first, last] : [first, call, last];
-      const result = { type: "tool_result", tool_use_id: call.id, content: "done" };
-      const frames = separate
-        ? loopback.slice(0, 4)
-        : [captured("record", "response", ...content), claudeUser([result], { uuid: "receipt" })];
+      const receipt = claudeUser([readResult], { uuid: "receipt" });
+      const record = captured("record", "response", ...content);
+      const frames = separate ? loopback.slice(0, 4) : [record, receipt];
       const lines = frames.map((frame) =>
         JSON.stringify({ ...frame, timestamp: new Date(1000).toISOString() }),
       );
@@ -336,7 +340,7 @@ it.each(["leading", "mixed", "separate"])(
           const raw = await cli.readers.readSessionMessagesPageWithStatsAsync(scope, limits);
           expect(tokens(raw.messages)).toEqual(order);
           if (!separate) {
-            const pair = [{ id: call.id, name: call.name }, result];
+            const pair = [{ id: call.id, name: call.name }, readResult];
             expect(raw.messages[0]).toMatchObject({
               content: leading ? [...pair, first] : [first, ...pair],
             });
@@ -396,14 +400,10 @@ async function replay(
   const sendId = sent ? "toolu_01EaffMXs1u82Y3RnrkkH7N7" : "toolu_send_fixture";
   const binding = { sessionId: session_id, resumeCheckpointId: "prior" };
   const cliSessionBinding = missing || mode === "prior" ? binding : { sessionId: session_id };
-  const targetParams = {
-    ...target.transcript,
-    workspaceDir,
-    cliSessionBinding,
-    provider: "claude-cli",
-  };
+  const targetParams = { ...target.transcript, workspaceDir, cliSessionBinding };
   const turn = { runId: "captured", prompt: "hi", config: {}, timeoutMs: 1000 };
-  const runParams = { ...targetParams, ...turn, persistAssistantTranscript: true };
+  const backend = { provider: "claude-cli", persistAssistantTranscript: true };
+  const runParams = { ...targetParams, ...turn, ...backend };
   const frames = variants[capture].map((frame, i) =>
     Object.assign({ session_id, timestamp: new Date(1000 + i).toISOString() }, frame),
   );
@@ -470,13 +470,12 @@ async function replay(
   }
   const sends = rows.filter((r) => r.sourceReplyCheckpointKey);
   expect(sends.map((r) => r.nativeIdentity?.cliToolUseId)).toEqual(mirror ? [sendId] : []);
+  if (mode === "page" && capture === "loopback" && sends[0]) {
+    sends[0].restartPreviousId = loopback[2]!.uuid;
+  }
+  const write = { runParams, modelId: "fixture", stopReason: "aborted" as const };
   for (const row of rows) {
-    await persistCliAssistantTranscript({
-      runParams,
-      modelId: "fixture",
-      ...row,
-      stopReason: "aborted",
-    });
+    await persistCliAssistantTranscript({ ...write, ...row });
   }
   return { sent, hidden, sendId, delivery, tail, missing, log };
 }
@@ -546,7 +545,12 @@ it.each(workerCases)("preserves the captured interleaving: %s", (_name, capture,
     using debug = vi.spyOn(sessionLog, "debug");
     await project();
     expect(debug).not.toHaveBeenCalledWith(label, expect.anything());
-    await fs.writeFile(filePath, log.slice(0, log.lastIndexOf("\n") + 1) + resume);
+    const prefix = log.slice(0, log.lastIndexOf("\n") + 1);
+    const parent = native(sent ? "13139d5a" : "099ce72b", "Between.", 1600);
+    await fs.writeFile(filePath, prefix + parent);
+    const anchored = ["Checking the file.", ...middle, "Between.", numbered];
+    expect(tokens((await read()).messages)).toEqual(anchored);
+    await fs.writeFile(filePath, prefix + resume);
     expect(tokens((await read()).messages)).toEqual([...expected, "Resumed."]);
     await project();
     expect(debug).toHaveBeenCalledWith(label, { unresolvedParents: 1 });
