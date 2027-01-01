@@ -1684,6 +1684,31 @@ it("maps explicit bundled selections through ready and retained source identitie
   }
 });
 
+it.each(["bin/node", "LICENSE"])(
+  "identifies a partial runtime containing only %s and leaves it intact",
+  async (remaining) => {
+    const f = await createFixture();
+    const relative = path.posix.dirname(path.posix.dirname(sandboxNodeExecutable("x64")));
+    const directory = path.join(f.target, "skills", relative);
+    const retained = path.join(directory, remaining);
+    await fs.mkdir(path.dirname(retained), { recursive: true });
+    await fs.writeFile(retained, "retained", { mode: 0o555 });
+    f.admission.mockImplementation(async ({ stage }) => {
+      if (!stage) {
+        throw new Error("Expected a runtime staging request");
+      }
+      await stage("x64");
+      throw new Error("Unexpected replacement of the retained runtime");
+    });
+    expect(await f.sync()).toEqual([]);
+    expect(f.pending).toHaveBeenCalledWith(
+      expect.stringContaining(`move ${relative} outside it`),
+      "demo",
+    );
+    expect(await fs.readFile(retained, "utf8")).toBe("retained");
+  },
+);
+
 it("does not advertise missing packaged Node during a prompt-only sync", async () => {
   const f = await createFixture();
   const executable = path.posix.join("/workspace/skills", sandboxNodeExecutable("arm64"));
