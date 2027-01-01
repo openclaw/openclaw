@@ -4,11 +4,16 @@ import { afterEach, expect, it, vi } from "vitest";
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
 import { saveCronJobsStore } from "../cron/store.js";
 import { resolveSessionSqliteMigrationRunsDir } from "../infra/session-sqlite-migration-manifest.js";
+import { runWithDoctorMigrationBackup } from "../infra/update-doctor-migration-attribution.js";
 import { createUpdateRun, finishUpdateRun } from "../infra/update-run-ledger.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { withDoctorConfigMaintenance } from "./doctor-config-flow.test-support.js";
+import {
+  backupDoctorMigrationDatabases,
+  captureFreshDoctorMigrationTables,
+} from "./doctor-migration-backup.js";
 import { collectRecoveryInventory } from "./doctor-session-sqlite-recovery-inventory.js";
 import {
   applyLegacyCronStoreRepair,
@@ -215,5 +220,49 @@ it("discovers only historical shared cron originals without granting completion 
     for (const file of [original, ...unrelated]) {
       expect(fs.readFileSync(file, "utf8")).toBe("retained original");
     }
+  });
+});
+
+it("does not complete a backup borrowed from another startup repair", async () => {
+  await withOpenClawTestState({ label: "cron-recovery-borrowed" }, async (state) => {
+    const cfg = { agents: { ownership: "explicit" as const, entries: { main: {} } } };
+    const storePath = state.statePath("cron", "jobs.json");
+    const job = makeCronJob({ id: "repair-me", enabled: false });
+    await saveCronJobsStore(storePath, { version: 1, jobs: [job] });
+    const { db, path: databasePath } = openOpenClawStateDatabase();
+    db.prepare(
+      "UPDATE cron_jobs SET job_json = json_set(job_json, '$.delivery.mode', ' NoNe ')",
+    ).run();
+    await withDoctorConfigMaintenance(async () => {
+      await runWithDoctorMigrationBackup(captureFreshDoctorMigrationTables, async () => {
+        const borrowed = await backupDoctorMigrationDatabases({
+          env: state.env,
+          databasePaths: [databasePath],
+          pendingDatabasePaths: [databasePath],
+        });
+        expect(borrowed.warnings).toEqual([]);
+        const backups = backupPaths(databasePath);
+        expect(backups).toHaveLength(1);
+        const inspected = await loadLegacyCronRepairState({
+          cfg,
+          storePath,
+          env: state.env,
+          readOnly: true,
+        });
+        expect(inspected).not.toBeNull();
+        const result = await applyLegacyCronStoreRepair({ cfg, state: inspected! });
+        expect(result.warnings).toEqual([]);
+        expect(backupPaths(databasePath)).toEqual(backups);
+        const inventory = collectRecoveryInventory({ cfg, env: state.env });
+        expect(inventory.report.artifacts).toContainEqual(
+          expect.objectContaining({
+            path: backups[0],
+            outcome: "protected",
+            reason: "incomplete-recovery-operation",
+          }),
+        );
+        expect(inventory.references.get(backups[0]!)![0]!.run.manifest.completedAt).toBeUndefined();
+      });
+    });
   });
 });

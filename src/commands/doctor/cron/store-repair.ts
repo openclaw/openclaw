@@ -255,7 +255,7 @@ export async function backupCronStoreForDoctor(
     assertCurrent: () => void;
     assertRowsUnchanged: (db: EngineConnection) => void;
   },
-): Promise<{ backupPath?: string; warnings: string[]; registrationFailed?: true }> {
+): Promise<{ backupPath?: string; warnings: string[]; manifestPath?: string }> {
   repair.assertCurrent();
   const sourcePath = resolveOpenClawStateSqlitePath(scope.env);
   const input = stateEngineInput();
@@ -332,21 +332,24 @@ export async function backupCronStoreForDoctor(
   return {
     backupPath,
     warnings: backup.warnings,
-    ...(backup.registrationFailed ? { registrationFailed: backup.registrationFailed } : {}),
+    ...(backup.manifestPath ? { manifestPath: backup.manifestPath } : {}),
   };
 }
 
 export async function completeCronRepairBackup(
   scope: DoctorCronScope,
-  backup: { backupPath?: string; registrationFailed?: true },
+  backup: { backupPath?: string; manifestPath?: string },
 ): Promise<string[]> {
-  if (!backup.backupPath || backup.registrationFailed) {
+  if (!backup.backupPath || !backup.manifestPath) {
     return [];
   }
   try {
     const { completeDoctorMigrationRepairBackup } =
       await import("../../doctor-migration-backup-artifacts.js");
-    completeDoctorMigrationRepairBackup(scope.env, backup.backupPath);
+    completeDoctorMigrationRepairBackup(scope.env, {
+      manifestPath: backup.manifestPath,
+      archivePath: backup.backupPath,
+    });
     return [];
   } catch (error) {
     return [`Migration backup remains protected; completion registration failed: ${String(error)}`];

@@ -26,7 +26,7 @@ export function recordDoctorMigrationBackups(
   inventory: readonly { path: string; identity: fs.BigIntStats; archivePath: string }[],
   versionPhase = false,
   verification?: MigrationArtifactVerification,
-): void {
+): string {
   const runId = `startup-migration-${backupId}`;
   const manifestPath = path.join(resolveSessionSqliteMigrationRunsDir(env), `${runId}.json`);
   if (hasSymbolicLinkInDirectoryPath(path.dirname(manifestPath))) {
@@ -36,7 +36,7 @@ export function recordDoctorMigrationBackups(
     if (!readSessionSqliteMigrationManifest(manifestPath)) {
       throw new Error(`Cannot read migration backup manifest: ${manifestPath}`);
     }
-    return;
+    return manifestPath;
   }
   const targets: SessionSqliteMigrationTargetManifest[] = inventory.map(
     ({ path: source, identity, archivePath }) => {
@@ -87,6 +87,7 @@ export function recordDoctorMigrationBackups(
       ...(updateRunId ? { updateRunId } : {}),
     },
   });
+  return manifestPath;
 }
 
 function* listCompletableDoctorMigrationBackups(
@@ -165,75 +166,59 @@ export function completeDoctorMigrationBackups(
 
 export function completeDoctorMigrationRepairBackup(
   env: NodeJS.ProcessEnv,
-  archivePath: string,
+  registration: { manifestPath: string; archivePath: string },
 ): boolean {
   const maintenance = getOpenClawDatabaseMaintenanceScope();
-  if (!maintenance?.ownsSchemaMaintenance || !archivePath.includes(".pre-startup-migration-")) {
+  if (!maintenance?.ownsSchemaMaintenance) {
     return false;
   }
-  const canonicalArchivePath = canonicalMigrationFilePath(archivePath);
-  const sharedDatabasePath = canonicalMigrationFilePath(resolveOpenClawStateSqlitePath(env));
-  const referencing: {
-    manifest: NonNullable<ReturnType<typeof readSessionSqliteMigrationManifest>>;
-    manifestPath: string;
-  }[] = [];
-  for (const manifestPath of listSessionSqliteMigrationManifestPaths(env)) {
-    const manifest = readSessionSqliteMigrationManifest(manifestPath);
-    if (
-      manifest?.targets.some((target) =>
-        [...target.plannedMoves, ...target.completedMoves].some(
-          (move) => canonicalMigrationFilePath(move.archivePath) === canonicalArchivePath,
-        ),
-      )
-    ) {
-      referencing.push({ manifest, manifestPath });
-    }
-  }
-  const incomplete = referencing.filter(({ manifest }) => !manifest.completedAt);
-  if (incomplete.length === 0) {
+  const manifestPath = canonicalMigrationFilePath(registration.manifestPath);
+  if (
+    path.dirname(manifestPath) !==
+      canonicalMigrationFilePath(resolveSessionSqliteMigrationRunsDir(env)) ||
+    !/^startup-migration-[a-f0-9-]{36}\.json$/.test(path.basename(manifestPath))
+  ) {
     return false;
   }
-  const completable = incomplete.every(({ manifest }) => {
-    if (manifest.targets.length !== 1) {
-      return false;
-    }
-    const target = manifest.targets[0]!;
-    if (
-      target.issues.length > 0 ||
-      canonicalMigrationFilePath(target.sqlitePath) !== sharedDatabasePath ||
-      !target.databaseIdentity ||
-      target.plannedMoves.length !== 1 ||
-      target.completedMoves.length !== 1
-    ) {
-      return false;
-    }
-    const move = target.completedMoves[0]!;
-    if (
-      canonicalMigrationFilePath(target.plannedMoves[0]!.archivePath) !== canonicalArchivePath ||
-      canonicalMigrationFilePath(move.archivePath) !== canonicalArchivePath ||
-      move.kind !== "database-backup" ||
-      move.artifact?.classification !== "repair-original" ||
-      move.artifact.reason !== "pre-startup-migration-backup" ||
-      move.artifact.disposal.state !== "retained"
-    ) {
-      return false;
-    }
-    const current = fs.lstatSync(target.sqlitePath, { bigint: true, throwIfNoEntry: false });
-    return (
-      current?.isFile() === true &&
-      current.nlink === 1n &&
-      String(current.dev) === target.databaseIdentity.dev &&
-      String(current.ino) === target.databaseIdentity.ino
-    );
-  });
-  if (!completable) {
+  const manifest = readSessionSqliteMigrationManifest(manifestPath);
+  if (!manifest || manifest.completedAt || manifest.targets.length !== 1) {
     return false;
   }
-  for (const { manifest, manifestPath } of incomplete) {
-    maintenance.assertAdmission();
-    manifest.targets[0]!.validationBeforeArchive = "passed";
-    manifest.completedAt = new Date().toISOString();
-    writeSessionSqliteMigrationManifest({ manifest, manifestPath });
+  const target = manifest.targets[0]!;
+  const archivePath = canonicalMigrationFilePath(registration.archivePath);
+  if (
+    target.issues.length > 0 ||
+    canonicalMigrationFilePath(target.sqlitePath) !==
+      canonicalMigrationFilePath(resolveOpenClawStateSqlitePath(env)) ||
+    !target.databaseIdentity ||
+    target.plannedMoves.length !== 1 ||
+    target.completedMoves.length !== 1
+  ) {
+    return false;
   }
+  const move = target.completedMoves[0]!;
+  if (
+    canonicalMigrationFilePath(target.plannedMoves[0]!.archivePath) !== archivePath ||
+    canonicalMigrationFilePath(move.archivePath) !== archivePath ||
+    move.kind !== "database-backup" ||
+    move.artifact?.classification !== "repair-original" ||
+    move.artifact.reason !== "pre-startup-migration-backup" ||
+    move.artifact.disposal.state !== "retained"
+  ) {
+    return false;
+  }
+  const current = fs.lstatSync(target.sqlitePath, { bigint: true, throwIfNoEntry: false });
+  if (
+    current?.isFile() !== true ||
+    current.nlink !== 1n ||
+    String(current.dev) !== target.databaseIdentity.dev ||
+    String(current.ino) !== target.databaseIdentity.ino
+  ) {
+    return false;
+  }
+  maintenance.assertAdmission();
+  target.validationBeforeArchive = "passed";
+  manifest.completedAt = new Date().toISOString();
+  writeSessionSqliteMigrationManifest({ manifest, manifestPath });
   return true;
 }

@@ -459,7 +459,7 @@ export async function backupDoctorSqliteDatabases(params: {
 }): Promise<
   MigrationMessages & {
     snapshots?: readonly { sourcePath: string; path: string }[];
-    registrationFailed?: true;
+    manifestPath?: string;
   }
 > {
   const pending = new Set(params.pendingDatabasePaths);
@@ -757,9 +757,9 @@ export async function backupDoctorSqliteDatabases(params: {
     );
   }
   const warnings: string[] = [];
-  let registrationFailed: true | undefined;
+  let manifestPath: string | undefined;
   try {
-    recordDoctorMigrationBackups(
+    manifestPath = recordDoctorMigrationBackups(
       params.env,
       backupId,
       inventory.map(({ path, identity }) => ({ path, identity, archivePath: targetFor(path) })),
@@ -767,7 +767,6 @@ export async function backupDoctorSqliteDatabases(params: {
       verification,
     );
   } catch (error) {
-    registrationFailed = true;
     warnings.push(
       `Migration backups remain protected; cleanup registration failed: ${formatErrorMessage(error)}`,
     );
@@ -775,7 +774,7 @@ export async function backupDoctorSqliteDatabases(params: {
   return {
     changes,
     warnings,
-    ...(registrationFailed ? { registrationFailed } : {}),
+    ...(manifestPath ? { manifestPath } : {}),
     snapshots: inventory.map(({ path: sourcePath }) => ({
       sourcePath,
       path: targetFor(sourcePath),
