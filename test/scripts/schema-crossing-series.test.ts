@@ -151,7 +151,7 @@ function fixture() {
 }
 
 it.runIf(process.platform === "darwin")(
-  "keeps a validated arm resumable when the staging volume is busy",
+  "resumes on storage without hard links after a busy staging volume",
   () => {
     const { run, root, output } = fixture();
     const disk = {
@@ -161,7 +161,9 @@ it.runIf(process.platform === "darwin")(
     fs.writeFileSync(disk.image, "fixture");
     fs.writeFileSync(
       disk.shim,
-      String.raw`import child from "node:child_process";
+      String.raw`import fs from "node:fs";
+fs.linkSync = () => { throw Object.assign(new Error("unsupported hard links"), { code: "ENOTSUP" }); };
+import child from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 const exec = child.execFileSync;
 const arg = name => process.argv[process.argv.indexOf(name) + 1];
@@ -187,6 +189,7 @@ syncBuiltinESMExports();`,
           .filter((line) => line.startsWith("PREPARE "))
           .map((line) => line.split(" ")[1]),
       ).toEqual([label]);
+      expect(fs.readdirSync(output).filter((file) => file.startsWith(".series-"))).toEqual([]);
       for (const suffix of [".json", "-receipt.json"]) {
         expect(fs.existsSync(path.join(output, label + suffix))).toBe(true);
       }

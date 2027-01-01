@@ -95,10 +95,10 @@ function readJson(file) {
 }
 
 function publish(file, data) {
-  const temporary = file + ".partial";
+  using staging = fs.mkdtempDisposableSync(path.join(path.dirname(file), ".series-"));
+  const temporary = path.join(staging.path, "result.json");
   fs.writeFileSync(temporary, JSON.stringify(data, null, 2), { flag: "wx", mode: 0o600 });
-  fs.linkSync(temporary, file);
-  fs.unlinkSync(temporary);
+  fs.copyFileSync(temporary, file, fs.constants.COPYFILE_EXCL);
 }
 
 function verifyMount(image, staging) {
