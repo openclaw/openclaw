@@ -327,18 +327,11 @@ describe.each([
     },
   );
 
-  it.each(
-    surface === "buffered speech"
-      ? [
-          [false, false],
-          [true, false],
-          [false, true],
-        ]
-      : [
-          [false, false],
-          [true, false],
-        ],
-  )(
+  it.each([
+    [false, false],
+    [true, false],
+    ...(surface === "buffered speech" ? [[false, true]] : []),
+  ])(
     "keeps the cold primary before fallbacks (primaryFails=%s, pinned=%s)",
     async (primaryFails, disableFallback) => {
       const primary = createFixture("catalog-voice", primaryFails);
