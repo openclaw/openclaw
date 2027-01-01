@@ -144,3 +144,52 @@ it("rejects a configured fallback that the explicit policy does not allow", () =
   expect(result.selection).toBeUndefined();
   expect(result.error).toContain('Model "external/sensitive" is not allowed.');
 });
+
+it.each([
+  ["xai/grok-4.7", "xai/grok-4.3"],
+  ["xai/grok-4.3x", "xai/grok-4.3"],
+  ["custom/foo", "custom/Foo"],
+  ["vendor/model", "router/vendor/Model"],
+])("rejects denied %s instead of selecting %s", (raw, allowed) => {
+  const { result } = resolveDirective({
+    cfg: config({ modelPolicy: { allow: ["openai/safe", allowed] } }),
+    raw,
+  });
+  expect(result.selection).toBeUndefined();
+  expect(result.error).toContain("is not allowed");
+});
+
+it("keeps a fully matching namespaced model available through its allowed provider", () => {
+  const { result } = resolveDirective({
+    cfg: config({ modelPolicy: { allow: ["openai/safe", "router/vendor/model"] } }),
+    raw: "vendor/model",
+  });
+  expect(result.selection).toMatchObject({ provider: "router", model: "vendor/model" });
+});
+
+it("rejects a denied literal model even when the allowed sibling has the same full key", () => {
+  const { result } = resolveDirective({
+    cfg: {
+      ...config({ modelPolicy: { allow: ["custom/Foo"] } }),
+      ...providerConfig("custom", {
+        api: "openai-responses",
+        models: [modelDefinition("Foo"), modelDefinition("custom/Foo")],
+      }),
+    },
+    raw: "custom/custom/Foo",
+  });
+  expect(result.selection).toBeUndefined();
+  expect(result.error).toContain("is not allowed");
+});
+
+it("does not switch providers when a declared model is denied", () => {
+  const { result } = resolveDirective({
+    cfg: {
+      ...config({ modelPolicy: { allow: ["openai/safe", "router/vendor/model"] } }),
+      ...providerConfig("vendor", { api: "openai-responses", models: [modelDefinition("model")] }),
+    },
+    raw: "vendor/model",
+  });
+  expect(result.selection).toBeUndefined();
+  expect(result.error).toContain("is not allowed");
+});

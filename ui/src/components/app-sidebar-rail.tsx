@@ -338,7 +338,13 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
             aria-haspopup="dialog"
             aria-controls="sidebar-pages-menu"
             aria-expanded={pagesMenuOpen() ? "true" : "false"}
-            onClick={() => (pagesMenuOpen() ? pagesMenu?.hide() : pagesMenu?.show())}
+            onClick={(event) => {
+              if (pagesMenuOpen()) {
+                pagesMenu?.hide();
+              } else if (pagesMenu?.show() && event.detail === 0) {
+                pagesMenu.overlay.surface.focus({ preventScroll: true });
+              }
+            }}
           >
             <Icon name="moreHorizontal" />
           </button>

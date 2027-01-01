@@ -141,6 +141,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.captureToImage
@@ -159,6 +160,7 @@ import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -171,6 +173,7 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.text.AnnotatedString
@@ -372,10 +375,17 @@ class ChatComposerLayoutTest {
     }
     observe("agent-atlas", "Message Atlas")
     val atlasOwner = model.captureChatShareOwner()
-    editor.performTextReplacement("  Atlas draft\nkeep spacing  ")
+    editor.assertIsNotFocused().performClick().performTextReplacement("  Atlas draft\nkeep spacing  ")
+    composeRule.runOnIdle {
+      val lifecycle = (chatActivity as LifecycleOwner).lifecycle as LifecycleRegistry
+      lifecycle.currentState = Lifecycle.State.CREATED
+      lifecycle.currentState = Lifecycle.State.RESUMED
+    }
+    editor.assertIsNotFocused().assertTextEquals("  Atlas draft\nkeep spacing  ")
+    editor.performSemanticsAction(SemanticsActions.OnClick).assertIsFocused()
     composeRule.runOnIdle { model.switchChatSession("agent:lyra:placeholder", "lyra") }
     observe("agent-lyra", "Message Lyra")
-    editor.performTextReplacement("Lyra draft")
+    editor.assertIsNotFocused().performTextReplacement("Lyra draft")
     composeRule.runOnIdle { model.switchChatSession(originalSession, "main") }
     editor.assertTextEquals("  Atlas draft\nkeep spacing  ")
     composeRule.runOnIdle {
@@ -545,9 +555,9 @@ class ChatComposerLayoutTest {
       val textInput = fullLayouts.single().layoutInput
       val measurer = TextMeasurer(textInput.fontFamilyResolver, density, textInput.layoutDirection)
       // Use the real font metrics, including nonlinear scaling and the font's minimum line box.
-      val projectLine = measurer.measure("Project", style = textInput.style.copy(fontSize = 11.sp, lineHeight = 13.sp, fontWeight = FontWeight.Normal)).size.height
-      val titleLine = measurer.measure("Chat", style = textInput.style.copy(fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)).size.height
-      val readerLine = measurer.measure("Reader", style = textInput.style.copy(fontSize = 14.sp, lineHeight = 19.sp)).size.height
+      val projectLine = measurer.measure("Project", style = textInput.style.copy(fontSize = 12.sp, lineHeight = 13.sp, fontWeight = FontWeight.Normal)).size.height
+      val titleLine = measurer.measure("Chat", style = textInput.style.copy(fontSize = 16.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)).size.height
+      val readerLine = measurer.measure("Reader", style = textInput.style.copy(fontSize = 16.sp, lineHeight = 24.sp)).size.height
       val readerFloor = maxOf(touch, readerLine)
       val upperFloor = maxOf(touch, projectLine + titleLine) + readerFloor + touch + pad * 2 + gap * 2
       val lowerFloor =
@@ -574,7 +584,7 @@ class ChatComposerLayoutTest {
         val fits = upper >= upperFloor && lower >= lowerFloor && paneWidth >= widthFloor
         if (fits) {
           assertTrue("Equality must allocate the lower plane: font=$font editor=$bounds hinge=$hinge floors=$upperFloor,$lowerFloor", bounds.top >= hinge.bottom)
-          assertTrue(chatWindowBounds(readerHeaderControl("Show Sidebar")).bottom <= hinge.top)
+          assertTrue(chatWindowBounds(readerControl("Show Sidebar")).bottom <= hinge.top)
           assertTrue("Reserve a real reader band", chatWindowBounds(readerTranscript()).height >= readerFloor)
           assertComposerControlsVisible(primaryAction = "Send")
           val layouts = mutableListOf<TextLayoutResult>()
@@ -635,6 +645,11 @@ class ChatComposerLayoutTest {
     val statusBounds = chatWindowBounds(status)
     assertTrue("Long status must stay in its bounded upper remainder", statusBounds.bottom <= 430 && statusBounds.height > 0)
     assertTrue("Status cannot consume the reader floor", chatWindowBounds(readerTranscript()).height >= with(renderedDensity) { 48.dp.roundToPx() })
+    readerTranscript().performTouchInput { repeat(2) { swipeDown() } }
+    readerControl("Jump to latest").assertDoesNotExist()
+    readerControl("Chat actions").performClick()
+    composeRule.onNode(hasText(nativeString("Jump to latest")) and hasClickAction()).assertIsDisplayed().performClick()
+    assertEquals(0f, readerTranscript().fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value(), 0f)
     status.performTouchInput { swipeUp() }
     assertTrue(chatWindowBounds(editor).top >= 450)
   }
@@ -670,14 +685,15 @@ class ChatComposerLayoutTest {
       assertEquals(editorId, editor.fetchSemanticsNode().id)
       assertEquals(readerId, transcript.fetchSemanticsNode().id)
       assertTrue("Posture must not jump the reading viewport to latest", transcript.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value() > 0f)
-      readerHeaderControl("Jump to latest").assertIsDisplayed()
-      assertTrue(chatWindowBounds(readerHeaderControl("Show Sidebar")).bottom <= 540)
+      readerControl("Jump to latest").assertIsDisplayed()
+      assertTrue(chatWindowBounds(readerControl("Show Sidebar")).bottom <= 540)
       composeRule.onNodeWithContentDescription(nativeString("Details")).performClick()
       val details = composeRule.onNode(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, nativeString("Details")))
       assertTrue(chatWindowBounds(details).top >= 560)
       composeRule.runOnIdle { folds.value = listOf(testFold(Rect(0, 300, insetView.width, 320))) }
       details.assertIsDisplayed()
-      composeRule.onAllNodesWithContentDescription(nativeString("Jump to latest")).assertCountEquals(1)
+      composeRule.onAllNodesWithText(nativeString("Jump to latest")).assertCountEquals(1)
+      readerControl("Jump to latest").assertDoesNotExist()
       val owner = model.captureChatShareOwner()
       composeRule.runOnIdle {
         connection.commitText("hidden", 1)
@@ -702,7 +718,7 @@ class ChatComposerLayoutTest {
       editor.assertTextEquals("kept tailx")
       assertEquals(editorId, editor.fetchSemanticsNode().id)
       assertEquals(readerId, transcript.fetchSemanticsNode().id)
-      readerHeaderControl("Jump to latest").assertIsDisplayed().performClick()
+      readerControl("Jump to latest").assertIsDisplayed().performClick()
       assertEquals(0f, transcript.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value(), 0f)
       assertReaderMessageVisible("OpenClaw", "Reader answer 24")
     }
@@ -761,7 +777,15 @@ class ChatComposerLayoutTest {
 
   @Test
   fun overflowingLoadedHistoryStartsAtLatestAndManualReadingOffersJump() {
-    withReaderHistory(assistantCount = 24) {
+    val releaseHistory = CompletableDeferred<Unit>()
+    var refreshing = false
+    withReaderHistory(
+      assistantCount = 24,
+      historyReply = { history ->
+        if (refreshing) releaseHistory.await()
+        history
+      },
+    ) { model ->
       val transcript = readerTranscript()
       val before = transcript.getUnclippedBoundsInRoot()
       val initialRange = transcript.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
@@ -770,14 +794,23 @@ class ChatComposerLayoutTest {
       assertReaderMessageVisible("OpenClaw", "Reader answer 24")
       composeRule.onNodeWithContentDescription(nativeString("Jump to latest")).assertDoesNotExist()
 
+      transcript.performTouchInput {
+        down(center)
+        moveBy(Offset(0f, viewConfiguration.touchSlop + 40.dp.toPx()))
+      }
+      composeRule.onNodeWithContentDescription(nativeString("Jump to latest")).assertDoesNotExist()
+      transcript.performTouchInput { moveBy(Offset(0f, 40.dp.toPx())) }
+      composeRule.onNodeWithContentDescription(nativeString("Jump to latest")).assertExists()
+      transcript.performTouchInput { up() }
+
       transcript.performTouchInput { swipeDown() }
       composeRule.waitForIdle()
       assertTrue(
         "Manual reading must move above the latest reply",
         transcript.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value() > 0f,
       )
-      assertReaderHeaderControl("Jump to latest")
-      readerHeaderControl("Jump to latest").performClick()
+      assertReaderControl("Jump to latest")
+      readerControl("Jump to latest").performClick()
       composeRule.waitForIdle()
 
       assertReaderMessageVisible("OpenClaw", "Reader answer 24")
@@ -787,6 +820,30 @@ class ChatComposerLayoutTest {
       composeRule.onNodeWithContentDescription(nativeString("Jump to latest")).assertDoesNotExist()
       val after = transcript.getUnclippedBoundsInRoot()
       assertEquals("Using Jump does not change the transcript viewport", before, after)
+
+      transcript.performTouchInput { swipeDown() }
+      assertReaderControl("Jump to latest")
+      for (rise in listOf(6.dp, 22.dp)) {
+        transcript.performTouchInput { longClick(Offset(40.dp.toPx(), height - rise.toPx())) }
+        composeRule.onNodeWithText(nativeString("Copy")).assertDoesNotExist()
+      }
+      val reading = transcript.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
+      transcript.performTouchInput { swipe(Offset(40.dp.toPx(), height - 10.dp.toPx()), Offset(40.dp.toPx(), centerY)) }
+      assertTrue(transcript.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value() < reading)
+      transcript.performTouchInput { swipeDown() }
+      readerControl("Chat actions").performClick()
+      val refresh = composeRule.onNode(hasText(nativeString("Refresh chat")) and hasClickAction())
+      refresh.assertIsDisplayed()
+      try {
+        composeRule.runOnIdle {
+          refreshing = true
+          controller.handleGatewayEvent("seqGap", "{}")
+        }
+        composeRule.waitUntil { model.chatHistoryLoading.value }
+        refresh.assertIsDisplayed()
+      } finally {
+        releaseHistory.complete(Unit)
+      }
     }
   }
 
@@ -813,11 +870,12 @@ class ChatComposerLayoutTest {
         "Manual reading must move away from latest before opening Details",
         transcript.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value() > 0f,
       )
-      assertReaderHeaderControl("Jump to latest")
+      assertReaderControl("Jump to latest")
       applyChatImeInsets()
       composeRule.runOnIdle { height.value = 440.dp }
       composeRule.onNodeWithContentDescription(nativeString("Details")).assertIsDisplayed().performClick()
-      readerHeaderControl("Jump to latest").assertIsDisplayed().assertIsEnabled()
+      val detailsJump = composeRule.onNodeWithText(nativeString("Jump to latest"))
+      detailsJump.assertIsDisplayed().assertIsEnabled()
 
       val detailsPane = SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, nativeString("Details"))
       val compactViewport = composeRule.onNodeWithTag("chat-viewport").getUnclippedBoundsInRoot()
@@ -829,7 +887,8 @@ class ChatComposerLayoutTest {
         grownViewport.bottom - grownViewport.top > compactViewport.bottom - compactViewport.top,
       )
       composeRule.onNode(detailsPane).assertIsDisplayed()
-      for (label in listOf("Show Sidebar", "Chat actions", "Jump to latest")) {
+      detailsJump.assert(hasAnyAncestor(detailsPane))
+      for (label in listOf("Show Sidebar", "Chat actions")) {
         val control = hasContentDescription(nativeString(label)) and hasClickAction() and hasAnyAncestor(hasTestTag("chat-viewport"))
         composeRule.onAllNodes(control).assertCountEquals(1)
         composeRule
@@ -842,7 +901,7 @@ class ChatComposerLayoutTest {
 
       val newest = "Reader newest after refresh"
       composeRule.runOnIdle { additionalMessages.value = listOf(newest) }
-      readerHeaderControl("Chat actions").performClick()
+      readerControl("Chat actions").performClick()
       composeRule.onNode(hasText(nativeString("Refresh chat")) and hasClickAction()).performClick()
       composeRule.waitUntil {
         composeRule.runOnIdle {
@@ -855,7 +914,7 @@ class ChatComposerLayoutTest {
       }
       composeRule.onNode(detailsPane).assertIsDisplayed()
       composeRule.onNodeWithContentDescription(nativeString("Close")).assertIsDisplayed()
-      readerHeaderControl("Jump to latest").assertIsDisplayed().performClick()
+      detailsJump.assertIsDisplayed().performClick()
       composeRule.waitForIdle()
 
       composeRule.onNodeWithText(nativeString("Details")).assertDoesNotExist()
@@ -865,7 +924,7 @@ class ChatComposerLayoutTest {
       for (label in listOf("Show Sidebar", "Chat actions")) {
         val control = hasContentDescription(nativeString(label)) and hasClickAction() and hasAnyAncestor(hasTestTag("chat-viewport"))
         composeRule.onAllNodes(control).assertCountEquals(1)
-        assertReaderHeaderControl(label)
+        assertReaderControl(label)
       }
       assertReaderMessageVisible("OpenClaw", newest)
       assertEquals(
@@ -876,7 +935,7 @@ class ChatComposerLayoutTest {
       )
       composeRule.runOnIdle { height.value = 440.dp }
       composeRule.onNodeWithContentDescription(nativeString("Details")).performClick()
-      readerHeaderControl("Jump to latest").assertDoesNotExist()
+      detailsJump.assertDoesNotExist()
       composeRule.onNodeWithContentDescription(nativeString("Close")).performClick()
     }
   }
@@ -891,7 +950,7 @@ class ChatComposerLayoutTest {
       val viewport = transcript.getUnclippedBoundsInRoot()
       val range = transcript.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
       assertEquals("The unchanged loaded prompt starts at the live edge", 0f, range.value(), 0f)
-      readerHeaderControl("Jump to latest").assertDoesNotExist()
+      readerControl("Jump to latest").assertDoesNotExist()
       val viewAll = composeRule.onNode(hasText(nativeString("View all")) and hasClickAction())
       val button = viewAll.assertIsDisplayed().assertIsEnabled().getUnclippedBoundsInRoot()
       assertTrue(
@@ -924,8 +983,8 @@ class ChatComposerLayoutTest {
         "BringIntoView must actually move the transcript away from latest",
         transcript.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value() > 0f,
       )
-      assertReaderHeaderControl("Jump to latest")
-      readerHeaderControl("Jump to latest").performClick()
+      assertReaderControl("Jump to latest")
+      readerControl("Jump to latest").performClick()
       composeRule.waitForIdle()
       val restoredEnding = readerMarkerBounds(tail, speaker = "You")
       assertTrue(
@@ -933,7 +992,7 @@ class ChatComposerLayoutTest {
         restoredEnding.left >= viewport.left && restoredEnding.right <= viewport.right && restoredEnding.top >= viewport.top && restoredEnding.bottom <= viewport.bottom,
       )
       assertEquals(0f, transcript.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value(), 0f)
-      readerHeaderControl("Jump to latest").assertDoesNotExist()
+      readerControl("Jump to latest").assertDoesNotExist()
       assertEquals("Disclosure and Jump preserve the transcript viewport", viewport, transcript.getUnclippedBoundsInRoot())
     }
   }
@@ -985,8 +1044,8 @@ class ChatComposerLayoutTest {
         "Fixture precondition: the ending must now be below the viewport: $hiddenEnding versus $viewport",
         hiddenEnding.top > viewport.bottom,
       )
-      assertReaderHeaderControl("Jump to latest")
-      readerHeaderControl("Jump to latest").performClick()
+      assertReaderControl("Jump to latest")
+      readerControl("Jump to latest").performClick()
       composeRule.waitForIdle()
       assertTailVisible()
       composeRule.onNodeWithContentDescription(nativeString("Jump to latest")).assertDoesNotExist()
@@ -1020,7 +1079,7 @@ class ChatComposerLayoutTest {
       snapshot(3, reply)
       preview.assertIsDisplayed()
       readerTranscript().performTouchInput { swipeDown(startY = height * 0.25f, endY = height * 0.75f, durationMillis = 1_000) }
-      assertReaderHeaderControl("Jump to latest")
+      assertReaderControl("Jump to latest")
       snapshot(4, "")
       preview.assertExists()
       composeRule.mainClock.advanceTimeBy(2_100)
@@ -1183,13 +1242,13 @@ class ChatComposerLayoutTest {
       }
 
       fun jumpToOtherReply() {
-        readerHeaderControl("Jump to latest").performClick()
+        readerControl("Jump to latest").performClick()
         composeRule.onNodeWithText("Another reply.", useUnmergedTree = true).assertIsDisplayed()
       }
 
       val viewport = readerTranscript().getUnclippedBoundsInRoot()
       assertTrue("The selected sentence must be visible", reading.top >= viewport.top && reading.bottom <= viewport.bottom)
-      assertReaderHeaderControl("Jump to latest")
+      assertReaderControl("Jump to latest")
       try {
         if (otherRun != null) {
           composeRule.runOnIdle {
@@ -1244,7 +1303,7 @@ class ChatComposerLayoutTest {
       composeRule.waitUntil(timeoutMillis = 5_000) { composeRule.runOnIdle { model.chatMessages.value.any { it.role == "assistant" && it.runId == run } } }
       composeRule.waitForIdle()
       assertEquals("Keep the same passage in the saved answer", reading.top.value, passage().top.value, 1f / composeRule.density.density)
-      readerHeaderControl("Jump to latest").performClick()
+      readerControl("Jump to latest").performClick()
       val end =
         when {
           streaming -> "Another reply."
@@ -1252,7 +1311,7 @@ class ChatComposerLayoutTest {
           else -> newerReply.lastOrNull() ?: "The final paragraph."
         }
       composeRule.onNodeWithText(end, substring = truncated, useUnmergedTree = true).assertIsDisplayed()
-      readerHeaderControl("Jump to latest").assertDoesNotExist()
+      readerControl("Jump to latest").assertDoesNotExist()
     }
   }
 
@@ -1310,7 +1369,7 @@ class ChatComposerLayoutTest {
         val published = runBlocking { WindowInfoTracker.getOrCreate(chatActivity).windowLayoutInfo(chatActivity).first() }
         assertEquals(listOf(fold), published.displayFeatures)
       }
-      readerHeaderControl("Chat actions").performClick()
+      readerControl("Chat actions").performClick()
       composeRule.onNode(hasText(nativeString("Refresh chat")) and hasClickAction()).assertIsDisplayed()
       composeRule.runOnIdle {
         val roots = WindowInspector.getGlobalWindowViews().filter { it.isAttachedToWindow }
@@ -1338,7 +1397,7 @@ class ChatComposerLayoutTest {
   }
 
   @Test
-  fun readerHeaderKeepsSidebarJumpAndActionsReachableAtLargeFont() {
+  fun readerKeepsSidebarJumpAndActionsReachableAtLargeFont() {
     var sidebarRequests = 0
     withReaderHistory(
       assistantCount = 24,
@@ -1354,7 +1413,8 @@ class ChatComposerLayoutTest {
         "Manual reading must move above the latest reply",
         transcript.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value() > 0f,
       )
-      val controls = listOf("Show Sidebar", "Jump to latest", "Chat actions").map(::assertReaderHeaderControl)
+      assertReaderControl("Jump to latest")
+      val controls = listOf("Show Sidebar", "Chat actions").map(::assertReaderControl)
       val sidebar = controls.first()
       controls.drop(1).forEach { bounds ->
         assertEquals(
@@ -1368,15 +1428,15 @@ class ChatComposerLayoutTest {
         assertTrue("Header touch targets stay disjoint: $left and $right", left.right <= right.left)
       }
 
-      readerHeaderControl("Show Sidebar").performClick()
+      readerControl("Show Sidebar").performClick()
       composeRule.runOnIdle { assertEquals("The sidebar action remains reachable", 1, sidebarRequests) }
-      readerHeaderControl("Jump to latest").performClick()
+      readerControl("Jump to latest").performClick()
       composeRule.waitForIdle()
       assertReaderMessageVisible("OpenClaw", "Reader answer 24")
       composeRule.onNodeWithContentDescription(nativeString("Jump to latest")).assertDoesNotExist()
       assertEquals("Changing header actions keeps the same transcript viewport", before, transcript.getUnclippedBoundsInRoot())
 
-      readerHeaderControl("Chat actions").performClick()
+      readerControl("Chat actions").performClick()
       composeRule
         .onNode(hasText(nativeString("Refresh chat")) and hasClickAction())
         .assertIsDisplayed()
@@ -5648,7 +5708,7 @@ class ChatComposerLayoutTest {
     withDeferredPickerAttachment(caption) { model, attachment, release ->
       val owner = model.captureChatShareOwner()
       val editor = composerEditor()
-      editor.assertTextEquals(caption)
+      editor.assertTextEquals(caption).assertIsNotFocused()
       composeRule.onNodeWithText(nativeString("Preparing attachments…")).assertIsDisplayed()
       composeRule.onNodeWithContentDescription("Send").assertIsDisplayed().assertIsNotEnabled()
       composeRule.runOnIdle {
@@ -5661,7 +5721,7 @@ class ChatComposerLayoutTest {
       }
       composeRule.onNodeWithText(attachment.fileName).assertIsDisplayed()
       composeRule.onNodeWithText(nativeString("Preparing attachments…")).assertDoesNotExist()
-      editor.assertTextEquals(caption)
+      editor.assertTextEquals(caption).assertIsFocused()
       composeRule.onNodeWithContentDescription("Send").assertIsDisplayed().assertIsEnabled()
       composeRule.runOnIdle {
         val request = requireNotNull(model.chatComposerState.beginSend(owner).request)
@@ -5686,7 +5746,7 @@ class ChatComposerLayoutTest {
       }
       composeRule.onNodeWithText(nativeString("Could not stage an attachment for sending.")).assertIsDisplayed()
       composeRule.onNodeWithText(attachment.fileName).assertDoesNotExist()
-      composerEditor().assertTextEquals(caption)
+      composerEditor().assertTextEquals(caption).assertIsNotFocused()
       composeRule.onNodeWithContentDescription("Send").assertIsDisplayed().assertIsEnabled()
     }
   }
@@ -6798,7 +6858,7 @@ class ChatComposerLayoutTest {
       )
     val entered = CompletableDeferred<Unit>()
     val release = CompletableDeferred<PendingAttachment>()
-    composerEditor().performTextReplacement(caption)
+    composeRule.runOnIdle { model.chatComposerState.textDrafts[owner] = caption }
     composeRule.onNodeWithContentDescription("Send").assertIsDisplayed().assertIsEnabled()
     try {
       composeRule.runOnIdle {
@@ -6857,7 +6917,7 @@ class ChatComposerLayoutTest {
     composeRule.runOnUiThread { model.disconnect() }
     composeRule.waitUntil { composeRule.runOnIdle { !model.chatHealthOk.value } }
     composeRule.onNodeWithContentDescription(nativeString("Details")).assertIsDisplayed()
-    composeRule.onNodeWithText(nativeString("Reconnecting…")).assertIsDisplayed()
+    composeRule.onNode(hasText(nativeString("Reconnecting…")) and hasClickAction()).assertIsDisplayed()
     editor.assertIsDisplayed().assertTextEquals("Draft during retry")
     composeRule.onNodeWithContentDescription("Send").assertIsDisplayed()
 
@@ -7337,13 +7397,13 @@ class ChatComposerLayoutTest {
       SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex) and hasAnyAncestor(hasTestTag("chat-viewport")),
     )
 
-  private fun readerHeaderControl(label: String) =
+  private fun readerControl(label: String) =
     composeRule.onNode(
       hasContentDescription(nativeString(label)) and hasClickAction() and hasAnyAncestor(hasTestTag("chat-viewport")),
     )
 
-  private fun assertReaderHeaderControl(label: String): DpRect {
-    val bounds = readerHeaderControl(label).assertIsDisplayed().assertIsEnabled().getUnclippedBoundsInRoot()
+  private fun assertReaderControl(label: String): DpRect {
+    val bounds = readerControl(label).assertIsDisplayed().assertIsEnabled().getUnclippedBoundsInRoot()
     val root = composeRule.onNodeWithTag("chat-viewport").getUnclippedBoundsInRoot()
     val transcript = readerTranscript().getUnclippedBoundsInRoot()
     val retainsTouchTarget =
@@ -7356,7 +7416,13 @@ class ChatComposerLayoutTest {
       "The full $label target stays inside the visible root: $bounds within $root",
       bounds.left >= root.left && bounds.right <= root.right && bounds.top >= root.top && bounds.bottom <= root.bottom,
     )
-    assertTrue("The $label target stays outside transcript content: $bounds versus $transcript", bounds.bottom <= transcript.top)
+    if (label == "Jump to latest") {
+      assertEquals((transcript.left.value + transcript.right.value) / 2, (bounds.left.value + bounds.right.value) / 2, 1f)
+      assertEquals(transcript.bottom.value + 8f - 12f, bounds.bottom.value, 1f)
+      assertTrue(bounds.top >= transcript.top)
+    } else {
+      assertTrue("The $label target stays outside transcript content: $bounds versus $transcript", bounds.bottom <= transcript.top)
+    }
     return bounds
   }
 
@@ -7683,7 +7749,7 @@ class ChatComposerLayoutTest {
                       onOpenDashboard = {},
                       onOpenGatewaySettings = {},
                       onOpenProvidersModels = onOpenProvidersModels,
-                      allowDesktopHandoffPresentation = true,
+                      chatUnobscured = true,
                       tabletopPanes = panes,
                       offlineNotice = notice,
                       features = features,

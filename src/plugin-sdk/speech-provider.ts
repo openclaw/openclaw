@@ -6,6 +6,7 @@ export {
   requireInRange,
   resolveSpeechProviderApiKey,
 } from "../tts/tts-provider-helpers.js";
+export { resolveSpeechModelApiKey } from "../tts/speech-model-api-key.js";
 export { parseSpeechDirectiveNumberOverride } from "../tts/directive-number.js";
 export { createSpeechDirectiveParser } from "../tts/directive-parser.js";
 export {

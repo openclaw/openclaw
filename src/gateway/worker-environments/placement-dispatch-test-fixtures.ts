@@ -34,6 +34,8 @@ export type DispatchStage =
 
 export const BUNDLE_HASH = "a".repeat(64);
 export const MANIFEST_REF = `sha256:${"b".repeat(64)}`;
+export const PLACEMENT_CREATED_AT_MS = 1_000;
+
 export const REQUEST: WorkerDispatchRequest = {
   sessionId: "session-1",
   sessionKey: "agent:main:session-1",
@@ -112,7 +114,7 @@ export async function seedActivePlacement(
 
 export function createDispatchEnvironmentFixtures(generation = 1) {
   const environmentId = deriveEnvironmentIntent(
-    `session-dispatch:${REQUEST.sessionId}:${generation}`,
+    `session-dispatch:${REQUEST.sessionId}:${PLACEMENT_CREATED_AT_MS}:${generation}`,
   ).environmentId;
   const profileSnapshot: WorkerProfile = { settings: { region: "test" } };
   const bootstrapReceipt: WorkerAdmissionHandshake = {

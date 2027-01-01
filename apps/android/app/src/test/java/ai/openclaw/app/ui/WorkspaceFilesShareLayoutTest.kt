@@ -163,12 +163,13 @@ class WorkspaceFilesShareLayoutTest {
     val defaultAgentId = model.gatewayDefaultAgentId.value
     composeRule.onNodeWithContentDescription("Back").performClick()
     awaitFileRow()
-    setGatewayConnected(false)
-    composeRule.waitUntil(READY_TIMEOUT_MS) { !model.isConnected.value }
+    gateway.rejectFileGets.set(true)
     composeRule.onNode(hasText(FILE_NAME) and hasClickAction()).performClick()
     composeRule.waitUntil(READY_TIMEOUT_MS) {
       composeRule.onAllNodesWithText("No preview").fetchSemanticsNodes().isNotEmpty()
     }
+    setGatewayConnected(false)
+    composeRule.waitUntil(READY_TIMEOUT_MS) { !model.isConnected.value }
     composeRule.onNodeWithContentDescription("Share file").assertDoesNotExist()
     val requestsBeforeReconnect = gateway.fileRequests.get()
 

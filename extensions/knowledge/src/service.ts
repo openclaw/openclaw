@@ -417,6 +417,13 @@ export function createKnowledgeService(
                 ...(plan.previousCursors?.filter((row) => pending.includes(row.sessionKey)) ?? []),
               ],
             };
+          }).then(async (plan) => {
+            const confirm = context.tool.toolBindings?.knowledge_conversation_empty;
+            const empty: unknown =
+              typeof confirm === "function" ? await confirm(plan, context.signal) : undefined;
+            return Array.isArray(empty) && empty.length
+              ? { ...plan, pending: plan.pending.filter((key) => !empty.includes(key)) }
+              : plan;
           });
         }
         const listed = context.tool.toolBindings?.knowledge_plan_conversations;
@@ -510,20 +517,30 @@ export function createKnowledgeService(
           typeof observedObject.coveredFrom === "number"
             ? observedObject.coveredFrom
             : undefined;
+        const through =
+          observedObject &&
+          "through" in observedObject &&
+          typeof observedObject.through === "number"
+            ? observedObject.through
+            : input.through;
         return {
           ...(await agentChange("finishConversation")(
             {
-              input,
+              input: { ...input, through },
               ...(listedAt !== undefined ? { listedAt } : {}),
               ...(truncatedCount !== undefined ? { truncatedCount } : {}),
               ...(partialBefore !== undefined ? { partialBefore } : {}),
               ...(coveredFrom !== undefined ? { coveredFrom } : {}),
-              recoverOnly: observed === "covered",
+              recoverOnly:
+                observed === "covered" ||
+                (observedObject !== undefined &&
+                  "recoverOnly" in observedObject &&
+                  observedObject.recoverOnly === true),
             },
             context,
           )),
           sessionKey: input.sessionKey,
-          through: input.through,
+          through,
           ...(partialBefore !== undefined ? { partialBefore } : {}),
         };
       },

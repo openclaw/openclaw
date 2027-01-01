@@ -8,6 +8,7 @@ import { AsyncContext } from "../shared/async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { registerListener } from "../shared/listeners.js";
 import type { TalkBrain, TalkEventType, TalkMode, TalkTransport } from "../talk/talk-events.js";
+import { isAbortError } from "./abort-signal.js";
 import type { DatabaseEngineId } from "./database-engine/types.js";
 import type { DiagnosticAuditHealthFields } from "./diagnostic-audit-types.js";
 import {
@@ -69,9 +70,20 @@ import {
   TOOL_EXECUTION_LIVENESS_METADATA_KEY,
   type DiagnosticToolExecutionLiveness,
 } from "./diagnostic-tool-execution-liveness.js";
-import { getActiveDiagnosticTraceContext } from "./diagnostic-trace-context.js";
 import {
+  createDiagnosticTraceContext,
+  createDiagnosticTraceContextFromActiveScope,
+  getActiveDiagnosticTraceContext,
+  getDiagnosticTraceParent,
+  runWithDiagnosticTraceContext,
+  type DiagnosticTraceContext,
+} from "./diagnostic-trace-context.js";
+import { isLocalDiagnosticSpan } from "./diagnostic-trace-origin.js";
+import {
+  getActivePropagatedDiagnosticTraceContext,
   hasDiagnosticTracePropagationConsumer,
+  noteCronAttemptTrace,
+  noteDashboardHarnessTrace,
   prepareDiagnosticTracePropagation,
   resetDiagnosticTracePropagationForTest,
   shouldPrepareDiagnosticTracePropagation,
@@ -793,15 +805,107 @@ export function runWithCronJobDiagnostics<T>(
 
 export type DiagnosticEventPrivateData = Readonly<{
   errorMessage?: string;
+  modelServerAddress?: string;
   modelContent?: DiagnosticModelCallContent;
   skillUsage?: DiagnosticSkillUsagePrivateData;
   toolContent?: DiagnosticToolCallContent;
   messageContent?: { userPrompt?: string; finalResponse?: string };
   harnessContent?: { userPrompt?: string; finalResponse?: string };
+  restartTraceparent?: string;
 }>;
+
+type QueuedSpanEnd = (outcome?: "skipped" | "error") => void;
+type MessageTraceScope = {
+  trace?: DiagnosticTraceContext;
+  groupAbortSignal?: AbortSignal;
+  processingStartedAtMs?: number;
+  onDispatchEnd?: (end: QueuedSpanEnd) => void;
+  onGroupEnd?: (end: () => void) => void;
+};
+const messageTraceScope = new AsyncContext<MessageTraceScope>(
+  Symbol.for("openclaw.messageTraceScope"),
+);
+
+export function runWithMessageTraceScope<T>(
+  hooks: Omit<MessageTraceScope, "trace">,
+  run: () => T,
+): T {
+  if (!hasInternalDiagnosticEventInterest("message.queued")) {
+    return run();
+  }
+  const trace = getActiveDiagnosticTraceContext();
+  const outer = messageTraceScope.getStore();
+  return messageTraceScope.run(
+    { ...(outer?.trace === trace ? outer : undefined), trace, ...hooks },
+    run,
+  );
+}
+
+export async function runWithQueuedMessageTrace<T>(
+  run: () => Promise<T>,
+  signals?: { abortSignal?: AbortSignal; turnAdoptionLifecycle?: { abortSignal?: AbortSignal } },
+  onGroupEnd?: MessageTraceScope["onGroupEnd"],
+): Promise<T> {
+  if (!hasInternalDiagnosticEventInterest("message.queued")) {
+    return run();
+  }
+  using queued = new DisposableStack();
+  const outer = messageTraceScope.getStore();
+  let groupAbortSignal: AbortSignal | undefined;
+  if (onGroupEnd) {
+    groupAbortSignal =
+      outer?.onGroupEnd === onGroupEnd ? outer.groupAbortSignal : signals?.abortSignal;
+  } else if (outer?.trace === getActiveDiagnosticTraceContext()) {
+    groupAbortSignal = outer?.groupAbortSignal;
+  }
+  let outcome: "skipped" | "error" | undefined;
+  try {
+    return await runWithMessageTraceScope(
+      {
+        ...(onGroupEnd ? { onGroupEnd, groupAbortSignal } : {}),
+        onDispatchEnd: (end) =>
+          queued.defer(() => {
+            try {
+              end(outcome);
+            } catch {}
+          }),
+      },
+      run,
+    );
+  } catch (error) {
+    const cancelled =
+      isAbortError(error) ||
+      [signals?.abortSignal, signals?.turnAdoptionLifecycle?.abortSignal, groupAbortSignal].some(
+        (signal) => signal?.aborted && signal.reason === error,
+      );
+    outcome = cancelled ? "skipped" : "error";
+    throw error;
+  }
+}
+
+export function runWithPreparedMessageTrace<T>(
+  run: () => Promise<T>,
+  signals?: { turnAdoptionLifecycle?: { abortSignal?: AbortSignal } },
+): Promise<T> {
+  const owner = messageTraceScope.getStore();
+  const parent = getDiagnosticTraceParent();
+  const group =
+    owner?.onGroupEnd && owner.trace === getActiveDiagnosticTraceContext() ? owner : undefined;
+  const trace =
+    group && parent && group.trace === parent && !getActivePropagatedDiagnosticTraceContext()
+      ? createDiagnosticTraceContext({ ...parent, spanId: undefined })
+      : createDiagnosticTraceContextFromActiveScope();
+  return runWithDiagnosticTraceContext(trace, () =>
+    runWithQueuedMessageTrace(run, signals, group?.onGroupEnd),
+  );
+}
 
 export type DiagnosticExporterPrivateData = DiagnosticEventPrivateData &
   Readonly<{
+    onDispatchEnd?: MessageTraceScope["onDispatchEnd"];
+    onGroupEnd?: MessageTraceScope["onGroupEnd"];
+    localDeliveryScope?: boolean;
+    processingStartedAtMs?: number;
     cronJob?: DiagnosticCronJob;
     workerDatabase?: Readonly<{ engine: DatabaseEngineId; failed?: true }>;
     postgres?: PostgresStatementBatch & { traceparent: string; omitted?: true };
@@ -996,7 +1100,7 @@ function dispatchDiagnosticEvent(
         continue;
       }
       const otel = isTrustedOtelDiagnosticListener(listener);
-      if (options.otelListenersOnly && !otel) {
+      if (options.otelListenersOnly !== undefined && options.otelListenersOnly !== otel) {
         continue;
       }
       try {
@@ -1008,6 +1112,31 @@ function dispatchDiagnosticEvent(
         let privateValue = EMPTY_DIAGNOSTIC_PRIVATE_DATA;
         if (interest?.includePrivateData !== false) {
           privateValue = privateValues?.() ?? EMPTY_DIAGNOSTIC_PRIVATE_DATA;
+          if (
+            otel &&
+            metadata.internal &&
+            (event.type === "message.queued" ||
+              event.type === "message.dispatch.started" ||
+              event.type === "message.processed")
+          ) {
+            const owner = messageTraceScope.getStore();
+            const scope = owner?.trace === enriched.trace ? owner : undefined;
+            privateValue = Object.freeze({
+              ...privateValue,
+              processingStartedAtMs: scope?.processingStartedAtMs,
+              onGroupEnd: scope?.onGroupEnd,
+              onDispatchEnd: scope?.onDispatchEnd,
+            });
+          }
+          if (
+            otel &&
+            (event.type === "message.delivery.completed" || event.type === "message.delivery.error")
+          ) {
+            privateValue = Object.freeze({
+              ...privateValue,
+              localDeliveryScope: isLocalDiagnosticSpan(enriched.trace),
+            });
+          }
           if (otel && options.postgresReservation && privateValue.postgres) {
             privateValue = Object.freeze({
               ...privateValue,
@@ -1158,18 +1287,33 @@ type EmitDiagnosticEventOptions = {
   privateData?: DiagnosticEventPrivateData;
   trustedTraceContext?: boolean;
   queuedPhase?: true;
-  otelListenersOnly?: true;
+  otelListenersOnly?: boolean;
 };
 
-const subagentDiagnosticRun = new AsyncContext<(runId: string) => boolean>(
-  Symbol.for("openclaw.diagnostics.subagentRun"),
+type IngressRunTraceListener = (runId: string, trace: DiagnosticTraceContext | undefined) => void;
+const ingressRunTrace = new AsyncContext<IngressRunTraceListener>(
+  Symbol.for("openclaw.diagnostics.ingressRunTrace"),
 );
+
+export function runWithIngressDiagnostics<T>(onTrace: IngressRunTraceListener, run: () => T): T {
+  return ingressRunTrace.run(onTrace, run);
+}
+
+const subagentDiagnosticRun = new AsyncContext<{
+  ownsRun: (runId: string) => boolean;
+  completed?: DiagnosticTraceContext;
+}>(Symbol.for("openclaw.diagnostics.subagentRun.v2"));
 
 export function runWithSubagentDiagnostics<T>(
   ownsRun: (runId: string) => boolean,
   run: () => T,
 ): T {
-  return subagentDiagnosticRun.run(ownsRun, run);
+  return subagentDiagnosticRun.run({ ownsRun }, run);
+}
+
+export function getCompletedSubagentRunTrace(runId: string): DiagnosticTraceContext | undefined {
+  const scope = subagentDiagnosticRun.getStore();
+  return scope?.completed && scope.ownsRun(runId) ? scope.completed : undefined;
 }
 
 function emitDiagnosticEventWithTrust(
@@ -1192,6 +1336,32 @@ function emitDiagnosticEventWithTrust(
     return;
   }
 
+  let subagentTrigger = false;
+  if (
+    trusted &&
+    (event.type === "run.started" ||
+      event.type === "run.completed" ||
+      event.type === "harness.run.started" ||
+      event.type === "harness.run.completed" ||
+      event.type === "harness.run.error") &&
+    event.runId
+  ) {
+    if (event.type === "run.started" || event.type === "run.completed") {
+      ingressRunTrace.getStore()?.(
+        event.runId,
+        event.type === "run.completed" ? event.trace : undefined,
+      );
+    }
+    const scope = subagentDiagnosticRun.getStore();
+    if (scope?.ownsRun(event.runId)) {
+      subagentTrigger = !event.trigger || event.trigger === "user";
+      if (event.type === "run.started") {
+        scope.completed = undefined;
+      } else if (event.type === "run.completed") {
+        scope.completed = event.trace ?? getActiveDiagnosticTraceContext();
+      }
+    }
+  }
   const interested = hasInternalDiagnosticEventInterest(event.type, trusted);
   if (
     !interested &&
@@ -1201,18 +1371,8 @@ function emitDiagnosticEventWithTrust(
     return;
   }
   let enriched = enrichDiagnosticEvent(state, capturedToolEvent ?? event, !options.queuedPhase);
-  if (
-    trusted &&
-    (enriched.type === "run.started" ||
-      enriched.type === "run.completed" ||
-      enriched.type === "harness.run.started" ||
-      enriched.type === "harness.run.completed" ||
-      enriched.type === "harness.run.error") &&
-    (!enriched.trigger || enriched.trigger === "user") &&
-    enriched.runId &&
-    subagentDiagnosticRun.getStore()?.(enriched.runId)
-  ) {
-    enriched.trigger = "subagent";
+  if (subagentTrigger) {
+    Object.assign(enriched, { trigger: "subagent" });
   }
   if (trusted && enriched.type === "diagnostic.gc") {
     switch (enriched.kind) {
@@ -1251,6 +1411,9 @@ function emitDiagnosticEventWithTrust(
       enriched.workerSlot = undefined;
     }
   }
+  if (trusted && enriched.type === "harness.run.started") {
+    noteDashboardHarnessTrace(enriched.runId, enriched.trace);
+  }
   const { hostPluginId, internal = false, privateData } = options;
   let cronJob: DiagnosticCronJob | undefined;
   if (
@@ -1258,7 +1421,7 @@ function emitDiagnosticEventWithTrust(
       (enriched.type === "harness.run.started" ||
         enriched.type === "harness.run.completed" ||
         enriched.type === "harness.run.error")) ||
-    (internal && enriched.type === "message.processed" && enriched.channel === "cron")
+    (internal && enriched.type === "message.processed")
   ) {
     const owner = cronRun.getStore();
     if (
@@ -1268,6 +1431,9 @@ function emitDiagnosticEventWithTrust(
         : owner.ownsHarness(enriched.runId))
     ) {
       cronJob = owner.job;
+      if (enriched.type === "harness.run.started") {
+        noteCronAttemptTrace(enriched.trace, cronJob.id);
+      }
     }
   }
   const trustedTraceContext = options.trustedTraceContext === true;
@@ -1308,7 +1474,7 @@ function emitDiagnosticEventWithTrust(
       workerDatabase: options.workerDatabase,
       privateData,
       hostPluginId,
-      ...(options.otelListenersOnly ? { otelListenersOnly: true } : {}),
+      otelListenersOnly: options.otelListenersOnly,
     };
     const postgres = options.hostPostgres;
     if (postgres) {
@@ -1350,7 +1516,11 @@ function emitDiagnosticEventWithTrust(
   if (queued) {
     scheduleAsyncDiagnosticDrain(state);
   } else if (interested) {
-    dispatchDiagnosticEvent(state, enriched, metadata, privateData, { hostPluginId, cronJob });
+    dispatchDiagnosticEvent(state, enriched, metadata, privateData, {
+      hostPluginId,
+      cronJob,
+      otelListenersOnly: options.otelListenersOnly,
+    });
   }
 }
 
@@ -1410,6 +1580,12 @@ export function emitDiagnosticEventWithTrustedTraceContext(event: DiagnosticEven
   emitDiagnosticEventWithTrust(event, false, { trustedTraceContext: true });
 }
 
+export function emitCronCommandTrace(
+  event: Extract<DiagnosticEventInput, { type: "exec.process.completed" }>,
+) {
+  emitDiagnosticEventWithTrust(event, false, { internal: true, otelListenersOnly: true });
+}
+
 export function emitInternalDiagnosticEvent(
   event: InternalDiagnosticEventInput,
   privateData?: DiagnosticEventPrivateData,
@@ -1441,6 +1617,24 @@ export function emitWorkerRequestDiagnosticEvent(
   workerDatabase?: DiagnosticExporterPrivateData["workerDatabase"],
 ) {
   emitDiagnosticEventWithTrust(event, true, { hostPostgres, workerDatabase });
+}
+
+export function emitDiagnosticPhaseCompleted(
+  phase: DiagnosticPhaseSnapshot,
+  destination: "all" | "local" | DiagnosticTraceContext,
+): void {
+  const event = { type: "diagnostic.phase.completed" as const, ...phase };
+  if (typeof destination === "string") {
+    emitDiagnosticEventWithTrust(
+      event,
+      false,
+      destination === "local" ? { otelListenersOnly: false } : {},
+    );
+  } else {
+    emitDiagnosticEventWithTrust({ ...event, trace: destination }, true, {
+      otelListenersOnly: true,
+    });
+  }
 }
 
 export function createQueuedDiagnosticPhaseEmitter() {

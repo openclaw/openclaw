@@ -5,7 +5,7 @@ import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 export type SidebarOrderHold = {
   section?: string;
   editors?: number;
-  drift?: () => number;
+  settle?: () => void;
   arrange(
     current: readonly SidebarRecentSession[],
     previous: readonly SidebarRecentSession[],
@@ -38,11 +38,11 @@ export function holdSessionOrder(
   return held.every((row, index) => row === current[index]) ? current : held;
 }
 
-function createPointerHold(section: string, drift: () => number): SidebarOrderHold {
+function createPointerHold(section: string, settle: () => void): SidebarOrderHold {
   let displayed: readonly SidebarRecentSession[] = [];
   return {
     section,
-    drift,
+    settle,
     arrange(current, previous) {
       displayed = holdSessionOrder(current, previous);
       return displayed;
@@ -71,9 +71,16 @@ export function trackSidebarPointer(
 ) {
   let touchedLink: HTMLAnchorElement | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let aimed: { row: Element; top: number } | undefined;
+  let aimed: { row: Element; top: number; scrollTop: number } | undefined;
   const drift = () =>
     aimed?.row.isConnected ? aimed.row.getBoundingClientRect().top - aimed.top : 0;
+  const settle = () => {
+    const shift = drift();
+    if (aimed && shift) {
+      list.scrollTop += shift;
+      aimed.scrollTop = list.scrollTop;
+    }
+  };
   const release = () => {
     clearTimeout(timer);
     setPointerHold(undefined);
@@ -98,9 +105,9 @@ export function trackSidebarPointer(
     ) {
       return;
     }
-    aimed = { row, top: row.getBoundingClientRect().top };
+    aimed = { row, top: row.getBoundingClientRect().top, scrollTop: list.scrollTop };
     if (pointerHold()?.section !== section) {
-      setPointerHold(createPointerHold(section, drift));
+      setPointerHold(createPointerHold(section, settle));
     }
     schedule(milliseconds);
   };
@@ -172,6 +179,16 @@ export function trackSidebarPointer(
   );
   listen(signal, "abort", () => releaseSoon());
   listen(list, "wheel", release, { passive: true, signal });
+  listen(
+    list,
+    "scroll",
+    () => {
+      if (pointerHold() && list.scrollTop !== aimed?.scrollTop && Math.abs(drift()) >= 1) {
+        release();
+      }
+    },
+    { passive: true, signal },
+  );
   listen(
     list,
     "click",

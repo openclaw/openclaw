@@ -6,6 +6,7 @@ import {
   prepareProvisionalModelProfile,
 } from "./model-profile-selection.js";
 import type { ProviderModelProfilePolicy } from "./model-profile.types.js";
+import { buildModelProfileReport } from "./system-prompt-profile-report.js";
 
 const selected = {
   provider: "openai",
@@ -157,11 +158,27 @@ describe("candidate model profile preparation", () => {
         selectedModel: { parameterCount: 990_000_000 },
       }),
     ).toBe(tiny);
+    const native = { ...route, runtime: "fixture-native", agentId: "main" };
+    const inherited = buildModelProfileReport(
+      prepareCandidateModelProfile({
+        ...native,
+        config: { agents: { defaults: { modelProfile: "openclaw/small" } } },
+      }).modelProfile,
+    );
+    expect(inherited).toMatchObject({ profileId: "openclaw/base", selectionSource: "baseline" });
+    expect(inherited.diagnostics[0]).toEqual({
+      profileId: "openclaw/small",
+      reason: "openclaw/small:mismatch:runtime",
+    });
     expect(() =>
       prepareCandidateModelProfile({
-        ...route,
-        runtime: "fixture-native",
-        config: { agents: { defaults: { modelProfile: "openclaw/small" } } },
+        ...native,
+        config: {
+          agents: {
+            defaults: { modelProfile: "openclaw/small" },
+            entries: { main: { modelProfile: "openclaw/small" } },
+          },
+        },
       }),
     ).toThrow("Explicit profile does not apply");
   });

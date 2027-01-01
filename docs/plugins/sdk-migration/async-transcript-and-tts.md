@@ -78,8 +78,7 @@ pass the preparation above.
 
 ## Removal timing
 
-The deprecated forms are supported through **2026-12-31**, the final
-compatibility day. Removal ships in the **first January 2027 stable release**,
-without a Plugin SDK major version. The prepared TTS overloads stay
+The deprecated forms still work after their **2026-12-31** review date. Removal
+is pending until published plugins have migrated. The prepared TTS overloads stay
 supported. See the [complete SQLite migration guide](/plugins/sdk-migration/sqlite-async)
 and [removal timeline](/plugins/sdk-migration/removal-timeline).

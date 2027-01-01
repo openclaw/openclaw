@@ -1,4 +1,5 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+import { sqliteSessionIdWriteScope } from "../../infra/sqlite-database-write-receipts.js";
 import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import type { SessionAccessScope } from "./session-accessor.sqlite-contract.js";
 import {
@@ -155,9 +156,10 @@ async function readPendingInputRows(
       return runOpenClawAgentWriteAdmission(
         databaseOptions,
         async (_identity, assertOwner) => {
-          const assertNative = captureSessionEntryNativeMutationWitness([
-            { ...databaseOptions, env: captured.env },
-          ]);
+          const assertNative = captureSessionEntryNativeMutationWitness(
+            [{ ...databaseOptions, env: captured.env }],
+            [resolved.sessionKey, sqliteSessionIdWriteScope(scope.sessionId)],
+          );
           const snapshot = currentWindow(
             await owner.readPendingInputHistory({
               query: { ...query, sessionKey: resolved.sessionKey },

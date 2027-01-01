@@ -215,7 +215,6 @@ it("admits no requester settlement for a late change without a yielded child", a
   const request = new AsyncWorkScope();
   const admission = tryBeginGatewayRootWorkAdmission("original-request");
   assert(admission, "Expected an admitted parent");
-  // A status update that outlives the request which started it.
   const publishLate = await admission
     .run(async () =>
       request.run(() =>
