@@ -219,11 +219,32 @@ it("delivers a routeless named-session alert to its creating conversation", asyn
 
 it.each([
   { name: "keyed DM", keyed: true, to: "222222222", blocked: true },
+  {
+    name: "DM blocked before the switch",
+    keyed: true,
+    to: "222222222",
+    blocked: true,
+    blockFirst: true,
+  },
+  {
+    name: "DM inherited by channel",
+    keyed: false,
+    to: "222222222",
+    blocked: true,
+    selector: { channel: "telegram" },
+  },
+  {
+    name: "DM inherited by account",
+    keyed: false,
+    to: "222222222",
+    blocked: true,
+    selector: { accountId: "default" },
+  },
   { name: "DM after redirecting the report", keyed: false, to: "222222222", blocked: true },
   { name: "group after redirecting the report", keyed: false, to: "-100123", blocked: false },
 ] as const)(
-  "checks the current DM policy for a saved failure chat: $name",
-  async ({ keyed, to, blocked }) => {
+  "checks the current DM policy for a failure chat: $name",
+  async ({ keyed, to, blocked, blockFirst, selector }) => {
     await withOwnerConversation(async ({ storePath, cfg }) => {
       const registry = captureActivePluginRegistrySnapshot();
       const sendText = vi.fn(async () => ({ channel: "telegram", messageId: "alert-receipt" }));
@@ -234,7 +255,7 @@ it.each([
         channels: { telegram: { enabled: true } },
         cron: {
           delivery: { channel: "telegram", to },
-          failureAlert: { ...webhook, after: 1, cooldownMs: 0 },
+          failureAlert: { ...(selector ? {} : webhook), after: 1, cooldownMs: 0 },
         },
       };
       const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>((params) =>
@@ -270,28 +291,43 @@ it.each([
           telegramMessagingForTest,
         );
         await cron.start();
+        const report = {
+          mode: "announce" as const,
+          ...(blockFirst ? { directPolicy: "block" as const } : {}),
+        };
         const input = cronTestInput({
           agentId: "main",
           ...(keyed ? { declarationKey: "saved-chat" } : {}),
-          delivery: { mode: "announce", failureDestination: webhook },
+          delivery: { ...report, failureDestination: webhook },
         });
         const job = await cron.add(input);
-        const failureDestination = { mode: "announce" } as const;
+        const failureDestination = { mode: "announce", ...selector } as const;
         if (keyed) {
-          await cron.add({ ...input, delivery: { mode: "announce", failureDestination } });
+          await cron.add({ ...input, delivery: { ...report, failureDestination } });
         } else {
           await cron.update(job.id, { delivery: { failureDestination } });
-          await cron.update(job.id, { delivery: { channel: "telegram", to: "-100456" } });
+          if (!selector) {
+            await cron.update(job.id, { delivery: { channel: "telegram", to: "-100456" } });
+          }
         }
-        await cron.update(job.id, { delivery: { directPolicy: "block" } });
+        if (!blockFirst) {
+          await cron.update(job.id, { delivery: { directPolicy: "block" } });
+        }
         cron.stop();
         cron = open();
         await cron.start();
-        expect((await cron.readJob(job.id))?.delivery?.failureDestination).toMatchObject({
-          channel: "telegram",
-          to,
-          accountId: "default",
-        });
+        const saved = (await cron.readJob(job.id))?.delivery;
+        expect(saved?.directPolicy).toBe("block");
+        if (selector) {
+          expect(saved?.failureDestination).toMatchObject(failureDestination);
+          expect(saved?.failureDestination?.to).toBeUndefined();
+        } else {
+          expect(saved?.failureDestination).toMatchObject({
+            channel: "telegram",
+            to,
+            accountId: "default",
+          });
+        }
         await cron.run(job.id, "force");
         expect(send).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ directPolicy: "block", to }),

@@ -256,7 +256,9 @@ export async function assertValidCronFailureAlert(
   const previous = params.retainedFrom;
   if (
     previous &&
-    ((previous.failureAlert && resolveAnnounceValidationChannel(previous.failureAlert)) ||
+    ((previous.failureAlert &&
+      (resolveAnnounceValidationChannel(previous.failureAlert) ||
+        (previous.failureAlert.to && failureAlert.channel === undefined))) ||
       (params.replayedFailureChannel && params.replayedFailureChannel === failureAlert.channel)) &&
     isDeepStrictEqual(previous.failureAlert, params.failureAlert) &&
     isDeepStrictEqual(

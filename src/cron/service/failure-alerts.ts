@@ -441,9 +441,11 @@ export function resolveFailureAlertRoute(
   const inheritsPrimaryTarget = primaryRouteMatches && !hasAlertRouteSelector;
   const usesNestedRecipient =
     alternateRoute?.mode === "announce" &&
-    alternateRoute.to !== undefined &&
-    failureDestination?.to !== undefined &&
-    jobConfig?.to === undefined;
+    failureDestination !== undefined &&
+    jobConfig?.to === undefined &&
+    (alternateRoute.to === undefined
+      ? routeUsesPrimaryChannel
+      : failureDestination.to !== undefined);
 
   return {
     after: clampPositiveInt(jobConfig?.after ?? globalConfig?.after, DEFAULT_FAILURE_ALERT_AFTER),

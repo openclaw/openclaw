@@ -230,6 +230,19 @@ export async function add(
     const hasAlertAccount = [declared?.failureAlert, normalizedInput.failureAlert].some(
       (alert) => alert && alert.accountId,
     );
+    const needsDeliveryRead =
+      declared &&
+      (hasAlertAccount || normalizedInput.delivery?.failureDestination?.mode === "announce") &&
+      !isDeepStrictEqual(declared.delivery, normalizedInput.delivery) &&
+      !replaysFailureDelivery(declared, normalizedInput.delivery);
+    if (needsDeliveryRead) {
+      try {
+        opts?.checkDeclarationMatch?.(declared);
+      } catch (error) {
+        opts?.onPlanRejected?.();
+        throw error;
+      }
+    }
     const mutation: CronJobMutation = {
       kind: "add",
       createdAtMs: opts?.streamExecApproval?.createdAtMs,
@@ -257,32 +270,28 @@ export async function add(
       mutation,
       configuredChannels,
       deliveryChannel: opts?.deliveryChannel,
-      deliveryRead:
-        declared &&
-        (hasAlertAccount || normalizedInput.delivery?.failureDestination?.mode === "announce") &&
-        !isDeepStrictEqual(declared.delivery, normalizedInput.delivery) &&
-        !replaysFailureDelivery(declared, normalizedInput.delivery)
-          ? prepareFailureReportRead(
-              state,
-              declared,
-              { delivery: normalizedInput.delivery },
-              () => {
-                const next = structuredClone(declared);
-                applyDeclarativeJobSpec(next, normalizedInput, {
-                  defaultAgentId: resolveCurrentDefaultAgentId(state),
-                  cronConfig: state.deps.cronConfig,
-                  nowMs: state.deps.nowMs(),
-                  enabledExplicit: opts?.enabledExplicit === true,
-                  scheduledToolPolicy: opts?.scheduledToolPolicy,
-                  toolsAllowProvenance: opts?.toolsAllowProvenance,
-                  toolsAllowExecTarget: opts?.toolsAllowExecTarget,
-                });
-                Object.assign(next, prepareDeclaredFailureAlert(state, declared, next));
-                return next;
-              },
-              normalizedInput,
-            )
-          : undefined,
+      deliveryRead: needsDeliveryRead
+        ? prepareFailureReportRead(
+            state,
+            declared,
+            { delivery: normalizedInput.delivery },
+            () => {
+              const next = structuredClone(declared);
+              applyDeclarativeJobSpec(next, normalizedInput, {
+                defaultAgentId: resolveCurrentDefaultAgentId(state),
+                cronConfig: state.deps.cronConfig,
+                nowMs: state.deps.nowMs(),
+                enabledExplicit: opts?.enabledExplicit === true,
+                scheduledToolPolicy: opts?.scheduledToolPolicy,
+                toolsAllowProvenance: opts?.toolsAllowProvenance,
+                toolsAllowExecTarget: opts?.toolsAllowExecTarget,
+              });
+              Object.assign(next, prepareDeclaredFailureAlert(state, declared, next));
+              return next;
+            },
+            normalizedInput,
+          )
+        : undefined,
       prepareDelivery(
         storedJob,
         nextJob,

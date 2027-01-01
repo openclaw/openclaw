@@ -51,7 +51,7 @@ export async function resolveCronReportDestination(params: {
   if (!agentId) {
     throw new TypeError(CRON_AGENT_SELECTION_REQUIRED_MESSAGE);
   }
-  const { onlyIfEmbedded, ...plan } = params.plan;
+  const { onlyIfEmbedded, directPolicy: _directPolicy, ...plan } = params.plan;
   const destination = params.job.delivery?.failureDestination;
   const clearThread =
     destination && Object.hasOwn(destination, "threadId") && destination.threadId === undefined;

@@ -2524,6 +2524,67 @@ describe("cron method validation", () => {
     }
   });
 
+  it("retains a legacy last-channel alert on a keyed prompt edit without admitting a new ambiguous route", async () => {
+    setRuntimeConfig(telegramSlackConfig());
+    const { cron, storePath, invoke, open, send } = await storedCronGateway();
+    const delivery = { mode: "announce", channel: "slack", to: "channel:C123" } as const;
+    const failureAlert = { to: "222222222" };
+    const job = createCronJob({
+      agentId: "main",
+      declarationKey: "legacy-alert",
+      delivery,
+      failureAlert,
+    });
+    const payload = { ...job.payload, message: "Revised report" };
+    const params = agentTurnCronParams({
+      agentId: job.agentId,
+      declarationKey: job.declarationKey,
+      delivery,
+      payload,
+    });
+    let resumed: CronService | undefined;
+    try {
+      await saveCronStore(storePath, { version: 1, jobs: [job] });
+      expectCronReply(
+        await invoke("cron.add", params),
+        expect.objectContaining({ created: false, updated: true }),
+      );
+      const saved = await loadCronStore(storePath);
+      expect(saved.jobs).toMatchObject([{ id: job.id, payload, delivery, failureAlert }]);
+      for (const request of [
+        { ...params, declarationKey: "new-alert", failureAlert },
+        { ...params, failureAlert: { to: "333333333" } },
+        { ...params, failureAlert },
+      ]) {
+        expectResponseError(await invoke("cron.add", request), failureAlertChannelError);
+      }
+      expect(await loadCronStore(storePath)).toStrictEqual(saved);
+      expectCronReply(
+        await invoke("cron.add", { ...params, enabled: false }),
+        expect.objectContaining({ updated: true }),
+      );
+      expectResponseError(
+        await invoke("cron.add", { ...params, enabled: true }),
+        failureAlertChannelError,
+      );
+      cron.stop();
+      resumed = open();
+      await resumed.start();
+      expect(await resumed.readJob(job.id)).toMatchObject({
+        enabled: false,
+        payload,
+        failureAlert,
+      });
+      await resumed.run(job.id, "force");
+      expect(send).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ channel: "last", to: "222222222" }),
+      );
+    } finally {
+      cron.stop();
+      resumed?.stop();
+    }
+  });
+
   it("validates the retained channel before rearming an enabled but exhausted stream", async () => {
     setRuntimeConfig(slackConfig());
     const { cron, storePath, invoke } = await storedCronGateway(() =>
