@@ -31,6 +31,7 @@ import {
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
 import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
 import { createSessionModelCatalogWait } from "./session-model-catalog-wait.js";
+import { resolveGatewayModelSelectionPolicy } from "./session-model-selection-policy.js";
 import * as sessionUnreadAck from "./session-unread-ack.js";
 import {
   bindArchiveUndoToReplacement,
@@ -94,6 +95,10 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
   const creation = { ...operatorCreation, ...(sandbox ? { sandbox } : {}) };
   const archiveActor = gatewayClientSessionCreator(client);
   const callerScopes = client?.connect.scopes ?? [];
+  const patchModelTarget =
+    typeof params.patch.model === "string"
+      ? resolveGatewayModelSelectionPolicy({ callerScopes, cfg }).target
+      : undefined;
   const callerIsAdmin = client === null || callerScopes.includes(ADMIN_SCOPE);
   const directClient = client !== null && !isSyntheticGatewayCaller(client);
   const commandSelection = getGatewayToolCallerIdentity();
@@ -255,6 +260,8 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
       timing?.mark("archive");
       await prepareSessionPatchArchives({
         assertDrainStartAllowed: params.archiveUndo?.assertCurrent,
+        operatorAuthority,
+        patchModelTarget,
         targets: activePrepared,
         mutationTargets,
         outcomes,
@@ -434,7 +441,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                           admission === "admitted" || group.length === 1 ? "prepare" : "ordered",
                         catalog: catalogPreparation,
                         projection: {
-                          resolveLiteralCatalogIds: true,
+                          patchModelTarget,
                           cfg,
                           creation,
                           existingEntry,

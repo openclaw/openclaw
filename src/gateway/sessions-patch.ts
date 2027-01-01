@@ -62,6 +62,7 @@ import {
 import { normalizeSessionToolOverrides } from "../config/sessions/session-tool-overrides.js";
 import { projectCanonicalSessionEntryShape } from "../config/sessions/store-entry-shape.js";
 import type { SessionAcpMeta } from "../config/sessions/types.js";
+import type { ModelSelectionScope } from "../config/types.agent-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeExecTarget } from "../infra/exec-approvals.js";
 import {
@@ -86,6 +87,7 @@ import { resolveActiveFallbackModel } from "../status/fallback-notice-state.js";
 import type { UserModelAccountSelection } from "./model-account-authority.js";
 import {
   createSessionAccessProgramValidation,
+  isSessionOnlyModelPatch,
   prepareSessionPatchModelSelection,
   resolveSessionPatchModelSelection,
 } from "./server-methods/sessions-patch-model-selection.js";
@@ -110,7 +112,7 @@ import { applySessionsPatchSubagentPolicy } from "./sessions-patch-subagent-poli
 import { resolveSessionPatchThinkingProfile } from "./sessions-patch-thinking.js";
 
 type SessionPatchProjectionParams = {
-  resolveLiteralCatalogIds?: boolean;
+  patchModelTarget?: ModelSelectionScope;
   cfg: OpenClawConfig;
   creation?: { via: SessionCreatedVia; actor?: SessionEntry["createdActor"] };
   existingEntry?: SessionEntry;
@@ -202,7 +204,7 @@ export async function prepareSessionsPatchEntry(
     kind: "model-catalog",
     finish: async (catalog) => {
       const literal =
-        params.resolveLiteralCatalogIds &&
+        params.patchModelTarget &&
         profile &&
         catalog?.entries.find(({ provider, id }) => `${provider}/${id}` === raw);
       if (
@@ -612,6 +614,15 @@ function* projectSessionPatchSteps(
       });
       if (!resolved.ok) {
         return invalid(resolved.error);
+      }
+      if (
+        modelPreparation.literalModel &&
+        params.patchModelTarget !== "session" &&
+        !isSessionOnlyModelPatch(patch, next)
+      ) {
+        return invalid(
+          "This model ID contains @ and cannot be saved as a default. Use modelSelectionScope: session to select it for this session only.",
+        );
       }
       selection = resolved;
       selection.isDefault = shouldClearSessionModelPin(selection, next, {

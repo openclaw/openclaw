@@ -80,6 +80,16 @@ export function createSessionAccessProgramValidation(params: {
   };
 }
 
+export function isSessionOnlyModelPatch(patch: SessionsPatchParams, entry: SessionEntry) {
+  return (
+    isSessionStatusModelPatchOrigin() ||
+    typeof patch.model !== "string" ||
+    patch.sandboxMode !== undefined ||
+    patch.nativeRuntimeConsent !== undefined ||
+    entry.nativeRuntimeConsent !== undefined
+  );
+}
+
 export function persistSessionPatchModelSelection(params: {
   callerScopes: readonly string[];
   cfg: OpenClawConfig;
@@ -88,13 +98,7 @@ export function persistSessionPatchModelSelection(params: {
   sessionKey: string;
   targetAgentId: string;
 }): void {
-  if (
-    isSessionStatusModelPatchOrigin() ||
-    typeof params.patch.model !== "string" ||
-    params.patch.sandboxMode !== undefined ||
-    params.patch.nativeRuntimeConsent !== undefined ||
-    params.entry.nativeRuntimeConsent !== undefined
-  ) {
+  if (isSessionOnlyModelPatch(params.patch, params.entry)) {
     return;
   }
   const policy = resolveGatewayModelSelectionPolicy({

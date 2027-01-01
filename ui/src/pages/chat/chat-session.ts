@@ -417,11 +417,17 @@ export async function switchChatModel(
   const ownsModelOverride = () =>
     !isUiSelectedGlobalSessionKey(host, targetSessionKey) ||
     resolveUiSelectedGlobalAgentId(host) === modelOwnerAgentId;
-  const nextValue = splitTrailingAuthProfile(nextModel).model || defaultModel;
-  const currentValue = splitTrailingAuthProfile(currentOverride).model || defaultModel;
-  const nextEntry = host.chatModelCatalog.find(
-    (entry) => buildQualifiedChatModelValue(entry.id, entry.provider) === nextValue,
-  );
+  const catalogEntry = (value: string) =>
+    host.chatModelCatalog.find(
+      (entry) => buildQualifiedChatModelValue(entry.id, entry.provider) === value,
+    );
+  const selectionValue = (value: string) =>
+    value.includes("@") && catalogEntry(value)
+      ? value
+      : splitTrailingAuthProfile(value).model || defaultModel;
+  const nextValue = selectionValue(nextModel);
+  const currentValue = selectionValue(currentOverride);
+  const nextEntry = catalogEntry(nextValue);
   const nextRuntime = resolveModelRuntimeEntry(
     nextEntry,
     runtimeSelection === undefined && isSessionRuntimePinned(activeRow?.agentRuntime)
@@ -431,9 +437,7 @@ export async function switchChatModel(
   let remap: CyberAccessProgram | null | undefined;
   if (nextRuntime && (nextValue !== currentValue || !runtimeUnchanged)) {
     const currentEntry = resolveModelRuntimeEntry(
-      host.chatModelCatalog.find(
-        (entry) => buildQualifiedChatModelValue(entry.id, entry.provider) === currentValue,
-      ),
+      catalogEntry(currentValue),
       activeRow?.agentRuntime?.id,
     );
     const preview = host.sessions.settingsPreview(targetSessionKey, agentScope.agentId);

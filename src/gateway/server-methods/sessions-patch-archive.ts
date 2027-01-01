@@ -6,6 +6,7 @@ import {
   type ErrorShape,
   type SessionsPatchParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { captureSessionMcpRuntimeRetirement } from "../../agents/agent-bundle-mcp-manager-cleanup.js";
 import { stopSessionExecProcesses } from "../../agents/bash-process-control.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
@@ -16,6 +17,7 @@ import {
   captureSessionEntryMetadataRead,
   captureSessionEntrySourceAssertion,
 } from "../../config/sessions/session-entry-source-authority.js";
+import type { ModelSelectionScope } from "../../config/types.agent-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { resolveMissingAgentHarnessSessionError } from "../../sessions/agent-harness-session-key.js";
@@ -63,7 +65,13 @@ import type { GatewayRequestContext } from "./types.js";
 export async function prepareSessionPatchArchives(
   params: Pick<
     SessionPatchArchiveParams,
-    "cfg" | "context" | "personalModelSelection" | "pluginOwnerId" | "assertDrainStartAllowed"
+    | "cfg"
+    | "context"
+    | "operatorAuthority"
+    | "patchModelTarget"
+    | "personalModelSelection"
+    | "pluginOwnerId"
+    | "assertDrainStartAllowed"
   > & {
     targets: readonly PreparedPatchTarget[];
     mutationTargets: readonly MutationTarget[];
@@ -79,6 +87,8 @@ export async function prepareSessionPatchArchives(
           const result = await prepareSessionPatchArchive({
             cfg: params.cfg,
             context: params.context,
+            operatorAuthority: params.operatorAuthority,
+            patchModelTarget: params.patchModelTarget,
             personalModelSelection: params.personalModelSelection,
             pluginOwnerId: params.pluginOwnerId,
             target,
@@ -135,6 +145,8 @@ function archiveTargetChanged(params: {
 }
 
 type SessionPatchArchiveParams = {
+  operatorAuthority?: AdmittedRunOperatorAuthority;
+  patchModelTarget?: ModelSelectionScope;
   assertDrainStartAllowed?: () => void;
   commitGuard: () => ErrorShape | undefined;
   cfg: OpenClawConfig;
@@ -304,7 +316,8 @@ async function prepareSessionPatchArchiveFromSource(
   const planningEntry = selected.store[canonicalKey];
   const candidateKeys = new Set(selected.storeKeys);
   const preview = await projectSessionsPatchEntry({
-    resolveLiteralCatalogIds: true,
+    operatorAuthority: params.operatorAuthority,
+    patchModelTarget: params.patchModelTarget,
     cfg,
     existingEntry: planningEntry,
     isLabelInUse: (label) =>

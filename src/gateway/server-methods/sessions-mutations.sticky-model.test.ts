@@ -377,6 +377,63 @@ it("changes the session model without authorizing an agent to redirect a queued 
 });
 
 describe("sessions.patch sticky model persistence", () => {
+  it.each(["agent", "global", "session"] as const)(
+    "refuses a literal blocked by %s policy before writing or draining",
+    async (scope) => {
+      cfg.agents!.defaults!.modelSelectionScope = scope;
+      const key = `agent:main:dm:literal-${scope}`;
+      const sessionId = `literal-${scope}`;
+      cfg.agents!.entries = { main: {} };
+      await seedSession(key, {
+        sessionId,
+        createdActor: { type: "human", id: accountOwnerId, source: "profile" },
+      });
+      const before = readSession(key);
+      const restricted = scope === "session";
+      const caller = restricted ? personClient(accountOwnerId) : client(["operator.admin"]);
+      if (restricted) {
+        cfg.gateway = {
+          roles: {
+            default: "writer",
+            definitions: {
+              writer: {
+                agents: "*",
+                scopes: ["operator.write"],
+                sessions: { others: "none" },
+                modelPolicy: { allow: ["openai/gpt-5.6-sol"] },
+              },
+            },
+          },
+        };
+      }
+      const ctx = context(new Set([caller]));
+      const id = "gpt-5.6-sol@test";
+      ctx.loadGatewayModelCatalogSnapshot.mockImplementation(async () =>
+        catalogSnapshot([...modelCatalog, { provider: "openai", id, name: "Test" }]),
+      );
+      const terminalSessions = new TerminalSessionManager({ emit: vi.fn() });
+      const drain = vi.spyOn(terminalSessions, "beginAgentSessionDrain");
+      ctx.terminalSessions = terminalSessions;
+      ctx.dedupe = new Map();
+      const response = await patchSession(
+        {
+          key,
+          model: `openai/${id}`,
+          ...(scope !== "global" ? { archived: true, expectedSessionId: sessionId } : {}),
+        },
+        caller.connect.scopes,
+        ctx,
+        caller,
+      );
+      expect(response[2]?.message).toContain(
+        restricted ? "operator role cannot use this model" : "modelSelectionScope",
+      );
+      expect(drain).not.toHaveBeenCalled();
+      expect(readSession(key)).toEqual(before);
+      expect(effects.mutateConfigFileWithRetry).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["agent", "global"] as const)(
     "keeps sandbox recovery local with %s defaults",
     async (scope) => {
