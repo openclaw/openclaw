@@ -368,7 +368,11 @@ export function createControlUiMockResponses(
       }
       return mockError;
     },
-    select: configuredResponse,
+    select(...args: Parameters<typeof configuredResponse>) {
+      const { found, value } = configuredResponse(...args);
+      return found ? { found, value } : { found };
+    },
+    selectEntry: configuredResponse,
     startupPending,
     applyAgentModel,
     applySessionPlacement,

@@ -944,7 +944,7 @@ function installControlUiMockGateway(
     if (!hasFileContents(current) && !status) {
       return false;
     }
-    if (hasOwn(view, "raw") && view.raw !== current.raw) {
+    if (hasOwn(view, "raw") && view.raw !== current.raw && !(status && view.raw === null)) {
       return false;
     }
     const fields = structuredConfigFields(view);
@@ -985,6 +985,9 @@ function installControlUiMockGateway(
 
   function refreshConfigView(saved: Record<string, unknown>, view: Record<string, unknown>) {
     const updated = { ...saved, ...view };
+    if (view.raw === null && hasRawConfig(saved)) {
+      updated.raw = saved.raw;
+    }
     if (!hasFileContents(saved) && !preferenceFixtures.sameValue(saved.config, updated.config)) {
       updated.sourceConfig = authoredConfig(saved);
     }
@@ -1715,7 +1718,7 @@ function installControlUiMockGateway(
         };
       }
     }
-    const configured = responseFixtures.select(method, params);
+    const configured = responseFixtures.selectEntry(method, params);
     if (method === "config.get") {
       const view = configured.value;
       if (fixtureRejected(view) || isLimitedView(view)) {
@@ -1732,12 +1735,14 @@ function installControlUiMockGateway(
         scripted &&
         selectConfigFixture(configured.found ? view : rawFileOnLoad, configured.scriptIndex);
       const literalFile = configScriptOnLoad && configured.found && selectedFile;
-      if (scripted && (!rawFileOnLoad || literalFile)) {
-        return configState ?? configFixture;
-      }
-      const snapshot = configState ?? readMockSnapshot(configFixture);
-      if (snapshot || rawFileOnLoad || hasFileContents(configFixture)) {
-        return snapshot ?? configFixture;
+      const scriptedFile = scripted && (!rawFileOnLoad || literalFile);
+      const snapshot = configState ?? (scriptedFile ? null : readMockSnapshot(configFixture));
+      if (scriptedFile || snapshot || rawFileOnLoad || hasFileContents(configFixture)) {
+        const file = snapshot ?? configFixture;
+        if (isRecord(view) && view.raw === null && isRecord(file) && view.hash === file.hash) {
+          return { ...file, raw: null };
+        }
+        return file;
       }
     }
     if (!configured.found && method === "approval.resolve" && isRecord(params)) {

@@ -837,6 +837,57 @@ it.for(["direct", "cases", "sequence"] as const)(
   },
 );
 
+it.for(["direct", "cases", "sequence"] as const)(
+  "keeps a full save editable when a %s status withholds raw text",
+  async (mode, { gatewayPage }) => {
+    const initial = { hash: "initial", config: {} };
+    const script = createControlUiMockGatewayInitScript({
+      methodResponses: { "config.get": initial },
+    });
+    gatewayPage.execute(script);
+    const { request } = gatewayPage.connect();
+    await flushMockTimers();
+    const config = { logging: { level: "debug" } };
+    const raw = "{ logging: { level: 'debug' } }";
+    const saved = await request("save", "config.set", { baseHash: initial.hash, raw });
+    const status = {
+      hash: saved.hash,
+      raw: null,
+      configRevisionHash: "resolved",
+      appliedConfigHash: null,
+      config: { ...config, ui: { prefs: { chatShowThinking: true } } },
+    };
+    const replies = {
+      direct: status,
+      cases: { cases: [{ match: { probe: true }, response: status }] },
+      sequence: { sequence: [status] },
+    };
+    getGateway(gatewayPage.window).setMethodResponse("config.get", replies[mode]);
+    const expected = { ...status, sourceConfig: config };
+    expect(await request("status", "config.get", { probe: true })).toMatchObject(expected);
+    gatewayPage.execute(script);
+    const client = gatewayPage.connect();
+    await flushMockTimers();
+    expect(await client.request("reload", "config.get", { probe: true })).toMatchObject(expected);
+    if (mode === "cases") {
+      expect(await client.request("file", "config.get", {})).toMatchObject({ ...expected, raw });
+    }
+    const prefs = { themeMode: "dark" };
+    const edited = await client.request("edit", "config.patch", {
+      raw: JSON.stringify({ ui: { prefs } }),
+    });
+    const authored = { ...config, ui: { prefs } };
+    expect(edited.config).toEqual(authored);
+    const current = await client.request("read", "config.get", { probe: true });
+    expect(current).toMatchObject({ hash: edited.hash, appliedConfigHash: null });
+    expect(current.config).toEqual({
+      ...config,
+      ui: { prefs: { ...prefs, chatShowThinking: true } },
+    });
+    expect(JSON.parse(String(current.raw))).toEqual(authored);
+  },
+);
+
 it.for(["initial", "config.set", "config.apply"] as const)(
   "matches a parsed apply status against the %s file after reload",
   async (source, { gatewayPage }) => {
