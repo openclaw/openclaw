@@ -1605,7 +1605,7 @@ function installControlUiMockGateway(
         return view;
       }
       const scripted = isConfigScript(scenario.methodResponses[method]);
-      if (scripted && configState && !configHash(view) && !hasFileContents(view)) {
+      if (scripted && configState && !configHash(view)) {
         return configState;
       }
       if (scripted && !configured.found && !rawFileOnLoad) {

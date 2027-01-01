@@ -1038,7 +1038,7 @@ it.for(
 
 it.for(
   ["config.patch", "config.set", "config.apply"].flatMap((method) =>
-    ["miss", "status"].map((read) => ({ method, read })),
+    ["miss", "status", "projection"].map((read) => ({ method, read })),
   ),
 )(
   "keeps a parsed fixture's $method save through a scripted $read until a replacement",
@@ -1065,7 +1065,13 @@ it.for(
     const replacement = { config: { logging: { level: "info" } }, hash: "external" };
     getGateway(gatewayPage.window).setMethodResponse("config.get", {
       cases: [
-        { match: { probe: true }, response: { config: {} } },
+        {
+          match: { probe: true },
+          response:
+            read === "projection"
+              ? { config, sourceConfig: config, appliedConfigHash: saved.hash }
+              : { config: {} },
+        },
         { match: { replace: true }, response: replacement },
       ],
     });
