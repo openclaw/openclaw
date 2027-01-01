@@ -3651,6 +3651,58 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
     }
   });
 
+  it("does not read the second image after withdrawal during the first read", async () => {
+    const workspaceDir = testState.workspaceDir;
+    const files = ["first.png", "second.png"].map((name) => path.join(workspaceDir, name));
+    await Promise.all(files.map((file) => fs.writeFile(file, Buffer.from(png.data, "base64"))));
+    const reading = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const reads: string[] = [];
+    const fsBridge = {
+      resolvePath: ({ filePath }: { filePath: string }) => ({ hostPath: filePath }),
+      async readFile({ filePath }: { filePath: string }) {
+        reads.push(filePath);
+        const bytes = await fs.readFile(filePath);
+        reading.resolve();
+        await release.promise;
+        return bytes;
+      },
+    };
+    const { capabilities, result, runtime, send } = await startSteeringDuringStartup(
+      makeInput({ sandbox: { enabled: true, workspaceDir, fsBridge } }),
+    );
+    const race = vi.spyOn(
+      await import("openclaw/plugin-sdk/time-runtime"),
+      "racePromiseWithAbortSignal",
+    );
+    const source = new AbortController();
+    const sent = send("look", {
+      media: files.map((file) => ({ kind: "image", path: file })),
+      withdrawalSignal: source.signal,
+    });
+    streamMock.consume.mockImplementation(async ({ onPromptStarted }) => {
+      onPromptStarted();
+      await reading.promise;
+      source.abort();
+      expect(await sent.outcome).toMatch(/^rejected:/);
+      expect(await send("later").outcome).toBe("accepted");
+      return { sawOutput: true, terminalStatus: "completed" };
+    });
+    capabilities.resolve({ controls: [], steer: true });
+    try {
+      expect((await result).terminal.kind).toBe("ok");
+    } finally {
+      release.resolve();
+    }
+    const loading = race.mock.calls.find(
+      ([, signal]) => signal?.reason === source.signal.reason,
+    )?.[0];
+    assert(loading instanceof Promise);
+    await Promise.allSettled([loading]);
+    expect(reads).toEqual([files[0]]);
+    expect(runtime.steerTurn.mock.calls).toMatchObject([[{ text: "later" }]]);
+  });
+
   it("rejects incomplete image steers and a turn that closes during loading", async () => {
     const { capabilities, result, runtime, send } = await startSteeringDuringStartup();
     const { reading, release, recorder } = holdImage();

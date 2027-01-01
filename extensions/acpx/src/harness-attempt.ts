@@ -913,6 +913,7 @@ export async function runAcpHarnessAttempt(params: {
         }
         const loading = detectAndLoadAgentHarnessPromptImages({
           prompt: "",
+          signal: stop,
           workspaceDir: input.workspaceDir,
           model: input.model,
           config: input.config,
