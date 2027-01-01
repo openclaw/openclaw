@@ -327,8 +327,14 @@ suite.define(() => {
         const loginModule = controlUiE2eBuiltModuleRequest(
           "ui/src/pages/model-providers/login-view.tsx",
         );
+        const editorModule = controlUiE2eBuiltModuleRequest(
+          "ui/src/lib/config/runtime-config-editor.ts",
+        );
         const fetched: string[] = [];
         page.on("request", (request) => {
+          if (editorModule.test(request.url())) {
+            fetched.push("editor");
+          }
           if (loginModule.test(request.url())) {
             fetched.push("login");
           }
