@@ -575,7 +575,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       model: {
         modelAuthStatusResult: props.modelAuthStatusResult,
         authProfileId:
-          props.accountSelection?.kind === "automatic"
+          props.accountSelection?.kind === "automatic" || props.accountSelection?.kind === "native"
             ? undefined
             : props.accountSelection?.authProfileId,
         accountSection: props.renderAccountSection?.(currentOverride || defaultModel),

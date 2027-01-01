@@ -25,6 +25,7 @@ import {
 } from "../config/sessions/auth-profile-override-provenance.js";
 import { getCliSessionBinding } from "../config/sessions/cli-session-binding.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
 import { prepareUserModelAccountAuthority } from "../state/user-model-account-operations.js";
 import { shouldUseCodexSyntheticUsageForRuntime } from "./codex-synthetic-usage.js";
@@ -75,8 +76,19 @@ export async function withStatusUsageAccount<T>(
   });
 }
 
-async function resolveClaudeCliStatusAuth(
-  params: StatusModelContext,
+export async function resolveClaudeCliStatusAuth(
+  params: Pick<StatusModelContext, "cfg" | "agentId" | "agentDir"> & {
+    sessionEntry?: Pick<
+      SessionEntry,
+      | "authProfileOverride"
+      | "authProfileOverrideSource"
+      | "authProfileOverrideCompactionCount"
+      | "cliSessionBindings"
+      | "cliSessionIds"
+    >;
+    metadataSnapshot?: PluginMetadataSnapshot;
+    authStore?: AuthProfileStore;
+  },
   provider: string,
   modelId: string,
 ): Promise<StatusModelAuth> {
@@ -88,6 +100,7 @@ async function resolveClaudeCliStatusAuth(
     sessionProfileId: params.sessionEntry?.authProfileOverride,
     sessionProfileSource: resolveSessionAuthProfileOverrideSource(params.sessionEntry),
   });
+  const preparedStore = params.authStore;
   try {
     const { selection, store } = await readCliExecutionAuthSelection({
       config: params.cfg,
@@ -95,8 +108,9 @@ async function resolveClaudeCliStatusAuth(
       cliExecutionProvider: "claude-cli",
       authProfileProvider: provider,
       readinessMode: "read-only",
-      metadataSnapshot: params.owner?.metadataSnapshot,
+      metadataSnapshot: params.metadataSnapshot,
       sessionBinding: getCliSessionBinding(params.sessionEntry, "claude-cli"),
+      ...(preparedStore ? { loadAuthProfileStoreForRuntimeAsync: async () => preparedStore } : {}),
       selected: preference && {
         authProfileId: preference.profileId,
         authProfileIdSource: preference.source,
@@ -205,7 +219,7 @@ export function createStatusModelResolver(params: StatusModelContext) {
     const cli =
       provider === "claude-cli"
         ? await resolveClaudeCliStatusAuth(
-            params,
+            { ...params, metadataSnapshot: owner?.metadataSnapshot },
             selection.acceptedProviderIds[0] ?? provider,
             model,
           )

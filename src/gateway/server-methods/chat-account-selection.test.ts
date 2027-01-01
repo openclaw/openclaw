@@ -1,5 +1,17 @@
-import { describe, expect, it } from "vitest";
-import { resolveChatAccountSelection } from "./chat-account-selection.js";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import {
+  prepareChatAccountSelection,
+  resolveChatAccountSelection,
+} from "./chat-account-selection.js";
+
+const statusAuth = vi.hoisted(() => ({
+  resolveClaudeCliStatusAuth: vi.fn(),
+}));
+vi.mock("../../status/status-model-auth.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../status/status-model-auth.js")>()),
+  resolveClaudeCliStatusAuth: statusAuth.resolveClaudeCliStatusAuth,
+}));
 
 describe("resolveChatAccountSelection", () => {
   it.each(["\ud83e", "\udd16"])("repairs a shared label ending in %j", (surrogate) => {
@@ -97,5 +109,102 @@ describe("resolveChatAccountSelection", () => {
     });
 
     expect(selection.label).toBe(`${prefix}\ufffd`);
+  });
+});
+
+describe("prepareChatAccountSelection native Claude login", () => {
+  const claudeCliConfig = (extra: Partial<OpenClawConfig> = {}): OpenClawConfig => ({
+    agents: {
+      defaults: {
+        model: "anthropic/claude-opus-5-6",
+        models: { "anthropic/claude-opus-5-6": { agentRuntime: { id: "claude-cli" } } },
+      },
+    },
+    ...extra,
+  });
+  const agent = { agentId: "main", agentDir: "/tmp/agent" };
+  const emptyStore = { version: 1, profiles: {} };
+
+  beforeEach(() => {
+    statusAuth.resolveClaudeCliStatusAuth.mockReset();
+    statusAuth.resolveClaudeCliStatusAuth.mockResolvedValue({
+      authLabel: "native (claude-cli)",
+      authProfileId: "anthropic:claude-cli",
+    });
+  });
+
+  it("names the native login when the chat can only run on it", async () => {
+    const read = await prepareChatAccountSelection({
+      cfg: claudeCliConfig(),
+      authStore: emptyStore,
+      sessionEntry: {},
+      agent,
+    });
+    expect(read()).toEqual({
+      kind: "native",
+      label: "Claude Code sign-in",
+      authProfileId: "anthropic:claude-cli",
+    });
+    expect(statusAuth.resolveClaudeCliStatusAuth).toHaveBeenCalledWith(
+      expect.objectContaining({ agentId: "main", agentDir: "/tmp/agent", authStore: emptyStore }),
+      "anthropic",
+      "claude-opus-5-6",
+    );
+  });
+
+  it.each([
+    ["the session runs on a paired node", { execHost: "node" }, claudeCliConfig(), emptyStore],
+    [
+      "a skill sets its own Claude configuration directory",
+      {},
+      claudeCliConfig({
+        skills: { entries: { work: { env: { " CLAUDE_CONFIG_DIR ": "/srv/claude-work" } } } },
+      }),
+      emptyStore,
+    ],
+    [
+      "a saved Anthropic account exists",
+      {},
+      claudeCliConfig(),
+      {
+        version: 1,
+        profiles: {
+          "anthropic:work": { type: "token" as const, provider: "anthropic", token: "fixture" },
+        },
+      },
+    ],
+    ["the chat does not use Claude CLI", {}, {}, emptyStore],
+  ])("stays automatic when %s", async (_case, sessionEntry, cfg, authStore) => {
+    const read = await prepareChatAccountSelection({ cfg, authStore, sessionEntry, agent });
+    expect(read()).toEqual({ kind: "automatic", label: "Automatic account selection" });
+  });
+
+  it("stays automatic when the Gateway sets its own Claude secure-storage directory", async () => {
+    vi.stubEnv("CLAUDE_SECURESTORAGE_CONFIG_DIR", " /home/me/.claude ");
+    try {
+      const read = await prepareChatAccountSelection({
+        cfg: claudeCliConfig(),
+        authStore: emptyStore,
+        sessionEntry: {},
+        agent,
+      });
+      expect(read()).toEqual({ kind: "automatic", label: "Automatic account selection" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("stays automatic when the /status lookup selects a saved account", async () => {
+    statusAuth.resolveClaudeCliStatusAuth.mockResolvedValue({
+      authLabel: "token (work)",
+      authProfileId: "anthropic:work",
+    });
+    const read = await prepareChatAccountSelection({
+      cfg: claudeCliConfig(),
+      authStore: emptyStore,
+      sessionEntry: {},
+      agent,
+    });
+    expect(read()).toEqual({ kind: "automatic", label: "Automatic account selection" });
   });
 });

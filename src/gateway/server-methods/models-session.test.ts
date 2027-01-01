@@ -58,6 +58,12 @@ import * as sessionModels from "./models-list-session.js";
 import { modelsHandlers } from "./models.js";
 import type { GatewayRequestHandlerOptions, RespondFn } from "./types.js";
 
+const statusAuth = vi.hoisted(() => ({ resolveClaudeCliStatusAuth: vi.fn() }));
+vi.mock("../../status/status-model-auth.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../status/status-model-auth.js")>()),
+  resolveClaudeCliStatusAuth: statusAuth.resolveClaudeCliStatusAuth,
+}));
+
 function writeSessionFixture(
   scope: Parameters<typeof patchSessionEntryCore>[0],
   patch: Partial<SessionEntry>,
@@ -572,6 +578,61 @@ it("retains session pins independently of viewer defaults", async (f) => {
   expectError(mismatch, { code: "INVALID_REQUEST" });
   expect(f.loadDeferred).not.toHaveBeenCalled();
   expect(f.snapshot.authStore.profiles).toEqual({});
+});
+
+it("names the native Claude login only for chats that run on the Gateway host", async (f) => {
+  statusAuth.resolveClaudeCliStatusAuth.mockResolvedValue({
+    authLabel: "native (claude-cli)",
+    authProfileId: "anthropic:claude-cli",
+  });
+  f.config.agents = {
+    ...f.config.agents,
+    defaults: {
+      ...f.config.agents?.defaults,
+      models: {
+        ...f.config.agents?.defaults?.models,
+        "anthropic/claude-opus-5-6": { agentRuntime: { id: "claude-cli" } },
+      },
+    },
+  };
+  setRuntimeConfigSnapshot(f.config);
+  await f.state.writeConfig(f.config);
+  const claudeChat = {
+    providerOverride: "anthropic",
+    modelOverride: "claude-opus-5-6",
+    modelOverrideSource: "user" as const,
+  };
+  await f.saveSession("agent:main:claude-host", claudeChat);
+  await f.saveSession("agent:main:claude-node", {
+    ...claudeChat,
+    execHost: "node",
+    execNode: "paired-node",
+  });
+  const selection = async (sessionKey: string) => {
+    const respond = await f.request({ sessionKey, view: "configured" });
+    return asNullableRecord(respond.mock.calls[0]?.[1])?.accountSelection;
+  };
+  const expectHostOnly = async () => {
+    expect(await selection("agent:main:claude-host")).toEqual({
+      kind: "native",
+      label: "Claude Code sign-in",
+      authProfileId: "anthropic:claude-cli",
+    });
+    expect(await selection("agent:main:claude-node")).toEqual({
+      kind: "automatic",
+      label: "Automatic account selection",
+    });
+  };
+  await expectHostOnly();
+  const harness = createChatMetadataHarness(f.config, { useDefaultProjection: true });
+  harness.setOwner(f.owner);
+  f.context.readPreparedModelsList = harness.runtime.readModelsList;
+  try {
+    await harness.runtime.refresh();
+    await expectHostOnly();
+  } finally {
+    await harness.runtime.stop();
+  }
 });
 
 it("shares native selection revisions with rows without borrowing host auth", async (f) => {

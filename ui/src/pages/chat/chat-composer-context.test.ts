@@ -2,6 +2,7 @@
 
 import { createComponent, createSignal } from "solid-js";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import type { ChatAccountSelection } from "../../../../packages/gateway-protocol/src/index.ts";
 import { contextBudgetStatusFixture } from "../../../../src/config/sessions/context-budget.test-support.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow, ModelAuthStatusProvider } from "../../api/types.ts";
@@ -19,13 +20,15 @@ type ComposerOverrides = Parameters<typeof renderComposerFixture>[0];
 function renderComposer({
   session,
   authProfileId,
+  accountSelection,
   ...overrides
 }: ComposerOverrides & {
   session?: Partial<GatewaySessionRow>;
   authProfileId?: string | null;
+  accountSelection?: ChatAccountSelection;
 }) {
   const controls = createComposerControlsFixture();
-  controls.model.accountSelection = {
+  controls.model.accountSelection = accountSelection ?? {
     kind: "shared",
     label: "Selected account",
     authProfileId: authProfileId ?? session?.modelProvider ?? "openai",
@@ -415,6 +418,48 @@ describe("renderChatComposer context usage", () => {
       await waitForSolid(() => expect(container.textContent).toContain("80%"));
       expect(container.textContent).not.toContain("first@example.test");
     }
+  });
+
+  const nativeClaudeRow = (authProfileId?: string): ModelAuthStatusProvider => ({
+    provider: "claude-cli",
+    displayName: "Claude CLI",
+    status: "ok",
+    profiles: [],
+    nativeAuth: { kind: "subscription", plan: "Max" },
+    usage: {
+      providerId: "anthropic",
+      ...(authProfileId ? { authProfileId } : {}),
+      windows: [{ label: "Week", usedPercent: 42 }],
+    },
+  });
+  const nativeSelection: ChatAccountSelection = {
+    kind: "native",
+    label: "Claude Code sign-in",
+    authProfileId: "anthropic:claude-cli",
+  };
+
+  it("shows the native Claude login's quota when the session uses that login", async () => {
+    const container = renderComposer({
+      session: { modelProvider: "anthropic" },
+      accountSelection: nativeSelection,
+      providerUsage: planUsage([nativeClaudeRow("anthropic:claude-cli")]),
+    });
+    await waitForSolid(() => expect(container.textContent).toContain("42%"));
+    expect(container.textContent).toContain("Week");
+    expect(container.textContent).not.toContain("Quota account unknown");
+  });
+
+  it.each([
+    ["automatic selection", { kind: "automatic", label: "Automatic" }, "anthropic:claude-cli"],
+    ["an unattributed reading", nativeSelection, undefined],
+  ] as const)("keeps native Claude quota hidden for %s", (_case, accountSelection, attributed) => {
+    const container = renderComposer({
+      session: { modelProvider: "anthropic" },
+      accountSelection,
+      providerUsage: planUsage([nativeClaudeRow(attributed)]),
+    });
+    expect(container.textContent).not.toContain("42%");
+    expect(container.textContent).not.toContain("Quota account unknown");
   });
 
   it("does not guess a quota account from provider response order", () => {

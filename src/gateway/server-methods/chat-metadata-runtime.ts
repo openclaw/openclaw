@@ -578,6 +578,11 @@ export function createGatewayChatMetadataRuntime(params: {
           authStore: agent.authStore,
           sessionEntry,
           requesterProfileId: draft?.owner ?? readParams.requesterProfileId,
+          agent: {
+            agentId: agent.agentId,
+            agentDir: agent.owner.agentDir,
+            metadataSnapshot: agent.owner.metadataSnapshot,
+          },
         }),
       );
       const acpMeta = await withCurrentReadAuthority(authority, () =>

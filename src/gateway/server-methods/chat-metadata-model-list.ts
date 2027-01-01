@@ -227,6 +227,7 @@ export function createChatMetadataModelList(params: {
                 authProfileOverride: entry.authProfileOverride,
                 authProfileOverrideSource: entry.authProfileOverrideSource,
                 authProfileOverrideCompactionCount: entry.authProfileOverrideCompactionCount,
+                execHost: entry.execHost,
               },
             },
           },

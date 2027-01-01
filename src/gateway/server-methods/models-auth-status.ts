@@ -27,6 +27,7 @@ import { readCredentialDisplayName } from "../../agents/auth-profiles/identity.j
 import { buildAuthProfileUnusableHint } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { getPreparedSharedAuthStoreOwnership } from "../../agents/auth-profiles/path-resolve.js";
 import { personalSignInStatus } from "../../agents/auth-profiles/personal-store.js";
+import { CLAUDE_CLI_PROFILE_ID } from "../../agents/auth-profiles/profile-ids.js";
 import { refreshRuntimeAuthProfileStoreSources } from "../../agents/auth-profiles/runtime-snapshots.js";
 import { readPersonalCatalogProfiles } from "../../agents/auth-profiles/sqlite-read.js";
 import type { RuntimeAuthProfileStore } from "../../agents/auth-profiles/types.js";
@@ -67,7 +68,7 @@ import {
 import { resolveModelAuthAgentScope } from "./model-auth-agent-scope.js";
 import { modelsAuthRefreshHandlers } from "./models-auth-refresh.js";
 import { readModelAuthStatusFacts } from "./models-auth-status-facts.js";
-import { readProviderUsage } from "./models-auth-status-usage-cache.js";
+import { readProviderUsage, type ProviderUsageStatus } from "./models-auth-status-usage-cache.js";
 import type {
   ModelAuthExpiry,
   ModelAuthLogoutResult,
@@ -586,9 +587,51 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         providerIds: usageProviderIds,
         now,
       };
-      const { usageByProvider, refreshAt: usageRefreshAt } = await readProviderUsage({
+      const nativeClaudeMode = preparedSnapshot.authModes["claude-cli"];
+      const readsNativeClaudeUsage =
+        typeof nativeClaudeMode === "object" &&
+        nativeClaudeMode.display?.kind === "subscription" &&
+        !authHealth.providers.some((prov) => resolveUsageProviderId(prov.provider) === "anthropic");
+      const nativeClaudeUsageParams = {
         ...usageParams,
-        awaitRefresh: Boolean(params.refreshUsage),
+        providerIds: ["anthropic"],
+        requiredAuthProfileId: CLAUDE_CLI_PROFILE_ID,
+        retainLastGood: false,
+      };
+      const [{ usageByProvider, refreshAt: sharedUsageRefreshAt }, nativeClaudeUsage] =
+        await Promise.all([
+          usageProviderIds.length > 0 || !readsNativeClaudeUsage
+            ? readProviderUsage({ ...usageParams, awaitRefresh: Boolean(params.refreshUsage) })
+            : { usageByProvider: new Map<string, ProviderUsageStatus>(), refreshAt: undefined },
+          readsNativeClaudeUsage
+            ? readProviderUsage({
+                ...nativeClaudeUsageParams,
+                awaitRefresh: Boolean(params.refreshUsage),
+              }).catch(() => readProviderUsage({ ...nativeClaudeUsageParams, forceRefresh: false }))
+            : undefined,
+        ]);
+      const nativeClaudeReading = nativeClaudeUsage?.usageByProvider.get("anthropic");
+      const usageRefreshAt =
+        sharedUsageRefreshAt === undefined || nativeClaudeUsage?.refreshAt === undefined
+          ? (sharedUsageRefreshAt ?? nativeClaudeUsage?.refreshAt)
+          : Math.min(sharedUsageRefreshAt, nativeClaudeUsage.refreshAt);
+      const projectUsage = (
+        usageKey: string,
+        usage: ProviderUsageStatus,
+      ): NonNullable<ModelAuthStatusProvider["usage"]> => ({
+        providerId: usageKey,
+        ...(usage.updatedAt ? { updatedAt: usage.updatedAt } : {}),
+        windows: usage.windows,
+        ...(usage.usageSource ? { usageSource: usage.usageSource } : {}),
+        ...(usage.summary ? { summary: usage.summary } : {}),
+        ...(usage.plan ? { plan: usage.plan } : {}),
+        ...(usage.billing?.length ? { billing: usage.billing } : {}),
+        ...(includeProfileIdentity && usage.authProfileId
+          ? { authProfileId: usage.authProfileId }
+          : {}),
+        ...(includeProfileIdentity && usage.accountEmail
+          ? { accountEmail: usage.accountEmail }
+          : {}),
       });
 
       const sharedStore =
@@ -828,24 +871,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
           signInNeedsApiKeyForVoice(store, prov.provider)
             ? { voiceApiKeyRequired: true as const }
             : {}),
-          usage:
-            usage && usageKey
-              ? {
-                  providerId: usageKey,
-                  ...(usage.updatedAt ? { updatedAt: usage.updatedAt } : {}),
-                  windows: usage.windows,
-                  ...(usage.usageSource ? { usageSource: usage.usageSource } : {}),
-                  ...(usage.summary ? { summary: usage.summary } : {}),
-                  ...(usage.plan ? { plan: usage.plan } : {}),
-                  ...(usage.billing?.length ? { billing: usage.billing } : {}),
-                  ...(includeProfileIdentity && usage.authProfileId
-                    ? { authProfileId: usage.authProfileId }
-                    : {}),
-                  ...(includeProfileIdentity && usage.accountEmail
-                    ? { accountEmail: usage.accountEmail }
-                    : {}),
-                }
-              : undefined,
+          usage: usage && usageKey ? projectUsage(usageKey, usage) : undefined,
         });
       }
       for (const [provider, mode] of Object.entries(preparedSnapshot.authModes)) {
@@ -862,6 +888,10 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
             status: "ok",
             profiles: [],
             nativeAuth: mode.display,
+            ...(provider === "claude-cli" &&
+            nativeClaudeReading?.authProfileId === CLAUDE_CLI_PROFILE_ID
+              ? { usage: projectUsage("anthropic", nativeClaudeReading) }
+              : {}),
           });
         }
       }

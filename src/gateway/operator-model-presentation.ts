@@ -287,7 +287,7 @@ export function prepareOperatorModelPolicyPresentation(params: {
     }
     const { model, profile } = splitTrailingAuthProfile(selection.modelRef);
     const disclosedProfileId =
-      result.accountSelection?.kind === "automatic"
+      result.accountSelection?.kind === "automatic" || result.accountSelection?.kind === "native"
         ? undefined
         : result.accountSelection?.authProfileId;
     return profile && profile !== disclosedProfileId
@@ -506,7 +506,8 @@ export function prepareOperatorModelPolicyPresentation(params: {
             visibleProviders.add(utilityModel.provider);
           }
           const disclosedProfileId =
-            result.accountSelection?.kind === "automatic"
+            result.accountSelection?.kind === "automatic" ||
+            result.accountSelection?.kind === "native"
               ? undefined
               : result.accountSelection?.authProfileId;
           const providerOutcomes = (result.providerOutcomes ?? []).filter(

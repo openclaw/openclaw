@@ -129,7 +129,8 @@ export function renderChatModelAccountControl(
   const provider = params.model.includes("/")
     ? normalizeChatModelProviderId(params.model.slice(0, params.model.indexOf("/")))
     : "";
-  const currentId = selection.kind === "automatic" ? undefined : selection.authProfileId;
+  const automatic = selection.kind === "automatic" || selection.kind === "native";
+  const currentId = automatic ? undefined : selection.authProfileId;
   const profiles =
     params.modelAuthStatusResult?.providers
       .filter(
@@ -141,10 +142,9 @@ export function renderChatModelAccountControl(
   const email = (profileId: string | undefined) =>
     profiles.find((profile) => profile.profileId === profileId)?.email;
   const selectedProfile = profiles.find((profile) => profile.profileId === currentId);
-  const selectedLabel =
-    selection.kind === "automatic"
-      ? t("chat.modelAccounts.automatic")
-      : selectedProfile?.displayName || selection.label;
+  const selectedLabel = automatic
+    ? t("chat.modelAccounts.automatic")
+    : selectedProfile?.displayName || selection.label;
   const selectedIdentity = [
     ...new Set([selectedLabel, selectedProfile?.email].filter(Boolean)),
   ].join(" · ");
@@ -220,7 +220,7 @@ export function renderChatModelAccountControl(
   const loading = currentInventory.loading ? (currentInventory.loaded ? "more" : "initial") : null;
   const cursor = currentInventory.nextCursor;
   const viewProps = (startIndex: number) => ({
-    selectionKind: selection.kind,
+    selectionKind: automatic ? "automatic" : selection.kind,
     disabled: params.disabled,
     selectedIdentity,
     options,
