@@ -1,3 +1,4 @@
+import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type {
   SessionEntryCurrentCheck,
   SessionEntryCurrentFacts,
@@ -46,6 +47,7 @@ export type SubagentCompletionRequest = {
   sessionEffects?: SubagentSessionEffects;
   completionSnapshot?: { resultText: string | null; capturedAt: number };
   terminalReply?: AgentRunTerminalReplySnapshot;
+  executedModel?: ProviderModelRef;
   restartResult?: "confirmed" | "unconfirmed";
   settleYielded?: true;
   parentTakeover?: true;
@@ -89,6 +91,7 @@ export type SubagentCompletionState = {
 type SwarmCollectorCompletion = NonNullable<SubagentRunReadRecord["collectorCompletion"]> & {
   structured?: unknown;
   schemaError?: string;
+  executedModel?: ProviderModelRef;
   usage?: { inputTokens: number; outputTokens: number };
   reason?: "yielded_without_result";
 };

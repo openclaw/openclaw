@@ -78,6 +78,12 @@ const CollectorCompletionSchema = Type.Object(
     label: Type.Optional(Type.String()),
     groupId: Type.Optional(Type.String()),
     runtimeMs: Type.Optional(Type.Number({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
+    executedModel: Type.Optional(
+      Type.Object(
+        { provider: Type.String(), model: Type.String() },
+        { additionalProperties: false },
+      ),
+    ),
     usage: Type.Optional(
       Type.Object(
         { inputTokens: Type.Number(), outputTokens: Type.Number() },
@@ -215,6 +221,7 @@ function completionResult(
     ...(entry.label ? { label: entry.label } : {}),
     ...(entry.groupId ? { groupId: entry.groupId } : {}),
     ...(runtimeMs !== undefined ? { runtimeMs } : {}),
+    ...(completion.executedModel ? { executedModel: completion.executedModel } : {}),
     ...(completion.usage ? { usage: completion.usage } : {}),
   };
 }

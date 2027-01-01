@@ -408,6 +408,7 @@ type AgentsWaitResult = {
     reason?: "yielded_without_result";
     sessionKey: string;
     label?: string;
+    executedModel?: { provider: string; model: string };
     usage?: { inputTokens: number; outputTokens: number };
   }>;
   pending: string[];
@@ -418,6 +419,7 @@ type AgentsWaitResult = {
 };
 ```
 
+- `executedModel` identifies the model that answered, including after fallback. If a run failed or timed out, it identifies the model in the run's final report, if there is one. The field is absent when the model is unknown.
 - `not_found`: no collector run with that ID is visible to the caller. Children started without `collect: true` cannot be waited on; their result arrives as a message.
 - A completed item can carry partial `structured` data and still have `status: "failed"`. Prefer a nonblank `error`, then `schemaError`, then a nonblank `result`.
 - `reason: "yielded_without_result"`: the collector ended without a result.

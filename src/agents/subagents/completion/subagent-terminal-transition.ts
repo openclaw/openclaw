@@ -445,7 +445,7 @@ function planTerminalCompletion(
     updateSwarmCollectorCompletion(
       entry,
       params.getRuntimeConfig(),
-      { entry: prepared.collectorSession?.entry },
+      { entry: prepared.collectorSession?.entry, executedModel: completeParams.executedModel },
       completeParams.settleYielded === true && currentEntry.execution.outcome === undefined
         ? "yielded_without_result"
         : undefined,

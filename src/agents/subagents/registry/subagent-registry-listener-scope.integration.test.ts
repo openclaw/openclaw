@@ -4,12 +4,18 @@ import { useSubagentRegistryFixture } from "./subagent-registry-live.test-suppor
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, expect, it, vi } from "vitest";
-import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
+import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
+import {
+  applySessionEntryLifecycleMutation,
+  loadSessionEntry,
+  upsertSessionEntryCore,
+} from "../../../config/sessions/session-accessor.js";
 import {
   emitAgentEventIfCurrent,
   onAgentEvent,
   rotateAgentEventLifecycleGeneration,
 } from "../../../infra/agent-events.js";
+import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import {
   resetGatewayWorkAdmission,
   tryBeginGatewayRootWorkAdmission,
@@ -18,6 +24,7 @@ import {
 import { AsyncWorkScope } from "../../../shared/async-work-scope.js";
 import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
+import { createAgentsWaitTool } from "../../tools/agents-wait-tool.js";
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
@@ -25,6 +32,7 @@ import { markSubagentRunPausedAfterYield } from "./subagent-registry-run-pause.j
 import { loadSubagentRegistryFromSqlite } from "./subagent-registry-state.fixture.test-support.js";
 import {
   claimSubagentYield,
+  recordSwarmStructuredOutput,
   registerSubagentRun,
   resetSubagentRegistryForTests,
 } from "./subagent-registry.test-helpers.js";
@@ -42,7 +50,11 @@ async function useRealListener() {
   await fixture.activateGatewayRuntime();
 }
 
-async function registerChild(runId: string, requesterSessionKey: string) {
+async function registerChild(
+  runId: string,
+  requesterSessionKey: string,
+  collector?: { cleanup: "keep" | "delete"; outputSchema?: Record<string, unknown> },
+) {
   const childSessionKey = `agent:main:subagent:${runId}`;
   const sessionId = `${runId}-session`;
   await upsertSessionEntryCore(
@@ -64,19 +76,108 @@ async function registerChild(runId: string, requesterSessionKey: string) {
     requesterAgentId: "main",
     requesterDisplayKey: "requester",
     task: "scope-close probe",
-    cleanup: "keep",
+    cleanup: collector?.cleanup ?? "keep",
+    ...(collector && {
+      collect: true,
+      swarmRequesterSessionKey: requesterSessionKey,
+      model: "first/requested",
+      outputSchema: collector.outputSchema,
+    }),
     expectsCompletionMessage: false,
   });
   await fixture.settle();
   return { childSessionKey, sessionId };
 }
 
-function emitEnd(runId: string, sessionKey: string) {
+it.each(["keep", "delete", "structured", "unknown", "gateway"] as const)(
+  "reports the answering model to agents_wait: %s",
+  async (scenario) => {
+    const runId = "collector-model";
+    const agentSessionKey = "agent:main:main";
+    const structured = scenario === "structured";
+    const terminalReceipt = {
+      runId,
+      sessionId: `${runId}-session`,
+      turnId: runId,
+      requested: { provider: "first", model: "requested" },
+      effective: { provider: "second", model: "configured", responseModel: "fallback" },
+      successfulToolNames: structured ? ["structured_output"] : [],
+      rerouted: true,
+      terminalDisposition: structured ? "not-visible" : "visible",
+    };
+    const terminal = {
+      terminalReply: structured
+        ? { disposition: "empty" }
+        : { disposition: "visible", text: "checked" },
+      terminalReceipt: scenario === "unknown" ? undefined : terminalReceipt,
+    };
+    if (scenario === "gateway") {
+      vi.mocked(fixture.gatewayRuntime.waitForAgent).mockResolvedValueOnce({
+        status: "ok",
+        ...terminal,
+      });
+    } else {
+      await useRealListener();
+    }
+    const { childSessionKey } = await registerChild(runId, agentSessionKey, {
+      cleanup: scenario === "delete" ? "delete" : "keep",
+      outputSchema: structured ? { type: "object" } : undefined,
+    });
+    if (structured) {
+      await recordSwarmStructuredOutput(
+        { runId, childSessionKey },
+        { invalidAttempts: 0, structured: { ok: true } },
+      );
+    }
+    if (scenario === "delete") {
+      getGatewayContextResolver(fixture.gatewayRuntime)!()!.localEmbedded = true;
+      vi.mocked(fixture.gatewayRuntime.dispatchSessionMethod).mockImplementationOnce(
+        async (method, params, options) => {
+          expect(method).toBe("sessions.delete");
+          expect(params).toMatchObject({ key: childSessionKey });
+          options?.onDispatch?.();
+          await applySessionEntryLifecycleMutation({
+            agentId: "main",
+            storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+            removals: [{ sessionKey: childSessionKey }],
+            skipMaintenance: true,
+          });
+        },
+      );
+    }
+    if (scenario !== "gateway") {
+      emitEnd(runId, childSessionKey, terminal);
+      await fixture.settle();
+    }
+    if (scenario === "delete") {
+      expect(loadSessionEntry({ agentId: "main", sessionKey: childSessionKey })).toBeUndefined();
+      await resetSubagentRegistryForTests({ persist: false });
+      await fixture.activateGatewayRuntime();
+    }
+    const wait = createAgentsWaitTool({ agentSessionKey, agentId: "main" });
+    const { details } = await wait.execute("wait", { ids: [runId] });
+    expect(details).toMatchObject({
+      completed: [
+        { status: "done", ...(structured ? { structured: { ok: true } } : { result: "checked" }) },
+      ],
+    });
+    if (scenario === "unknown") {
+      expect(details).not.toHaveProperty("completed.0.executedModel");
+    } else {
+      expect(details).toHaveProperty("completed.0.executedModel", {
+        provider: "second",
+        model: "fallback",
+      });
+    }
+  },
+);
+
+function emitEnd(runId: string, sessionKey: string, data = {}) {
   return emitAgentEventIfCurrent({
     runId,
     sessionKey,
     stream: "lifecycle",
-    data: { phase: "end", endedAt: Date.now() },
+    data: { phase: "end", endedAt: Date.now(), ...data },
   });
 }
 

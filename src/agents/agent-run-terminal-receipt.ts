@@ -1,4 +1,5 @@
 import type { ProviderModelRef as AgentRunTerminalModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { redactSensitiveText } from "../logging/redact.js";
 
@@ -32,6 +33,15 @@ export function normalizeAgentRunTerminalReceipt(
     : undefined;
 }
 
+export function readRunModel(value: unknown, runId: string) {
+  const receipt = normalizeAgentRunTerminalReceipt(value);
+  const effective = receipt?.runId === runId ? receipt.effective : undefined;
+  const provider = normalizeOptionalString(effective?.provider);
+  const model =
+    normalizeOptionalString(effective?.responseModel) ?? normalizeOptionalString(effective?.model);
+  return provider && model ? { provider, model } : undefined;
+}
+
 function formatAgentRunModelRef(value: AgentRunTerminalModelRef): string | undefined {
   const route = redactSensitiveText(`${value.provider}/${value.model}`, { mode: "tools" })
     .replace(/\s+/gu, " ")
@@ -51,17 +61,11 @@ export function formatAgentRunRouteChange(
   receipt: AgentRunTerminalReceipt | undefined,
   expectedRunId: string,
 ): string | undefined {
-  if (
-    receipt?.runId !== expectedRunId ||
-    !receipt.rerouted ||
-    receipt.terminalDisposition !== "visible"
-  ) {
+  if (!receipt?.rerouted || receipt.terminalDisposition !== "visible") {
     return undefined;
   }
   const requested = formatAgentRunModelRef(receipt.requested);
-  const effective = formatAgentRunModelRef({
-    ...receipt.effective,
-    model: receipt.effective.responseModel || receipt.effective.model,
-  });
+  const answered = readRunModel(receipt, expectedRunId);
+  const effective = answered && formatAgentRunModelRef(answered);
   return requested && effective ? `Model route changed: ${requested} → ${effective}.` : undefined;
 }

@@ -20,6 +20,7 @@ type PendingLifecycleParams = {
   startedAt?: number;
   cancellation?: true;
   error?: string;
+  executedModel?: SubagentCompletionRequest["executedModel"];
   terminalReply?: SubagentCompletionRequest["terminalReply"];
   recoveredAfterReadback?: boolean;
 };
@@ -112,6 +113,7 @@ export function createPendingLifecycleScheduler(params: {
           accountId: entry.requesterOrigin?.accountId,
           triggerCleanup: true,
           startedAt: pending.startedAt,
+          executedModel: pending.executedModel,
           terminalReply: pending.terminalReply,
         },
         pending.cancellation ? "lifecycle-cancellation-grace" : `lifecycle-${kind}-grace`,
