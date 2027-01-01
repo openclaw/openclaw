@@ -1073,6 +1073,74 @@ describe("application approval overlays", () => {
     },
   );
 
+  it.each(["after the lost answer", "before the lost answer", "before the decision is sent"])(
+    "settles an unknown result from the chat's record that arrives %s",
+    async (order) => {
+      vi.useFakeTimers();
+      vi.mocked(showToast).mockClear();
+      const answer = deferred<unknown>();
+      const request = vi.fn<RequestFn>(async (method) => {
+        if (method === "approval.resolve") {
+          return answer.promise;
+        }
+        if (method === "approval.get") {
+          throw new Error("gateway unavailable");
+        }
+        return [];
+      });
+      const { harness, overlays } = fixture(request);
+      await flushMicrotasks();
+      harness.emitApproval("saved", Date.now());
+      const decision = overlays.decideApproval("allow-once", "saved");
+      const sent = order !== "before the decision is sent";
+      if (sent) {
+        await vi.waitFor(() => expect(decisionsSent(request)).toBe(1));
+      }
+      const showInChat = () =>
+        overlays.reconcileApprovalTerminals(harness.gateway.snapshot.client!, [
+          {
+            sessionKey: "agent:main:main",
+            phase: "terminal",
+            updatedAtMs: 2,
+            approval: {
+              id: "saved",
+              status: "denied",
+              decision: "deny",
+              reason: "user",
+              presentation: {
+                kind: "exec",
+                commandText: "echo saved",
+                allowedDecisions: ["allow-once", "deny"],
+              },
+              urlPath: "/approve/saved",
+              createdAtMs: 1,
+              expiresAtMs: 10_000,
+              resolvedAtMs: 2,
+            },
+          },
+        ]);
+      if (order !== "after the lost answer") {
+        showInChat();
+      }
+      if (sent) {
+        answer.reject(new Error("request timed out"));
+      }
+      await vi.advanceTimersByTimeAsync(30_000);
+      await decision;
+      if (order === "after the lost answer") {
+        expectError(overlays, "saved", unconfirmed);
+        expectQueue(overlays, "saved");
+        showInChat();
+      }
+      expectQueue(overlays);
+      expectError(overlays, "saved", undefined);
+      expect(vi.mocked(showToast).mock.calls.map(([toast]) => toast.message)).toEqual([
+        "Denied: echo saved",
+      ]);
+      expect(decisionsSent(request)).toBe(sent ? 1 : 0);
+    },
+  );
+
   it("drops an unknown result when the person changes", async () => {
     vi.useFakeTimers();
     const request = vi.fn<RequestFn>(async (method) => {

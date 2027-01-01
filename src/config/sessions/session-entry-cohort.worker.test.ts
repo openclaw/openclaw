@@ -22,6 +22,7 @@ import { loadSessionEntryForAdmission } from "./session-accessor.sqlite-entry-ad
 import * as entryCache from "./session-accessor.sqlite-entry-cache.js";
 import { writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 import { replaceSessionEntrySync } from "./session-accessor.sqlite-entry.js";
+import { assignSessionOwner } from "./session-accessor.sqlite-owner.js";
 import { recordSessionParticipant } from "./session-accessor.sqlite-participants.native.js";
 import { readTranscriptContextVersionInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import { replaceTranscriptEventsSync } from "./session-accessor.sqlite-transcript-write.test-support.js";
@@ -157,6 +158,216 @@ it("retains complete reply-initialization cohorts and observes parent edits, rep
     } finally {
       await admission.databaseClaim.release();
       requests.mockRestore();
+    }
+  });
+});
+
+it("keeps a turn's session read when other sessions are saved meanwhile, and refuses real changes", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
+    const database = openOpenClawAgentDatabase({ agentId: "main", env });
+    const sessionKey = "agent:main:starting";
+    const otherKey = "agent:main:other";
+    const scope = { agentId: "main", env, storePath: database.path, sessionKey };
+    const entry = { sessionId: "starting", lifecycleRevision: "original", updatedAt: 1 };
+    replaceSessionEntrySync(scope, entry);
+    let duringRead = (_attempt: number) => {};
+    let afterReply = (_attempt: number) => {};
+    let attempts = 0;
+    const capture = executionOwner.captureOpenClawAgentDatabaseExecutionAsync;
+    const executions = vi
+      .spyOn(executionOwner, "captureOpenClawAgentDatabaseExecutionAsync")
+      .mockImplementation(async (...args) => {
+        const execution = await capture(...args);
+        const runExisting = execution.runExisting.bind(execution);
+        execution.runExisting = (source, operation, options) =>
+          runExisting(
+            source,
+            (worker) =>
+              operation({
+                execute: async (command, requestOptions) => {
+                  const pending = worker.execute(command, requestOptions);
+                  if (command.type === "session.entry.read") {
+                    attempts += 1;
+                    duringRead(attempts);
+                  }
+                  const result = await pending;
+                  if (command.type === "session.entry.read") {
+                    afterReply(attempts);
+                  }
+                  return result;
+                },
+              }),
+            options,
+          );
+        return execution;
+      });
+    const admission = await loadSessionEntryForAdmission(scope);
+    try {
+      const claim = admission.databaseClaim;
+      if (!("reader" in claim) || !claim.reader) {
+        throw new Error("Expected an admitted session reader");
+      }
+      const reader = claim.reader;
+      let updatedAt = 1;
+      const saveOther = () =>
+        replaceSessionEntrySync(
+          { ...scope, sessionKey: otherKey },
+          { sessionId: "other", updatedAt: ++updatedAt },
+        );
+      const consumed = vi.fn();
+      const read = (assertCaller = () => {}) => {
+        attempts = 0;
+        saveOther();
+        return reader.withRead(
+          { sessionKeys: [sessionKey], includeMembers: true, includeAuthProfileSource: true },
+          assertCaller,
+          (result, assertCurrent) => {
+            assertCurrent();
+            consumed(result);
+            return result.entries;
+          },
+        );
+      };
+
+      for (const overlaps of [1, 2]) {
+        consumed.mockClear();
+        duringRead = (attempt) => {
+          if (attempt <= overlaps) {
+            saveOther();
+          }
+        };
+        await expect(read()).resolves.toMatchObject([
+          { sessionKey, entry: { sessionId: "starting", lifecycleRevision: "original" } },
+        ]);
+        expect(attempts).toBe(1);
+        expect(consumed).toHaveBeenCalledOnce();
+      }
+
+      consumed.mockClear();
+      duringRead = saveOther;
+      await expect(read()).resolves.toMatchObject([
+        { sessionKey, entry: { sessionId: "starting", lifecycleRevision: "original" } },
+      ]);
+      expect(attempts).toBe(1);
+      expect(consumed).toHaveBeenCalledOnce();
+
+      consumed.mockClear();
+      duringRead = (attempt) => {
+        saveOther();
+        if (attempt <= 6) {
+          replaceSessionEntrySync(scope, { ...entry, updatedAt: 100 + attempt });
+        }
+      };
+      await expect(read()).resolves.toMatchObject([{ sessionKey, entry: { updatedAt: 106 } }]);
+      expect(attempts).toBe(7);
+      expect(consumed).toHaveBeenCalledOnce();
+      consumed.mockClear();
+
+      addSessionMember(scope, { identityId: "stays", addedBy: "owner", addedAt: 1 });
+      addSessionMember(scope, { identityId: "leaves", addedBy: "owner", addedAt: 1 });
+      const newOwner = { type: "human", id: "new-owner" } as const;
+      const accessChanges = [
+        {
+          change: () => removeSessionMember(scope, "leaves"),
+          expected: { members: { [sessionKey]: [{ identityId: "stays" }] } },
+        },
+        {
+          change: () =>
+            database.db
+              .prepare("UPDATE session_members SET identity_id = 'renamed' WHERE session_key = ?")
+              .run(sessionKey),
+          expected: { members: { [sessionKey]: [{ identityId: "renamed" }] } },
+        },
+        {
+          change: () =>
+            assignSessionOwner(scope, {
+              owner: newOwner,
+              assignedBy: { type: "human", id: "admin" },
+            }),
+          expected: { entries: [{ sessionKey, entry: { owner: { actor: newOwner } } }] },
+        },
+        {
+          change: () => replaceSessionEntrySync(scope, { ...entry, visibility: "read-only" }),
+          expected: { entries: [{ sessionKey, entry: { visibility: "read-only" } }] },
+        },
+      ];
+      for (const { change, expected } of accessChanges) {
+        consumed.mockClear();
+        duringRead = saveOther;
+        afterReply = (attempt) => {
+          if (attempt === 1) {
+            change();
+          }
+        };
+        await read();
+        expect(attempts).toBe(2);
+        expect(consumed).toHaveBeenCalledOnce();
+        expect(consumed.mock.calls[0]?.[0]).toMatchObject(expected);
+      }
+      afterReply = () => {};
+      consumed.mockClear();
+
+      const parentKey = "agent:main:late-parent";
+      replaceSessionEntrySync(scope, { ...entry, parentSessionKey: parentKey });
+      attempts = 0;
+      saveOther();
+      afterReply = (attempt) => {
+        if (attempt === 2) {
+          replaceSessionEntrySync(
+            { ...scope, sessionKey: parentKey },
+            { sessionId: "late-parent", updatedAt: 1 },
+          );
+        }
+      };
+      await expect(
+        reader.withRead(
+          { sessionKeys: [sessionKey], replyInitializationSessionKey: sessionKey },
+          () => {},
+          (result) => result.entries.map((row) => row.sessionKey),
+        ),
+      ).resolves.toEqual([sessionKey, parentKey]);
+      afterReply = () => {};
+
+      duringRead = (attempt) => {
+        replaceSessionEntrySync(scope, { ...entry, updatedAt: 200 + attempt });
+      };
+      await expect(read()).rejects.toThrow("changed during read");
+      expect(attempts).toBe(8);
+      expect(consumed).not.toHaveBeenCalled();
+
+      let allowed = true;
+      duringRead = () => {
+        saveOther();
+        allowed = false;
+      };
+      await expect(
+        read(() => {
+          if (!allowed) {
+            throw new Error("Caller lost access");
+          }
+        }),
+      ).rejects.toThrow("Caller lost access");
+      expect(attempts).toBe(1);
+
+      duringRead = (attempt) => {
+        if (attempt === 1) {
+          replaceSessionEntrySync(scope, { ...entry, lifecycleRevision: "successor" });
+        }
+      };
+      await expect(read()).rejects.toThrow("changed during read");
+
+      replaceSessionEntrySync(scope, entry);
+      duringRead = (attempt) => {
+        saveOther();
+        if (attempt === 1) {
+          database.db.prepare("DELETE FROM session_nodes WHERE session_key = ?").run(sessionKey);
+        }
+      };
+      await expect(read()).rejects.toThrow("changed during read");
+      expect(consumed).not.toHaveBeenCalled();
+    } finally {
+      await admission.databaseClaim.release();
+      executions.mockRestore();
     }
   });
 });
