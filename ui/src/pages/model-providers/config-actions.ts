@@ -79,7 +79,7 @@ export function createModelProviderConfigActions(deps: {
               return;
             }
             if (result.status === "cancelled") {
-              if (keyWizard().cancelling) {
+              if (keyWizard().runner.cancellationRequested) {
                 closeVerification();
               }
             } else if (result.status === "done" && result.modelActivation) {
