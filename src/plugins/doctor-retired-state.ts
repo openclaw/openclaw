@@ -59,10 +59,15 @@ export function defineRetiredPluginStateMigration(params: {
     const movable: string[] = [];
     const left: string[] = [];
     for (const source of await inspect(input, candidates)) {
-      const canMove =
-        !directories.has(source) &&
-        (await fs.lstat(source)).isFile() &&
-        isPathInside(await fs.realpath(input.stateDir), await fs.realpath(path.dirname(source)));
+      let canMove: boolean;
+      try {
+        canMove =
+          !directories.has(source) &&
+          (await fs.lstat(source)).isFile() &&
+          isPathInside(await fs.realpath(input.stateDir), await fs.realpath(path.dirname(source)));
+      } catch {
+        canMove = false;
+      }
       (canMove ? movable : left).push(source);
     }
     return { movable, left };

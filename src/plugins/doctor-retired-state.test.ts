@@ -105,24 +105,30 @@ describe("retired plugin state admission", () => {
   it("leaves files behind a linked folder outside the state folder and moves the rest", async () => {
     const outside = await fs.mkdtemp(path.join(os.tmpdir(), "retired-plugin-outside-"));
     try {
-      const linked = path.join(stateDir, "records");
+      const linked = path.join(stateDir, "linked");
       const external = path.join(linked, "state-1.json");
       const local = path.join(stateDir, "state.json");
       await fs.symlink(outside, linked, "junction");
       await fs.writeFile(external, "external");
       await fs.writeFile(local, "local");
       const kept = path.join(stateDir, "retired-before-july-2026");
-      const detected = await migration.detectLegacyState(input());
+      const linkedMigration = defineRetiredPluginStateMigration({
+        id: "linked",
+        label: "Old state",
+        intermediateVersion: "2026.9.7",
+        findSources: () => [external, local],
+      });
+      const detected = await linkedMigration.detectLegacyState(input());
       expect(detected?.preview).toEqual([
         expect.stringMatching(/: move .*state\.json\.$/u),
         expect.stringMatching(/: leave .*state-1\.json\.$/u),
       ]);
-      await expect(migration.collectBackupResources?.(input())).resolves.toEqual([
+      await expect(linkedMigration.collectBackupResources?.(input())).resolves.toEqual([
         { path: local, kind: "file" },
         { path: external, kind: "file" },
         { path: kept, kind: "directory" },
       ]);
-      await expect(migration.migrateLegacyState(input())).resolves.toMatchObject({
+      await expect(linkedMigration.migrateLegacyState(input())).resolves.toMatchObject({
         changes: [expect.stringContaining(path.join(kept, "state.json"))],
         warnings: [expect.stringContaining(external)],
         warningDisposition: "recoverable",
@@ -131,6 +137,27 @@ describe("retired plugin state admission", () => {
     } finally {
       await fs.rm(outside, { recursive: true, force: true });
     }
+  });
+
+  it("moves the other files when one can't be read", async () => {
+    const records = path.join(stateDir, "records");
+    const unreadable = path.join(records, "state-1.json");
+    await fs.mkdir(records);
+    await fs.writeFile(unreadable, "record");
+    await fs.writeFile(path.join(stateDir, "state.json"), "local");
+    const lstat = fs.lstat;
+    vi.spyOn(fs, "lstat").mockImplementation(async (target, options) => {
+      if (target === unreadable) {
+        throw Object.assign(new Error("denied"), { code: "EACCES" });
+      }
+      return await lstat(target, options as undefined);
+    });
+    await expect(migration.migrateLegacyState(input())).resolves.toMatchObject({
+      changes: [expect.stringContaining("state.json")],
+      warnings: [expect.stringContaining(unreadable)],
+      warningDisposition: "recoverable",
+    });
+    await expect(fs.readFile(unreadable, "utf8")).resolves.toBe("record");
   });
 
   it.each(["directory", "symlink"])("leaves a %s in place without traversing it", async (kind) => {
