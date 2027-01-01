@@ -500,17 +500,33 @@ describe("a preference write that waits while the catalog changes", () => {
     expect(await draft.settle()).toEqual({ thinkingLevel: "low", fastMode: true });
   });
 
-  it("keeps the level when the list drops only the runtime of the edited model", async () => {
-    const saved = { ...savedHigh, agentRuntime: "codex" };
-    const draft = await open(saved, remembered());
-    draft.speed();
-    await draft.adopt();
-    draft.effort("low");
-    const agentRuntime = { id: "openclaw", source: "model" };
-    await draft.publish({
-      models: [...listed, { ...model("remembered/a", "low", "high"), agentRuntime }],
-    });
-    expect(await draft.settle()).toEqual({ ...saved, fastMode: true });
+  const [, onCodex] = remembered().models;
+  const onOpenClaw = { ...onCodex!, agentRuntime: { id: "openclaw", source: "model" } };
+  const onEither = { ...onOpenClaw, runtimeChoices: [{ ...onCodex!, available: true }] };
+
+  it.each([
+    { name: "only another runtime", row: onOpenClaw, automatic: "high", codex: "high" },
+    { name: "another default runtime", row: onEither, automatic: "high", codex: "low" },
+  ])("checks the runtime of a queued Effort edit against $name", async (expected) => {
+    const models = [...listed, expected.row];
+    for (const replies of [[{ models }], [{ models, ...pending }], [{ models }, undefined]]) {
+      for (const [saved, thinkingLevel] of [
+        [{ model: "remembered/a" }, expected.automatic],
+        [{ model: "remembered/a", agentRuntime: "codex" }, expected.codex],
+      ] as const) {
+        const draft = await open({ ...saved, thinkingLevel: "high" }, remembered());
+        draft.speed();
+        await draft.adopt();
+        draft.effort("low");
+        for (const reply of replies) {
+          await draft.publish(reply);
+        }
+        expect({ replies, saved: await draft.settle() }).toEqual({
+          replies,
+          saved: { ...saved, thinkingLevel, fastMode: true },
+        });
+      }
+    }
   });
 
   it("keeps the level of a short ID that now means another provider's model", async () => {

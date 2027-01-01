@@ -41,8 +41,8 @@ import {
   reconcileDraftModelSelection,
   createEmptyDraftModelMetadata,
   isDraftAccountModelAvailable,
-  isDraftModelListed,
   resolveDraftModelControls,
+  resolveListedDraftModel,
   resolveDraftAccessProgram,
   resolveDraftModelSelectionBlockedReason,
   type NewSessionModelMetadata,
@@ -589,7 +589,8 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   protected patchSavedEffort(thinkingLevel: string): SavedModelPatch {
     const { selected: model, agentRuntime } = this;
     const readCatalog = this.sharedCatalog();
-    if (model && !isDraftModelListed(model, this.catalog, agentRuntime)) {
+    const shown = resolveListedDraftModel(model, this.catalog, agentRuntime);
+    if (model && !shown) {
       return () => undefined;
     }
     return (saved) => {
@@ -597,8 +598,15 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       if (shared) {
         const { options, confirmed } = shared;
         const edited = reconcilePreference({ model, agentRuntime, thinkingLevel }, options);
-        const gone = model !== "" && !isDraftModelListed(model, options.catalog, agentRuntime);
-        if (confirmed ? gone || edited.repaired : edited.repaired && edited.model === model) {
+        const listed = resolveListedDraftModel(model, options.catalog, agentRuntime);
+        const otherRuntime = listed
+          ? listed.agentRuntime?.id !== shown?.agentRuntime?.id
+          : resolveListedDraftModel(model, options.catalog) !== undefined;
+        if (
+          otherRuntime ||
+          (edited.repaired && edited.model === model) ||
+          (confirmed && (edited.repaired || (model !== "" && !listed)))
+        ) {
           return undefined;
         }
       }
