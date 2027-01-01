@@ -464,7 +464,7 @@ internal class ConversationReplyNotifier(
   ): NotificationCompat.Builder =
     NotificationCompat
       .Builder(context, conversationChannelId)
-      .setSmallIcon(R.mipmap.ic_launcher)
+      .setSmallIcon(R.drawable.ic_notification)
       .setCategory(NotificationCompat.CATEGORY_MESSAGE)
       .setPriority(NotificationCompat.PRIORITY_HIGH)
       .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
@@ -485,7 +485,7 @@ internal class ConversationReplyNotifier(
   ): Notification =
     NotificationCompat
       .Builder(context, conversationChannelId)
-      .setSmallIcon(R.mipmap.ic_launcher)
+      .setSmallIcon(R.drawable.ic_notification)
       .setContentTitle(nativeString("OpenClaw"))
       .setContentText(publicText)
       .setContentIntent(contentIntent)
