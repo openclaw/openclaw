@@ -26,6 +26,18 @@ function retireAuthorization(state: AuthorizationState) {
   controller?.abort();
 }
 
+export function retireUnresolvedMcpOAuthRefresh(
+  admission: OpenClawStateDatabaseReadAdmission,
+  storeKey: string,
+  authorizationId: string,
+) {
+  const owner = databases.get(admission.identity.key)?.get(storeKey);
+  if (owner?.fact.authorizationId === authorizationId) {
+    owner.revision = {};
+    retireAuthorization(owner);
+  }
+}
+
 export function retainMcpOAuthAuthorizationState(
   admission: OpenClawStateDatabaseReadAdmission,
   storeKey: string,

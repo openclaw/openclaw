@@ -415,7 +415,7 @@ it.each(["refresh", "rollback", "uncertain", "replacement", "dispose", "lifecycl
   },
 );
 
-it.each(["success", "lost response"])(
+it.each(["success", "lost response", "lost during read"])(
   "checks stream delivery across SDK refresh: %s",
   async (outcome) => {
     await withOpenClawTestState({ label: "mcp-oauth-stream-sdk-refresh" }, async () => {
@@ -465,7 +465,7 @@ it.each(["success", "lost response"])(
         expect(form.get("refresh_token")).toBe("fixture-refresh");
         entered.resolve();
         await release.promise;
-        if (outcome === "lost response") {
+        if (outcome !== "success") {
           throw new TypeError("synthetic lost token response");
         }
         return Response.json({
@@ -497,6 +497,10 @@ it.each(["success", "lost response"])(
               "refresh settled before HTTP",
             );
             expect(writes).toEqual(["bindTokensIssuer", "beginRefresh"]);
+            if (outcome === "lost during read") {
+              release.resolve();
+              await refresh.catch(() => undefined);
+            }
           } else if (snapshot.refreshClaim) {
             sawClaim.resolve();
           }
@@ -504,6 +508,13 @@ it.each(["success", "lost response"])(
         });
       try {
         controller.enqueue(new TextEncoder().encode("data: first\n\n"));
+        if (outcome === "lost during read") {
+          await expect(reader.read()).rejects.toThrow();
+          await expect(refresh).rejects.toThrow(/uncertain/);
+          refresh = undefined;
+          expect(tokenRequest).toHaveBeenCalledTimes(1);
+          return;
+        }
         await expect(reader.read()).resolves.toMatchObject({
           value: new TextEncoder().encode("data: first\n\n"),
         });
