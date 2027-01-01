@@ -353,6 +353,14 @@ async function createContainerSandboxBackend(
           containerOnlyMounts,
           pinnedBinds: mountPlan.pinnedBinds,
           assertCurrent,
+          runGuardedMutation:
+            sandbox.backend && sandbox.backend !== handle
+              ? undefined
+              : (command, assertMutation) =>
+                  run(command, () => {
+                    assertCurrent();
+                    assertMutation();
+                  }),
         });
         bindSandboxInputStager(
           bridge,
