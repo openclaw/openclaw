@@ -496,15 +496,18 @@ export async function resolveSlackThreadContextData(params: {
             signal.throwIfAborted();
             const token = threadClient.token?.trim();
             let refreshOmitted = false;
+            const missingMessageIds = new Set(historyParts.map((part) => part.entry.ts));
             const latestHistory =
               token && visibleThreadHistory.some((entry) => entry.ts !== params.threadTs)
                 ? await racePromiseWithAbortSignal(
                     () =>
                       resolveSlackThreadHistory({
                         ...historyRequest,
-                        onOmission: (reason) => {
+                        onOmission: () => {
                           refreshOmitted = true;
-                          historyRequest.onOmission?.(reason);
+                        },
+                        onMessageSeen: (messageId) => {
+                          missingMessageIds.delete(messageId);
                         },
                         assertCurrent: () => refreshSignal.throwIfAborted(),
                         client: createSlackLookupClient(token, {
@@ -542,7 +545,7 @@ export async function resolveSlackThreadContextData(params: {
                   if (
                     (excludedBotRootTs !== undefined && part.entry.ts === excludedBotRootTs) ||
                     (isStarter && text === null) ||
-                    (!isStarter && latestById && !latestById.has(part.entry.ts)) ||
+                    (!isStarter && latestById && missingMessageIds.has(part.entry.ts)) ||
                     (!part.retained && !edited) ||
                     (!part.hasMedia && !edited && remainingIds?.has(part.entry.ts) === false)
                   ) {

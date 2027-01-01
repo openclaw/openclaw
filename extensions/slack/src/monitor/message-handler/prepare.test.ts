@@ -1875,6 +1875,16 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     ["after a bounded history stall", true, false, 723, undefined, "stall"],
     ["without a lookup token after profile recovery", true, false, 724, undefined, "no-token"],
     ["after reply deletion", true, false, 725, undefined, undefined, true],
+    [
+      "after a later reply gains text at the history limit",
+      true,
+      false,
+      726,
+      undefined,
+      undefined,
+      false,
+      true,
+    ],
   ] as const)(
     "refreshes selected DM history %s",
     async (
@@ -1885,6 +1895,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       lookupFailure,
       profileRecovery?: "recover" | "stall" | "no-token",
       replyDeleted?: boolean,
+      historyWindowChanged?: boolean,
     ) => {
       const { storePath } = storeFixture.makeTmpStorePath();
       const now = Date.now();
@@ -1965,11 +1976,18 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           await answer();
         }
       }
+      const hiddenReply = {
+        text: "",
+        bot_id: "BAPP",
+        ts: `${threadNumber}.300`,
+        blocks: [{ type: "divider" }],
+      };
       const history = [
         root,
         sibling,
+        ...(historyWindowChanged ? [hiddenReply] : []),
         ...(profileRecovery ? [mention] : []),
-        ...(answeredBeforeQueue
+        ...(answeredBeforeQueue && !historyWindowChanged
           ? [{ text: "Noted", bot_id: "B1", ts: `${threadNumber}.500` }]
           : []),
         { text: "which port?", user: "U1", ts: replyTs },
@@ -2028,19 +2046,25 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         });
       };
       const ctx = createInboundSlackCtx({
-        cfg: slackConfig({}, { session: { store: storePath } }),
+        cfg: slackConfig(historyWindowChanged ? { thread: { initialHistoryLimit: 1 } } : {}, {
+          session: { store: storePath },
+        }),
         ...(profileRecovery === "no-token"
           ? { appClient: createSlackLookupClient("", { fetch }) }
           : { app: createLookupApp(fetch, { retryConfig: { retries: 0 } }) }),
       });
       setRuntimeConfigSnapshot(ctx.cfg);
-      const prepared = await prepareInbound(ctx, {
-        text: "which port?",
-        ts: replyTs,
-        thread_ts: root.ts,
-      });
+      const prepared = await prepareInbound(
+        ctx,
+        { text: "which port?", ts: replyTs, thread_ts: root.ts },
+        historyWindowChanged
+          ? createSlackAccount({ thread: { initialHistoryLimit: 1 } })
+          : undefined,
+      );
       assert(prepared);
-      expect(prepared.ctxPayload.ThreadHistoryBody).toContain(root.text);
+      expect(prepared.ctxPayload.ThreadHistoryBody).toContain(
+        historyWindowChanged ? sibling.text : root.text,
+      );
       const read = prepared.readQueuedThreadStarter;
       const captured =
         prepared.ctxPayload.ThreadHistoryBodyForReusedSession?.body ??
@@ -2058,6 +2082,17 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           threadTs: root.ts,
           workspaceScope: { accountId: ctx.accountId, teamId: ctx.teamId },
         });
+      if (historyWindowChanged) {
+        replies.mockResolvedValue(
+          slackReply(
+            history.map((entry) =>
+              entry === hiddenReply ? Object.assign({}, entry, { text: "App update" }) : entry,
+            ),
+          ),
+        );
+        expect(await refreshedBody()).toBe(captured);
+        return;
+      }
       if (replyDeleted) {
         expect(captured).toContain(sibling.text);
         const survivingHistory = history.filter((entry) => entry.ts !== sibling.ts);
