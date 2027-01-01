@@ -899,9 +899,12 @@ it.each(["command", "agent task"] as const)(
         payload: kind === "command" ? shell(`echo ran > ${JSON.stringify(marker)}`) : agentTurn,
       });
       await pass(1);
-      const ended = await read(id);
-      expect(ended.state.lastStatus).toBe("error");
-      expect(ended.enabled).toBe(false);
+      const ended = await vi.waitFor(async () => {
+        const job = await read(id);
+        expect(job.state.lastStatus).toBe("error");
+        expect(job.enabled).toBe(false);
+        return job;
+      });
       expect(ended.state.nextRunAtMs).toBeUndefined();
       expect(waitingCause(ended)).toBe("role-denies");
       expect(observed.alerts).toHaveLength(1);
