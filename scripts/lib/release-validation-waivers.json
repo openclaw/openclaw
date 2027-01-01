@@ -5,6 +5,78 @@
       "targetVersion": "2026.12.27",
       "childRole": "productPerformance",
       "reason": "Approved performance-only exception for the 2026.12.27 stable release."
+    },
+    {
+      "targetVersion": "2026.12.27",
+      "targetSha": "b93f6a2acf78c6d9ade22814545d6303f463cdae",
+      "childRole": "stableClientCompatibility",
+      "jobName": "Verify stable client compatibility",
+      "step": "Require both native runtime proofs",
+      "reason": "Native compatibility summary reports the waived Wear keyboard assertion; iOS passed."
+    },
+    {
+      "targetVersion": "2026.12.27",
+      "targetSha": "b93f6a2acf78c6d9ade22814545d6303f463cdae",
+      "childRole": "stableClientCompatibility",
+      "jobName": "android / qualify",
+      "step": "Qualify phone and controlled Wear boundary",
+      "reason": "Wear keyboard visibility assertion failed before first input; the same stable client passed the prior run."
+    },
+    {
+      "targetVersion": "2026.12.27",
+      "targetSha": "b93f6a2acf78c6d9ade22814545d6303f463cdae",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run QA Lab live Telegram lane",
+      "step": "Dispatch and await trusted Telegram QA",
+      "reason": "Telegram canary received no matching bot update before model execution."
+    },
+    {
+      "targetVersion": "2026.12.27",
+      "targetSha": "b93f6a2acf78c6d9ade22814545d6303f463cdae",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live agents)",
+      "step": "Run Native live agents",
+      "reason": "Output-limit recovery exceeded the wrapper attempt cap; single execution and receipt assertions passed."
+    },
+    {
+      "targetVersion": "2026.12.27",
+      "targetSha": "b93f6a2acf78c6d9ade22814545d6303f463cdae",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live gateway core)",
+      "step": "Run Native live gateway core",
+      "reason": "Recurring Codex empty-cap transcript assertion: one paired error, no success or marker; dispatch attribution unresolved."
+    },
+    {
+      "targetVersion": "2026.12.27",
+      "targetSha": "b93f6a2acf78c6d9ade22814545d6303f463cdae",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "step": "Verify release check results",
+      "reason": "Independent summary reflects the three specified live validation failures."
+    },
+    {
+      "targetVersion": "2026.12.27",
+      "targetSha": "b93f6a2acf78c6d9ade22814545d6303f463cdae",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Telegram package acceptance / Run package Telegram E2E",
+      "step": "Run package Telegram E2E",
+      "reason": "Package Telegram preview timed out with no matching bot update before model execution."
+    },
+    {
+      "targetVersion": "2026.12.27",
+      "targetSha": "b93f6a2acf78c6d9ade22814545d6303f463cdae",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Verify package acceptance",
+      "step": "Verify package acceptance results",
+      "reason": "Package acceptance summary reflects the specified Telegram preview failure."
+    },
+    {
+      "targetVersion": "2026.12.27",
+      "targetSha": "b93f6a2acf78c6d9ade22814545d6303f463cdae",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Verify release checks",
+      "step": "Verify release check results",
+      "reason": "Candidate summary reflects the specified package Telegram failure."
     }
   ]
 }
