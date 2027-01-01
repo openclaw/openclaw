@@ -55,7 +55,7 @@ class ChatComposerFeedbackTest {
       val entered = CompletableDeferred<Unit>()
       val release = CompletableDeferred<PendingAttachment>()
       ActivityScenario.launch<MainActivity>(intent).use { scenario ->
-        assertNotNull(device.wait(Until.findObject(By.desc("Add attachment")), 15000))
+        assertNotNull(device.wait(Until.findObject(By.desc("Add")), 15000))
         lateinit var model: MainViewModel
         scenario.onActivity { activity -> model = ViewModelProvider(activity)[MainViewModel::class.java] }
         val owner = model.captureChatShareOwner()
@@ -75,7 +75,7 @@ class ChatComposerFeedbackTest {
           }
           withTimeout(5000) { entered.await() }
           assertNotNull(device.wait(Until.findObject(By.text(caption)), 5000))
-          val send = device.wait(Until.findObject(By.desc("Send")), 5000)
+          val send = device.wait(Until.findObject(By.desc("Send message")), 5000)
           assertNotNull(send)
           assertTrue(model.chatComposerState.hasPendingImport(owner))
           assertEquals(ChatComposerSendStartResult.Unavailable, model.chatComposerState.beginSend(owner).result)

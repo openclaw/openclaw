@@ -13,7 +13,6 @@ import ai.openclaw.app.i18n.resolveNativeText
 import ai.openclaw.app.providerDisplayName
 import ai.openclaw.app.ui.design.ClawPill
 import ai.openclaw.app.ui.design.ClawPlainIconButton
-import ai.openclaw.app.ui.design.ClawRow
 import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTopBarNavigation
 import ai.openclaw.app.ui.design.ProviderBrandIcon
@@ -123,21 +122,17 @@ private fun ProvidersList(
     }
   }
   rows.filter { activeFilter == null || it.readiness == activeFilter }.forEach { row ->
-    ClawRow(
+    CatalogRow(
       title = row.name,
       detail = nativeString("\$access · \$state", providerAccessText(row), row.readiness.label.resolveNativeText()),
-      emphasized = true,
-      detailSpacing = 2.dp,
       leading = { ProviderBrandIcon(row.id, size = 24.dp) },
     )
   }
   CatalogDivider()
-  ClawRow(
+  CatalogRow(
     title = nativeString("Configured models"),
     detail = if (modelCount == 1) nativeString("1 model on \$gateway", gatewayName) else nativeString("\$count models on \$gateway", modelCount, gatewayName),
     icon = ImageVector.vectorResource(R.drawable.ic_symbol_view_list),
-    emphasized = true,
-    detailSpacing = 2.dp,
     onClick = onOpenModels,
   )
 }

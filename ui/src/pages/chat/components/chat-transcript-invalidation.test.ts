@@ -2,7 +2,7 @@
 
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { createComponent } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { resolveThemeBranding } from "../../../../../packages/gateway-protocol/src/theme.ts";
 import { resolveControlUiAuthToken } from "../../../app/control-ui-auth.ts";
 import { currentThemeBranding, setCurrentThemeBranding } from "../../../app/theme-branding.ts";
@@ -59,6 +59,8 @@ import {
   transcriptMessage as msg,
   useTranscriptDom,
 } from "./chat-transcript.test-support.ts";
+
+beforeAll(() => import("./chat-failed-reply.tsx"));
 
 const find = (root: ParentNode, selector: string) => root.querySelector<HTMLElement>(selector);
 const click = (root: ParentNode, selector: string) => required(root, selector).click();

@@ -149,7 +149,6 @@ export function resolveActiveReplyRunOwnerForSignal(signal: AbortSignal):
       sessionId: string;
       sessionKey: string;
       abort: () => boolean;
-      producer?: { abortSignal: AbortSignal; completed: Promise<unknown> };
     }
   | undefined {
   const operation = controllerStorage.operationsByUpstreamAbortSignal.get(signal);
@@ -166,14 +165,10 @@ export function resolveActiveReplyRunOwnerForSignal(signal: AbortSignal):
   if (!isCurrent()) {
     return undefined;
   }
-  const producerCompleted = controllerStorage.producerCompletionByOperation.get(operation);
   return {
     sessionId,
     sessionKey,
     abort: () => isCurrent() && operation.abortByUser(),
-    producer: producerCompleted
-      ? { abortSignal: operation.abortSignal, completed: producerCompleted }
-      : undefined,
   };
 }
 

@@ -14,6 +14,7 @@ import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 internal data class ChatTimelineTool(
   val key: String,
   val activity: ChatToolActivity,
+  val recordedResultFailed: Boolean? = if (activity.result != null) activity.isError else null,
 ) {
   val identity: Pair<String, String?> get() = key to activity.toolCallId
 }
@@ -98,6 +99,7 @@ internal enum class SystemDividerKind {
   Compaction,
   Reset,
   ProjectMove,
+  GatewayRestart,
 }
 
 internal data class ChatTimeline(
@@ -566,7 +568,16 @@ private fun classifyTranscriptMessage(
   val provenance = message.provenance
   if (message.role == "user" && provenance?.kind == "internal_system") {
     if (message.isHiddenHarnessContext()) return null
+    val keySuffix = message.entryId ?: message.idempotencyKey ?: "${message.timestampMs ?: "missing"}:$index"
     val rawBody = chatMessagePlainText(message.content).removePrefix("[System] ")
+    if (provenance.sourceTool == "restart-sentinel") {
+      return ChatTimelineItem.SystemDivider(
+        key = "divider:gateway-restart:$keySuffix",
+        kind = SystemDividerKind.GatewayRestart,
+        label = nativeString("Gateway restarted"),
+        secondary = rawBody.takeIf { it.isNotBlank() && it != "Gateway restarted." },
+      )
+    }
     val (label, body) =
       when (provenance.sourceTool) {
         "main_session_restart_recovery" -> {
@@ -574,16 +585,11 @@ private fun classifyTranscriptMessage(
             nativeString("Turn interrupted by a gateway restart — asked the agent to resume and finish the response.")
         }
 
-        "restart-sentinel" -> {
-          nativeString("System · gateway restarted") to rawBody
-        }
-
         else -> {
           nativeString("System") to rawBody
         }
       }
     if (body.isBlank()) return null
-    val keySuffix = message.entryId ?: message.idempotencyKey ?: "${message.timestampMs ?: "missing"}:$index"
     return ChatTimelineItem.SystemNotice(
       key = "system-notice:$keySuffix",
       label = label,
@@ -612,6 +618,7 @@ private class TranscriptTool(
   var runId: String?,
   var pending: Boolean,
   var lastFailureMessageIndex: Int,
+  var hasRecordedResult: Boolean,
 )
 
 private class TranscriptMessageTools {
@@ -667,6 +674,7 @@ private fun projectTranscriptToolActivity(messages: List<ChatMessage>): List<Tra
         owner.activity = mergeToolActivity(owner.activity, tool)
         // A received result settles the call even when its display text is empty.
         owner.pending = false
+        owner.hasRecordedResult = true
         if (tool.activityPrepared) {
           owner.lastFailureMessageIndex = if (owner.activity.requiresReply) messageIndex else -1
         } else if (!owner.activity.activityPrepared && tool.isError) {
@@ -682,7 +690,7 @@ private fun projectTranscriptToolActivity(messages: List<ChatMessage>): List<Tra
         if (!emptyOrphan) {
           val preparedStatus = tool.activity?.takeIf { it.phase == "end" }?.status
           val settled = result || tool.result != null || preparedStatus in setOf("completed", "failed", "blocked", "skipped")
-          val projection = TranscriptTool(tool, message.runId, !settled, if (tool.requiresReply) messageIndex else -1)
+          val projection = TranscriptTool(tool, message.runId, !settled, if (tool.requiresReply) messageIndex else -1, result || tool.result != null)
           projected[messageIndex].displayedTools.add(projection)
           projected[messageIndex].relatedTools.add(projection)
           if (!result) tool.toolCallId?.let { calls.getOrPut(it) { mutableMapOf() }[message.runId] = projection }
@@ -717,9 +725,10 @@ private fun coalesceToolActivity(
     val previous = merged[key]
     merged[key] =
       if (previous == null) {
-        ChatTimelineTool(part.presentationKey(source, index), part.activity)
+        ChatTimelineTool(part.presentationKey(source, index), part.activity, if (part.hasRecordedResult) part.activity.isError else null)
       } else {
-        previous.copy(activity = mergeToolActivity(previous.activity, part.activity))
+        val activity = mergeToolActivity(previous.activity, part.activity)
+        previous.copy(activity = activity, recordedResultFailed = if (previous.recordedResultFailed != null || part.hasRecordedResult) activity.isError else null)
       }
   }
   return merged.values.toList()

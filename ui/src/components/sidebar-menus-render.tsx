@@ -39,6 +39,7 @@ import {
   pluginSessionMenuActions,
   runControlUiPluginAction,
 } from "../plugins/control-ui-actions.ts";
+import type { AgentCreateDraft } from "./agent-create-dialog.tsx";
 import { renderSidebarAgentMenu as SidebarAgentMenu } from "./app-sidebar-agent-menu.tsx";
 import { renderSidebarAutomationsFilterMenuForMenus } from "./app-sidebar-automations-filter.tsx";
 import { SidebarDropdown, renderSidebarMenuAction } from "./app-sidebar-dropdown.tsx";
@@ -81,6 +82,8 @@ export const OpenClawIdIdentityMenu = lazy(() => import("./openclaw-id/identity-
 const AgentCreateDialog = lazy(() => import("./agent-create-dialog.tsx"), {
   export: "AgentCreateDialog",
 });
+
+const agentDrafts = new WeakMap<SidebarMenus, AgentCreateDraft>();
 
 registerAgentCreationEnglish();
 
@@ -275,19 +278,30 @@ function renderSidebarMenus(
         <Loading>
           <AgentCreateDialog
             context={context}
+            draft={agentDrafts.get(menus)}
             onBrowseTemplates={
               (view.enabledRouteIds?.includes("templates") ?? true)
                 ? () => {
+                    agentDrafts.delete(menus);
                     projected.closeAgentCreateDialog();
                     view.onNavigate?.("templates");
                   }
                 : undefined
             }
-            onCancel={() => projected.closeAgentCreateDialog()}
+            onCancel={() => {
+              agentDrafts.delete(menus);
+              projected.closeAgentCreateDialog();
+            }}
             onCreate={(identity) => {
               projected.closeAgentCreateDialog();
+              agentDrafts.delete(menus);
               void retryControlUiImport(() => import("../app/create-agent.ts"))
-                .then(({ createApplicationAgent }) => createApplicationAgent(context, identity))
+                .then(({ createApplicationAgent }) =>
+                  createApplicationAgent(context, identity, (error) => {
+                    agentDrafts.set(menus, { ...identity, error });
+                    projected.openAgentCreateDialog();
+                  }),
+                )
                 .catch((error: unknown) =>
                   showToast({
                     severity: "error",

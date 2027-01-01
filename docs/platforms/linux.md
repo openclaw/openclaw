@@ -21,6 +21,12 @@ OpenClaw CLI for new terminals and stays in the system tray when its window is
 closed. Importing Claude Code, Codex, or Hermes memories is offered during
 onboarding and under **Settings → Import Memory**.
 
+During local setup, the app makes the default `~/.openclaw` folder and its
+launcher and runtime directories private (`0700`) when it can verify ownership.
+It leaves custom locations and shared folders such as `~/.config` alone. If
+setup names a folder, [check its permissions](/cli/gateway/restart-and-supervision#install-identity)
+before retrying. Reinstalling won't fix a shared folder.
+
 On Windows, use [Windows Hub](/platforms/windows#recommended-windows-hub); stable
 downloads of the [Windows Tauri app](/platforms/windows#backup-tauri-desktop-app)
 are paused. The macOS Tauri build is an opt-in test bundle named
@@ -239,7 +245,7 @@ The CLI is the simplest option for a headless server or VPS:
 5. Open `http://127.0.0.1:18789/` and authenticate with the configured shared
    secret (token by default; password if `gateway.auth.mode` is `"password"`).
 
-Full guides: [Linux Server](/vps) and the [exe.dev](/install/exe-dev) example.
+See [Linux server](/vps) for hosting options and [Remote access](/gateway/remote) for tunnel setup.
 
 ## Node capabilities
 

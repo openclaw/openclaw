@@ -38,7 +38,6 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -172,11 +171,7 @@ class WorkspaceBottomInsetsTest {
 
     val list = composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
     list.performScrollToNode(hasText("Load more"))
-    verifyViewport("files", bottomDp, "Load more")
-    composeRule.onNode(hasText("notes-24.txt") and hasClickAction()).performClick()
-    composeRule.waitUntil(10_000) { composeRule.onAllNodes(hasText(PREVIEW_BODY)).fetchSemanticsNodes().isNotEmpty() }
-    verifyViewport("preview", bottomDp, PREVIEW_BODY)
-    composeRule.onNodeWithContentDescription("Back").performClick()
+    verifyViewport("files", bottomDp, "Load more", margin = 0f)
     composeRule.runOnIdle { providers = true }
     composeRule.waitForIdle()
     composeRule.waitUntil(10_000) { composeRule.onAllNodes(hasText("Configured models") and hasClickAction()).fetchSemanticsNodes().isNotEmpty() }
@@ -203,7 +198,6 @@ class WorkspaceBottomInsetsTest {
       assertTrue("Fixture must overflow the actual production viewport", range.maxValue() > 0f)
       composeRule.onNodeWithText(finalText).assertIsDisplayed()
       errors.checkSucceeds {
-        // Each screen keeps its own margin above the navigation-safe viewport.
         assertEquals(scene + ": reserve the navigation inset exactly once; ancestor consumed=" + consumed, window.bottom.value - bottomDp - margin, bounds.bottom.value, 1f / composeRule.density.density)
         val last = composeRule.onNodeWithText(finalText).getUnclippedBoundsInRoot()
         assertTrue(scene + ": the final content must end above navigation", last.bottom.value <= window.bottom.value - bottomDp)
@@ -212,8 +206,6 @@ class WorkspaceBottomInsetsTest {
     composeRule.runOnIdle { consumeBottom = false }
   }
 }
-
-private val PREVIEW_BODY = (1..48).joinToString("\n") { "Workspace note " + it.toString().padStart(2, '0') }
 
 /** Fixed external RPC data; layout and navigation remain the real application code. */
 private class BottomInsetsGateway : AutoCloseable {
@@ -224,7 +216,7 @@ private class BottomInsetsGateway : AutoCloseable {
       val payload =
         when (method) {
           "connect" -> {
-            Json.parseToJsonElement("""{"type":"hello-ok","protocol":3,"server":{"host":"inset-proof","version":"proof"},"features":{"methods":["agents.list","agents.workspace.list","agents.workspace.get","models.list","models.authStatus","chat.history","chat.metadata","health","sessions.list"],"events":[]},"auth":{"role":${params.getValue("role")},"scopes":["operator.read","operator.write"]},"snapshot":{"sessionDefaults":{"mainSessionKey":"agent:main:main"}}}""")
+            Json.parseToJsonElement("""{"type":"hello-ok","protocol":3,"server":{"host":"inset-proof","version":"proof"},"features":{"methods":["agents.list","agents.workspace.list","models.list","models.authStatus","chat.history","chat.metadata","health","sessions.list"],"events":[]},"auth":{"role":${params.getValue("role")},"scopes":["operator.read","operator.write"]},"snapshot":{"sessionDefaults":{"mainSessionKey":"agent:main:main"}}}""")
           }
 
           "agents.list" -> {
@@ -252,23 +244,6 @@ private class BottomInsetsGateway : AutoCloseable {
                       },
                     )
                   }
-                },
-              )
-            }
-          }
-
-          "agents.workspace.get" -> {
-            buildJsonObject {
-              put("agentId", "main")
-              put("workspace", "/synthetic-workspace")
-              put(
-                "file",
-                buildJsonObject {
-                  put("path", params.getValue("path"))
-                  put("name", params.getValue("path"))
-                  put("mimeType", "text/plain")
-                  put("encoding", "utf8")
-                  put("content", PREVIEW_BODY)
                 },
               )
             }
