@@ -108,7 +108,6 @@ export const vitestDeclaredInputs = [
     ".pre-commit-config.yaml",
     "scripts/check-workflows.mts",
     "scripts/lib/format-command-batches.mts",
-    "scripts/lib/workflow-file-tags.json",
   ].map((input) => ["test/scripts/check-workflows.test.ts", input] as const),
   ["test/scripts/ci-git-owner-auth.test.ts", "test/scripts/fixtures/ci-checkout-auth.py"],
   ["test/scripts/ci-git-prerequisites.test.ts", "test/scripts/fixtures/ci-checkout-auth.py"],

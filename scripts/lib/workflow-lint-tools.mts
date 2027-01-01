@@ -398,18 +398,35 @@ function ownCacheDirectory(dir: string) {
   return resolved;
 }
 
-export function matchesVersion(
+function probeVersion(
   command: string,
   output: string | string[],
   env = process.env,
   args: string[] = [],
-): boolean {
+) {
   const probe = spawnSync(command, [...args, "--version"], { encoding: "utf8", env });
+  if (
+    probe.status === null &&
+    probe.signal === null &&
+    probe.error &&
+    "code" in probe.error &&
+    (probe.error.code === "EPERM" || probe.error.code === "EACCES")
+  ) {
+    return "denied" as const;
+  }
   if (probe.status !== 0) {
     return false;
   }
   const actual = probe.stdout.trim();
   return typeof output === "string" ? actual === output : output.includes(actual);
+}
+
+export function matchesVersion(...args: Parameters<typeof probeVersion>): boolean {
+  return probeVersion(...args) === true;
+}
+
+export function probeCachedZizmor(file: string) {
+  return probeVersion(file, `zizmor ${ZIZMOR_VERSION}`);
 }
 
 export function installedPrek(env: NodeJS.ProcessEnv, platform = process.platform) {
@@ -634,6 +651,16 @@ export function cargoLintTool(tool: "prek" | "zizmor", version: string) {
 }
 
 function executableZizmor(file: string, bytes: Buffer) {
+  if (process.platform === "win32") {
+    const result = probeCachedZizmor(file);
+    if (result === "denied") {
+      return privateZizmor(file, bytes);
+    }
+    if (!result) {
+      throw new Error(`Expected zizmor ${ZIZMOR_VERSION} at ${file}`);
+    }
+    return file;
+  }
   return (
     tryToolInstall(() => {
       accessSync(file, constants.X_OK);
@@ -751,7 +778,7 @@ export function pinnedActionlintBuild(version: string, revision: string, checkou
   );
 }
 
-type HookCache = {
+export type HookCache = {
   repo: string;
   revision: string;
   tool: "actionlint" | "zizmor";
@@ -767,7 +794,7 @@ type HookSelection = {
   env?: NodeJS.ProcessEnv;
   runPinnedZizmor?: (lint: (command: string) => void) => boolean;
 };
-type CheckHook = (file: string, verifiedCheckout?: string) => boolean;
+type CheckHook = (file: string, verifiedCheckout?: string) => boolean | "denied";
 
 export function runCachedHook(
   selection: HookSelection | undefined,
@@ -1117,10 +1144,24 @@ function unreadableCacheEntry(error: unknown) {
   );
 }
 
-export function resolveCachedHook(hook: HookCache, usable?: CheckHook): HookSelection | undefined {
+function withHookIndex<T>(
+  hook: HookCache,
+  mode: CacheUse,
+  read: (db: DatabaseSync, root: string) => T,
+): T | undefined {
   const home = hook.home ?? (process.env.PRE_COMMIT_HOME || join(cacheHome(), "pre-commit"));
   try {
-    return readCachedHook(realpathSync(home), hook, usable);
+    const root = realpathSync(home);
+    const index = join(root, "db.db");
+    if (!cachePathAllowed(index, root, mode) || !lstatSync(index).isFile()) {
+      return undefined;
+    }
+    const db = new DatabaseSync(index, { readOnly: true, timeout: 250 });
+    try {
+      return read(db, root);
+    } finally {
+      db.close();
+    }
   } catch (error) {
     if (types.isNativeError(error)) {
       if ("code" in error && error.code === "ENOENT") {
@@ -1207,32 +1248,30 @@ function cachedEnvironment(bin: string, hook: HookCache) {
   return env;
 }
 
-function readCachedHook(root: string, hook: HookCache, usable?: CheckHook) {
-  const { repo, revision, tool, dependencies } = hook;
-  const repoKey = dependencies?.length ? repo + ":" + dependencies.join(",") : repo;
-  const index = join(root, "db.db");
-  const mode = tool === "zizmor" && !dependencies?.length ? "pinned-input" : "execute";
-  if (!cachePathAllowed(index, root, mode) || !lstatSync(index).isFile()) {
+export function resolveCachedHook(hook: HookCache, usable?: CheckHook) {
+  const mode = hook.tool === "zizmor" && !hook.dependencies?.length ? "pinned-input" : "execute";
+  return withHookIndex(hook, mode, (db, root) => readCachedHook(db, root, hook, mode, usable));
+}
+
+function indexedCheckout(
+  db: DatabaseSync,
+  root: string,
+  repoKey: string,
+  revision: string,
+  mode: CacheUse,
+) {
+  const row = db
+    .prepare("SELECT path FROM repos WHERE repo = ? AND ref = ?")
+    .get(repoKey, revision);
+  if (typeof row?.path !== "string") {
     return undefined;
   }
-  const db = new DatabaseSync(index, { readOnly: true, timeout: 250 });
-  let checkout: string;
-  try {
-    const row = db
-      .prepare("SELECT path FROM repos WHERE repo = ? AND ref = ?")
-      .get(repoKey, revision);
-    if (typeof row?.path !== "string") {
-      return undefined;
-    }
-    checkout = realpathSync(row.path);
-  } finally {
-    db.close();
-  }
+  const checkout = realpathSync(row.path);
   if (dirname(checkout) !== root || !cachePathAllowed(checkout, root, mode)) {
     return undefined;
   }
   const trusted =
-    cachePathAllowed(index, root) &&
+    cachePathAllowed(join(root, "db.db"), root) &&
     cachePathAllowed(checkout, root) &&
     protectedGitMetadata(checkout);
   if (trusted) {
@@ -1241,11 +1280,9 @@ function readCachedHook(root: string, hook: HookCache, usable?: CheckHook) {
       return undefined;
     }
   } else {
-    if (mode !== "pinned-input") {
-      return undefined;
-    }
     const head = join(checkout, ".git", "HEAD");
     if (
+      mode !== "pinned-input" ||
       !cachePathAllowed(head, root, mode) ||
       !lstatSync(head).isFile() ||
       readFileSync(head, "utf8").trim() !== revision
@@ -1253,6 +1290,44 @@ function readCachedHook(root: string, hook: HookCache, usable?: CheckHook) {
       return undefined;
     }
   }
+  return { checkout, trusted };
+}
+
+/** Use a warm pre-commit store only if both its manifest and configured environments match. */
+export function configuredPreCommitHome(hooks: readonly HookCache[]) {
+  const first = hooks[0];
+  if (!first) {
+    return undefined;
+  }
+  return withHookIndex(first, "execute", (db, root) => {
+    const base = indexedCheckout(db, root, first.repo, first.revision, "execute");
+    if (!base) {
+      return undefined;
+    }
+    const manifest = join(base.checkout, ".pre-commit-hooks.yaml");
+    if (!cachePathAllowed(manifest, root) || !lstatSync(manifest).isFile()) {
+      return undefined;
+    }
+    return hooks.every((hook) => readCachedHook(db, root, hook, "execute", () => true)?.command)
+      ? root
+      : undefined;
+  });
+}
+
+function readCachedHook(
+  db: DatabaseSync,
+  root: string,
+  hook: HookCache,
+  mode: CacheUse,
+  usable?: CheckHook,
+): HookSelection | undefined {
+  const { repo, revision, tool, dependencies } = hook;
+  const repoKey = dependencies?.length ? repo + ":" + dependencies.join(",") : repo;
+  const row = indexedCheckout(db, root, repoKey, revision, mode);
+  if (!row) {
+    return undefined;
+  }
+  const { checkout, trusted } = row;
   const bin = process.platform === "win32" && tool === "zizmor" ? "Scripts" : "bin";
   let hookPath: string | undefined;
   let runPinnedZizmor: HookSelection["runPinnedZizmor"];
@@ -1277,10 +1352,15 @@ function readCachedHook(root: string, hook: HookCache, usable?: CheckHook) {
         completedHook(dir, root, "execute", dependencies)
       ) {
         const env = cachedEnvironment(dirname(exe), hook);
-        if (env && usable(exe, checkout)) {
+        const result = env && usable(exe, checkout);
+        if (result === true) {
           return { command: exe, hookPath, runPinnedZizmor, env };
         }
-      } else if (mode === "pinned-input") {
+        if (result !== "denied") {
+          continue;
+        }
+      }
+      if (mode === "pinned-input") {
         runPinnedZizmor ??= privateZizmorFromPinnedBytes(exe);
       }
     } catch (error) {

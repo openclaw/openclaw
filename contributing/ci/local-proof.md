@@ -307,21 +307,9 @@ changes to tracked files. This check leaves the restored Git index untouched.
 If a hook needs to be set up, the checker looks for prek 0.6.2 on PATH. On
 Windows this includes a global npm installation of `@j178/prek`. Both the
 plain Cargo version and the official release build with its Git revision
-are accepted. The checker validates the hook filters and arguments first.
-The filters support verbose patterns, Unicode word boundaries, word characters,
-decimal digits and [Python whitespace](https://docs.python.org/3/library/re.html#regular-expression-syntax).
-The checker selects files before applying `pass_filenames`. An `always_run`
-hook still runs without matching files unless skipped. For regular workflow
-YAML files the checker applies all
-`types`, any nonempty `types_or` list, then `exclude_types`. The file tags
-include `file`, `text`, `yaml` and either `executable` or `non-executable`.
-A symlink, directory or socket receives only its corresponding type, so a
-`types: [symlink]` hook can select a linked workflow without treating it as a
-regular file. The checker uses [Identify 2.6.20](https://github.com/pre-commit/identify/tree/v2.6.20)
-to define valid tags. The first recognized, case-sensitive part of a filename
-adds its tags. For example, `Dockerfile.yml` adds `dockerfile` and
-`README.Dockerfile.yml` adds `plain-text`. Unknown selector tags stop the
-check before either tool starts.
+are accepted. The checker verifies the two repository pins before launching a
+scanner. For the checked-in settings it passes regular `.yml` and `.yaml`
+files in `.github/workflows` to the tools in filename order.
 
 The checker batches long paths to fit the
 Windows command line. It checks later batches after lint findings. For zizmor,
@@ -345,29 +333,21 @@ completed environments from the v2026.12.26 workflow (`python3.14` for zizmor an
 in descending natural order. The cache index does not record which interpreter
 a previous local run used.
 
-For each scanner, the checker runs every hook for the pre-commit stage in
-configuration order. Each hook keeps its own file selection and arguments.
-`SKIP` suppresses every instance of a hook ID or just the matching aliases.
-A failed hook leaves the command unsuccessful. Later instances still run
-unless the hook or project sets `fail_fast`.
-For example, `SKIP=actionlint pnpm check:workflows` still runs zizmor and
-the repository checks with either a cold or a warm cache.
-It clears `SKIP`, `PREK_SKIP` and `PREK_BINARY` for that call so prek cannot
-reinterpret project selectors or change the pinned executable.
-If no matching installation is available, pnpm runs the pinned package on
-platforms where it supplies a binary.
+To skip one scanner, use `SKIP=actionlint pnpm check:workflows` or
+`SKIP=zizmor pnpm check:workflows`. The repository checks still run.
+The standard actionlint hook runs with `SKIP`, `PREK_SKIP` and `PREK_BINARY`
+cleared after selection. If prek 0.6.2 is missing, pnpm runs the pinned
+package on platforms where it supplies a binary.
 
-The checker applies file filters once with [PCRE2](https://www.pcre.org/current/doc/html/pcre2pattern.html) through a development-only WebAssembly package.
-This keeps Python named groups and backreferences working inside repeats and
-lookaheads. A reference to a skipped group fails. An empty capture can match
-again, and a later iteration can still see a previous capture.
-The checker adjusts word and whitespace classes to match Python, including
-`[\W]` and `[^\W]`. Only letters, numbers and the underscore count as word
-characters. Combining marks and other connector punctuation count as
-non-word characters.
-The checker gives prek a config with the pinned Go hook, its arguments,
-dependencies, language version and filename setting. This keeps a second
-regular expression engine from dropping selected workflows.
+If you change a hook, repeat its ID or add global settings, install prek
+0.6.2 or pre-commit. The checker passes that scanner's hooks together in
+configuration order, with the global settings, original `SKIP` and all
+candidate workflow paths. The runner handles filename expressions, file
+types, stages, aliases, `always_run`, `pass_filenames` and `fail_fast`.
+If you use Python-specific expressions such as `(?a)`, keep pre-commit on
+PATH and leave prek off PATH unless the pre-commit store is warm. The checker
+returns a failing runner's exit code and also reports changes to untracked
+workflows, even when a hook such as `zizmor --fix` exits successfully.
 
 The checker uses the configured `PREK_HOME` or the platform default when the
 store and its cached actionlint binary are protected against writes by
@@ -382,8 +362,7 @@ ShellCheck and Pyflakes commands and any names set by the hook arguments.
 For a [compound command](https://github.com/rhysd/actionlint/blob/011a6d15e749bb3f2d771eed9c7aa0e7e3e10ee7/process.go#L113-L126),
 actionlint looks for the entire string first, then tries the first word.
 The checker covers both lookups by checking each entry in the added directories.
-An actionlint hook with `additional_dependencies` uses a completed matching
-environment or asks prek to prepare one.
+
 A moved cache with stale paths falls back to a private store. On Unix the checker runs
 prek with a private file creation mask so the next run can reuse those
 files. If a check fails or prek cannot write its log, locks or config
@@ -396,18 +375,16 @@ as `&` reach the hook intact. If the path to `pnpm.cmd` itself contains
 can then use the package's Node entry point directly. A lint failure stops
 the command.
 
-Both scanners compare the [recorded dependencies](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/repository.py#L88-L96)
-in order before using a completed hook. A comma inside a package name or URL can
-make two lists share the same cache key. A standalone scanner cannot supply extra
-dependencies.
-
-For a customized hook, install prek 0.6.2 or pre-commit. The checker uses that
-runner for explicit entry, language, serialization, verbosity or log overrides,
-zizmor `--fix`, and zizmor `additional_dependencies` with no matching installation.
-It passes one selected hook at a time and keeps a separate environment for each
-configuration. This preserves flags such as `zizmor --offline` and reports files
-changed by a fix even when the scanner exits successfully. Custom hooks can require
-their own language runtimes. The repository's standard checks need no Python.
+For customized hooks the checker prefers an installed pre-commit with a
+protected, completed environment in `PRE_COMMIT_HOME`. This lets a primed
+`entry: zizmor --offline` run without downloading another copy. Both the
+base checkout that supplies the [manifest](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/repository.py#L155-L178)
+and each dependency-specific environment must match the configured revision.
+For hooks with extra dependencies, the recorded list must also match in order.
+This distinguishes [cache keys that join packages with commas](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/store.py#L115-L129).
+If the store does not qualify, the checker uses a private store for this
+configuration with installed prek or pre-commit. Custom hooks may need
+additional runtimes.
 
 For ordinary zizmor hooks the command uses version 1.31.1 from PATH or a
 completed hook environment. On macOS Intel and Apple silicon, Linux x64/ARM64/ARMv7 with a
@@ -460,10 +437,10 @@ to the volume root to confirm that other accounts cannot replace the path.
 It accepts TrustedInstaller on those parents. Git receives permission to
 inspect only the verified checkout for that invocation.
 
-A shared cache can still supply zizmor through a private copy verified against
-the pinned digest. If neither staging directory works, the checker tries the
-next protected installation before acquiring a wheel. A failing lint result
-stops the command.
+Windows can report that a cached executable exists while denying launch.
+The checker probes the verified zizmor binary with `--version` before linting.
+If the OS denies launch, the checker can stage a private copy of the pinned
+bytes. A wrong version or a failed scan stops the command.
 
 For a group-writable store, supply actionlint separately. On a platform with
 a pinned wheel the checker can verify zizmor against the published digest
@@ -475,8 +452,8 @@ the error without running lint again.
 
 Keep a copied cache at its original absolute path because its index records
 full checkout paths. A busy index gets a brief wait. An unreadable index
-produces a warning and the checker tries the next source. The workflow check
-does not invoke Python, pip or pre-commit.
+produces a warning and the checker tries the next source. With the repository's
+default settings the workflow check does not run Python, pip or pre-commit.
 
 ## Surface ratchets
 

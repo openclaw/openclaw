@@ -599,9 +599,6 @@ importers:
       pako:
         specifier: 3.0.3
         version: 3.0.3
-      pcre2-wasm:
-        specifier: 10.50.0
-        version: 10.50.0
       playwright:
         specifier: 1.66.0
         version: 1.66.0
@@ -9656,15 +9653,6 @@ packages:
   pathe@2.0.3:
     resolution: {integrity: sha512-WUjGcAqP1gQacoQe+OBJsFA7Ld4DyXuUIjZ5cc75cLHvJ7dtNsTugphxIADwspS+AraAUePCKrSVtPLFj/F88w==}
 
-  pcre2-wasm@10.50.0:
-    resolution: {integrity: sha512-l68Mcl3thvmy0Dvb9BAR57FjiWAiD6bAru0URs0faQsJ4fONHb2nKIbjWZbmJsqx6qohuNFsJxRb3gHg3t4SWw==}
-    engines: {node: '>=18.3.0'}
-    peerDependencies:
-      react: '>=17.0.0'
-    peerDependenciesMeta:
-      react:
-        optional: true
-
   peberminta@0.10.0:
     resolution: {integrity: sha512-80B2AsU+I4Qdb0ZAPSfe9UwvGzwkM37IKIFEvdS3D/3Ndgv2bsuJ0bfG1+iEYO+l7Gfd4EUJmuRyq7efLgRMzQ==}
 
@@ -17691,8 +17679,6 @@ snapshots:
   path-to-regexp@8.4.2: {}
 
   pathe@2.0.3: {}
-
-  pcre2-wasm@10.50.0: {}
 
   peberminta@0.10.0: {}
 

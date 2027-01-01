@@ -2618,7 +2618,6 @@
     "oxlint": "1.89.0",
     "oxlint-tsgolint": "7.0.2005",
     "pako": "3.0.3",
-    "pcre2-wasm": "10.50.0",
     "playwright": "1.66.0",
     "postcss": "8.5.33",
     "postcss-selector-parser": "7.2.1",

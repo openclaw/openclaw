@@ -7,6 +7,7 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  rmSync,
   statSync,
   symlinkSync,
   utimesSync,
@@ -327,88 +328,11 @@ describe("check-workflows", () => {
       expect(afterSkip).toMatch(/^zizmor arg:/u);
       expect(afterSkip.match(/^node /gmu)).toHaveLength(3);
     }
-    if (scenario.expected === "prek" && !scenario.go && !scenario.prekStatus) {
-      for (const name of ["a_generated.yml", "e\u0301_generated.yml"]) {
-        writeFileSync(path.join(workflowDir, name), "");
-      }
-      const scoped = config.replace("- id: actionlint\n", () =>
-        [
-          "- id: actionlint",
-          "        files: '_generated\\.yml$'",
-          "        exclude: '/\\w+_generated\\.yml$'",
-          "        args: ['-verbose']",
-          "        pass_filenames: false",
-          "        language_version: system",
-          "        additional_dependencies: [extra, another]",
-          "",
-        ].join("\n"),
-      );
-      writeFileSync(configPath, scoped);
-      const filtered = run("zizmor");
-      expect(filtered.status, filtered.stderr).toBe(0);
-      expect(readFileSync(`${marker}.files`, "utf8")).toBe(
-        ".github/workflows/e\u0301_generated.yml\0",
-      );
-      expect(parse(readFileSync(`${marker}.config`, "utf8"))).toEqual({
-        repos: [
-          {
-            repo: "https://github.com/rhysd/actionlint",
-            rev: "011a6d15e749bb3f2d771eed9c7aa0e7e3e10ee7",
-            hooks: [
-              {
-                id: "actionlint",
-                files: "",
-                types: [],
-                always_run: true,
-                pass_filenames: false,
-                language_version: "system",
-                additional_dependencies: ["extra", "another"],
-                args: ["-verbose"],
-              },
-            ],
-          },
-        ],
-      });
-      expect(readFileSync(configPath, "utf8")).toBe(scoped);
-    }
-    if (scenario.go === "pass" || scenario.actionlint === "hook-build") {
-      for (const name of ["東京_１２", "東京", "東京語", "東京_１２a"]) {
-        writeFileSync(path.join(workflowDir, name + ".yml"), "");
-      }
-      writeFileSync(
-        configPath,
-        config.replace(
-          "- id: actionlint\n",
-          [
-            "- id: actionlint",
-            "        files: |",
-            "          (?ix)^\\.github/workflows/ (",
-            "            [T#]wo\\ & [ ]words # literal whitespace",
-            "            |other\\#file",
-            "            |\\b東京(?:\\B_\\w\\d)?\\b",
-            "          )\\.yml$",
-            "        args: ['-verbose']",
-            "",
-          ].join("\n"),
-        ),
-      );
-      const filtered = run();
-      expect(filtered.status, filtered.stderr).toBe(0);
-      expect(readFileSync(marker + ".args", "utf8")).toBe(
-        "-verbose\n.github/workflows/two & words.yml\n.github/workflows/東京.yml\n.github/workflows/東京_１２.yml\n",
-      );
-    }
   });
 
   it.each([
-    ["files: null", "files"],
-    ["exclude: [bad]", "exclude"],
-    ["- id: zizmor\n        files: 123", "files"],
-    ["- id: actionlint\n        exclude: '['", "exclude"],
     ["- id: actionlint\n        args: [false]", "args"],
-    ["- id: zizmor\n        alias: [false]", "alias"],
-    ["- id: actionlint\n        files: '(?P=unknown)'", "files"],
-    ["- id: zizmor\n        files: '(?P<bad-name>test)'", "files"],
+    ["- id: zizmor\n        language_version: [false]", "language_version"],
     ["- id: zizmor\n        additional_dependencies: [false]", "additional_dependencies"],
   ])("rejects invalid %s even when the hook is skipped", (value, field) => {
     const { temp, config, configPath } = workflowFixture();
@@ -425,59 +349,155 @@ describe("check-workflows", () => {
     expectContains(result.stderr, field, "[check-workflows] FAILED (exit 1)");
   });
 
+  it.each(["actionlint", "zizmor"])(
+    "rejects a second, unpinned %s hook before either scanner starts",
+    (id) => {
+      const { temp, config, configPath } = workflowFixture();
+      const settings = parse(config) as {
+        repos: { repo: string; rev: string; hooks: { id: string }[] }[];
+      };
+      const repo = settings.repos.find((entry) => entry.hooks.some((hook) => hook.id === id))!;
+      settings.repos.push({ ...repo, rev: "unpinned" });
+      writeFileSync(configPath, stringify(settings));
+      const result = spawnSync(testNodeExecPath, [scriptPath], {
+        cwd: temp,
+        encoding: "utf8",
+        env: { HOME: temp, PATH: temp },
+      });
+      expect(result.status).toBe(1);
+      expectContains(
+        result.stderr,
+        "Update the pinned " + id + " runtime",
+        "[check-workflows] FAILED (exit 1)",
+      );
+    },
+  );
+
   it.skipIf(process.platform === "win32").each([
-    { override: { entry: "zizmor --offline" }, status: 0 },
-    { override: { args: ["--fix"] }, status: 1 },
-    { override: { args: ["--fix=safe"] }, status: 1 },
-    { override: { additional_dependencies: ["first", "second"] }, status: 0 },
-    { override: { entry: "custom-check", language: "system" }, status: 0 },
-  ])("delegates only the configured hook $override", ({ override, status }) => {
-    const { temp, configPath, config } = workflowFixture();
-    const settings = parse(config) as {
-      repos: { repo: string; hooks: Record<string, unknown>[] }[];
-    };
-    const repo = settings.repos.find((item) => item.repo.endsWith("/zizmor-pre-commit"))!;
-    repo.hooks = [
-      { id: "zizmor", ...override },
-      { id: "zizmor", args: ["--no-progress"] },
-    ];
-    writeFileSync(configPath, stringify(settings));
-    writeCommand(temp, "node", ["exit 0"]);
-    writeCommand(temp, "zizmor", [
-      'if [ "$1" = --version ]; then echo "zizmor 1.31.1"; exit 0; fi',
-      'echo "native $*" >> calls',
-    ]);
-    writeCommand(temp, "pre-commit", [
-      'test "$1" = run && test "$2" = --config && test "$4" = zizmor || exit 9',
-      'test -z "$SKIP" && test -n "$PRE_COMMIT_HOME" || exit 8',
-      'echo "configured $5 $6" >> calls',
-      'echo "$PRE_COMMIT_HOME" > home',
-      '/bin/cp "$3" selected',
-      "exit " + status,
-    ]);
-    const result = spawnSync(testNodeExecPath, [scriptPath], {
-      cwd: temp,
-      encoding: "utf8",
-      env: {
-        PATH: temp,
-        HOME: temp,
-        SKIP: "actionlint",
-        PRE_COMMIT_HOME: path.join(temp, "other"),
-      },
-    });
-    expect(result.status, result.stderr).toBe(status);
-    expect(readFileSync(path.join(temp, "calls"), "utf8").trim().split("\n")).toEqual([
-      "configured --files .github/workflows/a.yaml",
-      "native --no-progress .github/workflows/a.yaml",
-    ]);
-    const selected = parse(readFileSync(path.join(temp, "selected"), "utf8")) as {
-      repos: [{ hooks: unknown[] }];
-    };
-    expect(selected.repos).toHaveLength(1);
-    expect(selected.repos[0].hooks).toHaveLength(1);
-    expect(selected.repos[0].hooks[0]).toMatchObject({ id: "zizmor", ...override });
-    expect(readFileSync(path.join(temp, "home"), "utf8")).toContain("openclaw-");
-  });
+    ["actionlint", "pre-commit", 0],
+    ["actionlint", "prek", 3],
+    ["zizmor", "pre-commit", 3],
+    ["zizmor", "prek", 0],
+  ] as const)(
+    "delegates repeated %s hooks and all selectors together to %s (exit %s)",
+    (tool, runner, status) => {
+      const { temp, workflowDir, config, configPath } = workflowFixture();
+      const settings = parse(config) as {
+        repos: { repo: string; rev: string; hooks: Record<string, unknown>[] }[];
+      };
+      const repo = settings.repos.find((row) => row.hooks.some((hook) => hook.id === tool))!;
+      const excluded = tool === "actionlint" ? "zizmor" : "actionlint";
+      const selectors = {
+        files: "(?u)workflows/",
+        exclude: "^vendor/",
+        fail_fast: true,
+        default_stages: ["pre-commit"],
+      };
+      const hooks = [
+        {
+          id: tool,
+          files: "(?a)/\\w+\\.yml$",
+          alias: "ignored",
+          args: ["--first"],
+          types: ["file", "yaml"],
+        },
+        {
+          id: tool,
+          exclude: "/cafe\\.yml$",
+          types_or: ["symlink", "directory", "executable"],
+          exclude_types: ["binary"],
+          pass_filenames: false,
+          always_run: true,
+          args: ["--second"],
+        },
+      ];
+      repo.hooks = [hooks[0]!, { id: "unrelated" }, hooks[1]!];
+      writeFileSync(configPath, stringify({ ...settings, ...selectors }));
+      for (const name of ["cafe.yml", "café.yml", "skip.txt"]) {
+        writeFileSync(path.join(workflowDir, name), "");
+      }
+      chmodSync(path.join(workflowDir, "cafe.yml"), 0o700);
+      mkdirSync(path.join(workflowDir, "dir.yml"));
+      symlinkSync("a.yaml", path.join(workflowDir, "link.yml"));
+      const skip = excluded + ",ignored";
+      writeCommand(temp, "node", ["echo post >> post"]);
+      writeCommand(temp, tool, ["echo unexpected >> native", "exit 41"]);
+      writeCommand(temp, runner, [
+        'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
+        'test "$1" = run && test "$2" = --config && test "$4" = ' + tool + " || exit 9",
+        'test -z "$PREK_SKIP$PREK_BINARY" && test "$SKIP" = "' + skip + '" || exit 8',
+        "echo run >> count",
+        '/bin/cp "$3" selected',
+        "shift 4",
+        ...(runner === "pre-commit"
+          ? ['test "$1" = --files || exit 6', "shift", 'printf "%s\\0" "$@" > files']
+          : ['test "$*" = "--files0-from -" || exit 6', "/bin/cat > files"]),
+        "exit " + status,
+      ]);
+      const result = spawnSync(testNodeExecPath, [scriptPath], {
+        cwd: temp,
+        encoding: "utf8",
+        env: {
+          PATH: temp,
+          HOME: temp,
+          SKIP: skip,
+          PREK_SKIP: tool,
+          PREK_BINARY: "ignored",
+        },
+      });
+      expect(result.status, result.stderr).toBe(status);
+      expect(readFileSync(path.join(temp, "count"), "utf8")).toBe("run\n");
+      expect(existsSync(path.join(temp, "native"))).toBe(false);
+      expect(existsSync(path.join(temp, "post"))).toBe(!status);
+      expect(parse(readFileSync(path.join(temp, "selected"), "utf8"))).toEqual({
+        ...selectors,
+        repos: [{ ...repo, hooks }],
+      });
+      expect(readFileSync(path.join(temp, "files"), "utf8").split("\0")).toEqual([
+        ".github/workflows/a.yaml",
+        ".github/workflows/cafe.yml",
+        ".github/workflows/café.yml",
+        ".github/workflows/dir.yml",
+        ".github/workflows/link.yml",
+        "",
+      ]);
+      if (status) {
+        expect(result.stderr).toContain("[check-workflows] FAILED (exit " + status + ")");
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each(["pre-commit", "prek"])(
+    "keeps an empty workflow list separate from staged files with %s",
+    (runner) => {
+      const { temp, workflowDir, config, configPath } = workflowFixture();
+      rmSync(path.join(workflowDir, "a.yaml"));
+      writeFileSync(
+        configPath,
+        config.replace(
+          "- id: zizmor",
+          "- id: zizmor\n        always_run: true\n        pass_filenames: false",
+        ),
+      );
+      writeCommand(temp, "node", ["exit 0"]);
+      writeCommand(temp, runner, [
+        'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
+        'test "$4" = zizmor || exit 8',
+        runner === "pre-commit"
+          ? 'test "$5" = --files && test "$#" = 6 && test ! -e "$6" && echo "$6" > files'
+          : "/bin/cat > files",
+      ]);
+      const result = spawnSync(testNodeExecPath, [scriptPath], {
+        cwd: temp,
+        encoding: "utf8",
+        env: { PATH: temp, HOME: temp, SKIP: "actionlint" },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(readFileSync(path.join(temp, "files"), "utf8")).toBe(
+        ".github/workflows/.no-workflows.yml" + (runner === "pre-commit" ? "\n" : "\0"),
+      );
+    },
+  );
 
   it.skipIf(process.platform === "win32").each(["pre-commit", "prek"])(
     "detects untracked workflow changes even when %s reports success",
@@ -698,323 +718,6 @@ describe("check-workflows", () => {
     },
   );
 
-  const whitespace = ["\u001c", "\u001f", "\u0085", "\u00a0", "\u2007", "\u3000"];
-  const nonWhitespace = ["\u200b", "\ufeff", "🦞"];
-  const word = ["x", "_", "東", "²"];
-  const nonWord = [
-    "!",
-    "]",
-    "\u0301",
-    "\u203f",
-    "\u2040",
-    "\u2054",
-    "\ufe33",
-    "\ufe34",
-    "\ufe4d",
-    "\ufe4e",
-    "\ufe4f",
-    "\uff3f",
-  ];
-  const workflowNames = (chars: string[], prefix = "gap") =>
-    chars.toSorted().map((char) => prefix + char + ".yml");
-  it
-    .skipIf(process.platform === "win32")
-    .each([
-      ...["\\s", "[\\s]", "[^\\S]", "\\S", "[x\\S]", "[^\\s]"].map(
-        (token, index) =>
-          [
-            `files: '/gap${token}\\.yml$'`,
-            workflowNames(index < 3 ? whitespace : nonWhitespace),
-          ] as const,
-      ),
-      ["files: '/word[\\W]\\.yml$'", workflowNames(nonWord, "word")],
-      ["files: '/word[^]\\W]\\.yml$'", workflowNames(word, "word")],
-      ["files: '/word[^\\W]\\.yml$'", workflowNames(word, "word")],
-      ["files: '/word[x\\W]\\.yml$'", workflowNames([...nonWord, "x"], "word")],
-      ["files: '/(?P<stem>\\w+)-(?P=stem)\\.yml$'", ["東京-東京.yml"]],
-      [
-        "files: '/(?P<prefix>release-)?build-(?P=prefix)checks\\.yml$'",
-        ["release-build-release-checks.yml"],
-      ],
-      [
-        "files: '/(?P<prefix>release-)?build-\\1checks\\.yml$'",
-        ["release-build-release-checks.yml"],
-      ],
-      [
-        "files: '/(release-)?(?P<stem>build-)\\1checks\\.yml$'",
-        ["release-build-release-checks.yml"],
-      ],
-      ["files: '/(?:([a-z]+)?\\1run|run)\\.yml$'", ["run.yml"]],
-      ["files: '(?i)/(release)-\\1-groß\\.yml$'", ["release-Release-groß.yml"]],
-      ["files: '/(?:(release)|nightly)-(?!\\1)[a-z]+-checks\\.yml$'", ["nightly-build-checks.yml"]],
-      [
-        "files: '(?i)/(?:(?P<stem>release)|nightly)-(?!(?P=stem))[a-z]+-checks\\.yml$'",
-        ["nightly-build-checks.yml"],
-      ],
-      ["files: '/([a-z]*)?\\1run\\.yml$'", ["run.yml"]],
-      ["files: '/(?:([a-z]?)x|[yz]){2}(?!\\1)run\\.yml$'", ["yzrun.yml"]],
-      ["files: '/(?:([a-z]?)x|[yz]){2}\\1run\\.yml$'", ["xyrun.yml"]],
-      ["files: '/run\\.yml()\\1$'", ["run.yml"]],
-      ["files: '^()\\1\\.github/workflows/run\\.yml$'", ["run.yml"]],
-      ["files: '/(nightly|release)-\\1-checks\\.yml$'", ["release-release-checks.yml"]],
-      ["files: '/(?:(?P<tag>x)?(?P=tag)run|run)\\.yml$'", ["run.yml"]],
-      ["files: '(?x)/(?P<release>run)\\.yml$ # (?P=ignored)'", ["run.yml"]],
-      ["files: '/\\(\\?P<raw>\\)\\.yml$'", ["(?P<raw>).yml"]],
-      ["files: '/[(?P<name>)]+\\.yml$'", ["(?)?.yml"]],
-      [
-        "types: [file, text, yaml]",
-        [
-          "Dockerfile.yml",
-          "README.Dockerfile.yml",
-          "a.yaml",
-          "dockerfile.yml",
-          "foo.Containerfile.yaml",
-          "run.yml",
-        ],
-      ],
-      ["types_or: [json, dockerfile]", ["Dockerfile.yml", "foo.Containerfile.yaml"]],
-      ["types: [yaml, plain-text]", ["README.Dockerfile.yml"]],
-      [
-        "types_or: [dockerfile, plain-text]\n        exclude_types: [dockerfile]",
-        ["README.Dockerfile.yml"],
-      ],
-      ["types: [yaml, json]", []],
-      ["types: []\n        types_or: [json, executable]", ["run.yml"]],
-      ["types: [symlink]", ["link.yml"]],
-      ["types: []\n        types_or: [symlink, directory]", ["folder.yaml", "link.yml"]],
-      ["types_or: [binary, python]", []],
-      ["exclude_types: [yaml]", []],
-      ["exclude_types: [non-executable]", ["run.yml"]],
-    ] as const)("honors workflow hook filters %s", (filter, expected) => {
-    const { temp, workflowDir, config, configPath } = workflowFixture();
-    if (filter.includes("symlink")) {
-      symlinkSync("a.yaml", path.join(workflowDir, "link.yml"));
-      mkdirSync(path.join(workflowDir, "folder.yaml"));
-    }
-    if (filter.startsWith("files:")) {
-      for (const name of [
-        ...workflowNames([...whitespace, ...nonWhitespace]),
-        ...workflowNames([...word, ...nonWord], "word"),
-        "東京-東京.yml",
-        "東京-別.yml",
-        "build-checks.yml",
-        "release-build-release-checks.yml",
-        "release-Release-groß.yml",
-        "release-release-gross.yml",
-        "nightly-build-checks.yml",
-        "xyrun.yml",
-        "yzrun.yml",
-        "release-release-checks.yml",
-        "(?P<raw>).yml",
-        "(?)?.yml",
-      ]) {
-        writeFileSync(path.join(workflowDir, name), "");
-      }
-    }
-    for (const name of [
-      "Dockerfile.yml",
-      "README.Dockerfile.yml",
-      "dockerfile.yml",
-      "foo.Containerfile.yaml",
-    ]) {
-      writeFileSync(path.join(workflowDir, name), "");
-    }
-    writeFileSync(path.join(workflowDir, "run.yml"), "", { mode: 0o755 });
-    writeFileSync(
-      configPath,
-      config.replace(/- id: (?:actionlint|zizmor)\n/gu, (line) => `${line}        ${filter}\n`),
-    );
-    for (const [tool, version] of [
-      ["actionlint", "v1.7.13-0.20260419144658-011a6d15e749"],
-      ["zizmor", "zizmor 1.31.1"],
-    ] as const) {
-      writeCommand(temp, tool, [
-        'if [ "$1" = --version ]; then echo "' + version + '"; exit 0; fi',
-        'for file in "$@"; do case "$file" in .github/workflows/*) echo "$file" >> "' +
-          tool +
-          '.inputs" ;; esac; done',
-      ]);
-    }
-    writeCommand(temp, "node", ["exit 0"]);
-    const result = spawnSync(testNodeExecPath, [scriptPath], {
-      cwd: temp,
-      encoding: "utf8",
-      env: { HOME: temp, PATH: temp },
-    });
-    expect(result.status, result.stderr).toBe(0);
-    for (const tool of ["actionlint", "zizmor"]) {
-      const inputs = path.join(temp, tool + ".inputs");
-      expect(existsSync(inputs) ? readFileSync(inputs, "utf8").trimEnd().split("\n") : []).toEqual(
-        expected.map((name) => ".github/workflows/" + name),
-      );
-    }
-  });
-
-  it.skipIf(process.platform === "win32").each([
-    { files: "\\A\\.github/workflows/", always: false, run: true },
-    { files: "(?m)\\A\\.github/workflows/a\\.yaml\\Z", always: false, run: true },
-    { files: "(?m)\\Aother", always: false, run: false },
-    { files: "\\Aother", always: true, run: true },
-    { files: "\\Aother", always: true, skip: "actionlint,zizmor", run: false },
-    { files: "\\Aother", always: true, skip: " , ci-actionlint ,ci-zizmor ", run: false },
-    { files: "\\Aother", always: true, skip: "ci-actionlint-extra,CI-ZIZMOR", run: true },
-    { files: "\\A\\.github", always: false, run: true, failure: true },
-  ])("selects hooks before omitting filenames for $files ($always/$skip/$failure)", (options) => {
-    const { temp, workflowDir, config, configPath } = workflowFixture();
-    for (let i = 0; i < 200; i++) {
-      writeFileSync(path.join(workflowDir, i + "-" + "x".repeat(140) + ".yml"), "");
-    }
-    const settings = parse(config) as { repos: { hooks: { id: string }[] }[] };
-    for (const [tool, version] of [
-      ["actionlint", "v1.7.13-0.20260419144658-011a6d15e749"],
-      ["zizmor", "zizmor 1.31.1"],
-    ] as const) {
-      const hook = settings.repos.flatMap((repo) => repo.hooks).find((entry) => entry.id === tool)!;
-      Object.assign(hook, {
-        files: options.files,
-        alias: "ci-" + tool,
-        args: ["--fixture", "two words"],
-        pass_filenames: false,
-        always_run: options.always,
-      });
-      writeCommand(temp, tool, [
-        'if [ "$1" = --version ]; then echo probe > "' +
-          tool +
-          '.probe"; echo "' +
-          version +
-          '"; exit 0; fi',
-        'printf "%s\\n" "$@" >> "' + tool + '.args"',
-        tool === "zizmor" && options.failure ? "exit 14" : "exit 0",
-      ]);
-    }
-    writeFileSync(configPath, JSON.stringify(settings));
-    writeCommand(temp, "node", ["exit 0"]);
-    const result = spawnSync(testNodeExecPath, [scriptPath], {
-      cwd: temp,
-      encoding: "utf8",
-      env: { HOME: temp, PATH: temp, SKIP: options.skip ?? "" },
-    });
-    expect(result.status, result.stderr).toBe(options.failure ? 1 : 0);
-    for (const tool of ["actionlint", "zizmor"]) {
-      expect(existsSync(path.join(temp, tool + ".probe"))).toBe(options.run);
-      const marker = path.join(temp, tool + ".args");
-      expect(existsSync(marker) ? readFileSync(marker, "utf8") : "").toBe(
-        options.run ? "--fixture\ntwo words\n" : "",
-      );
-    }
-  });
-
-  it.skipIf(process.platform === "win32").each(["actionlint", "zizmor"])(
-    "runs each configured %s hook in order with its own selection and exit status",
-    (tool) => {
-      const { temp, workflowDir, config, configPath } = workflowFixture();
-      writeFileSync(path.join(workflowDir, "b.yml"), "");
-      const settings = parse(config) as {
-        repos: { hooks: { id: string }[]; rev?: string }[];
-      };
-      const repo = settings.repos.find((entry) => entry.hooks.some((hook) => hook.id === tool))!;
-      const other = tool === "zizmor" ? "actionlint" : "zizmor";
-      const version = tool === "zizmor" ? "zizmor 1.31.1" : "v1.7.13-0.20260419144658-011a6d15e749";
-      const marker = path.join(temp, "calls");
-      writeCommand(temp, "node", ["exit 0"]);
-      writeCommand(temp, tool, [
-        'if [ "$1" = --version ]; then echo "' + version + '"; exit 0; fi',
-        'echo "$*" >> calls',
-        'if [ "$1" = first ]; then exit "$FIRST_STATUS"; fi',
-        "exit 0",
-      ]);
-      const first = { id: tool, alias: "a", args: ["first"], files: "/a[.]yaml$" };
-      const second = { id: tool, alias: "b", args: ["second"], files: "/b[.]yml$" };
-      const third = { id: tool, args: ["third"], pass_filenames: false, stages: ["commit"] };
-      const check = (
-        skip: string,
-        status = 0,
-        options: {
-          failFast?: "global" | "hook";
-          manualOnly?: boolean;
-          defaultManual?: boolean;
-          rev?: string;
-        } = {},
-      ) => {
-        const { failFast, manualOnly, defaultManual, rev = repo.rev } = options;
-        const sibling = settings.repos.find((entry) =>
-          entry.hooks.some((hook) => hook.id === other),
-        )!;
-        const repos = [
-          { ...sibling, hooks: [{ id: other, stages: ["pre-commit"] }] },
-          { ...repo, rev: "manual-revision", hooks: [{ id: tool, stages: ["manual"] }] },
-          {
-            ...repo,
-            hooks: [
-              { ...first, fail_fast: failFast === "hook" },
-              { id: tool, stages: ["manual"] },
-              second,
-            ],
-          },
-          { ...repo, rev, hooks: [manualOnly ? { ...third, stages: ["manual"] } : third] },
-        ];
-        writeFileSync(
-          configPath,
-          JSON.stringify({
-            repos,
-            fail_fast: failFast === "global",
-            default_stages: defaultManual ? ["manual"] : ["pre-commit"],
-          }),
-        );
-        writeFileSync(marker, "");
-        const result = spawnSync(testNodeExecPath, [scriptPath], {
-          cwd: temp,
-          encoding: "utf8",
-          env: { HOME: temp, PATH: temp, SKIP: other + "," + skip, FIRST_STATUS: String(status) },
-        });
-        expect(result.status, result.stderr).toBe(
-          rev !== repo.rev || manualOnly
-            ? 1
-            : tool === "actionlint"
-              ? status
-              : Number(status !== 0),
-        );
-        if (rev !== repo.rev) {
-          expect(result.stderr).toContain("Update the pinned " + tool);
-        } else if (manualOnly) {
-          expect(result.stderr).toContain("No hook with id " + tool + " in stage pre-commit");
-        }
-        return readFileSync(marker, "utf8");
-      };
-      const a = "first .github/workflows/a.yaml\n";
-      const b = "second .github/workflows/b.yml\n";
-      const c = "third\n";
-      expect(check("")).toBe(a + b + c);
-      expect(check("a")).toBe(b + c);
-      expect(check("b")).toBe(a + c);
-      expect(check(tool)).toBe("");
-      expect(check("", 0, { defaultManual: true })).toBe(c);
-      expect(check("", tool === "actionlint" ? 3 : 14)).toBe(a + b + c);
-      expect(check("", 1, { failFast: "hook" })).toBe(a);
-      expect(check("", 1, { failFast: "global" })).toBe(a);
-      expect(check("", 0, { rev: "other-revision" })).toBe("");
-      expect(check("", 0, { manualOnly: true, defaultManual: true })).toBe("");
-    },
-  );
-
-  it.each(["types", "types_or", "exclude_types"])(
-    "rejects unknown %s tags before running hooks",
-    (key) => {
-      const { temp, config, configPath } = workflowFixture();
-      writeFileSync(
-        configPath,
-        config.replace("- id: zizmor\n", "- id: zizmor\n        " + key + ": [dockefile]\n"),
-      );
-      const result = spawnSync(testNodeExecPath, [scriptPath], {
-        cwd: temp,
-        encoding: "utf8",
-        env: { ...process.env, HOME: temp, PATH: temp, SKIP: "actionlint,zizmor" },
-      });
-      expect(result.status).toBe(1);
-      expect(result.stderr).toContain("Type tag 'dockefile' is not recognized");
-    },
-  );
-
   it.skipIf(process.platform === "win32").each([
     ["zizmor", 240, 0, 0, 0],
     ["zizmor", 240, 0, 12, 1],
@@ -1115,12 +818,10 @@ describe("check-workflows", () => {
       ...(zizmorWheel() && process.getuid?.() !== 0
         ? [{ extra: 1, hook: "unreadable", status: 0 }]
         : []),
-      { extra: 1, hook: "root", status: 1 },
-      { extra: 1, hook: "override", status: 0 },
     ])(
     "uses the same zizmor boundary on PATH and in a deep installation ($extra extra byte, completed hook $hook, limited host $smallHost)",
     ({ extra, hook, status, smallHost }) => {
-      const { temp, workflowDir, config, configPath } = workflowFixture();
+      const { temp, workflowDir, config } = workflowFixture();
       const bin = path.join(temp, "bin");
       const cache = path.join(temp, "tool-cache-".repeat(10));
       const hooks = path.join(temp, "hooks");
@@ -1143,11 +844,10 @@ describe("check-workflows", () => {
       mkdirSync(bin);
       mkdirSync(installed, { recursive: true, mode: 0o700 });
       const settings = parse(config) as {
-        default_language_version?: { python: string };
         repos: {
           repo: string;
           rev: string;
-          hooks: { id: string; args?: string[]; language_version?: string }[];
+          hooks: { id: string; args?: string[] }[];
         }[];
       };
       const repo = settings.repos.find((row) => row.hooks.some((entry) => entry.id === "zizmor"))!;
@@ -1156,11 +856,6 @@ describe("check-workflows", () => {
       if (multiple) {
         mkdirSync(generic, { recursive: true, mode: 0o700 });
         writeFileSync(path.join(generic, "..", ".install_state_v2"), "");
-        if (hook === "root" || hook === "override") {
-          settings.default_language_version = { python: "python3" };
-          zizmor.language_version = hook === "override" ? "python3.14" : "default";
-          writeFileSync(configPath, stringify(settings));
-        }
       }
       if (hook) {
         const db = new DatabaseSync(path.join(hooks, "db.db"));
@@ -1274,105 +969,106 @@ describe("check-workflows", () => {
   );
 
   it.skipIf(process.platform === "win32").each([
-    { tool: "actionlint", language: "system", extras: false, filenames: true },
-    { tool: "actionlint", language: "1.27.4", extras: true, filenames: false },
-    { tool: "zizmor", language: "python3.14", extras: true, filenames: true },
-  ] as const)(
-    "keeps the completed $tool hook environment ($language, extras=$extras)",
-    ({ tool, language, extras, filenames }) => {
+    { tool: "actionlint", language: "system", extras: false },
+    { tool: "actionlint", language: "1.27.4", extras: true },
+    { tool: "zizmor", language: "python3.14", extras: true },
+    { tool: "zizmor", language: "python3", extras: false },
+  ])(
+    "uses the protected pre-commit store for configured $tool ($language, extras=$extras)",
+    ({ tool, language, extras }) => {
       const { temp, configPath, config } = workflowFixture();
       const settings = parse(config) as {
         repos: { repo: string; rev: string; hooks: { id: string }[] }[];
       };
-      const repo = settings.repos.find((row) => row.hooks.some((item) => item.id === tool))!;
+      const repo = settings.repos.find((item) => item.hooks.some((hook) => hook.id === tool))!;
       const hook = repo.hooks.find((item) => item.id === tool)!;
       const go = tool === "actionlint";
       const caller = path.join(temp, "caller");
       const home = path.join(temp, "hooks");
-      const checkout = path.join(home, "repo");
+      const base = path.join(home, "repo-base");
+      const checkout = extras ? path.join(home, "repo-extra") : base;
       const dir = path.join(checkout, (go ? "golangenv-" : "py_env-") + language);
       const bin = path.join(dir, "bin");
-      const helperBin = go && language !== "system" ? path.join(dir, ".go/bin") : bin;
-      const marker = path.join(temp, "results");
-      for (const folder of [caller, bin, helperBin, path.join(checkout, ".git")]) {
+      for (const folder of [caller, bin, path.join(base, ".git"), path.join(checkout, ".git")]) {
         mkdirSync(folder, { recursive: true, mode: 0o700 });
       }
-      writeFileSync(path.join(checkout, ".git/HEAD"), repo.rev + "\n");
+      if (go && language !== "system") {
+        mkdirSync(path.join(dir, ".go/bin"), { recursive: true, mode: 0o700 });
+      }
+      for (const folder of [base, checkout]) {
+        writeFileSync(path.join(folder, ".git/HEAD"), repo.rev + "\n");
+      }
+      const manifest = path.join(base, ".pre-commit-hooks.yaml");
+      writeFileSync(manifest, stringify([{ id: tool }]));
+      const state = path.join(dir, ".install_state_v1");
       writeFileSync(path.join(dir, ".install_state_v2"), "");
+      const dependencies = extras ? ["first", "second"] : [];
       if (extras) {
-        writeFileSync(
-          path.join(dir, ".install_state_v1"),
-          JSON.stringify({ additional_dependencies: ["first", "second"] }),
-        );
+        writeFileSync(state, JSON.stringify({ additional_dependencies: dependencies }));
       }
       const db = new DatabaseSync(path.join(home, "db.db"));
       try {
-        db.exec("CREATE TABLE repos (repo TEXT, ref TEXT, path TEXT)");
-        db.prepare("INSERT INTO repos VALUES (?, ?, ?)").run(
-          repo.repo + (extras ? ":first,second" : ""),
-          repo.rev,
-          checkout,
-        );
+        db.exec("CREATE TABLE repos (repo TEXT,ref TEXT,path TEXT)");
+        const add = db.prepare("INSERT INTO repos VALUES (?, ?, ?)");
+        add.run(repo.repo, repo.rev, base);
+        if (extras) {
+          add.run(repo.repo + ":first,second", repo.rev, checkout);
+        }
       } finally {
         db.close();
       }
-      const version = go ? "v1.7.13-0.20260419144658-011a6d15e749" : "zizmor 1.31.1";
-      const probe = `if [ "$1" = --version ]; then echo "${version}"; exit 0; fi`;
-      writeCommand(caller, "git", [`echo ${repo.rev}`]);
-      writeCommand(caller, "node", ['printf "post:%s\\n" "$PATH" >> "$MARKER"']);
-      if (extras) {
-        writeCommand(caller, tool, [probe, 'echo standalone >> "$MARKER"']);
-      }
-      writeCommand(helperBin, "custom-check", ['echo checked >> "$MARKER"']);
-      writeCommand(bin, tool, [
-        probe,
-        'printf "%s\\n" "$*" >> "$MARKER"',
-        'printf "%s\\n" "$GOROOT|$GOTOOLCHAIN|$VIRTUAL_ENV|$PYTHONHOME|$PIP_DISABLE_PIP_VERSION_CHECK" >> "$MARKER"',
-        "custom-check",
+      writeCommand(bin, tool, ["echo unexpected > native", "exit 41"]);
+      writeCommand(caller, "git", ['/bin/cat "$4/.git/HEAD"']);
+      writeCommand(caller, "node", ["exit 0"]);
+      writeCommand(caller, "prek", [
+        'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
+        'echo "private $PREK_HOME" > runner',
       ]);
-      const run = (dependencies: string[]) => {
+      writeCommand(caller, "pre-commit", [
+        'if [ "$1" = --version ]; then echo "pre-commit 4.7.0"; exit 0; fi',
+        'echo "warmed $PRE_COMMIT_HOME" > runner',
+      ]);
+      const selector = path.join(temp, "runner");
+      const run = (deps = dependencies, version = language) => {
+        const rootVersion = go ? { golang: "system" } : { python: "python3" };
         Object.assign(hook, {
-          pass_filenames: filenames,
-          language_version: language,
-          additional_dependencies: dependencies,
-          args: go ? ["-shellcheck", "custom-check"] : ["--no-progress"],
+          entry: go ? "actionlint -verbose" : "zizmor --offline",
+          language_version: version === "python3" ? "default" : version,
+          additional_dependencies: deps,
         });
-        writeFileSync(configPath, stringify(settings));
-        writeFileSync(marker, "");
-        return spawnSync(testNodeExecPath, [scriptPath], {
+        writeFileSync(
+          configPath,
+          stringify({ ...settings, default_language_version: rootVersion }),
+        );
+        writeFileSync(selector, "");
+        const result = spawnSync(testNodeExecPath, [scriptPath], {
           cwd: temp,
           encoding: "utf8",
           env: {
             HOME: temp,
             PRE_COMMIT_HOME: home,
-            XDG_CACHE_HOME: temp,
             PATH: caller,
-            PYTHONHOME: "parent",
-            MARKER: marker,
             SKIP: go ? "zizmor" : "actionlint",
           },
         });
+        expect(result.status, result.stderr).toBe(0);
+        expect(existsSync(path.join(temp, "native"))).toBe(false);
+        return readFileSync(selector, "utf8").trimEnd();
       };
-      if (!go) {
-        const missing = run(["second", "first"]);
-        expect(missing.status, missing.stderr).toBe(1);
-        expect(missing.stderr).toContain("zizmor additional_dependencies");
-        expect(readFileSync(marker, "utf8")).toBe("");
+      expect(run()).toBe("warmed " + realpathSync(home));
+      expect(run(dependencies, "uninstalled")).toMatch(/^private /u);
+      if (extras) {
+        expect(run(["first,second"])).toMatch(/^private /u);
+        expect(run(["second", "first"])).toMatch(/^private /u);
+        renameSync(state, state + ".saved");
+        expect(run()).toMatch(/^private /u);
+        renameSync(state + ".saved", state);
       }
-      const result = run(extras ? ["first", "second"] : []);
-      expect(result.status, result.stderr).toBe(0);
-      const location = realpathSync(dir);
-      expect(readFileSync(marker, "utf8").trimEnd().split("\n")).toEqual([
-        (go ? "-shellcheck custom-check" : "--no-progress") +
-          (filenames ? " .github/workflows/a.yaml" : ""),
-        !go
-          ? "||" + location + "||1"
-          : language === "system"
-            ? "|||parent|"
-            : path.join(location, ".go") + "|local||parent|",
-        "checked",
-        ...Array.from({ length: 3 }, () => "post:" + caller),
-      ]);
+      writeFileSync(path.join(base, ".git/HEAD"), "0".repeat(40));
+      expect(run()).toMatch(/^private /u);
+      writeFileSync(path.join(base, ".git/HEAD"), repo.rev + "\n");
+      renameSync(manifest, manifest + ".saved");
+      expect(run()).toMatch(/^private /u);
     },
   );
 
@@ -2038,6 +1734,41 @@ describe("check-workflows", () => {
       expect(result.status, result.stderr).toBe(0);
     },
   );
+
+  it("distinguishes a refused zizmor launch from a process that ran", () => {
+    const result = spawnSync(
+      testNodeExecPath,
+      [
+        "--input-type=module",
+        "-e",
+        `
+      import assert from "node:assert/strict";
+      import childProcess from "node:child_process";
+      import {syncBuiltinESMExports} from "node:module";
+      import {probeCachedZizmor} from "./scripts/lib/workflow-lint-tools.mts";
+      let response;
+      childProcess.spawnSync=(file,args)=>{
+        assert.equal(file,"cached-zizmor.exe");
+        assert.deepEqual(args,["--version"]);
+        return response;
+      };
+      syncBuiltinESMExports();
+      for (const code of ["EPERM","EACCES","ENOENT"]){
+        response={status:null,signal:null,error:Object.assign(new Error("invalid launch"),{code})};
+        assert.equal(probeCachedZizmor("cached-zizmor.exe"),code==="ENOENT"?false:"denied");
+      }
+      for(const value of [{signal:"SIGTERM"},{status:1},{status:0,stdout:"zizmor 0.1"}]){
+        response={status:null,signal:null,error:{code:"EPERM"},...value};
+        assert.equal(probeCachedZizmor("cached-zizmor.exe"),false);
+      }
+      response={status:0,signal:null,stdout:"zizmor 1.31.1"};
+      assert.equal(probeCachedZizmor("cached-zizmor.exe"),true);
+    `,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(result.status, result.stderr).toBe(0);
+  });
 
   it("refuses an altered offline wheel before creating an executable", async () => {
     const home = tempDirs.make("check-workflows-wheel-");
