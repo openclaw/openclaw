@@ -142,7 +142,7 @@ export function resolveEffectiveReplyRoute(params: {
 }
 
 export function resolveReplyRecoveryRoute(
-  ctx: Pick<FinalizedMsgContext, "ExplicitDeliverRoute" | "ReplyDeliveryTo">,
+  ctx: Pick<FinalizedMsgContext, "ExplicitDeliverRoute"> & { ReplyDeliveryTo?: string },
   route: EffectiveReplyRoute,
 ): DeliveryContext {
   return ctx.ExplicitDeliverRoute === false && !route.inheritedExternalRoute
