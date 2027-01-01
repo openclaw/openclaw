@@ -96,33 +96,72 @@ async function createDockerExecBackend() {
   return createDockerSandboxBackend(backendParams({ scopeKey, readOnlyResourceMounts }));
 }
 
-it.skipIf(process.platform !== "linux").each(["profile", "image", "shadowed image"] as const)(
-  "qualifies and retains the absolute Node path from the %s without profile chatter",
-  async (origin) => {
-    const backend = await createDockerExecBackend();
+it.skipIf(process.platform !== "linux").each([
+  ["docker", "profile"],
+  ["docker", "image"],
+  ["docker", "shadowed image"],
+  ["podman", "profile"],
+  ["podman", "image"],
+] as const)(
+  "qualifies %s Node in the exec workdir using the %s and no profile chatter",
+  async (engine, origin) => {
+    const cfg = resolveSandboxConfigForAgent(createConfig(engine, false));
+    const workdir = fs.realpathSync(tempDirs.make("sandbox-node-workdir-"));
+    const prefix = tempDirs.make("sandbox-node-prefix-");
+    fs.symlinkSync("/bin/mkdir", path.join(prefix, "mkdir"));
+    cfg.docker.workdir = workdir;
+    cfg.docker.env = { PATH: prefix, PROBE_ENV: "configured" };
+    provision("sandbox-probe", engine === "podman" ? localTarget : undefined);
+    const create = engine === "docker" ? createDockerSandboxBackend : createPodmanSandboxBackend;
+    const backend = await create(backendParams({ cfg }));
     mocks.execContainer.mockResolvedValue(engineResult(`${"a".repeat(64)} true false`));
     const directory = tempDirs.make("sandbox-node-bin-");
     const node = path.join(directory, "node");
-    fs.symlinkSync(resolveTestNodeExecPath(), node);
+    fs.symlinkSync(resolveTestNodeExecPath(), path.join(directory, "runtime"));
+    fs.writeFileSync(
+      node,
+      [
+        "#!/bin/sh",
+        '[ "$HOME" = "$PWD" ] && [ "$PROBE_ENV" = configured ] || exit 7',
+        '[ "$TMPDIR" = "$PWD/.openclaw/tmp" ] && [ -d "$TMPDIR" ] || exit 8',
+        'exec "${0%/*}/runtime" "$@"',
+      ].join("\n"),
+      { mode: 0o755 },
+    );
     const profile = origin === "profile" ? directory : tempDirs.make("sandbox-login-bin-");
     if (origin === "shadowed image") {
       fs.writeFileSync(path.join(profile, "node"), "#!/bin/sh\nexit 3\n", { mode: 0o755 });
     }
     const image = origin === "profile" ? "/unavailable" : directory;
+    let reject = false;
+    const staged: string[] = [];
     mocks.execContainerRaw.mockImplementation(async (_engine, argv: string[]) => {
-      expect(argv.slice(3, 5)).toEqual(["sh", "-c"]);
-      expect(argv[5]).toContain('exec /bin/sh -lc "$probe"');
+      expect(argv.slice(0, 5)).toEqual(["exec", "-i", "-w", workdir, "--env-file"]);
+      const file = argv[5]!;
+      staged.push(file);
+      const env = Object.fromEntries(
+        fs
+          .readFileSync(file, "utf8")
+          .trimEnd()
+          .split("\n")
+          .map((line) => line.split("=")),
+      );
+      const shell = argv.slice(7);
+      expect(shell.slice(0, 2)).toEqual(["sh", "-c"]);
+      expect(shell[2]).toContain('exec /bin/sh -lc "$probe"');
       const result = spawnSync(
         "/bin/sh",
         [
           "-c",
-          argv[5]!.replace("/bin/sh -lc", "/bin/sh -c"),
-          argv[6]!,
-          'echo "profile greeting"; PATH="$TEST_LOGIN_PATH"; ' + argv[7],
-          ...argv.slice(8),
+          shell[2]!.replace("/bin/sh -lc", "/bin/sh -c"),
+          shell[3]!,
+          (reject ? "exit 5; " : 'echo "profile greeting"; PATH="$TEST_LOGIN_PATH"; ') + shell[4],
+          ...shell.slice(5),
         ],
         {
+          cwd: argv[3],
           env: {
+            ...env,
             PATH: image,
             TEST_LOGIN_PATH: profile,
             NODE_OPTIONS: "--require=/missing-preload.cjs",
@@ -146,15 +185,24 @@ it.skipIf(process.platform !== "linux").each(["profile", "image", "shadowed imag
     expect(await admitSandboxSkillRuntime({ ...input, requiredRuntime })).toMatchObject(
       requiredRuntime,
     );
-    expect(mocks.execContainerRaw).toHaveBeenCalledTimes(2);
+    reject = true;
+    expect(await admitSandboxSkillRuntime({ ...input, requiredRuntime })).toMatchObject({
+      kind: "pending",
+    });
+    expect(staged).toHaveLength(3);
+    for (const file of staged) {
+      expect(fs.existsSync(file)).toBe(false);
+    }
     for (const call of mocks.execContainerRaw.mock.calls) {
       const options = call[2];
       expect(options.signal).toBeInstanceOf(AbortSignal);
-      expect(mocks.validateSandboxContainerEngineTarget).toHaveBeenCalledWith(
-        expect.anything(),
-        undefined,
-        options.signal,
-      );
+      if (engine === "docker") {
+        expect(mocks.validateSandboxContainerEngineTarget).toHaveBeenCalledWith(
+          expect.anything(),
+          undefined,
+          options.signal,
+        );
+      }
     }
   },
 );

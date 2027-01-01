@@ -28,13 +28,13 @@ type ContainerSkillRuntimeOwner = {
   targetKey: string;
   mountPlan: SandboxMountPlan;
   containerOnlyMounts: readonly string[];
-  runInstalledProbe: SandboxBackendHandle["runShellCommand"];
+  runRuntimeProbe: SandboxBackendHandle["runShellCommand"];
   assertCurrent: () => void;
 };
 
 type SandboxSkillRuntimeOwner =
   | ContainerSkillRuntimeOwner
-  | Pick<ContainerSkillRuntimeOwner, "runInstalledProbe">;
+  | Pick<ContainerSkillRuntimeOwner, "runRuntimeProbe">;
 const runtimeOwners = new WeakMap<SandboxBackendHandle, SandboxSkillRuntimeOwner>();
 const admittedRuntimes = new Map<
   string,
@@ -115,7 +115,7 @@ async function probeInstalledRuntime(
   [ -z "$required" ] || [ "$required" = "$family" ] || return 3
   ${SANDBOX_JS_EXEC} "$runtime" "$@" -e '${installedProbe}' openclaw-skill-probe "$runtime" "$family"
 }`;
-  const installed = await owner.runInstalledProbe({
+  const installed = await owner.runRuntimeProbe({
     script: `${probeInstalled}\n${
       requiredRuntime
         ? 'probe "$1" "$2"'
@@ -315,7 +315,7 @@ export async function admitSandboxSkillRuntime(params: {
   if (params.requiredRuntime && params.requiredRuntime.executable !== executable) {
     throw new Error("Retained sandbox runtime did not match its verified path.");
   }
-  const probe = await backend.runShellCommand({
+  const probe = await owner.runRuntimeProbe({
     script:
       `exec ${SANDBOX_JS_EXEC} ` +
       '"$1" --no-addons -e \'const fs=require("node:fs"),crypto=require("node:crypto");process.stdout.write(JSON.stringify({platform:process.platform,arch:process.arch,version:process.versions.node,sha256:crypto.createHash("sha256").update(fs.readFileSync(process.execPath)).digest("hex")}))\'',
@@ -324,6 +324,7 @@ export async function admitSandboxSkillRuntime(params: {
     signal,
   });
   owner.assertCurrent();
+  signal.throwIfAborted();
   if (probe.code !== 0) {
     return {
       kind: "pending",

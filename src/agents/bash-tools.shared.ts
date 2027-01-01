@@ -52,14 +52,17 @@ export function createBashSandboxConfig(
   };
 }
 
+const DEFAULT_PATH =
+  process.env.PATH ?? "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
 export function buildSandboxEnv(params: {
-  defaultPath: string;
+  defaultPath?: string;
   paramsEnv?: Record<string, string>;
   sandboxEnv?: Record<string, string>;
   containerWorkdir: string;
 }): Record<string, string> {
   return Object.assign(
-    { PATH: params.defaultPath, HOME: params.containerWorkdir },
+    { PATH: params.defaultPath ?? DEFAULT_PATH, HOME: params.containerWorkdir },
     params.sandboxEnv,
     params.paramsEnv,
   );

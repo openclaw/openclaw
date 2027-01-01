@@ -48,7 +48,9 @@ function setup() {
     runtimeLabel: "fixture",
     workdir: "/workspace",
     buildExecSpec: vi.fn(),
-    runShellCommand: run,
+    runShellCommand: vi.fn(async () => {
+      throw new Error("Runtime checks must use the exec environment");
+    }),
   };
   const owner = {
     engine: engine.DOCKER_SANDBOX_ENGINE,
@@ -62,7 +64,7 @@ function setup() {
       tmpfs: [],
     },
     containerOnlyMounts: ["/", "/proc"],
-    runInstalledProbe: run,
+    runRuntimeProbe: run,
     assertCurrent: vi.fn(),
   };
   bindSandboxSkillRuntimeOwner(backend, owner);
