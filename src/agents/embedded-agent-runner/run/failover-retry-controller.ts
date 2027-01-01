@@ -601,6 +601,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
                 entry.custody.enqueued &&
                 entry.phase === "waiting" &&
                 !entry.abortSignal.aborted &&
+                !entry.withdrawalHolds &&
                 !waitsForChatResult(entry),
             );
           if (laterTurnWaits) {

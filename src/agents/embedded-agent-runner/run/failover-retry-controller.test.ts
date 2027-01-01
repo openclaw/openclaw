@@ -213,6 +213,7 @@ it("tells the person once when the model answers in between two silent periods",
 it.each([
   { from: "a person", writtenByPerson: true, takesOver: true },
   { from: "a person, held for a command result", writtenByPerson: true, held: true },
+  { from: "a person who is deleting it", writtenByPerson: true, withdrawing: true },
   { from: "group chatter or an internal result", writtenByPerson: false },
 ])("lets only a ready message take over from a silent model: $from", async (message) => {
   const key = `agent:main:takeover-${randomUUID()}`;
@@ -226,6 +227,7 @@ it.each([
   input.phase = "waiting";
   input.writtenByPerson = message.writtenByPerson;
   input.chatAwaitsResult = () => message.held === true;
+  input.withdrawalHolds = message.withdrawing ? 1 : 0;
   const advance = clock();
   sleep.mockImplementation(async (ms) => advance(ms));
   controller = createRetryController({
@@ -243,6 +245,7 @@ it.each([
       : expect(second).resolves.toBe(true));
     expect(operation.abortSignal.aborted).toBe(message.takesOver === true);
   } finally {
+    input.withdrawalHolds = 0;
     retireSessionControllerInput(input);
     operation.complete();
   }

@@ -327,7 +327,9 @@ export function createEventHandlers(context: EventHandlerContext) {
           chatLog.finalizeAssistant(abortedText, evt.runId);
         }
         const diagnostic = formatTuiAbortDiagnostic(evt.errorMessage);
-        chatLog.addSystem(diagnostic ? `run aborted: ${diagnostic}` : "run aborted");
+        if (evt.stopReason !== "superseded") {
+          chatLog.addSystem(diagnostic ? `run aborted: ${diagnostic}` : "run aborted");
+        }
         terminateRun({
           runId: evt.runId,
           wasActiveRun,
