@@ -61,6 +61,15 @@ type UpdateAdmissionAttempt = {
 
 const GATEWAY_RETURN_TIMEOUT_MS = 5 * 60_000;
 
+async function loadMissingRunJudge(attempt: UpdateAdmissionAttempt) {
+  try {
+    const { judgeMissingRun } = await import("./update-missing-run.runtime.ts");
+    attempt.judge = judgeMissingRun;
+  } catch {
+    return;
+  }
+}
+
 export function createApplicationUpdateOverlays(
   gateway: ApplicationGateway,
   onChange: () => void,
@@ -630,12 +639,7 @@ export function createApplicationUpdateOverlays(
         wantedVersion: snapshot.updateAvailable?.latestVersion,
       };
       updateAttempt = attempt;
-      void import("./update-missing-run.runtime.ts").then(
-        (module) => {
-          attempt.judge = module.judgeMissingRun;
-        },
-        () => {},
-      );
+      void loadMissingRunJudge(attempt);
       runId = null;
       updateRequestRunning = true;
       setCurrentFailure(null);
