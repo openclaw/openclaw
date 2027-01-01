@@ -844,10 +844,11 @@ function protectedPrekHome(dir: string) {
   ) {
     return undefined;
   }
-  const binary = process.platform === "win32" ? "actionlint.exe" : "actionlint";
+  const suffix = process.platform === "win32" ? ".exe" : "";
   const contents = {
     repos: [".prek-repo.json", ".pre-commit-hooks.yaml"],
-    hooks: [".prek-hook.json", "bin", join("bin", binary)],
+    hooks: [".prek-hook.json", "bin", join("bin", "actionlint" + suffix)],
+    [join("tools", "go")]: ["bin", join("bin", "go" + suffix), "pkg", join("pkg", "tool")],
   };
   for (const [bucket, files] of Object.entries(contents)) {
     const root = join(home, bucket);
@@ -898,10 +899,28 @@ function writePrekConfig(home: string, bytes: Buffer) {
   return undefined;
 }
 
+function userHome() {
+  try {
+    return homedir();
+  } catch (error) {
+    if (types.isNativeError(error) && "code" in error && error.code === "ERR_SYSTEM_ERROR") {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
 function* prekHomes() {
   const configured = process.env.PREK_HOME;
   if (configured) {
-    yield /^~(?:[\\/]|$)/u.test(configured) ? homedir() + configured.slice(1) : configured;
+    if (/^~(?:[\\/]|$)/u.test(configured)) {
+      const home = userHome();
+      if (home) {
+        yield home + configured.slice(1);
+      }
+    } else {
+      yield configured;
+    }
   } else {
     const cache =
       process.platform === "win32"
@@ -910,8 +929,9 @@ function* prekHomes() {
     yield cache + sep + "prek";
   }
   yield resolve(workflowToolCache(), "prek");
-  if (process.env.XDG_CACHE_HOME) {
-    yield join(homedir(), ".cache", "openclaw", "check-workflows", "prek");
+  const home = process.env.XDG_CACHE_HOME && userHome();
+  if (home) {
+    yield join(home, ".cache", "openclaw", "check-workflows", "prek");
   }
 }
 

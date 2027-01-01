@@ -224,7 +224,11 @@ async function hookPattern(source: string, files: string[]) {
     (options ? "(?" + options + ")" : "") + compact.replaceAll("\\u{10ffff}", "\\x{10ffff}"),
   ]);
   try {
-    const hits = new Set(files.filter((name) => scanner.findNextMatchSync(name, 0, 0) !== null));
+    const hits = new Set(
+      files.filter(
+        (name) => validated.test(name) && scanner.findNextMatchSync(name, 0, 0) !== null,
+      ),
+    );
     return { test: (name: string) => hits.has(name) };
   } finally {
     scanner.dispose?.();

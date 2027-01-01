@@ -602,6 +602,7 @@ describe("check-workflows", () => {
         ["release-build-release-checks.yml"],
       ],
       ["files: '/(?:([a-z]+)?\\1run|run)\\.yml$'", ["run.yml"]],
+      ["files: '(?i)/(release)-\\1-groß\\.yml$'", ["release-Release-groß.yml"]],
       ["files: '/(?:(?P<tag>x)?(?P=tag)run|run)\\.yml$'", ["run.yml"]],
       ["files: '(?x)/(?P<release>run)\\.yml$ # (?P=ignored)'", ["run.yml"]],
       ["files: '/\\(\\?P<raw>\\)\\.yml$'", ["(?P<raw>).yml"]],
@@ -637,6 +638,8 @@ describe("check-workflows", () => {
         "東京-別.yml",
         "build-checks.yml",
         "release-build-release-checks.yml",
+        "release-Release-groß.yml",
+        "release-release-gross.yml",
         "(?P<raw>).yml",
         "(?)?.yml",
       ]) {
@@ -1120,7 +1123,7 @@ describe("check-workflows", () => {
         const physical = path.join(base, "private", "linked");
         mkdirSync(physical, { recursive: true });
         symlinkSync(physical, link);
-        for (const requestedHome of ["~/current/../hooks-store", requested]) {
+        for (const requestedHome of ["~/current/../hooks-store", requested, "~/unresolved"]) {
           const probe = spawnSync(
             testNodeExecPath,
             [
@@ -1130,7 +1133,7 @@ describe("check-workflows", () => {
               import {syncBuiltinESMExports} from "node:module";
               import {preparePrekConfig} from "./scripts/lib/workflow-lint-tools.mts";
               if (!process.env.HOME) {
-                os.homedir = () => { throw new Error("no passwd entry"); };
+                os.homedir = () => { throw Object.assign(new Error("no passwd entry"), { code: "ERR_SYSTEM_ERROR" }); };
                 syncBuiltinESMExports();
               }
               console.log(JSON.stringify(preparePrekConfig("one")));`,
@@ -1139,13 +1142,19 @@ describe("check-workflows", () => {
               encoding: "utf8",
               env: {
                 ...process.env,
-                HOME: requestedHome === requested ? undefined : base,
+                HOME: requestedHome === "~/current/../hooks-store" ? base : undefined,
                 PREK_HOME: requestedHome,
               },
             },
           );
           expect(probe.status, probe.stderr).toBe(0);
-          expect(JSON.parse(probe.stdout)).toEqual(first);
+          if (requestedHome === "~/unresolved") {
+            expect(JSON.parse(probe.stdout).home).toBe(
+              path.join(base, "cache", "openclaw", "check-workflows", "prek"),
+            );
+          } else {
+            expect(JSON.parse(probe.stdout)).toEqual(first);
+          }
         }
         expect(existsSync(path.join(base, "hooks-store"))).toBe(false);
         expect(first.home).toBe(requested);
@@ -1168,7 +1177,13 @@ describe("check-workflows", () => {
         mkdirSync(repo, { recursive: true });
         const manifest = path.join(repo, ".pre-commit-hooks.yaml");
         writeFileSync(manifest, "fixture");
-        for (const file of [repo, manifest]) {
+        const go = path.join(requested, "tools", "go");
+        const version = path.join(go, "1.27.4");
+        const goBin = path.join(version, "bin");
+        const compiler = path.join(goBin, "go");
+        mkdirSync(goBin, { recursive: true });
+        writeFileSync(compiler, "fixture");
+        for (const file of [repo, manifest, go, version, goBin, compiler]) {
           chmodSync(file, 0o770);
           expect(preparePrekConfig("one")).toEqual(other);
           chmodSync(file, 0o700);
