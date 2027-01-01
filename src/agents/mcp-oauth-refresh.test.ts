@@ -435,6 +435,26 @@ describe("MCP OAuth provider", () => {
         expect((await send(retained.endpoint, retained.authorization)).ok).toBe(false);
         const restored = await project("removal");
         expect(restored.authorization).not.toBe(retained.authorization);
+        const predecessor = createCodexMcpOAuthProjection({
+          signal: client.signal,
+          bindingKey: "replacement",
+        });
+        const retired = await project("replacement", "virtual.example.test", predecessor);
+        predecessor.commit("previous-thread");
+        const priorStream = await openStream(retired);
+        const replacement = createCodexMcpOAuthProjection({
+          signal: client.signal,
+          bindingKey: "replacement",
+          threadId: "previous-thread",
+        });
+        replacement.select({ mcp_servers: {} });
+        predecessor.threadClosed("previous-thread", "different-binding");
+        streams.at(-1)?.write("data: still-open\n\n");
+        expect((await priorStream.read()).done).toBe(false);
+        predecessor.threadClosed("previous-thread", "replacement");
+        replacement.commit("replacement-thread");
+        expect((await send(retired.endpoint, retired.authorization)).status).toBe(403);
+        await expect(priorStream.read()).rejects.toThrow();
         const readers = await Promise.all([openStream(restored), openStream(restored)]);
         const ended = readers.map(async (reader) => {
           await expect(reader.read()).rejects.toThrow();

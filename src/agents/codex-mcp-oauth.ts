@@ -65,6 +65,26 @@ function clientFor(signal: AbortSignal) {
   return client;
 }
 
+function threadCloser(client: Client) {
+  return function threadClosed(threadId: string, replacedBindingKey?: string) {
+    for (const binding of client.routes.values()) {
+      if (binding.threadId !== threadId) {
+        continue;
+      }
+      if (replacedBindingKey !== undefined) {
+        if (binding.bindingKey === replacedBindingKey) {
+          binding.dispose();
+        }
+        continue;
+      }
+      delete binding.threadId;
+      if (![...binding.preparing].some((preparing) => preparing.resuming)) {
+        binding.dispose();
+      }
+    }
+  };
+}
+
 function selectProjectionBindings(scope: Projection, config: unknown) {
   const servers = isRecord(config) && isRecord(config.mcp_servers) ? config.mcp_servers : {};
   return new Set(
@@ -243,17 +263,7 @@ export function createCodexMcpOAuthProjection(
       }
       finish();
     },
-    threadClosed(threadId: string) {
-      for (const binding of scope.client.routes.values()) {
-        if (binding.threadId !== threadId) {
-          continue;
-        }
-        delete binding.threadId;
-        if (![...binding.preparing].some((preparing) => preparing.resuming)) {
-          binding.dispose();
-        }
-      }
-    },
+    threadClosed: threadCloser(scope.client),
     dispose() {
       if (scope.closed) {
         return;

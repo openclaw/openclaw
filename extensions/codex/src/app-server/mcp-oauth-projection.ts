@@ -4,7 +4,17 @@ import type { CodexAppServerClient } from "./client.js";
 import { readCodexNotificationThreadId } from "./notification-correlation.js";
 import { isJsonObject } from "./protocol.js";
 
-const observed = new WeakSet<CodexAppServerClient>();
+const routeOwners = new Map<string, (threadId: string, replacedBindingKey?: string) => void>();
+
+export function retireReplacedCodexMcpRoutes(
+  clientId: string | undefined,
+  threadId: string,
+  bindingKey: string,
+) {
+  if (clientId) {
+    routeOwners.get(clientId)?.(threadId, bindingKey);
+  }
+}
 
 export async function prepareNativeCodexMcpOAuthProjection(
   client: CodexAppServerClient,
@@ -20,9 +30,13 @@ export async function prepareNativeCodexMcpOAuthProjection(
     bindingKey,
     threadId,
   });
-  if (!observed.has(client)) {
-    observed.add(client);
-    const close = projection.threadClosed.bind(projection);
+  const clientId = client.getInstanceId();
+  if (!routeOwners.has(clientId) && !client.disconnectSignal.aborted) {
+    const close = projection.threadClosed;
+    routeOwners.set(clientId, close);
+    client.disconnectSignal.addEventListener("abort", () => routeOwners.delete(clientId), {
+      once: true,
+    });
     client.addNotificationHandler((notification) => {
       if (notification.method === "thread/closed" && isJsonObject(notification.params)) {
         const id = readCodexNotificationThreadId(notification.params);

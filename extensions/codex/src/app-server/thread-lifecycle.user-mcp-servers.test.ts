@@ -10,6 +10,7 @@ import * as mcpProjection from "openclaw/plugin-sdk/codex-mcp-projection";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { retainCodexAppServerLiveThread } from "./client-runtime.js";
+import * as mcpRoutes from "./mcp-oauth-projection.js";
 import { isJsonObject } from "./protocol.js";
 import {
   hashCodexAppServerBindingFingerprint,
@@ -618,6 +619,7 @@ describe("startOrResumeThread — user mcp.servers projection (regression: #8081
     await fixture.run();
     const initial = await readCodexAppServerBinding(sessionFile);
     expect(initial?.threadId).toBe("thread-migration");
+    using retire = vi.spyOn(mcpRoutes, "retireReplacedCodexMcpRoutes");
     const projection = stagedOAuth();
     const next = await run(fixture.request, config, {
       client: fixture.wire.client,
@@ -630,6 +632,11 @@ describe("startOrResumeThread — user mcp.servers projection (regression: #8081
     });
     expect(next.threadId).not.toBe(initial?.threadId);
     expect(next.lifecycle.action).toBe("started");
+    expect(retire).toHaveBeenCalledExactlyOnceWith(
+      initial?.clientId,
+      "thread-migration",
+      expect.any(String),
+    );
   });
 
   it("starts a new thread when a user MCP Authorization bearer changes without storing the bearer", async () => {

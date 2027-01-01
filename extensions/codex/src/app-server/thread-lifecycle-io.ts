@@ -19,6 +19,7 @@ import {
 } from "./client-thread-owner.js";
 import { CodexAppServerRpcError, isCodexAppServerOverloadError } from "./client.js";
 import { seedCodexHistory } from "./context-engine-history.js";
+import { retireReplacedCodexMcpRoutes } from "./mcp-oauth-projection.js";
 import { buildCodexAppServerConnectionFingerprint } from "./plugin-app-cache-key.js";
 import {
   attestCodexThreadToolSurface,
@@ -39,7 +40,7 @@ import {
   isCodexThreadMissingError,
   isCodexThreadReadMissingError,
 } from "./rpc-error.js";
-import type { CodexAppServerThreadBinding } from "./session-binding.js";
+import { bindingStoreKey, type CodexAppServerThreadBinding } from "./session-binding.js";
 import { getCurrentSharedClientEntry } from "./shared-client-lifecycle.js";
 import { buildContextEngineBinding } from "./thread-context-engine.js";
 import {
@@ -723,6 +724,13 @@ export async function startFreshCodexThread(
           replacementPredecessor?.threadId ?? response.thread.id,
           "committing a fresh thread",
         ),
+      );
+    }
+    if (replacementPredecessor) {
+      retireReplacedCodexMcpRoutes(
+        replacementPredecessor.clientId,
+        replacementPredecessor.threadId,
+        bindingStoreKey(bindingIdentity),
       );
     }
   }
