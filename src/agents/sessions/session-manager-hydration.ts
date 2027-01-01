@@ -10,6 +10,7 @@ import type { SessionEntryCohortRequest } from "../../config/sessions/session-en
 import { captureSessionModelContextView } from "../../config/sessions/session-model-context-view.js";
 import { SessionTranscriptColdError } from "../../config/sessions/session-transcript-cold-error.js";
 import { sameSessionTranscriptContextVersion } from "../../config/sessions/session-transcript-context-version.js";
+import type { SessionTranscriptMaintenanceRead } from "../../config/sessions/session-transcript-hydration.types.js";
 import {
   assertTranscriptRewriteVersion,
   REWRITE_PAGE_ROWS,
@@ -93,8 +94,8 @@ export class SessionManagerHydration extends SessionManagerCore {
     let entryId: string | undefined = firstId;
     while (entryId !== undefined) {
       const retained = visible.slice(cursor, cursor + REWRITE_PAGE_ROWS);
-      const request = {
-        operation: "rewrite" as const,
+      const request: SessionTranscriptMaintenanceRead = {
+        operation: "rewrite",
         version,
         entryId,
         pendingLeafId: pendingLeaf ?? undefined,
