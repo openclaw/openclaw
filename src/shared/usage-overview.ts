@@ -4,8 +4,9 @@ import {
   createEmptyCostUsageTotals,
 } from "../infra/session-cost-usage-totals.js";
 import type { UsageDailyBucket } from "../infra/session-cost-usage.types.js";
-import { createUsageAggregateAccumulator } from "./usage-aggregates.js";
+import { createUsageAggregateAccumulator, UNKNOWN_USAGE_CREATOR_KEY } from "./usage-aggregates.js";
 import { createUsageCalendar, type UsageCalendar } from "./usage-calendar.js";
+import { hasExactCreatorModelSelection } from "./usage-creator-model.js";
 import { extractQueryTerms } from "./usage-query.js";
 import {
   sessionRowTotals,
@@ -16,6 +17,7 @@ import type {
   SessionUsageEntry,
   SessionsUsageAggregates,
   SessionsUsageOverview,
+  UsageCreatorModel,
   UsageFilterOptionCounts,
   UsageOverviewOptions,
   UsageOverviewSlice,
@@ -436,6 +438,37 @@ function selectUsageOverviewSessions(
   return { days, queried, matched, selected, scoped, roster };
 }
 
+function creatorModelUsage(
+  rows: readonly SessionUsageEntry[],
+  pair: UsageCreatorModel,
+  days: ReadonlySet<string>,
+): NonNullable<SessionsUsageOverview["creatorModelUsage"]> {
+  if (!hasExactCreatorModelSelection(pair)) {
+    return { ...pair, unavailable: true };
+  }
+  const tokensByCreator = new Map<string, number>();
+  for (const { creatorKey = UNKNOWN_USAGE_CREATOR_KEY, usage, computing } of rows) {
+    if (computing || usage?.refreshing || usage?.staleSince !== undefined) {
+      return { ...pair, unavailable: true };
+    }
+    const entries = days.size ? usage?.dailyModelUsage : usage?.modelUsage;
+    for (const entry of entries ?? []) {
+      if (
+        (pair.provider !== undefined && (entry.provider ?? null) !== pair.provider) ||
+        (pair.model !== undefined && (entry.model ?? null) !== pair.model)
+      ) {
+        continue;
+      }
+      if ("date" in entry && !days.has(entry.date)) {
+        continue;
+      }
+      const amount = "tokens" in entry ? entry.tokens : entry.totals.totalTokens;
+      tokensByCreator.set(creatorKey, (tokensByCreator.get(creatorKey) ?? 0) + amount);
+    }
+  }
+  return { ...pair, rows: Array.from(tokensByCreator, ([key, tokens]) => ({ key, tokens })) };
+}
+
 export function selectUsageOverviewPage(params: {
   rows: SessionUsageEntry[];
   options: UsageOverviewOptions;
@@ -534,6 +567,9 @@ export function buildUsageOverview(params: {
     params.compact === false ? session : compactUsageOverviewSession(session, days);
   const accumulator = createUsageAggregateAccumulator(days);
   const overview: SessionsUsageOverview = {
+    ...(options.creatorModel
+      ? { creatorModelUsage: creatorModelUsage(scoped, options.creatorModel, days) }
+      : {}),
     total: roster.length,
     unfilteredSessionCount: sessions.length,
     selectedSessionCount: 0,
@@ -669,6 +705,7 @@ function addOverviewHours(
 }
 
 export function buildSummedUsageOverview(params: {
+  creatorModelUsage?: SessionsUsageOverview["creatorModelUsage"];
   usage: ReadonlyArray<NonNullable<SessionUsageEntry["usage"]>>;
   attribution: SessionsUsageAggregates;
   population: number;
@@ -694,6 +731,7 @@ export function buildSummedUsageOverview(params: {
   const counts = params.filterOptionCounts;
   const sortedKeys = (record: Record<string, number>) => Object.keys(record).toSorted();
   const overview: SessionsUsageOverview = {
+    ...(params.creatorModelUsage ? { creatorModelUsage: params.creatorModelUsage } : {}),
     total: params.population,
     unfilteredSessionCount: params.population,
     selectedSessionCount: 0,
@@ -822,6 +860,9 @@ export function buildSummedUsageOverview(params: {
     aggregates: scoped.aggregates,
     overview: {
       ...overview,
+      ...(scoped.overview.creatorModelUsage
+        ? { creatorModelUsage: scoped.overview.creatorModelUsage }
+        : {}),
       selectedSessionCount: scoped.overview.selectedSessionCount,
       selectedRowCount: scoped.overview.selectedRowCount,
       selectedUsageComplete: scoped.overview.selectedUsageComplete,

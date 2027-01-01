@@ -8,6 +8,7 @@ import { AsyncContext } from "../shared/async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { registerListener } from "../shared/listeners.js";
 import type { TalkBrain, TalkEventType, TalkMode, TalkTransport } from "../talk/talk-events.js";
+import { isAbortError } from "./abort-signal.js";
 import type { DatabaseEngineId } from "./database-engine/types.js";
 import type { DiagnosticAuditHealthFields } from "./diagnostic-audit-types.js";
 import {
@@ -70,10 +71,16 @@ import {
   type DiagnosticToolExecutionLiveness,
 } from "./diagnostic-tool-execution-liveness.js";
 import {
+  createDiagnosticTraceContext,
+  createDiagnosticTraceContextFromActiveScope,
   getActiveDiagnosticTraceContext,
+  getDiagnosticTraceParent,
+  runWithDiagnosticTraceContext,
   type DiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
+import { isLocalDiagnosticSpan } from "./diagnostic-trace-origin.js";
 import {
+  getActivePropagatedDiagnosticTraceContext,
   hasDiagnosticTracePropagationConsumer,
   noteCronAttemptTrace,
   noteDashboardHarnessTrace,
@@ -807,8 +814,98 @@ export type DiagnosticEventPrivateData = Readonly<{
   restartTraceparent?: string;
 }>;
 
+type QueuedSpanEnd = (outcome?: "skipped" | "error") => void;
+type MessageTraceScope = {
+  trace?: DiagnosticTraceContext;
+  groupAbortSignal?: AbortSignal;
+  processingStartedAtMs?: number;
+  onDispatchEnd?: (end: QueuedSpanEnd) => void;
+  onGroupEnd?: (end: () => void) => void;
+};
+const messageTraceScope = new AsyncContext<MessageTraceScope>(
+  Symbol.for("openclaw.messageTraceScope"),
+);
+
+export function runWithMessageTraceScope<T>(
+  hooks: Omit<MessageTraceScope, "trace">,
+  run: () => T,
+): T {
+  if (!hasInternalDiagnosticEventInterest("message.queued")) {
+    return run();
+  }
+  const trace = getActiveDiagnosticTraceContext();
+  const outer = messageTraceScope.getStore();
+  return messageTraceScope.run(
+    { ...(outer?.trace === trace ? outer : undefined), trace, ...hooks },
+    run,
+  );
+}
+
+export async function runWithQueuedMessageTrace<T>(
+  run: () => Promise<T>,
+  signals?: { abortSignal?: AbortSignal; turnAdoptionLifecycle?: { abortSignal?: AbortSignal } },
+  onGroupEnd?: MessageTraceScope["onGroupEnd"],
+): Promise<T> {
+  if (!hasInternalDiagnosticEventInterest("message.queued")) {
+    return run();
+  }
+  using queued = new DisposableStack();
+  const outer = messageTraceScope.getStore();
+  let groupAbortSignal: AbortSignal | undefined;
+  if (onGroupEnd) {
+    groupAbortSignal =
+      outer?.onGroupEnd === onGroupEnd ? outer.groupAbortSignal : signals?.abortSignal;
+  } else if (outer?.trace === getActiveDiagnosticTraceContext()) {
+    groupAbortSignal = outer?.groupAbortSignal;
+  }
+  let outcome: "skipped" | "error" | undefined;
+  try {
+    return await runWithMessageTraceScope(
+      {
+        ...(onGroupEnd ? { onGroupEnd, groupAbortSignal } : {}),
+        onDispatchEnd: (end) =>
+          queued.defer(() => {
+            try {
+              end(outcome);
+            } catch {}
+          }),
+      },
+      run,
+    );
+  } catch (error) {
+    const cancelled =
+      isAbortError(error) ||
+      [signals?.abortSignal, signals?.turnAdoptionLifecycle?.abortSignal, groupAbortSignal].some(
+        (signal) => signal?.aborted && signal.reason === error,
+      );
+    outcome = cancelled ? "skipped" : "error";
+    throw error;
+  }
+}
+
+export function runWithPreparedMessageTrace<T>(
+  run: () => Promise<T>,
+  signals?: { turnAdoptionLifecycle?: { abortSignal?: AbortSignal } },
+): Promise<T> {
+  const owner = messageTraceScope.getStore();
+  const parent = getDiagnosticTraceParent();
+  const group =
+    owner?.onGroupEnd && owner.trace === getActiveDiagnosticTraceContext() ? owner : undefined;
+  const trace =
+    group && parent && group.trace === parent && !getActivePropagatedDiagnosticTraceContext()
+      ? createDiagnosticTraceContext({ ...parent, spanId: undefined })
+      : createDiagnosticTraceContextFromActiveScope();
+  return runWithDiagnosticTraceContext(trace, () =>
+    runWithQueuedMessageTrace(run, signals, group?.onGroupEnd),
+  );
+}
+
 export type DiagnosticExporterPrivateData = DiagnosticEventPrivateData &
   Readonly<{
+    onDispatchEnd?: MessageTraceScope["onDispatchEnd"];
+    onGroupEnd?: MessageTraceScope["onGroupEnd"];
+    localDeliveryScope?: boolean;
+    processingStartedAtMs?: number;
     cronJob?: DiagnosticCronJob;
     workerDatabase?: Readonly<{ engine: DatabaseEngineId; failed?: true }>;
     postgres?: PostgresStatementBatch & { traceparent: string; omitted?: true };
@@ -1015,6 +1112,31 @@ function dispatchDiagnosticEvent(
         let privateValue = EMPTY_DIAGNOSTIC_PRIVATE_DATA;
         if (interest?.includePrivateData !== false) {
           privateValue = privateValues?.() ?? EMPTY_DIAGNOSTIC_PRIVATE_DATA;
+          if (
+            otel &&
+            metadata.internal &&
+            (event.type === "message.queued" ||
+              event.type === "message.dispatch.started" ||
+              event.type === "message.processed")
+          ) {
+            const owner = messageTraceScope.getStore();
+            const scope = owner?.trace === enriched.trace ? owner : undefined;
+            privateValue = Object.freeze({
+              ...privateValue,
+              processingStartedAtMs: scope?.processingStartedAtMs,
+              onGroupEnd: scope?.onGroupEnd,
+              onDispatchEnd: scope?.onDispatchEnd,
+            });
+          }
+          if (
+            otel &&
+            (event.type === "message.delivery.completed" || event.type === "message.delivery.error")
+          ) {
+            privateValue = Object.freeze({
+              ...privateValue,
+              localDeliveryScope: isLocalDiagnosticSpan(enriched.trace),
+            });
+          }
           if (otel && options.postgresReservation && privateValue.postgres) {
             privateValue = Object.freeze({
               ...privateValue,

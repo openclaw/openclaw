@@ -6,6 +6,7 @@ import {
   generateModelProfileModules,
   type ProfileSource,
 } from "../../scripts/generate-model-profile-base.mjs";
+import { intersectProfileScopes } from "../../scripts/lib/model-profile-scope.mjs";
 
 const files = vi.hoisted(() => new Map<string, string>());
 vi.mock("node:fs", async (importOriginal) => {
@@ -681,4 +682,17 @@ export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [
 ] as const;
 `,
   );
+});
+
+it.each([
+  [[], undefined],
+  [[undefined, undefined], undefined],
+  [
+    [["realtime", "chat"], undefined, ["chat", "realtime"]],
+    ["realtime", "chat"],
+  ],
+  [[["chat"], ["realtime"]], []],
+  [[undefined, [], ["chat"]], []],
+] as const)("intersects profile scopes %j", (layers, expected) => {
+  expect(intersectProfileScopes(layers)).toEqual(expected);
 });
