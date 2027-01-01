@@ -1021,6 +1021,32 @@ describe("plugin-owned CLI execution host boundary", () => {
     },
   );
 
+  it("lets a user replace a session when required cleanup outlasts the slot limit", async () => {
+    vi.useFakeTimers();
+    const { context } = await createExecution({
+      config: { timeouts: { "agent.cli-session-slot-user": 100 } },
+    });
+    context.params.trigger = "user";
+    const owner = await registerOwnerSession(context, "old");
+    const exit = createDeferred();
+    vi.spyOn(owner.handle, "waitForExit").mockReturnValue(exit.promise);
+    context.systemPrompt = "Changed prompt";
+    context.params.onCommandStart = vi.fn(async () => {});
+    const launch = vi.fn(() => "answer");
+    const pending = runTurn(context, launch, { liveSession: true, useResume: true }).catch(
+      (error: unknown) => error,
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(200);
+      expect(owner.close).toHaveBeenCalledWith("restart");
+      expect(launch).not.toHaveBeenCalled();
+    } finally {
+      exit.resolve();
+    }
+    await expect(pending).resolves.toBe("answer");
+    expect(launch).toHaveBeenCalledOnce();
+  });
+
   it.each(["pre-handoff", "sdk-encoder", "iterator-restart"] as const)(
     "stops fallback with cleanup timeout when predecessor replacement stalls (%s)",
     async (mode) => {
