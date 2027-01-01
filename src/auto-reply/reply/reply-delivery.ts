@@ -102,7 +102,9 @@ export function createBlockReplyDeliveryHandler(params: {
   currentMessageId?: string;
   replyThreading?: ReplyThreadingPolicy;
   normalizeStreamingText: (payload: ReplyPayload) => { text?: string; skip: boolean };
-  applyReplyToMode: (payload: ReplyPayload) => ReplyPayload;
+  applyReplyToMode: ((payload: ReplyPayload) => ReplyPayload) & {
+    releaseUnsent?: (payload?: ReplyPayload) => void;
+  };
   normalizeMediaPaths?: (payload: ReplyPayload) => Promise<ReplyPayload>;
   typingSignals: TypingSignaler;
   reasoningPayloadsEnabled?: boolean;
@@ -115,6 +117,7 @@ export function createBlockReplyDeliveryHandler(params: {
   payload: ReplyPayload,
   options?: BlockReplyContext & { completed?: boolean },
 ) => Promise<void> {
+  const quotedPayloads = new Map<string, ReplyPayload>();
   const sendDirectBlockReply = async (payload: ReplyPayload, context?: BlockReplyContext) => {
     const attempt: DirectBlockDelivery = { payload, outcome: "failed-deliver", pending: true };
     params.directBlockDeliveries.push(attempt);
@@ -126,6 +129,9 @@ export function createBlockReplyDeliveryHandler(params: {
       throw error;
     });
     Object.assign(attempt, delivery, { pending: delivery.pending === true });
+    if (delivery.settled && context?.deliveryIntentId !== undefined) {
+      params.applyReplyToMode.releaseUnsent?.(quotedPayloads.get(context.deliveryIntentId));
+    }
     if (
       context?.deliveryIntentId !== undefined &&
       !delivery.pending &&
@@ -145,7 +151,6 @@ export function createBlockReplyDeliveryHandler(params: {
   };
 
   let acceptedSourceMessage: number | undefined;
-  const quotedIntentIds = new Set<string>();
   let admissionTail: Promise<void> = Promise.resolve();
   const deliver = async (
     payload: ReplyPayload,
@@ -221,12 +226,12 @@ export function createBlockReplyDeliveryHandler(params: {
     const intentId = options?.deliveryIntentId;
     const blockPayload = copyReplyPayloadMetadata(
       payload,
-      intentId !== undefined && quotedIntentIds.has(intentId)
+      intentId !== undefined && quotedPayloads.has(intentId)
         ? mediaNormalizedPayload
         : params.applyReplyToMode(mediaNormalizedPayload),
     );
-    if (intentId !== undefined && blockPayload.replyToId) {
-      quotedIntentIds.add(intentId);
+    if (intentId !== undefined && blockPayload.replyToId && !quotedPayloads.has(intentId)) {
+      quotedPayloads.set(intentId, mediaNormalizedPayload);
     }
     if (blockPayload.text?.trim() !== payload.text?.trim()) {
       setReplyPayloadMetadata(blockPayload, {

@@ -1,5 +1,5 @@
 // oxfmt-ignore
-import { ttsMocks } from "./dispatch-from-config.shared.test-harness.js";
+import { mocks, ttsMocks } from "./dispatch-from-config.shared.test-harness.js";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
@@ -12,16 +12,24 @@ import * as ttsCore from "../../tts/tts-core.js";
 import { maybeApplyTtsToPayloadCore } from "../../tts/tts-payload.js";
 import * as ttsProviderResolution from "../../tts/tts-provider-resolution.js";
 import * as ttsSynthesis from "../../tts/tts-synthesis.js";
-import { setReplyPayloadMetadata, type ReplyPayload } from "../reply-payload.js";
+import {
+  buildSavedAssistantReply,
+  setReplyPayloadMetadata,
+  type ReplyPayload,
+} from "../reply-payload.js";
 import { createBlockReplyPipeline } from "./block-reply-pipeline.js";
 import {
   describe0BeforeEach0,
   dispatchReplyFromConfig,
   globalBeforeAll0,
   installCaptionedVoiceTestPlugin,
+  requireBlockReplyHandler,
   setNoAbort,
 } from "./dispatch-from-config.test-support.js";
+import { createBlockReplyDeliveryHandler } from "./reply-delivery.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
+import { createReplyToModeFilterForChannel } from "./reply-threading.js";
+import { createQuietTypingSignaler } from "./reply.test-helpers.js";
 import { buildTestCtx } from "./test-ctx.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -222,3 +230,193 @@ it.each(spokenOnlyCases)(
     }
   },
 );
+
+type QuotedSend = (payload: ReplyPayload, deliveryIntentId?: string) => Promise<void>;
+
+async function runQuotedUpdates(params: {
+  mode: "first" | "batched" | "all" | "off";
+  tts?: Record<string, unknown>;
+  run: (send: QuotedSend) => Promise<void>;
+}) {
+  installCaptionedVoiceTestPlugin("telegram");
+  const sent: { text?: string; voice: boolean; quote?: string }[] = [];
+  const record = (payload: ReplyPayload) =>
+    sent.push({
+      text: payload.text || undefined,
+      voice: Boolean(payload.mediaUrl),
+      quote: payload.replyToId,
+    });
+  mocks.routeReply.mockReset().mockImplementation(async ({ payload }) => {
+    record(payload);
+    return { ok: true, delivered: true, messageId: "sent" };
+  });
+  await dispatchReplyFromConfig({
+    ctx: buildTestCtx({
+      Provider: "telegram",
+      Surface: "telegram",
+      OriginatingChannel: "telegram",
+      OriginatingTo: "telegram:999",
+    }),
+    cfg: {
+      messages: { visibleReplies: "automatic" },
+      tts: { auto: "tagged", mode: "all", provider: "openai", ...params.tts },
+    } as Parameters<typeof dispatchReplyFromConfig>[0]["cfg"],
+    dispatcher,
+    replyResolver: async (_ctx, opts) => {
+      const handler = createBlockReplyDeliveryHandler({
+        onBlockReply: requireBlockReplyHandler(opts?.onBlockReply),
+        currentMessageId: "current",
+        normalizeStreamingText: ({ text }) => ({ text, skip: !text?.trim() }),
+        applyReplyToMode: createReplyToModeFilterForChannel(params.mode, "telegram"),
+        typingSignals: createQuietTypingSignaler(),
+        blockStreamingEnabled: true,
+        blockReplyPipeline: null,
+        directBlockDeliveries: [],
+      });
+      await params.run((payload, deliveryIntentId) =>
+        handler(payload, deliveryIntentId ? { deliveryIntentId } : undefined),
+      );
+      return undefined;
+    },
+  });
+  dispatcher.markComplete();
+  await dispatcher.waitForIdle();
+  for (const payload of delivered.filter((reply) => !reply.isStatusNotice)) {
+    record(payload);
+  }
+  return sent;
+}
+
+const spokenUpdate = (delivery: { replyToId?: string; replyToCurrent?: true }) =>
+  buildSavedAssistantReply("", { ...delivery, tts: { tagged: true, text: speech } });
+
+it.each(
+  (["first", "batched", "all", "off"] as const).flatMap((mode) =>
+    (["explicit", "implicit"] as const).flatMap((target) =>
+      (["update", "block"] as const).map((next) => ({ mode, target, next })),
+    ),
+  ),
+)(
+  "leaves the quote for the next visible $next after a silent spoken update ($mode, $target)",
+  async ({ mode, target, next }) => {
+    const sent = await runQuotedUpdates({
+      mode,
+      tts: { auto: "off" },
+      run: async (send) => {
+        const delivery = target === "explicit" ? { replyToId: "message-7" } : {};
+        await send(spokenUpdate(delivery), "silent");
+        await send(
+          buildSavedAssistantReply(
+            "Visible.",
+            target === "explicit" ? { replyToId: "message-8" } : {},
+          ),
+          next === "update" ? "visible" : undefined,
+        );
+        await send(buildSavedAssistantReply("Later.", { replyToId: "message-9" }), "later");
+      },
+    });
+    const visible = target === "explicit" ? "message-8" : mode === "off" ? undefined : "current";
+    const later = mode === "first" || mode === "batched" ? undefined : "message-9";
+    expect(new Map(sent.map(({ text, quote }) => [text, quote]))).toEqual(
+      new Map([
+        ["Visible.", visible],
+        ["Later.", later],
+      ]),
+    );
+  },
+);
+
+it.each([
+  { name: "empty text", payload: () => buildSavedAssistantReply("", { replyToId: "message-7" }) },
+  {
+    name: "whitespace",
+    payload: () => buildSavedAssistantReply(" \n", { replyToId: "message-7" }),
+  },
+  {
+    name: "NO_REPLY",
+    payload: () =>
+      setReplyPayloadMetadata(buildSavedAssistantReply("NO_REPLY", { replyToId: "message-7" }), {
+        silentReply: true,
+      }),
+  },
+  {
+    name: "punctuation-only speech",
+    payload: () =>
+      buildSavedAssistantReply("", { replyToId: "message-7", tts: { tagged: true, text: "…" } }),
+  },
+])("leaves the first quote after an update with nothing to send ($name)", async ({ payload }) => {
+  const sent = await runQuotedUpdates({
+    mode: "first",
+    run: async (send) => {
+      await send(payload(), "nothing");
+      await send(buildSavedAssistantReply("Visible.", { replyToId: "message-8" }), "visible");
+    },
+  });
+  expect(sent).toEqual([{ text: "Visible.", voice: false, quote: "message-8" }]);
+});
+
+it.each([
+  { name: "voice", synthesized: true, first: { text: undefined, voice: true } },
+  { name: "text fallback", synthesized: false, first: { text: speech, voice: false } },
+])(
+  "uses the first quote once for a spoken update sent as $name",
+  async ({ synthesized, first }) => {
+    if (!synthesized) {
+      vi.mocked(ttsSynthesis.textToSpeechCore).mockResolvedValue({ success: false, error: "down" });
+    }
+    const sent = await runQuotedUpdates({
+      mode: "first",
+      run: async (send) => {
+        await send(spokenUpdate({ replyToId: "message-7" }), "spoken");
+        await send(buildSavedAssistantReply("Visible.", { replyToId: "message-8" }), "visible");
+      },
+    });
+    expect(sent).toEqual([
+      { ...first, quote: "message-7" },
+      { text: "Visible.", voice: false, quote: undefined },
+    ]);
+  },
+);
+
+it("does not quote twice when text arrives while speech is still being made", async () => {
+  let finish!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  vi.mocked(ttsSynthesis.textToSpeechCore).mockImplementation(async () => {
+    await ready;
+    return { success: true, audioPath, audioAsVoice: true, provider: "openai" };
+  });
+  const sent = await runQuotedUpdates({
+    mode: "first",
+    run: async (send) => {
+      const spoken = send(spokenUpdate({ replyToId: "message-7" }), "spoken");
+      await send(buildSavedAssistantReply("Visible.", { replyToId: "message-8" }), "visible");
+      finish();
+      await spoken;
+    },
+  });
+  expect(sent).toEqual([
+    { text: "Visible.", voice: false, quote: undefined },
+    { text: undefined, voice: true, quote: "message-7" },
+  ]);
+});
+
+it.each([
+  { name: "a failed send", result: { ok: false, delivered: false, error: "channel unavailable" } },
+  { name: "a hook cancellation", result: { ok: true, delivered: false, suppressed: true } },
+])("keeps the claimed quote for the retry after $name", async ({ result }) => {
+  const sent = await runQuotedUpdates({
+    mode: "first",
+    run: async (send) => {
+      mocks.routeReply.mockResolvedValueOnce(result);
+      await expect(send(spokenUpdate({ replyToId: "message-7" }), "spoken")).rejects.toThrow();
+      await send(buildSavedAssistantReply("Visible.", { replyToId: "message-8" }), "visible");
+      await send(spokenUpdate({ replyToId: "message-7" }), "spoken");
+    },
+  });
+  expect(sent).toEqual([
+    { text: "Visible.", voice: false, quote: undefined },
+    { text: undefined, voice: true, quote: "message-7" },
+  ]);
+});
