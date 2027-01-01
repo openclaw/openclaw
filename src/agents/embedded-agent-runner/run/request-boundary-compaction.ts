@@ -87,10 +87,7 @@ import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../../usage.js";
 import type { UtilityCheckpointWriter } from "../../utility-checkpoint.types.js";
 import { resolveCompactionFailoverError } from "../compact-reasons.js";
 import type { runCompactionHooks, runPostCompactionSideEffects } from "../compaction-hooks.js";
-import {
-  COMPACTION_CEILING_WINDOWS,
-  isCompactionWatchdogTimeout,
-} from "../compaction-safety-timeout.js";
+import { isCompactionWatchdogTimeout } from "../compaction-safety-timeout.js";
 import { log } from "../logger.js";
 import { takePreparedSummary } from "../prepared-summary.js";
 import type { MeasuredRequestContext } from "../prompt-cache-request-observer.js";
@@ -442,6 +439,7 @@ export function createRequestBoundaryCompaction(params: {
     };
     let startAnnounced = false;
     let optionalHistoryGuardWait = false;
+    let foregroundTimeoutMs = params.timeoutMs;
     const compactionReason = historyGuard.shouldCompact ? "history_guard" : "threshold";
     const compact = async (
       summary: WarmCheckpointSummary | undefined,
@@ -477,7 +475,7 @@ export function createRequestBoundaryCompaction(params: {
       const { replaced, ...checkpointSource } = source;
       assertActive();
       const compacted = await params.session[agentSessionRunWarmCompaction](summary, {
-        timeoutMs: params.timeoutMs,
+        timeoutMs: foregroundTimeoutMs,
         hooksHandled: Boolean(params.hookContext),
         reason: compactionReason,
         ...(historyGuard.shouldCompact && !idle
@@ -952,7 +950,10 @@ export function createRequestBoundaryCompaction(params: {
         ? (requiredReplyTokens(window, transport) ?? maxOutputTokens)
         : Math.max(maxOutputTokens, transportOutputTokens ?? 0);
     const replyCompletionTokens = requiredReplyTokens(window, transport) ?? summaryOutputTokens;
-    const replyFits = promptTokens + replyCompletionTokens <= Math.min(contextTokens, window);
+    const replyFits =
+      !mutable &&
+      !transport.replyUnverified &&
+      promptTokens + replyCompletionTokens <= Math.min(contextTokens, window);
     if (
       params.discardsHistory &&
       !historyGuard.shouldCompact &&
@@ -1057,8 +1058,25 @@ export function createRequestBoundaryCompaction(params: {
     if (!overWindow && !boundarySafe) {
       return undefined;
     }
+    const liveHistoryIncomplete =
+      params.projectedHistory ||
+      liveHistoryDropped ||
+      (historyGuard.shouldCompact && params.shortenedHistory);
+    optionalHistoryGuardWait =
+      historyGuard.shouldCompact &&
+      replyFits &&
+      !historyGuard.historyDropped &&
+      !liveHistoryIncomplete;
+    const pause = optionalHistoryGuardWait
+      ? {
+          key: historyGuardTimeoutKey(manager),
+          segment: historyGuardTimeoutSegment(manager[sessionManagerReadTranscriptBranch]()),
+        }
+      : undefined;
+    const paused = pause && defersHistoryGuardSummaryRetry(pause.key, pause.segment);
+    const started = Date.now();
     const mayUseHeldSummary = boundarySafe && !guardDroppedHistory && !heldSummaryTried;
-    using announced = mayUseHeldSummary ? await settleRunningSummary() : undefined;
+    using announced = mayUseHeldSummary && !paused ? await settleRunningSummary() : undefined;
     if (mayUseHeldSummary) {
       await applyHeldSummary(true, transportBudget, announced);
     }
@@ -1066,23 +1084,18 @@ export function createRequestBoundaryCompaction(params: {
       failed = true;
       return continueWithoutCompaction();
     }
-    const liveHistoryIncomplete =
-      params.projectedHistory ||
-      liveHistoryDropped ||
-      (historyGuard.shouldCompact && params.shortenedHistory);
-    const historyGuardTimeoutKeyForSession = historyGuardTimeoutKey(manager);
-    const historyGuardSegment = historyGuardTimeoutSegment(manager);
-    optionalHistoryGuardWait =
-      historyGuard.shouldCompact &&
-      replyFits &&
-      !historyGuard.historyDropped &&
-      !liveHistoryIncomplete;
-    if (
-      optionalHistoryGuardWait &&
-      defersHistoryGuardSummaryRetry(historyGuardTimeoutKeyForSession, historyGuardSegment)
-    ) {
-      log.warn("History-guard summary timed out earlier; continuing with the saved history");
+    if (paused) {
       return continueWithoutCompaction();
+    }
+    if (pause && announced) {
+      foregroundTimeoutMs -= Date.now() - started;
+      if (foregroundTimeoutMs <= 0) {
+        rememberHistoryGuardSummaryTimeout(pause.key, {
+          until: Date.now() + params.timeoutMs,
+          segment: pause.segment,
+        });
+        return continueWithoutCompaction();
+      }
     }
     // The warm request may differ only outside the cached prefix. Where the protocol keeps
     // `tool_choice` out of its cache key, forbid a tool call the summary would never run.
@@ -1163,14 +1176,14 @@ export function createRequestBoundaryCompaction(params: {
     const failureKind =
       failure && classifyFailoverSignal({ message: failure, provider: model.provider })?.kind;
     if (
-      optionalHistoryGuardWait &&
+      pause &&
       compactionError &&
       ((compactionError instanceof CheckpointSummaryError && compactionError.watchdogTimedOut) ||
         isCompactionWatchdogTimeout(compactionError))
     ) {
-      rememberHistoryGuardSummaryTimeout(historyGuardTimeoutKeyForSession, {
-        until: Date.now() + params.timeoutMs * COMPACTION_CEILING_WINDOWS,
-        segment: historyGuardSegment,
+      rememberHistoryGuardSummaryTimeout(pause.key, {
+        until: Date.now() + params.timeoutMs,
+        segment: pause.segment,
       });
     }
     if (

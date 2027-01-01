@@ -1981,43 +1981,54 @@ describe("history guard compaction at the request boundary", () => {
     expect((await savedHistory()).slice(0, afterTurn2.length)).toEqual(afterTurn2);
   });
 
-  it("retries history-guard compaction when the reply lacks completion room", async () => {
-    const limits = { maxBytes: 65_536, maxEvents: 60 };
-    const timeoutMs = 400;
-    const { scope, writer } = await stored();
-    for (let i = 0; i < 25; i++) {
-      await appendTurn(writer, i);
-    }
-    const first = await fixture({
-      history: await open(scope, limits),
-      initialHistoryGuard: true,
-      model: guardModel,
-      contextTokenBudget: 128_000,
-      settingsManager: settings(),
-      timeoutMs,
-    });
-    beforeSummaryReply = () => new Promise(() => {});
-    await first.submit("keep going");
-    first.session.dispose();
+  it.each(["too large", "mutable", "unverified"] as const)(
+    "retries history-guard compaction when the reply reservation is %s",
+    async (reservation) => {
+      const limits = { maxBytes: 65_536, maxEvents: 60 };
+      const timeoutMs = 400;
+      const { scope, writer } = await stored();
+      for (let i = 0; i < 25; i++) {
+        await appendTurn(writer, i);
+      }
+      const first = await fixture({
+        history: await open(scope, limits),
+        initialHistoryGuard: true,
+        model: guardModel,
+        contextTokenBudget: 128_000,
+        settingsManager: settings(),
+        timeoutMs,
+      });
+      beforeSummaryReply = () => new Promise(() => {});
+      await first.submit("keep going");
+      first.session.dispose();
 
-    const second = await fixture({
-      history: await open(scope, limits),
-      initialHistoryGuard: true,
-      model: { ...guardModel, contextWindow: 8_000, maxTokens: 1_200 },
-      contextTokenBudget: 8_000,
-      maxOutputTokens: 1_200,
-      settingsManager: settings(),
-      timeoutMs,
-    });
-    requests = [];
-    replies = ["summary"];
-    beforeSummaryReply = undefined;
-    await expect(second.prepareRequest(7_500)).rejects.toMatchObject({
-      name: "RequestBoundaryCompactedSignal",
-    });
-    expect(requests.map(isSummaryRequest)).toEqual([true]);
-    expect(completedCompactions(second.events)).toMatchObject([{ reason: "history_guard" }]);
-  });
+      const second = await fixture({
+        history: await open(scope, limits),
+        initialHistoryGuard: true,
+        model: { ...guardModel, contextWindow: 8_000, maxTokens: 1_200 },
+        contextTokenBudget: 8_000,
+        maxOutputTokens: reservation === "too large" ? 1200 : 256,
+        resolveOutputTokens: reservation === "unverified" ? () => null : undefined,
+        settingsManager: settings(),
+        timeoutMs,
+      });
+      requests = [];
+      replies = ["summary"];
+      beforeSummaryReply = undefined;
+      await expect(
+        second.prepareRequest(
+          7_500,
+          reservation === "mutable"
+            ? { maxTokens: 256, onPayload: () => ({ max_tokens: 3000 }) }
+            : undefined,
+        ),
+      ).rejects.toMatchObject({
+        name: "RequestBoundaryCompactedSignal",
+      });
+      expect(requests.map(isSummaryRequest)).toEqual([true]);
+      expect(completedCompactions(second.events)).toMatchObject([{ reason: "history_guard" }]);
+    },
+  );
 
   it("retries a required cold summary after the first required attempt times out", async () => {
     const { scope, writer } = await stored();

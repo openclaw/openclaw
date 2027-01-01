@@ -51,12 +51,11 @@ describe("history-guard timeout pause", () => {
     const session = {
       getSessionId: () => "guard",
       getSessionTarget: () => ({ storePath: "/tmp/guard.sqlite", sessionId: "guard" }),
-      getBranch: () => [{ type: "message", id: "m1" }],
     };
     const key = historyGuardTimeoutKey(session);
     rememberHistoryGuardSummaryTimeout(key, {
       until: Date.now() + 60_000,
-      segment: historyGuardTimeoutSegment(session),
+      segment: historyGuardTimeoutSegment([{ type: "message", id: "m1" }]),
     });
     expect(defersHistoryGuardSummaryRetry(key, "")).toBe(true);
     expect(defersHistoryGuardSummaryRetry(key, "compact-1")).toBe(false);

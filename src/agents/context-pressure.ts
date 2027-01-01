@@ -144,12 +144,11 @@ export function defersHistoryGuardSummaryRetry(sessionKey: string, segment: stri
   return pause !== undefined && pause.segment === segment && pause.until > now;
 }
 
-export function historyGuardTimeoutSegment(session: {
-  getBranch(): ReadonlyArray<{ type: string; id: string }>;
-}): string {
+export function historyGuardTimeoutSegment(
+  branch: ReadonlyArray<{ type: string; id: string }>,
+): string {
   return (
-    session.getBranch().findLast((entry) => entry.type === "compaction" || entry.type === "reset")
-      ?.id ?? ""
+    branch.findLast((entry) => entry.type === "compaction" || entry.type === "reset")?.id ?? ""
   );
 }
 
