@@ -90,9 +90,9 @@ export async function retireUnusedSandboxSkillGenerations(params: {
           }
           const assertExclusive = () => {
             assertUseCurrent();
-            for (const entry of entries) {
-              assertSandboxRegistryRetirementCurrent("container", entry);
-              if (hasOtherActiveContainerUsage(entry, params.setupUse)) {
+            for (const consumer of entries) {
+              assertSandboxRegistryRetirementCurrent("container", consumer);
+              if (hasOtherActiveContainerUsage(consumer, params.setupUse)) {
                 throw new Error("Sandbox generation still has an active command.");
               }
             }
