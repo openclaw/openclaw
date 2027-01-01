@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { AcpRuntimeEvent } from "acpx/runtime";
 import {
@@ -13,13 +14,13 @@ import {
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 type ToolCallEvent = Extract<AcpRuntimeEvent, { type: "tool_call" }>;
-type FinalReply = { toolName: string; args: Record<string, unknown>; text: string };
 type AgentEvent = Parameters<NonNullable<AgentHarnessAttemptParamsV2["onAgentEvent"]>>[0];
 type ToolCall = {
   id: string;
   name: string;
   transportKind: ToolCallEvent["kind"];
   args: Record<string, unknown>;
+  input?: Record<string, unknown>;
   title?: string;
   unwrapped?: boolean;
   envelope?: boolean;
@@ -28,10 +29,6 @@ type ToolCall = {
   startedAt: number;
   result?: { text: string; isError: boolean; unknown: boolean; endedAt: number };
 };
-
-function matchesFinalReply(call: ToolCall, reply: FinalReply) {
-  return call.unwrapped && call.name === reply.toolName && isDeepStrictEqual(call.args, reply.args);
-}
 
 function readOutput(event: ToolCallEvent): string | undefined {
   const text = (event.content ?? [])
@@ -51,6 +48,12 @@ function readOutput(event: ToolCallEvent): string | undefined {
 export function createAcpToolCallProjection(params: {
   label: string;
   emit: (event: AgentEvent) => Promise<void>;
+  /** Saves a finished call with its result. */
+  save: (messages: Array<AgentMessage & { idempotencyKey: string }>) => Promise<unknown>;
+  attribution: Parameters<typeof createAgentHarnessToolCallMessage>[0];
+  requestId: string;
+  /** Whether the host cancelled the prompt because the final reply was delivered. */
+  isPromptStopped?: () => boolean;
   openclawToolTitles?: ReadonlyMap<string, string>;
   /** Reports whether assistant text was published since the previous tool start. */
   takeFollowsAssistantText?: () => boolean;
@@ -79,8 +82,20 @@ export function createAcpToolCallProjection(params: {
       ? { name: eager, args: input ?? {}, complete: Object.keys(input ?? {}).length > 0 }
       : undefined;
   };
+  let reply: ToolCall | undefined;
+  let coveredByReply: ToolCall | undefined;
+  const sentAs = ({ args, input }: ToolCall, delivered: Record<string, unknown>) =>
+    [args, args.args, input, input?.args].some((sent) => isDeepStrictEqual(sent, delivered));
   const finish = async (call: ToolCall, result: NonNullable<ToolCall["result"]>) => {
     call.result = result;
+    let unsaved: ToolCall | undefined = call;
+    const mayCover = result.isError
+      ? !coveredByReply && params.isPromptStopped?.()
+      : !coveredByReply || coveredByReply.result?.isError;
+    const receiptOnly = !Object.keys(call.args).length && result.text === reply?.result?.text;
+    if (reply && mayCover && (receiptOnly || sentAs(call, reply.args))) {
+      [unsaved, coveredByReply] = [coveredByReply, call];
+    }
     const meta = call.title ? { meta: call.title } : {};
     await params.emit({
       stream: "tool",
@@ -107,6 +122,31 @@ export function createAcpToolCallProjection(params: {
         isError: result.isError,
       }),
     });
+    if (unsaved) {
+      await saveRow(unsaved);
+    }
+  };
+  const saveRow = async ({ result, ...call }: ToolCall, save = params.save) => {
+    if (result && !result.unknown) {
+      const key = `${params.requestId}:acp:tool:${call.id}`;
+      await save([
+        {
+          ...createAgentHarnessToolCallMessage(
+            params.attribution,
+            { id: call.id, name: call.name, arguments: call.args },
+            call.startedAt,
+          ),
+          idempotencyKey: `${key}:call`,
+        },
+        {
+          ...createAgentHarnessToolResultMessage(
+            { id: call.id, name: call.name, text: result.text, isError: result.isError },
+            result.endedAt,
+          ),
+          idempotencyKey: `${key}:result`,
+        },
+      ]);
+    }
   };
   const publishStart = async (call: ToolCall, followsAssistantText = false) => {
     call.started = true;
@@ -136,7 +176,8 @@ export function createAcpToolCallProjection(params: {
     });
   };
   return {
-    async observe(event: ToolCallEvent, finalReply?: FinalReply): Promise<void> {
+    isNew: (toolCallId: string | undefined) => Boolean(toolCallId && !calls.has(toolCallId)),
+    async observe(event: ToolCallEvent): Promise<void> {
       if (!event.toolCallId) {
         return;
       }
@@ -169,6 +210,7 @@ export function createAcpToolCallProjection(params: {
           call.unwrapped = true;
         }
       }
+      call.input = rawInput ?? call.input;
       const terminal = event.status === "completed" || event.status === "failed";
       const resolving = call.unwrapped ? call.awaitingArgs : call.envelope;
       if (!call.started && (terminal || !resolving)) {
@@ -178,9 +220,6 @@ export function createAcpToolCallProjection(params: {
         return;
       }
       const isError = event.status === "failed";
-      if (isError && finalReply && matchesFinalReply(call, finalReply)) {
-        return;
-      }
       const output = readOutput(event);
       await finish(call, {
         text: output
@@ -191,60 +230,32 @@ export function createAcpToolCallProjection(params: {
         endedAt: Date.now(),
       });
     },
-    async settle(finalReply?: FinalReply): Promise<void> {
-      const matches = finalReply
-        ? [...calls.values()].filter(
-            (call) => !call.result?.isError && matchesFinalReply(call, finalReply),
-          )
-        : [];
+    async saveReply(
+      { text, ...sent }: Pick<ToolCall, "name" | "args"> & { text: string },
+      save: typeof params.save,
+    ): Promise<void> {
+      const now = Date.now();
+      const output = text || `${sent.name} completed`;
+      const receipt = truncateNativeToolTranscriptText(output, params.label);
+      const result = { text: receipt, isError: false, unknown: false, endedAt: now };
+      const row = { ...sent, id: randomUUID(), transportKind: undefined, startedAt: now, result };
+      reply = row;
+      await saveRow(row, save);
+    },
+    async settle(): Promise<void> {
       for (const call of calls.values()) {
         if (!call.result) {
           if (!call.started) {
             await publishStart(call);
           }
-          const delivered = matches.length === 1 && matches[0] === call ? finalReply : undefined;
           await finish(call, {
-            text: delivered
-              ? truncateNativeToolTranscriptText(
-                  delivered.text || "message completed",
-                  params.label,
-                )
-              : `${params.label} did not report a result for this tool call.`,
-            isError: !delivered,
-            unknown: !delivered,
+            text: `${params.label} did not report a result for this tool call.`,
+            isError: true,
+            unknown: true,
             endedAt: Date.now(),
           });
         }
       }
-    },
-    transcript(
-      attribution: Parameters<typeof createAgentHarnessToolCallMessage>[0],
-      requestId: string,
-    ): Array<{ message: AgentMessage; idempotencyKey: string }> {
-      return [...calls.values()].flatMap((call) => {
-        const result = call.result;
-        if (!result || result.unknown) {
-          return [];
-        }
-        const key = `${requestId}:acp:tool:${call.id}`;
-        return [
-          {
-            message: createAgentHarnessToolCallMessage(
-              attribution,
-              { id: call.id, name: call.name, arguments: call.args },
-              call.startedAt,
-            ),
-            idempotencyKey: `${key}:call`,
-          },
-          {
-            message: createAgentHarnessToolResultMessage(
-              { id: call.id, name: call.name, text: result.text, isError: result.isError },
-              result.endedAt,
-            ),
-            idempotencyKey: `${key}:result`,
-          },
-        ];
-      });
     },
   };
 }

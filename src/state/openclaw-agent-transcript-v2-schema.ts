@@ -26,7 +26,7 @@ export type TranscriptV2Database = {
 
 export const TRANSCRIPT_V2_HEADS = "transcript_v2_heads";
 
-export const TRANSCRIPT_V2_MIN_READER = 50;
+const TRANSCRIPT_V2_MIN_READER = 50;
 
 const TRANSCRIPT_V2_TABLES = [
   TRANSCRIPT_V2_HEADS,

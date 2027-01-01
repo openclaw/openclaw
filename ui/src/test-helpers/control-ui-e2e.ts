@@ -211,7 +211,6 @@ export async function reconnectMockGateway(
   if (bootId) {
     await gateway.setGatewayBootId(bootId);
   }
-  await gateway.closeLatest(1001, "mock Gateway restart");
   await gateway.setOnline(false);
   await page.waitForFunction(
     () => {
@@ -1341,6 +1340,27 @@ function installControlUiMockGateway(
       }
     }
     const configured = responseFixtures.select(method, params);
+    if (!configured.found && method === "approval.resolve" && isRecord(params)) {
+      const denied = params.decision === "deny";
+      return {
+        applied: true,
+        approval: {
+          id: params.id,
+          urlPath: `/approve/${String(params.id)}`,
+          createdAtMs: Date.now(),
+          expiresAtMs: Date.now() + 60_000,
+          resolvedAtMs: Date.now(),
+          presentation: {
+            kind: "exec",
+            commandText: "mock command",
+            allowedDecisions: ["allow-once", "allow-always", "deny"],
+          },
+          status: denied ? "denied" : "allowed",
+          decision: params.decision,
+          reason: "user",
+        },
+      };
+    }
     if (configured.found) {
       const configuredValue = responseFixtures.applyAgentModel(method, configured.value);
       return method === "sessions.list"

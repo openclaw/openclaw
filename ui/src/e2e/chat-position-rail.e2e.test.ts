@@ -265,35 +265,38 @@ async function trackReader(page: Page) {
   await expect.poll(currentIsVisible).toBe(true);
 
   await waitForChatScrollIdle(page);
-  const crossingOffset = await transcript.evaluate((element) => {
-    const row = element
-      .querySelector('[data-entry-id="position-rail-121"]')!
-      .closest(".chat-virtual-row")!;
-    return (
-      element.scrollTop +
-      row.getBoundingClientRect().top -
-      element.getBoundingClientRect().top -
-      element.clientHeight / 2
-    );
-  });
+  const messageFromCenter = (moveTo?: number) =>
+    transcript.evaluate((element, target) => {
+      const row = element
+        .querySelector('[data-entry-id="position-rail-121"]')!
+        .closest(".chat-virtual-row")!;
+      const fromCenter = () =>
+        row.getBoundingClientRect().top -
+        element.getBoundingClientRect().top -
+        element.clientHeight / 2;
+      if (target !== undefined) {
+        element.scrollTop += fromCenter() - target;
+      }
+      return fromCenter();
+    }, moveTo);
   const visibleMarkerIds = () =>
     markers.evaluateAll((items) =>
       items
         .filter((item) => item.hasAttribute("data-visible"))
         .map((item) => item.getAttribute("data-position-marker-id")),
     );
-  await setScrollTop(transcript, crossingOffset - 2);
+  await messageFromCenter(2);
   await expect.poll(currentMarkerIndex).toBe(120);
   await expect.poll(visibilityMatchesViewport).toBe(true);
   const cohort = await visibleMarkerIds();
-  await setScrollTop(transcript, crossingOffset + 2);
+  await messageFromCenter(-2);
   await expect.poll(currentMarkerIndex).toBe(121);
   expect(await visibleMarkerIds()).toEqual(cohort);
-  await setScrollTop(transcript, crossingOffset - 2);
+  await messageFromCenter(2);
   await expect.poll(currentMarkerIndex).toBe(120);
   expect(await visibleMarkerIds()).toEqual(cohort);
 
-  const readerOffset = await scrollTop(transcript);
+  const readingPosition = await messageFromCenter();
   await scroller.hover();
   await page.mouse.wheel(0, -6000);
   await expect.poll(() => scrollTop(scroller)).toBe(0);
@@ -321,7 +324,7 @@ async function trackReader(page: Page) {
     "code",
     "emphasis",
   ]);
-  expect(await scrollTop(transcript)).toBe(readerOffset);
+  expect(await messageFromCenter()).toBe(readingPosition);
   expect(await scrollTop(scroller)).toBe(0);
   await showMarker(60);
   const edgeBounds = (await markerForIndex(60).boundingBox())!;
@@ -577,5 +580,38 @@ suite.define(() => {
       },
       ({ page }) => trackReader(page),
     );
+  });
+
+  it("jumps to a message that is still waiting to be sent", async () => {
+    await suite.withPage({ viewport: { height: 900, width: 1440 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        historyMessages: Array.from({ length: 24 }, (_, index) => ({
+          __openclaw: { id: `sent-${index}`, seq: index + 1 },
+          role: index % 2 ? "assistant" : "user",
+          content: `Sent checkpoint ${index}${"\n\nA line of this message.".repeat(6)}`,
+          timestamp: 1000 + index,
+        })),
+      });
+      await page.goto(`${suite.server.baseUrl}chat`);
+      const transcript = page.locator(".chat-thread");
+      await transcript.getByText("Sent checkpoint 23", { exact: true }).waitFor();
+      const composer = page.locator(".agent-chat__composer-combobox textarea");
+      await gateway.deferNext("chat.send");
+      await composer.fill("Still on its way");
+      await composer.press("Enter");
+      await gateway.waitForRequest("chat.send");
+      await gateway.setOnline(false);
+      await page.locator('.chat-send-status[data-send-state="waiting-reconnect"]').waitFor();
+      const pending = transcript.locator(".chat-group.user", { hasText: "Still on its way" });
+      await browserExpect(pending).toBeInViewport();
+
+      await transcript.hover();
+      await page.mouse.wheel(0, -100_000);
+      await transcript.getByText("Sent checkpoint 0", { exact: true }).waitFor();
+      await browserExpect(pending).not.toBeInViewport();
+      await waitForChatScrollIdle(page);
+      await page.locator('.chat-position-rail__marker[aria-label*="25 of 25"]').click();
+      await browserExpect(pending).toBeInViewport();
+    });
   });
 });

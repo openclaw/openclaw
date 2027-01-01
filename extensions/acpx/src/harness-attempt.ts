@@ -20,6 +20,10 @@ import {
 import {
   buildCurrentInboundPrompt,
   createAgentHarnessAttemptLifecycle,
+  isAgentHarnessThinkLevelClampAllowed,
+  makeZeroUsageSnapshot,
+  normalizeThinkLevel,
+  selectSupportedThinkingLevel,
 } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   AgentHarnessPreflightError,
@@ -63,7 +67,7 @@ import { DEFAULT_CONTEXT_TOKENS } from "openclaw/plugin-sdk/provider-model-metad
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "openclaw/plugin-sdk/reply-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
-import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
+import { createSessionTurnHistory } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { findCodeRegions, isInsideCode } from "openclaw/plugin-sdk/text-chunking";
 import { truncateUtf8Prefix, truncateUtf8Suffix } from "openclaw/plugin-sdk/text-utility-runtime";
@@ -84,6 +88,7 @@ import {
 import { readAcpSelectOption } from "./harness-config-option.js";
 import { harnessSessionKey } from "./harness-session-key.js";
 import { createAcpToolCallProjection } from "./harness-tool-calls.js";
+import { nativeBindingResource, type NativeSessionBindings } from "./native-session-binding.js";
 import {
   denyPermissionOnce,
   hostCapabilityApprovals,
@@ -140,6 +145,8 @@ const AGY_NOTICE = /(?:^|\n)⚠ ?([^\n]*?)\s*$/;
 const AGY_GENERATION_FAILURE_PREFIX =
   "⚠ agent executor error: generating and executing: A response attempt was discarded due to a generation error\nOutput retries exhausted after ";
 const AGY_GENERATION_FAILURE_SUFFIX = " attempts";
+const AGY_UNRESOLVED_MODEL =
+  /^⚠ agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M\d+: model not found$/u;
 const AGY_COMPLETION_MARKER = "<!-- GOAL_COMPLETE -->";
 
 function findAgyGenerationFailure(text: string, streaming = false) {
@@ -148,6 +155,7 @@ function findAgyGenerationFailure(text: string, streaming = false) {
     return undefined;
   }
   const notice = text.slice(start).replaceAll("\r\n", "\n").trimEnd();
+  const modelUnavailable = AGY_UNRESOLVED_MODEL.test(notice);
   const [, attempts, suffix] =
     (notice.startsWith(AGY_GENERATION_FAILURE_PREFIX)
       ? /^(\d+)(.*)$/.exec(notice.slice(AGY_GENERATION_FAILURE_PREFIX.length))
@@ -157,10 +165,10 @@ function findAgyGenerationFailure(text: string, streaming = false) {
     streaming &&
     (AGY_GENERATION_FAILURE_PREFIX.startsWith(notice) ||
       (suffix !== undefined && AGY_GENERATION_FAILURE_SUFFIX.startsWith(suffix)));
-  if ((!complete && !partial) || isInsideCode(start, findCodeRegions(text))) {
+  if ((!complete && !partial && !modelUnavailable) || isInsideCode(start, findCodeRegions(text))) {
     return undefined;
   }
-  return { start, attempts: complete ? attempts : undefined };
+  return { start, modelUnavailable, attempts: complete ? attempts : undefined };
 }
 
 function stripAgyCompletionMarker(text: string, streaming = false): string {
@@ -508,27 +516,39 @@ function isSteeredInput(entry: SessionEntry) {
   );
 }
 
-function collectSteersReceivedByRequest(
+function isSavedByRequest(entry: SessionEntry, requestId: string) {
+  const key: unknown =
+    entry.type === "message" ? Reflect.get(entry.message, "idempotencyKey") : undefined;
+  return typeof key === "string" && key.startsWith(`${requestId}:acp:`);
+}
+
+function collectEntriesReceivedByRequest(
   entries: SessionEntry[],
   requestIndex: number,
   requestId: string,
 ) {
   const received = new Set<string>();
+  const steers: string[] = [];
   for (const entry of entries.slice(requestIndex + 1)) {
     if (entry.type !== "message") {
       continue;
     }
     if (isSteeredInput(entry)) {
-      received.add(entry.id);
+      steers.push(entry.id);
       continue;
     }
     if (entry.message.role === "user") {
       break;
     }
-    const key: unknown = Reflect.get(entry.message, "idempotencyKey");
-    if (typeof key !== "string" || !key.startsWith(`${requestId}:acp:`)) {
-      return new Set<string>();
+    if (!isSavedByRequest(entry, requestId)) {
+      return received;
     }
+    for (const id of [...steers.splice(0), entry.id]) {
+      received.add(id);
+    }
+  }
+  for (const id of steers) {
+    received.add(id);
   }
   return received;
 }
@@ -572,6 +592,9 @@ export async function runAcpHarnessAttempt(params: {
   runtime: CompleteAcpRuntime;
   agent: string;
   harnessId: string;
+  bindings?: NativeSessionBindings;
+  passRefreshLaunchId?: boolean;
+  assertRefreshLaunchCurrent?: () => void;
   label: string;
   command: string[];
   generationSignal: AbortSignal;
@@ -582,6 +605,7 @@ export async function runAcpHarnessAttempt(params: {
   };
   logger?: { warn: (message: string) => void };
   promptTextLimitBytes?: number;
+  allowThinkLevelClamp?: boolean;
 }): Promise<EmbeddedRunAttemptResult> {
   const { input, runtime } = params;
   const { agentId, sessionKey } = input;
@@ -589,6 +613,12 @@ export async function runAcpHarnessAttempt(params: {
     throw new Error("ACP chat requires an owned OpenClaw session");
   }
   const ownerAgentId: string = agentId;
+  const bindingKey = harnessSessionKey(ownerAgentId, params.harnessId, input.sessionId);
+  let bindingResource = bindingKey;
+  let refresh: Awaited<ReturnType<NativeSessionBindings["read"]>>["pending"];
+  let refreshHandle: AcpRuntimeTurnInput["handle"] | undefined;
+  let publicationStarted = false;
+  let publicationCommitted = false;
   const startedAtMs = Date.now();
   const exec = input.execOverrides;
   const fullAccess =
@@ -670,6 +700,14 @@ export async function runAcpHarnessAttempt(params: {
     sessionId: input.sessionId,
     storePath: resolveStorePath(input.config?.session?.store, { agentId }),
   };
+  const history = createSessionTurnHistory({
+    ...transcript,
+    config: input.config,
+    runId: input.runId,
+    signal,
+    source: createNativeSessionBindingScope(input.hostCapabilities.assertActive)
+      .assertLegacyCurrent,
+  });
   const recorder = input.userTurnTranscriptRecorder;
   if (!recorder && !input.suppressNextUserMessagePersistence) {
     throw new Error("ACP chat requires its admitted transcript recorder");
@@ -678,6 +716,12 @@ export async function runAcpHarnessAttempt(params: {
   let staleRetried = false;
   let text = "";
   let preToolFallbackText = "";
+  let savedText = "";
+  let savedFallbackText = "";
+  let textIndex = 1;
+  let savedPiece: { itemId: string; commentaryId: string; text: string } | undefined;
+  let saveText = async () => {};
+  let replySaved: Promise<void> | undefined;
   let publishedLength = 0;
   let segmentText = "";
   let segmentMessageId: string | undefined;
@@ -696,7 +740,6 @@ export async function runAcpHarnessAttempt(params: {
   let hasPublishedAssistantText = false;
   let assistantMessageIndex = 0;
   let commentaryIndex = 0;
-  let lastCommentaryItemId: string | undefined;
   let requestTextStart = 0;
   let antigravity = false;
   const joinedText = () => {
@@ -727,6 +770,16 @@ export async function runAcpHarnessAttempt(params: {
     }
     const visible = joined.slice(0, noticeStart).trimEnd();
     return isSilentReplyText(visible) ? "" : visible;
+  };
+  const unsavedText = (reply: string) => {
+    if (!savedText) {
+      return reply;
+    }
+    return reply.startsWith(savedText)
+      ? reply.slice(savedText.length).trimStart()
+      : savedText.startsWith(reply)
+        ? ""
+        : reply;
   };
   const finishSegment = () => {
     if (isSilentReplyText(plainSilentLine(segmentText))) {
@@ -798,14 +851,15 @@ export async function runAcpHarnessAttempt(params: {
   const steerGateDecided = new Promise<void>((resolve) => {
     resolveSteerGate = resolve;
   });
+  const closeSteerGate = () => decideSteerGate("closed");
   const decideSteerGate = (next: "ready" | "closed") => {
     if (steerGate === "closed" || steerGate === next) {
       return;
     }
     steerGate = next;
+    signal.removeEventListener("abort", closeSteerGate);
     resolveSteerGate();
   };
-  signal.addEventListener("abort", () => decideSteerGate("closed"), { once: true });
   const waitForSteerGate = async (
     options: Parameters<ActiveRunInjection["queueMessage"]>[1],
     deadline: AbortSignal | undefined,
@@ -898,7 +952,8 @@ export async function runAcpHarnessAttempt(params: {
       if (steered) {
         steered.markSentToProvider?.();
         try {
-          await steered.persistApproved();
+          void saveText().catch(() => {});
+          await history.user(() => steered.persistApproved());
           if (!steered.hasPersisted()) {
             throw new Error("ACP steered input was not committed to its transcript");
           }
@@ -951,7 +1006,7 @@ export async function runAcpHarnessAttempt(params: {
   async function retryStaleHandle<A, T>(
     operation: (arg: A) => Promise<T>,
     arg: A,
-    refresh: () => Promise<unknown> | undefined,
+    refreshStaleHandle: () => Promise<unknown> | undefined,
   ): Promise<T> {
     try {
       return await operation(arg);
@@ -967,7 +1022,7 @@ export async function runAcpHarnessAttempt(params: {
       assertActive();
       staleRetried = true;
       await abandonPreflight();
-      await refresh();
+      await refreshStaleHandle();
       assertActive();
       return await operation(arg);
     }
@@ -989,6 +1044,7 @@ export async function runAcpHarnessAttempt(params: {
       loopback = await input.hostCapabilities.openToolLoopback?.({
         ...(contained ? { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS } : {}),
         excludedTools: ["sessions_yield"],
+        ...(refresh && { toolCallsAllowed: () => publicationCommitted }),
       });
       assertActive();
       mcpServers = loopback
@@ -1006,15 +1062,20 @@ export async function runAcpHarnessAttempt(params: {
     if (toolsAtCreation) {
       await attachTools();
     }
-    const harnessKey = harnessSessionKey(ownerAgentId, params.harnessId, input.sessionId);
+    const refreshLaunchId =
+      params.passRefreshLaunchId && !publicationStarted ? refresh?.candidateRevision : undefined;
+    if (refreshLaunchId) {
+      params.assertRefreshLaunchCurrent?.();
+    }
     const target = () => ({
       onPreflightRelease(release: () => Promise<void>) {
         releasePreflight = release;
       },
       agentId,
-      sessionKey: contained ? `${harnessKey}:contained` : harnessKey,
+      sessionKey: contained ? `${bindingResource}:contained` : bindingResource,
       agent: params.agent,
       agentCommand: contained?.command ?? params.command,
+      ...(refreshLaunchId ? { refreshLaunchId } : {}),
       mode: "persistent" as const,
       bridgeSession: {
         agentId,
@@ -1029,6 +1090,9 @@ export async function runAcpHarnessAttempt(params: {
       }),
     });
     let handle = await runtime.ensureSession(target());
+    if (refresh && !publicationStarted) {
+      refreshHandle = handle;
+    }
     assertActive();
     const supportsToolAttachment =
       (params.agent === "antigravity" && isNativeAgyLaunch(params.command)) ||
@@ -1075,21 +1139,33 @@ export async function runAcpHarnessAttempt(params: {
       compat.thinkingLevels.includes(catalogDefault)
         ? catalogDefault
         : undefined;
-    const effort = input.requestedThinkLevel ?? inheritedEffort;
-    if (effort !== undefined) {
+    const requestedEffort = input.requestedThinkLevel ?? inheritedEffort;
+    if (requestedEffort !== undefined) {
       const selected = modelChanged ? await runtime.getStatus({ handle, signal }) : status;
       assertActive();
       const option = readAcpSelectOption(selected.details?.configOptions, "thought_level");
       const levels = selected.models?.currentModelId === nativeModelId ? option?.values : undefined;
-      if ((option || inheritedEffort !== undefined) && !levels?.includes(effort)) {
-        const hint = levels?.length
-          ? `Choose one of: ${levels.join(", ")}.`
-          : "Choose a supported effort.";
-        throw new Error(
-          `${params.label} does not offer thinking level ${effort} for this model. ${hint} Then retry your message.`,
-        );
+      const canClamp =
+        (params.allowThinkLevelClamp ?? isAgentHarnessThinkLevelClampAllowed()) ||
+        input.requestedThinkLevel === undefined;
+      let effort: string | undefined = requestedEffort;
+      if ((option || inheritedEffort !== undefined) && !levels?.includes(requestedEffort)) {
+        if (canClamp) {
+          effort = resolveAcpSupportedThinkingLevel({
+            requested: requestedEffort,
+            offeredLevels: levels,
+            currentValue: option?.currentValue,
+          });
+        } else {
+          const hint = levels?.length
+            ? `Choose one of: ${levels.join(", ")}.`
+            : "Choose a supported effort.";
+          throw new Error(
+            `${params.label} does not offer thinking level ${requestedEffort} for this model. ${hint} Then retry your message.`,
+          );
+        }
       }
-      if (option && option.currentValue !== effort) {
+      if (effort !== undefined && option && option.currentValue !== effort) {
         const accepted = await runtime.setConfigOption({
           handle,
           key: option.id,
@@ -1118,14 +1194,57 @@ export async function runAcpHarnessAttempt(params: {
       await abandonPreflight();
       assertActive();
       handle = await runtime.ensureSession(target());
+      if (refresh && !publicationStarted) {
+        refreshHandle = handle;
+      }
       assertActive();
     }
     const advertisesAntigravity = await runtime.advertisesAntigravity({ handle });
     assertActive();
     return { handle, status, lastRequestId, mcpServers, advertisesAntigravity };
   }
+  async function retirePreviousBinding(revision: string) {
+    const resource = nativeBindingResource(bindingKey, revision);
+    for (const variant of params.containment ? ["", ":contained"] : [""]) {
+      try {
+        const handle = await runtime.findSession({
+          sessionKey: `${resource}${variant}`,
+          agentId: ownerAgentId,
+          agent: params.agent,
+        });
+        if (handle) {
+          const predecessor = {
+            ...handle,
+            bridgeSession: {
+              agentId: ownerAgentId,
+              sessionKey,
+              native: true,
+              ...(variant ? { contained: true } : {}),
+            },
+          };
+          await runtime.close({
+            handle: predecessor,
+            reason: "native-session-refreshed",
+            discardPersistentState: false,
+          });
+        }
+      } catch {
+        log.warn("Could not release the previous ACP session", { runId: input.runId });
+      }
+    }
+  }
   try {
     assertActive();
+    signal.addEventListener("abort", closeSteerGate, { once: true });
+    const binding = await params.bindings?.read(bindingKey);
+    assertActive();
+    refresh = binding?.pending;
+    if (binding) {
+      bindingResource = nativeBindingResource(
+        bindingKey,
+        refresh?.candidateRevision ?? binding.revision,
+      );
+    }
     activeAttachment = setActiveEmbeddedRun(
       input.sessionId,
       activeRun,
@@ -1215,8 +1334,12 @@ export async function runAcpHarnessAttempt(params: {
       );
     }
     const interrupted = previousEntry?.type === "message" && previousEntry.message.role === "user";
-    if (interrupted && !entries.includes(previousEntry) && entries.some(isSteeredInput)) {
-      // Whether that request received these steers depends on the entries between them.
+    if (
+      lastRequestId &&
+      interrupted &&
+      !entries.includes(previousEntry) &&
+      entries.some((entry) => isSteeredInput(entry) || isSavedByRequest(entry, lastRequestId))
+    ) {
       entries = (await readHistory()).getBranch();
     }
     await recorder?.persistApproved({ expectedSessionId: input.sessionId });
@@ -1393,7 +1516,7 @@ export async function runAcpHarnessAttempt(params: {
               previousIndex,
               admission?.entryId,
               lastRequestId && interrupted
-                ? collectSteersReceivedByRequest(entries, previousIndex, lastRequestId)
+                ? collectEntriesReceivedByRequest(entries, previousIndex, lastRequestId)
                 : undefined,
             )
       ).filter(excludeCurrent);
@@ -1747,10 +1870,46 @@ export async function runAcpHarnessAttempt(params: {
       delivery: input,
       isActive: () => !signal.aborted,
     });
+    const liveItemId = () => `${requestId}:acp:text:${textIndex}`;
+    const settledText = () =>
+      (!segmentText || !segmentMayBeSilent || segmentText.trim() === "No"
+        ? visibleText()
+        : text
+      ).trimEnd();
+    saveText = async () => {
+      const finished = settledText();
+      const unsaved = unsavedText(finished).trim();
+      if (!unsaved || input.silentExpected) {
+        return;
+      }
+      const itemId = liveItemId();
+      const commentaryId = `${requestId}:acp:commentary:${++commentaryIndex}`;
+      savedPiece = { itemId, commentaryId, text: unsaved };
+      savedText = finished;
+      textIndex += 1;
+      publishedLength = 0;
+      const message = {
+        role: "assistant" as const,
+        provider: input.provider,
+        model: input.modelId,
+        api: input.model.api,
+        content: [{ type: "text" as const, text: unsaved }],
+        stopReason: "toolUse" as const,
+        timestamp: Date.now(),
+        usage: makeZeroUsageSnapshot(),
+        idempotencyKey: itemId,
+        openclawStreamFallback: {
+          source: "segment",
+          itemId: commentaryId,
+          replacementText: unsaved,
+        },
+      };
+      await history.append([message], { itemIds: [itemId] });
+      assertActive();
+    };
     let textBeforeTool = false;
     let anonymousToolIndex = 0;
     const publishText = async (next: string) => {
-      let replace = false;
       if (pendingNewAssistantStream) {
         if (!next) {
           return;
@@ -1759,46 +1918,44 @@ export async function runAcpHarnessAttempt(params: {
         pendingNewAssistantStream = false;
         assistantMessageIndex += 1;
         publishedLength = 0;
-        replace = hasPublishedAssistantText;
-        const supersededText = preToolFallbackText.trimEnd();
-        const handoffItemId = lastCommentaryItemId;
-        lastCommentaryItemId = undefined;
-        if (replace && supersededText.trim()) {
-          const preambleItemId =
-            handoffItemId ?? `${requestId}:acp:commentary:${++commentaryIndex}`;
+        const superseded = savedPiece;
+        savedPiece = undefined;
+        if (hasPublishedAssistantText && superseded) {
           await emit(
             {
               stream: "item",
               data: {
                 kind: "preamble",
-                itemId: preambleItemId,
+                itemId: superseded.commentaryId,
                 phase: "end",
-                progressText: supersededText,
+                progressText: superseded.text,
               },
             },
-            { itemId: assistantItemId, text: "", replace: true },
+            { itemId: superseded.itemId, text: "", replace: true },
           );
           assertActive();
         }
         await input.onAssistantMessageStart?.();
         assertActive();
       }
-      if (!replace && next.length === publishedLength) {
+      const live = unsavedText(next);
+      if (live.length === publishedLength) {
         return;
       }
-      const delta = replace ? "" : next.slice(publishedLength);
-      publishedLength = next.length;
+      const replace = hasPublishedAssistantText && publishedLength === 0;
+      const delta = replace ? "" : live.slice(publishedLength);
+      publishedLength = live.length;
       hasPublishedAssistantText = true;
-      textBeforeTool ||= Boolean((replace ? next : delta).trim());
-      if (next.trim()) {
+      textBeforeTool ||= Boolean((replace ? live : delta).trim());
+      if (live.trim()) {
         emitExecutionPhaseOnce("assistant_output_started", { phase: "assistant_output_started" });
       }
       await emit({
         stream: "assistant",
         data: {
-          text: next,
+          text: live,
           delta,
-          itemId: assistantItemId,
+          itemId: liveItemId(),
           replaceable: true,
           ...(replace ? { replace: true } : {}),
         },
@@ -1808,6 +1965,13 @@ export async function runAcpHarnessAttempt(params: {
     };
     const toolCalls = createAcpToolCallProjection({
       label: params.label,
+      requestId,
+      attribution: { api: input.model.api, provider: input.provider, modelId: input.modelId },
+      save: async (group) => {
+        await history.append(group);
+        assertActive();
+      },
+      isPromptStopped: () => promptStop.signal.aborted,
       openclawToolTitles,
       takeFollowsAssistantText: () => {
         const follows = textBeforeTool;
@@ -1831,13 +1995,19 @@ export async function runAcpHarnessAttempt(params: {
         assertActive();
       },
     });
-    const promptLoopback = loopback;
-    const delivered = promptLoopback?.finalSourceReplySignal;
+    const delivered = loopback?.finalSourceReplySignal;
+    const readReply = loopback?.readFinalSourceReply;
     const stopPrompt = () => promptStop.abort();
     const finishDeliveredPrompt = () => {
       decideSteerGate("closed");
       clearTimeout(timer);
-      void promptLoopback?.close().then(stopPrompt, stopPrompt);
+      const reply = input.abortSignal?.aborted ? undefined : readReply?.();
+      replySaved =
+        reply &&
+        toolCalls.saveReply(reply, history.append).catch((error: unknown) => {
+          log.warn(`Could not save the delivered reply: ${formatErrorMessage(error)}`);
+        });
+      void loopback?.close().then(stopPrompt, stopPrompt);
     };
     if (delivered?.aborted) {
       finishDeliveredPrompt();
@@ -1959,7 +2129,10 @@ export async function runAcpHarnessAttempt(params: {
               if (!sameIdentifiedSegment) {
                 preToolEmitted = false;
                 if (text.trim()) {
+                  await saveText();
                   preToolFallbackText = text;
+                  savedFallbackText = savedText;
+                  savedText = "";
                   text = "";
                   requestTextStart = 0;
                   pendingNewAssistantStream = true;
@@ -1981,7 +2154,6 @@ export async function runAcpHarnessAttempt(params: {
             }
           }
         } else {
-          const finalReply = promptLoopback?.finalSourceReplyCall;
           await drainPartialReply();
           fallbackBoundary = true;
           if (event.tag !== "tool_call_update") {
@@ -1990,14 +2162,16 @@ export async function runAcpHarnessAttempt(params: {
           if (text.trim() || segmentText.trim()) {
             toolBoundaryPending = true;
           }
-          const commentary = (!segmentText || !segmentMayBeSilent ? visibleText() : text).trim();
+          if (event.tag !== "tool_call_update" || toolCalls.isNew(event.toolCallId)) {
+            await saveText();
+          }
+          const commentary = settledText().trim();
           if (commentary && !preToolEmitted && !delivered?.aborted && !input.silentExpected) {
             preToolEmitted = true;
             if (input.onCommentaryText) {
-              commentaryIndex += 1;
-              lastCommentaryItemId = `${requestId}:acp:commentary:${commentaryIndex}`;
               await input.onCommentaryText({
-                itemId: lastCommentaryItemId,
+                itemId:
+                  savedPiece?.commentaryId ?? `${requestId}:acp:commentary:${++commentaryIndex}`,
                 text: commentary,
               });
               assertActive();
@@ -2025,7 +2199,7 @@ export async function runAcpHarnessAttempt(params: {
               tool: event.title ?? event.kind ?? "tool",
             });
           }
-          await toolCalls.observe(event, finalReply);
+          await toolCalls.observe(event);
           await input.onToolResult?.({ text: event.text });
         }
       },
@@ -2040,12 +2214,12 @@ export async function runAcpHarnessAttempt(params: {
       const body = notice?.[1] ?? "";
       const backend = AGY_BACKEND_ERROR.exec(body);
       const quota = AGY_INDIVIDUAL_QUOTA.exec(body);
+      const verification =
+        body === AGY_VERIFICATION_REQUIRED && toolUpdates.size === requestToolStart;
       if (
         !notice ||
         (!backend &&
-          ((!quota && body !== AGY_VERIFICATION_REQUIRED) ||
-            text.slice(requestTextStart, notice.index).trim() ||
-            toolUpdates.size > requestToolStart))
+          ((!quota && !verification) || text.slice(requestTextStart, notice.index).trim()))
       ) {
         return undefined;
       }
@@ -2063,9 +2237,11 @@ export async function runAcpHarnessAttempt(params: {
           Number(seconds ?? 0);
         return {
           retry: false,
+          recordFailure: toolUpdates.size > 0,
+          retryAfterMs: retryAfterSeconds * 1000,
           error: Object.assign(
             new Error(
-              `429 Antigravity individual quota reached.${countdown ? ` Resets in ${countdown}.` : ""}`,
+              `429 Antigravity individual subscription quota reached.${countdown ? ` Resets in ${countdown}.` : ""}`,
             ),
             {
               status: 429,
@@ -2108,6 +2284,21 @@ export async function runAcpHarnessAttempt(params: {
         ),
       };
     };
+    if (refresh) {
+      if (prepared.lastRequestId || prepared.status.sessionOrigin === "resume") {
+        throw new Error("Native session refresh candidate already has conversation state.");
+      }
+      const assertRefreshCurrent = () => {
+        assertActive();
+        params.assertRefreshLaunchCurrent?.();
+      };
+      assertRefreshCurrent();
+      publicationStarted = true;
+      await params.bindings?.publish(bindingKey, refresh, assertRefreshCurrent);
+      publicationCommitted = true;
+      void retirePreviousBinding(refresh.expectedRevision);
+      assertRefreshCurrent();
+    }
     let outcome = await retryStaleHandle(consumeAcpTurnStream, stream, async () => {
       const refreshed = await prepareSession(contained, systemPromptAppend, prepared);
       turn.handle = refreshed.handle;
@@ -2117,11 +2308,24 @@ export async function runAcpHarnessAttempt(params: {
     if (partialDeliveryFailure) {
       throw partialDeliveryFailure.error;
     }
-    const readGenerationAttempts = () =>
-      antigravity && outcome.stopReason === "end_turn"
-        ? readGenerationFailure(stripAgyCompletionMarker(joinedText()))?.attempts
-        : undefined;
-    let generationAttempts = readGenerationAttempts();
+    const readGenerationError = () => {
+      if (!antigravity || outcome.stopReason !== "end_turn") {
+        return undefined;
+      }
+      const notice = readGenerationFailure(stripAgyCompletionMarker(joinedText()));
+      if (notice?.modelUnavailable) {
+        return new Error(
+          `${params.label} could not resolve the selected model. Check the model selection before continuing.`,
+        );
+      }
+      if (notice?.attempts) {
+        return new Error(
+          `${params.label} could not finish generating a response after ${notice.attempts} attempts.`,
+        );
+      }
+      return undefined;
+    };
+    let generationError = readGenerationError();
     finishSegment();
     let backendError = takeBackendError(true);
     let retried = false;
@@ -2143,23 +2347,17 @@ export async function runAcpHarnessAttempt(params: {
       delete turn.attachments;
       outcome = await consumeAcpTurnStream(stream);
       assertActive();
-      generationAttempts = readGenerationAttempts();
+      generationError = readGenerationError();
       finishSegment();
       backendError = takeBackendError(false);
     }
     decideSteerGate("closed");
     cancelled = outcome.terminalStatus === "cancelled" && !promptStop.signal.aborted;
-    if (backendError) {
+    if (backendError && (!backendError.recordFailure || approvalFailure || cancelled)) {
       backendFailed = true;
       throw approvalFailure ?? backendError.error;
     }
-    // Antigravity sends exhausted generation as assistant text before a normal end_turn.
-    const generationFailure =
-      !cancelled && generationAttempts
-        ? new Error(
-            `${params.label} could not finish generating a response after ${generationAttempts} attempts.`,
-          )
-        : undefined;
+    const generationFailure = backendError?.error ?? (cancelled ? undefined : generationError);
     if (generationFailure) {
       text = "";
       reasoning = "";
@@ -2176,6 +2374,7 @@ export async function runAcpHarnessAttempt(params: {
       }
       if (!text && preToolFallbackText) {
         text = preToolFallbackText;
+        savedText = savedFallbackText;
         pendingNewAssistantStream = false;
       }
       if (antigravity) {
@@ -2194,7 +2393,7 @@ export async function runAcpHarnessAttempt(params: {
     clearTimeout(timer);
     toolFacts = await closeLoopback();
     assertActive();
-    await toolCalls.settle(promptLoopback?.finalSourceReplyCall);
+    await toolCalls.settle();
     const emptyReply = !text.trim();
     if (!generationFailure && emptyReply && denied) {
       const message = `${params.label} could not complete this turn because permission was not granted.`;
@@ -2202,7 +2401,7 @@ export async function runAcpHarnessAttempt(params: {
     }
     if (
       !generationFailure &&
-      (emptyReply ||
+      ((emptyReply && !cancelled) ||
         (text === SILENT_REPLY_TOKEN &&
           (input.trigger === "cron" || cancelled) &&
           toolFacts?.didSendViaMessagingTool)) &&
@@ -2321,6 +2520,7 @@ export async function runAcpHarnessAttempt(params: {
             ? "length"
             : "stop",
       ...(generationFailure ? { errorMessage: generationFailure.message } : {}),
+      ...(backendError?.retryAfterMs ? { retryAfterMs: backendError.retryAfterMs } : {}),
       timestamp: Date.now(),
       usage: {
         input: inputTokens,
@@ -2333,40 +2533,29 @@ export async function runAcpHarnessAttempt(params: {
         ...(contextUsage ? { contextUsage } : {}),
       },
     };
-    const preparation = {
-      source: createNativeSessionBindingScope(input.hostCapabilities.assertActive)
-        .assertLegacyCurrent,
+    const unsaved = unsavedText(text);
+    const saved = {
+      ...assistant,
+      ...(text && !unsaved
+        ? {
+            openclawDisplayContent: assistant.content.filter((block) => block.type !== "text"),
+            excludeFromContext: true,
+          }
+        : {
+            content: assistant.content.map((block) =>
+              block.type === "text" ? { ...block, text: unsaved } : block,
+            ),
+          }),
+      idempotencyKey: assistantItemId,
     };
-    const append = async <T extends AgentMessage>(
-      message: T,
-      idempotencyKey: string,
-      kind: "tool" | "assistant",
-    ) => {
-      const written = await appendSessionTranscriptMessageByIdentityStrict({
-        ...transcript,
-        config: input.config,
-        runId: input.runId,
-        updateMode: "inline",
-        message: { ...message, idempotencyKey },
-        preparation,
-      });
-      if (written.kind !== "result") {
-        throw new Error(`ACP ${kind} transcript was not committed`);
-      }
-      return written.result;
-    };
-    for (const { message, idempotencyKey } of toolCalls.transcript(
-      { api: input.model.api, provider: input.provider, modelId: input.modelId },
-      requestId,
-    )) {
-      await append(message, idempotencyKey, "tool");
-    }
-    const written = await append(
-      handoffRecord ? withContextHandoff(assistant, handoffRecord) : assistant,
-      assistantItemId,
-      "assistant",
+    const [written] = await history.append(
+      [handoffRecord ? withContextHandoff(saved, handoffRecord) : saved],
+      { itemIds: [liveItemId()] },
     );
-    assistant = written.message;
+    if (written?.message.role !== "assistant") {
+      throw new Error("ACP assistant transcript was not committed");
+    }
+    assistant = { ...written.message, content: assistant.content };
     assistantIdempotencyKey = assistantItemId;
     terminalAnchor = written.anchor;
     failure = generationFailure;
@@ -2392,9 +2581,25 @@ export async function runAcpHarnessAttempt(params: {
     decideSteerGate("closed");
     clearTimeout(timer);
     if (failure || signal.aborted) {
+      if (refresh) {
+        try {
+          if (
+            await params.bindings?.abandon(bindingKey, refresh, () =>
+              params.generationSignal.throwIfAborted(),
+            )
+          ) {
+            if (refreshHandle) {
+              await runtime.close({ handle: refreshHandle, reason: "abandoned-session-refresh" });
+            }
+          }
+        } catch {
+          log.warn("Could not release an uncommitted ACP refresh", { runId: input.runId });
+        }
+      }
       await abandonPreflight();
     }
     toolFacts = (await closeLoopback()?.catch(() => undefined)) ?? toolFacts;
+    await replySaved;
     if (activeRegistered) {
       clearActiveEmbeddedRun(
         input.sessionId,
@@ -2433,6 +2638,7 @@ export async function runAcpHarnessAttempt(params: {
     assistantTexts: text ? [text] : [],
     lastAssistant: assistant,
     currentAttemptAssistant: assistant,
+    ...(assistant?.stopReason === "error" ? { currentAttemptCompletedAssistant: assistant } : {}),
     ...(attemptUsage ? { attemptUsage } : {}),
     ...(assistantIdempotencyKey
       ? {
@@ -2488,4 +2694,49 @@ export async function runAcpHarnessAttempt(params: {
     await runAgentEndSideEffectsAsync(agentEnd);
   }
   return result;
+}
+
+function resolveAcpSupportedThinkingLevel(params: {
+  requested: string;
+  offeredLevels: readonly string[] | undefined;
+  currentValue?: string;
+}): string | undefined {
+  const { offeredLevels } = params;
+  if (!offeredLevels?.length) {
+    return undefined;
+  }
+  if (offeredLevels.includes(params.requested)) {
+    return params.requested;
+  }
+  const normalizedRequested = normalizeThinkLevel(params.requested);
+  const rawByNormalized = new Map<NonNullable<typeof normalizedRequested>, string>();
+  for (const level of offeredLevels) {
+    const normalized = normalizeThinkLevel(level);
+    if (normalized && !rawByNormalized.has(normalized)) {
+      rawByNormalized.set(normalized, level);
+    }
+  }
+  if (normalizedRequested && rawByNormalized.size > 0) {
+    const exact = rawByNormalized.get(normalizedRequested);
+    if (exact !== undefined) {
+      return exact;
+    }
+    const normalizedCurrent = params.currentValue
+      ? normalizeThinkLevel(params.currentValue)
+      : undefined;
+    const defaultLevel =
+      normalizedCurrent && rawByNormalized.has(normalizedCurrent) ? normalizedCurrent : undefined;
+    const resolved = selectSupportedThinkingLevel({
+      offeredLevels: [...rawByNormalized.keys()],
+      level: normalizedRequested,
+      defaultLevel,
+    });
+    const matched = rawByNormalized.get(resolved);
+    if (matched !== undefined) {
+      return matched;
+    }
+  }
+  return params.currentValue && offeredLevels.includes(params.currentValue)
+    ? params.currentValue
+    : offeredLevels[0];
 }

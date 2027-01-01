@@ -102,6 +102,7 @@ type HarnessToolLoopbackFacts = AgentHarnessMessagingDeliveryFacts &
 export type HarnessToolLoopbackOptions = Readonly<{
   hostOwnedTools?: readonly string[];
   excludedTools?: readonly string[];
+  toolCallsAllowed?: () => boolean;
 }>;
 
 /** Narrows the turn's admitted tools to plugin tools or the built-in scheduler tool. */
@@ -121,17 +122,16 @@ function isSelectedTool(
   return meta !== undefined && meta.mcp === undefined;
 }
 
+type FinalSourceReply = { name: string; args: Record<string, unknown>; text: string };
+
 export type HarnessToolLoopback = Readonly<{
   url: string;
   headers: Readonly<Record<string, string>>;
   toolNames: readonly string[];
   targetToolNames?: readonly string[];
   finalSourceReplySignal?: AbortSignal;
-  /**
-   * Set just before finalSourceReplySignal aborts on confirmed delivery. The tool name and
-   * pre-hook arguments identify the outer MCP call, including the dispatch_action envelope.
-   */
-  finalSourceReplyCall?: { toolName: string; args: Record<string, unknown>; text: string };
+  /** The delivered call as the agent sent it, set before finalSourceReplySignal aborts. */
+  readFinalSourceReply?: () => FinalSourceReply | undefined;
   close: () => Promise<HarnessToolLoopbackFacts>;
 }>;
 
@@ -402,16 +402,23 @@ export async function openHarnessToolLoopback(params: {
       hasRepliedRef: attempt.hasRepliedRef ? { value: attempt.hasRepliedRef.value } : undefined,
     };
     const finalSourceReply = new AbortController();
-    let finalSourceReplyCall: HarnessToolLoopback["finalSourceReplyCall"];
+    let deliveredReply: FinalSourceReply | undefined;
+    const sentArgs = new Map<string, Record<string, unknown>>();
     let possibleSends = 0;
     const settle = () => (possibleSends = Math.max(0, possibleSends - 1));
     beginMcpLoopbackToolCallCapture({
       captureKey,
       onRequestStart: () => (possibleSends += 1),
       onRequestClassified: settle,
-      onToolCallStart: ({ toolName }) => {
+      onToolCallStart: ({ toolName, args }) => {
         facts.toolCallCount += 1;
-        possibleSends += isMessagingTool(toolName) ? 1 : 0;
+        if (!isMessagingTool(toolName)) {
+          return undefined;
+        }
+        possibleSends += 1;
+        const id = String(facts.toolCallCount);
+        sentArgs.set(id, structuredClone(args));
+        return id;
       },
       onToolCallFinish: ({ toolName }) => (isMessagingTool(toolName) ? settle() : undefined),
       onToolCallResult: (call) => {
@@ -440,9 +447,10 @@ export async function openHarnessToolLoopback(params: {
             result,
             isError,
           );
-          if (final && !finalSourceReply.signal.aborted) {
-            finalSourceReplyCall = {
-              ...(call.request ?? { toolName, args }),
+          if (final) {
+            deliveredReply = {
+              name: toolName,
+              args: sentArgs.get(call.correlationId ?? "") ?? args,
               text: collectTextContentBlocks(asOptionalRecord(result)?.content).join("\n"),
             };
             finalSourceReply.abort();
@@ -473,6 +481,7 @@ export async function openHarnessToolLoopback(params: {
       getCurrentUserMessages: params.getCurrentUserMessages,
       admissionClosed: finalSourceReply.signal,
       assertCurrent: assertActive,
+      toolCallsAllowed: params.options?.toolCallsAllowed,
     });
     if (!activated) {
       clearMcpLoopbackToolCallCapture(captureKey);
@@ -496,9 +505,7 @@ export async function openHarnessToolLoopback(params: {
       toolNames,
       ...(targetToolNames ? { targetToolNames } : {}),
       finalSourceReplySignal: finalSourceReply.signal,
-      get finalSourceReplyCall() {
-        return finalSourceReplyCall;
-      },
+      readFinalSourceReply: () => deliveredReply,
       close: () =>
         (closed ??= (async () => {
           try {

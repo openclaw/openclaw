@@ -19,6 +19,7 @@ import {
 } from "./bash-process-registry.js";
 import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
+import { buildExecRunningResult } from "./bash-tools.exec-support.js";
 import { createProcessTool } from "./bash-tools.process.js";
 import { buildPayloads } from "./embedded-agent-runner/run/payloads.test-helpers.js";
 import { getTextContent } from "./test-helpers/agent-tools-fs-helpers.js";
@@ -102,10 +103,33 @@ test("lists every match, including a service kept from before a restart", async 
 });
 
 test("names a single match kept from before a restart", async () => {
-  const { id } = start({ id: `calm-dune:${OLD_BOOT}` });
+  const { id } = start({ id: `calm-dune:${OLD_BOOT}`, title: "Serve preview files" });
   expect(getTextContent(await call("poll", "calm-dune"))).toContain(
-    `Matching command: ${id} (npm test), running.`,
+    `Matching command: ${id} (Serve preview files), running.`,
   );
+});
+
+test("keeps MCP titles out of short-ID diagnostics and ordinary exec follow-ups", async () => {
+  const { session, id, shortId } = start({
+    command: "mcp example search",
+    title: "Server supplied title",
+    mcpTask: true,
+  });
+  const text = getTextContent(await call("poll", shortId));
+  expect(text).toContain(`${id} (mcp example), running`);
+  expect(text).not.toContain("Server supplied title");
+
+  const current = start().session;
+  const followUp = buildExecRunningResult({ session: current, startedAt: 2 }, 10, []);
+  expect(getTextContent(followUp)).toContain(`${id} (mcp example)`);
+  expect(getTextContent(followUp)).not.toContain("Server supplied title");
+  expect(session.title).toBe("Server supplied title");
+});
+
+test("preserves identifying text in an untitled command list label", async () => {
+  start({ command: `tail "/logs/${" ".repeat(60)}preview${" ".repeat(60)}.log"` });
+  const listed = await createProcessTool(scope).execute("list", { action: "list" });
+  expect(getTextContent(listed)).toContain(":: tail /logs/ preview .log");
 });
 
 test("keeps the existing answer for other suffixes, partial names and hidden commands", async () => {

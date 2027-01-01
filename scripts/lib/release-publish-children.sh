@@ -1352,54 +1352,6 @@ wait_for_core_npm_visibility() {
   done
 }
 
-sync_npm_beta_floor() {
-  [[ "${RELEASE_NPM_DIST_TAG}" == latest ]] || return 0
-  local repo="${RELEASE_LEDGER_REPOSITORY:-openclaw/releases}" response run_id run_url reason
-  local started=$SECONDS last_progress=$SECONDS last_status="" status
-  local deadline=$((SECONDS + ${RELEASE_NPM_DIST_TAG_SYNC_TIMEOUT_SECONDS:-3000}))
-  local manual="run gh workflow run openclaw-npm-dist-tags.yml --repo ${RELEASE_LEDGER_REPOSITORY:-openclaw/releases} --ref main -f mode=sync_beta_to_stable before verification"
-  reason="release-ledger token unavailable"
-  if [[ -n "${RELEASE_LEDGER_TOKEN:-}" ]]; then
-    reason="release-ledger dispatch failed"
-    if response="$(GH_TOKEN="$RELEASE_LEDGER_TOKEN" gh api --method POST \
-      -H 'X-GitHub-Api-Version: 2026-03-10' "repos/${repo}/actions/workflows/openclaw-npm-dist-tags.yml/dispatches" \
-      --input - <<< '{"ref":"main","inputs":{"mode":"sync_beta_to_stable"}}')" &&
-      run_id="$(jq -er '.workflow_run_id | tostring | select(test("^[1-9][0-9]*$"))' <<< "$response")"; then
-      run_url="https://github.com/${repo}/actions/runs/${run_id}"
-      while true; do
-        if ! response="$(GH_TOKEN="$RELEASE_LEDGER_TOKEN" gh_read --accepted-run api "repos/${repo}/actions/runs/${run_id}")"; then
-          reason="could not confirm the accepted sync run's status (${run_url}); inspect that run before resuming publication"
-          echo "::error::npm beta floor: ${reason}" >&2
-          echo "- npm beta floor: ${reason}" >> "$GITHUB_STEP_SUMMARY"
-          return 1
-        fi
-        status="$(jq -r '.status' <<< "$response")"
-        if [[ "$status" != "$last_status" ]] || (( SECONDS - last_progress >= 300 )); then
-          echo "npm beta floor sync: ${run_url} status=${status} elapsed=$((SECONDS - started))s" >&2
-          last_status="$status" last_progress=$SECONDS
-        fi
-        if [[ "$status" == completed ]]; then
-          if [[ "$(jq -r '.conclusion' <<< "$response")" == success ]]; then
-            echo "- npm beta floor: synced (${run_url})" >> "$GITHUB_STEP_SUMMARY"
-            return 0
-          fi
-          reason="sync concluded $(jq -r '.conclusion' <<< "$response") (${run_url})"
-          break
-        fi
-        if (( SECONDS >= deadline )); then
-          reason="parent's own sync run is still in progress (${run_url}); status=${status} after $((SECONDS - started))s; verification was not judged against it. Inspect that run before resuming publication"
-          echo "::error::npm beta floor: ${reason}" >&2
-          echo "- npm beta floor: ${reason}" >> "$GITHUB_STEP_SUMMARY"
-          return 1
-        fi
-        sleep 15
-      done
-    fi
-  fi
-  echo "::warning::npm beta floor: ${reason}; ${manual}" >&2
-  echo "- npm beta floor: ${reason}; ${manual}" >> "$GITHUB_STEP_SUMMARY"
-}
-
 verify_published_release() {
   local release_version evidence_path canonical_evidence_path
   local expected_attempt expected_id run_attempt run_id run_label run_url target_sha

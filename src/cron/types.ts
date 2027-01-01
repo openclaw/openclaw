@@ -261,7 +261,7 @@ export type CronNextCheckProposal = {
   delayMs: number;
 };
 
-export type CronAgentExecutionPhase = EmbeddedAgentExecutionPhase;
+export type CronAgentExecutionPhase = EmbeddedAgentExecutionPhase | "result_ready";
 
 export type CronAgentExecutionStarted = {
   jobId: string;
@@ -479,6 +479,7 @@ type CronJobStateInput = Partial<
     | "autoDisabled"
     | "admissionDeferred"
     | "scheduleActivatedAtMs"
+    | "retiredAtMs"
     | "oneShotEnded"
     | "unreadNoticeThroughMs"
     | "exposedNoticeThroughMs"

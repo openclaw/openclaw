@@ -1,10 +1,15 @@
 import { resolve as resolvePath } from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../../packages/gateway-protocol/src/client-info.js";
 import type {
   SessionsFilesStatParams,
   SessionsFilesStatResult,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { hasSessionReadAccessChanged } from "../session-sharing-policy.js";
 import {
@@ -23,10 +28,26 @@ import type { GatewayRequestHandlerOptions } from "./types.js";
 import {
   createWorkspaceFileSearchBudget,
   getSessionWorkspaceFile,
+  type WorkspaceFileProbeResult,
   searchWorkspaceFileNames,
 } from "./workspace-files.js";
 
 type SessionFileStatStatus = SessionsFilesStatResult["files"][number]["status"];
+type SessionFileStatAnswer = {
+  status: SessionFileStatStatus;
+  retryable?: true;
+};
+
+function classifyProbe(result: WorkspaceFileProbeResult): SessionFileStatAnswer {
+  if (result.reason === "probe_retry") {
+    return { status: "unknown", retryable: true };
+  }
+  if (result.reason === "probe_unknown") {
+    return { status: "unknown" };
+  }
+  return { status: result.file && !result.file.missing ? "file" : "missing" };
+}
+
 type SessionFileStatReference = SessionsFilesStatParams["files"][number];
 type LoadedSessionFileRoot = Parameters<Parameters<typeof withSessionFileRoot>[2]>[0];
 
@@ -58,8 +79,16 @@ export async function handleSessionFilesStat(
       !hasSessionReadAccessChanged(previous, current) &&
       sessionFileWorkspaceMatches(previous, current),
   });
-  const statuses = params.files.map((): SessionFileStatStatus => "unknown");
+  const answers = params.files.map((): SessionFileStatAnswer => ({ status: "unknown" }));
   const searchBudget = createWorkspaceFileSearchBudget();
+  const probeDeadline =
+    performance.timeOrigin +
+    performance.now() +
+    resolveTimeoutMs("gateway.session-file-stat-probe", 2_000, context.getRuntimeConfig());
+  const supportsRetry = hasGatewayClientCap(
+    options.client?.connect.caps,
+    GATEWAY_CLIENT_CAPS.SESSION_FILE_STAT_RETRY,
+  );
 
   const statWorkspace = (messageEntryId: string | undefined, indices: number[]) =>
     withSessionFileRoot(
@@ -113,9 +142,9 @@ export async function handleSessionFilesStat(
           );
           repository = loaded.repository;
           assertCurrent();
-          const statPath = async (path: string): Promise<SessionFileStatStatus> => {
+          const statPath = async (path: string): Promise<SessionFileStatAnswer> => {
             if (repository || (source.root && getAgentWorkspaceAccess(source.root))) {
-              return "unknown";
+              return { status: "unknown" };
             }
             const prepared = await prepareSessionFileReadPath({
               root: source.root,
@@ -128,25 +157,26 @@ export async function handleSessionFilesStat(
               assertReadCurrent: assertReaderCurrent,
             });
             if (prepared.path === null) {
-              return "missing";
+              return { status: "missing" };
             }
-            const { file } = await getSessionWorkspaceFile({
+            const result = await getSessionWorkspaceFile({
               ...loaded,
               readRoot: prepared.readRoot ?? loaded.readRoot,
               path: prepared.path ?? path,
               includeContent: false,
               admitRead: true,
+              probeDeadline,
               assertCurrent: () => {
                 assertCurrent();
                 prepared.assertCurrent?.();
               },
               authorizeHostRead: hostRead.authorizeHostRead,
             });
-            return file && !file.missing ? "file" : "missing";
+            return classifyProbe(result);
           };
           const splitByMessage =
             messageEntryId === undefined && mayResolveHistoricalWorkspace(source.entry);
-          const answered = new Map<string, SessionFileStatStatus>();
+          const answered = new Map<string, SessionFileStatAnswer>();
           for (const index of indices) {
             const reference: SessionFileStatReference = params.files[index]!;
             if (splitByMessage && reference.messageEntryId) {
@@ -160,11 +190,11 @@ export async function handleSessionFilesStat(
             }
           }
           const bareMisses = [...answered]
-            .filter(([path, status]) => status === "missing" && /^[^\\/]+$/u.test(path))
+            .filter(([path, answer]) => answer.status === "missing" && /^[^\\/]+$/u.test(path))
             .map(([path]) => path);
           if (source.fileWorkspace?.historical) {
             for (const name of bareMisses) {
-              answered.set(name, "unknown");
+              answered.set(name, { status: "unknown" });
             }
           } else if (loaded.root && bareMisses.length > 0) {
             const names = new Set(bareMisses.filter((name) => normalizeOptionalString(name)));
@@ -180,7 +210,7 @@ export async function handleSessionFilesStat(
                 : undefined;
             for (const name of names) {
               if (!matches) {
-                answered.set(name, "unknown");
+                answered.set(name, { status: "unknown" });
                 continue;
               }
               const match = matches.get(name);
@@ -188,20 +218,19 @@ export async function handleSessionFilesStat(
                 continue;
               }
               if (!touchedFiles && syntaxSensitive(match)) {
-                answered.set(name, "unknown");
+                answered.set(name, { status: "unknown" });
                 continue;
               }
-              const { file } = await getSessionWorkspaceFile({
+              const result = await getSessionWorkspaceFile({
                 ...loaded,
                 path: resolvePath(loaded.root, match),
                 includeContent: false,
                 admitRead: true,
+                probeDeadline,
                 assertCurrent,
                 authorizeHostRead: hostRead.authorizeHostRead,
               });
-              if (file && !file.missing) {
-                answered.set(name, "file");
-              }
+              answered.set(name, classifyProbe(result));
             }
           }
           assertCurrent();
@@ -211,7 +240,7 @@ export async function handleSessionFilesStat(
           for (const index of indices) {
             const reference = params.files[index]!;
             if (!splitByMessage || !reference.messageEntryId) {
-              statuses[index] = answered.get(reference.path) ?? "unknown";
+              answers[index] = answered.get(reference.path) ?? { status: "unknown" };
             }
           }
           return deferred;
@@ -239,7 +268,12 @@ export async function handleSessionFilesStat(
     }
     respond(true, {
       sessionKey: params.sessionKey,
-      files: params.files.map(({ path }, index) => ({ path, status: statuses[index]! })),
+      files: params.files.map(({ path }, index) => {
+        const answer = answers[index]!;
+        return answer.retryable && supportsRetry
+          ? { path, status: answer.status, retryable: true }
+          : { path, status: answer.status };
+      }),
     });
   } catch (error) {
     if (!(error instanceof SessionMutationAuthorizationChangedError)) {

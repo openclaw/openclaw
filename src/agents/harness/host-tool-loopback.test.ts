@@ -493,14 +493,15 @@ describe("openHarnessToolLoopback", () => {
       },
     });
     expect(loopback.finalSourceReplySignal?.aborted).toBe(false);
+    expect(loopback.readFinalSourceReply?.()).toBeUndefined();
     const admitted = resolveGrant(loopback);
+    const args: Record<string, unknown> = { action: "send", message: "Done", final: true };
+    const correlationId = capture.onToolCallStart?.({ toolName: "message", args });
+    args.message = "MSG-OK";
     capture.onToolCallResult({
       toolName: "message",
-      request: {
-        toolName: "message",
-        args: { action: "send", message: "Done", final: true, target: "other-chat" },
-      },
-      args: { action: "send", message: "Done.", final: true },
+      args,
+      correlationId,
       outcome: "completed",
       result: {
         content: [{ type: "text", text: "Sent" }],
@@ -510,16 +511,16 @@ describe("openHarnessToolLoopback", () => {
       },
     });
     expect(loopback.finalSourceReplySignal?.aborted).toBe(true);
-    expect(loopback.finalSourceReplyCall).toEqual({
-      toolName: "message",
-      args: { action: "send", message: "Done", final: true, target: "other-chat" },
+    expect(loopback.readFinalSourceReply?.()).toEqual({
+      name: "message",
+      args: { action: "send", message: "Done", final: true },
       text: "Sent",
     });
     expect(resolveGrant(loopback)).toBeUndefined();
     expect(admitted?.isCurrent()).toBe(true);
     expect(await loopback.close()).toMatchObject({
       didDeliverSourceReplyViaMessageTool: true,
-      messagingToolSentTexts: ["Elsewhere", "Done."],
+      messagingToolSentTexts: ["Elsewhere", "MSG-OK"],
     });
   });
 
@@ -663,7 +664,6 @@ describe("openHarnessToolLoopback", () => {
     });
     expect((await loopback.close()).didSendViaMessagingTool).toBe(false);
     expect(loopback.finalSourceReplySignal?.aborted).toBe(false);
-    expect(loopback.finalSourceReplyCall).toBeUndefined();
   });
 
   it("bridges configured MCP tools through projection, the minted grant, and close cleanup", async () => {

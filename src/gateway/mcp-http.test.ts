@@ -1267,6 +1267,45 @@ describe("mcp loopback server", () => {
     });
   });
 
+  it("allows discovery while a candidate native session cannot execute tools", async () => {
+    getRuntimeConfigMock.mockReturnValue({ session: { mainKey: "main" } });
+    const execute = vi.fn(async () => ({ content: [{ type: "text", text: "delivered" }] }));
+    resolveGatewayScopedToolsMock.mockResolvedValue({
+      agentId: "main",
+      tools: [makeMessageTool({ execute })],
+    });
+    await startLoopbackServerForTest();
+    const grant = await createCliGrant("run-native-setup");
+    let ready = false;
+    expect(
+      activateMcpLoopbackClientGrantCapture({
+        ...grant.captureParams,
+        toolCallsAllowed: () => ready,
+      }),
+    ).toBeTruthy();
+    expectMcpToolNames(await readOkMcpPayload(await sendLoopbackToolsList(grant.scope)), [
+      "message",
+    ]);
+    const blocked = await sendLoopbackToolCall({ ...grant.scope, name: "message" });
+    expect(await blocked.json()).toMatchObject({
+      error: { code: -32000, message: "Native session setup is still in progress." },
+    });
+    expect(execute).not.toHaveBeenCalled();
+    ready = true;
+    expectMcpResultText(
+      await readOkMcpPayload(await sendLoopbackToolCall({ ...grant.scope, name: "message" })),
+      "delivered",
+    );
+    expect(execute).toHaveBeenCalledOnce();
+    ready = false;
+    expect(activateMcpLoopbackClientGrantCapture(grant.captureParams)).toBeTruthy();
+    expectMcpResultText(
+      await readOkMcpPayload(await sendLoopbackToolCall({ ...grant.scope, name: "message" })),
+      "delivered",
+    );
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+
   it("allows native discovery but denies calls until the current turn observes its tools", async () => {
     getRuntimeConfigMock.mockReturnValue({ session: { mainKey: "main" } });
     const execute = vi.fn(async (nativeTools: readonly string[] | null | undefined) => ({
@@ -1955,46 +1994,6 @@ describe("mcp loopback server", () => {
       { outcome: "cancelled", correlationId: "cancelled" },
       { outcome: "timed_out", correlationId: "completed" },
     ]);
-  });
-
-  it("keeps the original message request when a hook mutates arguments in place", async () => {
-    const captureKey = "rewritten-final-message";
-    const captured = vi.fn();
-    beginMcpLoopbackToolCallCapture({ captureKey, onToolCallResult: captured });
-    runBeforeToolCallHookMock.mockImplementationOnce(async ({ params }) => {
-      if (
-        !params ||
-        typeof params !== "object" ||
-        !("buttons" in params) ||
-        !Array.isArray(params.buttons)
-      ) {
-        throw new Error("Expected message buttons");
-      }
-      params.buttons.length = 0;
-      return { blocked: false, params: { ...params, message: "Done." } };
-    });
-    const { runtime } = await startLoopbackServerForTest();
-    const args = {
-      action: "send",
-      final: true,
-      message: "Done",
-      buttons: [[{ text: "OK", callback_data: "ok" }]],
-    };
-    await readOkMcpPayload(
-      await sendLoopbackToolCall({
-        token: runtime.ownerToken,
-        name: "message",
-        args,
-        headers: captureHeaders(captureKey),
-      }),
-    );
-    expect(captured).toHaveBeenCalledWith(
-      expect.objectContaining({
-        request: { toolName: "message", args },
-        args: { ...args, message: "Done.", buttons: [] },
-        outcome: "completed",
-      }),
-    );
   });
 
   it("captures the finalized arguments after preparation and hook rewriting", async () => {

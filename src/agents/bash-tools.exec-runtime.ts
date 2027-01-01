@@ -58,7 +58,7 @@ import { prepareHostExecSpawn, resolveExecLaunchEnv } from "./bash-tools.exec-ho
 import { createExecLaunchLifecycle } from "./bash-tools.exec-launch.js";
 import {
   armExecStallNotice,
-  captureExecRequesterSource,
+  captureExecSource,
   maybeNotifyOnExit,
   prepareExecExitNotification,
 } from "./bash-tools.exec-notify.js";
@@ -75,7 +75,12 @@ import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
 import { settleExecProcessExit } from "./bash-tools.exec-settlement.js";
 import type { DurableExecOptions } from "./bash-tools.exec-types.js";
 import type { BashSandboxConfig } from "./bash-tools.shared.js";
-import { chunkString, clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
+import {
+  chunkString,
+  clampWithDefault,
+  readEnvInt,
+  resolvePendingMaxOutputChars,
+} from "./bash-tools.shared.js";
 import type { ExecApprovalTransport } from "./exec-approval-transport.js";
 import { captureAgentCleanupScope, recordAgentCleanupFailure } from "./run-cleanup-timeout.js";
 import { isAgentRunRestartAbortReason } from "./run-termination.js";
@@ -101,12 +106,7 @@ export const DEFAULT_MAX_OUTPUT = clampWithDefault(
   1_000,
   200_000,
 );
-export const DEFAULT_PENDING_MAX_OUTPUT = clampWithDefault(
-  readEnvInt("OPENCLAW_BASH_PENDING_MAX_OUTPUT_CHARS"),
-  30_000,
-  1_000,
-  200_000,
-);
+export const DEFAULT_PENDING_MAX_OUTPUT = resolvePendingMaxOutputChars();
 export const DEFAULT_PATH =
   process.env.PATH ?? "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 const DEFAULT_APPROVAL_RUNNING_NOTICE_MS = 10_000;
@@ -304,6 +304,7 @@ export async function runExecProcess({
         scopeKey: opts.scopeKey,
         sessionKey: opts.sessionKey,
         startedByRunId: opts.startedByRunId,
+        diagnosticTrace: trace,
         startedByTaskRunId: task?.taskRunId,
         taskOwnershipChecked: Boolean(taskCleanup),
         pendingSubagentTask: task?.pendingTask,
@@ -366,7 +367,7 @@ export async function runExecProcess({
   }
   // The launch below runs outside the tool call that knows who asked.
   const operatorSource = opts.durable
-    ? captureExecRequesterSource(session.notifySessionTarget)
+    ? captureExecSource(session.notifySessionTarget).operatorSource
     : undefined;
 
   let onUpdate = initialOnUpdate && AsyncLocalStorage.bind(initialOnUpdate);
@@ -596,7 +597,7 @@ export async function runExecProcess({
         stdinMode: backendExecSpec.stdinMode,
       };
     }
-    return prepareHostExecSpawn({ ...opts, env: shellRuntimeEnv });
+    return prepareHostExecSpawn({ ...opts, env: shellRuntimeEnv, acceptsInput: !durable });
   };
 
   let durable: DurableExecOptions | undefined;
@@ -759,6 +760,7 @@ export async function runExecProcess({
               mode: "child",
               argv: spawnSpec.argv,
               stdinMode: spawnSpec.stdinMode,
+              ...("input" in spawnSpec ? { input: spawnSpec.input } : {}),
               ...(opts.sandbox ? {} : { releaseOnRootExit: true as const }),
             },
       );

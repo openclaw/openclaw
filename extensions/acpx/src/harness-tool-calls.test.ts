@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { describe, expect, it, vi } from "vitest";
 import { createAcpToolCallProjection } from "./harness-tool-calls.js";
 
@@ -16,11 +17,16 @@ const LOOPBACK_TOOL_TITLES = new Map<string, string>(
 
 type ObserveEvent = Parameters<ReturnType<typeof createAcpToolCallProjection>["observe"]>[0];
 
-function setup(openclawToolTitles = LOOPBACK_TOOL_TITLES) {
+function setup(openclawToolTitles = LOOPBACK_TOOL_TITLES, isPromptStopped?: () => boolean) {
   const emit = vi.fn<Parameters<typeof createAcpToolCallProjection>[0]["emit"]>(async () => {});
+  const save = vi.fn<Parameters<typeof createAcpToolCallProjection>[0]["save"]>(async () => {});
   const projection = createAcpToolCallProjection({
     label: "Antigravity",
     emit,
+    save,
+    attribution: ATTRIBUTION,
+    requestId: "req",
+    isPromptStopped,
     openclawToolTitles,
   });
   const observe = (toolCallId: string, overrides: Partial<ObserveEvent> = {}) =>
@@ -33,16 +39,16 @@ function setup(openclawToolTitles = LOOPBACK_TOOL_TITLES) {
       ...overrides,
     });
   const rows = () =>
-    projection
-      .transcript(ATTRIBUTION, "req")
-      .map(({ message }) =>
+    save.mock.calls
+      .flatMap(([messages]) => messages)
+      .map((message) =>
         message.role === "assistant"
           ? { role: "assistant", content: message.content }
           : message.role === "toolResult"
             ? { role: "toolResult", toolCallId: message.toolCallId, toolName: message.toolName }
             : message,
       );
-  return { emit, observe, projection, rows };
+  return { emit, observe, projection, rows, save };
 }
 
 const pair = (id: string, name: string, args: Record<string, unknown>) => [
@@ -51,59 +57,177 @@ const pair = (id: string, name: string, args: Record<string, unknown>) => [
 ];
 
 describe("createAcpToolCallProjection", () => {
-  it("keeps the failed final message and records its identical delivered retry", async () => {
-    const { observe, projection } = setup(new Map([["openclaw_message", "message"]]));
+  describe("with a final reply the host delivered", () => {
     const args = { action: "send", final: true, message: "Done" };
-    const call = { title: "openclaw_message", rawInput: args };
-    await observe("first", { ...call, status: "failed", rawOutput: "Unavailable" });
-    await observe("second", { ...call, status: "in_progress" });
-    await observe("other", {
-      ...call,
-      rawInput: { ...args, message: "Done." },
-      status: "in_progress",
-    });
-    await projection.settle({ toolName: "message", args, text: "Sent" });
+    const sending = { title: "openclaw_message", rawInput: args, status: "in_progress" } as const;
+    const silent = { ...sending, rawInput: undefined };
+    const unmapped = { ...sending, title: "mcp__openclaw__message", kind: "other" } as const;
+    const dispatched = {
+      ...sending,
+      title: "openclaw_dispatch_action",
+      rawInput: { id: "message", args },
+    };
+    const failed = { status: "failed", rawOutput: "Cancelled" } as const;
+    const completed = { status: "completed", rawOutput: "Sent" } as const;
+    type Step = "deliver" | "stop" | readonly [id: string, event: Partial<ObserveEvent>];
 
-    expect(projection.transcript(ATTRIBUTION, "req").map(({ message }) => message)).toMatchObject([
-      { role: "assistant", content: [{ type: "toolCall", id: "first" }] },
-      {
-        role: "toolResult",
-        toolCallId: "first",
-        isError: true,
-        content: [{ text: "Unavailable" }],
-      },
-      {
-        role: "assistant",
-        content: [{ type: "toolCall", id: "second", name: "message", arguments: args }],
-      },
-      { role: "toolResult", toolCallId: "second", isError: false, content: [{ text: "Sent" }] },
-    ]);
-  });
-
-  it("leaves indistinguishable final messages unknown rather than guessing which one delivered", async () => {
-    const { emit, observe, projection } = setup(new Map([["openclaw_message", "message"]]));
-    const args = { action: "send", final: true, message: "Done" };
-    const receipt = { toolName: "message", args, text: "Sent" };
-    const call = { title: "openclaw_message", rawInput: args, status: "in_progress" } as const;
-    await observe("first", call);
-    await observe("second", call);
-    await observe("other", { ...call, rawInput: { ...args, message: "Done." } });
-    for (const toolCallId of ["first", "second", "other"]) {
-      await projection.observe(
-        { type: "tool_call", toolCallId, status: "failed", text: "Cancelled" },
-        receipt,
+    const run = async (steps: readonly Step[], saveReply?: () => Promise<void>) => {
+      let stopped = false;
+      const { emit, observe, projection, save } = setup(
+        new Map([
+          ["openclaw_message", "message"],
+          ["openclaw_dispatch_action", "dispatch_action"],
+        ]),
+        () => stopped,
       );
-    }
-    await projection.settle(receipt);
-    expect(projection.transcript(ATTRIBUTION, "req").map(({ message }) => message)).toMatchObject([
-      { role: "assistant", content: [{ type: "toolCall", id: "other" }] },
-      { role: "toolResult", toolCallId: "other", isError: true },
-    ]);
-    expect(
-      emit.mock.calls.filter(
-        ([event]) => event.stream === "item" && event.data.summary === "Outcome unknown",
-      ),
-    ).toHaveLength(2);
+      for (const step of steps) {
+        if (step === "stop") {
+          stopped = true;
+        } else if (step === "deliver") {
+          await projection
+            .saveReply({ name: "message", args, text: "Sent" }, saveReply ?? save)
+            .catch(() => {});
+        } else {
+          await observe(...step);
+        }
+      }
+      await projection.settle();
+      const rows = save.mock.calls.map(([[call, result]]) => {
+        assert(call?.role === "assistant" && call.content[0]?.type === "toolCall");
+        assert(result?.role === "toolResult" && result.toolCallId === call.content[0].id);
+        const { id, arguments: sent } = call.content[0];
+        return [
+          steps.some(([step]) => step === id) ? id : "host",
+          sent,
+          result.isError ? "failed" : "delivered",
+        ];
+      });
+      return { emit, rows };
+    };
+    const host = ["host", args, "delivered"];
+
+    it.each<{ agent: string; steps: Step[]; rows: unknown[] }>([
+      { agent: "never reports the call", steps: ["deliver", "stop"], rows: [host] },
+      {
+        agent: "reports nothing after the start",
+        steps: [["a", sending], "deliver", "stop"],
+        rows: [host],
+      },
+      {
+        agent: "reports the call as cancelled",
+        steps: [["a", sending], "deliver", "stop", ["a", failed]],
+        rows: [host],
+      },
+      {
+        agent: "reports the call only after the delivery",
+        steps: ["deliver", ["a", sending], "stop", ["a", failed]],
+        rows: [host],
+      },
+      {
+        agent: "reports success after the delivery",
+        steps: [["a", sending], "deliver", ["a", completed]],
+        rows: [host],
+      },
+      {
+        agent: "reports a suppressed first call as completed and then retries",
+        steps: [
+          ["a", sending],
+          ["a", { ...completed, rawOutput: "Suppressed" }],
+          ["b", sending],
+          "deliver",
+          "stop",
+          ["b", failed],
+        ],
+        rows: [["a", args, "delivered"], host],
+      },
+      {
+        agent: "reported a failure before the delivery",
+        steps: [["a", sending], ["a", failed], "deliver", "stop"],
+        rows: [["a", args, "failed"], host],
+      },
+      {
+        agent: "reports its own failure before the cancel",
+        steps: [["a", sending], "deliver", ["a", failed], "stop"],
+        rows: [host, ["a", args, "failed"]],
+      },
+      {
+        agent: "never sent the arguments and reports the host's receipt",
+        steps: [["a", silent], "deliver", ["a", completed]],
+        rows: [host],
+      },
+      {
+        agent: "never sent the arguments and reports a failure",
+        steps: [["a", silent], "deliver", "stop", ["a", failed]],
+        rows: [host, ["a", {}, "failed"]],
+      },
+      {
+        agent: "sends the arguments late under a title of its own",
+        steps: [["a", { ...unmapped, rawInput: {} }], ["a", unmapped], "deliver", ["a", completed]],
+        rows: [host],
+      },
+      {
+        agent: "sends the reply through Tool Search",
+        steps: [["a", dispatched], "deliver", ["a", completed]],
+        rows: [host],
+      },
+      {
+        agent: "has another message without arguments open",
+        steps: [["b", silent], "deliver", ["b", { ...completed, rawOutput: "Other receipt" }]],
+        rows: [host, ["b", {}, "delivered"]],
+      },
+      {
+        agent: "had the same receipt for an earlier message without arguments",
+        steps: [["b", silent], ["b", completed], "deliver", "stop"],
+        rows: [["b", {}, "delivered"], host],
+      },
+      {
+        agent: "has another message open",
+        steps: [
+          ["b", { ...sending, rawInput: { ...args, message: "Done." } }],
+          "deliver",
+          "stop",
+          ["b", failed],
+        ],
+        rows: [host, ["b", { ...args, message: "Done." }, "failed"]],
+      },
+      {
+        agent: "retries a failed call that then arrives late",
+        steps: [["a", sending], ["a", failed], "deliver", ["b", sending], "stop", ["b", failed]],
+        rows: [["a", args, "failed"], host],
+      },
+      {
+        agent: "reports one of two identical calls as failed and the other as sent",
+        steps: [["a", sending], ["b", sending], "deliver", "stop", ["a", failed], ["b", completed]],
+        rows: [host, ["a", args, "failed"]],
+      },
+      {
+        agent: "reports two identical calls as failed",
+        steps: [["a", sending], ["b", sending], "deliver", "stop", ["a", failed], ["b", failed]],
+        rows: [host, ["b", args, "failed"]],
+      },
+      {
+        agent: "reports two identical calls as sent",
+        steps: [["a", sending], ["b", sending], "deliver", ["a", completed], ["b", completed]],
+        rows: [host, ["b", args, "delivered"]],
+      },
+    ])("saves the delivery once when the agent $agent", async ({ steps, rows }) => {
+      expect((await run(steps)).rows).toEqual(rows);
+    });
+
+    it("closes every live tool as the agent left it when the delivery cannot be saved", async () => {
+      const { emit } = await run([["a", sending], ["b", silent], "deliver"], () =>
+        Promise.reject(new Error("disk failure")),
+      );
+      const phases = emit.mock.calls.flatMap(([{ stream, data }]) =>
+        stream === "tool" ? [[data.toolCallId, data.phase]] : [],
+      );
+      expect(phases).toEqual([
+        ["a", "start"],
+        ["a", "result"],
+        ["b", "start"],
+        ["b", "result"],
+      ]);
+    });
   });
 
   it("unwraps OpenClaw MCP call_mcp_tool envelopes for live events and transcript rows", async () => {
