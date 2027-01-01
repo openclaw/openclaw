@@ -494,7 +494,7 @@ describe("check-workflows", () => {
     for (const [tool, version] of [
       ["actionlint", "v1.7.13-0.20260419144658-011a6d15e749"],
       ["zizmor", "zizmor 1.31.1"],
-    ]) {
+    ] as const) {
       writeCommand(temp, tool, [
         'if [ "$1" = --version ]; then echo "' + version + '"; exit 0; fi',
         'for file in "$@"; do case "$file" in .github/workflows/*) echo "$file" >> "' +
