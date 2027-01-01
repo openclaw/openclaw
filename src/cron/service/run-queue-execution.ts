@@ -1,4 +1,5 @@
 import { resolveAgentRunErrorLifecycleFields } from "../../agents/run-termination.js";
+import { runWithCronExecutionTrace } from "../../infra/diagnostic-trace-propagation.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import { waitForSessionRunIdle } from "../../sessions/session-controller.wait.js";
 import type { createDeferredCore } from "../../shared/deferred.js";
@@ -17,7 +18,7 @@ import { isPluginCommandCronJob } from "../plugin-command-schedule.js";
 import { resolveCronContinuationSessionKey } from "../session-target.js";
 import { cronSourceIdentity, ownsCronSource } from "../source-schedule.js";
 import type { CronQueuedRun } from "../store/run-queue.types.js";
-import { hasUnstartedCronAdmission } from "./admission-deferred.js";
+import { hasUnstartedCronAdmission, isDeferredCronAdmission } from "./admission-deferred.js";
 import { normalizeCronRunErrorText } from "./execution-errors.js";
 import { isJobEnabled } from "./jobs-scheduling.js";
 import { assertExecutionPolicy } from "./jobs-validation.js";
@@ -280,7 +281,7 @@ export async function launchCronRun(
   const progress: CronRunProgress = {};
   let result: Awaited<ReturnType<typeof executeJobCoreWithTimeout>>;
   try {
-    result = await executeJobCoreWithTimeout(state, executionJob, {
+    const runOptions: Parameters<typeof executeJobCoreWithTimeout>[2] = {
       progress,
       runId: taskRunId,
       manualRun: options.manualRun,
@@ -332,7 +333,13 @@ export async function launchCronRun(
             },
           }
         : {}),
-    });
+    };
+    result = await runWithCronExecutionTrace(
+      executionJob,
+      () => executeJobCoreWithTimeout(state, executionJob, runOptions),
+      (outcome) =>
+        isDeferredCronAdmission(executionJob, outcome) ? "deferred" : outcome.completionStatus,
+    );
   } catch (error) {
     const failed = {
       status: "error" as const,
