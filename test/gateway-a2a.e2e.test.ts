@@ -349,22 +349,21 @@ test(
   },
 );
 
-test(
-  "A2A settles messages steered into A2A and command-exit turns",
+test.for(["a2a", "command-exit", "command-exit-overlap", "command-exit-yield"] as const)(
+  "A2A settles messages steered into A2A and command-exit turns (%s)",
   { timeout: 120_000 },
-  async ({ signal, onTestFinished }) => {
-    let mode: "a2a" | "command-exit" | "command-exit-overlap" | "command-exit-yield" = "a2a";
+  async (mode, { signal, onTestFinished }) => {
     let phase: "start" | "yield" | "wake" | "answer" | "collect" | "yield-again" | "second-wake" =
       "start";
     const nextBackgroundRelease = createDeferred();
     const resumedAgain = createDeferred();
     const overlappingInputsConsumed = createDeferred();
     const consumedJoins = new Set<string>();
-    let backgroundRelease = createDeferred();
-    let foregroundRelease = createDeferred();
-    let foregroundStarted = createDeferred();
-    let yieldRequested = createDeferred();
-    let steeringAccepted = createDeferred();
+    const backgroundRelease = createDeferred();
+    const foregroundRelease = createDeferred();
+    const foregroundStarted = createDeferred();
+    const yieldRequested = createDeferred();
+    const steeringAccepted = createDeferred();
     let activeKey = "";
     const events: Array<{ event: string; payload?: unknown }> = [];
     let sequence = 0;
@@ -541,102 +540,92 @@ test(
       artifacts: [{ parts: [{ text: "A2A_JOIN_ANSWER" }] }],
     };
     const failed = { status: { state: "TASK_STATE_FAILED" }, artifacts: [] };
-    for (mode of ["a2a", "command-exit", "command-exit-overlap", "command-exit-yield"] as const) {
-      phase = "start";
-      backgroundRelease = createDeferred();
-      foregroundRelease = createDeferred();
-      foregroundStarted = createDeferred();
-      yieldRequested = createDeferred();
-      steeringAccepted = createDeferred();
-      events.length = 0;
-      const first = await send("A2A_INITIAL_REQUEST");
-      await withinTest(mode === "a2a" ? foregroundStarted.promise : yieldRequested.promise, signal);
-      const { sessions } = await client.request<{ sessions: Array<{ key: string }> }>(
-        "sessions.list",
-        { limit: 100 },
-      );
-      const key = sessions.find(
-        (row) => row.key.includes(":a2a:") && row.key.endsWith(`:${mode}`),
-      )!.key;
-      activeKey = key;
-      const runFor = () => {
-        const lifecycle = events.findLast((event) => {
-          const payload = event.payload as { sessionKey?: string; phase?: string } | undefined;
-          return (
-            event.event === "sessions.changed" &&
-            payload?.sessionKey === key &&
-            ["start", "model"].includes(payload.phase ?? "")
-          );
-        });
-        const payload = lifecycle?.payload as { runId: string } | undefined;
-        expect(payload?.runId).toBeTruthy();
-        return payload!.runId;
-      };
-      const firstRun = runFor();
-      if (mode !== "a2a") {
-        expect(
-          await client.request("agent.wait", { runId: firstRun, timeoutMs: 20_000 }),
-        ).toMatchObject({ status: "ok", yielded: true });
-        backgroundRelease.resolve();
-        await withinTest(foregroundStarted.promise, signal);
-      }
-      const consumingRun = runFor();
-      if (mode !== "a2a") {
-        expect(consumingRun).not.toBe(firstRun);
-      }
-      const joins =
-        mode === "command-exit-overlap"
-          ? await Promise.all([send("A2A_JOIN_REQUEST_FIRST"), send("A2A_JOIN_REQUEST_SECOND")])
-          : [await send("A2A_JOIN_REQUEST")];
-      const second = joins[0]!;
-      if (mode !== "command-exit-overlap") {
-        expect(second.status.state).toBe("TASK_STATE_WORKING");
-      }
-      await withinTest(steeringAccepted.promise, signal);
-      if (mode === "command-exit-overlap") {
-        await withinTest(overlappingInputsConsumed.promise, signal);
-      }
-      foregroundRelease.resolve();
-      const terminal = await client.request<{ status: string }>("agent.wait", {
-        runId: consumingRun,
-        timeoutMs: 20_000,
-      });
-      expect(terminal.status).toBe("ok");
-      if (mode === "command-exit-yield") {
-        expect(terminal).toMatchObject({ yielded: true });
-        await expect.poll(() => get(second.id)).toMatchObject(failed);
-        nextBackgroundRelease.resolve();
-        await withinTest(resumedAgain.promise, signal);
-        const resumedRun = runFor();
-        expect(resumedRun).not.toBe(consumingRun);
-        expect(
-          await client.request("agent.wait", { runId: resumedRun, timeoutMs: 20_000 }),
-        ).toMatchObject({ status: "ok" });
-      }
-      const history = await client.request<{
-        messages: Array<{ role: string; content?: unknown }>;
-      }>("chat.history", { sessionKey: key, limit: 100 });
-      const finals = history.messages.filter(
-        (message) =>
-          message.role === "assistant" &&
-          JSON.stringify(message.content).includes("A2A_JOIN_ANSWER"),
-      );
-      expect(finals).toHaveLength(1);
-      expect(JSON.stringify(history.messages)).toContain("A2A_FOREGROUND_DONE");
-      expect(provider.errors).toEqual([]);
-      if (mode === "a2a") {
-        expect(await get(first.id)).toMatchObject(completed);
-      }
-      await expect
-        .poll(() => Promise.all(joins.map((task) => get(task.id))), { timeout: 3000 })
-        .toMatchObject(
-          joins.map((task) =>
-            Object.assign({ id: task.id }, mode === "command-exit-yield" ? failed : completed),
-          ),
+    const first = await send("A2A_INITIAL_REQUEST");
+    await withinTest(mode === "a2a" ? foregroundStarted.promise : yieldRequested.promise, signal);
+    const { sessions } = await client.request<{ sessions: Array<{ key: string }> }>(
+      "sessions.list",
+      { limit: 100 },
+    );
+    const key = sessions.find(
+      (row) => row.key.includes(":a2a:") && row.key.endsWith(`:${mode}`),
+    )!.key;
+    activeKey = key;
+    const runFor = () => {
+      const lifecycle = events.findLast((event) => {
+        const payload = event.payload as { sessionKey?: string; phase?: string } | undefined;
+        return (
+          event.event === "sessions.changed" &&
+          payload?.sessionKey === key &&
+          ["start", "model"].includes(payload.phase ?? "")
         );
-      if (mode !== "command-exit-yield") {
-        expect(gateway.logs()).not.toContain("no url configured for outbound A2A");
-      }
+      });
+      const payload = lifecycle?.payload as { runId: string } | undefined;
+      expect(payload?.runId).toBeTruthy();
+      return payload!.runId;
+    };
+    const firstRun = runFor();
+    if (mode !== "a2a") {
+      expect(
+        await client.request("agent.wait", { runId: firstRun, timeoutMs: 20_000 }),
+      ).toMatchObject({ status: "ok", yielded: true });
+      backgroundRelease.resolve();
+      await withinTest(foregroundStarted.promise, signal);
+    }
+    const consumingRun = runFor();
+    if (mode !== "a2a") {
+      expect(consumingRun).not.toBe(firstRun);
+    }
+    const joins =
+      mode === "command-exit-overlap"
+        ? await Promise.all([send("A2A_JOIN_REQUEST_FIRST"), send("A2A_JOIN_REQUEST_SECOND")])
+        : [await send("A2A_JOIN_REQUEST")];
+    const second = joins[0]!;
+    if (mode !== "command-exit-overlap") {
+      expect(second.status.state).toBe("TASK_STATE_WORKING");
+    }
+    await withinTest(steeringAccepted.promise, signal);
+    if (mode === "command-exit-overlap") {
+      await withinTest(overlappingInputsConsumed.promise, signal);
+    }
+    foregroundRelease.resolve();
+    const terminal = await client.request<{ status: string }>("agent.wait", {
+      runId: consumingRun,
+      timeoutMs: 20_000,
+    });
+    expect(terminal.status).toBe("ok");
+    if (mode === "command-exit-yield") {
+      expect(terminal).toMatchObject({ yielded: true });
+      await expect.poll(() => get(second.id)).toMatchObject(failed);
+      nextBackgroundRelease.resolve();
+      await withinTest(resumedAgain.promise, signal);
+      const resumedRun = runFor();
+      expect(resumedRun).not.toBe(consumingRun);
+      expect(
+        await client.request("agent.wait", { runId: resumedRun, timeoutMs: 20_000 }),
+      ).toMatchObject({ status: "ok" });
+    }
+    const history = await client.request<{
+      messages: Array<{ role: string; content?: unknown }>;
+    }>("chat.history", { sessionKey: key, limit: 100 });
+    const finals = history.messages.filter(
+      (message) =>
+        message.role === "assistant" && JSON.stringify(message.content).includes("A2A_JOIN_ANSWER"),
+    );
+    expect(finals).toHaveLength(1);
+    expect(JSON.stringify(history.messages)).toContain("A2A_FOREGROUND_DONE");
+    expect(provider.errors).toEqual([]);
+    if (mode === "a2a") {
+      expect(await get(first.id)).toMatchObject(completed);
+    }
+    await expect
+      .poll(() => Promise.all(joins.map((task) => get(task.id))), { timeout: 3000 })
+      .toMatchObject(
+        joins.map((task) =>
+          Object.assign({ id: task.id }, mode === "command-exit-yield" ? failed : completed),
+        ),
+      );
+    if (mode !== "command-exit-yield") {
+      expect(gateway.logs()).not.toContain("no url configured for outbound A2A");
     }
   },
 );
