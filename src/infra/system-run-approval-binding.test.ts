@@ -25,6 +25,7 @@ import {
 } from "./system-run-approval-binding.js";
 import { normalizeSystemRunApprovalPlan } from "./system-run-approval-plan.js";
 import * as mutableFilePolicy from "./system-run-mutable-file-policy.js";
+import * as windowsExecutablePath from "./windows-executable-path.js";
 import * as windowsInstallRoots from "./windows-install-roots.js";
 
 function expectOk<T extends { ok: boolean }>(result: T): T & { ok: true } {
@@ -1213,6 +1214,8 @@ describe("mutable file operand binding", () => {
           ],
           ["bash -lc 'node --no-warnings ./report.js ./input.txt >report.log'", "report.js"],
           ["bash -lc 'node --experimental-quic ./report.js input.txt >report.log'", "report.js"],
+          ["bash -lc 'node --no-experimental-quic ./report.js input.txt >report.log'", "report.js"],
+          ["bash -lc 'node --no_experimental_quic=false -- report.js >out'", "report.js"],
           [
             "bash -lc 'node --title input.txt --experimental_quic=true -- report.js >out'",
             "report.js",
@@ -1667,7 +1670,7 @@ describe("mutable file operand binding", () => {
           await expect(recheck()).resolves.toEqual({ ok: true });
           expect(syncLookup).not.toHaveBeenCalled();
           {
-            using selection = vi.spyOn(windowsSpawn, "resolveWindowsExecutablePathAsync");
+            using selection = vi.spyOn(windowsExecutablePath, "resolveWindowsExecutablePathAsync");
             selection.mockResolvedValue(other);
             const changed = await prepareSystemRunMutableFileBinding({
               command: invocation,
@@ -2686,7 +2689,7 @@ describe("mutable file operand binding", () => {
           ["bash -lc 'php --file=first.php -l second.php >out'", multiple],
           [["php", "-nl", "first.php", "second.php"], multiple],
           ["bash -lc 'node - < app.js >out'", interpreter],
-          ["bash -lc 'node --no-experimental-quic app.ts >out'", interpreter],
+          ["bash -lc 'node --no-experimental-quic-other app.ts >out'", interpreter],
           ["bash -lc 'node --experimental-quic --require loader.js app.ts >out'", interpreter],
           ["bash -lc 'node --test >out'", interpreter],
           ["bash -lc 'node --test -- loader.js app.ts >out'", interpreter],

@@ -2,7 +2,6 @@ import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { readRegularFile, sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { resolveWindowsExecutablePathAsync } from "../plugin-sdk/windows-spawn.js";
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { segmentsForInspection } from "./command-analysis/risks.js";
 import {
@@ -72,6 +71,7 @@ import {
   isLookupPreservingAssignment,
   resolvePosixShellOperand,
 } from "./system-run-shell-file-operand.js";
+import { resolveWindowsExecutablePathAsync } from "./windows-executable-path.js";
 import { getWindowsPowerShellExePath } from "./windows-install-roots.js";
 import {
   analyzeWindowsShellCommand,

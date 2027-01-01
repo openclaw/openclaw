@@ -2,11 +2,11 @@ import { spawnSync } from "node:child_process";
 import fsp, { copyFile, mkdir, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { resolveWindowsExecutablePathAsync } from "../infra/windows-executable-path.js";
 import { createPluginSdkTestHarness } from "./test-helpers.js";
 import {
   materializeWindowsSpawnProgram,
   resolveWindowsExecutablePath,
-  resolveWindowsExecutablePathAsync,
   resolveWindowsSpawnProgram,
   type ResolveWindowsSpawnProgramParams,
 } from "./windows-spawn.js";
