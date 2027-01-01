@@ -281,7 +281,7 @@ export function upsertCanonicalModelConfigEntry(
   const restore = (source: string, entry: AgentModelEntryConfig) =>
     options.restoreSourceEntry?.(source, entry) ?? entry;
   let merged = models[key] ? restore(key, models[key]) : {};
-  for (const source of sources.reverse()) {
+  for (const source of sources.toReversed()) {
     const entry = models[source];
     if (!entry) {
       continue;
