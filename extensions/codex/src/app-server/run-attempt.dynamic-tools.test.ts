@@ -472,6 +472,11 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
       .mockResolvedValueOnce(textToolResult("progress"))
       .mockResolvedValueOnce({ ...textToolResult("finished"), terminate: true });
     const params = createTestParams();
+    const refresh = vi.fn((needsNextStep?: boolean) => {
+      expect(needsNextStep).toBe(false);
+      return false;
+    });
+    params.pluginRuntimeRefreshPending = refresh;
     params.runtimePlan = createCodexRuntimePlanFixture();
     setCodexTestToolFactory(params, () => [tool]);
     setCodexTestModelSupportsTools(params, true);
@@ -521,6 +526,7 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
       });
       expect(read).not.toHaveBeenCalled();
       await expect(callTool(harness, "report", "final")).resolves.toMatchObject({ success: true });
+      expect(refresh).toHaveBeenCalled();
       expect(read).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           threadId: "thread-1",

@@ -271,7 +271,7 @@ Enable handover only when:
 - **Disposal releases everything the plugin started.** Register cleanup with `api.lifecycle.onDispose` and wait for workers and timers there.
 - **A context engine keeps turn state durable.** The new engine finishes the turn: it receives `commitTurn` for the whole turn and runs maintenance once.
 
-Every replaced plugin in a turn must opt in. Long calls delay handover. Removing the context engine fails the turn. Check reload status for blockers.
+All replaced plugins must opt in. Long calls delay handover; native Codex finishes its turn during the longer retry. Removing the context engine fails the turn. Status names blockers.
 
 On timeout, queued turns use the old version. Running work continues. If the new version fails to register, OpenClaw restores previous code and config. A plugin's own calls cannot reload it. Cleanup hooks receive `reason: "restart"`.
 

@@ -205,14 +205,14 @@ async function runLoop(
       },
     );
   };
+  let hasMoreToolCalls = true;
   while (true) {
-    let hasMoreToolCalls = firstTurn || !prepareContinuation;
-
     while (hasMoreToolCalls || pendingMessages.length > 0) {
       if (await stopIfAborted()) {
         return newMessages;
       }
 
+      const continuing = !firstTurn;
       if (!firstTurn) {
         await emit({ type: "turn_start" });
         turnOpen = true;
@@ -226,6 +226,10 @@ async function runLoop(
       }
       if (!injectedMessage && !hasMoreToolCalls) {
         continue;
+      }
+      if (continuing && beforeNextModel?.()) {
+        await emit({ type: "agent_end", messages: newMessages });
+        return newMessages;
       }
 
       if (prepareContinuation) {
@@ -437,10 +441,7 @@ async function runLoop(
       if (await stopIfAborted()) {
         return newMessages;
       }
-      if (
-        nextTurnSnapshot?.stop ||
-        ((hasMoreToolCalls || pendingMessages.length > 0) && beforeNextModel?.())
-      ) {
+      if (nextTurnSnapshot?.stop) {
         await commitPendingMessages();
         await emit({ type: "agent_end", messages: newMessages });
         return newMessages;
@@ -453,10 +454,6 @@ async function runLoop(
       pendingMessages = Array.isArray(finalSteering) ? finalSteering : await finalSteering;
     }
     if (pendingMessages.length === 0) {
-      break;
-    }
-    if (beforeNextModel?.()) {
-      await commitPendingMessages();
       break;
     }
   }
