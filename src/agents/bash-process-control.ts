@@ -249,17 +249,24 @@ export async function stopSessionExecProcesses(
   startedBy = Number.POSITIVE_INFINITY,
 ): Promise<void> {
   const keys = new Set(scopeKeys);
-  await drainExecSessions(
-    listExecSessionsForCancellation().filter(
+  const selected = new WeakSet<ProcessSession>();
+  for (;;) {
+    const sessions = listExecSessionsForCancellation().filter(
       (session) =>
+        !selected.has(session) &&
         session.scopeKey !== undefined &&
         keys.has(session.scopeKey) &&
         session.startedAt <= startedBy &&
         (!session.exited || session.finalizing),
-    ),
-    assertCurrent,
-    "Session",
-  );
+    );
+    if (sessions.length === 0) {
+      return;
+    }
+    for (const session of sessions) {
+      selected.add(session);
+    }
+    await drainExecSessions(sessions, assertCurrent, "Session");
+  }
 }
 
 function collectExecRequestOwners(
