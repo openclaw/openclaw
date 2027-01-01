@@ -241,23 +241,9 @@ export function findListContinuationEdits(
     if (startsInsideMarker) {
       continue;
     }
-    const open = line.containers.filter(({ itemStart = start }) => itemStart >= start);
-    if (open.length < line.containers.length) {
-      const prefix = open.map(({ text }) => text).join("");
-      const edit = {
-        start: Math.max(start, line.start),
-        end: line.end,
-        text:
-          prefix +
-          (line.continuesParagraph && line.start > start
-            ? " ".repeat(line.ownIndent)
-            : line.padding),
-      };
-      const [tabs] = TAB_BEFORE_CLOSING_LINE_RE.exec(markdown.slice(line.end)) ?? [];
-      if (tabs && markdownSourceColumn(edit.text + tabs) - prefix.length < 4) {
-        edit.end += tabs.length;
-        edit.text = prefix + " ".repeat(measureIndent(markdown, line, edit.end));
-      }
+    const prefix = detachLinePrefix(markdown, line, start);
+    if (prefix) {
+      const edit = { start: Math.max(start, line.start), end: prefix.end, text: prefix.text };
       edits.push(edit);
       end += edit.end - edit.start - edit.text.length;
     }
@@ -334,13 +320,40 @@ export function findCodeLinePrefix(
   if (line?.start !== lineStart) {
     return undefined;
   }
-  const { end, containers, columns, ownIndent, padding } = line;
+  const { end, columns, ownIndent } = line;
+  return (
+    detachLinePrefix(markdown, line, start) ?? {
+      end,
+      text: markdown.slice(lineStart, end),
+      codeColumn: columns - ownIndent,
+    }
+  );
+}
+
+function detachLinePrefix(
+  markdown: string,
+  line: ContainerLine,
+  start: number,
+): CodeLinePrefix | undefined {
+  const { end, containers, continuesParagraph, ownIndent, padding } = line;
   const open = containers.filter(({ itemStart = start }) => itemStart >= start);
   if (open.length === containers.length) {
-    return { end, text: markdown.slice(lineStart, end), codeColumn: columns - ownIndent };
+    return undefined;
   }
-  const prefix = open.map(({ text }) => text).join("");
-  return { end, text: prefix + padding, codeColumn: prefix.length };
+  const markers = open.map(({ text }) => text).join("");
+  const codeColumn = markers.length;
+  const text =
+    markers + (continuesParagraph && line.start > start ? " ".repeat(ownIndent) : padding);
+  const [tabs] = TAB_BEFORE_CLOSING_LINE_RE.exec(markdown.slice(end)) ?? [];
+  if (!tabs || markdownSourceColumn(text + tabs) - codeColumn >= 4) {
+    return { end, text, codeColumn };
+  }
+  const tabsEnd = end + tabs.length;
+  return {
+    end: tabsEnd,
+    text: markers + " ".repeat(measureIndent(markdown, line, tabsEnd)),
+    codeColumn,
+  };
 }
 
 export function closesMarkdownFence(

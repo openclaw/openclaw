@@ -550,8 +550,8 @@ function findCodeLineCut(
   };
   const prefix = findCodeLinePrefix(text, source, lineStart, start) ?? reopened;
   const codeStart = prefix.end;
-  const closesFence = (cut: number) =>
-    closesMarkdownFence(fence.marker, prefix, text.slice(codeStart, cut)) ||
+  const closesFence = (cut: number, linePrefix = prefix) =>
+    closesMarkdownFence(fence.marker, linePrefix, text.slice(linePrefix.end, cut)) ||
     closesMarkdownFence(fence.marker, reopened, text.slice(cut, cut + limit));
   if (!closesFence(end)) {
     return end;
@@ -572,11 +572,15 @@ function findCodeLineCut(
   if (insideRun < end && !closesFence(insideRun)) {
     return insideRun;
   }
-  const codeLength = text.slice(codeStart, codeStart + limit).search(/[\r\n]|$/);
+  const ownPrefix = findCodeLinePrefix(text, source, lineStart, lineStart) ?? reopened;
+  const lineEnd = ownPrefix.end + text.slice(ownPrefix.end, end + limit).search(/[\r\n]|$/);
   const fenceLength =
     resolveFenceReopenLine(fence, limit).length + resolveFenceCloseLine(fence, lineStart).length;
-  const fitsOwnMessage = fenceLength + nextPrefix.length + codeLength + 2 <= limit;
-  return lineStart > start && fitsOwnMessage ? lineStart : end;
+  const room = Math.max(0, limit - fenceLength - ownPrefix.text.length - 2);
+  const messageEnd = ownPrefix.end + room;
+  const movesWhole =
+    lineEnd <= messageEnd || (lineEnd < end + limit && !closesFence(messageEnd, ownPrefix));
+  return lineStart > start && movesWhole ? lineStart : end;
 }
 
 function resolveFenceReopenLine(fence: MarkdownSplitFence, limit: number): string {

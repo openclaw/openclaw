@@ -424,10 +424,37 @@ describe("chunkMarkdownText", () => {
     ]);
   });
 
+  it("sends a tab and literal backticks with the opening fence of a detached quote", () => {
+    const text = `- Run:\n\n  > \`\`\`md\n  > \t${"`".repeat(3_982)}\n  > next\n  > \`\`\``;
+
+    expect(chunkMarkdownText(text, 4_000)).toEqual([
+      "- Run:\n",
+      `> \`\`\`md\n>     ${"`".repeat(3_980)}\n> \`\`\``,
+      "> ```md\n> ``\n> next\n> ```",
+    ]);
+  });
+
   it("moves no line that is too long for a message of its own", () => {
     const [first] = chunkMarkdownText(`\`\`\`md\n    ${"`".repeat(3_991)}\nnext\n\`\`\``, 4_000);
 
     expect(first).toBe(`\`\`\`md\n    ${"`".repeat(3_986)}\n\`\`\``);
+  });
+
+  it("moves no line that its expanded tab makes too long for a message", () => {
+    const text = `- Run:\n\n  > \`\`\`md\n  > \t${"`".repeat(3_983)}\n  > next\n  > \`\`\``;
+    const [, first] = chunkMarkdownText(text, 4_000);
+
+    expect(first).toBe(`> \`\`\`md\n>     ${"`".repeat(3_980)}\n> \`\`\``);
+  });
+
+  it("moves a line that only a message of its own can cut without closing the fence", () => {
+    const text = `> - \`\`\`md\n>   \t${"`".repeat(3_981)}\n>   next\n>   \`\`\``;
+
+    expect(chunkMarkdownText(text, 4_000)).toEqual([
+      "> - ```md\n>   ```",
+      `> \`\`\`md\n>     ${"`".repeat(3_980)}\n> \`\`\``,
+      "> ```md\n> `\n> next\n> ```",
+    ]);
   });
 
   it("starts with code when literal backticks are longer than a message", () => {

@@ -56,12 +56,14 @@ it("reads each link and list item a fixed number of times in newline mode", () =
 
 it("checks a run of fence markers in a cut line a fixed number of times", () => {
   const countChecks = (limit: number): number => {
-    using checks = vi.spyOn(RegExp.prototype, "test");
+    using checks = vi.spyOn(splitSpans, "closesMarkdownFence");
     chunkMarkdownText(`\`\`\`md\n${"`".repeat(2 * limit)} end\n\`\`\``, limit);
     return checks.mock.calls.length;
   };
 
-  expect(countChecks(4_000)).toBe(countChecks(1_000));
+  const checks = countChecks(1_000);
+  expect(checks).toBeGreaterThan(0);
+  expect(countChecks(4_000)).toBe(checks);
 });
 
 it("checks repeated blockquote prefixes without exponential backtracking", () => {
