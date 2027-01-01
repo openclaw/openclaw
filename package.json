@@ -1915,7 +1915,6 @@
     "check:madge-import-cycles": "node --import ./scripts/tsx.mjs scripts/check-madge-import-cycles.ts",
     "check:lint-disables": "node --import ./scripts/tsx.mjs scripts/check-lint-disables.mts",
     "check:media-download-helpers": "node --import ./scripts/tsx.mjs scripts/check-media-download-helper-roundtrip.mts",
-    "check:model-profiles-lint": "node scripts/check-model-profiles-lint.mts",
     "check:no-conflict-markers": "node scripts/check-no-conflict-markers.mjs",
     "check:no-runtime-action-load-config": "node --import ./scripts/tsx.mjs scripts/check-no-runtime-action-load-config.mts",
     "check:opengrep-rule-metadata": "node security/opengrep/check-rule-metadata.mjs",

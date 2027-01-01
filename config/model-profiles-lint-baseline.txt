@@ -1,4 +1,4 @@
-# Model profile debt by rule and path. Shrink with pnpm check:model-profiles-lint --prune.
+# Model profile debt by rule and path. Shrink with node scripts/check-model-profiles-lint.mts --prune.
 no-empty-profile-spec extensions/anthropic/model-profiles/opus-5-6.yml	1
 no-empty-profile-spec extensions/anthropic/model-profiles/opus-5.yml	1
 no-empty-profile-spec extensions/openai/model-profiles/gpt-5-6-sol.yml	1
@@ -196,6 +196,7 @@ no-self-blob-url extensions/zai/model-profiles/glm-binary.yml	2
 no-self-blob-url src/agents/model-profiles/base.yml	6
 no-self-blob-url src/agents/model-profiles/gpt-5.yml	2
 no-self-blob-url src/agents/model-profiles/small.yml	3
+no-tautological-profile-mirror-test src/agents/model-profile-xai-grok.test.ts	1
 profile-leaf-count-ratchet extensions/amazon-bedrock-mantle/model-profiles	1
 profile-leaf-count-ratchet extensions/amazon-bedrock/model-profiles	2
 profile-leaf-count-ratchet extensions/anthropic/model-profiles	11

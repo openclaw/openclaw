@@ -501,7 +501,12 @@ export function createChangedCheckPlan(
         : []),
   ];
   const controllerGuardArgs = ["check:control-ui-controllers", ...ratchetArgs];
-  const profileGuardArgs = ["check:model-profiles-lint", ...ratchetArgs];
+  const profileGuardArgs = [
+    "exec",
+    "node",
+    "scripts/check-model-profiles-lint.mts",
+    ...ratchetArgs,
+  ];
   const cwd = process.cwd();
   const lanes = result.lanes;
   const runAll =

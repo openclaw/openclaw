@@ -7,6 +7,7 @@ import { parse as parseYaml } from "yaml";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import {
   compareRatchetCounts,
+  listRatchetRenames,
   loadRatchetReference,
   loadRatchetSnapshot,
   loadRatchetSources,
@@ -80,23 +81,20 @@ function mirrorTests(file: string, source: string) {
     let mirror = false;
     let behavior = false;
     const staticClasses = new Set<Node>();
-    const computed = new Set<string>();
+    const initializers = new Map<string, Node>();
+    const parsesProfile = (name: string, call: Node) =>
+      /^(?:\w+\.)?(?:parse\w*Yaml\w*|yaml\.parse)$/iu.test(name) ||
+      (/readFile/u.test(name) && /\.ya?ml/u.test(text(call))) ||
+      (name === "parse" && /from ["']yaml["']/u.test(source));
     traverseFast(callback.body, (call) => {
       if (call.type === "VariableDeclarator" && call.id.type === "Identifier" && call.init) {
-        const init = call.init.type === "AwaitExpression" ? call.init.argument : call.init;
-        if (init.type === "CallExpression" && !/parse|readFile/iu.test(text(init.callee))) {
-          computed.add(call.id.name);
-        }
+        initializers.set(call.id.name, call.init);
       }
       if (call.type !== "CallExpression") {
         return;
       }
       const name = text(call.callee);
-      if (
-        /^(?:\w+\.)?(?:parse\w*Yaml\w*|yaml\.parse)$/iu.test(name) ||
-        (/readFile/u.test(name) && /\.ya?ml/u.test(text(call))) ||
-        (name === "parse" && /from ["']yaml["']/u.test(source))
-      ) {
+      if (parsesProfile(name, call)) {
         mirror = true;
       }
       if (
@@ -111,14 +109,42 @@ function mirrorTests(file: string, source: string) {
         return;
       }
       const actual = text(call.arguments[0]);
+      let origin: Node = call.arguments[0];
+      const seen = new Set<Node>();
+      while (!seen.has(origin)) {
+        seen.add(origin);
+        if (origin.type === "MemberExpression" || origin.type === "OptionalMemberExpression") {
+          origin = origin.object;
+        } else if (origin.type === "AwaitExpression") {
+          origin = origin.argument;
+        } else if (origin.type === "TSAsExpression" || origin.type === "TSNonNullExpression") {
+          origin = origin.expression;
+        } else if (origin.type === "Identifier" && initializers.has(origin.name)) {
+          origin = initializers.get(origin.name) ?? origin;
+        } else if (
+          origin.type === "CallExpression" &&
+          text(origin.callee) === "Object.freeze" &&
+          origin.arguments[0]
+        ) {
+          origin = origin.arguments[0];
+        } else {
+          break;
+        }
+      }
+      const parsed = origin.type === "CallExpression" && parsesProfile(text(origin.callee), origin);
+      const literal =
+        origin.type === "ArrayExpression" ||
+        origin.type === "StringLiteral" ||
+        origin.type === "ObjectExpression";
       if (
-        /(?:\.spec\b|\.metadata\b|\.appliesTo\b|^(?:yaml|parsed)\b|parse\w*Yaml)/iu.test(actual)
+        parsed ||
+        (origin.type !== "CallExpression" &&
+          /(?:\.spec\b|\.metadata\b|\.appliesTo\b|^(?:yaml|parsed)\b)/iu.test(actual))
       ) {
         mirror = true;
       } else if (
-        !computed.has(actual) &&
-        !actual.includes("(") &&
-        (staticClasses.has(call) || /^(?:classes|classIds?|["']openclaw:)/iu.test(actual))
+        staticClasses.has(call) &&
+        (literal || (origin.type === "Identifier" && /^(?:classes|classIds?)$/iu.test(origin.name)))
       ) {
         mirror = true;
       } else {
@@ -266,33 +292,6 @@ function findings(title: string, deltas: RatchetCountDelta[]) {
   }));
 }
 
-function exactRenames(root: string, ref: string, staged: boolean) {
-  const parts = execFileSync(
-    "git",
-    [
-      "diff",
-      "--name-status",
-      "-z",
-      "--find-renames=100%",
-      "--diff-filter=R",
-      ...(staged ? ["--cached"] : []),
-      ref,
-      "--",
-      ...inputs,
-    ],
-    { cwd: root, encoding: "utf8" },
-  ).split("\0");
-  const moves: { from: string; to: string }[] = [];
-  for (let index = 0; index + 2 < parts.length; index += 3) {
-    const from = parts[index + 1];
-    const to = parts[index + 2];
-    if (from && to && path.posix.dirname(from) === path.posix.dirname(to)) {
-      moves.push({ from, to });
-    }
-  }
-  return moves;
-}
-
 export function main(root = process.cwd(), argv = process.argv.slice(2)) {
   try {
     const args = parseRatchetArgs(argv);
@@ -319,7 +318,10 @@ export function main(root = process.cwd(), argv = process.argv.slice(2)) {
         ? reference
         : loadRatchetSnapshot(root, baselinePath, args.staged, parseBaseline);
     if (ref && reference) {
-      for (const { from, to } of exactRenames(root, ref, args.staged)) {
+      for (const { from, to } of listRatchetRenames(root, ref, args.staged, inputs, "exact")) {
+        if (path.posix.dirname(from) !== path.posix.dirname(to)) {
+          continue;
+        }
         for (const rule of Object.keys(fixes)) {
           if (rule === "profile-leaf-count-ratchet") {
             continue;
@@ -354,7 +356,7 @@ export function main(root = process.cwd(), argv = process.argv.slice(2)) {
       fs.writeFileSync(
         path.join(root, baselinePath),
         [
-          "# Model profile debt by rule and path. Shrink with pnpm check:model-profiles-lint --prune.",
+          "# Model profile debt by rule and path. Shrink with node scripts/check-model-profiles-lint.mts --prune.",
           ...rows,
           "",
         ].join("\n"),
@@ -362,7 +364,7 @@ export function main(root = process.cwd(), argv = process.argv.slice(2)) {
     } else if (
       reportRatchetFailures([
         {
-          title: `Shrink ${baselinePath} with pnpm check:model-profiles-lint --prune:`,
+          title: `Shrink ${baselinePath} with node scripts/check-model-profiles-lint.mts --prune:`,
           entries: delta.decreased.map(
             ({ entry, current: count, allowed }) => `${entry}: ${count} < ${allowed}`,
           ),

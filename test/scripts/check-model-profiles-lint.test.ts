@@ -166,6 +166,29 @@ it("isolates staged sources and requires pruning without allowing a provider tra
   expect(check(1)).toContain("[profile-leaf-count-ratchet]");
 });
 
+it("distinguishes frozen class literals from resolver members and aliases", () => {
+  const { write, check } = repo();
+  const file = "test/scripts/selection-profile.test.ts";
+  write(
+    file,
+    `it('uses a selected class', () => {
+    const classes = resolveModelProfileClasses(input);
+    const selected = classes?.[0];
+    expect(classes?.[0]).toBe('openclaw:demo');
+    expect(selected).toBe('openclaw:demo');
+  });`,
+  );
+  check(0);
+  write(
+    file,
+    `it('mirrors a frozen literal', () => {
+    const classes = Object.freeze(['openclaw:demo']);
+    expect(classes?.[0]).toBe('openclaw:demo');
+  });`,
+  );
+  expect(check(1)).toContain("selection-profile.test.ts: 1 > 0");
+});
+
 it("moves existing mirror debt only with a verified rename in the same directory", () => {
   const { write, check, read, commit, git } = repo();
   const before = "test/scripts/old-profile.test.ts";
@@ -175,6 +198,9 @@ it("moves existing mirror debt only with a verified rename in the same directory
   write(baseline, `no-tautological-profile-mirror-test ${before}\t1\n`);
   commit();
   git("mv", before, after);
+  write(after, mirror + "\n");
+  expect(check(1, "--prune")).toContain(`${after}: 1 > 0`);
+  write(after, mirror);
   check(0, "--prune");
   expect(read(baseline)).toContain(`${after}\t1`);
   git("add", baseline);
@@ -185,7 +211,9 @@ it("moves existing mirror debt only with a verified rename in the same directory
 
 it("runs the profile guard once in changed, hosted central and full lint plans", () => {
   const mainPushChecks = fs.readFileSync("scripts/ci-main-push-checks.sh", "utf8");
-  expect(mainPushChecks).toContain('pnpm check:model-profiles-lint "${ratchet_base_args[@]}"');
+  expect(mainPushChecks).toContain(
+    'node scripts/check-model-profiles-lint.mts "${ratchet_base_args[@]}"',
+  );
   const changed = detectChangedLanes([family]);
   const full = detectChangedLanes([family, "package.json"]);
   const hosted = {
@@ -200,17 +228,19 @@ it("runs the profile guard once in changed, hosted central and full lint plans",
       fullGroups: [],
     },
   };
-  const guard = "check:model-profiles-lint";
+  const guard = ["exec", "node", "scripts/check-model-profiles-lint.mts"];
   const lint = (plan: ReturnType<typeof createChangedCheckPlan>) =>
     plan.commands
-      .filter(({ args }) => args[0] === guard || args[0] === "lint")
+      .filter(
+        ({ args }) => args.includes("scripts/check-model-profiles-lint.mts") || args[0] === "lint",
+      )
       .map(({ args }) => args);
-  expect(lint(createChangedCheckPlan(changed, { staged: true }))).toEqual([[guard, "--staged"]]);
+  expect(lint(createChangedCheckPlan(changed, { staged: true }))).toEqual([[...guard, "--staged"]]);
   expect(lint(createChangedCheckPlan(changed, hosted))).toEqual([
-    [guard, "--base", "prepared", "--no-merge-base"],
+    [...guard, "--base", "prepared", "--no-merge-base"],
   ]);
   expect(lint(createChangedCheckPlan(full, hosted))).toEqual([
-    [guard, "--base", "prepared", "--no-merge-base"],
+    [...guard, "--base", "prepared", "--no-merge-base"],
   ]);
   expect(lint(createChangedCheckPlan(full, { env: {} }))).toEqual([["lint"]]);
 });

@@ -24,7 +24,10 @@ export async function main(argv = process.argv.slice(2)) {
     { name: "assertion-safety", args: ["check:assertion-safety", ...argv] },
     { name: "session-identity", args: ["check:session-identity-ratchet", ...argv] },
     { name: "provider-branching", args: ["check:provider-branching-ratchet", ...argv] },
-    { name: "model-profiles", args: ["check:model-profiles-lint", ...argv] },
+    {
+      name: "model-profiles",
+      args: ["exec", "node", "scripts/check-model-profiles-lint.mts", ...argv],
+    },
     { name: "ui-server-owned", args: ["check:ui-server-owned-ratchet", ...argv] },
     { name: "runtime-process-lifecycle", args: ["check:runtime-process-lifecycle", ...argv] },
     { name: "configurable-timeouts", args: ["check:configurable-timeouts", ...argv] },
