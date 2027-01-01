@@ -74,7 +74,7 @@ export function buildBrowserDoctorReport(params: {
         : {
             fixHint: params.live
               ? "Keep the matching Chromium browser running, enable remote debugging in chrome://inspect, and accept the attach prompt."
-              : `This check does not contact the browser. Run openclaw browser --browser-profile ${status.profile ?? "user"} doctor --deep to test the connection.`,
+              : "This check does not contact the browser. List tabs with the same target, node, and profile to test the connection.",
           }),
     });
   } else if (transport === "extension") {

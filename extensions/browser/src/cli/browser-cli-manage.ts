@@ -211,7 +211,9 @@ async function runBrowserDoctor(
   const attached = status.running && !attachFailure;
   const attachHint = liveUnfinished
     ? "The live check did not finish. Answer the browser's remote debugging prompt if it is showing, then run this again."
-    : attachFailure?.fixHint;
+    : !deep && attachFailure
+      ? formatPassiveAttachHint(profile?.trim())
+      : attachFailure?.fixHint;
   checks.push({
     name: "browser",
     ok: attached,
@@ -304,6 +306,11 @@ async function runBrowserDoctor(
   }
 
   return { ok: checks.every((check) => check.ok), checks, status };
+}
+
+function formatPassiveAttachHint(profile?: string) {
+  const profileFlag = profile ? ` --browser-profile ${profile}` : "";
+  return `This check does not contact the browser. Run openclaw browser${profileFlag} doctor --deep to test the connection.`;
 }
 
 function findAttachFailure(report: BrowserDoctorReport) {

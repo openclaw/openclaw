@@ -37,9 +37,8 @@ it("fails readiness when the Chrome MCP target is unavailable", () => {
   expect(report.ok).toBe(false);
   expect(check(report, "attach-target")).toMatchObject({
     status: "fail",
-    fixHint: expect.stringContaining(
-      "openclaw browser --browser-profile chrome-live doctor --deep",
-    ),
+    fixHint:
+      "This check does not contact the browser. List tabs with the same target, node, and profile to test the connection.",
   });
   expect(check(report, "extension-version")).toBeUndefined();
   const helperOnly = reportFor({ transport: "chrome-mcp", running: true, pageReady: false });
