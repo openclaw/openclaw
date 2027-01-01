@@ -67,6 +67,7 @@ type ChatPagePaneRenderOptions = {
   panePosition: { column: number; row: number };
   sessionSlots: readonly (string | undefined)[];
   splitMode: boolean;
+  shownSessionKeys: readonly string[];
   unbound: boolean;
   weight: number;
 };
@@ -146,7 +147,13 @@ function ChatPageSession(props: { options: ChatPagePaneRenderOptions; sessionKey
   const splitAction = createMemo(() => props.options.onOpenSplitView);
   const drawerOpen = createMemo(() => props.options.navDrawerOpen && active());
   const gatewayStatus = createMemo(() => (active() ? (props.options.gatewayStatus ?? null) : null));
+  const shownSessionKeys = createMemo(() => props.options.shownSessionKeys, {
+    equals: (a, b) => a.length === b.length && a.every((key, index) => key === b[index]),
+  });
   const viewport = {
+    get shownSessionKeys() {
+      return shownSessionKeys();
+    },
     get narrow() {
       return narrow();
     },

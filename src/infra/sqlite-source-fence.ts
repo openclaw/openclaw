@@ -5,7 +5,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { getPostgresPhysicalFacts } from "./database-engine/physical-facts.js";
 import { tryReservePostgresTransactionSync } from "./postgres-sync/transaction.js";
-import { readProcessClockNs } from "./process-clock.js";
+import { readLocalElapsedNs } from "./process-clock.js";
 import {
   isPostgresSqlConnection,
   sqlPublicationAnchor,
@@ -190,7 +190,7 @@ export async function runSqliteSourceFence<T>(
   };
   const decision = new Int32Array(grant.decision);
   const assertReady = () => {
-    if (Atomics.load(decision, 0) !== SOURCE_FENCE_READY || readProcessClockNs() >= deadlineNs) {
+    if (Atomics.load(decision, 0) !== SOURCE_FENCE_READY || readLocalElapsedNs() >= deadlineNs) {
       throw new SqliteWorkerError("SQLite source fence authority expired", "closed");
     }
     for (const { database } of captured) {
@@ -203,7 +203,7 @@ export async function runSqliteSourceFence<T>(
   inOperation(() =>
     requestSqliteWorkerOperationAdmission({ stage: "prepare", facts: "sqlite-source-fence" }),
   );
-  const deadlineNs = readProcessClockNs() + Atomics.load(new BigInt64Array(grant.remainingNs), 0);
+  const deadlineNs = readLocalElapsedNs() + Atomics.load(new BigInt64Array(grant.remainingNs), 0);
   for (;;) {
     let entered = false;
     try {
@@ -304,7 +304,7 @@ export async function runSqliteSourceFence<T>(
         throw error;
       }
       assertReady();
-      const remainingMs = Number(deadlineNs - readProcessClockNs()) / 1_000_000;
+      const remainingMs = Number(deadlineNs - readLocalElapsedNs()) / 1_000_000;
       await sleep(Math.min(25, Math.max(0, remainingMs)));
     }
   }

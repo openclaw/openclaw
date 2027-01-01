@@ -46,6 +46,7 @@ import {
   parseAgentSessionKey,
   toAgentStoreSessionKey,
 } from "../routing/session-key.js";
+import { isAcpSessionKey } from "../sessions/session-key-utils.js";
 import { ChatLog } from "./components/chat-log.js";
 import { ComposerLayout } from "./components/composer-layout.js";
 import { CustomEditor } from "./components/custom-editor.js";
@@ -603,6 +604,7 @@ async function runConfiguredTui(
   let exitResult: TuiResult = { exitReason: "exit" };
   const authChild = createTuiAuthChildOwner();
   const authAbort = new AbortController();
+  const toolInstallAbort = new AbortController();
   let authCompletion: Promise<void> | undefined;
 
   let currentAgentId = initialAgentId;
@@ -956,7 +958,7 @@ async function runConfiguredTui(
       })
       .catch(() => undefined);
     autocompleteReady = import("../agents/utils/tools-manager.js")
-      .then(({ ensureTool }) => ensureTool("fd"))
+      .then(({ ensureTool }) => ensureTool("fd", toolInstallAbort.signal))
       .then((fdPath) => {
         if (fdPath && !exitRequested) {
           autocompleteFdPath = fdPath;
@@ -1407,6 +1409,8 @@ async function runConfiguredTui(
           sessionInfo: state.sessionInfo,
           thinkingLevel: thinkingLevelOverride ?? state.sessionInfo.thinkingLevel,
           deliver: deliverDefault,
+          literalModel:
+            isAcpSessionKey(state.currentSessionKey) && !state.sessionInfo.modelProvider,
         }),
       ),
     );
@@ -2018,6 +2022,7 @@ async function runConfiguredTui(
     startupSubmitQueue.cancel();
     btw.clearRunIds();
     authAbort.abort();
+    toolInstallAbort.abort();
     const sessionMemoryClosed = sessionMemory.close();
     const authChildClosed = authChild.close();
     submitBurst.dispose();
@@ -2119,6 +2124,11 @@ async function runConfiguredTui(
       await abortActive(params);
     },
     cancelQueuedStartupSubmit: () => restoreQueuedStartupSubmit("canceled queued message"),
+    returnTextToEditor: (text, notice) =>
+      restoreQueuedEntryToEditor(
+        { text, agentId: state.currentAgentId, sessionKey: state.currentSessionKey },
+        notice,
+      ),
     clearMessageQueue: () => busyQueue.clear(),
     pauseMessageQueue: (scope) => busyQueue.pause(scope),
     setActivityStatus,
@@ -2422,7 +2432,29 @@ async function runConfiguredTui(
     return undefined;
   });
 
+  const handleConfigChanged = (payload: unknown) => {
+    const paths = asOptionalObjectRecord(payload)?.changedPaths;
+    if (
+      !Array.isArray(paths) ||
+      !paths.some(
+        (key) =>
+          typeof key === "string" &&
+          /^agents(?:\.entries(?:\.[^.]+(?:\.(?:name|identity(?:\.name)?))?)?)?$/.test(key),
+      )
+    ) {
+      return;
+    }
+    const generation = connectionGeneration;
+    const current = () => isCurrentConnection(generation);
+    void refreshAgents(current, { event: "config.changed" }).then(() => {
+      if (current()) {
+        tui.requestRender();
+      }
+    });
+  };
+
   const eventHandlers = new Map([
+    ["config.changed", handleConfigChanged],
     ["chat", handleChatEvent],
     ["chat.side_result", handleBtwEvent],
     ["agent", handleAgentEvent],
@@ -2455,8 +2487,8 @@ async function runConfiguredTui(
       setActivityStatus("starting up");
     }
     void (async () => {
-      const prefetchedAgents = client.listAgents();
-      void prefetchedAgents.catch(() => undefined);
+      const prefetched = sessionActions.prefetchAgents();
+      void prefetched.result.catch(() => undefined);
 
       const subscribeTask = (async (): Promise<boolean> => {
         for (let attempt = 0; attempt < SESSION_SUBSCRIPTION_MAX_ATTEMPTS; attempt += 1) {
@@ -2495,7 +2527,7 @@ async function runConfiguredTui(
         reconnectStreamingWatchdog();
       }
 
-      await refreshAgents(isCurrent, prefetchedAgents);
+      await refreshAgents(isCurrent, { prefetched });
       if (!isCurrent()) {
         return;
       }
@@ -2533,15 +2565,15 @@ async function runConfiguredTui(
       busyQueue.schedule();
       scheduleDynamicSlashCommandsRefresh();
       if (!sessionRestore.pending) {
-        await sendInitialMessage({ missingAfterRetry: sessionRestore.missingAfterRetry });
+        await sendInitialMessage({ withheldReason: sessionRestore.withheldReason });
         if (!isCurrent()) {
           return;
         }
       }
       if (startupSubmitQueue.hasPending()) {
-        if (!historyResult.loaded || sessionRestore.pending || sessionRestore.missingAfterRetry) {
+        if (!historyResult.loaded || sessionRestore.pending) {
           restoreQueuedStartupSubmit(
-            sessionRestore.pending || sessionRestore.missingAfterRetry
+            sessionRestore.pending
               ? "session changed during startup — queued message restored to editor"
               : "session history not ready — queued message restored to editor",
           );

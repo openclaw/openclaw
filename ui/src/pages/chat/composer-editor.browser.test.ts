@@ -373,6 +373,24 @@ describe.each(["chat", "new-session"] as const)("%s document-aware composer", (k
     ]);
   });
 
+  it("keeps a person's invitation level when a copy of their chip is pasted", () => {
+    const f = fixture(kind, "Ask @Alex after", 230, [
+      { profileId: "alex-one", start: 4, end: 9, access: "suggest" },
+    ]);
+    selectComposerInput(f.input, 4, 9);
+    const clipboard = new DataTransfer();
+    f.clipboard("copy", clipboard);
+    selectComposerInput(f.input, 15, 15);
+    f.clipboard("paste", clipboard);
+    f.clipboard("paste", bobClipboard());
+    expect(f.raw()).toBe("Ask @Alex after @Alex @Bob");
+    expect(f.mentions()).toEqual([
+      { profileId: "alex-one", start: 4, end: 9, access: "suggest" },
+      { profileId: "alex-one", start: 16, end: 21, access: "suggest" },
+      { profileId: "bob", start: 22, end: 26 },
+    ]);
+  });
+
   it("renders the selected person as one sent-style chip with real avatar width and honest wrapping", async () => {
     const f = fixture(kind);
     await layout();

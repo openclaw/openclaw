@@ -268,15 +268,21 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     sessionEntry?.suppressErrorNotice &&
     (sessionEntry.status === "failed" || sessionEntry.status === "timeout") &&
     matchesExecRequestTurn({ runId: sessionEntry.lastRunId }, { runId: event.execSourceRunId });
+  const sourceReplyExpectation = recoveredUnansweredExec
+    ? "result-required"
+    : resolveSourceReplyExpectation({
+        ctx: promptSessionCtx,
+        cfg,
+        scheduledAutomation: opts?.scheduledAutomation !== undefined,
+      });
   const terminalReplyExpectation =
-    opts?.replyExpectation ??
-    (recoveredUnansweredExec
-      ? "result-required"
-      : resolveSourceReplyExpectation({
-          ctx: promptSessionCtx,
-          cfg,
-          scheduledAutomation: opts?.scheduledAutomation !== undefined,
-        }));
+    opts?.replyExpectation === "optional"
+      ? "optional"
+      : opts?.replyExpectation === "allow-silence" &&
+          sourceReplyExpectation === "result-required" &&
+          !isSubagentSessionKey(sessionKey)
+        ? "required"
+        : sourceReplyExpectation;
   const isStableGroupChat =
     stableConversationCtx.ChatType === "group" || stableConversationCtx.ChatType === "channel";
   const stableGroup = !isStableGroupChat

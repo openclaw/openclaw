@@ -372,6 +372,34 @@ export async function verifyPriorCiSecurity({
       return list(path);
     },
   };
+  api.graphql = async (query, variables) => {
+    const fields = Object.entries(variables).flatMap(([key, value]) => [
+      typeof value === "number" ? "-F" : "-f",
+      `${key}=${value}`,
+    ]);
+    const raw = await execPrGhAsync(
+      [
+        "api",
+        "graphql",
+        "--hostname",
+        "github.com",
+        "--include",
+        "-H",
+        "Cache-Control: max-age=0",
+        ...fields,
+        "-f",
+        `query=${query}`,
+      ],
+      { encoding: "utf8" },
+      "plain",
+    );
+    const response = parseGithubResponse(raw);
+    requireEvidence(
+      response.status === "200" && response.body?.data && !response.body.errors,
+      "complete commit author metadata is required",
+    );
+    return response.body.data;
+  };
   const membershipApi = {
     request: async (path) => {
       requireEvidence(

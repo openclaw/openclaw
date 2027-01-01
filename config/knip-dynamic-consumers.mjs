@@ -204,31 +204,24 @@ function computedCheckoutNamespaceMemberEdges(source) {
 }
 
 function emittedNamedImportEdges(source) {
-  const transforms = new Map(
-    [
-      ...source.matchAll(/^def\s+([A-Za-z_]\w*)\(s\):\n([\s\S]*?)(?=^def\s+|^edit\(|^for\s+)/gmu),
-    ].map((match) => [match[1], match[2]]),
-  );
   const edges = new Map();
-  for (const match of source.matchAll(
-    /^edit\(\s*["']([^"'\r\n]+)["']\s*,\s*([A-Za-z_]\w*)\s*\)/gmu,
-  )) {
-    const body = transforms.get(match[2]);
-    if (!body) {
+  for (const statement of parse(source, { sourceType: "module" }).program.body) {
+    const call = statement.expression;
+    if (call?.type !== "CallExpression" || call.callee.name !== "edit") {
       continue;
     }
-    for (const imported of body.matchAll(
-      /\bimport\s*\{([^}]+)\}\s*from\s*["']([^"'\r\n]+)["']/gu,
-    )) {
-      const targetFile = path.resolve(path.dirname(match[1]), imported[2]);
-      const names = edges.get(targetFile) ?? new Set();
-      for (const binding of imported[1].split(",")) {
-        const name = binding.trim().split(/\s+as\s+/u)[0];
-        if (name) {
-          names.add(name);
-        }
+    const [destination, probeImport] = call.arguments;
+    if (destination?.type !== "StringLiteral" || probeImport?.type !== "StringLiteral") {
+      continue;
+    }
+    const specifier = probeImport.value.match(/\bfrom\s+["']([^"'\r\n]+)["']/u)?.[1];
+    if (specifier) {
+      const target = path.resolve(path.dirname(destination.value), specifier);
+      const names = edges.get(target) ?? new Set();
+      for (const name of importedNames(probeImport.value, specifier)) {
+        names.add(name);
       }
-      edges.set(targetFile, names);
+      edges.set(target, names);
     }
   }
   return edges;
@@ -329,22 +322,33 @@ function prToolingNamedImportEdges(source) {
     const args = [...suppliedArgs.matchAll(/"([^"\r\n]*)"/gu)].map((match) => match[1]);
     const hasUrlImport =
       /^[ \t]*import\s*\{\s*pathToFileURL\s*\}\s*from\s*["']node:url["']\s*;/mu.test(body);
+    const siblings = new Map(
+      [
+        ...body.matchAll(
+          /^[ \t]*const\s+([A-Za-z_$][\w$]*)\s*=\s*join\(\s*dirname\(\s*process\.argv\[(\d+)\]\s*\)\s*,\s*["']([^"'/\\\r\n]+\.mjs)["']\s*\)\s*;/gmu,
+        ),
+      ].map(([, name, arg, basename]) => [name, [arg, basename]]),
+    );
     for (const match of body.matchAll(
-      /^[ \t]*const\s*\{([^{}]+)\}\s*=\s*await\s+import\(\s*(\(\s*await\s+import\(["']node:url["']\)\s*\)\.)?pathToFileURL\(\s*process\.argv\[(\d+)\]\s*\)\s*\)\s*;/gmu,
+      /^[ \t]*const\s*\{([^{}]+)\}\s*=\s*(?:control\s*\?\s*\{\}\s*:\s*)?await\s+import\(\s*(\(\s*await\s+import\(["']node:url["']\)\s*\)\.)?pathToFileURL\(\s*(?:process\.argv\[(\d+)\]|([A-Za-z_$][\w$]*))\s*\)\s*\)\s*;/gmu,
     )) {
       if (!match[2] && !hasUrlImport) {
         continue;
       }
-      const modulePath = args[Number(match[3]) - 2]?.match(
+      const [arg, sibling] = siblings.get(match[4]) ?? [match[3]];
+      const modulePath = args[Number(arg) - 2]?.match(
         /^\$(?:pr_bootstrap_root\/scripts|script_parent_dir)\/(pr-lib\/[^"\r\n]+\.mjs)$/u,
       )?.[1];
       if (!modulePath) {
         continue;
       }
-      const target = path.resolve("scripts", modulePath);
+      const target = path.resolve(
+        "scripts",
+        sibling ? path.join(path.dirname(modulePath), sibling) : modulePath,
+      );
       const names = edges.get(target) ?? new Set();
       for (const binding of match[1].split(",")) {
-        const name = binding.trim().split(/\s*:\s*/u)[0];
+        const name = binding.trim().split(/\s*[:=]\s*/u)[0];
         if (/^[A-Za-z_$][\w$]*$/u.test(name)) {
           names.add(name);
         }
@@ -680,7 +684,7 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
   }
 
   const rowChurnInstrumenter = fs.readFileSync(
-    "scripts/perf/session-row-churn-instrument.py",
+    "scripts/perf/session-row-churn-instrument.mjs",
     "utf8",
   );
   for (const [targetFile, names] of emittedNamedImportEdges(rowChurnInstrumenter)) {

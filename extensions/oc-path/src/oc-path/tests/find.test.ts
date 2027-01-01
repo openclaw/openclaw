@@ -52,6 +52,17 @@ function limitPropertyReads<T extends object>(nodes: Iterable<T>, key: keyof T, 
   }
 }
 
+it.each([
+  ["a.json", parseJsonc],
+  ["a.yaml", parseYaml],
+  ["a.jsonl/L1", parseJsonl],
+] as const)("keeps only addressable wildcard matches in %s", (file, parse) => {
+  const prefix = "oc://" + file + "/";
+  const key = "漢" + "a".repeat(4096 - Buffer.byteLength(prefix + "漢"));
+  const ast = parse(JSON.stringify({ [key + "x"]: 1, name: "Ada", [key]: 2 }));
+  expect(formattedPaths(find(ast, prefix + "*"))).toEqual([prefix + "name", prefix + key]);
+});
+
 describe("empty string keys", () => {
   it.each([
     ["f.json", parseJsonc, '{"":"first","":"old","keep":"unchanged"}', '""'],
@@ -228,6 +239,16 @@ describe("recursive wildcard targets", () => {
     const out = findOcPaths(ast, pattern);
     expect(out).toHaveLength(depth + 1);
     expect(leafValues(out.filter(({ match }) => match.kind === "leaf"))).toEqual(["1"]);
+  });
+});
+
+describe("findOcPaths — YAML", () => {
+  it.each(["1", "true", "null"])("filters only the first entry at the address %s", (key) => {
+    const ast = parseYaml(`${key}: {role: dev}\n"${key}": {role: ops}\nother: {role: ops}\n`);
+    const ops = find(ast, "oc://teams.yaml/[role=ops]/role");
+    expect(formattedPaths(ops)).toEqual(["oc://teams.yaml/other/role"]);
+    expect(leafValues(find(ast, "oc://teams.yaml/[role=dev]/role"))).toEqual(["dev"]);
+    expect(leafValues(find(ast, "oc://teams.yaml/*/role"))).toEqual(["dev", "ops"]);
   });
 });
 

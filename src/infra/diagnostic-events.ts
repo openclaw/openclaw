@@ -69,9 +69,14 @@ import {
   TOOL_EXECUTION_LIVENESS_METADATA_KEY,
   type DiagnosticToolExecutionLiveness,
 } from "./diagnostic-tool-execution-liveness.js";
-import { getActiveDiagnosticTraceContext } from "./diagnostic-trace-context.js";
+import {
+  getActiveDiagnosticTraceContext,
+  type DiagnosticTraceContext,
+} from "./diagnostic-trace-context.js";
 import {
   hasDiagnosticTracePropagationConsumer,
+  noteCronAttemptTrace,
+  noteDashboardHarnessTrace,
   prepareDiagnosticTracePropagation,
   resetDiagnosticTracePropagationForTest,
   shouldPrepareDiagnosticTracePropagation,
@@ -793,11 +798,13 @@ export function runWithCronJobDiagnostics<T>(
 
 export type DiagnosticEventPrivateData = Readonly<{
   errorMessage?: string;
+  modelServerAddress?: string;
   modelContent?: DiagnosticModelCallContent;
   skillUsage?: DiagnosticSkillUsagePrivateData;
   toolContent?: DiagnosticToolCallContent;
   messageContent?: { userPrompt?: string; finalResponse?: string };
   harnessContent?: { userPrompt?: string; finalResponse?: string };
+  restartTraceparent?: string;
 }>;
 
 export type DiagnosticExporterPrivateData = DiagnosticEventPrivateData &
@@ -1161,6 +1168,23 @@ type EmitDiagnosticEventOptions = {
   otelListenersOnly?: true;
 };
 
+const subagentDiagnosticRun = new AsyncContext<{
+  ownsRun: (runId: string) => boolean;
+  completed?: DiagnosticTraceContext;
+}>(Symbol.for("openclaw.diagnostics.subagentRun.v2"));
+
+export function runWithSubagentDiagnostics<T>(
+  ownsRun: (runId: string) => boolean,
+  run: () => T,
+): T {
+  return subagentDiagnosticRun.run({ ownsRun }, run);
+}
+
+export function getCompletedSubagentRunTrace(runId: string): DiagnosticTraceContext | undefined {
+  const scope = subagentDiagnosticRun.getStore();
+  return scope?.completed && scope.ownsRun(runId) ? scope.completed : undefined;
+}
+
 function emitDiagnosticEventWithTrust(
   event: DiagnosticDispatchInput,
   trusted: boolean,
@@ -1181,6 +1205,26 @@ function emitDiagnosticEventWithTrust(
     return;
   }
 
+  let subagentTrigger = false;
+  if (
+    trusted &&
+    (event.type === "run.started" ||
+      event.type === "run.completed" ||
+      event.type === "harness.run.started" ||
+      event.type === "harness.run.completed" ||
+      event.type === "harness.run.error") &&
+    event.runId
+  ) {
+    const scope = subagentDiagnosticRun.getStore();
+    if (scope?.ownsRun(event.runId)) {
+      subagentTrigger = !event.trigger || event.trigger === "user";
+      if (event.type === "run.started") {
+        scope.completed = undefined;
+      } else if (event.type === "run.completed") {
+        scope.completed = event.trace ?? getActiveDiagnosticTraceContext();
+      }
+    }
+  }
   const interested = hasInternalDiagnosticEventInterest(event.type, trusted);
   if (
     !interested &&
@@ -1190,6 +1234,9 @@ function emitDiagnosticEventWithTrust(
     return;
   }
   let enriched = enrichDiagnosticEvent(state, capturedToolEvent ?? event, !options.queuedPhase);
+  if (subagentTrigger) {
+    Object.assign(enriched, { trigger: "subagent" });
+  }
   if (trusted && enriched.type === "diagnostic.gc") {
     switch (enriched.kind) {
       case "scavenge":
@@ -1227,6 +1274,9 @@ function emitDiagnosticEventWithTrust(
       enriched.workerSlot = undefined;
     }
   }
+  if (trusted && enriched.type === "harness.run.started") {
+    noteDashboardHarnessTrace(enriched.runId, enriched.trace);
+  }
   const { hostPluginId, internal = false, privateData } = options;
   let cronJob: DiagnosticCronJob | undefined;
   if (
@@ -1244,6 +1294,9 @@ function emitDiagnosticEventWithTrust(
         : owner.ownsHarness(enriched.runId))
     ) {
       cronJob = owner.job;
+      if (enriched.type === "harness.run.started") {
+        noteCronAttemptTrace(enriched.trace, cronJob.id);
+      }
     }
   }
   const trustedTraceContext = options.trustedTraceContext === true;

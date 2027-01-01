@@ -23,7 +23,11 @@ import { contextGrowthSteps } from "../chat-context-growth.ts";
 import { nativeHistoryMessagePosition } from "../chat-history-pagination.ts";
 import { transcriptMessageSourceKey } from "../chat-thread-item-identity.ts";
 import { getContextNoticeViewModel } from "./chat-composer-context-model.ts";
-import { ContextCompactButton, type ContextCompactProps } from "./chat-context-compact.tsx";
+import {
+  ContextCompactButton,
+  createContextCompactRequest,
+  type ContextCompactProps,
+} from "./chat-context-compact.tsx";
 import {
   ChatContextReport,
   contextLabelKeys,
@@ -259,6 +263,7 @@ function ContextInspector(props: {
   onScrollPortRef?: (element: HTMLElement) => void | (() => void);
 }) {
   const [open, setOpen] = createSignal<string | null>(null);
+  const compactRequest = createContextCompactRequest(() => props.compaction.onCompact);
   let openButton: HTMLButtonElement | undefined;
   const [highlight, setHighlight] = createSignal<string | null>(null);
   let pendingHighlight: string | null = null;
@@ -352,7 +357,7 @@ function ContextInspector(props: {
             />
           </button>
           <ContextCompactButton
-            onCompact={props.compaction.onCompact}
+            request={compactRequest}
             compactionStatus={props.compaction.compactionStatus}
             runActive={props.compaction.runActive}
             connected={props.connected}

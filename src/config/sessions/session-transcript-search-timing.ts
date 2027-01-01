@@ -1,10 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
-type SearchPhase = "visibilityMs" | "admissionMs" | "workerMs" | "indexStatusMs";
+type SearchPhase = "visibilityMs" | "admissionMs" | "workerMs";
 
 export const sessionSearchTiming = new AsyncLocalStorage<Partial<Record<SearchPhase, number>>>();
 
-export function startSessionSearchPhase(phase: SearchPhase): () => void {
+function startSessionSearchPhase(phase: SearchPhase): () => void {
   const timing = sessionSearchTiming.getStore();
   if (!timing) {
     return () => {};

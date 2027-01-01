@@ -1,48 +1,71 @@
 ---
-summary: "Deploy OpenClaw on Northflank with one-click template"
-read_when:
-  - Deploying OpenClaw to Northflank
-  - You want a one-click cloud deploy with browser-based Control UI
-title: "Northflank"
+summary: "Reconnect to and maintain an existing Northflank OpenClaw deployment"
+title: "Maintain an existing Northflank deployment"
+hidden: true
 ---
 
-Deploy OpenClaw on Northflank with a one-click template and access it through the web Control UI. This is the easiest "no terminal on the server" path: Northflank runs the Gateway for you.
+<a id="how-to-get-started" />
 
-## How to get started
+This page is for an existing OpenClaw Northflank template deployment. For a new
+self-managed installation, see [Linux server](/vps).
 
-1. Click [Deploy OpenClaw](https://northflank.com/stacks/deploy-openclaw) to open the template.
-2. Create an [account on Northflank](https://app.northflank.com/signup) if you don't already have one.
-3. Click **Deploy OpenClaw now**.
-4. Set these required environment variables:
-   - `OPENCLAW_GATEWAY_TOKEN` (use a strong random value)
-   - `OPENCLAW_STATE_DIR=/data/.openclaw`
-   - `OPENCLAW_WORKSPACE_DIR=/data/workspace`
-5. Click **Deploy stack** to build and run the OpenClaw template.
-6. Wait for the deployment to complete, then click **View resources**.
-7. Open the OpenClaw service.
-8. Open the public OpenClaw URL at `/openclaw` and connect using the configured shared secret. This template uses `OPENCLAW_GATEWAY_TOKEN` by default; if you replace it with password auth, use that password instead.
+## Reconnect to the dashboard
 
-From the Northflank shell, run the read-only deployment preflight:
+Open the existing OpenClaw service's public URL with `/openclaw` appended. Sign
+in with its configured Gateway credential. The original template used
+`OPENCLAW_GATEWAY_TOKEN`; use your password instead if you changed to password
+authentication. Treat either value as an admin secret. See [signing in and
+pairing a browser](/web/control-ui#open-it).
 
-```bash
-openclaw doctor --json
-```
+<a id="what-you-get" />
 
-## What you get
+## State and service settings
 
-- Hosted OpenClaw Gateway + Control UI
-- Persistent storage via a Northflank Volume (`/data`) so `openclaw.json`, shared and per-agent SQLite auth stores, channel/provider state, sessions, and workspace survive redeploys
+The original template stored state in `/data/.openclaw` and the workspace in
+`/data/workspace` on a Northflank volume. Check your service variables and
+volume mount before replacing or redeploying the service; your deployment may
+use different paths.
 
 ## Connect a channel
 
-Use the Control UI at `/openclaw`, or run `openclaw onboard` via SSH for channel setup instructions:
+Use the dashboard or the service shell to [configure a channel](/channels).
 
-- [Telegram](/channels/telegram) (fastest, just a bot token)
-- [Discord](/channels/discord)
-- [All channels](/channels)
+## Backups and migration
+
+An OpenClaw archive is not a full volume backup. Save required service variables
+securely or provision replacements. Inventory tools installed under
+`/data/npm` and `/data/pnpm` separately. Reinstall them and verify the tools
+and settings before retiring the original service or volume.
+
+For older templates, use a consistent snapshot or stop the service and
+all other writers before copying state. A live file copy can capture SQLite
+files at different points in time, even if the archive extracts successfully.
+
+If your archive includes PostgreSQL stores, use the [isolated restore drill](/gateway/postgresql#run-an-isolated-restore-drill)
+for testing. Point the restore at a staging database **before** running it:
+the import can write to production even if you never start the Gateway.
+
+Keep a verified [off-host backup](/install/backups#full-archives). The original
+release lacks `backup restore`. Rehearse [archive recovery](/install/backups#restore-a-full-archive)
+with a newer CLI that supports it on a separate admin machine.
+
+Inspect the restored volume offline, including the workspace's `bootstrap.sh`.
+The wrapper can run it before the Gateway starts. Keep test copies stopped
+unless the entire container is isolated from production, live integrations
+are disabled, and service variables and restored state use only test credentials
+and endpoints.
+
+[Northflank volume backups](https://northflank.com/docs/v1/application/databases-and-persistence/backup-and-clone-volumes)
+restore to **new volumes**. Keep the service stopped during recovery. Verify
+that the restored volumes are attached at the original paths and match the
+release and external data before restarting.
+
+The template bundles OpenClaw in its image. Use a replacement image for
+updates rather than relying on an in-container update. Never run two Gateways
+against the same state.
 
 ## Next steps
 
-- Set up messaging channels: [Channels](/channels)
-- Configure the Gateway: [Gateway configuration](/gateway/configuration)
-- Keep OpenClaw up to date: [Updating](/install/updating)
+- [Back up and restore OpenClaw](/install/backups#full-archives).
+- [Check Gateway health](/vps#start-the-gateway).
+- [Move OpenClaw to another host](/install/migrating#move-openclaw-to-a-new-machine).

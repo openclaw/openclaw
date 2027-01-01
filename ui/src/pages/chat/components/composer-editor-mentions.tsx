@@ -396,7 +396,9 @@ export function mountMentionComposerEditor(
         const admitted = pasted.slice(0, Math.max(0, MAX_HUMAN_MENTIONS - kept.length));
         return {
           effects: restoreMentions.of(
-            [...kept, ...admitted].toSorted((left, right) => left.start - right.start),
+            withCurrentAccess([...kept, ...admitted], mentions()).toSorted(
+              (left, right) => left.start - right.start,
+            ),
           ),
         };
       }),

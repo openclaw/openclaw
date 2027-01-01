@@ -5,6 +5,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { makeUserMessage as userMessage } from "../../../test/helpers/user-message.js";
 import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
+import {
+  forkSessionFromParentTranscript,
   loadSessionEntry,
   loadTranscriptEvents,
   resolveSessionTranscriptDatabasePath,
@@ -17,16 +22,19 @@ import { waitForSessionTranscriptProjection } from "../../config/sessions/sessio
 import { onSessionIdentityMutation } from "../../sessions/session-lifecycle-events.js";
 import {
   closeOpenClawAgentDatabasesAsync,
+  openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
 import { withRestoredMocks } from "../../test-utils/vitest-spies.js";
 import { isRecordedModelFallbackStop } from "../model-fallback-stop.js";
 import { customData, opaqueEntry, sessionScope } from "./session-manager-fixtures.test-support.js";
 import * as metadataRuntime from "./session-manager-metadata-runtime.js";
+import { keepPendingResults } from "./session-manager-view-types.js";
 import { SessionManager } from "./session-manager.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
+    clearRuntimeConfigSnapshot();
     for (const dir of tempDirs.dirs) {
       await closeOpenClawAgentDatabasesAsync(dir);
     }
@@ -81,6 +89,47 @@ function afterWorkerCommand(type: string, after: () => void | Promise<void>) {
       controls,
     );
   return vi.spyOn(metadataRuntime, "withSessionMetadataWorker").mockImplementation(intercept);
+}
+
+/** Commits a custom message through a second manager, leaving the tested view stale. */
+async function appendLateNotice(
+  scope: Awaited<ReturnType<typeof openSession>>["scope"],
+  writer?: SessionManager,
+) {
+  const manager = writer ?? (await SessionManager.openAsync(scope));
+  const id = await manager.appendMessageAsync({
+    role: "custom",
+    customType: "openclaw:shell-approval-outcome",
+    content: "done",
+    display: false,
+    timestamp: 2,
+  });
+  assert(id, "Missing late notice ID");
+  return id;
+}
+
+function afterMaintenanceRead(
+  matches: (operation: string) => boolean,
+  after: () => void | Promise<void>,
+) {
+  const prepareHydration = transcriptHydration.prepareSessionTranscriptHydration;
+  let pending = true;
+  return vi
+    .spyOn(transcriptHydration, "prepareSessionTranscriptHydration")
+    .mockImplementation((...args) => {
+      const prepared = prepareHydration(...args);
+      return {
+        ...prepared,
+        readMaintenance: async (request) => {
+          const facts = await prepared.readMaintenance(request);
+          if (pending && matches(request.operation)) {
+            pending = false;
+            await after();
+          }
+          return facts;
+        },
+      };
+    });
 }
 
 it("shares admitted immutable payloads and opaque aliases when preparing and publishing a rewrite", async () => {
@@ -170,6 +219,44 @@ it("settles queued suffix removals in order and rebuilds the pending branch proj
   expect(reopened.getLeafId()).toBe(retained);
 });
 
+it("removes a trailing entry from a fork that skips part of the shared history", async () => {
+  setRuntimeConfigSnapshot({ session: { transcriptStorage: "v2" } });
+  const { scope, manager } = await openSession();
+  const kept = await appendUser(manager, "keep");
+  await appendUser(manager, "dropped one");
+  await appendUser(manager, "dropped two");
+  await manager.appendLeafControlAsync({ targetId: kept, appendParentId: kept });
+  await appendUser(manager, "after the rewind");
+  await waitForSessionTranscriptProjection(scope);
+  const child = { ...scope, sessionKey: "agent:main:gapped", sessionId: "gapped" };
+  const fork = await forkSessionFromParentTranscript({
+    agentId: scope.agentId,
+    parentEntry: { sessionId: scope.sessionId, updatedAt: Date.now() },
+    parentSessionKey: scope.sessionKey,
+    sessionKey: child.sessionKey,
+    storePath: scope.storePath,
+    targetSessionId: child.sessionId,
+  });
+  assert(fork.status === "created");
+  await upsertSessionEntryCore(child, { sessionId: child.sessionId, updatedAt: Date.now() });
+  const { db } = openOpenClawAgentDatabase({
+    agentId: scope.agentId,
+    path: resolveSessionTranscriptDatabasePath(scope),
+  });
+  expect(
+    db.prepare("SELECT count(*) AS gaps FROM transcript_v2_gaps WHERE session_id = 'gapped'").get(),
+  ).toEqual({ gaps: 1 });
+  const before = await loadTranscriptEvents(child);
+  const source = await loadTranscriptEvents(scope);
+  const forked = await SessionManager.openAsync(child);
+  const removed = await forked.appendCustomEntryAsync("temporary", { reason: "test" });
+  expect(await forked.removeTrailingEntriesAsync((entry) => entry.id === removed)).toBe(1);
+  expect(await loadTranscriptEvents(child)).toEqual(before);
+  const next = await appendUser(forked, "continues normally");
+  expect((await loadTranscriptEvents(child)).at(-1)).toMatchObject({ id: next });
+  expect(await loadTranscriptEvents(scope)).toEqual(source);
+});
+
 it.each(["read", "receipt"] as const)(
   "fences navigation changes during suffix %s waits",
   async (boundary) => {
@@ -224,6 +311,167 @@ it.each(["read", "receipt"] as const)(
     }
   },
 );
+
+it.each([false, true])(
+  "never trims a session the manager moves to during cleanup (late notice=%s)",
+  async (late) => {
+    const { scope, manager } = await openSession();
+    const other = { ...scope, sessionId: "other", sessionKey: "agent:main:other" };
+    await upsertSessionEntryCore(other, { sessionId: other.sessionId, updatedAt: 1 });
+    for (const target of [manager, await SessionManager.openAsync(other)]) {
+      await appendUser(target, "keep");
+      await appendUser(target, "tail");
+    }
+    if (late) {
+      await appendLateNotice(scope);
+    }
+    const stored = async () => [
+      await loadTranscriptEvents(scope),
+      await loadTranscriptEvents(other),
+    ];
+    const before = await stored();
+    const runExternalRetarget = AsyncLocalStorage.snapshot();
+    const observer = afterMaintenanceRead(
+      (operation) => !late || operation === "version",
+      () => runExternalRetarget(() => manager.setSessionTargetAsync(other)),
+    );
+    await withRestoredMocks([observer], () =>
+      expect(
+        manager.removeTrailingEntriesAsync(
+          (entry) =>
+            entry.type === "message" &&
+            entry.message.role === "user" &&
+            entry.message.content === "tail",
+          { [keepPendingResults]: true },
+        ),
+      ).rejects.toThrow("changed during suffix preparation"),
+    );
+    expect(manager.getSessionId()).toBe(other.sessionId);
+    expect(await stored()).toEqual(before);
+  },
+);
+
+it.each(["suffix", "version"] as const)(
+  "retries a trim refused by a notice committed after the %s read",
+  async (boundary) => {
+    const { scope, manager } = await openSession();
+    const kept = await appendUser(manager, "keep");
+    const removed = await appendUser(manager, "temporary");
+    const first = await appendLateNotice(scope);
+    const writer = await SessionManager.openAsync(scope);
+    let second: string | undefined;
+    const observer = afterMaintenanceRead(
+      (operation) => operation === boundary,
+      async () => {
+        // Awaited inside the trim's own write admission, so it runs now instead of queueing.
+        second = await appendLateNotice(scope, writer);
+      },
+    );
+    const before = structuredClone(manager.getPersistedEntries());
+    const trim = () =>
+      manager.removeTrailingEntriesAsync((entry) => entry.id === removed, {
+        [keepPendingResults]: true,
+      });
+    await withRestoredMocks([observer], () =>
+      expect(trim()).rejects.toThrow("changed while preparing rewrite"),
+    );
+    expect(second).toEqual(expect.any(String));
+    expect(manager.getLeafId()).toBe(removed);
+    expect(manager.getPersistedEntries()).toEqual(before);
+    expect((await SessionManager.openAsync(scope)).getBranch().map((entry) => entry.id)).toEqual([
+      kept,
+      removed,
+      first,
+      second,
+    ]);
+
+    expect(await trim()).toBe(1);
+    const reopened = await SessionManager.openAsync(scope);
+    expect(reopened.getBranch().map((entry) => entry.id)).toEqual([kept, first, second]);
+    expect(manager.getBranch()).toEqual(reopened.getBranch());
+  },
+);
+
+it.each(["removed", "earlier"] as const)(
+  "refuses a trim when the %s message was steered to another run before a late notice",
+  async (edited) => {
+    const { scope, manager } = await openSession();
+    await appendUser(manager, "keep");
+    const queued = await manager.appendMessageWithTranscriptAnchorAsync(userMessage("queued", 1));
+    const removed = edited === "removed" ? queued.entryId : await appendUser(manager, "temporary");
+    const { anchor } = queued;
+    assert(anchor, "Missing user anchor");
+    const rewrite = await rewritePreparedTranscriptMessageAtAnchor(anchor, () => ({
+      ...queued.message,
+      __openclaw: { steerTargetRunId: "steered-run" },
+    }));
+    expect(rewrite?.generation).toBe(anchor.generation);
+    await appendLateNotice(scope);
+    const before = await loadTranscriptEvents(scope);
+
+    await expect(
+      manager.removeTrailingEntriesAsync((entry) => entry.id === removed, {
+        [keepPendingResults]: true,
+      }),
+    ).rejects.toThrow("changed while preparing rewrite");
+
+    expect(await loadTranscriptEvents(scope)).toEqual(before);
+    expect(manager.getLeafId()).toBe(removed);
+  },
+);
+
+it("refuses a late notice for callers that did not ask to keep it", async () => {
+  const { scope, manager } = await openSession();
+  await appendUser(manager, "keep");
+  const removed = await appendUser(manager, "temporary");
+  await appendLateNotice(scope);
+  const before = await loadTranscriptEvents(scope);
+
+  await expect(
+    manager.removeTrailingEntriesAsync((entry) => entry.id === removed, {}),
+  ).rejects.toThrow("changed while preparing rewrite");
+
+  expect(await loadTranscriptEvents(scope)).toEqual(before);
+  expect(manager.getLeafId()).toBe(removed);
+});
+
+it("trims at the edge of a bounded view and keeps a late notice", async () => {
+  const { scope, manager } = await openSession();
+  const kept = await appendUser(manager, "keep");
+  const removed = await appendUser(manager, "temporary");
+  await waitForSessionTranscriptProjection(scope);
+  const bounded = await SessionManager.openAsync(scope, undefined, {
+    maxEvents: 1,
+    maxBytes: 64_000,
+  });
+  expect(bounded.getBranch().map((entry) => entry.id)).toEqual([removed]);
+  const notice = await appendLateNotice(scope);
+
+  await expect(bounded.removeTrailingEntriesAsync(() => true)).rejects.toThrow(
+    "cannot cross the hydrated removal window",
+  );
+  expect(
+    await bounded.removeTrailingEntriesAsync((entry) => entry.id === removed, {
+      [keepPendingResults]: true,
+    }),
+  ).toBe(1);
+
+  expect(bounded.getLeafId()).toBe(notice);
+  const next = await appendUser(bounded, "next");
+  expect((await SessionManager.openAsync(scope)).getBranch().map((entry) => entry.id)).toEqual([
+    kept,
+    notice,
+    next,
+  ]);
+});
+
+it("ignores later rows of any size when nothing is selected for removal", async () => {
+  const { scope, manager } = await openSession();
+  await appendUser(manager, "keep");
+  const writer = await SessionManager.openAsync(scope);
+  await writer.appendCustomEntryAsync("later", { bytes: "x".repeat(4 * 1024 * 1024) });
+  expect(await manager.removeTrailingEntriesAsync(() => false)).toBe(0);
+});
 
 it.each(["same", "independent"] as const)(
   "commits awaited rewrites and fences stale %s writers",
