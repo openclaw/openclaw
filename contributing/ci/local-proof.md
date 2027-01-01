@@ -347,9 +347,14 @@ If you change a hook, repeat its ID or add global settings, install prek
 configuration order, with the global settings, original `SKIP` and all
 candidate workflow paths. The runner handles filename expressions, file
 types, stages, aliases, `always_run`, `pass_filenames` and `fail_fast`.
+For `script` and `unsupported_script`, pre-commit runs the entry from the cached
+checkout. The checker inspects that tree once per active checkout, including
+nested scripts. If another user can change it, the runner uses a private store.
+A skipped script only needs the checkout and manifest to resolve its definition.
+
 The checker resolves YAML aliases before selecting hooks, so an anchor on a
 different hook can still supply a value. It leaves plain scalars such as
-`0129` for the runner to interpret and preserves quoted strings like
+`0129` for the runner to interpret and preserves explicit tags and quoted strings like
 `"0123"` and `"no"`. It also preserves blank settings. For example, prek
 treats a blank `stages:` as unset and pre-commit rejects it.
 Pre-commit resolves hook definitions before applying `SKIP`. It can fetch

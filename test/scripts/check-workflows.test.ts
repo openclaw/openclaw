@@ -362,7 +362,7 @@ describe("check-workflows", () => {
           .replace("- id: actionlint", "- id: actionlint\n        files: &selector 0129")
           .replace(
             "- id: zizmor",
-            '- id: zizmor\n        <<: {files: *selector, always_run: true}\n        alias: *digits\n        name: *label\n        description: "<<"',
+            '- id: zizmor\n        <<: {files: *selector, always_run: !!bool "yes"}\n        pass_filenames: !!bool NO\n        alias: *digits\n        name: *label\n        description: "<<"',
           ),
       );
       writeCommand(temp, "node", ["exit 0"]);
@@ -384,7 +384,13 @@ describe("check-workflows", () => {
       expect(selected).toContain('"<<": "literal"');
       expect(parse(selected, { schema: "yaml-1.1" })).toMatchObject({
         ci: { "<<": "literal", "0123": "no", no: "0123" },
-        repos: [{ hooks: [{ id: "zizmor", always_run: true, alias: "0123", name: "no" }] }],
+        repos: [
+          {
+            hooks: [
+              { id: "zizmor", always_run: true, pass_filenames: false, alias: "0123", name: "no" },
+            ],
+          },
+        ],
       });
     },
   );
@@ -1256,6 +1262,23 @@ describe("check-workflows", () => {
           "docker_image",
         ]) {
           expect(repeat({ language }), language).toBe(warmed);
+        }
+        const scripts = path.join(base, "hook scripts");
+        mkdirSync(scripts, { mode: 0o700 });
+        const script = path.join(scripts, "scanner");
+        writeFileSync(script, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+        for (const language of ["script", "unsupported_script"]) {
+          const command = { language, entry: '"hook scripts/scanner" --offline' };
+          expect(repeat(command)).toBe(warmed);
+          for (const target of [script, scripts]) {
+            chmodSync(target, 0o770);
+            try {
+              expect(repeat(command)).toMatch(/^private /u);
+              expect(repeat({ ...command, stages: ["manual"] })).toBe(warmed);
+            } finally {
+              chmodSync(target, 0o700);
+            }
+          }
         }
         expect(repeat({ ...inactive, alias: "other", files: "^never$" })).toMatch(/^private /u);
         writeFileSync(head, "0".repeat(40));

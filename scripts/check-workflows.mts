@@ -159,10 +159,11 @@ function readWorkflowConfig() {
   });
   visit(document, {
     Scalar(key, node) {
-      if (key !== "key" && typeof node.value === "string" && node.type !== Scalar.PLAIN) {
-        const quoted = new Scalar(node.value);
-        quoted.type = Scalar.QUOTE_DOUBLE;
-        node.value = quoted;
+      if (key !== "key") {
+        const value = new Scalar(node.source || String(node.value));
+        value.type = node.type === Scalar.PLAIN ? Scalar.PLAIN : Scalar.QUOTE_DOUBLE;
+        value.tag = node.tag;
+        node.value = value;
       }
     },
   });
@@ -170,15 +171,14 @@ function readWorkflowConfig() {
   return { config, source };
 }
 
-const checkoutLanguages = new Set([
-  "system",
-  "unsupported",
-  "script",
-  "unsupported_script",
-  "docker_image",
-  "fail",
-  "pygrep",
-]);
+const checkoutLanguages = new Set(["system", "unsupported", "docker_image", "fail", "pygrep"]);
+
+function hookCacheRequirement(language: string, active: boolean) {
+  if (!active || checkoutLanguages.has(language)) {
+    return "checkout";
+  }
+  return language === "script" || language === "unsupported_script" ? "script" : "environment";
+}
 
 const stockHooks = {
   actionlint: { id: "actionlint" },
@@ -239,7 +239,7 @@ function workflowPlan(
     tool,
     configText: stringify(
       { ...source, repos: projected },
-      { ...hookSchema, defaultKeyType: Scalar.QUOTE_DOUBLE, lineWidth: 0 },
+      { schema: "failsafe", defaultKeyType: Scalar.QUOTE_DOUBLE, lineWidth: 0 },
     ),
     caches: hooks.map((hook) => {
       const stages = hook.stages?.length ? hook.stages : settings.default_stages;
@@ -251,7 +251,7 @@ function workflowPlan(
         repo,
         revision,
         selected,
-        checkoutOnly: !selected || skip || checkoutLanguages.has(language),
+        requirement: hookCacheRequirement(language, selected && !skip),
         args: hook.args,
         dependencies: hook.additional_dependencies,
         languageVersion:

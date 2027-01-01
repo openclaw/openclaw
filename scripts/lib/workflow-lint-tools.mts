@@ -1403,7 +1403,9 @@ function indexedCheckout(
 }
 
 /** Check all cloned repositories and require environments only for hooks pre-commit installs. */
-export function configuredPreCommitHome(hooks: readonly (HookCache & { checkoutOnly: boolean })[]) {
+export function configuredPreCommitHome(
+  hooks: readonly (HookCache & { requirement: "checkout" | "script" | "environment" })[],
+) {
   const first = hooks[0];
   if (!first) {
     return undefined;
@@ -1417,11 +1419,21 @@ export function configuredPreCommitHome(hooks: readonly (HookCache & { checkoutO
     if (!cachePathAllowed(manifest, root) || !lstatSync(manifest).isFile()) {
       return undefined;
     }
+    const checkedScripts = new Set<string>();
     for (const hook of hooks) {
       const row = hook.dependencies?.length ? hookCheckout(db, root, hook, "execute") : base;
+      if (!row) {
+        return undefined;
+      }
+      if (hook.requirement === "script" && !checkedScripts.has(row.checkout)) {
+        if (!protectedCacheTree(row.checkout)) {
+          return undefined;
+        }
+        checkedScripts.add(row.checkout);
+      }
       if (
-        !row ||
-        (!hook.checkoutOnly && !readCachedHook(row, root, hook, "execute", () => true)?.command)
+        hook.requirement === "environment" &&
+        !readCachedHook(row, root, hook, "execute", () => true)?.command
       ) {
         return undefined;
       }
