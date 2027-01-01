@@ -611,15 +611,73 @@ function replaceEditedCronJob(state: CronState, job: CronJob) {
     startCronEdit(state, job);
     return;
   }
-  const draft = { ...form, enabled: job.enabled };
-  if (
-    previous.ownerProfileId !== job.ownerProfileId &&
-    form.payloadModel === jobToForm(previous, form).payloadModel
-  ) {
-    draft.payloadModel = jobToForm(job, form).payloadModel;
-  }
-  setCronEditState(state, job, draft, true);
+  const before = savedCronForm(state, previous).form;
+  const latest = savedCronForm(state, job).form;
+  // SAFETY: both spread operands are CronFormState, so every key belongs to it.
+  const keys = Object.keys({ ...form, ...latest }) as (keyof CronFormState)[];
+  const clearedWithAgent = (key: keyof CronFormState) =>
+    form.agentId !== before.agentId && key.endsWith("ThreadId") && form[key] === undefined;
+  const edited = new Set(
+    keys.filter(
+      (key) => JSON.stringify(form[key]) !== JSON.stringify(before[key]) && !clearedWithAgent(key),
+    ),
+  );
+  const losesChatDelivery =
+    latest.payloadKind === "systemEvent" &&
+    form.deliveryMode === "announce" &&
+    (latest.deliveryMode !== "webhook" ||
+      [...edited].some((key) => /^delivery(?!BestEffort)/.test(key)));
+  const groups = [
+    ...CRON_MODE_SECTIONS.filter(
+      ([mode]) =>
+        before[mode] !== latest[mode] &&
+        !(mode === "activeHoursEnabled" && form[mode] === latest[mode]) &&
+        !(mode === "payloadKind" && before.payloadLocked),
+    ).map(([mode, section]) =>
+      keys.filter(
+        (key) =>
+          section.test(key) ||
+          (mode === "payloadKind" && losesChatDelivery && key.startsWith("delivery")),
+      ),
+    ),
+    ...CRON_FIELDS_TOGETHER,
+  ];
+  const ownerChanged = previous.ownerProfileId !== job.ownerProfileId;
+  const follows = (key: keyof CronFormState) =>
+    (key === "payloadModel" && ownerChanged) ||
+    (!(key.endsWith("ThreadId") && (edited.has("agentId") || edited.has("clearAgent"))) &&
+      !groups.some((group) => group.includes(key) && group.some((other) => edited.has(other))));
+  const taken = Object.fromEntries(
+    keys.filter((key) => !edited.has(key) && follows(key)).map((key) => [key, latest[key]]),
+  );
+  setCronEditState(state, job, { ...form, ...taken, enabled: job.enabled }, true);
 }
+
+const CRON_MODE_SECTIONS = [
+  ["scheduleKind", /^(schedule|every|cron|stagger|event|original|deleteAfterRun)/],
+  ["activeHoursEnabled", /^activeHours/],
+  ["triggerEnabled", /^trigger/],
+  ["failureAlertMode", /^failureAlert/],
+  ["payloadKind", /^(payload|timeoutSeconds|tokenBudget|sessionTarget)/],
+  ["sessionTarget", /^(sessionTarget|tokenBudget)/],
+  ["deliveryMode", /^delivery(?!BestEffort)/],
+] as const;
+
+const CRON_FIELDS_TOGETHER: (keyof CronFormState)[][] = [
+  ["agentId", "clearAgent", "sessionKey"],
+  ["scheduleAt", "originalScheduleAt"],
+  ["everyAmount", "everyUnit"],
+  ["scheduleExact", "staggerAmount", "staggerUnit"],
+  ["eventSource", "eventServer", "eventName", "eventArguments"],
+  ["deliveryTarget", "deliveryChannel", "deliveryTo", "deliveryAccountId", "deliveryThreadId"],
+  [
+    "failureAlertDeliveryMode",
+    "failureAlertChannel",
+    "failureAlertTo",
+    "failureAlertAccountId",
+    "failureAlertThreadId",
+  ],
+];
 
 async function reloadCronJobsSnapshot(state: CronState) {
   await Promise.all([
