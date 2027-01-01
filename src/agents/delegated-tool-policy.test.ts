@@ -261,7 +261,7 @@ function selectChild(
   });
 }
 function project(p: ReturnType<typeof profile>, toolNames: string[]) {
-  return projectConversationToolNames({ capabilityProfile: p, toolNames, warn: () => {} });
+  return projectConversationToolNames({ capabilityProfile: p, toolNames });
 }
 function descendantStore(
   sessionKey: string,

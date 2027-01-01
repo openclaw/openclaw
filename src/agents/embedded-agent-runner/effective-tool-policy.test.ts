@@ -6,6 +6,8 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { setPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { isAgentToolExecutionAvailable } from "../agent-tool-availability.js";
 import { prepareConversationCapabilityProfile } from "../conversation-capability-profile.js";
+import { isConversationToolAllowed } from "../conversation-tool-policy-pipeline.js";
+import { explainToolPolicyAvailability } from "../tool-availability-explanation.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { applyFinalEffectiveToolPolicy } from "./effective-tool-policy.js";
 
@@ -65,7 +67,33 @@ async function warningsFor(
   return warnings;
 }
 
+type CapabilityProfile = Awaited<ReturnType<typeof prepareConversationCapabilityProfile>>;
+
 describe("applyFinalEffectiveToolPolicy", () => {
+  it.each([
+    {
+      name: "availability",
+      check: (config: OpenClawConfig, profile: CapabilityProfile) =>
+        explainToolPolicyAvailability({
+          config,
+          conversationCapabilityProfile: profile,
+          toolNames: ["read"],
+        }),
+    },
+    {
+      name: "permission",
+      check: (_config: OpenClawConfig, profile: CapabilityProfile) =>
+        isConversationToolAllowed(profile, "read"),
+    },
+  ])("warns once about an unknown entry after a silent $name check", async ({ name, check }) => {
+    const config = { tools: { allow: ["read", `unknown_${name}`] } };
+    check(config, await prepareConversationCapabilityProfile({ config }));
+    const warnings = [...(await warningsFor({ config })), ...(await warningsFor({ config }))];
+    expect(warnings).toEqual([
+      `tools: tools.allow allowlist contains unknown entries (unknown_${name}). These entries won't match any tool unless the plugin is enabled.`,
+    ]);
+  });
+
   it("honors configured plugin allow entries alongside inherited bundled tool allows", async () => {
     const agentId = `bundled-plugin-allow-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     const sessionKey = `agent:${agentId}:subagent:limited`;

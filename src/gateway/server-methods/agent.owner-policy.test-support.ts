@@ -56,7 +56,6 @@ export function registerAgentOwnerPolicyCases(): void {
             config: cfg,
           }),
           toolNames: ["read", "exec"],
-          warn: () => undefined,
         });
         return { payloads: [{ text: "ok" }], meta: {} };
       });
@@ -233,7 +232,6 @@ export function registerAgentOwnerPolicyCases(): void {
             config: cfg,
           }),
           toolNames: ["read", "exec"],
-          warn: () => undefined,
         });
         return { payloads: [{ text: "ok" }], meta: {} };
       });

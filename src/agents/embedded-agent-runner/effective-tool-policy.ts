@@ -23,7 +23,7 @@ type FinalEffectiveToolPolicyParams = {
   workspaceDir?: string;
   metadataSnapshot?: PluginMetadataSnapshot;
   conversationCapabilityProfile: ResolvedConversationCapabilityProfile;
-  warn: (message: string) => void;
+  warn?: (message: string) => void;
   onFilter?: (event: ToolPolicyFilterEvent) => void;
   fixedListing?: boolean;
 };
@@ -39,7 +39,7 @@ export function applyFinalEffectiveToolPolicy(
   const participationCeiling = capabilityProfile.policy.operatorAuthority?.participationCeiling;
   const applyPolicies = (
     pipelinePolicies: typeof policies,
-    warn: (message: string) => void,
+    warn: ((message: string) => void) | undefined,
     onFilter?: (event: ToolPolicyFilterEvent) => void,
     includeParticipation = true,
   ) => {
@@ -93,7 +93,7 @@ export function applyFinalEffectiveToolPolicy(
         turnTools,
         sessionTools: applyPolicies(
           { ...policies, groupPolicy: undefined, senderPolicy: undefined },
-          () => {},
+          undefined,
           undefined,
           false,
         ),
@@ -101,7 +101,7 @@ export function applyFinalEffectiveToolPolicy(
           `${name} is outside the tools this run allows. Do not retry ${name}.`,
         participation: participationCeiling
           ? {
-              toolsBeforeParticipation: applyPolicies(policies, () => {}, undefined, false),
+              toolsBeforeParticipation: applyPolicies(policies, undefined, undefined, false),
               gate: (tool, admitted) =>
                 holdParticipationTool(tool, participationCeiling, delegate(admitted)),
             }
