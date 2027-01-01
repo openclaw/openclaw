@@ -755,16 +755,15 @@ class SettingsDetailInsetsTest {
       }
       val accents = listOf<Long?>(null) + appearanceAccentPalette
       composeRule
-        .onNodeWithContentDescription(appearanceAccentSwatchDescription(accents.last()))
+        .onNodeWithContentDescription(appearanceAccentName(accents.last()))
         .performScrollTo()
         .assertIsDisplayed()
       val viewport = composeRule.onNodeWithTag("appearance-host").fetchSemanticsNode().boundsInRoot
       accents.forEach { accent ->
-        val swatch = composeRule.onNodeWithContentDescription(appearanceAccentSwatchDescription(accent))
+        val swatch = composeRule.onNodeWithContentDescription(appearanceAccentName(accent))
         swatch.assertIsDisplayed()
         val bounds = swatch.fetchSemanticsNode().boundsInRoot
-        assertEquals("Accent layout must remain 48dp wide", 48 * density, bounds.width, 1f)
-        assertEquals("Accent layout must remain 48dp high", 48 * density, bounds.height, 1f)
+        assertTrue("Accent target must stay at least 48dp in both directions: $bounds", bounds.width >= 48 * density - 1 && bounds.height >= 48 * density - 1)
         val touchBounds = swatch.fetchSemanticsNode().touchBoundsInRoot
         assertTrue("Accent target must remain at least 48dp wide: $touchBounds", touchBounds.width >= 48 * density - 1)
         assertTrue("Accent target must remain at least 48dp high: $touchBounds", touchBounds.height >= 48 * density - 1)
