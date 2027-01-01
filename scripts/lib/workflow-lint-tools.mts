@@ -64,16 +64,27 @@ const wheels = {
 
 type WheelPlatform = keyof typeof wheels;
 
-function runtimeReport() {
-  return process.report.getReport() as {
+function runtimeReport(): { glibc?: string; musl?: string } {
+  const { header, sharedObjects } = process.report.getReport() as {
     header: { glibcVersionRuntime?: string };
     sharedObjects?: string[];
   };
+  if (header.glibcVersionRuntime) {
+    return { glibc: header.glibcVersionRuntime };
+  }
+  const loader = sharedObjects?.find((file) =>
+    /^\/(?:usr\/)?lib(?:64)?\/ld-musl-[\w-]+\.so\.1$/u.test(file),
+  );
+  if (!loader) {
+    return {};
+  }
+  const { stderr } = spawnSync(loader, [], { encoding: "utf8" });
+  return { musl: /^Version (\d+\.\d+)/mu.exec(stderr ?? "")?.[1] };
 }
 
-function supportsGlibc(version: string, minimumMinor: number) {
+function supportsLibc(version: string, minimumMajor: number, minimumMinor: number) {
   const [major = 0, minor = 0] = version.split(".").map(Number);
-  return major > 2 || (major === 2 && minor >= minimumMinor);
+  return major > minimumMajor || (major === minimumMajor && minor >= minimumMinor);
 }
 
 export function hasPrekPackage(
@@ -88,12 +99,11 @@ export function hasPrekPackage(
   if (!common && arch !== "riscv64") {
     return false;
   }
-  const runtime = report();
-  const glibc = runtime.header.glibcVersionRuntime;
+  const { glibc, musl } = report();
   if (!glibc) {
-    return common && runtime.sharedObjects?.some((file) => file.includes("musl")) === true;
+    return common && musl !== undefined;
   }
-  return supportsGlibc(glibc, arch === "riscv64" ? 31 : arch === "arm64" ? 28 : 17);
+  return supportsLibc(glibc, 2, arch === "riscv64" ? 31 : arch === "arm64" ? 28 : 17);
 }
 
 export function zizmorWheel(
@@ -120,11 +130,10 @@ export function zizmorWheel(
   if (platform !== "linux" || !["x64", "arm64", "arm"].includes(arch)) {
     return undefined;
   }
-  const runtime = report();
-  const glibc = runtime.header.glibcVersionRuntime;
+  const { glibc, musl } = report();
   if (glibc) {
     const minimumMinor = arch === "arm64" ? 24 : 28;
-    if (!supportsGlibc(glibc, minimumMinor)) {
+    if (!supportsLibc(glibc, 2, minimumMinor)) {
       return undefined;
     }
     if (arch === "arm64") {
@@ -135,7 +144,7 @@ export function zizmorWheel(
     }
     return "manylinux_2_28_x86_64";
   }
-  if (runtime.sharedObjects?.some((file) => file.includes("musl"))) {
+  if (musl && supportsLibc(musl, 1, 2)) {
     if (arch === "arm64") {
       return "musllinux_1_2_aarch64";
     }
@@ -191,8 +200,6 @@ export function matchesVersion(command: string, output: string): boolean {
   return probe.status === 0 && probe.stdout.trim() === output;
 }
 
-// Compile or unpack privately. Only Go acquisition may decline and let the hook
-// handle the run. A mismatched tool or a lint failure must never switch runners.
 function cacheExecutable<T extends string | undefined>(
   file: string,
   mismatch: string,
@@ -247,28 +254,46 @@ function buildPath(tool: "actionlint" | "prek" | "zizmor", version: string) {
 }
 
 export function goActionlint(revision: string, validate: (file: string) => boolean) {
-  // Even a warm Go module cache may need a registry lookup for a revision.
   const file = buildPath("actionlint", revision);
-  if (!existsSync(file) && spawnSync("go", ["version"], { stdio: "ignore" }).status !== 0) {
+  const cached = existsSync(file);
+  if (!cached && spawnSync("go", ["version"], { stdio: "ignore" }).status !== 0) {
     return undefined;
   }
-  return cacheExecutable(file, `Expected actionlint ${revision} at ${file}`, validate, (stage) => {
-    const result = spawnSync(
-      "go",
-      ["install", `github.com/rhysd/actionlint/cmd/actionlint@${revision}`],
-      {
-        stdio: "inherit",
-        env: { ...process.env, GOBIN: stage },
+  try {
+    return cacheExecutable(
+      file,
+      `Expected actionlint ${revision} at ${file}`,
+      validate,
+      (stage) => {
+        const result = spawnSync(
+          "go",
+          ["install", `github.com/rhysd/actionlint/cmd/actionlint@${revision}`],
+          {
+            stdio: "inherit",
+            env: { ...process.env, GOBIN: stage },
+          },
+        );
+        if (result.status !== 0) {
+          console.warn(
+            `[check-workflows] Go could not acquire pinned actionlint (${result.error?.message ?? result.status}); trying the pinned hook.`,
+          );
+          return undefined;
+        }
+        return join(stage, basename(file));
       },
     );
-    if (result.status !== 0) {
-      console.warn(
-        `[check-workflows] Go could not acquire pinned actionlint (${result.error?.message ?? result.status}); trying the pinned hook.`,
-      );
+  } catch (error) {
+    if (
+      !cached &&
+      types.isNativeError(error) &&
+      "code" in error &&
+      (error.code === "EACCES" || error.code === "EROFS" || error.code === "EPERM")
+    ) {
+      console.warn("[check-workflows] Cannot write the actionlint cache. Trying the pinned hook.");
       return undefined;
     }
-    return join(stage, basename(file));
-  });
+    throw error;
+  }
 }
 
 export function cargoLintTool(tool: "prek" | "zizmor", version: string) {
@@ -314,8 +339,6 @@ function installExecutable(file: string, bytes: Buffer, digest: string) {
 }
 
 function hookGit(checkout: string, args: string[]) {
-  // The hook index and checkout passed the local ownership checks. Limit Git's
-  // permission to inspect an administrator-owned cache to that one checkout.
   const trust = process.getuid ? ["-c", `safe.directory=${checkout}`] : [];
   return spawnSync("git", [...trust, "-C", checkout, ...args], {
     encoding: "utf8",
@@ -363,7 +386,6 @@ export function cachedHookExecutable(
     }
     checkout = realpathSync(row.path);
   } catch (error) {
-    // Allow a concurrent hook install to finish, then skip just this cache on SQLITE_BUSY.
     if (types.isNativeError(error) && "errcode" in error && error.errcode === 5) {
       return undefined;
     }

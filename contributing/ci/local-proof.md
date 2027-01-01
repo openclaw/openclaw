@@ -293,7 +293,9 @@ composite action inputs and conflict markers.
 The command uses actionlint built from the revision in `.pre-commit-config.yaml`.
 If the installed version differs, it reuses a verified local build or tries
 `go install` for that revision, then the pinned Go hook. A successful build
-works offline, even without Go on PATH.
+works offline, even without Go on PATH. A warm Go module cache alone can still
+require a registry lookup. If Go cannot write a new build to the cache, the
+command tries the pinned hook. A mismatched cached build stops the run.
 Go can append `+dirty` when it builds inside that cache. The checker accepts
 this suffix only for a completed hook with the pinned Git revision and no
 changes to tracked files.
@@ -303,7 +305,7 @@ stops the command.
 
 For zizmor, the command uses version 1.31.1 from PATH or a completed hook
 environment. On macOS Intel and Apple silicon, Linux x64/ARM64/ARMv7 with a
-matching GNU or musl ABI, and Windows x86/x64, it can also download the pinned
+matching glibc or musl 1.2+ ABI, and Windows x86/x64, it can also download the pinned
 upstream wheel and install its verified executable under
 `$XDG_CACHE_HOME/openclaw/check-workflows` (default
 `~/.cache/openclaw/check-workflows`). Use an executable filesystem for this
@@ -324,7 +326,8 @@ build or a primed Go hook. For zizmor, supply a matching executable, a completed
 hook, a previous build or a pinned upstream wheel in the cache directory. The command
 also recognizes completed pre-commit environments under `PRE_COMMIT_HOME`.
 On POSIX, the current user or administrator must own each of these directories
-and only the owner may have write access. The workflow check does not invoke
+and only the owner may have write access. A busy hook index gets a brief wait
+before the command tries another source. The workflow check does not invoke
 Python, pip or pre-commit.
 
 ## Surface ratchets

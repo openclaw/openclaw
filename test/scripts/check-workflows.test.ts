@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   mkdirSync,
   readFileSync,
   realpathSync,
@@ -13,6 +14,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import {
   cachedHookExecutable,
+  goActionlint,
   hasPrekPackage,
   pinnedActionlintBuild,
   stageZizmor,
@@ -142,8 +144,14 @@ describe("check-workflows", () => {
       `exit ${scenario.zizmorStatus ?? 0}`,
     ]);
     writeCommand(bin, "node", ['echo "node $*" >> "$MARKER"']);
+    const target = scenario.wrongPrek
+      ? [
+          "--import",
+          "data:text/javascript,Object.defineProperties(process,{platform:{value:'darwin'},arch:{value:'arm64'}})",
+        ]
+      : [];
     const run = () =>
-      spawnSync(testNodeExecPath, [scriptPath], {
+      spawnSync(testNodeExecPath, [...target, scriptPath], {
         cwd: temp,
         encoding: "utf8",
         env: {
@@ -209,6 +217,24 @@ describe("check-workflows", () => {
       expect(readFileSync(marker, "utf8").split("\n")[0]).toBe("go");
     }
   });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "allows the pinned hook to run when Go cannot stage a fresh executable",
+    () => {
+      const home = tempDirs.make("check-workflows-readonly-");
+      const cache = path.join(home, "cache");
+      mkdirSync(cache, { mode: 0o555 });
+      writeCommand(home, "go", ['test "$1" = version']);
+      vi.stubEnv("XDG_CACHE_HOME", cache);
+      vi.stubEnv("PATH", home);
+      try {
+        expect(goActionlint("fixture", () => true)).toBeUndefined();
+      } finally {
+        vi.unstubAllEnvs();
+        chmodSync(cache, 0o700);
+      }
+    },
+  );
 
   it.each(["actionlint", "zizmor"] as const)(
     "reads only a completed %s hook for the indexed checkout and revision",
@@ -347,8 +373,8 @@ describe("check-workflows", () => {
   });
 
   it("selects the native prek package only where its published ABI is supported", () => {
-    const gnu = (version: string) => () => ({ header: { glibcVersionRuntime: version } });
-    const musl = () => ({ header: {}, sharedObjects: ["/lib/ld-musl-riscv64.so.1"] });
+    const gnu = (glibc: string) => () => ({ glibc });
+    const musl = () => ({ musl: "1.2" });
     expect(hasPrekPackage("linux", "riscv64", gnu("2.31"))).toBe(true);
     expect(hasPrekPackage("linux", "riscv64", gnu("2.30"))).toBe(false);
     expect(hasPrekPackage("linux", "riscv64", musl)).toBe(false);
@@ -361,8 +387,8 @@ describe("check-workflows", () => {
   });
 
   it("selects a published wheel only when it supports the host ABI", () => {
-    const gnu = () => ({ header: { glibcVersionRuntime: "2.39" } });
-    const musl = () => ({ header: {}, sharedObjects: ["/lib/ld-musl-x86_64.so.1"] });
+    const gnu = () => ({ glibc: "2.39" });
+    const musl = () => ({ musl: "1.2" });
     expect(zizmorWheel("win32", "x64")).toBe("win_amd64");
     expect(zizmorWheel("win32", "ia32")).toBe("win32");
     expect(zizmorWheel("win32", "arm64")).toBeUndefined();
@@ -374,9 +400,9 @@ describe("check-workflows", () => {
     expect(zizmorWheel("linux", "x64", musl)).toBe("musllinux_1_2_x86_64");
     expect(zizmorWheel("linux", "arm64", musl)).toBe("musllinux_1_2_aarch64");
     expect(zizmorWheel("linux", "arm", musl)).toBe("musllinux_1_2_armv7l");
-    expect(
-      zizmorWheel("linux", "x64", () => ({ header: { glibcVersionRuntime: "2.17" } })),
-    ).toBeUndefined();
+    expect(zizmorWheel("linux", "x64", () => ({ musl: "1.1.24" }))).toBeUndefined();
+    expect(zizmorWheel("linux", "x64", () => ({}))).toBeUndefined();
+    expect(zizmorWheel("linux", "x64", () => ({ glibc: "2.17" }))).toBeUndefined();
     expect(zizmorWheel("linux", "s390x", gnu)).toBeUndefined();
     expect(zizmorWheel("linux", "ppc64", gnu)).toBeUndefined();
   });
