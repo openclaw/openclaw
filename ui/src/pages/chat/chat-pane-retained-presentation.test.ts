@@ -23,7 +23,7 @@ import {
   getChatBranchesQueryState,
 } from "./chat-history-branches.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
-import { getChatHistoryLoadState } from "./chat-history-state.ts";
+import { getChatHistoryLoadState, isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import {
   preparePaneStagedAttachments,
@@ -42,6 +42,7 @@ import {
   connectPaneTestView,
   type TestChatPane,
 } from "./chat-pane.test-support.ts";
+import { handleSendChat } from "./chat-send-submit.ts";
 import { createSessionCapabilityFixture } from "./chat-session-capability.test-support.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { getChatComposerState } from "./components/chat-composer-state.ts";
@@ -822,12 +823,19 @@ describe("chat pane retained presentation lifecycle", () => {
     "history failure",
     "submitted hide and return",
     "submitted admission failure",
+    "submitted slash-prefixed",
   ] as const)(
     "retains submitted messages and catalog continuations through initial history: %s",
     async (outcome) => {
       vi.stubGlobal("localStorage", createStorageMock());
       const history = createDeferred<ChatHistoryResult>();
-      const request = vi.fn((method: string) => (method === "chat.startup" ? history.promise : {}));
+      const request = vi.fn((method: string, _params?: unknown) =>
+        method === "chat.startup" || method === "chat.history"
+          ? history.promise
+          : method === "chat.send"
+            ? { status: "ok" }
+            : {},
+      );
       const client = createGatewayBrowserClientFixture({ request });
       const { pane, state } = createTestChatPane({ client });
       pane.paneId = "catalog-continuation";
@@ -840,9 +848,17 @@ describe("chat pane retained presentation lifecycle", () => {
         state.chatMessage = draft;
       });
       const captured = outcome.startsWith("submitted");
+      const slashPrefixed = outcome === "submitted slash-prefixed";
+      const submissionText = slashPrefixed
+        ? "/tmp/report.log needs investigation"
+        : "Submitted first message";
       const draft = captured ? "Keep my newer draft" : "continue from the catalog";
       const newerFile = { ...createStagedAttachment("later-file"), fileName: "later.pdf" };
-      state.handleSendChat = vi.fn().mockResolvedValue(outcome !== "submitted admission failure");
+      state.handleSendChat = slashPrefixed
+        ? vi.fn<ChatPageHost["handleSendChat"]>((text, options) =>
+            handleSendChat(state, text, options),
+          )
+        : vi.fn().mockResolvedValue(outcome !== "submitted admission failure");
       const loaded = loadChatHistory(state, { startup: true, deferBranches: true });
       expect(getChatHistoryLoadState(state).phase).toBe("in-flight");
       preparePaneSessionHandoff(pane.context, pane.paneId, pane.sessionKey, {
@@ -850,8 +866,8 @@ describe("chat pane retained presentation lifecycle", () => {
         draft,
         send: captured
           ? {
-              text: "Submitted first message",
-              attachments: [createStagedAttachment("original-file")],
+              text: submissionText,
+              attachments: slashPrefixed ? [] : [createStagedAttachment("original-file")],
             }
           : true,
       });
@@ -862,7 +878,11 @@ describe("chat pane retained presentation lifecycle", () => {
         pane.presented = false;
         Object.defineProperty(pane, "active", { configurable: true, value: false });
       }
-      if (captured) {
+      if (slashPrefixed) {
+        await vi.dynamicImportSettled();
+        expect(isInitialChatHistoryUnavailable(state)).toBe(true);
+      }
+      if (captured && !slashPrefixed) {
         await vi.waitFor(() =>
           expect(state.handleSendChat).toHaveBeenCalledExactlyOnceWith(
             "Submitted first message",
@@ -933,8 +953,11 @@ describe("chat pane retained presentation lifecycle", () => {
             sessionId: "continued-session",
             kind: "direct",
             updatedAt: 1,
+            ...(slashPrefixed ? { activeLeafEntryId: null } : {}),
           },
-          messages: [{ role: "assistant", content: "Adopted catalog transcript" }],
+          messages: slashPrefixed
+            ? []
+            : [{ role: "assistant", content: "Adopted catalog transcript" }],
         });
       }
       await loaded;
@@ -944,6 +967,15 @@ describe("chat pane retained presentation lifecycle", () => {
       await Promise.resolve();
 
       if (captured) {
+        if (slashPrefixed) {
+          expect(isInitialChatHistoryUnavailable(state)).toBe(false);
+          await vi.waitFor(() =>
+            expect(request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1),
+          );
+          expect(request.mock.calls.find(([method]) => method === "chat.send")?.[1]).toMatchObject({
+            message: submissionText,
+          });
+        }
         Object.defineProperty(pane, "active", { configurable: true, value: true });
         pane.presented = true;
         await Promise.resolve();
