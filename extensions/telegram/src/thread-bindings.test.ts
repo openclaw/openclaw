@@ -5,6 +5,10 @@ import {
 import { getSessionBindingService } from "openclaw/plugin-sdk/conversation-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { openOpenClawStateDatabase } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import {
+  hasSqliteWorkerOutcomeUnknown,
+  SqliteWorkerError,
+} from "openclaw/plugin-sdk/sqlite-runtime";
 import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -313,6 +317,27 @@ describe("telegram thread bindings", () => {
       expect(await storedBindings()).toEqual(stored);
     },
   );
+
+  it("reports an unconfirmed removal as unconfirmed when the caller also loses access", async () => {
+    const manager = await createManager({ accountId: "unconfirmed" });
+    const bound = await bind(manager.accountId, "agent:main:subagent:unconfirmed");
+    let current = true;
+    vi.spyOn(fixture.store, "delete").mockImplementationOnce(async () => {
+      current = false;
+      throw new SqliteWorkerError("worker lost", "outcome-unknown");
+    });
+    const removal = getSessionBindingService().unbind({
+      bindingId: bound.bindingId,
+      scope: bound.conversation,
+      reason: "manual",
+      assertCurrent: () => {
+        if (!current) {
+          throw new Error("Command revoked");
+        }
+      },
+    });
+    await expect(removal).rejects.toSatisfy(hasSqliteWorkerOutcomeUnknown);
+  });
 
   it.each(["before-commit", "after-commit", "after-commit-readonly"] as const)(
     "preserves synchronous SDK touch ordering with a worker binding (%s)",

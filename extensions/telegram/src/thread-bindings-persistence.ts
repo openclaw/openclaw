@@ -1,5 +1,6 @@
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
+import { hasSqliteWorkerOutcomeUnknown } from "openclaw/plugin-sdk/sqlite-runtime";
 import type { TelegramRuntime } from "./runtime.types.js";
 import {
   resolveStoredBindingKey,
@@ -80,6 +81,9 @@ export async function persistBindingMutation(params: {
       return true;
     }
   } catch (err) {
+    if (params.throwOnError && hasSqliteWorkerOutcomeUnknown(err)) {
+      throw err;
+    }
     params.assertCurrent?.();
     if (params.throwOnError) {
       throw err;

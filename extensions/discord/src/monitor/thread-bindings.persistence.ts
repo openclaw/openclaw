@@ -1,6 +1,7 @@
 import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
 import { createPluginStateErrorReporter } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
+import { hasSqliteWorkerOutcomeUnknown } from "openclaw/plugin-sdk/sqlite-runtime";
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { stripUndefinedFields } from "../internal/undefined-fields.js";
 import {
@@ -142,7 +143,7 @@ export async function commitBindingRecord(params: {
         )(failure);
         if (!targetCommitted) {
           if (committedWrites === 0) {
-            throw failure;
+            throw hasSqliteWorkerOutcomeUnknown(error) ? error : failure;
           }
           throw new Error(
             `Discord thread binding changed during persistence after ${committedWrites} acknowledged writes`,

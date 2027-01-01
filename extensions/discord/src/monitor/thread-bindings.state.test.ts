@@ -12,6 +12,10 @@ import {
   resetPluginStateStoreForTests,
   openOpenClawStateDatabase,
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import {
+  hasSqliteWorkerOutcomeUnknown,
+  SqliteWorkerError,
+} from "openclaw/plugin-sdk/sqlite-runtime";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { discordPlugin } from "../channel.js";
@@ -277,6 +281,34 @@ it.each(["bindingId", "targetSessionKey"] as const)(
     await refused;
     const kept = { ...saved.value, lastActivityAt: 200 };
     expect([rows.get(saved.key), manager.getByThreadId("thread-1")]).toEqual([kept, kept]);
+  },
+);
+
+it.each([0, 1])(
+  "reports an unconfirmed removal as unconfirmed when the caller also loses access (other bindings: %s)",
+  async (others) => {
+    const saved = persistedBinding();
+    installCanonicalRows([
+      saved,
+      ...(others ? [persistedBinding("agent:main:subagent:other", { threadId: "thread-2" })] : []),
+    ]);
+    await persistentManager();
+    let current = true;
+    stores.delete.mockImplementationOnce(async () => {
+      current = false;
+      throw new SqliteWorkerError("worker lost", "outcome-unknown");
+    });
+    const removal = getSessionBindingService().unbind({
+      bindingId: saved.key,
+      scope: bindingScope,
+      reason: "manual",
+      assertCurrent: () => {
+        if (!current) {
+          throw new Error("Command revoked");
+        }
+      },
+    });
+    await expect(removal).rejects.toSatisfy(hasSqliteWorkerOutcomeUnknown);
   },
 );
 
