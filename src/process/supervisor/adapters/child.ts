@@ -136,6 +136,8 @@ export async function createChildAdapter(
       assertCurrent: params.assertCurrent,
       beforeSpawn: params.beforeSpawn,
       initiateSpawn: params.initiateSpawn,
+      onTargetAdmitted: params.onTargetAdmitted,
+      onPendingLaunch: params.onPendingLaunch,
       command: process.platform === "win32" ? params.anchoredShellCommand : "/bin/sh",
       args: process.platform === "win32" ? [] : ["-c", params.anchoredShellCommand],
       windowsShellCommand: process.platform === "win32" ? params.anchoredShellCommand : undefined,
@@ -210,6 +212,7 @@ export async function createChildAdapter(
       input: params.input,
       prepareInput: prepareArgv ? undefined : params.prepareInput,
       onPendingLaunch: params.onPendingLaunch,
+      onTargetAdmitted: params.onTargetAdmitted,
       onInputSubmitted: params.onInputSubmitted,
       secretInput: params.secretInput,
       oomScoreWrapperSelected: preparedSpawn.wrapped,
@@ -270,7 +273,8 @@ export async function createChildAdapter(
     nativeStarted ||
     windowsJob?.notStarted === false ||
     (brokerGranted && brokerChild?.notStarted === false);
-  if (onArgvSubmitted) {
+  const trackLaunch = onArgvSubmitted || params.onTargetAdmitted;
+  if (trackLaunch) {
     params.onPendingLaunch?.(mayHaveStarted);
   }
   const launchFailed = (error: unknown): never => {
@@ -338,7 +342,7 @@ export async function createChildAdapter(
               return owned.child;
             },
           }
-        : onArgvSubmitted
+        : trackLaunch
           ? {
               spawnImpl: (...args) => {
                 const child = spawnProcess(...args);
@@ -356,7 +360,9 @@ export async function createChildAdapter(
         params.beforeSpawn?.();
       },
       initiateSpawn:
-        process.platform !== "win32" && params.onInputSubmitted && getSpawnBroker()
+        process.platform !== "win32" &&
+        (params.onInputSubmitted || params.onTargetAdmitted) &&
+        getSpawnBroker()
           ? (launch, settlement) => {
               const grant = () => {
                 assertCurrent();
@@ -392,6 +398,9 @@ export async function createChildAdapter(
     spawned = await spawnChild();
   }
 
+  if (!windowsJob) {
+    params.onTargetAdmitted?.();
+  }
   const child = spawned as ChildProcessWithoutNullStreams;
   const events = createProcessAdapterEvents();
   if (params.onWorkerMessage) {
@@ -756,6 +765,7 @@ export async function createChildAdapter(
     try {
       if (windowsJob) {
         await windowsJob.ready.catch(launchFailed);
+        params.onTargetAdmitted?.();
       }
       onArgvSubmitted?.();
       assertCurrent();

@@ -91,6 +91,7 @@ export type ProcessExecAuditEvent = {
     | "approval-state-write-failed"
     | "run-aborted"
     | "gateway-draining"
+    | "launch-unconfirmed"
     | "spawn-failed";
 };
 

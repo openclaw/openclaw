@@ -160,11 +160,17 @@ export function createProcessSupervisor(): ProcessSupervisor & {
     const { runId, scopeKey } = owner;
     const startedAtMs = Date.now();
 
+    let pendingLaunch: (() => boolean) | undefined;
+    let targetAdmitted = false;
+    let inputSubmitted = false;
+    const targetLaunch = () =>
+      targetAdmitted ? "admitted" : pendingLaunch?.() ? "unconfirmed" : "not-started";
     const settleConstructionResult = (
       reason: TerminationReason,
       cleanup?: Promise<ProcessExtinctionResult>,
       output?: { stdout: string; stderr: string; lastOutputAtMs: number },
     ): ManagedRun => {
+      input.onTargetLaunch?.(targetLaunch());
       const exit: RunExit = {
         reason,
         exitCode: null,
@@ -336,10 +342,19 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       void cleanup.promise.catch(() => undefined);
       let constructionCleanup: Promise<ProcessExtinctionResult> | undefined;
       let ownedAdapter: SpawnProcessAdapter | undefined;
-      let pendingLaunch: (() => boolean) | undefined;
       overallDeadline.reset();
       outputDeadline.reset();
       const construction = {
+        ...(input.onTargetLaunch && {
+          onTargetAdmitted: () => {
+            targetAdmitted = true;
+          },
+        }),
+        ...((input.onTargetLaunch || (input.mode === "child" && input.onInputSubmitted)) && {
+          onPendingLaunch: (mayHaveStarted: () => boolean) => {
+            pendingLaunch = mayHaveStarted;
+          },
+        }),
         executionIntent: input.executionIntent,
         executionScopeKey: input.executionScopeKey ?? scopeKey,
         assertCurrent: input.assertCurrent,
@@ -385,11 +400,8 @@ export function createProcessSupervisor(): ProcessSupervisor & {
                   input: input.input,
                   prepareInput: input.prepareInput,
                   ...(input.onInputSubmitted && {
-                    onPendingLaunch: (mayHaveStarted) => {
-                      pendingLaunch = mayHaveStarted;
-                    },
                     onInputSubmitted: () => {
-                      pendingLaunch = undefined;
+                      inputSubmitted = true;
                       if (!resultSettled) {
                         input.onInputSubmitted?.();
                       }
@@ -483,7 +495,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       );
       const settleAbortedConstruction = (reason: TerminationReason) => {
         settleResult(ownedAdapter);
-        if (input.mode === "child" && pendingLaunch?.()) {
+        if (input.mode === "child" && !input.input && !inputSubmitted && pendingLaunch?.()) {
           input.onInputSubmitted?.();
         }
         return settleConstructionResult(reason, cleanup.promise, { ...captured, lastOutputAtMs });
@@ -664,8 +676,15 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       if (forcedReason) {
         managedRun.cancel(forcedReason);
       }
+      input.onTargetLaunch?.("admitted");
       return managedRun;
     } catch (err) {
+      if (input.onTargetLaunch) {
+        const status = targetLaunch();
+        if (status !== "not-started") {
+          input.onTargetLaunch(status);
+        }
+      }
       settleResult();
       const runtimeWarning = await formatChildRuntimeSpawnWarning(err);
       if (runtimeWarning && err instanceof Error) {

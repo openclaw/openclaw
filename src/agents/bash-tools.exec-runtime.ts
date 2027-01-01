@@ -252,6 +252,7 @@ export async function runExecProcess({
   runWaitsForExit?: boolean;
   accessLossOwners?: readonly ExecRequestOwner[];
   startupSignal?: AbortSignal;
+  onTargetLaunch?: SpawnInput["onTargetLaunch"];
   onUpdate?: (partialResult: AgentToolResult<ExecToolDetails>) => void;
   onSettledBeforeNotify?: (outcome: ExecProcessOutcome) => void | Promise<void>;
   beforeSpawn?: () => Promise<AgentToolResult<ExecToolDetails> | undefined>;
@@ -734,6 +735,7 @@ export async function runExecProcess({
     usingPty = spawnSpec.mode === "pty";
     const spawnBase = {
       executionIntent: "agent-tool" as const,
+      onTargetLaunch: opts.onTargetLaunch,
       executionScopeKey: opts.sessionKey ?? opts.scopeKey,
       runId: sessionId,
       ...(opts.sandbox ? { cleanupOwnership: "external" as const, exactEnv: true as const } : {}),

@@ -327,7 +327,7 @@ describe("Gateway local shared process.exec policy gate", () => {
       expect(result.settleLaunch).toBeTypeOf("function");
       expect(observed).toEqual([]);
       result.settleLaunch?.("binding-changed");
-      result.settleLaunch?.("allow");
+      result.settleLaunch?.("admitted");
       await final.promise;
       expect(observed).toEqual([
         expect.objectContaining({
@@ -535,7 +535,7 @@ describe("Gateway local shared process.exec policy gate", () => {
     expect(observeOnlyResult.deniedResult).toBeUndefined();
     expect(observed).toHaveLength(0);
     expect(observeOnlyResult.settleLaunch).toBeTypeOf("function");
-    observeOnlyResult.settleLaunch?.("allow");
+    observeOnlyResult.settleLaunch?.("admitted");
     await vi.waitFor(() => {
       expect(observed).toHaveLength(1);
     });
@@ -676,7 +676,7 @@ describe("Gateway local shared process.exec policy gate", () => {
         result.assertCurrent?.();
         expect(observed.map((event) => event.stage)).toEqual(["pending"]);
         expect(result.settleLaunch).toBeTypeOf("function");
-        result.settleLaunch?.("allow");
+        result.settleLaunch?.("admitted");
         result.settleLaunch?.("spawn-failed");
       }
       await stages.final.promise;

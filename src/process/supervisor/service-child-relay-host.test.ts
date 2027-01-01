@@ -121,6 +121,7 @@ it.each([
   const grantReached = createDeferredCore();
   let current = true;
   let released = false;
+  const onTargetAdmitted = vi.fn();
   const assertAuthority = () => {
     if (!current) {
       throw new Error("launch authority revoked");
@@ -133,6 +134,7 @@ it.each([
     return stub.child;
   });
   const starting = startRelay({
+    onTargetAdmitted,
     beforeSpawn: prepared ? undefined : assertAuthority,
     prepareTargetSpawn: phase.includes("-async-")
       ? async () => {
@@ -193,11 +195,14 @@ it.each([
       !revoked,
     );
     if (revoked) {
+      expect(onTargetAdmitted).not.toHaveBeenCalled();
       return;
     }
   }
+  expect(onTargetAdmitted).not.toHaveBeenCalled();
   emit({ type: "ready", commandPid: 1234, anchorPid: 1235 });
   const adapter = await starting;
+  expect(onTargetAdmitted).toHaveBeenCalledOnce();
   if (prepared) {
     expect(released).toBe(true);
   }
@@ -214,7 +219,17 @@ it.each([false, true])("settles scheduled argv on relay loss (granted=%s)", asyn
   const stub = mockWritableRelay();
   const onInputSubmitted = vi.fn();
   const writes = vi.spyOn(stub.control, "write");
-  const starting = startRelay({ args: ["prompt"], input: "", onInputSubmitted });
+  const onTargetAdmitted = vi.fn();
+  let pending: (() => boolean) | undefined;
+  const starting = startRelay({
+    args: ["prompt"],
+    input: "",
+    onInputSubmitted,
+    onTargetAdmitted,
+    onPendingLaunch: (check) => {
+      pending = check;
+    },
+  });
   const { start, emit } = relayPeer(stub);
   if (granted) {
     emit({ type: "prepared" });
@@ -226,6 +241,8 @@ it.each([false, true])("settles scheduled argv on relay loss (granted=%s)", asyn
   expect(onInputSubmitted).toHaveBeenCalledTimes(granted ? 1 : 0);
   expect(start.type).toBe("prepare");
   expect(launched).toBe(granted);
+  expect(pending?.()).toBe(granted);
+  expect(onTargetAdmitted).not.toHaveBeenCalled();
 });
 
 it("reports a Linux startup failure ahead of its unconfirmed cleanup", async () => {

@@ -539,6 +539,7 @@ export async function createServiceChildRelayAdapter(
       commandPid = message.commandPid;
       anchorPid = directAnchor ? child.pid : message.anchorPid;
       state = "active";
+      params.onTargetAdmitted?.();
       startup.resolve();
     } else if (message.type === "root-result") {
       stdin?.destroy?.();

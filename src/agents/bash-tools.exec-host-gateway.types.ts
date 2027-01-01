@@ -3,6 +3,7 @@ import type { ToolExecPolicyConfigEntry } from "../infra/process-exec-policy-typ
 import type { SystemRunMutableFileBinding } from "../infra/system-run-approval-binding.js";
 import type { ApprovedCwdSnapshot } from "../infra/system-run-cwd-binding.js";
 import type { SpawnInitiation } from "../process/spawn-initiation.js";
+import type { TargetLaunch } from "../process/supervisor/types.js";
 import type { SecretEgressSentinelBinding } from "../secrets/egress-proxy/proxy-server.js";
 import type { prepareHostExecSpawn } from "./bash-tools.exec-host-spawn.js";
 import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
@@ -46,7 +47,11 @@ export type PreparedGatewayLaunch = {
   revalidate: () => Promise<void>;
 };
 
-export type GatewayLaunchOutcome = "allow" | "binding-changed" | "run-aborted" | "spawn-failed";
+export type GatewayLaunchOutcome =
+  | TargetLaunch
+  | "binding-changed"
+  | "run-aborted"
+  | "spawn-failed";
 
 export type ProcessGatewayAllowlistResult = {
   preparedLaunch?: PreparedGatewayLaunch;

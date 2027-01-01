@@ -411,7 +411,11 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       if (!params.command) {
         throw new Error("Provide a command to start.");
       }
-      await rejectUnsafeExecControlShellCommand(params.command, host);
+      await rejectUnsafeExecControlShellCommand(
+        params.command,
+        host,
+        host === "gateway" ? auditHostDenial : undefined,
+      );
       if (host === "gateway") {
         await defaults?.sandbox?.settleWorkspace?.();
         signal?.throwIfAborted();
@@ -783,6 +787,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           deadlineSource,
           processContinuationAvailable: backgroundAvailable,
           startupSignal: signal,
+          onTargetLaunch: gatewayApproval?.settleLaunch,
           onUpdate,
           beforeSpawn: gatewayApproval?.revalidateBeforeExecution,
           assertCurrent: gatewayApproval?.assertCurrent,
@@ -790,7 +795,6 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           initiateSpawn: gatewayApproval?.initiateSpawn,
           releaseSpawn: gatewayApproval?.releaseSpawn,
         });
-        gatewayApproval?.settleLaunch?.("allow");
         bindShellProcess(run.session, receipt, {
           recordBackgroundExit: host === "gateway" && !sandbox,
         });

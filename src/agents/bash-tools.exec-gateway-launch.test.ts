@@ -14,7 +14,9 @@ import {
 } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createTestApprovalManager } from "../gateway/exec-approval-manager.test-support.js";
+import * as commandExplanation from "../infra/command-explainer/extract.js";
 import { sha256Hex } from "../infra/crypto-digest.js";
+import * as controlGuard from "../infra/exec-control-command-guard.js";
 import { mergeGatewayAgentCliPath } from "../infra/openclaw-cli-shim.js";
 import type { ProcessExecutionSubjectV1 } from "../infra/process-exec-policy-types.js";
 import type { PluginTrustedProcessExecPolicyRegistration } from "../plugins/host-hooks.js";
@@ -24,9 +26,11 @@ import { revokePluginRecord } from "../plugins/registry-lifecycle.js";
 import { getActivePluginRegistry, setActivePluginRegistry } from "../plugins/runtime.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
+import type { SpawnInput, TargetLaunch } from "../process/supervisor/types.js";
 import { registerBundledLinuxProcessOwnerFixture } from "../test-utils/sealed-runtime-process-fixture.js";
 import * as hostShared from "./bash-tools.exec-host-shared.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
+import { createRunExit, runtimeManagedRun } from "./bash-tools.exec-runtime.test-support.js";
 import type { ExecApprovalTransport } from "./exec-approval-transport.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -156,9 +160,96 @@ describe.skipIf(process.platform === "win32")("Gateway prepared launch", () => {
     expect(normal.details).toMatchObject({ status: "completed", aggregated: "ready" });
   });
 
+  function timeoutRun(input: SpawnInput, status: TargetLaunch) {
+    input.onTargetLaunch?.(status);
+    return {
+      ...runtimeManagedRun(input),
+      wait: async () =>
+        createRunExit({ reason: "overall-timeout", exitCode: null, timedOut: true }),
+    };
+  }
+
+  const observer = { plugin: "guard", policy: "audit", role: "observe" } as const;
+  it.each([
+    ["not-started", "deny", "run-aborted"],
+    ["unconfirmed", "deny", "launch-unconfirmed"],
+    ["admitted", "allow", undefined],
+  ] as const)(
+    "audits a direct %s launch independently of the timeout result",
+    async (status, decision, reasonCode) => {
+      const events: unknown[] = [];
+      register(
+        () => ({ kind: "abstain" }),
+        (event) => {
+          events.push([event.stage, event.decision, event.reasonCode]);
+        },
+      );
+      using spawn = vi
+        .spyOn(getProcessSupervisor(), "spawn")
+        .mockImplementationOnce(async (input) => timeoutRun(input, status));
+      const tool = createExecTool({
+        ...defaults,
+        cwd: tempDirs.make("direct-"),
+        config: { tools: { exec: { policies: [observer] } } },
+      });
+      const result = await tool.execute("direct", { command: "printf ready" });
+      expect(result.details).toMatchObject({ timedOut: true, exitReason: "overall-timeout" });
+      expect(spawn).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(events).toEqual([["final", decision, reasonCode]]));
+    },
+  );
+
+  it("audits only intentional Gateway inspection refusals before policy, approval or dispatch", async () => {
+    const observe = vi.fn();
+    const evaluate = vi.fn(() => ({ kind: "abstain" as const }));
+    register(evaluate, observe);
+    const request = vi.fn();
+    const admitShellCall = vi.fn();
+    using spawn = vi.spyOn(getProcessSupervisor(), "spawn");
+    const tool = createExecTool({
+      ...defaults,
+      cwd: tempDirs.make("inspect-"),
+      admitShellCall,
+      createApprovalTransport: () => ({
+        observeToolAttempts: false,
+        bindExecution: vi.fn(),
+        assertExecution: vi.fn(),
+        review: vi.fn(),
+        request,
+        waitDecision: vi.fn(),
+      }),
+      config: { tools: { exec: { policies: [...config.tools.exec.policies, observer] } } },
+    });
+    const failure = new Error("inspection interrupted");
+    using guard = vi
+      .spyOn(controlGuard, "rejectUnsafeExecControlShellCommand")
+      .mockRejectedValueOnce(failure);
+    await expect(tool.execute("error", { command: "printf ready" })).rejects.toBe(failure);
+    expect(guard).toHaveBeenCalledOnce();
+    using parser = vi
+      .spyOn(commandExplanation, "explainShellCommand")
+      .mockRejectedValueOnce(new Error("parser unavailable"));
+    await expect(tool.execute("refusal", { command: "printf ready" })).rejects.toThrow(
+      "Bash command parser failed",
+    );
+    expect(parser).toHaveBeenCalled();
+    await vi.waitFor(() => expect(observe).toHaveBeenCalledOnce());
+    expect(observe.mock.calls[0]?.[0]).toMatchObject({
+      stage: "final",
+      decision: "deny",
+      reasonCode: "host-denied",
+    });
+    expect(evaluate).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+    expect(admitShellCall).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
   for (const detached of [false, true]) {
     for (const scenario of [
       "dispatches the prepared launch",
+      "times out before admission",
+      "times out after admission",
       "stops a changed script",
       "keeps the retained owner",
       "rejects a revoked owner",
@@ -223,10 +314,7 @@ describe.skipIf(process.platform === "win32")("Gateway prepared launch", () => {
           config: {
             tools: {
               exec: {
-                policies: [
-                  ...config.tools.exec.policies,
-                  { plugin: "guard", policy: "audit", role: "observe" },
-                ],
+                policies: [...config.tools.exec.policies, observer],
               },
             },
           },
@@ -262,11 +350,30 @@ describe.skipIf(process.platform === "win32")("Gateway prepared launch", () => {
           projectPluginContributions(registry, owner, next);
           setActivePluginRegistry(next);
         }
+        const prelaunch = scenario === "times out before admission";
+        const timedOut = prelaunch || scenario === "times out after admission";
+        if (timedOut) {
+          spawn.mockImplementationOnce(async (input) =>
+            timeoutRun(input, prelaunch ? "not-started" : "admitted"),
+          );
+        }
         expect(await manager.resolve(id, "allow-once", "operator")).toBe(true);
         const result = detached ? await delivery.promise : (await pending).details;
         await final.promise;
         expect(subjects).toHaveLength(1);
-        expect(decisions).toEqual([["ask", 0], changed || revoked ? ["deny", 0] : ["allow", 1]]);
+        expect(decisions).toEqual([
+          ["ask", 0],
+          changed || revoked ? ["deny", 0] : [prelaunch ? "deny" : "allow", 1],
+        ]);
+        if (timedOut) {
+          expect(spawn).toHaveBeenCalledOnce();
+          if (detached) {
+            expect(result).toContain(", timeout)");
+          } else {
+            expect(result).toMatchObject({ timedOut: true, exitReason: "overall-timeout" });
+          }
+          return;
+        }
         if (changed || revoked) {
           expect(JSON.stringify(result)).toContain(
             revoked ? "selected process policy" : "operand changed before execution",

@@ -192,6 +192,7 @@ function rejectIncompleteCommandAnalysis(
 export async function rejectUnsafeExecControlShellCommand(
   command: string,
   host: "gateway" | "node" | "sandbox" | ExecControlShellCommandContext = "sandbox",
+  onDenied?: () => void,
 ): Promise<void> {
   if (host === "node") {
     return;
@@ -201,6 +202,9 @@ export async function rejectUnsafeExecControlShellCommand(
       ? host
       : { platform: host === "gateway" ? process.platform : null }),
   });
+  if (unsafeKind !== null) {
+    onDenied?.();
+  }
   rejectIncompleteCommandAnalysis(unsafeKind);
   if (unsafeKind === "approve") {
     throw new Error(

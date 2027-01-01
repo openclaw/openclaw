@@ -182,8 +182,12 @@ export function createGatewayProcessExecAudit(
     ensureSubject,
     emit,
     settleLaunch: (outcome: GatewayLaunchOutcome, allowReason?: "standing-grant") => {
-      if (outcome === "allow") {
+      if (outcome === "admitted") {
         emit("allow", allowReason);
+      } else if (outcome === "not-started") {
+        emit("deny", "run-aborted");
+      } else if (outcome === "unconfirmed") {
+        emit("deny", "launch-unconfirmed");
       } else {
         emit("deny", outcome);
       }
@@ -1352,6 +1356,7 @@ async function evaluateGatewayAllowlist(
               agentId: params.agentId,
               timeoutSec: lifetime.killAfterSec,
               startupSignal: params.signal,
+              onTargetLaunch: processExecPolicies.length ? audit.settleLaunch : undefined,
               assertCurrent,
               beforeSpawn: async () => {
                 finalBindingDenied = await resolveApprovalDrift();
@@ -1407,7 +1412,6 @@ async function evaluateGatewayAllowlist(
         return;
       }
 
-      audit.settleLaunch("allow");
       const { run } = admitted;
 
       const outcome = await run.promise;

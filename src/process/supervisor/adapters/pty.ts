@@ -93,6 +93,9 @@ export async function createPtyAdapter(
   if (spawnEnv) {
     setPtyTerminalName({ env: spawnEnv, name: terminalName, platform: process.platform });
   }
+  const initiate = params.initiateSpawn;
+  let submitted = false;
+  params.onPendingLaunch?.(() => submitted);
   const pty = await spawnTerminalPty(
     {
       executionIntent: params.executionIntent,
@@ -107,13 +110,21 @@ export async function createPtyAdapter(
     },
     {
       abortSignal: params.abortSignal,
-      initiateSpawn: params.initiateSpawn,
+      initiateSpawn:
+        initiate && params.onTargetAdmitted
+          ? (launch, settlement) =>
+              initiate(() => {
+                submitted = true;
+                return launch();
+              }, settlement)
+          : initiate,
       assertCurrent: () => {
         params.assertCurrent?.();
         params.beforeSpawn?.();
       },
     },
   );
+  params.onTargetAdmitted?.();
   try {
     params.assertCurrent?.();
     if (params.abortSignal?.aborted) {
