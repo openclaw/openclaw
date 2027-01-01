@@ -43,7 +43,7 @@ function withSpeech(
     reflectedError?: string;
     twoAgents?: boolean;
     workingOpenai?: boolean;
-    apiProvider?: "openai" | "elevenlabs" | "azure-speech";
+    apiProvider?: "openai" | "elevenlabs" | "azure-speech" | "minimax";
   },
   run: (context: {
     cfg: OpenClawConfig;
@@ -61,6 +61,11 @@ function withSpeech(
         AZURE_SPEECH_KEY: undefined,
         AZURE_SPEECH_API_KEY: undefined,
         SPEECH_KEY: undefined,
+        MINIMAX_API_KEY: undefined,
+        MINIMAX_OAUTH_TOKEN: undefined,
+        MINIMAX_CODE_PLAN_KEY: undefined,
+        MINIMAX_CODING_API_KEY: undefined,
+        MINIMAX_API_HOST: undefined,
         OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
       },
     },
@@ -82,6 +87,11 @@ function withSpeech(
           } else if (request.method === "GET") {
             response.writeHead(200, { "content-type": "application/json" });
             response.end(JSON.stringify({ voices: [], has_more: false }));
+          } else if (options.apiProvider === "minimax") {
+            response.writeHead(200, { "content-type": "application/json" });
+            response.end(
+              JSON.stringify({ data: { audio: Buffer.alloc(2048, 1).toString("hex") } }),
+            );
           } else {
             response.writeHead(200, { "content-type": "audio/mpeg" });
             response.end(Buffer.alloc(2048, 1));
@@ -162,27 +172,93 @@ describe("speech with saved API keys", () => {
       ),
   );
 
-  it("redacts a recovered key from native errors and attempt records", () =>
-    withSpeech(
-      {
-        provider: "azure-speech",
-        apiProvider: "azure-speech",
-        reflectedError: "Request refused QZ719; check account access.",
-      },
-      async ({ cfg, keys, state }) => {
-        await state.writeAuthProfiles({
-          version: 1,
-          profiles: { "azure-speech:manual": apiKey("QZ719", "azure-speech") },
-        });
-        const result = await synthesizeSpeech({ text, cfg });
-        expect(result).toMatchObject({
-          success: false,
-          error: expect.stringMatching(/403.*check account access/u),
-        });
-        expect(JSON.stringify(result)).not.toContain("QZ719");
-        expect(keys).toEqual(["QZ719"]);
-      },
-    ));
+  it.each(["QZ719", "A1b2C3_native_speech_fixture_D4e5F6"])(
+    "fully redacts recovered key %s from native errors and attempt records",
+    (key) =>
+      withSpeech(
+        {
+          provider: "azure-speech",
+          apiProvider: "azure-speech",
+          reflectedError: "Request refused " + key + "; check account access.",
+        },
+        async ({ cfg, keys, state }) => {
+          await state.writeAuthProfiles({
+            version: 1,
+            profiles: { "azure-speech:manual": apiKey(key, "azure-speech") },
+          });
+          const result = await synthesizeSpeech({ text, cfg });
+          expect(result).toMatchObject({
+            success: false,
+            error: expect.stringMatching(/403.*check account access/u),
+          });
+          expect(result.error).toContain("Request refused ***; check account access.");
+          expect(JSON.stringify(result)).not.toMatch(/QZ719|A1b2C3|e5F6/u);
+          expect(keys).toEqual([key]);
+        },
+      ),
+  );
+
+  it.each([
+    { auth: "none", source: "portal", expected: undefined },
+    { auth: "api-key", source: "portal", expected: "synthetic-saved-minimax" },
+    { auth: "none", source: "speech-host", expected: "synthetic-saved-minimax" },
+    { auth: "none", source: "speech-key", expected: "synthetic-direct-minimax" },
+  ] as const)(
+    "honors $auth on a MiniMax route with $source configuration",
+    ({ auth, source, expected }) =>
+      withSpeech(
+        { provider: "unavailable", apiProvider: "minimax" },
+        async ({ cfg, baseUrl, keys, state }) => {
+          cfg.agents = { defaults: { voiceModel: { fallbacks: ["minimax/speech-2.8-hd"] } } };
+          cfg.tts = {
+            ...cfg.tts,
+            providers: {
+              minimax:
+                source === "speech-host"
+                  ? { baseUrl }
+                  : source === "speech-key"
+                    ? { apiKey: "synthetic-direct-minimax" }
+                    : {},
+            },
+          };
+          cfg.models = {
+            providers: {
+              "minimax-portal": {
+                baseUrl:
+                  source === "speech-host"
+                    ? "https://other.example.test/anthropic"
+                    : baseUrl + "/anthropic",
+                auth,
+                models: [],
+              },
+            },
+          };
+          await state.writeConfig(cfg);
+          await state.writeAuthProfiles({
+            version: 1,
+            profiles: { "minimax:manual": apiKey("synthetic-saved-minimax", "minimax") },
+          });
+          setRuntimeConfigSnapshot(cfg, cfg);
+          await expect(
+            isTtsProviderConfiguredAsync(resolveTtsConfig(cfg), "minimax", cfg),
+          ).resolves.toBe(Boolean(expected));
+          const result = await synthesizeSpeech({ text, cfg });
+          expect(result.success).toBe(Boolean(expected));
+          expect(keys).toEqual(expected ? [expected] : []);
+          if (expected) {
+            expect(result.audioBuffer).toEqual(Buffer.alloc(2048, 1));
+          } else {
+            expect(result.attempts).toContainEqual(
+              expect.objectContaining({
+                provider: "minimax",
+                outcome: "skipped",
+                reasonCode: "not_configured",
+              }),
+            );
+          }
+        },
+      ),
+  );
 
   it("does not advertise Azure speech when only a saved key is present", async () => {
     await withOpenClawTestState(

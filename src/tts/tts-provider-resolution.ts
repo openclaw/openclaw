@@ -565,7 +565,17 @@ async function prepareTtsProviderConfigurationScoped(
     modelProvider && (modelProvider.auth === "none" || modelApiKey)
       ? destination(normalize({ ...providerConfig, baseUrl: modelProvider.baseUrl }).baseUrl)
       : undefined;
-  if (modelProvider?.auth === "none" && (!speechUrl || !modelUrl || speechUrl === modelUrl)) {
+  if (
+    (modelProvider?.auth === "none" && (!speechUrl || !modelUrl || speechUrl === modelUrl)) ||
+    (speechUrl &&
+      Object.values(cfg.models?.providers ?? {}).some(
+        (entry) =>
+          entry.auth === "none" &&
+          normalizeOptionalString(entry.baseUrl) &&
+          speechUrl ===
+            destination(normalize({ ...providerConfig, baseUrl: entry.baseUrl }).baseUrl),
+      ))
+  ) {
     return { configured: false, providerConfig };
   }
   const { resolveProviderAuthProfileApiKey } =
