@@ -2,14 +2,20 @@
 import base64,hashlib,json,os,re,stat,sys,time
 from pathlib import Path
 PROFILE="agent-tools-037"
-PARENT="6910553b4f9c31516a7fbe9f38ec4e71fa308852"
+PARENT="eb486dcd569c8ce820e6e28a50fe93e885ec0c08"
+TRIAL_BASE="6910553b4f9c31516a7fbe9f38ec4e71fa308852"
 PRODUCT="d40fad6d435f9504b832ed8d0d7a3c4226139e22"
 TREE="ccd9edb34ca283ae5f1b2d54806ed80194777d0f"
 SUITE="src/tui/local.agent-tools-037.test.ts"
 TITLE="requires a fresh owning read after a manual action and keeps unresolved TUI handoffs blocked"
-PRIOR=dict(run="53055914038",attempt=1,head=PARENT,authorization="164289085566",trial="164289137203",totalJobs=44,skippedJobs=42,
+PRIOR=dict(run="53055914038",attempt=1,head=TRIAL_BASE,authorization="164289085566",trial="164289137203",totalJobs=44,skippedJobs=42,
            artifact="18366932766",zipBytes=1230,zipSha256="985f9cfa1114f26ee914f8423df4157b9ef7941ec0d6b8d4f4f037980f80f6c7",
            receiptSha256="7b222ade95e872e8ad05eabaea4dc803ea3393d6725402b072b90130177bb85b",outcome="pass")
+STOP=dict(run="53060034195",attempt=1,head="3a3f21531eb078c2ad914e95484d19e09991668a",parent=TRIAL_BASE,event="push",jobs=0,artifacts=0,outcome="validation-failure")
+TRIAL=dict(run="53061358290",attempt=1,head=PARENT,parent=STOP["head"],receiptParent=TRIAL_BASE,authorization="164306891719",trial="164306943705",
+           totalJobs=46,skippedJobs=44,artifact="18370175820",zipBytes=752,zipSha256="b7dc18a6c0601648a98e10b1e5011ab3fe84e4b0d93e73b2a98d48eceea57130",
+           receiptSha256="2e3da7f368ee5b5332d2529025558395c1b434a19f47382770f0f89c51ca7955",outcome="inconclusive")
+DIAG={"steps":["import-tui","import-broker","import-ask","import-base-read","import-read-wrapper","import-backend","resolve-observer","tui-launch","observe-ui","broker-wait","broker-registered","create-base-read","read-observer","create-read-wrapper","initial-read","question","native-result","dependent-check","complete"],"events":["import-error","invalid-export","step-error","ui-rejected","ui-returned-early","broker-deadline"],"classes":["Error","TypeError","RangeError","ReferenceError","SyntaxError","AggregateError","AbortError","LocalStateOwnerError","PermissionDeniedError","NotAllowedError","SystemError"],"codes":["ERR_MODULE_NOT_FOUND","MODULE_NOT_FOUND","ERR_UNKNOWN_FILE_EXTENSION","ERR_PACKAGE_PATH_NOT_EXPORTED","ERR_UNSUPPORTED_DIR_IMPORT","ERR_REQUIRE_ESM","ERR_INVALID_MODULE_SPECIFIER","ENOENT","EACCES","EPERM","ERR_ACCESS_DENIED","EROFS","ENOSPC","ABORT_ERR","OWNER_REFUSED","OWNER_UNAVAILABLE","OUTCOME_UNKNOWN"]}
 def need(value):
     if not value: raise ValueError("missing observation")
 def keys(data,names):need(type(data) is dict and set(data)==set(names.split()))
@@ -82,7 +88,7 @@ def main():
     env=os.environ;root=Path(env["RUNNER_TEMP"]).resolve(strict=True)/PROFILE;out=root/"out"
     head=env["GITHUB_SHA"];run=env["GITHUB_RUN_ID"]
     need(re.fullmatch("[0-9a-f]{40}",head) and head!=PARENT and re.fullmatch("[1-9][0-9]{0,18}",run) and env["GITHUB_RUN_ATTEMPT"]=="1")
-    result=dict(profile=PROFILE,validation=head,parent=PARENT,product=PRODUCT,tree=TREE,prior=PRIOR,run=run,attempt=1,suite=SUITE,title=TITLE,outcome="inconclusive")
+    result=dict(profile=PROFILE,validation=head,parent=PARENT,product=PRODUCT,tree=TREE,prior=PRIOR,stoppedPush=STOP,priorTrial=TRIAL,run=run,attempt=1,suite=SUITE,title=TITLE,outcome="inconclusive")
     def bound(x):need(all(x[k]==v for k,v in dict(validation=head,run=run,attempt="1",product=PRODUCT,tree=TREE).items()))
     stage="selection"
     errors=(OSError,ValueError,KeyError,TypeError,IndexError,AttributeError,RecursionError)
@@ -98,8 +104,25 @@ def main():
     try:
         d=read(out/"diagnostic.json",1024);bound(d)
         need(d["phase"] in ("startup","changed","unchanged","stop","skip","timeout") and d["stage"] in ("setup","pty","pending","visible","select","result","exit","complete") and
-             d["childStage"] in ("unobserved","tui","initial-read","question","native-result","dependent-check","complete","other") and type(d["done"]) is int and 0<=d["done"]<=5)
-        result["diagnostic"]={k:d[k] for k in ("phase","stage","childStage","done")}
+             d["childStage"] in (*DIAG["steps"],"unobserved","other") and type(d["done"]) is int and 0<=d["done"]<=5)
+        child=d["child"];diag={k:d[k] for k in ("phase","stage","childStage","done")}
+        if child is not None:
+            keys(child,"kind site why elapsedMs stepMs ui uiMs broker brokerMs cls code")
+            def ms(z):return type(z) is int and 0<=z<=200000
+            first=child["kind"]=="first-stop"
+            need(child["kind"] in ("checkpoint","first-stop") and child["site"]==d["childStage"] and child["site"] in DIAG["steps"] and
+                 child["why"] in (DIAG["events"] if first else ("none",)) and ms(child["elapsedMs"]) and ms(child["stepMs"]) and child["stepMs"]<=child["elapsedMs"])
+            need(child["ui"] in ("not-started","calling","pending","returned","rejected") and child["broker"] in ("unobserved","registered","deadline"))
+            need(child["cls"] in (*DIAG["classes"],"none","other") and child["code"] in (*DIAG["codes"],"none","other"))
+            for field,present in [("uiMs",child["ui"] in ("rejected","returned")),("brokerMs",child["broker"]=="registered")]:
+                need((ms(child[field]) and child[field]<=child["elapsedMs"]) if present else child[field] is None)
+            if child["why"]=="ui-rejected":need(child["ui"]=="rejected")
+            if child["why"]=="ui-returned-early":need(child["ui"]=="returned")
+            if child["why"]=="broker-deadline":need(child["broker"]=="deadline" and child["stepMs"]>=45000)
+            diag["child"]=child
+            if child["code"] in ("OWNER_REFUSED","OWNER_UNAVAILABLE","EACCES","EPERM","ERR_ACCESS_DENIED") or child["cls"] in ("PermissionDeniedError","NotAllowedError"):
+                diag["disposition"]="hold"
+        result["diagnostic"]=diag
     except errors:pass
     def encode():return (json.dumps(result,separators=(",",":"),allow_nan=False)+"\n").encode("ascii")
     payload=encode()

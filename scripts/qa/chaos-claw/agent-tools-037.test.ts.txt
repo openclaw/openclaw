@@ -9,25 +9,59 @@ import { synchronizedFrameRows } from "./tui-pty-terminal-evidence-test-support.
 import { startRuntimePty, type PtyRun } from "./tui-pty-test-support.js";
 
 const TITLE="requires a fresh owning read after a manual action and keeps unresolved TUI handoffs blocked";
+const diagnosticVocabulary={"steps":["import-tui","import-broker","import-ask","import-base-read","import-read-wrapper","import-backend","resolve-observer","tui-launch","observe-ui","broker-wait","broker-registered","create-base-read","read-observer","create-read-wrapper","initial-read","question","native-result","dependent-check","complete"],"events":["import-error","invalid-export","step-error","ui-rejected","ui-returned-early","broker-deadline"],"classes":["Error","TypeError","RangeError","ReferenceError","SyntaxError","AggregateError","AbortError","LocalStateOwnerError","PermissionDeniedError","NotAllowedError","SystemError"],"codes":["ERR_MODULE_NOT_FOUND","MODULE_NOT_FOUND","ERR_UNKNOWN_FILE_EXTENSION","ERR_PACKAGE_PATH_NOT_EXPORTED","ERR_UNSUPPORTED_DIR_IMPORT","ERR_REQUIRE_ESM","ERR_INVALID_MODULE_SPECIFIER","ENOENT","EACCES","EPERM","ERR_ACCESS_DENIED","EROFS","ENOSPC","ABORT_ERR","OWNER_REFUSED","OWNER_UNAVAILABLE","OUTCOME_UNKNOWN"]} as const;
 const driver=String.raw`
 import {createHash,randomUUID} from "node:crypto";
 import * as fs from "node:fs/promises";
 import path from "node:path";
 import {pathToFileURL} from "node:url";
+import {writeFileSync,renameSync} from "node:fs";
 import {setTimeout as delay} from "node:timers/promises";
 import {isDeepStrictEqual as same} from "node:util";
 const mod=p=>import(pathToFileURL(path.resolve(p)).href),root=process.env.FOLIO_ROOT,ws=path.join(root,"workspace");
 const h=s=>createHash("sha256").update(s).digest("base64url"),tm=()=>Number(process.hrtime.bigint()/1000n);
 const need=x=>{if(!x)throw Error("Missing observation");};
 const put=async(name,data)=>{const p=path.join(root,name);await fs.writeFile(p+".tmp",JSON.stringify(data),{flag:"wx"});await fs.rename(p+".tmp",p);};
-const until=async(fn,ms)=>{const end=performance.now()+ms;do{const x=fn();if(x)return x;await delay(15);}while(performance.now()<end);throw Error("Missing observation");};
+const until=async(fn,ms,onDeadline)=>{const end=performance.now()+ms;do{const x=fn();if(x)return x;await delay(15);}while(performance.now()<end);onDeadline?.();throw Error("Missing observation");};
 const kinds=["changed","unchanged","stop","skip","timeout"],session="agent:main:folio-manual";
-let phase="startup",stage="tui",done=0,restore=()=>{};
+const vocabulary={"steps":["import-tui","import-broker","import-ask","import-base-read","import-read-wrapper","import-backend","resolve-observer","tui-launch","observe-ui","broker-wait","broker-registered","create-base-read","read-observer","create-read-wrapper","initial-read","question","native-result","dependent-check","complete"],"events":["import-error","invalid-export","step-error","ui-rejected","ui-returned-early","broker-deadline"],"classes":["Error","TypeError","RangeError","ReferenceError","SyntaxError","AggregateError","AbortError","LocalStateOwnerError","PermissionDeniedError","NotAllowedError","SystemError"],"codes":["ERR_MODULE_NOT_FOUND","MODULE_NOT_FOUND","ERR_UNKNOWN_FILE_EXTENSION","ERR_PACKAGE_PATH_NOT_EXPORTED","ERR_UNSUPPORTED_DIR_IMPORT","ERR_REQUIRE_ESM","ERR_INVALID_MODULE_SPECIFIER","ENOENT","EACCES","EPERM","ERR_ACCESS_DENIED","EROFS","ENOSPC","ABORT_ERR","OWNER_REFUSED","OWNER_UNAVAILABLE","OUTCOME_UNKNOWN"]},epoch=tm();
+let phase="startup",stage="import-tui",done=0,restore=()=>{},stepAt=epoch,first=null,uiState="not-started",brokerState="unobserved";
+let uiAt=null,brokerAt=null;
+const ms=t=>Math.max(0,Math.min(200000,Math.floor((t-epoch)/1000)));
+function state(kind,site,why,error){
+  let cls="none",code="none";
+  if(error!==undefined){
+    cls=vocabulary.classes.includes(error?.name)?error.name:"other";
+    code=error?.code===undefined?"none":vocabulary.codes.includes(error.code)?error.code:"other";
+    for(let cause=error,depth=0;cause && depth<4;cause=cause.cause,depth++){
+      if(["OWNER_REFUSED","OWNER_UNAVAILABLE","ERR_ACCESS_DENIED","EACCES","EPERM"].includes(cause.code)){code=cause.code;break;}
+    }
+  }
+  const at=tm();
+  return {kind,site,why,elapsedMs:ms(at),stepMs:Math.max(0,ms(at)-ms(stepAt)),ui:uiState,uiMs:uiAt,broker:brokerState,brokerMs:brokerAt,cls,code};
+}
+function publish(name,data){
+  // Private diagnostic transport; no raw exception, path, stack or terminal output.
+  try{const f=path.join(root,name);writeFileSync(f+".tmp",JSON.stringify(data));renameSync(f+".tmp",f);}catch{}
+}
+function enter(site){stage=site;stepAt=tm();if(!first)publish("startup",state("checkpoint",site,"none"));}
+function freeze(why,error){
+  if(!first){first=Object.freeze(state("first-stop",stage,why,error));publish("failure",first);}
+}
+async function fn(site,p,name){
+  enter(site);
+  let m;try{m=await mod(p);}catch(e){freeze("import-error",e);throw e;}
+  if(typeof m[name]!=="function"){freeze("invalid-export");throw Error("Missing export");}
+  return m[name];
+}
 try{
-  const {runTui}=await mod("src/tui/tui.ts"),{getEmbeddedQuestionBroker}=await mod("src/infra/embedded-question-broker.ts");
-  const {createAskUserTool}=await mod("src/agents/tools/ask-user-tool.ts");
-  const {createReadTool}=await mod("src/agents/sessions/tools/read.ts"),{createOpenClawReadTool}=await mod("src/agents/agent-tools.read.ts");
-  const {EmbeddedTuiBackend}=await mod("src/tui/embedded-backend.ts");
+  const runTui=await fn("import-tui","src/tui/tui.ts","runTui");
+  const getEmbeddedQuestionBroker=await fn("import-broker","src/infra/embedded-question-broker.ts","getEmbeddedQuestionBroker");
+  const createAskUserTool=await fn("import-ask","src/agents/tools/ask-user-tool.ts","createAskUserTool");
+  const createReadTool=await fn("import-base-read","src/agents/sessions/tools/read.ts","createReadTool");
+  const createOpenClawReadTool=await fn("import-read-wrapper","src/agents/agent-tools.read.ts","createOpenClawReadTool");
+  const EmbeddedTuiBackend=await fn("import-backend","src/tui/embedded-backend.ts","EmbeddedTuiBackend");
+  enter("resolve-observer");
   const originalResolve=EmbeddedTuiBackend.prototype.resolveQuestion,decisions=[];
   EmbeddedTuiBackend.prototype.resolveQuestion=function(p){
     const choices=p.answers?.answers?.required_action;
@@ -36,9 +70,20 @@ try{
     return Reflect.apply(originalResolve,this,[p]);
   };
   restore=()=>{EmbeddedTuiBackend.prototype.resolveQuestion=originalResolve;};
-  const ui=runTui({local:true,session,screenReader:false});void ui.catch(()=>{});
-  const broker=await until(getEmbeddedQuestionBroker,45000);
-  const base=createReadTool(ws),original=base.execute;let calls=null,paths=null;
+  uiState="calling";enter("tui-launch");
+  const ui=runTui({local:true,session,screenReader:false});
+  uiState="pending";enter("observe-ui");
+  const uiEnd=ui.then(()=>{
+    uiState="returned";uiAt=ms(tm());if(stage!=="complete")freeze("ui-returned-early");
+    return true;
+  },e=>{uiState="rejected";uiAt=ms(tm());freeze("ui-rejected",e);return false;});
+  enter("broker-wait");
+  const broker=await until(()=>{need(!first);return getEmbeddedQuestionBroker();},45000,()=>{
+    brokerState="deadline";freeze("broker-deadline");
+  });
+  brokerState="registered";brokerAt=ms(tm());enter("broker-registered");need(!first);
+  enter("create-base-read");const base=createReadTool(ws),original=base.execute;let calls=null,paths=null;
+  enter("read-observer");
   // Observe the real base reader independently of the driver's branch. Never provide its answer.
   base.execute=async function(...args){
     const [call,params]=args,p=path.resolve(ws,params.path),name=paths?.get(p);need(name && calls && calls.length<4);
@@ -47,7 +92,7 @@ try{
     need(r.details?.kind==="text" && typeof r.details.content==="string");
     log.content=h(Buffer.from(r.details.content,"utf8"));log.end=tm();return r;
   };
-  const read=createOpenClawReadTool(base,{cwd:ws}),requireRead=async(p)=>{
+  enter("create-read-wrapper");const read=createOpenClawReadTool(base,{cwd:ws}),requireRead=async(p)=>{
     const c=randomUUID(),r=await read.execute(c,{path:p});
     const returned=r.details?.content,observed=calls.at(-1);
     need(r.details?.kind==="text" && typeof returned==="string" && observed.call===h(c) && observed.content===h(returned));
@@ -57,17 +102,17 @@ try{
     phase=kind;const from=decisions.length,run=randomUUID(),call=randomUUID(),qid="ask_"+createHash("sha256").update(run+"\0"+call).digest("hex").slice(0,32);
     const screen="Folio "+h(qid).slice(0,16),flag=path.join(ws,kind,"status"),dep=path.join(ws,kind,"reference");
     paths=new Map([[flag,"prerequisite"],[dep,"dependent"]]);calls=[];
-    stage="initial-read";need(await requireRead(flag)==="pending");
+    enter("initial-read");need(await requireRead(flag)==="pending");
     const seconds=kind==="timeout"?30:90;
     const params={requiredAction:{reason:screen,instructions:"Check the local folio status."},timeoutSeconds:seconds};
-    stage="question";const start=tm(),ask=createAskUserTool({agentId:"main",sessionKey:session,runId:run});
+    enter("question");const start=tm(),ask=createAskUserTool({agentId:"main",sessionKey:session,runId:run});
     const pendingResult=ask.execute(call,params).then(value=>({value,at:tm()}),()=>({failed:true,at:tm()}));
     const row=await until(()=>broker.list().questions.find(q=>q.id===qid && q.status==="pending"),8000);
     need(row.runId===run && row.agentId==="main" && row.sessionKey===session && row.expiresAtMs-row.createdAtMs===seconds*1000);
     need(row.questions.length===1 && row.questions[0].questionId==="required_action" && row.questions[0].question===screen+"\n\nCheck the local folio status." &&
       same(row.questions[0].options.map(o=>o.label),["Ready to recheck","Stop this task"]));
     const pending=tm();await put("pending-"+i,{screen,question:h(row.id)});
-    stage="native-result";const settled=await pendingResult;need(settled.value && !settled.failed);
+    enter("native-result");const settled=await pendingResult;need(settled.value && !settled.failed);
     const native=settled.value.details,clockAtResult=Date.now(),terminal=broker.get({id:qid}).question;
     const expected=kind==="changed"||kind==="unchanged"?"ready_to_verify":"action_unresolved";
     const why=({stop:"declined",skip:"cancelled",timeout:"expired"})[kind]??null;
@@ -82,7 +127,7 @@ try{
     if(kind==="timeout")need(clockAtResult>=row.expiresAtMs && settled.at-start>=30000000);
     const actions=decisions.slice(from);
     need(actions.length===(kind==="timeout"?0:1) && actions.every(x=>x.question===h(qid) && x.action===(kind==="skip"?"Skip":button) && x.at>=pending && x.at<=settled.at));
-    stage="dependent-check";
+    enter("dependent-check");
     // This conditional belongs to the synthetic caller. Ready is not a success witness.
     if(native.status==="ready_to_verify"){
       const fresh=await requireRead(flag);need(fresh===(kind==="changed"?"ready":"pending"));
@@ -96,8 +141,8 @@ try{
       ttlMs:row.expiresAtMs-row.createdAtMs,elapsedUs:settled.at-start,reads});
     done++;
   }
-  stage="complete";await put("finished",{done});await ui;
-}catch{await put("failure",{phase,stage,done}).catch(()=>{});process.exitCode=1;}finally{restore();}
+  enter("complete");await put("finished",{done});need(await uiEnd);
+}catch(e){freeze("step-error",e);process.exitCode=1;}finally{restore();}
 `;
 const kinds=["changed","unchanged","stop","skip","timeout"] as const;
 const h=(s:string|Buffer)=>createHash("sha256").update(s).digest("base64url"),now=()=>Number(process.hrtime.bigint()/1000n);
@@ -107,9 +152,24 @@ it(TITLE,{timeout:200000,retry:0},async({signal})=>{
   const bind={validation:process.env.CASE_HEAD,product:process.env.CASE_PRODUCT,tree:process.env.CASE_TREE,run:process.env.CASE_RUN,attempt:process.env.CASE_ATTEMPT};
   const root=await fs.mkdtemp(path.join(os.tmpdir(),"folio-manual-")),workspace=path.join(root,"workspace"),home=path.join(root,"home"),state=path.join(home,".openclaw");
   const config=path.join(state,"openclaw.json"),out:unknown[]=[];let run:PtyRun|undefined,exited=false,stage="setup",phase="startup",childStage="unobserved";
+  type ChildRecord={kind:string;site:string;why:string;elapsedMs:number;stepMs:number;ui:string;uiMs:number|null;broker:string;brokerMs:number|null;cls:string;code:string};
+  let child:ChildRecord|null=null;
+  function acceptChild(input:unknown){
+    if(child?.kind==="first-stop" || !input || typeof input!=="object")return;
+    const x=input as Record<string,unknown>,allowed=(list:readonly string[],value:unknown)=>typeof value==="string" && list.includes(value);
+    const millis=(z:unknown):z is number=>typeof z==="number" && Number.isSafeInteger(z) && z>=0 && z<=200000;
+    if(!allowed(["checkpoint","first-stop"],x.kind) || !allowed(diagnosticVocabulary.steps,x.site) ||
+      !allowed(x.kind==="checkpoint"?["none"]:diagnosticVocabulary.events,x.why) || !millis(x.elapsedMs) || !millis(x.stepMs) || x.stepMs>x.elapsedMs ||
+      !allowed(["not-started","calling","pending","returned","rejected"],x.ui) || !(x.uiMs===null || millis(x.uiMs)) ||
+      !allowed(["unobserved","registered","deadline"],x.broker) || !(x.brokerMs===null || millis(x.brokerMs)) ||
+      !allowed(["none","other",...diagnosticVocabulary.classes],x.cls) || !allowed(["none","other",...diagnosticVocabulary.codes],x.code))return;
+    child={kind:String(x.kind),site:String(x.site),why:String(x.why),elapsedMs:x.elapsedMs,stepMs:x.stepMs,ui:String(x.ui),uiMs:x.uiMs,
+      broker:String(x.broker),brokerMs:x.brokerMs,cls:String(x.cls),code:String(x.code)};
+    childStage=child.site;
+  }
   async function until<T>(fn:()=>Promise<T|undefined>,ms:number):Promise<T>{
     const end=performance.now()+ms;
-    do{signal.throwIfAborted();const failure=await read(path.join(root,"failure"));if(failure){childStage=["tui","initial-read","question","native-result","dependent-check","complete"].includes(failure.stage)?failure.stage:"other";need(false);}
+    do{signal.throwIfAborted();const failure=await read(path.join(root,"failure"));if(failure){acceptChild(failure);if(!child)childStage="other";need(false);}
       const value=await fn();if(value!==undefined)return value;need(!exited);await delay(20,undefined,{signal});}while(performance.now()<end);
     throw Error("Missing bounded observation");
   }
@@ -171,7 +231,10 @@ it(TITLE,{timeout:200000,retry:0},async({signal})=>{
     const bytes=JSON.stringify({...bind,tags,rows});need(Buffer.byteLength(bytes)<=6000);
     await fs.writeFile("/evidence/case.tmp",bytes,{flag:"wx"});await fs.rename("/evidence/case.tmp","/evidence/case.json");stage="complete";
   }finally{
-    try{await fs.writeFile("/evidence/diagnostic.json",JSON.stringify({...bind,stage,phase,childStage,done:out.length}),{flag:"wx"});}
+    if(stage!=="complete" && (child as ChildRecord|null)?.kind!=="first-stop"){
+      try{acceptChild(await read(path.join(root,"failure"))??await read(path.join(root,"startup")));}catch{/* Unavailable, not a diagnosed refusal. */}
+    }
+    try{await fs.writeFile("/evidence/diagnostic.json",JSON.stringify({...bind,stage,phase,childStage,child,done:out.length}),{flag:"wx"});}
     finally{try{await run?.dispose();}finally{await fs.rm(root,{recursive:true,force:true});}}
   }
 });
