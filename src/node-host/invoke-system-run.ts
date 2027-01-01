@@ -503,6 +503,7 @@ async function evaluateSystemRunPolicyPhase(
           env: parsed.env,
         })
       : await prepareSystemRunExecutableIdentityBinding({
+          reviewedNodePlan: policy.approvedByAsk ? parsed.approvalPlan : undefined,
           segments:
             policy.approvedByAsk && parsed.shellPayload
               ? shellIdentitySegments(inspectionSegments, parsed.argv)
@@ -766,6 +767,7 @@ async function revalidateSystemRunApprovedPathBindings(
     shellCommand: phase.shellPayload,
     env: phase.env,
     bindOperand,
+    bindLaunchDirectory: bindOperand && Boolean(expected || phase.cwdBoundSegments?.size),
     approvedCwdSnapshot: phase.approvedCwdSnapshot,
     reviewed: phase.policy.approvedByAsk,
     segmentAllowlistEntries: phase.segmentAllowlistEntries,
@@ -829,7 +831,7 @@ async function resolveLauncherAccess(
       delegated: pin,
     });
   let files = prepared;
-  if (execArgv !== command.argv) {
+  if (!argvArraysMatch(execArgv, command.argv)) {
     const rendered = await check(execArgv, delegated);
     if (!rendered.ok) {
       return rendered;
@@ -837,7 +839,7 @@ async function resolveLauncherAccess(
     files = rendered;
   }
   const argv = files.boundArgv ?? execArgv;
-  if (argv !== execArgv) {
+  if (!argvArraysMatch(argv, execArgv)) {
     const pinned = await check(argv, delegated);
     if (!pinned.ok) {
       return pinned;

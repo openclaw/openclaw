@@ -12,6 +12,10 @@ import {
   resolveOptionCarrier,
   SOURCE_EXECUTABLES,
 } from "../command-carriers.js";
+import {
+  MAX_DISPATCH_WRAPPER_DEPTH,
+  unwrapDispatchForInspection,
+} from "../dispatch-wrapper-resolution.js";
 import { normalizeExecutableToken } from "../exec-wrapper-resolution.js";
 import {
   isDangerousHostInheritedEnvVarName,
@@ -25,7 +29,6 @@ import {
   resolvePosixShellOptions,
 } from "../shell-inline-command.js";
 import {
-  extractShellWrapperCommand,
   extractShellWrapperInlineCommand,
   isShellWrapperExecutable,
   POSIX_PARSEABLE_SHELL_WRAPPERS,
@@ -1113,12 +1116,21 @@ function recordCommandRisks(
 
   const invocation = target ? argv.slice(target) : argv;
   const exec = invocation[0] === "exec" ? resolveOptionCarrier(invocation) : null;
-  const shellArgv = exec?.argv ?? invocation;
-  const shellWrapper = extractShellWrapperCommand(shellArgv);
-  const shellWrapperPayload = shellWrapper.command ?? extractShellWrapperInlineCommand(shellArgv);
+  let current = exec?.argv ?? invocation;
+  let transportArgv = resolveShellWrapperTransportArgv(current);
+  for (let depth = 0; !transportArgv && depth < MAX_DISPATCH_WRAPPER_DEPTH; depth++) {
+    const child = unwrapDispatchForInspection(current);
+    if (child.kind !== "unwrapped") {
+      break;
+    }
+    current = child.argv;
+    if (child.wrapper === "flock" || child.wrapper === "time") {
+      transportArgv = resolveShellWrapperTransportArgv(current);
+    }
+  }
+  const shellWrapperPayload = transportArgv && extractShellWrapperInlineCommand(transportArgv);
   let wrapperPayload: WrapperPayload | null = null;
-  if (shellWrapper.isWrapper && shellWrapperPayload) {
-    const transportArgv = resolveShellWrapperTransportArgv(shellArgv) ?? shellArgv;
+  if (transportArgv && shellWrapperPayload) {
     const shellExecutable = transportArgv[0] ?? executable;
     const commandFlag = shellCommandFlag(transportArgv, 1) ?? shellCommandFlag(argv, 1);
     const { valueTokenIndex } = resolveInlineCommandMatch(
@@ -1185,7 +1197,7 @@ function recordCommandRisks(
   if (normalizedExecutable === "alias") {
     output.risks.push({ kind: "alias", span });
   }
-  const carrierShellWrapper = !shellWrapper.isWrapper
+  const carrierShellWrapper = !transportArgv
     ? detectShellWrapperThroughCarrierArgv(argv, shellCommandFlag)
     : null;
   if (carrierShellWrapper) {

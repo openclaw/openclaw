@@ -8,6 +8,7 @@ import type { ExecCommandSegment } from "./exec-approvals-analysis.js";
 import type {
   SystemRunApprovalBinding,
   SystemRunApprovalFileOperand,
+  SystemRunApprovalPlan,
 } from "./exec-approvals-core.js";
 import { analyzeArgvCommand } from "./exec-argv-analysis.js";
 import { planShellAuthorization, resolveShellScriptPath } from "./exec-authorization-plan.js";
@@ -22,6 +23,7 @@ import {
   resolveCommandResolutionFromArgv,
   type ShellLauncher,
 } from "./exec-command-resolution.js";
+import { normalizeExecutableToken } from "./exec-wrapper-tokens.js";
 import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
 import { normalizeHostOverrideEnvVarKey } from "./host-env-security.js";
 import { resolveEnvironmentValue } from "./process-env.js";
@@ -55,6 +57,7 @@ import {
   hasLiteralShellWords,
   hasPosixShellStartupEnvironment,
   isAmbiguousShellScriptPath,
+  resolvePosixShellScriptOperand,
 } from "./system-run-shell-file-operand.js";
 import { getWindowsPowerShellExePath } from "./windows-install-roots.js";
 import {
@@ -880,6 +883,7 @@ async function prepareMutableFileBindingsForSegments(params: {
 
 export async function prepareSystemRunExecutableIdentityBinding(params: {
   segments: readonly ExecCommandSegment[];
+  reviewedNodePlan?: SystemRunApprovalPlan | null;
   env?: NodeJS.ProcessEnv;
   cwd?: string;
   shellCommand: boolean;
@@ -924,8 +928,26 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
       (selectedEnv || powerShellFile || isPosixScriptShell(invocation.argv[0] ?? ""))
     ) {
       const innerLaunchers = invocation.launchers.slice(1);
+      const wrapper = segment.resolution?.blockedWrapper;
+      const reviewed = params.reviewedNodePlan;
+      const script =
+        reviewed?.mutableFileOperand && !params.shellCommand && !powerShellFile
+          ? resolvePosixShellScriptOperand(
+              invocation.argv,
+              normalizeExecutableToken(invocation.argv[0] ?? ""),
+            )
+          : null;
+      const inspectedShell =
+        reviewed &&
+        !powerShellFile &&
+        invocation.launchers.length === 1 &&
+        (wrapper === "flock" || wrapper === "time") &&
+        (params.shellCommand ||
+          (script &&
+            reviewed.mutableFileOperand?.argvIndex ===
+              reviewed.argv.length - invocation.argv.length + script.index));
       if (
-        segment.resolution?.blockedWrapper !== "env" ||
+        (wrapper !== "env" && !inspectedShell) ||
         (isPosixScriptShell(invocation.argv[0] ?? "") &&
           params.shellCommand &&
           innerLaunchers.length > 0)

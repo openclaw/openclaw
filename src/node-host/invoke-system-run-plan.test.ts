@@ -71,6 +71,15 @@ async function shellPlan(command: string, cwd: string) {
   });
 }
 
+function expectShellDirectoryBinding(prepared: Awaited<ReturnType<typeof shellPlan>>) {
+  requireSuccess(prepared);
+  expect(prepared.plan.mutableFileOperand).toEqual({
+    argvIndex: 0,
+    path: fs.realpathSync("/bin/sh"),
+    sha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
+  });
+}
+
 function requireSuccess<T extends { ok: boolean }>(result: T): asserts result is T & { ok: true } {
   expect(result.ok).toBe(true);
   if (!result.ok) {
@@ -636,8 +645,7 @@ describe("hardenApprovedExecutionPaths", () => {
         expect(prepared).toEqual(DENIED_RUNTIME_APPROVAL);
         continue;
       }
-      requireSuccess(prepared);
-      expect(prepared.plan.mutableFileOperand).toBeUndefined();
+      expectShellDirectoryBinding(prepared);
     }
   });
 
@@ -673,8 +681,7 @@ describe("hardenApprovedExecutionPaths", () => {
       const prepared = await shellPlan(`${binaryPath} /dev/null`, process.cwd());
 
       expect(shortReadCalls).toBeGreaterThan(1);
-      requireSuccess(prepared);
-      expect(prepared.plan.mutableFileOperand).toBeUndefined();
+      expectShellDirectoryBinding(prepared);
     } finally {
       openSpy.mockRestore();
     }
@@ -765,8 +772,7 @@ describe("hardenApprovedExecutionPaths", () => {
       const cwd = createFixtureDir("openclaw-command-lookup-");
       for (const flag of ["-v", "-V", "-p -v", "-pv", "-Vp"]) {
         const prepared = await shellPlan(`command ${flag} git`, cwd);
-        requireSuccess(prepared);
-        expect(prepared.plan.mutableFileOperand).toBeUndefined();
+        expectShellDirectoryBinding(prepared);
       }
     },
   );

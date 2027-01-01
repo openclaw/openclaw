@@ -74,6 +74,7 @@ import {
   POSIX_PARSEABLE_SHELL_WRAPPERS,
   POSIX_SHELL_WRAPPERS,
   POWERSHELL_WRAPPERS,
+  resolveShellWrapperTransportArgv,
 } from "./exec-wrapper-resolution.js";
 import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
 import { expandHomePrefix } from "./home-dir.js";
@@ -89,6 +90,7 @@ import {
   resolvePowerShellFileOperand,
   resolvePowerShellInvocation,
 } from "./shell-inline-command.js";
+import { isSystemRunShellBuiltin } from "./system-run-approval-context.js";
 import { resolvesToExistingFile } from "./system-run-mutable-file-policy.js";
 import {
   hasLiteralShellWords,
@@ -206,6 +208,25 @@ type ExecAllowlistContext = {
   preparedDispatch?: ReadonlyMap<string, ShellLauncher>;
   unknownInheritedEnv?: boolean;
 };
+
+function segmentShell(segment: ExecCommandSegment, context: ExecAllowlistContext) {
+  const wrapper = segment.shellWrapper?.argv;
+  return (wrapper && resolveShellWrapperTransportArgv(wrapper)?.[0]) ?? context.shellArgv?.[0];
+}
+
+function hasSafeBuiltin(segment: ExecCommandSegment, context: ExecAllowlistContext) {
+  if (
+    !context.allowShellBuiltins ||
+    !isSafeBuiltinSegment({ segment, platform: context.platform })
+  ) {
+    return false;
+  }
+  const shell = segmentShell(segment, context);
+  return (
+    !shell ||
+    isSystemRunShellBuiltin(segment.argv[0] ?? "", shell, context.platform === "darwin") === true
+  );
+}
 
 function normalizeSkillBinResolvedPath(value: string | undefined): string | null {
   const trimmed = normalizeOptionalString(value);
@@ -528,7 +549,9 @@ async function resolveSegmentAllowlistMatch(params: {
     isCwdBoundHashedArgPattern(executableMatch?.argPattern) &&
     params.context.transportArgv &&
     ((!isWindowsPlatform(params.context.platform) &&
-      isPosixScriptShell(params.context.transportArgv[0] ?? "")) ||
+      isPosixScriptShell(
+        segmentShell(params.segment, params.context) ?? params.context.transportArgv[0] ?? "",
+      )) ||
       hasPosixShellStartupBeforeInlineCommand(effectiveArgv) ||
       hasPosixShellStartupBeforeInlineCommand(params.context.transportArgv))
   ) {
@@ -681,10 +704,7 @@ async function resolveSegmentSatisfaction(params: {
   if (safe) {
     return "safeBins";
   }
-  if (
-    params.context.allowShellBuiltins === true &&
-    isSafeBuiltinSegment({ segment: params.segment, platform: params.context.platform })
-  ) {
+  if (hasSafeBuiltin(params.segment, params.context)) {
     return "safeBuiltins";
   }
   const skillAllow = await isSkillAutoAllowedSegment({
@@ -974,11 +994,7 @@ async function evaluateAuthorizationPlan(params: {
           skillBinTrust,
         });
       }
-    } else if (
-      candidate.trustMode !== "prompt-only" &&
-      context.allowShellBuiltins &&
-      isSafeBuiltinSegment({ segment, platform: context.platform })
-    ) {
+    } else if (candidate.trustMode !== "prompt-only" && hasSafeBuiltin(segment, context)) {
       const explicit = await resolveSegmentAllowlistMatch({ segment, context });
       if (explicit && !explicit.match) {
         satisfiedBy = "safeBuiltins";

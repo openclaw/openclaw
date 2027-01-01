@@ -9,7 +9,10 @@ import { resolveProgramFile } from "./command-analysis/inline-eval.js";
 import { detectInlineEvalArgv } from "./command-analysis/risks.js";
 import { inspectEnvInvocation, isEnvAssignmentToken } from "./command-carriers.js";
 import { explainShellCommand } from "./command-explainer/extract.js";
-import { MAX_DISPATCH_WRAPPER_DEPTH } from "./dispatch-wrapper-resolution.js";
+import {
+  MAX_DISPATCH_WRAPPER_DEPTH,
+  unwrapDispatchForInspection,
+} from "./dispatch-wrapper-resolution.js";
 import { hasBlockingRisk } from "./exec-authorization-risks.js";
 import { isPosixScriptShell, resolveCommandResolutionFromArgv } from "./exec-command-resolution.js";
 import { isInterpreterLikeSafeBin } from "./exec-safe-bin-runtime-policy.js";
@@ -17,7 +20,6 @@ import {
   POSIX_PARSEABLE_SHELL_WRAPPERS,
   POSIX_SHELL_WRAPPERS,
   normalizeExecutableToken,
-  unwrapKnownDispatchWrapperInvocation,
   unwrapKnownShellMultiplexerInvocation,
 } from "./exec-wrapper-resolution.js";
 import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
@@ -126,7 +128,7 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
         changedLookup ||= Boolean(invocation.changesLookup);
       }
     } else {
-      const dispatch = unwrapKnownDispatchWrapperInvocation(current);
+      const dispatch = unwrapDispatchForInspection(current);
       if (dispatch.kind === "blocked" && dispatch.ambiguousUtility) {
         ambiguousUtility = true;
         break;

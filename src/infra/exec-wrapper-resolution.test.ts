@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { unwrapEnvInvocation } from "./command-carriers.js";
 import {
+  inspectDispatchOperands,
   isDispatchWrapperExecutable,
   resolveDispatchWrapperTrustPlan,
   inspectFlockInvocation,
@@ -148,6 +149,17 @@ describe("unwrapEnvInvocation", () => {
 });
 
 describe("unwrapKnownDispatchWrapperInvocation", () => {
+  test.each([
+    ["-o", "Elapsed"],
+    ["-oElapsed"],
+    ["--output=Elapsed"],
+    ["-f", "-o", "-o", "Elapsed"],
+  ])("retains time output and child without granting reuse (%s)", (...flags) => {
+    const argv = ["time", ...flags, ...shellCommand];
+    expect(inspectDispatchOperands(argv)).toEqual({ file: "Elapsed", command: shellCommand });
+    expect(resolveDispatchWrapperTrustPlan(argv).policyBlocked).toBe(true);
+  });
+
   test.each([["-w1"], ["-xw0.5"], ["-E8"], ["-w", "1"], ["-xw", "1"], ["--wait=1"]])(
     "identifies the lock after %s independently from dispatch permissions",
     (...flags) => {

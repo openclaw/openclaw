@@ -760,7 +760,7 @@ function canBindLocalizedOutput(explanation: CommandExplanation): boolean {
 function leavesFunctionsIntact(step: CommandStep, explanation: CommandExplanation) {
   return (
     path.isAbsolute(step.executable) ||
-    ([":", "echo", "printf"].includes(step.executable) &&
+    ([":", "echo", "printf", "true", "false", "pwd", "test", "["].includes(step.executable) &&
       !explanation.risks.some(
         (r) => r.kind === "function-definition" && r.name === step.executable,
       ))
