@@ -19,7 +19,7 @@ import {
 } from "../../../talk/agent-consult-tool.js";
 import { readSpeakableRealtimeVoiceToolResult } from "../../../talk/consult-question.js";
 import { isTalkAgentConsultFinalMessage } from "../agent-consult-transcript.js";
-import type { RelayAgentRunRegistration, RelaySession } from "./state.js";
+import { stopRelayToolCalls, type RelayAgentRunRegistration, type RelaySession } from "./state.js";
 
 const MAX_FOLLOWED_RUNS = 64;
 
@@ -38,18 +38,25 @@ export class RelayLateResults {
   private readonly unsubscribe = onInternalSessionTranscriptUpdate((update) =>
     this.observe(update),
   );
-  private readonly unsubscribeStop = onSessionRunStopped(({ sessions }) => {
-    const target = this.getSession()?.sessionTarget;
-    if (
-      sessions.some(
-        ({ agentId, sessionKey }) =>
-          agentId === target?.agentId && sessionKey === target?.canonicalKey,
-      )
-    ) {
-      this.discard();
-      this.stopped = true;
-    }
-  });
+  private readonly unsubscribeStop = onSessionRunStopped(
+    ({ keptQueued, wholeChat, runIds, sessions }) => {
+      const session = this.getSession();
+      const target = session?.sessionTarget;
+      if (
+        session &&
+        sessions.some(
+          ({ agentId, sessionKey }) =>
+            agentId === target?.agentId && sessionKey === target?.canonicalKey,
+        ) &&
+        (wholeChat ||
+          runIds.some((runId) => this.runs.has(runId) || session.activeAgentRuns.has(runId)))
+      ) {
+        this.discard();
+        this.stopped = true;
+        stopRelayToolCalls(session, keptQueued);
+      }
+    },
+  );
 
   private readonly unsubscribeReplaced = onSessionIdentityMutation(
     ({ agentId, kind, previous }) => {
@@ -107,15 +114,16 @@ export class RelayLateResults {
     if (!run || this.stopped) {
       return { result };
     }
-    const { error, status } = asOptionalRecord(result) ?? {};
+    const { error, reason, status } = asOptionalRecord(result) ?? {};
     if (status === "cancelled") {
       this.runs.delete(runId);
       return { result };
     }
     const failed = error !== undefined;
     const answered =
+      reason === "steered_follow_up" ||
       (readSpeakableRealtimeVoiceToolResult(result) ?? REALTIME_VOICE_AGENT_CONSULT_EMPTY_TEXT) !==
-      REALTIME_VOICE_AGENT_CONSULT_EMPTY_TEXT;
+        REALTIME_VOICE_AGENT_CONSULT_EMPTY_TEXT;
     const late =
       !run.reply &&
       (failed
@@ -151,6 +159,10 @@ export class RelayLateResults {
     this.flush();
   }
 
+  onReady(): void {
+    this.flush();
+  }
+
   private flush(): void {
     const session = this.getSession();
     if (!session) {
@@ -158,7 +170,8 @@ export class RelayLateResults {
     }
     const continuous = session.bridge.bridge.outputAudioMode === "continuous";
     const canSpeak = () =>
-      continuous || (session.outputOwnership.phase === "unowned" && !this.speaking);
+      session.outputOwnership.connected &&
+      (continuous || (session.outputOwnership.idle && !this.speaking));
     while (this.waiting.length > 0 && canSpeak()) {
       this.speaking = this.send(session, this.waiting.shift()!);
     }
@@ -217,7 +230,9 @@ export class RelayLateResults {
     try {
       session.runAuthority?.assertCurrent();
       session.sessionTarget.assertCurrent(session.context.getRuntimeConfig());
-      session.bridge.sendUserMessage(buildRealtimeVoiceAgentConsultSpeechPrompt(text));
+      session.outputOwnership.speak(() =>
+        session.bridge.sendUserMessage(buildRealtimeVoiceAgentConsultSpeechPrompt(text)),
+      );
       return true;
     } catch (error) {
       session.context.logGateway.warn(

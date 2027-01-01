@@ -320,7 +320,7 @@ function* adaptRecipeForBaseline(
 ): Generator<ConfigStep> {
   const pinnedVersion = parsePinnedReleaseVersion(baselineVersion ?? "");
   const comparison = pinnedVersion ? compareReleaseVersions(pinnedVersion, "2026.6.34") : null;
-  const batchChannels = comparison !== null && comparison >= 0;
+  const canBatch = comparison !== null && comparison >= 0;
   let batchedThrough = -1;
   for (const [index, step] of steps.entries()) {
     if (index <= batchedThrough) {
@@ -347,16 +347,21 @@ function* adaptRecipeForBaseline(
         ],
       };
     }
-    if (
-      batchChannels &&
-      step.id === "channels-discord" &&
-      steps[index + 1]?.id === "channels-telegram" &&
-      steps[index + 2]?.id === "channels-whatsapp"
-    ) {
-      const channels = steps.slice(index, index + 3).map((channel) => {
-        const adapted = adaptStepForBaseline(channel, baselineVersion);
+    const batch =
+      step.id === "models-openai" &&
+      steps[index + 1]?.id === "models-anthropic" &&
+      steps[index + 2]?.id === "models-google"
+        ? "providers"
+        : step.id === "channels-discord" &&
+            steps[index + 1]?.id === "channels-telegram" &&
+            steps[index + 2]?.id === "channels-whatsapp"
+          ? "channels"
+          : undefined;
+    if (canBatch && batch) {
+      const entries = steps.slice(index, index + 3).map((entry) => {
+        const adapted = adaptStepForBaseline(entry, baselineVersion);
         if (adapted.argv[3] === undefined) {
-          throw new Error(`config recipe step ${channel.id} is missing its JSON value`);
+          throw new Error(`config recipe step ${entry.id} is missing its JSON value`);
         }
         return {
           intent: adapted.intent,
@@ -365,14 +370,14 @@ function* adaptRecipeForBaseline(
         };
       });
       yield {
-        id: "channels",
-        intent: "channels",
-        intents: channels.map((channel) => channel.intent),
+        id: batch,
+        intent: batch,
+        intents: entries.map((entry) => entry.intent),
         argv: [
           "config",
           "set",
           "--batch-json",
-          JSON.stringify(channels.map((channel) => ({ path: channel.path, value: channel.value }))),
+          JSON.stringify(entries.map((entry) => ({ path: entry.path, value: entry.value }))),
         ],
       };
       batchedThrough = index + 2;

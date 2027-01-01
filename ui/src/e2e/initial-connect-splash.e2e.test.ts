@@ -19,7 +19,10 @@ import {
   pauseVirtualClock,
   startControlUiE2eServer,
 } from "../test-helpers/control-ui-e2e.ts";
-import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import {
+  createControlUiE2eSuite,
+  holdModuleResponse,
+} from "./control-ui-e2e-suite.test-support.ts";
 import { defineControlUiFrameIdentityTests } from "./control-ui-screenshot-identity.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -220,6 +223,20 @@ suite.define(() => {
     expect(await page.locator(".connect-splash").count()).toBe(0);
     expect(await loginGateMounted()).toBe(false);
     expect(loginModuleRequests).toEqual([]);
+  });
+
+  it("shows a page placeholder instead of a chat while Desktop opens", async () => {
+    const page = await createPage({ viewport: { width: 400, height: 850 } });
+    const entry = await holdModuleResponse(page, /\/src\/main\.ts(?:\?|$)/u);
+    try {
+      await page.goto(`${suite.server.baseUrl}focus/desktop`, { waitUntil: "commit" });
+      const desktop = page.locator("#openclaw-boot-shell");
+      await desktop.locator(".loading-skeleton__title").waitFor();
+      expect(await desktop.locator(".loading-skeleton__avatar:visible").count()).toBe(0);
+      expect(await desktop.locator(".loading-skeleton__composer").isVisible()).toBe(false);
+    } finally {
+      entry.release();
+    }
   });
 
   it("keeps the chat placeholder pixels stable through app and route loading", async () => {

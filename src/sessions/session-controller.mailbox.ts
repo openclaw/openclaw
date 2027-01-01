@@ -9,6 +9,7 @@ import {
   resolveSessionStorePathCore,
 } from "../config/sessions/paths.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
+import { getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import {
   bindGatewayContextResolver,
@@ -31,6 +32,7 @@ import {
   publishSessionControllerTurn,
   retireSessionControllerInput,
   settleSessionControllerSourceInjectionOrder,
+  wakeSessionControllerMailbox,
 } from "./session-controller.mailbox-source.js";
 import {
   claimSessionControllerTask,
@@ -44,7 +46,11 @@ import {
   findSessionControllerEntry,
   sessionControllers,
 } from "./session-controller.state.js";
-import { indexProtocolInput, rpcSourcesByOwner } from "./session-controller.storage.js";
+import {
+  indexProtocolInput,
+  rpcSourcesByOwner,
+  sessionControllerEntriesByAlias,
+} from "./session-controller.storage.js";
 import { captureSessionTarget, type SessionTarget } from "./session-controller.target.js";
 
 export {
@@ -122,6 +128,21 @@ export function getExistingSessionControllerMailbox(key: string, target?: Sessio
     entry.mailbox ? [entry.mailbox] : [],
   );
   return matches.length === 1 ? matches[0] : undefined;
+}
+
+export function wakeSessionControllerMailboxes(key: string) {
+  for (const { mailbox } of sessionControllerEntriesByAlias.get(key.trim()) ?? []) {
+    mailbox?.wake();
+  }
+}
+
+export function resumeSessionControllerMailboxes(target: SessionTarget) {
+  for (const { mailbox } of findSessionControllerEntries(target.sessionKey, target)) {
+    for (const input of mailbox?.entries ?? []) {
+      input.paused = undefined;
+    }
+    mailbox?.wake();
+  }
 }
 
 export function hasQueuedSessionControllerTurn(key: string, target: SessionTarget): boolean {
@@ -343,6 +364,7 @@ function reserveOrJoinSessionControllerSource(
   ].filter((signal): signal is AbortSignal => Boolean(signal));
   const input: SessionControllerInput = {
     [inputCancellation]: cancellation,
+    diagnosticTrace: getActiveDiagnosticTraceContext(),
     abortSignal: signals.length > 1 ? AbortSignal.any(signals) : cancellation.signal,
     instance: Object.freeze({ id: randomUUID() }),
     sequence: ++mailbox.nextSequence,
@@ -395,6 +417,9 @@ function reserveOrJoinSessionControllerSource(
     abort();
   } else {
     signal.addEventListener("abort", abort, { once: true });
+  }
+  if (mailbox.stalled) {
+    wakeSessionControllerMailbox(mailbox);
   }
   return { input, created: true };
 }
@@ -576,4 +601,7 @@ export function retargetSessionControllerSource(
     next.priority = input;
   }
   previous.wake();
+  if (next.stalled) {
+    wakeSessionControllerMailbox(next);
+  }
 }

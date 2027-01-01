@@ -1,6 +1,7 @@
 import { flattenMarkdownToPlainText } from "@openclaw/normalization-core/markdown-plain-text";
 import { asOptionalRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { projectChatWorkContextForDisplay } from "../chat/work-context.js";
 import type { SessionPreviewItem } from "../config/sessions/session-history-read.types.js";
 import { projectAssistantDisplayContent } from "../shared/assistant-display-content.js";
 import { stripEnvelope } from "../shared/chat-envelope.js";
@@ -53,12 +54,14 @@ export function projectSessionDisplayMessage(
   role: "user" | "assistant";
   text: string;
 } | null {
-  const entry = readRecord(prepareAssistantHistoryMessage(message));
+  const display = options.view !== "model-context";
+  const entry = readRecord(
+    prepareAssistantHistoryMessage(display ? projectChatWorkContextForDisplay(message) : message),
+  );
   const role = typeof entry?.role === "string" ? entry.role.toLowerCase() : "";
   if (!entry || (role !== "user" && role !== "assistant")) {
     return null;
   }
-  const display = options.view !== "model-context";
   const projectedEntry =
     role === "assistant" && display ? projectAssistantDisplayContent({ ...entry, role }) : entry;
   if (

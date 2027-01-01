@@ -28,8 +28,11 @@ openclaw status --usage --agent work
 | `--timeout <ms>`        | Time limit shared by all checks (default: `60000`).                                                                                   |
 | `--verbose` / `--debug` | Also print how the Gateway target was chosen.                                                                                         |
 
-Plain `openclaw status` is fast and marks memory as `not checked`. A reachable
-Gateway does not prove that your model works.
+Plain `openclaw status` is fast and marks memory as `not checked`. Both
+`openclaw status` and `openclaw status --deep` show plugin compatibility as
+`not checked (use --all)`. Run `openclaw status --all` to check for notices.
+
+A reachable Gateway does not prove that your model works.
 
 ## Messages and fixes
 

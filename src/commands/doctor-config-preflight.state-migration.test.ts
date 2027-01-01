@@ -157,14 +157,29 @@ it("keeps missing plugins deferred and reports host-link repair warnings", async
   }
 });
 
-it("bounds and redacts recorded migration warnings while preserving Doctor guidance", () => {
-  const credential = "sk-" + "syntheticfixture".repeat(4);
-  recordStartupMigrationWarnings([`Detector token ${credential} ${"details ".repeat(1000)}`]);
-  const warning = readStartupMigrationWarning();
-  expect(warning).not.toContain(credential);
-  expect(warning?.length).toBeLessThan(2200);
-  expect(warning).toContain("… (see startup log)");
-  expect(warning).toContain(
-    'Run "openclaw doctor --fix" against the same state/config, then restart the gateway.',
-  );
-});
+it.each([
+  [{ OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: undefined }, "openclaw doctor --fix"],
+  [
+    { OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined },
+    "openclaw --profile work doctor --fix",
+  ],
+  [
+    { OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: "demo" },
+    "openclaw --container demo doctor --fix",
+  ],
+])(
+  "bounds and redacts recorded migration warnings while preserving Doctor guidance for %j",
+  async (env, command) => {
+    await withEnvAsync(env, async () => {
+      const credential = "sk-" + "syntheticfixture".repeat(4);
+      recordStartupMigrationWarnings([`Detector token ${credential} ${"details ".repeat(1000)}`]);
+      const warning = readStartupMigrationWarning();
+      expect(warning).not.toContain(credential);
+      expect(warning?.length).toBeLessThan(2200);
+      expect(warning).toContain("… (see startup log)");
+      expect(warning).toContain(
+        `Run "${command}" against the same state/config, then restart the gateway.`,
+      );
+    });
+  },
+);

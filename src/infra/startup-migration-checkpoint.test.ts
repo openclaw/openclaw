@@ -324,10 +324,10 @@ describe("startup migration lease", () => {
   });
 
   it("refuses future-version state databases before creating lease tables", async () => {
-    seedDatabase((db) => db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1};`));
+    seedDatabase((db) => db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 2};`));
 
     await expect(acquireLease({ now: () => 1000, owner: "first" })).rejects.toThrow(
-      `newer schema version ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`,
+      `newer schema version ${OPENCLAW_STATE_SCHEMA_VERSION + 2}`,
     );
 
     expect(

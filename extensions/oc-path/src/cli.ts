@@ -293,7 +293,17 @@ export function registerPathCli(program: Command): void {
     if (ast === null) {
       return;
     }
-    const matches = findOcPaths(ast, pattern);
+    let matches: ReturnType<typeof findOcPaths>;
+    try {
+      matches = findOcPaths(ast, pattern);
+    } catch (err) {
+      if (err instanceof OcPathError) {
+        emitError(mode, `find refused: ${err.message}`, err.code);
+        process.exitCode = 2;
+        return;
+      }
+      throw err;
+    }
     emit(
       mode,
       {
@@ -373,6 +383,15 @@ export function registerPathCli(program: Command): void {
     }
     const newBytes = updated.raw;
     const byteLength = Buffer.byteLength(newBytes, "utf8");
+    if (byteLength > MAX_OC_PATH_INPUT_BYTES) {
+      emitError(
+        mode,
+        `Edit would produce ${byteLength} bytes, exceeding the ${MAX_OC_PATH_INPUT_BYTES}-byte file limit. Use a smaller value or split the file and try again.`,
+        "OC_PATH_OUTPUT_TOO_LARGE",
+      );
+      process.exitCode = 1;
+      return;
+    }
 
     if (options.dryRun === true) {
       const diff = options.diff === true ? formatUnifiedDiff(ast.raw, newBytes, fsPath) : undefined;

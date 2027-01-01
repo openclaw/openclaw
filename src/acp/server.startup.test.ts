@@ -8,7 +8,7 @@ import {
 } from "@agentclientprotocol/sdk";
 import type { AcpSessionStore } from "@openclaw/acp-core/session";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { resolveGatewayClientBootstrap } from "../gateway/client-bootstrap.js";
 
@@ -216,15 +216,7 @@ async function run(
 }
 
 beforeAll(async () => {
-  Object.defineProperties(process.stdin, {
-    readableEnded: { configurable: true, value: false },
-    readableLength: { configurable: true, value: 1 },
-  });
   ({ serveAcpGateway: serve } = await import("./server.js"));
-});
-afterAll(() => {
-  Reflect.deleteProperty(process.stdin, "readableEnded");
-  Reflect.deleteProperty(process.stdin, "readableLength");
 });
 beforeEach(() => {
   state.input.length = state.output.length = state.entered.length = 0;

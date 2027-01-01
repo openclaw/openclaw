@@ -1,5 +1,5 @@
 {
-  "commit": "23b5b23cd946fc0ee2bdef0a5aed6b47a86b4ddd",
+  "commit": "9de52b02b32bec5dba7fe025f22f37df2cfce903",
   "entrypoints": {
     "account-core": [
       "DEFAULT_ACCOUNT_ID",
@@ -236,6 +236,7 @@
       "disposeRegisteredAgentHarnesses",
       "embeddedAgentLog",
       "emitAgentEvent",
+      "emitAgentEventWithAssistantSourceIfCurrent",
       "emptyAgentHarnessUserInputAnswers",
       "estimateRenderedLlmBoundaryTokenPressure",
       "execPolicy",
@@ -478,25 +479,20 @@
     ],
     "agent-workspace-runtime": [
       "AgentWorkspaceAccess",
-      "AgentWorkspaceMemoryCopyV1",
       "AgentWorkspaceMemoryResourceV1",
       "WorkspaceAccessUnavailableError",
-      "admitAgentWorkspaceMemoryResource",
       "createWorkspaceAttachmentPreparer",
       "createWorkspaceBootstrapFilePolicy",
       "createWorkspaceMemoryFileClient",
       "declareAgentWorkspaceAccess",
       "getAgentWorkspaceAccess",
       "isWorkspaceAccessUnavailableError",
-      "listAgentWorkspaceMemoryResourceIds",
-      "normalizeMemoryArtifactRelativePath",
       "prepareAgentWorkspaceAttachments",
       "readWorkspaceSkillResources",
       "registerAgentWorkspaceAccess",
       "resolveWorkspaceWorkerArgv",
       "resolveWorkspaceWorkerExecArgv",
-      "resolveWorkspaceWorkerUrl",
-      "withAgentWorkspaceMemoryCopy"
+      "resolveWorkspaceWorkerUrl"
     ],
     "allow-from": [
       "AllowlistMatch",
@@ -880,6 +876,8 @@
       "ChannelAgentTool",
       "ChannelApprovalAdapter",
       "ChannelApprovalCapability",
+      "ChannelBotSettingChange",
+      "ChannelBotSettingsAdapter",
       "ChannelCapabilities",
       "ChannelCommandConversationContext",
       "ChannelDirectoryAdapter",
@@ -4248,6 +4246,6 @@
       "isCompleteHtmlDocument"
     ]
   },
-  "release": "v2026.12.20",
+  "release": "v2026.12.25",
   "schema": "openclaw.plugin-sdk-shipped-surface/v1"
 }

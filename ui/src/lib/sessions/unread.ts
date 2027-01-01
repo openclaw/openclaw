@@ -23,6 +23,10 @@ export class SessionUnreadPatchGuard {
     this.failures = 0;
   }
 
+  hasPendingPatch(sessionKey: string): boolean {
+    return this.pending !== null && this.activeSessionKey === sessionKey.trim();
+  }
+
   shouldPatch(
     activeSessionKey: string,
     unread: boolean | undefined,

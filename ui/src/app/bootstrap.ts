@@ -1,6 +1,6 @@
 import "./boot-capabilities.ts";
 import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
-import type { RouteLocation } from "@openclaw/uirouter";
+import type { RouteLocation, RouterHistory } from "@openclaw/uirouter";
 import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { isSettingsTakeover } from "../app-navigation.ts";
@@ -62,7 +62,7 @@ import {
   createConnectionBootstrapCoordinator,
   pendingReconnectReply,
 } from "./connection-bootstrap.ts";
-import type { MountedApplicationShell } from "./context-types.ts";
+import type { CanonicalHistoryWrite, MountedApplicationShell } from "./context-types.ts";
 import type { ApplicationNavigationOptions, ApplicationContext } from "./context.ts";
 import { createScopeUpgradeCapability } from "./device-scope-upgrade.ts";
 import type { EarlyApplicationGateway } from "./early-gateway.ts";
@@ -110,6 +110,7 @@ export function bootstrapApplication(
     history,
     basePath,
     resourceBasePath,
+    documentGatewayScope,
     documentMode,
     startup,
     settings,
@@ -132,6 +133,9 @@ export function bootstrapApplication(
       persistDefaultConnectionSettings: documentMode === null,
       ownsWarmBoot,
       resourceBasePath,
+      get chatTimeouts() {
+        return initial.chatTimeoutsFor(gateway.connection.gatewayUrl, config.current);
+      },
       getModelCatalogTarget: (gatewayUrl) => {
         const { hello } = gateway.snapshot;
         return resolveBootstrapModelCatalogTarget(history.location(), basePath, gatewayUrl, {
@@ -150,9 +154,6 @@ export function bootstrapApplication(
     settings: { token: gateway.connection.token },
     password: gateway.connection.password,
   });
-  const documentGatewayScope = gatewayCredentialScope(
-    `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}${resourceBasePath}`,
-  );
   const isDocumentGateway = () =>
     gatewayCredentialScope(gateway.connection.gatewayUrl) === documentGatewayScope;
   const stopBrowserAuthRecovery = startBrowserAuthRecovery(resourceBasePath, () =>
@@ -214,6 +215,7 @@ export function bootstrapApplication(
     : resolveInitialLocation();
   const config = createApplicationConfigCapability({
     resourceBasePath,
+    embedded: initial.embedded,
     getAuth: getGatewayAuth,
   });
   const documentPreferences = isDocumentGateway() ? config.preferences : undefined;
@@ -393,6 +395,33 @@ export function bootstrapApplication(
     chatSubmissions,
   });
   const chatAttachmentHandoff = createChatAttachmentHandoff(gateway);
+  let canonicalRequest: CanonicalHistoryWrite | undefined;
+  let canonicalHistoryWrite: CanonicalHistoryWrite | undefined;
+  const writeHistory = (mode: "push" | "replace", next: RouteLocation) => {
+    const request = canonicalRequest;
+    canonicalRequest = undefined;
+    const previous = canonicalHistoryWrite;
+    // Only this delegated write carries the continuation; nested ordinary writes
+    // must retire pending focus, and cached route publication must not inherit it.
+    canonicalHistoryWrite =
+      mode === "replace" &&
+      request &&
+      sameRouteLocation(history.location(), request.source) &&
+      sameRouteLocation(next, request.destination)
+        ? request
+        : undefined;
+    try {
+      history[mode](next);
+    } finally {
+      canonicalHistoryWrite = previous;
+    }
+  };
+  const routerHistory: RouterHistory = {
+    location: () => history.location(),
+    listen: (listener) => history.listen(listener),
+    push: (next) => writeHistory("push", next),
+    replace: (next) => writeHistory("replace", next),
+  };
   let routerStarted = false;
   let pendingRouterStartNavigation: { location: RouteLocation; mode: "push" | "replace" } | null =
     null;
@@ -498,6 +527,7 @@ export function bootstrapApplication(
     routeId: RouteId,
     options: ApplicationNavigationOptions | undefined,
     requested: "push" | "replace",
+    canonicalSource?: Readonly<RouteLocation>,
   ) => {
     pluginLanding?.cancel();
     const location = applicationRouteLocation(router, basePath, routeId, options);
@@ -506,11 +536,26 @@ export function bootstrapApplication(
     }
     const samePage = routerStarted && sameRouteLocation(history.location(), location);
     const historyMode = samePage ? "replace" : requested;
-    const navigationPromise = router.navigate(routeId, context, { history: historyMode }, location);
-    void navigationPromise.catch((error: unknown) => {
-      console.error("[openclaw] route navigation failed", error);
-    });
-    return navigationPromise;
+    const previousRequest = canonicalRequest;
+    // Only context.replace supplies canonicalSource; the history delegate still validates the write.
+    canonicalRequest =
+      canonicalSource && sameRouteLocation(history.location(), canonicalSource)
+        ? { source: { ...canonicalSource }, destination: { ...location } }
+        : undefined;
+    try {
+      const navigationPromise = router.navigate(
+        routeId,
+        context,
+        { history: historyMode },
+        location,
+      );
+      void navigationPromise.catch((error: unknown) => {
+        console.error("[openclaw] route navigation failed", error);
+      });
+      return navigationPromise;
+    } finally {
+      canonicalRequest = previousRequest;
+    }
   };
   const navigateAndWait = (routeId: RouteId, options?: ApplicationNavigationOptions) =>
     navigateWithMode(routeId, options, "push");
@@ -575,8 +620,11 @@ export function bootstrapApplication(
       void navigateAndWait(routeId, options);
     },
     navigateAndWait,
-    replace: (routeId, options) => {
-      void navigateWithMode(routeId, options, "replace");
+    get canonicalHistoryWrite() {
+      return canonicalHistoryWrite;
+    },
+    replace: (routeId, options, canonicalSource) => {
+      void navigateWithMode(routeId, options, "replace", canonicalSource);
     },
     revalidate: (routeId) => router.revalidate(context, routeId),
     preload: (routeId) => router.preloadLocation(locationForRoute(routeId, basePath), context),
@@ -621,6 +669,11 @@ export function bootstrapApplication(
             }
             gateway.stop();
           };
+        },
+        () => {
+          const refresh = () => gateway.snapshot.client?.refreshChatTimeouts();
+          refresh();
+          return config.subscribe(refresh);
         },
         () => startGatewayPageActivation(gateway, document, window),
         () => startGatewayPresenceActivity(gateway, document),
@@ -692,7 +745,7 @@ export function bootstrapApplication(
           if (pendingNavigation) {
             history[pendingNavigation.mode](pendingNavigation.location);
           }
-          await startApplicationRouter(router, history, basePath, context);
+          await startApplicationRouter(router, routerHistory, basePath, context);
           return stopRouter;
         });
       }

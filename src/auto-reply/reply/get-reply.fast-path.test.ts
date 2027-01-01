@@ -273,6 +273,27 @@ describe("getReplyFromConfig fast test bootstrap", () => {
     expect(mocks.resolveReplyDirectives).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["global", "target", "global"],
+    ["global", "own chat", "global"],
+    ["per-sender", "target", "agent:main:main"],
+    ["per-sender", "own chat", "agent:main:main"],
+  ] as const)("opens a native command where messages go (%s, %s)", async (scope, from, key) => {
+    const { sessionKey: opened } = await initFastReplySessionState({
+      ctx: nativeCtx(
+        "/send off",
+        from === "target"
+          ? { CommandTargetSessionKey: "agent:main:main" }
+          : { CommandTargetSessionKey: undefined, SessionKey: "agent:main:main" },
+      ),
+      cfg: { ...config(), session: { store: storePath, scope } },
+      agentId: "main",
+      commandAuthorized: true,
+      workspaceDir: state.workspaceDir,
+    });
+    expect(opened).toBe(key);
+  });
+
   it("handles native slash directives before workspace bootstrap", async () => {
     mocks.resolveReplyDirectives.mockResolvedValueOnce({
       kind: "reply",
