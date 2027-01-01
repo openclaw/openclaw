@@ -1,3 +1,4 @@
+import OpenAI from "openai";
 import type { Turn } from "openai/resources/beta/agents/sessions/turns";
 import { createAgentHarnessToolCallMessage } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import type { setActiveEmbeddedRun } from "openclaw/plugin-sdk/agent-harness-runtime";
@@ -15,6 +16,7 @@ import { createSessionTurnHistory } from "openclaw/plugin-sdk/session-transcript
 import { afterEach, expect, it, vi } from "vitest";
 import { runAgentsApiAttempt } from "./agentsapi-attempt.js";
 import { createAttemptParams } from "./agentsapi-attempt.test-helpers.js";
+import type { AgentsApiBinding } from "./agentsapi-bindings.js";
 import { AgentsApiClient, type AgentsApiEvent, type AgentsApiItem } from "./agentsapi-client.js";
 import { buildAgentsApiHistoryContext } from "./agentsapi-history.js";
 import { recordAgentsApiToolTranscript } from "./agentsapi-transcript.js";
@@ -34,6 +36,7 @@ type Missed = {
   turn: "in_progress" | "completed";
   items: Array<Partial<AgentsApiItem>>;
   firstRead?: "fails" | "hangs";
+  closesLater?: boolean;
 };
 
 const command = (id: string) => ({
@@ -68,7 +71,7 @@ function createService(
   );
   const events: AgentsApiEvent[] = [];
   let wake = Promise.withResolvers<void>();
-  let status: "in_progress" | "idle" = "in_progress";
+  let status: "in_progress" | "idle" = missed?.turn === "completed" ? "idle" : "in_progress";
   let playing: Promise<void> | undefined;
   let inputs = 0;
   const streamFailure = Promise.withResolvers<never>();
@@ -114,9 +117,16 @@ function createService(
       status: itemStatus,
       content: [{ type: "output_text", text }],
     });
+  if (missed?.closesLater) {
+    setTimeout(() => {
+      status = "idle";
+      settle("completed");
+    }, 1_500);
+  }
   const client = AgentsApiClient.prototype;
   vi.spyOn(client, "create").mockResolvedValue("session-fixture");
   vi.spyOn(client, "artifacts").mockResolvedValue([]);
+  vi.spyOn(client, "setReasoningEffort").mockResolvedValue();
   vi.spyOn(client, "turn").mockImplementation(async (_session, id) =>
     turns.find((turn) => turn.id === id)!,
   );
@@ -139,11 +149,14 @@ function createService(
   });
   vi.spyOn(client, "session").mockImplementation(async () => createHostedSession(status));
   vi.spyOn(client, "cancel").mockImplementation(async () => {
-    settle("cancelled");
+    if (turns.at(-1)?.status === "in_progress") {
+      settle("cancelled");
+    }
     status = "idle";
   });
   vi.spyOn(client, "message").mockImplementation(async (_session, text) => {
     inputs += 1;
+    status = "in_progress";
     if (turns.at(-1)?.status !== "in_progress") {
       turns.push(
         createTurn({ id: `turn-${turns.length + 1}`, status: "in_progress", completed_at: null }),
@@ -200,8 +213,7 @@ function createService(
           await Promise.race([
             wake.promise,
             aborted,
-            streamFailure.promise,
-            ...(first ? [dropped.promise] : []),
+            ...(first ? [dropped.promise, streamFailure.promise] : []),
           ]);
           if (!live) {
             return;
@@ -240,6 +252,10 @@ const harness = createTurnHistoryHarness<
     steerStartsTurn?: boolean;
     missed?: Missed;
     lostWhileSending?: string;
+    afterRestart?: true;
+    retried?: true;
+    outputs?: "drops" | "hangs" | "is unavailable";
+    unsent?: "last" | "answer saved later";
   },
   Awaited<ReturnType<typeof runAgentsApiAttempt>>
 >(async (run, play, options) => {
@@ -277,6 +293,20 @@ const harness = createTurnHistoryHarness<
     options?.missed,
     options?.lostWhileSending,
   );
+  if (options?.outputs) {
+    vi.spyOn(AgentsApiClient.prototype, "artifacts").mockImplementationOnce(
+      async (_session, _turn, signal) => {
+        if (options.outputs === "hangs") {
+          await new Promise((_resolve, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason as Error), { once: true });
+          });
+        }
+        throw options.outputs === "is unavailable"
+          ? OpenAI.APIError.generate(503, undefined, "unavailable", new Headers())
+          : new TypeError("fetch failed");
+      },
+    );
+  }
   const target = { ...run.scope, sessionEntry: undefined };
   const params = createAttemptParams({
     ...target,
@@ -296,20 +326,55 @@ const harness = createTurnHistoryHarness<
       );
     },
     userTurnTranscriptRecorder: run.promptRecorder,
+    ...(options?.afterRestart && {
+      inputProvenance: { kind: "internal_system", sourceTool: "restart" },
+    }),
     hostCapabilities: { assertActive: () => {}, createToolSurfaceAsync: async () => [] },
   });
-  const result = await runInHarnessToolAuthorityForTest(params, "agentsapi", (admitted) =>
-    runAgentsApiAttempt(
-      admitted,
-      undefined,
-      async () => {},
-      () => {},
-      () => {},
-      target,
-      () => ({}),
-      new WeakMap(),
-    ),
-  );
+  const saveEarlier = async (id: string) =>
+    await createSessionTurnHistory(target).append([
+      {
+        ...createAgentHarnessToolCallMessage(
+          { api: "openai-agents", provider: "openai", modelId: params.model.id },
+          { id, name: "bash" },
+          1,
+        ),
+        idempotencyKey: `agentsapi:${id}`,
+      },
+    ]);
+  if (options?.afterRestart) {
+    await run.steerRecorder("EARLIER").persistApproved();
+    await saveEarlier("tool:turn-1:gateway:call");
+  }
+  if (options?.unsent) {
+    await saveEarlier("session-fixture:turn-1:before");
+    await run.steerRecorder("NEXT").persistApproved();
+    if (options.unsent === "answer saved later") {
+      await saveEarlier("session-fixture:turn-1:after");
+    }
+  }
+  let binding: AgentsApiBinding | undefined;
+  const histories = new WeakMap();
+  const attempt = async () =>
+    await runInHarnessToolAuthorityForTest(params, "agentsapi", (admitted) =>
+      runAgentsApiAttempt(
+        admitted,
+        binding,
+        async (next) => {
+          binding = next;
+        },
+        () => {},
+        () => {},
+        target,
+        () => ({}),
+        histories,
+      ),
+    );
+  let result = await attempt();
+  if (options?.retried) {
+    expect(result.terminal).toMatchObject({ kind: "failed" });
+    result = await attempt();
+  }
   await service.finished();
   return result;
 });
@@ -578,4 +643,124 @@ it("keeps the last finished answer when the turn fails", async () => {
   });
   expect(result.terminal.kind).toBe("failed");
   expect(await harness.rows()).toEqual(["user:PROMPT", "assistant:ANSWER"]);
+});
+
+const input = (text: string): Partial<AgentsApiItem> => ({
+  type: "message",
+  role: "user",
+  content: [{ type: "input_text", text }],
+});
+const asked = input("EARLIER");
+const restart = { kind: "internal_system", sourceTool: "restart" } as const;
+const answered: Partial<AgentsApiItem> = {
+  type: "message",
+  role: "assistant",
+  phase: "final_answer",
+  content: [{ type: "output_text", text: "FINISHED ANSWER" }],
+};
+const sentMessages = () => vi.spyOn(AgentsApiClient.prototype, "message").mock.calls.length;
+
+it.each([
+  { name: "ends the turn", turn: "completed", items: [asked, command("t1"), answered] },
+  { name: "is followed by a tool", turn: "completed", items: [asked, answered, command("t1")] },
+  {
+    name: "has no phase",
+    turn: "completed",
+    items: [asked, command("t1"), { ...answered, phase: null }],
+  },
+  { name: "is in a turn that closes later", turn: "in_progress", items: [asked, answered] },
+] as const)("returns a finished answer after a restart when it $name", async ({ turn, items }) => {
+  const result = await harness.run(
+    async () => {},
+    {
+      afterRestart: true,
+      missed: { turn, items: [...items], closesLater: turn === "in_progress" },
+    },
+    restart,
+  );
+  expect(sentMessages()).toBe(0);
+  expect(result.assistantTexts).toEqual(["FINISHED ANSWER"]);
+  const rows = await harness.rows();
+  expect(rows.filter((row) => row === "assistant:FINISHED ANSWER")).toHaveLength(1);
+});
+
+it("returns the finished answer when the connection failed before the turn closed", async () => {
+  const result = await harness.run(
+    async ({ finish, fail }) => {
+      await finish("FINISHED ANSWER");
+      await vi.waitFor(
+        async () => expect(await harness.rows()).toContain("assistant:FINISHED ANSWER"),
+        patience,
+      );
+      fail();
+    },
+    { retried: true },
+  );
+  expect(sentMessages()).toBe(1);
+  expect(result.terminal).toEqual({ kind: "ok" });
+  expect(result.assistantTexts).toEqual(["FINISHED ANSWER"]);
+  expect(await harness.rows()).toEqual(["user:PROMPT", "assistant:FINISHED ANSWER"]);
+});
+
+it.each(["drops", "hangs", "is unavailable"] as const)(
+  "returns the finished answer when the service %s while files are collected",
+  async (outputs) => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => timeout(Math.ceil(ms / 20)));
+    const result = await harness.run(async ({ finish }) => await finish("FINISHED ANSWER"), {
+      outputs,
+      retried: true,
+    });
+    expect(vi.spyOn(AgentsApiClient.prototype, "artifacts").mock.calls).toHaveLength(2);
+    expect(sentMessages()).toBe(1);
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(result.assistantTexts).toEqual(["FINISHED ANSWER"]);
+    expect(await harness.rows()).toEqual(["user:PROMPT", "assistant:FINISHED ANSWER"]);
+  },
+);
+
+it("returns the finished answer when no retry is left to collect its files", async () => {
+  const result = await harness.run(async ({ finish }) => await finish("FINISHED ANSWER"), {
+    outputs: "drops",
+  });
+  expect(result.terminal.kind).toBe("failed");
+  expect(result.assistantTexts).toEqual(["FINISHED ANSWER"]);
+});
+
+it.each([
+  ["a new message", {}, [asked, answered]],
+  [
+    "a message that was saved but never sent",
+    { afterRestart: true, unsent: "last" },
+    [asked, answered],
+  ],
+  [
+    "a message that was never sent when the answer was saved after it",
+    { afterRestart: true, unsent: "answer saved later" },
+    [asked, answered],
+  ],
+  [
+    "a message that was never sent but repeats words of an earlier one",
+    { afterRestart: true, unsent: "last" },
+    [input("EARLIER, NEXT"), answered],
+  ],
+  [
+    "a second message whose own answer is missing",
+    { afterRestart: true, unsent: "last" },
+    [asked, answered, input("NEXT"), command("t1")],
+  ],
+  ["a resumed turn without a final answer", { afterRestart: true }, [asked, command("t1")]],
+  [
+    "a resumed turn whose answer was cut off",
+    { afterRestart: true },
+    [asked, { ...answered, status: "incomplete" }],
+  ],
+] as const)("asks the model for %s", async (_name, options, items) => {
+  const result = await harness.run(
+    async ({ finish }) => await finish("NEW ANSWER"),
+    { ...options, missed: { turn: "completed", items: [...items] } },
+    "afterRestart" in options ? restart : undefined,
+  );
+  expect(sentMessages()).toBe(1);
+  expect(result.assistantTexts).toEqual(["NEW ANSWER"]);
 });

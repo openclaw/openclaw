@@ -118,7 +118,7 @@ import {
 } from "./chat-state-refresh.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
 import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
-import { loadChatComposerState } from "./composer-draft-storage.ts";
+import { loadChatComposerState, persistChatComposerState } from "./composer-draft-storage.ts";
 import { getChatSessionProjection, publishChatSessionProjection } from "./history-merge.ts";
 import { chatDraftForPersistence, handleChatInputHistoryKey } from "./input-history.ts";
 import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
@@ -1398,6 +1398,30 @@ describe("handleSendChat", () => {
       expect(host.chatQueue).toStrictEqual([]);
     },
   );
+
+  it("sends a typed command when storage fits its queue entry but not a duplicate saved draft", async () => {
+    const args = "Keep project decisions and unresolved questions. ".repeat(256);
+    const message = `/compact ${args}`.trim();
+    rejectStorageWritesWhen((_key, value) => value.length > message.length * 2 + 2048);
+    const host = makeChatHost({
+      requestHandlers: {
+        "chat.send": (params: unknown) => sendAck(params, "quota-command", "ok"),
+      },
+      chatMessage: message,
+    });
+    host.composerDraftChanged = () => {
+      persistChatComposerState(host);
+    };
+    expect(persistChatComposerState(host)).toBe(true);
+
+    await handleSendChat(host);
+
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+    expect(findRequestPayload(host.request, "chat.send", "quota command").message).toBe(message);
+    expect(host.chatMessage).toBe("");
+    expect(host.chatQueue).toStrictEqual([]);
+    expect(host.lastError).toBeNull();
+  });
 
   it("does not gate a queued local command on an unrelated picker update", async () => {
     const settingsUpdate = createDeferred<boolean>();
@@ -3922,7 +3946,7 @@ describe("handleSendChat", () => {
         chatAttachments: attachments,
         ...(kind === "file" || kind === "offline command" ? { chatReplyTarget: replyTarget } : {}),
       });
-      if (kind === "file") {
+      if (kind === "file" || kind === "offline command") {
         host.chatMessages = [{ role: "user", content: message }];
         host.chatMessage = "Unsent draft";
         await handleChatInputHistoryKey(host, {
@@ -3948,9 +3972,15 @@ describe("handleSendChat", () => {
       if (kind === "file" || kind === "offline command") {
         expect(host.chatReplyTarget).toEqual(replyTarget);
       }
-      if (kind === "file") {
+      if (kind === "file" || kind === "offline command") {
         expect(host.chatRunId).toBeNull();
         expect(chatDraftForPersistence(host).chatMessage).toBe("Unsent draft");
+        await handleChatInputHistoryKey(host, {
+          key: "ArrowDown",
+          selectionStart: message.length,
+          selectionEnd: message.length,
+        });
+        expect(host.chatMessage).toBe("Unsent draft");
       }
     },
   );

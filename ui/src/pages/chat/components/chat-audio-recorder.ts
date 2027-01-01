@@ -1,5 +1,4 @@
-import { MAX_AUDIO_BYTES } from "@openclaw/media-core/constants";
-import { isNativeAudioFileHint } from "@openclaw/media-core/mime";
+import { MAX_AUDIO_BYTES, isNativeAudioFileHint } from "@openclaw/media-core/constants";
 import { loadSettings } from "../../../app/settings.ts";
 import { pcm16Wav, WAV_HEADER_BYTES } from "../../../lib/pcm-wav.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
