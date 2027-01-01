@@ -297,9 +297,10 @@ suite.define(() => {
     },
   );
 
-  it.each([false, true])(
-    "keeps local setup available after the account form fails (picker: %s)",
-    async (picker) => {
+  it.each(["key", "picker", "retry"] as const)(
+    "keeps local setup available after the account form fails: %s",
+    async (mode) => {
+      const picker = mode === "picker";
       await suite.withPage(
         { viewport: { width: 820, height: 900 }, reducedMotion: "reduce" },
         async ({ page }) => {
@@ -307,8 +308,10 @@ suite.define(() => {
             "ui/src/pages/model-providers/login-view.tsx",
           );
           let requests = 0;
+          const release = Promise.withResolvers<void>();
           await page.route(login, async (route) => {
             requests++;
+            await release.promise;
             await route.abort("failed");
           });
           const gateway = await installSetupGateway(page, {
@@ -341,32 +344,42 @@ suite.define(() => {
           const alert = dialog
             .getByRole("alert")
             .filter({ hasText: "Couldn’t complete the request" });
-          await search.or(alert).first().waitFor();
-          const capture = async () => {
-            if (!picker) {
-              await writeFile(
-                path.join(suite.artifactDir, "account-load-failure.png"),
-                await page.screenshot({ animations: "disabled", caret: "hide" }),
-              );
-            }
-          };
-          if (await alert.isVisible()) {
-            await capture();
-          }
+          await search.waitFor();
           expect(requests).toBe(0);
           await search.fill("ollama");
           const local = dialog.locator('[data-prepare-choice="ollama"]');
           await local.waitFor();
           const account = dialog.locator('[data-models-catalog-provider="account:ollama"] button');
-          await account.click();
+          const capture = async (name: string) => {
+            if (mode === "key") {
+              await writeFile(
+                path.join(suite.artifactDir, name + ".png"),
+                await page.screenshot({ animations: "disabled", caret: "hide" }),
+              );
+            }
+          };
+          await capture("independent-catalog");
+          const footer = dialog.locator("openclaw-modal-actions:visible");
+          try {
+            await account.click();
+            await setup.expectFocused(footer.getByRole("button", { name: "Close", exact: true }));
+            await capture("account-load-pending");
+          } finally {
+            release.resolve();
+          }
           await alert.waitFor();
           expect(requests).toBe(1);
-          const footer = dialog.locator("openclaw-modal-actions:visible");
-          await footer
-            .getByRole("button", { name: "Retry: Add an account", exact: true })
-            .waitFor();
-          await capture();
-          if (picker) {
+          const retry = footer.getByRole("button", { name: "Retry: Add an account", exact: true });
+          await setup.expectFocused(retry);
+          await capture("account-load-failure");
+          if (mode === "retry") {
+            await page.unroute(login);
+            await retry.click();
+            await setup.expectFocused(
+              dialog.locator('[data-models-key-dialog] input[type="password"]'),
+            );
+            await page.keyboard.press("Escape");
+          } else if (picker) {
             await page.keyboard.press("Escape");
           } else {
             await footer.getByRole("button", { name: "Close", exact: true }).click();

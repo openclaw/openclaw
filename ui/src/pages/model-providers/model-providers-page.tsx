@@ -237,32 +237,54 @@ export function ModelProvidersContent(props: {
     const close = () => (pane.account ? closeAccount() : props.controller.discovery.close());
     const label = () =>
       t(pane.account ? "modelProviders.login.title" : "modelProviders.catalog.title");
-    const Feedback = (state: { retry?: () => void }) => (
-      <ModelDialog label={label()} onCancel={close} onBack={pane.account ? close : undefined}>
-        <div class="oc-dialog model-setup-wizard">
-          <div class="oc-dialog__body" role={state.retry ? "alert" : "status"}>
-            {t(state.retry ? "modelProviders.requestFailed" : "common.loading")}
-          </div>
-          <openclaw-modal-actions class="oc-dialog__footer">
-            <button class="btn" onClick={close}>
-              {t("common.close")}
-            </button>
-            <Show when={state.retry}>
+    const Feedback = (state: { retry?: () => void }) => {
+      let action: HTMLButtonElement | undefined;
+      return (
+        <ModelDialog
+          label={label()}
+          initialFocus={() => action ?? null}
+          onCancel={close}
+          onBack={pane.account ? close : undefined}
+        >
+          <div class="oc-dialog model-setup-wizard">
+            <div
+              class="oc-dialog__body model-setup-wizard__body"
+              role={state.retry ? "alert" : "status"}
+            >
+              {t(state.retry ? "modelProviders.requestFailed" : "common.loading")}
+            </div>
+            <openclaw-modal-actions class="oc-dialog__footer">
               <button
-                class="btn primary"
-                aria-label={t("modelProviders.actionNamed", {
-                  action: t("common.retry"),
-                  name: label(),
-                })}
-                onClick={() => state.retry?.()}
+                class="btn"
+                ref={(element) => {
+                  if (!state.retry) {
+                    action = element;
+                  }
+                }}
+                onClick={close}
               >
-                {t("common.retry")}
+                {t("common.close")}
               </button>
-            </Show>
-          </openclaw-modal-actions>
-        </div>
-      </ModelDialog>
-    );
+              <Show when={state.retry}>
+                <button
+                  class="btn primary"
+                  ref={(element) => {
+                    action = element;
+                  }}
+                  aria-label={t("modelProviders.actionNamed", {
+                    action: t("common.retry"),
+                    name: label(),
+                  })}
+                  onClick={() => state.retry?.()}
+                >
+                  {t("common.retry")}
+                </button>
+              </Show>
+            </openclaw-modal-actions>
+          </div>
+        </ModelDialog>
+      );
+    };
     return (
       <Errored fallback={(_, retry) => <Feedback retry={retry} />}>
         <Loading
