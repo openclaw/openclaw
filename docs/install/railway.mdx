@@ -56,6 +56,13 @@ replacement. The original template's OpenClaw release has no `backup restore`
 command: stage the archive with a newer OpenClaw CLI that supports it on a
 separate admin machine, and rehearse the restore before relying on it.
 
+Before starting any test Gateway, isolate it from production. Railway's
+[restore into a new service](https://docs.railway.com/volumes/backups#restore-into-a-new-service)
+copies the service variables. Even without a public domain, a copy can poll
+live channels. Use separate test data, disable live integrations, and replace
+production credentials and endpoints in both the variables and restored state.
+If you cannot isolate the copy before startup, leave it stopped.
+
 [Railway volume backups](https://docs.railway.com/volumes/backups) do not
 restore the application image or external data. Applying a volume restore
 redeploys the service. Before taking production offline, test that you can
@@ -63,9 +70,9 @@ redeploys the service. Before taking production offline, test that you can
 with separate test data. For offline recovery, [stop the deployment](https://docs.railway.com/deployments/reference#remove),
 not just the Gateway process: the wrapper can restart it on the next request.
 
-The template bundles OpenClaw in its image. For updates, test a replacement
-image against separate state rather than relying on an in-container update.
-Never run two Gateways against the same state.
+The template bundles OpenClaw in its image. Use a replacement image for
+updates rather than relying on an in-container update. Never run two Gateways
+against the same state.
 
 ## Next steps
 

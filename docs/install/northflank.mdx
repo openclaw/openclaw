@@ -34,16 +34,18 @@ Use the dashboard or the service shell to [configure a channel](/channels).
 
 Keep a verified [off-host backup](/install/backups#full-archives). The original
 release lacks `backup restore`. Rehearse [archive recovery](/install/backups#restore-a-full-archive)
-with a newer CLI that supports it on a separate admin machine.
+with a newer CLI that supports it on a separate admin machine. Keep the
+restored copy offline unless you have isolated its data, disabled live
+integrations, and replaced production credentials and endpoints with test values.
 
 [Northflank volume backups](https://northflank.com/docs/v1/application/databases-and-persistence/backup-and-clone-volumes)
 restore to **new volumes**. Keep the service stopped during recovery. Verify
 that the restored volumes are attached at the original paths and match the
 release and external data before restarting.
 
-The template bundles OpenClaw in its image. For updates, test a replacement
-image against separate state rather than relying on an in-container update.
-Never run two Gateways against the same state.
+The template bundles OpenClaw in its image. Use a replacement image for
+updates rather than relying on an in-container update. Never run two Gateways
+against the same state.
 
 ## Next steps
 
