@@ -5,8 +5,8 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { segmentsForInspection } from "./command-analysis/risks.js";
 import {
+  inspectEnvInvocation,
   isEnvAssignmentToken,
-  parseEnvInvocationPrelude,
   resolveOptionCarrier,
 } from "./command-carriers.js";
 import { decodeShellText } from "./command-explainer/shell-text.js";
@@ -799,7 +799,7 @@ function redirectedLoginCommand(
     return [];
   }
   const argv = words.slice(first);
-  const env = parseEnvInvocationPrelude(argv);
+  const { prelude: env } = inspectEnvInvocation(argv);
   const assignments = words.slice(0, first);
   const prefixChangesLookup = !assignments.every(isLookupPreservingAssignment);
   if (env?.splitArgv) {
@@ -848,12 +848,11 @@ function redirectedLoginCommand(
       ) {
         break;
       }
-      const prelude = parseEnvInvocationPrelude(plan.argv);
+      const { prelude, changesLookup } = inspectEnvInvocation(plan.argv);
       if (
-        !prelude ||
+        !prelude?.usesModifiers ||
         prelude.splitArgv ||
-        prelude.assignmentKeys.length ||
-        !prelude.options.length ||
+        changesLookup ||
         !prelude.options.every(({ name, value }) => preservesEnvLookup(name, value))
       ) {
         if (!env) {
@@ -861,11 +860,14 @@ function redirectedLoginCommand(
         }
         break;
       }
+      const { commandIndex, assignmentKeys } = prelude;
+      const entries = plan.argv.slice(commandIndex - assignmentKeys.length, commandIndex);
+      if (!entries.every(isLookupPreservingAssignment) || plan.argv[commandIndex]?.includes("=")) {
+        return null;
+      }
+      assignments.push(...entries);
       recordDirectory(prelude.options);
-      normalized = normalized.toSpliced(
-        normalized.length - plan.argv.length + 1,
-        prelude.commandIndex - 1,
-      );
+      normalized = normalized.toSpliced(normalized.length - plan.argv.length + 1, commandIndex - 1);
     }
   }
   if (needsAbsolutePath || assignments.some((word) => word.startsWith("PATH="))) {

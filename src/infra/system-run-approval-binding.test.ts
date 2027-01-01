@@ -1325,6 +1325,7 @@ describe("mutable file operand binding", () => {
           ["bash -lc '# daily\nsh report~daily.sh > report.log # done\n# end'", "report~daily.sh"],
           ["bash -lc 'LANG=C >report.log LC_ALL=C sh report.sh --label~daily'", "report.sh"],
           ["bash -lc 'LANG+=C sh report.sh >report.log'", "report.sh"],
+          ["bash -lc 'command env LANG=C /bin/sh report.sh >report.log'", "report.sh"],
           ["bash -lc 'env LANG+=C sh report.sh >report.log'", "report.sh"],
           ["bash -lc 'env DAILY-TAG=ok sh report.sh >report.log'", "report.sh"],
           ["bash -lc 'env LANG=C DAILY-TAG=ok sh report=daily >report.log'", "report=daily"],
@@ -1527,6 +1528,9 @@ describe("mutable file operand binding", () => {
         "env -C ignored -C sub",
         "env -C . env -C sub",
         "command env -Csub",
+        "command env -C sub LANG=C",
+        "command env -C sub LANG=C LC_ALL=C",
+        "exec env -Csub LC_ALL=C",
         "command env env -C sub",
       ]) {
         await checkScript(prefix);
@@ -1536,10 +1540,12 @@ describe("mutable file operand binding", () => {
         await checkScript("command env -C sub");
         await checkScript("command env -Csub");
         await checkScript("builtin command env -Csub");
+        await checkScript("builtin command env -Csub LANG=C");
         await checkScript("exec env -Csub");
         for (const prefix of [
           "command -p env",
           "exec -c env",
+          "command env -C sub Path=./bin",
           "command ".repeat(MAX_DISPATCH_WRAPPER_DEPTH + 1),
         ]) {
           const argv = ["bash", "-lc", `${prefix} sh ./report.sh >out`];
@@ -2271,6 +2277,8 @@ describe("mutable file operand binding", () => {
         ["bash", "-lc", "env env -C . env -u PATH sh ./-x > report.log"],
         ["bash", "-lc", "command env -C . env PATH=./bin sh ./-x > report.log"],
         ["bash", "-lc", "command env env BASH_ENV=profile /bin/bash ./-x > report.log"],
+        ["bash", "-lc", "exec env -C . LANG=C ENV=profile /bin/sh ./-x > report.log"],
+        ["bash", "-lc", "command env LANG=C -C . /bin/sh ./-x > report.log"],
         ["bash", "-lc", "command -p env /bin/sh ./-x > report.log"],
         ["bash", "-lc", "exec -c env /bin/sh ./-x > report.log"],
         ["bash", "-lc", "env -C . /bin/sh ./-x"],
