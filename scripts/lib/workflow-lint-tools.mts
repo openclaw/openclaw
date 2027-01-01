@@ -501,8 +501,6 @@ const gitRepositoryLocalVariables = new Set([
   "GIT_COMMON_DIR",
 ]);
 
-// pre-commit materializes standalone checkouts. Git also reads config, refs and
-// the index, so a protected parent alone cannot qualify the metadata it uses.
 function protectedGitMetadata(checkout: string) {
   const dir = join(checkout, ".git");
   if (
@@ -596,8 +594,6 @@ function privateZizmorFromPinnedBytes(file: string) {
     return undefined;
   }
   return (lint: (command: string) => void) => {
-    // A temporary volume may prohibit execution. Only retry preparation, never a
-    // lint result. Both locations hold a private copy for this invocation only.
     const toolCache = () => ownCacheDirectory(workflowToolCache());
     for (const parent of [tmpdir, toolCache]) {
       let stage: string | undefined;
@@ -759,8 +755,6 @@ function readCachedHook(root: string, hook: HookCache, usable?: CheckHook) {
         }
       }
     } catch (error) {
-      // Batch boundaries still use the first completed path, even when only a
-      // later environment can supply the executable.
       if (!unreadableCacheEntry(error)) {
         throw error;
       }

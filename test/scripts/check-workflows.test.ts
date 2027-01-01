@@ -668,8 +668,6 @@ describe("check-workflows", () => {
         if (hook === "not-executable") {
           chmodSync(path.join(installed, "zizmor"), 0o644);
         } else if (hook === "unreadable") {
-          // The preferred environment contributes its path but cannot supply
-          // bytes. The completed generic installation must still be used.
           chmodSync(path.join(installed, "zizmor"), 0o020);
         } else if (index === 1 && multiple) {
           for (const cached of [installed, generic]) {

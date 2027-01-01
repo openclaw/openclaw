@@ -370,18 +370,20 @@ also recognizes completed pre-commit environments under `PRE_COMMIT_HOME`.
 On POSIX, the checker can run hooks directly from a read-only cache owned by
 you or the administrator. The index, checkout, Git metadata and hook must be
 protected from group and other writes. If one environment is unreadable, the
-checker tries the next eligible installation.
+checker tries the next eligible installation. The first completed installation's
+path still determines how files are grouped, even if a later one supplies the
+executable.
 
 For a group-writable store, supply actionlint separately. On a platform with
 a pinned wheel the checker can verify zizmor against the published digest
 without running Git in that checkout. It runs a private copy in the temporary
 directory or, if that volume cannot run executables, in your private tool cache.
-It removes the copy even when lint fails.
-Keep a copied cache at its original
-absolute path because its index records full checkout paths. A busy index
-gets a brief wait. An unreadable index produces a warning and the checker
-tries the next source. The workflow check does not invoke
-Python, pip or pre-commit.
+A lint failure removes the copy and returns the failure without running lint again.
+
+Keep a copied cache at its original absolute path because its index records
+full checkout paths. A busy index gets a brief wait. An unreadable index
+produces a warning and the checker tries the next source. The workflow check
+does not invoke Python, pip or pre-commit.
 
 ## Surface ratchets
 
