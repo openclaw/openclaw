@@ -12,7 +12,12 @@ import {
   trustedClawSweeper,
 } from "./barnacle-state.mjs";
 import { addLabelsWithinCap } from "./labeler-labels.mjs";
-import { quotaCiRun, quotaIneligibility, quotaReadiness } from "./maintainer-handoff.mjs";
+import {
+  isOwnedClawSweeperAcknowledgement,
+  quotaCiRun,
+  quotaIneligibility,
+  quotaReadiness,
+} from "./maintainer-handoff.mjs";
 
 const ACTIVE_PR_LIMIT = 20;
 const ORIGINAL_PROTECTED_PR_LIMIT = 10;
@@ -847,6 +852,9 @@ export async function readContributorCapacity({
           current.comments.some((comment) => {
             const security = trustedClawSweeper(comment);
             if (!security && !trustedBarnacle(comment)) {
+              return false;
+            }
+            if (isOwnedClawSweeperAcknowledgement(current, comment)) {
               return false;
             }
             const edits = current.edits.filter((edit) => edit.commentId === comment.id);

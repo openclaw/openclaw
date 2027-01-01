@@ -805,6 +805,42 @@ describe("protected contributor capacity", () => {
       assert.equal((await h.read()).status, "admit");
     });
   }
+  for (const marker of [
+    "<!-- clawsweeper-command-ack:123 -->",
+    "<!-- clawsweeper-pr-ack:opened item=21 -->",
+  ]) {
+    for (const editor of ["bot", "foreign"]) {
+      it(`does not mistake ${editor} acknowledgement edits for admission: ${marker}`, async () => {
+        const h = harness(inventory(21));
+        const target = h.state.get(21);
+        const ack = {
+          id: 901,
+          node_id: "capacity-ack",
+          user: sweeper,
+          performed_via_github_app: { id: 3306130 },
+          created_at: at(30),
+          updated_at: at(31),
+          body: marker + "\nReview complete.",
+        };
+        target.comments.push(ack);
+        target.edits.push({
+          commentId: ack.id,
+          editedAt: ack.updated_at,
+          editor:
+            editor === "bot"
+              ? { __typename: "Bot", id: sweeper.id }
+              : { __typename: "User", id: author.id },
+        });
+        const decision = await h.read();
+        assert.equal(decision.status, editor === "bot" ? "restrict" : "reconcile");
+        await h.run();
+        assert.deepEqual(closed(h), editor === "bot" ? [21] : []);
+        if (editor === "foreign") {
+          assert.equal(h.writes.length, 0);
+        }
+      });
+    }
+  }
   it("withholds the entire allowance when evidence is incomplete", async () => {
     const h = harness(inventory(21, 8));
     h.github.rest.checks.listForRef = async () => {

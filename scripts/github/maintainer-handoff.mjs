@@ -227,6 +227,27 @@ export function quotaIneligibility(pr) {
   return null;
 }
 
+export function isOwnedClawSweeperAcknowledgement(snapshot, comment) {
+  if (
+    !trustedClawSweeper(comment) ||
+    typeof comment.body !== "string" ||
+    !Array.isArray(snapshot.edits)
+  ) {
+    return false;
+  }
+  const acknowledgement =
+    /^<!-- clawsweeper-(?:command-ack:([1-9]\d*)|pr-ack:[\w-]+ item=([1-9]\d*)) -->/.exec(
+      comment.body.trimStart(),
+    );
+  return Boolean(
+    acknowledgement &&
+    (!acknowledgement[2] || Number(acknowledgement[2]) === snapshot.pr.number) &&
+    !snapshot.edits.some(
+      (edit) => edit.commentId === comment.id && edit.editor?.id !== comment.user.id,
+    ),
+  );
+}
+
 export function quotaReadiness(snapshot, now = Date.now()) {
   const { pr } = snapshot;
   const no = (reason) => ({ state: "not-ready", reason });
@@ -304,15 +325,7 @@ export function quotaReadiness(snapshot, now = Date.now()) {
       if (comment.created_at === comment.updated_at && !edits.length) {
         return false;
       }
-      const acknowledgement =
-        /^<!-- clawsweeper-(?:command-ack:([1-9]\d*)|pr-ack:[\w-]+ item=([1-9]\d*)) -->/.exec(
-          comment.body.trimStart(),
-        );
-      if (
-        acknowledgement &&
-        (!acknowledgement[2] || Number(acknowledgement[2]) === pr.number) &&
-        edits.every((edit) => edit.editor?.id === comment.user.id)
-      ) {
+      if (isOwnedClawSweeperAcknowledgement(snapshot, comment)) {
         return false;
       }
       return (
