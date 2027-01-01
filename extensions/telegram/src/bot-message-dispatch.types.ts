@@ -106,6 +106,7 @@ export type TelegramQueuedAnswerBlockRotation = {
 type TelegramBufferedFinalSettlement = {
   visibleReplySent: boolean;
   onPlatformSendDispatch?: () => Promise<void>;
+  onPlatformSendRejected?: () => Promise<void>;
   assertPlatformSendAuthorized?: () => void;
   bindPendingFinalDelivery?: <T extends ReplyPayload>(payload: T) => T;
   resolve: (result: LivePreviewDeliveryResult) => void;
@@ -173,10 +174,11 @@ export type TelegramDispatchTurn = TelegramDispatchTurnConfig &
     onRestartResumeSaved: (signal?: AbortSignal) => Promise<void>;
     finalDispatchClaimed: boolean;
     finalDeliveryError?: unknown;
+    finalReplyLost?: boolean;
     agentRunFailed?: boolean;
     agentRunAborted?: boolean;
-    sendPolicyDenied?: boolean;
     deferredToActiveRun?: "steer" | "followup";
+    sendPolicyDenied?: boolean;
     noVisibleReplyFallbackEligible: boolean;
     suppressSilentReplyFallback: boolean;
     hadErrorReplyFailureOrSkip: boolean;

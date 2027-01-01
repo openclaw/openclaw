@@ -2,9 +2,12 @@ import type { Model } from "@openclaw/llm-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureAiTransportHost, getAiTransportHost } from "../host.js";
 import { makeStallingStream } from "../providers/provider-stream.test-support.js";
+import { projectProviderError } from "../utils/provider-error.js";
+import { linkProviderFailure } from "../utils/provider-failure.js";
 import { createOpenAIResponsesAssistantOutput } from "./openai-responses-replay-internal.js";
 import {
   assignTransportErrorDetails,
+  failTransportStream,
   iterateModelStream,
   iterateSseFrames,
   notifyProviderHttpMetadata,
@@ -14,6 +17,19 @@ import {
   withProviderAcceptanceObserver,
   withProviderResponseHook,
 } from "./transport-stream-shared.js";
+
+it("keeps the provider wait when a projected transport failure is replayed", () => {
+  const output = createOpenAIResponsesAssistantOutput(model);
+  failTransportStream({
+    stream: { push: () => undefined, end: () => undefined },
+    output,
+    error: Object.assign(new Error("Synthetic unavailable"), { status: 503 }),
+    retryAfterMs: 2000,
+  });
+  expect(output.retryAfterMs).toBe(2000);
+  const replay = linkProviderFailure(new Error(output.errorMessage), output);
+  expect(projectProviderError(replay).retryAfterMs).toBe(2000);
+});
 
 const REPAIR = { repairStringLiterals: true } as const;
 const initialHost = getAiTransportHost();

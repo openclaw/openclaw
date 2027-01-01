@@ -15,17 +15,30 @@ import {
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
 
-async function fixture() {
+async function fixture(only?: "state" | "external") {
   const home = await fs.realpath(tempDirs.make("cleanup-path-dependencies-"));
   const state = path.join(home, "state");
   const external = path.join(home, "external");
-  await fs.mkdir(state);
-  await fs.mkdir(external);
+  if (only !== "external") {
+    await fs.mkdir(state);
+  }
+  if (only !== "state") {
+    await fs.mkdir(external);
+  }
   return { state, external };
 }
 
+function probeCaseVariant(file: string) {
+  return fs.lstat(file, { bigint: true }).catch((error: unknown) => {
+    if (hasNodeErrorCode(error, "ENOENT")) {
+      return undefined;
+    }
+    throw error;
+  });
+}
+
 it("captures an existing entry and its resolved parent", async () => {
-  const { state } = await fixture();
+  const { state } = await fixture("state");
   const file = path.join(state, "notes.txt");
   await fs.writeFile(file, "Retained notes");
 
@@ -36,7 +49,7 @@ it("captures an existing entry and its resolved parent", async () => {
 });
 
 it("keeps literal hardlink names distinct", async () => {
-  const { state } = await fixture();
+  const { state } = await fixture("state");
   const first = path.join(state, "first");
   const second = path.join(state, "second");
   await fs.writeFile(first, "Shared file contents");
@@ -52,7 +65,7 @@ it.each([
   ["leaf", "ino", 2],
   ["parent", "dev", 2],
 ] as const)("refuses an unknown Windows %s %s at observation %i", async (entry, field, sample) => {
-  const { external } = await fixture();
+  const { external } = await fixture("external");
   const file = path.join(external, "file");
   await fs.writeFile(file, "Retained contents");
   const lstat = fs.lstat;
@@ -76,7 +89,7 @@ it.each([
 });
 
 it("keeps missing leaves and resolves computed parent and root entries", async () => {
-  const { state } = await fixture();
+  const { state } = await fixture("state");
   const missing = path.join(state, "missing");
   expect(await captureCleanupPath(missing)).toMatchObject({ entry: missing, stat: undefined });
   expect((await captureCleanupPath(`${state}${path.sep}..`)).entry).toBe(path.dirname(state));
@@ -101,12 +114,7 @@ it("records the actual case-equivalent link entry without following its leaf", a
     throw error;
   }
   const existing = await fs.lstat(actual, { bigint: true });
-  const folded = await fs.lstat(alias, { bigint: true }).catch((error: unknown) => {
-    if (hasNodeErrorCode(error, "ENOENT")) {
-      return undefined;
-    }
-    throw error;
-  });
+  const folded = await probeCaseVariant(alias);
   if (!folded || existing.dev !== folded.dev || existing.ino !== folded.ino) {
     context.skip();
     return;
@@ -120,16 +128,11 @@ it("records the actual case-equivalent link entry without following its leaf", a
 });
 
 it("captures a case-equivalent file's actual name without conflating its other hardlink", async (context) => {
-  const { external } = await fixture();
+  const { external } = await fixture("external");
   const actual = path.join(external, "Config-File");
   const alias = path.join(external, "config-file");
   await fs.writeFile(actual, "Shared file contents");
-  const folded = await fs.lstat(alias, { bigint: true }).catch((error: unknown) => {
-    if (hasNodeErrorCode(error, "ENOENT")) {
-      return undefined;
-    }
-    throw error;
-  });
+  const folded = await probeCaseVariant(alias);
   if (!folded) {
     context.skip();
     return;
@@ -153,12 +156,7 @@ it("keeps distinct literal case names out of the same link cycle", async (contex
   await fs.mkdir(path.join(external, "child"));
   try {
     await fs.symlink(external, lower, process.platform === "win32" ? "junction" : "dir");
-    const folded = await fs.lstat(upper, { bigint: true }).catch((error: unknown) => {
-      if (hasNodeErrorCode(error, "ENOENT")) {
-        return undefined;
-      }
-      throw error;
-    });
+    const folded = await probeCaseVariant(upper);
     if (folded) {
       context.skip();
       return;
@@ -196,7 +194,7 @@ it("keeps distinct literal case names out of the same link cycle", async (contex
 });
 
 it("refuses a leaf replacement during directory-entry lookup", async () => {
-  const { state } = await fixture();
+  const { state } = await fixture("state");
   const file = path.join(state, "file");
   const retired = path.join(state, "retired");
   await fs.writeFile(file, "Original contents");
@@ -224,7 +222,7 @@ it("refuses a leaf replacement during directory-entry lookup", async () => {
 it.each(["file", "directory"] as const)(
   "rejects a %s replacement after native realpath without listing its parent",
   async (kind) => {
-    const { external } = await fixture();
+    const { external } = await fixture("external");
     const entry = path.join(external, "workspace");
     const retired = path.join(external, "retired");
     const createEntry = () =>
@@ -256,7 +254,7 @@ it.each(["file", "directory"] as const)(
 it.each(["hardlink", "missing child"] as const)(
   "refuses a parent replacement with %s",
   async (kind) => {
-    const { state } = await fixture();
+    const { state } = await fixture("state");
     const file = path.join(state, "file");
     const retired = `${state}-retired`;
     await fs.writeFile(file, "Retained leaf contents");
@@ -358,7 +356,7 @@ it.skipIf(process.platform === "win32")(
 it.skipIf(process.platform === "win32").each(["workspace-support", "workspace-support/child"])(
   "terminates link loops through %s without dropping their entries",
   async (target) => {
-    const { state } = await fixture();
+    const { state } = await fixture("state");
     const first = path.join(state, "workspace-main");
     const second = path.join(state, "workspace-support");
     await fs.symlink(target, first);

@@ -23,6 +23,7 @@ import type { ChatHistoryRunObservation } from "./run-lifecycle.ts";
 
 export type InitialChatHistoryReceipt = {
   paramsKey: string;
+  commandRevision?: string;
   result: GatewaySessionInitialHistoryResult;
   observation: Omit<ChatHistoryObservation, "run">;
   owner: object;
@@ -270,9 +271,12 @@ export function retireChatHistoryRead(state: ChatState, resume = false): void {
   read?.abort();
 }
 
+const isRetryableFailure = (load: ChatHistoryLoadState) =>
+  load.phase === "failed" && load.retryable;
+
 export function setChatHistoryLoad(state: ChatState, load: ChatHistoryLoadState): void {
   const requests = chatHistoryRequests(state);
-  const wasLoading = isChatHistoryLoading(requests.historyLoad);
+  const previous = requests.historyLoad;
   requests.historyLoad = load;
   if (load.phase === "failed" && !ownsChatInputHistory(state)) {
     state.resetChatInputHistoryNavigation?.();
@@ -284,7 +288,10 @@ export function setChatHistoryLoad(state: ChatState, load: ChatHistoryLoadState)
       requests.sendTarget = load;
     }
   }
-  if (wasLoading !== isChatHistoryLoading(load)) {
+  if (
+    isChatHistoryLoading(previous) !== isChatHistoryLoading(load) ||
+    (isRetryableFailure(load) && !isRetryableFailure(previous))
+  ) {
     state.transcriptLoadingChanged?.();
   }
 }

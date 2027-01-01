@@ -25,6 +25,7 @@ export type TelegramMediaRef = {
   contentType?: string;
   fileName?: string;
   fileUniqueId?: string;
+  durationMs?: number;
   stickerMetadata?: StickerMetadata;
   sourceMessageId?: string;
   downloadNotice?: { text: string; replyToId: string };

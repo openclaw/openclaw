@@ -50,6 +50,19 @@ describe("coerceOpenAiCompatibleVideoText", () => {
   ])("extracts $name", ({ payload, expected }) => {
     expect(coerceOpenAiCompatibleVideoText(payload)).toBe(expected);
   });
+
+  const malformedParts = [null, { text: 123 }, { text: { value: "x" } }, { text: " ok " }];
+  it.each<[string, unknown, string | null]>([
+    ["null payload", null, null],
+    ["null and non-string parts", { choices: [{ message: { content: malformedParts } }] }, "ok"],
+    [
+      "malformed parts with reasoning fallback",
+      { choices: [{ message: { content: [{ text: 123 }], reasoning_content: " reason " } }] },
+      "reason",
+    ],
+  ])("handles %s", (_name, payload, expected) => {
+    expect(coerceOpenAiCompatibleVideoText(payload as OpenAiCompatibleVideoPayload)).toBe(expected);
+  });
 });
 
 describe("estimateBase64Size", () => {

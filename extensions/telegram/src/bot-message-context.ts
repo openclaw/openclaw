@@ -32,7 +32,7 @@ import {
   buildTypingThreadParams,
   extractTelegramForumFlag,
   resolveTelegramForumFlag,
-  resolveTelegramBotHasTopicsEnabled,
+  usesTelegramDmTopics,
   resolveTelegramMessageThreadSpec,
   resolveTelegramThreadSpec,
 } from "./bot/helpers.js";
@@ -42,7 +42,7 @@ import {
   resolveTelegramConversationRoute,
 } from "./conversation-route.js";
 import { enforceTelegramDmAccess } from "./dm-access.js";
-import { isTelegramForumTopicTitleUpdate } from "./forum-service-message.js";
+import { isTelegramDmTopicMessage } from "./dm-topic-adopt.js";
 import { resolveTelegramForumTopicMetadata } from "./forum-topic-metadata.js";
 import { evaluateTelegramGroupBaseAccess } from "./group-access.js";
 import { resolveTelegramNativeCommandAdmission } from "./ingress.js";
@@ -227,7 +227,7 @@ export const buildTelegramMessageContext = async ({
   const effectiveGroupAllow = normalizeAllowFrom(expandedGroupAllowFrom);
   const hasGroupAllowOverride = groupAllowOverride !== undefined;
   const senderUsername = msg.from?.username ?? "";
-  const commandAuthorizedByConfig = await resolveTelegramNativeCommandAdmission({
+  const nativeCommandAccess = await resolveTelegramNativeCommandAdmission({
     // A joined forward burst drops forward_origin; its originals still carry it.
     msg: options?.bufferedMessages?.find((m) => m.forward_origin) ?? msg,
     nativeCommandNames,
@@ -239,6 +239,7 @@ export const buildTelegramMessageContext = async ({
     chatId,
     senderId,
   });
+  const commandAuthorizedByConfig = nativeCommandAccess?.authorizedByConfig ?? false;
   const baseAccess = evaluateTelegramGroupBaseAccess({
     groupConfig,
     topicConfig,
@@ -311,16 +312,13 @@ export const buildTelegramMessageContext = async ({
     !isGroup &&
     threadSpec.scope === "dm" &&
     dmThreadId != null &&
-    (msg.is_topic_message === true || isTelegramForumTopicTitleUpdate(msg))
+    isTelegramDmTopicMessage(msg)
   ) {
     const topic = await resolveTopicMetadata(dmThreadId, true);
     topicName = topic.topicName;
   }
 
-  const botHasTopicsEnabled =
-    (threadSpec.scope === "dm" &&
-      (msg.is_topic_message === true || isTelegramForumTopicTitleUpdate(msg))) ||
-    resolveTelegramBotHasTopicsEnabled(primaryCtx.me);
+  const botHasTopicsEnabled = usesTelegramDmTopics(msg, primaryCtx.me);
   route = applyTelegramTargetSession({
     cfg,
     route,

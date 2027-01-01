@@ -326,7 +326,11 @@ it("recall keys and whole candidate responses stay bounded with honest partial c
   await expect(
     f.recall(saved, { summary: "approved", projects: ["x".repeat(501)] }),
   ).rejects.toThrow(/Invalid automatic recall input/);
-  await f.recall(saved, { summary: "approved", projects: ["x".repeat(500)] });
+  await f.recall(saved, {
+    summary: "approved",
+    triggers: ["phrase"],
+    projects: ["x".repeat(500)],
+  });
   const metadata = (await f.current(saved.id, { metadataView: "full" })).metadata;
   const recall = metadata!.recall as Record<string, unknown>;
   for (let n = 0; n < 35; n++) {
@@ -347,12 +351,12 @@ it("recall keys and whole candidate responses stay bounded with honest partial c
     );
   }
   const { provider } = await f.open();
-  const result = await provider.candidates({ kind: "project", limit: 200 });
+  const result = await provider.candidates({ kind: "trigger", limit: 200 });
   expect(result.hits.length > 0 && result.hits.length < 36).toBeTruthy();
   expect(result.coverage).toBe("partial");
   expect(withinBudget(result)).toBeTruthy();
   expect(result.warning).toMatch(/budget/);
-  const limited = await provider.candidates({ kind: "project", limit: 1 });
+  const limited = await provider.candidates({ kind: "trigger", limit: 1 });
   expect(limited.hits.length).toBe(1);
   expect(limited.coverage).toBe("partial");
   const id = randomUUID(),
@@ -365,7 +369,7 @@ it("recall keys and whole candidate responses stay bounded with honest partial c
     path.join(f.root, "private", path.dirname(saved.path), id + ".md"),
     "---\n" + stringify(m) + "---\nbody",
   );
-  const invalid = await provider.candidates({ kind: "project", limit: 200 });
+  const invalid = await provider.candidates({ kind: "trigger", limit: 200 });
   expect(invalid.coverage).toBe("partial");
   expect(withinBudget(invalid)).toBeTruthy();
   expect(!invalid.hits.some((h: any) => h.reference.id === id)).toBeTruthy();

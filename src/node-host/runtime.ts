@@ -177,7 +177,8 @@ export async function prepareNodeHostRuntime(params?: {
       : null;
   let workerRunsEnabled =
     !commandAllowlist &&
-    (params?.forceWorkerRuns === true || config.nodeHost?.workerRuns?.enabled === true);
+    (params?.forceWorkerRuns === true ||
+      (config.nodeHost?.workerRuns?.enabled ?? platform !== "win32"));
   const containerIsolation = config.nodeHost?.workerRuns?.isolation === "container";
   const dedicatedNodeExecution =
     workerRunsEnabled && params?.ephemeral === true && !containerIsolation;
@@ -726,8 +727,11 @@ export async function prepareNodeHostRuntime(params?: {
         localAgentSessionConfig: () =>
           resolvePluginNodeHost().readsLocalAgentSessions ? config : undefined,
         resumeAfterUpdate: updatePause.resumeAfterUpdate,
-        updateGatewayConnection(connection?: typeof gatewayConnection) {
+        updateGatewayConnection(connection?: NodeWorkerTransferGateway & { bootId?: string }) {
           gatewayConnection = connection;
+          if (connection && workerWorkspace) {
+            workerWorkspace.quiescence.gatewayBootId = connection.bootId;
+          }
         },
         close(): Promise<void> {
           if (closePromise) {

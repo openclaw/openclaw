@@ -8,7 +8,7 @@ import {
   projectTranscriptIndex,
 } from "./components/chat-transcript-message-index.ts";
 
-it("shares one weak table for normalized messages, tool cards, and row revisions", () => {
+it("shares one weak table for normalized messages and tool cards", () => {
   let serializations = 0;
   const message = {
     role: "user",
@@ -53,8 +53,8 @@ it("shares one weak table for normalized messages, tool cards, and row revisions
     });
     expect(index.loadedReplySources.get("derived-cache-source")?.message).toBe(message);
     expect(index.rows).toHaveLength(1);
-    expect(index.rows[0]).toMatchObject({ kind: "item", revision: expect.any(String) });
-    expect(serializations).toBe(1);
+    expect(index.rows[0]).toMatchObject({ kind: "item" });
+    expect(serializations).toBe(0);
     expect(tables.size).toBe(1);
   } finally {
     // oxlint-disable-next-line no-extend-native -- Restore the original method before leaving the test.

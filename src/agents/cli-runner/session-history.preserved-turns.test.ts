@@ -118,6 +118,7 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
       { role: "assistant", content: `partial answer\n${STOPPED_PARTIAL_MODEL_TAG}` },
     ];
     expect(context.resumeContext).toContain(JSON.stringify(exchanges));
+    expect(context.resumeContext).not.toContain("left out");
     expect(context.sessionGapContext).toBeUndefined();
     expect(await preserved({ nativeSessionId: undefined })).toBeUndefined();
 
@@ -129,6 +130,7 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
     }
     await reply(14, "announce:long", "```" + "x".repeat(3_000));
     const newest = await preserved();
+    expect(newest).toContain("2 additional messages were left out");
     expect(newest).not.toContain('"content":"reply-6"');
     for (let index = 7; index < 14; index++) {
       expect(newest).toContain(`"content":"reply-${index}"`);

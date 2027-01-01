@@ -90,6 +90,64 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
 
   const warning = "File is larger than the 8MB limit.";
 
+  it("reports a rejected block instead of the file warning without retrying the turn", async () => {
+    const { context, dispatch } = await transcriptCase("rejected-block");
+    context.mediaDownloadNotice = { text: warning, replyToId: String(context.msg.message_id) };
+    http.respondToCall = ({ fields }) =>
+      fields.text === "Early reply"
+        ? { error_code: 400, description: "Bad Request: reply rejected" }
+        : undefined;
+    await dispatch(async () => undefined, {
+      allowErrors: true,
+      producer: async ({ dispatcher }) => {
+        dispatcher.sendBlockReply({ text: "Early reply" });
+        return { queuedFinal: false, counts: dispatcher.getQueuedCounts() };
+      },
+    });
+    expect(sentTexts()).toEqual(["No response generated. Please try again."]);
+  });
+
+  it.each(["rejected block", "dispatch exception"])(
+    "warns once after adoption instead of retrying a %s",
+    async (failure) => {
+      const { context, dispatch } = await transcriptCase("adopted-failure");
+      context.mediaDownloadNotice = { text: warning, replyToId: String(context.msg.message_id) };
+      http.respondToCall = ({ fields }) =>
+        fields.text === "Early reply"
+          ? { error_code: 400, description: "Bad Request: reply rejected" }
+          : undefined;
+      await dispatch(async () => undefined, {
+        allowErrors: true,
+        suppressFailureFallback: true,
+        turnAdoptionLifecycle: { onAdopted: async () => {} },
+        producer: async ({ dispatcher, replyOptions }) => {
+          await replyOptions?.turnAdoptionLifecycle?.onAdopted();
+          if (failure === "dispatch exception") {
+            throw new Error("dispatch failed after adoption");
+          }
+          dispatcher.sendBlockReply({ text: "Early reply" });
+          return { queuedFinal: false, counts: dispatcher.getQueuedCounts() };
+        },
+      });
+      expect(sentTexts()).toEqual([warning]);
+    },
+  );
+
+  it("warns once when an adopted spooled reply is skipped as empty", async () => {
+    const { context, dispatch } = await transcriptCase("adopted-empty");
+    context.mediaDownloadNotice = { text: warning, replyToId: String(context.msg.message_id) };
+    await dispatch(async () => undefined, {
+      suppressFailureFallback: true,
+      turnAdoptionLifecycle: { onAdopted: async () => {} },
+      producer: async ({ dispatcher, replyOptions }) => {
+        await replyOptions?.turnAdoptionLifecycle?.onAdopted();
+        const queuedFinal = dispatcher.sendFinalReply({ text: "" });
+        return { queuedFinal, counts: dispatcher.getQueuedCounts() };
+      },
+    });
+    expect(sentTexts()).toEqual([warning]);
+  });
+
   it.each(["cancels", "empties"])(
     "keeps the file warning when a plugin %s the answer",
     async (action) => {

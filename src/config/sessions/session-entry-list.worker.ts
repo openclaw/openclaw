@@ -1,6 +1,5 @@
 import type { WorkerTaskControl } from "@openclaw/worker-runtime/worker";
 import { expressionBuilder, sql } from "kysely";
-import { beginEngineStoreReadSnapshot } from "../../infra/database-engine/adapters.js";
 import {
   jsonExtractText,
   jsonNativeFieldsValid,
@@ -8,8 +7,11 @@ import {
   jsonType,
 } from "../../infra/database-engine/json-values.js";
 import {
+  beginOwnedReadSnapshot,
+  runOwnedReadSnapshotSync,
+} from "../../infra/database-engine/owned-read-snapshot.js";
+import {
   executeSqliteQuerySync,
-  getNodeSqliteKysely,
   iterateSqliteQuerySync,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
@@ -24,7 +26,6 @@ import {
   readSqliteDatabaseWriteTokenForPath,
 } from "../../infra/sqlite-database-admission.js";
 import { readSqliteTextEncoding } from "../../infra/sqlite-schema-admission.js";
-import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { isPromptCacheRecoveryCandidate } from "../../sessions/prompt-cache-recovery.js";
 import {
@@ -76,6 +77,7 @@ import type {
   SessionStoreProjectionWorkerInput,
   SessionStoreProjectionWorkerResult,
 } from "./session-store-projection.types.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 const RESTART_RECOVERY_ROW_BYTES = 64 * 1024;
 const RESTART_RECOVERY_MARKER_BYTES = 8 * 1024;
@@ -127,7 +129,7 @@ function cleanupCandidate(
 
   const target = cleanup.sessionKey?.trim().toLowerCase();
   const ids: string[] = [];
-  const db = getNodeSqliteKysely<DB>(database.db);
+  const db = getTranscriptKysely<DB>(database.db);
   const distinctIds = db.selectFrom("session_nodes").select("current_session_id").distinct();
   let query = distinctIds;
   if (target?.startsWith("agent:") && readSqliteTextEncoding(database.db) === "UTF-8") {
@@ -189,7 +191,7 @@ function readSessionEntryPage(
   allowOversizedRow = false,
   unseededKeys?: Set<string>,
 ): ListPage {
-  const db = getNodeSqliteKysely<DB>(database.db);
+  const db = getTranscriptKysely<DB>(database.db);
   const {
     activeSubagentCandidates,
     cleanup,
@@ -531,7 +533,7 @@ export function readSessionEntryList(
         ) {
           return { entries: [], source, revision, unchanged: true as const };
         }
-        const page = runSqliteReadSnapshotSync(database.db, () => {
+        const page = runOwnedReadSnapshotSync(database.db, () => {
           assertCanonicalSqliteSessionKeysCurrent(database);
           return readSessionEntryPage(database, scope, snapshots);
         });
@@ -581,7 +583,8 @@ export function readSessionStoreProjection(
       const writeToken =
         settledRevision === undefined ? undefined : readSqliteDatabaseWriteTokenForPath(filename);
       const unseededKeys = writeToken === undefined ? undefined : new Set<string>();
-      const snapshot = beginEngineStoreReadSnapshot(database.db);
+      const snapshot = beginOwnedReadSnapshot(database.db);
+      let success = false;
       try {
         control.throwIfCancelled();
         assertCanonicalSqliteSessionKeysCurrent(database);
@@ -604,8 +607,9 @@ export function readSessionStoreProjection(
           scope.afterSessionKey = page.nextSessionKey;
         } while (scope.afterSessionKey !== undefined);
         claim.assertCurrent();
+        success = true;
       } finally {
-        snapshot.close();
+        snapshot.close(success);
       }
       return {
         kind: "session-store-projection",

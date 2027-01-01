@@ -12,6 +12,7 @@ export async function discoverSessionPatchTargets(
     deferredSelfSnooze,
   }: Pick<ExecuteSessionPatchMutationsParams, "targets" | "deferredSelfSnooze">,
 ) {
+  const pointRead: true | undefined = targets.length === 1 ? true : undefined;
   const prepared = await Promise.all(
     targets.map(async (input) => {
       const key = input.key.trim();
@@ -25,6 +26,8 @@ export async function discoverSessionPatchTargets(
               cfg,
               key,
               agentId: requestedAgent.agentId,
+              pointRead,
+              reuseAdmittedStore: pointRead,
             })
           : undefined,
       };

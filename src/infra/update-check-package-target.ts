@@ -14,6 +14,7 @@ import { cancelUnreadResponseBody } from "./http-body.js";
 import { tryReadJson } from "./json-files.js";
 import { type NodeNpm, resolveNodeNpm } from "./node-npm.js";
 import { resolveNpmCommand } from "./npm-command.js";
+import { isExactRegistryVersion } from "./npm-registry-spec.js";
 import { UPDATE_NETWORK_TIMEOUT_MS } from "./update-network-budget.js";
 
 type NpmPackageTargetStatus = {
@@ -72,7 +73,7 @@ export function createNpmMetadataCommandRunner(
     const command = [...(npm ? [npm.command] : resolveNpmCommand([])), ...argv.slice(1)];
     const result = await runCommandWithTimeout(command, {
       ...options,
-      env: { ...options.env, npm_config_logs_max: "0", npm_config_update_notifier: "false" },
+      env: { ...options.env, npm_config_update_notifier: "false" },
       baseEnv,
     });
     if (result.termination === "timeout") {
@@ -136,8 +137,12 @@ export async function fetchRegistryPackageDocument<T = unknown>(params: {
 }): Promise<T> {
   const registry = params.registryUrl ?? PUBLIC_NPM_REGISTRY_URL;
   const packageName = params.packageName ?? PUBLIC_NPM_PACKAGE_NAME;
+  const target =
+    params.target.startsWith("v") && isExactRegistryVersion(params.target)
+      ? params.target.slice(1)
+      : params.target;
   const url = new URL(
-    `${encodeURIComponent(packageName)}/${encodeURIComponent(params.target)}`,
+    `${encodeURIComponent(packageName)}/${encodeURIComponent(target)}`,
     registry.endsWith("/") ? registry : `${registry}/`,
   ).toString();
   const { signal, cleanup } = buildTimeoutAbortSignal({

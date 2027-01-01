@@ -13,6 +13,7 @@ import {
   sameSessionTranscriptStorePath,
 } from "../config/sessions/transcript-store-identity.js";
 import {
+  isCronJobActive,
   requestActiveCronJobCancellation,
   requestActiveCronJobCancellationsFor,
 } from "../cron/active-jobs.js";
@@ -103,6 +104,21 @@ export function stopWorkStartedBy(
   return stopOperatorWork(...args);
 }
 
+export async function stopScheduledWorkAndWait(selector: ScheduledWorkSelector) {
+  const active = new Set(
+    selector.scheduledJobs.filter(({ id }) => isCronJobActive(id)).map(({ id }) => `cron:${id}`),
+  );
+  const commands = captureExecRequestCancellation(
+    {},
+    ({ runId }) => runId !== undefined && active.has(runId),
+    { includeIndependentServices: true },
+  );
+  const result = stopWorkStartedBy(selector);
+  commands.cancel(undefined, createChatAbortSignalReason("access-removed", "authority-revoked"));
+  await commands.settle();
+  return result;
+}
+
 export async function stopAutomationsFor(profileId: string): Promise<void> {
   const runIds = requestActiveCronJobCancellationsFor(profileId, AUTOMATION_ROLE_LOWERED_TEXT);
   const commands = captureExecRequestCancellation(
@@ -138,12 +154,24 @@ async function stopOperatorWork(
   const matchesGateway = captureGatewayScopeMatcher(context.resolveGatewayContext);
   const registered = listRpcSourceEntries();
   const registeredInputs = new Set(registered.map(([, entry]) => entry.input));
-  const runs = registered.filter(
+  const owned = registered.filter(
     ([, entry]) =>
       matchesGateway(entry.input) &&
-      !isEnqueuedRpcSource(entry) &&
       startedBy(getRpcSourceIdentity(entry), entry.adapter.initiatingPersonalOperator),
   );
+  const canWait = (entry: RpcSourceRef) =>
+    isEnqueuedRpcSource(entry) || entry.input.injection !== undefined;
+  const runs = owned.filter(([, entry]) => !canWait(entry));
+  for (const [, entry] of owned) {
+    if (canWait(entry)) {
+      if (entry.input.injection) {
+        entry.input.injection.withdrawal.abort();
+      } else {
+        entry.input.steer = undefined;
+        entry.input.steerNow = undefined;
+      }
+    }
+  }
   const direct = [
     ...new Set(
       captureSessionControllerStopCandidates({
@@ -158,7 +186,11 @@ async function stopOperatorWork(
     );
   const commands = captureExecRequestCancellation(
     selectedSession ?? {},
-    (identity) => startedBy(identity, identity.initiatingPersonalOperator),
+    (identity) =>
+      startedBy(identity, identity.initiatingPersonalOperator) ||
+      (selectedSession === undefined &&
+        !("openclawIdLineage" in params) &&
+        matchesOperatorStartedWork(params, identity.workerRequester)),
     { includeIndependentServices: true },
   );
   context.sessionActivitySummaries?.stopMatching(startedBy);

@@ -20,6 +20,7 @@ import {
   uniqueValues,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
+  canonicalizeCodexResponsesBaseUrl,
   isOpenAIApiBaseUrl,
   isOpenAICodexBaseUrl,
   OPENAI_CODEX_RESPONSES_BASE_URL,
@@ -174,7 +175,9 @@ function resolveCodexForwardCompatModel(
 ): ProviderRuntimeModel | undefined {
   const trimmedModelId = ctx.modelId.trim();
   const lower = normalizeLowercaseStringOrEmpty(trimmedModelId);
-  const synthBaseUrl = ctx.providerConfig?.baseUrl ?? OPENAI_CODEX_RESPONSES_BASE_URL;
+  const synthBaseUrl =
+    canonicalizeCodexResponsesBaseUrl(ctx.providerConfig?.baseUrl) ??
+    OPENAI_CODEX_RESPONSES_BASE_URL;
 
   if (OPENAI_GPT_6_MODEL_IDS.some((modelId) => modelId === lower)) {
     const catalogModel = OPENAI_MANIFEST_MODELS.find((model) => model.id === lower);
@@ -522,6 +525,28 @@ export function buildOpenAICodexProviderHooks(): Required<
         return undefined;
       }
       let model = normalizeCodexTransport(ctx.model);
+      if (
+        ctx.config?.models?.mode !== "replace" &&
+        model.maxTokensSource === "configured" &&
+        model.api === "openai-chatgpt-responses" &&
+        isOpenAICodexBaseUrl(model.baseUrl) &&
+        (model.compat?.cachesInstructions === undefined || model.compat?.codeMode === undefined)
+      ) {
+        const id = normalizeLowercaseStringOrEmpty(model.id);
+        const defaults = OPENAI_MANIFEST_MODELS.find((row) => row.id === id)?.compat;
+        if (defaults?.cachesInstructions !== undefined || defaults?.codeMode !== undefined) {
+          model = {
+            ...model,
+            compat: {
+              ...(defaults.cachesInstructions !== undefined
+                ? { cachesInstructions: defaults.cachesInstructions }
+                : {}),
+              ...(defaults.codeMode !== undefined ? { codeMode: defaults.codeMode } : {}),
+              ...model.compat,
+            },
+          };
+        }
+      }
       if (
         !(Array.isArray(model.input) && model.input.includes("image")) &&
         [ctx.modelId, model.name].some(
