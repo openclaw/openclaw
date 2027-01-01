@@ -7,6 +7,17 @@ let matchLinks:
   | undefined;
 const markdown = createIdleImport(() => import("../../components/markdown-web-links.ts"));
 
+function hasSeparateSkill(value: string, candidates: readonly { start: number }[]) {
+  const possibleAddress = /<https?:\/\/(?:\\.|[^\\<>\r\n])*|https?:\/\/[^ \t\r\n<]*/giu;
+  let address = possibleAddress.exec(value);
+  return candidates.some(({ start }) => {
+    while (address && possibleAddress.lastIndex <= start) {
+      address = possibleAddress.exec(value);
+    }
+    return !address || start < address.index;
+  });
+}
+
 export function hasSkillOutsideWebAddresses(
   value: string,
   candidates: readonly { start: number }[],
@@ -19,10 +30,7 @@ export function hasSkillOutsideWebAddresses(
     return true;
   }
   if (!matchLinks) {
-    if (
-      !/<https?:\/\//iu.test(value) &&
-      candidates.some(({ start }) => start === 0 || /[ \t\r\n]/u.test(value[start - 1]!))
-    ) {
+    if (hasSeparateSkill(value, candidates)) {
       return true;
     }
     void markdown.load().then(

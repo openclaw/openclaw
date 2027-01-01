@@ -283,7 +283,7 @@ export function createSkillMenu() {
     reset: () => setState(resetSkillMenuState),
     dispose: () => {
       generation += 1;
-      setClassification(undefined);
+      classification = undefined;
     },
     handleKeydown(
       event: KeyboardEvent,

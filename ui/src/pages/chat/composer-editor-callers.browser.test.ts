@@ -114,15 +114,23 @@ describe.each(["chat", "new-session"] as const)(
       return { f, input };
     }
 
-    it("completes a separate skill on plain Enter before the matcher loads in modifier mode", async () => {
-      const { f, input } = withSkill("", "modifier-enter");
-      focusComposerInput(input);
-      f.edit("https://example.org/ use $cla");
-      expect(f.key("Enter").defaultPrevented).toBe(true);
-      await vi.dynamicImportSettled();
-      await expect.poll(() => f.value().draft).toBe("https://example.org/ use $clawhub ");
-      expect(f.send).not.toHaveBeenCalled();
-    });
+    const separateSkillPrefixes = [
+      "https://example.org/ use (",
+      "https://example.org/ use ",
+      "[docs](<https://example.org/a b>) ",
+    ];
+    it.each(separateSkillPrefixes)(
+      "completes a separate skill after %j on plain Enter before the matcher loads in modifier mode",
+      async (prefix) => {
+        const { f, input } = withSkill("", "modifier-enter");
+        focusComposerInput(input);
+        f.edit(`${prefix}$cla`);
+        expect(f.key("Enter").defaultPrevented).toBe(true);
+        await vi.dynamicImportSettled();
+        await expect.poll(() => f.value().draft).toBe(`${prefix}$clawhub `);
+        expect(f.send).not.toHaveBeenCalled();
+      },
+    );
 
     it("leaves plain Enter native without a matching separate skill in modifier mode", async () => {
       const { f, input } = withSkill("", "modifier-enter");
@@ -209,11 +217,7 @@ describe.each(["chat", "new-session"] as const)(
       },
     );
 
-    it.each([
-      "https://example.org/ use (",
-      "https://example.org/ use ",
-      "[docs](<https://example.org/a b>) ",
-    ])(
+    it.each(separateSkillPrefixes)(
       "completes a separate skill on Enter before the URL parser loads after %j",
       async (prefix) => {
         const { f, input } = withSkill("");
