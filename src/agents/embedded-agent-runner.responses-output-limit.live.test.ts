@@ -235,6 +235,7 @@ describeLive("embedded Responses output-limit recovery live", () => {
       const requests: ResponseCreateParamsStreaming[] = [];
       const responses: ResponsesResponse[] = [];
       const traces: ReturnType<typeof createResponseTrace>[] = [];
+      const retryReasons: unknown[] = [];
       const host = getAiTransportHost();
       const admission = prepareSystemAgentRunAdmission(
         config,
@@ -248,25 +249,24 @@ describeLive("embedded Responses output-limit recovery live", () => {
         buildModelFetch: (...args) => {
           const fetchModel = host.buildModelFetch(...args) ?? globalThis.fetch;
           return async (input, init) => {
-            if (requests.length >= 3) {
-              throw new Error("Live output-limit proof exceeded three Responses requests");
+            if (requests.length >= 4) {
+              throw new Error("Live output-limit proof exceeded three responses and one retry");
             }
             const request = (await new Request(
               input,
               init,
             ).json()) as ResponseCreateParamsStreaming;
-            const requestNumber = requests.length + 1;
-            const toolName = requestNumber === 1 ? "exec" : "write";
-            if (requestNumber <= 2) {
+            const step = responses.length + 1;
+            const toolName = step === 1 ? "exec" : "write";
+            if (step <= 2) {
               expect(request.tools).toContainEqual(
                 expect.objectContaining({ type: "function", name: toolName }),
               );
             }
-            request.tool_choice =
-              requestNumber <= 2 ? { type: "function", name: toolName } : "none";
+            request.tool_choice = step <= 2 ? { type: "function", name: toolName } : "none";
             request.parallel_tool_calls = false;
-            request.max_output_tokens = requestNumber === 2 ? 256 : 1024;
-            if (requestNumber === 2) {
+            request.max_output_tokens = step === 2 ? 256 : 1024;
+            if (step === 2) {
               request.reasoning = { effort: "none" };
               request.tools = request.tools?.map((tool) =>
                 tool.type === "function" && tool.name === "write"
@@ -346,6 +346,9 @@ describeLive("embedded Responses output-limit recovery live", () => {
           cleanupBundleMcpOnRunEnd: true,
           onAgentEvent: (event) => {
             events.push(event);
+            if (event.stream === "run_status" && event.data.retryAttempt !== undefined) {
+              retryReasons.push(event.data.reason);
+            }
           },
         });
 
@@ -373,8 +376,17 @@ describeLive("embedded Responses output-limit recovery live", () => {
         const receipt = receipts[0];
         expect(receipt).toMatch(/^RECEIPT_[0-9a-f-]{36}$/);
         await expect(fs.stat(unfinishedPath)).rejects.toMatchObject({ code: "ENOENT" });
-        expect(requests).toHaveLength(3);
         expect(responses).toHaveLength(3);
+        const providerErrors = traces.filter(
+          (trace) => trace.http === "ok" && trace.lastEvent === "error",
+        );
+        expect(requests).toHaveLength(3 + providerErrors.length);
+        expect(retryReasons.filter((reason) => reason !== "output_limit")).toHaveLength(
+          providerErrors.length,
+        );
+        const recoveryInput = JSON.stringify(
+          requests.filter((_request, index) => traces[index]?.terminal)[2]?.input,
+        );
         expect(responses[1]).toMatchObject({
           status: "incomplete",
           incomplete_details: { reason: "max_output_tokens" },
@@ -382,16 +394,12 @@ describeLive("embedded Responses output-limit recovery live", () => {
             expect.objectContaining({ type: "function_call", status: "incomplete" }),
           ]),
         });
-        expect(JSON.stringify(requests[2]?.input)).toContain(receipt);
-        expect(JSON.stringify(requests[2]?.input)).toContain(recoveryInstruction);
-        expect(JSON.stringify(requests[2]?.input)).toContain("max_output_tokens");
+        expect(recoveryInput).toContain(receipt);
+        expect(recoveryInput).toContain(recoveryInstruction);
+        expect(recoveryInput).toContain("max_output_tokens");
         expect(result.payloads?.map((payload) => payload.text ?? "").join("\n")).toContain(receipt);
         expect(result.payloads?.some((payload) => payload.isError)).toBe(false);
-        expect(
-          events.filter(
-            (event) => event.stream === "run_status" && event.data.reason === "output_limit",
-          ),
-        ).toHaveLength(1);
+        expect(retryReasons.filter((reason) => reason === "output_limit")).toHaveLength(1);
         const failures = messages.filter(
           (message) => message.role === "assistant" && message.errorCode === "incomplete_tool_call",
         );
@@ -432,12 +440,13 @@ describeLive("embedded Responses output-limit recovery live", () => {
             `Responses transport: ${JSON.stringify({
               requestNumber: index + 1,
               ...trace,
-              recoveryInput:
-                index === 2 &&
-                JSON.stringify(requests[index]?.input ?? null).includes(recoveryInstruction),
+              recoveryInput: JSON.stringify(requests[index]?.input ?? null).includes(
+                recoveryInstruction,
+              ),
             })}`,
           );
         }
+        logLiveProgress(`Responses retries: ${JSON.stringify(retryReasons)}`);
       }
     });
   }, 210_000);

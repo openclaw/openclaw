@@ -97,6 +97,20 @@ function inspectRoomBinding(id: string, sessionKey: () => string) {
     }));
 }
 
+function setupReload(options: { cfg: OpenClawConfig; teamId?: string }, accountId?: string) {
+  const { cfg } = options;
+  setRuntimeConfigSnapshot(cfg, cfg);
+  onTestFinished(() => clearRuntimeConfigSnapshot());
+  const { ctx, app, getHandler, getViewHandler } = createContext({ cfg });
+  const monitor = Object.assign(createMonitorTestContext(options), ctx);
+  if (accountId !== undefined) {
+    monitor.accountId = accountId;
+  }
+  monitor.readRuntimeContext = createSlackRuntimeContextReader(monitor, "synthetic-lookup");
+  registerSlackInteractionEvents({ ctx: monitor, handleSlackMessage: vi.fn() });
+  return { monitor, app, getHandler, getViewHandler };
+}
+
 function pauseDispatch() {
   const started = createDeferred<void>();
   const dispatch = createDeferred<DispatchPluginInteractiveHandlerResult>();
@@ -240,12 +254,7 @@ describe("Slack interaction lifecycle", () => {
         settled: settled.promise,
       });
       const cfg = { channels: { slack: { groupPolicy: "open" as const } } };
-      setRuntimeConfigSnapshot(cfg, cfg);
-      onTestFinished(() => clearRuntimeConfigSnapshot());
-      const { ctx, app, getHandler } = createContext({ cfg });
-      const monitor = Object.assign(createMonitorTestContext({ cfg, teamId: "T_TEST" }), ctx);
-      monitor.readRuntimeContext = createSlackRuntimeContextReader(monitor, "synthetic-lookup");
-      registerSlackInteractionEvents({ ctx: monitor, handleSlackMessage: vi.fn() });
+      const { monitor, app, getHandler } = setupReload({ cfg, teamId: "T_TEST" });
       const tapped = await monitor.readRuntimeContext();
       await getHandler()({ ...interaction(), respond });
       expect(app.client.chat.update).toHaveBeenCalledOnce();
@@ -339,12 +348,7 @@ describe("Slack interaction lifecycle", () => {
     async (state) => {
       await verifyInteractionSender();
       const cfg = { channels: { slack: { groupPolicy: "open" as const } } };
-      setRuntimeConfigSnapshot(cfg, cfg);
-      onTestFinished(() => clearRuntimeConfigSnapshot());
-      const { ctx, getHandler, app } = createContext({ cfg });
-      const monitor = Object.assign(createMonitorTestContext({ cfg, teamId: "T_TEST" }), ctx);
-      monitor.readRuntimeContext = createSlackRuntimeContextReader(monitor, "synthetic-lookup");
-      registerSlackInteractionEvents({ ctx: monitor, handleSlackMessage: vi.fn() });
+      const { getHandler, app } = setupReload({ cfg, teamId: "T_TEST" });
       if (state !== "captured") {
         captureInteraction.mockRejectedValueOnce(new Error("Capture unavailable"));
       }
@@ -913,12 +917,7 @@ describe("Slack interaction lifecycle", () => {
         ],
       };
       const cfg = bound ? configured : initial;
-      setRuntimeConfigSnapshot(cfg, cfg);
-      onTestFinished(() => clearRuntimeConfigSnapshot());
-      const { ctx, getHandler, getViewHandler } = createContext({ cfg });
-      const monitor = Object.assign(createMonitorTestContext({ cfg }), ctx);
-      monitor.readRuntimeContext = createSlackRuntimeContextReader(monitor, "synthetic-lookup");
-      registerSlackInteractionEvents({ ctx: monitor, handleSlackMessage: vi.fn() });
+      const { monitor, getHandler, getViewHandler } = setupReload({ cfg });
       const current = await monitor.readRuntimeContext();
       await expect(current.resolveSlackSystemEventRoute({ channelId: "C1" })).resolves.toEqual({
         agentId: "main",
@@ -953,14 +952,7 @@ describe("Slack interaction lifecycle", () => {
   );
 
   async function captureAccountButton(accountId: string, cfg: OpenClawConfig) {
-    setRuntimeConfigSnapshot(cfg, cfg);
-    onTestFinished(() => clearRuntimeConfigSnapshot());
-    const { ctx, getHandler } = createContext({ cfg });
-    const monitor = Object.assign(createMonitorTestContext({ cfg, teamId: "T_TEST" }), ctx, {
-      accountId,
-    });
-    monitor.readRuntimeContext = createSlackRuntimeContextReader(monitor, "synthetic-lookup");
-    registerSlackInteractionEvents({ ctx: monitor, handleSlackMessage: vi.fn() });
+    const { monitor, getHandler } = setupReload({ cfg, teamId: "T_TEST" }, accountId);
     await getHandler()(interaction());
     const source = captureInteraction.mock.calls[0]?.[2];
     expect(source?.context.AccountId).toBe(accountId);

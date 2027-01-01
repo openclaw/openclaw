@@ -77,10 +77,8 @@ public enum OpenClawChatTypography {
         body(size: self.transcriptBodySize, weight: .regular, relativeTo: .body)
     }
 
-    static let transcriptWorkSize: CGFloat = 14
-
     static var transcriptWork: Font {
-        body(size: self.transcriptWorkSize, weight: .regular, relativeTo: .body)
+        self.transcriptBody
     }
 
     #if os(iOS)

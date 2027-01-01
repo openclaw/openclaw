@@ -309,6 +309,7 @@ export default {
     detailNoNotes: "No operator notes yet.",
     detailNotePlaceholder: "Add a decision, blocker, or proof note",
     detailAddNote: "Add note",
+    detailNoteUnconfirmed: "Note not confirmed. Check Activity before posting again.",
     openSession: "Open session",
     defaultAgent: "Default agent",
     allAgents: "All agents",

@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/mcp-events",
-  "version": "2026.12.23",
+  "version": "2026.12.26",
   "private": true,
   "description": "OpenClaw MCP Events webhook source for event-driven automations",
   "type": "module",

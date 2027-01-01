@@ -101,7 +101,11 @@ export function prepareSessionMutationAuthorizationRequest(
       : {}),
   };
   params.preparedProfiles?.readCurrent();
-  if (params.method === "chat.send" || params.method === "chat.videoUpload") {
+  if (
+    params.method === "chat.send" ||
+    params.method === "chat.imageUpload" ||
+    params.method === "chat.videoUpload"
+  ) {
     const normalized = resolveChatSendAuthorizationParams(
       params.context.getRuntimeConfig(),
       params.requestParams,

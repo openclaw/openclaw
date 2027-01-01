@@ -148,21 +148,26 @@ export abstract class ChatPaneStateOwner {
       return;
     }
     this.composerActivityLayout = detached ? null : layout;
-    this.transcript.syncViewportGeometry();
+    this.syncComposerGeometry();
   };
+  private syncComposerGeometry(): void {
+    if (this.usesMobileHost) {
+      this.transcript.syncViewportGeometry();
+    }
+  }
   private registerPaneElement(
     key: "headerElement" | "transcriptAnnouncement" | "composerShell" | "composerFloat",
   ) {
     return (element: HTMLElement) => {
       this[key] = element;
       if (key === "composerFloat") {
-        this.transcript.syncViewportGeometry();
+        this.syncComposerGeometry();
       }
       return () => {
         if (this[key] === element) {
           this[key] = null;
           if (key === "composerFloat") {
-            this.transcript.syncViewportGeometry();
+            this.syncComposerGeometry();
           }
         }
       };
@@ -214,6 +219,12 @@ export abstract class ChatPaneStateOwner {
     this.chatState.addCleanup(
       this.context.overlays?.subscribe((snapshot) => {
         if (this.state) {
+          const queue = this.state.chatSessionApprovalQueue;
+          const settledId = snapshot.settledApprovalId;
+          if (queue?.some(({ id }) => id === settledId)) {
+            this.state.chatSessionApprovalQueue = queue.filter(({ id }) => id !== settledId);
+            chatRunPresentation(this.state).publish();
+          }
           this.reconcileWaitingApprovalSnapshot(snapshot.approvalQueue);
         }
       }) ?? (() => {}),
@@ -447,6 +458,7 @@ export abstract class ChatPaneStateOwner {
   ) => void = undefined;
   viewport?: {
     readonly narrow?: boolean;
+    readonly shownSessionKeys?: readonly string[];
     readonly mergedChrome?: boolean;
     readonly onOpenSplitView?: () => void;
     readonly navDrawerOpen?: boolean;

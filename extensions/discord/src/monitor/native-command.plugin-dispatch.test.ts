@@ -405,6 +405,27 @@ describe("Discord native plugin command dispatch", () => {
     );
   });
 
+  it("gives a plugin command the global chat with its own session", async () => {
+    vi.spyOn(nativeCommandRoute, "resolveDiscordNativeInteractionRouteState").mockImplementation(
+      () => createRouteState({ sessionKey: "agent:main:main", agentId: "main" }),
+    );
+    sessionEntry.mockReturnValue({ sessionId: "current-global", updatedAt: 1 });
+    registerPairPlugin();
+    const command = await createPluginCommand({
+      cfg: { ...cfg, session: { ...cfg.session, scope: "global", store: "/tmp/chats.json" } },
+      name: "pair",
+    });
+    pluginHandler.mockResolvedValue({ text: "paired:now" });
+    interaction.options.getString.mockReturnValue("now");
+    await command.run(interaction);
+    const chat = { agentId: "main", sessionKey: "global" };
+    expect(sessionEntry).toHaveBeenCalledWith({ ...chat, storePath: "/tmp/chats.json" });
+    expectSingleCallFirstArg(pluginHandler, { ...chat, sessionId: "current-global" });
+    expect(recordExchange).toHaveBeenCalledWith(
+      expect.objectContaining({ ...chat, expectedSessionId: "current-global" }),
+    );
+  });
+
   it("passes the configured binding agent to plugin-owned Discord command sessions", async () => {
     const pluginSessionKey = "plugin-binding:openclaw-codex-app-server:dm";
     vi.spyOn(nativeCommandRoute, "resolveDiscordNativeInteractionRouteState").mockImplementation(
@@ -441,10 +462,9 @@ describe("Discord native plugin command dispatch", () => {
       sessionKey: pluginSessionKey,
       sessionId: "codex-session",
     });
-    expect(sessionEntry).toHaveBeenCalledWith({
-      agentId: "codex",
-      sessionKey: pluginSessionKey,
-    });
+    expect(sessionEntry).toHaveBeenCalledWith(
+      expect.objectContaining({ agentId: "codex", sessionKey: pluginSessionKey }),
+    );
     expect(recordExchange).toHaveBeenCalledWith(
       expect.objectContaining({
         agentId: "codex",

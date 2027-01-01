@@ -2605,7 +2605,9 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
         `#!${process.execPath}
 const args = process.argv.slice(2);
 if (process.env.QUALIFICATION_BASELINES_JSON) throw new Error("frozen qualification must not re-resolve npm baselines");
-if (JSON.stringify(args) !== JSON.stringify(["view", "openclaw", "versions", "--json", "--silent", "--prefer-online"])) process.exit(2);
+const cache = args.pop();
+if (!/^--cache=.+openclaw-baseline-[a-zA-Z0-9]+$/u.test(cache) ||
+    JSON.stringify(args) !== JSON.stringify(["view", "openclaw", "versions", "--json", "--silent", "--prefer-online", "--fetch-retries=0"])) process.exit(2);
 console.log(JSON.stringify(["2026.6.34", "2026.6.35", "2026.9.1", "2026.9.2", "2026.9.3", "2026.9.4-beta.1"]));
 `,
         { mode: 0o755 },

@@ -230,7 +230,7 @@ describe("subagent announce timeout config", () => {
     await expect(announce("settled-own-descendant")).resolves.toBe("delivered");
 
     ownChildren.mockReturnValue([{ childSessionKey: "agent:main:subagent:own" }]);
-    await expect(announce("own-descendant")).resolves.toBe("undelivered");
+    await expect(announce("own-descendant")).resolves.toBe("awaiting_descendants");
   });
 
   it("does not announce cached reply text when the child run terminally failed", async () => {
