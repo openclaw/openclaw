@@ -447,7 +447,7 @@ export function planCronJobMutation(
       }
       if (
         previousJob.failureDeliveryIntent &&
-        (patch.delivery?.failureDestination !== undefined ||
+        (patch.delivery?.failureDestination?.to !== undefined ||
           !isDeepStrictEqual(
             declaredDeliveryFields(previousJob.delivery),
             declaredDeliveryFields(nextJob.delivery),

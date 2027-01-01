@@ -2629,12 +2629,20 @@ describe("cron method validation", () => {
         expect(JSON.stringify(response.mock.calls[0]?.[1])).not.toContain("failureDeliveryIntent");
         const pin = expectDefined(selected.delivery?.failureDestination, "selected Telegram chat");
         expect(pin).toMatchObject({ mode: "announce", channel: "telegram", threadId: 33 });
+        expectCronReply(
+          await invoke("cron.update", {
+            id: original.id,
+            patch: { delivery: { failureDestination: nestedAnnouncement } },
+          }),
+          expect.objectContaining({ id: original.id }),
+        );
+        expect((await readSaved()).failureDeliveryIntent).toBe(selected.failureDeliveryIntent);
         config.cron.delivery = { channel: "slack", to: "channel:C999", threadId: 88 };
         expectCronReply(
           await declare(nestedAnnouncement),
           expect.objectContaining({ updated: false }),
         );
-        expect((await readSaved()).enabled).toBe(false);
+        expect(await readSaved()).toMatchObject({ enabled: false, delivery: selected.delivery });
         const manual =
           method === "cron.add"
             ? await declare(pin)
