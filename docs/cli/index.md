@@ -170,7 +170,8 @@ Notes:
 
 - Processes started by that `openclaw` command inherit `TERM=linux`, so some
   colors or full-screen layouts may look simpler.
-- This setting has no effect on Windows.
+- This prompt-marker workaround is for Linux. On Windows, changing `TERM`
+  can still affect other CLI output, such as table borders.
 
 ## Command tree
 
