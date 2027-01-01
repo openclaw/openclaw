@@ -537,7 +537,8 @@ async function runPreparedCliAgentOwned(
     const usedHistoryPrompt =
       cliSessionIdToUse === undefined && context.openClawHistoryPrompt !== undefined;
     const restart = isAgentRunRestartAbortReason(params.abortSignal?.reason);
-    async function persistTurn(usage?: Usage, reply = prepareCliRunTerminalReply(context, output)) {
+    async function persistTurn(cliSessionId: string | undefined, usage?: Usage) {
+      const reply = restart ? prepareCliRunTerminalReply(context, output) : preparedReply;
       const parts = (reply.text && output.streamedTextParts) || reply.textParts;
       const delivery = !params.privateCompletion && output.preToolText?.length;
       const rows = resolveCliAssistantRows({
@@ -548,20 +549,18 @@ async function runPreparedCliAgentOwned(
           hookRunner?.hasHooks("before_message_write"),
         deliveryText: delivery ? (parts?.join("\n\n") ?? reply.text) : undefined,
         finalMessageText: reply.nativeFinalText,
-        cliSessionId: output.sessionId ?? cliSessionIdToUse,
+        cliSessionId,
         nativeReplies: nativeReplies.replies.values(),
         savedReplies: nativeReplies.turn.savedByReplyKey,
         sourceReplyWasDelivered: reply.sourceReplyMirror.delivered,
       });
       const safe = (s: string) =>
         sanitizeAssistantVisibleTextWithProfile(s, "history") === s && !hasCliRawToolProtocol(s);
-      if (restart && !rows.nativeIdentity && !safe(rows.text)) {
-        rows.text = "";
-      }
       return persistCliAssistantTranscript({
         runParams: params,
         turn: nativeReplies.turn,
         ...rows,
+        text: restart && !rows.nativeIdentity && !safe(rows.text) ? "" : rows.text,
         modelId: context.modelId,
         usage,
         stopReason: resolveCliAssistantStopReason(output),
@@ -576,7 +575,8 @@ async function runPreparedCliAgentOwned(
     } catch (error) {
       await persistStoppedFirstCliSession(error, output, cliSessionIdToUse);
       if (restart && !turnSideEffectsDisabled) {
-        await persistTurn().catch((e: unknown) => log.warn(`CLI save: ${formatErrorMessage(e)}`));
+        const id = output.sessionId ?? cliSessionIdToUse;
+        await persistTurn(id).catch((e: unknown) => log.warn(`CLI save: ${formatErrorMessage(e)}`));
       }
       throw error;
     }
@@ -773,7 +773,7 @@ async function runPreparedCliAgentOwned(
           turnUsage: output.diagnosticUsage,
         });
         const agentEndMessages = buildAgentEndMessages(lastAssistant);
-        const assistantTranscript = await persistTurn(pricedUsage.usage, preparedReply);
+        const assistantTranscript = await persistTurn(effectiveCliSessionId, pricedUsage.usage);
         if (assistantTranscript.cliUsageWrite) {
           preparedContextAgentMeta.cliUsageWrite = assistantTranscript.cliUsageWrite;
         }

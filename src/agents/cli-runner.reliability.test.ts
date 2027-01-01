@@ -544,6 +544,61 @@ describe("runCliAgent reliability", () => {
     expect(request.argv.join("\n")).not.toContain(context.resumeContext);
   });
 
+  it("does not attribute a fork retry without a session ID to its parent", async ({
+    onTestFinished,
+  }) => {
+    const { dir, sessionTarget, storePath } = createSessionFixture();
+    const context = checkpointContext({
+      sessionKey: sessionTarget.sessionKey,
+      cliSessionId: "parent",
+    });
+    context.workspaceDir = dir;
+    context.preparedBackend.backend.output = "jsonl";
+    const retry = vi.fn(async () => true);
+    const successor = vi.fn(async () => {});
+    Object.assign(context.params, sessionParams(sessionTarget, dir), {
+      storePath,
+      persistAssistantTranscript: true,
+      timeoutMs: 60_000,
+      onBeforeForkedCliSessionRetry: retry,
+      claimCliSessionFork: async () => true,
+      persistCliSessionForkSuccessor: successor,
+    });
+    onTestFinished((await admitPreparedContext(context)).close);
+    const text = "Recovered in the fork.";
+    const stdout = [
+      {
+        type: "assistant",
+        uuid: "fork-reply",
+        message: { id: "answer", role: "assistant", content: [{ type: "text", text }] },
+      },
+      { type: "result", subtype: "success", result: text },
+      { type: "system", subtype: "init", session_id: "child" },
+    ]
+      .map((frame) => JSON.stringify(frame))
+      .join("\n");
+    supervisorSpawnMock
+      .mockResolvedValueOnce(makeNoOutputTimeoutRun())
+      .mockImplementationOnce(async (request) => {
+        request.onStdout?.(stdout + "\n");
+        return makeManagedRun();
+      });
+    await runPreparedCliAgent(context);
+    expect(successor).toHaveBeenCalledWith("child");
+    expect(retry).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "parent" }));
+    expect(supervisorSpawnMock.mock.calls[1]?.[0]).toMatchObject({
+      argv: expect.arrayContaining([
+        "--fork-session",
+        "--resume-session-at",
+        "assistant-before-stall",
+      ]),
+    });
+    const rows = await readTranscriptMessages(sessionTarget);
+    expect(rows).toMatchObject([{ role: "assistant", content: [{ text }] }]);
+    expect(rows[0]).not.toHaveProperty("__openclaw.cliSessionId");
+    expect(rows[0]).not.toHaveProperty("__openclaw.externalId");
+  });
+
   it("keeps the scheduler notice when a no-output timeout retries from the saved checkpoint", async ({
     onTestFinished,
   }) => {
