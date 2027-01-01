@@ -1,11 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { adjustMaxTokensForThinking } from "@openclaw/ai/internal/shared";
-import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { z } from "zod";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ToolsConfig } from "../config/types.tools.js";
-import { formatErrorMessage } from "../infra/errors.js";
 import {
   buildExecAutoReviewFailureDecision,
   defaultExecAutoReviewer,
@@ -18,20 +16,20 @@ import type { Model } from "../llm/types.js";
 import { escapeModelSpecialTokensInJson } from "../security/external-content.js";
 import { AsyncWorkScope, captureAsyncWorkTracker } from "../shared/async-work-scope.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
-import { assertOperatorModelAllowed } from "./admitted-run-context.js";
-import { resolveAmbientOwnerAgentId, resolveNativeModelPrimary } from "./agent-scope-config.js";
-import { collectTextContentBlocks } from "./content-blocks.js";
-import { DEFAULT_PROVIDER } from "./defaults.js";
-import { resolveRunEntryCliRuntime } from "./embedded-agent-runner/run-entry-runtime.js";
-import { abortable } from "./embedded-agent-runner/run/abortable.js";
-import { resolveIndependentFallbackRoutes } from "./model-fallback-routes.js";
-import { splitTrailingAuthProfile } from "./model-ref-profile.js";
+import { assertModelPolicy } from "./admitted-run-context.js";
 import {
-  normalizeConfiguredProviderCatalogModelId,
-  normalizeModelRef,
-} from "./model-selection-normalize.js";
-import { resolveModelRefWithConfiguredAliases } from "./model-selection-shared.js";
-import { resolveDefaultModelForAgent } from "./model-selection.js";
+  resolveAgentConfig,
+  resolveAmbientOwnerAgentId,
+  resolveNativeModelPrimary,
+} from "./agent-scope-config.js";
+import { collectTextContentBlocks } from "./content-blocks.js";
+import { abortable } from "./embedded-agent-runner/run/abortable.js";
+import { isAgentHarnessProvider } from "./model-selection-cli.js";
+import {
+  resolveConfiguredModelFallbacks,
+  resolveDefaultModelForAgent,
+} from "./model-selection-config.js";
+import { readScheduledRunAccessPolicy } from "./scheduled-run-access-policy.js";
 import type {
   acquireSimpleCompletionModelForAgent as prepareModel,
   completeWithPreparedSimpleCompletionModel as complete,
@@ -311,164 +309,12 @@ async function raceWithReviewerTimeout<T>(
   }
 }
 
-const UNAVAILABLE_FALLBACK_ACCOUNT_ERROR =
-  "Cannot review with the configured fallback account. Sign in to that auth profile with `openclaw models auth login`, or set `tools.exec.reviewer.model` to an available model.";
-
-function reviewerRouteKeys(
-  cfg: OpenClawConfig,
-  ref: { provider: string; model: string },
-): string[] {
-  const model = ref.model.trim();
-  const normalized = normalizeModelRef(ref.provider, model, {
-    cfg,
-    allowPluginNormalization: cfg.plugins?.enabled !== false,
-  });
-  const catalogModel = normalizeConfiguredProviderCatalogModelId(ref.provider, model);
-  return [
-    buildModelCatalogRef(ref.provider, model),
-    buildModelCatalogRef(normalized.provider, normalized.model),
-    buildModelCatalogRef(ref.provider, catalogModel),
-  ];
-}
-
-async function acquireDefaultReviewer(
-  runtime: typeof import("./simple-completion-runtime.js"),
-  request: Parameters<typeof prepareModel>[0],
-): ReturnType<typeof prepareModel> {
-  const { cfg, agentId } = request;
-  const raw = resolveNativeModelPrimary(cfg, agentId);
-  const split = raw ? splitTrailingAuthProfile(raw) : undefined;
-  const resolvedPrimary = split
-    ? resolveModelRefWithConfiguredAliases({
-        cfg,
-        agentId,
-        raw: split.model,
-        defaultProvider: DEFAULT_PROVIDER,
-      })
-    : undefined;
-  const isCliRoute = (route: { provider: string; model: string; profileId?: string }) =>
-    resolveRunEntryCliRuntime({
-      config: cfg,
-      agentId,
-      provider: route.provider,
-      model: route.model,
-      authProfileId: route.profileId,
-    }).useCliExecution;
-  const throwIfAborted = async (prepared?: Awaited<ReturnType<typeof prepareModel>>) => {
-    if (!request.signal?.aborted) {
-      return;
-    }
-    if (prepared && !("error" in prepared)) {
-      await prepared[Symbol.asyncDispose]();
-    }
-    request.signal.throwIfAborted();
-  };
-  let primary: Awaited<ReturnType<typeof prepareModel>> | undefined;
-  let primaryFailure: { error: unknown } | undefined;
-  if (resolvedPrimary) {
-    try {
-      primary = await runtime.acquireSimpleCompletionModelForAgent(request);
-    } catch (error) {
-      request.signal?.throwIfAborted();
-      if (
-        !isCliRoute({
-          provider: resolvedPrimary.ref.provider,
-          model: resolvedPrimary.ref.model,
-          profileId: split?.profile || undefined,
-        })
-      ) {
-        throw error;
-      }
-      primaryFailure = { error };
-    }
+function isAcpDefault(cfg: OpenClawConfig, agentId: string) {
+  if (!resolveNativeModelPrimary(cfg, agentId)) {
+    return resolveAgentConfig(cfg, agentId)?.runtime?.type === "acp";
   }
-  await throwIfAborted(primary);
-  if (primary) {
-    if (!("error" in primary)) {
-      return primary;
-    }
-    const { selection, auth, cause } = primary;
-    const isCli =
-      selection &&
-      isCliRoute({
-        provider: selection.provider,
-        model: selection.modelId,
-        profileId: selection.profileId,
-      });
-    // A known provider model with a credential problem still asks a person.
-    if ((auth || cause) && !isCli) {
-      return primary;
-    }
-  }
-  const authority = getGatewayToolCallerIdentity()?.operatorAuthority;
-  const guarded: typeof request = {
-    ...request,
-    assertSelectionAllowed: ({ provider, modelId }) =>
-      assertOperatorModelAllowed(authority, { provider, model: modelId }),
-  };
-  const blockedCatalogErrors = new Map<string, string>();
-  const recordBlockedCatalogError = (ref: { provider: string; model: string }, error: string) => {
-    for (const key of reviewerRouteKeys(cfg, ref)) {
-      if (!blockedCatalogErrors.has(key)) {
-        blockedCatalogErrors.set(key, error);
-      }
-    }
-  };
-  for (const route of resolveIndependentFallbackRoutes({ cfg, agentId })) {
-    request.signal?.throwIfAborted();
-    const profile = route.configuredFallbackProfileId;
-    try {
-      assertOperatorModelAllowed(authority, { provider: route.provider, model: route.model });
-    } catch (error) {
-      if (profile) {
-        recordBlockedCatalogError(route, formatErrorMessage(error));
-      }
-      continue;
-    }
-    const selection = { provider: route.provider, modelId: route.model, profileId: profile };
-    const fallback = await runtime
-      .acquireSimpleCompletionModelWithSelection(
-        { ...guarded, bindAuthOwner: Boolean(profile) },
-        () => ({ selection }),
-      )
-      .catch(() => undefined);
-    await throwIfAborted(fallback);
-    if (fallback && !("error" in fallback)) {
-      if (!profile || fallback.auth.profileId === profile) {
-        return fallback;
-      }
-      await fallback[Symbol.asyncDispose]();
-    }
-    if (profile) {
-      recordBlockedCatalogError(route, UNAVAILABLE_FALLBACK_ACCOUNT_ERROR);
-    }
-  }
-  request.signal?.throwIfAborted();
-  if (primary) {
-    return primary;
-  }
-  if (primaryFailure) {
-    throw primaryFailure.error;
-  }
-  const last = resolveDefaultModelForAgent({ cfg, agentId });
-  const blockedError = last
-    ? reviewerRouteKeys(cfg, last)
-        .map((key) => blockedCatalogErrors.get(key))
-        .find((error): error is string => Boolean(error))
-    : undefined;
-  if (last && blockedError) {
-    try {
-      assertOperatorModelAllowed(authority, { provider: last.provider, model: last.model });
-    } catch (error) {
-      return { error: formatErrorMessage(error) };
-    }
-    return { error: blockedError };
-  }
-  return last
-    ? runtime.acquireSimpleCompletionModelWithSelection(guarded, () => ({
-        selection: { provider: last.provider, modelId: last.model },
-      }))
-    : runtime.acquireSimpleCompletionModelForAgent(guarded);
+  const id = resolveDefaultModelForAgent({ cfg, agentId })?.provider;
+  return id?.startsWith("acp-") && isAgentHarnessProvider(id, { ...cfg, models: undefined });
 }
 
 export function createModelExecAutoReviewer(params: {
@@ -524,18 +370,35 @@ export function createModelExecAutoReviewer(params: {
         try {
           const runtime = await import("./simple-completion-runtime.js");
           signal.throwIfAborted();
-          const request: Parameters<typeof prepareModel>[0] = {
-            cfg,
-            agentId,
-            modelRef,
-            allowMissingApiKeyModes: ["aws-sdk"],
-            signal,
-          };
-          acquired = await work.track(() =>
-            modelRef || "kind" in input
-              ? runtime.acquireSimpleCompletionModelForAgent(request)
-              : acquireDefaultReviewer(runtime, request),
-          );
+          acquired = await work.track(async () => {
+            const acquire = runtime.acquireSimpleCompletionModelForAgent;
+            const request = { cfg, agentId, allowMissingApiKeyModes: ["aws-sdk"] as const, signal };
+            const implicit = !("kind" in input) && modelRef === undefined;
+            if (implicit && isAcpDefault(cfg, agentId)) {
+              const gateway = await import("../gateway/operator-invocation-authority.js");
+              const caller = getGatewayToolCallerIdentity();
+              const operatorAuthority = gateway.readOperatorToolRunAuthority();
+              const policy = operatorAuthority ?? readScheduledRunAccessPolicy(caller);
+              for (const fallback of resolveConfiguredModelFallbacks(request)) {
+                signal.throwIfAborted();
+                if (!operatorAuthority && gateway.hasOperatorToolGatewayAuthority()) {
+                  break;
+                }
+                const candidate = await acquire({
+                  ...request,
+                  modelRef: fallback,
+                  bindAuthOwner: true,
+                  assertSelectionAllowed: ({ provider, modelId }) =>
+                    assertModelPolicy(policy?.modelPolicy, { provider, model: modelId }),
+                }).catch(() => undefined);
+                if (candidate && !("error" in candidate)) {
+                  return candidate;
+                }
+              }
+            }
+            signal.throwIfAborted();
+            return acquire({ ...request, modelRef });
+          });
           preparedResult.resolve({
             prepared: acquired,
             complete: runtime.completeWithPreparedSimpleCompletionModel,

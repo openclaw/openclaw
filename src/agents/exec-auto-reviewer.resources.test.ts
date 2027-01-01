@@ -15,15 +15,14 @@ import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { clearRuntimeAuthProfileStoreSnapshots } from "./auth-profiles/runtime-snapshots.js";
 import * as modelResolution from "./embedded-agent-runner/model.js";
-import { input, preparedModel } from "./exec-auto-review.test-support.js";
+import { input } from "./exec-auto-review.test-support.js";
 import { createModelExecAutoReviewer } from "./exec-auto-reviewer.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "./prepared-model-runtime.test-support.js";
 import { ModelRegistry } from "./sessions/model-registry.js";
-import * as completionRuntime from "./simple-completion-runtime.js";
+import { acquireSimpleCompletionModelForAgent } from "./simple-completion-runtime.js";
 import {
   completionChunk,
   completionConfig,
-  completionModel,
   completionModelDefinition,
   startCompletionServer,
 } from "./simple-completion.test-support.js";
@@ -168,7 +167,7 @@ it.for(["late-preparation", "callback-tail", "cancel-tail"] as const)(
             });
           }
           const acquire = async () => {
-            const prepared = await completionRuntime.acquireSimpleCompletionModelForAgent({
+            const prepared = await acquireSimpleCompletionModelForAgent({
               cfg,
               agentId: "main",
               allowMissingApiKeyModes: ["aws-sdk"],
@@ -262,89 +261,6 @@ it.for(["late-preparation", "callback-tail", "cancel-tail"] as const)(
     } finally {
       await server[Symbol.asyncDispose]();
       roots.cleanup();
-    }
-  },
-);
-
-it.each([
-  {
-    label: "primary preparation",
-    model: { primary: "fixture/primary", fallbacks: ["fixture/unused"] },
-  },
-  {
-    label: "fallback preparation with a bound auth profile",
-    model: { fallbacks: ["fixture/usable@fixture:default", "fixture/unused"] },
-    expectedSelection: {
-      provider: "fixture",
-      modelId: "usable",
-      profileId: "fixture:default",
-    },
-  },
-])(
-  "disposes a prepared reviewer model when $label resolves after abort",
-  async ({ model, expectedSelection }) => {
-    const controller = new AbortController();
-    const abortError = new Error(
-      `execution cancelled during ${model.primary ? "primary" : "fallback"} preparation`,
-    );
-    let disposed = false;
-    const dispose = vi.fn(async () => {
-      await Promise.resolve();
-      disposed = true;
-    });
-    const pending =
-      createDeferred<
-        Awaited<ReturnType<typeof completionRuntime.acquireSimpleCompletionModelForAgent>>
-      >();
-    const parent = new AsyncWorkScope();
-    const prepare = vi
-      .spyOn(completionRuntime, "acquireSimpleCompletionModelForAgent")
-      .mockImplementation(() => pending.promise);
-    const fallback = vi
-      .spyOn(completionRuntime, "acquireSimpleCompletionModelWithSelection")
-      .mockImplementation(() => pending.promise);
-    const complete = vi.spyOn(completionRuntime, "completeWithPreparedSimpleCompletionModel");
-    const acquire = model.primary ? prepare : fallback;
-    const reviewer = createModelExecAutoReviewer({
-      cfg: { agents: { defaults: { model } } },
-      signal: controller.signal,
-    });
-
-    try {
-      const result = parent.track(() => reviewer(input));
-      await vi.waitFor(() => expect(acquire).toHaveBeenCalledOnce());
-      if (expectedSelection) {
-        expect(fallback.mock.calls[0]?.[0].bindAuthOwner).toBe(true);
-        expect(fallback.mock.calls[0]?.[1]()?.selection).toEqual(expectedSelection);
-      }
-      controller.abort(abortError);
-      await expect(result).rejects.toBe(abortError);
-
-      const prepared = preparedModel(expectedSelection?.modelId ?? "primary");
-      pending.resolve({
-        ...prepared,
-        model: completionModel(),
-        auth: {
-          apiKey: prepared.auth.apiKey,
-          mode: "api-key",
-          source: "fixture",
-          ...(expectedSelection ? { profileId: expectedSelection.profileId } : {}),
-        },
-        [Symbol.asyncDispose]: dispose,
-      });
-      await parent.drain();
-
-      expect(dispose).toHaveBeenCalledOnce();
-      expect(disposed).toBe(true);
-      expect(prepare).toHaveBeenCalledTimes(model.primary ? 1 : 0);
-      expect(fallback).toHaveBeenCalledTimes(model.primary ? 0 : 1);
-      expect(complete).not.toHaveBeenCalled();
-    } finally {
-      pending.resolve({ error: "fixture cleanup" });
-      await parent.drain();
-      complete.mockRestore();
-      fallback.mockRestore();
-      prepare.mockRestore();
     }
   },
 );

@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { json } from "node:stream/consumers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { onAgentEvent } from "../infra/agent-events.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
@@ -11,7 +10,6 @@ import { pathLooksMutableForShellPayload } from "../infra/system-run-mutable-fil
 import { clearActivePluginRegistry } from "../plugins/runtime.js";
 import type { ProcessSupervisor } from "../process/supervisor/types.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
-import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { wrapToolWithAbortSignal } from "./agent-tools.abort.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
@@ -21,14 +19,7 @@ import {
   runLoopbackTool,
 } from "./cli-runner/loopback-tool-interruption.js";
 import { createLazyExecTool } from "./lazy-exec-tool.js";
-import {
-  completionChunk,
-  completionConfig,
-  completionModelDefinition,
-  startCompletionServer,
-} from "./simple-completion.test-support.js";
 import { collectToolAuditEvents } from "./tool-attempt-events.test-support.js";
-import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { callGatewayTool } from "./tools/gateway.js";
 
 const spawn = vi.hoisted(() => vi.fn<ProcessSupervisor["spawn"]>());
@@ -145,122 +136,6 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     expect(spawn.mock.calls[0]?.[0].env?.OPENCLAW_EXEC_SCRIPT).toBe(
       `${launcher} ${shell} ./job.sh report`,
     );
-  });
-
-  it.each([
-    { name: "ACP ref", primary: "acp-worker/chat", fallbacks: ["fixture/fixture-model"] },
-    { name: "restricted first fallback", fallbacks: ["fixture/other", "fixture/fixture-model"] },
-    { name: "restricted alias", fallbacks: ["start", "fixture/fixture-model"], alias: true },
-    {
-      name: "refused catalog model",
-      fallbacks: ["fixture/other"],
-      ask: true,
-      warningContains: "operator role cannot use this model",
-    },
-    {
-      name: "refused qualified catalog model",
-      fallbacks: ["fixture/other@fixture:review"],
-      ask: true,
-      warningContains: "operator role cannot use this model",
-    },
-    {
-      name: "missing account on the catalog model",
-      fallbacks: ["fixture/other@fixture:review"],
-      allowOther: true,
-      ask: true,
-      warningContains: "openclaw models auth login",
-    },
-    {
-      name: "missing account on a normalized catalog model",
-      catalogModelId: "google/gemini-3.1-pro",
-      fallbacks: ["fixture/google/gemini-3.1-pro@fixture:review"],
-      ask: true,
-      warningContains: "openclaw models auth login",
-    },
-    {
-      name: "case-distinct catalog model after qualified fallback",
-      catalogModelId: "Review",
-      extraModelId: "review",
-      fallbacks: ["fixture/review@fixture:review"],
-      expectedModel: "Review",
-    },
-    {
-      name: "exhausted fallbacks",
-      primary: "acp-worker/chat",
-      fallbacks: ["missing/chat"],
-      ask: true,
-      warningContains: "openclaw models list",
-    },
-  ])("reviews a command with $name", async (scenario) => {
-    const { primary, fallbacks, alias, ask, allowOther, extraModelId, warningContains } = scenario;
-    const requests: unknown[] = [];
-    await using server = await startCompletionServer((request, response) => {
-      void json(request)
-        .then((body) => {
-          requests.push(body);
-          response.writeHead(200, { "content-type": "text/event-stream" });
-          response.end(
-            completionChunk(
-              JSON.stringify({ decision: "allow", risk: "low", rationale: "listing" }),
-            ),
-          );
-        })
-        .catch(() => response.destroy());
-    });
-    const models = alias ? { "fixture/other": { alias: "start" } } : undefined;
-    const config = completionConfig("fixture", {
-      api: "openai-completions",
-      apiKey: "fixture-only",
-      baseUrl: server.baseUrl,
-      models: [
-        completionModelDefinition({ id: scenario.catalogModelId ?? "other" }),
-        ...(extraModelId ? [completionModelDefinition({ id: extraModelId })] : []),
-        completionModelDefinition(),
-      ],
-    });
-    config.agents = { defaults: { workspace: root, model: { primary, fallbacks }, models } };
-    const tool = createExecTool({ config, host: "gateway", mode: "auto", safeBins: [], cwd: root });
-    vi.mocked(callGatewayTool).mockResolvedValue({ decision: "deny" });
-    const operatorAuthority = createTestOperatorAuthority({
-      profileId: "fixture-operator",
-      scopes: ["operator.write"],
-      modelPolicy: { models: [], allows: (ref) => allowOther || ref.model !== "other" },
-    });
-    const result = await withGatewayToolCallerIdentity(
-      { agentId: "main", sessionKey: "agent:main:fixture", operatorAuthority },
-      () => tool.execute("review-fallback", { command: "ls" }),
-    );
-    if (ask) {
-      expect(requests).toEqual([]);
-      expect(callGatewayTool).toHaveBeenCalledOnce();
-      const [method, , params] = vi.mocked(callGatewayTool).mock.calls[0] ?? [];
-      expect(method).toBe("exec.approval.request");
-      if (warningContains) {
-        expect(params).toMatchObject({
-          warningText: expect.stringContaining(warningContains),
-        });
-      }
-      expect(spawn).not.toHaveBeenCalled();
-      return;
-    }
-    expect(requests).toMatchObject([
-      {
-        model: scenario.expectedModel ?? "fixture-model",
-        temperature: 0,
-        stream: true,
-        max_completion_tokens: 1024,
-        messages: [
-          { role: "system", content: expect.stringContaining("exec safety reviewer") },
-          { role: "user", content: expect.stringContaining('"command": "ls"') },
-        ],
-      },
-    ]);
-    expect(callGatewayTool).not.toHaveBeenCalled();
-    expect(result.details).toMatchObject({
-      status: "completed",
-      approvalReviews: [{ status: "approved", rationale: "listing" }],
-    });
-    expect(spawn).toHaveBeenCalledOnce();
   });
 
   it("denies a cwd-changing command before approval and approves the workdir retry", async () => {
