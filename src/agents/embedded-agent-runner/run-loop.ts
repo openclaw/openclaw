@@ -64,7 +64,10 @@ import {
   requestSettledTurnFinalizationContext,
 } from "./run/settled-turn-finalization.js";
 import { MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES } from "./run/superseded-runtime-recovery.js";
-import { resolveEmbeddedRunAttemptTerminalState } from "./run/terminal-outcome.js";
+import {
+  resolveEmbeddedRunAttemptTerminalState,
+  yieldSilentTurnToOwedResult,
+} from "./run/terminal-outcome.js";
 import { resolveEmbeddedRunTerminal } from "./run/terminal-resolution.js";
 import { createEmbeddedRunTerminalRetryState } from "./run/terminal-retry-state.js";
 import { resolveEmbeddedRunTerminalTimeout } from "./run/terminal-timeout.js";
@@ -657,12 +660,11 @@ export async function runPreparedEmbeddedLoop(
         const finalizedTerminal = await sessionPromptState.withSessionWriterContext(() =>
           prepareTerminalWithSettledTurnFinalization({
             initial: {
-              attempt,
+              ...yieldSilentTurnToOwedResult(attempt, terminalState, params),
               attemptAssistant,
               currentAttemptCompletedAssistant,
               sessionIdUsed,
               sessionFileUsed,
-              terminalState,
               attemptCompactionCount,
             },
             terminalBase: terminalBase(activeErrorContext),

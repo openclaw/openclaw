@@ -69,6 +69,7 @@ export async function createUtilityCheckpointWriter(params: {
   agentId: string;
   route: SessionRoute;
   timeoutMs: number;
+  lastingFacts?: boolean;
   operatorAuthority?: AdmittedRunOperatorAuthority;
   assertCurrent?: () => void;
 }): Promise<UtilityCheckpointWriter | undefined> {
@@ -92,6 +93,7 @@ export async function createUtilityCheckpointWriter(params: {
   });
   const writer: UtilityCheckpointWriter = {
     route,
+    lastingFacts: params.lastingFacts,
     createRequest(readHistory) {
       let history: string | undefined;
       return async (instruction, signal) => {

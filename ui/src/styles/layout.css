@@ -1385,7 +1385,6 @@ div.shell.shell--onboarding {
   flex: 0 0 auto;
   color: var(--muted);
   font-size: calc(10px * var(--control-ui-text-scale));
-  font-variant-numeric: tabular-nums;
   opacity: 0.7;
 }
 
@@ -1918,9 +1917,7 @@ div.shell.shell--onboarding {
   margin-left: 2px;
   padding: 0 9px 0 0;
   border: 0;
-  border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--muted);
 }
 
 .sidebar-child-session-toggle:hover,
@@ -1937,7 +1934,6 @@ div.shell.shell--onboarding {
   min-width: 7px;
   font-size: calc(11px * var(--control-ui-text-scale));
   font-weight: 500;
-  font-variant-numeric: tabular-nums;
   line-height: 1;
 }
 
@@ -3089,7 +3085,6 @@ openclaw-sidebar-attention {
   color: var(--inbox-attention-foreground);
   font-size: calc(9px * var(--control-ui-text-scale));
   font-weight: 500;
-  font-variant-numeric: tabular-nums;
   line-height: 1;
 }
 
@@ -4092,7 +4087,7 @@ html.openclaw-native-web-chrome
 }
 
 .sidebar-recent-session--naming {
-  animation: sidebar-session-arrive var(--duration-normal) ease-out;
+  animation: fade-in var(--duration-normal) ease-out;
 }
 
 .sidebar-recent-session--naming .sidebar-recent-session__name {
@@ -4109,15 +4104,6 @@ html.openclaw-native-web-chrome
   border-radius: var(--radius-full);
   background: color-mix(in srgb, var(--text) 10%, transparent);
   pointer-events: none;
-}
-
-@keyframes sidebar-session-arrive {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
 }
 
 .sidebar-recent-session__subtitle--narration {
