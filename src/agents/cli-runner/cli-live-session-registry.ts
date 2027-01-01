@@ -311,21 +311,23 @@ async function waitForAdmission(
   const { context, signal, foreground } = entry;
   const instance = context.params.admittedRunContext.operationalRunInstance;
   const now = performance.now();
-  const deadline = slotDeadlines.get(instance);
-  if (deadline !== undefined && deadline <= now) {
+  const deadline =
+    slotDeadlines.get(instance) ??
+    now +
+      (foreground
+        ? resolveTimeoutMs("agent.cli-session-slot-user", Infinity, context.params.config)
+        : resolveTimeoutMs("agent.cli-session-slot", 10_000, context.params.config));
+  if (deadline <= now) {
     throw createSessionLimitError(context, signal, entry.cleanupScope);
   }
-  const internalDeadline = foreground
-    ? undefined
-    : (deadline ?? now + resolveTimeoutMs("agent.cli-session-slot", 10_000, context.params.config));
-  if (internalDeadline !== undefined) {
-    slotDeadlines.set(instance, internalDeadline);
+  if (deadline !== Infinity) {
+    slotDeadlines.set(instance, deadline);
   }
   const wait = async (operation: () => Promise<void>, queueDeadline?: number) => {
     signal.throwIfAborted();
     const start = performance.now();
     const remaining = Math.min(
-      internalDeadline === undefined ? Infinity : internalDeadline - start,
+      deadline - start,
       queueDeadline === undefined ? Infinity : (queueDeadline - start) / 2,
     );
     if (remaining === Infinity) {

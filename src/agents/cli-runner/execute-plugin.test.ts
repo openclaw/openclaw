@@ -384,27 +384,78 @@ describe("plugin-owned CLI execution host boundary", () => {
     },
   );
 
-  it("waits at a fixed cap of two and launches the third user turn once after release", async () => {
+  async function queueBehindTwoBusySessions(bound?: number) {
     vi.useFakeTimers();
-    const config = { agents: { defaults: { cliLiveSessionMax: 2 } } };
+    const config = {
+      agents: { defaults: { cliLiveSessionMax: 2 } },
+      timeouts: bound === undefined ? undefined : { "agent.cli-session-slot-user": bound },
+    };
     const { context: owner } = await createExecution({ config });
     const [first, second] = await fillLiveSessions(owner, 2);
     assert(first && second);
-    const { context } = await createExecution({ config });
+    const { context } = await createExecution({ config, timeoutMs: 0 });
     context.params.trigger = "user";
-    const launch = vi.fn(() => "answer");
-    const pending = runTurn(context, launch, { liveSession: true });
-    await vi.advanceTimersByTimeAsync(1);
-    try {
+    return { context, first, second };
+  }
+
+  it.each([
+    { bound: undefined, releaseAt: 60_000 },
+    { bound: 3_500, releaseAt: 2_500 },
+  ])(
+    "starts a queued user once on release at $releaseAt ms (bound=$bound)",
+    async ({ bound, releaseAt }) => {
+      const { context, first, second } = await queueBehindTwoBusySessions(bound);
+      const launch = vi.fn(() => "answer");
+      const pending = runTurn(context, launch, { liveSession: true });
+      try {
+        await vi.advanceTimersByTimeAsync(releaseAt);
+        expect(launch).not.toHaveBeenCalled();
+        expect(second.close).not.toHaveBeenCalled();
+      } finally {
+        first.handle.close("abort");
+        await pending;
+      }
+      await expect(pending).resolves.toBe("answer");
+      expect(launch).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    { queueMs: undefined, waitMs: 3_500 },
+    { queueMs: 12_000, waitMs: 3_500 },
+    { queueMs: 4_000, waitMs: 2_000 },
+  ])(
+    "refuses a busy user turn at $waitMs ms (fallback queue=$queueMs)",
+    async ({ queueMs, waitMs }) => {
+      const { context, first } = await queueBehindTwoBusySessions(3_500);
+      if (queueMs !== undefined) {
+        const deadline = performance.now() + queueMs;
+        context.params.getFallbackQueueDeadlineAtMs = () => deadline;
+      }
+      const launch = vi.fn();
+      const refused = vi.fn();
+      const pending = runTurn(context, launch, { liveSession: true }).catch(refused);
+      try {
+        await vi.advanceTimersByTimeAsync(waitMs - 1);
+        expect(refused).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(refused).toHaveBeenCalledOnce();
+        const error: unknown = refused.mock.calls[0]?.[0];
+        expect(error).toMatchObject({ code: "cli_live_session_limit" });
+        expect(
+          resolveReplyFailureSummary({
+            error,
+            message: String(error),
+            facts: resolveReplyFailoverFacts(error, String(error)),
+          })?.text,
+        ).toContain("No session slot opened in time");
+      } finally {
+        first.handle.close("abort");
+        await pending;
+      }
       expect(launch).not.toHaveBeenCalled();
-      expect(second.close).not.toHaveBeenCalled();
-    } finally {
-      first.handle.close("abort");
-      await pending;
-    }
-    await expect(pending).resolves.toBe("answer");
-    expect(launch).toHaveBeenCalledOnce();
-  });
+    },
+  );
 
   it.each([
     { before: 2, after: 1 },
@@ -488,12 +539,20 @@ describe("plugin-owned CLI execution host boundary", () => {
 
   it("admits uncancelled user turns in FIFO order ahead of internal turns without tripping silence watchdog", async () => {
     vi.useFakeTimers();
-    const { context: owner } = await createExecution();
-    const busy = await fillLiveSessions(owner);
+    const config = {
+      agents: { defaults: { cliLiveSessionMax: 2 } },
+      timeouts: { "agent.cli-session-slot-user": 3_500 },
+    };
+    const { context: owner } = await createExecution({ config });
+    const busy = await fillLiveSessions(owner, 2);
     const starts: string[] = [];
     const queue = async (name: string, trigger: "event" | "user") => {
       const controller = new AbortController();
-      const { context } = await createExecution({ runId: name, abortSignal: controller.signal });
+      const { context } = await createExecution({
+        runId: name,
+        abortSignal: controller.signal,
+        config,
+      });
       context.params.sessionId = name;
       context.params.trigger = trigger;
       const run = runTurn(context, () => starts.push(name), {
