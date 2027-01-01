@@ -548,7 +548,7 @@ export class AgentsApiMessageProjection {
 
   private async emitEnvironment(event: AgentsApiEvent): Promise<void> {
     const status = event.type.slice("agent.session.environment.".length);
-    if (!ENVIRONMENT_TITLES.has(status)) {
+    if (status !== "disconnected" && status !== "failed") {
       return;
     }
     await this.emit({
@@ -556,14 +556,9 @@ export class AgentsApiMessageProjection {
       data: {
         itemId: `agentsapi:${this.remoteSessionId}:environment`,
         kind: "environment",
-        title: ENVIRONMENT_TITLES.get(status),
-        phase: status === "pending" ? "start" : "end",
-        ...(status === "disconnected"
-          ? { summary: "Connection unavailable" }
-          : {
-              status:
-                status === "failed" ? "failed" : status === "pending" ? "running" : "completed",
-            }),
+        title: `Agent environment ${status}`,
+        phase: "end",
+        ...(status === "disconnected" ? { summary: "Connection unavailable" } : { status }),
         source: "agentsapi",
       },
     });
@@ -631,11 +626,3 @@ export class AgentsApiMessageProjection {
     return { ...saved.message, usage: message.usage };
   }
 }
-
-const ENVIRONMENT_TITLES = new Map([
-  ["pending", "Agent environment starting"],
-  ["ready", "Agent environment ready"],
-  ["connected", "Agent environment connected"],
-  ["disconnected", "Agent environment disconnected"],
-  ["failed", "Agent environment failed"],
-]);
