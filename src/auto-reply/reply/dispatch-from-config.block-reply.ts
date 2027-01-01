@@ -149,7 +149,6 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
             ? visiblePayload
             : await maybeApplyTtsWithFinalizationLease(visiblePayload, "block");
         if (independentDurableBlock && !hasReplyPayloadContent(ttsPayload)) {
-          // The TTS settings left spoken-only content silent.
           setBlockReplyDelivery(
             Promise.resolve({ outcome: "delivered-not-visible", settled: true }),
           );

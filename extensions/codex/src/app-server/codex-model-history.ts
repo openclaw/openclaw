@@ -7,7 +7,6 @@ import {
 
 const CODEX_TRANSCRIPT_MODEL: TranscriptModelOptions = { stoppedPartials: "omit" };
 
-/** A spoken-only reply has no visible text, so the model reads the words it spoke. */
 function withSpokenText(message: AgentMessage): AgentMessage {
   const text = message.role === "assistant" && message.openclawDelivery?.tts?.text?.trim();
   return text &&

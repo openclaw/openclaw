@@ -218,7 +218,6 @@ export function createBlockReplyDeliveryHandler(params: {
     if (isSilent) {
       mediaNormalizedPayload.text = undefined;
     }
-    // A retry keeps the quote its first attempt already claimed from a single-use reply mode.
     const intentId = options?.deliveryIntentId;
     const blockPayload = copyReplyPayloadMetadata(
       payload,
