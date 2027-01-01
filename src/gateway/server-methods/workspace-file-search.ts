@@ -21,6 +21,7 @@ import {
 } from "./workspace-fs.js";
 
 const TEXT_SEARCH_BATCH_SIZE = 16;
+const DEFAULT_SEARCH_BUDGET_MS = (DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS * 2) / 3;
 export const MAX_SEARCH_ENTRIES = 500;
 const MAX_SEARCH_VISITED_ENTRIES = 5_000;
 export const SEARCH_IGNORED_DIRS = new Set([".git", ".hg"]);
@@ -32,6 +33,8 @@ export const SEARCH_INCOMPLETE_DIRS = new Set([
   "dist",
   "node_modules",
 ]);
+
+export type WorkspaceTextSearchBudget = { startedAt: number; folderBudgetMs: number };
 
 type SearchResult = {
   query: string;
@@ -46,7 +49,7 @@ export async function searchWorkspaceEntries(
   searches: readonly string[],
   relevance?: ReadonlyMap<string, SessionFileRelevance>,
   assertCurrent?: () => void,
-  contents?: { folderBudgetMs: number },
+  contents?: WorkspaceTextSearchBudget,
 ) {
   const results = searches.map<SearchResult>((search) => ({
     query: foldSearchCase(search).normalize("NFC"),
@@ -73,7 +76,7 @@ export async function searchWorkspaceEntries(
   const contentRoot =
     typeof readRoot === "string" ? readRoot : "access" in readRoot ? undefined : readRoot.rootReal;
   const searchDeadline = contents
-    ? performance.now() + (DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS * 2) / 3
+    ? contents.startedAt + Math.max(contents.folderBudgetMs, DEFAULT_SEARCH_BUDGET_MS)
     : 0;
   const pending: string[] = [""];
   while (pending.length > 0) {

@@ -119,6 +119,17 @@ async function handleSessionFilesRead(
 ): Promise<void> {
   const { respond, context } = options;
   const { params } = request;
+  const contents =
+    request.kind === "list" && request.params.contents
+      ? {
+          startedAt: performance.now(),
+          folderBudgetMs: resolveTimeoutMs(
+            "gateway.session-file-stat-probe",
+            2_000,
+            context.getRuntimeConfig(),
+          ),
+        }
+      : undefined;
   const agentId = requireSessionFilesAgentId({
     cfg: context.getRuntimeConfig(),
     sessionKey: params.sessionKey,
@@ -334,12 +345,12 @@ async function handleSessionFilesRead(
           };
           const endWorkspaceList = timing?.observeSpan("workspaceList");
           const contentSearch =
-            request.params.contents && !repository
+            contents && !repository
               ? claimContentSearch(options.client, `${agentId}\0${params.sessionKey}`)
               : undefined;
           try {
             result =
-              repository && request.params.contents
+              repository && contents
                 ? { files: [] }
                 : repository?.kind === "stored"
                   ? await listRepositoryArtifacts(repository, query)
@@ -348,17 +359,7 @@ async function handleSessionFilesRead(
                     : await listSessionWorkspaceFiles({
                         ...loaded,
                         ...query,
-                        ...(request.params.contents
-                          ? {
-                              contents: {
-                                folderBudgetMs: resolveTimeoutMs(
-                                  "gateway.session-file-stat-probe",
-                                  2_000,
-                                  context.getRuntimeConfig(),
-                                ),
-                              },
-                            }
-                          : {}),
+                        contents,
                         assertCurrent: contentSearch
                           ? () => {
                               contentSearch.assertLatest();

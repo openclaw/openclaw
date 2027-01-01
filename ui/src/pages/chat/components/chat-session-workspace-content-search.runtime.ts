@@ -11,13 +11,12 @@ type ContentSearch = NonNullable<SessionWorkspaceState["contentSearch"]>;
 const withContentMatches = (
   names: WorkspaceBrowser,
   contents: WorkspaceBrowser,
-  truncated = names.truncated || contents.truncated,
 ): WorkspaceBrowser => {
-  const named = names.entries.filter((entry) => !entry.match);
+  const named = names.entries;
   const listed = new Set(named.map((entry) => entry.path));
   return {
     ...names,
-    truncated,
+    truncated: names.truncated || contents.truncated,
     entries: [...named, ...contents.entries.filter((e) => e.match && !listed.has(e.path))],
   };
 };
@@ -32,8 +31,8 @@ export function searchSessionWorkspaceContents(
   if (workspace.contentSearch !== pending || !isCurrentListing()) {
     return;
   }
-  const { search } = pending;
   const current = workspace.list;
+  const search = current?.browser?.search ?? pending.search;
   const carried =
     previous?.browser?.search === search && previous.root === current?.root
       ? previous.browser
@@ -41,7 +40,7 @@ export function searchSessionWorkspaceContents(
   if (carried && current?.browser) {
     workspace.list = {
       ...current,
-      browser: withContentMatches(current.browser, carried, current.browser.truncated),
+      browser: withContentMatches(current.browser, carried),
     };
   }
   const request = state.sessions.listFiles(workspace.sessionKey, {
@@ -57,8 +56,8 @@ export function searchSessionWorkspaceContents(
     }
     delete workspace.contentSearch;
     const list = workspace.list;
-    if (isCurrentListing() && list?.browser) {
-      workspace.list = { ...list, browser: withContentMatches(list.browser, browser) };
+    if (isCurrentListing() && list?.browser && current?.browser) {
+      workspace.list = { ...list, browser: withContentMatches(current.browser, browser) };
     }
     sessionWorkspaceForHost(state).publish();
   };

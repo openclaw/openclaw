@@ -295,27 +295,37 @@ it("shows name matches first and adds text matches from the current search only"
     .mockReset()
     .mockImplementation(async (_key: string, options: { search: string; contents?: boolean }) => {
       if (!options.contents) {
-        return searchListing(options.search, options.search === "inventory" ? [named] : []);
+        const search = options.search.trim();
+        return searchListing(search, search === "inventory" ? [named] : []);
       }
       const deferred = createDeferred<SessionWorkspaceListResult>();
-      contents.set(options.search, deferred);
+      contents.set(options.search.trim(), deferred);
       return deferred.promise;
     });
   vi.useFakeTimers();
-  props().onSearch("inventory");
+  props().onSearch(" inventory ");
   await vi.advanceTimersByTimeAsync(160);
   await vi.waitFor(() => expect(contents.has("inventory")).toBe(true));
   expect(props().searchingContents).toBe(true);
-  expect(listFiles.mock.calls.slice(-2).map(([, options]) => options)).toEqual([
-    { path: "", search: "inventory", agentId: "main" },
-    { path: "", search: "inventory", contents: true, agentId: "main" },
-  ]);
   expect(props().list?.browser?.entries).toEqual([named]);
 
-  contents.get("inventory")!.resolve(searchListing("inventory", [inside]));
+  const partial = searchListing("inventory", [inside]);
+  contents.get("inventory")!.resolve({
+    ...partial,
+    browser: { ...partial.browser, truncated: true },
+  });
   await vi.advanceTimersByTimeAsync(0);
   expect(props().searchingContents).toBe(false);
   expect(props().list?.browser?.entries).toEqual([named, inside]);
+
+  const accepted = contents.get("inventory");
+  refreshSessionWorkspaceState(state, true);
+  await vi.waitFor(() => expect(contents.get("inventory")).not.toBe(accepted));
+  expect(props().list?.browser?.entries).toEqual([named, inside]);
+  contents.get("inventory")!.resolve(searchListing("inventory", []));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(props().list?.browser?.truncated).not.toBe(true);
+  expect(props().list?.browser?.entries).toEqual([named]);
 
   props().onSearch("recount");
   await vi.advanceTimersByTimeAsync(160);

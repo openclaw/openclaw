@@ -36,6 +36,7 @@ import {
   SEARCH_IGNORED_DIRS,
   SEARCH_INCOMPLETE_DIRS,
   searchWorkspaceEntries,
+  type WorkspaceTextSearchBudget,
 } from "./workspace-file-search.js";
 import {
   listWorkspacePath,
@@ -468,7 +469,7 @@ export async function listSessionWorkspaceFiles(
   params: LoadedSessionFiles & {
     path?: string;
     search?: string;
-    contents?: { folderBudgetMs: number };
+    contents?: WorkspaceTextSearchBudget;
     assertCurrent?: () => void;
     resolveActivity?: ActivityPathResolver;
   },

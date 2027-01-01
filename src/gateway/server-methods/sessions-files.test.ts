@@ -1166,9 +1166,10 @@ describe("sessions.files RPC handlers", () => {
     writeWorkspace("notes/plan.md", "move the launch review to March\n");
     writeWorkspace("notes/later/memo.md", "another launch review\n");
     const run = filesystemWorker.runFsSafeFilesystemTask;
-    const now = performance.now.bind(performance);
-    const start = now();
-    using clock = vi.spyOn(performance, "now").mockReturnValue(start);
+    const start = performance.now();
+    let elapsed = 0;
+    using clock = vi.spyOn(performance, "now").mockImplementation(() => start + elapsed);
+    void clock;
     let stalled: AbortSignal | undefined;
     let firstBatch: unknown;
     using worker = vi
@@ -1180,11 +1181,10 @@ describe("sessions.files RPC handlers", () => {
         if (!stalled) {
           stalled = options?.signal;
           firstBatch = command;
-          clock.mockImplementation(now);
           return new Promise<never>(() => {});
         }
         const reply = await run(command, options);
-        clock.mockReturnValue(start + 20_000);
+        elapsed = 20_000;
         return reply;
       });
     void worker;
@@ -1192,13 +1192,16 @@ describe("sessions.files RPC handlers", () => {
       "list",
       { path: "", search: "launch review", contents: true },
       {
-        getRuntimeConfig: () => ({
-          agents: { entries: { main: {} } },
-          timeouts: { "gateway.session-file-stat-probe": 750 },
-        }),
+        getRuntimeConfig: () => {
+          elapsed ||= 1_000;
+          return {
+            agents: { entries: { main: {} } },
+            timeouts: { "gateway.session-file-stat-probe": 750 },
+          };
+        },
       },
     );
-    expect(firstBatch).toMatchObject({ deadline: performance.timeOrigin + start + 750 });
+    expect(firstBatch).toMatchObject({ deadline: performance.timeOrigin + (start + 1_000) + 750 });
     expect(stalled?.aborted).toBe(true);
     expect(result.browser).toMatchObject({
       entries: [{ path: "notes/plan.md", match: { line: 1 } }],
