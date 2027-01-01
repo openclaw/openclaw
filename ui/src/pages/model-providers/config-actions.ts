@@ -462,7 +462,9 @@ export function createModelProviderConfigActions(deps: {
       }
       setMessage(target.provider, message);
       setMessage("add", message);
-      if (message.kind !== "warning") {
+      if (message.kind === "success" && !state.addStartChat) {
+        state.addProvider = null;
+      } else if (message.kind !== "warning") {
         state.addProvider = { provider: target.provider, profileId: target.profileId };
       }
     } finally {
