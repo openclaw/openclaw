@@ -6,27 +6,26 @@ import {
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ChatQueueItem, ChatRunError } from "../../lib/chat/chat-types.ts";
 import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
-import {
-  readRetiredOutboxFailureRuns,
-  type ChatComposerScope,
-} from "../../lib/chat/outbox-store.ts";
+import { readRetiredOutboxFailureRuns } from "../../lib/chat/outbox-store.ts";
 import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import {
   chatFailureEvidenceForScope,
   ensureChatFailureEvidence,
   forgetEmptyChatFailureEvidence,
 } from "./chat-failure-evidence.ts";
+import { chatOutboxHead } from "./chat-queue-pause.ts";
+import type { ChatQueueScopedSessionHost } from "./chat-queue.ts";
 import { readCapabilityDependentInlineTitle } from "./components/chat-failure-text.ts";
+import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";
 import { chatFailureRunId } from "./run-lifecycle.ts";
 
 type FailureRetirementInput = {
-  historyState?: ChatComposerScope;
+  historyState?: ChatQueueScopedSessionHost;
   sessionKey: string;
   messages: readonly unknown[];
   runError?: ChatRunError | null;
   selectedSession: GatewaySessionRow | undefined;
   connected: boolean;
-  pausedQueueIds?: ReadonlySet<string>;
   runActive?: boolean;
   hasFreeTierFailureRecovery?: (notice: RunFailureNotice) => boolean;
 };
@@ -58,16 +57,6 @@ export function projectChatFailureRetirements(
     }
   }
   const latest = chatFailureRunId(props.runError, props.selectedSession);
-  const next = queue[0];
-  const advancing =
-    props.connected &&
-    next &&
-    !next.sendError &&
-    !next.localCommandName &&
-    !next.queueMode &&
-    !next.waitingForInjection &&
-    !props.pausedQueueIds?.has(next.id) &&
-    (next.sendState === "waiting-idle" || next.sendState === "sending");
   const failures: string[] = [];
   let retireThrough = 0;
   let latestNotice: RunFailureNotice | undefined;
@@ -91,22 +80,32 @@ export function projectChatFailureRetirements(
   for (let index = 0; index < retireThrough; index++) {
     retired.add(failures[index]!);
   }
-  const notice = latestNotice && !retired.has(latestNotice.runId) ? latestNotice : undefined;
-  if (
-    notice &&
-    advancing &&
-    props.runError?.runId === notice.runId &&
-    next.sendRunId !== notice.runId &&
-    notice.cause?.rateLimitResetAt === undefined
-  ) {
-    inline.add(notice.runId);
-    if (state && scope && next.sendState === "sending") {
-      evidence ??= ensureChatFailureEvidence(state, scope);
-      evidence.decision.set(notice.runId, true);
-    }
-  }
   if (state && scope) {
-    if (notice && props.hasFreeTierFailureRecovery && readCapabilityDependentInlineTitle(notice)) {
+    const notice = latestNotice && !retired.has(latestNotice.runId) ? latestNotice : undefined;
+    const next = notice && chatOutboxHead(state, queue, () => true, scope);
+    if (
+      notice &&
+      next &&
+      props.runError?.runId === notice.runId &&
+      next.sendRunId !== notice.runId &&
+      notice.cause?.rateLimitResetAt === undefined &&
+      !next.sendError &&
+      !next.localCommandName &&
+      !next.queueMode &&
+      !next.waitingForInjection &&
+      (next.sendState === "waiting-idle" || next.sendState === "sending") &&
+      !isQueuedMessageBeingEdited(state, next.id)
+    ) {
+      inline.add(notice.runId);
+      if (next.sendState === "sending") {
+        evidence ??= ensureChatFailureEvidence(state, scope);
+        evidence.decision.set(notice.runId, true);
+      }
+    } else if (
+      notice &&
+      props.hasFreeTierFailureRecovery &&
+      readCapabilityDependentInlineTitle(notice)
+    ) {
       evidence ??= ensureChatFailureEvidence(state, scope);
       evidence.decision.set(
         notice.runId,
