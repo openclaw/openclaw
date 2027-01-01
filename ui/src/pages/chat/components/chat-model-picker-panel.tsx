@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, onSettled, Show, useContext } from "solid-js";
+import { findOverlayParent } from "../../../components/overlay-lifecycle.ts";
 import { providerDisplayLabel as defaultProviderLabel } from "../../../components/provider-icon-data.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { useScrollState } from "../../../components/solid/scroll-state.ts";
@@ -136,11 +137,15 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
       state().hasOptions ||
       (panel.params.accountSection && !isModelCatalogLoading(panel.params.modelCatalogState)),
   );
-  const accounts = createMemo(() =>
-    panel.params.accountSection?.viewProps(
+  const recovery = () => panel.params.accountRecovery?.recover;
+  const accounts = createMemo(() => {
+    const account = panel.params.accountSection?.viewProps(
       state().orderedOptions.length + state().targetOptionCount,
-    ),
-  );
+    );
+    return account && recovery()
+      ? { ...account, options: account.options.filter((option) => option.value !== "automatic") }
+      : account;
+  });
   const searchCopy = createMemo(
     () =>
       [
@@ -712,6 +717,24 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
               </div>
             </>
           ) : undefined}
+          <Show when={recovery()}>
+            {(recover) => (
+              <button
+                type="button"
+                class="chat-controls__model-catalog-action"
+                data-chat-account-option="automatic"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  const button = event.currentTarget;
+                  if (recover()() && button === button.ownerDocument.activeElement) {
+                    findOverlayParent(button)?.trigger?.focus({ preventScroll: true });
+                  }
+                }}
+              >
+                {t("chat.modelAccounts.automatic")}
+              </button>
+            )}
+          </Show>
         </>
       )}
       {modelSelectionLocked() && panel.params.accountSection ? (

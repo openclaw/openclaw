@@ -18,7 +18,10 @@ import {
   type ModelCatalogReadScope,
 } from "../../lib/model-catalog-cache.ts";
 import { ModelCatalogReader } from "../../lib/model-catalog-reader.ts";
-import { resolveModelCatalogState } from "../../lib/model-catalog-store.ts";
+import {
+  modelCatalogUnavailableError,
+  resolveModelCatalogState,
+} from "../../lib/model-catalog-store.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import { requiresChatModelSetup } from "../chat/chat-model-setup.ts";
 import {
@@ -255,7 +258,9 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       ...this.metadataState,
       catalog: result.models,
       displayOnly,
-      ...resolveModelCatalogState(result),
+      ...resolveModelCatalogState(result, {
+        error: this.draftAccount ? modelCatalogUnavailableError(result) : null,
+      }),
     };
   }
 
@@ -511,13 +516,14 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   }
 
   accountSelectionReady(): boolean {
-    if (!this.draftAccount) {
-      return true;
-    }
+    return !this.draftAccount || (!this.metadataReader.pending && this.hasUsableDraftAccount());
+  }
+
+  private hasUsableDraftAccount(): boolean {
     const selection = this.metadataState.accountSelection;
     if (
+      !this.draftAccount ||
       !this.ownsMetadata() ||
-      this.metadataReader.pending ||
       this.metadataState.status !== "ready" ||
       selection?.kind !== "personal" ||
       selection.authProfileId !== this.draftAccount.authProfileId
@@ -686,7 +692,9 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     return this.metadataScope;
   }
 
-  renderProps(options: NewSessionModelRenderOptions): ChatModelControlsProps {
+  renderProps(
+    options: NewSessionModelRenderOptions,
+  ): ChatModelControlsProps & { accountRecovery?: { recover?: () => boolean } } {
     const snapshot = options.context?.gateway.snapshot;
     const sessionKey = `new-session:${normalizeAgentId(options.agentId)}`;
     const sourceResult = options.context?.sessions.state.result ?? null;
@@ -704,8 +712,31 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     const ownsAccountScope = () => Boolean(client && scope && this.ownsMetadata(client, scope));
     const ownsSelection = () =>
       ownsAccountScope() && this.metadataState.accountSelection === accountSelection;
+    const draft = this.draftAccount;
+    const canReset = () =>
+      draft &&
+      this.draftAccount === draft &&
+      ownsSelection() &&
+      snapshot?.selfUser &&
+      !options.sending &&
+      hasOperatorWriteAccess(snapshot.hello?.auth ?? null);
+    const onAutomatic = () => {
+      if (!canReset()) {
+        return false;
+      }
+      this.selectionGeneration += 1;
+      this.clearDraftAccount();
+      this.load(options.context, options.agentId, true, { agent: options.agent });
+      return true;
+    };
+    const recoverAccount =
+      canReset() && !this.hasUsableDraftAccount()
+        ? () => !this.hasUsableDraftAccount() && onAutomatic()
+        : undefined;
     return {
       ...modelControls,
+      accountRecovery: draft ? { recover: recoverAccount } : undefined,
+      accountSelection: ownsSelection() && snapshot?.selfUser ? accountSelection : undefined,
       renderAccountSection: (model) =>
         renderChatModelAccountControl({
           owner: this,
@@ -718,15 +749,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
           ownsSelection,
           onSelect: (account) =>
             ownsSelection() ? this.selectDraftAccount(account, model) : Promise.resolve(false),
-          onAutomatic: this.draftAccount
-            ? () => {
-                if (ownsSelection()) {
-                  this.selectionGeneration += 1;
-                  this.clearDraftAccount();
-                  this.load(options.context, options.agentId, true, { agent: options.agent });
-                }
-              }
-            : undefined,
+          onAutomatic: draft ? (recoverAccount ?? onAutomatic) : undefined,
           navigate: options.context?.navigate,
         }),
       activeRunId: null,

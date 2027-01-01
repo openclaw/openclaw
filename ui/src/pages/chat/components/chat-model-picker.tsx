@@ -45,6 +45,7 @@ export type ChatModelPickerParams = {
   modelAuthStatusResult?: ModelAuthStatusResult | null;
   authProfileId?: string;
   accountSection?: ChatModelAccountSection;
+  accountRecovery?: { recover?: () => boolean };
   contextWindow?: ChatContextWindowControlParams;
   disabled: boolean;
   disabledReason?: string;
@@ -84,6 +85,7 @@ export function ChatModelPicker(params: ChatModelPickerParams) {
         params.modelCatalogState.hasSnapshot &&
         !params.modelCatalogState.pendingProviders?.length &&
         !hasModelPickerOptions(params) &&
+        !params.accountRecovery &&
         (!params.accountSection ||
           params.accountSection.viewProps(0).selectionKind === "automatic") &&
         !params.modelSelectionLocked &&

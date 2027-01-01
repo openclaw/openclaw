@@ -10,6 +10,7 @@ import {
 import { invalidateModelCatalogCache } from "../../lib/model-catalog-cache.ts";
 import { loadModelCatalog } from "../../lib/model-catalog-store.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { mountSolid } from "../../test-helpers/solid-render.tsx";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import { resetWorktreeMocks } from "./draft-worktree-checks.test-support.ts";
 import { identityPreferences } from "./draft-worktree-preferences.test-support.ts";
@@ -21,6 +22,7 @@ import {
   testModel,
   thinkingLevels,
 } from "./model-control-view-queries.test-support.ts";
+import { NewSessionModelControlView } from "./model-control-view.tsx";
 import { contextWith, renderControl, waitForModelControl } from "./model-control.test-support.ts";
 import type { NewSessionModelControl } from "./model-control.ts";
 import { loadNewSessionPreference } from "./preferences.ts";
@@ -159,6 +161,189 @@ function retainedAccountDraft(mode?: "retire" | "permitted-default" | "provider-
     },
   };
 }
+
+it.each([
+  ["configured", "rejected"],
+  ["configured", "empty"],
+  ["restricted", "rejected"],
+  ["restricted", "empty"],
+  ["configured", "no models"],
+  ["restricted", "partial"],
+])(
+  "restores Automatic for a %s draft after an unusable personal preview (%s)",
+  async (kind, failure) => {
+    const f = retainedAccountDraft(kind === "restricted" ? "permitted-default" : undefined);
+    const { completion } = await f.chooseAccount();
+    const trigger = f.find("model-select", "true");
+    if (failure === "rejected") {
+      const failed = expect(completion).rejects.toThrow("Catalog unavailable");
+      f.preview.reject(new Error("Catalog unavailable"));
+      await failed;
+    } else {
+      f.preview.resolve(
+        failure === "partial"
+          ? {
+              ...f.connected,
+              models: [testModel("anthropic", "alternate", { available: true })],
+              modelSelectionPolicy: { restricted: true },
+              refreshFailed: true,
+            }
+          : { models: [], refreshFailed: failure === "empty" || undefined },
+      );
+      await completion;
+    }
+    expect(f.ready()).toBe(false);
+    expect(f.model()).toContain(f.account.authProfileId);
+    if (failure === "empty" || failure === "rejected") {
+      expect(f.draw().textContent).toContain("Models unavailable");
+      expect(f.draw().textContent).not.toContain(f.account.label);
+    }
+    if (failure === "partial") {
+      expect(modelOption(f.draw(), "anthropic/alternate")).not.toBeNull();
+    }
+    if (failure === "no models") {
+      expect(f.find("model-catalog-state")?.dataset.chatModelCatalogState).toBe("ready");
+      expect(f.draw().textContent).not.toContain("Models unavailable");
+    }
+    expect(f.find("model-select", "true")).toBe(trigger);
+    expect(f.draw().querySelectorAll('[data-chat-account-option="automatic"]')).toHaveLength(1);
+    const button = f.find("account-option", "automatic");
+    expect(button?.textContent).toContain("Automatic");
+    button!.focus();
+    expect(document.activeElement).toBe(button);
+    f.publish("gateway");
+    flush();
+    expect(document.activeElement).toBe(button);
+    button!.click();
+    await vi.waitFor(() => expect(f.model()).not.toContain(f.account.authProfileId));
+    expect(f.control.accountSelectionReady()).toBe(true);
+    expect(document.activeElement).toBe(trigger);
+    expect(f.savePreference).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps Automatic available while reopening a failed account preview", async () => {
+  const f = retainedAccountDraft();
+  const { completion } = await f.chooseAccount();
+  const failed = expect(completion).rejects.toThrow("Catalog unavailable");
+  f.preview.reject(new Error("Catalog unavailable"));
+  await failed;
+  expect(f.find("account-option", "automatic")).not.toBeNull();
+  const retry = deferred<ModelCatalogResult>();
+  f.request.mockImplementation((method: string, params: { authProfileId?: string }) => {
+    if (method === "users.listModelAccounts") {
+      return Promise.resolve({ profileId: "person-a", accounts: [f.account], links: [] });
+    }
+    return params.authProfileId ? retry.promise : Promise.resolve({ models: [] });
+  });
+  const trigger = f.find("model-select", "true")!;
+  trigger.click();
+  flush();
+  trigger.click();
+  await vi.waitFor(() => expect(f.control.metadataRead).not.toBe(completion));
+  const replacement = f.control.metadataRead;
+  expect(f.ready()).toBe(false);
+  const automatic = f.find("account-option", "automatic");
+  expect(automatic).not.toBeNull();
+  automatic!.click();
+  expect(f.model()).toBe("");
+  retry.resolve(f.connected);
+  await replacement;
+  expect(f.model()).toBe("");
+  expect(f.savePreference).not.toHaveBeenCalled();
+});
+
+it("offers Automatic when the previewed model needs authentication", async () => {
+  const f = retainedAccountDraft();
+  const { completion } = await f.chooseAccount();
+  f.preview.resolve({
+    ...f.connected,
+    models: [
+      testModel("anthropic", "model", { available: false, unavailableReason: "missing-auth" }),
+    ],
+  });
+  await completion;
+  const toggle = f.find("model-provider-toggle", "anthropic");
+  if (toggle?.getAttribute("aria-expanded") !== "true") {
+    toggle?.click();
+    flush();
+  }
+  expect(f.draw().querySelector("[data-chat-model-auth-state]")).not.toBeNull();
+  expect(f.draw().querySelectorAll('[data-chat-account-option="automatic"]')).toHaveLength(1);
+  await vi.waitFor(() => expect(f.accountToggle().disabled).toBe(false));
+  f.openAccounts();
+  await vi.waitFor(() => expect(f.accountToggle().getAttribute("aria-expanded")).toBe("true"));
+  expect(f.draw().querySelectorAll('[data-chat-account-option="automatic"]')).toHaveLength(1);
+  f.accountToggle().click();
+  flush();
+  const trigger = f.find("model-select", "true")!;
+  const automatic = f.find("account-option", "automatic")!;
+  automatic.focus();
+  automatic.click();
+  await vi.waitFor(() => expect(f.model()).not.toContain(f.account.authProfileId));
+  expect(document.activeElement).toBe(trigger);
+  expect(f.savePreference).not.toHaveBeenCalled();
+});
+
+it("withholds recovery while sending or without viewer and write access", async () => {
+  const f = retainedAccountDraft();
+  const { completion } = await f.chooseAccount();
+  f.preview.resolve({ models: [], refreshFailed: true });
+  await completion;
+  const options = { agent: f.agent, agentId: "main", context: f.context, sending: false };
+  const container = document.body.appendChild(document.createElement("div"));
+  const view = mountSolid(NewSessionModelControlView, { control: f.control, options }, container);
+  onTestFinished(() => {
+    view.dispose();
+    container.remove();
+  });
+  const automatic = () => container.querySelector('[data-chat-account-option="automatic"]');
+  const picker = container.querySelector<HTMLDetailsElement>(".chat-controls__model-picker")!;
+  picker.querySelector<HTMLElement>("summary")!.click();
+  await vi.waitFor(() => expect(automatic()).not.toBeNull());
+  view.update({ control: f.control, options: { ...options, sending: true } });
+  expect(automatic()).toBeNull();
+  expect(f.model()).toContain(f.account.authProfileId);
+  view.update({ control: f.control, options });
+  await vi.waitFor(() => expect(automatic()).not.toBeNull());
+  const snapshot = f.context.gateway.snapshot;
+  const hello = snapshot.hello!;
+  const auth = hello.auth;
+  Object.assign(hello, { auth: { role: "operator", scopes: ["operator.read"] } });
+  f.publish("gateway");
+  flush();
+  expect(automatic()).toBeNull();
+  Object.assign(hello, { auth });
+  f.publish("gateway");
+  flush();
+  await vi.waitFor(() => expect(automatic()).not.toBeNull());
+  const user = snapshot.selfUser;
+  Object.assign(snapshot, { selfUser: undefined });
+  f.publish("gateway");
+  flush();
+  expect(automatic()).toBeNull();
+  Object.assign(snapshot, { selfUser: user });
+  expect(f.model()).toContain(f.account.authProfileId);
+  expect(f.savePreference).not.toHaveBeenCalled();
+});
+
+it("does not release an unconfirmed account from an obsolete draft scope", async () => {
+  const f = retainedAccountDraft("permitted-default");
+  const { completion } = await f.chooseAccount();
+  const failure = expect(completion).rejects.toThrow("Catalog unavailable");
+  f.preview.reject(new Error("Catalog unavailable"));
+  await failure;
+  const button = f.find("account-option", "automatic");
+  expect(button).not.toBeNull();
+  const snapshot = f.context.gateway.snapshot;
+  Object.assign(snapshot, { selfUser: { id: "person-b", name: "Person B" } });
+  const count = f.request.mock.calls.length;
+  button!.click();
+  expect(f.request.mock.calls).toHaveLength(count);
+  expect(f.model()).toContain(f.account.authProfileId);
+  expect(f.ready()).toBe(false);
+  expect(f.savePreference).not.toHaveBeenCalled();
+});
 
 it("retires a consumed personal-account model before the next configured draft", async () => {
   const f = retainedAccountDraft("retire");
@@ -396,6 +581,7 @@ it("selects a usable retained account after refresh failure without changing sav
   expect(f.blocked()).toBeUndefined();
   expect(f.ready()).toBe(true);
   expect(f.find("model-catalog-state")).toBeNull();
+  expect(f.draw().querySelector(".chat-controls__model-catalog-action")).toBeNull();
   expect(f.accountToggle()?.textContent).toContain(f.account.label);
   expect(f.model()).toBe(`anthropic/model@${f.account.authProfileId}`);
   expect(f.control.selected).toBe("");

@@ -61,6 +61,7 @@ function resolveCatalogTriggerStatus(
 }
 
 type ModelControlsViewProps = ChatModelControlsProps & {
+  accountRecovery?: { recover?: () => boolean };
   showEffort?: boolean;
   initialDefaultsPending?: boolean;
 };
@@ -579,6 +580,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
             ? undefined
             : props.accountSelection?.authProfileId,
         accountSection: props.renderAccountSection?.(currentOverride || defaultModel),
+        accountRecovery: props.accountRecovery,
         contextWindow:
           contextWindows.length > 1
             ? {
