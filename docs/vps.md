@@ -81,7 +81,11 @@ If a preview URL changes, update the allowed origin before reconnecting.
 
 Schedule regular [off-host backups](/install/backups) of your state and workspace,
 and verify that you can restore them. Persistent storage alone does not protect
-against loss of the host or its disk.
+against loss of the host or its disk. For PostgreSQL archives, follow the
+[isolated restore drill](/gateway/postgresql#run-an-isolated-restore-drill).
+Select a staging database before running the restore. A fresh directory isolates
+files, not database writes. Inspect the restored configuration without starting
+the Gateway: it can still point to production.
 
 Before replacing a server or container, [back up OpenClaw](/install/backups#full-archives).
 For Docker, also save your Compose files, the project's `.env`, and the
