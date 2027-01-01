@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { prepareSkillBundle } from "../../skills/library/bundle.js";
 import { retainSandboxContainerUsage } from "./container-usage.js";
 import * as persistent from "./persistent-exec.js";
 import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
@@ -25,7 +26,8 @@ it.each(
       identity: '["demo","demo"]',
       destination,
       origin: "skills/demo",
-      revision: "b".repeat(64),
+      revision: prepareSkillBundle([{ path: "SKILL.md", encoding: "utf8", content: destination }])
+        .revision,
       sourceRevision: "c".repeat(64),
       skillName: "demo",
       runtime: { kind: "installed", family: "node", executable: "/usr/bin/node" },
@@ -96,8 +98,13 @@ it.each(
       competing?.[Symbol.dispose]();
     }
     custody.mockResolvedValue(false);
+    const document = path.join(directory, "current", "SKILL.md");
+    await fs.writeFile(document, "damaged");
+    await retire();
+    expect(await fs.readFile(path.join(directory, "old", "SKILL.md"), "utf8")).toBe("old");
+    await fs.writeFile(document, "current");
     await retire();
     await expect(fs.access(path.join(directory, "old"))).rejects.toMatchObject({ code: "ENOENT" });
-    expect(await fs.readFile(path.join(directory, "current", "SKILL.md"), "utf8")).toBe("current");
+    expect(await fs.readFile(document, "utf8")).toBe("current");
   },
 );
