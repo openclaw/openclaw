@@ -19,7 +19,11 @@ import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
 } from "./control-ui-e2e-suite.test-support.ts";
-import { expandProvider, installProviderFromCatalog } from "./model-providers.test-support.ts";
+import {
+  closeReturnedProviderCatalog,
+  expandProvider,
+  installProviderFromCatalog,
+} from "./model-providers.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Control UI model provider login mocked Gateway E2E",
@@ -419,6 +423,7 @@ suite.define(() => {
         await saved.waitFor();
         await captureProviderProof("login-browser-callback-completed.png", dialog);
         await dialog.getByRole("button", { name: "Close", exact: true }).click();
+        await closeReturnedProviderCatalog(page);
         await dialog.waitFor({ state: "detached" });
         await page.locator('[data-provider-id="example"]').waitFor();
       },
@@ -749,6 +754,7 @@ suite.define(() => {
         await gateway.resolveDeferred("wizard.next");
         await dialog.locator(".model-setup-wizard__success").waitFor();
         await dialog.getByText("Close", { exact: true }).click();
+        await closeReturnedProviderCatalog(page);
         await expect.poll(() => page.locator("openclaw-modal-dialog").count()).toBe(0);
         await popup.close();
       },

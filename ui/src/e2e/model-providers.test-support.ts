@@ -21,6 +21,15 @@ export async function openProviderCatalog(page: Page) {
   return catalog;
 }
 
+export async function closeReturnedProviderCatalog(page: Page, query?: string) {
+  const catalog = page.locator("[data-models-catalog]");
+  await catalog.waitFor();
+  if (query !== undefined) {
+    expect(await catalog.getByRole("searchbox").inputValue()).toBe(query);
+  }
+  await catalog.getByRole("button", { name: "Close provider setup", exact: true }).click();
+}
+
 export async function installProviderFromCatalog(page: Page, provider: string) {
   const catalog = await openProviderCatalog(page);
   await catalog.locator(`[data-models-catalog-provider="account:${provider}"] button`).click();

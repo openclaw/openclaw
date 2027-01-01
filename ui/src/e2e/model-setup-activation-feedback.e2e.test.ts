@@ -7,6 +7,7 @@ import { getControlUiContextHandle } from "../test-helpers/control-ui-e2e-contex
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { defaultControlUiFeatureMethods } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { closeReturnedProviderCatalog } from "./model-providers.test-support.ts";
 import {
   activationFailure,
   button,
@@ -291,6 +292,9 @@ suite.define(() => {
         );
         await writeFile(path.join(suite.artifactDir, `recovery-return-${entry}.png`), returned.png);
         await dialog.getByRole("button", { name: "Close provider setup", exact: true }).click();
+        if (entry === "manual") {
+          await closeReturnedProviderCatalog(page);
+        }
         await expectCount(page.getByRole("dialog"), 0);
         await expectFocused(page.locator("[data-models-add-provider]"));
         expect(await gateway.getRequests(rpc.activate)).toHaveLength(1);

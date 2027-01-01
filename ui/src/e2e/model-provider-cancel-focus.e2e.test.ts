@@ -7,11 +7,165 @@ import {
   defaultControlUiFeatureMethods,
   installMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
+import { capability, loginOption } from "../test-helpers/model-providers.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { expandProvider } from "./model-providers.test-support.ts";
+import {
+  candidate,
+  expectFocused,
+  localPrepareOptions,
+  makeDetection,
+  runningStep,
+  runningWizard,
+  setupRpc as rpc,
+} from "./model-setup-fixtures.test-support.ts";
+import { installSetupGateway } from "./model-setup.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Provider sign-in cancellation focus" });
 
 suite.define(() => {
+  it.each([
+    "Settings",
+    "API key",
+    "subscription",
+    "free",
+    "local",
+    "summary",
+    "saved",
+    "provider link",
+  ] as const)("restores keyboard focus after opening from %s", async (entry) => {
+    await suite.withPage(
+      { viewport: { width: 820, height: 1000 }, reducedMotion: "reduce" },
+      async ({ page }) => {
+        const firstRun = entry !== "Settings" && entry !== "saved" && entry !== "provider link";
+        const account = capability("example", {
+          quickApiKeySetup: true,
+          apiKeySupported: true,
+          loginOptions: [loginOption("example/browser", "example", "Example sign-in", "oauth")],
+          ...(firstRun
+            ? {
+                freeStart: loginOption("example/free", "example", "Example free models", "oauth", {
+                  free: true,
+                }),
+              }
+            : {}),
+        });
+        const gateway = await installSetupGateway(page, {
+          featureMethods: [
+            rpc.detect,
+            rpc.activate,
+            rpc.prepare,
+            "models.authLogin",
+            rpc.next,
+            rpc.cancel,
+            "wizard.status",
+          ],
+          methodResponses: {
+            "models.authStatus": {
+              ts: 1,
+              providers:
+                entry === "saved"
+                  ? [
+                      {
+                        provider: "example",
+                        displayName: "Example",
+                        profiles: [
+                          {
+                            profileId: "example:work",
+                            type: "oauth",
+                            status: "expired",
+                            reasonCode: "refresh_failed",
+                            displayName: "Work",
+                          },
+                        ],
+                      },
+                    ]
+                  : [],
+              providerCapabilities: [account],
+            },
+            [rpc.detect]: makeDetection({
+              candidates:
+                entry === "summary"
+                  ? [candidate("provider-auto:ollama", "Ollama", "ollama/example")]
+                  : [],
+              prepareOptions: localPrepareOptions(),
+            }),
+            [rpc.activate]: runningWizard(),
+            "models.authLogin": runningWizard(),
+            [rpc.next]: runningStep("code", "text", "Confirm your account"),
+            [rpc.cancel]: { status: "cancelled" },
+            "wizard.status": { status: "cancelled" },
+          },
+        });
+        await page.goto(
+          suite.server.baseUrl +
+            "settings/model-providers" +
+            (firstRun ? "?firstRun=1" : entry === "provider link" ? "?provider=example" : ""),
+        );
+        const add = page.locator("[data-models-add-provider]");
+        const question = page.locator("[data-models-how-to-start]");
+        const trigger =
+          entry === "summary"
+            ? page.locator('[data-candidate-kind="provider-auto:ollama"] button')
+            : entry === "saved"
+              ? (await expandProvider(page, "example")).locator("[data-models-sign-in-again]")
+              : entry === "Settings" || entry === "provider link"
+                ? add
+                : question.getByRole("button").filter({
+                    hasText:
+                      entry === "subscription"
+                        ? "Yes, use my subscription"
+                        : entry === "free"
+                          ? "No, start free"
+                          : entry === "local"
+                            ? "Run a model on this computer"
+                            : "I have an API key",
+                  });
+        await expect.poll(() => trigger.isEnabled()).toBe(true);
+        await trigger.focus();
+        await expectFocused(trigger);
+        if (entry === "summary") {
+          await trigger.evaluate((element) =>
+            window.addEventListener(
+              "click",
+              () => {
+                if (element instanceof HTMLElement) {
+                  element.blur();
+                }
+              },
+              { once: true },
+            ),
+          );
+        }
+        await page.keyboard.press("Enter");
+        const dialog = page.getByRole("dialog");
+        await dialog.waitFor();
+        if (entry === "summary" || entry === "free") {
+          await expectFocused(dialog.locator('input[name="wizard-text"]'));
+        } else if (entry === "saved") {
+          await expectFocused(dialog.locator("[data-models-login-choice] button").first());
+        } else {
+          const search = dialog.getByRole("searchbox");
+          await expectFocused(search);
+          if (entry === "provider link") {
+            expect(await search.inputValue()).toBe("example");
+          }
+          if (entry === "local") {
+            expect(
+              await dialog.getByRole("tab", { name: "Local models" }).getAttribute("aria-selected"),
+            ).toBe("true");
+          }
+        }
+        await page.keyboard.press("Escape");
+        await dialog.waitFor({ state: "hidden" });
+        await expectFocused(trigger);
+        if (entry === "free" || entry === "summary") {
+          expect(await gateway.getRequests(rpc.cancel)).toHaveLength(1);
+        }
+      },
+    );
+  });
+
   it.each([
     [390, 844],
     [820, 1180],

@@ -1,10 +1,11 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, Show } from "solid-js";
+import { createMemo, createSignal, onSettled, Show } from "solid-js";
 import { splitTrailingAuthProfile } from "../../../../src/agents/model-ref-profile.js";
 import type { ApplicationContext } from "../../app/context-types.ts";
 import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
 import { ApplicationProvider, useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
 import { ModelDialogHost } from "../model-setup/model-dialog.tsx";
 import {
   createModelSetup,
@@ -31,6 +32,30 @@ export function ModelProvidersContent(props: {
   firstRun?: boolean;
 }) {
   const current = createMemo(() => props.controller.viewProps());
+  let catalogSearch: HTMLInputElement | undefined;
+  let opener: HTMLElement | undefined;
+  const captureOpener = () => {
+    const active = document.activeElement;
+    opener = active instanceof HTMLButtonElement ? active : undefined;
+  };
+  createPendingFocus(
+    () =>
+      props.controller.discovery.busy ||
+      props.controller.login.busy ||
+      current().props.addProviderOpen,
+    {
+      requested: (open, wasOpen) => !open && wasOpen === true,
+      focus: () => {
+        const target = opener;
+        opener = undefined;
+        onSettled(() => {
+          if (target?.isConnected && document.activeElement === document.body) {
+            target.focus({ preventScroll: true });
+          }
+        });
+      },
+    },
+  );
   let initialLoadComplete = false;
   const showProviderDetails = createMemo(() => {
     const snapshot = current();
@@ -93,7 +118,10 @@ export function ModelProvidersContent(props: {
       active={!props.controller.login.busy && !current().props.addProviderOpen}
       disabled={!current().props.canMutate || firstRunState().unresolved}
       providerQuery={current().props.providerQuery}
-      searchRef={current().props.catalogSearchRef}
+      searchRef={(element) => {
+        catalogSearch = element;
+        current().props.catalogSearchRef(element);
+      }}
       onClose={() => props.controller.discovery.close()}
       onConnect={(group, trigger) => {
         const { login } = props.controller;
@@ -201,14 +229,25 @@ export function ModelProvidersContent(props: {
           onStartFree={() => {
             const free = freeStart();
             if (free && canConnect()) {
+              captureOpener();
               props.controller.login.startChoice(free.choice, true);
             }
           }}
+          onSignInAgain={(provider, account) => {
+            captureOpener();
+            void current().props.onSignInAgain(provider, account);
+          }}
+          onConnect={(card) => {
+            captureOpener();
+            void current().props.onConnect(card);
+          }}
           onBrowseProviders={(answer) => {
+            captureOpener();
             setCatalogMethod(answer);
             current().props.onDiscover();
           }}
           onDiscover={() => {
+            captureOpener();
             setCatalogMethod(undefined);
             current().props.onDiscover();
           }}
@@ -218,6 +257,7 @@ export function ModelProvidersContent(props: {
       loginMessage={current().loginMessage}
       login={
         <ModelDialogHost
+          catalogFocus={() => catalogSearch}
           catalogOpen={props.controller.discovery.busy}
           open={
             props.controller.discovery.busy ||

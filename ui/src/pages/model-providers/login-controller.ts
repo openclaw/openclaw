@@ -466,7 +466,14 @@ export function createModelProviderLogin(options: {
         options.onDiscover?.();
       },
       onBack: () => {
-        if (currentPicker !== picker || !picker.isCurrent()) {
+        if (currentPicker !== picker) {
+          return;
+        }
+        if (returnFocusTarget) {
+          reset();
+          return;
+        }
+        if (!picker.isCurrent()) {
           return;
         }
         if (options.onDiscover) {
@@ -718,12 +725,11 @@ export function createModelProviderLogin(options: {
       });
       return {
         ...current,
-        onBack:
-          returnFocusTarget && current.state.phase !== "done"
-            ? current.state.phase === "starting" || current.state.phase === "step"
-              ? current.onCancel
-              : current.onClose
-            : undefined,
+        onBack: returnFocusTarget
+          ? current.state.phase === "starting" || current.state.phase === "step"
+            ? current.onCancel
+            : current.onClose
+          : undefined,
         onDialogRef: setDialog,
         admissionPending: mutationActive && current.state.phase === "idle",
       };

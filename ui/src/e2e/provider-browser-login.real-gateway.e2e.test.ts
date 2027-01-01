@@ -12,7 +12,11 @@ import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts
 import type { ModelAuthStatusResult, ModelCatalogResult } from "../api/types.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
-import { installProviderFromCatalog, openProviderCatalog } from "./model-providers.test-support.ts";
+import {
+  closeReturnedProviderCatalog,
+  installProviderFromCatalog,
+  openProviderCatalog,
+} from "./model-providers.test-support.ts";
 import {
   loginHistoryMarker,
   loginOrigin,
@@ -154,6 +158,7 @@ suite.define(() => {
         const modalButton = (name: string) => modal.getByRole("button", { name, exact: true });
         const closeModal = async (name: string) => {
           await modalButton(name).click();
+          await closeReturnedProviderCatalog(page, loginProvider);
           await expect.poll(() => modal.count()).toBe(0);
         };
         const begin = async () => {

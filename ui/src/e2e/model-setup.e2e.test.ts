@@ -6,6 +6,7 @@ import {
   createControlUiE2eSuite,
   holdModuleResponse,
 } from "./control-ui-e2e-suite.test-support.ts";
+import { closeReturnedProviderCatalog } from "./model-providers.test-support.ts";
 import {
   activated,
   button,
@@ -64,6 +65,7 @@ suite.define(() => {
             const wizard = page.getByRole("dialog");
             await wizard.locator(".model-provider-flow__close").click();
             await gateway.waitForRequest(rpc.cancel);
+            await closeReturnedProviderCatalog(page);
             await expectCount(wizard, 0);
           } finally {
             controls.release();
@@ -409,6 +411,7 @@ suite.define(() => {
 
         const detectCountBeforeDismiss = (await gateway.getRequests(rpc.detect)).length;
         await page.getByRole("button", { name: "Back to Models" }).click();
+        await closeReturnedProviderCatalog(page);
         await page.locator("[data-models-add-provider]").click();
         await pollRequestCount(gateway, rpc.detect).toBe(detectCountBeforeDismiss + 1);
         await page.locator('[data-models-catalog-provider="manual:qwen-cn"] button').click();

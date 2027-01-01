@@ -65,6 +65,7 @@ export function ModelDialog(props: Surface) {
 export function ModelDialogHost(props: {
   open: boolean;
   catalogOpen?: boolean;
+  catalogFocus?: () => HTMLElement | undefined;
   onClose: () => void;
   children: JSX.Element;
 }) {
@@ -97,13 +98,14 @@ export function ModelDialogHost(props: {
     }
   };
   const close = (event: Event) => {
-    closing = surface() !== null;
+    const current = surface();
+    if (props.catalogOpen && current?.onBack) {
+      event.preventDefault();
+      current.onBack();
+      return;
+    }
+    closing = !props.catalogOpen && current !== null;
     cancel(event);
-  };
-  const back = (event: Event) => {
-    event.preventDefault();
-    closing = false;
-    surface()?.onBack?.();
   };
   return (
     <ModelDialogContext value={context}>
@@ -114,7 +116,9 @@ export function ModelDialogHost(props: {
           }}
           class={["model-provider-flow", { "model-provider-flow--step": surface() !== null }]}
           label={surface()?.label ?? t("modelProviders.catalog.title")}
-          initialFocus={() => surface()?.initialFocus?.() ?? null}
+          initialFocus={() =>
+            (surface() ? surface()?.initialFocus?.() : props.catalogFocus?.()) ?? null
+          }
           onOverlay-after-show={(event: Event) => surface()?.onAfterShow?.(event)}
           onModal-cancel={(event: Event) => {
             const escape = surface()?.onEscape;
@@ -137,7 +141,7 @@ export function ModelDialogHost(props: {
                     class="model-provider-flow__breadcrumbs model-providers__profile-actions muted"
                     aria-label={t("modelProviders.catalog.navigation")}
                   >
-                    <button type="button" class="btn btn--sm btn--ghost" onClick={back}>
+                    <button type="button" class="btn btn--sm btn--ghost" onClick={close}>
                       {t("modelProviders.catalog.title")}
                     </button>
                     <span aria-hidden="true">/</span>

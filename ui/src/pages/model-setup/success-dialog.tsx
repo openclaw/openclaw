@@ -48,6 +48,7 @@ export function ModelSetupSuccessDialog(
         initialFocus={() => openChatButton}
         label={title()}
         description={description()}
+        onBack={props.onSuccessClose}
         onCancel={() => props.onSuccessClose()}
       >
         <section class="oc-dialog model-setup-success" role="status">

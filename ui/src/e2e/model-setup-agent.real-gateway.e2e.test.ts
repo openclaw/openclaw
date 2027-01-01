@@ -5,7 +5,11 @@ import { waitForControlUiDocument } from "../../../src/commands/control-ui-hando
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
-import { installProviderFromCatalog, openProviderCatalog } from "./model-providers.test-support.ts";
+import {
+  closeReturnedProviderCatalog,
+  installProviderFromCatalog,
+  openProviderCatalog,
+} from "./model-providers.test-support.ts";
 import {
   loginOrigin,
   loginProvider,
@@ -124,6 +128,7 @@ suite.define(() => {
             .locator("openclaw-modal-dialog")
             .getByRole("button", { name: "Cancel sign-in", exact: true })
             .click();
+          await closeReturnedProviderCatalog(page, loginProvider);
           await expect.poll(() => page.locator("openclaw-modal-dialog").count()).toBe(0);
           await providerPage.close();
           expect(fixture.requests).not.toContain("/token");

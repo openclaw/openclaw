@@ -547,6 +547,20 @@ export function createModelSetup(
     }
   }
 
+  function dismissSuccess() {
+    if (props.onSetup || props.discoveryOpen) {
+      state.activationState = { phase: "idle" };
+      selectManualProvider("");
+      void detect();
+      return;
+    }
+    if (routeData()?.firstRun === true) {
+      state.activationState = { phase: "idle" };
+      void detect();
+    }
+    props.onClose?.();
+  }
+
   const view = () => {
     i18nRevision();
     projection.read();
@@ -650,15 +664,9 @@ export function createModelSetup(
       },
       onIconError: iconLoader.invalidate,
       onOpenChat: () =>
-        routeData()?.firstRun === true ? firstRun.continueSetup() : props.onClose?.(),
+        routeData()?.firstRun === true ? firstRun.continueSetup() : dismissSuccess(),
       onOpenSetupAssistant: () => firstRun.continueSetup("utility"),
-      onSuccessClose: () => {
-        if (routeData()?.firstRun === true) {
-          state.activationState = { phase: "idle" };
-          void detect();
-        }
-        props.onClose?.();
-      },
+      onSuccessClose: dismissSuccess,
       onWizardValueChange: (value: unknown) => {
         state.wizardDraft = { ...state.wizardDraft, value };
       },
