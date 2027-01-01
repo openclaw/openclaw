@@ -495,8 +495,10 @@ describe("check-workflows", () => {
       writeCommand(bin, "cargo", [
         'echo "cargo $1 $2 $3 $4 $5 $7" >> "$MARKER"',
         'if [ "$OFFLINE" = yes ]; then exit 12; fi',
-        '/bin/mkdir -p -m 700 "$6/bin"',
+        "umask 0002",
+        '/bin/mkdir -p "$6/bin"',
         '/bin/cp "$PATH/$7-built" "$6/bin/$7"',
+        '/bin/chmod 775 "$6/bin/$7"',
       ]);
       writeCommand(bin, "prek-built", [
         'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
@@ -505,11 +507,14 @@ describe("check-workflows", () => {
       ]);
       writeCommand(bin, "zizmor-built", [
         'if [ "$1" = --version ]; then echo "zizmor ${TOOL_VERSION:-1.31.1}"; exit 0; fi',
+        'echo "$0" > "$MARKER.binary"',
         'echo "zizmor $*" >> "$MARKER"',
         'exit "${LINT_EXIT:-0}"',
       ]);
       const cold = run();
       expect(cold.status, cold.stderr).toBe(0);
+      const binary = readFileSync(`${marker}.binary`, "utf8").trimEnd();
+      expect(statSync(binary).mode & 0o777).toBe(0o700);
       const warm = run({ OFFLINE: "yes" });
       expect(warm.status, warm.stderr).toBe(0);
       const lint = run({ OFFLINE: "yes", LINT_EXIT: "14" });

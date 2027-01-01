@@ -295,8 +295,8 @@ If the installed version differs, it reuses a verified local build or tries
 `go install` for that revision, then the pinned Go hook. A successful build
 works offline, even without Go on PATH. A warm Go module cache alone can still
 require a registry lookup. If Go cannot write a new build to the cache, the
-command tries the pinned hook. On Unix, only the current user can access a
-newly built actionlint binary. A mismatched cached build stops the run.
+command tries the pinned hook. On Unix, new Go and Cargo builds use private
+permissions even with a shared umask. A mismatched cached build stops the run.
 Go can append `+dirty` when it builds inside that cache. The checker accepts
 this suffix only for a completed hook with the pinned Git revision and no
 changes to tracked files.

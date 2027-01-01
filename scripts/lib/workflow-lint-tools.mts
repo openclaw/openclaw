@@ -285,6 +285,14 @@ function buildPath(tool: "actionlint" | "prek" | "zizmor", version: string) {
   );
 }
 
+function stagedBuild(dir: string, destination: string) {
+  const built = join(dir, basename(destination));
+  if (process.platform !== "win32" && lstatSync(built).isFile()) {
+    chmodSync(built, 0o700);
+  }
+  return built;
+}
+
 export function goActionlint(revision: string, validate: (file: string) => boolean) {
   const file = buildPath("actionlint", revision);
   const cached = existsSync(file);
@@ -311,11 +319,7 @@ export function goActionlint(revision: string, validate: (file: string) => boole
           );
           return undefined;
         }
-        const built = join(stage, basename(file));
-        if (process.platform !== "win32" && lstatSync(built).isFile()) {
-          chmodSync(built, 0o700);
-        }
-        return built;
+        return stagedBuild(stage, file);
       },
     );
   } catch (error) {
@@ -340,6 +344,8 @@ export function cargoLintTool(tool: "prek" | "zizmor", version: string) {
     `Expected ${expected} at ${file}`,
     (exe) => matchesVersion(exe, expected),
     (stage) => {
+      const bin = join(stage, "bin");
+      mkdirSync(bin, { mode: 0o700 });
       const result = spawnSync(
         "cargo",
         ["install", "--locked", "--version", `=${version}`, "--root", stage, tool],
@@ -353,7 +359,7 @@ export function cargoLintTool(tool: "prek" | "zizmor", version: string) {
           `Could not build ${expected} (${result.error?.message ?? result.status}). Install ${expected} on PATH or install Rust and Cargo.`,
         );
       }
-      return join(stage, "bin", basename(file));
+      return stagedBuild(bin, file);
     },
   );
 }
