@@ -84,7 +84,13 @@ export function OwnerDetails(props: CronProps & { job: CronJob }) {
           </div>
         )}
       </Show>
-      <Show when={takeover() || (props.ownerOptions?.length ?? 0) > 1}>
+      <Show
+        when={
+          takeover() ||
+          props.job.transferBlockedBySuspension ||
+          (props.ownerOptions?.length ?? 0) > 1
+        }
+      >
         <div class="cron-detail-description" data-test-id="cron-owner">
           {t("cron.owner.line", { name: name() })}{" "}
           {takeover() === "ready" ? (

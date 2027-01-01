@@ -3913,7 +3913,7 @@ describe("idle summary held by keep-warm", () => {
 
   it.each([
     { name: "an ordinary chat", key: "agent:main:main", config: idleOn, noted: 1 },
-    { name: "a subagent", key: "agent:main:subagent:near", config: idleOn, noted: 0 },
+    { name: "a subagent", key: "agent:main:subagent:near", config: idleOn, noted: 1 },
     {
       name: "a chat with background summaries off",
       key: "agent:main:main",

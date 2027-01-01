@@ -625,7 +625,12 @@ extension OpenClawChatViewModel {
 
     /// A refusal from the Gateway won't change on retry; a dropped request might.
     static func queuedDeleteFailure(_ error: Error) -> String {
-        if let response = error as? GatewayResponseError, response.code != "UNAVAILABLE", response.retryable != true {
+        guard let response = error as? GatewayResponseError else {
+            return (error as? GatewayNodeSessionRequestError) == .routeChangedBeforeDispatch
+                ? String(localized: "Couldn’t delete the message. Try again.")
+                : String(localized: "Couldn’t confirm removal.")
+        }
+        if response.code != "UNAVAILABLE", response.retryable != true {
             return String(
                 localized: "This message can’t be deleted from the queue. It will be sent when its turn comes.")
         }
@@ -1458,8 +1463,11 @@ extension OpenClawChatViewModel {
         if initialCommands.contains(where: { $0.status != .failed && self.needsScopeReconciliation($0) }) {
             self.reconcilePendingOutboxBranchScopes()
         }
-        self.answeredOutboxCommandIDs.formIntersection(
-            initialCommands.lazy.filter { $0.status == .failed }.map(\.id))
+        let rechecksOpenChat = self.rechecksOpenChatCommands
+        self.rechecksOpenChatCommands = false
+        self.answeredOutboxCommandIDs.formIntersection(initialCommands.lazy.filter {
+            $0.status == .failed && !(rechecksOpenChat && self.commandMatchesTarget($0, session: visibleSession))
+        }.map(\.id))
         // Do not capability-gate ordinary live chat when no durable work
         // needs a replay lease (notably against older gateways).
         let sendable = initialCommands.filter {

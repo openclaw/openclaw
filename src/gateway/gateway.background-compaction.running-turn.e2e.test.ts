@@ -10,6 +10,7 @@ import * as sessionEntryReads from "../config/sessions/session-entry-read-runtim
 import {
   ABOVE_EARLY_MARK,
   ABOVE_TRIGGER,
+  DELEGATE,
   OTHER_MODEL,
   createBackgroundCompactionHarness,
   type ToolStep,
@@ -339,6 +340,61 @@ describe("shared gateway", () => {
     await waitForSessionMaintenance(key);
     fx.summaries = "write";
     await reachTrigger(key, "Asked after the restart");
+  }, 180_000);
+});
+
+describe("shared helper gateway", () => {
+  useSharedGateway({ helpers: 1 });
+
+  const delegate = async (key: string, steps: ToolStep[]) => {
+    fx.helpers = 1;
+    await start();
+    toolSteps.push(...steps);
+    await send(key, DELEGATE, 5_000);
+    await until(() => expect(answers.at(-1)).toContain(DELEGATE));
+    expect(toolSteps).toEqual([]);
+    await settled();
+    return answers.filter((body) => !body.includes(DELEGATE));
+  };
+
+  it("prepares the summary while a helper works and applies it at the trigger", async () => {
+    fx.summaries = "write";
+    let preparedBefore = 0;
+    const helper = await delegate("agent:main:helper-parent", [
+      { size: 50_000, calls: 4 },
+      { size: 60_000, calls: 4 },
+      { size: ABOVE_EARLY_MARK },
+      {
+        size: ABOVE_TRIGGER,
+        before: async () => {
+          await vi
+            .waitFor(() => expect(count("summary")).toBe(1), { timeout: 5_000 })
+            .catch(() => undefined);
+          await settled();
+          preparedBefore = count("summary");
+        },
+      },
+      { size: ABOVE_TRIGGER + 1_000 },
+      { size: 5_000, final: true },
+    ]);
+
+    expect(count("summary")).toBe(1);
+    expect(preparedBefore).toBe(1);
+    expectReusedPrefix(helper[2]!, summaryBodies[0]!);
+    expect(helper).toHaveLength(6);
+    expect(helper.at(-1)).toContain("carried-by-checkpoint");
+    const summarized = toolResults(summaryBodies[0]!);
+    const later = toolResults(helper[4]!).filter((result) => !summarized.includes(result));
+    expect(later).not.toEqual([]);
+    expect(toolResults(helper.at(-1)!)).toEqual(expect.arrayContaining(later));
+    expect(unansweredToolCalls(helper.at(-1)!)).toEqual([]);
+  }, 180_000);
+
+  it("starts no summary once a helper is done", async () => {
+    fx.summaries = "write";
+    await delegate("agent:main:helper-parent-done", [{ size: ABOVE_EARLY_MARK, final: true }]);
+    expect(count("summary")).toBe(0);
+    expect(count("ping")).toBe(0);
   }, 180_000);
 });
 

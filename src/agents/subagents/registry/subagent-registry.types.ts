@@ -179,6 +179,7 @@ export type SubagentRunRecord = Omit<
   retireAfterSettle?: true;
   requesterOrigin?: DeliveryContext;
   requesterOperatorSource?: QueuedOperatorRecoverySource;
+  toolsAllow?: string[];
   progressOrigin?: SubagentProgressOrigin;
   requesterDisplayKey: string;
   task: string;
