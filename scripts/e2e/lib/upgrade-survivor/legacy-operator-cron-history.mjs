@@ -11,6 +11,7 @@ import {
   readDatabase,
   recordProcessExitSnapshot,
 } from "./observations.mjs";
+import { writtenSchemas } from "./written-schemas.mjs";
 
 const MIGRATION = "state:cron-run-logs-to-task-runs:v1";
 const FIXTURE_NAME = "legacy-operator-cron-history.json";
@@ -25,7 +26,7 @@ function identity(manifestBytes, buildBytes) {
   JSON.parse(buildBytes.toString());
   return {
     version: manifest.version,
-    stateSchemaVersion: manifest.openclaw.schemaVersions.state,
+    stateSchemaVersion: writtenSchemas(manifest.openclaw.schemaVersions).state,
     manifestSha256: hash(manifestBytes),
     buildInfoSha256: hash(buildBytes),
   };

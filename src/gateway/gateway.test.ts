@@ -23,6 +23,7 @@ import {
   setupGatewayTempHome,
 } from "./gateway.test-support.js";
 import { startGatewayServer } from "./server.js";
+import { withDefaultCatalogRefreshDisabled } from "./test-helpers.catalog-refresh.js";
 import {
   connectDeviceAuthReq,
   disconnectGatewayClient,
@@ -101,10 +102,10 @@ describe("gateway e2e", () => {
       deleteTestEnvValue("OPENCLAW_GATEWAY_TOKEN");
       const configPath = await createGatewayConfigPath(tempHome);
       setTestEnvValue("OPENCLAW_CONFIG_PATH", configPath);
-      const initialConfig: OpenClawConfig = {
+      const initialConfig: OpenClawConfig = withDefaultCatalogRefreshDisabled({
         gateway: { mode: "local", bind: "loopback" },
         logging: { level: "info" },
-      };
+      });
       await createConfigIO({ configPath }).writeConfigFile(initialConfig);
       const claim = await acquireGatewayE2ePortBlock();
       server = await startClaimedGateway(claim, () =>
@@ -157,7 +158,7 @@ describe("gateway e2e", () => {
         deleteTestEnvValue("OPENCLAW_GATEWAY_TOKEN");
         const fileToken = nextGatewayId("direct-file-token");
         const overrideToken = nextGatewayId("direct-override-token");
-        const initialConfig: OpenClawConfig = {
+        const initialConfig: OpenClawConfig = withDefaultCatalogRefreshDisabled({
           ...(authSource !== "generated"
             ? {
                 gateway: {
@@ -179,7 +180,7 @@ describe("gateway e2e", () => {
             ? { channels: { whatsapp: { dmPolicy: "pairing" as const } } }
             : {}),
           logging: { level: "info" },
-        };
+        });
         const configPath = await createGatewayConfigPath(tempHome);
         setTestEnvValue("OPENCLAW_CONFIG_PATH", configPath);
         const configIO = createConfigIO({ configPath });
@@ -335,7 +336,7 @@ describe("gateway e2e", () => {
       const gatewayToken = nextGatewayId("hook-policy-gateway-token");
       const hookToken = nextGatewayId("hook-policy-token");
       const fixedSessionStore = path.join(tempHome, ".openclaw", "sessions.json");
-      const initialConfig: OpenClawConfig = {
+      const initialConfig: OpenClawConfig = withDefaultCatalogRefreshDisabled({
         agents: {
           ownership: "explicit",
           defaults: { sessionStore: { agentId: "old" } },
@@ -344,7 +345,7 @@ describe("gateway e2e", () => {
         gateway: { auth: { mode: "token", token: gatewayToken } },
         hooks: { enabled: true, token: hookToken, allowedAgentIds: [] },
         session: { scope: "global", store: fixedSessionStore },
-      };
+      });
       await createConfigIO({ configPath }).writeConfigFile(initialConfig, {
         allowedAgentRosterRemovals: ["main"],
       });
@@ -455,10 +456,12 @@ describe("gateway e2e", () => {
         const fileToken = nextGatewayId("startup-auth-file-token");
         const oldToken = nextGatewayId("startup-auth-ref-old");
         const newToken = nextGatewayId("startup-auth-ref-new");
-        await configIO.writeConfigFile({
-          gateway: { auth: { mode: "token", token: fileToken } },
-          logging: { level: "info" },
-        });
+        await configIO.writeConfigFile(
+          withDefaultCatalogRefreshDisabled({
+            gateway: { auth: { mode: "token", token: fileToken } },
+            logging: { level: "info" },
+          }),
+        );
         setTestEnvValue("OPENCLAW_TEST_GATEWAY_OVERRIDE_TOKEN", oldToken);
         const claim = await acquireGatewayE2ePortBlock();
         server = await startClaimedGateway(claim, () =>
@@ -525,10 +528,10 @@ describe("gateway e2e", () => {
     const configPath = await createGatewayConfigPath(tempHome);
     setTestEnvValue("OPENCLAW_CONFIG_PATH", configPath);
     const configIO = createConfigIO({ configPath });
-    const initialConfig: OpenClawConfig = {
+    const initialConfig: OpenClawConfig = withDefaultCatalogRefreshDisabled({
       gateway: { auth: { mode: "token", token } },
       logging: { level: "info" },
-    };
+    });
     await configIO.writeConfigFile(initialConfig);
     const claim = await acquireGatewayE2ePortBlock();
     const server = await startClaimedGateway(claim, () =>

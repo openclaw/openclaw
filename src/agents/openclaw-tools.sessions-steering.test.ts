@@ -268,7 +268,7 @@ it("tells the sender when a busy CLI worker has not read its correction yet", as
       status: "accepted",
       targetDisposition: "steered",
       sessionKey: workerKey,
-      note: expect.stringContaining("not confirmed as read yet"),
+      note: expect.stringContaining("not read yet"),
     });
     expect(Value.Check(tool.outputSchema!, details)).toBe(true);
     expect(userEntries(scope, dir)).toHaveLength(0);

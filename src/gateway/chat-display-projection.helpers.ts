@@ -15,6 +15,7 @@ import {
   INTER_SESSION_PROMPT_PREFIX_BASE,
   isCompletionReportInputProvenance,
   isCronExecutionInputProvenance,
+  isHiddenSessionEventInput,
   normalizeInputProvenance,
   stripInterSessionPromptPrefixForDisplay,
 } from "../sessions/input-provenance.js";
@@ -353,7 +354,9 @@ export function isProjectedForwardedMessage(message: Record<string, unknown>): b
   return message.role === "assistant" && hasForwardedMessageProvenance(message);
 }
 
-function isLegacySessionsSendFailureNoticeMessage(message: Record<string, unknown>): boolean {
+export function isLegacySessionsSendFailureNoticeMessage(
+  message: Record<string, unknown>,
+): boolean {
   if (message.role !== "user" && message.role !== "assistant") {
     return false;
   }
@@ -473,14 +476,7 @@ export function isHiddenChatMessage(
   ) {
     return true;
   }
-  if (
-    roleContent.role === "user" &&
-    provenance?.kind === "internal_system" &&
-    (provenance.sourceTool === "exec" ||
-      provenance.sourceTool === "restart" ||
-      provenance.sourceTool === "cron_failure_repair" ||
-      provenance.sourceTool === "tool_handoff")
-  ) {
+  if (roleContent.role === "user" && isHiddenSessionEventInput(provenance)) {
     return true;
   }
   if (roleContent.role === "user" && isCronExecutionInputProvenance(provenance)) {

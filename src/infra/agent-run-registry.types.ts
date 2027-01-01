@@ -28,11 +28,15 @@ export type AgentRunContext = {
   }>;
   execSourceRunId?: string;
   resumesRunId?: string;
+  wakeSource?: import("../sessions/input-provenance.js").HiddenWakeSource;
   replyLane?: ReplyRunLane;
   watchdogStopped?: true;
   onRestartResumeSaved?: RestartResumeNotice;
+  harnessTraceparent?: string;
+  restartTraceparent?: string;
   providerReviewTerminal?: import("../sessions/provider-review-terminal.js").ProviderReviewTerminalFact;
   completionSource?: "reply-dispatch";
+  subagentCompletionRunIds?: readonly string[];
   sessionEventDelivery?: false;
   privateParentCompletion?: true;
   sessionEventScheduledOrigin?: true;
@@ -56,9 +60,11 @@ export type AgentRunContext = {
   webchatCompactionNotices?: boolean;
   projectSessionActive?: boolean;
   capacityWaits?: Set<symbol>;
+  abandonedCapacityWait?: true;
   projectSessionMessages?: boolean;
   projectNodePermissionNotices?: boolean;
   replyOwnedByPeerSession?: boolean;
+  hiddenHelper?: boolean;
   projectSessionLifecycle?: boolean;
   preserveSessionActivity?: true;
   mainSessionRestartRecovery?: true;

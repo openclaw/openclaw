@@ -194,7 +194,12 @@ export async function runImagePrompt(params: {
           prompt: params.prompt,
           maxTokens: 4096,
           timeoutMs,
-          requestEndpoint: await resolveImageRequestEndpoint(media?.image, endpointEntry),
+          requestEndpoint: await resolveImageRequestEndpoint(
+            media?.image,
+            endpointEntry,
+            undefined,
+            exact,
+          ),
           profile: selected?.entry.profile,
           preferredProfile: selected?.entry.preferredProfile,
           ...(signal ? { signal } : {}),

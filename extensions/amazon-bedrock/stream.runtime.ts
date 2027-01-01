@@ -1,4 +1,5 @@
 import {
+  BedrockRuntimeServiceException,
   type CachePointBlock,
   CacheTTL,
   type BedrockRuntimeClient,
@@ -85,7 +86,9 @@ import {
 import { buildBedrockSystemPrompt } from "./prompt-cache.runtime.js";
 import {
   isAmazonErgoModel,
+  resolveBedrockGptEffort,
   resolveBedrockThinkingProfile,
+  resolveOpenAiGptConverseModel,
   supportsBedrockNativeMaxEffort,
 } from "./thinking-policy.js";
 
@@ -144,9 +147,17 @@ function streamBedrock(
     const blocks = output.content as Block[];
     const fable5 = resolveClaudeFable5ModelIdentity(model) !== undefined;
     const refusalBuffer = usesClaude5RequestContract(model)
-      ? createDeferredEventBuffer<AssistantMessageEvent>(stream)
+      ? createDeferredEventBuffer<AssistantMessageEvent>(stream, { markBufferedDeltas: true })
       : undefined;
-    const eventSink = refusalBuffer ?? stream;
+    const toolAcceptance: { confirmed?: boolean } = {};
+    const eventSink = refusalBuffer ?? {
+      push(event: AssistantMessageEvent) {
+        stream.push(
+          transport && "delta" in event ? { ...event, buffered: true } : event,
+          event.type === "toolcall_delta" ? { toolAcceptance } : undefined,
+        );
+      },
+    };
     const toolArgumentPreviewSchedules: ToolArgumentPreviewSchedules = new WeakMap();
     const redactedReasoningChunks = new Map<number, Uint8Array[]>();
     const pendingToolCallEnds: PendingBedrockToolCall[] = [];
@@ -330,6 +341,7 @@ function streamBedrock(
     }
 
     function flushPendingBedrockToolCalls(): void {
+      toolAcceptance.confirmed = false;
       if (blocks.some((block) => block.type === "toolCall" && block.index !== undefined)) {
         throw new Error("Provider completed stream with an incomplete tool call");
       }
@@ -338,6 +350,7 @@ function streamBedrock(
         (block) =>
           block.partialJson && block.partialJson.length > 0 ? block.partialJson : block.arguments,
       );
+      toolAcceptance.confirmed = output.stopReason === "toolUse";
       for (const toolCall of pendingToolCallEnds) {
         delete toolCall.block.partialJson;
         eventSink.push({
@@ -410,7 +423,7 @@ function streamBedrock(
         });
       }
 
-      let sawMessageStop = false;
+      let messageStopAt: number | undefined;
       for await (const item of { [Symbol.asyncIterator]: () => responseIterator }) {
         notifyLlmRequestActivity(options.signal);
         if (item.messageStart) {
@@ -427,7 +440,7 @@ function streamBedrock(
         } else if (item.contentBlockStop) {
           handleContentBlockStop(item.contentBlockStop);
         } else if (item.messageStop) {
-          sawMessageStop = true;
+          messageStopAt ??= Date.now();
           if ((item.messageStop.stopReason as string | undefined) === "refusal") {
             applyAnthropicRefusal(
               output,
@@ -455,22 +468,30 @@ function streamBedrock(
                 }
             }
           }
+          if (output.stopReason !== "toolUse") {
+            toolAcceptance.confirmed = false;
+          }
         } else if (item.metadata) {
           handleMetadata(item.metadata);
-        } else if (item.internalServerException) {
-          throw item.internalServerException;
         } else if (item.modelStreamErrorException) {
+          if (item.modelStreamErrorException.originalStatusCode !== undefined) {
+            toolAcceptance.confirmed = false;
+          }
           throw item.modelStreamErrorException;
-        } else if (item.validationException) {
-          throw item.validationException;
-        } else if (item.throttlingException) {
-          throw item.throttlingException;
-        } else if (item.serviceUnavailableException) {
-          throw item.serviceUnavailableException;
+        } else {
+          const rejection =
+            item.internalServerException ??
+            item.validationException ??
+            item.throttlingException ??
+            item.serviceUnavailableException;
+          if (rejection) {
+            toolAcceptance.confirmed = false;
+            throw rejection;
+          }
         }
       }
 
-      if (!sawMessageStop) {
+      if (messageStopAt === undefined) {
         throw new Error("Bedrock stream ended before messageStop");
       }
       if (options.signal?.aborted) {
@@ -488,9 +509,12 @@ function streamBedrock(
       }
       flushPendingBedrockToolCalls();
       refusalBuffer?.flush();
-      stream.push({ type: "done", reason: output.stopReason, message: output });
+      stream.push({ type: "done", reason: output.stopReason, message: output }, messageStopAt);
       stream.end();
     } catch (error) {
+      if (error instanceof BedrockRuntimeServiceException) {
+        toolAcceptance.confirmed = false;
+      }
       failTransportStream({
         stream,
         output,
@@ -815,21 +839,24 @@ function convertMessages(
               break;
             case "thinking": {
               if (c.redacted) {
-                if (!isAnthropicClaudeModel(model)) {
+                const claude = isAnthropicClaudeModel(model);
+                if (!claude && !resolveOpenAiGptConverseModel(model.id, model.params)) {
                   continue;
                 }
-                if (!c.thinkingSignature) {
+                const signature = c.thinkingSignature;
+                const encoded = signature && canonicalizeBase64(signature);
+                if (!encoded) {
+                  if (!claude) {
+                    continue;
+                  }
                   throw new Error(
-                    "Bedrock redacted reasoning block is missing its opaque signature",
+                    signature
+                      ? "Bedrock redacted reasoning block has a malformed opaque signature"
+                      : "Bedrock redacted reasoning block is missing its opaque signature",
                   );
                 }
                 contentBlocks.push({
-                  reasoningContent: {
-                    redactedContent: decodeBedrockBase64(
-                      c.thinkingSignature,
-                      "Bedrock redacted reasoning block has a malformed opaque signature",
-                    ),
-                  },
+                  reasoningContent: { redactedContent: decodeCanonicalBase64(encoded) },
                 });
                 break;
               }
@@ -1007,6 +1034,10 @@ function buildAdditionalModelRequestFields(
       ? { reasoning_config: effort === "off" || effort === "minimal" ? "low" : effort }
       : undefined;
   }
+  const gptEffort = resolveBedrockGptEffort(model, options.reasoning);
+  if (gptEffort !== undefined) {
+    return { reasoning: { effort: gptEffort } };
+  }
   const mandatoryAdaptiveThinking = requiresMandatoryAdaptiveThinking(model);
   const reasoning =
     options.reasoning === "off"
@@ -1089,6 +1120,10 @@ function decodeBedrockBase64(data: string, errorMessage: string): Uint8Array {
   if (!canonicalBase64) {
     throw new Error(errorMessage);
   }
+  return decodeCanonicalBase64(canonicalBase64);
+}
+
+function decodeCanonicalBase64(canonicalBase64: string): Uint8Array {
   const binaryString = atob(canonicalBase64);
   const bytes = new Uint8Array(binaryString.length);
   for (let i = 0; i < binaryString.length; i++) {

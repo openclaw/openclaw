@@ -1,9 +1,11 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { sanitizeForLog } from "../../../packages/terminal-core/src/ansi.js";
 import { buildTerminalAgentRunFailureReplyPayload } from "../../auto-reply/reply/agent-runner-failure-reply.js";
 import { applyModelRuntimeDirective } from "../../auto-reply/reply/directive-handling.model-runtime.js";
 import type { ThinkingCatalogEntry } from "../../auto-reply/thinking.shared.js";
 import { resolveSessionAuthProfileOverrideSource } from "../../config/sessions/auth-profile-override-provenance.js";
+import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
@@ -17,9 +19,11 @@ import {
   ModelSelectionLockedError,
   isModelSelectionLocked,
 } from "../../sessions/model-overrides.js";
+import { getCurrentSessionControllerOwner } from "../../sessions/session-controller.lifecycle.js";
 import { createTrajectoryRuntimeRecorder } from "../../trajectory/runtime.js";
 import { resolveMessageChannel } from "../../utils/message-channel.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../agent-run-terminal-outcome.js";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../agent-runtime-id.js";
 import {
   clearAutoFallbackPrimaryProbeSelection,
   entryMatchesAutoFallbackPrimaryProbe,
@@ -44,6 +48,7 @@ import { resolveEffectiveModelFallbacks } from "../model-selection-config.js";
 import { createModelVisibilityPolicy } from "../model-visibility-policy.js";
 import {
   AGENT_RUN_RESTART_ABORT_STOP_REASON,
+  createAgentRunDeadlineError,
   createAgentRunRestartAbortError,
   isAgentRunRestartAbortReason,
   resolveAgentRunErrorLifecycleFields,
@@ -89,7 +94,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
   const controller = new AbortController();
   const parent = params.opts.abortSignal;
   const abortSignal = parent ? AbortSignal.any([parent, controller.signal]) : controller.signal;
-  const expire = () => controller.abort(new DOMException("Subagent run timed out", "TimeoutError"));
+  const expire = () => controller.abort(createAgentRunDeadlineError());
   const timer = setTimeout(expire, runTimeoutOverrideMs);
   timer.unref();
   const remaining = () => {
@@ -160,6 +165,9 @@ async function runCommandAttempts(
     hasStoredAutoFallbackProvenance,
     effectiveTurnThinkLevel,
   } = params.modelSelection;
+  const recoveryModel = params.prepared.commandRuntimeContext?.nativeRecoveryModel;
+  const recoveryRouteChanged =
+    "The child model or runtime changed. Check the task before continuing.";
   const thinkingCatalog = params.modelSelection.thinkingCatalog;
   let effectiveTurnThinkingCatalog: ThinkingCatalogEntry[] | undefined = thinkingCatalog;
   let sessionEntry = params.sessionEntry;
@@ -266,14 +274,14 @@ async function runCommandAttempts(
     abortSignal: params.opts.abortSignal,
   });
   const logicalTurnOpts = { ...params.opts, abortSignal: deferredLifecycle.signal };
-  let boundaryMemoryFlushAttempted = false;
+  const turnWatchdog = getCurrentSessionControllerOwner()?.watchdog;
+  let boundaryMemoryFlushFailed = false;
   const beforeRecoveryCompaction: AgentAttemptParams["beforeRecoveryCompaction"] = async (
     recovery,
   ) => {
-    if (boundaryMemoryFlushAttempted) {
-      return "skipped: already attempted this turn";
+    if (boundaryMemoryFlushFailed) {
+      return "skipped: already failed this turn";
     }
-    boundaryMemoryFlushAttempted = true;
     assertTrajectoryCurrent();
     const [{ createCommandMaintenanceFollowup, readCommandMemoryCheckpointSessionEntry }, memory] =
       await Promise.all([import("./maintenance.js"), loadAgentRunnerMemoryRuntime()]);
@@ -290,6 +298,7 @@ async function runCommandAttempts(
       return "skipped: source session changed";
     }
     assertTrajectoryCurrent();
+    boundaryMemoryFlushFailed = true;
     const flushed = await memory.runMemoryFlushIfNeeded({
       cfg,
       followupRun: createCommandMaintenanceFollowup({
@@ -300,6 +309,7 @@ async function runCommandAttempts(
         model: recovery.model,
         thinkLevel: effectiveTurnThinkLevel,
         thinkingCatalog: effectiveTurnThinkingCatalog,
+        fastMode: params.opts.fastMode,
         profiles: {
           authProfileId: recovery.authProfileId,
           authProfileIdSource: recovery.authProfileIdSource,
@@ -309,6 +319,10 @@ async function runCommandAttempts(
         operatorAuthority: params.opts.operatorAuthority,
       }),
       recoveryContextTokenBudget: recovery.contextTokenBudget,
+      preflightAdmission: recovery.preflightAdmission,
+      onlyAccount: recovery.onlyAccount,
+      servedSpeed: recovery.servedSpeed,
+      reuseChatPrompt: recovery.reuseChatPrompt,
       defaultModel: recovery.model,
       resolvedVerboseLevel: resolvedVerboseLevel ?? "off",
       sessionEntry: entry,
@@ -316,10 +330,12 @@ async function runCommandAttempts(
       sessionKey,
       runtimePolicySessionKey: params.opts.runtimePolicySessionKey,
       storePath,
+      watchdog: turnWatchdog,
       abortSignal: logicalTurnOpts.abortSignal,
       attemptSignal: recovery.signal,
       opts: { runId },
     });
+    boundaryMemoryFlushFailed = ["failed", "exhausted"].includes(flushed.outcome);
     return flushed.outcome;
   };
   let liveSwitchMediaTaskIds: ReadonlySet<string> = new Set();
@@ -372,7 +388,8 @@ async function runCommandAttempts(
   for (;;) {
     try {
       liveSwitchMediaTaskIds = getGeneratedMediaTaskIdsForSessionKey(sessionKey, sessionAgentId);
-      const spawnedBy = normalizedSpawned.spawnedBy ?? sessionEntry?.spawnedBy;
+      const spawnedBy =
+        normalizedSpawned.spawnedBy ?? resolveSessionLimitSource(sessionEntry).sessionKey;
       const speedModel = resolveSessionSpeedModelRef(cfg, sessionEntry, sessionAgentId) ?? {
         provider,
         model,
@@ -385,6 +402,7 @@ async function runCommandAttempts(
           cfg,
         });
       const modelSelectionLocked =
+        Boolean(recoveryModel) ||
         isModelSelectionLocked(sessionEntry) ||
         (parentChatCompletion &&
           isExplicitCliSelection({
@@ -563,6 +581,14 @@ async function runCommandAttempts(
         },
         runCandidate: async (providerOverride, modelOverride, runOptions) => {
           deadline?.remaining();
+          if (
+            recoveryModel &&
+            (providerOverride + "/" + modelOverride !== recoveryModel ||
+              runOptions.route.kind !== "embedded" ||
+              runOptions.plan.runtime !== OPENCLAW_AGENT_RUNTIME_ID)
+          ) {
+            throw new ModelSelectionLockedError(recoveryRouteChanged);
+          }
           const candidateAccounting = compactionAccounting.beginCandidate();
           maintenanceProfiles = undefined;
           attemptMediaTaskIds = getGeneratedMediaTaskIdsForSessionKey(sessionKey, sessionAgentId);
@@ -599,6 +625,12 @@ async function runCommandAttempts(
             const budget = deadline?.remaining();
             const candidateResult = await attemptExecutionRuntime.runAgentAttempt({
               ...runOptions,
+              ...(recoveryModel
+                ? {
+                    agentHarnessRuntimeOverride: OPENCLAW_AGENT_RUNTIME_ID,
+                    modelSelectionLocked: true,
+                  }
+                : {}),
               preparedRunAdmission: params.preparedRunAdmission,
               ...attemptSelection,
               preparedModelProfile: plan.preparedModelProfile,
@@ -618,6 +650,11 @@ async function runCommandAttempts(
               preserveCliSessionBinding: params.preserveUserFacingSessionModelState,
               resolvedThinkLevel: plan.thinkLevel,
               thinkingExplicit: plan.thinkingExplicit,
+              thinkingTurnExplicit:
+                !runOptions.isFallbackRetry &&
+                normalizeProviderId(providerOverride) === normalizeProviderId(provider) &&
+                modelOverride === model &&
+                params.modelSelection.strictPrimaryThinking === true,
               fastMode,
               fastModeStartedAtMs,
               fastModeAutoOnSeconds:
@@ -735,11 +772,12 @@ async function runCommandAttempts(
         }
       }
       if (err instanceof LiveSessionModelSwitchError) {
-        if (isModelSelectionLocked(sessionEntry)) {
-          lifecycle.emitBasicError(MODEL_SELECTION_LOCKED_MESSAGE);
+        if (recoveryModel || isModelSelectionLocked(sessionEntry)) {
+          const message = recoveryModel ? recoveryRouteChanged : MODEL_SELECTION_LOCKED_MESSAGE;
+          lifecycle.emitBasicError(message);
           await fallbackTrajectoryRecorder?.flush();
           await deferredLifecycle.complete();
-          throw new ModelSelectionLockedError();
+          throw new ModelSelectionLockedError(message);
         }
         if (
           hasNewGeneratedMediaTaskForSessionKey(sessionKey, liveSwitchMediaTaskIds, sessionAgentId)

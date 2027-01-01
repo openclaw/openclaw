@@ -6,6 +6,7 @@ import {
   getDatabaseEngineSelection,
   withDatabaseEngineSelection,
 } from "../infra/database-engine/context.js";
+import { StateDatabaseAdmissionPendingError } from "../infra/gateway-state-owner-errors.js";
 import { withStateDatabaseColdAdmission } from "../infra/gateway-state-owner.js";
 import { bunSqliteNativeCleanupPending } from "../infra/node-sqlite.js";
 import { commitPostgresReadSnapshot } from "../infra/postgres-sync/transaction.js";
@@ -22,8 +23,11 @@ import { serveOwnedWorkerTasks } from "../infra/worker-task-server.js";
 import { ownedWorkerBytes } from "../infra/worker-transfer-bytes.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { pluginMetadataReadOperations } from "../plugins/plugin-metadata-state.read.worker.js";
+import {
+  CLI_ADMISSION_BUDGET_REQUEST,
+  remainingStateReadAdmissionMs,
+} from "./artifact-preserving-state-reads.js";
 import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
-import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "./openclaw-state-db-contract.js";
 import { openDoctorStateSchemaReadAdmission } from "./openclaw-state-db-doctor-schema.js";
 import {
   closeIdleOpenClawStateReadConnections,
@@ -151,20 +155,50 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
     const executeRead = async (): Promise<OpenClawStateReadReply> => {
       const quarantineStorePath = resolveQuarantineStorePath(input.context.environment);
       if (input.checkFreshAdmission) {
-        withStateDatabaseColdAdmission(
-          { databasePath: input.databasePath, busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS },
-          () =>
-            openClawStateDatabaseCache.assertOpenClawStateDatabaseFreshOpenAllowedAtPath(
-              input.databasePath,
-              input.context.environment,
-              (error) => {
-                nativeCleanupFailure = {
-                  error: encodeOpenClawStateWorkerError(error, { includeOrdinary: true }),
-                };
-              },
-              true,
-            ),
-        );
+        const checkFresh = () =>
+          openClawStateDatabaseCache.assertOpenClawStateDatabaseFreshOpenAllowedAtPath(
+            input.databasePath,
+            input.context.environment,
+            (error) => {
+              nativeCleanupFailure = {
+                error: encodeOpenClawStateWorkerError(error, { includeOrdinary: true }),
+              };
+            },
+            true,
+          );
+        const admit = (busyTimeoutMs: number) =>
+          withStateDatabaseColdAdmission(
+            { databasePath: input.databasePath, busyTimeoutMs },
+            checkFresh,
+          );
+        const deadline = input.cliAdmissionDeadlineNs;
+        let retryUntil = deadline === "host" ? 0n : deadline;
+        for (;;) {
+          try {
+            admit(remainingStateReadAdmissionMs(retryUntil));
+            break;
+          } catch (error) {
+            if (
+              deadline !== "host" ||
+              !channel ||
+              !(error instanceof StateDatabaseAdmissionPendingError) ||
+              error.databasePath !== input.databasePath
+            ) {
+              throw error;
+            }
+            const requestedAt = process.hrtime.bigint();
+            const response = await channel.request(CLI_ADMISSION_BUDGET_REQUEST);
+            response.consumed();
+            if (typeof response.input !== "bigint") {
+              throw error;
+            }
+            if (response.input <= 0n) {
+              admit(0);
+              break;
+            }
+            retryUntil = requestedAt + response.input;
+          }
+        }
       }
       const { command } = input;
       if (command.type === "admit") {

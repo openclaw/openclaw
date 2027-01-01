@@ -41,6 +41,7 @@ import {
   resetGatewayWorkAdmission,
 } from "../../process/gateway-work-admission.js";
 import { stripInterSessionPromptPrefixForDisplay } from "../../sessions/input-provenance.js";
+import * as controllerSteer from "../../sessions/session-controller.steer.js";
 import { createReplyTurnParticipants } from "../../sessions/session-controller.tool-authority.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
@@ -60,10 +61,10 @@ import {
   readFollowupRequest,
   SessionFollowupCompletion,
 } from "../subagents/completion/session-followup-completion.js";
+import * as subagentRegistry from "../subagents/registry/subagent-registry.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import * as inProcessGateway from "./in-process-gateway.js";
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
-import * as sessionsSendExecutor from "./sessions-send-executor.js";
 import { runSessionsSendA2AFlow } from "./sessions-send-tool.a2a.js";
 import * as sessionsSendDelivery from "./sessions-send-tool.delivery.js";
 import { createSessionsSendTool } from "./sessions-send-tool.js";
@@ -91,23 +92,29 @@ function mockGateway(
   handle: (request: GatewayRequest) => Promise<unknown> = async (request) =>
     unexpectedRequest(request),
   list = false,
+  sessionKey = targetSessionKey,
 ) {
   return vi.fn().mockImplementation((request: GatewayRequest) => {
     if (request.method === "sessions.resolve") {
-      return Promise.resolve({ key: targetSessionKey, agentId: "main" });
+      return Promise.resolve({ key: sessionKey, agentId: "main" });
     }
     if (list && request.method === "sessions.list") {
       return Promise.resolve({
-        sessions: [{ key: targetSessionKey, agentId: "main", kind: "direct" }],
+        sessions: [{ key: sessionKey, agentId: "main", kind: "direct" }],
       });
     }
     return handle(request);
   });
 }
-function mockAgentGateway(handle: (request: GatewayRequest) => Promise<unknown>, list = false) {
+function mockAgentGateway(
+  handle: (request: GatewayRequest) => Promise<unknown>,
+  list = false,
+  sessionKey = targetSessionKey,
+) {
   return mockGateway(
     async (request) => (request.method === "agent" ? handle(request) : unexpectedRequest(request)),
     list,
+    sessionKey,
   );
 }
 function operatorFixture(name: string) {
@@ -430,39 +437,6 @@ describe("sessions_send dispatch admission", () => {
         execute(createTool({ callGateway }), "invalid-description", { description }),
       ).rejects.toThrow();
       expect(callGateway).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each([{ sessionKey: targetSessionKey }, { label: "synthetic-label" }])(
-    "returns a schema-valid result when admission outlives its deadline: %o",
-    async (target) => {
-      const execution = vi
-        .spyOn(sessionsSendExecutor, "executeSessionsSend")
-        .mockReturnValue(new Promise(() => {}));
-      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-      try {
-        const tool = createTool();
-        const pending = tool.execute("admission-deadline", {
-          ...target,
-          message: "Continue the task",
-        });
-        await vi.advanceTimersByTimeAsync(30_000);
-        const { details } = await pending;
-        expect(details).toMatchObject({
-          runId,
-          status: "error",
-          error: expect.stringContaining("the message may have been accepted"),
-        });
-        expect(details).toEqual(
-          "sessionKey" in target
-            ? expect.objectContaining(target)
-            : expect.not.objectContaining({ sessionKey: expect.anything() }),
-        );
-        expect(Value.Check(tool.outputSchema!, details)).toBe(true);
-      } finally {
-        vi.useRealTimers();
-        execution.mockRestore();
-      }
     },
   );
 
@@ -976,7 +950,7 @@ describe("sessions_send dispatch admission", () => {
     expect(requestParams(callGateway, "agent.wait")).toHaveLength(0);
   });
 
-  it.each(["rejected", "revoked", "pending"] as const)(
+  it.each(["rejected", "revoked"] as const)(
     "does not start A2A when admission is %s",
     async (admission) => {
       const controller = new AbortController();
@@ -984,13 +958,10 @@ describe("sessions_send dispatch admission", () => {
       const callGateway = mockGateway(async (request) => {
         switch (request.method) {
           case "agent":
-            if (admission !== "pending") {
-              if (admission === "revoked") {
-                controller.abort(new Error(rejection));
-              }
-              throw new Error(rejection);
+            if (admission === "revoked") {
+              controller.abort(new Error(rejection));
             }
-            return { runId, status: "in_flight", admissionPending: true };
+            throw new Error(rejection);
           case "agent.wait":
             return { status: "timeout" };
           default:
@@ -1005,22 +976,178 @@ describe("sessions_send dispatch admission", () => {
         status: "error",
         runId,
         sessionKey: targetSessionKey,
-        error:
-          admission !== "pending"
-            ? rejection
-            : expect.stringMatching(/admission|unconfirmed|pending/i),
+        error: rejection,
       });
-      if (admission === "pending") {
-        expect.soft(result.details).toMatchObject({
-          sentBeforeError: true,
-          error: expect.stringMatching(/(?:inspect|check).*before.*retry/i),
-        });
-      } else {
-        expect.soft(result.details).not.toHaveProperty("sentBeforeError");
-      }
+      expect.soft(result.details).not.toHaveProperty("sentBeforeError");
       expect.soft(runSessionsSendA2AFlow).not.toHaveBeenCalled();
       expect.soft(requestParams(callGateway, "agent")).toHaveLength(1);
       expect.soft(requestParams(callGateway, "agent.wait")).toHaveLength(0);
     },
   );
+
+  it("repeats a pending admission with the same run ID until it is accepted", async () => {
+    let calls = 0;
+    const callGateway = mockAgentGateway(async () => {
+      calls += 1;
+      return calls < 3
+        ? { runId, status: "in_flight", admissionPending: true }
+        : { runId, status: "accepted" };
+    }, true);
+    const result = await execute(createTool({ callGateway }), "pending-admission");
+    expect(result.details).toMatchObject({ runId, status: "accepted" });
+    const sends = requestParams(callGateway, "agent");
+    expect(sends).toHaveLength(3);
+    expect(sends.map((send) => (send as { idempotencyKey?: string }).idempotencyKey)).toEqual([
+      runId,
+      runId,
+      runId,
+    ]);
+  });
+
+  async function runOperatorChildSend(params: {
+    name: string;
+    childSessionKey: string;
+    sessionId?: string;
+    createdIndependently: boolean;
+    input: Record<string, unknown>;
+    setup?: () => Promise<() => Promise<void>>;
+  }) {
+    await putSession(params.childSessionKey, {
+      sessionId: params.sessionId ?? "target-session",
+      updatedAt: 1,
+      spawnedBy: requesterSessionKey,
+      spawnDepth: 1,
+      ...(params.createdIndependently ? { createdIndependently: true } : {}),
+    });
+    const { context, owner, source } = operatorFixture(params.name);
+    const requesterOrigin = captureRequesterOrigin({
+      sessionKey: requesterSessionKey,
+      operatorProfileId: owner.authenticatedUserProfile?.profileId,
+    });
+    if (!requesterOrigin) {
+      throw new Error("Missing test requester origin");
+    }
+    const callGateway = mockAgentGateway(
+      async () => ({ runId, status: "accepted" }),
+      true,
+      params.childSessionKey,
+    );
+    const registerSpy = vi
+      .spyOn(subagentRegistry, "registerSubagentRun")
+      .mockResolvedValue(undefined);
+    let cleanup: (() => Promise<void>) | undefined;
+    try {
+      cleanup = await params.setup?.();
+      const result = await inOperatorScope(context, owner, source, async () => {
+        const participants = createReplyTurnParticipants({
+          operatorAuthority:
+            getPluginRuntimeGatewayRequestScope()?.client?.internal?.operatorRunAuthority,
+        });
+        try {
+          return await withGatewayToolCallerIdentity(
+            {
+              agentId: "main",
+              sessionKey: requesterSessionKey,
+              personalToolParticipants: participants,
+              requesterOrigin,
+              gatewayContextResolver: () => context,
+              receiptAuthority: () => true,
+            },
+            () =>
+              execute(
+                createTool({
+                  agentSessionKey: requesterSessionKey,
+                  requesterTurnRunId: "requester-turn",
+                  callGateway,
+                }),
+                params.name,
+                { sessionKey: params.childSessionKey, ...params.input },
+              ),
+          );
+        } finally {
+          participants.close();
+        }
+      });
+      return { result, callGateway, registerCalls: [...registerSpy.mock.calls] };
+    } finally {
+      source.release();
+      registerSpy.mockRestore();
+      await cleanup?.();
+    }
+  }
+
+  it.each([true, false])(
+    "limits async followup subagent settlement to supervised children (createdIndependently=%s)",
+    async (createdIndependently) => {
+      // Seed a fresh key per case because replaceSessionEntry preserves existing provenance.
+      const childSessionKey = createdIndependently
+        ? "agent:main:dashboard:independent-followup-target"
+        : "agent:main:dashboard:supervised-followup-target";
+      const { result, registerCalls } = await runOperatorChildSend({
+        name: `settlement-${createdIndependently}`,
+        childSessionKey,
+        createdIndependently,
+        input: { mode: "followup", timeoutSeconds: 0 },
+      });
+      expect(result.details, JSON.stringify(result.details)).toMatchObject({
+        runId,
+        status: "accepted",
+        sessionKey: childSessionKey,
+        delivery: { status: createdIndependently ? "skipped" : "pending" },
+      });
+      if (createdIndependently) {
+        expect(registerCalls).toEqual([]);
+      } else {
+        expect(registerCalls).toEqual([
+          [
+            expect.objectContaining({
+              runId,
+              childSessionKey,
+              requesterSessionKey,
+              completionTarget: "parent",
+              expectsCompletionMessage: true,
+            }),
+            expect.anything(),
+          ],
+        ]);
+      }
+    },
+  );
+
+  it("preserves the separate-turn fallback for waited steers to busy independent sessions", async () => {
+    const childSessionKey = "agent:main:dashboard:independent-steer-target";
+    const childSessionId = "independent-steer-session";
+    const steerSpy = vi
+      .spyOn(controllerSteer, "steerSessionControllerOperation")
+      .mockResolvedValueOnce({ status: "rejected", reason: "injection_unavailable" });
+    try {
+      const { result, callGateway, registerCalls } = await runOperatorChildSend({
+        name: "independent-steer-fallback",
+        childSessionKey,
+        sessionId: childSessionId,
+        createdIndependently: true,
+        input: { mode: "steer", timeoutSeconds: 30 },
+        setup: () =>
+          setSessionsSendTestActiveRun(
+            childSessionId,
+            createDurableSessionsSendTestRun("active-independent-run").handle,
+            childSessionKey,
+            requesterSessionKey,
+            config,
+          ),
+      });
+      expect(steerSpy).toHaveBeenCalledOnce();
+      expect(requestParams(callGateway, "agent")).toHaveLength(1);
+      expect(result.details).toMatchObject({
+        runId,
+        status: "accepted",
+        sessionKey: childSessionKey,
+        targetDisposition: "queued",
+        delivery: { status: "skipped" },
+      });
+      expect(registerCalls).toEqual([]);
+    } finally {
+      steerSpy.mockRestore();
+    }
+  });
 });

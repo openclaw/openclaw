@@ -10,6 +10,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { MediaUnderstandingModelConfig } from "../config/types.tools.js";
 import { writeChannelPairingStateSnapshot } from "../pairing/pairing-store-sqlite.test-helpers.js";
 import { buildPluginCapabilityConsentReview } from "../plugins/capability-summary.js";
+import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import { loadPluginRegistryHandle } from "../plugins/loader.js";
 import { withEnv } from "../test-utils/env.js";
 import { noteDoctorConfigPreflightIssues } from "./doctor-config-analysis.js";
@@ -19,6 +20,7 @@ import {
   getDoctorConfigInputForTest,
   runDoctorConfigWithInput,
 } from "./doctor-config-flow.test-utils.js";
+import { resolveHeartbeatAutomationModel } from "./doctor-heartbeat-model.js";
 import { createDoctorPrompter } from "./doctor-prompter.js";
 import type { DoctorConfigPreflightResult } from "./doctor/shared/config-migration-result.js";
 
@@ -31,12 +33,14 @@ const terminalNoteMock = vi.hoisted(() => vi.fn<TerminalNote>());
 const callGatewayMock = vi.hoisted(() => vi.fn());
 const runDoctorRepairSequenceMock = vi.hoisted(() => vi.fn());
 const preflightFacts = vi.hoisted(() => ({ value: {} as Partial<DoctorConfigPreflightResult> }));
+const installRecords = vi.hoisted(() => ({ value: undefined as object | undefined }));
 const createDoctorPluginMetadataSnapshotScopeParamsMock = vi.hoisted(() => vi.fn());
 const collectDoctorPreviewNotesParamsMock = vi.hoisted(() => vi.fn());
 const collectTailscaleConfigWarningsMock = vi.hoisted(() =>
   vi.fn<typeof import("./doctor-tailscale.js").collectTailscaleConfigWarnings>(async () => []),
 );
 vi.mock("../../packages/terminal-core/src/note.js", () => ({ note: terminalNoteMock }));
+vi.mock("./doctor-heartbeat-model.js", { spy: true });
 
 vi.mock("../gateway/call.js", () => ({ callGateway: (opts: unknown) => callGatewayMock(opts) }));
 
@@ -176,6 +180,17 @@ vi.mock("./doctor/shared/preview-warnings.js", () => ({
   }),
 }));
 
+// mock-isolation: The restored QQBot case needs an external plugin that isn't installed here.
+vi.mock("../plugins/installed-plugin-index-record-reader.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../plugins/installed-plugin-index-record-reader.js")>();
+  return {
+    ...actual,
+    loadInstalledPluginIndexInstallRecordsSync: (
+      ...args: Parameters<typeof actual.loadInstalledPluginIndexInstallRecordsSync>
+    ) => installRecords.value ?? actual.loadInstalledPluginIndexInstallRecordsSync(...args),
+  };
+});
 vi.mock("./doctor-config-preflight.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./doctor-config-preflight.js")>();
   const { hashConfigRaw } = await import("../config/io.read-helpers.js");
@@ -280,6 +295,7 @@ describe("doctor config flow", () => {
     callGatewayMock.mockResolvedValue({});
     runDoctorRepairSequenceMock.mockReset();
     preflightFacts.value = {};
+    installRecords.value = undefined;
     createDoctorPluginMetadataSnapshotScopeParamsMock.mockClear();
     collectDoctorPreviewNotesParamsMock.mockClear();
     collectTailscaleConfigWarningsMock.mockClear();
@@ -444,6 +460,46 @@ describe("doctor config flow", () => {
     expect(result.cfg.agents?.entries).toEqual({ main: {} });
   });
 
+  it.each([
+    { name: "retained", repair: false },
+    { name: "retired", repair: true },
+  ])("reads a $name heartbeat model inside the plugin scope", async ({ repair }) => {
+    const { resolveHeartbeatAutomationModel: resolveActual } = await vi.importActual<
+      typeof import("./doctor-heartbeat-model.js")
+    >("./doctor-heartbeat-model.js");
+    const scoped: boolean[] = [];
+    vi.mocked(resolveHeartbeatAutomationModel).mockImplementation((...args) => {
+      scoped.push(
+        getCurrentPluginMetadataSnapshot({
+          allowScopedSnapshot: true,
+          allowWorkspaceScopedSnapshot: true,
+        }) !== undefined,
+      );
+      return resolveActual(...args);
+    });
+    const defaults = {
+      model: { primary: "openai/gpt-5.5" },
+      modelPolicy: { allow: ["openai/gpt-5.5", "deepseek/deepseek-v4-pro"] },
+    };
+    const legacy = {
+      agents: {
+        defaults: { ...defaults, heartbeat: { every: "30m", model: "openai/gpt-5.5" } },
+        entries: { main: {} },
+      },
+    };
+    if (!repair) {
+      preflightFacts.value = { heartbeatMigrationSource: legacy };
+    }
+
+    await inspectConfig({
+      config: repair ? legacy : { agents: { defaults, entries: { main: {} } } },
+      repair,
+    });
+
+    expect(scoped).not.toHaveLength(0);
+    expect(scoped).not.toContain(false);
+  });
+
   it("releases metadata scope only after disposal or preparation failure", async () => {
     await using result = await runConfig({ config: {} });
     const dispose = createDoctorPluginMetadataSnapshotScopeParamsMock.mock.lastCall?.[1];
@@ -579,6 +635,27 @@ describe("doctor config flow", () => {
     expect(result.cfg).toEqual(input);
     expect(result.shouldWriteConfig).toBe(false);
   });
+
+  it.each([
+    ["2026.7.35", true],
+    ["2026.12.22", false],
+  ])(
+    "warns about open QQBot groups after preflight saved a config from %s",
+    async (lastTouchedVersion, warned) => {
+      installRecords.value = { "openclaw-qqbot": { source: "npm", version: "2.0.5" } };
+      const channels = { qqbot: { appId: "app-1", allowFrom: ["M1"] } };
+      preflightFacts.value = { rosterMigrationSource: { meta: { lastTouchedVersion }, channels } };
+      const saved = { appId: "app-1", allowFrom: ["openclaw:approval-disabled"] };
+      await inspectConfig({
+        config: { meta: { lastTouchedVersion: "2026.12.23" }, channels: { qqbot: saved } },
+      });
+
+      const notes = terminalNoteMock.mock.calls.map(([message]) => message);
+      expect(notes.some((text) => text.includes("Everyone in a group can use this bot"))).toBe(
+        warned,
+      );
+    },
+  );
 
   it("previews hooks token repair without mutation and generates a replacement on repair", async () => {
     const config = {
