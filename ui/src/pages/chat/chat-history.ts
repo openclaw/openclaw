@@ -16,10 +16,12 @@ import {
 import type { ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
 import { historySessionId } from "./chat-history-snapshot.ts";
 import {
+  type PendingGap,
   acceptsHistoryResult,
   chatHistoryRequests,
   getChatHistoryLoadState,
   matchesChatHistoryTarget,
+  pendingHistoryGaps,
   setChatHistoryLoad,
 } from "./chat-history-state.ts";
 import { projectedPrompts } from "./chat-history-stream.ts";
@@ -38,6 +40,7 @@ type LoadChatHistoryOptions = {
   startup?: boolean;
   reconcileBeforeSend?: boolean;
   recovered?: RecoveredChatHistory;
+  interruptedGap?: PendingGap;
 };
 
 type ChatErrorDetail = Extract<ChatEvent, { state: "error" }>["errorDetail"];
@@ -167,6 +170,7 @@ export async function loadChatHistory(
       requests.historyVersion++;
     }
     const refresh = {
+      interruptedGap: inFlight.interruptedGap,
       completedRun: opts.completedRun,
       startup: startup || inFlight.startup,
       reconcileBeforeSend: !requests.sendTarget,
@@ -211,6 +215,9 @@ export async function loadChatHistory(
     }
     return refresh.promise;
   }
+  const interruptedGap =
+    opts.interruptedGap ??
+    (requests.historyRead && pendingHistoryGaps.get(requests.historyRead.signal));
   const promise = hydrateChatHistory(
     state,
     client,
@@ -225,6 +232,7 @@ export async function loadChatHistory(
     (recovered) => void loadChatHistory(state, { deferBranches: true, recovered }),
     opts.recovered,
     opts.completedRun?.(),
+    interruptedGap,
   ).then((result) => {
     const current = requests.historyLoad;
     if (current.phase === "in-flight" && current.request === promise) {
@@ -254,6 +262,7 @@ export async function loadChatHistory(
     ...connection,
     startup,
     key: requestKey,
+    interruptedGap,
     request: promise,
     promise,
   };
@@ -273,13 +282,10 @@ export function resumePendingChatHistoryLoad(
     const { current, gap, selected } = accepted.resumeTail;
     delete accepted.resumeTail;
     if (current() && !requests.historyRead) {
-      if (selected) {
-        for (const retry of selected) {
-          retry();
-        }
-        return undefined;
+      for (const retry of selected ?? []) {
+        retry();
       }
-      return restoreHistoryTail(state, current, undefined, gap?.());
+      return restoreHistoryTail(state, current, undefined, gap?.(), selected ? [] : undefined);
     }
   }
   if (

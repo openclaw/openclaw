@@ -10,6 +10,7 @@ import {
 import { CHAT_MESSAGE_MAX_CHARS } from "../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import type { ChatMessageGetResult } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { TranscriptDisplayPosition } from "../../../../src/chat/transcript-display-position.ts";
+import { isSavedChatAnswer } from "../../../../src/shared/chat-message-content.js";
 import { t } from "../../i18n/index.ts";
 import {
   nativeHistoryMessageIdentity,
@@ -24,7 +25,7 @@ import {
 } from "../../lib/chat/message-visibility.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
-import { isCompletedAssistantReply, resolveAssistantReplyPhase } from "./chat-assistant-reply.ts";
+import { isCompletedAssistantReply } from "./chat-assistant-reply.ts";
 import { retainPersistedStreamPrefix } from "./chat-history-live-stream.ts";
 import {
   boundedHistoryRow,
@@ -528,15 +529,13 @@ export async function recoverTailEntries(
     publishChatSessionProjectionMessages(state, state.chatMessages.toSpliced(index, 1, ...parts));
     return true;
   };
-  const isAnswer = (row: unknown) =>
-    asNullableRecord(row)?.role === "assistant" && resolveAssistantReplyPhase(row) !== "commentary";
   if (tailQueues.has(current)) {
     return;
   }
   const queue = rows.slice();
   tailQueues.set(current, queue);
   while (queue.length) {
-    const answer = queue.length > 1 && state.chatMessages.findLast(isAnswer);
+    const answer = queue.length > 1 && state.chatMessages.findLast(isSavedChatAnswer);
     const index = queue.findIndex((row) => row === answer);
     const [row] = queue.splice(index, 1);
     const entry = row && state.chatMessages.includes(row) && savedEntry(row);

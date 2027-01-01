@@ -250,6 +250,10 @@ export async function handleChatHistoryRequest({
           max,
           maxHistoryBytes,
           boundedTail,
+          includeAssistantPhase:
+            pageCursor?.direction === "older" &&
+            supportsSubscriptionTail(client?.connect) &&
+            !resolveClaudeCliHistoryBinding(historyEntry),
           responseHistoryBytes: boundedTail ? Math.min(budget, 8192) : budget,
           effectiveMaxChars,
           toolResultMaxChars,

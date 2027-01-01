@@ -50,7 +50,7 @@ type ChatHistoryLoadRequest = {
 type ChatHistoryConnection = Pick<ChatState, "client" | "sessions" | "connectionEpoch">;
 
 export type HistoryGap = (host: ChatState, live: () => boolean, stop: AbortSignal) => Promise<void>;
-type PendingGap = () => HistoryGap | undefined;
+export type PendingGap = () => HistoryGap | undefined;
 export const pendingHistoryGaps = new WeakMap<AbortSignal, PendingGap>();
 export const pendingTailEntries = new WeakMap<AbortSignal, () => object[] | undefined>();
 
@@ -65,6 +65,7 @@ type ChatHistoryLoadState =
       key: string;
       sessions: ChatHistorySessions;
       idleAppendSequence?: number;
+      interruptedGap?: PendingGap;
       request: Promise<ObservedChatHistoryResult | undefined>;
       promise: Promise<ObservedChatHistoryResult | undefined>;
       refresh?: {

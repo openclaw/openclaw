@@ -102,6 +102,20 @@ export function resolveAssistantMessagePhase(message: unknown): AssistantPhase |
   return explicitPhase;
 }
 
+export function resolveSavedAssistantPhase(message: unknown): AssistantPhase | undefined {
+  const row = asOptionalRecord(message);
+  return row?.openclawStreamFallback || row?.stopReason === "toolUse"
+    ? "commentary"
+    : resolveAssistantMessagePhase(row);
+}
+
+export function isSavedChatAnswer(message: unknown): boolean {
+  return (
+    asOptionalRecord(message)?.role === "assistant" &&
+    resolveSavedAssistantPhase(message) !== "commentary"
+  );
+}
+
 export function resolveAssistantEventPhase(data: unknown): AssistantPhase | undefined {
   const record = asOptionalObjectRecord(data);
   if (!record) {

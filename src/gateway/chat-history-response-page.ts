@@ -8,7 +8,7 @@ import type {
   ChatHistoryResponsePage,
 } from "../config/sessions/session-history-types.js";
 import { jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
-import { resolveAssistantMessagePhase } from "../shared/chat-message-content.js";
+import { isSavedChatAnswer, resolveSavedAssistantPhase } from "../shared/chat-message-content.js";
 import { isTranscriptOnlyOpenClawAssistantModel } from "../shared/transcript-only-openclaw-assistant.js";
 import { isNormalizedMessageChannel } from "../utils/message-channel-core.js";
 import { mapChatDisplayMessages } from "./chat-display-projection.map.js";
@@ -112,6 +112,7 @@ function selectChatHistoryResponsePage(
     maxHistoryBytes,
     responseHistoryBytes = maxHistoryBytes,
     boundedTail,
+    includeAssistantPhase,
     messageId,
   }: Pick<
     ChatHistoryPageParams,
@@ -120,6 +121,7 @@ function selectChatHistoryResponsePage(
     | "maxHistoryBytes"
     | "responseHistoryBytes"
     | "boundedTail"
+    | "includeAssistantPhase"
     | "messageId"
   >,
   messageSequences: MessageSequences | undefined = historyPage.pagination?.messageSequences ??
@@ -139,10 +141,8 @@ function selectChatHistoryResponsePage(
   const maxSingleMessageBytes = Math.min(CHAT_HISTORY_MAX_SINGLE_MESSAGE_BYTES, maxCost - 1);
   const placeholder = (message: unknown) => {
     const marker = buildOversizedHistoryPlaceholder(message);
-    if (boundedTail && marker.role === "assistant") {
-      const phase = asOptionalRecord(message)?.openclawStreamFallback
-        ? "commentary"
-        : resolveAssistantMessagePhase(message);
+    if ((boundedTail || includeAssistantPhase) && marker.role === "assistant") {
+      const phase = resolveSavedAssistantPhase(message);
       if (phase) {
         marker.phase = phase;
       }
@@ -208,16 +208,7 @@ function selectChatHistoryResponsePage(
   let cost = 0;
   let byteLimited = false;
   const retainAnswer = (first: ReturnType<typeof prepareGroup>, next: ReturnType<typeof walk>) => {
-    const isAnswer = (message: unknown) => {
-      const row = asOptionalRecord(message);
-      return (
-        row?.role === "assistant" &&
-        !row.openclawStreamFallback &&
-        row.stopReason !== "toolUse" &&
-        resolveAssistantMessagePhase(row) !== "commentary"
-      );
-    };
-    const answerId = readChatHistoryMessageId(normalized.findLast(isAnswer));
+    const answerId = readChatHistoryMessageId(normalized.findLast(isSavedChatAnswer));
     if (!answerId || older.some((row) => readChatHistoryMessageId(row) === answerId)) {
       return;
     }

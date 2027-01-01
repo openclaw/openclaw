@@ -288,6 +288,31 @@ test("bounds only the opted-in browser subscription and pages back complete rows
   await resumePendingChatHistoryLoad(pane);
   expect(rpc.mock.calls).toMatchObject([lookup, lookup]);
   expect(pane).toMatchObject({ chatMessages, chatHistoryPagination, chatStream: inFlightRun.text });
+  const interrupted = makeChatHost({ sessionKey: key, requestHandlers: {} });
+  await hydrate(tail, interrupted);
+  await hydrate(delta, interrupted);
+  const stalledGap = Promise.withResolvers<unknown>();
+  const reads = interrupted.request
+    .mockClear()
+    .mockReturnValueOnce(stalledGap.promise)
+    .mockReturnValueOnce(stalledGap.promise)
+    .mockImplementation(read).mock.calls;
+  await hydrate(active, interrupted);
+  vi.useFakeTimers();
+  try {
+    const refresh = loadChatHistory(interrupted, { fresh: true, deferBranches: true });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await refresh;
+  } finally {
+    vi.useRealTimers();
+    stalledGap.resolve({});
+  }
+  await vi.waitFor(() =>
+    expect({ resumed: reads.slice(2), rows: interrupted.chatMessages }).toMatchObject({
+      resumed: [lookup],
+      rows: chatMessages,
+    }),
+  );
   const { page: reset } = await subscribe({ cursor: "stale" });
   expect(reset.kind).toBe("reset");
   const summary = [
@@ -542,6 +567,27 @@ test("bounds only the opted-in browser subscription and pages back complete rows
   await vi.waitFor(() => expect(chatHistoryRequests(unavailable).historyRead).toBeUndefined());
   expect(unavailable.chatMessages[0]).toEqual(notes.at(-1));
   expect(pendingTailEntry(unavailable.chatMessages.at(-1))).toBe(true);
+  const preamble = { role: "assistant", stopReason: "toolUse", content: [text("t".repeat(1024))] };
+  await save([
+    { role: "assistant", content: [text("a".repeat(7680))] },
+    { role: "user", content: [text("p".repeat(10240))] },
+    preamble,
+  ]);
+  const [answer] = (await subscribe({ limit: 3 }, legacy)).page.messages;
+  const afterFirstLookup = [];
+  for (const maxBytes of [8192, 1536]) {
+    const host = makeChatHost({ sessionKey: key, requestHandlers: {} });
+    const blocked = Promise.withResolvers<unknown>();
+    host.request.mockImplementationOnce(read).mockReturnValue(blocked.promise);
+    try {
+      await hydrate((await subscribe({ limit: 3, maxBytes })).page, host);
+      await vi.waitUntil(() => host.request.mock.calls.length === 2);
+      afterFirstLookup.push(host.chatMessages[0]);
+    } finally {
+      blocked.resolve({});
+    }
+  }
+  expect(afterFirstLookup).toEqual([answer, answer]);
   vi.useFakeTimers();
   onTestFinished(() => void vi.useRealTimers());
   ui.request.mockClear().mockResolvedValue(next);
