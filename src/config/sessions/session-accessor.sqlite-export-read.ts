@@ -32,6 +32,7 @@ import { transcriptEventJsonSql, transcriptEventResetNavigationSql } from "./tra
 type TranscriptExportOptions = {
   projection?: "reset-boundary";
   projectEvent?: (event: TranscriptEvent) => TranscriptEvent;
+  allowAppends?: boolean;
   previous?: {
     events: TranscriptEvent[];
     generation: string | null;
