@@ -53,7 +53,10 @@ it("rewrites started and cooldown failures from a turn-only hook scope", async (
     await client.request("agent.wait", { runId, timeoutMs: 30000 }, { timeoutMs: 35000 });
     expect(fixture.errors).toEqual([]);
     expect(fixture.requests).toHaveLength(1);
-    const expected = stage === "unchanged" ? expect.stringContaining("mock-openai") : notice;
+    const expected =
+      stage === "unchanged"
+        ? expect.stringContaining("This API key is paused. Please try again in about 1 minute.")
+        : notice;
     await vi.waitFor(() => expect(live).toEqual([expected]));
     live.length = 0;
     type History = { messages: { content: unknown }[] };
