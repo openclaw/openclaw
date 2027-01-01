@@ -139,9 +139,10 @@ function disassembly({
   return lines.join("\n");
 }
 
-function run(options: Fixture = {}) {
+function run(options: Fixture = {}, relative = false) {
   const dir = dirs.make("sleep-audit-");
   const binary = path.join(dir, "OpenClaw fixture");
+  const executable = relative ? path.basename(binary) : binary;
   const data = armExecutable(options);
   const tool = path.join(dir, "objdump.mjs");
   writeFileSync(binary, data);
@@ -153,24 +154,32 @@ import {syncBuiltinESMExports} from "node:module";
 child.execFileSync=(command,args)=>{
   assert.equal(command,"xcrun");
   assert.deepEqual(args.slice(0,5),["llvm-objdump","--macho","--arch=arm64","--disassemble","--dis-symname"]);
-  assert.equal(args.at(-1),process.argv[2]);
+  assert.equal(args.at(-1),${JSON.stringify(executable)});
   return ${JSON.stringify(disassembly(options))};
 };
 syncBuiltinESMExports();`,
   );
-  const result = spawnSync(node, ["--import", pathToFileURL(tool).href, script, binary], {
+  const input = relative ? "./" + executable + "//" : binary;
+  const result = spawnSync(node, ["--import", pathToFileURL(tool).href, script, input], {
+    cwd: dir,
     encoding: "utf8",
     env: { ...process.env, PATH: dir },
     timeout: 10000,
   });
   expect(result.error).toBeUndefined();
   const report = JSON.parse(result.stdout);
-  expect(report.executable).toBe(binary);
+  expect(report.executable).toBe(executable);
   if (report.sha256) {
     expect(report.sha256).toBe(createHash("sha256").update(data).digest("hex"));
   }
   return { status: result.status, report };
 }
+
+it("normalizes relative paths once for reading, disassembly and reporting", () => {
+  const { status, report } = run({}, true);
+  expect(status, JSON.stringify(report)).toBe(0);
+  expect(report.executable).toBe("OpenClaw fixture");
+});
 
 it.each(["register", "stack", "slot", "context"] as const)(
   "preserves the origin %s through the encoded tail among duplicate symbols",

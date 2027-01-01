@@ -402,6 +402,14 @@ function audit(binary, root, { entry, allocation }) {
   };
 }
 
+// Match pathlib's lexical spelling. Resolving ".." here could change which
+// executable is opened if an earlier component names a symlink.
+function executablePath(arg) {
+  const root = /^\/\/(?!\/)/.test(arg) ? "//" : arg.startsWith("/") ? "/" : "";
+  const parts = arg.split("/").filter((part) => part && part !== ".");
+  return root + parts.join("/") || ".";
+}
+
 function main(executable) {
   const report = { executable, architecture: "arm64", frames: [] };
   try {
@@ -452,7 +460,7 @@ try {
     );
   } else {
     assert(positionals.length === 1, usage);
-    process.exitCode = main(positionals[0]);
+    process.exitCode = main(executablePath(positionals[0]));
   }
 } catch (error) {
   console.error(error.message);
