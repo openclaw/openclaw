@@ -176,7 +176,7 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
         idempotencyKey,
         ...(hidden ? { display: false } : {}),
         ...(openClawMeta ? { __openclaw: openClawMeta } : {}),
-      } as Extract<AgentMessage, { role: "user" }>,
+      } as Extract<AgentMessage, { role: "user" }> & { idempotencyKey: string },
     });
   });
 

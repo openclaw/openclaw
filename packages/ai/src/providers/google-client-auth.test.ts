@@ -71,6 +71,23 @@ describe("Google SDK construction auth", () => {
     });
   });
 
+  it.each([
+    ["", undefined, "v1beta"],
+    ["   ", undefined, "v1beta"],
+    ["\t\n", undefined, "v1beta"],
+    ["  https://proxy.example.com/google/v1  ", "https://proxy.example.com/google/v1", ""],
+  ])("trims Google base URL %j", async (baseUrl, trimmed, apiVersion) => {
+    const resolveHeaders = vi.fn(() => undefined);
+    configureAiTransportHost({ resolveProviderRequestHeaders: resolveHeaders });
+    await streamGoogle({ ...googleModel, baseUrl }, context, { apiKey: "test-key" }).result();
+    expect(googleMockState.configs).toStrictEqual([
+      { apiKey: "test-key", httpOptions: { apiVersion, ...(trimmed ? { baseUrl: trimmed } : {}) } },
+    ]);
+    expect(resolveHeaders).toHaveBeenCalledWith(
+      expect.objectContaining({ baseUrl: trimmed ?? "" }),
+    );
+  });
+
   it("keeps Vertex on v1 without a configured endpoint", async () => {
     await streamGoogleVertex({ ...vertexModel, baseUrl: "" }, context, {
       apiKey: "test-key",
@@ -117,6 +134,24 @@ describe("Google SDK construction auth", () => {
     }).result();
     expect(googleMockState.configs[0]).toMatchObject({
       httpOptions: { headers: { "x-opencode-session": "conversation-123" } },
+    });
+  });
+
+  it("identifies Unicode-padded OpenCode conversations without cache retention", async () => {
+    await streamGoogle(
+      { ...googleModel, baseUrl: "\u00a0https://opencode.ai/zen/v1\u00a0" },
+      context,
+      {
+        apiKey: "test",
+        sessionId: "conversation-123",
+        cacheRetention: "none",
+      },
+    ).result();
+    expect(googleMockState.configs[0]).toMatchObject({
+      httpOptions: {
+        baseUrl: "https://opencode.ai/zen/v1",
+        headers: { "x-opencode-session": "conversation-123" },
+      },
     });
   });
 

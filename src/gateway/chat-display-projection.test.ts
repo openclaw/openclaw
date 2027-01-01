@@ -137,10 +137,33 @@ it("projects only the saved task destination and waiting state, not private repo
       runId: "internal",
       task: "PRIVATE_TASK",
       result: "PRIVATE_RESULT",
+      completions: [
+        {
+          runId: "child-run",
+          sessionKey: childSessionKey,
+          label: "Fix the parser",
+          outcome: "failed",
+          error: "PRIVATE_ERROR",
+        },
+      ],
     },
   };
   expect(projectStable([message])).toEqual([
-    { ...message, details: { waiting: false, childSessionKey } },
+    {
+      ...message,
+      details: {
+        waiting: false,
+        childSessionKey,
+        completions: [
+          {
+            runId: "child-run",
+            sessionKey: childSessionKey,
+            label: "Fix the parser",
+            outcome: "failed",
+          },
+        ],
+      },
+    },
   ]);
   const [waiting] = projectStable([
     { ...message, details: { waiting: true, childSessionKey: "agent:main:main" } },
@@ -416,6 +439,28 @@ describe("transcript display metadata", () => {
         },
       ]),
     ).toEqual([userRow("Visible", metadata)]);
+
+    const note = "[media attached: media://inbound/photo.png (image/png)]";
+    const image = { type: "image", artifactId: "photo" };
+    const steer = (caption: string, prompt: string) => ({
+      ...userRow("", {
+        steerTargetRunId: "turn-1",
+        media: [{ path: "media://inbound/photo.png", contentType: "image/png" }],
+        modelPromptProjection: { version: 1, text: prompt },
+      }),
+      content: [text(caption), image],
+    });
+    const ambiguous = "[User sent media without caption]";
+    for (const [caption, prompt, shown] of [
+      [note, note, ""],
+      [note, `${note}\n${note}`, note],
+      [`${note}\n${note}`, `${note}\n${note}`, note],
+      [`${note}\n${ambiguous}`, `${note}\n${ambiguous}`, ambiguous],
+    ] as const) {
+      expect(projectStable([steer(caption, prompt)])).toMatchObject([
+        { content: [text(shown), image] },
+      ]);
+    }
   });
 
   it.each([

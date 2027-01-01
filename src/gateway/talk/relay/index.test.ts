@@ -23,7 +23,11 @@ import {
   registerAgentRunContext,
 } from "../../../infra/agent-run-registry.js";
 import type { RealtimeVoiceProviderPlugin } from "../../../plugins/types.js";
-import { requestRpcSourceCancellation } from "../../../sessions/session-controller.rpc-sources.js";
+import {
+  getRpcSource,
+  requestRpcSourceCancellation,
+  setRpcSourceProjectSessionActive,
+} from "../../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../../sessions/session-lifecycle-admission.test-support.js";
 import { emitSessionIdentityMutation } from "../../../sessions/session-lifecycle-events.js";
 import { notifySessionRunStopped } from "../../../sessions/session-run-stopped.js";
@@ -1680,6 +1684,18 @@ describe("talk realtime gateway relay", () => {
             expectDefined(relaySessions.get(fixture.session.relaySessionId), "relay session"),
           );
         },
+        ask: async (id: string, question: string) => {
+          request?.onTranscript?.("user", question, true);
+          await vi.advanceTimersByTimeAsync(250);
+          const forcedId = String(fixture.eventsOf("toolCall").at(-1)?.callId);
+          consultCall(request, id, id, question);
+          request?.onResponseDone?.({ status: "completed" });
+          await registerRun(fixture.session, forcedId);
+          followSteeredRelayRun(
+            expectDefined(relaySessions.get(fixture.session.relaySessionId), "relay session"),
+            forcedId,
+          );
+        },
         reply: (progressText: string) =>
           emitAgentEvent({
             runId: "run-1",
@@ -1705,6 +1721,13 @@ describe("talk realtime gateway relay", () => {
           submitResult(fixture.session, callId, WORKING_RESULT, { willContinue: true }),
         timeOut: () =>
           submitResult(fixture.session, callId, { error: "OpenClaw tool call timed out" }),
+        fail: (error: string) => {
+          setRpcSourceProjectSessionActive(
+            expectDefined(getRpcSource("run-1"), "run source"),
+            false,
+          );
+          return submitResult(fixture.session, callId, { error });
+        },
         finalAnswer: (result = "Original done") =>
           submitResult(fixture.session, callId, { result }),
       };
@@ -1961,6 +1984,71 @@ describe("talk realtime gateway relay", () => {
       await fixture.finishSpeaking();
       expect(fixture.spoken).toEqual(["forty-two", "Still checking"]);
     });
+
+    it.each([
+      { suppression: true, updated: true },
+      { suppression: true, updated: false },
+      { suppression: false, updated: true },
+      { suppression: false, updated: false },
+    ])(
+      "says that the run failed (suppression=$suppression, update before it=$updated)",
+      async ({ suppression, updated }) => {
+        const submitToolResult = vi.fn();
+        const fixture = await createSteered("native", {
+          submitToolResult,
+          supportsToolResultSuppression: suppression,
+        });
+        await fixture.ask("older", "What is the guest network called?");
+        await fixture.ask("newest", "Which printer is online?");
+        if (updated) {
+          fixture.reply("Checking the disks");
+          await fixture.finishSpeaking();
+        }
+        emitAgentEvent({ runId: "run-1", stream: "lifecycle", data: { phase: "error" } });
+        await fixture.fail("The model is unavailable.");
+        await fixture.finishSpeaking();
+        await fixture.finishSpeaking();
+        await fixture.finishSpeaking();
+
+        expect(fixture.spoken.filter((text) => text !== "Checking the disks")).toEqual([
+          suppression
+            ? "The model is unavailable."
+            : "OpenClaw stopped before finishing. Details are in the chat.",
+        ]);
+        const closed = submitToolResult.mock.calls.filter(
+          ([id, , options]) => ["older", "newest"].includes(id) && !options?.willContinue,
+        );
+        expect(
+          closed.map(([id, result, options]) => [
+            id,
+            suppression ? options?.suppressResponse : result.reason === "steered_follow_up",
+          ]),
+        ).toEqual([
+          ["older", true],
+          ["newest", true],
+        ]);
+      },
+    );
+
+    it.each(["the call closed", "a reconnect lost the conversation"])(
+      "says nothing when a run fails after %s",
+      async (before) => {
+        const fixture = await createSteered("native");
+        await fixture.ask("follow-up", "What is the number?");
+        await fixture.finishSpeaking();
+        if (before === "the call closed") {
+          await stopRelay(relayTarget(fixture.session));
+        } else {
+          fixture.request?.onEvent?.({ direction: "client", type: "session.continuity.reset" });
+        }
+        fixture.sendUserMessage.mockClear();
+        fixture.broadcastToConnIds.mockClear();
+        emitAgentEvent({ runId: "run-1", stream: "lifecycle", data: { phase: "error" } });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fixture.sendUserMessage).not.toHaveBeenCalled();
+        expect(fixture.broadcastToConnIds).not.toHaveBeenCalled();
+      },
+    );
   });
 
   it.each([

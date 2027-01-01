@@ -79,10 +79,13 @@ export function registerSelectionContextCases({
       await runAgentHarnessAttempt({ ...params, senderId, delegationCapability });
       const attempt = runAttempt.mock.calls.at(-1)?.[0];
       expect(attempt).toBeDefined();
-      expect(
-        attempt?.currentInboundContext?.text?.includes("in the inherited workspace") ?? false,
-      ).toBe(expected);
+      expect(attempt?.spawnWorkspaceGuidance?.includes("in the inherited workspace") ?? false).toBe(
+        expected,
+      );
       expect(attempt?.extraSystemPrompt ?? "").not.toContain("in the inherited workspace");
+      expect(attempt?.currentInboundContext?.text ?? "").not.toContain(
+        "in the inherited workspace",
+      );
     }
   });
 

@@ -1,6 +1,9 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { captureExecRequestCancellation } from "../agents/bash-process-control.js";
-import { createAgentRunDirectAbortError } from "../agents/run-termination.js";
+import {
+  createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
+} from "../agents/run-termination.js";
 import type {
   SessionEventOptions,
   SessionEventOutcome,
@@ -8,6 +11,12 @@ import type {
 } from "../auto-reply/reply/session-event-contract.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { OperatorRefusalError } from "../gateway/operator-refusal.js";
+import {
+  createDiagnosticTraceContext,
+  getActiveDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+  type DiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
 import {
   createExecRequestOwner,
   withExecRequestOwners,
@@ -120,6 +129,8 @@ function owed(
   options: {
     admit?: () => Promise<{ target: SessionEventTarget; release?: () => void }>;
     requester?: string;
+    diagnosticTrace?: DiagnosticTraceContext;
+    restartTraceparent?: string;
     request?: ExecRequestOwner;
     sourceRunId?: string;
     execDelivery?: SessionEventOptions["execDelivery"];
@@ -134,6 +145,7 @@ function owed(
       to: chatRef({ agentId: "main", sessionKey, storePath }),
       kind: "exec",
       text: id,
+      restartTraceparent: options.restartTraceparent,
       originFacts: {
         execDelivery: options.execDelivery,
         sourceRunId: options.sourceRunId,
@@ -141,6 +153,7 @@ function owed(
       },
     },
     requester: options.requester ?? "owner",
+    diagnosticTrace: options.diagnosticTrace,
     options: options.request && withExecRequestOwners({}, [options.request]),
     admit: options.admit ?? (async () => ({ target })),
     onStartFailed: options.onStartFailed,
@@ -150,10 +163,17 @@ function owed(
 
 const turns = () => mocks.enqueue.mock.calls.map(([text]) => text);
 
-test("results that finish close together share one turn", async () => {
-  const results = ["a", "b", "c"].map((id) => owed(id));
+test("a shared turn keeps the first available launch link for delivery and replay", async () => {
+  const restartTraceparent = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1111111111111111-01";
+  const results = [
+    owed("a"),
+    owed("b", { restartTraceparent }),
+    owed("c", { restartTraceparent: "00-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-2222222222222222-01" }),
+  ];
   await vi.advanceTimersByTimeAsync(1_000);
   expect(turns()).toEqual(["a\nb\nc"]);
+  expect(vi.mocked(owedStore.fold).mock.calls[0]?.[0].restartTraceparent).toBe(restartTraceparent);
+  expect(mocks.enqueue.mock.calls[0]?.[1].restartTraceparent).toBe(restartTraceparent);
   await expect(Promise.all(results.map((result) => result.settled))).resolves.toEqual([
     true,
     true,
@@ -163,6 +183,27 @@ test("results that finish close together share one turn", async () => {
   owed("d");
   await vi.advanceTimersByTimeAsync(1_000);
   expect(turns()).toEqual(["a\nb\nc", "d"]);
+  expect(mocks.enqueue.mock.calls[1]?.[1].restartTraceparent).toBeUndefined();
+});
+
+test("each wake retries under its launch trace without passing it to the next run", async () => {
+  const launch = createDiagnosticTraceContext();
+  const parents: (DiagnosticTraceContext | undefined)[] = [];
+  mocks.enqueue.mockImplementation((text: string, options: SessionEventOptions) => {
+    parents.push(getActiveDiagnosticTraceContext());
+    return parents.length === 1 ? notStarted() : readsRow(text, options);
+  });
+  const first = owed("a", { sourceRunId: "one", diagnosticTrace: launch });
+  const next = owed("b", { sourceRunId: "two" });
+  await vi.advanceTimersByTimeAsync(4_000);
+  const attempt = expect.objectContaining({
+    traceId: launch.traceId,
+    parentSpanId: launch.spanId,
+    spanId: expect.any(String),
+  });
+  expect(parents).toEqual([attempt, attempt, undefined]);
+  expect(new Set([launch.spanId, parents[0]?.spanId, parents[1]?.spanId]).size).toBe(3);
+  await expect(Promise.all([first.settled, next.settled])).resolves.toEqual([true, true]);
 });
 
 test("a result stays owed through any number of failed wakes", async () => {
@@ -718,6 +759,46 @@ test("a restart leaves every result for the next start", async () => {
   expect(withheld).toEqual([]);
 });
 
+test.each([
+  { ending: "a restart", kept: ["a", "b"], ended: [] },
+  { ending: "a Stop", kept: [], ended: ["a", "b"] },
+  { ending: "an admitted Stop after restart", kept: ["other"], ended: ["a", "later"] },
+  { ending: "a refused Stop after restart", kept: ["a", "b", "other", "later"], ended: [] },
+])("$ending while permission is checked keeps $kept", async ({ ending, kept, ended }) => {
+  const request = createExecRequestOwner({ runId: "first", agentId: "main", sessionKey });
+  const admit = async () => {
+    if (ending !== "a Stop") {
+      gatewayWork.markGatewayRestartDraining();
+      request.controller.abort(createAgentRunRestartAbortError());
+    } else {
+      request.controller.abort(createAgentRunDirectAbortError("user-stop"));
+    }
+    return { target };
+  };
+  owed("a", { request, admit });
+  owed("b", { request, admit });
+  const stop = captureExecRequestCancellation({ runId: "first", agentId: "main", sessionKey });
+  const delayed =
+    ending === "an admitted Stop after restart" || ending === "a refused Stop after restart";
+  if (delayed) {
+    owed("other");
+    owed("later", { request, admit });
+  }
+  await vi.advanceTimersByTimeAsync(10_000);
+  if (delayed) {
+    expect(rows.get("a")).toBe("a\nb");
+    expect(rows.has("b")).toBe(false);
+    if (ending === "an admitted Stop after restart") {
+      stop.cancel();
+    }
+    await stop.settle();
+  }
+  expect(Object.fromEntries(withheld)).toEqual(
+    Object.fromEntries(ended.map((id) => [id, "user-stop"])),
+  );
+  expect([...rows.values()].flatMap((text) => text.split("\n"))).toEqual(kept);
+});
+
 test("a new Gateway in the same process does not reuse the old one's retry", async () => {
   const oldAdmit = vi.fn(async () => {
     throw new Error("the old Gateway is gone");
@@ -728,8 +809,13 @@ test("a new Gateway in the same process does not reuse the old one's retry", asy
 
   gatewayWork.markGatewayRestartDraining();
   gatewayWork.resetGatewayWorkAdmission();
-  owed("a");
+  mocks.enqueue.mockImplementationOnce((text: string, options: SessionEventOptions) => {
+    expect(getActiveDiagnosticTraceContext()).toBeUndefined();
+    return readsRow(text, options);
+  });
+  const recovered = runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () => owed("a"));
   await vi.advanceTimersByTimeAsync(60_000);
+  await expect(recovered.settled).resolves.toBe(true);
   expect(turns()).toEqual(["a"]);
   expect(oldAdmit).toHaveBeenCalledTimes(1);
 });

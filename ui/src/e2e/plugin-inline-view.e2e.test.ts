@@ -324,7 +324,6 @@ suite.define(() => {
                 const style = getComputedStyle(node);
                 ancestors.push({
                   row: node.classList.contains("chat-virtual-row"),
-                  block: node.classList.contains("chat-virtual-block"),
                   inert: node.inert,
                   ariaHidden: node.getAttribute("aria-hidden") === "true",
                   displayNone: style.display === "none",

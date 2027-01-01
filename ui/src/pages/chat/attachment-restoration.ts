@@ -1,5 +1,4 @@
-import { isNativeAudioMime } from "@openclaw/media-core/constants";
-import { HEADERLESS_CSV_MIME_TYPE } from "@openclaw/media-core/mime";
+import { HEADERLESS_CSV_MIME_TYPE, isNativeAudioMime } from "@openclaw/media-core/constants";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { generateUUID } from "../../lib/uuid.ts";

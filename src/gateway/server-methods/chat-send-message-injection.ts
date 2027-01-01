@@ -5,6 +5,10 @@ import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-con
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import { bindWorkerToolPreparation } from "../../agents/harness/host-private-capabilities.js";
 import { bindPreparedToolAuthority } from "../../agents/harness/tool-authority-preparation.js";
+import {
+  resolveRequesterPrincipalKey,
+  type RequesterOrigin,
+} from "../../agents/requester-origin.js";
 import { resolveCommandAuthorizationAsync } from "../../auto-reply/command-auth.js";
 import { resolveEnvelopeFormatOptions } from "../../auto-reply/envelope.js";
 import type { GetReplyOptions } from "../../auto-reply/get-reply-options.types.js";
@@ -40,7 +44,10 @@ import { hasStagedMediaFacts } from "../../media/media-facts.js";
 import { finalizeRuntimePromptImages } from "../../media/runtime-prompt-image-provenance.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
-import type { SessionControllerInput } from "../../sessions/session-controller.contracts.js";
+import type {
+  ReplyToolAuthorityOverlay,
+  SessionControllerInput,
+} from "../../sessions/session-controller.contracts.js";
 import { captureReplySessionExecutionSelection } from "../../sessions/session-controller.execution-selection.js";
 import {
   finalizeReplyMessageInjectionAttempt,
@@ -63,7 +70,11 @@ import type { UserTurnTranscriptPersistResult } from "../../sessions/user-turn-t
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
-import type { ChatImageContent } from "../chat-attachments.js";
+import {
+  stripAttachmentMarkers,
+  type ChatImageContent,
+  type OffloadedRef,
+} from "../chat-attachments.js";
 import { broadcastChatError, broadcastChatFinal } from "./chat-broadcast.js";
 import type { ChatSendDiagnostics } from "./chat-send-diagnostics.js";
 import { buildChatSendReplyInjectionText } from "./chat-send-reply-context.js";
@@ -98,6 +109,20 @@ export async function prepareChatSendSteerDocumentContext(input: {
     });
 }
 
+function nameCapturedRequester(
+  caller: ReplyToolAuthorityOverlay,
+  requesterOrigin: RequesterOrigin | undefined,
+): ReplyToolAuthorityOverlay {
+  const principal = (overlay: ReplyToolAuthorityOverlay) =>
+    resolveRequesterPrincipalKey({ ...overlay, messageChannel: overlay.originatingChannel });
+  const requester = resolveRequesterPrincipalKey({ requesterOrigin });
+  if (!requester || principal(caller)) {
+    return caller;
+  }
+  const named = { ...caller, senderId: requesterOrigin?.senderId ?? undefined };
+  return principal(named) === requester ? named : caller;
+}
+
 export function createChatSendMessageInjectionStarter(params: {
   target: ReplyMessageInjectionTarget | undefined;
   finishDecision?: () => void;
@@ -116,6 +141,7 @@ export function createChatSendMessageInjectionStarter(params: {
     Awaited<ReturnType<typeof prepareChatSendUserTurn>>,
     "ctx" | "isInternalTextSlashCommandTurn" | "replyOptionImages" | "replyOptionMedia"
   >;
+  offloadedRefs?: readonly OffloadedRef[];
   imageOrder: ReplyBackendQueueMessageOptions["imageOrder"];
   documentContext?: ({ status: "rendered" } & InboundDocumentContext) | { status: "failed" };
   userTurnTranscriptRecorder: NonNullable<
@@ -125,6 +151,7 @@ export function createChatSendMessageInjectionStarter(params: {
   logGateway: GatewayRequestContext["logGateway"];
   assertCurrent?: () => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
+  ownerRequesterOrigin?: RequesterOrigin;
   diagnostics?: ChatSendDiagnostics;
 }) {
   const { p, rawMessage, supportsTaskSuggestions, activeSteer } = params.request;
@@ -133,6 +160,7 @@ export function createChatSendMessageInjectionStarter(params: {
     : "chat steering rejected; falling back to follow-up dispatch";
   const { agentId, cfg, entry, sessionKey, storePath, clientRunId } = params.session;
   const { ctx, isInternalTextSlashCommandTurn, replyOptionImages, replyOptionMedia } = params.turn;
+  let originalMediaUrls: Array<string | undefined> | undefined;
   const input = params.sourceRef.input;
   const chatInput =
     isControlUiClient(params.request.clientInfo) &&
@@ -273,7 +301,7 @@ export function createChatSendMessageInjectionStarter(params: {
         cfg,
         commandAuthorized: ctx.CommandAuthorized === true,
       });
-      const overlay = resolveInboundReplyToolAuthorityOverlay({
+      const inbound = resolveInboundReplyToolAuthorityOverlay({
         ctx,
         sessionEntry: {
           spawnedBy: entry?.spawnedBy,
@@ -285,6 +313,7 @@ export function createChatSendMessageInjectionStarter(params: {
         operatorAuthority: params.operatorAuthority,
         disableTools: false,
       });
+      const overlay = nameCapturedRequester(inbound, params.ownerRequesterOrigin);
       const {
         traceAuthorized: _trace,
         allowCollaborativeSteering: _collaboration,
@@ -344,6 +373,7 @@ export function createChatSendMessageInjectionStarter(params: {
         });
         return rejected("delivery_unavailable");
       }
+      originalMediaUrls ??= ctx.media?.map((fact) => fact.url);
       if (ctx.media?.some((fact) => fact.path) && !hasStagedMediaFacts(ctx.media)) {
         phase?.mark("detail.run_admission.steer_attachments");
         const { stageReplyMedia } = await import("../../auto-reply/reply/stage-reply-media.js");
@@ -367,13 +397,21 @@ export function createChatSendMessageInjectionStarter(params: {
       }
       const baseText = ctx.BodyForAgent ?? ctx.Body ?? rawMessage;
       const documentContext = rendered?.text.trim();
-      const text =
-        followup?.prompt ??
-        (ctx.media?.length || documentContext || params.documentContext?.status === "failed"
-          ? [buildInboundMediaNoteProjection(ctx).text, baseText.trim(), documentContext]
-              .filter(Boolean)
-              .join("\n\n")
-          : baseText);
+      let text = followup?.prompt ?? baseText;
+      if (
+        !followup &&
+        (ctx.media?.length || documentContext || params.documentContext?.status === "failed")
+      ) {
+        const mediaNote = buildInboundMediaNoteProjection(ctx);
+        const describedRefs = new Set(
+          mediaNote.mediaIndexes.map((index) => originalMediaUrls?.[index]),
+        );
+        const steerBody = stripAttachmentMarkers(
+          baseText,
+          params.offloadedRefs?.filter((ref) => describedRefs.has(ref.mediaRef)) ?? [],
+        );
+        text = [mediaNote.text, steerBody.trim(), documentContext].filter(Boolean).join("\n\n");
+      }
       let admissionRefused = false;
       phase?.mark("detail.run_admission.steer_admit");
       const steering: Parameters<typeof beginSessionControllerQueuedSteer>[0] = {

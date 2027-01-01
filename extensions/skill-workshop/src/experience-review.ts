@@ -2,7 +2,10 @@ import { randomUUID } from "node:crypto";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/routing";
-import { listWorkshopChanges } from "openclaw/plugin-sdk/skill-workshop-host-runtime";
+import {
+  listWorkshopChanges,
+  runWithWorkshopTrace,
+} from "openclaw/plugin-sdk/skill-workshop-host-runtime";
 import { resolveSkillWorkshopConfig } from "./config.js";
 import { buildSkillExperienceReviewPrompt } from "./experience-review-prompt.js";
 import type { ExperienceReviewCandidate } from "./experience-review-scheduler.js";
@@ -50,8 +53,8 @@ export async function runSkillExperienceReview(
   const signal = options.abortSignal
     ? AbortSignal.any([options.abortSignal, learningOff.signal])
     : learningOff.signal;
-  try {
-    await runtime.subagent.runForkedTurn({
+  const review = () =>
+    runtime.subagent.runForkedTurn({
       sessionKey: source.sessionKey,
       readOnly: candidate.readOnly,
       through: { sessionId: source.sessionId, entryId: source.entryId },
@@ -107,6 +110,13 @@ export async function runSkillExperienceReview(
         }
       },
     });
+  try {
+    await runWithWorkshopTrace(
+      config,
+      "skill-workshop-review",
+      review,
+      (result) => result.status === "refused",
+    );
   } finally {
     clearInterval(pollLearningMode);
   }

@@ -557,7 +557,7 @@ export async function prepareCodexAttemptTurnRequest(
         }
         const currentInput = prependCurrentInboundContext(
           params.prompt,
-          params.currentInboundContext,
+          prompt.currentInboundContext,
         );
         const text =
           builtPrompt.slice(0, promptInputRange.start) +

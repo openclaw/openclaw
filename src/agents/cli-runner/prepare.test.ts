@@ -735,6 +735,35 @@ describe("prepareCliRunContext", () => {
     ).rejects.toThrow("This agent run is no longer active");
   });
 
+  it.each([false, true])(
+    "decides command start after selecting the actual live transport (plugin=%s)",
+    async (plugin) => {
+      const order: string[] = [];
+      const executeV2: CliBackendExecuteV2 = async function* () {
+        yield { type: "result", result: "done" };
+      };
+      setCliBackendForPrepareTest({
+        liveSession: true,
+        prepareExecution: async () => {
+          order.push("selected");
+          return plugin ? { executeV2 } : undefined;
+        },
+      });
+      const onCommandStart = async () => {
+        await Promise.resolve();
+        order.push("started");
+      };
+      const context = await fixture.prepare({ provider: "claude-cli", onCommandStart });
+      try {
+        expect(context.executionTarget.kind).toBe(plugin ? "plugin" : "process");
+        expect(order).toEqual(plugin ? ["selected"] : ["selected", "started"]);
+        expect(context.params.onCommandStart).toBe(plugin ? onCommandStart : undefined);
+      } finally {
+        await context.preparedBackend.cleanup?.();
+      }
+    },
+  );
+
   it.each([true, false])(
     "selects the prepared plugin transport (executeV2 present: %s)",
     async (withV2) => {
@@ -1456,6 +1485,68 @@ describe("prepareCliRunContext", () => {
     });
   });
 
+  it.each(["agent_turn_prepare", "before_prompt_build"] as const)(
+    "awaits command start before dispatching an eligible %s hook",
+    async (hookName) => {
+      const order: string[] = [];
+      const handler = vi.fn(() => {
+        order.push("hook");
+      });
+      const { runner } = createHookRunnerWithRegistry([
+        { hookName, handler, conversationAccessAllowed: true },
+      ]);
+      mockGetGlobalHookRunner.mockReturnValue(runner);
+      const onCommandStart = vi.fn(async () => {
+        await Promise.resolve();
+        order.push("started");
+      });
+      await fixture.prepare({ runId: `cli-dispatch-${hookName}`, trigger: "user", onCommandStart });
+      expect(order).toEqual(["started", "hook"]);
+      const refused = new Error("command start refused");
+      onCommandStart.mockRejectedValueOnce(refused);
+      await expect(
+        fixture.prepare({ runId: `cli-refused-${hookName}`, trigger: "user", onCommandStart }),
+      ).rejects.toBe(refused);
+      expect(handler).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("awaits command start before dispatching an eligible tool-authorized prompt hook", async () => {
+    const order: string[] = [];
+    const { runner } = createHookRunnerWithRegistry([
+      {
+        hookName: "before_prompt_build",
+        requiresToolAuthority: true,
+        conversationAccessAllowed: true,
+        handler: () => {
+          order.push("hook");
+        },
+      },
+    ]);
+    mockGetGlobalHookRunner.mockReturnValue(runner);
+    const onCommandStart = async () => {
+      await Promise.resolve();
+      order.push("started");
+    };
+    await fixture.prepare({ runId: "cli-ineligible", trigger: "cron", onCommandStart });
+    expect(order).toEqual([]);
+    const runId = "cli-authorized";
+    const admission = prepareSystemAgentRunAdmission({}, runId, "main", "prompt-hook");
+    try {
+      const context = await fixture.prepare({
+        runId,
+        trigger: "cron",
+        onCommandStart,
+        preparedRunAdmission: admission,
+        toolAuthorityFingerprint: "turn-authority",
+      });
+      await context.preparedBackend.cleanup?.();
+      expect(order).toEqual(["started", "hook"]);
+    } finally {
+      admission.close();
+    }
+  });
+
   it("keeps the prompt unread when queued context fails before plugin dispatch", async () => {
     const beforePrompt = vi.fn(async () => {});
     const handler = vi.fn();
@@ -1464,7 +1555,9 @@ describe("prepareCliRunContext", () => {
     using drain = vi
       .spyOn(hostHookState, "drainPluginNextTurnInjectionContext")
       .mockRejectedValueOnce(new Error("session unavailable"));
-    await fixture.prepare({ runId: "cli-drain-failure", beforePrompt });
+    const onCommandStart = vi.fn(async () => {});
+    await fixture.prepare({ runId: "cli-drain-failure", beforePrompt, onCommandStart });
+    expect(onCommandStart).not.toHaveBeenCalled();
     expect(drain).toHaveBeenCalledOnce();
     expect(handler).not.toHaveBeenCalled();
     expect(beforePrompt).not.toHaveBeenCalled();
@@ -2250,6 +2343,46 @@ describe("prepareCliRunContext", () => {
     getFixture: () => fixture,
     createConfig: () => createCliBackendConfig({ bundleMcp: true }),
   });
+
+  it.each([
+    ["reader", true, true],
+    ["reader", false, false],
+    ["ordinary", true, false],
+  ] as const)(
+    "scopes bundled MCP workspace guidance for %s (callable: %s)",
+    async (senderId, callable, guided) => {
+      const helper = createCliMcpTool("sessions_spawn", "Helper", "Start a helper");
+      if (!callable) {
+        markAgentToolExecutionUnavailable(helper);
+      }
+      const projectTools = () => ({ agentId: "main", tools: [helper] });
+      setCliRunnerPrepareTestDeps({
+        getActiveMcpLoopbackRuntime: createLoopbackRuntime,
+        resolveMcpLoopbackScopedTools: projectTools,
+        resolveMcpLoopbackPolicyTools: projectTools,
+      });
+      setRawCliBackendForPrepareTest({
+        ...createNativeArgMcpBackend(),
+        nativeToolMode: "selectable",
+        toolAvailabilityEnforcement: "prepare-execution",
+        prepareExecution: async () => ({ toolAvailabilityEnforced: true as const }),
+      });
+      const context = await fixture.prepare({
+        provider: "native-cli",
+        sessionKey: "main",
+        messageProvider: "telegram",
+        senderId,
+        config: {
+          ...createCliBackendConfig({ bundleMcp: true }),
+          tools: { toolsBySender: { "id:reader": { allow: ["sessions_spawn"] } } },
+        },
+      });
+      expect(context.toolNames?.includes("sessions_spawn")).toBe(callable);
+      expect(context.params.prompt.includes("in the inherited workspace")).toBe(guided);
+      expect(context.systemPrompt).not.toContain("in the inherited workspace");
+      await context.preparedBackend.cleanup?.();
+    },
+  );
 
   it("uses loopback-scoped tools when building bundled MCP CLI prompts", async () => {
     const skillLibraryAuthoring: SkillLibraryAuthoringCapability = {

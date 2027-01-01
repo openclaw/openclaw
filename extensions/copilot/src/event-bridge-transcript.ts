@@ -41,7 +41,7 @@ export interface AttemptTranscriptJournalProjection {
     autopilotContinuation: boolean;
     transformedContent?: string;
     eventId: string;
-    message: Extract<AgentMessage, { role: "user" }>;
+    message: Extract<AgentMessage, { role: "user" }> & { idempotencyKey: string };
     replayIncomplete?: boolean;
   }): void;
   recordToolResult(input: {

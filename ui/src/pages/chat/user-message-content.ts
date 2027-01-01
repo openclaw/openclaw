@@ -1,6 +1,7 @@
 import type { MediaKind } from "@openclaw/media-core/constants";
 import type { ChatAppContextAttachment } from "../../../../packages/gateway-protocol/src/chat-app-context.js";
 import type { ChatWorkContext } from "../../../../packages/gateway-protocol/src/chat-work-context.js";
+import { isFollowUpQueueMode } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatAttachment, ChatQueueItem, HumanMention } from "../../lib/chat/chat-types.ts";
 import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
 import type { SenderIdentity } from "../../lib/chat/sender-label.ts";
@@ -35,6 +36,7 @@ type LocalUserMessageInput = {
   createdAt: number;
   pending?: {
     reconciling?: boolean;
+    savedRecording?: ChatQueueItem["savedRecording"];
     error?: string;
     id?: string;
     state?: string;
@@ -42,8 +44,6 @@ type LocalUserMessageInput = {
   queueMode?: ChatQueueItem["queueMode"];
   replyToId?: string;
   runId?: string;
-  steerTargetRunId?: string;
-  displayTargetRunId?: string | null;
   waitingForInjection?: true;
   sender?: SenderIdentity;
   text: string;
@@ -126,10 +126,9 @@ export function buildLocalUserMessage(
     return null;
   }
   const { mentions } = trimHumanMentions(input.text, input.mentions);
-  const target = input.displayTargetRunId ?? input.steerTargetRunId;
-  const waiting = input.waitingForInjection || input.displayTargetRunId;
   const pending: LocalUserMessageInput["pending"] =
-    input.pending ?? (input.queueMode === "steer" || waiting ? { state: "sending" } : undefined);
+    input.pending ??
+    (input.queueMode === "steer" || input.waitingForInjection ? { state: "sending" } : undefined);
   return {
     role: "user",
     content,
@@ -140,8 +139,6 @@ export function buildLocalUserMessage(
         ? { workContext: { snapshot: input.workContext, text: input.text } }
         : {}),
       ...(input.runId ? { idempotencyKey: `${input.runId}:user` } : {}),
-      ...(target ? { steerTargetRunId: target } : {}),
-      ...(waiting ? { awaitingInjection: true } : {}),
       ...(pending
         ? {
             kind: "pending-send",
@@ -149,6 +146,8 @@ export function buildLocalUserMessage(
             ...(pending.state ? { state: pending.state } : {}),
             ...(pending.error ? { error: pending.error } : {}),
             ...(pending.reconciling ? { reconciling: true } : {}),
+            ...(pending.savedRecording ? { savedRecording: pending.savedRecording } : {}),
+            ...(isFollowUpQueueMode(input.queueMode) ? { followUp: true } : {}),
           }
         : {}),
       ...(input.replyToId ? { replyToId: input.replyToId } : {}),

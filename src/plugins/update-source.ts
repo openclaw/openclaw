@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
+import { isDefaultClawHubBaseUrl } from "../infra/clawhub-client.js";
 import type { ClawHubTrustErrorCode } from "../infra/clawhub-install-trust.js";
 import {
   fetchClawHubPackageDetail,
@@ -10,6 +11,7 @@ import { unscopedPackageName } from "../infra/install-safe-path.js";
 import { resolveNpmSpecMetadata } from "../infra/install-source-utils.js";
 import {
   compareOpenClawReleaseVersions,
+  compareSemverStrings,
   isExactSemverVersion,
   isPrereleaseSemverVersion,
   isPrereleaseResolutionAllowed,
@@ -355,7 +357,9 @@ export async function resolveNewerExactPinnedClawHubDefaultLine(params: {
     !parsed.version ||
     !exactVersion ||
     !probeClawHubVersion ||
-    probeClawHubVersion !== exactVersion
+    probeClawHubVersion !== exactVersion ||
+    !isDefaultClawHubBaseUrl(params.baseUrl) ||
+    !isDefaultClawHubBaseUrl()
   ) {
     return undefined;
   }
@@ -443,6 +447,21 @@ function resolveUnpinnedOfficialReleaseSpec(params: {
   return order !== null && order <= 0 ? official.raw : undefined;
 }
 
+function resolveReplacedOfficialSpec(
+  recordSpec: string | undefined,
+  official?: { npmSpec: string; replacedNpmVersions?: string[] },
+): string | undefined {
+  const recorded = resolveExactNpmSpecVersion(recordSpec);
+  const target = resolveExactNpmSpecVersion(official?.npmSpec);
+  return recorded &&
+    target &&
+    official?.replacedNpmVersions?.includes(recorded) &&
+    resolveNpmSpecPackageName(recordSpec) === resolveNpmSpecPackageName(official.npmSpec) &&
+    compareSemverStrings(recorded, target) === -1
+    ? official.npmSpec
+    : undefined;
+}
+
 export function resolveNpmUpdateTarget(params: {
   record: PluginInstallRecord;
   trustedOfficialInstall?: ReturnType<
@@ -468,6 +487,7 @@ export function resolveNpmUpdateTarget(params: {
     params.specOverride ??
     stableSpec ??
     (official?.replacementPluginId || official?.replaceNpmPackage ? official.npmSpec : undefined) ??
+    resolveReplacedOfficialSpec(params.record.spec, official) ??
     resolveUnpinnedOfficialReleaseSpec({
       spec: params.record.spec,
       officialSpec: official?.npmSpec,

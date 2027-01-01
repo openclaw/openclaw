@@ -197,6 +197,22 @@ it.each([false, true])("inherits sender tools/root (sandboxed=%s)", async (sandb
   expect(request("agent")?.params.sessionKey).toBe(result.childSessionKey);
 });
 
+it("starts a selector-free retry in the sender's inherited workspace", async () => {
+  const requester = { ...context, inheritedToolPolicySource: "sender" as const };
+  expect(await spawn({ cwd: "/tmp" }, requester)).toMatchObject({
+    status: "forbidden",
+    workspacePolicy: "inherit-only",
+  });
+  uncalled(updateStore, gateway);
+  const retry = await spawn({}, requester);
+  expect(retry.status).toBe("accepted");
+  expect(store[retry.childSessionKey!]).toMatchObject({
+    spawnedWorkspaceDir: context.workspaceDir,
+    inheritedToolPolicySource: "sender",
+  });
+  expect(request("agent")?.params.sessionKey).toBe(retry.childSessionKey);
+});
+
 it("accepts the current root for a sender-restricted helper", async () => {
   const result = await spawn(
     { cwd: context.workspaceDir },

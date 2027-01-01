@@ -102,22 +102,13 @@ export async function preparePluginHarnessParams<
       ...policies.runtimePolicies,
     ]);
   setInputAttachmentReadAllowed(allowsTool("read"));
-  const workspaceContext = describeSpawnWorkspaceForTurn(
+  const [workspace] = describeSpawnWorkspaceForTurn(
     policies.spawnWorkspacePolicy,
     !effectiveParams.disableTools &&
       effectiveParams.delegationCapability !== "report_only" &&
       allowsTool("sessions_spawn"),
   );
-  return workspaceContext.length
-    ? {
-        ...effectiveParams,
-        currentInboundContext: appendCurrentInboundContext(
-          effectiveParams.currentInboundContext,
-          workspaceContext,
-          projectRuntimeContextFragments(workspaceContext),
-        ),
-      }
-    : effectiveParams;
+  return { ...effectiveParams, spawnWorkspaceGuidance: workspace?.text };
 }
 
 function foldRuntimeEventContext(

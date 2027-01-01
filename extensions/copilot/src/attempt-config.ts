@@ -190,13 +190,13 @@ export async function createMessageOptions(
   const providerHeaders = context.provider.provider?.headers;
   const requestHeaders =
     providerHeaders && Object.keys(providerHeaders).length > 0 ? providerHeaders : undefined;
-  const instruction = context.includeWorkspaceGuidance
-    ? params.currentInboundContext?.fragments?.find(
-        (fragment) =>
-          fragment.kind === "runtime-instruction" && fragment.purpose === "spawn-workspace",
-      )
-    : undefined;
-  const prompt = buildCurrentInboundPrompt({ prompt: params.prompt, context: instruction });
+  const prompt = buildCurrentInboundPrompt({
+    prompt: params.prompt,
+    context:
+      context.includeWorkspaceGuidance && params.spawnWorkspaceGuidance
+        ? { text: params.spawnWorkspaceGuidance }
+        : undefined,
+  });
   return {
     prompt,
     ...(prompt !== params.prompt ? { displayPrompt: params.prompt } : {}),

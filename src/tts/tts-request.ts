@@ -87,7 +87,7 @@ function prepareExplicitTtsOverrides(params: ExplicitTtsOverrideParams) {
   return { cfg, providerInput, modelId, voiceId, config };
 }
 
-/** @deprecated Use resolveExplicitTtsOverridesAsync. Final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+/** @deprecated Use resolveExplicitTtsOverridesAsync. Removal is pending until published plugins have migrated. */
 export function resolveExplicitTtsOverrides(
   params: ExplicitTtsOverrideParams,
 ): TtsDirectiveOverrides {

@@ -87,8 +87,14 @@ main intake window before freeze.
 
 ## Approve workflow gates promptly
 
-Once publication is authorized, approve every pending release environment gate
-as soon as it appears (`pnpm release:approve` or the `pending_deployments` API).
+**Exception for [resumed stable closeout](references/stable-main-closeout.md):**
+When GitHub activation succeeded and a separate Docker run already published
+and verified the images, leave the activation run's duplicate `docker-release`
+gate waiting until the stable closeout manifest is recorded. Do not approve,
+reject, or cancel it during initial closeout, including through bulk approval.
+
+Otherwise, once publication is authorized, approve each pending release environment
+gate as soon as it appears (`pnpm release:approve` or the `pending_deployments` API).
 Only the initial `npm-release` gate on the core publisher authorizing fast-track
 publication requires a human release manager. An eligible release-manager bot
 such as `tideclaw-bot` can approve other eligible gates, including the detached ClawHub

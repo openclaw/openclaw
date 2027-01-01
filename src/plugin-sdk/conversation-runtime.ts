@@ -56,10 +56,8 @@ export { testing } from "../infra/outbound/session-binding-service.js";
 
 export { resolvePairingIdLabel } from "../pairing/pairing-labels.js";
 export { buildPairingReply } from "../pairing/pairing-messages.js";
-export {
-  readChannelAllowFromStore,
-  upsertChannelPairingRequest,
-} from "../pairing/pairing-store.js";
+export { readPairedAndListedDirectSenders as readChannelAllowFromStore } from "../pairing/direct-sender-allowlist.js";
+export { upsertChannelPairingRequest } from "../pairing/pairing-store.js";
 export {
   buildPluginBindingApprovalCustomId,
   buildPluginBindingResolvedText,

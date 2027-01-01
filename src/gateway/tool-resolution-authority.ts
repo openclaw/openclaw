@@ -19,10 +19,12 @@ import {
   readScheduledOccurrenceAutomationsScope,
   readScheduledSenderBit,
   readScheduledToolOptions,
+  readScheduledToolTargets,
 } from "../cron/execution-context-registry.js";
 import {
   DEFAULT_GATEWAY_HTTP_TOOL_DENY,
   resolveGatewayOwnerOnlyToolDenylist,
+  resolveScheduledChildOwnerToolDenylist,
 } from "../security/dangerous-tools.js";
 import type { McpLoopbackRequestContext } from "./mcp-grant-store.js";
 
@@ -154,7 +156,7 @@ type GatewayScheduledToolAccess = Readonly<{
   ownerOnlyDeny: (
     senderIsOwner: boolean | undefined,
     sessionPortal: boolean,
-    childAuthority?: AdmittedRunOperatorAuthority,
+    child?: { authority?: AdmittedRunOperatorAuthority },
   ) => string[];
 }>;
 
@@ -168,6 +170,8 @@ function resolveGatewayScheduledToolAccess(
       : undefined;
   const selfJobId = readScheduledAutomationsSelfJobId(scope);
   const automationsDenied = scope !== undefined && !selfJobId;
+  const scheduledOwner =
+    readScheduledToolTargets(params.admittedRunContext)?.verifiedJobOwner === true;
   const hasAutomationGrant = Boolean(
     selfJobId ||
     (surface === "loopback" &&
@@ -179,16 +183,19 @@ function resolveGatewayScheduledToolAccess(
       ...readScheduledToolOptions(params.admittedRunContext, params.toolsAllow),
       ...(selfJobId ? { cronSelfRemoveOnlyJobId: selfJobId } : {}),
     },
-    ownerOnlyDeny: (senderIsOwner, sessionPortal, childAuthority) => [
-      ...resolveGatewayOwnerOnlyToolDenylist(
-        surface === "http" ? senderIsOwner === true : senderIsOwner,
-        childAuthority,
+    ownerOnlyDeny: (senderIsOwner, sessionPortal, child) => [
+      ...(child && scheduledOwner
+        ? resolveScheduledChildOwnerToolDenylist()
+        : resolveGatewayOwnerOnlyToolDenylist(
+            surface === "http" ? senderIsOwner === true : senderIsOwner,
+            child?.authority,
+          )
       ).filter(
         (name) =>
           name !== "sessions" &&
           !(
-            childAuthority?.participationCeiling &&
-            participationAllowsTool(childAuthority.participationCeiling, name)
+            child?.authority?.participationCeiling &&
+            participationAllowsTool(child.authority.participationCeiling, name)
           ) &&
           (name !== "portal" || !sessionPortal) &&
           (name !== AUTOMATIONS_TOOL_NAME || !hasAutomationGrant),

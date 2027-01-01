@@ -7,6 +7,7 @@ import { withTempDir } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { commandResult } from "../../../test-support/command-result.test-support.js";
 import { probeCodexAppServerHandshake } from "./installed-probe.js";
+import { InstalledCodexProbeError } from "./managed-binary.js";
 
 const fixture = vi.hoisted(() => ({ blockedPath: "" }));
 const originalPlatform = process.platform;
@@ -140,9 +141,35 @@ it.each([
           },
     );
   }
-  await expect(probeCodexAppServerHandshake(process.execPath)).rejects.toThrow(
+  const error: unknown = await probeCodexAppServerHandshake(process.execPath).catch(
+    (caught: unknown) => caught,
+  );
+  expect(error).toBeInstanceOf(Error);
+  expect(error instanceof Error ? error.message : undefined).toBe(
     platform === "darwin"
-      ? "managed Codex preferences cannot be excluded from the selection probe"
+      ? "cannot read managed Codex preferences for an isolated selection probe"
       : "managed Codex configuration prevents an isolated selection probe",
   );
+  expect(error instanceof InstalledCodexProbeError ? error.reason : undefined).toBe(
+    platform === "darwin" ? undefined : "managed-requirements",
+  );
+});
+
+it.each([
+  ["darwin", "timeout", "timed-out"],
+  ["darwin", "unexpected output", undefined],
+  ["win32", "timeout", "timed-out"],
+  ["win32", "unexpected output", undefined],
+])("classifies a %s host check %s as %s", async (platform, failure, reason) => {
+  setPlatform(platform)?.mockResolvedValue(
+    failure === "timeout"
+      ? commandResult({ code: null, termination: "timeout" })
+      : commandResult({ code: 2, stderr: "Error: unexpected" }),
+  );
+
+  const error: unknown = await probeCodexAppServerHandshake(process.execPath).catch(
+    (caught: unknown) => caught,
+  );
+  expect(error).toBeInstanceOf(Error);
+  expect(error instanceof InstalledCodexProbeError ? error.reason : undefined).toBe(reason);
 });

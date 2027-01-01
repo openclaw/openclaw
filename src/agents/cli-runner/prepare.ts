@@ -143,7 +143,7 @@ import { prepareCliBundleMcpConfig, resolveCliNativeWebSearchEnabled } from "./b
 import { prepareClaudeCliSkillsPlugin } from "./claude-skills-plugin.js";
 import { runCliCleanup, sequenceCliCleanups, throwCliPreparationFailure } from "./cleanup.js";
 import { resolveBundledCliBackendAuthPolicy } from "./cli-backend-auth-policy.js";
-import { getCliLiveSessionGeneration } from "./cli-live-session-registry.js";
+import { acceptsCliLiveSession, getCliLiveSessionGeneration } from "./cli-live-session-registry.js";
 import { resolveCliSessionId } from "./cli-run-recovery.js";
 import { prepareCliContextEngine } from "./context-engine-turn.js";
 import { resolveCliChildEnv } from "./execution-env.js";
@@ -195,6 +195,7 @@ import {
 } from "./session-history.js";
 import { captureCliRunToolAuthority } from "./tool-authority.js";
 import { isCliNativeToolCallable, normalizeCliToolName } from "./tool-policy.js";
+import { startCliPromptHook } from "./turn-admission.js";
 import {
   captureCliRunStartTime,
   type CliReusableSession,
@@ -656,12 +657,11 @@ async function prepareCliRunContextWithinReadFence(
     let handingOff = false;
     const beforePromptHooks = async () => {
       if (
-        params.beforePrompt &&
-        (promptBuildHookRunner?.hasBeforePromptBuildHooks(promptBuildHookContext) ||
-          promptBuildHookRunner?.hasHooks("agent_turn_prepare", promptBuildHookContext))
+        promptBuildHookRunner?.hasBeforePromptBuildHooks(promptBuildHookContext) ||
+        promptBuildHookRunner?.hasHooks("agent_turn_prepare", promptBuildHookContext)
       ) {
         handingOff = true;
-        await params.beforePrompt();
+        await startCliPromptHook(params);
         handingOff = false;
       }
     };
@@ -672,7 +672,10 @@ async function prepareCliRunContextWithinReadFence(
         messages: (openClawHistoryMessages ??= await loadCliSessionHistoryMessages(params)),
         hookCtx: promptBuildHookContext,
         hookRunner: promptBuildHookRunner,
-        beforePromptHooks: params.beforePrompt ? beforePromptHooks : undefined,
+        beforePromptHooks:
+          params.beforePrompt || params.onCommandStart || params.replyOperation
+            ? beforePromptHooks
+            : undefined,
         projectMemoryBudget,
       });
     } catch (error) {
@@ -950,6 +953,9 @@ async function prepareCliRunContextWithinReadFence(
     : nodeSkillWorkshop
       ? [nodeSkillWorkshop]
       : [];
+  const callableToolNames = promptTools
+    .filter(isAgentToolExecutionAvailable)
+    .map((tool) => tool.name);
   const promptToolNames = bundleMcpEnabled
     ? projectedToolNames
     : promptTools.map((tool) => tool.name);
@@ -1284,6 +1290,29 @@ async function prepareCliRunContextWithinReadFence(
         `CLI backend ${backendResolved.id} did not enforce exact per-run tool availability during execution preparation`,
       );
     }
+    const executionTarget = resolveCliExecutionTarget({
+      params,
+      backendId: backendResolved.id,
+      execute,
+    });
+    const { liveSession: _liveSession, ...processPerTurnBackend } = preparedBackend.backend;
+    const backend: PreparedCliRunContext["preparedBackend"]["backend"] =
+      isSideQuestion || preparedExecution?.singleUseSession
+        ? { ...processPerTurnBackend, sessionMode: "none" as const }
+        : params.disableCliLiveSession
+          ? processPerTurnBackend
+          : preparedBackend.backend;
+    if (
+      params.onCommandStart &&
+      backendResolved.config.liveSession &&
+      (params.onSuccessfulAuthBinding ||
+        !acceptsCliLiveSession({ executionTarget, preparedBackend: { backend } }))
+    ) {
+      await params.onCommandStart();
+      params.abortSignal?.throwIfAborted();
+      params.assertCurrent?.();
+      params = { ...params, onCommandStart: undefined };
+    }
     const skipLocalCredentialEpoch = Boolean(
       backendResolved.authEpochMode === "profile-only" &&
       effectiveAuthProfileId &&
@@ -1336,7 +1365,6 @@ async function prepareCliRunContextWithinReadFence(
         await nativeSkills.plugin.cleanup();
       }
     }, preparedBackendCleanup);
-    const { liveSession: _liveSession, ...processPerTurnBackend } = preparedBackend.backend;
     const preparedBackendFinal: PreparedCliRunContext["preparedBackend"] = {
       ...preparedBackend,
       ...(backendAuthPolicy &&
@@ -1344,12 +1372,7 @@ async function prepareCliRunContextWithinReadFence(
       savedAuthProfileIds.has(effectiveAuthProfileId)
         ? { prepareCredentialUse: createCliCredentialUseCheck(effectiveAuthProfileId, agentDir) }
         : {}),
-      backend:
-        isSideQuestion || preparedExecution?.singleUseSession
-          ? { ...processPerTurnBackend, sessionMode: "none" as const }
-          : params.disableCliLiveSession
-            ? processPerTurnBackend
-            : preparedBackend.backend,
+      backend,
       ...(preparedExecution?.clearEnv ? { resetEnv: preparedExecution.clearEnv } : {}),
       ...(params.skillsSnapshot && !params.controlOperation
         ? {
@@ -1374,11 +1397,6 @@ async function prepareCliRunContextWithinReadFence(
         await preparedExecution?.beforeExecution?.();
       };
     }
-    const executionTarget = resolveCliExecutionTarget({
-      params,
-      backendId: backendResolved.id,
-      execute,
-    });
     const promptToolNamesHash = bundleMcpEnabled
       ? hashCliSessionText(
           JSON.stringify(
@@ -1386,7 +1404,6 @@ async function prepareCliRunContextWithinReadFence(
           ),
         )
       : undefined;
-    const backend = preparedBackendFinal.backend;
     const carriesSystem = canTransportSystemPrompt(backend);
     const boundHook =
       executionTarget.kind !== "plugin" &&
@@ -1736,7 +1753,7 @@ async function prepareCliRunContextWithinReadFence(
         runtimeContextFragments: [
           ...(params.runtimeContextFragments ?? []),
           ...(extraPrompt.turn ? [buildCurrentTurnInstructions(extraPrompt.turn)] : []),
-          ...(promptToolNames.includes("sessions_spawn")
+          ...(callableToolNames.includes("sessions_spawn")
             ? describeSpawnWorkspaceForTurn(
                 resolveSpawnWorkspacePolicy(
                   (await resolveNativeMcpCapabilityProfile()).policy.inheritedToolPolicySource,
@@ -1951,7 +1968,7 @@ async function prepareCliRunContextWithinReadFence(
       contextWindowInfo,
       systemPrompt,
       systemPromptReport,
-      toolNames: promptTools.filter(isAgentToolExecutionAvailable).map((tool) => tool.name),
+      toolNames: callableToolNames,
       cliMcpCatalog: cliMcpSchemaHash
         ? { schemaHash: cliMcpSchemaHash, toolsAllow: promptTools.flatMap(toolPolicyNames) }
         : undefined,
