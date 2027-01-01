@@ -98,6 +98,7 @@ export type SessionManagerWriteAdmission = {
 export function runSessionManagerWrite<T>(
   manager: Pick<SessionManagerCore, "getSessionTarget" | "getSessionId">,
   run: () => Promise<T>,
+  signal?: AbortSignal,
 ): Promise<T> {
   const target = manager.getSessionTarget();
   const identity = target && { ...target };
@@ -109,6 +110,7 @@ export function runSessionManagerWrite<T>(
   return trackAsyncWork(() =>
     runQueuedStoreWrite({
       queues,
+      signal,
       storePath: "session",
       label: "session manager write admission",
       reentrant: true,
@@ -185,9 +187,11 @@ async function withSessionManagerAdmission<T>(
   const afterWriteAdmission = "write" in work ? work.afterWriteAdmission : undefined;
   const assertOwner = captureSessionManagerWriteAssertion(manager);
   assertOwner?.();
+  const signal = "rewrite" in work ? work.signal : undefined;
+  const runWithManager = (fn: () => Promise<T>) => runSessionManagerWrite(manager, fn, signal);
   const target = manager.getSessionTarget();
   if (!target) {
-    return runSessionManagerWrite(manager, async () => {
+    return runWithManager(async () => {
       const written = await write();
       return afterWriteAdmission ? afterWriteAdmission(written) : written;
     });
@@ -217,7 +221,7 @@ async function withSessionManagerAdmission<T>(
           async ({ actor }) => {
             const active = { ...selected, actor, storage: actor.storage! };
             const database = createSessionManagerMemoryDatabase(active);
-            return runSessionManagerWrite(manager, async () => {
+            return runWithManager(async () => {
               const written = await withSessionManagerMemoryBinding(manager, active, async () => {
                 assertManager();
                 try {
@@ -252,8 +256,7 @@ async function withSessionManagerAdmission<T>(
       acquired.ok ? acquired.value.release() : undefined,
     ));
   try {
-    return await runSessionManagerWrite(manager, async () => {
-      const signal = "rewrite" in work ? work.signal : undefined;
+    return await runWithManager(async () => {
       const admit = (assertSelection?: () => void) =>
         runOpenClawAgentWriteAdmission(
           options,

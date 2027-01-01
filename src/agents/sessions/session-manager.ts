@@ -98,6 +98,7 @@ import {
 } from "./session-manager-view-types.js";
 import {
   appendSessionTranscriptNote,
+  captureSessionManagerWriteAssertion,
   withSessionManagerRewrite,
   withSessionManagerWrite,
 } from "./session-manager-write-admission.js";
@@ -341,9 +342,12 @@ export class SessionManager extends SessionManagerBranching {
       assertNavigation();
       const target = this.persistenceTarget;
       if (!target) {
+        const assertOwner = captureSessionManagerWriteAssertion(this);
         const { pendingWritableTranscriptEntries: _preparedOwnership, ...detachedView } =
           this.cloneTranscriptView();
         const assertPrepared = () => {
+          // Even without a database writer, staging a leaf yields before adoption.
+          assertOwner?.();
           assertNavigation();
           const { pendingWritableTranscriptEntries: _currentOwnership, ...currentView } =
             this.captureTranscriptView();

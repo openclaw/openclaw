@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { makeUserMessage as userMessage } from "../../../test/helpers/user-message.js";
 import {
@@ -588,6 +590,74 @@ it("restores a cold rewrite suffix outside the writer before repeating its read"
   expect(held).toEqual([false]);
   expect(staged.sessionManager.getLeafId()).toBe("history-assistant");
 });
+
+it("cancels a waiting rewrite before the previous manager write finishes", async () => {
+  const manager = SessionManager.inMemory();
+  const started = createDeferred();
+  const release = createDeferred();
+  const first = withSessionManagerRewrite(manager, async () => {
+    started.resolve();
+    await release.promise;
+  });
+  await started.promise;
+  const controller = new AbortController();
+  const closed = new Error("rewrite cancelled while queued");
+  const mutate = vi.fn(() => Promise.resolve());
+  const outcome = withSessionManagerRewrite(manager, mutate, {
+    abortSignal: controller.signal,
+  }).catch((error: unknown) => error);
+  try {
+    controller.abort(closed);
+    expect(await Promise.race([outcome, nextTurn().then(() => "still queued")])).toBe(closed);
+  } finally {
+    release.resolve();
+    await Promise.all([first, outcome]);
+  }
+  expect(mutate).not.toHaveBeenCalled();
+});
+
+it.each(["abort", "retire"] as const)(
+  "rejects a detached rewrite on %s while staging the leaf",
+  async (action) => {
+    const manager = SessionManager.inMemory();
+    const sourceId = await appendUser(manager, "original");
+    const before = structuredClone(manager.getPersistedEntries());
+    const controller = new AbortController();
+    const branch = structuredClone(manager.getBranch());
+    let retired = false;
+    const closed = new Error("rewrite cancelled before adoption");
+    const rewrite = await withSessionManagerRewrite(manager, () => prepareUserRewrite(manager), {
+      abortSignal: controller.signal,
+      assertActive: () => {
+        if (retired) {
+          throw closed;
+        }
+      },
+    });
+    const append = SessionManager.prototype.appendLeafControlAsync;
+    const stage = vi
+      .spyOn(SessionManager.prototype, "appendLeafControlAsync")
+      .mockImplementationOnce(async function (this: SessionManager, params) {
+        const leaf = await append.call(this, params);
+        if (action === "abort") {
+          controller.abort(closed);
+        } else {
+          retired = true;
+        }
+        return leaf;
+      });
+    try {
+      const result = rewrite.commit(new Map([[sourceId, rewrite.replacementId]]));
+      await expect(result).rejects.toBe(closed);
+      expect(stage).toHaveBeenCalledOnce();
+      expect(manager.getPersistedEntries()).toEqual(before);
+      expect(manager.getBranch()).toEqual(branch);
+      expect(manager.getLeafId()).toBe(sourceId);
+    } finally {
+      stage.mockRestore();
+    }
+  },
+);
 
 it("reports the committed rewrite when cancellation lands after the worker receipt", async () => {
   const { scope, manager } = await openSession();
