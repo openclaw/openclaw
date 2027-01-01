@@ -26,6 +26,7 @@ type FailureRetirementInput = {
   runError?: ChatRunError | null;
   selectedSession: GatewaySessionRow | undefined;
   connected: boolean;
+  pausedQueueIds?: ReadonlySet<string>;
   runActive?: boolean;
   hasFreeTierFailureRecovery?: (notice: RunFailureNotice) => boolean;
 };
@@ -57,6 +58,16 @@ export function projectChatFailureRetirements(
     }
   }
   const latest = chatFailureRunId(props.runError, props.selectedSession);
+  const next = queue[0];
+  const advancing =
+    props.connected &&
+    next &&
+    !next.sendError &&
+    !next.localCommandName &&
+    !next.queueMode &&
+    !next.waitingForInjection &&
+    !props.pausedQueueIds?.has(next.id) &&
+    (next.sendState === "waiting-idle" || next.sendState === "sending");
   const failures: string[] = [];
   let retireThrough = 0;
   let latestNotice: RunFailureNotice | undefined;
@@ -68,7 +79,7 @@ export function projectChatFailureRetirements(
       failures.push(runId);
       if (runId === latest && props.connected && !props.runActive) {
         const candidate = readRunFailureNotice(message, { audience: "desktop" });
-        if (candidate && readCapabilityDependentInlineTitle(candidate)) {
+        if (candidate) {
           latestNotice = candidate;
         }
       }
@@ -80,9 +91,22 @@ export function projectChatFailureRetirements(
   for (let index = 0; index < retireThrough; index++) {
     retired.add(failures[index]!);
   }
+  const notice = latestNotice && !retired.has(latestNotice.runId) ? latestNotice : undefined;
+  if (
+    notice &&
+    advancing &&
+    props.runError?.runId === notice.runId &&
+    next.sendRunId !== notice.runId &&
+    notice.cause?.rateLimitResetAt === undefined
+  ) {
+    inline.add(notice.runId);
+    if (state && scope && next.sendState === "sending") {
+      evidence ??= ensureChatFailureEvidence(state, scope);
+      evidence.decision.set(notice.runId, true);
+    }
+  }
   if (state && scope) {
-    const notice = latestNotice;
-    if (notice && props.hasFreeTierFailureRecovery && !retired.has(notice.runId)) {
+    if (notice && props.hasFreeTierFailureRecovery && readCapabilityDependentInlineTitle(notice)) {
       evidence ??= ensureChatFailureEvidence(state, scope);
       evidence.decision.set(
         notice.runId,
@@ -105,5 +129,5 @@ export function projectChatFailureRetirements(
     }
   }
   return (runId: string) =>
-    retired.has(runId) ? (inline.has(runId) ? "inline" : "hidden") : undefined;
+    inline.has(runId) ? "inline" : retired.has(runId) ? "hidden" : undefined;
 }

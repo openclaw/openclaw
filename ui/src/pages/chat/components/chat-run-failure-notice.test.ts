@@ -7,6 +7,7 @@ import {
 import type { ApplicationContext } from "../../../app/context.ts";
 import { mountSolid as mountStatefulSolid } from "../../../test-helpers/solid-render.tsx";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { projectChatFailureRetirements } from "../chat-failure-retirement.ts";
 import { createChatPaneRunRecoveryActions } from "../chat-pane-run-recovery.ts";
 import { createHarnessUpdateSession } from "../chat-pane-session-operations.runtime.ts";
 import { projectChatSystemNotice } from "../chat-system-notice.ts";
@@ -562,6 +563,29 @@ it.each<{
     { ...item, runError: { ...item.runError, runId: "run-b" } },
     { ...retirement, failureActionsRunId: "run-b", ...action },
   );
+  expect(query(".chat-run-failure--card")).not.toBeNull();
+});
+
+it("keeps the failure readable without flashing recovery actions as the queue advances", () => {
+  const item = failureWith("Provider rejected the request", {
+    cause: { provider: "acme", failoverReason: "format" },
+  });
+  const props = {
+    connected: true,
+    sessionKey: "s",
+    selectedSession: undefined,
+    messages: [{ openclawRunError: item.runError }],
+    runError: item.runError,
+  };
+  const next = { id: "next", text: "Follow up", createdAt: 1, sendRunId: "run-b" };
+  for (const sendState of ["waiting-idle", "sending"] as const) {
+    drawNotice(item, {
+      failureRetirement: projectChatFailureRetirements(props, [{ ...next, sendState }]),
+    });
+    expect(part("title")?.textContent).toBe("Request not accepted");
+    expect(query(".chat-run-failure--card, button")).toBeNull();
+  }
+  drawNotice(item, { failureRetirement: projectChatFailureRetirements(props, []) });
   expect(query(".chat-run-failure--card")).not.toBeNull();
 });
 
