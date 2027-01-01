@@ -7,7 +7,7 @@ type HeartbeatIndicatorType = "ok" | "alert" | "error";
 
 const TARGET_NONE_MESSAGE = "Heartbeat delivery is disabled by configuration (target: none).";
 const NO_ROUTE_MESSAGE =
-  "Heartbeat has no delivery route yet. Message your bot once, or set agents.defaults.heartbeat.target.";
+  "Heartbeat has no delivery route yet. Message your bot once, or edit the automation's delivery target.";
 
 export type HeartbeatEventPayload = {
   ts: number;
@@ -18,13 +18,9 @@ export type HeartbeatEventPayload = {
   durationMs?: number;
   hasMedia?: boolean;
   reason?: string;
-  /** Operator-facing companion to the machine-stable reason code. */
   message?: string;
-  /** The channel this heartbeat was sent to. */
   channel?: string;
-  /** Whether the message was silently suppressed (showOk: false). */
   silent?: boolean;
-  /** Indicator type for UI status display. */
   indicatorType?: HeartbeatIndicatorType;
 };
 
@@ -56,7 +52,6 @@ export function emitHeartbeatEvent(evt: Omit<HeartbeatEventPayload, "ts">) {
   notifyListeners([state.notifications.onEvent], enriched);
 }
 
-/** Called only for receipt-owned converted/default jobs after canonical settlement. */
 export function emitLegacyHeartbeatCronOutcome(evt: CronEvent): void {
   if (evt.action !== "finished") {
     return;

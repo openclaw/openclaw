@@ -16,7 +16,6 @@ export function repoRootTokenArtifactPath(value: string): string | null {
   return normalized.startsWith("<repo-root>/") ? normalized.slice("<repo-root>/".length) : null;
 }
 
-/** Retain the producer's known base when a bundle crosses output directories. */
 export function toRepoArtifactPath(repoRoot: string, filePath: string): string {
   const absolutePath = path.resolve(filePath);
   const relativePath = toRepoRelativePath(repoRoot, absolutePath);

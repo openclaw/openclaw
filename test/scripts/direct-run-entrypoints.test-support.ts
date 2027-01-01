@@ -84,7 +84,6 @@ export async function withShimFixture<T>(
     ) => Promise<NodeResult>;
   }) => T,
 ) {
-  // Own a sibling of Vitest's POSIX temp namespace so unjoined writers survive its cleanup.
   const fixtureParent = process.platform === "win32" ? tmpdir() : path.dirname(tmpdir());
   const fixtureRoot = realpathSync(mkdtempSync(path.join(fixtureParent, "openclaw-tsx-cli-shim-")));
   const checkoutRoot = path.join(fixtureRoot, "checkout");
@@ -95,6 +94,7 @@ export async function withShimFixture<T>(
   );
   const commands: Array<Promise<NodeResult>> = [];
   const outcome = (async () => {
+    mkdirSync(path.join(checkoutRoot, ".git"), { recursive: true });
     for (const source of [
       wrapper,
       "scripts/tsx.mjs",
@@ -102,6 +102,7 @@ export async function withShimFixture<T>(
       "scripts/lib/tsx-cli-shim.mjs",
       "scripts/lib/local-check-runtime.mts",
       "scripts/lib/tooling-dependencies.mjs",
+      "scripts/pr-lib/materialize-dependencies.mjs",
       "scripts/lib/managed-child-process.mts",
       "scripts/lib/managed-cleanup-handoff.mts",
       "scripts/lib/vitest-resource-ownership.mts",
@@ -129,8 +130,6 @@ export async function withShimFixture<T>(
     () => undefined,
     (error: unknown) => error,
   );
-  // Callback rejection can nest cleanup markers in aggregate/cause errors.
-  // Join commands, then retain inputs until every nested owner is verified.
   const results = await Promise.all(commands);
   const unjoined = [callbackError, ...results.map((result) => result.error)].find(hasUnjoinedWork);
   if (unjoined) {

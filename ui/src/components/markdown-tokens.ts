@@ -21,6 +21,8 @@ const tags = new Set([
   "h2",
   "h3",
   "h4",
+  "h5",
+  "h6",
   "hr",
   "li",
   "ol",
@@ -45,13 +47,16 @@ const attrs = new Set([
   "data-file-kind",
   "data-file-line",
   "data-file-path",
+  "data-file-document-relative",
+  "data-template-package",
+  "aria-haspopup",
+  "aria-label",
   "data-session-key",
   "data-session-href",
   "data-github-kind",
 ]);
 let highlightSanitizer: ReturnType<typeof DOMPurify> | undefined;
 
-/** Only allowlisted HTML nodes are created here. Authored HTML uses the full sanitizer. */
 export function renderMarkdownTokens(
   tokens: Token[],
   env: MarkdownRenderEnv,
@@ -88,8 +93,7 @@ export function renderMarkdownTokens(
     if (className && attributePolicy.isValidAttribute("code", "class", className)) {
       code.className = className;
     }
-    if (highlighted !== null) {
-      // Syntax highlighting is generated HTML: preserve its existing sanitizer boundary.
+    if (highlighted !== null && highlighted.includes("hljs-")) {
       const fragment = (highlightSanitizer ??= DOMPurify(window)).sanitize(highlighted, {
         ALLOWED_TAGS: ["span"],
         ALLOWED_ATTR: ["class"],
@@ -100,29 +104,41 @@ export function renderMarkdownTokens(
       code.textContent = token.content;
     }
     const pre = element("pre", {}, [code]);
-    if (env.codeBlockChrome === "none" && env.codeBlockInteraction === "static") {
+    const wrapOnly = env.codeBlockInteraction === "wrap" && !isMarkdownBlockArtText(token.content);
+    if (env.codeBlockChrome === "none" && !interactive && !wrapOnly) {
       return pre;
+    }
+    const wrapButton = (wrapped: boolean) => {
+      const label = t(wrapped ? "chat.codeBlock.disableWrap" : "chat.codeBlock.enableWrap");
+      return element(
+        "button",
+        {
+          type: "button",
+          class: "code-block-wrap",
+          "data-markdown-key": "wrap",
+          "aria-label": label,
+          title: label,
+          "aria-pressed": String(wrapped),
+        },
+        [element("span", { class: "code-block-wrap__icon", "aria-hidden": "true" })],
+      );
+    };
+    if (wrapOnly) {
+      return element(
+        "div",
+        { class: "code-block-wrapper code-block-wrapper--wrap-only is-wrapped" },
+        [
+          wrapButton(true),
+          element("div", { class: "code-block-viewport", "data-markdown-key": "viewport" }, [pre]),
+        ],
+      );
     }
     const wrapper = element("div", {
       class: `${wrapperClass}${interactive && hidden ? " is-collapsible" : ""}`,
     });
     const actions = element("div", { class: "code-block-actions" });
     if (interactive) {
-      const label = t("chat.codeBlock.enableWrap");
-      actions.append(
-        element(
-          "button",
-          {
-            type: "button",
-            class: "code-block-wrap",
-            "data-markdown-key": "wrap",
-            "aria-label": label,
-            title: label,
-            "aria-pressed": "false",
-          },
-          [element("span", { class: "code-block-wrap__icon", "aria-hidden": "true" })],
-        ),
-      );
+      actions.append(wrapButton(false));
     }
     if (env.codeBlockChrome !== "none") {
       actions.append(
@@ -187,13 +203,11 @@ export function renderMarkdownTokens(
   if (env.progressBars || env.humanMentions.length) {
     return null;
   }
-  // Unsupported plugin tokens and raw HTML keep the existing whole-render boundary.
   const supported = (list: Token[]): boolean =>
     list.every((token) => {
       if (token.children && !supported(token.children)) {
         return false;
       }
-      // HTML parsing normalizes these bytes after plugins decode file paths.
       if (token.attrs?.some(([, value]) => /[\0\r]/u.test(String(value)))) {
         return false;
       }
@@ -334,7 +348,7 @@ export function renderMarkdownTokens(
           parent.append("\n");
         }
       }
-      const node = element(token.tag);
+      const node = document.createElement(token.tag);
       for (const [name, value] of token.attrs || []) {
         if (
           !attrs.has(name) ||
@@ -360,7 +374,6 @@ export function renderMarkdownTokens(
         !(token.type === "table_open" && env.tableInteractions === "enabled") &&
         !(token.nesting === 1 && list[index + 1]?.type === "inline")
       ) {
-        // markdown-it suppresses line breaks inside tight lists.
         const next = list[index + 1];
         if (!(next?.hidden || (next?.nesting === -1 && next.tag === token.tag))) {
           stack.at(-1)!.append("\n");

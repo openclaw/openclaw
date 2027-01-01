@@ -1,8 +1,13 @@
+import type { Model, ModelRequestHeaders, StreamFn } from "@openclaw/llm-core";
 import {
   CHARS_PER_TOKEN_ESTIMATE,
   estimateStringChars,
 } from "@openclaw/normalization-core/cjk-chars";
-import { consumeAgentCoreStream, resolveAgentCoreCompleteFn } from "../../runtime-deps.js";
+import {
+  type AgentCoreCompletionRuntimeDeps,
+  consumeAgentCoreStream,
+  resolveAgentCoreCompleteFn,
+} from "../../runtime-deps.js";
 import type { AgentMessage } from "../../types.js";
 import { convertToLlm } from "../messages.js";
 import { projectSessionEntryMessage } from "../session/session.js";
@@ -14,7 +19,6 @@ import {
   ok,
   type Result,
 } from "../types.js";
-import type { SummarizationCompletionParams } from "./summarization-completion.js";
 import {
   createSummarizationContext,
   SUMMARIZATION_SYSTEM_PROMPT,
@@ -23,7 +27,7 @@ import { buildSummaryCheckpointPrompt } from "./summary-checkpoint-prompt.js";
 import {
   computeFileLists,
   createFileOps,
-  extractFileOpsFromMessage,
+  extractFileOpsFromMessages,
   extractSummaryText,
   type FileOperations,
   formatFileOperations,
@@ -31,41 +35,27 @@ import {
   serializeConversation,
 } from "./utils.js";
 
-/** File-operation details stored on generated branch summary entries. */
 export interface BranchSummaryDetails {
-  /** Files read while exploring the summarized branch. */
   readFiles: string[];
-  /** Files modified while exploring the summarized branch. */
   modifiedFiles: string[];
 }
 
-/** Prepared branch content for summarization. */
 export interface BranchPreparation {
-  /** Messages selected for the branch summary. */
   messages: AgentMessage[];
-  /** File operations extracted from the branch. */
   fileOps: FileOperations;
-  /** Estimated token count for selected messages. */
   totalTokens: number;
 }
 
-/** Minimal tree entry shape needed to compare two session branches. */
 export interface BranchPathEntry {
-  /** Stable entry id. */
   id: string;
-  /** Parent entry id, or null for the session root. */
   parentId: string | null;
 }
 
-/** Branch entries selected after comparing old and target paths. */
 export interface CollectBranchPathEntriesResult<TEntry extends BranchPathEntry> {
-  /** Entries to summarize in chronological order. */
   entries: TEntry[];
-  /** Deepest common ancestor between the previous leaf and target entry. */
   commonAncestorId: string | null;
 }
 
-/** Collect entries that should be summarized before navigating to a different session tree entry. */
 export function collectEntriesForBranchSummaryFromBranches<TEntry extends BranchPathEntry>(
   oldBranch: readonly TEntry[],
   targetBranch: readonly TEntry[],
@@ -80,13 +70,13 @@ export function collectEntriesForBranchSummaryFromBranches<TEntry extends Branch
   return { entries: oldBranch.slice(firstSummarizedIndex), commonAncestorId };
 }
 
-/** Prepare branch entries for summarization within an optional token budget. */
 export function prepareBranchEntries(
   entries: SessionTreeEntry[],
   tokenBudget = 0,
 ): BranchPreparation {
   const messages: AgentMessage[] = [];
   const fileOps = createFileOps();
+  const fileMessages: AgentMessage[] = [];
   let totalTokens = 0;
   for (const entry of entries) {
     if (entry.type === "branch_summary" && !entry.fromHook && entry.details) {
@@ -98,9 +88,8 @@ export function prepareBranchEntries(
     if (!message) {
       continue;
     }
-    extractFileOpsFromMessage(message, fileOps);
+    fileMessages.push(message);
 
-    // Budget the summary input, where tool output is bounded and reasoning is omitted.
     const rendered = serializeConversation(convertToLlm([message]));
     const tokens = rendered
       ? Math.ceil(
@@ -115,6 +104,7 @@ export function prepareBranchEntries(
     totalTokens += tokens;
   }
 
+  extractFileOpsFromMessages(fileMessages.toReversed(), fileOps);
   return { messages: messages.toReversed(), fileOps, totalTokens };
 }
 
@@ -122,6 +112,9 @@ const BRANCH_SUMMARY_PREAMBLE = `The user explored a different conversation bran
 Summary of that exploration:
 
 `;
+
+const BRANCH_SUMMARY_OUTPUT_TOKENS = 2048;
+const REASONING_BRANCH_SUMMARY_OUTPUT_TOKENS = 8192;
 
 const BRANCH_SUMMARY_PROMPT = buildSummaryCheckpointPrompt({
   introduction:
@@ -135,18 +128,17 @@ const BRANCH_SUMMARY_PROMPT = buildSummaryCheckpointPrompt({
   nextSteps: "1. [What should happen next to continue this work]",
 });
 
-/** Generate a summary for abandoned branch entries. */
 export async function generateBranchSummary(
   entries: SessionTreeEntry[],
-  options: Pick<
-    SummarizationCompletionParams,
-    "model" | "headers" | "runtime" | "streamFn" | "customInstructions"
-  > & {
+  options: {
+    model: Model;
+    headers?: ModelRequestHeaders;
+    runtime?: AgentCoreCompletionRuntimeDeps;
+    streamFn?: StreamFn;
+    customInstructions?: string;
     apiKey: string;
     signal: AbortSignal;
-    /** Replace the default prompt with custom instructions instead of appending them. */
     replaceInstructions?: boolean;
-    /** Tokens reserved for prompt and model output. Defaults to 16384. */
     reserveTokens?: number;
   },
 ): Promise<Result<BranchSummaryResult, BranchSummaryError>> {
@@ -171,13 +163,14 @@ export async function generateBranchSummary(
       CHARS_PER_TOKEN_ESTIMATE,
   );
   const contextWindow = model.contextWindow || 128000;
+  const defaultSummaryOutputTokens = model.reasoning
+    ? REASONING_BRANCH_SUMMARY_OUTPUT_TOKENS
+    : BRANCH_SUMMARY_OUTPUT_TOKENS;
   const maxSummaryOutputTokens = Math.min(
-    2048,
+    defaultSummaryOutputTokens,
     Math.max(1, Math.floor(contextWindow / 4)),
-    model.maxTokens > 0 ? model.maxTokens : 2048,
+    model.maxTokens > 0 ? model.maxTokens : defaultSummaryOutputTokens,
   );
-  // Preserve usable caller reservations; only an impossible reservation may
-  // fall back before its nonpositive budget disables history bounds entirely.
   const usableReserveTokens =
     reserveTokens < contextWindow ? reserveTokens : Math.floor(contextWindow / 2);
   const effectiveReserveTokens = Math.max(
@@ -218,7 +211,6 @@ export async function generateBranchSummary(
   const response = options.streamFn
     ? await consumeAgentCoreStream(options.streamFn(model, context, streamOptions), options.runtime)
     : await resolveAgentCoreCompleteFn(options.runtime)(model, context, streamOptions);
-  // Usage belongs to the completed provider request even when its summary is invalid.
   options.runtime?.internalUsageSink?.(response.usage);
   if (response.stopReason === "aborted") {
     return err(

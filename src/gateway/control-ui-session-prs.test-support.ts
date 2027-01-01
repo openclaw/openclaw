@@ -1,4 +1,3 @@
-// Shared fixtures for the control-ui session PR tests; test-only module.
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, vi } from "vitest";
 import { getRuntimeConfig } from "../config/io.js";
@@ -128,7 +127,6 @@ export function mockPrCheckout(options: {
   });
 }
 
-/** Direct loader tests supply real target facts; registered callers use the row projection. */
 export async function loadTestSessionPullRequests(
   params: PrRequest,
   deps: PrDeps = {},
@@ -197,7 +195,6 @@ async function prepareTestSessionPrTarget(params: { sessionKey: string; agentId?
   );
 }
 
-/** Git/network fixtures still select real sessions; each test owns its cache namespace. */
 export function createSessionPullRequestsFixture() {
   let state: OpenClawTestState | undefined;
   let cfg: OpenClawConfig;
@@ -208,7 +205,6 @@ export function createSessionPullRequestsFixture() {
     await state.writeConfig(cfg);
     setRuntimeConfigSnapshot(cfg);
     seeded.clear();
-    // Prepare fresh rows before fake clocks or concurrent reads; maintenance must not age them out.
     await upsertSessionEntryCore(
       { agentId: "main", sessionKey: "agent:main:main" },
       { sessionId: randomUUID(), updatedAt: Date.now() },

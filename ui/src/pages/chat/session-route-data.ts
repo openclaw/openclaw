@@ -1,9 +1,9 @@
 import type { RouteLocation } from "@openclaw/uirouter";
+import type { SessionCatalogProfileRelation } from "../../../../packages/gateway-protocol/src/index.js";
 import type { BoardFace } from "../../lib/board/settings.ts";
 import type { MissingSessionRouteData } from "./route-loader-session-reference.ts";
 
-type SessionRouteCandidate = {
-  agentId: string;
+export type SessionRouteCandidate = ({ agentId: string } | { catalogLabel: string }) & {
   displayName: string;
   href: string;
   idPrefix: string;
@@ -13,10 +13,12 @@ export type ChatRouteData =
   | {
       kind: "session";
       sessionKey: string;
+      catalogProfileRelation?: SessionCatalogProfileRelation;
       creation?: Readonly<{ admitted: boolean }>;
       agentId?: string;
       draft?: string;
       focusComposer?: boolean;
+      messageId?: string;
       dashboardExpanded?: boolean;
       face: BoardFace;
       shortId?: string;

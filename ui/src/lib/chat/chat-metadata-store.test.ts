@@ -9,7 +9,12 @@ import {
   type GatewayRequestHandler,
   type GatewayRequestMock,
 } from "../../test-helpers/gateway-client.ts";
-import { beginModelCatalogRead, publishModelCatalogResult } from "../model-catalog-cache.ts";
+import { gatewayErrorFrame } from "../../test-helpers/gateway-frames.test-support.ts";
+import {
+  beginModelCatalogRead,
+  beginModelCatalogSnapshot,
+  publishModelCatalogResult,
+} from "../model-catalog-cache.ts";
 import { loadModelCatalog, peekModelCatalog } from "../model-catalog-store.ts";
 import {
   invalidateChatMetadataForSessionEvent,
@@ -122,6 +127,23 @@ afterEach(async () => {
 });
 
 describe("chat metadata store", () => {
+  it("keeps the startup catalog when cron bindings load and refreshes on a catalog change", async () => {
+    mount(retained);
+    const snapshot = beginModelCatalogSnapshot(client, retained);
+    const startup = refresh({ kind: "startup" });
+    invalidateChatMetadataForSessionEvent(client, { reason: "cron-bindings-loaded" }, {});
+    publishModelCatalogResult(snapshot, retained, { models });
+    const catalog = await startup.catalog;
+    expect(catalogRequest).not.toHaveBeenCalled();
+    expect(catalog).toEqual({ models });
+
+    invalidateChatMetadataStore(client, agentScope, undefined, "refresh", {
+      commandsChanged: false,
+    });
+    expect(await refresh({ kind: "startup" }).catalog).toEqual({ models: [] });
+    expect(catalogRequest).toHaveBeenCalledOnce();
+  });
+
   it.each([
     { reason: "patch", released: true, sessionKey: retained.sessionKey },
     { reason: "patch", sessionKey: retained.sessionKey },
@@ -213,7 +235,7 @@ describe("chat metadata store", () => {
     request.mockResolvedValue(metadata("recovered"));
     mount(retained);
     publish(metadata("previous"));
-    expect(() => publish({ revision: "failed" })).toThrow("Chat commands are unavailable");
+    expect(() => publish({ revision: "failed" })).toThrow("Couldn’t load session commands");
     expect(peek(retained)).toBeUndefined();
     invalidateChatMetadataStore(client, undefined, undefined, "refresh", {
       commandsChanged: false,
@@ -419,6 +441,35 @@ describe("automatic metadata admission", () => {
     expect(peekModelCatalog(client, retained)?.sessionModelRevision).toBe(sessionModelRevision);
   });
 
+  it("refreshes only the retrying session when its recording decision changes without a selection edit", async () => {
+    const sessionModelRevision = "unchanged";
+    let supported = true;
+    catalogRequest.mockImplementation(async () => ({
+      models,
+      sessionModelRevision,
+      recording: { supported, revision: supported ? "audio" : "unavailable" },
+    }));
+    const { settled } = autoRefresh();
+    await refresh().completed;
+    expect(peekModelCatalog(client, retained)?.recording?.supported).toBe(true);
+    wireRequest.mockClear();
+    supported = false;
+    const retry = (key: string) =>
+      sessionEvent({
+        reason: "model-retry",
+        catalogChanged: true,
+        sessionKey: key,
+        session: { key, sessionModelRevision },
+      });
+    retry("agent:main:other");
+    await settled();
+    expect(wireRequest).not.toHaveBeenCalled();
+    retry(retained.sessionKey);
+    await settled();
+    expect(methods()).toEqual(["models.list"]);
+    expect(peekModelCatalog(client, retained)?.recording?.supported).toBe(false);
+  });
+
   it("shares a published in-flight catalog with retired and concurrent readers", async () => {
     const catalog = pending({ models });
     catalogRequest
@@ -445,30 +496,30 @@ describe("automatic metadata admission", () => {
 
   it("cancels startup polling after a retired refresh loses its last subscriber", async () => {
     vi.useFakeTimers();
+    const sent: Array<{ id: string }> = [];
     const protocol = new GatewayPendingRequests({
       createRequestId: () => "catalog",
       nowMs: Date.now,
     });
+    releases.push(() => protocol.flush(new Error("fixture closed")));
     wireRequest = createGatewayRequestMock((method, params, options) =>
-      protocol.request({ send: () => {} }, method, params, options),
+      protocol.request({ send: (frame) => sent.push(JSON.parse(frame)) }, method, params, options),
     );
     client = createTestGatewayClient(wireRequest);
     const release = mount(retained);
     const automatic = refresh({ kind: "startup" });
     const catalog = automatic.catalog.catch((error: unknown) => error);
-    protocol.handleResponse({
-      type: "res",
-      id: "catalog",
-      ok: false,
-      error: startupError,
-    });
-    await vi.advanceTimersByTimeAsync(0);
+    for (const [index, delay] of [500, 0].entries()) {
+      protocol.handleResponse(gatewayErrorFrame(sent[index]!.id, startupError));
+      await vi.advanceTimersByTimeAsync(delay);
+    }
+    expect(sent).toHaveLength(2);
     retireChatMetadataRefresh(client, retained);
     release();
     await automatic.completed;
     expect(await catalog).toHaveProperty("name", "AbortError");
     await vi.advanceTimersByTimeAsync(180_000);
-    expect(wireRequest).toHaveBeenCalledOnce();
+    expect(wireRequest).toHaveBeenCalledTimes(2);
     expect(vi.getTimerCount()).toBe(0);
   });
 

@@ -1,6 +1,6 @@
-/** Real embedded subscriber/catalog executor shared by bridge lifecycle regressions. */
 import { createDiagnosticEmbeddedRunOwner } from "../logging/diagnostic-run-activity.js";
 import { createReplyOperation } from "../sessions/session-controller.js";
+import { readToolTurnHandoff } from "./agent-tools.abort.js";
 import type { CodeModeExecutorId } from "./code-mode-executor-types.js";
 import { createCodeModeTools } from "./code-mode.js";
 import {
@@ -28,6 +28,7 @@ export function createSubscribedCodeModeHarness(params: {
   sourceReplyDeliveryMode?: EmbeddedRunAttemptParams["sourceReplyDeliveryMode"];
   timeoutMs?: number;
   observeToolTerminal?: EmbeddedRunAttemptParams["observeToolTerminal"];
+  trajectoryRecorder?: Parameters<typeof prepareEmbeddedAttemptStream>[0]["trajectoryRecorder"];
   onToolStreamBoundary?: EmbeddedRunAttemptParams["onToolStreamBoundary"];
 }) {
   const runId = `run-code-mode-${params.name}`;
@@ -38,7 +39,6 @@ export function createSubscribedCodeModeHarness(params: {
       codeMode: {
         enabled: true,
         executor: params.executor,
-        // Lifecycle cases use product admission defaults; deadline tests opt into their own budget.
         timeoutMs: params.timeoutMs,
       },
     },
@@ -57,7 +57,7 @@ export function createSubscribedCodeModeHarness(params: {
   guardSessionManager(sessionManager, { config: {}, runId, sessionKey });
   const activeSession = Object.assign(session, {
     sessionManager,
-    agent: params.agent ?? { hasQueuedMessages: () => false },
+    agent: params.agent ?? session.agent,
     isStreaming: false,
     messages: [],
     pendingMessageCount: 0,
@@ -86,7 +86,7 @@ export function createSubscribedCodeModeHarness(params: {
       sourceReplyCapableToolNames: new Set(),
       coreBuiltinToolNames: new Set(),
       replaySafeToolNames: new Set(),
-      codeModeExecToolNames: new Set(),
+      codeModeExecToolNames: new Set(["exec"]),
       sideEffectToolOwners: new Map(),
       trustedLocalMediaToolNames: new Set(),
     },
@@ -97,13 +97,17 @@ export function createSubscribedCodeModeHarness(params: {
     isReplaySafeTool: () => false,
     runAbortController,
     abortRun: () => runAbortController.abort(),
+    trajectoryRecorder: params.trajectoryRecorder,
     markExternalAbort: () => undefined,
-    getRunState: () => ({
-      aborted: runAbortController.signal.aborted,
-      promptError: undefined,
-      timedOut: false,
-      yieldDetected: false,
-    }),
+    getRunState: () => {
+      const yieldDetected = readToolTurnHandoff(runAbortController.signal.reason) !== undefined;
+      return {
+        aborted: runAbortController.signal.aborted && !yieldDetected,
+        promptError: undefined,
+        timedOut: false,
+        yieldDetected,
+      };
+    },
     onBlockReply: params.onBlockReply,
     onBlockReplyFlush: params.onBlockReplyFlush,
   });

@@ -3,9 +3,9 @@ export type UsageWindow = {
   groupLabel?: string;
   usedPercent: number;
   resetAt?: number;
+  durationMs?: number;
 };
 
-/** Provider-reported monetary or credit facts. Units may be ISO currencies or provider credits. */
 export type ProviderUsageBilling =
   | {
       type: "balance";
@@ -31,7 +31,6 @@ export type ProviderUsageBilling =
       resetAt?: number;
     };
 
-/** Provider-reported daily cost and token totals. Costs are actual provider billing, not estimates. */
 export type ProviderUsageCostDaily = {
   date: string;
   amount: number;
@@ -52,7 +51,6 @@ export type ProviderUsageSnapshot = {
   displayName: string;
   windows: UsageWindow[];
   billing?: ProviderUsageBilling[];
-  /** Provider-reported cost history and attribution for one bounded UTC window. */
   costHistory?: {
     unit: string;
     periodDays: number;
@@ -66,17 +64,18 @@ export type ProviderUsageSnapshot = {
   };
   summary?: string;
   plan?: string;
-  /** Account identity (email) the usage was fetched under, when known. */
   accountEmail?: string;
+  authProfileId?: string;
+  usageSource?: "profile" | "provider";
+  accountUsage?: boolean;
+  updatedAt?: number;
   error?: string;
 };
 
 export type UsageSummary = {
   updatedAt: number;
   providers: ProviderUsageSnapshot[];
-  /** A background refresh owns the real values; an empty list is incomplete. */
   refreshing?: boolean;
 };
 
-/** Normalized provider id. Usage providers are discovered from plugin hooks at runtime. */
 export type UsageProviderId = string;

@@ -1,7 +1,14 @@
+import { EventEmitter } from "node:events";
 import type { IncomingMessage } from "node:http";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { WebSocket } from "ws";
 import { PROTOCOL_VERSION } from "../../../../packages/gateway-protocol/src/index.js";
+import {
+  onInternalDiagnosticEvent,
+  resetDiagnosticEventsForTest,
+  waitForDiagnosticEventsDrained,
+  type DiagnosticEventPayload,
+} from "../../../infra/diagnostic-events.js";
 import {
   getActiveGatewayRootWorkCount,
   markGatewayRestartDraining,
@@ -27,6 +34,10 @@ vi.mock("../../../config/config.js", () => ({
 vi.mock("../../../config/io.js", () => ({
   getRuntimeConfig: loadConfigMock,
 }));
+vi.mock("../../../config/runtime-snapshot.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../config/runtime-snapshot.js")>()),
+  readRuntimeConfig: loadConfigMock,
+}));
 vi.mock("../../../infra/system-presence.js", () => ({
   commitPresence: vi.fn(),
   upsertPresence: upsertPresenceMock,
@@ -47,7 +58,9 @@ import { attachGatewayWsMessageHandler } from "./message-handler.js";
 
 const cleanups: Array<() => Promise<void>> = [];
 
-function attachHarness(params: { deferSocketSend?: boolean; startupPending?: boolean } = {}) {
+function attachHarness(
+  params: { connectPending?: boolean; deferSocketSend?: boolean; startupPending?: boolean } = {},
+) {
   const connectionWork = new GatewayConnectionWork();
   let onMessage: ((data: WebSocket.RawData) => void) | undefined;
   let finishSocketSend: (() => void) | undefined;
@@ -59,19 +72,20 @@ function attachHarness(params: { deferSocketSend?: boolean; startupPending?: boo
     }
     callback?.();
   });
-  const socket = {
+  const socket = Object.assign(new EventEmitter(), {
     _receiver: { _maxPayload: MAX_PREAUTH_PAYLOAD_BYTES, _allowSynchronousEvents: false },
     send: socketSend,
     on: vi.fn((event: string, handler: (data: WebSocket.RawData) => void) => {
       if (event === "message") {
         onMessage = handler;
       }
-      return socket;
+      return EventEmitter.prototype.on.call(socket, event, handler);
     }),
-  } as unknown as WebSocket;
+  }) as unknown as WebSocket;
   const close = vi.fn(() => {
     closed = true;
     finishSocketSend?.();
+    socket.emit("close");
   });
   cleanups.push(async () => {
     close();
@@ -88,7 +102,7 @@ function attachHarness(params: { deferSocketSend?: boolean; startupPending?: boo
     connectNonce: "suspension-connect-nonce",
     getResolvedAuth: () => ({ mode: "none", allowTailscale: false }),
     isStartupPending: () => params.startupPending === true,
-    // Backend admission cases never publish presence; hello is mocked above.
+    isConnectPending: () => params.connectPending === true,
     buildRequestContext: () => ({}) as GatewayRequestContext,
     refreshHealthSnapshot: vi.fn(async () => ({}) as never),
     close,
@@ -154,6 +168,35 @@ afterEach(async () => {
 });
 
 describe("WebSocket connect suspension admission", () => {
+  it.each(["a preparing suspension", "a draining restart", "a pending startup"] as const)(
+    "labels a connect refused by %s with UNAVAILABLE",
+    async (cause) => {
+      resetDiagnosticEventsForTest();
+      const events: DiagnosticEventPayload[] = [];
+      onTestFinished(
+        onInternalDiagnosticEvent((event) => events.push(event), { include: ["gateway.rpc"] }),
+      );
+      onTestFinished(resetDiagnosticEventsForTest);
+      const suspension =
+        cause === "a preparing suspension" ? tryBeginGatewaySuspendAdmission(() => {}) : null;
+      if (cause === "a draining restart") {
+        markGatewayRestartDraining();
+      }
+      const harness = attachHarness({ connectPending: cause === "a pending startup" });
+      if (cause === "a draining restart") {
+        harness.sendStartupNodeConnect();
+      } else {
+        harness.sendConnect();
+      }
+      await vi.waitFor(() => expect(harness.close).toHaveBeenCalled());
+      await waitForDiagnosticEventsDrained();
+      expect(
+        events.filter((event) => event.type === "gateway.rpc" && event.phase === "response"),
+      ).toMatchObject([{ method: "connect", outcome: "error", errorCode: "UNAVAILABLE" }]);
+      suspension?.rollback();
+    },
+  );
+
   it.each(["operator.admin", "xoperator.adminx"])(
     "rejects non-array scopes %s before admitting the client",
     async (scopes) => {
@@ -217,11 +260,15 @@ describe("WebSocket connect suspension admission", () => {
 
       harness.sendConnect();
 
-      await vi.waitFor(() => expect(harness.setClient).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(harness.socketSend).toHaveBeenCalledOnce());
+      expect(harness.setClient).toHaveBeenCalledOnce();
       expect(harness.client).not.toBeNull();
       expect(harness.close).not.toHaveBeenCalled();
       const response = JSON.parse(harness.socketSend.mock.calls[0]?.[0] ?? "{}");
-      expect(response.payload.snapshot.suspension).toEqual({ phase });
+      expect(response, JSON.stringify(response)).toMatchObject({
+        ok: true,
+        payload: { type: "hello-ok", snapshot: { suspension: { phase } } },
+      });
       suspension?.release();
     },
   );

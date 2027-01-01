@@ -13,7 +13,6 @@ export const updateRepairValidationSchema = z.object({
   summary: z.string(),
   stopReason: z.string().max(1024).optional(),
 });
-// Wire cap enforced by both the current protocol and the frozen published parser.
 export const UPDATE_REPAIR_TEXT_MAX_CHARS = 1024;
 const text = z.string().max(UPDATE_REPAIR_TEXT_MAX_CHARS);
 const wireValidation = updateRepairValidationSchema.extend({ summary: text });
@@ -136,14 +135,22 @@ export type UpdateRepairParams = {
     targetVersion?: string;
     symptoms?: string[];
   };
-  /** Read-only oracle for the captured target. Honor the signal to cancel diagnostics. */
   validate: (signal: AbortSignal) => Promise<UpdateRepairValidation>;
   budget?: Omit<z.input<typeof updateRepairBudgetSchema>, "maxTurns">;
   onEvent?: (event: UpdateRepairEvent) => void;
   signal?: AbortSignal;
-  /** The caller still owns this repair slot. */
   isCurrent?: () => boolean;
 };
 
 export type UpdateRepairTurnResult = z.infer<typeof turnResult>;
 export type UpdateRepairTurnMessage = Extract<UpdateRepairParentMessage, { type: "turn" }>;
+
+export type UpdateRepairTurnRunner = (params: {
+  prompt: string;
+  wallClockMs: number;
+  timeoutMs: number;
+  maxToolCalls: number;
+  signal: AbortSignal;
+  isCurrent: () => boolean;
+  onRoute: (route: { model: string; provider: string }) => void;
+}) => Promise<UpdateRepairTurnResult>;

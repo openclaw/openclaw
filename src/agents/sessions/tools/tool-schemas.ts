@@ -34,7 +34,6 @@ export const EditToolOutputSchema = Type.Union([
     {
       changed: Type.Literal(true),
       diff: Type.String(),
-      patch: Type.String(),
       firstChangedLine: Type.Optional(Type.Integer({ minimum: 1 })),
     },
     { additionalProperties: false },
@@ -102,12 +101,7 @@ export const readToolInputSchema = Type.Object({
 export const readTruncationOutputSchema = Type.Object(
   {
     truncated: Type.Literal(true),
-    truncatedBy: Type.Union([
-      Type.Literal("lines"),
-      Type.Literal("bytes"),
-      // The weighted model budget removed content the byte cap would have kept.
-      Type.Literal("budget"),
-    ]),
+    truncatedBy: Type.Union([Type.Literal("lines"), Type.Literal("bytes")]),
     totalLines: Type.Optional(
       Type.Integer({ minimum: 0, description: "Exact line count; absent until EOF is reached." }),
     ),
@@ -161,16 +155,16 @@ export const writeSchema = Type.Object({
   content: Type.String({ description: "File content." }),
 });
 
+const whitespaceWordCount = Type.Optional(
+  Type.Integer({
+    minimum: 0,
+    description: "Raw whitespace-delimited count including Markdown syntax.",
+  }),
+);
+
 export const WriteToolOutputSchema = Type.Union([
-  Type.Object({ changed: Type.Literal(false) }, { additionalProperties: false }),
   Type.Object(
-    {
-      changed: Type.Literal(true),
-      created: Type.Literal(true),
-      diff: Type.String(),
-      patch: Type.String(),
-      firstChangedLine: Type.Optional(Type.Integer({ minimum: 1 })),
-    },
+    { changed: Type.Literal(false), whitespaceWordCount },
     { additionalProperties: false },
   ),
   Type.Object(
@@ -178,13 +172,13 @@ export const WriteToolOutputSchema = Type.Union([
       changed: Type.Literal(true),
       created: Type.Literal(false),
       diff: Type.String(),
-      patch: Type.String(),
       firstChangedLine: Type.Optional(Type.Integer({ minimum: 1 })),
+      whitespaceWordCount,
     },
     { additionalProperties: false },
   ),
   Type.Object(
-    { changed: Type.Literal(true), created: Type.Optional(Type.Boolean()) },
+    { changed: Type.Literal(true), created: Type.Optional(Type.Boolean()), whitespaceWordCount },
     { additionalProperties: false },
   ),
 ]);

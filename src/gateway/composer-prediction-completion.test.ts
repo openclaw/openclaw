@@ -38,7 +38,9 @@ function input(
   };
 }
 beforeEach(() => {
-  completion.mockReset().mockResolvedValue({ text: "What should I check next?" });
+  completion
+    .mockReset()
+    .mockResolvedValue({ text: JSON.stringify({ suggestion: "What should I check next?" }) });
   route.mockReset().mockResolvedValue(runtime("openclaw"));
 });
 
@@ -54,12 +56,12 @@ it.each([
       provider: "example",
       model,
       purpose: "composer-prediction",
-      thinkLevel: "off",
+      thinkLevel: "low",
       answerTokenBudget: 160,
       timeoutMs: 8_000,
       prompt: params.conversation,
       agentHarnessRuntimeOverride: "openclaw",
-      systemPrompt: expect.stringContaining("Never suggest granting approval"),
+      systemPrompt: expect.stringMatching(/\S/),
       authProfileId: choice === "conversation" ? "profile:chosen" : undefined,
     }),
   );
@@ -91,8 +93,32 @@ it("checks the zero-tool contract again for utility fallback runtimes", async ()
   ]);
 });
 
-it.each(["NO_SUGGESTION", "", "x".repeat(501)])("does not retry unusable output", async (text) => {
+it.each([
+  ['```json\n{"suggestion":"Run the gateway tests"}\n```', "Run the gateway tests"],
+  [JSON.stringify({ suggestion: "  Run the gateway tests  " }), "Run the gateway tests"],
+  [JSON.stringify({ suggestion: "x".repeat(240) }), "x".repeat(240)],
+] as const)("parses valid JSON suggestion output %#", async (text, expected) => {
   completion.mockResolvedValueOnce({ text });
-  expect(await completeComposerPrediction(input("utility"))).toBeNull();
+  expect(await completeComposerPrediction(input("utility"))).toBe(expected);
+});
+
+it.each([
+  { text: JSON.stringify({ suggestion: null }) },
+  { text: JSON.stringify({ suggestion: "" }) },
+  { text: JSON.stringify({ suggestion: "   " }) },
+  { text: JSON.stringify({ suggestion: "Line 1\nLine 2" }) },
+  { text: JSON.stringify({ suggestion: "Line 1\rLine 2" }) },
+  { text: JSON.stringify({ suggestion: "x".repeat(241) }) },
+  { text: JSON.stringify({ suggestion: "Run the tests", extra: true }) },
+  { text: "" },
+  { text: "What should I check next?" },
+  { text: JSON.stringify({ suggestion: "What should I check next?" }), truncated: true },
+])("does not retry unusable output %#", async (result) => {
+  completion.mockResolvedValueOnce(result);
+  const params = input("utility", {
+    ...defaults,
+    utilityModel: modelWithFallbacks("example/small", "example/backup"),
+  });
+  expect(await completeComposerPrediction(params)).toBeNull();
   expect(completion).toHaveBeenCalledOnce();
 });

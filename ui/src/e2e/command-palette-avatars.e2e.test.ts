@@ -54,6 +54,49 @@ const agents = [
   agent("reviewer", "Review bot", "", "🦀"),
 ];
 suite.define(() => {
+  it("opens session and message results in new tabs without closing search", async () => {
+    await suite.withPage({}, async ({ context, page }) => {
+      await installMockGateway(page, {
+        methodResponses: {
+          "sessions.list": { ...roster, count: 1, sessions: rows.slice(0, 1) },
+          "sessions.search": transcript,
+        },
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      await page.locator(".shell").waitFor({ state: "visible" });
+      await page.keyboard.press("ControlOrMeta+K");
+      const palette = page.locator(".cmd-palette");
+      const input = palette.locator(".cmd-palette__input");
+      await input.fill("missing errors");
+      const session = palette.getByRole("option").filter({ hasText: rows[0]!.displayName });
+      const message = palette.getByRole("option").filter({ hasText: rows[1]!.displayName });
+      await session.waitFor();
+      await message.waitFor();
+      if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+        await palette.screenshot({
+          animations: "disabled",
+          path: path.join(suite.artifactDir, "palette-new-tab-results.png"),
+        });
+      }
+      const originalUrl = page.url();
+      for (const [result, click, destination] of [
+        [session, { button: "middle" }, "/chat/main/search-design"],
+        [
+          message,
+          { modifiers: ["ControlOrMeta"] },
+          "/chat/main/worker?message=message-0&transcript=fixture-0#hit=entry",
+        ],
+      ] satisfies [typeof session, Parameters<typeof session.click>[0], string][]) {
+        expect(await result.getAttribute("href")).toBe(destination);
+        const [tab] = await Promise.all([context.waitForEvent("page"), result.click(click)]);
+        await tab.waitForURL(new URL(destination, originalUrl).href);
+        expect(page.url()).toBe(originalUrl);
+        expect(await input.inputValue()).toBe("missing errors");
+        await tab.close();
+      }
+    });
+  });
+
   it.each([
     { width: 1280, height: 900, mode: "light" },
     { width: 1280, height: 900, mode: "dark" },
@@ -121,8 +164,7 @@ suite.define(() => {
           .toBe(4);
         await waitForControlUiProofSurface(page.locator(".cmd-palette"), [results]);
         const transcriptRequests = await gateway.getRequests("sessions.search");
-        expect(transcriptRequests).toHaveLength(1);
-        expect(transcriptRequests[0]?.params).toEqual({
+        const request = {
           query: "missing errors",
           limit: 25,
           scope: {
@@ -134,7 +176,12 @@ suite.define(() => {
             excludeSystem: true,
             excludeDock: true,
           },
-        });
+        };
+        const expectedRequests = [
+          request,
+          { ...request, scope: { ...request.scope, archived: true } },
+        ];
+        expect(transcriptRequests.map(({ params }) => params)).toEqual(expectedRequests);
         expect(await results.locator(".cmd-palette__avatar").count()).toBe(3);
         expect(await results.locator(".cmd-palette__owner").count()).toBe(2);
         expect(await results.locator("mark").count()).toBeGreaterThan(0);
@@ -153,13 +200,10 @@ suite.define(() => {
           await filters.getByRole("button", { name }).click();
           await expect.poll(() => results.getByRole("option").count()).toBe(count);
         }
-        expect(await page.getByText("Search notices", { exact: false }).count()).toBe(0);
         expect(
-          await page
-            .getByRole("status")
-            .filter({ hasText: "Results may be incomplete" })
-            .isVisible(),
-        ).toBe(true);
+          await page.locator(".cmd-palette__search").getByRole("status").allTextContents(),
+        ).toEqual([]);
+        expect(await page.getByText(/Search notices|may be incomplete/).count()).toBe(0);
         expect(await input.isVisible()).toBe(true);
         if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
           await page.locator(".cmd-palette").screenshot({
@@ -173,13 +217,15 @@ suite.define(() => {
         });
         await input.fill("missing errors ");
         await expect
-          .poll(async () => (await gateway.getRequests("sessions.search")).length)
-          .toBe(2);
+          .poll(async () =>
+            (await gateway.getRequests("sessions.search")).map(({ params }) => params),
+          )
+          .toEqual([...expectedRequests, ...expectedRequests]);
         await expect.poll(() => results.getAttribute("aria-busy")).toBe("false");
         await expect.poll(() => results.getByRole("option").count()).toBe(3);
         expect(
           await page.locator(".cmd-palette__search").getByRole("status").allTextContents(),
-        ).toEqual([]);
+        ).toEqual(["More matches may exist. Refine your search."]);
         expect(await page.getByText(/Search notices|may be incomplete/).count()).toBe(0);
         await input.focus();
         await input.press("ArrowDown");

@@ -1,4 +1,7 @@
-import type { SessionsUsageResult } from "../../../../src/shared/usage-types.js";
+import type {
+  SessionsUsageResult,
+  UsageOverviewOptions,
+} from "../../../../src/shared/usage-types.js";
 import type { SessionRequestClient } from "./session-capability.ts";
 
 export type SessionUsageTarget = { key: string; agentId?: string };
@@ -12,13 +15,15 @@ export type SessionUsageQuery = {
   creatorKey?: string;
   query?: string;
   selectedDays?: string[];
-  selectedHours?: number[];
   selectedSessions?: string[];
-  recentKeys?: string[];
   offset?: number;
   sort?: "recent" | "tokens" | "cost" | "messages" | "errors";
   sortDirection?: "asc" | "desc";
 };
+
+type SessionUsageRequestQuery =
+  | SessionUsageQuery
+  | (Omit<SessionUsageQuery, "startDate" | "endDate"> & { range: "all" | "30d" });
 
 function formatUtcOffset(timezoneOffsetMinutes: number): string {
   const offsetFromUtcMinutes = -timezoneOffsetMinutes;
@@ -31,7 +36,7 @@ function formatUtcOffset(timezoneOffsetMinutes: number): string {
     : `UTC${sign}${hours}:${minutes.toString().padStart(2, "0")}`;
 }
 
-function buildSessionUsageDateParams(timeZone: "local" | "utc") {
+export function buildSessionUsageDateParams(timeZone: "local" | "utc") {
   return timeZone === "utc"
     ? { mode: "utc" }
     : {
@@ -43,10 +48,11 @@ function buildSessionUsageDateParams(timeZone: "local" | "utc") {
 
 export function requestSessionUsage(
   client: SessionRequestClient,
-  query: SessionUsageQuery,
+  query: SessionUsageRequestQuery,
   options?: {
     key?: string;
     projection?: "overview";
+    creatorModel?: UsageOverviewOptions["creatorModel"];
     limit?: number;
     includeContextWeight?: boolean;
     signal?: AbortSignal;
@@ -54,8 +60,9 @@ export function requestSessionUsage(
 ): Promise<SessionsUsageResult> {
   const key = options?.key;
   const params = {
-    startDate: query.startDate,
-    endDate: query.endDate,
+    ...("range" in query
+      ? { range: query.range }
+      : { startDate: query.startDate, endDate: query.endDate }),
     ...(query.agentId ? { agentId: query.agentId } : key ? {} : { agentScope: "all" }),
     ...buildSessionUsageDateParams(query.timeZone),
     ...(query.creatorKey ? { creatorKey: query.creatorKey } : {}),
@@ -65,12 +72,13 @@ export function requestSessionUsage(
       : {
           limit: options?.limit ?? (options?.projection === "overview" ? 50 : 1000),
           ...(options?.projection ? { projection: options.projection } : {}),
+          ...(options?.projection && options.creatorModel
+            ? { creatorModel: options.creatorModel }
+            : {}),
           ...(query.query ? { query: query.query } : {}),
           ...(query.selectedDays?.length ? { selectedDays: query.selectedDays } : {}),
-          ...(query.selectedHours?.length ? { selectedHours: query.selectedHours } : {}),
           ...(query.selectedSessions?.length ? { selectedSessions: query.selectedSessions } : {}),
           ...(query.offset ? { offset: query.offset } : {}),
-          ...(query.recentKeys ? { recentKeys: query.recentKeys } : {}),
           ...(query.sort ? { sort: query.sort } : {}),
           ...(query.sortDirection ? { sortDirection: query.sortDirection } : {}),
         }),

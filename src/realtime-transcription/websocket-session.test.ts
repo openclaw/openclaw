@@ -20,9 +20,7 @@ type SessionOptions = Partial<Omit<WebSocketOptions<ProviderEvent>, "providerId"
 
 afterEach(async () => {
   vi.unstubAllEnvs();
-  for (const session of sessions) {
-    session.close();
-  }
+  sessions.forEach((session) => session.close());
   sessions.clear();
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -66,9 +64,7 @@ async function setup(
   });
   await once(wss, "listening");
   cleanup = async () => {
-    for (const ws of wss.clients) {
-      ws.terminate();
-    }
+    wss.clients.forEach((ws) => ws.terminate());
     await new Promise<void>((resolve) => {
       wss.close(() => resolve());
     });
@@ -198,6 +194,40 @@ it("owns queued bytes without replaying successfully flushed frames", async () =
   expect(sentFrames).toEqual(["first", "second"]);
 });
 
+it("discards queued audio when the provider terminates before readiness", async () => {
+  const liveReceived = createDeferred();
+  const onClose = vi.fn();
+  const { session, frames } = await setup(
+    {
+      callbacks: { onClose },
+      readyOnOpen: false,
+      onMessage: (event, transport) => {
+        if (event.type === "terminal") {
+          transport.closeNow();
+        } else {
+          handleProviderEvent(event, transport);
+        }
+      },
+    },
+    (socket, number) => {
+      socket.send(JSON.stringify({ type: number === 1 ? "terminal" : "session.created" }));
+      socket.on("message", (data) => {
+        if (Buffer.isBuffer(data) && data.toString() === "live") {
+          liveReceived.resolve();
+        }
+      });
+    },
+  );
+  session.sendAudio(Buffer.from("previous session"));
+  await session.connect();
+  expect(onClose).not.toHaveBeenCalled();
+  session.close();
+  await session.connect();
+  session.sendAudio(Buffer.from("live"));
+  await liveReceived.promise;
+  expect(frames).toEqual([Buffer.from("live")]);
+});
+
 it("keeps replacement sockets owned when retired socket callbacks arrive late", async () => {
   const { session, connections, transports, onError, onTranscript } = await setup({
     closeTimeoutMs: 30,
@@ -230,10 +260,12 @@ it("keeps replacement sockets owned when retired socket callbacks arrive late", 
 });
 
 it("cancels a retired reconnect delay before starting a replacement socket", async () => {
-  const { session, connections } = await setup({ reconnectDelayMs: 50 });
+  const onClose = vi.fn();
+  const { session, connections } = await setup({ callbacks: { onClose }, reconnectDelayMs: 50 });
   await session.connect();
-  connections[0]?.close(1011, "retired connection");
+  connections[0]?.close(1000, "retired connection");
   await vi.waitFor(() => expect(session.isConnected()).toBe(false));
+  expect(onClose).not.toHaveBeenCalled();
   session.close();
   await session.connect();
   await delay(100);
@@ -241,19 +273,30 @@ it("cancels a retired reconnect delay before starting a replacement socket", asy
   expect(session.isConnected()).toBe(true);
 });
 
-it.each(["natural", "timeout"] as const)("finishes graceful shutdown: %s", async (mode) => {
+it.each(["natural", "transport", "timeout"] as const)("drains on %s", async (mode) => {
   const closed = createDeferred();
-  const { session, frames, onTranscript } = await setup(
+  const onTranscript = vi.fn();
+  const onClose = vi.fn();
+  const { session, frames } = await setup(
     {
-      closeTimeoutMs: mode === "natural" ? 100 : 20,
+      callbacks: { onClose, onTranscript },
+      closeTimeoutMs: mode === "timeout" ? 20 : 1_000,
       onClose: (transport) => transport.sendJson({ type: "finalize" }),
-      onMessage: handleProviderEvent,
+      onMessage: (event, transport) => {
+        handleProviderEvent(event, transport);
+        if (mode === "transport") {
+          transport.closeNow();
+          transport.closeNow();
+        }
+      },
     },
     (socket) => {
       socket.once("close", () => closed.resolve());
       socket.on("message", () => {
-        if (mode === "natural") {
+        if (mode !== "timeout") {
           socket.send(JSON.stringify({ text: "final transcript" }));
+        }
+        if (mode === "natural") {
           socket.close(1000, "finished");
         }
       });
@@ -263,15 +306,19 @@ it.each(["natural", "timeout"] as const)("finishes graceful shutdown: %s", async
   const terminate = vi.spyOn(Reflect.get(session, "ws") as WebSocket, "terminate");
   session.close();
   session.close();
-  if (mode === "natural") {
+  expect(onClose).not.toHaveBeenCalled();
+  if (mode !== "timeout") {
     await closed.promise;
     await vi.waitFor(() =>
       expect(onTranscript).toHaveBeenCalledExactlyOnceWith("final transcript"),
     );
     expect(frames).toEqual([{ type: "finalize" }]);
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(onTranscript).toHaveBeenCalledBefore(onClose);
   } else {
     await vi.waitFor(() => expect(terminate).toHaveBeenCalledOnce(), { timeout: 500 });
     expect(session.isConnected()).toBe(false);
+    expect(onClose).not.toHaveBeenCalled();
   }
 });
 
@@ -332,18 +379,30 @@ it("lets providers mark ready after a JSON handshake", async () => {
   ]);
 });
 
-it.each(["connected", "closed", "superseded"] as const)(
+it.each(["connected", "closed", "superseded", "revoked"] as const)(
   "resolves async credentials: %s",
   async (phase) => {
     const url = createDeferred<string>();
+    const onError = vi.fn();
+    let revoked = false;
     let attempts = 0;
     const state: Awaited<ReturnType<typeof setup>> = await setup({
       url: () => (++attempts === 1 ? url.promise : state.url),
       headers: async () => ({ Authorization: "Bearer resolved-token" }),
+      callbacks: {
+        onError,
+        assertCurrent: () => {
+          if (revoked) {
+            throw new Error("transcription authority revoked");
+          }
+        },
+      },
     });
     const { session, connections } = state;
     const connecting = session.connect();
-    if (phase !== "connected") {
+    if (phase === "revoked") {
+      revoked = true;
+    } else if (phase !== "connected") {
       session.close();
     }
     if (phase === "superseded") {
@@ -355,8 +414,14 @@ it.each(["connected", "closed", "superseded"] as const)(
       await delay(20);
       expect(connections).toHaveLength(1);
     }
-    expect(state.authHeaders).toEqual(phase === "closed" ? [] : ["Bearer resolved-token"]);
-    expect(session.isConnected()).toBe(phase !== "closed");
+    const stopped = phase === "closed" || phase === "revoked";
+    expect(state.authHeaders).toEqual(stopped ? [] : ["Bearer resolved-token"]);
+    expect(session.isConnected()).toBe(!stopped);
+    if (phase === "revoked") {
+      expect(onError).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ message: "transcription authority revoked" }),
+      );
+    }
   },
 );
 
@@ -365,6 +430,7 @@ it.each([
   ["pre-ready close", closedMessage],
   ["connection resolution", "connection unavailable"],
   ["socket construction", "not a valid websocket URL"],
+  ["environment proxy", "Invalid proxy URL. Use an HTTP or HTTPS proxy URL."],
 ] as const)("reports %s failures through connect and the observer", async (phase, message) => {
   const options: SessionOptions = {
     readyOnOpen: false,
@@ -377,6 +443,9 @@ it.each([
     };
   } else if (phase === "socket construction") {
     options.url = message;
+  } else if (phase === "environment proxy") {
+    vi.stubEnv("HTTP_PROXY", "http://[");
+    vi.stubEnv("no_proxy", "");
   }
   const { session, onError } = await setup(options, (socket) => {
     if (phase === "pre-ready close") {

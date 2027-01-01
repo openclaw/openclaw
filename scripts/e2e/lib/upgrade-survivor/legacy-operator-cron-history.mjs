@@ -11,6 +11,7 @@ import {
   readDatabase,
   recordProcessExitSnapshot,
 } from "./observations.mjs";
+import { writtenSchemas } from "./written-schemas.mjs";
 
 const MIGRATION = "state:cron-run-logs-to-task-runs:v1";
 const FIXTURE_NAME = "legacy-operator-cron-history.json";
@@ -25,7 +26,7 @@ function identity(manifestBytes, buildBytes) {
   JSON.parse(buildBytes.toString());
   return {
     version: manifest.version,
-    stateSchemaVersion: manifest.openclaw.schemaVersions.state,
+    stateSchemaVersion: writtenSchemas(manifest.openclaw.schemaVersions).state,
     manifestSha256: hash(manifestBytes),
     buildInfoSha256: hash(buildBytes),
   };
@@ -106,8 +107,6 @@ export function seedCronHistory(stateDir, artifactRoot, baselineRoot, candidateT
   try {
     assert.equal(db.prepare("PRAGMA user_version").get().user_version, baseline.stateSchemaVersion);
     assert.equal(baseline.stateSchemaVersion, baseline.version === "2026.9.4" ? 17 : 16);
-    // A retained historical table is the specimen; executing a modern cron job
-    // writes task_runs directly and would never exercise this import boundary.
     db.exec(`CREATE TABLE cron_run_logs (
       store_key TEXT NOT NULL, job_id TEXT NOT NULL, seq INTEGER NOT NULL,
       ts INTEGER NOT NULL, entry_json TEXT NOT NULL, created_at INTEGER NOT NULL,
@@ -268,8 +267,6 @@ export function assertCronHistory(artifactRoot, observations) {
     let updater;
     let witness;
     if (fixture.baseline.version === "2026.9.3") {
-      // The shipped 9.3 updater imports through its normal opener when admitting
-      // the update ledger, before candidate code runs. Its result must survive Doctor.
       updater = receipts.find(
         (receipt) =>
           receipt.role === "update" &&
@@ -329,7 +326,6 @@ export function assertCronHistory(artifactRoot, observations) {
       failure: String(error).slice(0, 500),
       current: summarizeSnapshot(current),
       observationCount: receipts.length,
-      // This file shares the existing 16 KiB diagnostic publication budget.
       observations: receipts.slice(0, 8).map((receipt) => ({
         role: receipt.role,
         pid: receipt.pid,

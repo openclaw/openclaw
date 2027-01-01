@@ -1,4 +1,3 @@
-// Irc tests cover inbound.behavior plugin behavior.
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ResolvedIrcAccount } from "./accounts.js";
@@ -210,7 +209,8 @@ describe("irc inbound behavior", () => {
     expect(sendReply).toHaveBeenCalledWith(
       "alice",
       [
-        "OpenClaw: access not configured.",
+        "OpenClaw: You need approval to continue.",
+        "Share this pairing code privately with the bot owner.",
         "",
         "Your IRC id: alice!ident@example.com",
         "Pairing code:",
@@ -218,7 +218,7 @@ describe("irc inbound behavior", () => {
         "CODE",
         "```",
         "",
-        "Ask the bot owner to approve with:",
+        "For the bot owner: Review the request in Settings → Channels → DM access requests, or approve DM access with:",
         "```",
         "openclaw pairing approve irc CODE",
         "```",
@@ -377,13 +377,7 @@ describe("irc inbound behavior", () => {
     setIrcRuntime(coreRuntime as never);
 
     await receive({
-      message: createMessage({
-        target: "alice",
-        senderNick: "alice",
-        senderUser: "ident",
-        senderHost: "attacker.example",
-        text: "hello",
-      }),
+      message: createMessage({ senderHost: "attacker.example" }),
       account: createAccount({
         config: {
           dmPolicy: "allowlist",
@@ -413,13 +407,7 @@ describe("irc inbound behavior", () => {
       setIrcRuntime(coreRuntime as never);
 
       await receive({
-        message: createMessage({
-          target: "alice",
-          senderNick: "alice",
-          senderUser: "ident",
-          senderHost: "example.com",
-          text: "hello",
-        }),
+        message: createMessage({ senderHost: "example.com" }),
         account: createAccount({
           config: {
             dmPolicy: "allowlist",

@@ -20,6 +20,23 @@ const PAUSED: &str = "The Gateway is paused. Start it before choosing Use bundle
 const UPGRADE: &str = "Update the installed OpenClaw CLI before selecting the bundled runtime; this CLI cannot verify the current runtime pin and service definition.";
 const UNHEALTHY: &str = "The Gateway did not become healthy on the bundled runtime.";
 
+enum ActivationError {
+    Guidance(String),
+    Failed(String),
+}
+
+impl From<String> for ActivationError {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<&'static str> for ActivationError {
+    fn from(error: &'static str) -> Self {
+        Self::Failed(error.into())
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct BundledRuntime {
     // Existing managed launcher markers persist this key; keep them readable on upgrade.
@@ -328,7 +345,7 @@ pub(crate) fn select_cli(
 
 /// Read-only: safe to use while displaying or refreshing the runtime action.
 pub(crate) fn inspect(cli: &OpenClawCli) -> Result<Observation, String> {
-    capture(cli, false)
+    parse_status(status_output(cli, false)?)
 }
 
 /// Explicit first-run setup records an existing managed launcher only after successful health checks.
@@ -336,11 +353,33 @@ pub(crate) fn fresh(
     cli: &OpenClawCli,
     runtime: &BundledRuntime,
     is_current: &dyn Fn() -> bool,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let launcher = read_launcher(cli)?;
+    let terminal_cli = cli;
     let selected_cli = select_cli(cli, runtime)?;
     let cli = &selected_cli;
     validate_runtime(runtime)?;
+    // Expose only a qualified app-owned Gateway CLI, before any baseline or service mutation.
+    if let Some(launcher) = launcher.as_ref().filter(|file| {
+        file.selection
+            .as_ref()
+            .is_some_and(|selection| selection.purpose == Purpose::Gateway)
+    }) {
+        check_current(is_current)?;
+        // Qualify the current launcher, not a pending runtime switch.
+        let mut command = terminal_cli
+            .command(["setup", "--terminal-path"])
+            .map_err(|error| error.to_string())?;
+        command.arg(&launcher.path);
+        // command() prepends the managed bin for app use. Terminal selection must see the
+        // original parent PATH instead, including Windows case-insensitive key handling.
+        if let Some(path) = std::env::var_os("PATH") {
+            command.env("PATH", path);
+        } else {
+            command.env_remove("PATH");
+        }
+        checked_output(command, "CLI installed, but terminal PATH setup")?;
+    }
     let observed = inspect(cli)?;
     if !observed.absent() {
         return Err(CHANGED.into());
@@ -363,14 +402,17 @@ pub(crate) fn fresh(
         return Err("Baseline setup did not succeed.".into());
     }
     let confirmed = inspect(cli)?;
-    let healthy = perform(
+    let Some(healthy) = perform(
         cli,
         runtime,
         &confirmed,
         true,
         is_current,
         Duration::from_secs(600),
-    )?;
+    )?
+    else {
+        return Ok(false);
+    };
     if let Some(launcher) = launcher {
         check_current(is_current)?;
         publish_launcher(&launcher, runtime, Purpose::Gateway).map_err(|error| {
@@ -378,7 +420,7 @@ pub(crate) fn fresh(
         })?;
     }
     collect_after_healthy(cli, runtime, &confirmed, &healthy, is_current);
-    Ok(())
+    Ok(true)
 }
 
 /// An explicit confirmation is the only admission path for an existing service.
@@ -398,7 +440,8 @@ pub(crate) fn activate(
         false,
         is_current,
         Duration::from_secs(600),
-    )?;
+    )?
+    .ok_or(UNHEALTHY)?;
     if let Some(launcher) = launcher {
         check_current(is_current)?;
         publish_launcher(&launcher, runtime, Purpose::Gateway)?;
@@ -414,7 +457,7 @@ fn perform(
     fresh: bool,
     is_current: &dyn Fn() -> bool,
     health_timeout: Duration,
-) -> Result<Observation, String> {
+) -> Result<Option<Observation>, String> {
     check_current(is_current)?;
     validate_runtime(runtime)?;
     confirmed.admit(fresh)?;
@@ -424,26 +467,44 @@ fn perform(
         let deadline = Instant::now() + health_timeout;
         loop {
             check_current(is_current)?;
-            let observed = capture(cli, true)?;
-            if observed.check_health(runtime, fresh)? {
-                return Ok(observed);
+            let output = status_output(cli, true)?;
+            let maintenance = cfg!(target_os = "linux")
+                && fresh
+                && !output.status.success()
+                && serde_json::from_slice::<Value>(&output.stdout).is_ok_and(|failure| {
+                    failure["ok"] == false
+                        && failure["error"]["code"] == "STATE_DATABASE_OFFLINE_MAINTENANCE"
+                });
+            if !maintenance {
+                let observed = parse_status(output)?;
+                if observed.check_health(runtime, fresh)? {
+                    return Ok(Some(observed));
+                }
             }
             if Instant::now() >= deadline {
+                if maintenance {
+                    return Ok(None);
+                }
                 return Err(UNHEALTHY.into());
             }
             thread::sleep(Duration::from_secs(2));
         }
     });
-    result.map_err(|error| {
-        let recovery = if fresh {
-            "To install with Node manually"
-        } else {
-            "To select the previous runtime manually"
-        };
-        format!(
-            "Bundled runtime activation failed: {error}\nNo automatic rollback was performed. {recovery}, run:\n{}",
-            confirmed.previous_runtime_command()
-        )
+    result.map_err(|error| match error {
+        ActivationError::Guidance(guidance) => {
+            format!("Bundled runtime activation failed: {guidance}")
+        }
+        ActivationError::Failed(error) => {
+            let recovery = if fresh {
+                "To install with Node manually"
+            } else {
+                "To select the previous runtime manually"
+            };
+            format!(
+                "Bundled runtime activation failed: {error}\nNo automatic rollback was performed. {recovery}, run:\n{}",
+                confirmed.previous_runtime_command()
+            )
+        }
     })
 }
 
@@ -521,7 +582,7 @@ fn install(
     cli: &OpenClawCli,
     runtime: &BundledRuntime,
     confirmed: &Observation,
-) -> Result<(), String> {
+) -> Result<(), ActivationError> {
     let mut command = cli
         .command([
             "gateway",
@@ -555,7 +616,11 @@ fn install(
     }) {
         command.arg("--allow-unconfigured");
     }
-    let output = checked_output(command, "Gateway runtime installation")?;
+    let output = run_output(command, "Gateway runtime installation")?;
+    if let Some(guidance) = install_guidance(&output.stdout, confirmed.absent()) {
+        return Err(ActivationError::Guidance(guidance));
+    }
+    let output = require_success(output, "Gateway runtime installation")?;
     let result: Value = serde_json::from_slice(&output.stdout)
         .map_err(|_| "Gateway install returned invalid JSON.")?;
     if result.get("ok").and_then(Value::as_bool) != Some(true) {
@@ -564,14 +629,40 @@ fn install(
     Ok(())
 }
 
-fn capture(cli: &OpenClawCli, probe: bool) -> Result<Observation, String> {
+fn install_guidance(stdout: &[u8], fresh: bool) -> Option<String> {
+    let result: Value = serde_json::from_slice(stdout).ok()?;
+    if result["ok"] != false {
+        return None;
+    }
+    match result["result"].as_str()? {
+        "container-shares-host-manager" => {}
+        "unsafe-permissions" if fresh && cfg!(target_os = "linux") => {}
+        _ => return None,
+    }
+    let mut lines = vec![result.get("error")?.as_str()?];
+    lines.extend(
+        result
+            .get("hints")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str),
+    );
+    Some(lines.join("\n"))
+}
+
+fn status_output(cli: &OpenClawCli, probe: bool) -> Result<Output, String> {
     let mut command = cli
         .command(["gateway", "status", "--deep", "--json"])
         .map_err(|error| error.to_string())?;
     if !probe {
         command.arg("--no-probe");
     }
-    let output = checked_output(command, "Gateway runtime inspection")?;
+    run_output(command, "Gateway runtime inspection")
+}
+
+fn parse_status(output: Output) -> Result<Observation, String> {
+    let output = require_success(output, "Gateway runtime inspection")?;
     let state: Value = serde_json::from_slice(&output.stdout)
         .map_err(|_| "Gateway status returned invalid JSON.")?;
     if !state.get("service").is_some_and(Value::is_object) {
@@ -580,11 +671,18 @@ fn capture(cli: &OpenClawCli, probe: bool) -> Result<Observation, String> {
     Ok(Observation(state))
 }
 
-fn checked_output(mut command: Command, label: &str) -> Result<Output, String> {
+fn checked_output(command: Command, label: &str) -> Result<Output, String> {
+    require_success(run_output(command, label)?, label)
+}
+
+fn run_output(mut command: Command, label: &str) -> Result<Output, String> {
     command.stdin(std::process::Stdio::null());
-    let output = command
+    command
         .output()
-        .map_err(|error| format!("{label} could not start: {error}"))?;
+        .map_err(|error| format!("{label} could not start: {error}"))
+}
+
+fn require_success(output: Output, label: &str) -> Result<Output, String> {
     if output.status.success() {
         return Ok(output);
     }
@@ -701,7 +799,8 @@ pub(crate) fn install_launcher(
         return Err("The CLI entry point must belong to its managed installation.".into());
     }
     let path = crate::cli::managed_launcher(prefix);
-    fs::create_dir_all(path.parent().ok_or(CHANGED)?).map_err(|error| error.to_string())?;
+    crate::bundled_runtime::create_runtime_dir(path.parent().ok_or(CHANGED)?, true)
+        .map_err(|error| error.to_string())?;
     let original = match fs::symlink_metadata(&path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => LauncherFile {
             path,

@@ -38,8 +38,6 @@ export function createDetectedBinaryStatus(params: {
     async resolveStatusLines({ cfg, accountId, configured }: SetupStatusParams): Promise<string[]> {
       const binaryPath = params.resolveBinaryPath({ cfg, accountId });
       const detected = await detectBinary(binaryPath);
-      // Report config state and binary detection separately; users can be
-      // configured but still missing the CLI binary required for runtime use.
       return [
         `${params.channelLabel}: ${configured ? params.configuredLabel : params.unconfiguredLabel}`,
         `${params.binaryLabel}: ${detected ? "found" : "missing"} (${binaryPath})`,
@@ -82,9 +80,6 @@ export function createCliPathTextInput(params: {
   };
 }
 
-/**
- * Delegates a text input's `shouldPrompt` check to a lazily loaded setup wizard.
- */
 export function createDelegatedTextInputShouldPrompt(params: {
   loadWizard: () => Promise<ChannelSetupWizard>;
   inputKey: ChannelSetupWizardTextInput["inputKey"];

@@ -8,7 +8,6 @@ import type { PluginManifestRecord } from "./manifest-registry.types.js";
 const catalogByPlugin = new WeakMap<PluginManifestRecord, ThemeCatalogEntry[]>();
 
 function currentSnapshot() {
-  // Appearance follows the live Gateway even when an agent retains an older runtime scope.
   return getProcessGatewayPluginMetadataSnapshot() ?? getCurrentPluginMetadataSnapshot();
 }
 
@@ -99,7 +98,6 @@ function pluginThemes(plugin: PluginManifestRecord): ThemeCatalogEntry[] {
 
 export type PluginThemeArtworkKind = "icon" | "hat" | "critter" | "background";
 
-/** Returns captured bytes from the enabled owner's current published generation. */
 export function resolvePluginThemeArtwork(
   pluginId: string,
   themeId: string,
@@ -116,7 +114,6 @@ export function resolvePluginThemeArtwork(
   if (kind === "background") {
     const background =
       artId === "light" || artId === "dark" ? theme?.artwork?.backgrounds?.[artId] : undefined;
-    // The route sniffs raster bytes; the name only keeps them off the SVG path.
     return background
       ? { sourceName: "theme-background", body: Buffer.from(background.base64, "base64") }
       : undefined;
@@ -131,7 +128,6 @@ export function resolvePluginThemeArtwork(
   return svg ? { sourceName: "theme-art.svg", body: Buffer.from(svg, "utf8") } : undefined;
 }
 
-/** Reads the published inventory only; explicit plugin lifecycle operations replace its palettes. */
 export function listPluginThemes(): ThemeCatalogEntry[] {
   const snapshot = currentSnapshot();
   if (!snapshot) {

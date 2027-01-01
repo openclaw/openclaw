@@ -22,7 +22,7 @@ import {
 } from "../../logging/diagnostic-stability.js";
 import { setLoggerOverride } from "../../logging/logger.js";
 import { loggingState } from "../../logging/state.js";
-import { registerSkillUsageTracking } from "../../skills/workshop/skill-usage.js";
+import { registerSkillUsageTracking } from "../../skills/runtime/skill-usage.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
@@ -68,7 +68,7 @@ function collectEvents(type: "gateway.main_thread.stall" | "gateway.event_loop.s
 
 function createMonitorHarness(params?: {
   cpuMsPerWallMs?: number;
-  utilization?: number;
+  utilization?: number | (() => number);
   isIdle?: () => boolean;
   schedulerWallOffsetMs?: number;
 }) {
@@ -78,7 +78,7 @@ function createMonitorHarness(params?: {
   const clock = createGatewaySchedulerClock(nowMs + wallOffsetMs);
   const scheduler = createTestGatewayScheduler(clock.clock);
   const cpuMsPerWallMs = params?.cpuMsPerWallMs ?? 0.1;
-  const utilization = params?.utilization ?? 0.2;
+  const utilization = params?.utilization ?? (params?.isIdle?.() ? 0.01 : 0.2);
   const cpuUsage = vi.fn((previous?: CpuUsage) => {
     const current = { user: Math.round(nowMs * cpuMsPerWallMs * 1_000), system: 0 };
     return previous
@@ -89,7 +89,7 @@ function createMonitorHarness(params?: {
     (current?: EventLoopUtilization, previous?: EventLoopUtilization) => ({
       idle: 0,
       active: current && previous ? current.active - previous.active : nowMs,
-      utilization,
+      utilization: typeof utilization === "function" ? utilization() : utilization,
     }),
   );
   vi.spyOn(performance, "now").mockImplementation(() => nowMs);
@@ -129,7 +129,6 @@ function createMonitorHarness(params?: {
         delayMs: 0,
         run: () => {
           elapseWithoutSampling(elapsedMs);
-          // The native timer may not have observed the blocked callback yet.
           if (!nativeTimerCaughtUp) {
             nativeDelay.max = 20_000_000;
           }
@@ -158,7 +157,6 @@ describe("createGatewayEventLoopHealthMonitor", () => {
   });
 
   it("detects a late idle wake with separate wall and elapsed clocks", async () => {
-    // Isolate deadline detection from callback attribution of the synthetic clock jump.
     vi.spyOn(mainThreadStall, "createMainThreadStallMonitor").mockReturnValue({
       drain: () => ({ stalls: [], dropped: 0, unattributedDropped: 0, delayMaxMs: 0 }),
       setEventLoopSampling: () => {},
@@ -270,6 +268,57 @@ describe("createGatewayEventLoopHealthMonitor", () => {
     await harness.sample();
     harness.expectHealth({ degraded: false, degradedSinceMs: null });
     expect(harness.monitor.persistentDegradationSnapshot()).toBeUndefined();
+  });
+
+  it("treats repeated sub-second stalls as degraded until they stop", async () => {
+    const harness = createMonitorHarness();
+    const stalledSecond = async () => {
+      await harness.sample(350);
+      await harness.samples(33);
+    };
+    const quietSeconds = (count: number) => harness.samples(count * 50);
+    for (let index = 0; index < 11; index++) {
+      await stalledSecond();
+      await quietSeconds(4);
+    }
+    harness.expectHealth({ degraded: false });
+    await stalledSecond();
+    harness.expectHealth({
+      degraded: true,
+      degradedSinceMs: 0,
+      reasons: ["event_loop_delay"],
+      delayMaxMs: 350,
+    });
+    await quietSeconds(1);
+    harness.expectHealth({ degraded: true });
+    await quietSeconds(4);
+    harness.expectHealth({ degraded: false, degradedSinceMs: null });
+  });
+
+  it("notices repeated stalls that begin while the Gateway is idle", async () => {
+    const harness = createMonitorHarness({ isIdle: () => true });
+    await harness.samples(50);
+    for (let index = 0; index < 24; index++) {
+      harness.stall(350);
+      await harness.samples(100);
+    }
+    harness.expectHealth({ degraded: true, reasons: ["event_loop_delay"] });
+    await harness.samples(4_000, { degraded: false, intervalMs: 10_000 });
+  });
+
+  it("notices repeated stalls from unnamed work while the Gateway is idle", async () => {
+    let utilization = 0.01;
+    const harness = createMonitorHarness({ isIdle: () => true, utilization: () => utilization });
+    await harness.samples(50);
+    utilization = 0.08;
+    for (let index = 0; index < 24; index++) {
+      await harness.samples(150);
+      await harness.sample(350);
+      await harness.samples(83);
+    }
+    harness.expectHealth({ degraded: true, reasons: ["event_loop_delay"] });
+    utilization = 0.01;
+    await harness.samples(4_000, { degraded: false, intervalMs: 10_000 });
   });
 
   it("discards the pending interval and rate baselines only for an explicit host-thaw reset", async () => {

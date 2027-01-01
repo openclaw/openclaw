@@ -3,11 +3,9 @@ import { closedObject } from "./closed-object.js";
 import { WorkerExecutionModeSchema } from "./environments.js";
 import { NonEmptyString } from "./primitives.js";
 
-/** Where a completion runs: the built-in HTTP runtime, a CLI backend, or a plugin harness. */
 export const GatewayCompletionRouteSchema = closedObject({
   id: NonEmptyString,
   kind: Type.Union([Type.Literal("api"), Type.Literal("cli"), Type.Literal("harness")]),
-  /** Operator-facing runtime name, e.g. "Claude CLI" or "OpenAI Codex". */
   label: NonEmptyString,
 });
 
@@ -44,6 +42,7 @@ export const GatewayAgentRuntimeSchema = closedObject({
 export const GatewayThinkingLevelOptionSchema = closedObject({
   id: NonEmptyString,
   label: NonEmptyString,
+  fallback: Type.Optional(Type.Boolean()),
 });
 
 export const GatewayContextWindowOptionSchema = closedObject({

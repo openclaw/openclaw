@@ -36,7 +36,7 @@ import { loadCronStore, saveCronStore } from "../store.js";
 import { cronStoreKey } from "../store/key.js";
 import type { CronEvent, CronJob } from "../types.js";
 import { remove, update } from "./ops-mutations.js";
-import { enqueueRun, run, waitForManualRun } from "./ops-run.js";
+import { enqueueRun, run, runOnExit, waitForManualRun } from "./ops-run.js";
 import type { CronServiceDeps } from "./state.js";
 import { ensureLoaded } from "./store.js";
 import { onTimer } from "./timer.test-support.js";
@@ -188,7 +188,10 @@ it("rejects queueing when detached admission is already closed", async () => {
     { deviceId: "closed-admission-device", role: "operator" },
     () => true,
   );
-  const commitGuard = resolveCronMutationCommitGuard(null, context, undefined, {
+  const commitGuard = resolveCronMutationCommitGuard({
+    req: { type: "req", id: "closed-admission", method: "cron.run" },
+    client: null,
+    context,
     hasCurrentClientAuthority: caller.isCurrent,
   });
   const completion = createCronMutationCompletion("cron.run");
@@ -252,6 +255,136 @@ it("keeps an acknowledged manual run ahead of a later timer tick", async ({ sign
     await Promise.allSettled(state.queuedManualRuns.values());
   }
 });
+
+it("cancels the retry when Run Now succeeds after a skipped attempt", async () => {
+  const anchorMs = Date.parse("2026-03-02T09:00:00Z");
+  const retry = anchorMs + 2 * 60 * 60_000;
+  const everyMs = 24 * 60 * 60_000;
+  let now = anchorMs;
+  const job = recurringJob("retry-after-skip", anchorMs, {
+    schedule: { kind: "every", everyMs, anchorMs },
+    delivery: { mode: "none" },
+  });
+  const state = await prepareJob(job, {
+    nowMs: () => now,
+    runIsolatedAgentJob: vi
+      .fn()
+      .mockResolvedValueOnce({
+        status: "error",
+        error: "429 rate limited",
+        provider: "openai",
+        rateLimitResetAt: retry,
+      })
+      .mockResolvedValueOnce({ status: "skipped", error: "Local model offline" })
+      .mockResolvedValueOnce({ status: "ok" }),
+  });
+  const saved = async () => (await loadCronStore(state.deps.storePath)).jobs[0]?.state;
+  await onTimer(state);
+  now = retry - 10_000;
+  await run(state, job.id, "force");
+  expect(await saved()).toMatchObject({ lastRunStatus: "skipped", nextRunAtMs: retry });
+  now += 5_000;
+  await run(state, job.id, "force");
+  expect((await saved())?.nextRunAtMs).toBe(anchorMs + everyMs);
+});
+
+it.each([
+  { name: "delivered", delivered: true, nextRun: "2026-03-03T09:00:00Z" },
+  { name: "delivery failed", delivered: false, nextRun: "2026-03-02T11:00:00Z" },
+  {
+    name: "edited back",
+    delivered: true,
+    editName: true,
+    nextRun: "2026-03-02T11:00:00Z",
+  },
+  {
+    name: "late crossing",
+    delivered: true,
+    minutely: true,
+    manualStart: "2026-03-02T09:00:50Z",
+    nextRun: "2026-03-02T09:01:15Z",
+  },
+  {
+    name: "late start after",
+    delivered: true,
+    minutely: true,
+    manualStart: "2026-03-02T09:01:01Z",
+    nextRun: "2026-03-02T09:01:15Z",
+  },
+])(
+  "settles the pending triggered cron slot after Run Now ($name)",
+  async ({ delivered, nextRun, editName, minutely, manualStart }) => {
+    let now = Date.parse("2026-03-02T09:00:00Z");
+    const retry = Date.parse(minutely ? "2026-03-02T09:01:15Z" : "2026-03-02T11:00:00Z");
+    const job = recurringJob("direct-cron-recovery", now, {
+      schedule: {
+        kind: "cron",
+        expr: minutely ? "* * * * *" : "0 9 * * *",
+        tz: "UTC",
+        staggerMs: 0,
+      },
+      trigger: { script: "return { fire: true }" },
+      delivery: { mode: "announce", channel: "telegram", to: "123" },
+    });
+    const runner = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        if (minutely) {
+          now = Date.parse("2026-03-02T09:00:45Z");
+        }
+        return {
+          status: "error",
+          error: "429 rate limited",
+          provider: "openai",
+          rateLimitResetAt: retry,
+        };
+      })
+      .mockImplementation(async () => {
+        if (minutely) {
+          now = Date.parse("2026-03-02T09:01:05Z");
+        }
+        return { status: "ok", delivered, deliveryAttempted: true };
+      });
+    const state = await prepareJob(job, {
+      nowMs: () => now,
+      evaluateCronTrigger: vi.fn().mockResolvedValue({ kind: "evaluated", fire: true }),
+      runIsolatedAgentJob: runner,
+    });
+    const saved = async () => (await loadCronStore(state.deps.storePath)).jobs[0]?.state;
+    await onTimer(state);
+    state.deps.cronEnabled = false;
+    expect(await saved()).toMatchObject({ lastRunStatus: "error", nextRunAtMs: retry });
+
+    if (editName) {
+      now = Date.parse("2026-03-02T09:10:00Z");
+      await update(state, job.id, { name: "edited" });
+      now = Date.parse("2026-03-02T09:20:00Z");
+      const restored = await update(state, job.id, { name: job.name });
+      expect(restored).toMatchObject({ name: job.name, updatedAtMs: now });
+      expect(await saved()).toMatchObject({ lastRunStatus: "error", nextRunAtMs: retry });
+    }
+
+    now = Date.parse(manualStart ?? "2026-03-02T09:30:00Z");
+    await expect(run(state, job.id, "force")).resolves.toEqual({ ok: true, ran: true });
+    const recovered = await saved();
+    expect(recovered).toMatchObject({
+      lastRunStatus: "ok",
+      lastDeliveryStatus: delivered ? "delivered" : "not-delivered",
+    });
+    expect(recovered?.nextRunAtMs).toBe(Date.parse(nextRun));
+    expect(runner).toHaveBeenCalledTimes(2);
+
+    if (delivered && !minutely && !editName) {
+      state.deps.cronEnabled = true;
+      now = retry;
+      await onTimer(state);
+      expect(runner).toHaveBeenCalledTimes(2);
+      now = Date.parse("2026-03-03T09:00:00Z");
+      await onTimer(state);
+      expect(runner).toHaveBeenCalledTimes(3);
+    }
+  },
+);
 
 it("manual due runs honor retry backoff while force can run the preserved occurrence", async () => {
   const nowMs = Date.parse("2026-09-30T09:00:00.000Z");
@@ -341,6 +474,11 @@ it("applies timeoutSeconds to manual cron.run isolated executions", async () => 
     expect(result).toEqual({ ok: true, ran: true });
     expect(abortAwareRunner.getObservedAbortSignal()?.aborted).toBe(true);
 
+    await vi.waitFor(() =>
+      expect(state.store?.jobs.find((entry) => entry.id === job.id)?.state.lastStatus).toBe(
+        "error",
+      ),
+    );
     const updated = state.store?.jobs.find((entry) => entry.id === job.id);
     expect(updated?.state.lastStatus).toBe("error");
     expect(updated?.state.lastError).toContain("timed out");
@@ -354,7 +492,7 @@ it("applies timeoutSeconds to manual cron.run isolated executions", async () => 
   }
 });
 
-it("keeps a queued quiet schedule event separate from its one terminal event", async () => {
+it("publishes a queued quiet run's next schedule in its one terminal event", async () => {
   vi.useRealTimers();
 
   const dueAt = Date.parse("2026-02-06T10:05:02.000Z");
@@ -387,11 +525,7 @@ it("keeps a queued quiet schedule event separate from its one terminal event", a
     await expect(waitForManualRun(state, runId, 5_000)).resolves.toBe(true);
 
     expect(runIsolatedAgentJob).not.toHaveBeenCalled();
-    expect(terminal.events.map((event) => event.action)).toEqual([
-      "started",
-      "finished",
-      "scheduled",
-    ]);
+    expect(terminal.events.map((event) => event.action)).toEqual(["started", "finished"]);
     const finished = terminal.events.filter((event) => event.action === "finished");
     expect(finished[0]?.triggerFired).toBe(false);
     expectSingleEvent(finished, {
@@ -399,6 +533,7 @@ it("keeps a queued quiet schedule event separate from its one terminal event", a
       runId,
       status: "skipped",
       error: "queued manual run skipped: trigger condition not met",
+      nextRunAtMs: dueAt + 60_000,
     });
     expect(finishedContext).toMatchObject({ quietTrigger: true });
   } finally {
@@ -428,6 +563,7 @@ it.each(["removed", "disabled"] as const)(
         onExecutionStarted?.();
         started.resolve(abortSignal);
         await Promise.race([releaseProvider.promise, waitForAbort(abortSignal)]);
+        await releaseProvider.promise;
         providerExited.resolve();
         return { status: "ok" as const, summary: "late provider result" };
       }),
@@ -450,6 +586,9 @@ it.each(["removed", "disabled"] as const)(
 
       expect(abortSignal.aborted).toBe(true);
       expect(abortSignal.reason).toBe(reason);
+      await expect(waitForManualRun(state, runId, 50)).resolves.toBe(false);
+      expect(events.some((evt) => evt.action === "finished" && evt.runId === runId)).toBe(false);
+      releaseProvider.resolve();
       await providerExited.promise;
       await expect(waitForManualRun(state, runId, 5_000)).resolves.toBe(true);
 
@@ -466,7 +605,6 @@ it.each(["removed", "disabled"] as const)(
         }).entries,
         expected,
       );
-      // Terminal history can precede the separate execution-receipt write.
       await vi.waitFor(() => {
         expect(latestRunReceipt(state.deps.storePath, job.id)).toEqual({
           status: "error",
@@ -494,8 +632,9 @@ it.each(["removed", "disabled"] as const)(
 );
 
 it("#102238 waits for a disabled run to abort before a re-enabled timer tick", async () => {
-  const now = Date.parse("2026-07-09T12:00:00.000Z");
-  const job = dueJob("disable-enable-timer", now, now - 60_000);
+  let now = Date.parse("2026-07-09T12:00:00.000Z");
+  const scheduledAt = now + 60_000;
+  const job = dueJob("disable-enable-timer", now, scheduledAt);
 
   const firstRunStarted = createDeferred<AbortSignal>();
   let dispatchCount = 0;
@@ -523,6 +662,7 @@ it("#102238 waits for a disabled run to abort before a re-enabled timer tick", a
   const firstAbortSignal = await firstRunStarted.promise;
   expect(isCronJobActive(job.id)).toBe(true);
 
+  now = scheduledAt;
   await update(state, job.id, { enabled: false });
   expect(firstAbortSignal.aborted).toBe(true);
   await firstRun;
@@ -534,15 +674,11 @@ it("#102238 waits for a disabled run to abort before a re-enabled timer tick", a
   expect(peakInFlight).toBe(1);
 });
 
-it("#104518 finalizes watcher-fired on-exit job: onexit-delete-ok", async () => {
+it("keeps a manually run on-exit job armed until its watcher completes", async () => {
   const nowMs = Date.now();
-  const job = recurringJob("onexit-delete-ok", nowMs, {
-    schedule: { kind: "on-exit", command: 'sh -c "exit 0"' },
-    state: {},
-  });
+  const schedule = { kind: "on-exit", command: 'sh -c "exit 0"' } as const;
+  const job = recurringJob("onexit-delete-ok", nowMs, { schedule, state: {} });
   job.deleteAfterRun = true;
-  // The gateway watcher persists this disable before force-running the payload.
-  job.enabled = false;
   const events: CronEvent[] = [];
   const state = await prepareJob(job, {
     cronEnabled: false,
@@ -552,6 +688,22 @@ it("#104518 finalizes watcher-fired on-exit job: onexit-delete-ok", async () => 
     onEvent: (event) => events.push(event),
   });
   await expect(run(state, job.id, "force")).resolves.toEqual({ ok: true, ran: true });
+  expect(state.store?.jobs.find((entry) => entry.id === job.id)).toMatchObject({
+    enabled: true,
+    state: { lastRunStatus: "ok" },
+  });
+  expect(
+    (await loadCronStore(state.deps.storePath)).jobs.find((entry) => entry.id === job.id),
+  ).toMatchObject({ enabled: true });
+
+  await expect(
+    runOnExit(state, job.id, {
+      schedule,
+      signal: new AbortController().signal,
+      commitGuard: () => {},
+      onReserved: () => {},
+    }),
+  ).resolves.toEqual({ ok: true, ran: true });
 
   const memoryJob = state.store?.jobs.find((entry) => entry.id === job.id);
   const durableJob = (await loadCronStore(state.deps.storePath)).jobs.find(
@@ -559,5 +711,11 @@ it("#104518 finalizes watcher-fired on-exit job: onexit-delete-ok", async () => 
   );
   expect(memoryJob).toBeUndefined();
   expect(durableJob).toBeUndefined();
-  expect(events.map((event) => event.action)).toEqual(["started", "finished", "removed"]);
+  expect(events.map((event) => event.action)).toEqual([
+    "started",
+    "finished",
+    "started",
+    "finished",
+    "removed",
+  ]);
 });

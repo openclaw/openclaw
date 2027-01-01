@@ -15,6 +15,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isDiscordChannelIdKey } from "../channel-policy-state.js";
 import type { Guild, User } from "../internal/discord.js";
 import { formatDiscordUserTag } from "./format.js";
 
@@ -87,6 +88,7 @@ export function normalizeDiscordSlug(value: string) {
 export function normalizeDiscordDisplaySlug(value: string) {
   return normalizeLowercaseStringOrEmpty(value)
     .normalize("NFC")
+    .replace(/[\uFE0E\uFE0F\u20E3]/g, "")
     .replace(/^#/, "")
     .replace(/[\s_]+/g, "-")
     .replace(/[^\p{L}\p{M}\p{N}-]+/gu, "-")
@@ -172,7 +174,6 @@ export function resolveDiscordMemberAllowed(params: {
         allowList: params.userAllowList,
       })
     : false;
-  // Role allowlists accept role IDs only. Names are ignored.
   const roles = hasRoleRestriction
     ? normalizeDiscordAllowList(params.roleAllowList, ["role:"])
     : null;
@@ -273,7 +274,7 @@ export function resolveDiscordCommandAuthorized(params: {
 }
 
 export function resolveDiscordGuildEntry(params: {
-  guild?: Guild<true> | Guild | null;
+  guild?: Pick<Guild, "id" | "name"> | null;
   guildId?: string | null;
   guildEntries?: Record<string, DiscordGuildEntryResolved>;
 }): DiscordGuildEntryResolved | null {
@@ -291,8 +292,9 @@ export function resolveDiscordGuildEntry(params: {
     return null;
   }
   const slug = normalizeDiscordSlug(guild.name ?? "");
-  const byName = entries[slug] || entries["*"];
-  return byName ? { ...byName, id: guildId ?? guild.id, slug: slug || byName.slug } : null;
+  // Names are resolved to IDs at policy load, never by the incoming display name.
+  const wildcard = entries["*"];
+  return wildcard ? { ...wildcard, id: guildId ?? guild.id, slug: slug || wildcard.slug } : null;
 }
 
 type DiscordChannelEntry = NonNullable<DiscordGuildEntryResolved["channels"]>[string];
@@ -363,16 +365,17 @@ export function resolveDiscordChannelConfigWithFallback(params: {
     return null;
   }
   const resolvedParentSlug = parentSlug ?? (parentName ? normalizeDiscordSlug(parentName) : "");
+  const nameKeys = (...names: Array<string | undefined>) =>
+    names.filter((name) => !isDiscordChannelIdKey(name));
   const match = resolveChannelEntryMatchWithFallback({
     entries: channels,
     keys: buildChannelKeyCandidates(
       channelId,
-      scope === "thread" ? undefined : channelSlug,
-      scope === "thread" ? undefined : channelName,
+      ...(scope === "thread" ? [] : nameKeys(channelSlug, channelName)),
     ),
     parentKeys:
       parentId || parentName || parentSlug
-        ? buildChannelKeyCandidates(parentId ?? "", resolvedParentSlug, parentName)
+        ? buildChannelKeyCandidates(parentId, ...nameKeys(resolvedParentSlug, parentName))
         : undefined,
     wildcardKey: "*",
   });
@@ -386,18 +389,20 @@ type DiscordMentionPolicyParams = {
   threadOwnerId?: string | null;
   channelConfig?: DiscordChannelConfigResolved | null;
   guildInfo?: DiscordGuildEntryResolved | null;
-  /** Shipped runtime callers may supply the precomputed auto-thread result. */
   isAutoThreadOwnedByBot?: boolean;
 };
 
-/** Boolean runtime API retained for plugins built against OpenClaw 2026.9.6. */
 export function resolveDiscordShouldRequireMention(params: DiscordMentionPolicyParams): boolean {
   return resolveDiscordMentionPolicy(params).requireMention;
 }
 
-export function resolveDiscordMentionPolicy(
-  params: DiscordMentionPolicyParams,
-): Pick<InboundMentionPolicy, "requireMention" | "allowedImplicitMentionKinds"> {
+export function resolveDiscordMentionPolicy(params: DiscordMentionPolicyParams): Pick<
+  InboundMentionPolicy,
+  "requireMention" | "allowedImplicitMentionKinds"
+> & {
+  source: "channel" | "guild" | "default" | "autoThread" | "direct";
+  setting: "requireMention" | "requireMentionInBotThreads";
+} {
   const botId = params.botId?.trim();
   const threadOwnerId = params.threadOwnerId?.trim();
   const isBotOwnedThread = Boolean(
@@ -411,13 +416,26 @@ export function resolveDiscordMentionPolicy(
     ? (params.channelConfig?.requireMentionInBotThreads ??
       params.guildInfo?.requireMentionInBotThreads)
     : undefined;
+  const setting =
+    requireMentionInBotThreads !== undefined ? "requireMentionInBotThreads" : "requireMention";
+  const bypass =
+    requireMentionInBotThreads === undefined && (!params.isGuildMessage || isAutoThreadOwnedByBot);
+  const source = bypass
+    ? params.isGuildMessage
+      ? "autoThread"
+      : "direct"
+    : params.channelConfig?.[setting] !== undefined
+      ? "channel"
+      : params.guildInfo?.[setting] !== undefined
+        ? "guild"
+        : "default";
   return {
-    requireMention:
-      requireMentionInBotThreads ??
-      (params.isGuildMessage && !isAutoThreadOwnedByBot
-        ? (params.channelConfig?.requireMention ?? params.guildInfo?.requireMention ?? true)
-        : false),
+    requireMention: bypass
+      ? false
+      : (params.channelConfig?.[setting] ?? params.guildInfo?.[setting] ?? true),
     allowedImplicitMentionKinds: requireMentionInBotThreads === true ? ["native"] : undefined,
+    setting,
+    source,
   };
 }
 

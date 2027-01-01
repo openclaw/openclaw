@@ -41,6 +41,7 @@ const documentPayload: ControlUiBootstrapConfig = {
   basePath: "",
   assistantName: "Observatory",
   assistantAvatar: "🔭",
+  chatTimeouts: { historyMs: 12_000, idleMs: 44_000 },
   preferences: { profileId: "synthetic-viewer", entries: { "ui.themeMode": "light" } },
   pluginFrameGrants: [{ pluginId: "fixture", path: "/panel", match: "exact" }],
 };
@@ -53,6 +54,8 @@ afterEach(() => {
 
 it.each([
   ["chatBubblesEnabled", false],
+  ["audioRecordingsEnabled", false],
+  ["openclawIdEnabled", false],
   ["uploadsEnabled", true],
 ] as const)("publishes %s changes from its default %s", async (field, initial) => {
   fetchMock
@@ -127,6 +130,7 @@ it("publishes document config before requests and reuses it until invalidated", 
   const config = setup();
   expect(config.current.assistantIdentity).toMatchObject({ name: "Observatory", avatar: "🔭" });
   expect(config.current.pluginFrameGrants).toEqual(documentPayload.pluginFrameGrants);
+  expect(config.current.chatTimeouts).toEqual(documentPayload.chatTimeouts);
   expect(config.preferences).toEqual(documentPayload.preferences);
   await config.refresh({ ifNeeded: true });
   expect(fetchMock).not.toHaveBeenCalled();
@@ -135,6 +139,7 @@ it("publishes document config before requests and reuses it until invalidated", 
   expect(fetchMock).toHaveBeenCalledOnce();
   await config.refresh();
   expect(config.current.serverVersion).toBe("updated");
+  expect(config.current.chatTimeouts).toBeUndefined();
   expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 
@@ -217,3 +222,13 @@ it.each(["cookie", "retired", "replacement", "newer", "aborted"] as const)(
     }
   },
 );
+
+it("leaves the favicon setting unknown until the Gateway reports it", async () => {
+  fetchMock.mockResolvedValueOnce(
+    Response.json({ basePath: "", automaticallyFetchFavicons: false }),
+  );
+  const config = setup();
+  expect(config.current.automaticallyFetchFavicons).toBeUndefined();
+  await config.refresh();
+  expect(config.current.automaticallyFetchFavicons).toBe(false);
+});

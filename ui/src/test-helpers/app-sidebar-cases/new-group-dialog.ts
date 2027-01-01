@@ -26,8 +26,10 @@ const waitForClose = () => waitForFast(() => expect(dialog()).toBeNull());
 async function startGroupMove(methods: string[]) {
   onTestFinished(installDialogPolyfill());
   const { sidebar, harness } = await mountMultiSelect(methods);
+  sidebar.setSessionSortMode("created");
+  await sidebar.updateComplete;
   const write = createDeferred<SessionGroupMutationResult>();
-  harness.groupsPut.mockReturnValueOnce(write.promise);
+  harness.groupsCreate.mockReturnValueOnce(write.promise);
   for (const target of targets) {
     click(rowLink(sidebar, target.key), { altKey: true });
   }
@@ -39,7 +41,7 @@ async function startGroupMove(methods: string[]) {
   await selectMenuValue(menu, "new-group");
   await waitForInputDialog();
   await submitInputDialog("Projects");
-  await waitForFast(() => expect(harness.groupsPut).toHaveBeenCalledOnce());
+  await waitForFast(() => expect(harness.groupsCreate).toHaveBeenCalledOnce());
   return { harness, landCatalogWrite: () => write.resolve("completed") };
 }
 
@@ -53,7 +55,7 @@ describe("AppSidebar new group dialog", () => {
         onTestFinished(() => toast.remove());
         await toast.updateComplete;
       }
-      const methods = ["sessions.groups.put", "sessions.patchMany"];
+      const methods = ["sessions.groups.create", "sessions.patchMany"];
       if (partial) {
         methods.splice(1, 0, "sessions.patch");
       }
@@ -68,7 +70,6 @@ describe("AppSidebar new group dialog", () => {
           ),
         }));
       }
-      // Projection absence is not deletion: both captured identities must reach the Gateway.
       const visible = partial
         ? [{ key: "agent:main:b", sessionId: "session:agent:main:b", agentId: "main" }]
         : [];
@@ -84,7 +85,6 @@ describe("AppSidebar new group dialog", () => {
           expect(dialog()?.querySelector("[role=alert]")?.textContent).toContain(failure),
         );
       } else {
-        // Closing proves the submit continuation completed before negative assertions.
         await waitForClose();
       }
       expect(harness.patchMany).toHaveBeenCalledWith(targets, { category: "Projects" });

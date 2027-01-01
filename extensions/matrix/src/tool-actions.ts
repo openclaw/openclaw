@@ -79,6 +79,28 @@ function projectMatrixMessagesForDisplay(messages: readonly MatrixMessageSummary
   });
 }
 
+const MATRIX_READ_PAGE_TOKEN_PREFIX = "omxp1.";
+
+function encodeMatrixReadPageToken(nextBatch: string): string {
+  return `${MATRIX_READ_PAGE_TOKEN_PREFIX}${Buffer.from(nextBatch, "utf8").toString("base64url")}`;
+}
+
+function decodeMatrixReadPageToken(pageToken: string, cursor: string | undefined): string {
+  if (cursor) {
+    throw new Error("Matrix read accepts pageToken or before/after, not both.");
+  }
+  const encoded = pageToken.startsWith(MATRIX_READ_PAGE_TOKEN_PREFIX)
+    ? pageToken.slice(MATRIX_READ_PAGE_TOKEN_PREFIX.length)
+    : "";
+  const before = encoded ? Buffer.from(encoded, "base64url").toString("utf8") : "";
+  if (!before || encodeMatrixReadPageToken(before) !== pageToken) {
+    throw new Error(
+      "Matrix read pageToken must be the nextPageToken from a previous read. To page with a raw nextBatch, pass it as before for older messages or after for newer messages.",
+    );
+  }
+  return before;
+}
+
 function readRoomId(params: Record<string, unknown>): string {
   return (
     readStringParam(params, "roomId") ??
@@ -121,8 +143,6 @@ export async function handleMatrixAction(
   const { action, params } = ctx;
   const cfg = ctx.cfg as CoreConfig;
 
-  // Keep each branch's validation order around account resolution and gating.
-  // Some reaction checks intentionally run afterward.
   const prepareAction = (gate?: keyof typeof MATRIX_ACTION_DISABLED_MESSAGES) => {
     const accountParams =
       action === "poll-vote" || action === "permissions"
@@ -197,8 +217,6 @@ export async function handleMatrixAction(
     const removeValue = typeof params.remove === "boolean" ? params.remove : undefined;
     const roomId = readRoomId(params);
     const { withReadTarget } = prepareAction("reactions");
-    // Emoji-required and empty-remove errors follow the action gate; only the
-    // public message/room selectors were validated before it.
     const { emoji, remove, isEmpty } = readReactionParams(
       { emoji: emojiValue, remove: removeValue },
       { removeErrorMessage: "Emoji is required to remove a Matrix reaction." },
@@ -249,8 +267,6 @@ export async function handleMatrixAction(
       message: "limit must be a positive integer.",
     });
     const { withReadTarget } = prepareAction("reactions");
-    // The bound conversation bypasses the parameter reader above. Preserve
-    // its late normalization and missing-room error after the action gate.
     const resolvedRoomId = readRoomId({ roomId });
     const emojis = await withReadTarget(resolvedRoomId, (resolvedRoom, actionOpts) =>
       listMatrixEmojis(resolvedRoom, {
@@ -265,11 +281,14 @@ export async function handleMatrixAction(
     const limit = readPositiveIntegerParam(params, "limit", {
       message: "limit must be a positive integer.",
     });
-    const roomId = readRoomId(params);
-    const before = readStringParam(params, "before");
-    const after = readStringParam(params, "after");
-    const threadId = readStringParam(params, "threadId");
     const messageId = readStringParam(params, "messageId");
+    const pageToken = messageId ? undefined : readStringParam(params, "pageToken");
+    const after = readStringParam(params, "after");
+    const before = pageToken
+      ? decodeMatrixReadPageToken(pageToken, readStringParam(params, "before") ?? after)
+      : readStringParam(params, "before");
+    const roomId = readRoomId(params);
+    const threadId = readStringParam(params, "threadId");
     const { withReadTarget } = prepareAction("messages");
     const result = await withReadTarget(roomId, async (resolvedRoom, actionOpts) => {
       if (messageId) {
@@ -291,6 +310,9 @@ export async function handleMatrixAction(
         messages: projectMatrixMessagesForDisplay(messages.messages),
         roomId: resolvedRoom,
         ...(threadId ? { threadId } : {}),
+        ...(!after && messages.nextBatch
+          ? { nextPageToken: encodeMatrixReadPageToken(messages.nextBatch) }
+          : {}),
       };
     });
     return jsonResult({ ok: true, ...result });
@@ -325,6 +347,7 @@ export async function handleMatrixAction(
       action === "list-pins"
         ? { kind: "list" as const }
         : { kind: action, messageId: readStringParam(params, "messageId", { required: true }) };
+    const limit = action === "list-pins" ? readPositiveIntegerParam(params, "limit") : undefined;
     const roomId = readRoomId(params);
     const { withReadTarget } = prepareAction("pins");
     return await withReadTarget(roomId, async (resolvedRoom, actionOpts) => {
@@ -333,7 +356,7 @@ export async function handleMatrixAction(
         const result = await updatePin(resolvedRoom, request.messageId, actionOpts);
         return jsonResult({ ok: true, pinned: result.pinned });
       }
-      const result = await listMatrixPins(resolvedRoom, actionOpts);
+      const result = await listMatrixPins(resolvedRoom, { ...actionOpts, limit });
       return jsonResult({
         ok: true,
         pinned: result.pinned,
@@ -353,7 +376,6 @@ export async function handleMatrixAction(
       readStringParam(params, "filePath");
     const displayName = readStringParam(params, "displayName") ?? readStringParam(params, "name");
     const avatarUrl = readStringParam(params, "avatarUrl");
-    // Omitted account ids resolve to defaultAccount. Check that account's profile gate.
     const contextAccountId = readStringParam({ accountId: ctx.accountId }, "accountId");
     const accountId = contextAccountId ?? resolveMatrixAuthContext({ cfg }).accountId;
     const profileEnabled = createActionGate(resolveMatrixAccountConfig({ cfg, accountId }).actions);
@@ -529,7 +551,6 @@ export async function handleMatrixAction(
       "verification-mismatch": () => runVerification(mismatchMatrixVerificationSas),
       "verification-confirm-qr": () => runVerification(confirmMatrixVerificationReciprocateQr),
     };
-    // Reject unknown operations before account resolution; inherited keys are not actions.
     const runOperation = Object.hasOwn(operations, operation) ? operations[operation] : undefined;
     if (!runOperation) {
       throw new Error(

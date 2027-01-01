@@ -9,7 +9,6 @@ struct TalkModeGatewayConfigState {
     let apiKey: String?
     let referenceAudioPath: String?
     let referenceText: String?
-    let seamColorHex: String?
 
     var interruptOnSpeech: Bool {
         self.snapshot.interruptOnSpeech ?? true
@@ -37,12 +36,9 @@ enum TalkModeGatewayConfigParser {
             talk, defaultProvider: defaultProvider, defaultSilenceTimeoutMs: defaultSilenceTimeoutMs)
         let activeProvider = common.activeProvider
         let activeConfig = common.providerConfig
-        let ui = snapshot?.config?["ui"]?.dictionaryValue
-        let seamColorHex = ui?["seamColor"]?.stringValue?.nonEmpty
         let voice = activeConfig?["voiceId"]?.stringValue
         let resolvedModel = activeConfig?["modelId"]?.stringValue?.nonEmpty
             ?? (activeProvider == defaultProvider ? defaultModelIdFallback : nil)
-        let apiKey = activeConfig?["apiKey"]?.stringValue
         let resolvedVoice: String? = if activeProvider == defaultProvider {
             (voice?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? voice : nil) ??
                 (envVoice?.isEmpty == false ? envVoice : nil) ??
@@ -51,8 +47,7 @@ enum TalkModeGatewayConfigParser {
             (voice?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? voice : nil)
         }
         let resolvedApiKey: String? = if activeProvider == defaultProvider {
-            (envApiKey?.isEmpty == false ? envApiKey : nil) ??
-                (apiKey?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? apiKey : nil)
+            activeConfig?["apiKey"]?.stringValue?.nonEmpty ?? envApiKey?.nonEmpty
         } else {
             nil
         }
@@ -64,7 +59,6 @@ enum TalkModeGatewayConfigParser {
             outputFormat: activeConfig?["outputFormat"]?.stringValue,
             apiKey: resolvedApiKey,
             referenceAudioPath: activeConfig?["referenceAudioPath"]?.stringValue?.nonEmpty,
-            referenceText: activeConfig?["referenceText"]?.stringValue?.nonEmpty,
-            seamColorHex: seamColorHex)
+            referenceText: activeConfig?["referenceText"]?.stringValue?.nonEmpty)
     }
 }

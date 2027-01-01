@@ -2,6 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import { createStreamingResponse } from "../test-support/streaming-error-response.js";
 import { openAIRealtimeHost } from "./realtime-host.js";
 import {
+  OPENAI_QUICKSILVER_HOST_CONTROL_INSTRUCTIONS,
+  OPENAI_QUICKSILVER_PROGRESS_INSTRUCTIONS,
+} from "./realtime-quicksilver-instructions.js";
+import {
   buildOpenAIQuicksilverSession,
   createOpenAIQuicksilverCall,
 } from "./realtime-quicksilver-wire.js";
@@ -31,6 +35,17 @@ function createCall(
 function respond(body: string, init: ResponseInit) {
   return vi.fn<typeof fetch>(async () => new Response(body, init));
 }
+
+it.each([undefined, false, true])(
+  "includes host-control policy only when the host controls input (%s)",
+  (hostControlsInput) => {
+    const session = buildOpenAIQuicksilverSession({ model: "gpt-live-test", hostControlsInput });
+    expect(session.instructions).toContain(OPENAI_QUICKSILVER_PROGRESS_INSTRUCTIONS);
+    expect(session.instructions.includes(OPENAI_QUICKSILVER_HOST_CONTROL_INSTRUCTIONS)).toBe(
+      hostControlsInput === true,
+    );
+  },
+);
 
 it("bounds shared background UTF-8 without splitting emoji", () => {
   const text = "🦞".repeat(1_000);

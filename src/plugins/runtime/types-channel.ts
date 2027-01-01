@@ -1,10 +1,3 @@
-/**
- * Runtime helpers for native channel plugins.
- *
- * This surface exposes generic core helpers only. Plugin-owned behavior stays
- * inside the owning plugin package instead of hanging off core runtime slots
- * keyed by plugin id.
- */
 import type { DispatchReplyFromConfig as CoreDispatchReplyFromConfig } from "../../auto-reply/reply/dispatch-from-config.types.js";
 import type {
   BuildMentionRegexes,
@@ -77,9 +70,8 @@ export type PluginRuntimeChannel = {
     withReplyDispatcher: typeof import("../../auto-reply/dispatch-dispatcher.js").withReplyDispatcher;
     settleReplyDispatcher: typeof import("../../auto-reply/dispatch-dispatcher.js").settleReplyDispatcher;
     /**
-     * @deprecated Prefer `buildChannelInboundEventContext` from
-     * `openclaw/plugin-sdk/channel-inbound` so inbound event metadata is
-     * carried into reply dispatch.
+     * @deprecated Pass normalized facts and the matching channel ingress result
+     * to `runtime.channel.inbound.buildContext`.
      */
     finalizeInboundContext: typeof import("../../auto-reply/reply/inbound-context.js").finalizeInboundContext;
     formatAgentEnvelope: typeof import("../../auto-reply/envelope.js").formatAgentEnvelope;
@@ -111,7 +103,7 @@ export type PluginRuntimeChannel = {
   session: {
     /** @deprecated Prefer channel turn helpers that record inbound sessions as part of dispatch. */
     resolveStorePath: typeof import("../../config/sessions/paths.js").resolveSessionStorePathCore;
-    /** @deprecated Await readSessionUpdatedAtAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+    /** @deprecated Await readSessionUpdatedAtAsync. Removal is pending until published plugins have migrated. */
     readSessionUpdatedAt: ReadSessionUpdatedAt;
     readSessionUpdatedAtAsync: (
       ...params: Parameters<ReadSessionUpdatedAt>
@@ -144,6 +136,7 @@ export type PluginRuntimeChannel = {
     resolveInboundDebounceMs: typeof import("../../auto-reply/inbound-debounce.js").resolveInboundDebounceMs;
   };
   commands: {
+    hasExecutableCommand?: typeof import("../../auto-reply/command-detection.js").hasExecutableCommand;
     resolveCommandAuthorizedFromAuthorizers: typeof import("../../channels/command-gating.js").resolveCommandAuthorizedFromAuthorizers;
     isControlCommandMessage: typeof import("../../auto-reply/command-detection.js").isControlCommandMessage;
     shouldComputeCommandAuthorized: typeof import("../../auto-reply/command-detection.js").shouldComputeCommandAuthorized;
@@ -153,7 +146,6 @@ export type PluginRuntimeChannel = {
     loadAdapter: typeof import("../../channels/plugins/outbound/load.js").loadChannelOutboundAdapter;
   };
   inbound: {
-    /** Ingress policy and identity handoff bound to this channel's host instance. */
     ingress: {
       createResolver: typeof import("../../channels/message-access/runtime.js").createChannelIngressPolicyResolver;
       resolve: typeof import("../../channels/message-access/runtime.js").resolveChannelIngressPolicy;
@@ -164,7 +156,6 @@ export type PluginRuntimeChannel = {
     /** @deprecated Prefer `run` for raw inbound events or `dispatchReply` for assembled contexts. */
     runPreparedReply: typeof import("../../channels/turn/execution.js").runPreparedChannelTurn;
     dispatch: typeof import("../../plugin-sdk/channel-inbound.js").dispatchChannelInboundTurn;
-    /** Compatibility escape hatch; prefer `dispatch`, which keeps session wiring in core. */
     dispatchReply: typeof import("../../plugin-sdk/channel-inbound.js").dispatchChannelInboundReply;
   };
   /** @deprecated Compatibility for shipped plugins; use `channel.inbound`. */
@@ -176,14 +167,14 @@ export type PluginRuntimeChannel = {
     setMaxAgeBySessionKeyAsync: (
       params: Parameters<PluginRuntimeChannel["threadBindings"]["setMaxAgeBySessionKey"]>[0],
     ) => Promise<RuntimeThreadBindingLifecycleRecord[]>;
-    /** @deprecated Use setIdleTimeoutBySessionKeyAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+    /** @deprecated Use setIdleTimeoutBySessionKeyAsync; removal is pending until published plugins have migrated. */
     setIdleTimeoutBySessionKey: (params: {
       channelId: string;
       targetSessionKey: string;
       accountId?: string;
       idleTimeoutMs: number;
     }) => RuntimeThreadBindingLifecycleRecord[];
-    /** @deprecated Use setMaxAgeBySessionKeyAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+    /** @deprecated Use setMaxAgeBySessionKeyAsync; removal is pending until published plugins have migrated. */
     setMaxAgeBySessionKey: (params: {
       channelId: string;
       targetSessionKey: string;

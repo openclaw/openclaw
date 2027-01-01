@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { promisify } from "node:util";
 import { root as fsSafeRoot } from "@openclaw/fs-safe/root";
@@ -16,16 +17,16 @@ import {
   getSkillsSnapshotVersion,
   markSkillsSupportingFilesChanged,
 } from "../runtime/refresh-state.js";
+import * as skillsRefresh from "../runtime/refresh.js";
 import { refreshSkillsDiscovery } from "../runtime/refresh.js";
 import { resolveReusableWorkspaceSkillSnapshot } from "../runtime/session-snapshot.js";
 import { writePluginWithSkill } from "../test-support/skill-plugin-fixtures.test-support.js";
-import { resolveWorkshopSkillsDir } from "../workshop/skills-root.js";
+import { resolveWorkshopSkillsDir } from "../test-support/workshop-config.test-support.js";
 import { useLoadingFixture, writeSkillFixture as writeSkill } from "./loading.test-support.js";
 import { ensureWritableSkillDirectories } from "./skill-directory-modes.js";
 import { buildSkillSnapshot } from "./workspace-skill-prompt.js";
 import { syncWorkspaceSkills } from "./workspace-skill-sync.runtime.js";
 
-// These tests publish resource revisions explicitly; passive scans would race reuse assertions.
 const isolatedConfig = {
   plugins: { allow: ["skill-workshop"] },
   skills: { load: { watch: false } },
@@ -127,10 +128,17 @@ function pluginConfig(root: string): OpenClawConfig {
   };
 }
 
-function expectUsage(usage: unknown, source: string, target: string, name: string) {
+function expectUsage(
+  usage: unknown,
+  source: string,
+  target: string,
+  name: string,
+  selectedSource = source,
+) {
   expect(usage).toEqual([
     {
       readPath: path.join(target, "SKILL.md"),
+      sourceFilePath: path.join(selectedSource, "SKILL.md"),
       skillFile: path.join(source, "SKILL.md"),
       skillName: name,
       skillSource: "workspace",
@@ -170,16 +178,18 @@ describe("syncWorkspaceSkills", () => {
     const skillsSnapshot = await buildSnapshot(source);
     const entered = createDeferred();
     const resume = createDeferred();
-    const lstat = fs.lstat.bind(fs);
+    const filesystem = skillsRefresh.syncSkillsFilesystem;
     let held = false;
-    const read = vi.spyOn(fs, "lstat").mockImplementation(async (...args) => {
-      if (!held && nodeFilePath(args[0]) === skillPath(target)) {
-        held = true;
-        entered.resolve();
-        await resume.promise;
-      }
-      return lstat(...args);
-    });
+    const read = vi
+      .spyOn(skillsRefresh, "syncSkillsFilesystem")
+      .mockImplementation(async (...args) => {
+        if (!held && args[0].operation === "prepare") {
+          held = true;
+          entered.resolve();
+          await resume.promise;
+        }
+        return filesystem(...args);
+      });
     const phases: string[][] = [[], []];
     const completed: string[][] = [[], []];
     const observed = (index: number) =>
@@ -190,7 +200,7 @@ describe("syncWorkspaceSkills", () => {
             completed[index]!.push(name);
           };
         },
-        () => sync(source, target, { skillsSnapshot }),
+        () => sync(source, target, { skillsSnapshot, readOnlyTarget: true }),
       );
     const first = observed(0);
     let second: Promise<unknown> | undefined;
@@ -246,7 +256,6 @@ describe("syncWorkspaceSkills", () => {
     try {
       await sync(source, target, { skillsSnapshot, assertCurrent });
       expect(fsync).not.toHaveBeenCalled();
-      // Includes setup and publication; read-only traversal must not double the mutation budget.
       if (process.platform !== "win32") {
         expect(assertCurrent.mock.calls.length).toBeLessThan(120);
       }
@@ -256,19 +265,21 @@ describe("syncWorkspaceSkills", () => {
     }
   });
 
-  it("skips discovery and copying when the synced snapshot still matches", async () => {
+  it.each([true, false])("reuses synced skills with discovery prepared=%s", async (prepared) => {
     const { source, target } = await setupSkills();
     await writeSkill(skillPath(source, "alpha"), "alpha", "Alpha skill");
     await writeSkill(skillPath(source, "hidden"), "hidden", "Prompt-hidden skill", {
       frontmatterExtra: "disable-model-invocation: true",
     });
-    const skillsSnapshot = await buildSnapshot(source);
+    const skillsSnapshot = prepared ? await buildSnapshot(source) : undefined;
     const params = {
       ...syncOptions(source, target),
       skillsSnapshot,
+      readOnlyTarget: true,
     };
 
     const first = await syncWorkspaceSkills(params);
+    params.skillsSnapshot ??= await buildSnapshot(source);
     const ignorePath = skillPath(target, ".gitignore");
     await fs.utimes(ignorePath, 1, 1);
     await fs.rm(path.join(source, "skills"), { recursive: true, force: true });
@@ -286,7 +297,303 @@ describe("syncWorkspaceSkills", () => {
     expect((await fs.stat(ignorePath)).mode & 0o200).toBe(0o200);
   });
 
-  it("keeps generated skills out of Git discovery across sync, cached reuse and refresh", async () => {
+  it("reuses retained skills after registering the same tree and reconciles edits", async () => {
+    const { source, target } = await setupSkills(["alpha"]);
+    const companion = "resource.txt";
+    await writeFiles(skillPath(source, "alpha"), { [companion]: "before" });
+    const skillsSnapshot = await buildSnapshot(source);
+    const options = { skillsSnapshot, readOnlyTarget: true };
+    await sync(source, target, options);
+
+    const register = async () => {
+      const executionWorkspaceDir = await newDir("empty-execution");
+      await buildSnapshot(source, { executionWorkspaceDir });
+    };
+    const copyPhases: string[] = [];
+    await register();
+    await withDiagnosticsTimelineObserver(
+      (phase) => {
+        if (phase.endsWith(".copy_tree")) {
+          copyPhases.push(phase);
+        }
+        return () => {};
+      },
+      () => sync(source, target, options),
+    );
+    expect(copyPhases).toEqual([]);
+
+    for (const content of ["after!", "before"]) {
+      await fs.writeFile(skillPath(source, "alpha", companion), content);
+      await register();
+      await sync(source, target, options);
+      expect(await readText(skillPath(target, "alpha", companion))).toBe(content);
+    }
+  });
+
+  it.each([false, true])(
+    "reconciles a copied transient edit after reversion with resource notification=%s",
+    async (notify) => {
+      const { source, target } = await setupSkills(["alpha"]);
+      const companion = "resource.txt";
+      const sourceFile = skillPath(source, "alpha", companion);
+      const targetFile = skillPath(target, "alpha", companion);
+      await writeFiles(skillPath(source, "alpha"), { [companion]: "before" });
+      const skillsSnapshot = await buildSnapshot(source);
+      const options = { skillsSnapshot, readOnlyTarget: true };
+
+      await fs.writeFile(sourceFile, "after!");
+      if (notify) {
+        markSkillsSupportingFilesChanged({ workspaceDir: source });
+      }
+      await sync(source, target, options);
+      expect(await readText(targetFile)).toBe("after!");
+
+      await fs.writeFile(sourceFile, "before");
+      await buildSnapshot(source, { executionWorkspaceDir: await newDir("empty-execution") });
+      await sync(source, target, options);
+      expect(await readText(targetFile)).toBe("before");
+    },
+  );
+
+  it.each([true, false])(
+    "handles cold retained manifests with readOnlyTarget=%s and resource revisions",
+    async (readOnlyTarget) => {
+      const { source, target: initialTarget } = await setupSkills(["alpha"]);
+      const target = await newDir("restarted-target");
+      await writeFiles(skillPath(source, "alpha"), { "resource.txt": "before" });
+      const skillsSnapshot = await buildSnapshot(source);
+      await sync(source, initialTarget, { skillsSnapshot, readOnlyTarget: true });
+      await fs.rename(skillPath(initialTarget), skillPath(target));
+      const phases: string[] = [];
+      await withDiagnosticsTimelineObserver(
+        (phase) => {
+          phases.push(phase);
+          return () => {};
+        },
+        () => sync(source, target, { skillsSnapshot, readOnlyTarget }),
+      );
+      expect(phases.includes("attempt.setup.sandbox.layout.skills_sync.copy_tree")).toBe(
+        !readOnlyTarget,
+      );
+      expect(await readText(skillPath(target, "alpha", "resource.txt"))).toBe("before");
+      await fs.writeFile(skillPath(source, "alpha", "resource.txt"), "after!");
+      markSkillsSupportingFilesChanged({ workspaceDir: source });
+      await sync(source, target, { skillsSnapshot, readOnlyTarget });
+      expect(await readText(skillPath(target, "alpha", "resource.txt"))).toBe("after!");
+    },
+  );
+
+  it.each([
+    { writable: false, cold: true },
+    { writable: true, cold: true },
+    { writable: true, cold: false },
+  ])(
+    "skips immutable content work without trusting writable targets, cold=$cold writable=$writable",
+    async ({ writable, cold }) => {
+      const { source, target: initialTarget } = await setupSkills(["alpha", "beta"]);
+      const target = cold ? await newDir("restarted-target") : initialTarget;
+      for (const name of ["alpha", "beta"]) {
+        await writeFiles(
+          skillPath(source, name),
+          Object.fromEntries(
+            Array.from({ length: 16 }, (_, index) => [`references/${index}.txt`, "unchanged"]),
+          ),
+        );
+      }
+      const skillsSnapshot = await buildSnapshot(source);
+      const first = await sync(source, initialTarget, { skillsSnapshot, readOnlyTarget: true });
+      if (cold) {
+        await fs.rename(skillPath(initialTarget), skillPath(target));
+        const manifestPath = skillPath(target, ".openclaw-sync.json");
+        const manifest = JSON.parse(await readText(manifestPath)) as Record<string, unknown>;
+        await fs.writeFile(
+          manifestPath,
+          JSON.stringify({ ...manifest, skillsVersion: 1, sourceVersion: 1 }),
+        );
+      }
+      if (writable) {
+        const edited = skillPath(target, "alpha", "references", "0.txt");
+        const before = await fs.stat(edited);
+        await fs.writeFile(edited, "rewritten");
+        await fs.utimes(edited, before.atime, before.mtime);
+      }
+      const filesystem = skillsRefresh.syncSkillsFilesystem;
+      const copied: string[] = [];
+      const dispatch = vi
+        .spyOn(skillsRefresh, "syncSkillsFilesystem")
+        .mockImplementation(async (...args) => {
+          const operation = args[0];
+          if (operation.operation === "copy") {
+            copied.push(path.basename(operation.destination));
+          } else if (operation.operation === "copy-batch") {
+            copied.push(...operation.entries.map((entry) => path.basename(entry.destination)));
+          }
+          return filesystem(...args);
+        });
+      const reads = vi.spyOn(fs, "readFile");
+      try {
+        const usage = await sync(source, target, {
+          skillsSnapshot,
+          readOnlyTarget: !writable,
+        });
+        expect(copied).toEqual(writable ? ["alpha", "beta"] : []);
+        if (!writable) {
+          expect(
+            reads.mock.calls.filter(([file]) => {
+              const pathname = nodeFilePath(file);
+              return (
+                pathname?.startsWith(skillPath(source) + path.sep) ||
+                pathname?.startsWith(skillPath(target, "alpha") + path.sep) ||
+                pathname?.startsWith(skillPath(target, "beta") + path.sep)
+              );
+            }),
+          ).toEqual([]);
+        }
+        expect(usage).toEqual(
+          first.map((entry) =>
+            Object.assign({}, entry, {
+              readPath: entry.readPath.replace(initialTarget, target),
+            }),
+          ),
+        );
+        expect(await readText(skillPath(target, "alpha", "references", "0.txt"))).toBe("unchanged");
+      } finally {
+        reads.mockRestore();
+        dispatch.mockRestore();
+      }
+    },
+  );
+
+  it.each([
+    "unchanged",
+    "ignored",
+    "source-edit",
+    "source-deletion",
+    "destination-edit",
+    "destination-deletion",
+    "destination-case",
+    "destination-ignored",
+    "symlink",
+    "manifest",
+  ])("validates cold immutable skill inventories after %s", async (change) => {
+    if (change === "symlink" && process.platform === "win32") {
+      return;
+    }
+    const { source, target: initialTarget } = await setupSkills(["alpha", "beta"]);
+    const target = await newDir("restarted-target");
+    const sourceResource = skillPath(source, "alpha", "resource.txt");
+    await writeFiles(skillPath(source, "alpha"), { "resource.txt": "before" });
+    const skillsSnapshot = await buildSnapshot(source);
+    await sync(source, initialTarget, { skillsSnapshot, readOnlyTarget: true });
+    await fs.rename(skillPath(initialTarget), skillPath(target));
+    const targetResource = skillPath(target, "alpha", "resource.txt");
+    let outside: string | undefined;
+    if (change === "source-edit") {
+      const before = await fs.stat(sourceResource);
+      await fs.writeFile(sourceResource, "after!");
+      await fs.utimes(sourceResource, before.atime, before.mtime);
+    } else if (change === "source-deletion") {
+      await fs.rm(sourceResource);
+    } else if (change === "destination-edit") {
+      await fs.writeFile(targetResource, "edited");
+    } else if (change === "destination-deletion") {
+      await fs.rm(skillPath(target, "alpha"), { recursive: true });
+    } else if (change === "destination-case") {
+      await fs.rename(skillPath(target, "alpha"), skillPath(target, "Alpha"));
+    } else if (change === "destination-ignored") {
+      await writeFiles(skillPath(target, "alpha"), { "node_modules/pkg/index.js": "stale" });
+    } else if (change === "symlink") {
+      outside = await newDir("outside");
+      await fs.writeFile(path.join(outside, "sentinel"), "outside");
+      await fs.rm(skillPath(target, "alpha"), { recursive: true });
+      await fs.symlink(outside, skillPath(target, "alpha"), "dir");
+    } else if (change === "manifest") {
+      const manifestPath = skillPath(target, ".openclaw-sync.json");
+      const manifest = JSON.parse(await readText(manifestPath)) as Record<string, unknown>;
+      await fs.writeFile(
+        manifestPath,
+        JSON.stringify({ ...manifest, skillRootsFingerprint: "stale" }),
+      );
+    } else if (change === "ignored") {
+      await writeFiles(skillPath(source, "alpha"), {
+        ".git/config": "ignored",
+        "node_modules/pkg/index.js": "ignored",
+      });
+    }
+    markSkillsSupportingFilesChanged({ workspaceDir: source });
+    const filesystem = skillsRefresh.syncSkillsFilesystem;
+    const copied: string[] = [];
+    const dispatch = vi
+      .spyOn(skillsRefresh, "syncSkillsFilesystem")
+      .mockImplementation(async (...args) => {
+        const operation = args[0];
+        if (operation.operation === "copy") {
+          copied.push(path.basename(operation.destination));
+        } else if (operation.operation === "copy-batch") {
+          copied.push(...operation.entries.map((entry) => path.basename(entry.destination)));
+        }
+        return filesystem(...args);
+      });
+    try {
+      const usage = await sync(source, target, { skillsSnapshot, readOnlyTarget: true });
+      expect(copied).toEqual(
+        change === "unchanged" || change === "ignored"
+          ? []
+          : change === "manifest"
+            ? ["alpha", "beta"]
+            : ["alpha"],
+      );
+      expect(usage.map((entry) => entry.skillName)).toEqual(["alpha", "beta"]);
+      expect(await readText(skillPath(target, "beta", "SKILL.md"))).toContain("beta skill");
+      if (change === "destination-case") {
+        expect(await fs.readdir(skillPath(target))).toContain("alpha");
+        expect(await readText(skillPath(target, "alpha", "SKILL.md"))).toContain("alpha skill");
+      }
+      if (change === "source-deletion") {
+        expect(await exists(targetResource)).toBe(false);
+      } else {
+        expect(await readText(targetResource)).toBe(change === "source-edit" ? "after!" : "before");
+      }
+      expect(await exists(skillPath(target, "alpha", "node_modules"))).toBe(false);
+      if (outside) {
+        expect(await fs.readdir(outside)).toEqual(["sentinel"]);
+        expect(await readText(outside, "sentinel")).toBe("outside");
+      }
+    } finally {
+      dispatch.mockRestore();
+    }
+  });
+
+  it("does not admit an immutable inventory when a source changes during its copy", async () => {
+    const { source, target: initialTarget } = await setupSkills(["alpha"]);
+    const target = await newDir("restarted-target");
+    const sourceResource = skillPath(source, "alpha", "resource.txt");
+    await writeFiles(skillPath(source, "alpha"), { "resource.txt": "before" });
+    const skillsSnapshot = await buildSnapshot(source);
+    const filesystem = skillsRefresh.syncSkillsFilesystem;
+    const dispatch = vi
+      .spyOn(skillsRefresh, "syncSkillsFilesystem")
+      .mockImplementation(async (...args) => {
+        const result = await filesystem(...args);
+        if (args[0].operation === "copy") {
+          await fs.writeFile(sourceResource, "after!");
+        }
+        return result;
+      });
+    try {
+      await sync(source, initialTarget, { skillsSnapshot, readOnlyTarget: true });
+    } finally {
+      dispatch.mockRestore();
+    }
+    expect(await readText(skillPath(initialTarget, "alpha", "resource.txt"))).toBe("before");
+    await sync(source, initialTarget, { skillsSnapshot, readOnlyTarget: true });
+    expect(await readText(skillPath(initialTarget, "alpha", "resource.txt"))).toBe("after!");
+    await fs.rename(skillPath(initialTarget), skillPath(target));
+    await sync(source, target, { skillsSnapshot, readOnlyTarget: true });
+    expect(await readText(skillPath(target, "alpha", "resource.txt"))).toBe("after!");
+  });
+
+  it("keeps generated skills out of Git discovery across sync, reuse and refresh", async () => {
     const workspace = await newDir("git-workspace");
     const target = path.join(workspace, ".openclaw", "sandbox-skills");
     const sourceSkill = skillPath(workspace, "alpha");
@@ -442,13 +749,13 @@ describe("syncWorkspaceSkills", () => {
     const manifestPath = path.join(targetSkills, ".openclaw-sync.json");
     const manifest = JSON.parse(await readText(manifestPath)) as {
       skillsVersion: number;
-      entryKeys: string[];
+      destinations: Record<string, unknown>;
     };
     await fs.writeFile(
       manifestPath,
       JSON.stringify({
         ...manifest,
-        entryKeys: ["../escape", "..\\escape"],
+        destinations: { "../escape": "escape", "..\\escape": "escape" },
       }),
     );
 
@@ -483,12 +790,14 @@ describe("syncWorkspaceSkills", () => {
 
     await selected(["alpha", "gamma"]);
     expect(await readText(preservedMarker)).toBe("preserved");
+    expect(await readText(skillPath(target, "alpha", "SKILL.md"))).toContain("alpha skill");
     expect(await exists(skillPath(target, "beta"))).toBe(false);
     expect(await exists(skillPath(target, "gamma", "SKILL.md"))).toBe(true);
   });
 
-  it("refreshes changed support files without replacing unchanged copies", async () => {
-    const { source, target } = await setupSkills(["alpha"]);
+  it.each([false, true])("reconciles support files with cold sync state=%s", async (cold) => {
+    const { source, target: initialTarget } = await setupSkills(["alpha"]);
+    const target = cold ? await newDir("restarted-target") : initialTarget;
     const sourceSkill = skillPath(source, "alpha");
     const targetSkill = skillPath(target, "alpha");
     await writeFiles(sourceSkill, {
@@ -498,18 +807,40 @@ describe("syncWorkspaceSkills", () => {
       "scripts/edited.txt": "original",
     });
     const skillsSnapshot = await buildSnapshot(source);
-    await sync(source, target, { skillsSnapshot });
+    await sync(source, initialTarget, { skillsSnapshot });
+    if (cold) {
+      await fs.rename(skillPath(initialTarget), skillPath(target));
+    }
     const unchanged = path.join(targetSkill, "scripts/unchanged.txt");
+    await fs.utimes(unchanged, 1, 1);
     const before = await fs.stat(unchanged);
-    await fs.writeFile(path.join(sourceSkill, "references/changed.txt"), "after");
+    await fs.writeFile(path.join(sourceSkill, "references/changed.txt"), "after!");
     await fs.rm(path.join(sourceSkill, "references/removed.txt"));
     await fs.writeFile(path.join(targetSkill, "unexpected.txt"), "stale");
     await fs.writeFile(path.join(targetSkill, "scripts/edited.txt"), "modified");
     markSkillsSupportingFilesChanged({ workspaceDir: source });
 
-    await sync(source, target, { skillsSnapshot });
+    const lstat = vi.spyOn(fsSync, "lstatSync");
+    const fstat = vi.spyOn(fsSync, "fstatSync");
+    const realpath = vi.spyOn(fsSync, "realpathSync");
+    syncBuiltinESMExports();
+    try {
+      await sync(source, target, { skillsSnapshot });
+      expect(fstat).not.toHaveBeenCalled();
+      expect(
+        [...lstat.mock.calls, ...realpath.mock.calls].filter(([file]) => {
+          const pathname = nodeFilePath(file);
+          return pathname?.startsWith(source) || pathname?.startsWith(target);
+        }),
+      ).toHaveLength(0);
+    } finally {
+      lstat.mockRestore();
+      fstat.mockRestore();
+      realpath.mockRestore();
+      syncBuiltinESMExports();
+    }
 
-    expect(await readText(targetSkill, "references/changed.txt")).toBe("after");
+    expect(await readText(targetSkill, "references/changed.txt")).toBe("after!");
     expect(await exists(path.join(targetSkill, "references/removed.txt"))).toBe(false);
     expect(await exists(path.join(targetSkill, "unexpected.txt"))).toBe(false);
     expect(await readText(unchanged)).toBe("keep");
@@ -555,8 +886,9 @@ describe("syncWorkspaceSkills", () => {
     },
   );
 
-  it("does not publish a manifest when a refreshed copy fails", async () => {
-    const { source, target } = await setupSkills();
+  it.each([false, true])("discards failed copies with cold sync state=%s", async (cold) => {
+    const { source, target: initialTarget } = await setupSkills();
+    const target = cold ? await newDir("restarted-target") : initialTarget;
     const sourceSkill = skillPath(source, "alpha");
     await writeSkill(sourceSkill, "alpha", "Alpha skill");
     await fs.writeFile(path.join(sourceSkill, "asset.txt"), "before");
@@ -565,19 +897,25 @@ describe("syncWorkspaceSkills", () => {
       ...syncOptions(source, target),
       skillsSnapshot: firstSnapshot,
     };
-    await syncWorkspaceSkills(syncParams);
+    await syncWorkspaceSkills({ ...syncParams, ...syncOptions(source, initialTarget) });
+    if (cold) {
+      await fs.rename(skillPath(initialTarget), skillPath(target));
+    }
 
     await fs.writeFile(path.join(sourceSkill, "asset.txt"), "after");
     await refreshSkillsDiscovery({ workspaceDir: source });
     const nextVersion = getSkillsSnapshotVersion(source);
     const secondSnapshot = await buildSnapshot(source, { snapshotVersion: nextVersion });
-    const lstat = fs.lstat.bind(fs);
-    const read = vi.spyOn(fs, "lstat").mockImplementation(async (...args) => {
-      if (nodeFilePath(args[0]) === path.join(sourceSkill, "asset.txt")) {
-        throw new Error("injected copy failure");
-      }
-      return lstat(...args);
-    });
+    const filesystem = skillsRefresh.syncSkillsFilesystem;
+    const read = vi
+      .spyOn(skillsRefresh, "syncSkillsFilesystem")
+      .mockImplementation(async (...args) => {
+        if (args[0].operation === "copy") {
+          await fs.writeFile(path.join(args[0].destination, "asset.txt"), "partial");
+          throw new Error("injected copy failure");
+        }
+        return filesystem(...args);
+      });
     try {
       await syncWorkspaceSkills({ ...syncParams, skillsSnapshot: secondSnapshot });
     } finally {
@@ -586,6 +924,7 @@ describe("syncWorkspaceSkills", () => {
 
     const manifestPath = skillPath(target, ".openclaw-sync.json");
     expect(await exists(manifestPath)).toBe(false);
+    expect(await exists(skillPath(target, "alpha"))).toBe(false);
     await syncWorkspaceSkills({ ...syncParams, skillsSnapshot: secondSnapshot });
     expect(await exists(manifestPath)).toBe(true);
     expect(await readText(skillPath(target, "alpha", "asset.txt"))).toBe("after");
@@ -610,7 +949,6 @@ describe("syncWorkspaceSkills", () => {
       const outsideFile = path.join(outsideDir, "SKILL.md");
       await writeFiles(staleDir, { "SKILL.md": "# Stale\n", "references/old.txt": "old" }, 0o444);
       await fs.writeFile(outsideFile, "outside", { mode: 0o444 });
-      // Pin the linked target mode independently of the caller's umask.
       await fs.chmod(outsideFile, 0o444);
       for (const dir of [staleDir, targetSkills]) {
         await fs.symlink(outsideDir, path.join(dir, "linked-directory"));
@@ -689,31 +1027,47 @@ describe("syncWorkspaceSkills", () => {
   });
 
   it.runIf(process.platform !== "win32")(
-    "rejects a destination symlink escape after awaiting source metadata",
+    "rejects a destination symlink escape at the worker mutation boundary",
     async () => {
       const { source, target } = await setupSkills(["alpha"]);
       const outside = await newDir("outside-copy");
       const skillsSnapshot = await buildSnapshot(source);
-      const lstat = fs.lstat.bind(fs);
       let replaced = false;
-      const read = vi.spyOn(fs, "lstat").mockImplementation(async (...args) => {
-        const stat = await lstat(...args);
-        if (!replaced && nodeFilePath(args[0]) === skillPath(source, "alpha", "SKILL.md")) {
+      const assertCurrent = () => {
+        if (!replaced && fsSync.existsSync(skillPath(target, "alpha"))) {
           replaced = true;
-          await fs.rename(skillPath(target, "alpha"), path.join(target, "parked"));
-          await fs.symlink(outside, skillPath(target, "alpha"), "dir");
+          fsSync.renameSync(skillPath(target, "alpha"), path.join(target, "parked"));
+          fsSync.symlinkSync(outside, skillPath(target, "alpha"), "dir");
         }
-        return stat;
-      });
-      try {
-        expect(await sync(source, target, { skillsSnapshot, assertCurrent: () => {} })).toEqual([]);
-        expect(replaced).toBe(true);
-        expect(await fs.readdir(outside)).toEqual([]);
-      } finally {
-        read.mockRestore();
-      }
+      };
+      expect(await sync(source, target, { skillsSnapshot, assertCurrent })).toEqual([]);
+      expect(replaced).toBe(true);
+      expect(await fs.readdir(outside)).toEqual([]);
     },
   );
+
+  it("keeps the admitted target identity across filesystem worker calls", async () => {
+    const { source, target } = await setupSkills(["alpha"]);
+    const filesystem = skillsRefresh.syncSkillsFilesystem;
+    let replaced = false;
+    const dispatch = vi
+      .spyOn(skillsRefresh, "syncSkillsFilesystem")
+      .mockImplementation(async (...args) => {
+        if (!replaced && args[0].operation === "copy") {
+          replaced = true;
+          await fs.rename(skillPath(target), path.join(target, "parked"));
+          await fs.mkdir(skillPath(target));
+        }
+        return filesystem(...args);
+      });
+    try {
+      expect(await sync(source, target)).toEqual([]);
+      expect(replaced).toBe(true);
+      expect(await fs.readdir(skillPath(target))).toEqual([]);
+    } finally {
+      dispatch.mockRestore();
+    }
+  });
 
   it("syncs managed symlinked skills as real directories in the target workspace", async () => {
     const { source, target } = await setupSkills();
@@ -734,6 +1088,133 @@ describe("syncWorkspaceSkills", () => {
     expect((await fs.lstat(syncedSkillDir)).isSymbolicLink()).toBe(false);
     expect(await exists(path.join(target, "skills", ".hidden-target"))).toBe(false);
     expect(await readText(syncedSkillDir, "SKILL.md")).toContain("Managed symlink target");
+  });
+
+  it("batches multi-skill copies into bounded waves and isolates per-skill failures", async () => {
+    const names = Array.from(
+      { length: 10 },
+      (_, index) => `skill-${String(index + 1).padStart(2, "0")}`,
+    );
+    const { source, target } = await setupSkills(names);
+    const filesystem = skillsRefresh.syncSkillsFilesystem;
+    const copyBatchSizes: number[] = [];
+    const singleCopies: number[] = [];
+    const spy = vi
+      .spyOn(skillsRefresh, "syncSkillsFilesystem")
+      .mockImplementation(async (...args) => {
+        if (args[0].operation === "copy-batch") {
+          copyBatchSizes.push(args[0].entries.length);
+        } else if (args[0].operation === "copy") {
+          singleCopies.push(1);
+        }
+        return filesystem(...args);
+      });
+    try {
+      const synced = await sync(source, target);
+      expect(synced.map((entry) => entry.skillName)).toEqual(names);
+      expect(copyBatchSizes).toEqual([8, 2]);
+      expect(singleCopies).toHaveLength(0);
+      for (const name of names) {
+        expect(await exists(skillPath(target, name, "SKILL.md"))).toBe(true);
+      }
+      expect(await exists(skillPath(target, ".openclaw-sync.json"))).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+
+    const partialTarget = await newDir("target-partial");
+    let removed = false;
+    const partialSpy = vi
+      .spyOn(skillsRefresh, "syncSkillsFilesystem")
+      .mockImplementation(async (...args) => {
+        if (!removed && args[0].operation === "copy-batch") {
+          removed = true;
+          await fs.rm(skillPath(source, "skill-03"), { recursive: true, force: true });
+        }
+        return filesystem(...args);
+      });
+    try {
+      const synced = await sync(source, partialTarget);
+      expect(synced.map((entry) => entry.skillName)).toEqual(
+        names.filter((name) => name !== "skill-03"),
+      );
+      expect(await exists(skillPath(partialTarget, "skill-03"))).toBe(false);
+      expect(await exists(skillPath(partialTarget, "skill-10", "SKILL.md"))).toBe(true);
+      expect(await exists(skillPath(partialTarget, ".openclaw-sync.json"))).toBe(false);
+    } finally {
+      partialSpy.mockRestore();
+    }
+  });
+
+  it("falls back to per-skill copies and cleans partial writes when a copy-batch request fails", async () => {
+    const { source, target } = await setupSkills(["alpha", "beta"]);
+    const filesystem = skillsRefresh.syncSkillsFilesystem;
+    const spy = vi
+      .spyOn(skillsRefresh, "syncSkillsFilesystem")
+      .mockImplementation(async (...args) => {
+        if (args[0].operation === "copy-batch") {
+          await fs.mkdir(skillPath(target, "beta"), { recursive: true });
+          await fs.writeFile(skillPath(target, "beta", "partial.txt"), "partial");
+          throw new Error("worker request timed out");
+        }
+        if (args[0].operation === "copy" && path.basename(args[0].destination) === "beta") {
+          throw new Error("beta copy failed");
+        }
+        return filesystem(...args);
+      });
+    try {
+      const synced = await sync(source, target);
+      expect(synced.map((entry) => entry.skillName)).toEqual(["alpha"]);
+      expect(await exists(skillPath(target, "alpha", "SKILL.md"))).toBe(true);
+      expect(await exists(skillPath(target, "beta"))).toBe(false);
+      expect(await exists(skillPath(target, ".openclaw-sync.json"))).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("keeps case- and Unicode-aliasing destinations on the ordered copy path across skill roots", async () => {
+    const { source, target } = await setupSkills();
+    const managedSkillsDir = await newDir("managed-case-alias");
+    await writeSkill(skillPath(source, "Tools"), "alpha", "Workspace uppercase Tools");
+    await writeSkill(path.join(managedSkillsDir, "tools"), "beta", "Managed lowercase tools");
+    await writeSkill(skillPath(source, "caf\u00e9"), "gamma", "Workspace NFC cafe");
+    await writeSkill(path.join(managedSkillsDir, "cafe\u0301"), "delta", "Managed NFD cafe");
+    await writeSkill(skillPath(source, "longs"), "epsilon", "Workspace ASCII longs");
+    await writeSkill(path.join(managedSkillsDir, "long\u017f"), "zeta", "Managed long-s longs");
+    const filesystem = skillsRefresh.syncSkillsFilesystem;
+    const copyOperations: string[] = [];
+    const spy = vi
+      .spyOn(skillsRefresh, "syncSkillsFilesystem")
+      .mockImplementation(async (...args) => {
+        if (args[0].operation === "copy" || args[0].operation === "copy-batch") {
+          copyOperations.push(args[0].operation);
+        }
+        return filesystem(...args);
+      });
+    try {
+      const synced = await sync(source, target, { managedSkillsDir });
+      expect(copyOperations).toEqual(["copy", "copy", "copy", "copy", "copy", "copy"]);
+      expect(synced.length).toBeGreaterThanOrEqual(3);
+      const byName = new Map(synced.map((entry) => [entry.skillName, entry]));
+      const toolsEntry = byName.get("alpha") ?? byName.get("beta");
+      expect(toolsEntry).toBeDefined();
+      expect(await readText(toolsEntry!.readPath)).toContain(
+        toolsEntry!.skillName === "alpha" ? "Workspace uppercase Tools" : "Managed lowercase tools",
+      );
+      const longsEntry = byName.get("epsilon") ?? byName.get("zeta");
+      expect(longsEntry).toBeDefined();
+      expect(await readText(longsEntry!.readPath)).toContain(
+        longsEntry!.skillName === "epsilon" ? "Workspace ASCII longs" : "Managed long-s longs",
+      );
+      const cafeEntry = byName.get("gamma") ?? byName.get("delta");
+      expect(cafeEntry).toBeDefined();
+      expect(await readText(cafeEntry!.readPath)).toContain(
+        cafeEntry!.skillName === "gamma" ? "Workspace NFC cafe" : "Managed NFD cafe",
+      );
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 
@@ -761,7 +1242,7 @@ describe("syncWorkspaceSkills for plugin skills", () => {
     expect(await exists(syncedSkillMd)).toBe(true);
     expect(syncedStat.isSymbolicLink()).toBe(false);
     expect(await readText(syncedSkillMd)).toContain("Wiki maintenance skill for sandboxed agents");
-    expectUsage(skillUsagePaths, plugin.dir, syncedSkillDir, "wiki-maintainer");
+    expectUsage(skillUsagePaths, plugin.dir, syncedSkillDir, "wiki-maintainer", symlinkPath);
   });
 
   it("does not sync plugin skills that escape allowed root", async () => {

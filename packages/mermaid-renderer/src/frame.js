@@ -1,5 +1,3 @@
-// A classic script is required here: opaque sandbox frames cannot import
-// same-origin ES modules without relaxing the host's asset CORS policy.
 (() => {
   const pele = globalThis.pele;
   const truncateUtf16Safe = (value, maxLength) => {
@@ -12,13 +10,12 @@
         : maxLength;
     return value.slice(0, boundary);
   };
-  // Both application scripts are already loaded. Diagram input can now cause
-  // no script, image, stylesheet, font, fetch, or nested-frame network requests.
-  const policy = document.createElement("meta");
-  policy.httpEquiv = "Content-Security-Policy";
-  policy.content =
+  const limitError = (message) => Object.assign(new Error(message), { code: "limit" });
+  const offlineCsp = document.createElement("meta");
+  offlineCsp.httpEquiv = "Content-Security-Policy";
+  offlineCsp.content =
     "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
-  document.head.append(policy);
+  document.head.append(offlineCsp);
 
   const initialize = (event) => {
     if (
@@ -42,12 +39,9 @@
       const container = document.createElement("div");
       document.body.replaceChildren(container);
       try {
-        // Host options are never merged with source configuration. Links, images and
-        // trusted markup callbacks remain disabled even when front matter requests them.
         const { svg } = pele.render(source, {
           idPrefix: `diagram-${id}`,
           fontFamily: theme.fontFamily,
-          // Measure labels at chat scale; shrinking only the exported text would clip nodes.
           fontSize: 14,
           limit: maxSourceLength,
           maxEdges,
@@ -56,15 +50,13 @@
           images: false,
         });
         if (svg.length > maxSvgLength) {
-          throw new Error("Mermaid diagram output is too large.");
+          throw limitError("Mermaid diagram output is too large.");
         }
         container.innerHTML = svg;
         const root = container.querySelector("svg");
         if (!root) {
           throw new Error("Mermaid returned an invalid diagram.");
         }
-        // Resolve inherited CSS variables before the result becomes a standalone
-        // image. The passive host deliberately discards all source CSS afterwards.
         for (const [property, value] of Object.entries({
           bg: theme.background,
           fg: theme.foreground,
@@ -80,10 +72,8 @@
         }
         const elements = [root, ...root.querySelectorAll("*")];
         if (elements.length > maxSvgElements) {
-          throw new Error("Mermaid diagram contains too many elements.");
+          throw limitError("Mermaid diagram contains too many elements.");
         }
-        // Freeze browser-computed presentation before removing CSS. The parent
-        // can then discard all CSS without parsing untrusted style expressions.
         const styles = elements.map((element) => {
           const computed = getComputedStyle(element);
           return properties.map((property) => [property, computed.getPropertyValue(property)]);
@@ -99,13 +89,14 @@
         root.querySelectorAll("style").forEach((style) => style.remove());
         const result = new XMLSerializer().serializeToString(root);
         if (result.length > maxSvgLength) {
-          throw new Error("Mermaid diagram output is too large.");
+          throw limitError("Mermaid diagram output is too large.");
         }
         port.postMessage({ id, svg: result });
       } catch (error) {
         port.postMessage({
           id,
           error: truncateUtf16Safe(String(error instanceof Error ? error.message : error), 1_000),
+          tooLarge: error?.code === "limit",
         });
       } finally {
         document.body.replaceChildren();

@@ -5,14 +5,14 @@ import {
   linkSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { buildSync } from "esbuild";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
@@ -40,10 +40,6 @@ function writeJson(file: string, value: unknown) {
   writeFileSync(file, JSON.stringify(value));
 }
 
-function readText(root: string, path: string) {
-  return readFileSync(join(root, path), "utf8");
-}
-
 function linesIfPresent(file: string) {
   return existsSync(file) ? readFileSync(file, "utf8").trim().split("\n") : [];
 }
@@ -54,14 +50,14 @@ function sha256(value: Buffer): string {
 
 function fixture() {
   const root = tempDirs.make("openclaw-performance-crabbox-");
-  const artifact = ".artifacts/kova/reports/mock-provider/report.json";
+  const artifact = ".artifacts/qa-performance/mock-provider/qa-performance.json";
   const artifactPath = join(root, artifact);
   const payload = join(root, "payload.tar.gz");
   const evidence = join(root, "remote-evidence.json");
   const timing = join(root, "timing.json");
   const output = join(root, ".artifacts/performance-crabbox/evidence/mock-provider.json");
   const contents = Buffer.from('{"status":"ok"}\n');
-  mkdirSync(join(root, ".artifacts/kova/reports/mock-provider"), { recursive: true });
+  mkdirSync(join(root, ".artifacts/qa-performance/mock-provider"), { recursive: true });
   writeFileSync(artifactPath, contents);
   execFileSync("tar", ["-czf", payload, "-C", root, artifact]);
   writeJson(evidence, {
@@ -69,7 +65,7 @@ function fixture() {
     lane: "mock-provider",
     testedRef: "refs/pull/1/head",
     openclawSha: "a".repeat(40),
-    kovaSha: "b".repeat(40),
+    harnessSha: "b".repeat(40),
     workflow: { runAttempt: "1" },
     crabbox: { version: "0.46.0+8ba71f913bbe" },
     command: { finishedAt: "2026-08-21T00:01:00Z" },
@@ -124,13 +120,12 @@ function prepareSut(
   writeFileSync(
     join(bin, "curl"),
     `#!${process.execPath}
-const fs = require("node:fs");
+import fs from "node:fs";
 const root = ${JSON.stringify(root)}, options = ${JSON.stringify(options)};
 const args = process.argv.slice(2);
 fs.appendFileSync(root + "/curl-calls", JSON.stringify({args, env:process.env}) + "\\n");
 if (args.includes("--version")) {
-  if (options.fault === "version") process.exit(2);
-  console.log("curl fixture\\nProtocols: " + (options.fault === "http" ? "https" : "http https"));
+  console.log("curl fixture\\nProtocols: http https");
   console.log("Features: " + (options.fault === "ipv6" ? "SSL" : "IPv6 SSL"));
   process.exit(0);
 }
@@ -148,14 +143,11 @@ process.exit(code);
   const prepareName = options.runner ? "prepare_runner" : "prepare_sut";
   const prepareStart = scriptSource.indexOf(`${prepareName}() {`);
   const systemdStart = scriptSource.indexOf(
-    options.runner
-      ? "\n  # The trusted runner can become only B."
-      : '\n  loginctl enable-linger "$SUT_USER"',
+    options.runner ? "\n  printf 'Defaults:" : '\n  loginctl enable-linger "$SUT_USER"',
     prepareStart,
   );
   expect(prepareStart).toBeGreaterThan(0);
   expect(systemdStart).toBeGreaterThan(prepareStart);
-  // Execute the real preparation gates; systemd startup is outside this fixture.
   const preparation = scriptSource.slice(prepareStart, systemdStart);
   const result = shell(
     `
@@ -349,155 +341,6 @@ collect_diagnostics "$SOURCE" "$DESTINATION" "$SUBTREE"
     },
   );
 
-  it.each([
-    { name: "adapted gated matrix 17", matrixExit: 17, gated: true, adapted: true, expected: 0 },
-    { name: "rejected gated matrix 17", matrixExit: 17, gated: true, expected: 17 },
-    { name: "bundle failure after matrix 17", matrixExit: 17, bundleExit: 31, expected: 31 },
-    { name: "candidate index cannot waive runner CLI", lane: "source", expected: 0 },
-    { name: "source summary failure", lane: "source", summaryExit: 37, expected: 37 },
-    { name: "custom diagnostic summary", admitted: false, expected: 0 },
-    { name: "custom failed evidence summary", admitted: false, validationExit: 1, expected: 1 },
-    {
-      name: "custom setup failure",
-      admitted: false,
-      setupExit: 23,
-      collectionExit: 41,
-      expected: 23,
-    },
-    { name: "custom unsafe collection", admitted: false, collectionExit: 41, expected: 41 },
-    { name: "custom summary failure", admitted: false, summaryExit: 37, expected: 37 },
-  ])("finalizes quiesced workloads with trusted phase policy: $name", (entry) => {
-    const root = tempDirs.make("performance-failed-export-");
-    const start = scriptSource.indexOf('  set +e\n  (\n    set -e\n    as_sut "$0" __prepare');
-    const end = scriptSource.indexOf("\n}\n\nverify_payload()", start);
-    expect(start).toBeGreaterThan(0);
-    const result = shell(
-      `
-as_sut() {
-  case "\${2:-}" in
-    __sut)
-      if [[ "$LANE" == source ]]; then
-        mkdir -p "$ROOT/openclaw/.artifacts/openclaw-performance/source/mock-provider"
-        printf 'candidate skip claim' > "$ROOT/openclaw/.artifacts/openclaw-performance/source/mock-provider/index.md"
-      fi
-      return 0 ;;
-    __prepare) return "$SETUP_EXIT" ;;
-    __build) return 0 ;;
-  esac
-  printf '%s\\n' "$SHA"
-}
-as_runner() {
-  case "\${2:-}" in
-    __sut) shift 2; run_sut "$@" ;;
-    __validate-kova)
-      shift 2
-      printf '%s\\n' "\${12}" > "$ROOT/validated-matrix-exit"
-      if [[ "$ADMITTED" == false ]]; then
-        mkdir -p "$ROOT/.artifacts/kova/summaries"
-        printf 'candidate-derived summary\\n' > "$ROOT/.artifacts/kova/summaries/mock-provider.md"
-      fi
-      ((VALIDATION_EXIT == 0)) || return "$VALIDATION_EXIT"
-      [[ "$GATED" != true || "$ADAPTED" == true ]] || return "\${12}"
-      ;;
-    __source-cli) printf runner-measurement > "$ROOT/runner-cli" ;;
-    *)
-      if [[ "$1" == /bin/sh && "$SUMMARY_EXIT" != 0 ]]; then return "$SUMMARY_EXIT"
-      elif [[ "$1" == /usr/bin/git ]]; then printf '%s\\n' "$SHA"
-      elif [[ "$1" == /usr/bin/stat ]]; then command node -e 'console.log(require("node:fs").statSync(process.argv[1]).size)' "$4"
-      elif [[ "$1" == /usr/bin/cat ]]; then command cat "$2"
-      else "$@"; fi ;;
-  esac
-}
-npm() { :; }
-candidate_transport() { printf '{}'; }
-node() {
-  if [[ "$1" == "$ROOT/kova/bin/kova.mjs" ]]; then
-    shift
-    case "$1 $2" in
-      "matrix plan") printf '{"controls":{"include":["scenario:probe"]}}' ;;
-      "matrix run") return "$MATRIX_EXIT" ;;
-      "report bundle") printf '{}'; return "$BUNDLE_EXIT" ;;
-      *) return 64 ;;
-    esac
-  elif [[ "$1" == "$ROOT/helpers/lib/kova-report-selector.mjs" ]]; then
-    printf '%s\\n' "$ROOT/report.json"
-  elif [[ "$1" == "$ROOT/helpers/openclaw-performance-source-summary.mjs" ]]; then
-    return "$SUMMARY_EXIT"
-  else
-    command node "$@"
-  fi
-}
-collect_diagnostics() {
-  ((COLLECTION_EXIT == 0)) || { echo "unsafe diagnostic fixture" >&2; exit "$COLLECTION_EXIT"; }
-  [[ "$3" != .artifacts/openclaw-performance/source || -d "$1/$3" ]] ||
-    die "diagnostic subtree is missing"
-}
-quiesce_sut() { printf quiesced > "$ROOT/quiesced"; }
-write_payload() {
-  printf '%s\\n' "\${19:-missing}" > "$ROOT/exported"
-  ((COLLECTION_EXIT == 0)) || return 43
-}
-finish() {
-  local root="$ROOT" openclaw_sha="$SHA" kova_sha="$SHA" status
-  local kova="$ROOT/kova" results="$ROOT" workload_results="$ROOT" admitted="$ADMITTED" executor=as_runner
-  [[ "$admitted" != false ]] || executor=as_sut
-  local lane="$LANE" profile=diagnostic repeat=1 contract=canonical source_cli_supported=true
-  local include_filters=scenario:probe expected_entries=- fail_on_regression="$GATED"
-  local helpers="$ROOT/helpers" model=fixture-model require_instrumented=true
-  local control_workspace="$ROOT" tested_ref=fixture workflow_sha="$SHA"
-  local run_id=123 run_attempt=1 crabbox_version=fixture
-  local started_at=2026-09-07T00:00:00Z finished_at
-  mkdir -p "$ROOT/.artifacts/performance-crabbox/$lane"
-${scriptSource.slice(start, end)}
-}
-finish
-`,
-      {
-        HOME: root,
-        PATH: process.env.PATH,
-        ROOT: root,
-        SHA: "a".repeat(40),
-        LANE: entry.lane ?? "mock-provider",
-        SETUP_EXIT: String(entry.setupExit ?? 0),
-        MATRIX_EXIT: String(entry.matrixExit ?? 0),
-        BUNDLE_EXIT: String(entry.bundleExit ?? 0),
-        SUMMARY_EXIT: String(entry.summaryExit ?? 0),
-        COLLECTION_EXIT: String(entry.collectionExit ?? 0),
-        GATED: String(entry.gated ?? false),
-        ADAPTED: String(entry.adapted ?? false),
-        ADMITTED: String(entry.admitted ?? true),
-        VALIDATION_EXIT: String(entry.validationExit ?? 0),
-      },
-      [SCRIPT],
-    );
-    expect(result.status, result.stderr).toBe(entry.expected);
-    expect(existsSync(join(root, "quiesced"))).toBe(true);
-    expect(readText(root, "exported")).toBe(`${entry.expected}\n`);
-    const receipt = `.artifacts/performance-crabbox/${entry.lane ?? "mock-provider"}/workload-result.json`;
-    expect(readJson(join(root, receipt))).toMatchObject({
-      exitCode: entry.expected,
-      exportExitCode: entry.collectionExit ? 43 : 0,
-    });
-    if (entry.lane === "source") {
-      expect(existsSync(join(root, "runner-cli"))).toBe(!entry.setupExit);
-      if (!entry.setupExit) {
-        expect(readText(root, "runner-cli")).toBe("runner-measurement");
-      }
-    } else if (entry.admitted === false) {
-      const summaryPath = join(root, ".artifacts/kova/summaries/mock-provider.md");
-      if (entry.collectionExit) {
-        expect(existsSync(summaryPath)).toBe(false);
-        expect(existsSync(join(root, "validated-matrix-exit"))).toBe(false);
-      } else if (!entry.summaryExit) {
-        const summary = readFileSync(summaryPath, "utf8");
-        expect(summary).toContain("candidate-derived summary");
-        expect(summary).toContain("candidate-produced diagnostics only; not gate evidence");
-      }
-    } else if (!entry.setupExit && !entry.bundleExit) {
-      expect(readText(root, "validated-matrix-exit")).toBe(`${entry.matrixExit ?? 0}\n`);
-    }
-  });
-
   it.skipIf(process.getuid?.() === 0)(
     "prepares private collector-owned export ancestors before sudo",
     () => {
@@ -506,7 +349,6 @@ finish
       const bin = join(root, "bin");
       mkdirSync(join(root, ".crabbox/scripts"), { recursive: true });
       mkdirSync(bin);
-      // The fixture supplies its own filesystem root; production requires the raw lease workspace.
       writeFileSync(
         script,
         readFileSync(SCRIPT, "utf8").replace(
@@ -523,20 +365,14 @@ finish
           "source",
           "a".repeat(40),
           "b".repeat(40),
-          "c".repeat(40),
           "fixture",
           "diagnostic",
           "1",
-          "canonical",
-          "-",
-          "-",
           "false",
           "1",
           "1",
           "fixture-client",
           "mock-model",
-          "false",
-          "b".repeat(40),
         ],
         {
           env: {
@@ -562,110 +398,6 @@ finish
     },
   );
 
-  describe("native Kova evidence", () => {
-    const helperDirs = useAutoCleanupTempDirTracker(afterAll);
-    let helpers: string;
-    beforeAll(() => {
-      helpers = helperDirs.make("openclaw-performance-kova-helpers-");
-      buildSync({
-        entryPoints: [
-          "scripts/lib/kova-report-selector.mjs",
-          "scripts/lib/kova-workflow-evidence.mts",
-          "scripts/lib/kova-report-gate.mts",
-          "scripts/kova-ci-summary.mts",
-        ],
-        bundle: true,
-        platform: "node",
-        format: "esm",
-        outbase: "scripts",
-        outdir: helpers,
-        outExtension: { ".js": ".mjs" },
-      });
-    });
-
-    const defaults = {
-      gated: false,
-      sutExit: 0,
-      planFilter: "scenario:probe",
-      admitted: true,
-    };
-    const kovaCase = (name: string, overrides: Partial<typeof defaults>, expected: number) => ({
-      name,
-      ...defaults,
-      ...overrides,
-      expected,
-    });
-    it.each([
-      kovaCase("advisory BLOCKED", { sutExit: 17 }, 0),
-      kovaCase("unadaptable gated BLOCKED", { gated: true, sutExit: 17 }, 17),
-      kovaCase("wrong plan filters", { planFilter: "scenario:wrong" }, 1),
-      kovaCase("custom Kova cannot approve a gate", { gated: true, admitted: false }, 1),
-    ])(
-      "enforces native Kova evidence and gate semantics: $name",
-      ({ gated, sutExit, planFilter, admitted, expected }) => {
-        const root = tempDirs.make("openclaw-performance-kova-contract-");
-        const openclaw = join(root, "openclaw");
-        const artifact = (path: string) => join(openclaw, ".artifacts/kova", path);
-        mkdirSync(artifact("summaries"), { recursive: true });
-        const common = { profile: { id: "diagnostic" }, target: `local-build:${openclaw}` };
-        const controls = { include: ["scenario:probe"], repeat: 1 };
-        writeJson(artifact("plans/mock-provider.json"), {
-          ...common,
-          schemaVersion: "kova.matrix.plan.v1",
-          controls: { ...controls, include: [planFilter] },
-          entries: [{ scenario: { id: "probe" }, state: { id: "fresh" }, status: "SELECTED" }],
-        });
-        writeJson(artifact("reports/mock-provider/report.json"), {
-          ...common,
-          schemaVersion: "kova.report.v1",
-          mode: "execution",
-          controls,
-          auth: { requestedMode: "mock" },
-          summary: { statuses: { BLOCKED: 1 } },
-          records: [
-            {
-              scenario: "probe",
-              state: { id: "fresh" },
-              status: "BLOCKED",
-              repeat: { total: 1, index: 1 },
-              auth: { mode: "mock" },
-              failureReason: "fixture blocked prerequisite",
-            },
-          ],
-        });
-        writeJson(artifact("bundles/mock-provider/bundle.json"), { files: [] });
-        const result = shell(
-          `
-node() { printf '%s\\n' "$*" >> "$ROOT/helper-calls"; command node "$@"; }
-validate_kova mock-provider "$ROOT" diagnostic 1 scenario:probe - "$GATED" "$HELPERS" mock-model true "$ROOT/openclaw" "$SUT_EXIT" "$ADMITTED"
-`,
-          {
-            ...process.env,
-            ROOT: root,
-            HELPERS: helpers,
-            HOME: root,
-            SUT_EXIT: String(sutExit),
-            GATED: String(gated),
-            ADMITTED: String(admitted),
-          },
-        );
-        expect(result.status, result.stderr).toBe(expected);
-        if (planFilter !== "scenario:probe") {
-          expect(result.stderr).toContain("did not preserve the requested include filters");
-        } else {
-          if (gated && sutExit !== 0) {
-            expect(readText(root, "helper-calls")).toContain(
-              "--require-instrumented-performance-contract",
-            );
-          }
-          expect(readFileSync(artifact("summaries/mock-provider.md"), "utf8")).toContain(
-            "fixture blocked prerequisite",
-          );
-        }
-      },
-    );
-  });
-
   it("uses dedicated AWS on-demand leases with no caches or forwarded environment", () => {
     expect(parse(readFileSync(CONFIG, "utf8"))).toMatchObject({
       provider: "aws",
@@ -685,6 +417,8 @@ validate_kova mock-provider "$ROOT" diagnostic 1 scenario:probe - "$GATED" "$HEL
     expect(gitCalls.length).toBeGreaterThan(0);
     expect(gitCalls.every((call) => call.includes(" /usr/bin/git -C"))).toBe(true);
     expect(scriptSource).toContain('pkill -KILL -u "$uid"');
+    expect(scriptSource).toContain('tar --no-same-owner -xJf "$node_archive"');
+    expect(scriptSource).toContain('install -d -o root -g root -m 0755 "$node_root"');
   });
 
   it("verifies tar paths, sizes, hashes, and lease cleanup before export", () => {
@@ -708,6 +442,20 @@ validate_kova mock-provider "$ROOT" diagnostic 1 scenario:probe - "$GATED" "$HEL
     });
   });
 
+  it("retains empty raw diagnostics without accepting a missing file", () => {
+    const files = fixture();
+    const raw = ".artifacts/qa-performance/mock-provider/raw/empty.log";
+    mkdirSync(join(files.root, raw, ".."), { recursive: true });
+    writeFileSync(join(files.root, raw), "");
+    const evidence = readJson(files.evidence);
+    evidence.artifacts.push({ path: raw, size: 0, sha256: sha256(Buffer.alloc(0)) });
+    writeJson(files.evidence, evidence);
+    execFileSync("tar", ["-czf", files.payload, "-C", files.root, files.artifact, raw]);
+    const result = verify(files);
+    expect(result.status, result.stderr).toBe(0);
+    expect(statSync(join(files.root, raw)).size).toBe(0);
+  });
+
   it("rejects artifact hash drift", () => {
     const files = fixture();
     const evidence = readJson(files.evidence) as { artifacts: Array<{ sha256: string }> };
@@ -719,7 +467,7 @@ validate_kova mock-provider "$ROOT" diagnostic 1 scenario:probe - "$GATED" "$HEL
     expect(result.stderr).toContain("payload hash mismatch");
   });
 
-  it.each(["openclawSha", "testedRef", "kovaSha", "workflow", "crabbox", "command"])(
+  it.each(["openclawSha", "testedRef", "harnessSha", "workflow", "crabbox", "command"])(
     "rejects a payload with the wrong trusted %s",
     (field) => {
       const files = fixture();
@@ -751,5 +499,290 @@ validate_kova mock-provider "$ROOT" diagnostic 1 scenario:probe - "$GATED" "$HEL
     const result = verify(files);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("Crabbox timing did not bind the expected lease");
+  });
+  it.each([false, true])(
+    "runs the trusted native CLI with candidate-only transport (gate=%s)",
+    (gate) => {
+      const root = tempDirs.make("qa-performance-runner-");
+      const bin = join(root, "bin"),
+        output = join(root, "output");
+      mkdirSync(bin);
+      mkdirSync(join(root, "harness"));
+      writeFileSync(
+        join(bin, "node"),
+        `#!${process.execPath}
+const fs=require("node:fs");
+fs.writeFileSync(process.env.CAPTURE,JSON.stringify({args:process.argv.slice(2),transport:JSON.parse(process.env.OPENCLAW_PERFORMANCE_TRANSPORT_JSON),cwd:process.cwd()}));
+`,
+        { mode: 0o755 },
+      );
+      const result = shell(
+        `
+candidate_transport() { printf '{"binary":"candidate-node","prefix":["sudo","-u","openclaw-sut"]}'; }
+run_qa mock-provider "$ROOT/target" "$ROOT/harness" "$ROOT/output" release 3 "$GATE" fixture-model
+`,
+        {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
+          ROOT: root,
+          GATE: String(gate),
+          CAPTURE: join(root, "capture.json"),
+        },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(readJson(join(root, "capture.json"))).toEqual({
+        args: [
+          "--import",
+          join(root, "harness/scripts/tsx.mjs"),
+          join(root, "harness/extensions/qa-lab/src/performance-cli.mts"),
+          "--target-root",
+          join(root, "target"),
+          "--output-dir",
+          output,
+          "--repeat",
+          "3",
+          "--model",
+          "fixture-model",
+          "--profile",
+          "release",
+          "--lane",
+          "mock-provider",
+          ...(gate ? ["--gate"] : []),
+        ],
+        transport: { binary: "candidate-node", prefix: ["sudo", "-u", "openclaw-sut"] },
+        cwd: join(root, "harness"),
+      });
+    },
+  );
+});
+
+it("verifies the sealed harness with the control identity, not runner Git", () => {
+  const root = tempDirs.make("qa-harness-owner-");
+  const env = {
+    PATH: process.env.PATH,
+    HOME: root,
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_SYSTEM: "/dev/null",
+  };
+  execFileSync("/usr/bin/git", ["-C", root, "init", "-q"], { env });
+  execFileSync(
+    "/usr/bin/git",
+    [
+      "-C",
+      root,
+      "-c",
+      "user.name=QA Fixture",
+      "-c",
+      "user.email=qa@example.invalid",
+      "-c",
+      "core.hooksPath=/dev/null",
+      "commit",
+      "--allow-empty",
+      "-qm",
+      "fixture",
+    ],
+    { env },
+  );
+  const sha = execFileSync("/usr/bin/git", ["-C", root, "rev-parse", "HEAD"], {
+    env,
+    encoding: "utf8",
+  }).trim();
+  const lines = scriptSource.split("\n");
+  const index = lines.findIndex((line) => line.includes('git -C "$harness" rev-parse HEAD'));
+  expect(index).toBeGreaterThan(0);
+  const result = shell(`as_runner() { return 128; }\n${lines.slice(index, index + 2).join("\n")}`, {
+    ...env,
+    harness: root,
+    workflow_sha: sha,
+  });
+  expect(result.status, result.stderr).toBe(0);
+});
+
+describe("native isolated runner adapter", () => {
+  it.each([
+    { workloadExit: 23, exportFailure: "none", chownExit: 0, expectedExit: 23 },
+    { workloadExit: 23, exportFailure: "symlink", chownExit: 0, expectedExit: 23 },
+    { workloadExit: 0, exportFailure: "symlink", chownExit: 0, expectedExit: 1 },
+    { workloadExit: 23, exportFailure: "oversized", chownExit: 0, expectedExit: 23 },
+    { workloadExit: 0, exportFailure: "oversized", chownExit: 0, expectedExit: 1 },
+    { workloadExit: 23, exportFailure: "none", chownExit: 9, expectedExit: 23 },
+    { workloadExit: 0, exportFailure: "none", chownExit: 9, expectedExit: 9 },
+    { workloadExit: 23, exportFailure: "existing-directory", chownExit: 0, expectedExit: 23 },
+    { workloadExit: 0, exportFailure: "existing-symlink", chownExit: 0, expectedExit: 1 },
+  ])(
+    "restores export ownership with failure precedence ($workloadExit/$exportFailure/$chownExit)",
+    ({ workloadExit, exportFailure, chownExit, expectedExit }) => {
+      const root = tempDirs.make("performance-native-export-");
+      const home = join(root, "home");
+      const workspace = join(home, "workspace");
+      const tmp = join(home, "temp");
+      const results = join(root, "results");
+      const output = join(workspace, ".artifacts/qa-performance/source");
+      const baseline = join(tmp, "baseline");
+      const capture = join(root, "arguments");
+      const ownershipCapture = join(root, "ownership");
+      const existingOutput = exportFailure.startsWith("existing-");
+      for (const dir of [
+        workspace,
+        tmp,
+        baseline,
+        join(results, ".artifacts/qa-performance/source"),
+      ]) {
+        mkdirSync(dir, { recursive: true });
+      }
+      writeFileSync(
+        join(results, ".artifacts/qa-performance/source/qa-performance.json"),
+        '{"status":"fail"}\n',
+      );
+      writeFileSync(
+        join(results, ".artifacts/qa-performance/source/qa-performance.md"),
+        "failure evidence\n",
+      );
+      writeJson(join(results, ".artifacts/qa-performance/source/workload-execution.json"), {
+        exitCode: workloadExit,
+      });
+      if (exportFailure === "symlink") {
+        symlinkSync(root, join(results, ".artifacts/qa-performance/source/escape"), "dir");
+      } else if (exportFailure === "oversized") {
+        writeFileSync(join(results, ".artifacts/qa-performance/source/oversized"), "fixture");
+      } else if (existingOutput) {
+        const retained = exportFailure === "existing-symlink" ? join(root, "retained") : output;
+        mkdirSync(retained, { recursive: true });
+        writeFileSync(join(retained, "sentinel"), "controller-owned");
+        if (exportFailure === "existing-symlink") {
+          mkdirSync(join(output, ".."), { recursive: true });
+          symlinkSync(retained, output, "dir");
+        }
+      }
+      const result = shell(
+        `
+require_installed_root_harness() { :; }
+run_isolated_performance() {
+  printf '%s\\n' "$@" > "$CAPTURE"
+  results="$FIXTURE_RESULTS"
+}
+install() {
+  if [[ "$1" == -d ]]; then mkdir -p "\${!#}"; return; fi
+  mkdir -p "$(dirname "\${!#}")"
+  cp "\${@: -2}"
+}
+file_size() {
+  if [[ "\${1##*/}" == oversized ]]; then printf '50000001\\n'; else wc -c < "$1"; fi
+}
+stat() {
+  [[ "$1:$2:$3" == "-c:%u:%g:$CONTROL_HOME" ]] || return 92
+  printf '%s:%s\\n' "$(id -u)" "$(id -g)"
+}
+chown() { printf '%s\\n' "$@" > "$OWNERSHIP_CAPTURE"; return "$CHOWN_EXIT"; }
+native_main source "$(printf 'a%.0s' {1..40})" "$(printf 'b%.0s' {1..40})" release 3 true "$OUTPUT" "$BASELINE" "$CONTROL_HOME" "$CONTROL_TMP" fixture-model "$WORKSPACE"
+`,
+        {
+          ...process.env,
+          CAPTURE: capture,
+          OWNERSHIP_CAPTURE: ownershipCapture,
+          CHOWN_EXIT: String(chownExit),
+          FIXTURE_RESULTS: results,
+          OUTPUT: output,
+          BASELINE: baseline,
+          CONTROL_HOME: home,
+          CONTROL_TMP: tmp,
+          WORKSPACE: workspace,
+        },
+      );
+      expect(result.status, result.stderr).toBe(expectedExit);
+      if (exportFailure === "symlink") {
+        expect(result.stderr).toContain("links or special files are forbidden");
+      } else if (exportFailure === "oversized") {
+        expect(result.stderr).toContain("artifact tree exceeds payload limit");
+      } else if (existingOutput) {
+        expect(result.stderr).toContain("artifact destination already exists");
+        expect(readFileSync(join(output, "sentinel"), "utf8")).toBe("controller-owned");
+      } else {
+        expect(readJson(join(output, "qa-performance.json"))).toEqual({ status: "fail" });
+        expect(readFileSync(join(output, "qa-performance.md"), "utf8")).toBe("failure evidence\n");
+      }
+      if (existingOutput) {
+        expect(existsSync(ownershipCapture)).toBe(false);
+      } else {
+        expect(readFileSync(ownershipCapture, "utf8").trim().split("\n")).toEqual([
+          "-R",
+          `${process.getuid?.()}:${process.getgid?.()}`,
+          output,
+        ]);
+      }
+      expect(readFileSync(capture, "utf8").trim().split("\n")).toEqual([
+        "source",
+        "a".repeat(40),
+        "b".repeat(40),
+        "release",
+        "3",
+        "true",
+        "fixture-model",
+        realpathSync(baseline),
+      ]);
+    },
+  );
+
+  it.each(["symlink", "oversized"])("rejects %s artifact inputs", (kind) => {
+    const root = tempDirs.make("performance-native-copy-");
+    const source = join(root, "source");
+    mkdirSync(source);
+    if (kind === "symlink") {
+      symlinkSync(root, join(source, "escape"), "dir");
+    } else {
+      writeFileSync(join(source, "oversized"), "1234");
+    }
+    const result = shell(
+      `
+install() { mkdir -p "\${!#}"; }
+file_size() { printf '%s\\n' 50000001; }
+copy_artifact_tree "$SOURCE" "$DESTINATION"
+`,
+      { ...process.env, SOURCE: source, DESTINATION: join(root, "output") },
+    );
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain(
+      kind === "symlink" ? "links or special files" : "exceeds payload limit",
+    );
+  });
+});
+
+it("projects source Gateway config paths into the SUT-owned workspace", () => {
+  const root = tempDirs.make("performance-source-config-");
+  const evaluator = join(root, "evaluator");
+  const config = join(evaluator, "openclaw.json");
+  const capture = join(root, "config.json");
+  const scope = "11111111-2222-4333-8444-555555555555";
+  mkdirSync(evaluator);
+  writeJson(config, {
+    agents: {
+      defaults: { workspace: join(evaluator, "workspace") },
+      entries: { qa: { model: "mock-openai/fixture" } },
+    },
+    logging: { file: join(evaluator, "workspace/logs/gateway.log") },
+    gateway: { auth: { token: "fixture-token" } },
+  });
+  const result = shell(
+    `
+as_candidate() { if [[ "$1" == tee ]]; then cat > "$CAPTURE"; fi; }
+candidate_gateway_proxy /candidate/dist/index.js gateway run
+`,
+    {
+      ...process.env,
+      CAPTURE: capture,
+      OPENCLAW_CONFIG_PATH: config,
+      OPENCLAW_QA_TEMP_ROOT: evaluator,
+      OPENCLAW_QA_SOURCE_RUNTIME_ID: scope,
+    },
+  );
+  expect(result.status, result.stderr).toBe(0);
+  const projected = `/home/openclaw-sut/qa-source-runtime/${scope}`;
+  expect(readJson(capture)).toEqual({
+    agents: {
+      defaults: { workspace: `${projected}/workspace` },
+      entries: { qa: { model: "mock-openai/fixture" } },
+    },
+    logging: { file: `${projected}/workspace/logs/gateway.log` },
+    gateway: { auth: { token: "fixture-token" } },
   });
 });

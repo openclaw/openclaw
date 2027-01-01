@@ -2,8 +2,8 @@ import { isDeepStrictEqual } from "node:util";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import type { PluginSourceSnapshotIndexChange } from "../plugins/plugin-source-snapshot.types.js";
 import {
-  readPluginCohortArtifactIdentity,
   readPluginCohortArtifactPreimage,
+  readPluginCohortPublishedArtifactIdentity,
   readPluginCohortRetentionMarker,
 } from "../plugins/update-cohort-artifacts.js";
 import {
@@ -11,12 +11,14 @@ import {
   writeConfigMachineStateInDatabase,
 } from "../state/config-machine-state-write.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db-contract.js";
+import { openDoctorStateSchemaReadAdmission } from "../state/openclaw-state-db-doctor-schema.js";
 import { runExistingOpenClawStateWriteTransaction } from "../state/openclaw-state-db-existing-write.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
 import { getOpenClawStateFeatureSchemaSql } from "../state/openclaw-state-feature-schema.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
 import type { EngineConnection } from "./sql-connection.js";
+import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 import {
   assertPluginCohortRecoveryBinding,
   decodePluginCohortRecovery,
@@ -34,7 +36,6 @@ import { UPDATE_RECOVERY_KEY_END, UPDATE_RECOVERY_KEY_PREFIX } from "./update-ru
 import {
   decodeUpdateRecovery,
   inspectUpdateRecovery,
-  isUpdateRecoveryPending,
   type UpdateRecoveryInspection,
   type UpdateRecoveryRecord,
 } from "./update-run-recovery-schema.js";
@@ -42,13 +43,33 @@ import type { UpdateRecoveryFence } from "./update-run-recovery-types.js";
 
 type RecoveryDatabase = Pick<DB, "update_runs" | "config_machine_state">;
 
-function readRecoveryRows(db: EngineConnection, runId?: string) {
+export function readUpdateRecoveryAdmissionFacts(db: EngineConnection) {
+  return runSqliteReadSnapshotSync(db, () => ({
+    cohorts: inspectPluginCohortRecoveryRows(db),
+    recoveries: readRecoveryRows(db, undefined, true).map((row) =>
+      Object.assign(inspectRecoveryRow(row), { runStatus: row.run_status }),
+    ),
+  }));
+}
+
+function readRecoveryRows(db: EngineConnection, runId?: string, withRunStatus = false) {
   if (!tableExists(db, "config_machine_state")) {
     return [];
   }
   const query = getNodeSqliteKysely<RecoveryDatabase>(db)
     .selectFrom("config_machine_state")
-    .select(["state_key", "value_json"]);
+    .select(["state_key", "value_json"])
+    .$if(withRunStatus && tableExists(db, "update_runs"), (rows) =>
+      rows.select((eb) =>
+        eb
+          .selectFrom("update_runs")
+          .select("status")
+          .where("run_id", "=", (key) =>
+            key.fn<string>("substr", ["state_key", key.lit(UPDATE_RECOVERY_KEY_PREFIX.length + 1)]),
+          )
+          .as("run_status"),
+      ),
+    );
   return executeSqliteQuerySync(
     db,
     runId === undefined
@@ -59,7 +80,6 @@ function readRecoveryRows(db: EngineConnection, runId?: string) {
       : query.where("state_key", "=", UPDATE_RECOVERY_KEY_PREFIX + runId),
   ).rows;
 }
-/** Execution reads only its named operation; unrelated history is not execution input. */
 export function readRecovery(
   db: EngineConnection,
   runId: string,
@@ -68,14 +88,15 @@ export function readRecovery(
   return row ? decodeUpdateRecovery(row.value_json, runId) : undefined;
 }
 
-export function inspectRecoveryRows(db: EngineConnection): UpdateRecoveryInspection[] {
-  return readRecoveryRows(db).map(({ value_json, state_key }) =>
-    inspectUpdateRecovery(value_json, state_key.slice(UPDATE_RECOVERY_KEY_PREFIX.length)),
+function inspectRecoveryRow(row: { state_key: string; value_json: string }) {
+  return inspectUpdateRecovery(
+    row.value_json,
+    row.state_key.slice(UPDATE_RECOVERY_KEY_PREFIX.length),
   );
 }
-/** Private read-only compatibility surface for diagnostics and retained-pair
- * inspection. Legacy receipts remain exact historical evidence, never authority.
- * Execution loaders below deliberately reject them instead of upgrading them. */
+export function inspectRecoveryRows(db: EngineConnection): UpdateRecoveryInspection[] {
+  return readRecoveryRows(db).map(inspectRecoveryRow);
+}
 export function inspectUpdateRecoveries(
   options: OpenClawStateDatabaseOptions = {},
 ): UpdateRecoveryInspection[] {
@@ -118,7 +139,6 @@ function decodePluginCohortPair(
   return pair;
 }
 
-/** Validate raw rows before a database owner preserves their exact serialized bytes. */
 export function decodePluginCohortRecoveryPairRows(
   rows: ReadonlyArray<{ state_key: string; value_json: string }>,
   expected: PluginCohortRecoveryBinding,
@@ -133,7 +153,6 @@ export function decodePluginCohortRecoveryPairRows(
   return pair;
 }
 
-/** Restore carries only this exact pair; unrelated machine state belongs to the baseline. */
 export function readPluginCohortRecoveryPairRows(
   db: EngineConnection,
   expected: PluginCohortRecoveryBinding,
@@ -147,7 +166,11 @@ export function loadPluginCohortRecovery(
   runId: string,
   options: OpenClawStateDatabaseOptions & { allowNativeRead?: true } = {},
 ): PluginCohortRecoveryPair | undefined {
-  return withUpdateRunRead(({ db }) => readPluginCohortRecoveryInDatabase(db, runId), options);
+  return withUpdateRunRead(
+    ({ db }) => readPluginCohortRecoveryInDatabase(db, runId),
+    options,
+    openDoctorStateSchemaReadAdmission,
+  );
 }
 
 export function readPluginCohortRecoveryInDatabase(
@@ -155,48 +178,26 @@ export function readPluginCohortRecoveryInDatabase(
   runId: string,
 ): PluginCohortRecoveryPair | undefined {
   const rows = readPluginCohortPairRows(db, runId);
-  // A reservation without this companion remains the existing full-state owner's responsibility.
   return rows.some((row) => row.state_key === PLUGIN_COHORT_RECOVERY_KEY_PREFIX + runId)
     ? decodePluginCohortPair(rows, runId)
     : undefined;
 }
 
-/** Runtime consumers retain the existing read worker and its selected database admission. */
-export async function inspectPluginCohortRecoveriesAsync(
+export async function loadPluginCohortRecoveryAsync(
+  runId: string,
   options: OpenClawStateDatabaseOptions = {},
-): Promise<PluginCohortRecoveryPair[]> {
+): Promise<PluginCohortRecoveryPair | undefined> {
   const { executeExistingOpenClawStateRead } =
     await import("../state/openclaw-state-db-readonly.js");
   const result = await executeExistingOpenClawStateRead(
     options,
-    { type: "updateRuns.pluginCohortRecoveries" },
+    { type: "updateRuns.pluginCohortRecovery", runId },
     { current: true },
   );
-  return result?.pairs ?? [];
+  return result?.pair;
 }
 
-/** Recovery can restore an older index; leave all snapshot generations until it settles. */
-export function canCollectPluginSourceSnapshotsInDatabase(db: EngineConnection): boolean {
-  return (
-    inspectPluginCohortRecoveryRows(db).length === 0 &&
-    !inspectRecoveryRows(db).some(({ record }) => isUpdateRecoveryPending(record))
-  );
-}
-
-export async function canCollectPluginSourceSnapshots(
-  options: OpenClawStateDatabaseOptions = {},
-): Promise<boolean> {
-  const { executeExistingOpenClawStateRead } =
-    await import("../state/openclaw-state-db-readonly.js");
-  const result = await executeExistingOpenClawStateRead(
-    options,
-    { type: "updateRuns.pluginSnapshotCollection" },
-    { current: true },
-  );
-  return result?.allowed === true;
-}
-
-export function inspectPluginCohortRecoveryRows(db: EngineConnection): PluginCohortRecoveryPair[] {
+function inspectPluginCohortRecoveryRows(db: EngineConnection): PluginCohortRecoveryPair[] {
   if (!tableExists(db, "config_machine_state")) {
     return [];
   }
@@ -303,7 +304,6 @@ export function deletePluginCohortRecovery(
   options: OpenClawStateDatabaseOptions = {},
 ): void {
   withPluginCohortRecoveryWrite(fence, options, (db) => {
-    // A committed deletion can lose its acknowledgement; repeating it has no effects.
     if (!assertCurrentPluginCohortPair(db, expectedPair)) {
       return;
     }
@@ -319,7 +319,6 @@ export function deletePluginCohortRecovery(
   });
 }
 
-/** The installed-index owner records its actual delta in the same leased transaction. */
 export function recordPluginCohortIndexPublicationInDatabase(
   db: EngineConnection,
   binding: Pick<PluginCohortRecovery, "runId" | "transactionId" | "installKey">,
@@ -382,7 +381,10 @@ export function recordPluginCohortIndexPublicationInDatabase(
     ) {
       return artifact;
     }
-    return { ...artifact, identity: readPluginCohortArtifactIdentity(artifact.targetPackageDir) };
+    return {
+      ...artifact,
+      identity: readPluginCohortPublishedArtifactIdentity(artifact.targetPackageDir),
+    };
   });
   const cohort = {
     ...pair.cohort,
@@ -402,7 +404,6 @@ export function recordPluginCohortIndexPublicationInDatabase(
   writeConfigMachineStateInDatabase(db, PLUGIN_COHORT_RECOVERY_KEY_PREFIX + binding.runId, cohort);
 }
 
-/** The obligation owner appends only its exact rows in the same existing transaction. */
 export function recordPluginCohortMigrationPublicationInDatabase(
   db: EngineConnection,
   binding: PluginCohortRecoveryWriteBinding,

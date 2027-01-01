@@ -6,10 +6,6 @@ type AgentSkillsLimits = {
   maxSkillsPromptChars?: number;
 };
 
-/**
- * Explicit per-agent skills win when present; otherwise fall back to shared defaults.
- * Unknown agent ids also fall back to defaults so legacy/unresolved callers do not widen access.
- */
 export function resolveEffectiveAgentSkillFilter(
   cfg: OpenClawConfig | undefined,
   agentId: string | undefined,
@@ -34,7 +30,6 @@ export function resolveEffectiveAgentSkillsLimits(
   return resolveAgentEntry(cfg, agentId)?.skillsLimits;
 }
 
-/** Applies a session's sparse skill overlay after agent/default allowlist resolution. */
 export function isSessionSkillEnabled(
   skillName: string,
   baseFilter: readonly string[] | undefined,

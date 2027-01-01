@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, vi } from "vitest";
+import { beforeEach, vi } from "vitest";
 import {
   createBrowserClient,
   createBrowserPanelTestMetrics,
@@ -55,7 +55,17 @@ export function deferImages() {
   return images;
 }
 
-// Strict dispatch keeps each scenario's permitted requests explicit.
+export function browserRequestActions(
+  envelope: { path?: unknown; body?: Record<string, unknown> } | undefined,
+): Array<Record<string, unknown> | undefined> {
+  if (envelope?.path !== "/operator/input") {
+    return envelope?.path === "/act" ? [envelope.body] : [];
+  }
+  const inputs = Array.isArray(envelope.body?.inputs) ? envelope.body.inputs : [];
+  const targetId = envelope.body?.targetId;
+  return inputs.map((input: Record<string, unknown>) => Object.assign({}, input, { targetId }));
+}
+
 export function panelScenario(
   targetId: string | undefined,
   url: string | undefined,
@@ -81,8 +91,8 @@ export function panelScenario(
       .map(([, envelope]) => envelope as Envelope)
       .filter((envelope) => envelope.path === path);
   const actions = (kind: string) =>
-    calls("/act")
-      .map(({ body }) => body)
+    gateway.request.mock.calls
+      .flatMap(([, envelope]) => browserRequestActions(envelope as Envelope))
       .filter((body) => body?.kind === kind);
   return { ...gateway, host, controller, calls, actions };
 }
@@ -91,7 +101,6 @@ export function streamFixture<Socket extends TestScreencastSocket>(
   SocketClass: new (url: string) => Socket,
   startup = false,
 ) {
-  const controllers: ReturnType<TestBrowserPanelHost["createPanel"]>[] = [];
   const sockets: Socket[] = [];
   const createdUrls: string[] = [];
   const revokedUrls: string[] = [];
@@ -112,7 +121,6 @@ export function streamFixture<Socket extends TestScreencastSocket>(
     });
     vi.spyOn(URL, "revokeObjectURL").mockImplementation((url) => void revokedUrls.push(url));
   });
-  afterEach(() => controllers.splice(0).forEach((controller) => controller.suspendView()));
   function setup(handle?: (envelope: Envelope) => Promise<unknown>) {
     const responses: Record<string, () => unknown> = {
       "/tabs": () => ({
@@ -133,7 +141,6 @@ export function streamFixture<Socket extends TestScreencastSocket>(
     const host = new TestBrowserPanelHost(client);
     const controller = host.createPanel();
     controller.synchronizeClient();
-    controllers.push(controller);
     const calls = (path: string) =>
       request.mock.calls.filter(([, params]) => (params as Envelope).path === path);
     const resizes = () =>

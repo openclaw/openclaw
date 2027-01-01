@@ -69,7 +69,7 @@ export async function resolveFeishuSenderName(params: {
 
   const cacheKey = `${account.accountId}:${normalizedSenderId}`;
   const cached = senderNameCache.get(cacheKey);
-  if (cached && cached.expireAt > Date.now()) {
+  if (cached && cached.expireAt > performance.now()) {
     return cached.kind === "resolved" ? { name: cached.name } : {};
   }
   if (cached) {
@@ -94,7 +94,7 @@ export async function resolveFeishuSenderName(params: {
       writeSenderNameCache(cacheKey, {
         kind: "resolved",
         name,
-        expireAt: Date.now() + SENDER_NAME_TTL_MS,
+        expireAt: performance.now() + SENDER_NAME_TTL_MS,
       });
       return { name };
     }
@@ -112,11 +112,9 @@ export async function resolveFeishuSenderName(params: {
       return { permissionError: permErr };
     }
     if (feishuErr?.code === FEISHU_USER_LOOKUP_UNAUTHORIZED_CODE) {
-      // 41050 means this app cannot see the user. Cache the account-scoped miss
-      // so later messages avoid repeating the same failing API request and SDK log.
       writeSenderNameCache(cacheKey, {
         kind: "unavailable",
-        expireAt: Date.now() + SENDER_NAME_NEGATIVE_TTL_MS,
+        expireAt: performance.now() + SENDER_NAME_NEGATIVE_TTL_MS,
       });
       return {};
     }

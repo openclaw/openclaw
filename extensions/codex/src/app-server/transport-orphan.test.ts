@@ -30,9 +30,7 @@ function isAlive(pid: number) {
 function killFixtureProcess(pid: number) {
   try {
     process.kill(pid, "SIGKILL");
-  } catch {
-    // A test-owned process may already have been reaped by its successor.
-  }
+  } catch {}
 }
 
 function expectTreesAlive(trees: Iterable<ProcessTree>, alive: boolean, childrenOnly = false) {
@@ -88,7 +86,6 @@ describe.skipIf(process.platform === "win32")("Codex stdio crash recovery", () =
 
   async function stopOwner(parent: ChildProcess) {
     if (parent.pid && parent.exitCode === null && parent.signalCode === null) {
-      // Include children whose startup failed before they could report readiness.
       const rows = execFileSync("ps", ["-axo", "pid=,ppid="], { encoding: "utf8" })
         .trim()
         .split("\n")
@@ -160,7 +157,6 @@ describe.skipIf(process.platform === "win32")("Codex stdio crash recovery", () =
       stateDir: directory,
       env: {
         ...fixtureEnv(native?.env),
-        // Linux inspection reads procfs, so every start proves it never needs ps.
         PATH: process.platform === "linux" ? unavailablePs : process.env.PATH,
         ...inspection,
         OPENCLAW_STATE_DIR: directory,
@@ -185,7 +181,6 @@ describe.skipIf(process.platform === "win32")("Codex stdio crash recovery", () =
     await fs.mkdir(fakeBin);
     await fs.writeFile(path.join(fakeBin, "ps"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
     unavailablePs = `${fakeBin}${path.delimiter}${process.env.PATH}`;
-    // Warm the surviving source runtime, native server and both state stores once per file.
     survivor = await startOwner();
     live = await start(survivor, "native");
     other = await start(survivor, "fixture", path.join(root, "other-state"));
@@ -197,7 +192,6 @@ describe.skipIf(process.platform === "win32")("Codex stdio crash recovery", () =
         await stopOwner(parent);
       }
     } finally {
-      // A crashed helper can leave reported children outside its former process tree.
       for (const tree of retainedTrees) {
         releaseTree(tree);
       }
@@ -211,14 +205,12 @@ describe.skipIf(process.platform === "win32")("Codex stdio crash recovery", () =
     "reaps dead native and Node trees before a fresh spawn and preserves live owners",
     { timeout: 60_000 },
     async () => {
-      // Only this doomed owner needs a cold process: registration verifies its actual OS parent.
       const owner = await startOwner();
       const orphans = new Set<ProcessTree>();
       const native = await start(owner, "native");
       orphans.add(native);
       orphans.add(await start(owner, "fixture"));
       expectTreesAlive(orphans, true, true);
-      // Freeze the real app-server mid-command so EOF cannot complete its cleanup.
       process.kill(native.child, "SIGSTOP");
       const exited = once(owner, "exit");
       owner.kill("SIGKILL");
@@ -226,7 +218,6 @@ describe.skipIf(process.platform === "win32")("Codex stdio crash recovery", () =
       expectTreesAlive(orphans, true);
 
       if (process.platform === "darwin") {
-        // macOS inspection is native-only; proc-safe's documented off mode makes it unavailable.
         await expect(
           start(survivor, "fixture", stateDir, { PROC_SAFE_NATIVE: "off" }),
         ).rejects.toThrow(

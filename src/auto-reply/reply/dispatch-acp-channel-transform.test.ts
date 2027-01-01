@@ -1,4 +1,3 @@
-// Tests ACP delivery's channel-transform ownership and suppression boundary.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReplyPayload } from "../reply-payload.js";
 import { createAcpDispatchDeliveryCoordinator } from "./dispatch-acp-delivery.js";
@@ -48,7 +47,7 @@ describe("ACP channel reply transforms", () => {
       deliver: transport,
       transformReplyPayload: () => null,
     });
-    const coordinator = createCoordinator({ dispatcher });
+    const coordinator = await createCoordinator({ dispatcher });
 
     await expect(coordinator.deliver("final", { text: "private reply" })).resolves.toBe(false);
     dispatcher.markComplete();
@@ -68,7 +67,7 @@ describe("ACP channel reply transforms", () => {
       text: `${payload.text}!`,
     }));
     const dispatcher = createReplyDispatcher({ deliver: transport, transformReplyPayload });
-    const coordinator = createCoordinator({ dispatcher, suppressBlockUserDelivery: true });
+    const coordinator = await createCoordinator({ dispatcher, suppressBlockUserDelivery: true });
 
     await coordinator.deliver("final", { text: "hello" }, { skipTts: true });
     dispatcher.markComplete();

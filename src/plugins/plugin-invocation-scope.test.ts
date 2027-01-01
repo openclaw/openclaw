@@ -65,13 +65,13 @@ it("derives independent retained authority with each registry's provenance", asy
   const inboundTool = inbound.wrap(registry);
   try {
     parent.release();
-    expect(() => parent.run(primaryTool)).toThrow("Plugin invocation scope is closed");
+    expect(() => parent.run(primaryTool)).toThrow(PluginInstanceUnavailableError);
     expect(child.run(primaryTool)).toBe(primaryRegistry);
     expect(child.run(inboundTool)).toBe(inboundRegistry);
     expect(() => primaryTool()).toThrow(PluginInstanceUnavailableError);
     const cleanup = child.beginCleanup();
     try {
-      expect(() => child.run(inboundTool)).toThrow("Plugin invocation scope is closed");
+      expect(() => child.run(inboundTool)).toThrow(PluginInstanceUnavailableError);
       expect(cleanup.scope.wrap(primaryTool)()).toBe(primaryRegistry);
       expect(cleanup.scope.wrap(inboundTool)()).toBe(inboundRegistry);
     } finally {
@@ -102,7 +102,6 @@ it("creates only final teardown views while fencing each retained owner's callba
   const views = vi.spyOn(instance, "createRegistryView");
   const cleanup = first.beginCleanup();
   try {
-    // One final view, with no throwaway ordinary view before teardown admission.
     expect(views).toHaveBeenCalledTimes(1);
     instance.quiesce();
     expect(() => firstCallback()).toThrow(/closed/);
@@ -111,13 +110,45 @@ it("creates only final teardown views while fencing each retained owner's callba
     const cleanupCallback = cleanup.scope.wrap(callback);
     expect(cleanupCallback()).toBe("owner");
     await cleanup.release();
-    expect(() => cleanupCallback()).toThrow(/closed/);
+    expect(() => cleanupCallback()).toThrow(PluginInstanceUnavailableError);
     expect(() => firstCallback()).toThrow(/closed/);
     expect(secondCallback()).toBe("owner");
   } finally {
     views.mockRestore();
     second.release();
     await cleanup.release();
+  }
+});
+
+it("finishes retained consumer teardown inside its closed caller scope", async () => {
+  const instance = createOwnedTestInstance("closed-consumer-caller");
+  const registry = instance.owner!.registry!;
+  const caller = new PluginInvocationScope(registry, [instance]);
+  const consumer = instance.retainConsumer(undefined, registry);
+  const callback = instance.wrap(() => getPluginRuntimeGatewayRequestScope()?.pluginRegistry);
+  const retiredCallback = caller.wrap(callback);
+  const consumerCallback = consumer.wrap(callback);
+  const unrelated = createOwnedTestInstance("unrelated-consumer-cleanup");
+  const forbidden = unrelated.wrap(() => "unrelated");
+  instance.quiesce();
+  unrelated.quiesce();
+  try {
+    await caller.run(async () => {
+      caller.release();
+      await consumer.close(async () => {
+        await Promise.resolve();
+        expect(callback()).toBe(registry);
+        expect(retiredCallback()).toBe(registry);
+        expect(() => consumerCallback()).toThrow(/consumer is closed/);
+        expect(() => forbidden()).toThrow(PluginInstanceUnavailableError);
+      });
+    });
+    expect(instance.retainedWorkCount).toBe(0);
+    expect(() => callback()).toThrow(PluginInstanceUnavailableError);
+    expect(() => retiredCallback()).toThrow(PluginInstanceUnavailableError);
+  } finally {
+    caller.release();
+    consumer.release();
   }
 });
 
@@ -163,10 +194,14 @@ it.each(["idle", "active"])(
       };
       late = mode === "active" ? second.wrap(resume)() : resume();
     });
-    const refused = expect(late).rejects.toThrow("Plugin cleanup scope is closed");
     delayed.resolve();
-    await refused;
-    expect(called).toHaveBeenCalledOnce();
+    if (mode === "idle") {
+      await expect(late).rejects.toThrow(PluginInstanceUnavailableError);
+      expect(called).toHaveBeenCalledOnce();
+    } else {
+      await expect(late).resolves.toBeUndefined();
+      expect(called).toHaveBeenCalledTimes(2);
+    }
     for (const instance of [first, second, unrelated]) {
       await instance.dispose();
     }

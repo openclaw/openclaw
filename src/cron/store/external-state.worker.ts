@@ -1,6 +1,7 @@
 import { getSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-context.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
+import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { resolveFailureAlert } from "../service/failure-alerts.js";
 import type { CronJobPolicyContext } from "../service/state.js";
 import { applyJobResult } from "../service/timer-outcomes.js";
@@ -35,7 +36,7 @@ export function mutateCronExternalStateInWorker(
           }
           const { change } = input;
           if (
-            change.kind !== "counters" &&
+            "source" in change &&
             change.source &&
             !ownsCronSource(job, change.source.scheduleKey, change.source.identity)
           ) {
@@ -48,18 +49,20 @@ export function mutateCronExternalStateInWorker(
               Object.assign(job.state, change.statePatch);
               setCronSourceIdentity(job, sourceIdentity);
               if (change.kind === "failure") {
-                const { nowMs, cronConfig } = policy;
+                const { nowMs, cronConfig, defaultAgentId } = policy;
                 const state: CronJobPolicyContext = {
                   deps: {
                     nowMs: () => nowMs,
                     cronConfig,
+                    defaultAgentId,
                     log: createCronMutationLogger(outcome.logs),
                   },
                   preparedFailureAlert: {
                     jobId: input.jobId,
-                    value: resolveFailureAlert({ deps: { cronConfig } }, job),
+                    value: resolveFailureAlert({ deps: { cronConfig, defaultAgentId } }, job),
                   },
                 };
+                const { queuedAtMs, runningAtMs, runningReceiptId } = job.state;
                 job.state.consecutiveErrors = Math.max(job.state.consecutiveErrors ?? 0, 4);
                 applyJobResult(
                   state,
@@ -67,6 +70,7 @@ export function mutateCronExternalStateInWorker(
                   {
                     status: "error",
                     error: change.error,
+                    failureNotificationDetail: change.detail,
                     errorReason: undefined,
                     executionStarted: false,
                     startedAt: nowMs,
@@ -75,12 +79,21 @@ export function mutateCronExternalStateInWorker(
                   { deferredNotifications: outcome.notifications },
                 );
                 job.state.nextRunAtMs = undefined;
+                Object.assign(job.state, { queuedAtMs, runningAtMs, runningReceiptId });
               }
               break;
             }
             case "retire":
               setCronSourceIdentity(job, change.nextIdentity);
               break;
+            case "review": {
+              const { offer, ...review } = change.review;
+              job.state.review =
+                offer && review.configRevision === resolveCronJobConfigRevision(job)
+                  ? { ...review, offer }
+                  : review;
+              break;
+            }
             case "counters":
               if (job.schedule.kind !== "stream") {
                 return { value: outcome };
@@ -108,6 +121,7 @@ export function mutateCronExternalStateInWorker(
         retire: "cron.retire-stream-source",
         counters: "cron.external-counters",
         failure: "cron.external-failure",
+        review: "cron.record-review",
       }[input.change.kind],
     },
   );

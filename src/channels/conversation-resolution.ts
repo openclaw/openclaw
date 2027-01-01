@@ -1,7 +1,3 @@
-/**
- * Canonical conversation resolution for command and inbound channel flows.
- * This module turns channel targets, thread ids, aliases, and plugin hooks into stable binding ids.
- */
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
@@ -11,14 +7,16 @@ import {
   resolveTargetPrefixedChannel,
   stripOutboundTargetKindPrefix,
   stripTargetProviderPrefix,
-  stripTargetTopicSuffix,
 } from "../infra/outbound/channel-target-prefix.js";
 import { resolveConversationIdFromTargets } from "../infra/outbound/conversation-id.js";
 import { normalizeConversationTargetRef } from "../infra/outbound/session-binding-normalization.js";
 import type { SessionBindingPlacement } from "../infra/outbound/session-binding.types.js";
+import { normalizeTargetForProvider } from "../infra/outbound/target-normalization.js";
 import { stringifyRouteThreadId } from "../plugin-sdk/channel-route.js";
 import { loadOptionalBundledChannelPublicArtifact } from "./plugins/optional-public-artifact.js";
 import { getLoadedChannelPluginForRead } from "./plugins/registry-loaded.js";
+import { getChannelPlugin } from "./plugins/registry.js";
+import { resolveBaseConversationId } from "./plugins/session-conversation.js";
 import type { ChannelCommandConversationContext } from "./plugins/types.adapters.js";
 import type { ChannelMessagingAdapter } from "./plugins/types.core.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "./plugins/types.plugin.js";
@@ -43,12 +41,8 @@ type ConversationResolution = {
   threadId?: string;
 };
 
-/**
- * Command-side inputs used to resolve a canonical conversation binding target.
- */
 export type ResolveCommandConversationResolutionInput = {
   cfg: OpenClawConfig;
-  /** Preserve the command's selected registry through all provider resolution. */
   plugin?: ChannelPlugin;
   channel?: string | null;
   accountId?: string | null;
@@ -129,22 +123,17 @@ function resolveConversationScope(
 }
 
 function resolveFallbackConversationTargetId(params: {
+  channel: string;
+  plugin?: ChannelPlugin;
   rawTarget: string;
-  allowNumericTopicShorthand?: boolean;
-  preserveExplicitTopicSuffix?: boolean;
+  preserveScope?: boolean;
 }): string | undefined {
   const target = params.rawTarget;
   const withoutKind = stripOutboundTargetKindPrefix(target);
-  const withoutTopic =
-    params.preserveExplicitTopicSuffix && /:topic:/iu.test(withoutKind)
-      ? withoutKind
-      : stripTargetTopicSuffix(withoutKind, {
-          allowNumericShorthand: params.allowNumericTopicShorthand ?? false,
-        });
-  return (
-    resolveConversationIdFromTargets([withoutTopic]) ??
-    (withoutTopic !== target ? withoutTopic : undefined)
-  );
+  const base = params.preserveScope
+    ? withoutKind
+    : resolveBaseConversationId(params.channel, withoutKind, params.plugin);
+  return resolveConversationIdFromTargets([base]) ?? (base !== target ? base : undefined);
 }
 
 function resolveChannelTargetId(params: {
@@ -175,8 +164,9 @@ function resolveChannelTargetId(params: {
   if (!prefixedChannel || prefixedChannel !== params.channel) {
     const explicitConversationId = resolveFallbackConversationTargetId({
       rawTarget: target,
-      allowNumericTopicShorthand: messaging?.numericTopicShorthand === true,
-      preserveExplicitTopicSuffix: params.preserveExplicitTopicSuffix,
+      channel: params.channel,
+      plugin: params.plugin,
+      preserveScope: params.preserveExplicitTopicSuffix,
     });
     if (explicitConversationId) {
       return explicitConversationId;
@@ -188,8 +178,9 @@ function resolveChannelTargetId(params: {
     const withoutProvider = stripTargetProviderPrefix(normalizedTarget, params.channel);
     const conversationId = resolveFallbackConversationTargetId({
       rawTarget: withoutProvider,
-      allowNumericTopicShorthand: messaging?.numericTopicShorthand === true,
-      preserveExplicitTopicSuffix: params.preserveExplicitTopicSuffix,
+      channel: params.channel,
+      plugin: params.plugin,
+      preserveScope: params.preserveExplicitTopicSuffix,
     });
     return conversationId || withoutProvider || normalizedTarget;
   }
@@ -197,9 +188,6 @@ function resolveChannelTargetId(params: {
   return target;
 }
 
-/**
- * Resolves whether top-level bindings default to the current conversation or a child thread.
- */
 export function resolveChannelDefaultBindingPlacement(
   rawChannel?: string | null,
 ): "current" | "child" | undefined {
@@ -217,10 +205,6 @@ export function resolveChannelDefaultBindingPlacement(
   return normalized === "current" || normalized === "child" ? normalized : undefined;
 }
 
-/**
- * Placement for a binding created by an agent-spawned worker. Only "child" (a new thread)
- * is admissible: "current" would hand the user's conversation to the worker.
- */
 export function resolveSpawnThreadBindingPlacement(
   rawChannel: string,
   supportedPlacements: readonly SessionBindingPlacement[],
@@ -231,14 +215,10 @@ export function resolveSpawnThreadBindingPlacement(
   );
 }
 
-/** Explicit spawn discovery is separate from automatic command placement. */
 export function supportsThreadBindingSpawn(rawChannel: string): boolean {
   return resolveChannelDefaultBindingPlacement(rawChannel) === "child";
 }
 
-/**
- * Resolves command context into a canonical channel/account/conversation tuple.
- */
 export function resolveCommandConversationResolution(
   params: ResolveCommandConversationResolutionInput,
 ): ConversationResolution | null {
@@ -309,9 +289,6 @@ export function resolveCommandConversationResolution(
   return normalizeResolutionTarget(resolutionScope, { conversationId, parentConversationId });
 }
 
-/**
- * Resolves inbound message context into the canonical binding conversation tuple.
- */
 export function resolveInboundConversationResolution(
   params: ResolveInboundConversationResolutionInput,
 ): ConversationResolution | null {
@@ -335,8 +312,6 @@ export function resolveInboundConversationResolution(
   const providerConversation = plugin?.messaging?.resolveInboundConversation?.(resolverParams);
   const providerResolution = normalizeResolutionTarget(resolutionScope, providerConversation);
   if (providerResolution || providerConversation === null) {
-    // A null provider response is an explicit rejection, not a signal to try
-    // bundled/fallback parsing for the same inbound target.
     return providerResolution;
   }
 
@@ -347,7 +322,6 @@ export function resolveInboundConversationResolution(
       : undefined;
   const artifactResolution = normalizeResolutionTarget(resolutionScope, artifactConversation);
   if (artifactResolution || artifactConversation === null) {
-    // Lightweight bundled artifacts can also reject targets before full plugin loading.
     return artifactResolution;
   }
 
@@ -367,4 +341,40 @@ export function resolveInboundConversationResolution(
     conversationId: genericConversationId,
     parentConversationId: threadId != null ? parentConversationId : undefined,
   });
+}
+
+type DeliveryRoute = { to: string; threadId?: string | number | null; transport?: boolean };
+
+export function deliveryRoutesShareConversation(params: {
+  channel: string;
+  left: DeliveryRoute;
+  right: DeliveryRoute;
+}): boolean | undefined {
+  const channel = resolveChannelId(params.channel);
+  const resolve = channel ? getChannelPlugin(channel)?.messaging?.resolveInboundConversation : null;
+  if (!channel || !resolve) {
+    return undefined;
+  }
+  const conversationOf = (to: string, threadId?: string | number) =>
+    resolve({ to, conversationId: to, threadId, isGroup: true });
+  const resolveRoute = (route: DeliveryRoute) => {
+    const to = normalizeTargetForProvider(channel, route.to) ?? route.to.trim();
+    const threadId = route.threadId ?? undefined;
+    if (!route.transport || threadId === undefined) {
+      return conversationOf(to, threadId);
+    }
+    const base = conversationOf(to);
+    if (base?.parentConversationId && base.conversationId !== base.parentConversationId) {
+      const explicit = conversationOf(base.parentConversationId, threadId);
+      return explicit?.conversationId === base.conversationId ? base : undefined;
+    }
+    return conversationOf(base?.conversationId ?? to, threadId);
+  };
+  const [left, right] = [params.left, params.right].map(resolveRoute);
+  const same = (a?: string, b?: string) =>
+    normalizeOptionalString(a) === normalizeOptionalString(b);
+  return left?.conversationId && right?.conversationId
+    ? same(left.conversationId, right.conversationId) &&
+        same(left.parentConversationId, right.parentConversationId)
+    : undefined;
 }

@@ -1,14 +1,4 @@
-/**
- * Linux worker-owner procfs overhead; synthetic SQLite only.
- * node --expose-gc scripts/perf/sqlite-reader-io-measure.mjs --root /isolated/fixture --prepare
- * Creates ~35 GiB, 5,000 interleaved sessions. --gib 0.1 is a quick smoke only.
- * Five A1/B/A2 passes compare two real helper snapshots against no snapshots.
- * Timing and sampled V8 allocation are separate; native SQLite allocation excluded.
- * Acceptance: exact per-thread byte attribution, <50us CPU/op instrumentation,
- * no >20% CPU/time regression for session scans; report tiny-query overhead separately.
- */
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, statfsSync } from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -17,6 +7,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
+import { evictLinuxFilePageCache } from "../lib/linux-page-cache.ts";
 
 const { values } = parseArgs({
   options: {
@@ -40,7 +31,6 @@ const events = Math.ceil(Number(values.gib) * 1024);
 assert(events > 0 && events < 1024 * 1024);
 
 if (values["metrics-only"]) {
-  // node --import ./scripts/tsx.mjs --expose-gc scripts/perf/sqlite-reader-io-measure.mjs --metrics-only
   assert.equal(process.platform, "linux", "Counter overhead proof requires Linux procfs");
   if (isMainThread) {
     const worker = new Worker(new URL(import.meta.url), { argv: process.argv.slice(2) });
@@ -180,7 +170,6 @@ if (values["metrics-only"]) {
   const { readThreadDiskReadBytes } = await import("../../src/infra/thread-disk-io.ts");
   const db = new DatabaseSync(workerData.filename, { readOnly: true });
   db.exec("PRAGMA mmap_size=0; PRAGMA cache_size=-2048");
-  // substr forces payload page reads; length(blob) alone only visits headers.
   const query = db.prepare(
     "SELECT sum(length(substr(payload,1))) AS bytes FROM events WHERE session_id < ?",
   );
@@ -259,18 +248,8 @@ if (values["metrics-only"]) {
       );
     }
   }
-  // Evict only this owned fixture from the OS cache, never global drop_caches.
   db.close();
-  const evict = spawnSync(
-    "python3",
-    [
-      "-c",
-      "import os,sys; f=os.open(sys.argv[1],os.O_RDONLY); os.fsync(f); os.posix_fadvise(f,0,0,os.POSIX_FADV_DONTNEED); os.close(f)",
-      workerData.filename,
-    ],
-    { encoding: "utf8" },
-  );
-  assert.equal(evict.status, 0, evict.stderr);
+  evictLinuxFilePageCache(workerData.filename);
   const cold = new DatabaseSync(workerData.filename, { readOnly: true });
   cold.exec("PRAGMA mmap_size=0; PRAGMA cache_size=-2048");
   const ownerModule = values["owner-module"] ? await import(values["owner-module"]) : undefined;

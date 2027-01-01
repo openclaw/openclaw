@@ -13,8 +13,9 @@ import {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { sanitizeExecApprovalDisplayText } from "../infra/exec-approval-text-sanitize.js";
 import { SESSION_EXEC_OVERRIDES_NOTE } from "../infra/exec-approvals-effective.js";
-import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
+import { normalizeAgentIdSelectorStrict, parseAgentSessionKey } from "../routing/session-key.js";
 import { defaultRuntime } from "../runtime.js";
+import { formatCliCommand } from "./command-format.js";
 import { callGatewayFromCliWithTransport, type GatewayRpcOpts } from "./gateway-rpc.js";
 
 const TERMINAL_TOOLS = ["exec", "process"] as const;
@@ -29,7 +30,6 @@ export type ExecPolicyToolAccess = {
   agentId?: string;
   sessionKey?: string;
   local?: ToolAccessDiagnostics;
-  // "verified" means the Gateway preview was retrieved, not that execution was proven.
   live?:
     | { status: "verified"; diagnostics: ToolAccessDiagnostics }
     | { status: "unverified"; error: string };
@@ -38,6 +38,7 @@ export type ExecPolicyToolAccess = {
 export async function buildExecPolicyToolAccess(
   config: OpenClawConfig,
   options: ExecPolicyShowOptions,
+  signal?: AbortSignal,
 ): Promise<ExecPolicyToolAccess> {
   const requestedAgent = options.agent?.trim();
   const sessionKey = options.session?.trim();
@@ -48,7 +49,13 @@ export async function buildExecPolicyToolAccess(
     throw new Error("--session must not be blank.");
   }
   const sessionAgent = sessionKey ? parseAgentSessionKey(sessionKey)?.agentId : undefined;
-  const explicitAgent = requestedAgent ? normalizeAgentId(requestedAgent) : undefined;
+  const selector = requestedAgent ? normalizeAgentIdSelectorStrict(requestedAgent) : undefined;
+  if (selector && !selector.ok) {
+    throw new Error(
+      `Invalid --agent id. Run ${formatCliCommand("openclaw agents list")} to see configured agents.`,
+    );
+  }
+  const explicitAgent = selector?.value;
   if (explicitAgent && sessionAgent && explicitAgent !== sessionAgent) {
     throw new Error(`Agent "${explicitAgent}" does not match session agent "${sessionAgent}".`);
   }
@@ -72,7 +79,7 @@ export async function buildExecPolicyToolAccess(
         "tools.effective",
         options,
         { ...(agentId ? { agentId } : {}), sessionKey },
-        { progress: false, sharedStateMode: "read-only" },
+        { progress: false, sharedStateMode: "read-only", signal },
       );
       if (agentId && result.agentId !== agentId) {
         throw new Error("The Gateway returned tool access for a different agent.");

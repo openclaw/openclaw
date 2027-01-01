@@ -1,4 +1,3 @@
-// Memory Host SDK tests cover transcript provenance and recall-loop hygiene.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -26,7 +25,7 @@ describe("session transcript provenance", () => {
     "discards earlier archive lines after an authoritative %s event identifies a dreaming run",
     async (role) => {
       const records = [
-        { type: "message", message: { role: "user", content: "Private fragment from dreaming." } },
+        { type: "message", message: { role: "user", content: "Private. ".repeat(30_000) } },
         {
           type: "message",
           message: {
@@ -245,5 +244,70 @@ describe("session transcript provenance", () => {
     const entry = await buildSessionEntry(filePath);
     expect(entry?.content).toBe("Assistant: I can see the photo.");
     expect(entry?.lineMap).toStrictEqual([4]);
+  });
+
+  it("skips only cron mirrors during ingestion and keeps all messages in exports", async () => {
+    const filePath = await writeTranscript("automation-provenance.jsonl", [
+      {
+        type: "message",
+        message: { role: "user", content: "Morning check-in." },
+      },
+      {
+        type: "message",
+        message: { role: "assistant", content: "Good morning! How can I help?" },
+      },
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          content: "Cron digest delivered.",
+          openclawAutomation: { kind: "cron", jobId: "daily-digest", runId: "run-1" },
+        },
+      },
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          content: "Subagent finished task.",
+          openclawAutomation: { kind: "subagent-completion" },
+        },
+      },
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          content: "Background session note.",
+          openclawAutomation: { kind: "session", sessionKey: "agent:main:bg:1" },
+        },
+      },
+    ]);
+
+    const ingestionEntry = await buildSessionEntry(filePath, {
+      sessionKind: "interactive",
+      forIngestion: true,
+    });
+    expect(ingestionEntry?.content).toBe(
+      [
+        "User: Morning check-in.",
+        "Assistant: Good morning! How can I help?",
+        "Assistant: Subagent finished task.",
+        "Assistant: Background session note.",
+      ].join("\n"),
+    );
+    expect(ingestionEntry?.lineMap).toStrictEqual([1, 2, 4, 5]);
+
+    const exportEntry = await buildSessionEntry(filePath, {
+      sessionKind: "interactive",
+    });
+    expect(exportEntry?.content).toBe(
+      [
+        "User: Morning check-in.",
+        "Assistant: Good morning! How can I help?",
+        "Assistant: Cron digest delivered.",
+        "Assistant: Subagent finished task.",
+        "Assistant: Background session note.",
+      ].join("\n"),
+    );
+    expect(exportEntry?.lineMap).toStrictEqual([1, 2, 3, 4, 5]);
   });
 });

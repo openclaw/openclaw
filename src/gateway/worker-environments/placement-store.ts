@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { DatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { sessionChanges, type SessionRowChange } from "../../sessions/session-row-changes.js";
 import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
@@ -212,6 +213,16 @@ export function createWorkerSessionPlacementStore(
       return prepareSessionPlacementRead(path, sessionId, () => store.getAsync(sessionId));
     },
 
+    usesMaintenanceDatabase(expected: DatabasePathIdentity) {
+      context.admission.assertCurrent();
+      const actual = context.admission.identity;
+      return (
+        actual.key.startsWith("file:") &&
+        actual.key === expected.key &&
+        actual.birthtime === expected.birthtime
+      );
+    },
+
     async prepareMaintenancePlacements() {
       return await preparePlacementPreservationRead(path, async () => {
         const result = await executeExistingOpenClawStateRead(
@@ -291,7 +302,6 @@ export function createWorkerSessionPlacementStore(
       if (sessionIds.every((id, index) => id === normalizedIds[index])) {
         return placements ? { ...projection, placements } : projection;
       }
-      // Stored session entries can retain whitespace even though placement keys are normalized.
       const requestedIds = new Map(sessionIds.map((id, index) => [id, normalizedIds[index]!]));
       const byRequestedId = <T>(records: ReadonlyMap<string, T>) => {
         const requested = new Map<string, T>();
@@ -333,7 +343,6 @@ export function createWorkerSessionPlacementStore(
         context.admission.assertCurrent();
         return projection;
       } catch {
-        // A replaced reader must use ordinary preparation, never the old receipt.
         return undefined;
       }
     },
@@ -363,7 +372,7 @@ export function createWorkerSessionPlacementStore(
       return await readPlacementRecoveryCandidates(path, async () => {
         const result = await executeExistingOpenClawStateRead(
           { path },
-          { type: "workers.placementRecoveryCandidates" },
+          { type: "workers.placementRecoveryCandidates", input: undefined },
           { current: true },
         );
         if (!result) {

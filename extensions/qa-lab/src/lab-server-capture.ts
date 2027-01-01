@@ -28,7 +28,6 @@ export function createQaCaptureLifecycle() {
       const lease = acquireDebugProxyCaptureStoreAsync({ env: captureEnv });
       captureStoreLease = lease;
       void lease.catch(() => {
-        // A failed acquisition owns no store; a later request can acquire again.
         captureStoreLease = undefined;
       });
     }

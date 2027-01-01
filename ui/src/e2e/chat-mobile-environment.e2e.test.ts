@@ -94,14 +94,13 @@ suite.define(() => {
         const environment = host.locator(".chat-environment-mobile");
         const machine = environment.getByRole("button", { name: machineName, exact: true });
         expect(module.requests()).toBe(0);
-        await header.getByRole("button", { name: /Studio Mac.*Offline/i }).click();
+        await header.getByRole("button", { name: /Studio Mac.*Disconnected/i }).click();
         const moduleUrl = await module.request;
         await host.getByRole("status", { name: "Loading…", exact: true }).waitFor();
         await host.getByRole("button", { name: "Back", exact: true }).click();
         await host.getByRole("button", { name: "Close", exact: true }).click();
         await host.waitFor({ state: "hidden" });
         module.release();
-        // Observe the pending native import without reopening its dismissed destination.
         await page.evaluate(`import(${JSON.stringify(moduleUrl)}).then(() => undefined)`);
         expect(await host.isVisible()).toBe(false);
         expect(errors).toEqual([]);

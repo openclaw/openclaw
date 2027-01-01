@@ -6,8 +6,11 @@ import {
 } from "@openclaw/gateway-client/browser";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { registerListener } from "../../../src/shared/listeners.js";
+import { roleScopesAllow } from "../../../src/shared/operator-scope-compat.js";
 import type { EventLogEntry } from "../api/event-log.ts";
+import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import {
   GatewayBrowserClient,
   resolveGatewayErrorDetailCode,
@@ -18,12 +21,17 @@ import {
 import { CONTROL_UI_BUILD_INFO, controlUiBuildDiffersFrom } from "../build-info.ts";
 import { configuredUiDevGateway, isConfiguredUiDevGateway } from "../dev-gateway.ts";
 import { t } from "../i18n/index.ts";
-import { retireStoredGoalOperations } from "../lib/chat/goal-operation-storage.ts";
-import { readConnectionAuthReason } from "../lib/connection-hints.ts";
+import { readConnectionAuthReason } from "../lib/connection-error.ts";
 import { formatUiError, formatUiExternalText } from "../lib/format-error.ts";
+import { createGatewayRetryOwner } from "../lib/gateway-retry.ts";
 import { resolveSessionKey } from "../lib/sessions/navigation.ts";
 import { readSessionDefaults } from "../lib/sessions/session-key.ts";
+import { forgetSessionPlacementRecoveries } from "../lib/sessions/session-placement-recovery-storage-scope.ts";
 import { generateUUID } from "../lib/uuid.ts";
+import {
+  pendingReconnectReply,
+  type ConnectionBootstrapCoordinator,
+} from "./connection-bootstrap.ts";
 import type { EarlyApplicationGateway } from "./early-gateway.ts";
 import { createGatewayCanvasSurfaceLease } from "./gateway-canvas-surface.ts";
 import {
@@ -40,6 +48,10 @@ import {
 import { readSuspensionPhase } from "./gateway-readiness.ts";
 import { createAvailabilityIndicators } from "./gateway-store.availability.ts";
 import { updateGatewayAvatarContext } from "./gateway-store.avatar-context.ts";
+import {
+  CLEARED_CONNECT_FAILURE,
+  readConnectFailureDetails,
+} from "./gateway-store.connect-failure.ts";
 import { createGatewayCredentials } from "./gateway-store.credentials.ts";
 import { createGatewayDeferredIntents } from "./gateway-store.deferred-intents.ts";
 import { createDeviceCredentialMethods } from "./gateway-store.device-credential.ts";
@@ -54,6 +66,7 @@ import type {
 } from "./gateway.ts";
 import { readHelloPluginCapabilities } from "./plugin-capabilities.ts";
 import {
+  deriveDefaultGatewayUrl,
   loadGatewaySessionSelection,
   loadSettings,
   patchSettings,
@@ -67,7 +80,11 @@ export function createApplicationGateway(
   initialSettings: ReturnType<typeof loadSettings>,
   initialPassword = "",
   initialBootstrapToken = "",
-  options: ApplicationGatewayOptions & { earlyGateway?: EarlyApplicationGateway } = {},
+  options: ApplicationGatewayOptions & {
+    earlyGateway?: EarlyApplicationGateway;
+    connectionBootstrap?: ConnectionBootstrapCoordinator;
+    chatTimeouts?: GatewayBrowserClientOptions["chatTimeouts"];
+  } = {},
 ): ApplicationGateway {
   let settings = initialSettings;
   let persistConnectionSettings = options.persistDefaultConnectionSettings !== false;
@@ -92,30 +109,26 @@ export function createApplicationGateway(
     canvasPluginSurfaceUrl: null,
     assistantAgentId: null,
     sessionKey: settings.sessionKey,
-    lastError: null,
-    lastErrorCode: null,
-    lastErrorAuthReason: null,
+    ...CLEARED_CONNECT_FAILURE,
     selfUser: undefined,
   };
   let client: GatewayBrowserClient | null = null;
   const updateAvatarContext = (hello?: GatewayHelloOk) =>
     updateGatewayAvatarContext(client, connection, options.resourceBasePath, hello);
+  const selfProfileRetry = createGatewayRetryOwner();
   const selfProfile = createGatewaySelfProfile({
     getSnapshot: () => snapshot,
     getConnection: () => connection,
-    publish: (selfUser) => setSnapshot({ selfUser }),
+    publish: (selfUser) => setSnapshot({ selfUser, selfProfileFailed: false }),
     resourceBasePath: options.resourceBasePath,
   });
   const canvasSurface = createGatewayCanvasSurfaceLease(
     () => client,
     (canvasPluginSurfaceUrl) => setSnapshot({ canvasPluginSurfaceUrl }),
   );
-  // Session lineage belongs to the selected Gateway: once its hello succeeds,
-  // transport drops render as "reconnecting" (shell + banner) instead of
-  // kicking the operator back to the login gate.
   let everConnected = false;
+  let replacingSocket = false;
   let stopped = true;
-  // Snapshot observers can synchronously stop or replace their publishing client.
   const isCurrentClient = (expected: GatewayBrowserClient | null) =>
     !stopped && client === expected;
   const isCurrentHello = (
@@ -140,6 +153,7 @@ export function createApplicationGateway(
   );
   const metadataObserver = createGatewayMetadataObserver((current) => current === snapshot);
   const presenceObserver = createGatewayPresenceObserver({
+    pendingReply: () => (client ? pendingReconnectReply(client) : undefined),
     requestSnapshot: () => client!.request("system-presence", { snapshot: true }),
     publish: (event) => {
       const eventClient = client;
@@ -150,7 +164,6 @@ export function createApplicationGateway(
     },
     onError: (error) => setSnapshot({ lastError: formatUiError(error) }),
   });
-  // Retirement remains valid after a reentrant stop or same-account client replacement.
   const publishEventLogRetirement = (events: readonly EventLogEntry[]) =>
     notifyGatewayObservers(
       eventLogListeners,
@@ -172,12 +185,12 @@ export function createApplicationGateway(
       snapshot.phase !== "connected"
     ) {
       selfProfile.invalidate();
+      selfProfileRetry.reset();
     }
     if (snapshot.phase === "connected") {
       clearOfflineIndicatorTimer();
       snapshot.offlineStable = false;
     } else {
-      // A disconnected transport cannot vouch for admission; the next hello replaces it.
       snapshot.suspensionPhase = availability.hasSuspensionDeadline()
         ? snapshot.suspensionPhase
         : undefined;
@@ -194,9 +207,9 @@ export function createApplicationGateway(
       pluginCapabilities: null,
       canvasPluginSurfaceUrl: null,
       selfUser: undefined,
-      lastError: null,
-      lastErrorCode: null,
-      lastErrorAuthReason: null,
+      selfProfileFailed: false,
+      accessLost: false,
+      ...CLEARED_CONNECT_FAILURE,
       ...patch,
     });
   const deferredIntents = createGatewayDeferredIntents({
@@ -208,11 +221,32 @@ export function createApplicationGateway(
   const refreshSelfProfile = () => {
     const requestClient = client;
     const hello = snapshot.hello;
-    void selfProfile.load().catch((error: unknown) => {
-      if (isCurrentHello(requestClient, hello)) {
-        setSnapshot({ lastError: formatUiError(error) });
-      }
-    });
+    void selfProfile.load().then(
+      () => {
+        if (isCurrentHello(requestClient, hello)) {
+          selfProfileRetry.reset();
+        }
+      },
+      (error: unknown) => {
+        if (!isCurrentHello(requestClient, hello)) {
+          return;
+        }
+        if (
+          snapshot.selfUser === undefined &&
+          error instanceof GatewayRequestError &&
+          error.code === "UNAVAILABLE" &&
+          error.retryable
+        ) {
+          selfProfileRetry.schedule(() => {
+            if (isCurrentHello(requestClient, hello) && snapshot.selfUser === undefined) {
+              refreshSelfProfile();
+            }
+          }, error.retryAfterMs);
+        } else {
+          setSnapshot({ lastError: formatUiError(error), selfProfileFailed: true });
+        }
+      },
+    );
   };
   const updateSettings = (patch: Partial<typeof settings>, selectGateway = false) => {
     if (!persistConnectionSettings && !selectGateway) {
@@ -222,19 +256,30 @@ export function createApplicationGateway(
     persistConnectionSettings = true;
     settings = patchSettings(patch, { selectGateway });
   };
+  const reloadSelfProfile = () => {
+    selfProfile.invalidate();
+    if (snapshot.selfUser?.ownerChannelSenders) {
+      setSnapshot({ selfUser: { ...snapshot.selfUser, ownerChannelSenders: undefined } });
+    }
+    refreshSelfProfile();
+  };
   const recordGatewayEvent = (event: Parameters<GatewayEventListener>[0]) => {
     const eventClient = client;
     if (
       (event.event === "plugins.changed" || event.event === "plugins.controlUi.changed") &&
       eventClient
     ) {
-      // Capability updates keep hello identity; reconnects replace it.
       const eventHello = snapshot.hello;
       const readCurrent = () => (isCurrentHello(eventClient, eventHello) ? snapshot : null);
       void import("./plugin-capabilities.runtime.ts")
         .then(({ refreshPluginCapabilities }) =>
-          refreshPluginCapabilities(event, eventClient, readCurrent, setSnapshot, (url) =>
-            canvasSurface.start(eventClient, canvasSurface.generation, url),
+          refreshPluginCapabilities(
+            event,
+            eventClient,
+            readCurrent,
+            setSnapshot,
+            (url) => canvasSurface.start(eventClient, canvasSurface.generation, url),
+            reloadSelfProfile,
           ),
         )
         .catch((error: unknown) => {
@@ -271,9 +316,6 @@ export function createApplicationGateway(
         setSnapshot({ suspensionPhase });
       }
     } else if (event.event === "shutdown") {
-      // Only a restart-bearing shutdown arms the amber state; an ordinary stop
-      // (restartExpectedMs absent) flows through the normal offline pill so the
-      // retry action stays reachable. Hostile values fall to the timer clamp.
       const expected = asOptionalRecord(event.payload)?.restartExpectedMs;
       if (typeof expected === "number") {
         setUnavailableDeadline("restartPending", expected);
@@ -282,13 +324,12 @@ export function createApplicationGateway(
     } else if (event.event === "presence") {
       selfProfile.applyPresence(event.payload);
     } else if (
-      event.event === "sessions.changed" &&
-      asOptionalRecord(event.payload)?.reason === "profile-identity"
+      (event.event === "sessions.changed" &&
+        asOptionalRecord(event.payload)?.reason === "profile-identity") ||
+      (event.event === "config.changed" && snapshot.selfUser?.id === GATEWAY_OWNER_PROFILE_ID)
     ) {
-      selfProfile.invalidate();
-      refreshSelfProfile();
+      reloadSelfProfile();
     }
-    // Snapshot observers can replace their client before this event reaches the log.
     if (!isCurrentClient(eventClient) || eventLogListeners.size === 0) {
       return;
     }
@@ -298,7 +339,20 @@ export function createApplicationGateway(
     notifyGatewayObservers(eventLogListeners, entries, "event", ownsEventLog);
   };
 
-  const connect = (overrides: ApplicationGatewayConnectOptions = {}) => {
+  const accessWithdrawn = (previous: GatewayHelloOk["auth"], next: GatewayHelloOk["auth"]) =>
+    previous.recoveryScope !== next.recoveryScope ||
+    previous.role !== next.role ||
+    previous.sessionCap !== next.sessionCap ||
+    !roleScopesAllow({
+      role: previous.role,
+      requestedScopes: previous.scopes ?? [],
+      allowedScopes: next.scopes ?? [],
+    });
+
+  const connect = (
+    overrides: ApplicationGatewayConnectOptions = {},
+    accessWithdrawnClient = false,
+  ) => {
     const nextGatewayUrl = overrides.gatewayUrl ?? connection.gatewayUrl;
     if (configuredUiDevGateway() && !isConfiguredUiDevGateway(nextGatewayUrl)) {
       gateway.stop();
@@ -344,15 +398,23 @@ export function createApplicationGateway(
       connectionRevision += 1;
       credentials.retire(true);
       deferredIntents.discard();
-      // Publishing the cleared count can synchronously stop the store.
       if (stopped) {
         return;
       }
     }
-    // Only a gateway URL that differs from the current connection counts as an
-    // explicit selection. The login gate always resubmits its prefilled URL, so
-    // treating any override as a selection would let an ephemeral approval
-    // document persist the serving gateway and clobber a saved remote choice.
+    if (
+      client &&
+      everConnected &&
+      !accessWithdrawnClient &&
+      !credentialsChanged &&
+      requestedSessionKey === undefined &&
+      (snapshot.phase === "connected" || snapshot.phase === "reconnecting")
+    ) {
+      replacingSocket = true;
+      client.reconnectNow("connection replaced");
+      replacingSocket = false;
+      return;
+    }
     const gatewayUrlChanged =
       connectionOverrides.gatewayUrl !== undefined &&
       connectionOverrides.gatewayUrl !== connection.gatewayUrl;
@@ -363,10 +425,6 @@ export function createApplicationGateway(
     const nextSessionKey = hasRequestedSessionKey
       ? requestedSessionKey.trim()
       : (targetSelection?.sessionKey ?? snapshot.sessionKey);
-    // A different Gateway has no established session to keep mounted on failure.
-    // Accepted tradeoff: a restart pill armed for the previous gateway may
-    // linger across a mid-restart gateway switch until the next hello or the
-    // restart deadline clears it; no special-case reset for that rare edge.
     if (gatewayUrlChanged) {
       everConnected = false;
     }
@@ -386,20 +444,29 @@ export function createApplicationGateway(
       persistConnectionSettings || gatewayUrlChanged,
     );
     canvasSurface.stop();
-    client?.stop();
 
-    const scheduleReload = (buildId: string, reloadOnce?: boolean) => {
+    const scheduleReload = (buildId: string, refusal?: "required-update" | "refused-handshake") => {
       void scheduleStaleChunkReload({
         buildId,
-        reloadOnce,
+        reloadOnce: refusal !== undefined,
+        reason: refusal ?? "required-update",
         ...createGatewayControlUiReloadOptions(
           gateway,
           () => isCurrentClient(nextClient) && isSameOriginGateway(nextConnection.gatewayUrl),
         ),
       });
     };
+    let presenceRequested = false;
+    let acceptedAuth: GatewayHelloOk["auth"] | undefined;
+    const waitingForReply = (): boolean =>
+      client === nextClient &&
+      snapshot.phase === "reconnecting" &&
+      options.connectionBootstrap?.waitingForReply(nextClient) === true;
     const clientOptions: GatewayBrowserClientOptions = {
       ...credentials.prepare(nextConnection, credentialsChanged, client),
+      get chatTimeouts() {
+        return options.chatTimeouts;
+      },
       clientName: options.clientOptions?.clientName ?? "openclaw-control-ui",
       clientVersion: CONTROL_UI_BUILD_INFO.version ?? "dev",
       clientBuildId: CONTROL_UI_BUILD_INFO.buildId,
@@ -413,27 +480,28 @@ export function createApplicationGateway(
       get includeSessionMessageBodies() {
         return messageBodies.connectPreference;
       },
+      get knownModelCatalogRevision() {
+        return client === nextClient && nextClient
+          ? metadataObserver.knownRevision(nextClient)
+          : undefined;
+      },
+      get foregroundReconnect() {
+        presenceRequested = waitingForReply();
+        return presenceRequested;
+      },
       get modelCatalog() {
         return client === nextClient
           ? metadataObserver.captureTarget(
-              options.getModelCatalogTarget?.(nextConnection.gatewayUrl),
+              waitingForReply()
+                ? undefined
+                : options.getModelCatalogTarget?.(nextConnection.gatewayUrl),
             )
           : undefined;
       },
-      onHello: (hello: GatewayHelloOk) => {
+      onHello: (hello, earlyCatalog) => {
         if (client !== nextClient) {
           return;
         }
-        credentials.acceptHello(hello.auth, nextConnection.token);
-        // The submitted secret is unclassified until this Gateway reports its mode.
-        // Clear an old token too when the origin now uses password or proxy auth.
-        persistSessionToken(
-          nextConnection.gatewayUrl,
-          asOptionalRecord(hello.snapshot)?.authMode === "token" ? nextConnection.token : "",
-        );
-        setUnavailableDeadline("suspensionPhase");
-        // A successful hello retires bootstrap; the client has processed any issued device grant.
-        connection = { ...connection, bootstrapToken: "", bootstrapProfile: undefined };
         const retiredAuthLog = eventLog.bindRecoveryScope(hello.auth?.recoveryScope);
         if (retiredAuthLog) {
           publishEventLogRetirement(retiredAuthLog);
@@ -441,15 +509,28 @@ export function createApplicationGateway(
             return;
           }
         }
+        if (acceptedAuth && accessWithdrawn(acceptedAuth, hello.auth)) {
+          connect({}, true);
+          return;
+        }
+        acceptedAuth = hello.auth;
+        if (earlyCatalog) {
+          metadataObserver.captureTarget(earlyCatalog);
+        }
+        credentials.acceptHello(hello.auth, nextConnection.token);
+        persistSessionToken(
+          nextConnection.gatewayUrl,
+          asOptionalRecord(hello.snapshot)?.authMode === "token" ? nextConnection.token : "",
+        );
+        setUnavailableDeadline("suspensionPhase");
         const exactBuildIdentityAvailable = Boolean(hello.server?.buildId?.trim());
         const controlUiBuildFresh = !(
           isSameOriginGateway(nextConnection.gatewayUrl) &&
           (exactBuildIdentityAvailable || everConnected) &&
           controlUiBuildDiffersFrom(hello.server ?? {})
         );
+        connection = credentials.connectionAfterHello(connection, controlUiBuildFresh);
         if (!controlUiBuildFresh) {
-          // Keep every connected-only drain fenced. The stale document may
-          // render the shell and refresh action, but it must not mutate state.
           setConnectionSnapshot({
             client: nextClient,
             phase: "reconnecting",
@@ -472,15 +553,19 @@ export function createApplicationGateway(
           sessionKey !== settings.sessionKey ||
           lastActiveSessionKey !== settings.lastActiveSessionKey
         ) {
-          updateSettings({
-            sessionKey,
-            lastActiveSessionKey,
-          });
+          updateSettings({ sessionKey, lastActiveSessionKey });
         }
         everConnected = true;
         const canvasPluginSurfaceUrl = hello.pluginSurfaceUrls?.canvas?.trim() || null;
         const canvasLeaseGeneration = canvasSurface.begin(nextClient, hello.auth);
         setUnavailableDeadline("restartPending");
+        if (snapshot.phase === "reconnecting") {
+          options.connectionBootstrap?.prioritizeReconnect(nextClient);
+        }
+        if (presenceRequested && hello.features?.capabilities?.includes("presence-on-demand")) {
+          presenceObserver.synchronize(hello);
+          presenceObserver.deferUntil();
+        }
         setConnectionSnapshot({
           client: nextClient,
           phase: "connected",
@@ -489,7 +574,6 @@ export function createApplicationGateway(
           hello,
           pluginCapabilities: readHelloPluginCapabilities(hello),
           canvasPluginSurfaceUrl,
-          // Trim guards a whitespace-only defaultId from becoming a truthy selection.
           assistantAgentId: sessionDefaults?.defaultAgentId?.trim() || null,
           sessionKey,
           selfUser:
@@ -499,7 +583,10 @@ export function createApplicationGateway(
             ) ?? undefined,
         });
         void deferredIntents.flush();
-        if (isCurrentClient(nextClient) && !snapshot.selfUser) {
+        if (
+          isCurrentClient(nextClient) &&
+          (!snapshot.selfUser || snapshot.selfUser.id === GATEWAY_OWNER_PROFILE_ID)
+        ) {
           refreshSelfProfile();
         }
         canvasSurface.start(nextClient, canvasLeaseGeneration, canvasPluginSurfaceUrl ?? undefined);
@@ -509,7 +596,7 @@ export function createApplicationGateway(
           return;
         }
         updateAvatarContext(nextClient.hello ?? undefined);
-        retireStoredGoalOperations(nextConnection.gatewayUrl, nextClient.recoveryScope);
+        credentials.acceptRecoveryScope(nextConnection.gatewayUrl, nextClient.recoveryScope);
         void deferredIntents.flush();
         setSnapshot({});
       },
@@ -528,13 +615,19 @@ export function createApplicationGateway(
           credentials.retire(false);
         }
         const lastErrorCode = resolveGatewayErrorDetailCode(error) ?? error?.code ?? null;
+        if (error?.code === "PAIRING_REQUIRED" || lastErrorCode?.startsWith("AUTH_")) {
+          credentials.releaseOutbox();
+        }
         const mismatchId = readControlUiBuildMismatchId(error?.details);
         const buildMismatch = mismatchId !== null && error?.code !== "INVALID_REQUEST";
         if (mismatchId || lastErrorCode === ConnectErrorDetailCodes.PROTOCOL_MISMATCH) {
           const serverBuildId = normalizeNullableString(
             asOptionalRecord(error?.details)?.gatewayBuildId,
           );
-          scheduleReload(mismatchId ?? serverBuildId ?? CONTROL_UI_BUILD_INFO.buildId, true);
+          scheduleReload(
+            mismatchId ?? serverBuildId ?? CONTROL_UI_BUILD_INFO.buildId,
+            buildMismatch ? "required-update" : "refused-handshake",
+          );
         }
         const startupPending =
           !buildMismatch &&
@@ -548,12 +641,10 @@ export function createApplicationGateway(
           connection = { ...connection, bootstrapToken: "", bootstrapProfile: undefined };
         }
         const { restartPending, suspensionPhase, transient } = availability.observeClose(error);
-        // Transport loss and announced unavailability keep this client's presentation;
-        // any connect rejection (auth, pairing, protocol, build) fails closed.
         const retainPresentation = transient && !nextClient.offlineRecoveryRetired;
+        metadataObserver.close(retainPresentation && willRetry);
         if (!retainPresentation) {
           deferredIntents.discard();
-          // A queue-count observer may stop or replace this client during discard.
           if (!isCurrentClient(nextClient)) {
             return;
           }
@@ -561,9 +652,12 @@ export function createApplicationGateway(
         const closeReason = formatUiExternalText(reason);
         setConnectionSnapshot({
           client: nextClient,
-          // An observed failure ends the initial presentation grace, through subsequent retries.
-          offlineStable: true,
-          // Retained capabilities describe this client, never its live dispatch authority.
+          offlineStable: snapshot.offlineStable || !replacingSocket,
+          accessLost:
+            !retainPresentation ||
+            code === 4001 ||
+            reason === "event sequence gap" ||
+            (code === 1008 && snapshot.phase === "connected" && reason !== "slow consumer"),
           hello: retainPresentation ? snapshot.hello : null,
           pluginCapabilities: retainPresentation ? snapshot.pluginCapabilities : null,
           phase: buildMismatch
@@ -577,8 +671,6 @@ export function createApplicationGateway(
                 : willRetry
                   ? "connecting"
                   : "stopped",
-          // Retain only established profileless display identity through transport loss.
-          // Rejected admission and unresolved/replaced identities must stay fail-closed.
           selfUser:
             everConnected && retainPresentation && snapshot.selfUser === null ? null : undefined,
           restartPending: restartPending || snapshot.restartPending === true,
@@ -588,12 +680,12 @@ export function createApplicationGateway(
             : error?.message
               ? formatUiError(error.message)
               : closeReason
-                ? `disconnected (${code}): ${closeReason}`
+                ? `${t("connection.interrupted", { code: String(code) })} ${closeReason}`
                 : t(willRetry ? "connection.interruptedRetrying" : "connection.interrupted", {
                     code: String(code),
                   }),
           lastErrorCode: startupPending ? null : busy ? "GATEWAY_BUSY" : lastErrorCode,
-          lastErrorAuthReason: startupPending ? null : readConnectionAuthReason(error?.details),
+          ...readConnectFailureDetails(error?.details, startupPending),
         });
       },
       onGap: ({ expected, received }) => {
@@ -601,12 +693,9 @@ export function createApplicationGateway(
           return;
         }
         setSnapshot({
+          ...CLEARED_CONNECT_FAILURE,
           lastError: `event gap detected (expected seq ${expected}, got ${received}); reconnecting`,
-          lastErrorCode: null,
-          lastErrorAuthReason: null,
         });
-        // The protocol reconnects its socket after dropping the gapped frame.
-        // Keep the client so conditional reads retain their raw row bases.
       },
       onEvent: createGatewayEventObserver({
         isAttached: () => client === nextClient,
@@ -619,14 +708,21 @@ export function createApplicationGateway(
         listeners: eventListeners,
       }),
     };
-    const adopted = early?.transport.adopt(clientOptions);
+    const adopted = client ? null : early?.transport.adopt(clientOptions);
     const nextClient = adopted ?? new GatewayBrowserClient(clientOptions);
+    if (
+      !credentialsChanged &&
+      client?.gatewayUrl === clientOptions.url &&
+      client.offlineRecoveryScope === clientOptions.offlineRecoveryScope
+    ) {
+      nextClient.inheritReconnectState(client);
+    }
+    client?.stop();
     client = nextClient;
     updateAvatarContext();
     setConnectionSnapshot({
       client: nextClient,
-      // Keep the shell mounted while a fresh client attempts event-gap
-      // recovery or a manual retry when a session already existed.
+      accessLost: accessWithdrawnClient,
       phase: everConnected ? "reconnecting" : "connecting",
       reconnectAt: undefined,
       selfUser:
@@ -652,6 +748,7 @@ export function createApplicationGateway(
       return snapshot;
     },
     readPresence: presenceObserver.read,
+    requestPresence: presenceObserver.resume,
     get connection() {
       return connection;
     },
@@ -664,7 +761,7 @@ export function createApplicationGateway(
     get eventLogRevision() {
       return eventLog.revision;
     },
-    connect,
+    connect: (overrides) => connect(overrides),
     defer: deferredIntents.defer,
     setSessionKey: (sessionKey) => {
       const nextSessionKey = sessionKey.trim();
@@ -718,6 +815,8 @@ export function createApplicationGateway(
       };
     },
     loadSelfProfile: selfProfile.load,
+    readSelfProfile: selfProfile.read,
+    invalidateSelfProfile: selfProfile.invalidate,
     updateSelfUser: (patch) => {
       if (!snapshot.selfUser) {
         return;
@@ -730,7 +829,18 @@ export function createApplicationGateway(
       connect,
       isStopped: () => stopped,
       retireOfflineAccess: () => {
+        forgetSessionPlacementRecoveries(connection.gatewayUrl, client?.recoveryScope);
+        forgetSessionPlacementRecoveries(connection.gatewayUrl, client?.offlineRecoveryScope);
+        credentials.retire(true);
         client?.retireOfflineRecoveryScope?.();
+        const sw = typeof navigator !== "undefined" ? navigator.serviceWorker?.controller : null;
+        if (
+          sw &&
+          gatewayCredentialScope(connection.gatewayUrl) ===
+            gatewayCredentialScope(deriveDefaultGatewayUrl().pageUrl)
+        ) {
+          sw.postMessage({ type: "openclaw-retire-early-open" }, []);
+        }
         deferredIntents.discard();
         everConnected = false;
         connectionRevision += 1;

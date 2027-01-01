@@ -80,6 +80,30 @@ it.each([
   await rejection;
 });
 
+it.each([false, true])(
+  "prepares a steer without sending it, closed before sending: %s",
+  async (closed) => {
+    const projection = createDeferred<ResponseInput>();
+    const harness = setup({ toInput: () => projection.promise });
+    harness.steering.handle(created);
+    const preparing = harness.control.prepareSteer?.(messages);
+    projection.resolve(input);
+    const send = await preparing;
+    assert(send);
+    expect(harness.send).not.toHaveBeenCalled();
+    expect(harness.steering.pending).toBe(false);
+    if (closed) {
+      harness.steering.seal();
+    }
+    const sending = send();
+    expect(harness.send).toHaveBeenCalledTimes(closed ? 0 : 1);
+    if (!closed) {
+      harness.steering.handle(acknowledgement("accepted"));
+    }
+    expect(await sending).toBe(!closed);
+  },
+);
+
 it("does not apply a duplicate failed acknowledgement to a later submission", async () => {
   const harness = setup();
   harness.steering.handle(created);
@@ -171,4 +195,21 @@ it("omits exactly the accepted copies and preserves every other input in order",
   expect(omitAcceptedSteering(next, input)).toEqual([toolResult, ...input, update]);
   expect(next).toEqual([...input, toolResult, ...input, update]);
   expect(() => omitAcceptedSteering([toolResult], input)).toThrow("accepted user input");
+});
+
+it("rolls back a pending submission when send throws synchronously", async () => {
+  const retry: ResponseInput = [{ role: "user", content: "later update" }];
+  const sendError = new Error("WebSocket is not open");
+  const harness = setup({ toInput: (next) => (next === messages ? input : retry) });
+  harness.send.mockImplementationOnce(() => {
+    throw sendError;
+  });
+  harness.steering.handle(created);
+  await expect(harness.control.steer(messages)).rejects.toBe(sendError);
+  expect(harness.steering.pending).toBe(false);
+  const second = harness.control.steer([{ role: "user", content: "later update", timestamp: 2 }]);
+  harness.steering.handle(acknowledgement("accepted", "steer_2"));
+  expect(await second).toBe(true);
+  expect(harness.steering.pending).toBe(false);
+  expect(harness.steering.acceptedInput).toEqual(retry);
 });

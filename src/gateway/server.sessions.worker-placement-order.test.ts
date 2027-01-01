@@ -132,13 +132,11 @@ test.for(["delete", "archive"] as const)(
         "Lifecycle returned before reclaim",
       );
       releaseMove.resolve();
-      // The retained worker read can finish after the next event-loop turn.
       await withinTest(moving, signal);
       expect(await moving).toMatchObject({ message: "move preflight rejected" });
       expect(moveAcquired).toBe(true);
       await serializedReclaim;
     } finally {
-      // Unwind the real queues even when the ordering assertions fail.
       releaseMove.resolve();
       cleanupBlockedReclaim.reject(new Error("test released blocked reclaim"));
       await Promise.allSettled([moving, lifecycle, cleanupBlockedReclaim.promise]);

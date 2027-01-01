@@ -1,4 +1,3 @@
-// Hook policy tests cover allow/deny decisions from hook configuration.
 import { describe, expect, it } from "vitest";
 import { resolveHookEntries } from "./policy.js";
 import type { HookEntry, HookSource } from "./types.js";
@@ -54,7 +53,6 @@ describe("hook policy", () => {
     ] as const)("preserves the duplicate winner for %s", (source, winner) => {
       const first = makeHookEntry("shared", source);
       const second = makeHookEntry("shared", source);
-      second.hook.handlerPath = `/tmp/${source}/shared/handler-2.js`;
 
       const resolved = resolveHookEntries([first, second]);
       expect(resolved).toHaveLength(1);

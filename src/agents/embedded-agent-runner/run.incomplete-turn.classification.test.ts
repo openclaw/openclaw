@@ -24,7 +24,7 @@ type Assistant = NonNullable<EmbeddedRunAttemptResult["lastAssistant"]>;
 type Attempt = Partial<EmbeddedRunAttemptResult>;
 
 function assistant(overrides: Partial<Assistant> = {}) {
-  return buildEmbeddedRunnerAssistant({ model: "gpt-5.4", ...overrides });
+  return { ...buildEmbeddedRunnerAssistant({ model: "gpt-5.4" }), ...overrides };
 }
 
 function retryState(attempt: Attempt = {}) {
@@ -55,6 +55,8 @@ describe("incomplete-turn retry classification", () => {
   it.each([
     ["ollama", "minimax-m2.7:cloud", 6, EMPTY_RETRY, undefined],
     ["ollama", "glm-5.1:cloud", 0, null, undefined],
+    ["llmman", "qwen3.5:0.8b", 6, EMPTY_RETRY, "ollama"],
+    ["llmman", "qwen3.5:0.8b", 0, null, "ollama"],
     ["openai", "gpt-5.5", 111, EMPTY_RETRY, "openai-chatgpt-responses"],
   ] as const)("handles empty %s/%s output", (provider, modelId, output, expected, modelApi) => {
     const instructions = resolveNonVisibleTurnRetryInstructions({
@@ -82,6 +84,14 @@ describe("incomplete-turn retry classification", () => {
       },
     ],
     ["asynchronous work", {}, { toolMetas: [{ toolName: "probe", asyncStarted: true }] }],
+    [
+      "oversized tool-call arguments",
+      {
+        errorCode: "oversized_tool_call_arguments",
+        errorMessage: "Exceeded tool-call argument buffer limit",
+        usage: createMockUsage(640, 0),
+      },
+    ],
   ];
   it.each(errorCases)("rejects silent error retry with %s", (_name, overrides, attempt) => {
     const message = assistant({
