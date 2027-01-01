@@ -27,7 +27,7 @@ export function createAgentsApiSession(options: {
   assertCurrent: () => void;
   initialInputSubmitted?: true;
   onFirstEvent?: () => void;
-  countUndeliveredInputs?: (turnId: string) => Promise<number>;
+  countUndeliveredInputs?: (turn: Turn) => Promise<number>;
   onEvent: (event: AgentsApiEvent) => void | Promise<void>;
   onReconcile?: (turn: Turn, items: AgentsApiItem[]) => Promise<void>;
   onReconcileHistory?: (entries: Array<{ turn: Turn; items: AgentsApiItem[] }>) => Promise<void>;
@@ -193,7 +193,7 @@ export function createAgentsApiSession(options: {
         const latest = (await client.turns(sessionId, signal, undefined, true))[0];
         assertCurrent();
         baselineTurnId = latest?.id;
-        const undelivered = latest && (await options.countUndeliveredInputs?.(latest.id));
+        const undelivered = latest && (await options.countUndeliveredInputs?.(latest));
         assertCurrent();
         if (latest && (undelivered || !isAgentsApiTerminalTurn(latest.status))) {
           const turns = await client.turns(sessionId, signal);
