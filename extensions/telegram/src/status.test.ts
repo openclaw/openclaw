@@ -236,6 +236,44 @@ describe("collectTelegramStatusIssues", () => {
     }
   });
 
+  it.each([
+    [null, 1],
+    [999, 1],
+    [1_500, 0],
+  ] as const)(
+    "uses polling startup until a current connection is established: %s",
+    (lastConnectedAt, warnings) => {
+      using clock = vi.spyOn(Date, "now");
+      setRuntimeConfigSnapshot({
+        timeouts: { "gateway.channel-health.channel-reconnect-grace": 240_000 },
+      });
+      try {
+        const snapshot = buildComputedAccountStatusSnapshot(
+          {
+            accountId: "main",
+            enabled: true,
+            configured: true,
+            runtime: {
+              running: true,
+              connected: false,
+              lifecycle: "recovering",
+              lastConnectedAt,
+              lastStartAt: 1_000,
+              lastDisconnect: { at: 2_000 },
+            },
+          },
+          { mode: "polling" },
+        );
+        clock.mockReturnValue(120_999);
+        expect(collectTelegramStatusIssues([snapshot])).toEqual([]);
+        clock.mockReturnValue(121_000);
+        expect(collectTelegramStatusIssues([snapshot])).toHaveLength(warnings);
+      } finally {
+        clearRuntimeConfigSnapshot();
+      }
+    },
+  );
+
   it("warns about a stale poll when its own request expires or belongs to a prior start", () => {
     const startedAt = 1_000;
     const deadlineAt = startedAt + 45 * 60_000;

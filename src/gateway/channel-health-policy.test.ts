@@ -208,6 +208,49 @@ it.each([
   }
 });
 
+it.each([
+  [null, undefined, false],
+  [999, undefined, false],
+  [null, 120_999, true],
+  [null, 121_000, false],
+  [null, 121_001, false],
+  [1_500, undefined, true],
+] as const)(
+  "keeps polling startup separate from reconnect grace (last connected %s, poll %s)",
+  (lastConnectedAt, startedAt, healthy) => {
+    setRuntimeConfigSnapshot({
+      timeouts: { "gateway.channel-health.channel-reconnect-grace": 240_000 },
+    });
+    try {
+      const result = evaluateChannelHealth(
+        {
+          running: true,
+          connected: false,
+          mode: "polling",
+          lifecycle: "recovering",
+          lastStartAt: 1_000,
+          lastConnectedAt,
+          lastDisconnect: { at: 2_000 },
+          ...(startedAt !== undefined
+            ? { activeTransportRequest: { startedAt, deadlineAt: startedAt + 600_000 } }
+            : {}),
+        },
+        { ...policy, channelId: "telegram", channelConnectGraceMs: 120_000, now: 131_000 },
+      );
+      expect(result).toEqual({
+        healthy,
+        reason: !healthy
+          ? "disconnected"
+          : lastConnectedAt === 1_500
+            ? "reconnect-grace"
+            : "startup-connect-grace",
+      });
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
+  },
+);
+
 it("preserves authored terminal detail above the shared blocked projection", () => {
   const snapshot = {
     enabled: true,

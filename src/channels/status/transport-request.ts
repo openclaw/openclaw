@@ -48,11 +48,12 @@ export function resolveChannelTransportAllowance(
       ? "healthy"
       : undefined;
   }
+  const startedDuringStartup =
+    startedAt != null && startedAt - lastStartAt < policy.channelConnectGraceMs;
   if (
-    startedAt != null &&
+    startedDuringStartup &&
     snapshot.lifecycle === "starting" &&
-    snapshot.lastConnectedAt == null &&
-    startedAt - lastStartAt < policy.channelConnectGraceMs
+    snapshot.lastConnectedAt == null
   ) {
     return "startup-connect-grace";
   }
@@ -63,12 +64,20 @@ export function resolveChannelTransportAllowance(
   if (at == null || at < lastStartAt) {
     return undefined;
   }
+  const lastConnectedAt = asFiniteNumber(snapshot.lastConnectedAt);
+  if (
+    snapshot.mode === "polling" &&
+    snapshot.lifecycle === "recovering" &&
+    (lastConnectedAt == null || lastConnectedAt < lastStartAt)
+  ) {
+    return startedDuringStartup && startedAt >= at ? "startup-connect-grace" : undefined;
+  }
   const deadlineAt =
     at + resolveTimeoutMs("gateway.channel-health.channel-reconnect-grace", 120_000);
   const admitted =
     snapshot.lifecycle === "recovering" &&
     startedAt != null &&
-    (asFiniteNumber(snapshot.lastConnectedAt) ?? 0) <= at &&
+    (lastConnectedAt ?? 0) <= at &&
     startedAt >= at &&
     startedAt < deadlineAt;
   return policy.now < deadlineAt || admitted ? "reconnect-grace" : undefined;
