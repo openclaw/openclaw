@@ -49,6 +49,7 @@ import { resetProcessRegistryForTests } from "./bash-process-registry.test-suppo
 import * as cronGrant from "./bash-tools.exec-cron-grant.js";
 import { runExecFixture } from "./bash-tools.exec-fixture.test-support.js";
 import { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
+import { bindHostExecShell, type GatewayShellBinding } from "./bash-tools.exec-host-spawn.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { createEnteredGate } from "./entered-gate.test-support.js";
 import { captureSecurityEvents } from "./test-helpers/security-events.js";
@@ -296,8 +297,9 @@ async function prepareCronRun(
   return { job, receipt };
 }
 
-async function runCron(command = grantCommand) {
+async function runCron(command = grantCommand, shellBinding?: GatewayShellBinding) {
   const result = await processGatewayAllowlist({
+    shellBinding,
     env: process.env as Record<string, string>,
     pty: false,
     defaultTimeoutSec: 30,
@@ -661,6 +663,77 @@ it
       delayed.mockRestore();
       vi.unstubAllEnvs();
     }
+  },
+);
+
+it.skipIf(process.platform === "win32").each([false, true])(
+  "counts a scheduled GitHub command only when the final shell is accepted (PTY %s)",
+  async (usePty) => {
+    const shell = path.join(workdir, "sh");
+    const profile = path.join(workdir, "profile");
+    fs.mkdirSync(profile, { mode: 0o700 });
+    fs.writeFileSync(path.join(profile, "hosts.yml"), "github.com:\n  oauth_token: synthetic\n", {
+      mode: 0o600,
+    });
+    fs.writeFileSync(shell, '#!/bin/sh\nexec /bin/sh "$@"\n', { mode: 0o700 });
+    vi.stubEnv("SHELL", shell);
+    const command =
+      'test "$GH_TOKEN" = synthetic && echo ran >> effects; echo "The Gateway shell changed" >&2; exit 1';
+    await prepareCronRun(true, null, undefined, command);
+    const request = {
+      command,
+      env: { HOME: workdir, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+      workdir,
+      githubProfileDir: profile,
+      usePty,
+    };
+    const run = async (change: "metadata" | "replace" | "retry") => {
+      const shellBinding = await bindHostExecShell(request);
+      const approval = await runCron(command, shellBinding);
+      const initiate = approval.initiateSpawn;
+      if (!initiate) {
+        throw new Error("Missing scheduled launch");
+      }
+      const execution = await runExecFixture({
+        ...request,
+        shellBinding,
+        timeoutSec: 15,
+        beforeSpawn: async () => {
+          if (change === "metadata") {
+            fs.chmodSync(shell, 0o750);
+          }
+          return approval.revalidateBeforeExecution?.();
+        },
+        assertCurrent: approval.assertCurrent,
+        releaseSpawn: approval.releaseSpawn,
+        settleShell: approval.settleShell,
+        initiateSpawn: (launch, settlement) =>
+          initiate(() => {
+            const started = launch();
+            if (change === "replace") {
+              fs.renameSync(shell, shell + ".old");
+              fs.writeFileSync(shell, "#!/bin/sh\necho changed >> effects\n", { mode: 0o700 });
+            }
+            return started;
+          }, settlement),
+      });
+      return await execution.promise;
+    };
+    const effects = path.join(workdir, "effects");
+    expect((await run("metadata")).exitCode).toBe(1);
+    expect(fs.readFileSync(effects, "utf8").trim()).toBe("ran");
+    const initial = await listCronStandingGrants();
+    expect(initial).toMatchObject([{ useCount: 1, lastUsedAtMs: expect.any(Number) }]);
+    fs.unlinkSync(effects);
+    const refused = await run("replace");
+    expect(refused.exitCode).toBe(1);
+    expect(refused.aggregated).toContain("Gateway shell changed or could not be verified");
+    expect(fs.existsSync(effects)).toBe(false);
+    expect(await listCronStandingGrants()).toEqual(initial);
+    fs.renameSync(shell + ".old", shell);
+    expect((await run("retry")).exitCode).toBe(1);
+    expect(fs.readFileSync(effects, "utf8").trim()).toBe("ran");
+    expect(await readGrantUseCounts()).toEqual([2]);
   },
 );
 

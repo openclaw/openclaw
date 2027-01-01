@@ -124,11 +124,17 @@ export async function prepareCronStandingGrantConsumption(
   return {
     assertCurrent,
     releaseSpawn,
-    async onShellRefused(this: void) {
+    async settleShell(this: void, refused: boolean | Promise<boolean>) {
       const use = pendingUse;
+      const lease = useLease;
       pendingUse = undefined;
-      if (use) {
-        await settleRefusedCronShell(context, use);
+      useLease = undefined;
+      try {
+        if (use && (await refused)) {
+          await settleRefusedCronShell(context, use);
+        }
+      } finally {
+        lease?.release();
       }
     },
     initiateSpawn<T>(this: void, launch: () => T, settlement?: Promise<unknown>): T {

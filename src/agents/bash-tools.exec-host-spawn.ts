@@ -77,6 +77,7 @@ export async function prepareHostExecSpawn(
     shellBinding?: GatewayShellBinding;
     usePty: boolean;
     acceptsInput?: boolean;
+    shellCheck?: string;
   },
 ) {
   return await runWithMainThreadTask("exec:spawn-prepare", async () => {
@@ -108,22 +109,26 @@ export async function prepareHostExecSpawn(
       params.acceptsInput && !params.usePty && process.platform !== "win32"
         ? params.githubProfileDir
         : undefined;
-    const argv = params.githubProfileDir
-      ? buildGitHubExecLaunchArgv(shellArgv, params.githubProfileDir, {
-          githubHost: env.GH_HOST,
-          bashEnv: githubBinDir && path.join(githubBinDir, "bash-env"),
-          tokenFromStdin: tokenProfileDir !== undefined,
-          shellIdentity: params.shellBinding?.assertPinned(),
-        })
-      : shellArgv;
-    const expectedArgv = argv.slice();
+    let expectedArgv: string[] | undefined;
     const expectedEnv = { ...env };
     return {
       mode: params.usePty ? ("pty" as const) : ("child" as const),
-      argv,
+      get argv() {
+        expectedArgv = params.githubProfileDir
+          ? buildGitHubExecLaunchArgv(shellArgv, params.githubProfileDir, {
+              githubHost: expectedEnv.GH_HOST,
+              bashEnv: githubBinDir && path.join(githubBinDir, "bash-env"),
+              tokenFromStdin: tokenProfileDir !== undefined,
+              shellIdentity: params.shellBinding?.assertPinned(),
+              shellCheck: params.shellCheck,
+            })
+          : shellArgv;
+        return expectedArgv.slice();
+      },
       assertLaunch: params.shellBinding
         ? (input: SpawnInput, grantEnv?: Record<string, string>) => {
             if (
+              !expectedArgv ||
               !("argv" in input) ||
               !isDeepStrictEqual(input.argv, expectedArgv) ||
               input.cwd !== params.workdir ||

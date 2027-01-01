@@ -12,10 +12,13 @@ vi.mock("./shell-utils.js", async (original) => ({
   ...(await original<typeof import("./shell-utils.js")>()),
   getShellConfig: async () => ({ shell: "/bin/bash", args: ["-c"] }),
 }));
-vi.mock("./shell-snapshot.js", async (original) => ({
-  ...(await original<typeof import("./shell-snapshot.js")>()),
-  maybeWrapCommandWithShellSnapshot: vi.fn(),
-}));
+vi.mock("./shell-snapshot.js", async (original) => {
+  const actual = await original<typeof import("./shell-snapshot.js")>();
+  return {
+    ...actual,
+    maybeWrapCommandWithShellSnapshot: vi.fn(actual.maybeWrapCommandWithShellSnapshot),
+  };
+});
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(restoreMocksAndEnvs);
@@ -51,12 +54,6 @@ it.skipIf(process.platform === "win32")(
 it.skipIf(process.platform === "win32")(
   "keeps naturally present priority paths available during startup capture",
   async () => {
-    const { maybeWrapCommandWithShellSnapshot } = await import("./shell-snapshot.js");
-    const actual =
-      await vi.importActual<typeof import("./shell-snapshot.js")>("./shell-snapshot.js");
-    vi.mocked(maybeWrapCommandWithShellSnapshot).mockImplementation(
-      actual.maybeWrapCommandWithShellSnapshot,
-    );
     const home = tempDirs.make("openclaw-snapshot-priority-");
     const bin = path.join(home, "bin");
     fs.mkdirSync(bin);
@@ -94,7 +91,8 @@ it.skipIf(process.platform === "win32")(
       shellBinding,
       usePty: false,
     });
-    const result = spawnSync(prepared.argv[0]!, prepared.argv.slice(1), {
+    const argv = prepared.argv;
+    const result = spawnSync(argv[0]!, argv.slice(1), {
       cwd: prepared.cwd,
       env: prepared.env,
       encoding: "utf8",
@@ -106,6 +104,35 @@ it.skipIf(process.platform === "win32")(
     shellBinding.assertPinned();
     fs.symlinkSync("/bin/sh", path.join(earlier, "bash"));
     expect(() => shellBinding.assertPinned()).toThrow(/shell changed/i);
+  },
+);
+
+it.skipIf(process.platform !== "linux" || process.getuid?.() === 0)(
+  "runs an execute-only private shell and refuses a later revision",
+  async () => {
+    const home = tempDirs.make("openclaw-private-shell-");
+    const shell = path.join(home, "sh");
+    fs.copyFileSync("/bin/sh", shell);
+    fs.chmodSync(shell, 0o111);
+    vi.stubEnv("SHELL", shell);
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(home, "state"));
+    const request = {
+      command: "printf ready",
+      workdir: home,
+      env: { HOME: home, OPENCLAW_SHELL: "exec" },
+      usePty: false,
+    };
+    expect(() => fs.accessSync(shell, fs.constants.R_OK)).toThrow();
+    const shellBinding = await bindHostExecShell(request);
+    const prepare = () =>
+      prepareHostExecSpawn({ ...request, shellBinding, execCommand: request.command });
+    const launch = await prepare();
+    const argv = launch.argv;
+    expect(argv[0]).toBe(shell);
+    const ran = spawnSync(shell, argv.slice(1), { env: launch.env, encoding: "utf8" });
+    expect(ran).toMatchObject({ status: 0, stdout: "ready" });
+    fs.chmodSync(shell, 0o711);
+    await expect(prepare()).rejects.toThrow(/shell changed/i);
   },
 );
 
@@ -136,9 +163,10 @@ it.skipIf(process.platform === "win32").each([true, false])(
       shellBinding,
       execCommand: params.command,
     });
+    const argv = launch.argv;
     const input = await launch.input?.();
     const run = () =>
-      spawnSync(launch.argv[0]!, launch.argv.slice(1), {
+      spawnSync(argv[0]!, argv.slice(1), {
         env: launch.env,
         cwd: home,
         input,
@@ -161,7 +189,7 @@ it.skipIf(Boolean(process.versions.bun))(
     let now = 0;
     const monitor = createMainThreadStallMonitor(() => now);
     monitor.setEventLoopSampling(true);
-    vi.mocked(maybeWrapCommandWithShellSnapshot).mockImplementation(async ({ command }) => {
+    vi.mocked(maybeWrapCommandWithShellSnapshot).mockImplementationOnce(async ({ command }) => {
       await Promise.resolve();
       expect(getMainThreadTaskName()).toBe("exec:spawn-prepare");
       now += 1_200;

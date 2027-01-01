@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { quoteCliArg, quotePowerShellArg } from "../cli/quote-cli-arg.js";
@@ -8,11 +10,53 @@ import {
   resolveWindowsNativeRedirect,
 } from "../infra/windows-native-redirect.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { GITHUB_EXEC_CREDENTIAL_UNAVAILABLE } from "./github-exec-credential.js";
 import { GITHUB_PUBLIC_HOST, resolveConfiguredGitHubHost } from "./github-host.js";
 import { buildGitHubHeadlessBusGuard } from "./github-session-bus.js";
 
 const log = createSubsystemLogger("agents/github-exec");
+
+export async function trackGitHubShellLaunch() {
+  const dir = await fs.promises.mkdtemp(path.join(tmpdir(), "openclaw-launch-"));
+  const pending = path.join(dir, "pending");
+  const refused = pending + ".refused";
+  const file = await fs.promises.open(pending, "wx", 0o600).catch(async (error: unknown) => {
+    await fs.promises.rmdir(dir).catch(() => undefined);
+    throw error;
+  });
+  const finished = createDeferredCore();
+  let watcher: fs.FSWatcher | undefined;
+  try {
+    watcher = fs.watch(dir, () => {
+      if (!fs.existsSync(pending)) {
+        finished.resolve();
+      }
+    });
+    watcher.on("error", () => watcher?.close());
+  } catch {}
+  const result = finished.promise.then(async () => {
+    watcher?.close();
+    try {
+      const original = await file.stat({ bigint: true });
+      if (original.nlink === 0n) {
+        return false;
+      }
+      for (const name of [refused, pending]) {
+        const entry = fs.lstatSync(name, { bigint: true, throwIfNoEntry: false });
+        if (original.dev === entry?.dev && original.ino === entry.ino) {
+          await fs.promises.unlink(name);
+          return name === refused;
+        }
+      }
+      return false;
+    } finally {
+      await file.close();
+      await fs.promises.rmdir(dir).catch(() => undefined);
+    }
+  });
+  return { pending, result, finish: finished.resolve };
+}
 
 function skipNativeRedirect(stage: NativeRedirectStage): undefined {
   log.debug("Managed GitHub resolver startup", { stage });
@@ -44,6 +88,7 @@ export function buildGitHubExecLaunchArgv(
     bashEnv?: string;
     tokenFromStdin?: boolean;
     shellIdentity?: Pick<import("node:fs").BigIntStats, "dev" | "ino" | "ctimeNs">;
+    shellCheck?: string;
   },
 ): string[] {
   const workerUrl = resolveRuntimeProcessEntrypointUrl("githubExec");
@@ -113,8 +158,8 @@ export function buildGitHubExecLaunchArgv(
   const pin = options?.shellIdentity;
   const verify = pin
     ? `command -p env -i BUN_BE_BUN=1 ${quoteCliArg(process.execPath)} -e ${quoteCliArg(
-        'const s=require("node:fs").statSync(process.argv[1],{bigint:true,throwIfNoEntry:false});if(!s||[s.dev,s.ino,s.ctimeNs].join(":")!==process.argv[2])process.exit(1)',
-      )} "$1" ${pin.dev}:${pin.ino}:${pin.ctimeNs} 2>/dev/null || { printf '%s\\n' 'The Gateway shell changed or could not be verified. Check the installation and retry.' >&2; exit 1; }; `
+        'const fs=require("node:fs"),[,shell,pin,check]=process.argv;let ok=false;try{const s=fs.statSync(shell,{bigint:true});ok=[s.dev,s.ino,s.ctimeNs].join(":")===pin}catch{}if(check){if(ok)fs.unlinkSync(check);else fs.renameSync(check,check+".refused")}if(!ok)process.exit(1)',
+      )} "$1" ${pin.dev}:${pin.ino}:${pin.ctimeNs} ${quoteCliArg(options.shellCheck ?? "")} 2>/dev/null || { printf '%s\\n' 'The Gateway shell changed or could not be verified. Check the installation and retry.' >&2; exit 1; }; `
     : "";
   const bootstrap = `set +x; ${readToken}; export OPENCLAW_GITHUB_LAUNCH="$(printf %s "$GH_TOKEN" | command -p cksum):"${quoteCliArg(`${host}:${profileDir}`)}; GH_HOST=${quoteCliArg(host)}; ${publicToken ? "GH_ENTERPRISE_TOKEN=;" : "GH_ENTERPRISE_TOKEN=$GH_TOKEN; GH_TOKEN=;"} GITHUB_TOKEN=; GITHUB_ENTERPRISE_TOKEN=; export GH_HOST GH_TOKEN GH_ENTERPRISE_TOKEN GITHUB_TOKEN GITHUB_ENTERPRISE_TOKEN; ${headlessBus} ${bashEnv}${verify}exec "$@"`;
   return ["/bin/sh", "-c", bootstrap, "openclaw-github-exec", ...argv];

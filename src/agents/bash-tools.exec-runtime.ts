@@ -86,6 +86,7 @@ import {
   resolvePendingMaxOutputChars,
 } from "./bash-tools.shared.js";
 import type { ExecApprovalTransport } from "./exec-approval-transport.js";
+import { trackGitHubShellLaunch } from "./github-exec-launch.js";
 import { captureAgentCleanupScope, recordAgentCleanupFailure } from "./run-cleanup-timeout.js";
 import { isAgentRunRestartAbortReason } from "./run-termination.js";
 import type { AgentToolResult } from "./runtime/index.js";
@@ -203,7 +204,7 @@ export async function runExecProcess({
   approvalTransport,
   assertCurrent: initialAssertCurrent,
   initiateSpawn: initialInitiateSpawn,
-  onShellRefused,
+  settleShell,
   releaseSpawn: initialReleaseSpawn,
   onSettledBeforeNotify: initialOnSettledBeforeNotify,
   ...opts
@@ -256,7 +257,7 @@ export async function runExecProcess({
   beforeSpawn?: () => Promise<AgentToolResult<ExecToolDetails> | undefined>;
   assertCurrent?: () => void;
   initiateSpawn?: SpawnInitiation;
-  onShellRefused?: () => Promise<void>;
+  settleShell?: (refused: boolean | Promise<boolean>) => Promise<void>;
   releaseSpawn?: (reason?: "retry") => void;
 }): Promise<ExecProcessHandle> {
   const processOwners = opts.requestOwners ?? opts.accessLossOwners;
@@ -454,6 +455,8 @@ export async function runExecProcess({
   let terminateSandboxProcess: (() => Promise<void>) | undefined;
   let sandboxTermination: Promise<{ error: unknown } | undefined> | undefined;
   let secretEgressGrant: SecretEgressProcessGrant | undefined;
+  let shellCheck: Awaited<ReturnType<typeof trackGitHubShellLaunch>> | undefined;
+  let shellSettlement: Promise<void> | undefined;
   const beginSandboxTermination = () => {
     const terminate = terminateSandboxProcess;
     if (!terminate || sandboxTermination || session.exited) {
@@ -494,6 +497,7 @@ export async function runExecProcess({
   ): Promise<ExecProcessOutcome> => {
     let finalOutcome = outcome;
     session.finalizing = true;
+    shellCheck?.finish();
     try {
       if (!opts.sandbox && managedRun?.waitForExtinction) {
         finalOutcome = await settleHostExecDescendants(
@@ -510,7 +514,8 @@ export async function runExecProcess({
         beginSandboxTermination();
       }
       await sandboxTermination;
-      const [artifacts] = await Promise.allSettled([
+      const results = await Promise.allSettled([
+        shellSettlement ?? shellCheck?.result,
         finalizeSandboxExec({
           status: outcome.status,
           exitCode: outcome.exitCode,
@@ -522,8 +527,10 @@ export async function runExecProcess({
         ...(stopFailure === undefined ? [] : [stopFailure]),
         ...(termination ? [termination.error] : []),
       ];
-      if (artifacts.status === "rejected") {
-        errors.push(artifacts.reason);
+      for (const result of results) {
+        if (result.status === "rejected") {
+          errors.push(result.reason);
+        }
       }
       if (errors.length > 0) {
         const message = errors.map((error) => formatErrorMessage(error)).join("\n");
@@ -604,7 +611,11 @@ export async function runExecProcess({
         stdinMode: backendExecSpec.stdinMode,
       };
     }
+    if (settleShell && opts.githubProfileDir && opts.shellBinding) {
+      shellCheck = await trackGitHubShellLaunch();
+    }
     const spec = await prepareHostExecSpawn({
+      shellCheck: shellCheck?.pending,
       ...opts,
       env: shellRuntimeEnv,
       acceptsInput: !durable,
@@ -653,7 +664,6 @@ export async function runExecProcess({
       trace,
     });
   const spawn = async (input: SpawnInput) => {
-    await opts.shellBinding?.assertCurrent(input.env);
     const assertHostPolicy = (grantEnv?: Record<string, string>) => {
       assertHostLaunch?.(input, grantEnv);
       assertPolicyCurrent?.();
@@ -673,7 +683,15 @@ export async function runExecProcess({
     input.env = resolveExecLaunchEnv(input.env, Boolean(opts.sandbox), grant?.env);
     input.assertCurrent = assertCurrent;
     input.beforeSpawn = assertHostPolicyCurrent;
-    input.initiateSpawn = launchLifecycle.wrap(assertCurrent, assertHostPolicyCurrent);
+    const initiateSpawn = launchLifecycle.wrap(assertCurrent, assertHostPolicyCurrent);
+    input.initiateSpawn = (launch, settlement) =>
+      initiateSpawn(() => {
+        if (shellCheck && settleShell && !shellSettlement) {
+          shellSettlement = settleShell(shellCheck.result);
+          void shellSettlement.catch(() => undefined);
+        }
+        return launch();
+      }, settlement);
     const run = async () => {
       if (durable) {
         const { startDurableExecProcess } = await import("./bash-process-durable.js");
@@ -734,7 +752,11 @@ export async function runExecProcess({
       onStderr: handleOutput("stderr", sanitizeStderr),
     };
     startupSignal?.throwIfAborted();
-    await launchLifecycle.prepare(beforeSpawn);
+    const preflight = async () => {
+      await launchLifecycle.prepare(beforeSpawn);
+      await opts.shellBinding?.assertCurrent(spawnSpec.env);
+    };
+    await preflight();
     if (spawnSpec.mode === "pty") {
       try {
         managedRun = await spawn({
@@ -759,7 +781,7 @@ export async function runExecProcess({
         opts.warnings.push(warning);
         usingPty = false;
         session.bracketedPasteEnabled = undefined;
-        await launchLifecycle.prepare(beforeSpawn);
+        await preflight();
       }
     }
     if (!managedRun) {
@@ -785,9 +807,9 @@ export async function runExecProcess({
     }
   } catch (failure) {
     let error = failure;
-    if (!launchLifecycle.initiated && failure instanceof GatewayShellError && onShellRefused) {
+    if (!launchLifecycle.initiated && failure instanceof GatewayShellError && settleShell) {
       try {
-        await onShellRefused();
+        await settleShell(true);
       } catch (settlementError) {
         error = settlementError;
       }
