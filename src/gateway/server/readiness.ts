@@ -88,7 +88,6 @@ export function createReadinessChecker(
       "getRuntimeSnapshot" | "getAutostartSuppression" | "isAmbientAutostartSuppressed"
     >;
     getEventLoopHealth?: () => GatewayEventLoopHealth | undefined;
-    getPersistentEventLoopDegradation?: () => GatewayEventLoopHealth | undefined;
     getStateDatabaseFailure?: () => Error | undefined;
     getAgentDatabaseAdmissionRefusals?: () => readonly AgentDatabaseAdmissionRefusal[];
     getPluginReloadStatus?: () => GatewayPluginReloadStatus | undefined;
@@ -229,7 +228,6 @@ export function createReadinessChecker(
     };
   };
   return Object.assign(read, {
-    isSlow: () => deps.getPersistentEventLoopDegradation?.() !== undefined,
     prepare: async () => {
       const startup = getStartup();
       if (startup.status !== "started") {

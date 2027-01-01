@@ -60,51 +60,6 @@ it("serves repeated readyz probes without synchronous runtime filesystem checks"
   expect(runtimeStats.mock.calls.filter(([file]) => file === process.execPath)).toHaveLength(0);
 });
 
-it("marks a live Gateway as slow only while its main thread stays degraded", async () => {
-  let degraded = true;
-  const getReadiness = createReadinessChecker({
-    startedAt: Date.now(),
-    channelManager: {
-      getRuntimeSnapshot: () => ({ channels: {}, channelAccounts: {} }),
-      getAutostartSuppression: () => null,
-      isAmbientAutostartSuppressed: () => false,
-    },
-    getPersistentEventLoopDegradation: () =>
-      degraded
-        ? {
-            degraded: true,
-            degradedSinceMs: 60_000,
-            reasons: ["event_loop_delay"],
-            intervalMs: 1_000,
-            delayP99Ms: 350,
-            delayMaxMs: 350,
-            utilization: 0.4,
-            cpuCoreRatio: 0.4,
-          }
-        : undefined,
-  });
-  const probe = async () => {
-    const response = createMockServerResponse();
-    await handleGatewayProbeRequest(
-      createGatewayRequest({ path: "/health" }),
-      response,
-      "/health",
-      AUTH_NONE,
-      [],
-      false,
-      undefined,
-      getReadiness,
-    );
-    return { statusCode: response.statusCode, body: JSON.parse(response.body ?? "null") };
-  };
-  await expect(probe()).resolves.toEqual({
-    statusCode: 200,
-    body: { ok: true, status: "live", slow: true },
-  });
-  degraded = false;
-  await expect(probe()).resolves.toEqual({ statusCode: 200, body: { ok: true, status: "live" } });
-});
-
 it("serves all HTTP probes while runtime IO is held and reports draining", async ({ signal }) => {
   const gate = createEnteredGate();
   let draining = false;

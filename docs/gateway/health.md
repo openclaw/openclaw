@@ -118,7 +118,7 @@ A Gateway that runs as a service restarts itself once if the new Node works. Oth
 
 ### CPU pressure and event-loop delay
 
-Detailed readiness and the `health` RPC include an `eventLoop` sample. It does not change the readiness result by itself.
+Detailed readiness and the `health` RPC include an `eventLoop` sample. It does not change the readiness result by itself. `degraded` is `true` after one pause of a second or longer, under sustained load, or when shorter pauses of at least 250 ms keep repeating: 12 or more one-second samples with such a pause within a minute. `openclaw health` shows the same state.
 
 | Field                                | Meaning                                                               |
 | ------------------------------------ | --------------------------------------------------------------------- |
@@ -147,8 +147,6 @@ Occasional stalls are normal under load. If they repeat, run `openclaw gateway d
 
 Point external monitors at `GET /health`. It returns `200` with
 `{"ok":true,"status":"live"}` while the HTTP server is live, with no session or LLM call.
-
-The answer also has `"slow":true` while the Gateway's main thread has been degraded for a minute or longer, so every chat waits. The status stays `200`. See [Main-thread stall logs](#main-thread-stall-logs) to find the cause.
 
 Do not monitor `/v1/chat/completions`. Each request can create a session and call a model, which costs money.
 

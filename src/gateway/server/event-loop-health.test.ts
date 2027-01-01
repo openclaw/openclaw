@@ -68,7 +68,7 @@ function collectEvents(type: "gateway.main_thread.stall" | "gateway.event_loop.s
 
 function createMonitorHarness(params?: {
   cpuMsPerWallMs?: number;
-  utilization?: number;
+  utilization?: number | (() => number);
   isIdle?: () => boolean;
   schedulerWallOffsetMs?: number;
 }) {
@@ -78,7 +78,7 @@ function createMonitorHarness(params?: {
   const clock = createGatewaySchedulerClock(nowMs + wallOffsetMs);
   const scheduler = createTestGatewayScheduler(clock.clock);
   const cpuMsPerWallMs = params?.cpuMsPerWallMs ?? 0.1;
-  const utilization = params?.utilization ?? 0.2;
+  const utilization = params?.utilization ?? (params?.isIdle?.() ? 0.01 : 0.2);
   const cpuUsage = vi.fn((previous?: CpuUsage) => {
     const current = { user: Math.round(nowMs * cpuMsPerWallMs * 1_000), system: 0 };
     return previous
@@ -89,7 +89,7 @@ function createMonitorHarness(params?: {
     (current?: EventLoopUtilization, previous?: EventLoopUtilization) => ({
       idle: 0,
       active: current && previous ? current.active - previous.active : nowMs,
-      utilization,
+      utilization: typeof utilization === "function" ? utilization() : utilization,
     }),
   );
   vi.spyOn(performance, "now").mockImplementation(() => nowMs);
@@ -303,6 +303,21 @@ describe("createGatewayEventLoopHealthMonitor", () => {
       await harness.samples(100);
     }
     harness.expectHealth({ degraded: true, reasons: ["event_loop_delay"] });
+    await harness.samples(4_000, { degraded: false, intervalMs: 10_000 });
+  });
+
+  it("notices repeated stalls from unnamed work while the Gateway is idle", async () => {
+    let utilization = 0.01;
+    const harness = createMonitorHarness({ isIdle: () => true, utilization: () => utilization });
+    await harness.samples(50);
+    utilization = 0.08;
+    for (let index = 0; index < 24; index++) {
+      await harness.samples(150);
+      await harness.sample(350);
+      await harness.samples(83);
+    }
+    harness.expectHealth({ degraded: true, reasons: ["event_loop_delay"] });
+    utilization = 0.01;
     await harness.samples(4_000, { degraded: false, intervalMs: 10_000 });
   });
 

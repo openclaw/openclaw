@@ -215,6 +215,7 @@ export function createGatewayEventLoopHealthMonitor(deps: {
   let lastSnapshot: GatewayEventLoopHealth | undefined;
   let firstDegradedAtMs: number | null = null;
   const stalledSampleTimes: number[] = [];
+  let watchStallsUntilMs = 0;
   type WorkerCpuWindow = {
     at: number;
     revision: number;
@@ -427,6 +428,9 @@ export function createGatewayEventLoopHealthMonitor(deps: {
     if (delayMaxMs >= REPEATED_STALL_MS) {
       stalledSampleTimes.push(now);
     }
+    if (!histogramEnabled && utilization * intervalMs >= REPEATED_STALL_MS) {
+      watchStallsUntilMs = now + IDLE_SAMPLE_INTERVAL_MS;
+    }
     while (now - (stalledSampleTimes[0] ?? now) >= REPEATED_STALL_WINDOW_MS) {
       stalledSampleTimes.shift();
     }
@@ -480,6 +484,7 @@ export function createGatewayEventLoopHealthMonitor(deps: {
     samplingJob = scheduleSample(
       !degraded &&
         stalledSampleTimes.length === 0 &&
+        now >= watchStallsUntilMs &&
         deps.isIdle?.() &&
         !hasInternalDiagnosticEventInterest("gateway.event_loop.sample")
         ? IDLE_SAMPLE_INTERVAL_MS
@@ -533,6 +538,7 @@ export function createGatewayEventLoopHealthMonitor(deps: {
     lastSnapshot = undefined;
     firstDegradedAtMs = null;
     stalledSampleTimes.length = 0;
+    watchStallsUntilMs = 0;
     cancelWorkerCpuSample?.();
     lastWorkerCpuWindow = undefined;
     if (histogram) {
