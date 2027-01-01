@@ -561,6 +561,8 @@ const repositoryScriptEntries = [
   "scripts/print-live-docker-plugin-selection.mjs!",
   "scripts/qa-coverage-report.ts!",
   "scripts/qa-parity-report.ts!",
+  // QA Lab launches native discovery by path from a source checkout.
+  "scripts/qa/discover-native-e2e.mjs!",
   // qa/README.md delegates campaign Git execution to this guarded CLI by path.
   "scripts/qa/repository-checkpoint-admission.ts!",
   // Docker/release workflows launch the warning relay from copied harness roots.

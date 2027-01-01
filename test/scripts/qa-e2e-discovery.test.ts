@@ -30,6 +30,7 @@ it("discovers renamed native files directly from a source checkout", () => {
   for (const file of [old, moved, pty, browser, sdk, docker, sparse, "test/helper.test.ts"]) {
     add(root, file);
   }
+  add(root, "test/fixtures/example.e2e.test.ts");
   git(["add", "."]);
   git(["update-index", "--skip-worktree", sparse]);
   fs.unlinkSync(path.join(root, sparse));
