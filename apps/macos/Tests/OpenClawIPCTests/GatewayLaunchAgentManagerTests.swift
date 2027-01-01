@@ -388,6 +388,24 @@ struct GatewayLaunchAgentManagerTests {
 
             #expect(error == nil)
             #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot() == [["uninstall"]])
+
+            GatewayLaunchAgentManager.clearTestingDaemonCommandCalls()
+            _ = await GatewayLaunchAgentManager.runDaemonCommand(
+                ["uninstall"], runtime: BundledRuntime(root: home.appendingPathComponent("runtime/build")))
+            #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot() ==
+                [["uninstall", "--keep-environment"]])
+
+            func seeded(_ version: String, _ buildId: String) -> Bool {
+                GatewayLaunchAgentManager.seededRuntimeServesUninstall(
+                    .init(version: version, commit: "c", builtAt: "t", buildId: buildId),
+                    appBuildID: "app-build",
+                    appVersion: "2026.12.26-beta.1")
+            }
+            #expect(seeded("2026.12.26-beta.1", "app-build"))
+            #expect(seeded("2026.12.27", "newer-build"))
+            #expect(seeded("2026.12.26-beta.2", "newer-beta"))
+            #expect(!seeded("2026.12.26-beta.1", "other-build"))
+            #expect(!seeded("2026.12.25", "previous-build"))
         }
     }
 

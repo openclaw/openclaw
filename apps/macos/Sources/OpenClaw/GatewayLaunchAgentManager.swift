@@ -346,8 +346,37 @@ enum GatewayLaunchAgentManager {
         guard !self.isLaunchAgentWriteDisabled() else { return "Gateway service changes are disabled" }
         let label = custody.plist.deletingPathExtension().lastPathComponent
         self.logger.info("launchd disable requested via CLI for \(label)")
+        let runtime: BundledRuntime?
+        do { runtime = try BundledRuntime.isBundledApp ? self.uninstallRuntime() : nil } catch {
+            return error.localizedDescription
+        }
         return await self.runDaemonCommand(
-            ["uninstall"], expectedServiceAuthority: custody, checkCurrent: checkCurrent)
+            ["uninstall"], runtime: runtime, expectedServiceAuthority: custody, checkCurrent: checkCurrent)
+    }
+
+    private static func uninstallRuntime() throws -> BundledRuntime {
+        let info = Bundle.main.infoDictionary ?? [:]
+        if let seeded = try? BundledRuntime.seeded(),
+           let data = try? Data(contentsOf: seeded.packageRoot.appendingPathComponent("dist/build-info.json")),
+           let build = try? JSONDecoder().decode(BundledRuntime.BuildInfo.self, from: data),
+           self.seededRuntimeServesUninstall(
+               build,
+               appBuildID: info["OpenClawRuntimeBuildID"] as? String,
+               appVersion: GatewayEnvironment.appVersionString())
+        {
+            return seeded
+        }
+        return try BundledRuntime.resolve(bundle: .main)
+    }
+
+    static func seededRuntimeServesUninstall(
+        _ seeded: BundledRuntime.BuildInfo,
+        appBuildID: String?,
+        appVersion: String?) -> Bool
+    {
+        if seeded.buildId == appBuildID { return true }
+        guard let appVersion else { return false }
+        return CLIInstallPrompter.isManagedUpgrade(found: appVersion, required: seeded.version)
     }
 
     private static func serviceCLIForEnable(
@@ -913,6 +942,9 @@ extension GatewayLaunchAgentManager {
                 else { return .failure(self.runtimePinSelectionChanged) }
                 arguments += ["--expected-runtime-pin", expectation]
             }
+        }
+        if args == ["uninstall"], runtime != nil, invocation.supportsExpectedRuntimePin {
+            arguments.append("--keep-environment")
         }
         let finishStaging: (@Sendable (Bool) -> Void)?
         do {

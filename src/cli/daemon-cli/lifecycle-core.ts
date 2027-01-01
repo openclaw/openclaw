@@ -178,6 +178,7 @@ export async function runServiceUninstall(params: {
       env: process.env,
       stdout,
       warn: json ? (message) => warnings.push(message) : undefined,
+      keepEnvironment: params.opts?.keepEnvironment,
     });
   } catch (err) {
     fail(`${params.serviceNoun} uninstall failed: ${String(err)}`, params.renderFailureHints());

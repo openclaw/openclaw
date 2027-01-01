@@ -777,10 +777,14 @@ it("includes retained service warnings in JSON uninstall output", async () => {
   service.uninstall.mockImplementationOnce(async ({ warn }) => warn?.(message));
   await runServiceUninstall({
     ...createServiceRunArgs(),
+    opts: { json: true, keepEnvironment: true },
     stopBeforeUninstall: true,
     assertNotLoadedAfterUninstall: true,
   });
   expect(readJsonLog()).toMatchObject({ result: "uninstalled", warnings: [message] });
+  expect(service.uninstall).toHaveBeenCalledWith(
+    expect.objectContaining({ keepEnvironment: true }),
+  );
 });
 
 const failureHint = "Run openclaw gateway status --deep to inspect the service, then retry.";

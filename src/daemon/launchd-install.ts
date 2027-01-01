@@ -51,10 +51,11 @@ export async function uninstallLaunchAgent(
   await assertExternalLaunchAgentMutation(env, "uninstall");
   const domain = resolveLaunchAgentGuiDomain();
   const label = resolveLaunchAgentLabel(env);
-  const { loaded, environmentFiles } =
+  const { loaded, environmentFiles: generatedFiles } =
     kind === "gateway"
       ? await readLaunchAgentGatewayForRemoval(env)
       : { loaded: await readLoadedLaunchAgentState(env), environmentFiles: undefined };
+  const environmentFiles = args.keepEnvironment ? undefined : generatedFiles;
   if (environmentFiles) {
     await fs.access(path.dirname(environmentFiles.envFile), fs.constants.W_OK);
   }

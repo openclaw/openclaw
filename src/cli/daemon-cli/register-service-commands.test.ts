@@ -225,6 +225,18 @@ describe("addGatewayServiceCommands", () => {
     expect(expectSingleDaemonCall(runDaemonStatus).rpc).toHaveProperty("timeout", "200");
   });
 
+  it("accepts --keep-environment on uninstall only", async () => {
+    const program = new Command().enablePositionalOptions().exitOverride();
+    registerDaemonCli(program);
+    await program.parseAsync(["daemon", "uninstall", "--keep-environment"], { from: "user" });
+    expect(runDaemonUninstall).toHaveBeenCalledWith(
+      expect.objectContaining({ keepEnvironment: true }),
+    );
+    await expect(
+      program.parseAsync(["daemon", "start", "--keep-environment"], { from: "user" }),
+    ).rejects.toThrow("unknown option");
+  });
+
   it("inherits an explicit parent port instead of a status leaf default", async () => {
     const gateway = gatewayCommand().enablePositionalOptions();
     const status = gateway.commands.find((command) => command.name() === "status")!;

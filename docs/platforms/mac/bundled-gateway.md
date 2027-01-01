@@ -92,9 +92,12 @@ or off.
 
 ### Switch hosting modes
 
-If the new mode fails to start, the app restores the previous one. If switching
-to app hosting would lose service settings, the app leaves the service unchanged:
-move the reported settings into the profile's configuration or `.env` file, run
+If the new mode fails to start, the app restores the previous one. Switching to
+app hosting, or pausing, keeps the service's generated environment file: the
+app-hosted Gateway uses its settings, and the service gets them back when you
+switch on or resume. If switching to app hosting would lose other service
+settings, the app leaves the service unchanged: move the reported settings into
+the profile's configuration or `.env` file, run
 `openclaw gateway install --force`, then retry.
 
 ### Manage the service from the CLI

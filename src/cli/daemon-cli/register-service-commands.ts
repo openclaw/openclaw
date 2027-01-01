@@ -150,14 +150,22 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
     ["uninstall", "Uninstall", "runDaemonUninstall"],
     ["start", "Start", "runDaemonStart"],
   ] as const) {
-    parent
+    const lifecycleCommand = parent
       .command(name)
       .description(`${description} the Gateway service (launchd/systemd/schtasks)`)
-      .option("--json", "Output JSON", false)
-      .action(async (cmdOpts, command) => {
-        const lifecycle = await import("./lifecycle.js");
-        await lifecycle[action]({ ...cmdOpts, json: resolveJsonOption(cmdOpts, command) });
-      });
+      .option("--json", "Output JSON", false);
+    if (name === "uninstall") {
+      lifecycleCommand.addOption(
+        new Option(
+          "--keep-environment",
+          "Keep the generated service environment for a later reinstall (launchd only)",
+        ).hideHelp(),
+      );
+    }
+    lifecycleCommand.action(async (cmdOpts, command) => {
+      const lifecycle = await import("./lifecycle.js");
+      await lifecycle[action]({ ...cmdOpts, json: resolveJsonOption(cmdOpts, command) });
+    });
   }
 
   parent
