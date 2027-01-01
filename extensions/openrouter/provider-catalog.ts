@@ -24,10 +24,9 @@ import {
   filterStringEntries,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { OPENROUTER_BASE_URL } from "./provider-defaults.js";
+import { normalizeOpenRouterBaseUrl, OPENROUTER_BASE_URL } from "./provider-defaults.js";
 
-export { OPENROUTER_BASE_URL } from "./provider-defaults.js";
-const OPENROUTER_LEGACY_BASE_URL = "https://openrouter.ai/v1";
+export { normalizeOpenRouterBaseUrl, OPENROUTER_BASE_URL } from "./provider-defaults.js";
 const OPENROUTER_MODELS_CACHE_TTL_MS = 60_000;
 const OPENROUTER_DEFAULT_MODEL_ID = "openrouter/auto";
 const OPENROUTER_DEFAULT_CONTEXT_WINDOW = 200000;
@@ -50,17 +49,6 @@ const OPENROUTER_KIMI_K2_5_COST = {
   cacheRead: 0.22,
   cacheWrite: 0,
 };
-
-export function normalizeOpenRouterBaseUrl(baseUrl: string | undefined): string | undefined {
-  const normalized = baseUrl?.trim().replace(/\/+$/, "");
-  if (!normalized) {
-    return undefined;
-  }
-  if (normalized === OPENROUTER_BASE_URL || normalized === OPENROUTER_LEGACY_BASE_URL) {
-    return OPENROUTER_BASE_URL;
-  }
-  return undefined;
-}
 
 export function resolveOpenRouterApiBaseUrl(baseUrl: string | undefined): string {
   const normalized =

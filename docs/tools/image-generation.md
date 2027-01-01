@@ -344,10 +344,10 @@ DeepInfra also supports editing.
 
   </Accordion>
   <Accordion title="OpenRouter image models">
-    Use the `openrouter/` prefix, for example `openrouter/google/gemini-3.1-flash-image`. Built-in
-    shortcuts include `google/gemini-3.1-flash-image` and `openai/gpt-5.4-image-2`.
-    For Gemini Pro through OpenRouter, use `openrouter/google/gemini-3-pro-image`.
-    `google/gemini-3-pro-image` selects Google directly.
+    Use the `openrouter/` prefix, for example `openrouter/google/gemini-3.1-flash-image`. For Gemini Pro through OpenRouter,
+    use `openrouter/google/gemini-3-pro-image`. `google/gemini-3.1-flash-image` and
+    `google/gemini-3-pro-image` select Google directly, even when Google is disabled.
+    If a saved Flash selection was intended for OpenRouter, include the `openrouter/` prefix.
 
     OpenClaw forwards `prompt`, `count`, reference images, and Gemini-compatible `aspectRatio` /
     `resolution` hints to `/api/v1/images`. Custom OpenRouter base URLs use the chat-completions route.

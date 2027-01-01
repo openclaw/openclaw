@@ -1,3 +1,7 @@
+import {
+  generateImage as runImage,
+  type GenerateImageParams,
+} from "openclaw/plugin-sdk/image-generation-runtime";
 import { resolveProviderHttpRequestConfigWithOriginTrust } from "openclaw/plugin-sdk/provider-http";
 import {
   getProviderHttpMocks,
@@ -65,6 +69,106 @@ function respondWithChat(message: Record<string, unknown>) {
 describe("openrouter image generation provider", () => {
   beforeEach(() => {
     resolveApiKeyForProviderMock.mockResolvedValue({ apiKey: "openrouter-key" });
+  });
+
+  const stable = "google/gemini-3.1-flash-image";
+  const preview = `${stable}-preview`;
+  function automaticRequest(params: Partial<GenerateImageParams> = {}) {
+    const provider = buildOpenRouterImageGenerationProvider();
+    provider.isConfiguredAsync = async () => true;
+    return runImage(
+      { cfg: customConfig(), prompt: "draw a sticker", ...params },
+      {
+        listProviders: () => [provider],
+        getProvider: (id) => (id === provider.id ? provider : undefined),
+        log: { warn() {} },
+      },
+    );
+  }
+
+  function rejectOnce(
+    status = 404,
+    message = `The model '${stable}' does not exist.`,
+    code?: string,
+  ) {
+    postJsonRequestMock.mockResolvedValueOnce({
+      response: Response.json({ error: { message, code } }, { status }),
+      release: vi.fn(async () => {}),
+    });
+    respondWithChat({ images: [{ imageUrl: { url: "data:image/png;base64,cG5n" } }] });
+  }
+
+  it.each([false, true])(
+    "recovers an unpinned preview-only custom endpoint (edit=%s)",
+    async (edit) => {
+      rejectOnce(edit ? 400 : 404, undefined, edit ? "model_not_found" : undefined);
+      const result = await automaticRequest({
+        inputImages: edit ? [{ buffer: Buffer.from("png"), mimeType: "image/png" }] : undefined,
+      });
+      expect(result.model).toBe(preview);
+      expect(result.images[0]?.buffer).toEqual(Buffer.from("png"));
+      const url = "https://custom.openrouter.test/api/v1/chat/completions";
+      const content = edit
+        ? [
+            { type: "text", text: "draw a sticker" },
+            { type: "image_url", image_url: { url: "data:image/png;base64,cG5n" } },
+          ]
+        : "draw a sticker";
+      const messages = [{ role: "user", content }];
+      expect(postJsonRequestMock.mock.calls).toMatchObject([
+        [{ url, body: { model: stable, messages } }],
+        [{ url, body: { model: preview, messages } }],
+      ]);
+    },
+  );
+
+  it("stops after a single preview retry", async () => {
+    rejectOnce();
+    rejectOnce(404, `Model ${preview} not found`, "model_not_found");
+    await expect(automaticRequest()).rejects.toThrow(/not found/);
+    expect(postJsonRequestMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not retry a structured error naming a different model", async () => {
+    rejectOnce(404, "Model other not found", "model_not_found");
+    await expect(automaticRequest()).rejects.toThrow(/other/);
+    expect(postJsonRequestMock).toHaveBeenCalledOnce();
+  });
+
+  it.each(["hosted", "override", "saved", "fallback"])(
+    "never substitutes a preview model for %s",
+    async (source) => {
+      rejectOnce(404, undefined, "model_not_found");
+      const pin = `openrouter/${stable}`;
+      const image =
+        source === "saved"
+          ? { primary: pin }
+          : source === "fallback"
+            ? { primary: "missing/image", fallbacks: [pin] }
+            : {};
+      await expect(
+        automaticRequest({
+          cfg:
+            source === "hosted"
+              ? {}
+              : { ...customConfig(), agents: { defaults: { mediaModels: { image } } } },
+          modelOverride: source === "override" ? pin : undefined,
+        }),
+      ).rejects.toThrow(/does not exist/);
+      expect(postJsonRequestMock).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    [404, "Route not found"],
+    [404, "Model other not found"],
+    [403, `Model ${stable} not found`],
+    [429, "Model not found"],
+    [500, "Model not found"],
+  ] as const)("does not retry unrelated HTTP %s: %s", async (status, message) => {
+    rejectOnce(status, message);
+    await expect(automaticRequest()).rejects.toThrow(String(status));
+    expect(postJsonRequestMock).toHaveBeenCalledOnce();
   });
 
   it.each([

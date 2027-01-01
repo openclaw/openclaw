@@ -61,6 +61,9 @@ function extractBundledProviderPolicySurface(
   mod: Record<string, unknown>,
 ): BundledProviderPolicySurface | null {
   const surface: BundledProviderPolicySurface = extractProviderPolicySurface(mod) ?? {};
+  if (typeof mod.imageDefaultCompatibility === "function") {
+    Object.assign(surface, { imageDefaultCompatibility: mod.imageDefaultCompatibility });
+  }
   if (typeof mod.supportsNativeAudioInput === "function") {
     Object.assign(surface, { supportsNativeAudioInput: mod.supportsNativeAudioInput });
   }

@@ -401,52 +401,32 @@ describe("image generation live provider filter coverage", () => {
     };
   }
 
-  it.each(["saved", "override"])(
-    "routes the .25 %s stable Flash shorthand to a custom OpenRouter endpoint",
-    async (source) => {
-      const stable = "google/gemini-3.1-flash-image";
-      const { run } = await openRouterOnly({
-        models: {
-          providers: {
-            openrouter: { baseUrl: "https://custom.openrouter.test/api/v1", models: [] },
-          },
-        },
-        agents: {
-          defaults: {
-            mediaModels: { image: { primary: source === "saved" ? stable : undefined } },
-          },
-        },
-      });
-      expect(await run(source === "override" ? stable : undefined)).toMatchObject({
-        provider: "openrouter",
-        model: stable,
-      });
+  it.each(["google/gemini-3.1-flash-image", "google/gemini-3-pro-image"])(
+    "keeps %s on its selected provider when only OpenRouter is enabled",
+    async (model) => {
+      const { run, sent } = await openRouterOnly({});
+      await expect(run(model)).rejects.toThrow(
+        /No image-generation provider registered for google/,
+      );
+      expect(sent).toEqual([]);
+      expect(await run(`openrouter/${model}`)).toMatchObject({ provider: "openrouter", model });
+      expect(sent).toEqual([model]);
     },
   );
 
-  const pro = "google/gemini-3-pro-image";
-  it("does not dispatch an explicit Google Pro selection to OpenRouter when Google is disabled", async () => {
-    const { run, sent } = await openRouterOnly({});
-    await expect(run(pro)).rejects.toThrow(/No image-generation provider registered for google/);
-    expect(sent).toEqual([]);
-  });
-
-  it("honors the saved fallback when the configured Google Pro provider is missing", async () => {
-    const flash = "google/gemini-3.1-flash-image";
-    const { run, sent } = await openRouterOnly({
-      agents: {
-        defaults: { mediaModels: { image: { primary: pro, fallbacks: [`openrouter/${flash}`] } } },
-      },
-    });
-    expect(await run()).toMatchObject({ provider: "openrouter", model: flash });
-    expect(sent).toEqual([flash]);
-  });
-
-  it("sends fully qualified OpenRouter Pro selections unchanged", async () => {
-    const { run, sent } = await openRouterOnly({});
-    expect(await run(`openrouter/${pro}`)).toMatchObject({ provider: "openrouter", model: pro });
-    expect(sent).toEqual([pro]);
-  });
+  it.each(["google/gemini-3.1-flash-image", "google/gemini-3-pro-image"])(
+    "honors the saved fallback when %s is unavailable",
+    async (primary) => {
+      const fallback = "openai/gpt-5.4-image-2";
+      const { run, sent } = await openRouterOnly({
+        agents: {
+          defaults: { mediaModels: { image: { primary, fallbacks: [`openrouter/${fallback}`] } } },
+        },
+      });
+      expect(await run()).toMatchObject({ provider: "openrouter", model: fallback });
+      expect(sent).toEqual([fallback]);
+    },
+  );
 
   it("fails filtered sweeps when no requested provider is attempted", () => {
     expect(() =>

@@ -39,6 +39,7 @@ export function resolveImageGenerationModelCapabilities(
 }
 
 type ImageGenerationRuntimeDeps = {
+  automaticImageDefaults?: boolean;
   getProvider?: typeof getImageGenerationProvider;
   listProviders?: typeof listImageGenerationProviders;
   getProviderEnvVars?: typeof getProviderEnvVarsCore;
@@ -85,6 +86,7 @@ async function runImageGeneration(
 
   return runMediaGenerationCandidates({
     request: params,
+    automaticImageDefaults: deps.automaticImageDefaults,
     listProviders,
     getProviderEnvVars: deps.getProviderEnvVars,
     capability: "image",
