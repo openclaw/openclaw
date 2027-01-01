@@ -372,7 +372,7 @@ Look for `status: "accepted"` and `targetDisposition: "queued"`. Rejections can 
 | `delivery.status`    | `pending`: a later result for your child or yourself. `skipped`: no later delivery.         |
 | `status: "no_reply"` | No text, or the target replied directly.                                                    |
 | `replyTruncated`     | Incomplete reply. Ask for the rest or a file.                                               |
-| `note`               | Queued in the active run, not read yet. Do not resend.                             |
+| `note`               | Queued in the active run, not read yet. Do not resend.                                      |
 | `replyWait`          | `{ status: "unavailable", reason }`: your role cannot watch that run. Read the reply later. |
 | `sentBeforeError`    | Already sent. Check the run before retrying.                                                |
 
