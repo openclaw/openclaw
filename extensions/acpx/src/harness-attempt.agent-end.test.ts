@@ -1157,6 +1157,9 @@ describe("runAcpHarnessAttempt delivered final reply", () => {
     { ending: "another run takes over during the send", superseded: true, saves: false },
   ])("saves it only while the run owns the session when $ending", async (scenario) => {
     const { sent, timesOut, stops, superseded, saves } = scenario;
+    if (timesOut) {
+      vi.useFakeTimers();
+    }
     const delivered = openDeliveringLoopback();
     toolsMock.close.mockImplementation(async () => {
       delivered.abort();
@@ -1181,7 +1184,8 @@ describe("runAcpHarnessAttempt delivered final reply", () => {
           await vi.waitFor(() => expect(saved).toHaveLength(2));
         }
         if (timesOut) {
-          await waitForAbort(turn.signal);
+          await vi.advanceTimersByTimeAsync(input.timeoutMs);
+          expect(turn.signal?.aborted).toBe(true);
         }
         owned = !superseded;
         if (stops) {

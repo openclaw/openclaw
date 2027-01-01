@@ -92,8 +92,18 @@ export function createAcpToolCallProjection(params: {
     const mayCover = result.isError
       ? !coveredByReply && params.isPromptStopped?.()
       : !coveredByReply || coveredByReply.result?.isError;
+    const isTool = (name: string) =>
+      call.unwrapped ? call.name === name : call.title === `mcp__openclaw__${name}`;
+    const id = call.args.id ?? call.input?.id;
     const receiptOnly = !Object.keys(call.args).length && result.text === reply?.result?.text;
-    if (reply && mayCover && (receiptOnly || sentAs(call, reply.args))) {
+    if (
+      reply &&
+      mayCover &&
+      (isTool(reply.name) ||
+        (isTool("dispatch_action") &&
+          (id === reply.name || id === `openclaw:core:${reply.name}`))) &&
+      (receiptOnly || sentAs(call, reply.args))
+    ) {
       [unsaved, coveredByReply] = [coveredByReply, call];
     }
     const meta = call.title ? { meta: call.title } : {};

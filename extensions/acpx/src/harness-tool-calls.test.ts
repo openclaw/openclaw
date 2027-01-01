@@ -171,6 +171,21 @@ describe("createAcpToolCallProjection", () => {
         rows: [host],
       },
       {
+        agent: "calls other tools with the same arguments or receipt",
+        steps: [
+          "deliver",
+          ["a", { ...completed, title: "message", kind: "other", rawInput: args }],
+          ["b", { ...dispatched, ...completed, rawInput: { id: "openclaw:core:other", args } }],
+          ["c", { ...completed, title: "mcp__openclaw__other", kind: "other" }],
+        ],
+        rows: [
+          host,
+          ["a", args, "delivered"],
+          ["b", { id: "openclaw:core:other", args }, "delivered"],
+          ["c", {}, "delivered"],
+        ],
+      },
+      {
         agent: "has another message without arguments open",
         steps: [["b", silent], "deliver", ["b", { ...completed, rawOutput: "Other receipt" }]],
         rows: [host, ["b", {}, "delivered"]],

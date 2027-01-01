@@ -2002,11 +2002,12 @@ export async function runAcpHarnessAttempt(params: {
       decideSteerGate("closed");
       clearTimeout(timer);
       const reply = input.abortSignal?.aborted ? undefined : readReply?.();
-      replySaved =
-        reply &&
-        toolCalls.saveReply(reply, history.append).catch((error: unknown) => {
+      if (reply) {
+        void saveText().catch(() => {});
+        replySaved = toolCalls.saveReply(reply, history.append).catch((error: unknown) => {
           log.warn(`Could not save the delivered reply: ${formatErrorMessage(error)}`);
         });
+      }
       void loopback?.close().then(stopPrompt, stopPrompt);
     };
     if (delivered?.aborted) {

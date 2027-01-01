@@ -138,15 +138,19 @@ it("keeps the answer above a tool that is still running when the turn is stopped
   expect(await harness.rows()).toEqual(["user:PROMPT", "assistant:ANSWER"]);
 });
 
-it("keeps a final reply that is delivered while the plugin reloads", async () => {
+it.each(["plugin reload", "no tool event"])("orders the final reply: %s", async (end) => {
   const delivered = new AbortController();
   const reload = new AbortController();
   const args = { action: "send", final: true, message: "DONE" };
   await harness.run(
     async ({ send }) => {
-      await send(say("LOOKING"), tool("t1", "in_progress"));
-      reload.abort();
-      throw new Error("agent exited");
+      await send(say("LOOKING"));
+      if (end === "plugin reload") {
+        await send(tool("t1", "in_progress"));
+        reload.abort();
+        throw new Error("agent exited");
+      }
+      delivered.abort();
     },
     {
       generationSignal: reload.signal,
@@ -164,7 +168,7 @@ it("keeps a final reply that is delivered while the plugin reloads", async () =>
     },
   );
   expect(await harness.rows()).toEqual(["user:PROMPT", "assistant:LOOKING", "call:1", "result:1"]);
-  expect((await harness.messages()).slice(2)).toMatchObject([
+  expect((await harness.messages()).slice(2, 4)).toMatchObject([
     { content: [{ type: "toolCall", name: "message", arguments: args }] },
     { isError: false, content: [{ type: "text", text: "Sent" }] },
   ]);
