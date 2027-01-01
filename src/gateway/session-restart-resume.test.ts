@@ -36,11 +36,14 @@ import type { InternalSessionEntry, SessionEntry } from "../config/sessions/type
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { rotateAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
+import { chatRef } from "../sessions/chat-ref.js";
+import { owe } from "../sessions/owed.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { attachSessionControllerInputOperation } from "../sessions/session-controller.mailbox-claim.js";
 import {
   bindSessionControllerSource,
   releaseSessionControllerClaim,
+  reserveSessionControllerSource,
 } from "../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
 import { captureSessionTarget } from "../sessions/session-controller.target.js";
@@ -936,6 +939,64 @@ it("clears a staged turn's restart marker without replacing the previous result"
       await operation.ownerSettlement;
     }
   }));
+
+it.for([
+  { name: "saved result", saved: true, marked: false },
+  { name: "ordinary turn", saved: false, marked: true },
+])("marks an admitted turn cut off before its run started ($name)", ({ saved, marked }) =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    const scope = { agentId: "main", sessionKey: "agent:main:early-cut", sessionId: "early-cut" };
+    const storePath = resolveSessionStorePathCore(undefined, { agentId: scope.agentId });
+    replaceSessionEntrySync(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    const id = "early-cut-input";
+    const text = "A helper finished.";
+    if (saved) {
+      await owe({ id, to: chatRef({ ...scope, storePath }), kind: "exec", text });
+    }
+    const recorder = createUserTurnTranscriptRecorder({
+      target: { ...scope, storePath, sessionEntry: undefined },
+      input: {
+        text,
+        timestamp: 1,
+        idempotencyKey: id,
+        ...(saved ? { provenance: { kind: "internal_system", sourceTool: "exec" } } : {}),
+      },
+    });
+    expect(await recorder.stageApproved!({ runId: id, assertCurrent() {} })).toBe(true);
+    const target = captureSessionTarget({
+      ...scope,
+      incarnation: scope.sessionId,
+      storeScope: storePath,
+    });
+    const operation = createReplyOperation({ ...scope, target, resetTriggered: false });
+    const source = createQueueTestRun(
+      { prompt: text, userTurnTranscriptRecorder: recorder },
+      scope,
+    );
+    const input = reserveSessionControllerSource(scope.sessionKey, {
+      target,
+      policy: { mode: "followup" },
+    });
+    bindSessionControllerSource(input, source);
+    attachSessionControllerInputOperation(source, operation);
+    try {
+      await persistRunningSessionsForRestart({ cfg: {} });
+      expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart).toEqual(
+        marked ? expect.any(Object) : undefined,
+      );
+      expect((await listSessionPendingInputs(scope)).items).toMatchObject([
+        { runId: id, state: "queued" },
+      ]);
+    } finally {
+      recorder.finishPendingInput?.("cancelled", "failed");
+      await recorder.waitForPendingInputSettlement?.();
+      operation.complete();
+      releaseSessionControllerClaim(input.claim!);
+      await input.claim!.settlement.promise;
+    }
+  }),
+);
 
 it.each(["restart", "user", "completed"] as const)(
   "selects retained %s work at the restart marker snapshot",

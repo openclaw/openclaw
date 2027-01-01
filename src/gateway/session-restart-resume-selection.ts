@@ -19,6 +19,7 @@ import {
 } from "../agents/subagents/registry/subagent-registry-read.js";
 import { isSubagentPausedByYield } from "../agents/subagents/registry/subagent-requester-turn-custody.js";
 import { hasSubagentRunEnded } from "../agents/subagents/registry/subagent-run-liveness.js";
+import { readOwedKind } from "../config/sessions/session-pending-input-value.js";
 import { matchesRestartResumeWriter } from "../config/sessions/session-restart-resume-scope.js";
 import { restartResumeSkipReason } from "../config/sessions/session-run-lifecycle-projection.js";
 import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
@@ -68,7 +69,7 @@ export type SessionIdentity = {
   liveChild?: boolean;
   directChat?: boolean;
   interruptedOperation?: ReplyOperation;
-  chatRecorder?: UserTurnTranscriptRecorder;
+  inputRecorder?: UserTurnTranscriptRecorder;
   independentRuns?: Map<string, IndependentExecution>;
   operatorSource?: NonNullable<InternalSessionEntry["resumeAfterRestart"]>["operatorSource"];
   sourcePolicy?: unknown;
@@ -83,7 +84,7 @@ export function resolveRestartSelectionForWrite(
     return session;
   }
   if (!isAgentRunResetAbortReason(operation.abortSignal.reason)) {
-    const recorder = session.chatRecorder;
+    const recorder = session.inputRecorder;
     if (
       recorder &&
       !entry.lifecycleRunId &&
@@ -243,7 +244,7 @@ export async function selectLiveRestartResumeSessions(
       selected.operatorSource = operatorSource;
       selected.sourcePolicy = input.sourcePolicy;
       selected.interruptedOperation = input.interruptedOperation;
-      selected.chatRecorder = input.chatRecorder;
+      selected.inputRecorder = input.inputRecorder;
       independentRoots.add(key);
     } else if (!independentRoots.has(key) && root.sourceChildRunId) {
       const children = promotedChildRuns.get(key) ?? new Set<string>();
@@ -276,6 +277,9 @@ export async function selectLiveRestartResumeSessions(
     const claim = mailbox?.claim?.operation === operation ? mailbox.claim : undefined;
     const input = claim?.inputs[0];
     const source = claim?.sources[0]?.run;
+    const recorder =
+      claim?.sources.length === 1 ? claim.sources[0]?.userTurnTranscriptRecorder : undefined;
+    const pendingInput = recorder?.getPendingInputMessage?.();
     const provenance = source?.inputProvenance;
     const chatInputRunId =
       input?.protocolRunId &&
@@ -311,7 +315,10 @@ export async function selectLiveRestartResumeSessions(
       storePath: target?.physicalStorePath ?? target?.storeScope,
       ...captureSessionRestartSource(operation),
       sourceRunId,
-      chatRecorder: sourceRunId ? claim?.sources[0]?.userTurnTranscriptRecorder : undefined,
+      inputRecorder:
+        sourceRunId || (pendingInput && readOwedKind(JSON.stringify(pendingInput)))
+          ? recorder
+          : undefined,
       interruptedOperation: operation,
       directChat: Boolean(directChat),
       scheduledAutomation,
