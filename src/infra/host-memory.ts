@@ -63,6 +63,19 @@ export function readHostFreeMemoryBytes(): number {
   return available > 0 ? available : os.freemem();
 }
 
+export function readLinuxFreeSwapBytes(): number {
+  if (process.platform !== "linux") {
+    return 0;
+  }
+  try {
+    const meminfo = readFileSync("/proc/meminfo", "utf8");
+    const free = /^SwapFree:[ \t]+(\d+)[ \t]+kB$/mu.exec(meminfo);
+    return Number(free?.[1] ?? 0) * 1024;
+  } catch {
+    return 0;
+  }
+}
+
 let processCgroup: { membership: string; view: ReturnType<typeof readCgroupV2View> } | undefined;
 
 function readProcessCgroupV2View() {

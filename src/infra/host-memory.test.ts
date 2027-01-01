@@ -135,6 +135,40 @@ it("keeps Node's own macOS available-memory reading and its free-memory fallback
   expect(readHostFreeMemoryBytes()).toBe(512 * MiB);
 });
 
+it.each([
+  { platform: "linux", weight: undefined, admitted: false },
+  { platform: "linux", weight: 0, admitted: false },
+  { platform: "linux", weight: 0.25, admitted: false },
+  { platform: "linux", weight: 0.5, admitted: true },
+  { platform: "win32", weight: 1, admitted: false },
+] as const)(
+  "checks the CLI memory floor on $platform with swap weight $weight",
+  async ({ platform, weight, admitted }) => {
+    vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+    const meminfo = "MemAvailable: 524288 kB\nSwapTotal: 8388608 kB\nSwapFree: 1048576 kB\n";
+    const read = mockCgroupFiles(new Map([["/proc/meminfo", meminfo]]));
+    const context = buildPreparedCliRunContext({
+      provider: "claude-cli",
+      config: { agents: { defaults: { cliLiveSessionSwapWeight: weight } } },
+    });
+    const signal = new AbortController().signal;
+    try {
+      const start = prepareCliLiveSessionStart(context, signal);
+      if (admitted) {
+        await expect(start).resolves.toBeUndefined();
+      } else {
+        await expect(start).rejects.toMatchObject({ code: "cli_live_session_host_memory" });
+      }
+      if (!weight || platform !== "linux") {
+        expect(read).not.toHaveBeenCalledWith("/proc/meminfo", "utf8");
+      }
+      expect(readHostFreeMemoryBytes()).toBe(512 * MiB);
+    } finally {
+      finishCliLiveSessionTurn(signal);
+    }
+  },
+);
+
 it("admits a CLI live session under Bun on macOS unless reclaimable memory is low", async () => {
   const context = buildPreparedCliRunContext({ provider: "claude-cli", sessionId: "bun-macos" });
   const signal = new AbortController().signal;
