@@ -225,9 +225,11 @@ Repair the permissions in any of these cases:
 
 - A mode shows group or other write access and does not end in `t` or `T`, for example
   `drwxrwsr-x` or `drwxrwxrwx`.
-- A `sqlite-*` directory in `.cache/openclaw` shows any group or other access, or does not
-  belong to the Gateway user. If `.cache/openclaw` exists, list it in the same pod with
-  `ls -la /home/node/.openclaw/.cache/openclaw`.
+- A `sqlite-*` staging directory is not owned by the Gateway user, lacks owner read,
+  write, or search permission, or allows any group or other access. In the Gateway pod,
+  use `ls -lan` on both `/home/node/.openclaw/.cache/openclaw` and the per-UID fallback
+  `/home/node/.openclaw/.cache/openclaw-1000` if present. Replace `1000` throughout with
+  your Gateway UID. If you cannot inspect a directory, check it in the temporary pod below.
 - The pod is already restarting, and its log says that either directory
   `is writable by group or others and has no sticky bit`, or reports
   `SQLite snapshot namespace must be a private user-owned directory`.
@@ -240,18 +242,26 @@ Repair the permissions in any of these cases:
    administrator to confirm that a mount keeps these modes.
 3. In the same namespace, start a temporary `busybox:1.38` pod as root that mounts
    `openclaw-home-pvc` at `/data`. Check the entries in `/data` and, if present,
-   `/data/.cache` and `/data/.cache/openclaw`. If an existing `.cache`, `.cache/openclaw`,
-   or `sqlite-*` entry is a symlink or not a directory, or if an entry whose owner you need
-   to change is a symlink, stop and consult the volume administrator. With the sticky bit
-   set, the Gateway (UID 1000 in the manifest) can replace or delete a file only if it
-   owns the file or its containing directory. If OpenClaw's own entries, such as
-   `openclaw.json` or a `sqlite-*` directory, have another owner, change the owner of only
-   those entries to the Gateway UID, without recursion. Then run:
+   `/data/.cache` and both cache roots (`openclaw` and `openclaw-1000`) inside it. If
+   `.cache`, either cache root, or a `sqlite-*` entry is a symlink or not a directory,
+   or if an entry whose owner you need to change is a symlink, stop and consult the
+   volume administrator. With the sticky bit set, the Gateway can replace or delete a
+   file only if it owns the file or its containing directory. If other OpenClaw entries,
+   such as `openclaw.json`, have another owner, change the owner of only those entries
+   to the Gateway UID, without recursion. Then run:
 
    ```sh
    chmod +t /data
    if [ -d /data/.cache ]; then chmod +t /data/.cache; fi
-   if [ -d /data/.cache/openclaw ]; then chmod -R go-rwx /data/.cache/openclaw; fi
+   ```
+
+   For each verified staging directory that needs repair, set `dir` to its exact path
+   under either cache root. This example uses the fallback for UID 1000 and the
+   manifest's state path, `/home/node/.openclaw`:
+
+   ```sh
+   dir=/data/.cache/openclaw-1000/sqlite-e6fed978f86e7360cd14feb1
+   chown 1000 "$dir" && chmod 700 "$dir"
    ```
 
 4. If a command fails, stop and fix the cause before starting the new image. Otherwise
