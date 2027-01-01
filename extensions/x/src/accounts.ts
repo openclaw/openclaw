@@ -23,6 +23,10 @@ export function resolveXAccountKey(cfg: OpenClawConfig, accountId: string) {
 export function resolveXAccount(cfg: OpenClawConfig, requested?: string | null) {
   const accountId = normalizeAccountId(requested ?? resolveDefaultXAccountId(cfg));
   const config = accounts.resolveAccountConfig(cfg, accountId);
+  const inheritedPollSeconds = cfg.channels?.x?.events?.pollSeconds;
+  if (config.events?.pollSeconds === undefined && inheritedPollSeconds !== undefined) {
+    config.events = { ...config.events, pollSeconds: inheritedPollSeconds };
+  }
   if (config.guests) {
     config.guests = mergeAccountConfig({
       channelConfig: cfg.channels?.x?.guests,

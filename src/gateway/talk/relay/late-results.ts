@@ -114,15 +114,16 @@ export class RelayLateResults {
     if (!run || this.stopped) {
       return { result };
     }
-    const { error, status } = asOptionalRecord(result) ?? {};
+    const { error, reason, status } = asOptionalRecord(result) ?? {};
     if (status === "cancelled") {
       this.runs.delete(runId);
       return { result };
     }
     const failed = error !== undefined;
     const answered =
+      reason === "steered_follow_up" ||
       (readSpeakableRealtimeVoiceToolResult(result) ?? REALTIME_VOICE_AGENT_CONSULT_EMPTY_TEXT) !==
-      REALTIME_VOICE_AGENT_CONSULT_EMPTY_TEXT;
+        REALTIME_VOICE_AGENT_CONSULT_EMPTY_TEXT;
     const late =
       !run.reply &&
       (failed
@@ -158,6 +159,10 @@ export class RelayLateResults {
     this.flush();
   }
 
+  onReady(): void {
+    this.flush();
+  }
+
   private flush(): void {
     const session = this.getSession();
     if (!session) {
@@ -165,7 +170,8 @@ export class RelayLateResults {
     }
     const continuous = session.bridge.bridge.outputAudioMode === "continuous";
     const canSpeak = () =>
-      continuous || (session.outputOwnership.phase === "unowned" && !this.speaking);
+      session.outputOwnership.connected &&
+      (continuous || (session.outputOwnership.idle && !this.speaking));
     while (this.waiting.length > 0 && canSpeak()) {
       this.speaking = this.send(session, this.waiting.shift()!);
     }
@@ -224,7 +230,9 @@ export class RelayLateResults {
     try {
       session.runAuthority?.assertCurrent();
       session.sessionTarget.assertCurrent(session.context.getRuntimeConfig());
-      session.bridge.sendUserMessage(buildRealtimeVoiceAgentConsultSpeechPrompt(text));
+      session.outputOwnership.speak(() =>
+        session.bridge.sendUserMessage(buildRealtimeVoiceAgentConsultSpeechPrompt(text)),
+      );
       return true;
     } catch (error) {
       session.context.logGateway.warn(

@@ -1,5 +1,6 @@
 export const enum CommandLane {
   Main = "main",
+  Talk = "talk",
   SystemAgent = "system-agent",
   SystemAgentInference = "system-agent-inference",
   Cron = "cron",
@@ -24,6 +25,7 @@ export type CommandLaneConfiguration = {
 
 export const STATIC_COMMAND_LANES = [
   CommandLane.Main,
+  CommandLane.Talk,
   CommandLane.SystemAgent,
   CommandLane.SystemAgentInference,
   CommandLane.Cron,

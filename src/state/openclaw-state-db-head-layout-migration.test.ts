@@ -140,7 +140,6 @@ it.each(["runtime", "doctor"] as const)(
         [
           "operator_approvals",
           "worker_session_placements",
-          "meeting_transcript_sessions",
           "schema_meta",
           "config_machine_state",
           "github_publication_requests",

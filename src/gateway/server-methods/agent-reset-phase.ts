@@ -70,7 +70,11 @@ export async function runAgentResetPhase(params: {
     effectiveTranscriptInputText: params.effectiveTranscriptInputText,
     message: params.message,
   };
-  const resetCommandMatch = matchAgentSessionResetCommand(params.message, params.client);
+  const resetCommandMatch = matchAgentSessionResetCommand(
+    params.message,
+    params.runId,
+    params.client,
+  );
   if (!resetCommandMatch || !params.requestedSessionKey) {
     return { ...base, stop: false, accepted: false };
   }

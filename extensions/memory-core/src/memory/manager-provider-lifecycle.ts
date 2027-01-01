@@ -609,13 +609,14 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
       return undefined;
     }
     await this.database.refreshFacts();
-    const { meta, hasIndexedChunks, vectorState } = this.database.facts;
+    const { meta, hasIndexedChunks, hasIndexedSessions, vectorState } = this.database.facts;
     if (!hasIndexedChunks) {
       return undefined;
     }
     return {
       meta,
       hasIndexedChunks,
+      hasIndexedSessions,
       hasFtsContent: false,
       vectorState:
         this.database.admission?.engine === "postgres" || (meta && meta.provider !== "none")
@@ -650,7 +651,11 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
       ...(provider !== undefined ? { provider } : {}),
       providerKeyKnown: params?.providerKeyKnown,
       ...(params?.indexState
-        ? { meta: params.indexState.meta, hasIndexedChunks: params.indexState.hasIndexedChunks }
+        ? {
+            meta: params.indexState.meta,
+            hasIndexedChunks: params.indexState.hasIndexedChunks,
+            hasIndexedSessions: params.indexState.hasIndexedSessions,
+          }
         : {}),
     });
     return this.updateIndexIdentityState(state, params?.indexState);
@@ -663,7 +668,12 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
       provider: meta && meta.provider !== "none" ? { id: meta.provider, model: meta.model } : null,
       providerKeyKnown: false,
       vectorReady: false,
-      ...(indexState ? { hasIndexedChunks: indexState.hasIndexedChunks } : {}),
+      ...(indexState
+        ? {
+            hasIndexedChunks: indexState.hasIndexedChunks,
+            hasIndexedSessions: indexState.hasIndexedSessions,
+          }
+        : {}),
     });
     return this.updateIndexIdentityState(state, indexState);
   }
@@ -678,6 +688,7 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
         meta: indexState.meta,
         serialized: indexState.meta ? JSON.stringify(indexState.meta) : null,
         hasIndexedChunks: indexState.hasIndexedChunks,
+        hasIndexedSessions: indexState.hasIndexedSessions,
         vectorState: indexState.vectorState,
       };
     }

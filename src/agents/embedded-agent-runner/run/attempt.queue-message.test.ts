@@ -192,6 +192,20 @@ it("keeps a steer through a long tool and delivers it at the next model boundary
   expect(session.getSteeringMessages()).toEqual([]);
 });
 
+it("withdraws an accepted, unread steer when its sender loses access", async () => {
+  const f = fixture([message("pending correction")]);
+  await steerActiveSessionWithOptionalDeliveryWait(f.session, "pending correction", {
+    queueIdentity: "pending correction",
+    waitForTranscriptCommit: false,
+    withdrawalSignal: f.abort.signal,
+    onQueueSettled: f.settled,
+  });
+  expect(f.settled).not.toHaveBeenCalled();
+  f.abort.abort();
+  await vi.waitFor(() => expect(f.settled).toHaveBeenCalledOnce());
+  expect(f.settled.mock.calls[0]?.[0]).toMatchObject({ name: "MessageInjectionWithdrawnError" });
+});
+
 it.each([
   "transcript_commit_timeout",
   "tool_boundary_timeout",
@@ -263,12 +277,13 @@ it("collects accepted session mail before closing returns and refuses a send sti
   const { session } = await createTestSession();
   const closed = new AbortController();
   const withdrawnMail: UserMessage[] = [];
-  const send = (text: string) =>
+  const send = (text: string, withdrawalSignal?: AbortSignal) =>
     steerActiveSessionWithOptionalDeliveryWait(
       session,
       text,
       {
         waitForTranscriptCommit: false,
+        withdrawalSignal,
         userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
           input: { text, provenance: { kind: "inter_session", sourceTool: "sessions_send" } },
           target: createTestUserTurnTranscriptTarget(),
@@ -283,6 +298,7 @@ it("collects accepted session mail before closing returns and refuses a send sti
     );
   await send("first");
   await send("second");
+  await send("withdrawable", new AbortController().signal);
   const inFlight = observe(send("in flight"));
 
   closed.abort();

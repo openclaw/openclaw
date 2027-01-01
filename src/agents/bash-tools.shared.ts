@@ -3,6 +3,7 @@ import { parseEnvValue as stripQuotes } from "../secrets/shared.js";
 import { sliceUtf16Safe } from "../utils.js";
 import type { SandboxBackendHandle } from "./sandbox/backend-handle.types.js";
 import type { ReadOnlyWorkspaceSkillMount } from "./sandbox/fs-bridge.types.js";
+import { getSandboxStart } from "./sandbox/starting-context.js";
 import type { SandboxContext } from "./sandbox/types.js";
 
 const CHUNK_LIMIT = 8 * 1024;
@@ -17,9 +18,11 @@ export type BashSandboxConfig = {
   workdirRoots?: readonly string[];
   readOnlyWorkspaceSkillMounts?: readonly ReadOnlyWorkspaceSkillMount[];
   env?: Record<string, string>;
+  ready?: ReturnType<typeof getSandboxStart>;
   prepareProcessCleanup?: SandboxBackendHandle["prepareProcessCleanup"];
   buildExecSpec?: SandboxBackendHandle["buildExecSpec"];
   finalizeExec?: SandboxBackendHandle["finalizeExec"];
+  settleWorkspace?: () => Promise<void>;
   placement?: true;
   placementNodeId?: string;
 };
@@ -39,9 +42,11 @@ export function createBashSandboxConfig(
     workdirRoots: backend?.workdirRoots,
     readOnlyWorkspaceSkillMounts,
     env: backend?.env ?? sandbox.docker.env,
+    ready: backend && getSandboxStart(backend),
     prepareProcessCleanup: backend?.prepareProcessCleanup?.bind(backend),
     buildExecSpec: backend?.buildExecSpec.bind(backend),
     finalizeExec: backend?.finalizeExec?.bind(backend),
+    settleWorkspace: sandbox.workspaceSync?.settle,
     ...(sandbox.placement ? { placement: true as const } : {}),
     ...(sandbox.placementNodeId ? { placementNodeId: sandbox.placementNodeId } : {}),
   };
@@ -137,7 +142,12 @@ export function sliceLogLines(
   return { slice: lines.slice(start, end).join("\n"), totalLines, totalChars };
 }
 
-export function deriveSessionName(command: string): string | undefined {
+type ProcessNameSource = { title?: string; mcpTask?: true };
+
+export function deriveSessionName(command: string, source?: ProcessNameSource): string | undefined {
+  if (!source?.mcpTask && source?.title) {
+    return source.title;
+  }
   const tokens = tokenizeCommand(command);
   const verb = tokens[0];
   if (!verb) {
@@ -154,10 +164,10 @@ export function deriveSessionName(command: string): string | undefined {
   return `${stripQuotes(verb)} ${cleaned}`;
 }
 
-export function formatProcessListLabel(command: string): string {
+export function formatProcessListLabel(command: string, source?: ProcessNameSource): string {
   const oneLine = command.replace(/\s+/g, " ").trim();
-  const name = deriveSessionName(oneLine);
-  return name ? truncateMiddle(name, 80) : truncateMiddle(oneLine, 120);
+  const label = deriveSessionName(oneLine, source);
+  return label ? truncateMiddle(label, 80) : truncateMiddle(oneLine, 120);
 }
 
 function tokenizeCommand(command: string): string[] {

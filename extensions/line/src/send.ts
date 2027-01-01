@@ -30,6 +30,7 @@ import {
   isLineQuoteOnlyRefusal,
   runLinePushWithRetries,
 } from "./send-retry.js";
+import { resolveLineTextLimit } from "./text-limit.js";
 import type { LineOutboundMediaKind, LineSendResult } from "./types.js";
 
 type Message = messagingApi.Message;
@@ -334,6 +335,7 @@ export async function pushMessageLine(
 
   return deliverLinePushBatches({
     messages,
+    textLimit: resolveLineTextLimit(opts),
     preparationError,
     push: (batch) => pushMessagesLine(chatId, batch, pushOptions),
   });

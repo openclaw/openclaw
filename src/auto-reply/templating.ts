@@ -227,6 +227,7 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   ConversationLabel?: string;
   GroupSubject?: string;
   GroupChannel?: string;
+  GroupPolicyChannel?: string;
   GroupSpace?: string;
   MemberRoleIds?: string[];
   GroupMembers?: string;
@@ -319,7 +320,9 @@ export type FinalizedMsgContext = Omit<MsgContext, "CommandAuthorized"> & {
   CommandTurn?: CommandTurnContext;
 };
 
-export type RuntimeMsgContext = Omit<MsgContext, LegacyMediaContextKey>;
+export type RuntimeMsgContext = Omit<MsgContext, LegacyMediaContextKey> & {
+  TypedInChatWindow?: true;
+};
 
 export type FinalizedRuntimeMsgContext = Omit<
   RuntimeMsgContext,

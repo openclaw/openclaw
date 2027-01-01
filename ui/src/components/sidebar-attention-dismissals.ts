@@ -4,18 +4,24 @@ import type { ModelAuthStatusResult, UpdateAvailable, UpdateScheduleState } from
 import type { ApplicationGateway } from "../app/gateway.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
 
+/** Kept while no matching notice is known, for example before the Gateway answers. */
+const RETAINED_DISMISSAL_KINDS = [
+  "modelAuthDeadline",
+  "openClawIdRecoveryUse",
+  "openClawIdUnknownCommands",
+  "automationResult",
+  "automationOffer",
+] as const;
+
 const SIDEBAR_ATTENTION_DISMISSAL_KINDS = [
   "outbox",
   "modelAuthExpired",
-  "modelAuthDeadline",
   "openClawIdKeys",
   "openClawIdStandby",
   "openClawIdRequest",
   "openClawIdBrowserRequest",
-  "openClawIdRecoveryUse",
   "updateAvailable",
-  "automationResult",
-  "automationOffer",
+  ...RETAINED_DISMISSAL_KINDS,
 ] as const;
 
 export type SidebarAttentionKind = (typeof SIDEBAR_ATTENTION_DISMISSAL_KINDS)[number];
@@ -24,6 +30,8 @@ export type SidebarAttentionDismissal = {
   signature: string;
   agentSignature?: string;
   legacySignature?: string;
+  /** Whether a stored signature that isn't equal still hides this notice. */
+  coveredBy?: (signature: string) => boolean;
 };
 
 const STORED_DISMISSAL_KINDS = [...SIDEBAR_ATTENTION_DISMISSAL_KINDS, "cronFailed"] as const;
@@ -189,7 +197,8 @@ function matchesDismissal(dismissal: SidebarAttentionDismissal, signature: strin
   return (
     dismissal.signature === signature ||
     dismissal.agentSignature === signature ||
-    dismissal.legacySignature === signature
+    dismissal.legacySignature === signature ||
+    dismissal.coveredBy?.(signature) === true
   );
 }
 
@@ -249,10 +258,7 @@ export function reconcileSidebarAttentionDismissals(params: {
     }
     const current = stored.flatMap((signature) => {
       if (
-        kind === "openClawIdRecoveryUse" ||
-        kind === "modelAuthDeadline" ||
-        kind === "automationResult" ||
-        kind === "automationOffer" ||
+        RETAINED_DISMISSAL_KINDS.some((retained) => retained === kind) ||
         (kind === "modelAuthExpired" && outsideScope(signature))
       ) {
         return [signature];

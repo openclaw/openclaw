@@ -553,6 +553,7 @@ export abstract class MemoryManagerSyncBase {
     providerKeyKnown?: boolean;
     vectorReady?: boolean;
     hasIndexedChunks?: boolean;
+    hasIndexedSessions?: boolean;
   }): MemoryIndexIdentityState {
     const hasProviderOverride = params.provider !== undefined;
     const configuredIndexIdentity =
@@ -606,12 +607,14 @@ export abstract class MemoryManagerSyncBase {
         : undefined,
       documentPrefix: this.settings.inputFormat?.document,
       providerKeyKnown: configuredKey !== undefined || params.providerKeyKnown,
-      configuredSources: resolveConfiguredSourcesForMeta(this.sources),
+      configuredSources: resolveConfiguredSourcesForMeta(this.settings.sources),
+      activeSources: this.sources,
       configuredScopeHash: this.resolveConfiguredMemoryScopeHash(),
       chunkTokens: this.settings.chunking.tokens,
       chunkOverlap: this.settings.chunking.overlap,
       vectorReady,
       hasIndexedChunks: params.hasIndexedChunks ?? this.database.facts.hasIndexedChunks,
+      hasIndexedSessions: params.hasIndexedSessions ?? this.database.facts.hasIndexedSessions,
       ftsTokenizer: this.settings.store.fts.tokenizer,
     });
   }

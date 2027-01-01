@@ -681,7 +681,7 @@ describe("memory.search gateway method", () => {
         stale: true,
         warning: "Memory index has pending updates. Results use the last published index.",
         action:
-          "Retry after background indexing, or run: openclaw memory status --index --agent main. Rebuilding uses keyword indexing only and does not call an embedding provider.",
+          "Retry after background indexing, or run: openclaw memory status --index --agent main. If this Gateway is running, it must be stopped first and started again afterward. Rebuilding uses keyword indexing only and does not call an embedding provider.",
       },
       undefined,
     );
@@ -712,7 +712,7 @@ describe("memory.search gateway method", () => {
         warning:
           "Memory index is stale: embedding request timed out. Search results may be incomplete.",
         action:
-          "Run: openclaw memory status --index --agent main. Rebuilding uses keyword indexing only and does not call an embedding provider.",
+          "Run: openclaw memory status --index --agent main. If this Gateway is running, it must be stopped first and started again afterward. Rebuilding uses keyword indexing only and does not call an embedding provider.",
       },
       undefined,
     );
@@ -751,7 +751,7 @@ describe("memory.search gateway method", () => {
         warning:
           "Memory index is stale: index provenance classifier changed (owner: openclaw, code: provenance_version). Search results may be incomplete.",
         action:
-          "Run: openclaw memory status --index --agent main. Rebuilding may call the configured embedding provider and can incur provider cost.",
+          "Run: openclaw memory status --index --agent main. If this Gateway is running, it must be stopped first and started again afterward. Rebuilding may call the configured embedding provider and can incur provider cost.",
       },
       undefined,
     );

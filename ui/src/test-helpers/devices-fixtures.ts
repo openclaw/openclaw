@@ -62,6 +62,7 @@ export function createDevicesViewProps(overrides: Partial<DevicesProps> = {}): D
     canPairDevice: true,
     canManagePairing: true,
     canAdmin: true,
+    canEditBindings: overrides.canAdmin ?? true,
     configForm: null,
     savedConfig: null,
     configLoading: false,

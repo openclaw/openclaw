@@ -332,26 +332,7 @@ function renderAutoscrubStatusLines(status) {
 }
 
 export function githubApi(token, options = {}) {
-  const api = createGitHubApi(token, { ...options, userAgent: "openclaw-dependency-guard" });
-  return {
-    ...api,
-    graphql: async (query, variables) => {
-      const result = await api.request("/graphql", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ query, variables }),
-      });
-      if (Array.isArray(result.errors) && result.errors.length > 0) {
-        const error = new Error(
-          result.errors.map((entry) => entry.message ?? "GraphQL error").join("; "),
-        );
-        error.errors = result.errors;
-        error.data = result.data;
-        throw error;
-      }
-      return result.data;
-    },
-  };
+  return createGitHubApi(token, { ...options, userAgent: "openclaw-dependency-guard" });
 }
 
 export async function createAutoscrubCommit(

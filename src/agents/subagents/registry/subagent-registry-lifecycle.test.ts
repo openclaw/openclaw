@@ -19,6 +19,8 @@ import {
 } from "../../../context-engine/registry.js";
 import * as engineTest from "../../../context-engine/registry.test-support.js";
 import type { CallGatewayOptions } from "../../../gateway/call.js";
+import * as sessionsDelete from "../../../gateway/server-methods/sessions-delete.js";
+import { createContext as createGatewayContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import {
   claimAgentRunDelegatedAuthority,
   clearAgentRunContext,
@@ -200,7 +202,7 @@ const completionDeliveryMocks = vi.hoisted(() => ({
 }));
 
 const gatewayMocks = vi.hoisted(() => ({
-  callGateway: vi.fn(async (_opts: CallGatewayOptions) => ({})),
+  callGateway: vi.fn(async (_opts: Pick<CallGatewayOptions, "method">) => ({})),
 }));
 
 const helperMocks = vi.hoisted(() => ({
@@ -358,7 +360,7 @@ function makeRunModeCleanupEntry(
 
 function createLifecycleController(params: Parameters<typeof createLifecycleControllerFixture>[0]) {
   return createLifecycleControllerFixture(params, {
-    callGateway: async <T = Record<string, unknown>>(opts: CallGatewayOptions): Promise<T> =>
+    callGateway: async <T = Record<string, unknown>>(opts: CallGatewayOptions<T>): Promise<T> =>
       (await gatewayMocks.callGateway(opts)) as T,
     cleanupBrowserSessionsForLifecycleEnd:
       browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd,
@@ -1526,6 +1528,51 @@ describe("subagent registry lifecycle hardening", () => {
     }
   });
 
+  it("wakes a held run whose descendants settle before cleanup counts them", async () => {
+    const entry = createRunEntry({
+      endedAt: Date.now() - 1_000,
+      expectsCompletionMessage: true,
+      outcome: { status: "ok" },
+      endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+      delivery: { status: "pending", deadlineAt: Date.now() + 3_600_000 },
+      retainAttachmentsOnKeep: true,
+    });
+    const runs = new Map([[entry.runId, entry]]);
+    let descendantsPending = true;
+    const announce = vi.fn(async (_params: { wakeOnDescendantSettle?: boolean }) => {
+      const outcome = descendantsPending ? "awaiting_descendants" : "delivered";
+      descendantsPending = false;
+      return outcome;
+    });
+    const controller = createLifecycleController({
+      entry,
+      runs,
+      countPendingDescendantRuns: async () => 0,
+      runSubagentAnnounceFlow: announce,
+      resumeSubagentRun: (runId) => {
+        const current = runs.get(runId);
+        if (current) {
+          controller.startSubagentAnnounceCleanupFlow(current);
+        }
+      },
+    });
+
+    try {
+      const join = observeRootWork();
+      expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+      await join();
+      expect(announce).toHaveBeenCalledTimes(2);
+      expect(announce).toHaveBeenLastCalledWith(
+        expect.objectContaining({ wakeOnDescendantSettle: true }),
+      );
+      expect(completionDeliveryMocks.settleSubagentCompletionInHistory).not.toHaveBeenCalled();
+      expect(readLifecycleRun(entry).delivery?.status).toBe("delivered");
+      expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
+    } finally {
+      controller.clearRuntimeState();
+    }
+  });
+
   registerRequesterSettleRetirementTests({
     createRunEntry,
     createLifecycleController,
@@ -2139,6 +2186,38 @@ describe("subagent registry lifecycle hardening", () => {
       await join();
     }
     expect(getActiveGatewayRootWorkCount()).toBe(0);
+    expect(runs.has(entry.runId)).toBe(false);
+  });
+
+  it("deletes the child session through the registry Gateway when the run has no binding", async () => {
+    const entry = createRunEntry({
+      cleanup: "delete",
+      expectsCompletionMessage: false,
+      childSessionIdentity: { ...childSessionIdentity },
+    });
+    const runs = new Map([[entry.runId, entry]]);
+    const gateway = createGatewayContext();
+    bindGatewayContextResolver(runs, () => gateway);
+    const deleteGatewaySession = vi
+      .spyOn(sessionsDelete, "deleteGatewaySession")
+      .mockResolvedValue({
+        ok: true,
+        result: { ok: true, key: entry.childSessionKey, deleted: true, archived: [] },
+      });
+    onTestFinished(() => deleteGatewaySession.mockRestore());
+    const controller = createLifecycleController({ entry, runs });
+
+    await completeAndJoinCleanup(controller, entry, { triggerCleanup: true });
+
+    expect(deleteGatewaySession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        context: gateway,
+        params: expect.objectContaining({ key: entry.childSessionKey }),
+      }),
+    );
+    expect(gatewayMocks.callGateway).not.toHaveBeenCalledWith(
+      expect.objectContaining({ method: "sessions.delete" }),
+    );
     expect(runs.has(entry.runId)).toBe(false);
   });
 
@@ -4372,6 +4451,27 @@ describe("requester settle wake trigger", () => {
     controller.resumeRequesterSettleWake(entry.runId, entry);
 
     await waitForLifecycleState(() => expect(settleWake).toHaveBeenCalledOnce());
+  });
+
+  it("dispatches an already-yielded timeout batch when the direct announce cannot deliver", async () => {
+    const entry = createPendingYieldedHandoffRun();
+    entry.execution.outcome = { status: "timeout" };
+    const wake = vi.fn(async (params: RequesterSettleWakeParams) => {
+      await completeSettledEntry(params);
+      return true;
+    });
+    const controller = createLifecycleController({
+      entry,
+      maybeWakeRequesterAfterAllChildrenSettled: wake,
+      runSubagentAnnounceFlow: async () => "undelivered",
+    });
+    const join = observeRootWork();
+    expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+    await join();
+
+    expect(completionDeliveryMocks.settleSubagentCompletionInHistory).not.toHaveBeenCalled();
+    expect(wake).toHaveBeenCalledOnce();
+    expect(readLifecycleRun(entry).requesterSettleWake).toBeUndefined();
   });
 
   it("keeps a yielded completion parked until its requester turn settles", async () => {

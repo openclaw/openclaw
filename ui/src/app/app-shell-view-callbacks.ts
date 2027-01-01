@@ -1,6 +1,5 @@
 import { isGatewayConnectionAttemptPending } from "../lib/gateway-status.ts";
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
-import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
 import type { NewSessionTarget } from "../pages/new-session/location.ts";
 import type { ShellNavigationCapability } from "./app-shell-navigation.ts";
 import type { ApplicationContext } from "./context.ts";
@@ -14,15 +13,6 @@ export function createShellViewCallbacks(host: {
   toggleNavigationSurface(): void;
 }) {
   return {
-    getPrimaryChatPane: (sessionKey: string) =>
-      host.routeOutlet
-        ?.renderedElements?.("openclaw-chat-pane")
-        .find(
-          (pane) =>
-            pane.classList.contains("chat-pane-cache__pane--active") &&
-            pane.presented &&
-            areUiSessionKeysEquivalent(pane.sessionKey, sessionKey),
-        ),
     retryGateway: () => {
       const gateway = host.context?.gateway;
       if (gateway && !isGatewayConnectionAttemptPending(gateway.snapshot)) {
