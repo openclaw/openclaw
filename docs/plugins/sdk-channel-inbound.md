@@ -260,10 +260,6 @@ you still do the work and call `ack()` or `nack(error)`.
 | `deliver`                           | OpenClaw runs the hook, then calls your adapter. Do not run `message_sending` again in the callback.                                                                           |
 | `deliverWithProviderMessageSending` | Only when your code must choose between the other two after it starts. It cannot be combined with them. Type the plan as `ChannelInboundTurnPlan<"provider_message_sending">`. |
 
-For a reply that belongs to a session writer, `deliver` also receives the optional
-`info.assertPlatformSendAuthorized`. If you wait between sends, for example to load a file, call
-it right before each platform request. It throws once another run has taken over the session.
-
 `preparePayload` may return `null` to suppress a payload. Hooks and native delivery then do not
 run for it.
 

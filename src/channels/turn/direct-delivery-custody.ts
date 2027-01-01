@@ -92,18 +92,10 @@ export async function createDirectPendingFinalCustody(
   };
 }
 
-export function toCoreManagedDeliveryInfo(
-  info: ChannelDeliveryInfo,
-  payload: ReplyPayload,
-  custody?: DirectPendingFinalCustody,
-) {
-  const assertPlatformSendAuthorized =
-    getReplyPayloadMetadata(payload)?.sessionWriterDeliveryAuthority &&
-    custody?.assertPlatformSendAuthorized;
+export function toCoreManagedDeliveryInfo(info: ChannelDeliveryInfo, payload: ReplyPayload) {
   const blockSource = info.kind === "block" ? readReplyPayloadSourceOccurrence(payload) : undefined;
   return {
     kind: info.kind,
-    ...(assertPlatformSendAuthorized ? { assertPlatformSendAuthorized } : {}),
     ...(info.participant ? { participant: info.participant } : {}),
     ...(info.assistantMessageIndex === undefined
       ? {}

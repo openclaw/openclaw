@@ -255,7 +255,13 @@ export async function dispatchSmsInboundEvent(params: {
               To: params.msg.to,
             },
           });
+          let turnSignal: AbortSignal | undefined;
           return {
+            replyResolver: async (ctx, options, config) => {
+              turnSignal = options?.abortSignal;
+              const { getReplyFromConfig } = await import("openclaw/plugin-sdk/reply-runtime");
+              return await getReplyFromConfig(ctx, options, config);
+            },
             cfg: params.cfg,
             channel: CHANNEL_ID,
             accountId: params.account.accountId,
@@ -265,18 +271,14 @@ export async function dispatchSmsInboundEvent(params: {
               durable: () => ({
                 to: from,
               }),
-              deliver: async (payload, { assertPlatformSendAuthorized: assertWriter }) =>
+              deliver: async (payload) =>
                 await sendSmsReply(
-                  {
-                    account: params.account,
-                    to: from,
-                    onPlatformSendDispatch: assertWriter && (async () => assertWriter()),
-                  },
+                  { account: params.account, to: from },
                   {
                     text: payload.text,
                     mediaUrls: resolveSendableOutboundReplyParts(payload).mediaUrls,
                   },
-                  { cfg: params.cfg, agentId: route.agentId, sessionKey },
+                  { cfg: params.cfg, agentId: route.agentId, turnSignal },
                   (message) => params.log?.warn?.(message),
                 ),
             },

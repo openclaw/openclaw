@@ -6,7 +6,7 @@ import {
 } from "openclaw/plugin-sdk/error-runtime";
 import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-local-roots";
 import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
-import { getSessionEntryAsync } from "openclaw/plugin-sdk/session-store-runtime";
+import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import {
   prepareSmsMediaAttempt,
   sendPreparedSmsMediaAttempt,
@@ -49,8 +49,7 @@ function describeFailure(error: unknown, expired: boolean): Failure {
   const code = codes.find((value) => typeof value === "string");
   const name = code ?? (error instanceof Error ? error.name : "unknown");
   if (error instanceof PlatformMessageNotDispatchedError) {
-    const reason = error.retryable ? name : "another run took over the session";
-    return [NOT_SENT, expired ? `it took longer than timeouts["${DEADLINE}"] allows` : reason];
+    return [NOT_SENT, expired ? `it took longer than timeouts["${DEADLINE}"] allows` : name];
   }
   const status = Object(error).httpStatus;
   return status >= 400 && status < 500
@@ -59,20 +58,12 @@ function describeFailure(error: unknown, expired: boolean): Failure {
 }
 
 export async function sendSmsReply(
-  target: {
-    account: ResolvedSmsAccount;
-    to: string;
-    onPlatformSendDispatch?: () => Promise<void>;
-  },
+  target: { account: ResolvedSmsAccount; to: string },
   reply: { text?: string; mediaUrls: readonly string[] },
-  context: { cfg: OpenClawConfig; agentId: string; sessionKey: string },
+  context: { cfg: OpenClawConfig; agentId: string; turnSignal?: AbortSignal },
   warn: (message: string) => void,
 ) {
-  const readSession = () =>
-    getSessionEntryAsync(context).then((e) => `${e?.sessionId} ${e?.lifecycleRevision}`);
-  const session =
-    reply.mediaUrls.length > 0 && !target.onPlatformSendDispatch ? readSession() : undefined;
-  session?.catch(() => undefined);
+  const { cfg, agentId, turnSignal } = context;
   const text = toSmsPlainText(reply.text ?? "") && reply.text;
   let visibleReplySent = Boolean(text);
   if (text) {
@@ -81,48 +72,53 @@ export async function sendSmsReply(
   const failures: unknown[] = [];
   const notes = new Set<string>();
   for (const mediaUrl of reply.mediaUrls) {
-    let cleanup: (() => Promise<void>) | undefined;
-    const signal = AbortSignal.timeout(context.cfg.timeouts?.[DEADLINE] ?? 60_000);
+    const deadline = AbortSignal.timeout(cfg.timeouts?.[DEADLINE] ?? 60_000);
+    const signal = turnSignal ? AbortSignal.any([turnSignal, deadline]) : deadline;
+    let preparing: ReturnType<typeof prepareSmsMediaAttempt> | undefined;
     try {
-      const media = {
+      preparing = prepareSmsMediaAttempt({
+        ...target,
         mediaUrl,
-        mediaAccess: resolveOutboundMediaAccessForConfig(context.cfg),
-        mediaLocalRoots: getAgentScopedMediaLocalRoots(context.cfg, context.agentId),
-      };
-      const attempt = await prepareSmsMediaAttempt({ ...target, ...media, text: "", signal });
-      cleanup = attempt.cleanupHostedMedia;
-      if (session && (await readSession()) !== (await session)) {
-        await cleanup();
-        warn("SMS reply attachment held back: the session changed");
-        return { visibleReplySent };
-      }
+        mediaAccess: resolveOutboundMediaAccessForConfig(cfg),
+        mediaLocalRoots: getAgentScopedMediaLocalRoots(cfg, agentId),
+        text: "",
+        signal,
+      });
+      const attempt = await racePromiseWithAbortSignal(
+        preparing,
+        signal,
+        ({ reason }) => new PlatformMessageNotDispatchedError("stopped waiting", { cause: reason }),
+      );
       await sendPreparedSmsMediaAttempt({
         ...target,
         attempt,
-        onPlatformSendDispatch: async () => {
-          await target.onPlatformSendDispatch?.();
-          signal.throwIfAborted();
-        },
+        onPlatformSendDispatch: async () => signal.throwIfAborted(),
       });
       visibleReplySent = true;
     } catch (error) {
-      failures.push(error);
       if (error instanceof PlatformMessageNotDispatchedError) {
-        await cleanup?.().catch(() => undefined);
+        void preparing?.then((late) => late.cleanupHostedMedia()).catch(() => undefined);
       }
-      const [note, reason] = describeFailure(error, signal.aborted);
+      if (turnSignal?.aborted) {
+        warn("SMS reply attachment held back: the turn was stopped");
+        return { visibleReplySent };
+      }
+      failures.push(error);
+      const [note, reason] = describeFailure(error, deadline.aborted);
       notes.add(note);
       warn(`SMS reply attachment failed: ${reason}`);
     }
   }
   if (failures.length > 0) {
-    const noted = await sendSmsTextChunks({ ...target, text: [...notes].join("\n") }).then(
-      () => true,
-      isChannelPartialDeliveryError,
-    );
-    if (!noted && !visibleReplySent) {
+    const noted = await sendSmsTextChunks({
+      ...target,
+      text: [...notes].join("\n"),
+      onPlatformSendDispatch: async () => turnSignal?.throwIfAborted(),
+    }).then(() => true, isChannelPartialDeliveryError);
+    visibleReplySent ||= noted;
+    if (!visibleReplySent && !turnSignal?.aborted) {
       throw failures[0];
     }
   }
-  return { visibleReplySent: visibleReplySent || failures.length > 0 };
+  return { visibleReplySent };
 }

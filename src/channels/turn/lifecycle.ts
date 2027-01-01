@@ -549,7 +549,7 @@ async function dispatchChannelTurnWithDeliveryOwner(
           await custody?.onPlatformSendDispatch();
           result = await operation.deliver(
             effectiveValue,
-            toCoreManagedDeliveryInfo(info, effectivePayload, custody),
+            toCoreManagedDeliveryInfo(info, effectivePayload),
           );
         }
       }

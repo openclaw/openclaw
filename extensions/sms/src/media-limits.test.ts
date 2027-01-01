@@ -2,10 +2,10 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
+import { abortAgentHarnessRun } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   buildChannelInboundEventContext,
   runChannelInboundEvent,
-  type ChannelInboundTurnPlan,
 } from "openclaw/plugin-sdk/channel-inbound";
 import {
   addTestHook,
@@ -16,12 +16,16 @@ import {
   setActivePluginRegistry,
   type PluginHookRegistration,
 } from "openclaw/plugin-sdk/channel-test-helpers";
+import {
+  isControlCommandMessage,
+  shouldComputeCommandAuthorized,
+} from "openclaw/plugin-sdk/command-detection";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { saveResponseMedia } from "openclaw/plugin-sdk/media-runtime";
 import { createPluginStateKeyedStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { copyReplyPayloadMetadata, type ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
-import { setReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload-testing";
+import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
+import type { getReplyFromConfig as getReplyFromConfigType } from "openclaw/plugin-sdk/reply-runtime";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -41,6 +45,11 @@ import type { ResolvedSmsAccount, SmsChannelConfig } from "./types.js";
 import { createSmsTestRequest, createSmsTestResponse } from "./webhook.test-support.js";
 
 const sendSmsViaTwilio = vi.hoisted(() => vi.fn<typeof sendSmsViaTwilioType>());
+const getReplyFromConfig = vi.hoisted(() => vi.fn<typeof getReplyFromConfigType>());
+vi.mock("openclaw/plugin-sdk/reply-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/reply-runtime")>()),
+  getReplyFromConfig,
+}));
 vi.mock("./twilio.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./twilio.js")>()),
   sendSmsViaTwilio,
@@ -178,7 +187,7 @@ describe("SMS replies with attachments", () => {
     channels: { sms: { ...baseAccount, dmPolicy: "allowlist", allowFrom: [from] } },
   };
   const stored: Array<() => Promise<unknown[]>> = [];
-  let onStore: () => void;
+  let onStore: () => void | Promise<unknown>;
   const warn = vi.fn();
   let messageSid: string;
   let state: OpenClawTestState;
@@ -193,10 +202,13 @@ describe("SMS replies with attachments", () => {
       options: Parameters<typeof runtime.state.openKeyedStore>[0],
     ) => {
       const store = createPluginStateKeyedStoreForTests<T>("sms", { ...options, env: state.env });
+      if (!options.namespace.startsWith("hosted-outbound-media")) {
+        return store;
+      }
       const register = store.register.bind(store);
       store.register = async (...args) => {
         await register(...args);
-        onStore();
+        await onStore();
       };
       stored.push(() => store.entries());
       return store;
@@ -247,14 +259,9 @@ describe("SMS replies with attachments", () => {
     initializeGlobalHookRunner(registry);
   }
 
-  type ReplyResolver = NonNullable<ChannelInboundTurnPlan["replyResolver"]>;
-
   async function receiveText(kind: "block" | "final", ...replies: ReplyPayload[]) {
-    const { channel } = createPluginRuntimeMock();
-    const replyResolver: ReplyResolver = async (_ctx, options) => {
-      const answers = Array.from(replies, (reply) =>
-        copyReplyPayloadMetadata(reply, { ...reply, replyToId: messageSid }),
-      );
+    getReplyFromConfig.mockImplementation(async (_ctx, options) => {
+      const answers = Array.from(replies, (reply) => ({ ...reply, replyToId: messageSid }));
       if (kind === "final") {
         return answers;
       }
@@ -263,7 +270,12 @@ describe("SMS replies with attachments", () => {
         await onBlockReply(answer);
       }
       return undefined;
-    };
+    });
+    await receive("send it", messageSid);
+  }
+
+  async function receive(body: string, sid: string) {
+    const { channel } = createPluginRuntimeMock();
     const run: SmsChannelRuntime["inbound"]["run"] = (params) =>
       runChannelInboundEvent({
         ...params,
@@ -275,7 +287,7 @@ describe("SMS replies with attachments", () => {
               throw new Error("expected a routed turn with a direct deliverer");
             }
             const { delivery } = turn;
-            return { ...turn, delivery, replyResolver };
+            return { ...turn, delivery };
           },
         },
       });
@@ -284,6 +296,7 @@ describe("SMS replies with attachments", () => {
       account: resolveSmsAccount(cfg),
       channelRuntime: {
         ...channel,
+        commands: { ...channel.commands, isControlCommandMessage, shouldComputeCommandAuthorized },
         inbound: { ...channel.inbound, run, buildContext: buildChannelInboundEventContext },
         routing: {
           ...channel.routing,
@@ -302,8 +315,8 @@ describe("SMS replies with attachments", () => {
       msg: {
         from,
         to: baseAccount.fromNumber,
-        body: "send it",
-        messageSid,
+        body,
+        messageSid: sid,
         accountSid: ACCOUNT_SID,
         media: [],
       },
@@ -315,11 +328,12 @@ describe("SMS replies with attachments", () => {
     mediaUrl: string,
     overrides: SmsChannelConfig = {},
     timeouts?: OpenClawConfig["timeouts"],
+    turnSignal?: AbortSignal,
   ) =>
     sendSmsReply(
       { account: accountFor(overrides), to: from },
       { mediaUrls: [mediaUrl] },
-      { cfg: { ...cfg, timeouts }, agentId: "main", sessionKey },
+      { cfg: { ...cfg, timeouts }, agentId: "main", turnSignal },
       warn,
     );
 
@@ -366,73 +380,6 @@ describe("SMS replies with attachments", () => {
         [tooBigNote, 0],
       ]);
     });
-
-    it("holds back an attachment when a new session takes over", async () => {
-      const send = sendSmsViaTwilio.getMockImplementation()!;
-      sendSmsViaTwilio.mockImplementation(async (params) => {
-        const result = await send(params);
-        await saveSession("second");
-        return result;
-      });
-      await receiveText(kind, { text, mediaUrl: files.fits });
-
-      expect(sent()).toEqual([[text, 0]]);
-    });
-  });
-
-  describe("as the final of an embedded run", () => {
-    let activeWriterRunId: string;
-    const final = (mediaUrl: string) =>
-      setReplyPayloadMetadata(
-        { text, mediaUrl },
-        {
-          sessionWriterDeliveryAuthority: {
-            agentId: "main",
-            sessionKey,
-            expectedSessionId: "first",
-            expectedWriterRunId: "run-one",
-            readCurrentSession: () => ({ sessionId: "first", activeWriterRunId, updatedAt: 1 }),
-          },
-        },
-      );
-    const outcomes = () => sendSmsViaTwilio.mock.settledResults.map(({ type }) => type);
-    beforeEach(() => {
-      activeWriterRunId = "run-one";
-    });
-
-    it("sends the text, then the picture", async () => {
-      await receiveText("final", final(files.fits));
-
-      expect(outcomes()).toEqual(["fulfilled", "fulfilled"]);
-      expect(sent()).toEqual([
-        [text, 0],
-        [undefined, 1],
-      ]);
-    });
-
-    it.each(["fits", "tooBig"] as const)(
-      "sends neither picture nor notice after another run takes over (%s)",
-      async (file) => {
-        const send = sendSmsViaTwilio.getMockImplementation()!;
-        sendSmsViaTwilio.mockImplementationOnce(async (params) => {
-          const result = await send(params);
-          activeWriterRunId = "run-two";
-          return result;
-        });
-        await receiveText("final", final(files[file]));
-
-        expect(outcomes()).toEqual([
-          "fulfilled",
-          ...(file === "fits" ? ["rejected"] : []),
-          "rejected",
-        ]);
-        expect(sent()[0]).toEqual([text, 0]);
-        expect((await Promise.all(Array.from(stored, (entries) => entries()))).flat()).toEqual([]);
-        if (file === "fits") {
-          expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("took over"));
-        }
-      },
-    );
   });
 
   it.each([
@@ -472,19 +419,88 @@ describe("SMS replies with attachments", () => {
     },
   );
 
-  it("sends nothing and keeps no copy when a file is staged after the deadline", async () => {
-    const deadline = new AbortController();
-    vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
-    onStore = () => deadline.abort(new DOMException("late", "TimeoutError"));
-    await reply(files.fits);
+  const pictures = () =>
+    sendSmsViaTwilio.mock.calls.filter(([call]) => call.mediaUrls?.length).length;
+  const kept = async () =>
+    (await Promise.all(Array.from(stored, (entries) => entries()))).flat().length;
+  const stops: Array<[string, () => unknown]> = [
+    ["/stop", () => receive("/stop", `MM${randomUUID().replaceAll("-", "")}`)],
+    ["an aborted run", () => abortAgentHarnessRun("first")],
+  ];
+
+  it.each(stops)("sends no picture when %s lands while it loads", async (_name, stop) => {
+    let stopping: unknown;
+    onStore = async () => {
+      await (stopping ??= stop());
+    };
+    await receiveText("block", { text, mediaUrl: files.fits });
+
+    expect(stopping).toBeDefined();
+    await stopping;
+    expect(sent()[0]).toEqual([text, 0]);
+    expect(pictures()).toBe(0);
+    expect(sent()).not.toContainEqual([notSentNote, 0]);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("turn was stopped"));
+    await vi.waitFor(async () => expect(await kept()).toBe(0));
+  });
+
+  it("sends no note when a reset lands while a file is prepared", async () => {
+    const turn = new AbortController();
+    const pending = reply(files.tooBig, {}, undefined, turn.signal);
+    turn.abort(new Error("session reset"));
+
+    expect(await pending).toEqual({ visibleReplySent: false });
+    expect(sent()).toEqual([]);
+  });
+
+  it("still sends the text of a turn that was aborted", async () => {
+    const context = { cfg, agentId: "main", turnSignal: AbortSignal.abort() };
+    const target = { account: accountFor({}), to: from };
+    await sendSmsReply(target, { text, mediaUrls: [files.fits] }, context, warn);
+
+    expect(sent()).toEqual([[text, 0]]);
+  });
+
+  it("sends no further part of a note after a stop", async () => {
+    const turn = new AbortController();
+    const send = sendSmsViaTwilio.getMockImplementation()!;
+    sendSmsViaTwilio.mockImplementationOnce(async (params) => {
+      const result = await send(params);
+      turn.abort();
+      return result;
+    });
+    await reply(files.tooBig, { textChunkLimit: 40 }, undefined, turn.signal);
 
     expect(sendSmsViaTwilio.mock.settledResults.map(({ type }) => type)).toEqual([
-      "rejected",
       "fulfilled",
+      "rejected",
     ]);
-    expect(sent().at(-1)).toEqual([notSentNote, 0]);
-    expect(await Promise.all(Array.from(stored, (entries) => entries()))).toEqual([[], []]);
+  });
+
+  it.each(["finishes", "fails"])("moves on at the limit when staging later %s", async (end) => {
+    const deadline = new AbortController();
+    vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+    const staging = Promise.withResolvers<void>();
+    onStore = () => {
+      deadline.abort(new DOMException("late", "TimeoutError"));
+      return staging.promise;
+    };
+    await reply(files.fits);
+    expect(sent()).toEqual([[notSentNote, 0]]);
     expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("sms.reply-attachment"));
+    expect(await kept()).toBeGreaterThan(0);
+
+    await receiveText("final", { text });
+    expect(sent().at(-1)).toEqual([text, 0]);
+
+    onStore = () => undefined;
+    if (end === "fails") {
+      staging.reject(new Error("store closed"));
+    } else {
+      staging.resolve();
+    }
+    await vi.waitFor(async () => expect(await kept()).toBe(0));
+    expect(pictures()).toBe(0);
   });
 
   it.each([
