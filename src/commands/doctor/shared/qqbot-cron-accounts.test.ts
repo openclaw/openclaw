@@ -3,6 +3,7 @@ import { afterEach, expect, it } from "vitest";
 import { replaceSessionEntry } from "../../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { resolveCronDeliveryPlan } from "../../../cron/delivery-plan.js";
+import { cronChatTarget } from "../../../cron/delivery-target-validation.js";
 import { makeCronJob } from "../../../cron/delivery.test-helpers.js";
 import { resolveDeliveryTarget } from "../../../cron/isolated-agent/delivery-target.js";
 import { loadCronJobsStore, saveCronJobsStore } from "../../../cron/store.js";
@@ -49,9 +50,38 @@ const jobs: Array<[id: string, before: Partial<CronJob>, after?: Partial<CronJob
     },
     {
       delivery: { mode: "none", failureDestination: { channel: "qqbot", to, accountId: "work" } },
+      failureAlert: { channel: "qqbot", to: other },
+    },
+  ],
+  [
+    "own-alert",
+    {
+      delivery: { mode: "none", failureDestination: { channel: "telegram", to: "123" } },
+      failureAlert: { channel: "qqbot", to: other },
+    },
+    {
+      delivery: { mode: "none", failureDestination: { channel: "telegram", to: "123" } },
       failureAlert: { channel: "qqbot", to: other, accountId: "work" },
     },
   ],
+  [
+    "configured-alert",
+    {
+      agentId: "alerting",
+      delivery: { mode: "none" },
+      failureAlert: { channel: "qqbot", to: other },
+    },
+  ],
+  [
+    "own-chat",
+    {
+      agentId: "talking",
+      sessionTarget: "session:agent:talking:chat",
+      sessionKey: "agent:talking:main",
+      delivery: announce,
+    },
+  ],
+  ["unreadable", { name: "Unreadable", sessionTarget: "session:\0", delivery: announce }],
   ["named", { delivery: { ...announce, accountId: "default" } }],
   [
     "inherits-named",
@@ -67,25 +97,39 @@ const jobs: Array<[id: string, before: Partial<CronJob>, after?: Partial<CronJob
 it("keeps the previous default bot only for automations that relied on it", async () => {
   await withOpenClawTestState({ label: "qqbot-cron-accounts" }, async (state) => {
     const cfg: OpenClawConfig = {
-      agents: { entries: { main: {}, chatting: {}, bound: {} } },
+      agents: { entries: { main: {}, chatting: {}, talking: {}, alerting: {}, bound: {} } },
+      cron: {
+        agents: { alerting: { failureAlert: { channel: "qqbot", accountId: "default" } } },
+      },
       bindings: [{ agentId: "bound", match: { channel: "qqbot", accountId: "default" } }],
     };
     await state.writeConfig(cfg);
-    await replaceSessionEntry(
-      {
-        storePath: path.join(state.sessionsDir("chatting"), "sessions.json"),
-        sessionKey: "agent:chatting:main",
-        env: state.env,
-      },
-      {
-        sessionId: "chat",
-        updatedAt: 1,
-        delivery: normalizeSessionDeliveryState({
-          context: { channel: "qqbot", to: other, accountId: "default" },
-        }),
-      },
-    );
+    for (const [agentId, chat] of [
+      ["chatting", "main"],
+      ["talking", "chat"],
+    ] as const) {
+      await replaceSessionEntry(
+        {
+          storePath: path.join(state.sessionsDir(agentId), "sessions.json"),
+          sessionKey: `agent:${agentId}:${chat}`,
+          env: state.env,
+        },
+        {
+          sessionId: "chat",
+          updatedAt: 1,
+          delivery: normalizeSessionDeliveryState({
+            context: { channel: "qqbot", to: other, accountId: "default" },
+          }),
+        },
+      );
+    }
     const store = state.statePath("cron", "jobs.json");
+    const inactive = state.statePath("cron", "inactive.json");
+    await saveCronJobsStore(inactive, {
+      version: 1,
+      jobs: [makeCronJob({ agentId: "main", delivery: announce })],
+    });
+    const inactiveBefore = await loadCronJobsStore(inactive);
     await saveCronJobsStore(store, {
       version: 1,
       jobs: jobs.map(([id, fields]) => makeCronJob({ id, agentId: "main", ...fields })),
@@ -106,9 +150,10 @@ it("keeps the previous default bot only for automations that relied on it", asyn
       const bots: string[] = [];
       for (const job of (await loadCronJobsStore(store)).jobs) {
         const plan = resolveCronDeliveryPlan(job);
-        if (plan.mode === "announce" && plan.channel === "qqbot") {
+        if (job.id !== "unreadable" && plan.mode === "announce" && plan.channel === "qqbot") {
           const agentId = job.agentId ?? "main";
-          const target = await resolveDeliveryTarget(cfg, agentId, plan, { dryRun: true });
+          const route = cronChatTarget(job, plan);
+          const target = await resolveDeliveryTarget(cfg, agentId, route, { dryRun: true });
           bots.push(`${job.id}: ${target.accountId ?? "default"}`);
         }
       }
@@ -127,14 +172,15 @@ it("keeps the previous default bot only for automations that relied on it", asyn
       await maintenance.run(async () => {
         const repair = () => repairQQBotCronAccounts({ cfg, accountId: "work", env: state.env });
         const first = await repair();
-        expect(first.warnings).toEqual([]);
-        expect(first.changes).toEqual([expect.stringContaining("on 4 automation(s)")]);
+        expect(first.warnings).toEqual([expect.stringContaining('in: automation "Unreadable" (')]);
+        expect(first.changes).toEqual([expect.stringContaining("on 5 automation(s)")]);
         const after = (await loadCronJobsStore(store)).jobs;
         expect(after).toEqual(
           before.map((job) => Object.assign({}, job, jobs.find(([id]) => id === job.id)?.[2])),
         );
         expect(await chosenBots("default")).toEqual(botsBefore);
-        expect(await repair()).toEqual({ changes: [], warnings: [] });
+        expect(await loadCronJobsStore(inactive)).toEqual(inactiveBefore);
+        expect(await repair()).toEqual({ changes: [], warnings: first.warnings });
       });
     } finally {
       await maintenance.close();

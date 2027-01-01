@@ -208,9 +208,9 @@ export async function runLegacyCronHealth(ctx: DoctorHealthFlowContext): Promise
   if (accountId && ctx.prompter.shouldRepair) {
     const { repairQQBotCronAccounts } =
       await import("../commands/doctor/shared/qqbot-cron-accounts.js");
-    noteDoctorRepairResult(
-      await repairQQBotCronAccounts({ cfg: ctx.cfg, accountId, env: ctx.env }),
-    );
+    const result = await repairQQBotCronAccounts({ cfg: ctx.cfg, accountId, env: ctx.env });
+    noteDoctorRepairResult(result);
+    ctx.updateWarnings = [...(ctx.updateWarnings ?? []), ...result.warnings];
   }
   const { noteScheduledContextReport } =
     await import("../commands/doctor/cron/execution-context-check.js");
