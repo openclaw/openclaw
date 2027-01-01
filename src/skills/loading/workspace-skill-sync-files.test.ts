@@ -140,6 +140,44 @@ it.for(["permission", "mismatch", "authority"])(
   },
 );
 
+it.each(["hardlink", "symlink", "not-file"] as const)(
+  "rejects a retained license with a %s refusal on warm and cold verification",
+  async (problem) => {
+    const { directory, license, target, arch } = await retirementFixture();
+    await fs.writeFile(license, "notice");
+    using digest = vi.spyOn(nodeFiles, "verifySandboxNodePayload").mockImplementation(() => {});
+    const verify = (cachedStamp?: string) =>
+      runSkillsSyncFilesystem(
+        { operation: "verify-node", target, arch, cachedStamp },
+        () => {},
+        () => {},
+      );
+    const ready = await verify();
+    if (!ready || !("executable" in ready)) {
+      throw new Error("Expected the initial runtime to verify");
+    }
+    const saved = path.join(directory, "saved-license");
+    await fs.rename(license, saved);
+    if (problem === "not-file") {
+      await fs.mkdir(license);
+    } else if (problem === "hardlink") {
+      await fs.link(saved, license);
+    } else {
+      const folder = path.join(directory, "other");
+      await fs.mkdir(folder);
+      await fs.symlink(folder, license, process.platform === "win32" ? "junction" : "dir");
+    }
+    for (const stamp of [ready.stamp, undefined]) {
+      await expect(verify(stamp)).rejects.toMatchObject({
+        code: "SANDBOX_NODE_REPAIR_REQUIRED",
+        cause: { code: problem },
+      });
+    }
+    expect(digest).toHaveBeenCalledOnce();
+    expect(await fs.readFile(saved, "utf8")).toBe("notice");
+  },
+);
+
 it.skipIf(process.platform === "win32")(
   "rejects a retained Node without execute bits before reuse or staging",
   async () => {
@@ -203,7 +241,7 @@ async function retirementFixture() {
     () => {},
     () => {},
   );
-  const arch = "x64";
+  const arch = "x64" as const;
   const executable = sandboxNodeExecutable(arch);
   const binary = path.join(directory, executable);
   const license = path.join(path.dirname(binary), "..", "LICENSE");

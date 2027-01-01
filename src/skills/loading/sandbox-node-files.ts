@@ -1,4 +1,5 @@
 import path from "node:path";
+import { FsSafeError } from "@openclaw/fs-safe/errors";
 import type { OpenResult, Root } from "@openclaw/fs-safe/root";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { settleWithCleanup } from "../../infra/error-graph-internal.js";
@@ -64,25 +65,26 @@ export async function verifyExistingSandboxNode(
   const nodePath = sandboxNodeExecutable(arch);
   const licensePath = `${relative}/LICENSE`;
   const policy = { hardlinks: "reject", symlinks: "reject" } as const;
+  const refuse = (error: unknown): never => {
+    if (
+      error instanceof FsSafeError &&
+      ["hardlink", "symlink", "not-file", "too-large"].includes(error.code)
+    ) {
+      throw repairRequired(relative, "changed", error);
+    }
+    throw error;
+  };
   if (cachedStamp) {
-    await using binary = await target.open(nodePath, policy);
-    await using notice = await target.open(licensePath, policy);
+    await using binary = await target.open(nodePath, policy).catch(refuse);
+    await using notice = await target.open(licensePath, policy).catch(refuse);
     if (`${executableStamp(binary)}/${fileStamp(notice)}` === cachedStamp) {
       assertCurrent();
       return { executable: nodePath, stamp: cachedStamp };
     }
   }
   const expected = LINUX_NODE_RUNTIME_TARGETS[arch];
-  const read = async (file: string, maxBytes: number) => {
-    try {
-      return await target.read(file, { maxBytes, ...policy });
-    } catch (error) {
-      if (hasErrnoCode(error, "too-large")) {
-        throw repairRequired(relative, "changed", error);
-      }
-      throw error;
-    }
-  };
+  const read = (file: string, maxBytes: number) =>
+    target.read(file, { maxBytes, ...policy }).catch(refuse);
   const executable = await read(nodePath, expected.executableBytes);
   const stamp = executableStamp(executable);
   const license = await read(licensePath, 1024 * 1024);
