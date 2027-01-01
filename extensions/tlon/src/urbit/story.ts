@@ -1,6 +1,7 @@
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 
 const BACKTICK_FENCE_PATTERN = /^(`{3,})([^`]*)$/u;
+const BLOCKQUOTE_LINE_PATTERN = /^>(?: |\s*$)/;
 
 type StoryInline =
   | string
@@ -79,6 +80,7 @@ function matchBareUrl(text: string): InlineMatch | null {
 
 const INLINE_MARKDOWN_RULES: ReadonlyArray<{
   pattern: RegExp | ((text: string) => InlineMatch | null);
+  wordStart?: true;
   render: (match: InlineMatch) => StoryInline;
 }> = [
   {
@@ -86,19 +88,44 @@ const INLINE_MARKDOWN_RULES: ReadonlyArray<{
     render: (match) => ({ ship: expectDefined(match[1], "ship mention capture") }),
   },
   {
-    pattern: /^\*\*(.+?)\*\*|^__(.+?)__/,
+    pattern: /^\*\*\*(?![\s*])((?:(?!\*\*\*).)+)(?<![\s\p{Ps}\p{Pi}])\*\*\*/u,
     render: (match) => ({
-      bold: parseInlineMarkdown(expectDefined(match[1] ?? match[2], "bold body capture")),
+      bold: [{ italics: parseInlineMarkdown(expectDefined(match[1], "bold italic body capture")) }],
     }),
   },
   {
-    pattern: /^\*([^*]+?)\*|^_([^_]+?)_(?![a-zA-Z0-9])/,
+    pattern: /^\*\*(?!\s)((?:(?!\*\*).)+)(?<![\s\p{Ps}\p{Pi}])\*\*/u,
     render: (match) => ({
-      italics: parseInlineMarkdown(expectDefined(match[1] ?? match[2], "italic body capture")),
+      bold: parseInlineMarkdown(expectDefined(match[1], "bold body capture")),
     }),
   },
   {
-    pattern: /^~~(.+?)~~/,
+    pattern: /^__(?!\s)((?:(?!__).)+)(?<!\s)__(?![\p{L}\p{N}])/u,
+    wordStart: true,
+    render: (match) => ({
+      bold: parseInlineMarkdown(expectDefined(match[1], "bold body capture")),
+    }),
+  },
+  {
+    // An unmatched "**" stays whole when the next "*" opens a span instead of closing one.
+    pattern: /^\*\*(?=[^*]*[\p{P}\p{S}]\*[\p{L}\p{N}])/u,
+    render: () => "**",
+  },
+  {
+    pattern: /^\*(?!\s)([^*]+?)(?<![\s\p{Ps}\p{Pi}])\*/u,
+    render: (match) => ({
+      italics: parseInlineMarkdown(expectDefined(match[1], "italic body capture")),
+    }),
+  },
+  {
+    pattern: /^_(?!\s)([^_]+?)(?<!\s)_(?![\p{L}\p{N}])/u,
+    wordStart: true,
+    render: (match) => ({
+      italics: parseInlineMarkdown(expectDefined(match[1], "italic body capture")),
+    }),
+  },
+  {
+    pattern: /^~~(?!\s)((?:(?!~~).)+)(?<![\s\p{Ps}\p{Pi}])~~/u,
     render: (match) => ({
       strike: parseInlineMarkdown(expectDefined(match[1], "strikethrough body capture")),
     }),
@@ -141,10 +168,14 @@ const INLINE_MARKDOWN_RULES: ReadonlyArray<{
 function parseInlineMarkdown(text: string): StoryInline[] {
   const result: StoryInline[] = [];
   let remaining = text;
+  let insideWord = false;
   while (remaining.length > 0) {
     let consumed = 1;
     let inline: StoryInline = remaining.charAt(0);
     for (const rule of INLINE_MARKDOWN_RULES) {
+      if (rule.wordStart && insideWord) {
+        continue;
+      }
       const match =
         typeof rule.pattern === "function"
           ? rule.pattern(remaining)
@@ -156,6 +187,7 @@ function parseInlineMarkdown(text: string): StoryInline[] {
       }
     }
     result.push(inline);
+    insideWord = /[\p{L}\p{N}_]\p{M}*$/u.test(remaining.slice(0, consumed));
     remaining = remaining.slice(consumed);
   }
   return mergeAdjacentStrings(result);
@@ -212,11 +244,6 @@ function hoistImageBlocks(inlines: StoryInline[], imageBlocks: StoryVerse[]): St
     }
     if ("strike" in inline) {
       return wrap(hoistImageBlocks(inline.strike, imageBlocks), (strike) => ({ strike }));
-    }
-    if ("blockquote" in inline) {
-      return wrap(hoistImageBlocks(inline.blockquote, imageBlocks), (blockquote) => ({
-        blockquote,
-      }));
     }
     return [inline];
   });
@@ -313,7 +340,7 @@ function startsTopLevelStoryBlock(line: string): boolean {
   return (
     /^(#{1,6})\s+(.+)$/.test(line) ||
     BACKTICK_FENCE_PATTERN.test(line) ||
-    line.startsWith("> ") ||
+    BLOCKQUOTE_LINE_PATTERN.test(line) ||
     /^(-{3,}|\*{3,})$/.test(line.trim())
   );
 }
@@ -557,26 +584,36 @@ export function markdownToStory(markdown: string): Story {
       continue;
     }
 
-    if (line.startsWith("> ")) {
+    if (BLOCKQUOTE_LINE_PATTERN.test(line)) {
       const quoteLines: string[] = [];
       while (true) {
         const quoteLine = lines.at(i);
-        if (quoteLine === undefined || !quoteLine.startsWith("> ")) {
+        if (quoteLine === undefined || !BLOCKQUOTE_LINE_PATTERN.test(quoteLine)) {
           break;
         }
-        quoteLines.push(quoteLine.slice(2));
+        const quoteText = quoteLine.slice(2);
+        quoteLines.push(quoteText.trim() ? quoteText : "");
         i++;
       }
-      const quoteText = quoteLines.join("\n");
-      const imageBlocks: StoryVerse[] = [];
-      const inline = hoistImageBlocks(
-        [{ blockquote: parseInlineMarkdown(quoteText) }],
-        imageBlocks,
-      );
-      if (inline.length > 0) {
-        story.push({ inline });
+      if (quoteLines.every((quoteLine) => !quoteLine)) {
+        story.push({
+          inline: parseInlinesWithBreaks(quoteLines.map(() => ">").join("\n")).inlines,
+        });
+        continue;
       }
-      story.push(...imageBlocks);
+      const parts = quoteLines
+        .join("\n")
+        .split(/(\n{2,})/)
+        .map(parseInlinesWithBreaks);
+      const blockquote = parts.flatMap((part) => part.inlines);
+      if (blockquote.length > 0) {
+        // Tlon ignores the last break of a quote, so a trailing blank line needs one more.
+        if (!quoteLines.at(-1)) {
+          blockquote.push({ break: null });
+        }
+        story.push({ inline: [{ blockquote }] });
+      }
+      story.push(...parts.flatMap((part) => part.imageBlocks));
       continue;
     }
 
