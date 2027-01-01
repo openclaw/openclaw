@@ -67,6 +67,8 @@ suite.define(() => {
           let connections = 0;
           let dropCheck = lost === "request, then check";
           let checkDropped = false;
+          let connectionsAtCheckDrop = 0;
+          let createsAtCheckDrop = 0;
           await page.routeWebSocket(`ws://127.0.0.1:${instance.port}/**`, (socket) => {
             connections++;
             const server = socket.connectToServer();
@@ -111,6 +113,8 @@ suite.define(() => {
                   checkDropped = true;
                   setTimeout(() => {
                     dropCheck = false;
+                    connectionsAtCheckDrop = connections;
+                    createsAtCheckDrop = creates.length;
                     void drop();
                   }, 3_000);
                 }
@@ -197,6 +201,10 @@ suite.define(() => {
           expect(new Set(named)).toEqual(new Set([older, creates[0]]));
           expect(named).toHaveLength(2);
           expect(creates).toHaveLength(requestLost ? 2 : 1);
+          if (lost === "request, then check") {
+            expect(createsAtCheckDrop).toBe(1);
+            expect(connections).toBeGreaterThan(connectionsAtCheckDrop);
+          }
           expect(new Set(creates).size).toBe(1);
           expect(
             await page
