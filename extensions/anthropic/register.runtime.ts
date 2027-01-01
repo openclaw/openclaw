@@ -54,6 +54,7 @@ import {
 } from "./fast-mode-policy.js";
 import { createFastModeUnsupportedModels } from "./fast-mode-unsupported.js";
 import { resolveModelProfileClasses } from "./model-profile-policy.js";
+import { ANTHROPIC_MODERN_MAX_OUTPUT_TOKENS } from "./model-profiles/modern-output-limit.generated.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { createAnthropicAuthMethods, createAnthropicProvider } from "./provider-contract-api.js";
 import { resolveThinkingProfile } from "./provider-policy-api.js";
@@ -84,7 +85,6 @@ function classifyAnthropicFailoverDescriptor(value: string | undefined) {
   }
 }
 const ANTHROPIC_1M_CONTEXT_TOKENS = 1_000_000;
-const ANTHROPIC_MODERN_MAX_OUTPUT_TOKENS = 128_000;
 function buildAnthropicCatalogProvider() {
   return buildManifestModelProviderConfig({
     providerId: PROVIDER_ID,

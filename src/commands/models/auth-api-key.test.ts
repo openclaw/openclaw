@@ -1176,6 +1176,46 @@ it.each(["sample:backup", undefined])(
   },
 );
 
+it("warns when a single agent's ordered subscription leaves out the new default key", async () => {
+  writeConfig({ auth: { order: { sample: ["sample:plan"] } } });
+  await replaceCredential("sample:plan", plan());
+  const result = await save("new-key", undefined, { keepSharedKey: true });
+  expect(result.profileId).toBe("sample:manual");
+  expect(result.warning).toContain(
+    "The account order leaves out this key, so it won't be used automatically.",
+  );
+});
+
+it("does not warn when the provider selects the saved key directly", async () => {
+  const id = "sample:next";
+  writeConfig({ ...boundConfig(id), auth: { order: { sample: ["sample:first"] } } });
+  await seedKey("sample:first", "first-key");
+  await seedKey(id, "old-key");
+  const result = await save("new-key", id, { keepSharedKey: true });
+  expect(result.warning ?? "").not.toContain("account order");
+});
+
+it("does not warn when the saved key is usable after ignoring a stale order", async () => {
+  writeConfig({ auth: { order: { sample: ["sample:gone"] } } });
+  const result = await save("new-key", "sample:next", { keepSharedKey: true });
+  expect(result.warning ?? "").not.toContain("account order");
+});
+
+it("warns when the CLI saves a named key outside the account order without changing the order", async () => {
+  const order = { sample: ["sample:first"] };
+  writeConfig({ auth: { profiles: { "sample:first": profileConfig }, order } });
+  await seedKey("sample:first", "first-key");
+  const opts = { keepSharedKey: true };
+  const result = await save("next-key", "sample:next", opts);
+  expect(result.warning).toContain("account order leaves out this key");
+  expect(savedProfile("sample:next")).toMatchObject({ key: "next-key" });
+  expect((await readConfig()).auth?.order).toEqual(order);
+
+  const target = { agentDir: agentDir("writer"), provider: "sample" };
+  await setAuthProfileOrder({ ...target, order: ["sample:next"] });
+  expect((await save("new-key", "sample:next", opts)).warning ?? "").not.toContain("account order");
+});
+
 it("keeps the active OAuth connection when saving an explicit backup profile", async () => {
   const provider = { ...connection, auth: "oauth" as const, apiKey: "existing-connection-key" };
   writeConfig({ models: { providers: { sample: provider } } });

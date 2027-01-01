@@ -19,28 +19,11 @@ import {
   resolveToolProfilePolicy,
 } from "../tool-policy.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
+import { WORKSPACE_CONFINED_SANDBOX_TOOLS } from "./constants.js";
 import type { resolveSandboxRuntimeStatus } from "./runtime-status.js";
 import type { SandboxToolPolicy } from "./types.js";
 
 type RestrictiveWorkspaceToolPolicy = SandboxToolPolicy & { allow: string[] };
-
-const WORKSPACE_CONFINED_SANDBOX_TOOLS = new Set([
-  "apply_patch",
-  "edit",
-  "exec",
-  "view_image",
-  "process",
-  "read",
-  "session_status",
-  "sessions_history",
-  "sessions_list",
-  "sessions_search",
-  "sessions_yield",
-  "progress_card",
-  "web_fetch",
-  "web_search",
-  "write",
-]);
 
 function findUnconfinedAllowedTool(
   policies: Array<SandboxToolPolicy | undefined>,

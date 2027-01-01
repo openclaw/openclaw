@@ -6,17 +6,19 @@ import { isRemoteAgentDispatchInvocation, resolveCliArgvInvocation } from "./arg
 import { resolveCliContainerTarget } from "./container-target.js";
 import { isGatewayRunInvocationArgv } from "./gateway-run-argv.js";
 
-export function loadCliDotEnv(opts?: { loadGlobalEnv?: boolean }) {
+export function loadCliDotEnv(opts?: { loadGlobalEnv?: boolean; env?: NodeJS.ProcessEnv }) {
+  const env = opts?.env ?? process.env;
   const cwd = tryProcessCwd();
   if (cwd) {
-    loadWorkspaceDotEnvFile(path.join(cwd, ".env"));
+    loadWorkspaceDotEnvFile(path.join(cwd, ".env"), { env });
   }
 
   if (opts?.loadGlobalEnv === false) {
     return;
   }
   loadGlobalRuntimeDotEnvFiles({
-    stateEnvPath: path.join(resolveStateDir(process.env), ".env"),
+    env,
+    stateEnvPath: path.join(resolveStateDir(env), ".env"),
   });
 }
 

@@ -913,7 +913,7 @@ ${ciStep("ios-build", "Run focused iOS lifecycle simulator tests").run!}`,
     ["ios-build", "Build iOS app", "ios-swift-tools", "tests"],
     ["ios-build", "Boot iOS simulator", "ios-app-build", "tests"],
     ["ios-build", "Boot iOS simulator", "ios-simulator", "tests"],
-    ["ios-build", "Run focused iOS voice cleanup simulator tests", "ios-simulator-boot", "tests"],
+    ["ios-build", "Run focused iOS voice cleanup simulator tests", "ios-simulator-boot", "smoke"],
     ["ios-build", "Run focused iOS lifecycle simulator tests", "ios-simulator-boot", "tests"],
   ])("%s / %s ignores unrelated failure but requires %s", (job, name, producer, phase) => {
     const setup = Object.fromEntries(
@@ -944,6 +944,7 @@ ${ciStep("ios-build", "Run focused iOS lifecycle simulator tests").run!}`,
       preflightOutputs: {
         run_openclawkit_tests: "true",
         run_mlx_native_proof: phase === "mlx-settings" ? "true" : "false",
+        run_ios_voice_cleanup_tests: "true",
         validation_tier: "full",
       },
       steps: { ...setup, "macos-node-tooling": { outputs: {}, outcome: "skipped" as const } },

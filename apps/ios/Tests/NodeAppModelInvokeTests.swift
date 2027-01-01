@@ -6609,6 +6609,26 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(snapshot.pendingApprovalCount == 0)
     }
 
+    @Test @MainActor func `watch chat refresh without a Gateway leaves synced messages in place`() async throws {
+        let (watchService, appModel) = makeWatchModel()
+
+        watchService.emitAppSnapshotRequest(
+            WatchAppSnapshotRequestEvent(
+                requestId: "app-snapshot-offline-chat",
+                sentAtMs: 123,
+                transport: "sendMessage"))
+        for _ in 0..<20 {
+            if watchService.lastSentAppSnapshot != nil {
+                break
+            }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+
+        let snapshot = try #require(watchService.lastSentAppSnapshot)
+        #expect(snapshot.chatItems == nil)
+        #expect(snapshot.chatStatus?.code == .chatConnectIPhone)
+    }
+
     @Test @MainActor func `watch gateway problem keeps localization semantics`() async throws {
         let (watchService, appModel) = makeWatchModel()
         appModel.applyOperatorGatewayConnectionProblem(
