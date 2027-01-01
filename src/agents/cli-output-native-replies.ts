@@ -19,6 +19,7 @@ export function createClaudeNativeReplies(
   let textStart = 0;
   let rejectedAt: number | undefined;
   let hookEligible = false;
+  let toolAt: number | undefined;
   const ids = new Set<string>();
   const response = new Map<string, { text: string; thinking: boolean }>();
   let canCoverResponse = true;
@@ -71,6 +72,9 @@ export function createClaudeNativeReplies(
       }
       return covered.length ? covered : undefined;
     },
+    get endsAtTool() {
+      return toolAt === textLength();
+    },
     get rejectedAt() {
       return rejectedAt;
     },
@@ -84,6 +88,9 @@ export function createClaudeNativeReplies(
       } else if (event.type === "message_delta") {
         const reason = isRecord(event.delta) ? event.delta.stop_reason : undefined;
         hookEligible = isClaudeStopHookEligibleReason(reason);
+        if (hookEligible && ids.size) {
+          callbacks.onNativeRepliesSettled?.([...ids]);
+        }
       }
       if (hookEligible && isClaudeStopHookFeedbackRecord(record)) {
         return ids.size > 0 || textLength() > textStart ? "refused" : "boundary";
@@ -106,15 +113,16 @@ export function createClaudeNativeReplies(
       }
       const { content, id } = record.message;
       const blocks = Array.isArray(content) ? content.filter(isRecord) : [];
-      const toolUse = blocks.some((block) => isClaudeToolUseBlockType(block.type));
+      const toolUses = blocks.filter((block) => isClaudeToolUseBlockType(block.type));
       const endsAtTool = isClaudeToolUseBlockType(
         blocks.findLast(
           (block) => isClaudeToolUseBlockType(block.type) || (block.type === "text" && block.text),
         )?.type,
       );
-      if (toolUse) {
+      if (toolUses.length) {
+        toolAt = textLength();
         if (response.size) {
-          callbacks.onNativeReplyPhase?.([...response.keys()], "commentary");
+          callbacks.onNativeReplyPhase?.([...response.keys()], "commentary", toolUses);
         }
         resetResponse();
       }
@@ -144,7 +152,9 @@ export function createClaudeNativeReplies(
           ...(typeof id === "string" && { messageId: id }),
         }),
       });
-      if (!endsAtTool) {
+      if (endsAtTool) {
+        callbacks.onNativeReplyPhase?.([externalId], "commentary", toolUses);
+      } else {
         canCoverResponse &&= source.supported && source.text === sourceText;
         response.set(externalId, { text: sourceText, thinking: source.thinking });
       }

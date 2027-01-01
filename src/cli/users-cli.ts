@@ -85,7 +85,19 @@ export function registerUsersCli(program: Command) {
           { email, targetProfileId: opts.to },
           { scopes: ["operator.admin"] },
         );
-        writeUsersList(result, opts.json === true);
+        const profile = isRecord(result) && isRecord(result.profile) ? result.profile : null;
+        const idOk = typeof profile?.id === "string" && profile.id.trim().length > 0;
+        const nameOk = profile?.displayName == null || typeof profile.displayName === "string";
+        const emailsOk =
+          profile?.emails === undefined ||
+          (Array.isArray(profile.emails) &&
+            profile.emails.every((entry) => typeof entry === "string" && entry.length > 0));
+        if (!idOk || !nameOk || !emailsOk) {
+          throwExpectedCliError(
+            "Gateway users.linkEmail reply did not include a linked profile. Check whether the email was linked before retrying.",
+          );
+        }
+        writeUsersList(opts.json === true ? result : { profile }, opts.json === true);
       }),
   );
 

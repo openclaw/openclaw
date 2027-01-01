@@ -340,7 +340,8 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
           })
         : undefined;
       if (!record?.entry.sessionId || boundaryFilter?.(record.key, record.entry) === false) {
-        respond(true, empty, undefined);
+        const deleted = inputRunIds && !record && !boundaryFilter;
+        respond(true, { ...empty, ...(deleted ? { sessionCreatedAt: null } : {}) }, undefined);
         return undefined;
       }
       return record;
@@ -402,7 +403,16 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
         true,
         projectOperatorModelRead(
           { context, client, agentId: current.agentId },
-          { messages, ...(inputReceipts ? { inputReceipts } : {}) },
+          {
+            messages,
+            ...(inputReceipts
+              ? {
+                  inputReceipts,
+                  sessionId: target.sessionId,
+                  sessionCreatedAt: current.entry.createdAt,
+                }
+              : {}),
+          },
         ),
         undefined,
       );

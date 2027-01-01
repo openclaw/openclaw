@@ -7,16 +7,43 @@ import {
   runWithDiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
 import {
+  captureCronNoticeTrace,
   captureMcpTrace,
   formatPropagatedDiagnosticTraceparent,
   hasDiagnosticTracePropagationConsumer,
   registerDiagnosticTracePropagationBridge,
   resetDiagnosticTracePropagationForTest,
   runWithBackgroundCompletionTrace,
+  runWithCronAttemptTrace,
+  runWithCronExecutionTrace,
   runWithMcpSubscriptionTrace,
 } from "./diagnostic-trace-propagation.js";
 
 afterEach(resetDiagnosticTracePropagationForTest);
+
+it("rechecks the cron parent when a delayed failure notice actually runs", async () => {
+  const record = vi.fn<(trace: DiagnosticTraceContext) => void>();
+  let retained = true;
+  registerDiagnosticTracePropagationBridge({
+    prepareEvent: () => {},
+    startCronRun: () => () => {},
+    resolveTraceContext: (trace) => (retained ? trace : undefined),
+    recordCronFailure: record,
+  });
+  const notice = await runWithCronAttemptTrace("report", 100, async () => {
+    await runWithCronExecutionTrace(
+      { id: "report" },
+      async () => undefined,
+      () => "failed",
+    );
+    return captureCronNoticeTrace("report", { kind: "run", startedAt: 100, endedAt: 142 });
+  });
+  retained = false;
+  const message = notice(getActiveDiagnosticTraceContext);
+  expect(record).toHaveBeenCalledExactlyOnceWith(expect.anything(), 100, 42, "run", "report");
+  const [fallback] = record.mock.calls[0]!;
+  expect(message).toMatchObject({ traceId: fallback.traceId, parentSpanId: fallback.spanId });
+});
 
 it.each([
   { traceFlags: "00", purpose: "session-observer", nested: false },

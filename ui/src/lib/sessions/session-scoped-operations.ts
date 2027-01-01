@@ -1,10 +1,5 @@
-import {
-  GatewayProtocolRequestTimeoutError,
-  type GatewaySessionMessageSubscriptionOptions,
-} from "@openclaw/gateway-client/browser";
-import { sleepWithAbort } from "@openclaw/retry";
-import { getEarlyGateway, takeEarlyGatewaySubscription } from "../../api/gateway-boot.ts";
-import { GatewayRequestError as GatewayError } from "../../api/gateway-connect-errors.ts";
+import type { GatewaySessionMessageSubscriptionOptions } from "@openclaw/gateway-client/browser";
+import { getEarlyGateway } from "../../api/gateway-boot.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type {
   SessionsBranchesListResult,
@@ -16,8 +11,6 @@ import type {
   SessionWorkspaceSetResult,
   SessionWorkspaceStatResult,
 } from "../../api/types.ts";
-import { isGatewayAvailable as available } from "../gateway-availability.ts";
-import { areUiSessionKeysEquivalent, normalizeAgentId } from "./session-key.ts";
 import { buildSessionRequestParams } from "./session-requests.ts";
 import type {
   SessionCompactResult,
@@ -65,38 +58,14 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
     return () => cleanupRetries.delete(retry);
   };
 
-  const releaseWithRecovery = (isCurrent: () => boolean) => {
-    const drop = (run: () => Promise<void>, retry = true): Promise<void> =>
-      run().catch(async (error: unknown) => {
-        const busy = error instanceof GatewayError && error.code === "UNAVAILABLE";
-        if (!busy || !error.retryable) {
-          if (error instanceof GatewayProtocolRequestTimeoutError && error.requestSent) {
-            retainFailedCleanup(run);
-          }
-          throw error;
-        }
-        const forget = retainFailedCleanup(run);
-        if (!retry && available(host.gateway.snapshot)) {
-          throw error;
-        }
-        await sleepWithAbort(error.retryAfterMs ?? 300);
-        if (isCurrent() && !available(host.gateway.snapshot)) {
-          const { promise, resolve } = Promise.withResolvers<void>();
-          const cancel = retainFailedCleanup(async () => resolve());
-          const off = host.gateway.subscribe((s) => (available(s) || !isCurrent()) && resolve());
-          await promise.finally(off).finally(cancel);
-        }
-        forget();
-        return isCurrent() ? drop(run, false) : Promise.reject(error);
-      });
-    return drop;
-  };
-
   const openingRelease = (client: GatewayBrowserClient) => {
     const dispatch = client.connectSent;
-    return releaseWithRecovery(
-      () => !disposed && host.gateway.snapshot.client === client && client.connectSent === dispatch,
-    );
+    const current = () =>
+      !disposed && host.gateway.snapshot.client === client && client.connectSent === dispatch;
+    return async (run: () => Promise<void>) => {
+      const runtime = subscriptionRuntime ?? (await preloadSessionMessageSubscriptions());
+      return runtime.releaseWithRecovery(host.gateway, retainFailedCleanup, current)(run);
+    };
   };
 
   const requestCurrent = async <T>(method: string, params: unknown): Promise<T | null> => {
@@ -275,31 +244,18 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
       if (beforeHello && (!(await dispatch) || !isCurrent())) {
         throw new Error(replaced);
       }
-      const normalizedKey = key.trim();
-      const agentId = options.agentId?.trim() ? normalizeAgentId(options.agentId) : null;
-      const { mode, includeApprovals, includeLiveToolOutput, initialHistory, signal } = options;
       const runtime = subscriptionRuntime ?? (await preloadSessionMessageSubscriptions());
       if (!isCurrent()) {
         throw new Error(replaced);
       }
-      const drop = releaseWithRecovery(isCurrent);
-      const early = takeEarlyGatewaySubscription(client, normalizedKey, options, isCurrent, drop);
-      const subscription =
-        (early ? await early : null) ??
-        (await runtime
-          .getGatewaySessionMessageSubscriptionCoordinator(client, {
-            keysEquivalent: areUiSessionKeysEquivalent,
-          })
-          .acquire(normalizedKey, {
-            agentId,
-            includeApprovals,
-            includeLiveToolOutput,
-            mode,
-            initialHistory,
-            signal,
-            retainFailedCleanup,
-            releaseOnTimeout: initialHistory && drop,
-          }));
+      const subscription = await runtime.acquireSessionMessages(
+        host.gateway,
+        client,
+        key,
+        options,
+        isCurrent,
+        retainFailedCleanup,
+      );
       ownedSubscriptions.add(subscription);
       if (!isCurrent() || (beforeHello && host.gateway.snapshot.phase !== "connected")) {
         void unsubscribeMessages(subscription).catch(() => undefined);

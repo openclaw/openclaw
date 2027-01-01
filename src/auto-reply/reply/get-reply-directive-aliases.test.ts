@@ -88,6 +88,8 @@ async function resolveModelDirective(params: {
   body: string;
   agentText?: string;
   authorized?: boolean;
+  suppressed?: boolean;
+  sessionEntry?: ReturnType<typeof createSessionEntry>;
   cfg?: OpenClawConfig;
   surface?: string;
   agentCfg?: Parameters<typeof resolveReplyDirectives>[0]["agentCfg"];
@@ -98,7 +100,7 @@ async function resolveModelDirective(params: {
   const agentText = params.agentText ?? body;
   const surface = params.surface ?? "whatsapp";
   const sessionKey = "agent:main:whatsapp:+2000";
-  const sessionEntry = createSessionEntry();
+  const sessionEntry = params.sessionEntry ?? createSessionEntry();
   const sessionCtx = {
     Body: agentText,
     BodyStripped: agentText,
@@ -156,6 +158,7 @@ async function resolveModelDirective(params: {
             Body: agentText,
             CommandBody: body,
             CommandAuthorized: authorized,
+            CommandInterpretationSuppressed: params.suppressed,
             Provider: surface,
             Surface: surface,
           }),
@@ -384,6 +387,36 @@ describe("reply directive resolution", () => {
       });
     },
   );
+
+  it.each([
+    { body: "/btw hello", text: false, suppressed: false },
+    { body: "/side hello", text: true, suppressed: true },
+  ])("repairs a disallowed model for literal $body", async ({ body, text, suppressed }) => {
+    const defaults = {
+      model: { primary: "anthropic/claude-opus-4-6" },
+      modelPolicy: { allow: ["anthropic/claude-opus-4-6"] },
+    };
+    const entry = createSessionEntry({
+      providerOverride: "openai",
+      modelOverride: "gpt-5.5",
+      modelOverrideSource: "user",
+      authProfileOverride: "openai:chosen",
+      authProfileOverrideSource: "user",
+    });
+    const { result } = await resolveModelDirective({
+      body,
+      surface: "discord",
+      cfg: { commands: { text }, agents: { defaults } },
+      agentCfg: defaults,
+      suppressed,
+      sessionEntry: entry,
+    });
+    const resolved = continued(result);
+    expect(resolved.cleanedBody).toBe(body);
+    expect(resolved.modelState.resetModelOverride).toBe(true);
+    expect(entry.modelOverride).toBeUndefined();
+    expect(entry.authProfileOverride).toBeUndefined();
+  });
 
   it.each([
     {

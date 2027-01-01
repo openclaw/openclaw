@@ -454,6 +454,25 @@ describe("memory index", () => {
     expect(results.some((entry) => entry.snippet.includes(sentence))).toBe(true);
   });
 
+  it.each([
+    {
+      query: "Silverbrook",
+      line: `${"note ".repeat(319)}Silverbrook was chosen for the next workshop.${" more".repeat(350)}`,
+    },
+    {
+      query: `project${"x".repeat(323)}`,
+      line: `${"note ".repeat(320)}${"tag,".repeat(240)}project${"x".repeat(323)}${" more".repeat(100)}`,
+    },
+  ])("finds a word where a long line is cut into chunks (case %#)", async ({ query, line }) => {
+    const manager = await keywordManager();
+    await writeFiles({ "plan.md": `${line}\n` });
+    await manager.sync({ reason: "test" });
+
+    const results = await manager.search(query, { minScore: 0 });
+
+    expect(results.map((entry) => entry.path)).toContain("memory/plan.md");
+  });
+
   it("bounds the relaxed keyword candidate set", async () => {
     const manager = await keywordManager();
     const terms = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"];
