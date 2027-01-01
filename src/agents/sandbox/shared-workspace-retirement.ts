@@ -827,7 +827,22 @@ export async function retireLegacySharedSandboxes(
       );
     }
     for (const owner of selected.owners.values()) {
-      if (listed.some(({ name }) => name === owner.entry.containerName)) {
+      const previousPodman =
+        selected.engine.id === "podman" &&
+        !owner.entry.configHash?.startsWith(SHARED_SANDBOX_CONFIG_HASH_PREFIX);
+      const row = listed.find(({ name }) => name === owner.entry.containerName);
+      if (row) {
+        if (previousPodman && row.current) {
+          retainFailure(
+            recovery(
+              owner,
+              new Error(
+                "A newer runtime has the registered name. Restore the original Podman account and storage configuration. If the previous runtime is there, restart the Gateway to stop and retain it. If only the newer runtime is there, temporarily rename it before running the command above, then restore its name before restarting.",
+              ),
+              selected.target.key === "local",
+            ),
+          );
+        }
         continue;
       }
       const state = await containerState(selected.engine, owner.entry.containerName, {
@@ -843,10 +858,7 @@ export async function retireLegacySharedSandboxes(
             : "The original shared runtime cannot be verified.";
         throw recovery(owner, new Error(detail));
       }
-      if (
-        selected.engine.id === "podman" &&
-        !owner.entry.configHash?.startsWith(SHARED_SANDBOX_CONFIG_HASH_PREFIX)
-      ) {
+      if (previousPodman) {
         retainFailure(
           selected.target.key === "local"
             ? missingLocalPodman(owner)

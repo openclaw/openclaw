@@ -1490,6 +1490,7 @@ it("requires recovery when the original registered shared Podman runtime is miss
   let activeStore = alternateStore;
   let changeAfterLookup = false;
   let sdkOnlyLegacy = true;
+  let currentNamesake = false;
   const removed: string[] = [];
   const original = vi.mocked(execContainer).getMockImplementation()!;
   vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
@@ -1502,6 +1503,9 @@ it("requires recovery when the original registered shared Podman runtime is miss
     }
     if (sdkOnlyLegacy && engine.id === "podman" && args[0] === "ps") {
       return result(`${"b".repeat(64)}\talternate-podman-shared\tlegacy\n`);
+    }
+    if (currentNamesake && engine.id === "podman" && args[0] === "ps") {
+      return result(`${"c".repeat(64)}\t${name}\t${SHARED_SANDBOX_CONFIG_HASH_PREFIX}current\n`);
     }
     if (engine.id === "podman" && args[0] === "rm") {
       removed.push(args.at(-1)!);
@@ -1531,6 +1535,17 @@ it("requires recovery when the original registered shared Podman runtime is miss
     /old-shared needs recovery.*--original-podman-store <path>/su,
   );
   sdkOnlyLegacy = false;
+  currentNamesake = true;
+  vi.mocked(execContainer).mockClear();
+  await expectSandboxWorkspaceRecovery(prepare(), /--original-podman-store <path>.*name/su);
+  await expect(
+    removeSandboxContainer(name, undefined, { originalPodmanStore: alternateStore }),
+  ).rejects.toThrow(/name conflict/u);
+  expect(await readRegistryEntry(name)).toMatchObject({ configHash: "legacy-config" });
+  const operations = vi.mocked(execContainer).mock.calls.map(([, args]) => args[0]);
+  expect(operations).not.toContain("stop");
+  expect(operations).not.toContain("rm");
+  currentNamesake = false;
   await expectSandboxWorkspaceRecovery(prepare(), /--original-podman-store <path>/u);
   await expectSandboxWorkspaceRecovery(
     prepare("agent:shared:chat"),
