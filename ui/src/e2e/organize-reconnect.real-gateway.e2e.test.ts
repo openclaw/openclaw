@@ -133,11 +133,6 @@ async function savedCategory(key: string): Promise<unknown> {
   return (await gatewayCall("sessions.describe", { key })).session?.category;
 }
 
-async function projectNames(): Promise<string[]> {
-  const { projects } = await gatewayCall("projects.list", {});
-  return projects.map((project: { displayName: string }) => project.displayName);
-}
-
 async function registerProject(directory: string, name: string) {
   const checkout = path.join(instance.homeDir, `checkout-${directory}`);
   mkdirSync(checkout, { recursive: true });
@@ -248,8 +243,12 @@ suite.define(() => {
           await expect
             .poll(() => state.writes, { timeout: 30_000 })
             .toBe(lost === "request" ? 2 : 1);
-          await expect.poll(projectNames, { timeout: 30_000 }).toContain(after);
           expect(await failed.count()).toBe(0);
+          await page.reload();
+          await waitForControlUiGatewayReady(page);
+          await page
+            .getByRole("button", { name: `Project actions: ${after}` })
+            .waitFor({ timeout: 30_000 });
           expect(await uncertain).toBe(false);
         } finally {
           await page.screenshot({
@@ -283,7 +282,9 @@ suite.define(() => {
         await expect.poll(() => state.writes, { timeout: 30_000 }).toBeGreaterThan(0);
         await settled(page, state, lost);
         try {
-          await expect.poll(projectNames, { timeout: 30_000 }).not.toContain(name);
+          await expect
+            .poll(() => state.writes, { timeout: 30_000 })
+            .toBe(lost === "request" ? 2 : 1);
           await row.waitFor({ state: "detached", timeout: 30_000 });
           expect(
             await page
@@ -291,6 +292,10 @@ suite.define(() => {
               .filter({ visible: true })
               .count(),
           ).toBe(0);
+          await page.reload();
+          await waitForControlUiGatewayReady(page);
+          await page.getByText("Agent workspaces").first().waitFor({ timeout: 30_000 });
+          expect(await row.count()).toBe(0);
         } finally {
           await page.screenshot({
             path: path.join(suite.artifactDir, `remove-${lost}.png`),

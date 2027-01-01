@@ -238,6 +238,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
         unreadPatchToken = optimisticUnread.prepare(() => false)(pendingTarget);
       }
     };
+    const placementBefore = host.publishedRow(key);
     if (!options.waitFor) {
       startOptimisticPatch();
     }
@@ -321,6 +322,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
           settingsTargetWasReplaced,
           canDispatchSettings,
           ownsSettingsPatch,
+          placementBefore,
           ownsCategory: () =>
             !categoryPatchToken ||
             !pendingTarget ||

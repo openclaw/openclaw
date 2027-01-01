@@ -60,7 +60,7 @@ export function isRejectedSessionMutation(error: unknown): boolean {
 
 function holdsPlacement(
   row: GatewaySessionRow,
-  patch: Pick<SessionPatch, "category" | "sidebarParentKey" | "sidebarRoot">,
+  patch: { category?: string | null; sidebarParentKey?: string | null; sidebarRoot?: boolean },
 ) {
   return (
     (patch.category === undefined || (row.category ?? null) === (patch.category?.trim() || null)) &&
@@ -249,6 +249,7 @@ export async function runSessionPatch(
     placement: SessionPlacement;
     releaseUncertainCategory: () => void;
     ownsCategory: () => boolean;
+    placementBefore: GatewaySessionRow | undefined;
     patchRowLocal: ReturnType<typeof createSessionRowLocalPatch>;
   },
 ): Promise<SessionPatchResult | null> {
@@ -298,7 +299,6 @@ export async function runSessionPatch(
     host.publish({ ...host.readState(), error: failure.message }, "operation");
     return failure;
   };
-  const placementBefore = changesSessionPlacement(patchParams) ? host.publishedRow(key) : undefined;
   let rowPatchConfirmed = false;
   let writeConfirmed = false;
   let permissionProjection: SessionPermissionClaim | undefined;
@@ -369,7 +369,7 @@ export async function runSessionPatch(
           key,
           patchParams,
           options,
-          placementBefore,
+          owner.placementBefore,
           error,
         );
         if (!owner.ownsCategory()) {
@@ -491,7 +491,14 @@ export async function runSessionPatch(
     }
     if (!host.connection.isCurrent(scope)) {
       if (uncertainPlacement && !superseded) {
-        finishPlacementAfterReconnect(host, key, patchParams, options, placementBefore, error);
+        finishPlacementAfterReconnect(
+          host,
+          key,
+          patchParams,
+          options,
+          owner.placementBefore,
+          error,
+        );
       }
       return null;
     }
