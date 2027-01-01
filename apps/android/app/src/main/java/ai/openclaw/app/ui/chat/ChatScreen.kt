@@ -883,8 +883,8 @@ internal fun ChatScreen(
     historyAccess = historyAccess,
     historyPaging = historyPaging,
     onRefresh = refreshChat,
-    onLoadHistoryPage = { older ->
-      if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.loadChatHistoryPage(older)
+    onLoadHistoryPage = { part ->
+      if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.loadChatHistoryPage(part)
     },
     localSendAdmission = pendingSendAdmissionIds.lastOrNull(),
     activeRunCount = selectedActiveRun.count,
