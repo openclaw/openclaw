@@ -552,8 +552,9 @@ export async function trySessionsSendActiveRunDelivery(
       const recoverySource = access
         ? undefined
         : params.workerMessageOwner && caller
-          ? captureOwnerRelaySource(selection.operatorAuthority, {
+          ? captureOwnerRelaySource(params.workerMessageAuthority, {
               ...caller,
+              workerMessageOwner: params.workerMessageOwner,
               senderPermissionMode: params.senderPermissionMode,
             })
           : captureOrdinaryOperatorRecoverySource(selection.operatorAuthority);

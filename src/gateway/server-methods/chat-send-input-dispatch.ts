@@ -432,6 +432,7 @@ export async function handleChatSendWithStorage(
       const staged = await withDiagnosticsTimelineObserver(diagnostics.observeSpan, () =>
         userTurnRecorder.stageApproved?.({
           ...pendingAdmission,
+          recoverQueuedInput: queuedInputAdmission?.recoverQueuedInput,
           recoverySource: client?.internal?.agentToolCaller?.workerMessageOwner
             ? systemInputProvenance?.kind === "external_user" &&
               systemInputProvenance.sourceTool === "sessions_send"

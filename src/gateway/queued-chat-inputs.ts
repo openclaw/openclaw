@@ -55,6 +55,7 @@ import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-pr
 import { buildRunUserTurnIdempotencyKey } from "../sessions/user-turn-transcript.metadata.js";
 import { wakeForOwed, type OwedWake } from "../sessions/wake.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { withAgentInputRecovery } from "../state/agent-database-preparation-context.js";
 import { getResidentUserProfileDisplay } from "../state/user-profile-list.js";
 import { INTERNAL_MESSAGE_CHANNEL, isBrowserCopilotClient } from "../utils/message-channel.js";
@@ -217,12 +218,9 @@ export async function deliverUnreadSend(
     page = await readSessionQueuedInputPage(target, { before: page.nextBefore });
   }
   const row = find();
-  const consumed = async () =>
-    (await readSessionPendingInputReceiptsInWorker(target, { runIds: [runId] })).some(
-      (input) => input.state === "consumed",
-    );
+  const receipts = () => readSessionPendingInputReceiptsInWorker(target, { runIds: [runId] });
   if (!row) {
-    return consumed();
+    return (await receipts()).some((input) => input.state === "consumed");
   }
   const assertCurrent = () => {};
   try {
@@ -231,15 +229,18 @@ export async function deliverUnreadSend(
     }
     const message = parseSessionPendingInputMessage(row.message_json);
     if (readOwnerRelay(row)) {
-      const deferred = await continueSessionQueuedInputs(context, target, {
-        signal: new AbortController().signal,
-        assertCurrent,
-        ownsInput: (other) => other.input_id !== row.input_id,
+      return await runInDetachedAsyncContext(async () => {
+        const deferred = await continueSessionQueuedInputs(context, target, {
+          signal: new AbortController().signal,
+          assertCurrent,
+          ownsInput: (other) => other.input_id !== row.input_id,
+          noticeUndelivered: async () => {},
+        });
+        if (deferred) {
+          throw deferred.error;
+        }
+        return (await receipts()).some((input) => input.state === "consumed" || !input.cancelled);
       });
-      if (deferred) {
-        throw deferred.error;
-      }
-      return consumed();
     }
     await recoverSessionSend(context, target, row, message, undefined, assertCurrent);
 
@@ -270,6 +271,7 @@ async function failQueuedInput(
   assertCurrent: () => void,
   endCause: SessionPendingInputEndCause,
   stop?: { replayGeneration: string; onTransaction: () => void },
+  notice = noticeUndeliveredSend,
 ) {
   // Other causes can follow a started dispatch or a stop, where "not delivered" may be untrue.
   if (endCause === "restart-unrecoverable" || endCause === "revoked") {
@@ -279,7 +281,7 @@ async function failQueuedInput(
       message.provenance.sourceTool === "sessions_send"
         ? readOwnerRelay(row)
         : undefined;
-    await noticeUndeliveredSend(
+    await notice(
       context,
       target,
       {
@@ -610,6 +612,7 @@ export async function continueSessionQueuedInputs(
     physicalAgentId?: string;
     acquireAdmission?: () => Promise<() => void>;
     ownsInput?: (row: SessionPendingInputRow) => boolean;
+    noticeUndelivered?: typeof noticeUndeliveredSend;
   },
 ): Promise<DeferredQueuedInputReplay | undefined> {
   const assertCurrent = () => {
@@ -622,6 +625,9 @@ export async function continueSessionQueuedInputs(
   const replayed = new Set<number>();
   const admit = async (row: SessionPendingInputRow) => {
     assertCurrent();
+    if (options.ownsInput?.(row)) {
+      return undefined;
+    }
     const message = parseSessionPendingInputMessage(row.message_json);
     const owedKind = readOwedKind(row.message_json);
     const owedText = message.content;
@@ -642,7 +648,15 @@ export async function continueSessionQueuedInputs(
       options.endCause ??
       (owedKind && isCronRunSessionKey(target.sessionKey) ? "restart-unrecoverable" : undefined);
     if (knownCause) {
-      await failQueuedInput(context, target, row, assertCurrent, knownCause);
+      await failQueuedInput(
+        context,
+        target,
+        row,
+        assertCurrent,
+        knownCause,
+        undefined,
+        options.noticeUndelivered,
+      );
       return undefined;
     }
     let admitted: Awaited<ReturnType<typeof restoreGatewayQueuedOperatorRecovery>> | undefined;
@@ -685,15 +699,20 @@ export async function continueSessionQueuedInputs(
         (!message["__openclaw"]?.chatSendRuntime?.recordingRevision &&
           readPersistedMediaFacts(message)?.some(isRecordedAudioFact))
       ) {
-        await failQueuedInput(context, target, row, assertCurrent, "restart-unrecoverable");
+        await failQueuedInput(
+          context,
+          target,
+          row,
+          assertCurrent,
+          "restart-unrecoverable",
+          undefined,
+          options.noticeUndelivered,
+        );
         return undefined;
       }
       const sender = readTranscriptSenderIdentity(message["__openclaw"]?.senderIdentity);
       if (readMessageClientSources(message).some(isBrowserCopilotClient)) {
         throw new Error("Browser-bound queued input requires a fresh browser send");
-      }
-      if (options.ownsInput?.(row)) {
-        return undefined;
       }
       const scriptWake = readScriptWakeOrigin(row, message);
       if (scriptWake) {
@@ -793,6 +812,8 @@ export async function continueSessionQueuedInputs(
         message: extractTextFromChatContent(message.content, { normalizeText: (text) => text }),
       };
       let execution: Promise<void> | undefined;
+      const waitForOwner =
+        Boolean(relay) && !isQueuedInputPaused(context, target, row, authority.profileId);
       try {
         dispatchAttempted = true;
         const replayGeneration = getAgentEventLifecycleGeneration();
@@ -806,7 +827,8 @@ export async function continueSessionQueuedInputs(
               requestHash: row.request_hash,
               acceptedAt: row.accepted_at,
             },
-            recoverQueuedInput: agentRequest && row,
+            recoverQueuedInput: row,
+            isInputPaused: () => isQueuedInputPaused(context, target, row, authority.profileId),
             stopQueuedInput: async (assertStopCurrent) => {
               let entered = false;
               const withdraw = () =>
@@ -886,7 +908,7 @@ export async function continueSessionQueuedInputs(
                   context,
                   client,
                   signal: options.signal,
-                  expectFinal: Boolean(relay),
+                  expectFinal: waitForOwner,
                   onExecution: (pending) => {
                     execution = pending;
                   },
@@ -948,7 +970,15 @@ export async function continueSessionQueuedInputs(
       context.logGateway.warn(
         `Queued input ${row.run_id} was not sent after restart: ${String(error)}`,
       );
-      await failQueuedInput(context, target, row, assertCurrent, endCause);
+      await failQueuedInput(
+        context,
+        target,
+        row,
+        assertCurrent,
+        endCause,
+        undefined,
+        options.noticeUndelivered,
+      );
     } finally {
       admitted?.release();
     }

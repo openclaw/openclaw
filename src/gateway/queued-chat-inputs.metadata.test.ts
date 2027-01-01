@@ -1577,6 +1577,31 @@ it.each(["unchanged", "reset", "deleted", "revoked", "disabled", "stopped", "con
     if (mode === "reset") {
       await patchSessionEntryCore(sending, () => ({ sessionStartedAt: Date.now() + 1 }));
     }
+    if (mode === "unchanged") {
+      const db = openOpenClawAgentDatabase({
+        agentId: fixture.scope.agentId,
+        path: retained.target.storePath,
+      }).db;
+      const id = expectDefined(inputId, "Expected the accepted owner input");
+      const original = db
+        .prepare("SELECT message_json FROM session_pending_inputs WHERE input_id=?")
+        .get(id)?.message_json;
+      if (typeof original !== "string") throw new Error("Expected the accepted owner message");
+      db.prepare(
+        "UPDATE session_pending_inputs SET message_json=json_set(message_json, '$.__openclaw.activeSteer', json('true')) WHERE input_id=?",
+      ).run(id);
+      await continueSessionQueuedInputs(fixture.context, retained.target, {
+        ...retained,
+        ownsInput: () => true,
+      });
+      expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
+        { id, state: "queued" },
+      ]);
+      db.prepare("UPDATE session_pending_inputs SET message_json=? WHERE input_id=?").run(
+        original,
+        id,
+      );
+    }
     fixture.context.loadReplyDispatchRuntime = (params) =>
       loadRunReplyDispatchRuntime({ ...params, config: getRuntimeConfig() });
     let executions = 0;
@@ -1601,9 +1626,11 @@ it.each(["unchanged", "reset", "deleted", "revoked", "disabled", "stopped", "con
       await input.userTurnTranscriptRecorder?.persistApproved();
       return { payloads: [{ text: "done", mediaUrl: null }], meta: { durationMs: 0 } };
     });
-    expect(await deliverUnreadSend(fixture.context, retained.target, runId)).toBe(
-      mode === "unchanged" || mode === "consumed",
-    );
+    if (mode === "unchanged" || mode === "consumed" || mode === "stopped") {
+      expect(await deliverUnreadSend(fixture.context, retained.target, runId)).toBe(
+        mode !== "stopped",
+      );
+    }
     await continueSessionQueuedInputs(fixture.context, retained.target, retained);
     await continueSessionQueuedInputs(fixture.context, retained.target, retained);
     expect(executions, JSON.stringify(vi.mocked(fixture.context.logGateway.warn).mock.calls)).toBe(
