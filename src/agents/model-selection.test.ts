@@ -851,3 +851,18 @@ it.each([
     expect(resolveConfiguredModelPolicyAllow({ cfg: runtime }).refs).toEqual(expected);
   },
 );
+
+it("allows selection outside the authored legacy map when the effective policy is empty", () => {
+  const models = { "custom/legacy": {} };
+  const cfg = config({ models, modelPolicy: {} });
+  setRuntimeConfigSnapshot(cfg, config({ models }));
+
+  expect(
+    resolveAllowedModelRef({
+      cfg,
+      catalog: [row("custom", "outside")],
+      raw: "custom/outside",
+      defaultProvider: "custom",
+    }),
+  ).toEqual({ key: "custom/outside", ref: ref("custom", "outside") });
+});

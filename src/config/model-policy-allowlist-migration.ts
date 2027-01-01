@@ -32,8 +32,11 @@ export function computeAuthoredModelPolicyAllowlist(
   }
   const authored = projectConfigOntoRuntimeSourceSnapshot(cfg);
   const refs = computeModelPolicyAllowlist({
-    root: authored,
-    defaults: authored.agents?.defaults,
+    root: cfg,
+    defaults: {
+      modelPolicy: cfg.agents?.defaults?.modelPolicy,
+      models: authored.agents?.defaults?.models,
+    },
   });
   return refs ? [...new Set(refs.map(normalizeAgentModelRefForConfig))] : null;
 }
