@@ -314,6 +314,7 @@ export async function sendPreparedChatQueueItem(
       const firstRecordingSend =
         recording &&
         options?.recordingRunId &&
+        prepared.queueMode !== "interrupt" &&
         !prepared.sendAttempts &&
         !prepared.offlineTarget &&
         host.currentSessionId === recording.sessionId &&

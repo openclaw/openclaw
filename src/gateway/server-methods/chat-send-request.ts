@@ -504,7 +504,10 @@ export function normalizeChatSendRequest(params: {
     rawMessage: modelMessage,
     ...(mentions.value ? { mentions: mentions.value } : {}),
     reconnectResumeRequested: controlUiSend.resumeRequested,
-    recordingRunId: recoveredInput || p.requireIdle ? undefined : controlUiSend.recordingRunId,
+    recordingRunId:
+      recoveredInput || p.requireIdle || p.queueMode === "interrupt"
+        ? undefined
+        : controlUiSend.recordingRunId,
   };
   if (recoveredInput?.operatorAuthority?.participationCeiling) {
     const attached = applyChatSendParticipation(value);

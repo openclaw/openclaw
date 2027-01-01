@@ -195,11 +195,8 @@ export async function requestChatSend(
           ? { retryAbortedAttempt: params.retryAbortedAttempt }
           : {}),
         ...(params.expectedSessionId ? { expectedSessionId: params.expectedSessionId } : {}),
-        ...(controlUiReconnectResume
-          ? { __controlUiReconnectResume: true }
-          : params.recordingRunId
-            ? { __controlUiRecordingRunId: params.recordingRunId }
-            : {}),
+        ...(controlUiReconnectResume ? { __controlUiReconnectResume: true } : {}),
+        ...(params.recordingRunId ? { __controlUiRecordingRunId: params.recordingRunId } : {}),
         message: params.message,
         ...(params.workContext ? { workContext: params.workContext } : {}),
         ...(params.appContext ? { appContext: params.appContext } : {}),

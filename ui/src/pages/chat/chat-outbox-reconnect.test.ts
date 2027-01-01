@@ -157,33 +157,44 @@ function syntheticRecording(recordingTarget?: ChatAttachment["recordingTarget"])
   return { attachments, content };
 }
 
-it("keeps the original target when a reply arrives during the first recording send", async () => {
-  const runId = crypto.randomUUID();
-  const { attachments, content } = syntheticRecording({
-    runId,
-    sessionId: "original",
-    leaf: "anchor",
-  });
-  const host = makeAnchoredHost({ "chat.send": ack("ok") });
-  host.chatAttachments = attachments;
-  host.chatRunId = "turn";
-  await handleSendChat(host, undefined, {
-    followUpMode: "followup",
-    onOutboxAdmitted: () => {
-      host.chatRunId = null;
-      host.chatDisplayedLeafEntryId = "reply";
-    },
-  });
-  expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
-    {
-      idempotencyKey: runId,
-      __controlUiRecordingRunId: "turn",
-      expectedLeafEntryId: "anchor",
-      expectedSessionId: "original",
-      attachments: [{ type: "native-audio", content }],
-    },
-  ]);
-});
+it.each(["followup", "interrupt"] as const)(
+  "guards the first %s recording after reconnect when the leaf advances",
+  async (followUpMode) => {
+    const runId = crypto.randomUUID();
+    const { attachments, content } = syntheticRecording({
+      runId,
+      sessionId: "original",
+      leaf: "anchor",
+    });
+    const host = makeAnchoredHost({ "chat.send": ack("ok") });
+    host.chatAttachments = attachments;
+    host.chatRunId = "turn";
+    host.reconnectResumeSessionId = "original";
+    await handleSendChat(host, undefined, {
+      followUpMode,
+      onOutboxAdmitted: () => {
+        host.chatRunId = followUpMode === "interrupt" ? "new-run" : null;
+        host.chatDisplayedLeafEntryId = "reply";
+      },
+    });
+    if (followUpMode === "interrupt") {
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+      expect(host.chatQueue[0]?.savedRecording).toBe("local");
+      expect(host.chatRunId).toBe("new-run");
+      return;
+    }
+    expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
+      {
+        idempotencyKey: runId,
+        __controlUiRecordingRunId: "turn",
+        __controlUiReconnectResume: true,
+        expectedLeafEntryId: "anchor",
+        expectedSessionId: "original",
+        attachments: [{ type: "native-audio", content }],
+      },
+    ]);
+  },
+);
 
 async function saveOfflineRecording(recordingTarget?: ChatAttachment["recordingTarget"]) {
   const { attachments, content } = syntheticRecording(recordingTarget);
