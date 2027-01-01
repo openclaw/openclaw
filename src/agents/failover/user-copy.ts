@@ -85,11 +85,12 @@ export function renderFailoverErrorUserCopy(
   if (requested?.code === CLI_LIVE_SESSION_LIMIT_ERROR_CODE) {
     return renderFailoverCodeUserCopy(requested.code, requested.reason, requested.cliSessionBusy);
   }
-  return renderFailoverCodeUserCopy(
-    described ? described.code : getFailoverErrorCode(error),
-    described ? described.reason : failover?.reason,
-    !requested && (described ? described.cliSessionBusy : isCliSessionBusy(error)),
-  );
+  const code = described ? described.code : getFailoverErrorCode(error);
+  const busy = described ? described.cliSessionBusy : isCliSessionBusy(error);
+  if (requested && code === CLI_LIVE_SESSION_LIMIT_ERROR_CODE && busy) {
+    return "⚠️ The CLI fallback was busy and refused this attempt immediately. Check for earlier results before trying again.";
+  }
+  return renderFailoverCodeUserCopy(code, described ? described.reason : failover?.reason, busy);
 }
 
 export function renderFailoverCodeUserCopy(

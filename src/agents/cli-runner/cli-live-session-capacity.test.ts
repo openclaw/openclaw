@@ -335,7 +335,14 @@ describe("a local CLI live-session refusal versus a provider rate limit", () => 
       }
       const message = lifecycleError(failure);
       expect(message).not.toContain("All CLI sessions are busy.");
-      expect(message).toContain("No session slot opened in time for this CLI attempt");
+      if (busy) {
+        expect(message).toContain(
+          "The CLI fallback was busy and refused this attempt immediately.",
+        );
+        expect(message).not.toContain("No session slot opened in time");
+      } else {
+        expect(message).toContain("No session slot opened in time for this CLI attempt");
+      }
       expect(message).toContain("Check for earlier results");
       expect(message).not.toContain("did not receive your message");
     },

@@ -129,16 +129,12 @@ function slotLimit(context: PreparedCliRunContext, foreground: boolean): number 
   return !foreground && total > BASE_LIVE_SESSIONS ? total - 1 : total;
 }
 
-function refuseBusyStartIfConfigured(
-  context: PreparedCliRunContext,
-  foreground: boolean,
-  queued = false,
-): void {
+function refuseBusyStartIfConfigured(context: PreparedCliRunContext, foreground: boolean): void {
   if (!context.params.config?.agents?.defaults?.cliLiveSessionFailFast) {
     return;
   }
   const limit = slotLimit(context, foreground);
-  let occupied = occupiedSlots() - (queued ? exitingProcesses.size : 0);
+  let occupied = occupiedSlots() - exitingProcesses.size;
   if (occupied < limit) {
     return;
   }
@@ -310,7 +306,7 @@ function admitWaitingStarts(): void {
       const result = tryReserveSlot(next.context, next.signal, next.foreground);
       if (result !== "reserved") {
         if (result === "capacity") {
-          refuseBusyStartIfConfigured(next.context, next.foreground, true);
+          refuseBusyStartIfConfigured(next.context, next.foreground);
           makeRoomForWaiters(eligible);
         }
         scheduleRecheck();
