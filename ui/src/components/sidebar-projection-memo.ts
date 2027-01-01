@@ -312,16 +312,17 @@ export function memoizedSidebarSections(
   const catalogStatus = host.sessionData.sessionCatalogRefreshStatus;
   const previous = memo.current?.grouped ?? memo.current;
   const catalogSettled = catalogStatus.hasLoaded || Boolean(catalogStatus.error);
+  const previousOther = previous?.sections.find((section) => section.id === "ungrouped");
   const savedOtherCollapse =
     host.collapsedSessionSections.has("ungrouped") &&
-    (catalogSettled ||
-      !previous?.sections.some(
-        (section) => section.id === "ungrouped" && section.renderHeader && !section.labelOnly,
-      ));
+    (catalogSettled || !previousOther?.renderHeader || previousOther.labelOnly);
   const reserveOtherHeader =
     grouping !== "none" &&
     (catalogs.length > 0 ||
       (!savedOtherCollapse &&
+        (previous?.grouping !== grouping ||
+          !previousOther?.visibleRowCount ||
+          previousOther.renderHeader) &&
         canCallGatewayMethod(context?.gateway.snapshot, "sessions.catalog.list", "operator.read")));
   const loneOther = reserveOtherHeader && catalogs.length === 0 && catalogSettled;
   const dragged = host.sessionOrganizer.draggingSession;

@@ -107,6 +107,7 @@ type SidebarProjectionInput = {
 type RunningChildParent = { label: string; keys: readonly string[] };
 
 export type SidebarVisibleSections = {
+  grouping?: SidebarSessionsGrouping;
   sections: (SidebarSessionSection<SidebarRecentSession> & {
     totalRowCount: number;
     visibleRowCount: number;
@@ -843,7 +844,13 @@ export class SidebarSessionProjection {
           collapsed && section.id === "ungrouped" && section.rows.some(showsSessionActivity),
       });
     });
-    const ordinary = { sections: limitedSections, visibleRows, needsListButton, routeShapedWindow };
+    const ordinary = {
+      grouping,
+      sections: limitedSections,
+      visibleRows,
+      needsListButton,
+      routeShapedWindow,
+    };
     if (!running) {
       return ordinary;
     }

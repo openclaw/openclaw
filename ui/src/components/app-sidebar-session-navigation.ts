@@ -6,7 +6,7 @@ import { sessionRefFromPath } from "../app-session-route-paths.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { createQuestionPromptState } from "../app/question-prompt.ts";
 import type { PresencePayload } from "../app/user-profile.ts";
-import { usesGatewayTimedSessionPins } from "../lib/gateway-methods.ts";
+import { canCallGatewayMethod, usesGatewayTimedSessionPins } from "../lib/gateway-methods.ts";
 import type { SessionOwnerOption } from "../lib/session-owner.ts";
 import {
   collectKnownSessionGroups,
@@ -590,8 +590,12 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   };
 
   zonedVisibleSections(rows: SidebarRecentSession[]): SidebarVisibleSections {
-    if (this.sidebarSnapshot) {
-      return this.readSnapshotNavigation(this.sidebarSnapshot);
+    const snapshot = this.sidebarSnapshot;
+    if (snapshot) {
+      return this.sectionsMemo.read(
+        () => [snapshot],
+        () => this.readSnapshotNavigation(snapshot),
+      );
     }
     return memoizedSidebarSections(
       this.sectionsMemo,
@@ -609,7 +613,15 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   private readSnapshotNavigation(model: SidebarSnapshotModel) {
     return this.snapshotNavigation.read(
       () => [model],
-      () => restoreSnapshotNavigation(model),
+      () =>
+        restoreSnapshotNavigation(
+          model,
+          canCallGatewayMethod(
+            this.context.gateway.snapshot,
+            "sessions.catalog.list",
+            "operator.read",
+          ),
+        ),
     );
   }
 

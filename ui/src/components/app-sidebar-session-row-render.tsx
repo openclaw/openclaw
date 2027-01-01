@@ -520,7 +520,9 @@ export function renderSessionTree(params: {
     }),
     listItem = createMemo(() => params.listItem ?? true),
     icon = createMemo(() => params.icon);
-  const expanded = createMemo(() => host().isSessionChildrenExpanded(session()));
+  const expanded = createMemo(
+    () => !host().sessionsRunningOnly && host().isSessionChildrenExpanded(session()),
+  );
   const visibleChildren = createMemo(() =>
     visibleSessionChildren({
       session: session(),
@@ -611,7 +613,9 @@ export function renderSessionTree(params: {
           </For>
         </div>
       ) : undefined}
-      <Show when={!expanded() && session().childSessionKeys.length === 0}>
+      <Show
+        when={!host().sessionsRunningOnly && !expanded() && session().childSessionKeys.length === 0}
+      >
         <For each={collapsedLoadKeys()}>
           {(key) => renderChildSessionLoadError(host, key, session().label)}
         </For>

@@ -1405,6 +1405,71 @@ describe("sidebar session feedback", () => {
     },
   );
 
+  it("retries a failed branch once while its expanded chat matches Running sessions", async () => {
+    const key = "agent:main:project";
+    const worker = "agent:main:subagent:review";
+    const child: GatewaySessionRow = {
+      key: "agent:main:dashboard:notes",
+      kind: "direct",
+      agentId: "main",
+      spawnedBy: key,
+    };
+    const parent: GatewaySessionRow = {
+      key,
+      kind: "direct",
+      agentId: "main",
+      label: "Review notes",
+      childSessions: [worker, child.key],
+      hasActiveSubagentRun: true,
+    };
+    const middle: GatewaySessionRow = {
+      ...child,
+      key: worker,
+      childSessions: ["agent:main:subagent:build"],
+      hasActiveRun: true,
+      status: "running",
+    };
+    const { sidebar, sessions } = await mountRoster(undefined, [parent, middle, child]);
+    const list = sessions.list.getMockImplementation()!;
+    const reads: string[] = [];
+    let failed = true;
+    sessions.list.mockImplementation(async (options) => {
+      const target = options?.spawnedBy;
+      if (!target) {
+        return list(options);
+      }
+      reads.push(target);
+      if (target === worker && failed) {
+        throw new Error("Worker unavailable");
+      }
+      const rows = target === key ? [middle, child] : [];
+      return { ...sessions.result, sessions: rows, count: rows.length };
+    });
+    const disclosure = `[data-child-session-toggle="${key}"]`;
+    (await pageButton(sidebar, disclosure)).click();
+    const retry = "[data-retry-child-sessions]";
+    await pageButton(sidebar, retry);
+    expect(sessionKeys(sidebar)).toContain(child.key);
+    sidebar.toggleRunningSessions();
+    await settleLitElement(sidebar);
+    expect(sessionKeys(sidebar)).toEqual([key]);
+    expect(sidebar.querySelector(disclosure)).toBeNull();
+    const actions = sidebar.querySelectorAll<HTMLButtonElement>(retry);
+    expect([...actions].map((button) => button.getAttribute("aria-label"))).toEqual([
+      "Retry: Review notes",
+    ]);
+    reads.length = 0;
+    failed = false;
+    actions[0]!.click();
+    await vi.waitFor(() => expect(sidebar.querySelector(retry)).toBeNull());
+    expect(reads).toEqual([worker]);
+    sidebar.toggleRunningSessions();
+    await settleLitElement(sidebar);
+    expect(sidebar.querySelector(disclosure)?.getAttribute("aria-expanded")).toBe("true");
+    expect(sessionKeys(sidebar)).toContain(child.key);
+    expect(sidebar.querySelector(retry)).toBeNull();
+  });
+
   it("offers one retry for failed reads under the same visible chat", async () => {
     const key = "agent:main:project";
     const worker = "agent:main:subagent:review";

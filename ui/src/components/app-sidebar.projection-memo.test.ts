@@ -1072,6 +1072,70 @@ describe("sidebar projection memo", () => {
     expect(enumerate).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])(
+    "keeps a headerless Project cache steady through a late hello (catalog: %s)",
+    async (catalog) => {
+      const notes = session("notes", { owner: undefined });
+      const mounted = await mount([notes]);
+      const { sidebar, gateway, row } = mounted;
+      const owner = getAppSidebarOwner(sidebar.hostElement)!;
+      gateway.publish({ phase: "connecting", client: null, hello: null });
+      setSessionsGrouping(owner.sessionOrganizer, "project");
+      await restoreCachedRows(
+        mounted,
+        [notes],
+        {
+          totalRowCount: 1,
+          visibleRowCount: 1,
+          visibleLimit: 15,
+          collapsedVisibleRowCount: 1,
+        },
+        "project",
+      );
+      const expectHeadless = () => {
+        expect(row(notes.key)).not.toBeNull();
+        expect(
+          sidebar.querySelector(
+            '[data-session-section="ungrouped"] .sidebar-recent-sessions__head',
+          ),
+        ).toBeNull();
+      };
+      expectHeadless();
+      await update(sidebar, () => {
+        gateway.publish({
+          phase: "connected",
+          client: createQuestionClient(),
+          hello: gatewayHelloForMethods(catalog ? ["sessions.catalog.list"] : []),
+        });
+      });
+      expectHeadless();
+      await update(sidebar, () => {
+        owner.releaseSidebarSnapshot();
+        owner.invalidate();
+      });
+      expectHeadless();
+      if (catalog) {
+        await update(sidebar, () => {
+          sidebar.sessionData.sessionCatalogRefreshStatus = {
+            ...sidebar.sessionData.sessionCatalogRefreshStatus,
+            hasLoaded: true,
+          };
+          owner.invalidate();
+        });
+        expectHeadless();
+        await update(sidebar, () => {
+          sidebar.sessionData.sessionCatalogs = catalogPage([
+            { threadId: "external", name: "Reference" },
+          ]).catalogs;
+          owner.invalidate();
+        });
+        expect(
+          sidebar.querySelector('[data-session-section="ungrouped"] .sidebar-session-group-toggle'),
+        ).not.toBeNull();
+      }
+    },
+  );
+
   it.each(["category", "person", "project"] as const)(
     "keeps the expanded Other heading through a headless %s cache handoff",
     async (grouping) => {

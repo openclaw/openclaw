@@ -328,7 +328,7 @@ export function buildSidebarSessionNavigationState(input: {
   };
 }
 
-export function restoreSnapshotNavigation(model: SidebarSnapshotModel) {
+export function restoreSnapshotNavigation(model: SidebarSnapshotModel, catalogAvailable: boolean) {
   const collapsedOther = model.collapsedSections.includes("ungrouped");
   const loneOther =
     model.mode === "chip" &&
@@ -339,7 +339,7 @@ export function restoreSnapshotNavigation(model: SidebarSnapshotModel) {
     model.pinnedSessions.length === 0;
   const sections = model.sections.map((section) => {
     const other = section.id === "ungrouped" && section.visibleRowCount > 0;
-    const labelOnly = other && loneOther;
+    const labelOnly = other && loneOther && (section.renderHeader || catalogAvailable);
     return {
       ...section,
       renderHeader: labelOnly || (section.renderHeader && !(other && collapsedOther)),
@@ -352,6 +352,7 @@ export function restoreSnapshotNavigation(model: SidebarSnapshotModel) {
   const ownerScopedPinKeys = model.ownerId ? new Set(model.ownerScopedPinKeys) : null;
   const canonical = sidebarEntriesByKey(model.entries);
   return {
+    grouping: model.grouping,
     sections,
     visibleRows,
     zone: {
