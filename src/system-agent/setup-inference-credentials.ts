@@ -604,6 +604,7 @@ export async function stageProviderAuthCandidate(
         agentId: ctx.routeAgentId,
         workspaceDir: ctx.workspace,
         setDefaultModel: false,
+        selectSetupModel: params.selectModel !== false,
         preserveExistingDefaultModel: true,
         signal: params.signal,
         assertCurrent: () => throwIfSetupInferenceCancelled(params),

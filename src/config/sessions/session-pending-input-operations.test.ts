@@ -12,7 +12,7 @@ import * as admission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { PluginInstance } from "../../plugins/plugin-instance.js";
 import { chatRef } from "../../sessions/chat-ref.js";
-import { fold, owe, retireUnusedInput, withhold } from "../../sessions/owed.js";
+import { fold, owe, readPendingOwed, retireUnusedInput, withhold } from "../../sessions/owed.js";
 import { readWithdrawnUserTurnInputId } from "../../sessions/user-turn-transcript-admission.js";
 import { completeUserTurnProcessing } from "../../sessions/user-turn-transcript-processing.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
@@ -163,7 +163,13 @@ it("supports synchronous recorder completion during compatibility", () =>
     await recorder.waitForPendingInputSettlement!();
   }));
 
-it("lets the exec wake turn adopt its owed row and keeps the row's owed kind", () =>
+const restartTraceparent = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1111111111111111-01";
+const operatorSource = {
+  kind: "channel-owner" as const,
+  sender: { channelId: "discord", accountId: "default", senderId: "111" },
+};
+
+it("keeps restart trace context out of the message an exec wake adopts", () =>
   withFixture(async ({ rows }) => {
     const storePath = resolveSessionStorePathCore(undefined, { agentId: scope.agentId });
     const owed = {
@@ -172,8 +178,13 @@ it("lets the exec wake turn adopt its owed row and keeps the row's owed kind", (
       kind: "exec" as const,
       text: "Exec completed (owed-wake, code 0, 1s)",
     };
+    await owe({ ...owed, originFacts: { operatorSource }, restartTraceparent });
     await owe(owed);
-    await owe(owed);
+    expect(JSON.stringify(rows("session_pending_inputs", "message_json"))).not.toContain(
+      restartTraceparent,
+    );
+    expect(JSON.stringify(await listSessionPendingInputs(scope))).not.toContain(restartTraceparent);
+    expect((await readPendingOwed(owed))?.restartTraceparent).toBe(restartTraceparent);
     const adopted = expectDefined(
       await stageSessionPendingInput(scope, {
         runId: "exec-wake-turn",
@@ -195,8 +206,32 @@ it("lets the exec wake turn adopt its owed row and keeps the row's owed kind", (
     }>;
     expect(stored.map((row) => row.run_id)).toEqual(["exec-wake-turn"]);
     expect(readOwedKind(stored[0]!.message_json)).toBe("exec");
+    expect(stored[0]!.message_json).not.toContain(restartTraceparent);
+    expect((await readPendingOwed(owed))?.restartTraceparent).toBe(restartTraceparent);
     adopted.finish("cancelled", "failed");
     await adopted.settled?.();
+    expect(rows("session_pending_inputs", "origin_source_json")).toEqual([
+      { origin_source_json: null },
+    ]);
+  }));
+
+it("keeps a missing-requester result eligible for display-only recovery", () =>
+  withFixture(async ({ rows }) => {
+    const storePath = resolveSessionStorePathCore(undefined, { agentId: scope.agentId });
+    await owe({
+      id: "exec:no-source",
+      to: chatRef({ ...scope, storePath }),
+      kind: "exec",
+      text: "Command stopped",
+      originFacts: { operatorSource: { kind: "unavailable", reason: "no-source" } },
+      restartTraceparent,
+    });
+    expect(rows("session_pending_inputs", "origin_source_json")).toEqual([
+      { origin_source_json: null },
+    ]);
+    expect(JSON.stringify(rows("session_pending_inputs", "message_json"))).not.toContain(
+      restartTraceparent,
+    );
   }));
 
 it("folds a shared turn's owed results into one stored row in one write", () =>
@@ -210,23 +245,51 @@ it("folds a shared turn's owed results into one stored row in one write", () =>
       kind: "exec" as const,
       text: "Exec completed (second)",
     };
-    const originFacts = {
-      sourceRunId: "launch-A",
-      operatorSource: { kind: "unavailable" as const, reason: "no-source" as const },
-    };
+    const originFacts = { sourceRunId: "launch-A", operatorSource };
     await owe({ ...first, originFacts });
-    await owe({ ...second, originFacts });
-    await fold({ ...first, text: `${first.text}\n${second.text}` }, [second]);
+    await owe({ ...second, originFacts, restartTraceparent });
+    expect((await readPendingOwed(first))?.restartTraceparent).toBeUndefined();
+    await fold({ ...first, text: `${first.text}\n${second.text}`, restartTraceparent }, [second]);
+    expect((await readPendingOwed(first))?.restartTraceparent).toBe(restartTraceparent);
     const stored = rows("session_pending_inputs", "idempotency_key, message_json") as Array<{
       idempotency_key: string;
       message_json: string;
     }>;
     expect(stored.map((row) => row.idempotency_key)).toEqual(["exec:first"]);
+    expect(stored[0]!.message_json).not.toContain(restartTraceparent);
     expect(JSON.parse(stored[0]!.message_json)).toMatchObject({
       content: "Exec completed (first)\nExec completed (second)",
       kind: "exec",
       originFacts,
     });
+  }));
+
+it("stores an edited message in the original's place and keeps only one of them", () =>
+  withFixture(async ({ rows, stage }) => {
+    const original = await stage("original");
+    await stage("later");
+    const replace = (runId: string) =>
+      stageSessionPendingInput(scope, {
+        runId,
+        message: message(runId),
+        replacesIdempotencyKey: "original:user",
+        assertCurrent() {},
+      });
+    const [before] = rows("session_pending_inputs ORDER BY seq", "seq, accepted_at");
+    await replace("edited");
+    const snapshot = () =>
+      rows("session_pending_inputs ORDER BY seq", "run_id, state, end_cause") as object[];
+    const stored = [
+      { run_id: "edited", state: "queued", end_cause: null },
+      { run_id: "later", state: "queued", end_cause: null },
+      { run_id: "original", state: "cancelled", end_cause: "delete" },
+    ];
+    expect(snapshot()).toEqual(stored);
+    expect(rows("session_pending_inputs ORDER BY seq", "seq, accepted_at")[0]).toEqual(before);
+    await expect(replace("second-edit")).rejects.toBeInstanceOf(SessionPendingInputCustodyError);
+    original.finish("cancelled", "failed");
+    await original.settled?.();
+    expect(snapshot()).toEqual(stored);
   }));
 
 it("recognizes a combined command result after losing its commit confirmation", () =>

@@ -10,7 +10,10 @@ import { prepareCodexAttemptConnection } from "./run-attempt-connection.js";
 import { prepareCodexAttemptContext } from "./run-attempt-context.js";
 import { finalizeCodexAttempt } from "./run-attempt-finalize.js";
 import { createCodexAttemptLifecycleController } from "./run-attempt-lifecycle-controller.js";
-import { createCodexAttemptNotificationController } from "./run-attempt-notification-controller.js";
+import {
+  createCodexAttemptNotificationController,
+  type CodexAttemptNotificationController,
+} from "./run-attempt-notification-controller.js";
 import { prepareCodexAttemptPrompt } from "./run-attempt-prompt.js";
 import { prepareCodexAttemptResources } from "./run-attempt-resources.js";
 import { prepareCodexAttemptRoute } from "./run-attempt-route.js";
@@ -103,17 +106,17 @@ export async function runCodexAppServerAttempt(
 
           const turnRuntime = createCodexAttemptTurnState(startedResources);
           try {
-            using lifecycle = createCodexAttemptLifecycleController(startedResources, turnRuntime);
-            const notifications = createCodexAttemptNotificationController(
+            using lifecycle = createCodexAttemptLifecycleController(
               startedResources,
               turnRuntime,
-              lifecycle,
+              (signal) => notifications.waitForNativeTerminalItems(signal),
             );
+            const notifications: CodexAttemptNotificationController =
+              createCodexAttemptNotificationController(startedResources, turnRuntime, lifecycle);
             const serverRequests = createCodexAttemptServerRequestController(
               startedResources,
               turnRuntime,
               lifecycle,
-              notifications.waitForNativeTerminalItems,
             );
             const { ensureCurrentThreadRoute } = await preparation.measure("thread-route", () =>
               prepareCodexAttemptRoute(

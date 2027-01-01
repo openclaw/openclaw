@@ -87,6 +87,7 @@
 ["workboard.detailLastDispatch","Last dispatch","آخرین ارجاع","2026-10-14T14:26:37.841Z"]
 ["workboard.detailLastSeen","Last seen {time}","آخرین مشاهده: {time}","2026-10-14T14:26:33.023Z"]
 ["workboard.detailNoSessionYet","No session yet","هنوز نشستی وجود ندارد","2026-10-14T14:26:33.023Z"]
+["workboard.detailNoteUnconfirmed","Note not confirmed. Check Activity before posting again.","یادداشت تأیید نشده است. پیش از ارسال مجدد، بخش فعالیت‌ها را بررسی کنید.","2027-01-01T04:35:12.120Z"]
 ["workboard.detailNotifications","Notifications","اعلان‌ها","2026-10-14T14:26:33.023Z"]
 ["workboard.detailOccurrences","{count} occurrences","{count} رخداد","2026-10-14T14:26:33.023Z"]
 ["workboard.detailOpenManually","Open a session manually","باز کردن دستی یک نشست","2026-10-14T14:26:33.023Z"]

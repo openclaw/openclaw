@@ -336,7 +336,7 @@ describe("runCapability provider options", () => {
     });
   });
 
-  it("merges provider, capability and entry transport options", async () => {
+  it.each(["es", "auto"])("merges transport options for %s", async (language) => {
     const providerHeaders = { "X-Provider": "1", "X-Provider-Managed": "secretref-managed" };
     const configHeaders = {
       "X-Config": "2",
@@ -357,7 +357,12 @@ describe("runCapability provider options", () => {
               auth: { mode: "header", headerName: "x-config-auth", value: "cfg-secret" },
             },
             providerOptions: {
-              deepgram: { detectLanguage: false, smart_format: false, punctuate: true },
+              deepgram: {
+                language: "en",
+                detectLanguage: false,
+                smart_format: false,
+                punctuate: true,
+              },
             },
           },
           models: [
@@ -366,6 +371,7 @@ describe("runCapability provider options", () => {
               model: "nova-3",
               capabilities: ["audio"],
               baseUrl: "https://entry.example",
+              language,
               headers: entryHeaders,
               request: {
                 headers: { "X-Entry-Request": "entry" },
@@ -405,13 +411,20 @@ describe("runCapability provider options", () => {
     expect(result.outputs).toMatchObject([{ text: "ok" }]);
     expect({
       baseUrl: seen?.baseUrl,
+      language: seen?.language,
       headers: seen?.headers,
       query: seen?.query,
       request: seen?.request,
     }).toStrictEqual({
       baseUrl: "https://entry.example",
+      language,
       headers: { ...providerHeaders, ...configHeaders, ...entryHeaders },
-      query: { detect_language: true, punctuate: false, smart_format: true },
+      query: {
+        ...(language === "auto" ? { language: "en" } : {}),
+        detect_language: true,
+        punctuate: false,
+        smart_format: true,
+      },
       request: {
         headers: { "X-Config-Request": "cfg", "X-Entry-Request": "entry" },
         auth: { mode: "header", headerName: "x-config-auth", value: "cfg-secret" },

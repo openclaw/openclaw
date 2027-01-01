@@ -563,8 +563,9 @@ export async function fetchPendingInputPage(
       return;
     }
     const { receipts } = update;
+    const unchanged = view.queuedInputs === queuedAtRequest;
     const page = reconcilePendingInputPage(state, update.page, receipts, inputRunIds);
-    if (view.queuedInputs === queuedAtRequest) {
+    if (unchanged) {
       const queuedInputs = reconcileQueuedInputs(
         state,
         view.queuedInputs,

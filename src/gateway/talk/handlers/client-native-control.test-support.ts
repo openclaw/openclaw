@@ -14,6 +14,7 @@ import { createEmbeddedRunHandle } from "../../../agents/embedded-agent-runner/r
 import { withPreparedEmbeddedRunToolAuthority } from "../../../agents/harness/tool-authority.runtime.js";
 import type { AgentSession } from "../../../agents/sessions/agent-session.js";
 import { AuthStorage } from "../../../agents/sessions/auth-storage.js";
+import { withMessageInjectionAdmission } from "../../../auto-reply/reply/message-injection-authority.js";
 import { setRuntimeConfigSnapshot } from "../../../config/io.js";
 import { replaceSessionEntry } from "../../../config/sessions/session-accessor.js";
 import type { TalkRealtimeConfig } from "../../../config/types.gateway.js";
@@ -556,6 +557,16 @@ export async function withParkedNativeTask(
               handle.messageInjectionV2 = {
                 version: 2,
                 isAvailable: () => !backendAborted,
+                queueMessageAsync: async (text, options, preparation) => {
+                  const { queued } = await withMessageInjectionAdmission(
+                    preparation.prepareCurrent,
+                    () => {
+                      preparation.assertCurrent();
+                      return { queued: queueMessage(text, options) };
+                    },
+                  );
+                  return await queued;
+                },
                 queueMessage: async (text, options, assertCurrent) => {
                   assertCurrent();
                   return await queueMessage(text, options);

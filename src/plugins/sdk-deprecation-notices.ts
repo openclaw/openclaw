@@ -1,5 +1,6 @@
 import type { PluginCatalogEntry } from "../../packages/gateway-protocol/src/schema/plugins.js";
 import { getPluginSdkDeprecationUsage } from "./sdk-deprecation-usage.js";
+import { isPluginSdkRemovalPending } from "./sdk-deprecation.js";
 
 type DeprecatedSdkNotice = NonNullable<PluginCatalogEntry["compatibilityNotices"]>[number];
 
@@ -9,7 +10,9 @@ export function buildPluginSdkDeprecationNotices(pluginId: string): DeprecatedSd
     return [];
   }
   const removalDate = apis
-    .flatMap((api) => (api.removeAfter ? [api.removeAfter] : []))
+    .flatMap((api) =>
+      api.removeAfter && !isPluginSdkRemovalPending(api.id) ? [api.removeAfter] : [],
+    )
     .toSorted()[0];
   const formattedDate = removalDate
     ? new Date(`${removalDate}T00:00:00Z`).toLocaleDateString("en-US", {

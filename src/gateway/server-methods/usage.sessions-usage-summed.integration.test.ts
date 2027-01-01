@@ -21,7 +21,7 @@ import { discoverAllSessions, loadSessionCostSummary } from "../../infra/session
 import type { CostUsageSummary } from "../../infra/session-cost-usage.types.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
-import type { SessionsUsageResult } from "../../shared/usage-types.js";
+import type { SessionsUsageResult, UsageCreatorModel } from "../../shared/usage-types.js";
 import {
   openOpenClawAgentDatabase,
   resolveIncognitoOpenClawAgentSqlitePath,
@@ -127,6 +127,109 @@ async function seedSharedUsage(state: {
 
 const rowTokens = (result: SessionsUsageResult) =>
   result.sessions.reduce((sum, row) => sum + (row.usage?.totalTokens ?? 0), 0);
+
+it("counts only ranked sessions in a selected day's provider split without dropping calendar usage", async () => {
+  await withOpenClawTestState({ label: "usage-provider-selection" }, async (state) => {
+    await state.writeConfig({ plugins: { enabled: false } });
+    const config = await captureRuntimeConfigAsyncReader()();
+    const agentId = "main";
+    const storePath = path.join(state.sessionsDir(agentId), "sessions.json");
+    const now = Date.UTC(2026, 11, 30, 12);
+    for (const [id, provider, tokens] of [
+      ["first", "cloud", 60],
+      ["second", "local", 40],
+      ["removed", "cloud", 10],
+    ] as const) {
+      const scope = dashboardScope(id, storePath);
+      await upsertSessionEntryCore(scope, { sessionId: id, updatedAt: now });
+      await persistSessionTranscriptTurn(scope, {
+        cwd: state.workspaceDir,
+        updateMode: "none",
+        messages: [{ message: { ...usageMessage(tokens, now), model: "Nova", provider }, now }],
+      });
+    }
+    const refresh = () => refreshUsage({ agentId, config, waitForRefresh: true });
+    await refresh();
+    const key = dashboardScope("removed", storePath).sessionKey;
+    await deleteSessionEntryLifecycle({
+      agentId,
+      storePath,
+      target: { canonicalKey: key, storeKeys: [key] },
+      archiveTranscript: false,
+      deleteTranscriptWithoutArchive: true,
+    });
+    await refresh();
+    const date = "2026-12-30";
+    const result = await readUsage(
+      {
+        projection: "overview",
+        startDate: date,
+        endDate: date,
+        mode: "utc",
+        groupBy: "family",
+        selectedDays: [date],
+        creatorModel: { model: "Nova" },
+      },
+      undefined,
+      config,
+    );
+    expect(result.aggregates.modelDaily?.reduce((sum, row) => sum + row.tokens, 0)).toBe(110);
+    expect(result.overview?.creatorModelUsage?.rows).toEqual([{ key: '["unknown"]', tokens: 100 }]);
+    expect(result.overview?.creatorModelUsage?.providers).toEqual([
+      { provider: "cloud", tokens: 60 },
+      { provider: "local", tokens: 40 },
+    ]);
+  });
+});
+
+it("never credits fully unnamed tokens to a recorded-provider comparison", async () => {
+  await withOpenClawTestState({ label: "usage-comparison-unnamed" }, async (state) => {
+    await state.writeConfig({ plugins: { enabled: false } });
+    const config = await captureRuntimeConfigAsyncReader()();
+    const now = Date.UTC(2026, 11, 30, 12);
+    const target = dashboardScope("unnamed", path.join(state.sessionsDir("main"), "sessions.json"));
+    await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: now });
+    const recorded = { ...usageMessage(20, now), provider: "cloud" };
+    const unnamed = usageMessage(80, now + 1);
+    Reflect.deleteProperty(recorded, "model");
+    Reflect.deleteProperty(unnamed, "model");
+    Reflect.deleteProperty(unnamed, "provider");
+    await persistSessionTranscriptTurn(target, {
+      cwd: state.workspaceDir,
+      updateMode: "none",
+      messages: [
+        { message: recorded, now },
+        { message: unnamed, now: now + 1 },
+      ],
+    });
+    await refreshUsage({ agentId: "main", config, waitForRefresh: true });
+    for (const query of [undefined, "key:*unnamed*"]) {
+      const params = {
+        projection: "overview",
+        startDate: "2026-12-30",
+        endDate: "2026-12-30",
+        mode: "utc",
+        query,
+      };
+      const provider = await readUsage(
+        { ...params, creatorModel: { provider: "cloud" } },
+        undefined,
+        config,
+      );
+      expect(provider.totals.totalTokens).toBe(100);
+      expect(provider.overview?.creatorModelUsage?.rows).toEqual([
+        { key: '["unknown"]', tokens: 20 },
+      ]);
+      const missing = await readUsage(
+        { ...params, creatorModel: { model: null } },
+        undefined,
+        config,
+      );
+      expect(missing.overview?.creatorModelUsage).toEqual({ model: null, unavailable: true });
+      expect(missing.totals).toEqual(provider.totals);
+    }
+  });
+});
 
 it.for([
   { projection: "activity", change: "remove" },
@@ -431,7 +534,7 @@ it("reloads a keyed read after any session is created, since a new exact key can
   );
 });
 
-it("reloads a restricted per-session overview after access is granted", async () => {
+it("scopes selected model totals to visible creators across pages and access changes", async () => {
   await withOpenClawTestState(
     { label: "usage-fallback-grant", prepareProfileCatalog: true },
     async (state) => {
@@ -440,35 +543,41 @@ it("reloads a restricted per-session overview after access is granted", async ()
       const config = await captureRuntimeConfigAsyncReader()();
       const { viewer, owner, agentId, first } = await seedSharedUsage(state);
       await refreshUsage({ config, agentId, waitForRefresh: true });
-      const projection = await sessionRows.ready();
-      const context = bindSessionRowProjection(
-        createDirectChatContext({ getRuntimeConfig: () => config }),
-        () => projection,
-      );
-      using observers = new DisposableStack();
-      observers.adopt(
-        vi.spyOn(usageOverviewSql, "loadUsageOverviewSqlAgents").mockResolvedValue(undefined),
-        (spy) => spy.mockRestore(),
-      );
-      const read = async () => {
-        const [ok, payload, error] = usageReply(
-          await invokeUsage(
-            "sessions.usage",
-            { agentId, range: "all", projection: "overview" },
-            config,
-            { context, client: usageClient(viewer.id) },
-          ),
-        );
-        expect(ok, JSON.stringify(error)).toBe(true);
-        return payload as SessionsUsageResult;
-      };
+      const params = { agentId, range: "all", projection: "overview", offset: 1 };
+      const client = usageClient(viewer.id);
+      const pair = { provider: "fixture", model: "usage-model" };
+      const read = () =>
+        readUsage({ ...params, creatorModel: pair, query: "model:usage-model" }, client, config);
+      const viewerRow = { key: JSON.stringify(["profile", viewer.id]), tokens: 23 };
+      const ownerRow = { key: JSON.stringify(["profile", owner.id]), tokens: 17 };
+      using sql = vi.spyOn(usageOverviewSql, "loadUsageOverviewSqlAgents");
+      using packed = vi.spyOn(sessionCostUsage, "loadSessionUsageOverviewFromCache");
       try {
-        expect((await read()).totals.totalTokens).toBe(23);
+        const unselected = await readUsage(params, client, config);
+        expect(unselected.totals.totalTokens).toBe(23);
+        expect(unselected.overview).not.toHaveProperty("creatorModelUsage");
+        expect(sql).toHaveBeenCalledOnce();
+        const scopedSql = await readUsage({ ...params, creatorModel: pair }, client, config);
+        expect(scopedSql.overview?.creatorModelUsage).toEqual({ ...pair, rows: [viewerRow] });
+        expect(sql).toHaveBeenCalledTimes(2);
+        packed.mockClear();
+
+        const selected = await read();
+        expect(selected.sessions).toHaveLength(0);
+        expect(selected.overview?.creatorModelUsage).toEqual({ ...pair, rows: [viewerRow] });
+        expect(packed).toHaveBeenCalledOnce();
+
         await addSessionMember(first, { identityId: viewer.id, addedBy: owner.id });
         bumpGatewayAccessRevision();
+        packed.mockClear();
         const granted = await read();
         expect(granted.totals.totalTokens).toBe(40);
-        expect(granted.sessions).toHaveLength(2);
+        expect(granted.sessions).toHaveLength(1);
+        expect(granted.overview?.creatorModelUsage?.rows).toHaveLength(2);
+        expect(granted.overview?.creatorModelUsage?.rows).toEqual(
+          expect.arrayContaining([ownerRow, viewerRow]),
+        );
+        expect(packed).toHaveBeenCalledOnce();
       } finally {
         await sessionRows.dispose();
       }
@@ -954,7 +1063,18 @@ it.each([false, true])(
             updatedAt: now,
             createdActor: { type: "human", source: "profile", id: creator },
           });
-          await writeUsage(scope, state.workspaceDir, total, now, 0.01);
+          const messages =
+            sessionId === "kept"
+              ? [
+                  { ...usageMessage(10, now - 86_400_000, 0.004), model: "Alpha", provider: "P" },
+                  { ...usageMessage(90, now, 0.006), model: "Beta", provider: "Q" },
+                ]
+              : [{ ...usageMessage(total, now, 0.01), model: "Alpha", provider: "Q" }];
+          await persistSessionTranscriptTurn(scope, {
+            cwd: state.workspaceDir,
+            updateMode: "none",
+            messages: messages.map((message) => ({ message, now: message.timestamp })),
+          });
         }
         const refresh = () =>
           refreshUsage({ config: getRuntimeConfig(), agentId, waitForRefresh: true });
@@ -997,7 +1117,33 @@ it.each([false, true])(
         const uncached = spyOnUncachedUsage();
         try {
           await refresh();
+          const pair = { provider: "Q", model: "Alpha" };
+          const adaKey = JSON.stringify(["profile", ada.id]);
+          const bobKey = JSON.stringify(["profile", bob.id]);
+          const modelTokens = async (
+            creatorModel: UsageCreatorModel,
+            filters: Record<string, unknown> = {},
+          ) => {
+            const result = await readUsage({ ...request, ...filters, creatorModel });
+            const slice = result.overview?.creatorModelUsage;
+            expect(slice).toMatchObject(creatorModel);
+            return Object.fromEntries((slice?.rows ?? []).map(({ key, tokens }) => [key, tokens]));
+          };
           const before = (await readUsage(request)).totals;
+          expect(await modelTokens(pair)).toEqual({ [adaKey]: 3, [bobKey]: 20 });
+          expect(await modelTokens({ model: "Alpha" })).toEqual({ [adaKey]: 13, [bobKey]: 20 });
+          expect(await modelTokens({ provider: "Q" })).toEqual({ [adaKey]: 93, [bobKey]: 20 });
+          expect(
+            await modelTokens(
+              { model: "Alpha" },
+              { selectedDays: [new Date(now).toISOString().slice(0, 10)], mode: "utc" },
+            ),
+          ).toEqual({ [adaKey]: 3, [bobKey]: 20 });
+          expect(
+            await modelTokens(pair, {
+              selectedSessions: [dashboardScope("kept", storePath).sessionKey],
+            }),
+          ).toEqual({});
           expect(before.totalTokens).toBe(123);
           const profile = await readUsage({
             ...request,
@@ -1020,6 +1166,7 @@ it.each([false, true])(
           expect(after.totals.totalTokens).toBe(123);
           expect(after.totals.totalCost).toBeCloseTo(0.03, 9);
           expect(creatorTokens(after)).toEqual({ [ada.id]: 103, [bob.id]: 20 });
+          expect(await modelTokens(pair)).toEqual({ [adaKey]: 3, [bobKey]: 20 });
           expect(await readCost()).toBe(123);
           const { db } = openOpenClawAgentDatabase({ agentId });
           db.exec("ALTER TABLE session_usage_sources DROP COLUMN applied_seq;");
