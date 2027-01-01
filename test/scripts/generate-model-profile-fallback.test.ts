@@ -325,7 +325,7 @@ const familyProfileId = "openclaw/layered-family";
 const classProfileName = "openai-gpt-6-astra";
 const classProfileId = "openclaw/" + classProfileName;
 const openaiClass = "openclaw:openai-gpt-6-astra";
-const openaiModels = ["gpt-6.3-astra", "gpt-6.2-astra"] as const;
+const openaiModels = ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6-astra"] as const;
 
 function putLayeredInventory() {
   files.delete(new URL(baseSource, root).href);
@@ -355,7 +355,7 @@ async function compileGeneratedModule(source: string) {
   return "data:text/javascript;base64," + Buffer.from(code).toString("base64");
 }
 
-it("serializes shared class defaults for both admitted OpenAI Responses models", async () => {
+it("serializes shared class defaults for all catalog Astra Responses models", async () => {
   const { recipe } = putLayeredInventory();
   const [wireModelId, canonicalModelId] = openaiModels;
   const exactSource = "extensions/openai/model-profiles/astra-exact-demo.yml";
@@ -521,7 +521,7 @@ it("serializes shared class defaults for both admitted OpenAI Responses models",
       resolveBuiltInModelProfile(crossRoute, { agent: classProfileId }, policy).resolved.profileId,
     ).toBe(classProfileId);
 
-    const unlisted = { ...context, canonicalModelId: openaiModels[0], wireModelId: "gpt-6-astra" };
+    const unlisted = { ...context, canonicalModelId: openaiModels[0], wireModelId: "gpt-6.1-sol" };
     expect(resolveBuiltInModelProfile(unlisted, undefined, policy).resolved.profileId).toBe(
       "openclaw/base",
     );
@@ -581,11 +581,18 @@ it.each([
   ],
   [
     { classes: [openaiClass], modelIds: [{ prefix: "gpt-6" }] },
-    "Unsupported layered class wire model",
+    "Layered Astra must declare exactly the catalog wire models",
   ],
   [
-    { classes: [openaiClass], modelIds: [{ exact: "gpt-6-astra" }] },
-    "Unsupported layered class wire model",
+    { classes: [openaiClass], modelIds: openaiModels.slice(0, 2).map((exact) => ({ exact })) },
+    "Layered Astra must declare exactly the catalog wire models",
+  ],
+  [
+    {
+      classes: [openaiClass],
+      modelIds: [...openaiModels, "gpt-6.1-sol"].map((exact) => ({ exact })),
+    },
+    "Layered Astra must declare exactly the catalog wire models",
   ],
 ])("rejects unproved layered class applicability: %j", async (appliesTo, message) => {
   const { bound, recipe } = putLayeredInventory();
@@ -595,11 +602,25 @@ it.each([
   );
 });
 
+it("rejects a layered parent that excludes the default Astra wire", async () => {
+  const { family, recipe } = putLayeredInventory();
+  put(familySource, {
+    ...family,
+    appliesTo: {
+      ...family.appliesTo,
+      modelIds: openaiModels.slice(0, 2).map((exact) => ({ exact })),
+    },
+  });
+  await expect(generateModelProfileModules(recipe, { compileHostRegistry: true })).rejects.toThrow(
+    "Explicit profile does not apply",
+  );
+});
+
 it("rejects additional same-class bindings only when replacing Astra with a layered class", async () => {
   const { family, bound, recipe } = putLayeredInventory();
   const alternativePath = "extensions/openai/model-profiles/astra-alternative.yml";
   const alternative = ["OPENAI", alternativePath, recipe[1][2]] as const satisfies ProfileSource;
-  put(alternativePath, {
+  const alternativeProfile = {
     ...family,
     ...resource("astra-alternative"),
     appliesTo: {
@@ -609,7 +630,8 @@ it("rejects additional same-class bindings only when replacing Astra with a laye
       modelIds: [{ exact: openaiModels[0] }],
     },
     spec: { common: common({ generation: { verbosity: "low" }, tools: { parallelCalls: true } }) },
-  });
+  };
+  put(alternativePath, alternativeProfile);
   const originalParent = [
     "OPENAI",
     "extensions/openai/model-profiles/openai.yml",
@@ -618,6 +640,18 @@ it("rejects additional same-class bindings only when replacing Astra with a laye
   const options = { compileHostRegistry: true };
   const duplicateMessage = "Layered Astra requires exactly one emitted Astra class binding";
 
+  await expect(generateModelProfileModules([...recipe, alternative], options)).rejects.toThrow(
+    duplicateMessage,
+  );
+
+  put(alternativePath, {
+    ...alternativeProfile,
+    appliesTo: {
+      ...family.appliesTo,
+      classes: [openaiClass],
+      modelIds: [{ exact: "gpt-6.1-sol" }],
+    },
+  });
   await expect(generateModelProfileModules([...recipe, alternative], options)).rejects.toThrow(
     duplicateMessage,
   );
@@ -631,11 +665,6 @@ it("rejects additional same-class bindings only when replacing Astra with a laye
   put(replacementPath, {
     ...bound,
     ...resource("astra-replacement"),
-    appliesTo: { classes: [openaiClass], modelIds: [{ exact: openaiModels[1] }] },
-  });
-  put(classSource, {
-    ...bound,
-    appliesTo: { classes: [openaiClass], modelIds: [{ exact: openaiModels[0] }] },
   });
   await expect(generateModelProfileModules([...recipe, replacement], options)).rejects.toThrow(
     duplicateMessage,
@@ -694,7 +723,11 @@ it.each([
   { defaults: { generation: { maxOutputTokens: 256 } } },
 ])("rejects unsupported behavior in shared ancestry: %j", async (chat) => {
   const { family, recipe } = putLayeredInventory();
-  put(familySource, { ...family, spec: { common: { behavior: { chat } } } });
+  const defaults = {
+    ...family.spec.common.behavior.chat.defaults,
+    ...("defaults" in chat ? chat.defaults : {}),
+  };
+  put(familySource, { ...family, spec: { common: { behavior: { chat: { ...chat, defaults } } } } });
   await expect(generateModelProfileModules(recipe, { compileHostRegistry: true })).rejects.toThrow(
     "Unsupported layered class behavior: openclaw/layered-family",
   );

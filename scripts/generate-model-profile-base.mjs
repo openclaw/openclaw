@@ -61,7 +61,19 @@ function exactEmbeddedChatSelector(provider, canonicalAndWireModelId) {
 }
 
 const openAIAstraClass = "openclaw:openai-gpt-6-astra";
-const layeredAstraWireModelIds = new Set(["gpt-6.3-astra", "gpt-6.2-astra"]);
+function listAstraCatalogWireModelIds() {
+  const manifest =
+    /** @type {{modelCatalog: {providers: {openai: {models: Array<{id: string}>}}}}} */ (
+      JSON.parse(readFileSync(new URL("extensions/openai/openclaw.plugin.json", root), "utf8"))
+    );
+  return [
+    ...new Set(
+      manifest.modelCatalog.providers.openai.models
+        .map(({ id }) => id)
+        .filter((id) => /^gpt-6(?:\.\d+)?-/.test(id) && id.endsWith("-astra")),
+    ),
+  ];
+}
 
 // Adding YAML alone must not publish a profile. Keep chat entries in diagnostic
 // order, even when their generated imports sort differently.
@@ -1654,18 +1666,28 @@ export async function generateModelProfileModules(
                 `Layered class profile requires Astra class and exact wire applicability: ${id}`,
               );
             }
-            for (const match of modelIds) {
-              if (!("exact" in match) || !layeredAstraWireModelIds.has(match.exact)) {
-                throw new Error(`Unsupported layered class wire model: ${id}`);
-              }
+            const wireModelIds = listAstraCatalogWireModelIds();
+            const authoredWireModelIds = new Set(
+              modelIds.flatMap((match) => ("exact" in match ? [match.exact] : [])),
+            );
+            if (
+              authoredWireModelIds.size !== modelIds.length ||
+              authoredWireModelIds.size !== wireModelIds.length ||
+              wireModelIds.some((wireModelId) => !authoredWireModelIds.has(wireModelId))
+            ) {
+              throw new Error(
+                `Layered Astra must declare exactly the catalog wire models for ${id}: ${wireModelIds.toSorted().join(", ")}`,
+              );
+            }
+            for (const wireModelId of wireModelIds) {
               resolveAgentProfileV2(
                 prepared,
                 {
                   providerId: "openai",
                   runtime: "embedded",
                   task: "chat",
-                  canonicalModelId: match.exact,
-                  wireModelId: match.exact,
+                  canonicalModelId: wireModelId,
+                  wireModelId,
                   classes: [openAIAstraClass],
                 },
                 {
