@@ -289,7 +289,7 @@ it.each(["changed", "read", "artifacts"] as const)(
 it.each([undefined, "desktop"] as const)(
   "restores the visible %s search control after incomplete-search recovery",
   async (presentation) => {
-    const listFiles = vi.fn(async (_key: string, options?: { search?: string }) => ({
+    const listFiles = vi.fn(async (_key: string, options?: { search?: string; contents?: boolean }) => ({
       sessionKey: "agent:main:files",
       files: [file("read.md", "read")],
       browser: {

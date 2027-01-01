@@ -2,11 +2,13 @@ import type {
   SessionFileBrowserEntry,
   SessionFileRelevance,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { detectMime } from "@openclaw/media-core/mime";
 import { foldSearchCase } from "../../shared/search-case.js";
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import { WORKSPACE_PREVIEW_MAX_BYTES } from "../workspace-file-limits.js";
 import {
   decodeUtf8Strict,
+  isDetectedTextMime,
   listWorkspacePath,
   openWorkspaceRoot,
   readWorkspaceFile,
@@ -134,7 +136,11 @@ export async function searchWorkspaceEntries(
             return undefined;
           }
           const text = read === "too-large" ? undefined : decodeUtf8Strict(read.buffer);
-          return text === undefined ? [] : findContentMatches(text, queries);
+          if (text === undefined || read === "too-large") {
+            return [];
+          }
+          const mimeType = await detectMime({ buffer: read.buffer });
+          return mimeType && !isDetectedTextMime(mimeType) ? [] : findContentMatches(text, queries);
         }),
       });
       assertCurrent?.();

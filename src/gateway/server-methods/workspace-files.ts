@@ -38,6 +38,7 @@ import {
 } from "./workspace-file-search.js";
 import {
   decodeUtf8Strict,
+  isDetectedTextMime,
   listWorkspacePath,
   literalHomeRelativePath,
   literalWorkspaceRelativePath,
@@ -74,12 +75,6 @@ const WORKSPACE_FILE_PROBE_QUEUE_ABORT = new WorkerTaskQueueAbortError(
   "Workspace file probe expired while queued",
 );
 const MIME_SNIFF_PREFIX_BYTES = 4_100;
-const DETECTED_TEXT_MIME_TYPES = new Set([
-  "application/rtf",
-  "application/xml",
-  "application/x-ms-regedit",
-  "model/stl",
-]);
 
 type ActivityPathResolver = (filePath: string, cwd: string) => string;
 
@@ -147,13 +142,6 @@ function displayNameForPath(filePath: string): string {
   return path.basename(filePath) || filePath;
 }
 
-function isDetectedTextMime(mimeType: string): boolean {
-  return (
-    mimeType.startsWith("text/") ||
-    mimeType.endsWith("+xml") ||
-    DETECTED_TEXT_MIME_TYPES.has(mimeType)
-  );
-}
 
 export async function populateSessionFilePreview(
   entry: SessionFileEntry,

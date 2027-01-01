@@ -456,3 +456,18 @@ export function sortWorkspaceEntries<T extends { kind: "file" | "directory"; nam
     return a.name.localeCompare(b.name);
   });
 }
+
+const DETECTED_TEXT_MIME_TYPES = new Set([
+  "application/rtf",
+  "application/xml",
+  "application/x-ms-regedit",
+  "model/stl",
+]);
+
+export function isDetectedTextMime(mimeType: string): boolean {
+  return (
+    mimeType.startsWith("text/") ||
+    mimeType.endsWith("+xml") ||
+    DETECTED_TEXT_MIME_TYPES.has(mimeType)
+  );
+}

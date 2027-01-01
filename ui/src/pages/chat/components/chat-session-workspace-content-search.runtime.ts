@@ -43,6 +43,7 @@ export function searchSessionWorkspaceContents(
     request: requestWorkspaceFiles(state, workspace, "", search, true),
   };
   workspace.contentSearch = contentSearch;
+  const incomplete: WorkspaceBrowser = { path: "", entries: [], truncated: true };
   const finish = (browser?: WorkspaceBrowser) => {
     const list = workspace.list;
     if (browser && isCurrentListing() && list?.browser) {
@@ -54,8 +55,15 @@ export function searchSessionWorkspaceContents(
     sessionWorkspaceForHost(state).publish();
   };
   contentSearch.request.then(
-    (files) => finish(files?.root === workspace.list?.root ? files?.browser : undefined),
-    () => finish({ path: "", entries: [], truncated: true }),
+    (files) =>
+      finish(
+        files && files.root === workspace.list?.root
+          ? files.browser
+          : workspace.contentSearch === contentSearch
+            ? incomplete
+            : undefined,
+      ),
+    () => finish(incomplete),
   );
   if (carried) {
     sessionWorkspaceForHost(state).publish();
