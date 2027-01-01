@@ -1195,6 +1195,16 @@ describe("check-workflows", () => {
         expect(other.home).not.toBe(first.home);
         expect(readFileSync(scanner, "utf8")).toBe("shared");
         chmodSync(scanner, 0o755);
+        if (process.getuid?.() !== 0) {
+          for (const name of ["prek.log", "config-tracking.json", ".lock", ".write.lock"]) {
+            const file = path.join(requested, name);
+            writeFileSync(file, "[]", { mode: 0o400 });
+            expect(preparePrekConfig("one")).toEqual(other);
+            expect(readFileSync(file, "utf8")).toBe("[]");
+            chmodSync(file, 0o600);
+            expect(preparePrekConfig("one")).toEqual(first);
+          }
+        }
         const repo = path.join(requested, "repos", "fixture");
         mkdirSync(repo, { recursive: true });
         const manifest = path.join(repo, ".pre-commit-hooks.yaml");

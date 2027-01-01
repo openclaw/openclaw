@@ -841,8 +841,18 @@ function protectedPrekHome(dir: string) {
     const entry = lstatSync(file, { throwIfNoEntry: false });
     return !entry || cacheEntryAllowed(file, entry, "execute");
   };
-  if (!readdirSync(home).every((name) => safe(join(home, name)))) {
-    return undefined;
+  const state = ["prek.log", "config-tracking.json", ".lock", ".write.lock"];
+  for (const entry of readdirSync(home, { withFileTypes: true })) {
+    const file = join(home, entry.name);
+    if (!safe(file)) {
+      return undefined;
+    }
+    if (state.includes(entry.name)) {
+      if (!entry.isFile()) {
+        return undefined;
+      }
+      accessSync(file, constants.W_OK);
+    }
   }
   for (const tree of [join(home, "repos"), join(home, "tools", "go"), join(home, "cache", "go")]) {
     if (lstatSync(tree, { throwIfNoEntry: false }) && !protectedCacheTree(tree)) {

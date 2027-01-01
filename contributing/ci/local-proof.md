@@ -367,7 +367,8 @@ store and its cached actionlint binary are protected against writes by
 other users. This includes the staging area, hook sources, managed Go
 toolchain and module cache used for rebuilds. On Unix the checker runs
 prek with a private file creation mask so the next run can reuse those
-files. If a check fails, it tries a private workflow cache. It keeps one
+files. If a check fails or prek cannot write its log, locks or config
+tracking file, the checker tries a private workflow cache. It keeps one
 config per distinct hook configuration in the selected store. Running
 `prek cache gc` can then preserve the warmed hook for offline checks.
 Workflow names go to prek over standard input so spaces and characters such
