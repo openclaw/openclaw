@@ -681,6 +681,7 @@ describe("exec-policy CLI", () => {
 });
 
 it.each(["", "help"])("prints help for exec-policy %s", async (subcommand) => {
+  mocks.callGateway.mockClear();
   const previousExitCode = process.exitCode;
   const stdout: string[] = [];
   const stderr: string[] = [];
