@@ -61,7 +61,9 @@ export function createSentState(sent: () => ReturnType<typeof readSentTo>) {
           ? "sent"
           : latest?.state === "pending"
             ? "queued"
-            : undefined,
+            : send.runEnded
+              ? "sent"
+              : undefined,
     };
     setSettled(next);
     return next;

@@ -258,6 +258,7 @@ export function readSentSessionMessage(card: ToolCard) {
         text,
         state,
         runId: readNonBlankString(result.runId),
+        runEnded: result.status === "error" && result.sentBeforeError === true,
         error: state === "failed" ? readNonBlankString(result.error) : undefined,
         recipient: { sessionKey, ...(label ? { label } : {}) },
         hasReply: Boolean(readNonBlankString(result.reply)),

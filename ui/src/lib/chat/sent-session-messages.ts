@@ -25,6 +25,7 @@ export function readSentTo(message: unknown) {
     recipient,
     state,
     runId: normalizeOptionalString(sentTo.runId),
+    runEnded: sentTo.runEnded === true,
     text: readNonBlankString(sentTo.text),
     error: normalizeOptionalString(sentTo.error),
   };
@@ -75,6 +76,7 @@ export function sentSessionMessages(
             ...sent.recipient,
             state: sent.state,
             runId: sent.runId,
+            runEnded: sent.runEnded,
             text: sent.text,
             error: sent.error,
           },
