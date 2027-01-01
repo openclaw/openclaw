@@ -168,6 +168,139 @@ it("pins age eligibility across pages and immediately revisits the next due boun
   expect(loadSessionEntry({ storePath, sessionKey: key(64) })?.archiveReason).toBe("age-retention");
 });
 
+it("keeps a quiet cron base until its last recorded activity expires", async () => {
+  const now = Date.now();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(now);
+  const { options, storePath } = createStore(0);
+  const sessionKey = "agent:main:cron:daily";
+  const entry = {
+    sessionId: "daily",
+    updatedAt: now - 31 * DAY_MS,
+    sessionStartedAt: now - 60_000,
+    lastActivityAt: now,
+  };
+  runOpenClawAgentWriteTransaction((database) => {
+    writeSessionEntry(database, sessionKey, entry);
+  }, options);
+  const operation = await createPlanningOperation(options, {
+    maintenance: resolveMaintenanceConfigFromInput({ pruneAfter: "30d" }),
+  });
+  const maintain = () => reclaimSessionMaintenanceInTransaction(operation, {});
+  expect(maintain()).toMatchObject({ kind: "maintenance-plan", value: { pruned: 0 } });
+  expect(loadSessionEntry({ storePath, sessionKey })).toMatchObject(entry);
+
+  const cutoff = now + 30 * DAY_MS;
+  vi.setSystemTime(cutoff);
+  expect(maintain()).toMatchObject({ nextAt: cutoff + 1, value: { pruned: 0 } });
+  vi.setSystemTime(cutoff + 1);
+  expect(maintain()).toMatchObject({
+    value: { pruned: 1, entryRemovals: [{ sessionKey, maintenanceReason: "pruned" }] },
+  });
+});
+
+it("prunes other expired entries without rewriting a wide cron start timestamp", async () => {
+  const { database, options } = createStore(0);
+  const db = requireNativeSqliteDatabase(database.db);
+  const updatedAt = Date.now() - 31 * DAY_MS;
+  const retained = "agent:main:cron:wide";
+  const expired = "agent:main:cron:expired";
+  const start = 9007199254740993n;
+  const json = `{"sessionId":"wide","updatedAt":${updatedAt},"sessionStartedAt":${start}}`;
+  runOpenClawAgentWriteTransaction((writer) => {
+    writeSessionEntry(writer, retained, { sessionId: "wide", updatedAt });
+    writeSessionEntry(writer, expired, { sessionId: "expired", updatedAt });
+    db.prepare(
+      "UPDATE session_nodes SET entry_json = ?, session_started_at = ? WHERE session_key = ?",
+    ).run(json, start, retained);
+  }, options);
+  const operation = await createPlanningOperation(options, {
+    maintenance: resolveMaintenanceConfigFromInput({
+      pruneAfter: "30d",
+      archiveDashboardAfter: false,
+      preserveRecent: false,
+    }),
+  });
+  expect(reclaimSessionMaintenanceInTransaction(operation, {})).toMatchObject({
+    value: { pruned: 1, entryRemovals: [{ sessionKey: expired }] },
+  });
+  const row = db.prepare(
+    "SELECT entry_json, session_started_at FROM session_nodes WHERE session_key = ?",
+  );
+  row.setReadBigInts(true);
+  expect(row.get(retained)).toEqual({ entry_json: json, session_started_at: start });
+});
+
+it.each(["UTF-16le", "UTF-16be"])(
+  "rebuilds a spaced cron deadline in a retained %s store",
+  (encoding) => {
+    const storePath = path.join(tempDirs.make("session-maintenance-cadence-"), "agent.sqlite");
+    {
+      using seed = new DatabaseSync(storePath);
+      seed.exec(
+        `PRAGMA encoding = '${encoding}'; CREATE TABLE seed (id INTEGER); DROP TABLE seed;`,
+      );
+    }
+    const options = { agentId: "main", path: storePath };
+    const now = Date.now();
+    const sessionKey = "agent:main:\u3000cron:daily";
+    const maintenance = resolveMaintenanceConfigFromInput({
+      pruneAfter: "30d",
+      archiveDashboardAfter: false,
+    });
+    runOpenClawAgentWriteTransaction((database) => {
+      const db = requireNativeSqliteDatabase(database.db);
+      expect(db.prepare("PRAGMA encoding").get()?.encoding).toBe(encoding);
+      writeSessionEntry(database, sessionKey, {
+        sessionId: "daily",
+        updatedAt: now - 31 * DAY_MS,
+        lastActivityAt: now - 30 * DAY_MS,
+      });
+      expect(
+        db
+          .prepare("SELECT 1 FROM session_canonical_validation_pending WHERE session_key = ?")
+          .get(sessionKey),
+      ).toBeUndefined();
+      const fact = ageFacts.recordSessionEntryMaintenanceAgeFact(database, maintenance, now);
+      expect(fact.next.at).toBe(now + 1);
+    }, options);
+  },
+);
+
+it.each([
+  ["agent:main:cron:daily", 30],
+  ["agent:main: cron:daily", 30],
+  ["agent:main:\tcron:daily", 30],
+  ["agent:main:\ufeff\u00a0cron:daily", 30],
+  ["agent:main:cron:daily:summary:run:123", 30],
+  ["agent:main:cron:daily:run:123", 1],
+  ["agent:main:cron:daily:run:123:thread:reply", 1],
+  ["agent:main:cron:daily\0:run:123", 1],
+  ["agent:main:hook:cron:daily", 1],
+] as const)(
+  "keeps the same deadline for %j after an insert and a fresh scan",
+  (sessionKey, days) => {
+    const now = Date.now();
+    const { options } = createStore(0);
+    const maintenance = resolveMaintenanceConfigFromInput({
+      pruneAfter: "30d",
+      archiveDashboardAfter: false,
+    });
+    runOpenClawAgentWriteTransaction((database) => {
+      ageFacts.recordSessionEntryMaintenanceAgeFact(database, maintenance, now);
+      writeSessionEntry(database, sessionKey, {
+        sessionId: "daily",
+        updatedAt: now - 29 * DAY_MS,
+        sessionStartedAt: now,
+      });
+      const updated = ageFacts.readSessionEntryMaintenanceAgeFact(database.db, maintenance);
+      const scanned = ageFacts.recordSessionEntryMaintenanceAgeFact(database, maintenance, now);
+      expect(updated?.next.at).toBe(now + days * DAY_MS + 1);
+      expect(scanned.next.at).toBe(updated?.next.at);
+    }, options);
+  },
+);
+
 async function createPlanningOperation(
   options: ReturnType<typeof createStore>["options"],
   input: Partial<SessionEntryMaintenanceInput> = {},
@@ -253,13 +386,13 @@ it.each(["participant", "owner"] as const)(
     const factReads = vi.spyOn(ageFacts, "recordSessionEntryMaintenanceAgeFact");
     const queries = trackSqliteStatementExecutions(
       requireNativeSqliteDatabase(database.db),
-      ["after", "dashboards", "pending", "unexpected"],
+      ["after", "namespaces", "pending", "unexpected"],
       (sql) => {
         if (!sql.includes('"session_started_at"') || !sql.includes('from "session_nodes"')) {
           return null;
         }
         if (sql.includes('"age_namespaces"')) {
-          return "dashboards";
+          return "namespaces";
         }
         if (sql.includes('"session_canonical_validation_pending"')) {
           return "pending";
@@ -267,8 +400,8 @@ it.each(["participant", "owner"] as const)(
         return sql.includes('"updated_at" > ?') ? "after" : "unexpected";
       },
     );
-    const expectedProbes = { after: 1, dashboards: 1, pending: 0, unexpected: 0 };
-    const expectedRows = { after: 1, dashboards: 0, pending: 0, unexpected: 0 };
+    const expectedProbes = { after: 1, namespaces: 2, pending: 0, unexpected: 0 };
+    const expectedRows = { after: 1, namespaces: 0, pending: 0, unexpected: 0 };
     try {
       await renameEntry(storePath, 0, "warm age facts");
       expect(factReads).toHaveBeenCalledTimes(1);
@@ -704,7 +837,7 @@ it.each(["dashboard", "recent"] as const)(
       write("agent:main:dashboard:archived", { archivedAt: now });
       const queries = readSessionMaintenanceAgeQueries(database.db);
       const rows = Array.from(
-        kind === "dashboard" ? queries.dashboardsBefore(maximum) : queries.activityBefore(maximum),
+        kind === "dashboard" ? queries.dashboard.before(maximum) : queries.activityBefore(maximum),
       );
       const expected = [
         "agent:zeta:dashboard:activity",

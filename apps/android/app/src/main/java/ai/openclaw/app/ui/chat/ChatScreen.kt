@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.ChatDraftPlacement
 import ai.openclaw.app.DesktopCommandPresentation
 import ai.openclaw.app.GatewayAgentSummary
 import ai.openclaw.app.GatewayApprovalKind
@@ -226,6 +227,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -246,6 +249,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -257,6 +261,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -320,6 +325,8 @@ internal fun resolveChatComposerPrimaryAction(
     else -> ChatComposerPrimaryAction.Talk
   }
 
+private enum class ComposerFocus { PreserveSelection, End }
+
 private enum class ChatComposerPickerPage { Models, Permissions }
 
 private const val PRIMARY_ACTION_REPEAT_TAP_WINDOW_MS = 700L
@@ -382,7 +389,7 @@ internal fun ChatScreen(
   onOpenDashboard: (String) -> Unit,
   onOpenGatewaySettings: () -> Unit,
   onOpenProvidersModels: () -> Unit = onOpenGatewaySettings,
-  allowDesktopHandoffPresentation: Boolean = true,
+  chatUnobscured: Boolean = true,
   tabletopPanes: TabletopPaneBounds? = null,
   features: List<DisplayFeature> = emptyList(),
   offlineNotice: ChatOfflineNoticeKind,
@@ -594,8 +601,8 @@ internal fun ChatScreen(
   var desktopPromptOwner by remember(composerOwner, controlPage) { mutableStateOf<Any?>(null) }
   var dismissedDesktopOwners by remember(composerOwner, controlPage) { mutableStateOf<Set<Any>>(emptySet()) }
   val foreground = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
-  val canPresentDesktop = foreground && composerOwnerReady && allowDesktopHandoffPresentation && !talkStarting && liveCameraTarget == null
-  val acceptsDesktopCommand = composerOwnerReady && allowDesktopHandoffPresentation && gatewayConnectionDisplay.isConnected
+  val canPresentDesktop = foreground && composerOwnerReady && chatUnobscured && !talkStarting && liveCameraTarget == null
+  val acceptsDesktopCommand = composerOwnerReady && chatUnobscured && gatewayConnectionDisplay.isConnected
   var presentedDesktopCommand by remember(composerOwner, controlPage, selectionGeneration, acceptsDesktopCommand) {
     mutableStateOf<DesktopCommandPresentation?>(null)
   }
@@ -778,6 +785,25 @@ internal fun ChatScreen(
     onDispose { pickers.forEach { it.dispose() } }
   }
   var detailsExpanded by rememberSaveable { mutableStateOf(false) }
+  var composerFocus by remember(composerOwner, selectionGeneration) { mutableStateOf<ComposerFocus?>(null) }
+
+  fun focusComposer(target: ComposerFocus) {
+    detailsExpanded = false
+    composerFocus = target
+  }
+
+  DisposableEffect(viewModel) {
+    onDispose { viewModel.cancelNewChatFocus() }
+  }
+  LaunchedEffect(composerOwner, selectionGeneration, composerOwnerReady) {
+    if (composerOwnerReady && viewModel.takeNewChatFocus(composerOwner, selectionGeneration)) focusComposer(ComposerFocus.End)
+  }
+  LaunchedEffect(composerState, composerOwner) {
+    composerState.mediaAdded.collect { owner ->
+      if (owner == composerOwner && viewModel.isCurrentChatComposerOwner(owner)) focusComposer(ComposerFocus.PreserveSelection)
+    }
+  }
+
   var sendMessageTooLong by rememberSaveable(composerOwner) { mutableStateOf(false) }
   var sendCheckpointFull by rememberSaveable(composerOwner) { mutableStateOf(false) }
 
@@ -926,6 +952,7 @@ internal fun ChatScreen(
     val merged =
       mergeChatDraft(draft = claimed, currentInput = inputDrafts[composerOwner], currentOwner = composerOwner) ?: return@LaunchedEffect
     inputDrafts[composerOwner] = merged
+    if (claimed.placement == ChatDraftPlacement.BeforeExisting) focusComposer(ComposerFocus.End)
   }
 
   LaunchedEffect(composerOwner, pendingSendAdmissionIds) {
@@ -1162,7 +1189,7 @@ internal fun ChatScreen(
     onQuestionDraftChanged = viewModel::updateChatQuestionDraft,
     onSkipQuestion = viewModel::skipChatQuestion,
     onOpenDesktop = { prompt ->
-      if (composerOwnerReady && foreground && allowDesktopHandoffPresentation) {
+      if (composerOwnerReady && foreground && chatUnobscured) {
         presentedDesktopCommand = null
         desktopPromptOwner = prompt.promptOwner
       }
@@ -1230,6 +1257,9 @@ internal fun ChatScreen(
       },
       progressCard = progressCard,
       progressCardPaused = progressCard?.let { progressCardIsPaused(it, selectedActiveRun.count, activeSession) } == true,
+      focusRequest = composerFocus?.takeIf { foreground && chatUnobscured && pickers.none { it.visible != null } },
+      onFocusHandled = { composerFocus = null },
+      onFocusEnd = { focusComposer(ComposerFocus.End) },
       readValue = { inputDrafts[composerOwner] },
       onValueChange = {
         if (!viewModel.isCurrentChatComposerOwner(composerOwner)) return@ChatComposer
@@ -2926,9 +2956,11 @@ private fun ToolActivityDisclosure(
   if (tools.isEmpty()) return
   var expanded by rememberSaveable(stableKey) { mutableStateOf(false) }
   var showAll by rememberSaveable(stableKey) { mutableStateOf(false) }
-  val summary = completedToolGroupSummary(tools)
+  val labels = (LocalContext.current.applicationContext as NodeApp).toolActivityLabels
+  val summary = completedToolGroupSummary(item, labels, waitingForApproval)
   val hasError = tools.any { it.hasFailedOutcome }
   val hasBlocked = tools.any { it.activity?.status == "blocked" }
+  val hasSkipped = tools.any { it.activity?.status == "skipped" }
 
   fun ChatPendingToolCall.isRunning() = !isComplete && !(waitingForApproval && completedToolKind(name) == CompletedToolKind.Command)
   val running = item.liveTools.values.any { it.isRunning() }
@@ -2966,13 +2998,15 @@ private fun ToolActivityDisclosure(
           tint = if (hasError) ClawTheme.colors.danger else ClawTheme.colors.textMuted,
         )
         Text(text = nativeString("Tool activity"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
-        if (hasError || hasBlocked || running) {
+        if (hasError || hasBlocked || hasSkipped || running) {
           Text(
             text =
               if (hasError) {
                 nativeString("Tool error")
               } else if (hasBlocked) {
                 nativeString("Blocked")
+              } else if (hasSkipped) {
+                nativeString("Skipped")
               } else {
                 nativeString("OpenClaw is working")
               },
@@ -3578,6 +3612,9 @@ private fun ChatComposer(
   composerNotices: @Composable () -> Unit,
   progressCard: ChatProgressCard?,
   progressCardPaused: Boolean,
+  focusRequest: ComposerFocus?,
+  onFocusHandled: () -> Unit,
+  onFocusEnd: () -> Unit,
   readValue: () -> String,
   onValueChange: (String) -> Unit,
   attachments: List<PendingAttachment>,
@@ -3670,8 +3707,8 @@ private fun ChatComposer(
       SlashCommandPanel(
         commands = slashCommands,
         onSelect = { command ->
-          onDetailsExpandedChange(false)
           onValueChange(slashCommandCompletion(command))
+          onFocusEnd()
         },
         modifier = Modifier.heightIn(max = minOf(240.dp, availableHeight)),
       )
@@ -3730,6 +3767,18 @@ private fun ChatComposer(
             onValueChange = onValueChange,
             keyHandler = hardwareEnterHandler,
           ) { textFieldValue, updateTextFieldValue ->
+            val focusRequester = remember { FocusRequester() }
+            val keyboard = LocalSoftwareKeyboardController.current
+            LaunchedEffect(focusRequest, inputEnabled) {
+              if (focusRequest == null || !inputEnabled) return@LaunchedEffect
+              if (focusRequest == ComposerFocus.End) {
+                updateTextFieldValue(textFieldValue.copy(selection = TextRange(value.length), composition = null))
+              }
+              if (focusRequester.requestFocus()) {
+                keyboard?.show()
+                onFocusHandled()
+              }
+            }
             val scroll = rememberScrollState()
             var textLayout by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
             val selection = textFieldValue.selection
@@ -3780,6 +3829,7 @@ private fun ChatComposer(
                 modifier =
                   Modifier
                     .fillMaxWidth()
+                    .focusRequester(focusRequester)
                     .semantics(mergeDescendants = true) {}
                     .onFocusChanged { editorFocused = it.isFocused }
                     .onPreInterceptKeyBeforeSoftKeyboard { event ->

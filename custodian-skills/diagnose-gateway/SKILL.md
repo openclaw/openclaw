@@ -21,7 +21,7 @@ openclaw channels logs --channel <id>
 
 `doctor --lint` is read-only and can exit `1` for findings: read the report and continue the remaining checks. Do not substitute ordinary `doctor` or `doctor --non-interactive`; they can copy legacy config and migrate state without `--fix`.
 
-For recent logs, run `openclaw logs --limit 100` against the selected Gateway. If unreachable, check its startup log path or `logging.file` override. Default logs live under its state directory. On macOS, `./scripts/clawlog.sh` in a checkout reads unified logs.
+For recent logs, run `openclaw logs --limit 100` against the selected Gateway. If unreachable, check its startup log path or `logging.file` override. Default logs live under its state directory. On macOS, from an OpenClaw source checkout, run that checkout's `./scripts/clawlog.sh` to read unified logs.
 
 Check these signatures without guessing:
 

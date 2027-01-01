@@ -160,14 +160,11 @@ export async function authorizeGatewayRequestPreDispatch(params: {
     if (getGatewayToolCallerIdentity()?.operationalRunInstance) {
       return null;
     }
-    return !(
-      params.method === "chat.send" &&
-      readQueuedChatInputAdmission(
-        readSessionSharingStringParam(params.requestParams, "idempotencyKey") ?? "",
-      )
-    )
-      ? unavailableDuringStartup()
-      : null;
+    const queued = readQueuedChatInputAdmission(
+      readSessionSharingStringParam(params.requestParams, "idempotencyKey") ?? "",
+    );
+    const method = queued?.recoverQueuedInput ? "agent" : "chat.send";
+    return !queued || params.method !== method ? unavailableDuringStartup() : null;
   };
   let assertChatRoutingCurrent: (() => void) | undefined;
   while (true) {
@@ -520,6 +517,7 @@ export async function authorizeGatewayRequestPreDispatch(params: {
         try {
           const preparedAccess = await prepareGatewaySessionAccessAuthority({
             policy: sessionPolicy,
+            method: params.method,
             methodOwner: params.methodRegistry
               .descriptors()
               .find((descriptor) => descriptor.name === params.method)?.owner,

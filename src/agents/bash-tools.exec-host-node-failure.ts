@@ -2,6 +2,7 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString as readString } from "@openclaw/normalization-core/string-coerce";
 import type { NodePermissionRequest } from "../../packages/gateway-protocol/src/node-permissions.js";
 import type { OperatorScope } from "../gateway/operator-scopes.js";
+import { APPROVAL_READ_FAILED_PREFIX } from "../node-host/invoke-system-run-denied.js";
 import { renderExecUpdateText } from "./bash-tools.exec-output.js";
 import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
 import type { runSshMachineCommand } from "./bash-tools.exec-ssh.js";
@@ -21,7 +22,7 @@ type NodeInvokeFailure =
       requestSent?: boolean;
     }
   | {
-      reason: "policy-denied";
+      reason: "policy-denied" | "approval-read-failed";
       retrySafe: false;
       code: "SYSTEM_RUN_DENIED";
       message: string;
@@ -71,6 +72,16 @@ function classifyNodeInvokeFailure(error: unknown): NodeInvokeFailure {
     };
   }
 
+  if (code === "SYSTEM_RUN_DENIED" && message.startsWith(APPROVAL_READ_FAILED_PREFIX)) {
+    return {
+      reason: "approval-read-failed",
+      retrySafe: false,
+      code,
+      message: message.slice(APPROVAL_READ_FAILED_PREFIX.length),
+      nodeCommandDispatched,
+      requestSent,
+    };
+  }
   if (code === "SYSTEM_RUN_DENIED") {
     return { reason: "policy-denied", retrySafe: false, code, message };
   }
@@ -112,10 +123,14 @@ function formatNodeInvokeFailureText(params: {
               `Node command was denied before execution on ${params.nodeId}.`,
               "Resolve the reported refusal before retrying.",
             ]
-          : [
-              `Node command was not dispatched to ${params.nodeId}.`,
-              "It can be retried after the node reconnects.",
-            ];
+          : params.failure.reason === "approval-read-failed"
+            ? [
+                `The command did not start on ${params.nodeId} because the approval policy could not be read.`,
+              ]
+            : [
+                `Node command was not dispatched to ${params.nodeId}.`,
+                "It can be retried after the node reconnects.",
+              ];
   return [
     ...summary,
     "",
@@ -139,7 +154,9 @@ export function formatNodeInvokeFailureFollowup(params: {
         ? `Exec outcome unknown (node=${params.nodeId} id=${params.approvalId}, outcome-unknown)`
         : params.failure.reason === "policy-denied"
           ? `Exec denied (node=${params.nodeId} id=${params.approvalId}, policy-denied)`
-          : `Exec not dispatched (node=${params.nodeId} id=${params.approvalId}, not-dispatched)`;
+          : params.failure.reason === "approval-read-failed"
+            ? `Exec policy unread (node=${params.nodeId} id=${params.approvalId})`
+            : `Exec not dispatched (node=${params.nodeId} id=${params.approvalId}, not-dispatched)`;
   return `${prefix}\n${formatNodeInvokeFailureText(params)}`;
 }
 
@@ -166,7 +183,7 @@ export function formatNodeInvokeFailureToolResult(params: {
       failureKind: params.failure.reason,
       ...(params.failure.code === "SSH_TIMEOUT" ? { timedOut: true } : {}),
       reason: params.failure.reason,
-      ...(params.failure.reason === "policy-denied" ? { code: params.failure.code } : {}),
+      ...(params.failure.code === "SYSTEM_RUN_DENIED" ? { code: params.failure.code } : {}),
       ...(params.failure.reason === "permission-missing"
         ? { permissionMissing: params.failure.permissionMissing }
         : {}),

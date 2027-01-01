@@ -100,7 +100,8 @@ struct ChatPeerAuthorsTests {
         let own = try Self.message("a", sender: ("alpha", "Alex"))
         let history = try Self.message("b")
         let saved = try Self.message("c")
-        let echo = try Self.message("d")
+        var echo = try Self.message("d")
+        echo.transcriptMessageID = nil
         model.outboxStatesByMessageID[saved.id] = .queued
         model.pendingLocalUserEchoMessageIDsByRunID["local"] = echo.id
         let placements = ChatPeerAuthorship.placements(
@@ -110,6 +111,7 @@ struct ChatPeerAuthorsTests {
         for (message, label) in [(own, "Alex"), (history, "Message"), (saved, "You"), (echo, "You")] {
             model.setReplyTarget(message, assistantName: nil)
             #expect(model.replyTarget?.senderLabel == label)
+            #expect(model.replyTarget?.sourceMessageID == message.transcriptMessageID)
         }
     }
 

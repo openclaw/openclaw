@@ -100,6 +100,7 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
     const creatingSession = sessionState.initialSessionEntry === undefined;
     const initializationEntry = sessionState.initialSessionEntry ?? sessionState.sessionEntry;
     const persistence = await persistReplySessionEntry({
+      agentId: params.agentId,
       storePath: sessionState.storePath,
       sessionKey: sessionState.sessionKey,
       allowCreate: creatingSession,

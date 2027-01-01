@@ -17,10 +17,24 @@ from model_usage import (
     load_payload,
     pick_current_model,
     positive_int,
+    usd,
 )
 
 
 class TestModelUsage(TestCase):
+    def test_usd_keeps_small_nonzero_costs_visible(self):
+        for value, expected in (
+            (0.000021234, "$0.0000212"),
+            (0.004987, "$0.00499"),
+            (-0.000021234, "$-0.0000212"),
+            (0, "$0.00"),
+            (0.01, "$0.01"),
+            (1234.56, "$1,234.56"),
+            (None, "—"),
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(usd(value), expected)
+
     def test_load_payload_rejects_mismatched_provider_object(self):
         with patch("sys.stdin", io.StringIO('{"provider":"claude","daily":[]}')):
             with self.assertRaisesRegex(

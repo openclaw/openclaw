@@ -57,6 +57,7 @@ export function convertMessages(
   options: {
     cacheOptOutIndexes?: Set<number>;
     replayMistralThinking?: boolean;
+    includeToolReasoningDetails?: boolean;
     googleEndpoint?: boolean;
     preserveSystemPromptCacheBoundary?: boolean;
     supportsTools?: boolean;
@@ -286,22 +287,22 @@ export function convertMessages(
         assistantMsg.tool_calls = toolCalls.map((toolCall) =>
           replayCompletionsToolCall(toolCall, model, google, sameRoute),
         );
-        const reasoningDetails = toolCalls.flatMap((toolCall) => {
-          const signature = toolCall.thoughtSignature;
-          if (!signature || toolCall.thoughtSignatureFormat) {
-            return [];
+        if (options.includeToolReasoningDetails !== false) {
+          const reasoningDetails = toolCalls.flatMap((toolCall) => {
+            const signature = toolCall.thoughtSignature;
+            if (!signature || toolCall.thoughtSignatureFormat) {
+              return [];
+            }
+            try {
+              const parsed: unknown = JSON.parse(signature);
+              return parsed ? [parsed] : [];
+            } catch {
+              return [];
+            }
+          });
+          if (reasoningDetails.length > 0) {
+            Object.assign(assistantMsg, { reasoning_details: reasoningDetails });
           }
-          try {
-            const parsed: unknown = JSON.parse(signature);
-            return parsed ? [parsed] : [];
-          } catch {
-            return [];
-          }
-        });
-        if (reasoningDetails.length > 0) {
-          (
-            assistantMsg as typeof assistantMsg & { reasoning_details?: unknown }
-          ).reasoning_details = reasoningDetails;
         }
       }
       if (

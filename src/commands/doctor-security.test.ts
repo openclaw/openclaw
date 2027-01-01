@@ -131,6 +131,7 @@ describe("noteSecurityWarnings gateway exposure", () => {
         const refused = await check();
         expect(refused?.detail).toMatch(/^gateway\.auth\.token: .*chmod go-w .*login/u);
         expect(refused?.remediation).toContain("openclaw secrets reload");
+        expect(refused?.remediation).toContain("openclaw gateway start");
       });
     },
   );

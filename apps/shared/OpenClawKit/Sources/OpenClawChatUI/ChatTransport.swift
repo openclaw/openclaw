@@ -327,6 +327,7 @@ public struct OpenClawChatTransportRouteLease: Sendable {
     public typealias RequestHistoryWithReceipts = @Sendable (
         _ sessionKey: String,
         _ agentID: String?,
+        _ cursor: String?,
         _ inputRunIDs: [String]) async throws -> OpenClawChatHistoryPayload
 
     public typealias PrepareVideo = @Sendable (
@@ -371,6 +372,7 @@ public struct OpenClawChatTransportRouteLease: Sendable {
     private let requestTargetedHistoryImpl: RequestHistoryWithReceipts
     private let withdrawPendingInputImpl: WithdrawPendingInput?
     public let sessionRoutingContract: String?
+    let loadSessionRoutingContract: (@Sendable () async -> String?)?
     public let supportsSessionSettingsCAS: Bool
     public let supportsInputCustody: Bool
 
@@ -378,6 +380,7 @@ public struct OpenClawChatTransportRouteLease: Sendable {
         sendTargetedMessage: @escaping SendTargetedMessage,
         requestHistoryWithReceipts: @escaping RequestHistoryWithReceipts,
         sessionRoutingContract: String? = nil,
+        loadSessionRoutingContract: (@Sendable () async -> String?)? = nil,
         supportsSessionSettingsCAS: Bool = false,
         supportsInputCustody: Bool = false,
         inlineLimit: Int? = nil,
@@ -390,6 +393,7 @@ public struct OpenClawChatTransportRouteLease: Sendable {
         self.inlineLimit = inlineLimit
         self.prepareVideo = prepareVideo
         self.sessionRoutingContract = sessionRoutingContract
+        self.loadSessionRoutingContract = loadSessionRoutingContract
         self.supportsSessionSettingsCAS = supportsSessionSettingsCAS
         self.supportsInputCustody = supportsInputCustody
     }
@@ -398,29 +402,6 @@ public struct OpenClawChatTransportRouteLease: Sendable {
     public func withdrawPendingInput(sessionKey: String, agentID: String?, runID: String) async throws -> Bool? {
         guard let withdraw = self.withdrawPendingInputImpl else { return nil }
         return try await withdraw(sessionKey, agentID, runID)
-    }
-
-    public func sendMessage(
-        sessionKey: String,
-        agentID: String? = nil,
-        expectedSessionSettings: OpenClawChatSessionSettingsExpectation? = nil,
-        queueMode: OpenClawChatQueueMode? = nil,
-        message: String,
-        thinking: String,
-        idempotencyKey: String,
-        attachments: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
-    {
-        try await self.sendMessage(
-            sessionKey: sessionKey,
-            target: OpenClawChatSendTarget(
-                agentID: agentID,
-                expectedSessionRoutingContract: self.sessionRoutingContract,
-                expectedSessionSettings: expectedSessionSettings,
-                queueMode: queueMode),
-            message: message,
-            thinking: thinking,
-            idempotencyKey: idempotencyKey,
-            attachments: attachments)
     }
 
     public func sendMessage(
@@ -437,9 +418,10 @@ public struct OpenClawChatTransportRouteLease: Sendable {
     public func requestHistory(
         sessionKey: String,
         agentID: String? = nil,
+        cursor: String? = nil,
         inputRunIDs: [String] = []) async throws -> OpenClawChatHistoryPayload
     {
-        try await self.requestTargetedHistoryImpl(sessionKey, agentID, inputRunIDs)
+        try await self.requestTargetedHistoryImpl(sessionKey, agentID, cursor, inputRunIDs)
     }
 }
 
@@ -1263,8 +1245,8 @@ extension OpenClawChatTransport {
                     idempotencyKey: idempotencyKey,
                     attachments: attachments)
             },
-            requestHistoryWithReceipts: { sessionKey, _, runIDs in
-                try await self.requestHistory(sessionKey: sessionKey, cursor: nil, inputRunIDs: runIDs)
+            requestHistoryWithReceipts: { sessionKey, _, cursor, runIDs in
+                try await self.requestHistory(sessionKey: sessionKey, cursor: cursor, inputRunIDs: runIDs)
             }))
     }
 
