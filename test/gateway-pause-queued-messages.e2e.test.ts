@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
 import { GatewayClientRequestError, type GatewayClient } from "../src/gateway/client.js";
 import { buildMockOpenAiResponsesProvider } from "../src/gateway/test-openai-responses-model.js";
@@ -101,7 +102,10 @@ it.skipIf(process.platform !== "linux")(
               }
               if (error.retryable) {
                 await sleep(50);
-              } else if (replaces) {
+              } else if (
+                replaces &&
+                asOptionalRecord(error.details)?.reason === "queued-message-gone"
+              ) {
                 replaces = undefined;
                 runIds.delete(message);
               } else {
@@ -173,11 +177,12 @@ ${gateway.logs()}`,
         await answers(["AFTER_STOP"]);
         await savedOrder([last]);
 
-        const [failed] = await Promise.allSettled([
+        const [failed, saved] = await Promise.allSettled([
           failingEdit("FAILED_EDIT", "QUEUED_TWO"),
           editLikeThePage("EDITED_TWO", "QUEUED_TWO"),
         ]);
         expect(failed.status).toBe("rejected");
+        expect(saved.status).toBe("fulfilled");
         await expect(failingEdit("REFUSED_EDIT", "QUEUED_THREE")).rejects.toThrow(
           "Only an ordinary follow-up message",
         );
