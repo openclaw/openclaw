@@ -231,7 +231,13 @@ export function Editor(props: EditorProps & { phoneLayout: boolean; selectedJob?
         ) : undefined}
       </div>
       {props.mode === "create" && props.canManage ? (
-        <EditorActions {...props} onCancel={() => props.onClosePanel()} />
+        <EditorActions
+          {...props}
+          onCancel={() => {
+            props.onCancelEdit();
+            props.onClosePanel();
+          }}
+        />
       ) : props.mode === "job" && props.phoneLayout && props.editingJob ? (
         <EditorActions {...props} onCancel={() => props.onCancelEdit()} />
       ) : undefined}

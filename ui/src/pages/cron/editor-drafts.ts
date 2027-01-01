@@ -32,3 +32,19 @@ export function dropSavedCronDraft(scope: Scope, jobId: string, form: CronFormSt
     kept.delete(jobId);
   }
 }
+
+const newDrafts = new WeakMap<Scope, CronFormState>();
+
+export function keepNewCronDraft(scope: Scope, form: CronFormState): void {
+  newDrafts.set(scope, form);
+}
+
+export function hasNewCronDraft(scope: Scope): boolean {
+  return newDrafts.has(scope);
+}
+
+export function takeNewCronDraft(scope: Scope): CronFormState | undefined {
+  const form = newDrafts.get(scope);
+  newDrafts.delete(scope);
+  return form;
+}

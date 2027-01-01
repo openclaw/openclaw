@@ -75,6 +75,58 @@ async function leaveToList(page: ReturnType<typeof harness.createPage>) {
   await page.settle();
 }
 
+it.each([
+  { way: "back", outcome: "kept" },
+  { way: "another page", outcome: "kept" },
+  { way: "Cancel", outcome: "gone" },
+  { way: "back while creating", outcome: "gone" },
+  { way: "back before creating fails", outcome: "kept" },
+])("text of a new automation after $way is $outcome", async ({ way, outcome }) => {
+  const creating = way.includes("creat");
+  const held = createDeferred();
+  const request = cronRpc({
+    "cron.list": () => harness.cronListResponse([]),
+    "cron.add": async () => {
+      await held.promise;
+      if (way.endsWith("fails")) {
+        throw new Error("offline");
+      }
+      return scheduledJob("created");
+    },
+  });
+  const mounted = mountCronPage(createTestGatewayClient(request));
+  let { page } = mounted;
+  const openNew = async () => {
+    (await dom.waitForElement(page, dom.testId("cron-new-task"))).click();
+    await dom.waitForElement(page, "#cron-payload-text");
+  };
+  const prompt = () => page.querySelector<HTMLTextAreaElement>("#cron-payload-text")?.value;
+  await openNew();
+  dom.fillInput(page, "#cron-payload-text", "My new prompt");
+  await page.settle();
+  if (creating) {
+    page.submitForm();
+    await harness.waitForCronPage(() => dom.expectCalls(request, ["cron.add"], 1));
+  }
+  if (way === "another page") {
+    page.remove();
+    page = harness.createPage(harness.createContext(mounted.gateway), { render: true });
+  } else if (way === "Cancel") {
+    page.querySelector<HTMLButtonElement>(dom.testId("cron-cancel"))!.click();
+  } else {
+    await leaveToList(page);
+  }
+  held.resolve();
+  await harness.waitForCronPage(() => expect(page.cron.cronMutations.size).toBe(0));
+  await page.settle();
+  await openNew();
+  await harness.waitForCronPage(() =>
+    expect(prompt()).toBe(outcome === "kept" ? "My new prompt" : ""),
+  );
+  dom.expectCalls(request, ["cron.add"], creating ? 1 : 0);
+  page.remove();
+});
+
 it("forgets a name you typed and put back before leaving", async () => {
   let current = scheduledJob("undone-job", { name: "Old name", configRevision: "first" });
   const request = cronRpc({
