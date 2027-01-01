@@ -42,6 +42,9 @@ export async function openChatSidePanelType(page: Page | Locator, label: string)
 }
 
 export async function expectPanelScrollsToEnd(panel: Locator): Promise<void> {
+  expect(
+    await panel.evaluate((element) => element.scrollWidth - element.clientWidth),
+  ).toBeLessThanOrEqual(1);
   await panel.hover();
   await panel.page().mouse.wheel(0, 10_000);
   await expect

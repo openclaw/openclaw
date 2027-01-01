@@ -406,6 +406,7 @@ suite.define(() => {
       await expect.poll(listRequests).toHaveLength(2);
       const reason = [
         "Session workspace changed during file read.",
+        `Previous runtime (${"0".repeat(64)}) needs recovery.`,
         ...Array.from({ length: 64 }, (_, index) => `Check runtime ${index + 1}.`),
         "Retry after the workspace is ready.",
       ].join("\n");
@@ -449,9 +450,10 @@ suite.define(() => {
     await suite.withPage(
       { ...createControlUiE2eContextOptions(), viewport: { width: 400, height: 1000 } },
       async ({ page }) => {
-        const reason = Array.from({ length: 64 }, (_, index) => `Check runtime ${index + 1}.`).join(
-          "\n",
-        );
+        const reason = [
+          `Previous runtime (${"0".repeat(64)}) needs recovery.`,
+          ...Array.from({ length: 64 }, (_, index) => `Check runtime ${index + 1}.`),
+        ].join("\n");
         await installMockGateway(page, {
           workspace: "/workspace",
           historyMessages: [chatMessage("assistant", "[Report](/workspace/report.md)")],

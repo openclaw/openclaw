@@ -432,6 +432,7 @@ suite.define(() => {
   it("preserves line breaks in workspace recovery instructions", async () => {
     const reason = [
       "This workspace needs recovery.",
+      `Previous runtime (${"0".repeat(64)}) needs recovery.`,
       ...Array.from({ length: 64 }, (_, index) => `Check runtime ${index + 1}.`),
       "Retry when ready.",
     ].join("\n");
