@@ -106,7 +106,7 @@ export function hasOpenAICompletionsDeltaContent(delta: ChatCompletionChunk.Choi
 export type OpenAICompletionsToolCallDeltaNormalizer = ((
   delta: ChatCompletionChunk.Choice.Delta,
   finishReason: ChatCompletionChunk.Choice["finish_reason"],
-) => NormalizedOpenAICompletionsDelta[]) & { settle: () => void };
+) => NormalizedOpenAICompletionsDelta[]) & { settle: () => void; discardedLegacyCall?: boolean };
 
 export function createOpenAICompletionsToolCallDeltaNormalizer(): OpenAICompletionsToolCallDeltaNormalizer {
   let sawModernToolCall = false;
@@ -283,6 +283,7 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): OpenAICompleti
     }
 
     if (finishReason) {
+      normalize.discardedLegacyCall = true;
       pendingLegacyArgumentBytes = 0;
       pendingLegacyToolCall = undefined;
       return [...leadingDeltas, ...takePendingFollowingDeltas()];
@@ -296,22 +297,28 @@ export function finalizeOpenAICompletionsToolCalls(
   output: Pick<AssistantMessage, "content" | "stopReason" | "errorMessage">,
   options: {
     allowSilentToolCallPromotion?: boolean;
+    discardedLegacyCall?: boolean;
     onConfirmedToolCall?: (block: ToolCall, contentIndex: number) => void;
   } = {},
 ): void {
   const isToolCall = (block: AssistantMessage["content"][number]): block is ToolCall =>
     block.type === "toolCall";
   const hasToolCalls = output.content.some(isToolCall);
+  const hasVisibleText = () =>
+    output.content.some((block) => block.type === "text" && block.text.trim().length > 0);
 
   if (output.stopReason === "toolUse" && !hasToolCalls) {
-    output.stopReason = "stop";
+    if (options.discardedLegacyCall || hasVisibleText()) {
+      output.stopReason = "stop";
+    }
+    return;
   }
 
   if (
     output.stopReason === "stop" &&
     hasToolCalls &&
     options.allowSilentToolCallPromotion !== false &&
-    !output.content.some((block) => block.type === "text" && block.text.trim().length > 0)
+    !hasVisibleText()
   ) {
     output.stopReason = "toolUse";
   }

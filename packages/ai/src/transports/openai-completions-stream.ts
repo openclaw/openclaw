@@ -788,6 +788,7 @@ export async function processCompletionsStream(
     );
   }
   finalizeOpenAICompletionsToolCalls(output, {
+    discardedLegacyCall: normalizeToolCallDeltas.discardedLegacyCall,
     allowSilentToolCallPromotion:
       finishReason === "stop" || (sawNativeToolCallDelta && doneAt !== undefined),
     onConfirmedToolCall(block, contentIndex) {

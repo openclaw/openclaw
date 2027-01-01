@@ -51,6 +51,17 @@ function toolDelta(args: string, name: string | undefined, id: string, index?: n
 
 describe("openai completions stream", () => {
   it.each([
+    { parts: [], expected: "toolUse" },
+    { parts: ["   "], expected: "toolUse" },
+    { parts: ["Done."], expected: "stop" },
+  ])("resolves tool_calls without a call for $parts", async ({ parts, expected }) => {
+    const { output, text } = streamFixture();
+    await text(parts, "tool_calls");
+    expect(output.stopReason).toBe(expected);
+    expect(collectVisibleText(output)).toBe(parts.join(""));
+  });
+
+  it.each([
     { endpoint: "https://api.openai.com/v1", billed: undefined, expected: 8.758432 },
     { endpoint: "https://proxy.example/v1", billed: undefined, expected: 4.379216 },
     { endpoint: "https://api.openai.com/v1", billed: 0, expected: 0 },
