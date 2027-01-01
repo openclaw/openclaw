@@ -26,6 +26,7 @@ import {
   pluginNodeCapabilityScopedHostUrlsConflict,
   refreshClientPluginNodeCapability,
 } from "../plugin-node-capability.js";
+import { nodeForReleasedClient, supportsPurgeableDisk } from "../purgeable-disk-delivery.js";
 import { nodeInvokePolicy } from "./nodes-policy.js";
 import { respondError, respondUnavailableOnThrow } from "./response.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./shared-types.js";
@@ -73,9 +74,11 @@ async function listNodesForClient(params: {
   const catalogNodes = params.nodeId
     ? inventory.filter((node) => node.nodeId === params.nodeId)
     : inventory;
-  const nodes = catalogNodes.map((node) =>
-    node.nodeId === localNodeId ? Object.assign({}, node, { gatewayLocal: true }) : node,
-  );
+  const includePurgeableDisk = supportsPurgeableDisk(params.client?.connect?.caps);
+  const nodes = catalogNodes.map((catalogNode) => {
+    const node = includePurgeableDisk ? catalogNode : nodeForReleasedClient(catalogNode);
+    return node.nodeId === localNodeId ? Object.assign({}, node, { gatewayLocal: true }) : node;
+  });
   if (nodeInvokePolicy.canReadPendingNodePairing(params.client)) {
     return { nodes, connectedNodes };
   }

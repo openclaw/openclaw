@@ -69,7 +69,11 @@ function formatNodeHostStats(stats: unknown, connected: boolean, now: number): s
     stats.loadAverage ? `load ${stats.loadAverage[0].toFixed(1)}/${stats.cpuCount}` : null,
     `mem ${usedLabel}/${totalMemory}`,
     stats.diskAvailableBytes !== undefined
-      ? `disk ${formatNodeStatsBytes(stats.diskAvailableBytes)} free`
+      ? `disk ${formatNodeStatsBytes(stats.diskAvailableBytes)} free${
+          stats.diskAvailableWithPurgeableBytes !== undefined
+            ? ` (${formatNodeStatsBytes(stats.diskAvailableWithPurgeableBytes)} with purgeable)`
+            : ""
+        }`
       : null,
   ]
     .filter(Boolean)

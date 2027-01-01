@@ -24,6 +24,10 @@ import {
   type PreparePresenceProjection,
   type PresenceDelivery,
 } from "./presence-delivery.js";
+import {
+  hostStatsEventForReleasedClient,
+  supportsPurgeableDisk,
+} from "./purgeable-disk-delivery.js";
 import { questionForClient, supportsQuestionRequester } from "./question-client-presentation.js";
 import { SerializedGatewayFrame } from "./serialized-json.js";
 import {
@@ -127,6 +131,7 @@ type PreparedFrames = {
   shutdownWithoutUpdate?: Buffer;
   inlineQuestion?: Buffer;
   withoutReviewEvidence?: Buffer;
+  withoutPurgeableDisk?: Buffer;
   narration?: Buffer;
   compactTool?: Buffer;
   delta?: Buffer;
@@ -264,6 +269,7 @@ export function createGatewayBroadcaster(params: {
     const sessionMessageSubscribers = params.sessionMessageSubscribers;
     const narrationPayload = narration.prepareNarrationPayload(event, payload);
     const withoutReviewEvidence = approvalEventForReleasedClient(event, payload);
+    const withoutPurgeableDisk = hostStatsEventForReleasedClient(event, payload);
     const tool =
       narrationPayload && isPlainEventPayload(payload) && payload.stream === "tool"
         ? payload
@@ -582,6 +588,9 @@ export function createGatewayBroadcaster(params: {
           !supportsApprovalReviewEvidence(c.connect.caps)
         ) {
           return (frames.withoutReviewEvidence ??= encodePayload(withoutReviewEvidence));
+        }
+        if (withoutPurgeableDisk !== undefined && !supportsPurgeableDisk(c.connect.caps)) {
+          return (frames.withoutPurgeableDisk ??= encodePayload(withoutPurgeableDisk));
         }
         if (narrationPayload && narration.isNarration(c.connId, sessionKeys)) {
           return (frames.narration ??= encodePayload(narrationPayload()));

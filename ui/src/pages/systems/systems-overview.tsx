@@ -42,6 +42,7 @@ function Meter(props: {
   used?: number;
   total?: number;
   value: string;
+  detail?: string;
   tone: string;
 }) {
   const fraction = () =>
@@ -60,6 +61,9 @@ function Meter(props: {
         />
       </span>
       <span class="systems-meter__value systems-num">{props.value}</span>
+      <Show when={props.detail !== undefined}>
+        <span class="systems-meter__detail systems-num">{props.detail}</span>
+      </Show>
     </div>
   );
 }
@@ -322,6 +326,13 @@ function MachineCard(props: { controller: Systems; row: SystemsInventoryRow; now
             }
             total={stats()?.diskTotalBytes}
             value={t("systems.free", { value: formatBytes(stats()?.diskAvailableBytes) })}
+            detail={
+              stats()?.diskAvailableWithPurgeableBytes === undefined
+                ? ""
+                : t("systems.withPurgeable", {
+                    value: formatBytes(stats()?.diskAvailableWithPurgeableBytes),
+                  })
+            }
           />
         </div>
       </Show>

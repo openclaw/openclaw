@@ -325,6 +325,7 @@ export async function buildBrowserGatewayConnectPlan({
           ...(webClient && opts.foregroundReconnect
             ? ["presence-on-demand", "chat-cursor-commands-on-demand", "chat-history-silent-reply"]
             : []),
+          "purgeable-disk-v1",
           "session-search-match-lines",
           ...(!nativeAuth
             ? ["session-row-deltas", "session-event-field-refs", "roster-message-bodies-optional"]

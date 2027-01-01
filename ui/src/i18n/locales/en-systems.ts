@@ -108,6 +108,7 @@ const enSystems = {
     deviceCountOne: "1 device",
     busyLoad: "busy · load {load}",
     free: "{value} free",
+    withPurgeable: "{value} with purgeable",
     canDo: "Can do",
     noAbilities: "This device hasn’t reported any capabilities.",
     abilities: {
