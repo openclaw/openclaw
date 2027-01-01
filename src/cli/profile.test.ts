@@ -1,5 +1,5 @@
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   formatCliCommand,
   formatRecoveryCommand,
@@ -188,16 +188,29 @@ it("only repeats an inherited profile when the flag reaches the same state and c
   };
   expect(formatRecoveryCommand(command, redirect)).toBe(flagged);
   try {
+    vi.stubEnv("OPENCLAW_PROFILE", "work");
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
     setRecoveryProfileReplay(replay(initial));
-    expect(formatRecoveryCommand(command, initial)).toBe(flagged);
-    expect(formatRecoveryCommand(command, redirect)).toBe(command);
-    expect(formatRecoveryCommand(command, alternate)).toBe(command);
-    expect(formatRecoveryCommand(command, { ...redirect, OPENCLAW_CONTAINER_HINT: "box" })).toBe(
-      "openclaw --container box doctor --fix",
-    );
+    expect(formatRecoveryCommand(command)).toBe(flagged);
+    vi.stubEnv("OPENCLAW_STATE_DIR", redirect.OPENCLAW_STATE_DIR);
+    expect(formatRecoveryCommand(command)).toBe(command);
+    expect(formatRecoveryCommand(command, redirect)).toBe(flagged);
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", "box");
+    expect(formatRecoveryCommand(command)).toBe("openclaw --container box doctor --fix");
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", alternate.OPENCLAW_CONFIG_PATH);
+    expect(formatRecoveryCommand(command)).toBe(command);
     setRecoveryProfileReplay(replay(alternate));
-    expect(formatRecoveryCommand(command, alternate)).toBe(flagged);
+    expect(formatRecoveryCommand(command)).toBe(flagged);
+    setRecoveryProfileReplay(() => {
+      throw new Error("Home directory unavailable");
+    });
+    expect(formatRecoveryCommand(command)).toBe(flagged);
   } finally {
     setRecoveryProfileReplay(undefined);
+    vi.unstubAllEnvs();
   }
 });
