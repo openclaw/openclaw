@@ -42,6 +42,7 @@ import {
 } from "openclaw/plugin-sdk/runtime-env";
 import { expect, onTestFinished, test, vi } from "vitest";
 import {
+  captureCronNoticeTrace,
   logMessageDispatchStarted,
   logMessageProcessed,
   runOtelBackgroundCompletion,
@@ -948,6 +949,39 @@ test.each(["gateway-first", "exporter-first"] as const)(
     }
   },
 );
+
+test("distinguishes same-tick cron failures and parents each notice to its job", async () => {
+  const receiver = startLocalOtlpReceiver();
+  const port = await receiver.listen();
+  onTestFinished(() => receiver.close());
+  releasePreloadedOtelGlobals();
+  const { service, ctx } = await startOtelService({
+    endpoint: `http://127.0.0.1:${port}`,
+    traces: true,
+  });
+  const startedAt = Date.now();
+  const jobs = ["first", "second"];
+  for (const id of jobs) {
+    captureCronNoticeTrace(id, { startedAt, endedAt: startedAt, kind: "run" })(() => {
+      logMessageDispatchStarted({ channel: "webchat", source: "replyResolver" });
+      logMessageProcessed({ channel: "webchat", outcome: "completed", durationMs: 1 });
+    });
+  }
+  await waitForDiagnosticEventsDrained();
+  await service.stop?.(ctx);
+  const failures = receiver.capturedSpans.filter((s) => s.name === "openclaw.cron.run");
+  const messages = receiver.capturedSpans.filter((s) => s.name === "openclaw.message.processed");
+  expect(failures).toHaveLength(2);
+  expect(messages).toHaveLength(2);
+  expect(new Set(failures.map((span) => span.traceId)).size).toBe(2);
+  for (const id of jobs) {
+    const parent = failures.find((span) => span.attributes["openclaw.cron.job_id"] === id);
+    expect(parent?.spanId).toBeTruthy();
+    expect(messages).toContainEqual(
+      expect.objectContaining({ traceId: parent?.traceId, parentSpanId: parent?.spanId }),
+    );
+  }
+});
 
 test("exports background attempts under their run and cron delivery under its ended harness", async () => {
   const receiver = startLocalOtlpReceiver();
