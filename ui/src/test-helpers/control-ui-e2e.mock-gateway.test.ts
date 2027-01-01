@@ -627,7 +627,7 @@ it.for(["config.set", "config.apply", "config.patch"] as const)(
   },
 );
 
-it.for(["raw", "parsed", "expression"] as const)(
+it.for(["raw", "parsed", "expression", "sourceConfig", "resolved"] as const)(
   "recognizes edits under a reused label after a preference save without raw text (%s)",
   async (edit, { gatewayPage }) => {
     const config = { logging: { level: "info" } };
@@ -644,11 +644,16 @@ it.for(["raw", "parsed", "expression"] as const)(
     });
     const changed = { logging: { level: "warn" } };
     const authored = edit === "expression" ? { logging: { level: "${LOG_LEVEL}" } } : changed;
-    const replacement = {
-      hash: seed.hash,
-      config: edit === "expression" ? config : changed,
-      ...(edit === "parsed" ? { raw: null, parsed: authored } : { raw: JSON.stringify(authored) }),
-    };
+    const replacement =
+      edit === "sourceConfig" || edit === "resolved"
+        ? { hash: seed.hash, config, [edit]: {} }
+        : {
+            hash: seed.hash,
+            config: edit === "expression" ? config : changed,
+            ...(edit === "parsed"
+              ? { raw: null, parsed: authored }
+              : { raw: JSON.stringify(authored) }),
+          };
     getGateway(gatewayPage.window).setMethodResponse("config.get", replacement);
     expect(await request("changed", "config.get", {})).toMatchObject(replacement);
     gatewayPage.execute(script);
@@ -740,6 +745,13 @@ it.for(["initial", "config.set", "config.apply"] as const)(
     const reloaded = gatewayPage.connect();
     await flushMockTimers();
     expect(await reloaded.request("again", "config.get", {})).toMatchObject({ ...status, raw });
+    const applied = { ...status, raw, appliedConfigHash: "resolved", applyFailed: false };
+    getGateway(gatewayPage.window).setMethodResponse("config.get", applied);
+    expect(await reloaded.request("applied", "config.get", {})).toMatchObject(applied);
+    gatewayPage.execute(script);
+    const recovered = gatewayPage.connect();
+    await flushMockTimers();
+    expect(await recovered.request("current", "config.get", {})).toMatchObject(applied);
   },
 );
 

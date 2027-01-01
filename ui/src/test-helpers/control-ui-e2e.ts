@@ -897,7 +897,10 @@ function installControlUiMockGateway(
       (isRecord(file) &&
         isRecord(file.parsed) &&
         !isRecord(view.parsed) &&
-        preferenceFixtures.sameValue(view.config, file.config))
+        preferenceFixtures.sameValue(view.config, file.config) &&
+        ["sourceConfig", "resolved"].every(
+          (key) => !isRecord(view[key]) || preferenceFixtures.sameValue(view[key], file[key]),
+        ))
     );
   }
 
@@ -916,7 +919,9 @@ function installControlUiMockGateway(
         } else if (hasOwn(next, "applyFailed") || hasOwn(next, "appliedConfigHash")) {
           delete current.applyFailed;
         }
-        configState = current;
+        if (!configState) {
+          configFixture = current;
+        }
       }
       persistMockConfig();
       return;
@@ -1586,10 +1591,10 @@ function installControlUiMockGateway(
         return view;
       }
       if (scripted && !rawFileOnLoad) {
-        return configured.found ? (configState ?? view) : {};
+        return configured.found ? (configState ?? configFixture) : {};
       }
       const snapshot = configState ?? readMockSnapshot(configFixture);
-      if (snapshot || rawFileOnLoad) {
+      if (snapshot || rawFileOnLoad || hasFileContents(configFixture)) {
         return snapshot ?? configFixture;
       }
     }
