@@ -120,6 +120,7 @@ export function getActiveSkillMenuOptionLabel(state: SkillMenuState): string {
 export function createSkillMenu() {
   let generation = 0;
   let refreshTargetStart: number | null = null;
+  let pendingEnter: { value: string; caret: number } | undefined;
   const [presentation, setState] = createStore<SkillMenuState>({
     skillMenuOpen: false,
     skillMenuItems: [],
@@ -130,6 +131,7 @@ export function createSkillMenu() {
 
   function resetSkillMenuState(state: SkillMenuState): void {
     generation += 1;
+    pendingEnter = undefined;
     state.skillCommandRefreshPending = false;
     refreshTargetStart = null;
     state.skillMenuOpen = false;
@@ -159,6 +161,11 @@ export function createSkillMenu() {
           const value = host.getDraft();
           const caret = host.getTextarea()?.selectionStart ?? value.length;
           updateSkillMenu(value, caret, draft, host, { skipRefresh: true });
+          const command = draft.skillMenuItems[draft.skillMenuIndex];
+          if (pendingEnter?.value === value && pendingEnter.caret === caret && command) {
+            selectSkillMention(command, draft, host);
+          }
+          pendingEnter = undefined;
         });
       });
   }
@@ -170,6 +177,9 @@ export function createSkillMenu() {
     host: SkillMenuHost,
     opts: { skipRefresh?: boolean } = {},
   ): void {
+    if (pendingEnter && (pendingEnter.value !== value || pendingEnter.caret !== caret)) {
+      pendingEnter = undefined;
+    }
     const requestGeneration = generation;
     let target = value.trimStart().startsWith("/")
       ? null
@@ -277,6 +287,12 @@ export function createSkillMenu() {
             }
           },
         });
+        if (handled && event.key === "Enter" && draft.skillCommandRefreshPending) {
+          const textarea = host.getTextarea();
+          if (textarea) {
+            pendingEnter = { value: textarea.value, caret: textarea.selectionStart };
+          }
+        }
       });
       return handled;
     },

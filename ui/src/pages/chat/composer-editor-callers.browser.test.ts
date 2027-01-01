@@ -114,6 +114,18 @@ describe.each(["chat", "new-session"] as const)(
       return { f, input };
     }
 
+    it("completes a separate skill on Enter before the URL parser loads", async () => {
+      const { f, input } = withSkill("");
+      focusComposerInput(input);
+      const prefix = "https://example.org/ use ";
+      f.edit(`${prefix}$cla`);
+      expect(readComposerEditor(input)).toBeUndefined();
+      f.key("Enter");
+      await vi.dynamicImportSettled();
+      expect(f.send).not.toHaveBeenCalled();
+      f.expectValue(`${prefix}$clawhub `);
+    });
+
     it("keeps a pasted URL undoable when the native skill probe is warm", async () => {
       const { f, input } = withSkill("");
       const initial = "Budget $20: ";
@@ -165,7 +177,7 @@ describe.each(["chat", "new-session"] as const)(
       },
     );
 
-    it.each(["", "See [docs]: ", "[docs]:\n\n", "[docs]: \t\n \t\n"])(
+    it.each(["", "See [docs]: ", "[docs]:\n\n", "[docs]: \t\n \t\n", "See docs]("])(
       "offers skills after fullwidth punctuation at the end of a GitHub URL following %j",
       async (prefix) => {
         const initial = `${prefix}https://github.com/openclaw/openclaw/issues/123，`;
@@ -205,6 +217,52 @@ describe.each(["chat", "new-session"] as const)(
         expect(readComposerEditor(input)?.isAtomicRange(at, at + 8)).toBe(false);
       },
     );
+
+    it("keeps Redo across an editor mount after a native Undo", async () => {
+      const f = composerFixture(kind, "", []);
+      vi.useRealTimers();
+      const input = f.query("textarea") as HTMLTextAreaElement;
+      focusComposerInput(input);
+      const url = "https://example.org/notes";
+      f.edit(url, { inputType: "insertFromPaste", data: url });
+      f.edit(`${url} today`, { inputType: "insertFromPaste", data: " today" });
+      f.edit(url, { inputType: "historyUndo" });
+      expect(readComposerEditor(input)).toBeUndefined();
+      await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
+      await userEvent.keyboard(`{${historyModifier}>}{Shift>}z{/Shift}{/${historyModifier}}`);
+      f.expectValue(`${url} today`);
+      await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+      f.expectValue(url);
+    });
+
+    it("anchors mixed paste history on the first eligible URL", async () => {
+      const f = composerFixture(kind, "the draft", []);
+      vi.useRealTimers();
+      const input = f.query("textarea") as HTMLTextAreaElement;
+      focusComposerInput(input);
+      const code = "`https://example.org/` ";
+      const url = "https://example.net/notes";
+      f.edit(`${code}the draft`, {
+        start: 0,
+        caret: code.length,
+        inputType: "insertFromPaste",
+        data: code,
+      });
+      f.edit(code + url, {
+        start: code.length,
+        end: code.length + 9,
+        inputType: "insertFromPaste",
+        data: url,
+      });
+      f.edit(`${code}${url} for review`, { inputType: "insertFromPaste", data: " for review" });
+      expect(readComposerEditor(input)).toBeUndefined();
+      await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
+      await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+      f.expectValue(code + url);
+      await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+      f.expectValue(`${code}the draft`);
+      expect([input.selectionStart, input.selectionEnd]).toEqual([code.length, code.length + 9]);
+    });
 
     it.each(["undo", "undo and redo"])(
       "replays only applied native paste steps after %s before mount",

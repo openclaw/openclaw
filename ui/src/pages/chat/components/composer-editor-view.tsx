@@ -59,6 +59,7 @@ export type ComposerEditorSnapshot = {
 
 export type ComposerEditorHistory = ComposerEditorSnapshot & {
   steps?: readonly ComposerEditorSnapshot[];
+  redo?: readonly ComposerEditorSnapshot[];
 };
 
 export function mountComposerEditor(
@@ -545,17 +546,23 @@ export function mountComposerEditor(
   if (initialHistory) {
     syncing = true;
     try {
+      const replay = (step: ComposerEditorSnapshot) => {
+        view.dispatch({
+          changes: { from: 0, to: view.state.doc.length, insert: step.value },
+          selection:
+            step.selection.direction === "backward"
+              ? EditorSelection.single(step.selection.end, step.selection.start)
+              : EditorSelection.single(step.selection.start, step.selection.end),
+          userEvent: "input.paste",
+          annotations: isolateHistory.of("full"),
+        });
+      };
       const steps = initialHistory.steps ?? [];
       for (const step of steps) {
         if (step === steps.at(-1) && step.value === input.value) {
           break;
         }
-        view.dispatch({
-          changes: { from: 0, to: view.state.doc.length, insert: step.value },
-          selection: EditorSelection.single(step.selection.start, step.selection.end),
-          userEvent: "input.paste",
-          annotations: isolateHistory.of("full"),
-        });
+        replay(step);
       }
       view.dispatch({
         changes: { from: 0, to: view.state.doc.length, insert: input.value },
@@ -566,6 +573,9 @@ export function mountComposerEditor(
         userEvent: "input.paste",
         effects: options.sync?.(view, view.state.doc.toString()),
       });
+      const future = initialHistory.redo ?? [];
+      future.forEach(replay);
+      future.forEach(() => undo(view));
     } finally {
       syncing = false;
     }

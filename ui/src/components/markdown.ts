@@ -1,3 +1,4 @@
+import { findMarkdownLinkSourceSpans } from "../../../packages/markdown-core/src/link-spans.js";
 import { stripUnsupportedCitationControlMarkers } from "../../../src/shared/text/citation-control-markers.js";
 import { ensureCustomElementDefined } from "../app/lazy-custom-element.ts";
 import { i18n, t } from "../i18n/index.ts";
@@ -162,7 +163,11 @@ function skipDestinationSpace(source: string, end: number): number {
 }
 
 export function matchMarkdownWebLinks(source: string) {
-  return (markdownParser.linkify.match(source) ?? [])
+  const spans =
+    (source.includes("[") && /\][(:]/u.test(source)) || /<https?:\/\//iu.test(source)
+      ? findMarkdownLinkSourceSpans(source)
+      : [];
+  const matches = (markdownParser.linkify.match(source) ?? [])
     .filter((match) => match.schema === "https:" || match.schema === "http:")
     .map(({ index, lastIndex, raw }) => {
       let sourceEnd = lastIndex;
@@ -171,14 +176,11 @@ export function matchMarkdownWebLinks(source: string) {
         start = skipDestinationSpace(source, start - (source.endsWith("\r\n", start) ? 2 : 1));
       }
       const angled = source[index - 1] === "<";
-      const inline = start >= 2 && source.startsWith("](", start - 2);
-      const reference =
-        start >= 2 &&
-        source.startsWith("]:", start - 2) &&
-        /^ {0,3}\[(?:\\.|[^[\]\\])+\]:$/u.test(
-          source.slice(source.lastIndexOf("\n", start - 1) + 1, start),
-        );
-      if (angled || inline || reference) {
+      const prefix = source.slice(Math.max(0, start - 2), start);
+      if (
+        (angled || prefix === "](" || prefix === "]:") &&
+        spans.some(([from, to]) => from < index && lastIndex <= to)
+      ) {
         const destination = markdownParser.helpers.parseLinkDestination(
           source,
           angled ? index - 1 : index,
@@ -190,6 +192,7 @@ export function matchMarkdownWebLinks(source: string) {
       }
       return { index, lastIndex, raw, sourceEnd };
     });
+  return { matches, spans };
 }
 
 export function parseMarkdownTokens(source: string, options: MarkdownRenderEnv) {

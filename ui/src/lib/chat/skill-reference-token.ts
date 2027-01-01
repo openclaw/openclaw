@@ -13,7 +13,10 @@ export function hasSkillOutsideWebAddresses(
   if (!candidates.length) {
     return false;
   }
-  if (!/https?:\/\//iu.test(value)) {
+  if (
+    !/https?:\/\//iu.test(value) ||
+    candidates.some(({ start }) => start === 0 || /\s/u.test(value.charAt(start - 1)))
+  ) {
     return true;
   }
   if (!matchLinks) {
@@ -26,7 +29,7 @@ export function hasSkillOutsideWebAddresses(
       .catch(() => undefined);
     return false;
   }
-  const links = matchLinks(value);
+  const { matches: links } = matchLinks(value);
   let index = 0;
   return candidates.some(({ start }) => {
     while (index < links.length && links[index]!.sourceEnd <= start) {

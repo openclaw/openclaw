@@ -1,6 +1,5 @@
 import { EditorState, StateField } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType } from "@codemirror/view";
-import { findMarkdownLinkSourceSpans } from "../../../../../packages/markdown-core/src/link-spans.js";
 import { findMarkdownCodeSpans } from "../../../../../packages/markdown-core/src/markdown-code-regions.js";
 import { createIconElement } from "../../../components/markdown-icon.ts";
 import { matchMarkdownWebLinks } from "../../../components/markdown.ts";
@@ -41,11 +40,9 @@ export function webLinkDecorations(text: string, editingAt?: number, interiorOnl
   if (!webScheme.test(text)) {
     return null;
   }
-  const matches = matchMarkdownWebLinks(text);
+  const { matches, spans } = matchMarkdownWebLinks(text);
   const excluded = findMarkdownCodeSpans(text);
-  if ((text.includes("[") && /\][(:]/u.test(text)) || /<https?:\/\//iu.test(text)) {
-    excluded.push(...findMarkdownLinkSourceSpans(text));
-  }
+  excluded.push(...spans);
   let editing: { from: number; to: number } | undefined;
   const ranges = Decoration.set(
     matches.flatMap(({ raw, index: from, lastIndex: to }) => {

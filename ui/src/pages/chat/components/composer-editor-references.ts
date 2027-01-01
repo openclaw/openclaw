@@ -15,9 +15,40 @@ import {
 
 export type NativeComposerEdit = { kind: "type" | "delete"; value: string };
 export type NativeComposerPaste = {
-  before: ComposerMentionSnapshot;
-  steps: [ComposerMentionSnapshot, ...ComposerMentionSnapshot[]];
+  applied: { before: ComposerMentionSnapshot; after: ComposerMentionSnapshot }[];
+  redo: ComposerMentionSnapshot[];
 };
+
+function pastedLinkHistory(
+  paste: NativeComposerPaste,
+  value: string,
+  links: ReturnType<typeof webLinkDecorations>,
+) {
+  for (const [index, { before, after }] of paste.applied.entries()) {
+    const pastedLinks = after.value === value ? links : webLinkDecorations(after.value);
+    const start = before.selection.start;
+    const end = after.selection.start;
+    let eligible = false;
+    pastedLinks?.ranges.between(start, end, (from, to) => {
+      if (from < end && to > start) {
+        eligible = true;
+        return false;
+      }
+      return undefined;
+    });
+    if (eligible) {
+      const steps = [after];
+      for (const next of paste.applied.slice(index + 1)) {
+        if (steps.at(-1)?.value === next.before.value) {
+          steps.pop();
+        }
+        steps.push(next.before, next.after);
+      }
+      return { ...before, steps, redo: paste.redo.toReversed() };
+    }
+  }
+  return undefined;
+}
 
 export function mountReferenceComposerEditor(
   input: HTMLTextAreaElement,
@@ -44,21 +75,7 @@ export function mountReferenceComposerEditor(
   ) {
     return { editor: undefined, pasteOrigin: links?.editing ? paste : undefined };
   }
-  let pastedWebLink = false;
-  if (paste) {
-    const after = paste.steps[0];
-    const pastedLinks = after.value === input.value ? links : webLinkDecorations(after.value);
-    const start = paste.before.selection.start;
-    const end = after.selection.start;
-    pastedLinks?.ranges.between(start, end, (from, to) => {
-      if (from < end && to > start) {
-        pastedWebLink = true;
-        return false;
-      }
-      return undefined;
-    });
-  }
-  const pasteHistory = paste && pastedWebLink ? { ...paste.before, steps: paste.steps } : undefined;
+  const pasteHistory = paste && pastedLinkHistory(paste, input.value, links);
   const editor = mountMentionComposerEditor(
     input,
     mentions,

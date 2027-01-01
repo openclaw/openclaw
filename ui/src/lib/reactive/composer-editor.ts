@@ -108,27 +108,21 @@ export function createReferenceComposerBinding(
           previousInput = entryHistory;
           if (!skillProbe?.hasReferences()) {
             entryHistory = snapshot();
-            if (pasteOrigin && event.inputType === "historyUndo") {
-              const { before, steps } = pasteOrigin;
-              const restored = steps.findLastIndex((step) => step.value === node.value);
-              if (restored >= 0) {
-                steps.splice(restored + 1);
-              } else if (before.value === node.value) {
-                pasteOrigin = undefined;
+            if (previousInput && pasteOrigin && event.inputType === "historyUndo") {
+              pasteOrigin.redo.push(previousInput);
+              if (pasteOrigin.applied.at(-1)?.after.value === previousInput.value) {
+                pasteOrigin.applied.pop();
               }
-            } else if (
-              previousInput &&
-              (event.inputType === "insertFromPaste" ||
-                (pasteOrigin && event.inputType === "historyRedo"))
-            ) {
-              if (!pasteOrigin) {
-                pasteOrigin = { before: previousInput, steps: [entryHistory] };
-              } else {
-                const { steps } = pasteOrigin;
-                if (steps.at(-1)?.value !== previousInput.value) {
-                  steps.push(previousInput);
-                }
-                steps.push(entryHistory);
+            } else {
+              const redo = pasteOrigin && event.inputType === "historyRedo";
+              if (redo) {
+                pasteOrigin?.redo.pop();
+              } else if (pasteOrigin) {
+                pasteOrigin.redo.length = 0;
+              }
+              if (previousInput && (event.inputType === "insertFromPaste" || redo)) {
+                pasteOrigin ??= { applied: [], redo: [] };
+                pasteOrigin.applied.push({ before: previousInput, after: entryHistory });
               }
             }
           }
