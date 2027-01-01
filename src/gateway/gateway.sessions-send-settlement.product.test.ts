@@ -37,7 +37,8 @@ type Scenario =
   | "steer-turn-fails"
   | "steer-turn-yields"
   | "steer-without-sign-in"
-  | "steer-as-owner";
+  | "steer-as-owner"
+  | "followup-cancelled";
 
 it.for<Scenario>([
   "slow-12s",
@@ -50,6 +51,7 @@ it.for<Scenario>([
   "steer-turn-yields",
   "steer-without-sign-in",
   "steer-as-owner",
+  "followup-cancelled",
 ])(
   "shows what happened to a message between two chats: %s",
   { timeout: 180_000 },
@@ -59,6 +61,7 @@ it.for<Scenario>([
       const yields = scenario === "steer-turn-yields";
       const asOwner = scenario === "steer-as-owner";
       const undelivered = withoutSignIn || asOwner;
+      const cancelled = scenario === "followup-cancelled";
       const steer = scenario === "steer-turn-fails" || yields || undelivered;
       const stored = createDeferred();
       const release = createDeferred();
@@ -301,7 +304,7 @@ it.for<Scenario>([
               deliver: false,
               idempotencyKey: randomUUID(),
             });
-          if (steer) {
+          if (steer || cancelled) {
             await send(receiver, busyTask);
             await withinTest(busy.promise, signal);
           }
@@ -321,6 +324,48 @@ it.for<Scenario>([
               expect(signIn).toHaveBeenCalled();
             }
             failBusy.resolve();
+          }
+          if (cancelled) {
+            const sent = await vi.waitFor(
+              async () => {
+                const value = await card();
+                expect(value).toBeDefined();
+                return JSON.parse(value!.output) as { runId: string };
+              },
+              { timeout: 30_000 },
+            );
+            const receipts = async () =>
+              (
+                await fixture.client.request<{ inputReceipts: object[] }>("sessions.get", {
+                  key: receiver,
+                  limit: 1,
+                  inputRunIds: [sent.runId],
+                })
+              ).inputReceipts;
+            expect(await receipts()).toEqual([{ runId: sent.runId, state: "pending" }]);
+            expect(
+              await fixture.client.request("chat.abort", {
+                sessionKey: receiver,
+                runId: sent.runId,
+                discardPendingInput: true,
+              }),
+            ).toMatchObject({ aborted: true, runIds: [sent.runId] });
+            const stays = async (when: string) => {
+              await new Promise((resolve) => {
+                setTimeout(resolve, 3_000);
+              });
+              expect({ when, receipts: await receipts(), copies: await copies() }).toEqual({
+                when,
+                receipts: [{ runId: sent.runId, state: "pending", cancelled: true }],
+                copies: 0,
+              });
+            };
+            await stays("while the other turn runs");
+            failBusy.resolve();
+            await stays("after the other turn");
+            await fixture.restart();
+            await stays("after a restart");
+            return;
           }
           if (reused) {
             await vi.waitFor(() => expect(messages).toEqual([]), { timeout: 60_000 });
