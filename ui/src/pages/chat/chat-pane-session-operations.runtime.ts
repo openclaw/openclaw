@@ -190,7 +190,7 @@ export async function createCapturedChatSession({
       const reference = attachments.find((attachment) => attachment.workContext)?.workContext;
       const ambient =
         reference && resetResult === "completed" ? state.getWorkContext?.() : undefined;
-      const context = reference
+      const capturedWorkContext = reference
         ? captureChatWorkContext({
             ...(ambient?.selection ? ambient : undefined),
             ...reference,
@@ -225,7 +225,7 @@ export async function createCapturedChatSession({
           ? await state.handleSendChat(newCommandText, {
               attachmentsOverride: attachments,
               replyTargetOverride: null,
-              ...(context ? { workContextOverride: context } : {}),
+              ...(capturedWorkContext ? { workContextOverride: capturedWorkContext } : {}),
               onOutboxAdmitted: () => {
                 admitted = true;
                 removeSubmittedReferences();
@@ -247,7 +247,9 @@ export async function createCapturedChatSession({
           storageScope: outboxStorageScope(state),
           text: newCommandText,
           attachments: attachments.filter((attachment) => !attachment.workContext),
-          ...(context ? { workContext: captureChatWorkContext(context) } : {}),
+          ...(capturedWorkContext
+            ? { workContext: captureChatWorkContext(capturedWorkContext) }
+            : {}),
           createdAt: Date.now(),
           sendState: "failed",
           sendError: state.chatError ?? undefined,
