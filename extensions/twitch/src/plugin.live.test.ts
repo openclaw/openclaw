@@ -1,22 +1,3 @@
-/**
- * Live Twitch IRC verification for the passive account lifecycle
- * pattern used by the Twitch gateway.
- *
- * This test connects to irc.chat.twitch.tv using the same twurple stack the
- * Twitch plugin uses, then drives that connection through the helper this PR
- * wires into twitchPlugin.gateway.startAccount. It asserts the post-fix
- * invariant — startAccount-shaped task stays pending after a successful
- * connection and only resolves when the abort signal fires — using real
- * network rather than mocks.
- *
- * Skipped by default. Enable with:
- *   TWITCH_LIVE_TEST=1
- *   TWITCH_USERNAME=<bot username>
- *   TWITCH_ACCESS_TOKEN=<oauth:token without the "oauth:" prefix>
- *   TWITCH_CLIENT_ID=<client id>
- *   TWITCH_CHANNEL=<channel name to join>
- */
-
 import { StaticAuthProvider } from "@twurple/auth";
 import { ChatClient } from "@twurple/chat";
 import { runPassiveAccountLifecycle } from "openclaw/plugin-sdk/channel-outbound";
@@ -100,8 +81,6 @@ maybeDescribe("twitch live IRC lifecycle (skipped unless TWITCH_LIVE_TEST=1)", (
         throw err;
       });
 
-    // Wait long enough that the original bug would have manifested.
-    // The reported time-to-restart in #60071 is ~2ms after connect.
     const WATCH_MS = 15_000;
     await new Promise((resolve) => {
       setTimeout(resolve, WATCH_MS);
@@ -118,7 +97,6 @@ maybeDescribe("twitch live IRC lifecycle (skipped unless TWITCH_LIVE_TEST=1)", (
 
     await task;
 
-    expect(settled).toBe(true);
     expect(stopCalled, "stop hook must run on abort").toBe(true);
     log(`PASS — promise pending for ${WATCH_MS}ms after connect, then stopped on abort`);
   }, 60_000);

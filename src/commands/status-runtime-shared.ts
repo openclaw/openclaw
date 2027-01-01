@@ -1,5 +1,3 @@
-// Heavy modules stay lazily loaded so fast status output avoids security/provider/gateway costs.
-
 import type { Result } from "@openclaw/normalization-core/result";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { formatGatewayServiceInstallationDrift } from "../cli/daemon-cli/shared.js";
@@ -7,32 +5,37 @@ import type { OpenClawConfig } from "../config/types.js";
 import { resolveNodeService } from "../daemon/node-service.js";
 import { OPENCLAW_WRAPPER_ENV_KEY } from "../daemon/program-args.js";
 import { formatServiceLabel } from "../daemon/runtime-format.js";
+import { mergeGatewayServiceEnv } from "../daemon/service-env-merge.js";
 import {
   inspectGatewayServiceInstallationDrift,
+  resolveGatewayServicePackage,
   summarizeGatewayServiceLayout,
   type GatewayServiceLayoutSummary,
 } from "../daemon/service-layout.js";
 import type { GatewayServiceRuntime } from "../daemon/service-runtime.js";
-import type { GatewayServiceLoadState } from "../daemon/service-types.js";
+import type { GatewayServiceLoadState, SystemdServiceReadTarget } from "../daemon/service-types.js";
 import { readGatewayServiceState, resolveGatewayService } from "../daemon/service.js";
 import type { CallGatewayOptions } from "../gateway/call.js";
 import type { HeartbeatEventPayload } from "../infra/heartbeat-events.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
+import { resolveCommandProcessSignal, withCommandProcessScope } from "../process/exec-spawn.js";
 import type { RuntimeEnv } from "../runtime.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import type { HealthSummary } from "./health.js";
 import type { StatusUsageSummaryOptions } from "./status-usage.runtime.js";
 import { formatDaemonRuntimeShort } from "./status.format.js";
-import { resolveStatusGatewayProbeTimeoutMs } from "./status.gateway-probe-budget.js";
+import {
+  resolveStatusGatewayProbeTimeoutMs,
+  type StatusGatewayProbeBudget,
+} from "./status.gateway-probe-budget.js";
 
-/** Runs the lightweight security audit used by status JSON/all output. */
 export async function resolveStatusSecurityAudit(params: {
   config: OpenClawConfig;
   sourceConfig: OpenClawConfig;
   timeoutMs?: number;
 }) {
   const { runSecurityAudit } = await import("../security/audit.runtime.js");
-  // The audit owns setup-backed capabilities; inventory projections can name
-  // accounts without carrying their channel security adapters.
   return await runSecurityAudit({
     config: params.config,
     sourceConfig: params.sourceConfig,
@@ -43,7 +46,6 @@ export async function resolveStatusSecurityAudit(params: {
   });
 }
 
-/** Loads optional usage and its credential resolver only when requested. */
 export async function resolveStatusUsageSummary(params: StatusUsageSummaryOptions) {
   return (await import("./status-usage.runtime.js")).resolveStatusUsageSummary(params);
 }
@@ -60,20 +62,28 @@ async function queryStatusGateway<T>(
   params: StatusGatewayQuery,
   buildRequest: () => Pick<CallGatewayOptions, "method" | "params">,
 ): Promise<Result<T, StatusGatewayFailure>> {
+  const signal = getAsyncWorkSignal();
+  signal?.throwIfAborted();
   const { callGateway } = await import("../gateway/call.js");
   const timeoutMs = resolveStatusGatewayProbeTimeoutMs(params);
   if (timeoutMs === 0) {
     return { ok: false, error: { kind: "budget" } };
   }
-  // Import failures still propagate; only an attempted RPC becomes a request failure.
   return await callGateway<T>({
     ...buildRequest(),
     timeoutMs,
     config: params.config,
     ...params.callOverrides,
+    signal,
   }).then<Result<T, StatusGatewayFailure>, Result<T, StatusGatewayFailure>>(
-    (value) => ({ ok: true, value }),
-    (cause: unknown) => ({ ok: false, error: { kind: "request", cause } }),
+    (value) => {
+      signal?.throwIfAborted();
+      return { ok: true, value };
+    },
+    (cause: unknown) => {
+      signal?.throwIfAborted();
+      return { ok: false, error: { kind: "request", cause } };
+    },
   );
 }
 
@@ -83,7 +93,6 @@ function formatStatusGatewayFailure(error: StatusGatewayFailure, operation: stri
     : String(error.cause);
 }
 
-/** Calls gateway health and lets errors propagate to deep status callers. */
 export async function resolveStatusGatewayHealth(
   params: Omit<StatusGatewayQuery, "callOverrides">,
 ) {
@@ -99,7 +108,6 @@ export async function resolveStatusGatewayHealth(
   return result.value;
 }
 
-/** Calls gateway health but converts unreachable/failing probes into an error object. */
 export async function resolveStatusGatewayHealthSafe(
   params: StatusGatewayQuery & { gatewayReachable: boolean; gatewayProbeError?: string | null },
 ) {
@@ -117,7 +125,6 @@ export async function resolveStatusGatewayHealthSafe(
 
 export type StatusGatewayDiagnosticsResult = Result<unknown, string>;
 
-/** Reads gateway diagnostics while preserving whether data or an unavailable outcome was observed. */
 export async function resolveStatusGatewayDiagnosticsSafe(
   params: StatusGatewayQuery & { gatewayReachable: boolean; type?: string },
 ): Promise<StatusGatewayDiagnosticsResult> {
@@ -133,7 +140,6 @@ export async function resolveStatusGatewayDiagnosticsSafe(
     : { ok: false, error: formatStatusGatewayFailure(result.error, "diagnostics") };
 }
 
-/** Reads the most recent gateway heartbeat only when the gateway probe succeeded. */
 async function resolveStatusLastHeartbeat(
   params: Omit<StatusGatewayQuery, "callOverrides"> & { gatewayReachable: boolean },
 ) {
@@ -147,8 +153,6 @@ async function resolveStatusLastHeartbeat(
   return result.ok ? result.value : null;
 }
 
-// Default bound for service-manager probes when status runs without an explicit
-// --timeout, so a wedged systemd/launchd socket cannot hang `openclaw status`.
 const DEFAULT_SERVICE_PROBE_TIMEOUT_MS = 5000;
 
 type ServiceStatusSummary = {
@@ -174,8 +178,6 @@ async function buildDaemonStatusSummary(serviceLabel: "gateway" | "node", timeou
   let summary: ServiceStatusSummary;
   try {
     const state = await readGatewayServiceState(service, { env: process.env, timeoutMs });
-    // Layout is optional enrichment; a broken manifest or inaccessible path
-    // must not erase service-manager evidence that the gateway is running.
     const layout = await summarizeGatewayServiceLayout(state.command).catch(() => undefined);
     const installationDrift = activePackageRoot
       ? await inspectGatewayServiceInstallationDrift(layout, activePackageRoot).catch(
@@ -184,7 +186,6 @@ async function buildDaemonStatusSummary(serviceLabel: "gateway" | "node", timeou
       : undefined;
     const wrapperPath = state.command?.environment?.[OPENCLAW_WRAPPER_ENV_KEY]?.trim();
     const managedByOpenClaw = state.installed;
-    // A running unmanaged process still counts as installed for status display.
     const externallyManaged = !managedByOpenClaw && state.running;
     const installed = managedByOpenClaw || externallyManaged;
     const loadedText = externallyManaged
@@ -206,12 +207,13 @@ async function buildDaemonStatusSummary(serviceLabel: "gateway" | "node", timeou
       ...(wrapperPath ? { wrapperPath } : {}),
       ...(installationDrift
         ? {
-            installationDrift: formatGatewayServiceInstallationDrift(installationDrift, state.env),
+            installationDrift: formatGatewayServiceInstallationDrift(installationDrift, state.env, {
+              command: state.command,
+            }),
           }
         : {}),
     };
   } catch (error) {
-    // Status output should survive service-manager errors and show an unknown row.
     summary = {
       label: fallbackLabel,
       installed: null,
@@ -235,27 +237,79 @@ async function buildDaemonStatusSummary(serviceLabel: "gateway" | "node", timeou
   };
 }
 
-/** Preserve independent service diagnostics when local status collection refuses state. */
-export async function reportStatusScanFailure(
+export async function reportStatusScanFailureUnlessInterrupted(
   error: unknown,
   runtime: RuntimeEnv,
-  timeoutMs?: number,
-): Promise<never> {
-  try {
-    const { installationDrift } = await buildDaemonStatusSummary(
-      "gateway",
-      timeoutMs ?? DEFAULT_SERVICE_PROBE_TIMEOUT_MS,
-    );
-    if (installationDrift) {
-      runtime.error(sanitizeTerminalText(installationDrift));
-    }
-  } catch {
-    // Optional diagnostics must not replace the original collection or schema refusal.
+  budget: StatusGatewayProbeBudget,
+): Promise<undefined> {
+  const signal = getAsyncWorkSignal();
+  if (signal?.aborted && error === signal.reason) {
+    return undefined;
   }
+  const deadline = budget.gatewayProbeDeadlineMs;
+  const checkDeadline = (limit = deadline) => {
+    const remaining = limit - performance.now();
+    if (remaining <= 0) {
+      throw error;
+    }
+    return remaining;
+  };
+  const inspectInstallation = async () => {
+    const activeRoot = await resolveOpenClawPackageRoot({
+      moduleUrl: import.meta.url,
+      argv1: process.argv[1],
+      signal: resolveCommandProcessSignal(),
+      checkDeadline,
+    });
+    if (!activeRoot) {
+      return undefined;
+    }
+    const timeoutMs = Math.min(
+      budget.timeoutMs ?? DEFAULT_SERVICE_PROBE_TIMEOUT_MS,
+      checkDeadline(),
+    );
+    const serviceDeadline = Math.min(deadline, performance.now() + timeoutMs);
+    let target: SystemdServiceReadTarget | undefined;
+    const command = await resolveGatewayService().readCommand(process.env, {
+      timeoutMs,
+      checkDeadline: () => checkDeadline(serviceDeadline),
+      onCommandInspection: (inspection) => {
+        if (inspection.kind === "present") {
+          target = inspection.systemdReadTarget;
+        }
+      },
+      ...(process.platform === "win32" ? { requireLoaded: true, deadline: serviceDeadline } : {}),
+    });
+    if (!command) {
+      return undefined;
+    }
+    checkDeadline(serviceDeadline);
+    const layout = await resolveGatewayServicePackage(command, checkDeadline);
+    checkDeadline();
+    const drift = await inspectGatewayServiceInstallationDrift(layout, activeRoot, checkDeadline);
+    return drift && { command, drift, target };
+  };
+  try {
+    const result = await withCommandProcessScope(
+      () => awaitWithinDeadline(inspectInstallation, deadline, () => performance.now()),
+      signal,
+    );
+    if (result && result !== ABSOLUTE_DEADLINE_EXPIRED) {
+      const env = mergeGatewayServiceEnv(process.env, result.command, result.target);
+      checkDeadline();
+      const warning = formatGatewayServiceInstallationDrift(result.drift, env, {
+        command: result.command,
+        checkDeadline,
+      });
+      checkDeadline();
+      const message = sanitizeTerminalText(warning);
+      checkDeadline();
+      runtime.error(message);
+    }
+  } catch {}
   throw error;
 }
 
-/** Resolves launchd/systemd summaries for the gateway and node services together. */
 export async function resolveStatusServiceSummaries(timeoutMs?: number) {
   const probeTimeoutMs = timeoutMs ?? DEFAULT_SERVICE_PROBE_TIMEOUT_MS;
   return await Promise.all([
@@ -293,6 +347,8 @@ export async function resolveStatusRuntimeSnapshot(params: {
     gatewayProbeDeadlineMs: number;
   }) => Promise<StatusGatewayHealth>;
 }) {
+  const signal = getAsyncWorkSignal();
+  signal?.throwIfAborted();
   const securityAudit = params.includeSecurityAudit
     ? await (params.resolveSecurityAudit ?? resolveStatusSecurityAudit)({
         config: params.config,
@@ -310,7 +366,6 @@ export async function resolveStatusRuntimeSnapshot(params: {
         ...(params.agentId ? { agentId: params.agentId } : {}),
       })
     : undefined;
-  // JSON status remains nonthrowing, but requested probe failures must stay visible.
   const health =
     params.deep && !params.gatewayStartupPhase
       ? !params.gatewayReachable
@@ -321,11 +376,13 @@ export async function resolveStatusRuntimeSnapshot(params: {
             gatewayProbeDeadlineMs: params.gatewayProbeDeadlineMs,
           }).catch(
             params.suppressHealthErrors
-              ? (error: unknown) => ({ error: String(error) })
+              ? (error: unknown) => {
+                  signal?.throwIfAborted();
+                  return { error: String(error) };
+                }
               : undefined,
           )
       : undefined;
-  // Last heartbeat is a deep-only gateway call; fast status should not spend network time here.
   const lastHeartbeat =
     params.deep && !params.gatewayStartupPhase
       ? await resolveStatusLastHeartbeat({
@@ -336,6 +393,7 @@ export async function resolveStatusRuntimeSnapshot(params: {
         })
       : null;
   const [gatewayService, nodeService] = await resolveStatusServiceSummaries(params.timeoutMs);
+  signal?.throwIfAborted();
   return {
     securityAudit,
     usage,

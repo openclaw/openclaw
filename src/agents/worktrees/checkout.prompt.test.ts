@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import * as gitExec from "../../infra/git-exec.js";
 import { addManagedWorktree } from "./checkout.js";
 import { requireGit } from "./git.js";
 import { useManagedWorktreeTestRepository } from "./service.test-support.js";
@@ -168,10 +169,14 @@ it.skipIf(process.platform === "win32").each([
   await fs.rm(path.join(repo, file), { force: true });
   await fs.symlink(target, path.join(repo, file));
   await save("linked prompt input");
+  using commands = vi.spyOn(gitExec, "executeGitCommand");
   const ready = vi.fn(async () => {});
   expect((await create(ready)).code).toBe(0);
   expect(ready).not.toHaveBeenCalled();
   expect(await fs.readlink(path.join(destination, file))).toBe(target);
+  expect(
+    commands.mock.calls.some(([, args]) => args.includes("read-tree") && !args.includes("-u")),
+  ).toBe(false);
 });
 
 it("removes its partial checkout when the prompt consumer rejects preparation", async () => {

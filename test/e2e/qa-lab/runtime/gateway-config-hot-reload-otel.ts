@@ -40,7 +40,6 @@ export async function proveHotReloadOtel({
       const endpointB = `http://127.0.0.1:${await receiverB.listen()}`;
       const gateway = await owner.start({
         repoRoot,
-        initializeCurrentRuntimeState: true,
         useRepoCli: true,
         command: {
           executablePath: process.execPath,
@@ -101,7 +100,6 @@ export async function proveHotReloadOtel({
         }
       };
       const quiet = async (before: number[]) => {
-        // Observe two real configured export intervals; this is a bounded negative witness.
         await health(3);
         await delay(FLUSH_MS * 2 + 200);
         assert.deepEqual(counts(), before, "A retired exporter still sent data");

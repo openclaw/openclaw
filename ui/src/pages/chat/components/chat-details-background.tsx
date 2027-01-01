@@ -4,17 +4,23 @@ import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatDetailsEnglish } from "../../../i18n/locales/en-chat-details.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
-import { projectDetailsSubagents } from "../chat-details-snapshot.ts";
+import {
+  DETAILS_SUBAGENT_ACTIVITY_PREVIEW_ROWS as PREVIEW_ROWS,
+  detailsSubagentCollection,
+  projectDetailsSubagents,
+} from "../chat-details-snapshot.ts";
 import { hasLoadedDetailsSubagents } from "../chat-spawned-subagent.ts";
 import {
   listSubagents,
   type ChatSubagentActivity as ChatSubagentActivityRow,
 } from "../chat-subagent-wait.ts";
 import type { ProcessesPanelData } from "../processes-panel-data.ts";
+import { ReportDesktopDetailsContent } from "./chat-details-content-presence.ts";
 import {
   ChatDetailsDesktopSection,
   createDetailsDesktopReveal,
 } from "./chat-details-desktop-section.tsx";
+import { ChatDetailsMore } from "./chat-details-more.tsx";
 import { ChatDetailsProcessRow } from "./chat-details-process-row.tsx";
 import { createDetailsProcessesPresentation } from "./chat-details-processes-presentation.ts";
 import { ChatDetailsSubagents, type ChatDetailsSubagentsProps } from "./chat-details-subagents.tsx";
@@ -28,9 +34,7 @@ registerEnglishCatalog(registerChatDetailsEnglish);
 type Props = {
   details: ChatDetailsProps;
   presented: boolean;
-  /** Desktop renders its own process list; other consumers retain the native summary. */
   showProcesses?: boolean;
-  /** Supplied only by the native desktop composition; mobile keeps its own body. */
   desktopSubagents?: {
     expanded: boolean;
     onExpandedChange: (expanded: boolean) => void;
@@ -40,33 +44,13 @@ type Props = {
 type State = "running" | "queued" | "failed" | "stopped" | "done";
 type Tally = Record<State, number>;
 
-// The bar fills settled work from the start; the text leads with what is still going.
 const SEGMENTS = ["done", "failed", "stopped", "running", "queued"] as const;
 const SUMMARY = ["running", "queued", "done", "failed", "stopped"] as const;
-// Rows list what still needs attention first: live work, then failures.
 const ORDER: Record<State, number> = { running: 0, queued: 1, failed: 2, stopped: 3, done: 4 };
-const PREVIEW_ROWS = 3;
 
-function subagentState(row: ChatSubagentActivityRow): State {
-  return row.status === "waiting" ? "running" : row.status;
-}
+const subagentState = (row: ChatSubagentActivityRow): State =>
+  row.status === "waiting" ? "running" : row.status;
 
-function tally<T>(rows: readonly T[], state: (row: T) => State): Tally {
-  const counts = { running: 0, queued: 0, failed: 0, stopped: 0, done: 0 };
-  for (const row of rows) {
-    counts[state(row)] += 1;
-  }
-  return counts;
-}
-
-function attentionOrder<T>(rows: readonly T[], state: (row: T) => State): T[] {
-  return rows.toSorted((a, b) => ORDER[state(a)] - ORDER[state(b)]);
-}
-
-/**
- * One collapsible kind of background work. The heading keeps the observed counts
- * and their bar visible while collapsed; the body previews the first rows.
- */
 function BackgroundGroup(props: {
   kind: "subagents" | "processes";
   title: string;
@@ -87,7 +71,6 @@ function BackgroundGroup(props: {
         t(`chat.sessionDetails.tally.${state}`, { count: String(props.tally[state]) }),
       )
       .join(" · ");
-  const hidden = () => props.total - PREVIEW_ROWS;
   const heading = () => (
     <>
       <span class="chat-details__caption-title">{props.title}</span>
@@ -111,18 +94,11 @@ function BackgroundGroup(props: {
   const content = () => (
     <>
       {props.children}
-      <Show when={hidden() > 0}>
-        <button
-          type="button"
-          class="chat-details__more"
-          aria-expanded={props.expanded ? "true" : "false"}
-          onClick={() => props.onExpandedChange(!props.expanded)}
-        >
-          {props.expanded
-            ? t("chat.sessionDetails.showLess")
-            : t("chat.sessionDetails.showMore", { count: String(hidden()) })}
-        </button>
-      </Show>
+      <ChatDetailsMore
+        hidden={props.total - PREVIEW_ROWS}
+        expanded={props.expanded}
+        onExpandedChange={props.onExpandedChange}
+      />
       <Show when={props.onOpenAll}>
         <button
           type="button"
@@ -160,7 +136,6 @@ function BackgroundGroup(props: {
   );
 }
 
-/** Keep the native fallback's tally/actions while giving desktop the same reveal. */
 function DesktopBackgroundGroup(props: {
   kind: "subagents" | "processes";
   desktop: NonNullable<Props["desktopSubagents"]>;
@@ -182,6 +157,7 @@ function DesktopBackgroundGroup(props: {
           }
         }}
       >
+        <ReportDesktopDetailsContent />
         {props.heading}
       </summary>
       <div
@@ -196,40 +172,39 @@ function DesktopBackgroundGroup(props: {
   );
 }
 
-/** The subagents and background processes this session started, as two groups. */
 export function ChatDetailsBackground(
   props: Props,
   processes: () => ProcessesPanelData | undefined,
 ) {
   const [subagentsExpanded, setSubagentsExpanded] = createSignal(false);
-  const roster = createMemo(() => listSubagents(props.details));
-  const subagents = createMemo(() => attentionOrder(roster(), subagentState));
-  const unlisted = createMemo(() => subagents().filter((row) => !row.listed));
-  const desktopPresentation = createMemo(() => props.desktopSubagents);
-  const collection = createMemo(() => roster().filter((row) => row.listed));
-  const liveSummary = createMemo(() =>
-    desktopPresentation() && hasLoadedDetailsSubagents(props.details)
-      ? projectDetailsSubagents(collection())
-      : undefined,
+  const activityReady = createMemo(() =>
+    Boolean(hasLoadedDetailsSubagents(props.details) || props.details.subagentSessionsUnavailable),
   );
-  const summary = () =>
-    liveSummary() ?? (desktopPresentation() ? props.details.cachedDetails?.subagents : undefined);
-  const receipt = createMemo(() =>
-    liveSummary() && props.details.onDetailsSnapshot
-      ? { summary: liveSummary()!, write: props.details.onDetailsSnapshot }
-      : undefined,
+  const roster = createMemo(() => listSubagents(props.details).filter((row) => row.listed));
+  const subagents = createMemo(() =>
+    roster().toSorted((a, b) => ORDER[subagentState(a)] - ORDER[subagentState(b)]),
+  );
+  const liveSummary = createMemo(() =>
+    props.desktopSubagents && activityReady() ? projectDetailsSubagents(roster()) : undefined,
+  );
+  const summary = createMemo(() => {
+    const cached = props.desktopSubagents ? props.details.cachedDetails?.subagents : undefined;
+    return liveSummary() ?? (cached && detailsSubagentCollection(cached));
+  });
+  const cachedActivity = createMemo(() =>
+    !activityReady() && props.desktopSubagents ? summary()?.rows : undefined,
   );
   const desktopSubagents = createMemo<ChatDetailsSubagentsProps | undefined>(() => {
-    const presentation = desktopPresentation();
+    const presentation = props.desktopSubagents;
     const snapshot = props.details;
     const openChild = snapshot.onOpenSubagent;
     const openCollection = snapshot.onOpenSubagents;
     if (!presentation || !openChild || !openCollection) {
       return undefined;
     }
-    const current = () => props.presented && props.details === snapshot;
+    const current = () => props.presented && props.details === snapshot && activityReady();
     return {
-      rows: collection(),
+      rows: roster(),
       presentation: summary(),
       mobile: false,
       workingLabel: presentation.workingLabel,
@@ -245,17 +220,29 @@ export function ChatDetailsBackground(
       },
     };
   });
-  const subagentTally = createMemo(() => tally(subagents(), subagentState));
+  const subagentTally = createMemo(() => {
+    const counts = { running: 0, queued: 0, failed: 0, stopped: 0, done: 0 };
+    if (cachedActivity()) {
+      for (const entry of summary()?.counts ?? []) {
+        counts[entry.status === "waiting" ? "running" : entry.status] += entry.count;
+      }
+    } else {
+      for (const row of subagents()) {
+        counts[subagentState(row)] += 1;
+      }
+    }
+    return counts;
+  });
   const openSubagents = () => {
-    if (props.presented) {
+    if (props.presented && !cachedActivity()) {
       props.details.onOpenSubagents?.();
     }
   };
   return (
     <>
-      <Show when={receipt()} keyed>
+      <Show when={liveSummary()} keyed>
         {(value) => {
-          onSettled(() => value.write({ subagents: value.summary }));
+          onSettled(() => props.details.onDetailsSnapshot?.({ subagents: value }));
           return null;
         }}
       </Show>
@@ -264,12 +251,12 @@ export function ChatDetailsBackground(
           when={desktopSubagents()}
           fallback={
             <BackgroundGroup
-              desktop={desktopPresentation()}
+              desktop={props.desktopSubagents}
               presented={props.presented}
               kind="subagents"
               title={t("chat.sessionDetails.subagents")}
               tally={subagentTally()}
-              total={subagents().length}
+              total={summary()?.total ?? subagents().length}
               icon="bot"
               openAllLabel={t("chat.sessionDetails.allSubagents")}
               onOpenAll={props.details.onOpenSubagents ? openSubagents : undefined}
@@ -279,6 +266,7 @@ export function ChatDetailsBackground(
               {props.presented && (
                 <ChatSubagentActivity
                   rows={subagents()}
+                  presentation={cachedActivity()}
                   limit={subagentsExpanded() ? undefined : PREVIEW_ROWS}
                   onOpenSubagent={props.details.onOpenSubagent}
                   onOpenSession={props.details.onSessionSelect}
@@ -291,25 +279,16 @@ export function ChatDetailsBackground(
             <ChatDetailsDesktopSection
               section="subagents"
               title={t("chat.sessionDetails.subagents")}
-              expanded={desktopPresentation()!.expanded}
+              expanded={props.desktopSubagents!.expanded}
               presented={props.presented}
-              onExpandedChange={desktopPresentation()!.onExpandedChange}
+              onExpandedChange={props.desktopSubagents!.onExpandedChange}
               metadata={
-                <Show when={!desktopPresentation()!.expanded}>
+                <Show when={!props.desktopSubagents!.expanded}>
                   <ChatDetailsSubagents {...data()} collapsed />
                 </Show>
               }
             >
               <ChatDetailsSubagents {...data()} />
-              {/* Children outside the collection keep their native session destination/activity. */}
-              <Show
-                when={props.presented && desktopPresentation()!.expanded && unlisted().length > 0}
-              >
-                <ChatSubagentActivity
-                  rows={unlisted()}
-                  onOpenSession={props.details.onSessionSelect}
-                />
-              </Show>
             </ChatDetailsDesktopSection>
           )}
         </Show>
@@ -325,7 +304,6 @@ export function ChatDetailsBackground(
   );
 }
 
-/** Render the native host's shared process observation. */
 function DetailsProcesses(
   props: Pick<Props, "details" | "presented"> & {
     processes: () => ProcessesPanelData | undefined;

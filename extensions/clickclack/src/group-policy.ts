@@ -7,9 +7,6 @@ export function resolveClickClackGroupPolicy(params: {
 }) {
   const { account, channelId } = params;
   const channelKey = channelId?.trim();
-  // Group-scoped policy must not affect direct messages, which have no
-  // channel ID. In particular, groups["*"] is a channel fallback, not an
-  // account-wide override.
   const groups = channelKey ? account.groups : undefined;
   const wildcard = groups?.["*"];
   const exact = channelKey ? groups?.[channelKey] : undefined;

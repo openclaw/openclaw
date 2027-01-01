@@ -6,7 +6,6 @@ import type { SessionActorTranscriptRow } from "./session-actor-bounded-history.
 import type { SessionActorHotState } from "./session-actor-state.types.js";
 import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
 
-/** Committed context facts, optionally carrying a resident actor's exact metadata rewrite. */
 export type SessionTranscriptAuthority = SessionTranscriptContextVersion & {
   sessionId: string;
   sessionKey: string;
@@ -14,12 +13,14 @@ export type SessionTranscriptAuthority = SessionTranscriptContextVersion & {
   indexedSeq: number | null;
   activeMessageCount: number | null;
   needsRebuild: number | null;
-  /** The projection writer established all rows, including context eligibility. */
   projectionReady?: true;
-  /** Absent needs a tail lookup; null is a known empty bounded preview. */
+  forwardSearchAppend?: true;
+  destructiveRewrite?: true;
+  hasMessages?: boolean;
   lastMessagePreview?: string | null;
   lastAssistantMessage?: SessionRowAssistantMessageUpdate;
   terminalModel?: SessionTranscriptTerminalModel | null;
+  unchangedPrefix?: { previousGeneration: string; firstChangedSeq: number };
   actorRewrite?: {
     before: SessionTranscriptContextVersion;
     postimage: SessionActorHotState;

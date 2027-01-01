@@ -1,5 +1,6 @@
 import { writeSync } from "node:fs";
 import { open } from "node:fs/promises";
+import type { Runtime } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { performance } from "node:perf_hooks";
 import { workerData, type MessagePort } from "node:worker_threads";
@@ -7,13 +8,14 @@ import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import type { StallProfileSnapshot } from "./diagnostic-stall-profile.js";
 
 // SAFETY: createStallKernelRecorder is the sole launcher and owns this transferred payload.
-const { heartbeat, port, packageRoot } = workerData as {
+const { heartbeat, port, packageRoot, timeOrigin } = workerData as {
   heartbeat: SharedArrayBuffer;
   port: MessagePort;
   packageRoot: string | null;
+  timeOrigin: number;
 };
 const clock = new BigInt64Array(heartbeat);
-// Linux's thread-group leader is the process PID, not worker_threads.threadId.
+const now = () => performance.now() + (performance.timeOrigin - timeOrigin);
 const task = `/proc/self/task/${process.pid}/`;
 const buffer = Buffer.alloc(4096);
 async function read(path: string) {
@@ -37,6 +39,53 @@ let nextKernelAt = 0;
 let nextReportAt = 0;
 let kernelPending = false;
 let reportPending = false;
+const canInterrupt = !process.versions.bun;
+const interruptStacks = canInterrupt && Number(process.versions.node.split(".")[0]) < 26;
+let stackAttempts = 0;
+let nextStackAt = 0;
+let stackPending = false;
+let kernelStackPending = false;
+const RECOVERY_AFTER_MS = 5 * 60_000;
+let recoveryPending = false;
+let nextRecoveryAt = 0;
+let lastPollAt = Math.floor(now());
+
+async function recoverStall(beat: bigint, at: number) {
+  recoveryPending = true;
+  nextRecoveryAt = at + 60_000;
+  const session = process.versions.bun ? undefined : new Session();
+  let timeout: NodeJS.Timeout | undefined;
+  let inspecting = Atomics.load(clock, 1) !== 0n;
+  try {
+    session?.connectToMainThread();
+    const result = await Promise.race([
+      session?.post("Runtime.evaluate", {
+        expression: 'Boolean(process.getBuiltinModule("inspector").url())',
+        returnByValue: true,
+      }),
+      new Promise<undefined>((resolve) => {
+        timeout = setTimeout(() => resolve(undefined), 1_000);
+      }),
+    ]);
+    inspecting ||= result?.result.value === true;
+  } catch {
+  } finally {
+    clearTimeout(timeout);
+    session?.disconnect();
+    recoveryPending = false;
+  }
+  if (inspecting || Atomics.load(clock, 0) !== beat) {
+    return;
+  }
+  try {
+    writeSync(
+      2,
+      `[gateway/event-loop] main-thread stall recovery: pid=${process.pid} elapsedMs=${Math.round(now() - Number(beat))} thresholdMs=${RECOVERY_AFTER_MS} signal=SIGKILL\n`,
+    );
+  } finally {
+    process.kill(process.pid, "SIGKILL");
+  }
+}
 
 async function sampleKernel(beat: bigint, at: number) {
   kernelPending = true;
@@ -44,8 +93,11 @@ async function sampleKernel(beat: bigint, at: number) {
   nextKernelAt = at + 1000;
   try {
     const stat = await read(task + "stat");
+    const sampledAt = now();
+    const state = stat.startsWith("?")
+      ? stat
+      : stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3);
     const wchan = (await read(task + "wchan")).trim().slice(0, 64);
-    // Retain only the syscall number, never arguments, pointers, or user data.
     const syscall = (await read(task + "syscall")).trim().split(/\s+/)[0];
     const rawStack = await read(task + "stack");
     const stack = rawStack.startsWith("?")
@@ -66,10 +118,8 @@ async function sampleKernel(beat: bigint, at: number) {
     const sched = numbers(await read(task + "schedstat"), /(?:^|\s)(\d+)/g).slice(0, 2);
     if (Atomics.load(clock, 0) === beat) {
       port.postMessage({
-        at,
-        state: stat.startsWith("?")
-          ? stat
-          : stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3),
+        at: sampledAt,
+        state,
         wchan,
         syscall,
         stack,
@@ -79,6 +129,12 @@ async function sampleKernel(beat: bigint, at: number) {
         psi,
         sched,
       });
+      if (state === "D" && canInterrupt && !kernelStackPending && Atomics.load(clock, 1) === 0n) {
+        kernelStackPending = true;
+        void requestStack(beat, sampledAt, true).finally(() => {
+          kernelStackPending = false;
+        });
+      }
     }
   } finally {
     kernelPending = false;
@@ -88,11 +144,12 @@ async function sampleKernel(beat: bigint, at: number) {
 async function reportStall(beat: bigint, at: number) {
   reportPending = true;
   nextReportAt = at + 60_000;
-  const session = new Session();
+  const session = process.versions.bun ? undefined : new Session();
   try {
+    if (!session) {
+      throw new Error("capture unavailable");
+    }
     session.connectToMainThread();
-    // Starting a fresh Profiler during a spin can omit the already executing leaf.
-    // Interrupt only to rotate the existing bounded native recorder, then format here.
     const { result, exceptionDetails } = await session.post("Runtime.evaluate", {
       expression: 'globalThis[Symbol.for("openclaw.stallFlightRecorder.capture")]?.()',
       returnByValue: true,
@@ -102,13 +159,17 @@ async function reportStall(beat: bigint, at: number) {
     }
     // SAFETY: The private capture Symbol returns this owner-typed snapshot, serialized by value.
     const snapshot = result.value as StallProfileSnapshot;
+    if (interruptStacks && snapshot.endedAt - at > 100) {
+      throw new Error("capture dispatched after the stall");
+    }
     const { formatStallProfile } = await import("./diagnostic-stall-profile.js");
     const report = formatStallProfile(
       snapshot.windows,
       { startedAt: Number(beat), endedAt: snapshot.endedAt },
       packageRoot,
+      "",
+      snapshot.stacks,
     );
-    // Worker stdout/stderr streams relay through the main event loop. The OS fd does not.
     writeSync(
       2,
       `[gateway/event-loop] main-thread stall in progress: captureMs=${snapshot.captureMs.toFixed(1)} ${report}\n`,
@@ -119,19 +180,59 @@ async function reportStall(beat: bigint, at: number) {
       `[gateway/event-loop] main-thread stall in progress: elapsedMs=${Math.round(at - Number(beat))} profile=unavailable\n`,
     );
   } finally {
-    session.disconnect();
+    session?.disconnect();
     reportPending = false;
+  }
+}
+
+async function requestStack(beat: bigint, at: number, kernelBlocked = false) {
+  const session = new Session();
+  try {
+    session.connectToMainThread();
+    const params: Runtime.EvaluateParameterType & { disableBreaks: boolean } = {
+      expression: `globalThis[Symbol.for("openclaw.stallFlightRecorder.capture")]?.(${at}, ${beat}${kernelBlocked ? ", true" : ""})`,
+      returnByValue: true,
+      silent: true,
+      disableBreaks: true,
+    };
+    await session.post("Runtime.evaluate", params);
+  } catch {
+  } finally {
+    session.disconnect();
+  }
+}
+
+async function sampleStack(beat: bigint, at: number) {
+  stackPending = true;
+  nextStackAt = at + (++stackAttempts < 3 ? 250 : 2_000);
+  try {
+    await requestStack(beat, at);
+  } finally {
+    stackPending = false;
   }
 }
 
 setInterval(() => {
   const beat = Atomics.load(clock, 0);
-  const at = performance.now();
+  const at = now();
   if (beat !== observed) {
     observed = beat;
     attempts = 0;
+    stackAttempts = 0;
+    nextStackAt = Number(beat) + 500;
     nextKernelAt = Number(beat) + 1000;
     nextReportAt = Number(beat) + 30_000;
+    nextRecoveryAt = Number(beat) + RECOVERY_AFTER_MS;
+  }
+  if (at - lastPollAt >= 30_000) {
+    nextRecoveryAt = at + RECOVERY_AFTER_MS;
+  }
+  lastPollAt = Math.floor(at);
+  if (interruptStacks && !stackPending && at >= nextStackAt && Atomics.load(clock, 1) === 0n) {
+    void sampleStack(beat, at);
+  }
+  if (!recoveryPending && at >= nextRecoveryAt) {
+    void recoverStall(beat, at);
   }
   if (process.platform === "linux" && !kernelPending && attempts < 3 && at >= nextKernelAt) {
     void sampleKernel(beat, at);

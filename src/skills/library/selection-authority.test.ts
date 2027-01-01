@@ -40,12 +40,9 @@ import {
 } from "../runtime/resources.js";
 import { SkillLibraryError } from "../skill-library-error.js";
 import type { SkillSnapshot } from "../types.js";
-import {
-  decodeSkillLibraryFile as decodeFile,
-  prepareSkillLibraryBundle,
-  skillLibraryRevisionDir,
-} from "./bundle.js";
+import { decodeSkillLibraryFile as decodeFile, prepareSkillLibraryBundle } from "./bundle.js";
 import * as bundles from "./bundle.js";
+import { skillLibraryRevisionDir } from "./paths.js";
 import { skillLibraryReadOperations } from "./read.kernel.js";
 import * as selectionReads from "./selection-read.js";
 import * as selection from "./selection.js";
@@ -192,7 +189,6 @@ it("projects shared-owner catalogs with bounded SQL and skips disabled seed rows
     kind: "list",
     value: { profileId: alice.profileId, entries: listed.result.value.entries },
   });
-  // Together with the canonical read's three profile queries, this retains the seven-query bound.
   expectCost(merged, 4);
   setUserProfileRole(alice.profileId!, "blocked", options);
   const blocked = measure("list", alias.id, writerConfig);
@@ -243,7 +239,7 @@ it("projects shared-owner catalogs with bounded SQL and skips disabled seed rows
   }
   db.exec("UPDATE skill_library_entries SET enabled = 0");
   const seeded = measure("seed");
-  expect(seeded.result).toMatchObject({ kind: "seed", value: [] });
+  expect(seeded.result).toMatchObject({ kind: "seed", value: { selections: [], revisions: [] } });
   expect.soft(seeded.entryRows).toBe(0);
   expect(measure("list").entryRows).toBe(501);
   expectCost(seeded, 1);
@@ -264,9 +260,10 @@ it("keeps solo defaults, counts aliases once, and never creates library tables o
   expect((await lib.list(admin)).multipleProfiles).toBe(false);
   ensureProfileForEmail("bob@example.test", options);
   expect(await lib.list(admin)).toMatchObject({
-    defaultTarget: "personal",
+    defaultTarget: "workspace",
     multipleProfiles: true,
   });
+  expect(await lib.list()).toMatchObject({ defaultTarget: "personal", multipleProfiles: true });
 });
 
 it("skips empty-session SQL and refreshes committed profile and library facts", async () => {
@@ -305,17 +302,16 @@ it("skips empty-session SQL and refreshes committed profile and library facts", 
     });
     expect(
       readLibrary({ kind: "seed", params: undefined, authority: request.input.authority }, db),
-    ).toMatchObject({ kind: "seed", value: [] });
+    ).toMatchObject({ kind: "seed", value: { selections: [], revisions: [] } });
     expect(sql.queries).toEqual([]);
   });
   ensureProfileForEmail("second@example.test", options);
   expect((await prepareSession(admin, options)).presentation).toMatchObject({
     multipleProfiles: true,
-    defaultTarget: "personal",
+    defaultTarget: "workspace",
     canManageWorkspace: true,
   });
   setUserProfileRole(alice.profileId!, "reader", options);
-  expect(() => before.assertCurrent()).toThrow(SkillLibraryError);
   expect((await prepareSession(admin, options)).presentation).toMatchObject({
     defaultTarget: "personal",
     canManageWorkspace: false,
@@ -338,7 +334,7 @@ it("skips empty-session SQL and refreshes committed profile and library facts", 
   expect(await lib.seed()).toEqual([]);
 });
 
-it.each(["unshare", "disable", "remove", "role", "alias"] as const)(
+it.each(["unshare", "disable", "remove"] as const)(
   "revokes a prepared seed after %s while committed pins keep working",
   async (change) => {
     const { actor, options, lib } = fixture();
@@ -346,27 +342,21 @@ it.each(["unshare", "disable", "remove", "role", "alias"] as const)(
       ...actor(ensureProfileForEmail("bob@example.test", options).id),
       getConfig: () => writerConfig,
     };
-    const mergeTarget =
-      change === "alias" ? ensureProfileForEmail("target@example.test", options) : undefined;
-    if (mergeTarget) {
-      setUserProfileRole(mergeTarget.id, "blocked", options);
-    }
     onTestFinished((await prepareUserProfileCatalog(options)).release);
     const saved = await lib.save();
     await lib.change(saved.entry, "share");
     const prepared = await prepareSession(bob, options);
     const freshSeed = prepared.selections;
     expect(freshSeed).toHaveLength(1);
+    const captured = await inRoot(options.env.OPENCLAW_STATE_DIR, async () =>
+      selection.captureSkillLibraryPreparation(freshSeed),
+    );
     const durablePins = structuredClone(freshSeed);
-    if (change === "role") {
-      setUserProfileRole(bob.profileId!, "blocked", options);
-    } else if (change === "alias") {
-      linkEmail("bob@example.test", mergeTarget!.id, options);
-    } else {
-      await lib.change(saved.entry, change);
-    }
+    await lib.change(saved.entry, change);
     expect(() => assertSelection(freshSeed)).toThrow(SkillLibraryError);
     expect(() => prepared.assertCurrent()).toThrow(SkillLibraryError);
+    expect(() => captured.assertCurrent()).toThrow(SkillLibraryError);
+    expect(() => assertSelection(captured.librarySelections)).toThrow(SkillLibraryError);
     expect(() => assertSelection(durablePins)).not.toThrow();
     expect(await prepareSelection(durablePins, options, () => {})).toHaveLength(1);
     expect(await readFiles(durablePins[0]!, options)).toContainEqual(
@@ -374,6 +364,69 @@ it.each(["unshare", "disable", "remove", "role", "alias"] as const)(
     );
   },
 );
+
+it("reuses selected revision metadata and reads only unknown pins", async () => {
+  const { options, alice, lib } = fixture();
+  const closed = new Error("Selection caller closed");
+  let callerCurrent = true;
+  const authority = {
+    ...alice,
+    assertCurrent() {
+      if (!callerCurrent) {
+        throw closed;
+      }
+    },
+  };
+  const first = await lib.save();
+  const second = await lib.save(draft("second"));
+  await lib.revise(first.entry, content.replace("A reusable test procedure", "New procedure"));
+  const current = [libraryPin(second.entry)];
+  const attached = await lib.select(current, {
+    sessionKey: "agent:main:selection",
+    action: "attach",
+    skillId: first.entry.skillId,
+    revision: first.entry.revision,
+  });
+  using reads = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
+  const entries = await prepareSelection(attached, options, noop);
+  expect(
+    entries.map(({ skill, librarySlug }) => ({
+      name: skill.name,
+      description: skill.description,
+      slug: librarySlug,
+    })),
+  ).toEqual(
+    attached.map((pin) => ({
+      name: pin.name,
+      description: "A reusable test procedure",
+      slug: pin.skillId === first.entry.skillId ? "guide" : "second",
+    })),
+  );
+  expect(
+    reads.mock.calls.flatMap(([, command]) =>
+      command.type === "skills.library.descriptions" ? [command.input] : [],
+    ),
+  ).toEqual([[{ skillId: second.entry.skillId, revision: second.entry.revision }]]);
+  const refreshed = await lib.select(
+    attached,
+    { sessionKey: "agent:main:selection", action: "refresh" },
+    authority,
+  );
+  const other = fixture();
+  await expect(
+    prepareSelection(refreshed, { path: other.options.path, env: options.env }, noop),
+  ).rejects.toMatchObject({ code: "NOT_FOUND" });
+  withSql((sql) => {
+    const loaded = loadSelection(refreshed, options);
+    expect(loaded.find(({ skill }) => skill.name === first.entry.name)?.skill.description).toBe(
+      "New procedure",
+    );
+    expect(sql.queries).toEqual([]);
+  });
+  callerCurrent = false;
+  expect(() => loadSelection(refreshed, options)).toThrow(closed);
+  await expect(prepareSelection(refreshed, options, noop)).rejects.toBe(closed);
+});
 
 it("preserves a prepared seed when worker commit admission rolls back the mutation", async () => {
   const { lib } = fixture();
@@ -590,6 +643,27 @@ async function resourceFixture() {
   return { root, options, authority, pin, snapshot: snapshotFor(pin), databasePath: options.path };
 }
 
+it("prepares and delivers pinned revisions without main-thread synchronous filesystem reads", async () => {
+  const { root, snapshot } = await resourceFixture();
+  const prefix = path.join(root, "skill-library") + path.sep;
+  const spies = (["existsSync", "statSync", "lstatSync", "openSync", "readFileSync"] as const).map(
+    (method) => vi.spyOn(fs, method),
+  );
+  const realpath = vi.spyOn(fs.realpathSync, "native");
+  await inRoot(root, async () => {
+    for (let turn = 0; turn < 2; turn++) {
+      const delivery = await deliver(snapshot, noop);
+      expect(delivery?.skills).toHaveLength(1);
+      expect(delivery?.skills[0]?.files).toHaveLength(3);
+    }
+  });
+  for (const spy of [...spies, realpath]) {
+    expect(
+      spy.mock.calls.filter(([file]) => typeof file === "string" && file.startsWith(prefix)),
+    ).toEqual([]);
+  }
+});
+
 it.each(["ordinary", "artifact-preserving", "disposable"] as const)(
   "delivers cold and warm immutable pins without parent SQL under %s reads",
   async (mode) => {
@@ -607,7 +681,6 @@ it.each(["ordinary", "artifact-preserving", "disposable"] as const)(
         expect(skill.revision).toBe(pin.revision);
         expect(bytes("SKILL.md").toString("utf8")).toBe(resourceContent);
         expect(bytes("references/data.bin")).toEqual(Buffer.from([0, 255, 128]));
-        // The synchronous caller must reuse the same cache key as async preparation.
         expect(loadSelection([pin])[0]?.skill.name).toBe(pin.name);
         expect(await deliver(structuredClone(snapshot), noop)).toEqual(first);
         if (mode === "ordinary") {

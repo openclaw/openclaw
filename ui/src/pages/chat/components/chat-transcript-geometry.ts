@@ -1,6 +1,8 @@
-import { measureElement, type Virtualizer } from "@tanstack/virtual-core";
-import { captureChatSessionScrollPosition, type ChatSessionScrollPosition } from "../scroll.ts";
-import type { TranscriptViewportMeasurement } from "./chat-transcript-scroll-events.ts";
+import {
+  captureChatSessionScrollPosition,
+  type ChatSessionScrollPosition,
+  type TranscriptViewportMeasurement,
+} from "./chat-transcript-scroll-events.ts";
 
 export const POSITION_RAIL_MARKER_HEIGHT = 10;
 const POSITION_RAIL_MARKER_OVERSCAN = 6;
@@ -24,7 +26,6 @@ export function positionRailWindowIndexes(
   for (let index = start; index < end; index++) {
     indexes.add(index);
   }
-  // Roving Tab entry and an explored focus survive an independently scrolled rail.
   for (const id of retainedIds) {
     const index = id ? markerIndexes.get(id) : undefined;
     if (index !== undefined) {
@@ -53,12 +54,9 @@ export function resolvePositionRailReaderViewport(
   const state = { ...previous, viewport };
   let scheduleLayout = false;
   if (previous.viewport && viewport.height !== previous.viewport.height) {
-    // Intersections can precede resize compensation. Preserve the reader's
-    // rail offset while keeping any keyboard-focused marker in view.
     state.followingResize = true;
     state.followActive ||= focused;
     scheduleLayout ||= state.followActive;
-    // A measured end supersedes startup's non-end estimate; smooth follow may still be pending.
     const atEnd = state.resizeTarget?.atEnd || previous.viewport.anchorToEnd;
     const maxOffset = Math.max(0, measured.scrollHeight - viewport.height);
     state.resizeTarget = {
@@ -66,11 +64,8 @@ export function resolvePositionRailReaderViewport(
       atEnd,
     };
   }
-  // Navigation and a resize can arrive in the same observer delivery.
   if (previous.viewport && viewport.scrollTop !== previous.viewport.scrollTop) {
     const target = state.resizeTarget?.offset;
-    // Smooth resize compensation crosses intermediate offsets before its target.
-    // The transcript input owner retires it when the reader takes over.
     const compensating =
       target !== undefined &&
       (Math.abs(viewport.scrollTop - target) <= 1 ||
@@ -88,129 +83,9 @@ export function resolvePositionRailReaderViewport(
   return { state, scheduleLayout };
 }
 
-/** Row offsets start below the scroll padding plus the in-flow history header. */
-export function resolveTranscriptScrollMargin(
-  scrollElement: Element | null,
-  headerHeight: number,
-): number {
-  const margin =
-    scrollElement instanceof HTMLElement && typeof getComputedStyle === "function"
-      ? Number.parseFloat(getComputedStyle(scrollElement).paddingTop)
-      : 0;
-  return (Number.isFinite(margin) ? margin : 0) + headerHeight;
-}
-
-export function syncScrollMargin(
-  virtualizer: Virtualizer<HTMLDivElement, HTMLElement>,
-  scrollMargin: number,
-): void {
-  if (scrollMargin === virtualizer.options.scrollMargin) {
-    return;
-  }
-  virtualizer.setOptions({
-    ...virtualizer.options,
-    scrollMargin,
-  });
-}
-
-export function initialTranscriptRect() {
-  return {
-    width: typeof window === "undefined" ? 0 : window.innerWidth,
-    height: typeof window === "undefined" ? 0 : window.innerHeight,
-  };
-}
-
-export function isTranscriptRangeCommitted(
-  inner: HTMLElement | null,
-  virtualizer: Virtualizer<HTMLDivElement, HTMLElement>,
-): boolean {
-  return virtualizer.getVirtualItems().every((row) => {
-    const node = virtualizer.elementsCache.get(row.key);
-    return (
-      node !== undefined &&
-      inner?.contains(node) === true &&
-      Number.parseFloat(node.style.getPropertyValue("contain-intrinsic-block-size")) === row.size
-    );
-  });
-}
-
-export function readConnectedTranscriptRows(
-  scrollElement: HTMLDivElement | null,
-  virtualizer: Virtualizer<HTMLDivElement, HTMLElement>,
-  rowElements: Iterable<HTMLElement>,
-): (() => boolean) | null {
-  const rect = scrollElement?.getBoundingClientRect();
-  if (
-    !scrollElement ||
-    virtualizer.scrollElement !== scrollElement ||
-    !rect?.width ||
-    !rect.height
-  ) {
-    return null;
-  }
-  // Width changes and retired smooth commands can have undelivered sizes.
-  // Ordinary row refs stay on TanStack's observer path; never clear its cache.
-  const measurements: Array<{ index: number; height: number }> = [];
-  // Refs can arrive out of order during prepends; preserve DOM-order corrections.
-  const rows = [...rowElements]
-    .filter((row) => scrollElement.contains(row))
-    .toSorted(
-      (left, right) => virtualizer.indexFromElement(left) - virtualizer.indexFromElement(right),
-    );
-  for (const row of rows) {
-    const index = virtualizer.indexFromElement(row);
-    // Rows are border-boxes; read their fractional layout height, not a scaled
-    // client rect when a containing board or sidebar is transitioning.
-    const height = Number.parseFloat(getComputedStyle(row).height);
-    measurements.push({ index, height: Number.isFinite(height) ? height : row.offsetHeight });
-  }
-  return () => {
-    let changed = false;
-    for (const { index, height } of measurements) {
-      const key = virtualizer.options.getItemKey(index);
-      const previousSize = virtualizer.itemSizeCache.get(key);
-      virtualizer.resizeItem(index, height);
-      changed ||= virtualizer.itemSizeCache.get(key) !== previousSize;
-    }
-    return changed;
-  };
-}
-
-export function measureTranscriptRow(
-  element: HTMLElement,
-  entry: ResizeObserverEntry | undefined,
-  virtualizer: Virtualizer<HTMLDivElement, HTMLElement>,
-): number {
-  if (entry || !virtualizer.targetWindow?.ResizeObserver) {
-    // Rounded row heights accumulate when skipped overscan uses those measurements.
-    const box = entry?.borderBoxSize?.[0];
-    const size = box?.blockSize ?? measureElement(element, entry, virtualizer);
-    // Deferred observer delivery can outlive the hidden pane that produced a zero box.
-    if (size !== 0 || (box?.inlineSize !== 0 && virtualizer.scrollElement?.clientHeight !== 0)) {
-      return size;
-    }
-  }
-  // Row registration waits for the observer's first layout; hidden panels retain
-  // their last measurement instead of replacing it with zero and moving the viewport.
-  const index = virtualizer.indexFromElement(element);
-  return (
-    virtualizer.itemSizeCache.get(virtualizer.options.getItemKey(index)) ??
-    virtualizer.options.estimateSize(index)
-  );
-}
-
-export function maxTranscriptScrollOffset(element: HTMLElement | null): number | null {
-  if (!element) {
-    return null;
-  }
-  const clientHeight = element.clientHeight;
-  return clientHeight > 0 ? Math.max(0, element.scrollHeight - clientHeight) : null;
-}
-
 export function createPositionRailGutter(
   scrollElement: () => HTMLDivElement | null,
   innerElement: () => HTMLDivElement | null,
-  columnElement: () => HTMLDivElement | undefined,
 ) {
   let resizeObserver: ResizeObserver | null = null;
   let observedViewport: HTMLDivElement | null = null;
@@ -233,8 +108,7 @@ export function createPositionRailGutter(
       return;
     }
     disconnect();
-    const column = columnElement();
-    if (!viewport?.isConnected || inner?.parentElement !== viewport || !region || !column) {
+    if (!viewport?.isConnected || !inner || !viewport.contains(inner) || !region) {
       return;
     }
     observedViewport = viewport;
@@ -245,7 +119,7 @@ export function createPositionRailGutter(
     resizeObserver = new ResizeObserver((entries) => {
       let changed = false;
       for (const entry of entries) {
-        if (entry.target === column) {
+        if (entry.target === inner) {
           const width = entry.borderBoxSize?.[0]?.inlineSize ?? entry.contentRect.width;
           changed ||= width !== innerWidth;
           innerWidth = width;
@@ -259,22 +133,18 @@ export function createPositionRailGutter(
         sync();
       }
     });
-    // The virtual column has no flow height. Observing the owned range instead
-    // feeds row measurements back into shallower ResizeObserver delivery.
-    resizeObserver.observe(column, { box: "border-box" });
+    resizeObserver.observe(inner, { box: "border-box" });
     resizeObserver.observe(region, { box: "border-box" });
   };
 
   const read = () => {
     const viewport = scrollElement();
     const inner = innerElement();
-    if (!viewport?.isConnected || inner?.parentElement !== viewport) {
+    if (!viewport?.isConnected || !inner || !viewport.contains(inner)) {
       return null;
     }
     const left = viewport.getBoundingClientRect().left + viewport.clientLeft;
     const gutter = inner.getBoundingClientRect().left - left;
-    // Publish the resolved, unscaled column width: a saved percentage cannot be
-    // reused inside a descendant table without changing its containing block.
     const columnWidth = inner.clientWidth;
     const region = viewport.closest<HTMLElement>(".chat-main__conversation") ?? viewport;
     return { viewport, gutter, columnWidth, regionHeight: region.clientHeight };
@@ -288,10 +158,7 @@ export function createPositionRailGutter(
     if (columnWidth > 0) {
       viewport.style.setProperty("--chat-transcript-column-width", `${columnWidth}px`);
     }
-    // The conversation region stays fixed when its composer resizes the scrollport.
     viewport.style.setProperty("--chat-position-rail-viewport-height", `${regionHeight}px`);
-    // Reserve room for the compact left rail and breathing space, including
-    // when a saved width fills the pane.
     viewport.toggleAttribute("data-position-rail-gutter", gutter >= 68);
   };
 

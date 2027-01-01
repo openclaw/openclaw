@@ -20,7 +20,6 @@ function normalizeTwitchToken(raw?: string | null): string | undefined {
   return trimmed.startsWith("oauth:") ? trimmed : `oauth:${trimmed}`;
 }
 
-// Root credentials precede accounts.default; the environment is a default-account fallback only.
 export function resolveTwitchToken(
   cfg?: OpenClawConfig,
   accountIdInput?: string | null,

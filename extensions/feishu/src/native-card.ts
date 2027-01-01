@@ -191,8 +191,6 @@ export function readNativeFeishuCardJson(
   const responsePrefix = options?.responsePrefix;
   if (trimmed && responsePrefix && trimmed.startsWith(responsePrefix)) {
     const suffix = trimmed.slice(responsePrefix.length);
-    // The runner inserts one separator before the original message. Requiring it
-    // avoids treating arbitrary prose before a JSON object as a native card.
     if (/^\s+\{/.test(suffix)) {
       trimmed = suffix.trimStart();
     }

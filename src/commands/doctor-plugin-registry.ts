@@ -8,8 +8,12 @@ import { formatCliCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import type { HealthFinding, HealthRepairEffect } from "../flows/health-checks.js";
+import { isMissingPathError } from "../infra/errno.js";
 import { writeJsonTarget } from "../infra/json-file.js";
-import { tryReadJsonObjectSync as readJsonObject } from "../infra/json-files.js";
+import {
+  tryReadJson5ObjectSync,
+  tryReadJsonObjectSync as readJsonObject,
+} from "../infra/json-files.js";
 import { normalizeWindowsPathForComparison } from "../infra/path-guards.js";
 import type { BundledPluginSource } from "../plugins/bundled-sources.js";
 import { listRecoveredManagedNpmInstallCandidates } from "../plugins/installed-plugin-index-record-reader.js";
@@ -23,7 +27,10 @@ import {
 } from "../plugins/installed-plugin-index-records.js";
 import { preservePluginSourceAdmissions } from "../plugins/installed-plugin-index-source-admissions.js";
 import { resolveInstalledPluginIndexStateDatabaseOptions } from "../plugins/installed-plugin-index-store-path.js";
-import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store-write.js";
+import {
+  projectInstalledPluginIndexForStore,
+  writePersistedInstalledPluginIndex,
+} from "../plugins/installed-plugin-index-store-write.js";
 import type { InstalledPluginIndexStoreOptions } from "../plugins/installed-plugin-index-store.js";
 import {
   loadInstalledPluginIndex,
@@ -47,7 +54,8 @@ import {
   type StaleLocalBundledPluginInstallRecord,
 } from "../plugins/stale-local-bundled-plugin-install-records.js";
 import { normalizeOptionalTrimmedStringRecord } from "../shared/collection-input.js";
-import { shortenHomePath } from "../utils.js";
+import { resolveUserPath, shortenHomePath } from "../utils.js";
+import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import {
   resolveDoctorPluginNpmRoots,
   listPluginOpenClawHostLinkIssues,
@@ -55,10 +63,11 @@ import {
 } from "./doctor-plugin-host-links.js";
 import type { DoctorPrompter } from "./doctor-prompter.js";
 import {
-  InvalidPluginInstallRecordStateError,
   migrateOfficialPluginInstallProvenance,
   preflightPluginRegistryDoctorMigration,
+  readPluginRegistryDoctorMigration,
 } from "./doctor/shared/plugin-registry-migration.js";
+import { shouldDeferConfiguredPluginInstallRepair } from "./doctor/shared/update-phase.js";
 
 const PLUGIN_REGISTRY_CHECK_ID = "core/doctor/plugin-registry";
 
@@ -81,8 +90,6 @@ function normalizeManagedInstallPath(filePath: string): string {
 async function listStaleManagedNpmInstallGenerations(
   params: InstalledPluginIndexRecordStoreOptions,
 ): Promise<StaleManagedNpmInstallGenerationIssue[]> {
-  // The reader keeps a persisted active path authoritative and supplies its
-  // deterministic recovery choice when that authority is absent or dangling.
   const activeRecords = await loadInstalledPluginIndexInstallRecords(params);
   const candidates = listRecoveredManagedNpmInstallCandidates(params);
   const candidatesByPluginId = groupRecords(candidates, (candidate) => candidate.pluginId);
@@ -120,7 +127,6 @@ async function listStaleManagedNpmInstallGenerations(
   return stale.toSorted((left, right) => left.packageDir.localeCompare(right.packageDir));
 }
 
-/** Marks non-authoritative managed npm trees for safe cleanup after gateway shutdown. */
 async function maybeRepairStaleManagedNpmInstallGenerations(
   params: PluginGenerationDoctorParams,
 ): Promise<void> {
@@ -251,7 +257,7 @@ function listStaleManagedNpmBundledPlugins(
         continue;
       }
       const pluginId = normalizeOptionalString(
-        readJsonObject(path.join(packageDir, "openclaw.plugin.json"))?.id,
+        tryReadJson5ObjectSync(path.join(packageDir, "openclaw.plugin.json"))?.id,
       );
       if (!pluginId || pluginId !== bundled.pluginId) {
         continue;
@@ -327,9 +333,7 @@ function removeManagedNpmDependency(params: {
   if (path.basename(path.dirname(scopeDir)) === "node_modules") {
     try {
       fs.rmdirSync(scopeDir);
-    } catch {
-      // Other packages can still live under the scope directory.
-    }
+    } catch {}
   }
 }
 
@@ -371,12 +375,34 @@ function removeManagedNpmPackageLockDependency(params: {
   }
 }
 
-/** Removes managed npm packages that shadow current bundled plugins when repair is enabled. */
+function isInstallRecordPathMissing(
+  record: PluginInstallRecord,
+  env: NodeJS.ProcessEnv | undefined,
+): boolean {
+  const recordPath =
+    normalizeOptionalString(record.installPath) ?? normalizeOptionalString(record.sourcePath);
+  if (!recordPath) {
+    return true;
+  }
+  try {
+    fs.statSync(resolveUserPath(recordPath, env));
+    return false;
+  } catch (error) {
+    return isMissingPathError(error);
+  }
+}
+
 export function maybeRepairStaleManagedNpmBundledPlugins(
   params: PluginRegistryDoctorRepairParams & {
     installRecords?: Record<string, PluginInstallRecord>;
   },
 ) {
+  if (
+    params.prompter.shouldRepair &&
+    shouldDeferConfiguredPluginInstallRepair(params.env ?? process.env)
+  ) {
+    return null;
+  }
   const stale = listStaleManagedNpmBundledPlugins(params);
   if (stale.length === 0) {
     return null;
@@ -398,17 +424,21 @@ export function maybeRepairStaleManagedNpmBundledPlugins(
     return null;
   }
 
-  // Capture one authoritative record baseline before deleting the payload. Later readers recover
-  // managed records from disk, so package-only cleanup can otherwise resurrect the same install.
   let installRecords = params.installRecords ?? loadInstalledPluginIndexInstallRecordsSync(params);
   const removedPluginIds = [...new Set(stale.map((plugin) => plugin.pluginId))].toSorted(
     (left, right) => left.localeCompare(right),
   );
-  for (const pluginId of removedPluginIds) {
-    installRecords = removePluginInstallRecordFromRecords(installRecords, pluginId);
-  }
+  const recordsToCheck = Object.entries(installRecords).filter(
+    ([pluginId, record]) =>
+      removedPluginIds.includes(pluginId) || !isInstallRecordPathMissing(record, params.env),
+  );
   for (const plugin of stale) {
     removeManagedNpmDependency(plugin);
+  }
+  for (const [pluginId, record] of recordsToCheck) {
+    if (isInstallRecordPathMissing(record, params.env)) {
+      installRecords = removePluginInstallRecordFromRecords(installRecords, pluginId);
+    }
   }
   note(
     [
@@ -420,7 +450,6 @@ export function maybeRepairStaleManagedNpmBundledPlugins(
   return { installRecords, removedPluginIds };
 }
 
-/** Removes local install records that shadow current bundled plugin sources. */
 async function maybeRepairStaleLocalBundledPluginInstallRecords(
   params: PluginRegistryDoctorRepairParams,
 ): Promise<string[]> {
@@ -613,28 +642,44 @@ export function pluginRegistryIssueToRepairEffect(
   }
 }
 
-/**
- * Runs plugin registry doctor repairs and refreshes the persisted plugin index when needed.
- *
- * Stale bundled shadows are removed before registry migration so the rebuilt index resolves the
- * current bundled source instead of an obsolete managed/local install record.
- */
+export async function checkPluginRegistryRepairPending(
+  input: PluginRegistryDoctorRepairParams,
+): Promise<DoctorMaintenancePending> {
+  const params = resolveControlPlaneRegistryParams(input);
+  const cache = createPluginCache();
+  try {
+    return await withPluginCache(cache, async () => {
+      const preflight = readPluginRegistryDoctorMigration(params);
+      if (preflight?.action !== "skip-existing") {
+        return preflight ? "work" : "undecidable";
+      }
+      const current = loadInstalledPluginIndex({
+        ...params,
+        config: withoutPluginInstallRecords(params.config),
+        installRecords: await loadRepairedPluginInstallRecords(params, []),
+      });
+      preservePluginSourceAdmissions(preflight.current, current);
+      const stored = projectInstalledPluginIndexForStore({
+        ...current,
+        generatedAtMs: preflight.current.generatedAtMs,
+        refreshReason: preflight.current.refreshReason,
+      });
+      return isDeepStrictEqual(preflight.current, stored) &&
+        (await detectPluginRegistryHealthIssues(params)).length === 0
+        ? "none"
+        : "work";
+    });
+  } finally {
+    await retirePluginCache(cache);
+  }
+}
+
 export async function maybeRepairPluginRegistryState(
   input: PluginRegistryDoctorRepairParams,
 ): Promise<PluginRegistryDoctorRepairResult> {
   const params = resolveControlPlaneRegistryParams(input);
-  const readPreflight = () => {
-    try {
-      return preflightPluginRegistryDoctorMigration(params);
-    } catch (error) {
-      if (!(error instanceof InvalidPluginInstallRecordStateError)) {
-        throw error;
-      }
-      note(error.message, "Plugin registry");
-      return undefined;
-    }
-  };
-  // Invalid input must not bootstrap state; only leased facts can authorize repair.
+  const readPreflight = () =>
+    readPluginRegistryDoctorMigration(params, (message) => note(message, "Plugin registry"));
   const initial = readPreflight();
   if (!initial) {
     return { config: params.config };
@@ -642,34 +687,8 @@ export async function maybeRepairPluginRegistryState(
   if (!params.prompter.shouldRepair) {
     return await inspectOrRepairPluginRegistryState(params, initial);
   }
-  const cache = createPluginCache();
-  try {
-    const unchanged = await withPluginCache(cache, async () => {
-      const preflight = readPreflight();
-      if (preflight?.action !== "skip-existing") {
-        return false;
-      }
-      // Rediscover the complete inventory. Even acquiring and releasing a
-      // durable plugin lease dirties SQLite, so stop before that write on a no-op.
-      const current = loadInstalledPluginIndex({
-        ...params,
-        config: withoutPluginInstallRecords(params.config),
-        installRecords: await loadRepairedPluginInstallRecords(params, []),
-      });
-      preservePluginSourceAdmissions(preflight.current, current);
-      return (
-        isDeepStrictEqual(preflight.current, {
-          ...current,
-          generatedAtMs: preflight.current.generatedAtMs,
-          refreshReason: preflight.current.refreshReason,
-        }) && (await detectPluginRegistryHealthIssues(params)).length === 0
-      );
-    });
-    if (unchanged) {
-      return { config: params.config };
-    }
-  } finally {
-    await retirePluginCache(cache);
+  if ((await checkPluginRegistryRepairPending(input)) === "none") {
+    return { config: params.config };
   }
   return await withPluginLifecycleLease(
     resolveInstalledPluginIndexStateDatabaseOptions(params),
@@ -686,8 +705,6 @@ async function inspectOrRepairPluginRegistryState(
   params: PluginRegistryDoctorRepairParams,
   preflight: ReturnType<typeof preflightPluginRegistryDoctorMigration>,
 ): Promise<PluginRegistryDoctorRepairResult> {
-  // Earlier Doctor stages can commit install-record repairs inside another metadata scope.
-  // This refresh owns the next write, so it must start from the durable ledger.
   clearLoadInstalledPluginIndexInstallRecordsCache();
 
   const staleManagedNpmBundledPluginRepair = maybeRepairStaleManagedNpmBundledPlugins(params);
@@ -695,12 +712,6 @@ async function inspectOrRepairPluginRegistryState(
     await maybeRepairStaleLocalBundledPluginInstallRecords(params);
   await maybeRepairStaleManagedNpmInstallGenerations(params);
   const repairedPluginOpenClawHostLinks = await maybeRepairPluginOpenClawHostLinks(params);
-  const stalePluginIdsToRemove = [
-    ...new Set([
-      ...(staleManagedNpmBundledPluginRepair?.removedPluginIds ?? []),
-      ...removedStaleLocalBundledPluginIds,
-    ]),
-  ];
   if (!params.prompter.shouldRepair) {
     if (preflight.action === "migrate") {
       note(
@@ -716,7 +727,7 @@ async function inspectOrRepairPluginRegistryState(
 
   const installRecords = await loadRepairedPluginInstallRecords(
     params,
-    stalePluginIdsToRemove,
+    removedStaleLocalBundledPluginIds,
     staleManagedNpmBundledPluginRepair?.installRecords,
   );
   let index: InstalledPluginIndex;

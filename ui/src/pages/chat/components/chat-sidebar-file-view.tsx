@@ -1,19 +1,24 @@
 import { createMemo, onSettled, Show } from "solid-js";
+import { foldSearchCase } from "../../../../../src/shared/search-case.js";
 import { localEditorFilePath } from "../../../app/native-editor-locality.runtime.ts";
 import { createMarkdownRef } from "../../../components/markdown-dom-ref.ts";
-import { toSanitizedMarkdownHtml } from "../../../components/markdown.ts";
+import { normalizeMarkdownRenderOptions } from "../../../components/markdown-render-options.ts";
+import { renderMarkdownTokens } from "../../../components/markdown-tokens.ts";
+import { markdownRenderKey, toSanitizedMarkdownFragment } from "../../../components/markdown.ts";
 import { McpAppCatalog } from "../../../components/mcp-app-catalog.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-skeleton.tsx";
 import { registerCodeBlocksEnglish } from "../../../i18n/locales/en-code-blocks.ts";
 import "../../../components/tooltip.ts";
-import { registerFilePreviewEnglish } from "../../../i18n/locales/en-file-preview.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerFilePreviewOptionalEnglish } from "../../../i18n/locales/en-file-preview-optional.ts";
+import { clearCompositionEnd, recordCompositionEnd } from "../../../lib/ime.ts";
+import { getLocale, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { createLayoutMeasurement } from "../../../lib/reactive/layout-measurement.ts";
 import { getSafeLocalStorage } from "../../../local-storage.ts";
 import { FileDownloadButton } from "./chat-file-download-button.tsx";
 import "../../../styles/session-panel-rail.css";
 
+import { FilePluginPreview } from "./chat-file-plugin-preview.tsx";
 import type { FileViewControls } from "./chat-file-reader-controls.ts";
 import { measureFileScroll } from "./chat-file-scroll.ts";
 import { HtmlPreview, HtmlPreviewSourceFallback } from "./chat-html-preview-view.tsx";
@@ -29,7 +34,7 @@ import {
 export { DesktopFileNavigation, FileAction } from "./chat-sidebar-file-chrome.tsx";
 
 registerCodeBlocksEnglish();
-registerFilePreviewEnglish();
+registerEnglishCatalog(registerFilePreviewOptionalEnglish);
 
 const FILE_WRAP_PREFERENCE_KEY = "openclaw.control.fileView.wrap.v1";
 
@@ -44,20 +49,20 @@ export function loadFileWrapPreference(): boolean {
 export function saveFileWrapPreference(wrap: boolean): void {
   try {
     getSafeLocalStorage()?.setItem(FILE_WRAP_PREFERENCE_KEY, String(wrap));
-  } catch {
-    // Preference persistence is best effort.
-  }
+  } catch {}
 }
 
 export function computeFileMatches(content: string, query: string): number[] {
-  const normalizedQuery = query.toLocaleLowerCase();
+  const normalizedQuery = foldSearchCase(query.toLocaleLowerCase()).normalize("NFC");
   if (!normalizedQuery) {
     return [];
   }
   return content
     .split(/\r\n?|\n/)
     .flatMap((line, index) =>
-      line.toLocaleLowerCase().includes(normalizedQuery) ? [index + 1] : [],
+      foldSearchCase(line.toLocaleLowerCase()).normalize("NFC").includes(normalizedQuery)
+        ? [index + 1]
+        : [],
     );
 }
 
@@ -72,13 +77,21 @@ function FileMarkdown(props: { controls: FileViewControls; onSelect: (event: Eve
       releaseArticle?.();
     };
   });
-  const markdownRef = createMarkdownRef(() => ({
-    incremental: true,
-    content: toSanitizedMarkdownHtml(
-      props.controls.markdown?.content ?? "",
-      props.controls.markdown?.options,
-    ),
-  }));
+  const markdown = createMemo(
+    () => {
+      getLocale();
+      const { content = "", options } = props.controls.markdown ?? {};
+      return { content, options, key: markdownRenderKey(normalizeMarkdownRenderOptions(options)) };
+    },
+    { equals: (a, b) => a.content === b.content && a.key === b.key },
+  );
+  const markdownRef = createMarkdownRef(() => {
+    const current = markdown();
+    return {
+      content: toSanitizedMarkdownFragment(current.content, current.options, renderMarkdownTokens),
+      replaceKey: current,
+    };
+  });
   const schedule = createLayoutMeasurement(
     () => [props.controls.presentation, props.controls.markdown],
     () => measureFileScroll(scroll, props.controls.presentation === "mobile"),
@@ -113,6 +126,8 @@ export function SidebarFile(props: {
 }) {
   const desktop = () => props.controls?.presentation !== "mobile";
   const mobile = () => props.controls?.presentation === "mobile";
+  const pluginPreview = () =>
+    props.controls?.readingMode === "preview" && props.controls.filePreviewRenderer;
   const mobileSource = () =>
     props.controls?.htmlPreview?.source ?? props.controls?.readingMode !== "preview";
   const selectMarkdown = (event: Event) => {
@@ -127,7 +142,6 @@ export function SidebarFile(props: {
     }
   };
   const mountKey = createMemo(() => props.controls?.mountKey ?? props.content);
-  // Wrap the key so the initial zero key also mounts; only an identity change replaces the editor host.
   const mountIdentity = createMemo(() => ({ key: mountKey() }));
   return (
     <section
@@ -141,7 +155,7 @@ export function SidebarFile(props: {
         },
       ]}
     >
-      {/* Folder navigation hides the chrome; its retiring children still need valid controls. */}
+      {}
       <Show when={props.controls}>
         {(controls) => (
           <Show when={desktop() && !controls().workspace?.showingFolder}>
@@ -213,6 +227,9 @@ export function SidebarFile(props: {
               aria-label={t("chat.detailPanel.searchInFile")}
               placeholder={t("common.search")}
               value={controls().query}
+              onBlur={clearCompositionEnd}
+              onCompositionEnd={recordCompositionEnd}
+              onKeyUp={clearCompositionEnd}
               onInput={(event) => controls().onSearchInput(event.currentTarget.value)}
             />
             <span class="file-view__search-counter" role="status">
@@ -286,10 +303,21 @@ export function SidebarFile(props: {
             class="sidebar-file-view__canvas"
             hidden={Boolean(props.controls?.htmlPreview && !props.controls.htmlPreview.source)}
           >
-            <Show when={desktop()}>
+            <Show when={desktop() && !pluginPreview()}>
               <div class="sidebar-file-view__floating-copy">
                 <FileCopyButton controls={props.controls} />
               </div>
+            </Show>
+            <Show when={pluginPreview()}>
+              {(renderer) => (
+                <FilePluginPreview
+                  renderer={renderer()}
+                  name={props.content.name}
+                  source={props.content}
+                  active={props.controls?.active}
+                  onFailure={() => props.controls?.onReadingModeChange?.("highlighted")}
+                />
+              )}
             </Show>
             <Show when={props.controls?.markdown && props.controls.readingMode === "preview"}>
               <FileMarkdown controls={props.controls!} onSelect={selectMarkdown} />
@@ -305,10 +333,7 @@ export function SidebarFile(props: {
                 {(fallback) => <HtmlPreviewSourceFallback {...fallback()} />}
               </Show>
               <Show when={mountIdentity()} keyed>
-                {(_identity) => (
-                  // The editor mount retains its callback through control replacement.
-                  <div class="file-view__mount" ref={props.controls?.editorRef} />
-                )}
+                {(_identity) => <div class="file-view__mount" ref={props.controls?.editorRef} />}
               </Show>
               <Show when={props.controls?.loadingEditor}>
                 <PanelLoadingSkeleton
@@ -328,7 +353,7 @@ export function SidebarFile(props: {
                 active={controls().active !== false}
                 mode={
                   controls().htmlPreview ??
-                  (controls().markdown
+                  (controls().markdown || controls().filePreviewRenderer
                     ? {
                         source: mobileSource(),
                         onToggle: () =>

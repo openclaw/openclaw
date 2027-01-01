@@ -12,6 +12,7 @@ import path from "node:path";
 import tls from "node:tls";
 import { promisify } from "node:util";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { runNodeScript } from "../../../test/helpers/run-node-script.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as proxyCa from "../../proxy-capture/ca.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -56,7 +57,6 @@ function connectTunnel(env = grant.env): Promise<{ status: number; socket?: Sock
       hostname: url.hostname,
       port: url.port,
       method: "CONNECT",
-      // CONNECT targets this test proxy, never Node's environment proxy.
       agent: false,
       path: `localhost:${originPort}`,
       headers: {
@@ -136,6 +136,7 @@ beforeAll(async () => {
 afterAll(() => seedDirs.cleanup());
 
 beforeEach(async () => {
+  vi.clearAllMocks();
   vi.stubEnv("OPENCLAW_SECRET_SENTINELS", undefined);
   observed = [];
   auditEvents = [];
@@ -154,7 +155,6 @@ beforeEach(async () => {
     }),
   );
   caDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-egress-lifecycle-"));
-  // Reuse initial material only; request-time issuance and TLS state stay per case.
   for (const file of ["root-ca.pem", "root-ca-key.pem", "leaf-key.pem"]) {
     fs.copyFileSync(path.join(seedDir, file), path.join(caDir, file));
   }
@@ -203,6 +203,128 @@ afterEach(async () => {
 });
 
 describe("secret egress registration lifecycle", () => {
+  it.each([false, true])(
+    "exports public trust with --use-openssl-ca (extra CA: %s)",
+    async (extraCa) => {
+      const leafPath = path.join(caDir, "inherited-leaf.pem");
+      fs.writeFileSync(leafPath, originLeaf.cert);
+      const workerUrl = new URL("./proxy-server.ts", import.meta.url);
+      const result = await runNodeScript(
+        (workerArgv) => [
+          "--use-openssl-ca",
+          ...workerArgv(workerUrl).slice(0, -1),
+          "--input-type=module",
+          "--eval",
+          `
+          import assert from "node:assert/strict";
+          import { execFileSync } from "node:child_process";
+          import { X509Certificate } from "node:crypto";
+          import fs from "node:fs";
+          import path from "node:path";
+          import { rootCertificates } from "node:tls";
+          import { startSecretEgressProxyServer } from ${JSON.stringify(workerUrl.href)};
+          const caDir = fs.mkdtempSync(${JSON.stringify(path.join(caDir, "startup-"))});
+          const proxy = await startSecretEgressProxyServer({ caDir, onAudit() {} });
+          try {
+            const grant = proxy.registerProcess();
+            const publicRoot = rootCertificates.find((pem) =>
+              new X509Certificate(pem).subject.includes("CN=ISRG Root X1"));
+            assert.ok(publicRoot);
+            const publicRootPath = path.join(caDir, "public-root.pem");
+            fs.writeFileSync(publicRootPath, publicRoot);
+            for (const certificate of [
+              publicRootPath,
+              ...(process.env.NODE_EXTRA_CA_CERTS ? [${JSON.stringify(leafPath)}] : []),
+            ]) {
+              execFileSync("openssl", ["verify", "-trusted", grant.env.SSL_CERT_FILE, certificate]);
+            }
+          } finally {
+            await proxy.stop();
+            fs.rmSync(caDir, { recursive: true, force: true });
+          }
+        `,
+        ],
+        {
+          ...process.env,
+          NODE_OPTIONS: undefined,
+          NODE_USE_SYSTEM_CA: undefined,
+          NODE_EXTRA_CA_CERTS: extraCa ? proxy.caCertPath : undefined,
+        },
+        undefined,
+      );
+      expect(result.error, result.stderr).toBeUndefined();
+      expect(result.status, result.stderr).toBe(0);
+    },
+  );
+
+  it("retains effective CA trust when forwarding through another protected proxy", async () => {
+    const parentProxy = proxy;
+    const defaultCAs = tls.getCACertificates("default");
+    const nestedCaDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-nested-egress-"));
+    tls.setDefaultCACertificates([...defaultCAs, fs.readFileSync(proxy.caCertPath, "utf8")]);
+    try {
+      vi.stubEnv("HTTPS_PROXY", grant.env.HTTPS_PROXY);
+      vi.stubEnv("NO_PROXY", undefined);
+      vi.stubEnv("no_proxy", undefined);
+      proxy = await startSecretEgressProxyServer({
+        caDir: nestedCaDir,
+        onAudit: (event) => auditEvents.push(event),
+      });
+      grant = register();
+      await sendCredential(await openTlsTunnel());
+      expect(observed).toEqual([{ authorization: `Bearer ${value}`, body: "" }]);
+
+      const denied = proxy.registerProcess([
+        { name: "SERVICE_API_KEY", sentinel, allowedHosts: ["other.example"] },
+      ]);
+      await sendCredential(await openTlsTunnel(denied.env));
+      expect(observed).toHaveLength(1);
+      expect(auditEvents).toContainEqual(
+        expect.objectContaining({ kind: "refused", reason: "destination-not-allowed" }),
+      );
+    } finally {
+      if (proxy !== parentProxy) {
+        await proxy.stop();
+      }
+      proxy = parentProxy;
+      tls.setDefaultCACertificates(defaultCAs);
+      fs.rmSync(nestedCaDir, { recursive: true, force: true });
+    }
+  });
+
+  it("forwards successive credential requests through one keep-alive CONNECT tunnel", async () => {
+    origin.removeAllListeners("request");
+    origin.on("request", (request, response) => {
+      observed.push({ authorization: request.headers.authorization, body: "" });
+      request.resume();
+      request.once("end", () => response.end("ok"));
+    });
+    const socket = await openTlsTunnel();
+    const closed = onClose(socket);
+    for (const connection of ["keep-alive", "close"]) {
+      const replied = createDeferredCore();
+      let reply = "";
+      const readReply = (chunk: Buffer) => {
+        reply += chunk.toString();
+        if (reply.endsWith("\r\n\r\nok")) {
+          replied.resolve();
+        }
+      };
+      socket.on("data", readReply);
+      socket.write(
+        `GET / HTTP/1.1\r\nHost: localhost:${originPort}\r\nConnection: ${connection}\r\nAuthorization: Bearer ${sentinel}\r\n\r\n`,
+      );
+      await replied.promise;
+      socket.off("data", readReply);
+      expect(reply).toContain("HTTP/1.1 200 OK\r\n");
+    }
+    await closed;
+    expect(observed).toEqual([
+      { authorization: `Bearer ${value}`, body: "" },
+      { authorization: `Bearer ${value}`, body: "" },
+    ]);
+  });
+
   it.each(["keep-alive", "close"])(
     "rejects queued credentials after shared revocation before socket assignment (%s)",
     async (connection) => {
@@ -258,8 +380,6 @@ describe("secret egress registration lifecycle", () => {
       });
       const secondClosed = onClose(second);
       expect(Object.values(agent.requests).flat()).toContain(pending);
-      // Revoke after response guards finish, before Node dispatches the socket queue.
-      // The Worker cleanup message deliberately has not called grant.revoke().
       agent.prependOnceListener("free", () => Atomics.store(authority, 0, 1));
       heldResponse.end("ok");
       await pendingClosed;
@@ -322,8 +442,6 @@ describe("secret egress registration lifecycle", () => {
     await revokedPeerClosed;
     await send(sibling);
     expect(peers[3]).toBe(peers[2]);
-    // Even a peer-requested reconnect must reuse parsed trust, without retaining
-    // request credentials in TLS options or an agent's persistent options.
     const siblingPeerClosed = onClose(peers[2]!);
     await send(sibling, "close");
     await siblingPeerClosed;
@@ -552,7 +670,6 @@ describe("secret egress registration lifecycle", () => {
       contentLength: "104857600",
       encoding: undefined,
     });
-    // Completing send releases the full-size reservation, not just collection slots.
     const next = await openTlsTunnel();
     writeUpload(next, 104857600, { "X-Upload-Proof": "cap-reused" }, "x");
     await vi.waitFor(() => expect(bodyReceived.has("cap-reused")).toBe(true));
@@ -582,8 +699,6 @@ describe("secret egress registration lifecycle", () => {
     const existing = await openTlsTunnel();
     const previous = issued[0]!;
     const trustedCa = fs.readFileSync(proxy.caCertPath);
-    // OpenSSL uses the native clock. Advance the cache's clock into the leaf's
-    // renewal window while real TLS verifies both certificates and the same CA.
     vi.spyOn(Date, "now").mockReturnValue(previous.validToDate.getTime() - 30 * 60_000);
     const renewed = await Promise.all([openTlsTunnel(), openTlsTunnel(register().env)]);
     for (const socket of renewed) {
@@ -671,8 +786,6 @@ describe("secret egress registration lifecycle", () => {
     const prefix = "safe-prefix".repeat(100);
     const split = Math.floor(sentinel.length / 2);
     socket.write(prefix + sentinel.slice(0, split));
-    // Arrival before sending the rest proves that even enormous declared lengths
-    // do not allocate or wait for a complete fixed-length buffer.
     const upstreamRequest = await firstChunk.promise;
     expect(upstreamRequest.headers["content-length"]).toBeUndefined();
     expect(upstreamRequest.headers["transfer-encoding"]).toBe("chunked");
@@ -698,7 +811,6 @@ describe("secret egress registration lifecycle", () => {
       expect(upstream).not.toHaveBeenCalled();
       expect(auditEvents).toEqual([]);
       expect(responses.get("cleanup")?.headersSent).toBe(false);
-      // Client close can precede the proxy response closing and releasing its reservation.
       const serverClosed = onClose(responses.get("cleanup")!);
       let stopped: Promise<void> | undefined;
       if (action === "disconnect") {

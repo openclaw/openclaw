@@ -2,8 +2,6 @@ import { createHash, createPublicKey, X509Certificate } from "node:crypto";
 import { z } from "zod";
 import { execFileUtf8 } from "./exec-file.js";
 
-// Read-only Security.framework calls through the macOS-provided interpreter.
-// No explicit anchors: they would bypass native distrust of the proposed root.
 const TRUST_INSPECTION_SCRIPT = String.raw`
 ObjC.import("Foundation");
 ObjC.import("Security");
@@ -90,8 +88,6 @@ const trustSettingsSchema = z.strictObject({
 });
 
 export function certificatePublicKeyHash(certificate: X509Certificate): string {
-  // Named and explicit EC parameters can encode the same key differently.
-  // Unsupported JWK encodings must stay ambiguous, never fall back to raw SPKI.
   const canonicalKey = createPublicKey({
     key: certificate.publicKey.export({ format: "jwk" }),
     format: "jwk",
@@ -113,7 +109,6 @@ async function inspectNativeTrust(args: string[]): Promise<unknown> {
   return JSON.parse(result.stdout);
 }
 
-/** Policy/application-scoped Deny can be invisible to Basic X509 evaluation. */
 export async function readNativeDistrustedPublicKeys(): Promise<Set<string>> {
   const { domains } = trustSettingsSchema.parse(await inspectNativeTrust(["trust-settings"]));
   if (new Set(domains.map(({ domain }) => domain)).size !== 3) {
@@ -158,7 +153,6 @@ const evaluationSchema = z.object({
   }),
 });
 
-/** Accept only clean native trust or the exact expected private-root non-anchor. */
 export async function isNativeRootEligible(certificate: X509Certificate): Promise<boolean> {
   const result = evaluationSchema.parse(
     await inspectNativeTrust(["evaluate", certificate.raw.toString("base64")]),

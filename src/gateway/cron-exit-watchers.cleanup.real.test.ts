@@ -5,12 +5,9 @@ import {
   type FixtureReceiptChannel,
 } from "../../test/helpers/fixture-receipts.js";
 import { isProcessAlive, waitForDead } from "../../test/helpers/process-wait.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { waitForGate } from "../agents/entered-gate.test-support.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import {
@@ -19,6 +16,8 @@ import {
 } from "../process/supervisor/supervisor.forced-settlement.test-support.js";
 import { createProcessSupervisor } from "../process/supervisor/supervisor.js";
 import type { ManagedRun, ProcessSupervisor } from "../process/supervisor/types.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { killPidIfAlive } from "../test-utils/process-tree.js";
 import { createCronExitWatchers, type CronExitWatchers } from "./cron-exit-watchers.js";
 import { onExitJob } from "./cron-exit-watchers.test-support.js";
@@ -42,7 +41,6 @@ afterAll(async () => {
 
 afterEach(async ({ signal }) => {
   try {
-    // A failed cleanup join is expected; observe it without turning it into success.
     const watcherSettlement = Promise.allSettled([watchers?.cancelAll()]);
     for (const run of activeRuns) {
       run.cancel("manual-cancel");
@@ -51,7 +49,6 @@ afterEach(async ({ signal }) => {
     if (activePidFile && existsSync(activePidFile)) {
       activePids.add(Number(readFileSync(activePidFile, "utf8")));
     }
-    // Kill only identities retained by this fixture, including partial startup.
     for (const pid of activePids) {
       killPidIfAlive(pid);
     }
@@ -69,7 +66,49 @@ afterEach(async ({ signal }) => {
   }
 });
 
-// Linux's native subreaper retains descendants even after they change groups.
+it.skipIf(process.platform !== "linux" || Boolean(process.versions.bun))(
+  "refuses a watched command for a missing human owner and rearms after reassignment",
+  async ({ signal }) => {
+    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+      const cwd = tempDirs.make("openclaw-cron-exit-owner-");
+      const marker = `${cwd}/watched`;
+      const native = (nativeSupervisor = createProcessSupervisor());
+      scheduler = new GatewayScheduler();
+      const refusal = createDeferred<string | undefined>();
+      const completed = createDeferred<undefined>();
+      const watcher = (watchers = createCronExitWatchers(
+        {
+          getProcessSupervisor: () => native,
+          fireOnExit: async () => completed.resolve(undefined),
+          updateWatcherState: async (_job, patch) => refusal.resolve(patch.lastError),
+          logger: { info: () => {}, warn: () => {} },
+        },
+        scheduler,
+      ));
+      const job = {
+        ...onExitJob("human-owner-watch", `printf watched > ${quoteCliArg(marker)}`, true, cwd),
+        ownerProfileId: "removed-profile",
+      };
+      try {
+        watcher.reconcile([job]);
+        const outcome = await withinTest(
+          Promise.race([refusal.promise, completed.promise]),
+          signal,
+        );
+        expect(outcome).toContain("human owner no longer exists");
+        expect(existsSync(marker)).toBe(false);
+
+        const owner = ensureProfileForEmail("watch-owner@example.test");
+        watcher.reconcile([{ ...job, ownerProfileId: owner.id }]);
+        await withinTest(completed.promise, signal);
+        expect(readFileSync(marker, "utf8")).toBe("watched");
+      } finally {
+        await watcher.cancelAll();
+      }
+    });
+  },
+);
+
 it.skipIf(process.platform !== "linux" || Boolean(process.versions.bun))(
   "confirms physical extinction of an escaped descendant before retiring cancellation",
   async ({ signal }) => {
@@ -80,7 +119,6 @@ it.skipIf(process.platform !== "linux" || Boolean(process.versions.bun))(
     activePidFile = leakPidPath;
     const native = (nativeSupervisor = createProcessSupervisor());
     const spawned = createDeferred<ManagedRun>();
-    // Observe native admission without replacing its process or cleanup owner.
     const supervisor: ProcessSupervisor = {
       ...native,
       spawn: async (input) => {
@@ -112,12 +150,10 @@ it.skipIf(process.platform !== "linux" || Boolean(process.versions.bun))(
 
     watchers.reconcile([job]);
     const run = await withinTest(spawned.promise, signal);
-    await withinTest(
-      awaitGateBeforeSettlement(
-        receipts.waitFor(leakReadyPath, "ready"),
-        run.wait(),
-        "watched command settled before its escaped descendant was ready",
-      ),
+    await waitForGate(
+      receipts.waitFor(leakReadyPath, "ready"),
+      run.wait(),
+      "watched command settled before its escaped descendant was ready",
       signal,
     );
     const leakedPid = Number(readFileSync(leakPidPath, "utf8"));

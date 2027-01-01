@@ -86,7 +86,9 @@ function guestPresenceView(row: Omit<SystemPresence, "watchedSessions">) {
 }
 
 describe("gateway presence audience", () => {
-  test("shares people only with readers and filters their session references across hello, RPC, and activity events", async () => {
+  test("shares people only with readers and filters their session references across hello, RPC, and activity events", async ({
+    onTestFailed,
+  }) => {
     await configureGatewayAuth(
       {
         mode: "trusted-proxy",
@@ -251,7 +253,6 @@ describe("gateway presence audience", () => {
             ]),
           },
         });
-        // A changed current-role presentation claim retires the warmed connection.
         const demoted = waitForWsClose(guest.ws, 1_000);
         setUserProfileRole(guestProfile.id, "guest");
         expect(await demoted).toBe(true);
@@ -262,7 +263,6 @@ describe("gateway presence audience", () => {
             error: { code: "FORBIDDEN" },
           });
         }
-        // Online status stays visible to session readers, without device or activity detail.
         const guestPresence = await rpcReq(guest.ws, "system-presence", {});
         expect(guestPresence.ok).toBe(true);
         if (!Value.Check(Type.Array(PresenceEntrySchema), guestPresence.payload)) {
@@ -270,31 +270,40 @@ describe("gateway presence audience", () => {
         }
         for (const rows of [guest.hello.snapshot.presence, guestPresence.payload]) {
           expect(rows.flatMap((row) => personOnlyViolations(row))).toEqual([]);
+          expect(rows.find((row) => row.user?.id === guestProfile.id)?.user?.isGuest).toBe(true);
         }
         expect(await rpcReq(guest.ws, "sessions.describe", { key: sharedKey })).toMatchObject({
           ok: true,
           payload: { session: { sessionId: sharedSessionId } },
         });
         expect(await rpcReq(guest.ws, "sessions.list", personActivity)).toMatchObject({
-          ok: false,
-          error: { code: "FORBIDDEN" },
+          ok: true,
+          payload: { sessions: [{ key: sharedKey }] },
         });
         const afterDemotion = await rpcReq<SessionsListResult>(guest.ws, "sessions.list", activity);
         expect(afterDemotion).toMatchObject({
           ok: true,
           payload: {
             totalCount: 2,
-            people: [{ identity: { id: guestProfile.id } }],
-            owners: [{ id: guestProfile.id }],
-            ownerSessionCounts: [{ profileId: guestProfile.id, open: 1 }],
-            peopleSessionCount: 1,
+            people: expect.arrayContaining([
+              expect.objectContaining({ identity: { type: "profile", id: guestProfile.id } }),
+              expect.objectContaining({ identity: { type: "profile", id: creator.id } }),
+            ]),
+            owners: expect.arrayContaining([
+              expect.objectContaining({ id: guestProfile.id }),
+              expect.objectContaining({ id: creator.id }),
+            ]),
+            ownerSessionCounts: expect.arrayContaining([
+              expect.objectContaining({ profileId: guestProfile.id, open: 1 }),
+              expect.objectContaining({ profileId: creator.id, open: 1 }),
+            ]),
+            peopleSessionCount: 2,
           },
         });
         expect(afterDemotion.payload?.sessions.map((session) => session.key)).toEqual(
           expect.arrayContaining([guestKey, sharedKey]),
         );
         const watcher = await openRecipient("watcher", ["operator.admin"]);
-        // Join publication itself: an RPC response can precede the coalescing window.
         const firstConnect = onceMessage<{
           type: string;
           event: string;
@@ -334,8 +343,6 @@ describe("gateway presence audience", () => {
         const now = vi.spyOn(Date, "now").mockReturnValue(idleBefore.ts + 1000);
         try {
           for (const email of ["creator@example.com", "presence-unrelated@example.test"]) {
-            // No await: committed profile notifications settle synchronously,
-            // without a heartbeat interleaving with this unchanged-row check.
             ensureProfileForEmail(email);
             expect(
               listSystemPresence().find((entry) => entry.instanceId === "presence-idle"),
@@ -354,7 +361,7 @@ describe("gateway presence audience", () => {
         );
         expect(rawWatcher?.watchedSessions).toEqual(watchedKeys);
         const { watchedSessions: _watchedSessions, ...person } = rawWatcher!;
-        expect(person.user?.id).toBe(ensureProfileForEmail("watcher@example.com").id);
+        expect(person.user).toMatchObject({ id: watcherProfile.id, isGuest: false });
         expect(person.ts).toBeGreaterThan(0);
         expect(person).toMatchObject({
           onlineSince: expect.any(Number),
@@ -442,7 +449,6 @@ describe("gateway presence audience", () => {
               "guest reports its own activity",
             ).toBe(true);
           }
-          // Device and network inventory stays an operator.read surface.
           const canQuery = canRead && scenario.name !== "visitor";
           expect(query.ok, `${scenario.name} presence.query scope`).toBe(canQuery);
           if (canQuery) {
@@ -500,8 +506,8 @@ describe("gateway presence audience", () => {
         sockets.push(unauthenticated);
         const unauthenticatedEvents = observePresence(unauthenticated);
         const readers = recipients.filter(({ canRead }) => canRead);
-        // The viewer declaration already published activity. Typing within its
-        // 30-second window updates the store without another full roster event.
+        let activityPhase = "late-reader-connect";
+        onTestFailed(() => console.error("[presence-activity-phase]", activityPhase));
         const readNow = Date.now;
         const activityClock = vi.spyOn(Date, "now").mockImplementation(() => readNow() + 30_000);
         const typingStartedAt = Date.now();
@@ -519,20 +525,23 @@ describe("gateway presence audience", () => {
               ),
           ),
         );
-        // Own event rejections before the typing request can fail or time out.
         const [events] = await Promise.all([
           Promise.all(eventPromises),
-          // A late connection publishes an older snapshot before the typing activity.
           openRecipient("late-reader", ["operator.read"])
-            .then(() =>
-              rpcReq(watcher.ws, "session.typing", {
+            .then(() => {
+              activityPhase = "typing-rpc";
+              return rpcReq(watcher.ws, "session.typing", {
                 sessionKey: sharedKey,
                 sessionId: sharedSessionId,
                 typing: true,
-              }),
-            )
-            .then((response) => expect(response).toMatchObject({ ok: true })),
+              });
+            })
+            .then((response) => {
+              expect(response).toMatchObject({ ok: true });
+              activityPhase = "presence-event";
+            }),
         ]).finally(() => activityClock.mockRestore());
+        activityPhase = "activity-complete";
         const activeWatcher = listSystemPresence().find(
           (entry) => entry.instanceId === watcherInstanceId,
         )!;
@@ -585,8 +594,6 @@ describe("gateway presence audience", () => {
             [],
           );
           expect(recipient.rpcPresence).toBeUndefined();
-          // The activity fanout is synchronous. A later response on this socket
-          // is a transport barrier, so absence does not depend on sleeping.
           expect((await rpcReq(recipient.ws, "health")).ok).toBe(true);
           expect(recipient.events, `${recipient.name} activity-driven frames`).toEqual([]);
         }
@@ -624,7 +631,6 @@ describe("gateway presence audience", () => {
           [idle, 1],
           [overlap, 0],
         ] as const) {
-          // A different socket's response cannot join this connection's server close.
           const disconnected = nextIdleRows(remaining);
           const closed = once(connection.ws, "close");
           connection.ws.close();

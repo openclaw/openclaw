@@ -85,7 +85,6 @@ export function useBuzzRelayTestHarness(
   };
 }
 
-/** Signed protocol fixture, not an implementation of the upstream Buzz service. */
 export async function createBuzzRelayFixture() {
   const relayKey = generateSecretKey();
   const botKey = generateSecretKey();
@@ -141,7 +140,6 @@ export async function createBuzzRelayFixture() {
   const sockets = new WebSocketServer({ server });
   const send = (socket: WebSocket, frame: unknown[]) => socket.send(JSON.stringify(frame));
   const storedRoom = (event: Event) => {
-    // Membership notifications carry a room tag but Buzz stores them globally.
     if (event.kind === 44100 || event.kind === 44101) {
       return undefined;
     }
@@ -165,8 +163,6 @@ export async function createBuzzRelayFixture() {
         if (heldSnapshots.has(id)) {
           continue;
         }
-        // Buzz routes to room topics only when every wire filter has #h.
-        // Its stored channel metadata can match #h absent from signed roster tags.
         const room = storedRoom(event);
         const roomScoped = filters.every((filter) => filter["#h"] !== undefined);
         if (Boolean(room) !== roomScoped) {
@@ -231,7 +227,6 @@ export async function createBuzzRelayFixture() {
         if (pauseMembershipQuery && filters.length === 1 && filters[0]?.kinds?.includes(39002)) {
           const pause = pauseMembershipQuery;
           pauseMembershipQuery = undefined;
-          // Hold a stale snapshot independently of the live room stream.
           heldSnapshots.add(value);
           pause(() => {
             respond();

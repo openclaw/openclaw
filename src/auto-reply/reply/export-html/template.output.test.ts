@@ -25,6 +25,31 @@ function textOf(root: ParentNode, selector: string) {
   return Array.from(root.querySelectorAll(selector), (node) => node.textContent).join("\n");
 }
 
+it("renders named references in conversation text and preserves their spelling in inline code", async () => {
+  const source = "&copy; *&copy;* `&copy;`";
+  const { document } = await render([
+    { role: "user", content: source },
+    { role: "assistant", content: [{ type: "text", text: source }] },
+  ]);
+  for (const role of ["user", "assistant"]) {
+    const paragraph = element(document, `#messages .${role}-message .markdown-content p`);
+    expect(paragraph.textContent).toBe("© © &copy;");
+    expect(element(paragraph, "em").textContent).toBe("©");
+    expect(element(paragraph, "code").textContent).toBe("&copy;");
+  }
+});
+
+it("keeps typed autolink labels literal and renders explicit link labels as Markdown", async () => {
+  const url = "https://example.test/&copy;";
+  const { document } = await render([{ role: "user", content: `<${url}> [*&copy;*](${url})` }]);
+
+  const links = document.querySelectorAll("#messages .user-message .markdown-content a");
+  expect(Array.from(links, (link) => [link.textContent, link.getAttribute("href")])).toEqual([
+    [url, url],
+    ["©", url],
+  ]);
+});
+
 it.each([
   ["bash", "", false],
   ["bash", "", true],
@@ -104,4 +129,19 @@ it("restores all tree rows when Escape clears a search", async () => {
 
   expect(search.value).toBe("");
   expect(treeIds()).toEqual(["0", "1", "2"]);
+});
+
+it("moves header token counts to the next unit when they round up to it", async () => {
+  const { document } = await render([
+    { role: "user", content: "hi" },
+    {
+      role: "assistant",
+      content: [{ type: "text", text: "hello" }],
+      usage: { input: 999_500, output: 9_960, cacheRead: 999_499, cacheWrite: 9_949 },
+    },
+  ]);
+  const tokens = Array.from(document.querySelectorAll(".header-info .info-item")).find(
+    (item) => item.querySelector(".info-label")?.textContent === "Tokens:",
+  );
+  expect(tokens?.querySelector(".info-value")?.textContent).toBe("↑1.0M ↓10k R999k W9.9k");
 });

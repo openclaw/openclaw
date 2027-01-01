@@ -1,3 +1,4 @@
+import { agentControlValue } from "../interactive/agent-control.js";
 import { createInteractiveConversationBindingHelpers } from "./interactive-binding-helpers.js";
 import {
   resolvePluginInteractiveRegistrationsMatch,
@@ -16,9 +17,9 @@ type PluginInteractiveDispatchRegistration = {
   namespace: string;
 };
 
-/** Resolved interactive handler match passed to plugin callback dispatch. */
 type PluginInteractiveMatch<TRegistration extends PluginInteractiveDispatchRegistration> = {
   registration: RegisteredInteractiveHandler & TRegistration;
+  data: string;
   namespace: string;
   payload: string;
 };
@@ -40,7 +41,6 @@ export {
   registerPluginInteractiveHandler,
 } from "./interactive-registry.js";
 
-/** Dispatches one interactive callback payload to a matching plugin handler. */
 export async function dispatchPluginInteractiveHandler<
   TRegistration extends PluginInteractiveDispatchRegistration,
   TResult extends { handled?: boolean } | void = { handled?: boolean } | void,
@@ -55,10 +55,11 @@ export async function dispatchPluginInteractiveHandler<
   | { matched: false; handled: false; duplicate: false }
   | { matched: true; handled: boolean; duplicate: boolean; result?: TResult }
 > {
+  const data = agentControlValue(params.data) ?? params.data;
   const match = resolvePluginInteractiveRegistrationsMatch(
     getActivePluginRegistry()?.interactiveHandlers ?? [],
     params.channel,
-    params.data,
+    data,
   );
   if (!match) {
     return { matched: false, handled: false, duplicate: false };
@@ -71,9 +72,10 @@ export async function dispatchPluginInteractiveHandler<
 
   try {
     await params.onMatched?.();
-    const resolved = await params.invoke(match as PluginInteractiveMatch<TRegistration>);
-    // Channel post-processing stays inside the dedupe claim. Committing first
-    // would swallow a retry after a retryable post-handler failure.
+    const resolved = await params.invoke({
+      ...match,
+      data,
+    } as PluginInteractiveMatch<TRegistration>);
     await params.afterInvoke?.(resolved);
     if (dedupeKey) {
       commitPluginInteractiveCallbackDedupe(dedupeKey);
@@ -97,7 +99,6 @@ export async function dispatchPluginInteractiveHandler<
   }
 }
 
-/** Creates a channel dispatcher for plugin-owned interactive callbacks. */
 export function createChannelInteractiveDispatcher<
   TChannel extends string,
   TInteractiveKey extends PropertyKey,
@@ -140,7 +141,7 @@ export function createChannelInteractiveDispatcher<
       dedupeId: params.dedupeId,
       onMatched: params.onMatched,
       afterInvoke: params.afterInvoke,
-      invoke: ({ registration, namespace, payload }) => {
+      invoke: ({ registration, data, namespace, payload }) => {
         const dispatchInteractiveKey = config.dispatchInteractiveKey ?? config.interactiveKey;
         const { [dispatchInteractiveKey]: interactiveContext, ...handlerContext } = params.ctx;
         const conversation = params.conversation ?? {
@@ -154,7 +155,6 @@ export function createChannelInteractiveDispatcher<
         const accountId = params.ctx.accountId.trim();
         const conversationId = params.ctx.conversationId.trim();
 
-        // Unauthorized or unbound senders never receive pluginRoot, so binding helpers fail closed.
         const bindingRegistration =
           params.ctx.auth.isAuthorizedSender && senderId && accountId && conversationId
             ? registration
@@ -170,7 +170,7 @@ export function createChannelInteractiveDispatcher<
           channel: config.channel,
           [config.interactiveKey]: {
             ...interactiveContext,
-            data: params.data,
+            data,
             namespace,
             payload,
           },

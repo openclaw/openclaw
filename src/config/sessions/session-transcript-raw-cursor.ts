@@ -19,7 +19,6 @@ export function encodeRawTranscriptCursor(cursor: RawTranscriptCursor): string {
   return Buffer.from(JSON.stringify(cursor), "utf8").toString("base64url");
 }
 
-/** Mint the raw-delta cursor for a generation-consistent transcript snapshot. */
 export function createTranscriptRawDeltaCursor(params: {
   agentId: string;
   generation: string;
@@ -67,7 +66,6 @@ export function bootstrapRawTranscriptCursor(
   };
 }
 
-/** Host adapters validate limits before acquiring a database handle. */
 export function normalizeRawDeltaLimits(limits: SessionTranscriptRawDeltaLimits) {
   const maxEvents = normalizeVisibleMessageLimit(
     limits.maxEvents,

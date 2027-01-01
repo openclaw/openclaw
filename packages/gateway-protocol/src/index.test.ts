@@ -58,8 +58,26 @@ describe("precompiled protocol validators", () => {
     );
   });
 
+  it("requires a parent for a working or finished child roster", () => {
+    for (const validate of [p.validateSessionsListParams, p.validateSessionsSubscribeParams]) {
+      expect(validate({ spawnedBy: "parent", subagentView: "working" })).toBe(true);
+      expect(validate({ spawnedBy: "parent", subagentView: "finished" })).toBe(true);
+      expect(validate({ spawnedBy: "parent", subagentView: "anything" })).toBe(false);
+      expect(validate({ subagentView: "working" })).toBe(false);
+      const global = { spawnedBy: "global", subagentRequesterAgentId: "research" };
+      expect(validate({ ...global, subagentView: "working", agentId: "worker" })).toBe(true);
+      expect(validate({ ...global, subagentView: "finished" })).toBe(true);
+      expect(validate(global)).toBe(false);
+      expect(validate({ ...global, spawnedBy: "parent", subagentView: "working" })).toBe(false);
+    }
+  });
+
   it("accepts bounded session-list attribution without requiring it from other clients", () => {
-    check(p.validateSessionsListParams, [{}, { source: "dashboard", rowMode: "compact" }]);
+    check(p.validateSessionsListParams, [
+      {},
+      { source: "dashboard", rowMode: "compact" },
+      { source: "sessions-search", rowMode: "dashboard", archived: "all", limit: 200 },
+    ]);
     check(p.validateSessionsListParams, [], [{ source: "arbitrary-private-caller" }]);
   });
 

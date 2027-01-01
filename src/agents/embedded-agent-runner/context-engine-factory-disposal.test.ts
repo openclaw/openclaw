@@ -12,6 +12,7 @@ import {
   trackAsyncWork,
 } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { waitForSessionMaintenance } from "../session-maintenance/coordinator.js";
 import { createMaintenanceEngine } from "./context-engine-maintenance.fixtures.test-support.js";
 import { runContextEngineMaintenance } from "./context-engine-maintenance.js";
@@ -27,10 +28,8 @@ it.for([
   const db = new DatabaseSync(":memory:");
   db.exec("CREATE TABLE answer(value INTEGER); INSERT INTO answer VALUES (42)");
   const context = new AsyncLocalStorage<string>();
-  const activeEntered = createDeferredCore();
-  const finishActive = createDeferredCore();
-  const releaseEntered = createDeferredCore();
-  const finishReleases = createDeferredCore();
+  const activeGate = createEnteredGate();
+  const releaseGate = createEnteredGate();
   const failure = new Error("fixture resource release failed");
   const warn = vi.spyOn(log, "warn").mockImplementation(() => {});
   const completedCleanup = new Set<string>();
@@ -52,8 +51,7 @@ it.for([
       engine: createMaintenanceEngine(
         async () => {
           if (id === "active") {
-            activeEntered.resolve();
-            await finishActive.promise;
+            await activeGate.hold();
           }
           return { changed: false, bytesFreed: 0, rewrittenEntries: 0 };
         },
@@ -120,8 +118,7 @@ it.for([
         closeFactoryWork,
         release: async () => {
           releaseFacts.push([index, factorySettled, completedCleanup.has(id)]);
-          releaseEntered.resolve();
-          await finishReleases.promise;
+          await releaseGate.hold();
           if (releaseFailure && index === 1) {
             throw failure;
           }
@@ -132,16 +129,16 @@ it.for([
   };
   try {
     await schedule(ids[0], 0);
-    await racePromiseWithAbortSignal(activeEntered.promise, ctx.signal);
+    await racePromiseWithAbortSignal(activeGate.entered, ctx.signal);
     await schedule(ids[1], 1);
     await schedule(ids[2], 2);
-    finishActive.resolve();
-    await racePromiseWithAbortSignal(releaseEntered.promise, ctx.signal);
+    activeGate.release();
+    await racePromiseWithAbortSignal(releaseGate.entered, ctx.signal);
     const completed = vi.fn();
     pending.push(waitForSessionMaintenance(sessionKey).then(completed));
     await setImmediate();
     expect(completed).not.toHaveBeenCalled();
-    finishReleases.resolve();
+    releaseGate.release();
     await waitForSessionMaintenance(sessionKey);
     await Promise.all(pending);
     expect(closings).toEqual(Array.from({ length: 3 }, () => [true, true]));
@@ -157,8 +154,8 @@ it.for([
       );
     }
   } finally {
-    finishReleases.resolve();
-    finishActive.resolve();
+    releaseGate.release();
+    activeGate.release();
     for (const engine of engines.values()) {
       engine.done.resolve();
     }

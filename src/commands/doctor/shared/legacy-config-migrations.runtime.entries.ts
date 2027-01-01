@@ -1,3 +1,4 @@
+import { formatRecoveryCommand } from "../../../cli/command-format.js";
 import { applyImplicitAgentRosterDefaults } from "../../../config/implicit-agent-roster.js";
 import { retainLegacyDefaultAgentId } from "../../../config/legacy.default-agent-owner.js";
 import {
@@ -47,7 +48,6 @@ function migrateAgentEntries(
   changes.push("Moved agents.list → keyed agents.entries.");
 }
 
-/** Writers preserve existing responsibilities; Doctor uses the retired marker's original owner. */
 export function retireLegacyAgentDefaultMarkers<T extends object>(raw: T) {
   const agents = getRecord(getRecord(raw)?.agents);
   const entries = getRecord(agents?.entries);
@@ -93,7 +93,9 @@ export const LEGACY_AGENT_ROSTER_RULES: LegacyConfigRule[] = [
     path: ["agents", "list"],
     match: (_value, root) =>
       Object.prototype.propertyIsEnumerable.call(getRecord(root.agents), "list"),
-    message: 'agents.list moved to keyed agents.entries. Run "openclaw doctor --fix".',
+    get message() {
+      return `agents.list moved to keyed agents.entries. Run "${formatRecoveryCommand("openclaw doctor --fix")}".`;
+    },
   },
   {
     path: ["agents", "entries"],
@@ -102,8 +104,9 @@ export const LEGACY_AGENT_ROSTER_RULES: LegacyConfigRule[] = [
         const record = getRecord(entry);
         return record !== null && typeof record.default === "boolean";
       }),
-    message:
-      'Legacy agents.entries default markers need explicit surface owners. Run "openclaw doctor --fix".',
+    get message() {
+      return `Legacy agents.entries default markers need explicit surface owners. Run "${formatRecoveryCommand("openclaw doctor --fix")}".`;
+    },
   },
 ];
 
@@ -138,7 +141,6 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_ENTRIES: LegacyConfigMigrationSpec
       if (retired.agentCount < 2 || nextAgents.ownership !== undefined) {
         return;
       }
-      // Recovery validates the registry's candidate before the later Doctor config flow.
       nextAgents.ownership = "explicit";
       changes.push("Stamped the multi-agent roster for explicit per-surface ownership.");
     },

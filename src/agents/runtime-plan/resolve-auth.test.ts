@@ -365,6 +365,23 @@ describe("resolvePreparedRuntimeModelAuth", () => {
     expect(resolveAuth).not.toHaveBeenCalled();
   });
 
+  it("refuses a cooling profile tier with its stored billing reason", async () => {
+    const store = authStore({ [firstId]: apiKey("first-key") });
+    setProfileCooldown(store, firstId, { cooldownReason: "billing" });
+
+    await expect(
+      resolveAttempts({
+        attempts: profileThenDirect(makeProfilePlan(firstId)),
+        store,
+        resolveAuth: vi.fn(async () => ({ plan: authProvider, auth: "unused" })),
+      }),
+    ).rejects.toMatchObject({
+      reason: "billing",
+      code: "auth_profile_cooldown",
+      profileId: firstId,
+    });
+  });
+
   it.each(["secret-ref", "oauth-refresh"] as const)(
     "does not unlock direct fallback after %s failure",
     async (kind) => {

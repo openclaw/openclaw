@@ -83,7 +83,6 @@ describeLive("opencode Zen live catalog drift", () => {
     const discoveredIds = discovered.models.map((model) => model.id).toSorted();
     expect(new Set(discoveredIds).size).toBe(discoveredIds.length);
 
-    // Listed ids without public metadata stay visible; only inactive metadata rows hide them.
     const inactiveIds = new Set(
       listOpencodeZenModelCatalogEntries()
         .filter((row) => row.status)

@@ -8,6 +8,7 @@ import { Worker } from "node:worker_threads";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
+  type BundledPluginReloadSource,
   bundledPluginCaptureInputs,
   resolveBundledPluginReloadSource,
 } from "./plugin-bundled-reload.js";
@@ -17,13 +18,14 @@ import {
   waitForPluginCacheRetirement,
 } from "./plugin-cache.js";
 import { capturePluginGenerationArtifact } from "./plugin-generation-artifact.js";
+import { preparePluginGenerationArtifact } from "./plugin-generation-worker.js";
 import { bindPluginInstanceModuleLoader } from "./plugin-instance-module-loader.js";
 import { PluginInstance } from "./plugin-instance.js";
 import { withPluginSourceCaptureDirectory } from "./plugin-package-metadata-capture.js";
+import { withPluginSourceCaptureStorage } from "./plugin-source-capture-context.js";
 
 const temp = useAutoCleanupTempDirTracker(afterEach);
 const instances: PluginInstance[] = [];
-// Registry retirement owns hooks and captures; tests settle the same owner.
 afterEach(async () => {
   for (const instance of instances.splice(0).toReversed()) {
     await instance.dispose();
@@ -34,9 +36,58 @@ afterEach(async () => {
 });
 type Probe = { value: string; increment: () => number; late: () => Promise<string> };
 
-it.each(["_scriptName", "import.meta.url"])(
-  "does not capture the host build for a discarded URL based on %s",
-  async (base) => {
+function writeOwnedChunk(root: string, name: string, bytes: string) {
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  fs.writeFileSync(
+    path.join(root, "dist/runtime-dependency-ownership.json"),
+    JSON.stringify({ chunks: { [name]: { sha256, extensions: ["demo"] } } }),
+  );
+}
+
+function captureBundledArtifact(
+  captures: string,
+  plugin: string,
+  entry: string,
+  policy: BundledPluginReloadSource,
+) {
+  return withPluginSourceCaptureDirectory(captures, () =>
+    capturePluginGenerationArtifact(
+      ...bundledPluginCaptureInputs({
+        rootDir: plugin,
+        source: entry,
+        bundledReloadSource: policy,
+      }),
+      (run) => run(),
+      undefined,
+      undefined,
+      undefined,
+      policy,
+    ),
+  );
+}
+
+function createBundledInstance(captures: string, plugin: string, entry: string) {
+  return withPluginSourceCaptureDirectory(captures, () => {
+    const instance = new PluginInstance("demo");
+    instances.push(instance);
+    bindPluginInstanceModuleLoader({
+      instance,
+      origin: "bundled",
+      source: entry,
+      rootDir: plugin,
+      reloadBundledCode: true,
+    });
+    return instance;
+  });
+}
+
+it.each(
+  ["_scriptName", "import.meta.url"].flatMap((base) =>
+    ["sync", "async"].map((mode) => ({ base, mode })),
+  ),
+)(
+  "does not capture the host build for a discarded URL based on $base ($mode)",
+  async ({ base, mode }) => {
     const root = temp.make("bundled-reload-url-base-");
     const captures = temp.make("bundled-reload-url-captures-");
     const plugin = path.join(root, "dist/extensions/demo");
@@ -56,32 +107,22 @@ it.each(["_scriptName", "import.meta.url"])(
     fs.writeFileSync(codec, codecBytes);
     fs.writeFileSync(asset, Buffer.from("0061736d01000000", "hex"));
     fs.writeFileSync(unrelated, "unrelated host asset");
-    fs.writeFileSync(
-      path.join(root, "dist/runtime-dependency-ownership.json"),
-      JSON.stringify({
-        chunks: {
-          "codec.mjs": {
-            sha256: createHash("sha256").update(codecBytes).digest("hex"),
-            extensions: ["demo"],
-          },
-        },
-      }),
-    );
+    writeOwnedChunk(root, "codec.mjs", codecBytes);
     const policy = resolveBundledPluginReloadSource(plugin);
-    const artifact = withPluginSourceCaptureDirectory(captures, () =>
-      capturePluginGenerationArtifact(
-        ...bundledPluginCaptureInputs({
-          rootDir: plugin,
-          source: entry,
-          bundledReloadSource: policy,
-        }),
-        (run) => run(),
-        undefined,
-        undefined,
-        undefined,
-        policy,
-      ),
-    );
+    const artifact =
+      mode === "async"
+        ? (
+            await withPluginSourceCaptureStorage(
+              { stateDir: captures, placement: "temporary" },
+              () =>
+                preparePluginGenerationArtifact({
+                  rootDir: plugin,
+                  source: entry,
+                  bundledReload: true,
+                }),
+            )
+          ).artifact
+        : captureBundledArtifact(captures, plugin, entry, policy);
     try {
       expect(artifact.hasSource(entry)).toBe(true);
       expect(artifact.hasSource(codec)).toBe(true);
@@ -112,20 +153,7 @@ it("leaves absolute host imports outside a captured dependency's package untouch
   fs.writeFileSync(shared, "module.exports = 'canonical host';");
   fs.writeFileSync(dependencyEntry, `export const read = () => import(${JSON.stringify(shared)});`);
   const policy = resolveBundledPluginReloadSource(plugin);
-  const artifact = withPluginSourceCaptureDirectory(captures, () =>
-    capturePluginGenerationArtifact(
-      ...bundledPluginCaptureInputs({
-        rootDir: plugin,
-        source: entry,
-        bundledReloadSource: policy,
-      }),
-      (run) => run(),
-      undefined,
-      undefined,
-      undefined,
-      policy,
-    ),
-  );
+  const artifact = captureBundledArtifact(captures, plugin, entry, policy);
   try {
     const capturedDependency = artifact.captureResolvedModule(dependencyEntry)!;
     artifact.prepareModule(capturedDependency);
@@ -155,17 +183,7 @@ it("keeps host shared imports available to bundled Workers across recovery and d
   fs.writeFileSync(shared, sharedBytes);
   fs.symlinkSync(plugin, path.join(root, "dist/extensions/alias"), "junction");
   fs.writeFileSync(workerPath, workerBytes);
-  fs.writeFileSync(
-    path.join(root, "dist/runtime-dependency-ownership.json"),
-    JSON.stringify({
-      chunks: {
-        "owned.worker.mjs": {
-          sha256: createHash("sha256").update(workerBytes).digest("hex"),
-          extensions: ["demo"],
-        },
-      },
-    }),
-  );
+  writeOwnedChunk(root, "owned.worker.mjs", workerBytes);
   fs.writeFileSync(
     entry,
     `import shared from "../../shared.cjs";
@@ -176,19 +194,7 @@ it("keeps host shared imports available to bundled Workers across recovery and d
       workerUrl: new URL("../../owned.worker.mjs", import.meta.url) };`,
   );
   const host = createRequire(import.meta.url)(shared);
-  const create = () =>
-    withPluginSourceCaptureDirectory(captures, () => {
-      const instance = new PluginInstance("demo");
-      instances.push(instance);
-      bindPluginInstanceModuleLoader({
-        instance,
-        origin: "bundled",
-        source: entry,
-        rootDir: plugin,
-        reloadBundledCode: true,
-      });
-      return instance;
-    });
+
   const load = (instance: PluginInstance) =>
     (
       instance.loadModule(entry) as {
@@ -204,14 +210,14 @@ it("keeps host shared imports available to bundled Workers across recovery and d
       await worker.terminate();
     }
   };
-  const instance = create();
+  const instance = createBundledInstance(captures, plugin, entry);
   expect(load(instance).increment()).toBe(1);
   expect(load(instance).sharedSource).toBe(sharedBytes);
   expect(fs.readdirSync(fileURLToPath(load(instance).directory.href))).toContain("demo");
   expect(fs.readdirSync(fileURLToPath(load(instance).directory.href))).toContain("alias");
   expect(host.count).toBe(1);
   await runWorker(load(instance).workerUrl);
-  const recovery = withPluginSourceCaptureDirectory(captures, () =>
+  const recovery = await withPluginSourceCaptureDirectory(captures, () =>
     instance.captureModuleLoaderRecovery(),
   );
   await instance.dispose();
@@ -277,7 +283,7 @@ it("captures bundled WebAssembly libraries without requiring their bundled-away 
   const load = (owner: PluginInstance) =>
     (owner.loadModule(entry) as { default(): boolean }).default();
   expect(load(instance)).toBe(true);
-  const recovery = withPluginSourceCaptureDirectory(captures, () =>
+  const recovery = await withPluginSourceCaptureDirectory(captures, () =>
     instance.captureModuleLoaderRecovery(),
   );
   await instance.dispose();
@@ -330,17 +336,7 @@ it.each([
     if (compiled) {
       const chunk = cjs ? `exports.chunk = "${version}";` : `export const chunk = "${version}";`;
       fs.writeFileSync(path.join(root, "dist", `owned.${suffix}`), chunk);
-      fs.writeFileSync(
-        path.join(root, "dist/runtime-dependency-ownership.json"),
-        JSON.stringify({
-          chunks: {
-            [`owned.${suffix}`]: {
-              sha256: createHash("sha256").update(chunk).digest("hex"),
-              extensions: ["demo"],
-            },
-          },
-        }),
-      );
+      writeOwnedChunk(root, `owned.${suffix}`, chunk);
     }
     fs.writeFileSync(
       path.join(plugin, `helper.${suffix}`),
@@ -373,37 +369,24 @@ it.each([
       `export { default } from "../../../dist/extensions/demo/index.mjs";`,
     );
   }
-  const create = () =>
-    withPluginSourceCaptureDirectory(captures, () => {
-      const instance = new PluginInstance("demo");
-      instances.push(instance);
-      bindPluginInstanceModuleLoader({
-        instance,
-        origin: "bundled",
-        source: selectedEntry,
-        rootDir: selectedRoot,
-        reloadBundledCode: true,
-      });
-      return instance;
-    });
+
   const load = (instance: PluginInstance): Probe => {
     const module = instance.loadModule(selectedEntry) as Probe & { default?: Probe };
     return module.default ?? module;
   };
   writeVersion("A");
-  const first = create();
-  // The host package keeps its own cache facts while the plugin code is captured.
+  const first = createBundledInstance(captures, selectedRoot, selectedEntry);
   expect(getPluginCacheRoot(selectedRoot)).not.toBe(getPluginCacheRoot(root));
   expect(load(first).value).toBe("AA");
   expect(load(first).increment()).toBe(1);
   expect(host.count).toBe(1);
   writeVersion("B");
-  const second = create();
+  const second = createBundledInstance(captures, selectedRoot, selectedEntry);
   expect(load(second).value).toBe("BB");
   expect(load(second).increment()).toBe(2);
   expect(host.count).toBe(2);
   expect(await second.run(() => load(second).late())).toBe("B late");
-  const recovery = withPluginSourceCaptureDirectory(captures, () =>
+  const recovery = await withPluginSourceCaptureDirectory(captures, () =>
     second.captureModuleLoaderRecovery(),
   );
   await second.dispose();

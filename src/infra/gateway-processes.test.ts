@@ -1,11 +1,17 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withTempDir } from "../test-utils/temp-dir.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
+import { writeLauncher } from "../update/launcher.js";
 import type { GatewayOwnerLeaseIdentity } from "./gateway-owner-lease.types.js";
 import { getWindowsPowerShellExePath, getWindowsSystem32ExePath } from "./windows-install-roots.js";
 
 const spawn = vi.hoisted(() => vi.fn());
 const readFile = vi.hoisted(() => vi.fn());
 const listeners = vi.hoisted(() => vi.fn());
+const parentOf = vi.hoisted(() => vi.fn());
+const readlink = vi.hoisted(() => vi.fn());
 const readOwner = vi.hoisted(() =>
   vi.fn<typeof import("./gateway-owner-lease.js").readGatewayOwnerLease>(),
 );
@@ -24,7 +30,10 @@ vi.mock("node:fs", async () => {
   const { mockNodeBuiltinModule } = await import("openclaw/plugin-sdk/test-node-mocks");
   return mockNodeBuiltinModule(
     () => vi.importActual<typeof import("node:fs")>("node:fs"),
-    { readFileSync: (...args: unknown[]) => readFile(...args) },
+    {
+      readFileSync: (...args: unknown[]) => readFile(...args),
+      readlinkSync: (...args: unknown[]) => readlink(...args),
+    },
     { mirrorToDefault: true },
   );
 });
@@ -40,6 +49,9 @@ vi.mock("./gateway-owner-lease.js", () => ({
   readGatewayOwnerLeaseAsync: readOwnerAsync,
 }));
 
+// mock-isolation: Inject process parents without reading host process tables.
+vi.mock("@openclaw/proc-safe/identity", () => ({ readProcessIdentity: parentOf }));
+
 // mock-isolation: Keep synthetic process-safety cases independent of global logger state.
 vi.mock("../logging/subsystem.js", () => ({
   createSubsystemLogger: vi.fn(() => ({ debug: vi.fn() })),
@@ -49,8 +61,10 @@ const {
   findVerifiedGatewayListenerPidsOnPortSync: find,
   findVerifiedGatewayListenerPidsOnPort: findAsync,
   signalVerifiedGatewayPidSync: signal,
+  stopVerifiedGatewayPid: stop,
 } = await import("./gateway-processes.js");
 
+const realFs = await vi.importActual<typeof import("node:fs")>("node:fs");
 const output = (stdout: string) => ({ error: null, status: 0, stdout });
 const spyOnKill = () => vi.spyOn(process, "kill").mockImplementation(() => true);
 function expectRefused(killSpy: ReturnType<typeof spyOnKill>) {
@@ -89,9 +103,12 @@ function gatewayOwner(
 }
 
 describe("gateway-processes", () => {
-  beforeEach(() =>
-    [spawn, readFile, listeners, readOwner, readOwnerAsync].forEach((mock) => mock.mockReset()),
-  );
+  beforeEach(() => {
+    [spawn, readFile, listeners, parentOf, readOwner, readOwnerAsync].forEach((mock) =>
+      mock.mockReset(),
+    );
+    readlink.mockReset().mockImplementation(realFs.readlinkSync);
+  });
 
   afterEach(() => vi.restoreAllMocks());
 
@@ -122,6 +139,51 @@ describe("gateway-processes", () => {
       }
     },
   );
+
+  it.each([
+    [
+      "the verified launcher after it reloaded",
+      `node\0LAUNCHER\0--launcher-exited-ago=12.5\0gateway\0--token\0secret`,
+      false,
+      400,
+    ],
+    ["a checkout started as ./openclaw.mjs", `node\0./openclaw.mjs\0gateway`, false, 400],
+    ["an edited launcher at the launcher path", `node\0LAUNCHER\0gateway`, true, 500],
+    ["the verified launcher running another command", `node\0LAUNCHER\0agent`, false, 500],
+  ])("stops a renamed release gateway through %s", async (_case, argv, edited, expected) => {
+    await withTempDir("openclaw-stop-launcher-", async (dir) => {
+      const env = { ...process.env, OPENCLAW_STATE_DIR: path.join(dir, "state") };
+      const prefix = path.join(dir, "state", "git-install");
+      const checkout = path.join(dir, "checkout");
+      await fs.mkdir(path.join(prefix, "openclaw", "dist"), { recursive: true });
+      await fs.mkdir(path.join(prefix, "releases"), { recursive: true });
+      await fs.mkdir(path.join(checkout, ".git"), { recursive: true });
+      await fs.writeFile(path.join(prefix, "openclaw", "dist", "index.js"), "");
+      await fs.writeFile(path.join(prefix, "releases", ".trial"), '{"v":2}');
+      const launcher = await writeLauncher(prefix);
+      if (edited) {
+        await fs.appendFile(launcher, "// local edit\n");
+      }
+      await fs.writeFile(path.join(checkout, "release-launcher-forward.mjs"), "");
+      await fs.writeFile(path.join(checkout, ".git", "openclaw-launcher"), launcher);
+      mockProcessPlatform("linux");
+      parentOf.mockImplementation((pid: number) => (pid === 500 ? { pid, parentPid: 400 } : null));
+      readlink.mockImplementation((file: string) =>
+        file === "/proc/400/cwd" ? checkout : realFs.readlinkSync(file),
+      );
+      readFile.mockImplementation((file: string) =>
+        file === "/proc/500/cmdline"
+          ? "openclaw-gateway\0"
+          : file === "/proc/400/cmdline"
+            ? `${argv.replace("LAUNCHER", launcher)}\0`
+            : realFs.readFileSync(file, "utf8"),
+      );
+      const killSpy = spyOnKill();
+
+      expect(await stop(500, { env, port: 18789 })).toBe(expected);
+      expect(killSpy).toHaveBeenCalledExactlyOnceWith(expected, "SIGTERM");
+    });
+  });
 
   it("dedupes and filters verified gateway listener pids on unix and windows", () => {
     mockProcessPlatform("linux");

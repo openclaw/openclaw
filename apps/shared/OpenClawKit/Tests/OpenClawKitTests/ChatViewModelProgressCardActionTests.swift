@@ -6,7 +6,7 @@ import Testing
 
 /// Minimal transport for the task-list header actions; unrelated protocol methods keep
 /// their defaults.
-private final class ProgressCardActionTestTransport: @unchecked Sendable, OpenClawChatTransport {
+private final class ProgressCardActionTestTransport: @unchecked Sendable, ChatTransportStub {
     struct ClearCall: Equatable {
         let sessionKey: String
         let agentID: String?
@@ -96,16 +96,6 @@ private final class ProgressCardActionTestTransport: @unchecked Sendable, OpenCl
         throw NSError(domain: "ProgressCardActionTestTransport", code: 1)
     }
 
-    func requestHealth(timeoutMs _: Int) async throws -> Bool {
-        true
-    }
-
-    func events() -> AsyncStream<OpenClawChatTransportEvent> {
-        AsyncStream { continuation in
-            continuation.finish()
-        }
-    }
-
     func gatewayAdvertisesMethod(_ method: String) async -> Bool? {
         method == "progressCard.get" || (self.advertisesRefresh && method == "progressCard.refresh")
     }
@@ -188,7 +178,7 @@ struct ChatViewModelProgressCardActionTests {
         vm.clearSavedProgressCard()
 
         await waitForObservedState {
-            vm.errorText == "Could not clear the saved plan. Retry or dismiss it locally."
+            vm.errorText == "Couldn’t clear the plan."
         }
         #expect(transport.clears.count == 1)
         #expect(vm.progressCard?.revision == 7)
@@ -210,7 +200,7 @@ struct ChatViewModelProgressCardActionTests {
         transport.setCard(progressCard(revision: 8))
         await vm.handleTransportEvent(.progressCardChanged(ProgressCardChangedEvent(
             sessionkey: "agent:main:main",
-            revision: AnyCodable(8))))?.value
+            revision: 8)))?.value
         #expect(vm.progressCard?.revision == 8)
         #expect(!vm.progressCardRefreshPending)
         #expect(transport.refreshKeys.count == 1)
@@ -228,7 +218,7 @@ struct ChatViewModelProgressCardActionTests {
 
         vm.requestProgressCardRefresh()
         await waitForObservedState {
-            !vm.progressCardRefreshPending && vm.errorText == "Could not refresh the plan. Try Refresh again."
+            !vm.progressCardRefreshPending && vm.errorText == "Couldn’t refresh the plan."
         }
         // The request may have been accepted before it failed to answer, so the retry must not look new.
         transport.setRefreshFails(false)
@@ -247,7 +237,7 @@ struct ChatViewModelProgressCardActionTests {
 
         vm.requestProgressCardRefresh()
         await waitForObservedState {
-            !vm.progressCardRefreshPending && vm.errorText == "Could not refresh the plan. Try Refresh again."
+            !vm.progressCardRefreshPending && vm.errorText == "Couldn’t refresh the plan."
         }
         transport.setRefreshFails(false)
         vm.requestProgressCardRefresh()
@@ -265,13 +255,13 @@ struct ChatViewModelProgressCardActionTests {
         vm.requestProgressCardRefresh()
         await transport.refreshes(atLeast: 1)
         await vm.handleTransportEvent(.progressCardChanged(ProgressCardChangedEvent(
-            sessionkey: "agent:main:main", revision: AnyCodable(8))))?.value
+            sessionkey: "agent:main:main", revision: 8)))?.value
         #expect(vm.progressCard?.revision == 8)
         #expect(vm.progressCardRefreshPending)
         #expect(transport.refreshKeys.count == 1)
         transport.setCard(progressCard(revision: 9))
         await vm.handleTransportEvent(.progressCardChanged(ProgressCardChangedEvent(
-            sessionkey: "agent:main:main", revision: AnyCodable(9))))?.value
+            sessionkey: "agent:main:main", revision: 9)))?.value
         await waitForObservedState { !vm.progressCardRefreshPending }
         #expect(vm.progressCard?.revision == 9)
     }
@@ -286,7 +276,7 @@ struct ChatViewModelProgressCardActionTests {
         await transport.refreshes(atLeast: 1)
         transport.setCard(progressCard(revision: 8))
         await vm.handleTransportEvent(.progressCardChanged(ProgressCardChangedEvent(
-            sessionkey: "agent:main:main", revision: AnyCodable(8))))?.value
+            sessionkey: "agent:main:main", revision: 8)))?.value
         #expect(vm.progressCard?.revision == 8)
         #expect(vm.progressCardRefreshPending)
         transport.releaseAcceptance()

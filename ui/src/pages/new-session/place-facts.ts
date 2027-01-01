@@ -25,7 +25,6 @@ export function environmentIssueFact(
   return update
     ? t("newSession.nodeUpdateRequired", {
         updateCommand: update.updateCommand,
-        restartCommand: update.headlessReconnectCommand,
       })
     : environment?.issues?.find((issue) => issue.code === "worker-host-unavailable")?.message;
 }

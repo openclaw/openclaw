@@ -65,14 +65,11 @@ it.runIf(process.platform === "win32")(
       );
       const [workerObserved] = await once(worker, "message", { signal });
       expect(workerObserved).toEqual(observed);
-      // The run ID is absent from argv: native cwd inspection sees the retained path,
-      // while start-ordered ancestry still proves this inspector's child is not handoff work.
       const census = inspectOtherOpenClawProcesses({
         runId: "absent-fixture-run",
         artifactPaths: [retained],
       });
       expect(census.matchingPids).not.toContain(child.pid);
-      // Unrelated same-user processes on hosted runners may have unreadable PEBs.
       expect(census.unverifiedPids).not.toContain(child.pid);
       if (census.unverifiedPids.length === 0) {
         expect(census.error).toBeUndefined();

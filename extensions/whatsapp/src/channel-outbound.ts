@@ -1,8 +1,4 @@
-import {
-  createMessageReceiptFromOutboundResults,
-  defineChannelMessageAdapter,
-  type ChannelMessageSendResult,
-} from "openclaw/plugin-sdk/channel-outbound";
+import { createChannelMessageAdapterFromOutbound } from "openclaw/plugin-sdk/channel-outbound";
 import type { ChannelOutboundAdapter } from "openclaw/plugin-sdk/channel-send-result";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { whatsappOutboundBase } from "./outbound-base.js";
@@ -36,52 +32,10 @@ export const whatsappChannelOutbound = {
   }),
 };
 
-function toWhatsAppMessageSendResult(
-  result: Awaited<ReturnType<NonNullable<typeof whatsappChannelOutbound.sendText>>>,
-  replyToId?: string | null,
-): ChannelMessageSendResult {
-  const source = result as typeof result & { toJid?: string };
-  const receipt =
-    result.receipt ??
-    createMessageReceiptFromOutboundResults({
-      results: result.messageId
-        ? [
-            {
-              channel: "whatsapp",
-              messageId: result.messageId,
-              toJid: source.toJid,
-            },
-          ]
-        : [],
-      kind: "text",
-      ...(replyToId ? { replyToId } : {}),
-    });
-  return {
-    messageId: result.messageId || receipt.primaryPlatformMessageId,
-    receipt,
-  };
-}
-
-export const whatsappMessageAdapter = defineChannelMessageAdapter({
+export const whatsappMessageAdapter = createChannelMessageAdapterFromOutbound({
   id: "whatsapp",
-  durableFinal: {
-    capabilities: {
-      text: true,
-      replyTo: true,
-      messageSendingHooks: true,
-    },
-  },
-  send: {
-    text: async ({ onDeliveryResult, ...ctx }) => {
-      const result = await whatsappChannelOutbound.sendText!({
-        ...ctx,
-        onDeliveryResult: onDeliveryResult
-          ? async (progress) => {
-              await onDeliveryResult(toWhatsAppMessageSendResult(progress, ctx.replyToId));
-            }
-          : undefined,
-      });
-      return toWhatsAppMessageSendResult(result, ctx.replyToId);
-    },
+  outbound: {
+    deliveryCapabilities: whatsappChannelOutbound.deliveryCapabilities,
+    sendText: whatsappChannelOutbound.sendText,
   },
 });

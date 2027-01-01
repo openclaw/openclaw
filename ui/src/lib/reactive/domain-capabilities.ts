@@ -4,7 +4,6 @@ import type { RuntimeConfigCapability } from "../config/runtime-config-capabilit
 import type { SessionCapability, SessionListScope } from "../sessions/session-capability.ts";
 import { projectOwner, projectSource } from "./projection.ts";
 
-/** These owners mutate synchronously; every publication invalidates their projection. */
 export function projectAgents(source: Pick<AgentCapability, "state" | "subscribe">) {
   return projectOwner(source, (agents) => agents.state);
 }
@@ -13,22 +12,25 @@ export function projectChannels(source: Pick<ChannelCapability, "state" | "subsc
   return projectOwner(source, (channels) => channels.state);
 }
 
-export function projectRuntimeConfig(
-  source: Pick<
+export function readRuntimeConfig(
+  config: Pick<
     RuntimeConfigCapability,
     "state" | "subscribe" | "canSet" | "canApply" | "canPatch" | "canOpenFile"
   >,
 ) {
-  return projectOwner(source, (config) => ({
+  return {
     state: config.state,
     canSet: config.canSet,
     canApply: config.canApply,
     canPatch: config.canPatch,
     canOpenFile: config.canOpenFile,
-  }));
+  };
 }
 
-/** Query membership and admission remain with the session capability. */
+export function projectRuntimeConfig(source: Parameters<typeof readRuntimeConfig>[0]) {
+  return projectOwner(source, readRuntimeConfig);
+}
+
 export function projectSessionList(source: {
   sessions: Pick<SessionCapability, "listSnapshot" | "subscribeList">;
   scope: SessionListScope;

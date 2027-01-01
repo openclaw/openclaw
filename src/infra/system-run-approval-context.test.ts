@@ -6,7 +6,6 @@ import {
 } from "./system-run-approval-context.js";
 
 const identity = { cwd: "/tmp", agentId: "main", sessionKey: "agent:main:main" };
-// Shared input/expectation fixtures must not hide mutations by the normalizer.
 const preparedPlan = Object.freeze({
   argv: Object.freeze(["jq", "--version"]),
   commandText: "jq --version",
@@ -81,6 +80,14 @@ describe("parsePreparedSystemRunPayload", () => {
       ).toBeNull();
     },
   );
+
+  test.each([
+    ["app", "app"],
+    ["other", undefined],
+    [undefined, undefined],
+  ])("recognizes only the app exec host in prepare metadata (%s)", (execHost, expected) => {
+    expect(parsePayload({ plan: preparedPlan, execHost })?.execHost).toBe(expected);
+  });
 
   test("parses prepared exec policy metadata", () => {
     const execPolicy = { security: "allowlist", ask: "always" };

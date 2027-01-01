@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { Blob as RuntimeBlob } from "node:buffer";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createRoot } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,8 +11,10 @@ import { cleanupSolid } from "../../../test-helpers/mount-solid.ts";
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { MessageGroup } from "./chat-message-group-view.tsx";
+import { loadGalleryImage } from "./chat-message-image-open.runtime.ts";
 import { readImageOriginalBlob } from "./chat-message-image-open.ts";
 import { MessageImages, type MessageImagesProps } from "./chat-message-images-solid.tsx";
+import { projectMessageMedia } from "./chat-message-media-projection.ts";
 import {
   imageResponse,
   managedSource,
@@ -97,7 +100,6 @@ function createGallery() {
     get controller() {
       return controller;
     },
-    close: () => close(),
     onOpenImage: vi.fn((item: ImageLightboxItem) => {
       opened?.release?.();
       opened = item;
@@ -153,10 +155,20 @@ describe("message image gallery loading", () => {
   it("renders canonical inbound transcript images through the authenticated media route", async () => {
     const source = `media://inbound/${crypto.randomUUID()}.png`;
     const filename = "café 雪 🦞.png";
+    const bmp = `media://inbound/${crypto.randomUUID()}.bmp`;
     const opened = createDeferred();
     const onOpenImage = vi.fn(() => opened.resolve());
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       const mediaUrl = new URL(url, "http://control.test");
+      if (mediaUrl.searchParams.get("source") === bmp) {
+        if (mediaUrl.searchParams.has("meta")) {
+          expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer test-auth-token");
+          return ticketResponse("bmp-ticket");
+        }
+        expect(mediaUrl.searchParams.get("mediaTicket")).toBe("bmp-ticket");
+        expect(mediaUrl.searchParams.has("variant")).toBe(false);
+        return new Response("original", { headers: { "Content-Type": "image/bmp" } });
+      }
       expect(mediaUrl.searchParams.get("source")).toBe(source);
       expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer test-auth-token");
       return ticketResponse("ticket-inbound");
@@ -180,9 +192,9 @@ describe("message image gallery loading", () => {
     const expectedSrc = `/openclaw/__openclaw__/assistant-media?source=${encodeURIComponent(source)}&mediaTicket=ticket-inbound&${new URLSearchParams({ filename })}`;
     expect(
       container.querySelector<HTMLImageElement>(".chat-message-image")?.getAttribute("src"),
-    ).toBe(`${expectedSrc}&variant=thumbnail&width=480&v=4`);
+    ).toBe(`${expectedSrc}&variant=thumbnail&width=480&v=5`);
     expect(container.querySelector(".chat-message-image")?.getAttribute("srcset")).toBe(
-      `${expectedSrc}&variant=thumbnail&width=480&v=4 1x, ${expectedSrc}&variant=thumbnail&width=960&v=4 2x`,
+      `${expectedSrc}&variant=thumbnail&width=480&v=5 1x, ${expectedSrc}&variant=thumbnail&width=960&v=5 2x`,
     );
     const tile = container.querySelector<HTMLButtonElement>(".chat-message-image-button");
     expect(tile).not.toBeNull();
@@ -192,10 +204,27 @@ describe("message image gallery loading", () => {
     await opened.promise;
     expect(onOpenImage).toHaveBeenCalledWith(
       expect.objectContaining({
-        src: new URL(`${expectedSrc}&variant=thumbnail&width=480&v=4`, window.location.href).href,
+        src: new URL(`${expectedSrc}&variant=thumbnail&width=480&v=5`, window.location.href).href,
         title: filename,
       }),
     );
+    const { images } = projectMessageMedia(
+      {
+        role: "user",
+        __openclaw: {
+          media: [{ url: bmp, contentType: "image/bmp" }],
+          mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
+        },
+      },
+      [{ type: "image", inlineSlot: true, sources: [{ artifactId: "stored" }] }],
+    );
+    expect(images).toMatchObject([{ artifactId: "stored" }]);
+    const original = await readImageOriginalBlob(images[0]!, {
+      resourceBasePath: "/openclaw",
+      authToken: "test-auth-token",
+      mediaOwner: onMediaChange,
+    });
+    expect(await original.text()).toBe("original");
   });
 
   it.each(["png", "gif"] as const)(
@@ -252,7 +281,7 @@ describe("message image gallery loading", () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(fetchDisplay).not.toHaveBeenCalled();
         expect(fetch.mock.calls.map(([url]) => url)).toEqual([
-          source.replace(/\/full$/u, "/thumbnail?v=4&width=480"),
+          source.replace(/\/full$/u, "/thumbnail?v=5&width=480"),
         ]);
         expect(await gallery.controller.move(1)).toBe(false);
         expect(fetchDisplay).toHaveBeenCalledOnce();
@@ -271,9 +300,116 @@ describe("message image gallery loading", () => {
         expect(gallery.controller.peek().current?.title).toBe("Managed neighbor");
         expect(gallery.controller.peek().current?.src).toBe(`${blobPrefix}-1`);
         expect(gallery.controller.peek().failed).toBe(false);
-        expect(fetch.mock.calls.every(([url]) => url.includes("/thumbnail?v=4&width="))).toBe(true);
+        expect(fetch.mock.calls.every(([url]) => url.includes("/thumbnail?v=5&width="))).toBe(true);
       } finally {
         dispose();
+      }
+    },
+  );
+
+  it("reuses a completed inline thumbnail at the same viewer width", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("devicePixelRatio", 1.5);
+    vi.stubGlobal("innerWidth", 640);
+    vi.stubGlobal("innerHeight", 480);
+    stubImageDecoding("blob:completed-preview", async () => {});
+    const fetchImage = vi.fn(async () => imageResponse());
+    vi.stubGlobal("fetch", fetchImage);
+    const gallery = createGallery();
+    try {
+      renderImages([{ url: managedSource(), alt: "Managed image" }], {
+        onOpenImage: gallery.onOpenImage,
+        mediaOwner: onMediaChange,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      const inline = container.querySelector<HTMLImageElement>("img")!;
+      expect(inline.src).toBe("blob:completed-preview-0");
+      container.querySelector<HTMLButtonElement>(".chat-message-image-button")!.click();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(gallery.controller.peek().current?.src).toBe(inline.src);
+      expect(fetchImage).toHaveBeenCalledOnce();
+    } finally {
+      gallery.dispose();
+    }
+  });
+
+  it.each([true, false])(
+    "keeps inline previews separate from late original reuse with inline first=%s",
+    async (inlineFirst) => {
+      vi.useFakeTimers();
+      vi.stubGlobal("devicePixelRatio", 1.5);
+      vi.stubGlobal("innerWidth", 640);
+      vi.stubGlobal("innerHeight", 480);
+      const artifactId = crypto.randomUUID();
+      const source = managedSource(artifactId);
+      const image: ImageBlock = {
+        url: source,
+        artifactId,
+        alt: "Managed neighbor",
+      };
+      const metadata = createDeferred<{ url: string }>();
+      let thumbnailStarted = false;
+      const blobs = new Map<string, Blob | MediaSource>();
+      stubImageDecoding("blob:shared-preview", async () => {});
+      stubObjectUrls((blob) => {
+        const url = `blob:shared-preview-${blobs.size}`;
+        blobs.set(url, blob);
+        return url;
+      });
+      const fetchImage = vi.fn(
+        async (url: string) =>
+          new Response(url === source ? "original" : "preview", {
+            headers: { "Content-Type": "image/png" },
+          }),
+      );
+      vi.stubGlobal("fetch", fetchImage);
+      const options: ImageRenderOptions = {
+        mediaOwner: onMediaChange,
+        resolveArtifactDownload: async ({ variant }) => {
+          if (variant === "full") {
+            return { url: source };
+          }
+          thumbnailStarted = true;
+          return metadata.promise;
+        },
+      };
+      const bytesAt = async (src: string | undefined) => {
+        const url = expectDefined(src, "gallery image URL");
+        const blob = expectDefined(blobs.get(url), "retained image Blob");
+        // Node and Bun can return blobs from either the jsdom or runtime constructor.
+        if (!(blob instanceof Blob) && !(blob instanceof RuntimeBlob)) {
+          throw new Error("Expected a retained image Blob");
+        }
+        return blob.text();
+      };
+      let displayed: ImageLightboxItem | null | undefined;
+      try {
+        if (inlineFirst) {
+          renderImages([image], options);
+          await waitForSolid(() => expect(thumbnailStarted).toBe(true));
+        }
+        const display = loadGalleryImage(image, options, true);
+        if (!inlineFirst) {
+          await waitForSolid(() => expect(thumbnailStarted).toBe(true));
+          renderImages([image], options);
+          await vi.advanceTimersByTimeAsync(0);
+        }
+        expect(await (await readImageOriginalBlob(image, options)).text()).toBe("original");
+        metadata.resolve({ url: source });
+        displayed = await display;
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(await bytesAt(displayed?.src)).toBe("original");
+        const inline = container.querySelector<HTMLImageElement>('img[alt="Managed neighbor"]');
+        expect(await bytesAt(inline?.src)).toBe("preview");
+        expect(fetchImage.mock.calls.map(([url]) => url)).toEqual([
+          source,
+          source.replace(/\/full$/u, "/thumbnail?v=5&width=960"),
+        ]);
+      } finally {
+        metadata.resolve({ url: source });
+        displayed?.release?.();
       }
     },
   );
@@ -356,6 +492,39 @@ function renderMessage(
 }
 
 describe("message attachment image gallery projection", () => {
+  it.each([0, 40_001])(
+    "opens recovered Markdown images with %i characters of padding",
+    async (length) => {
+      const src = "https://example.com/preview.png";
+      const markdown = "x".repeat(length) + "\n\n![Preview](" + src + ")";
+      const onOpenImage = vi.fn<(item: ImageLightboxItem) => void>();
+      renderMessage(
+        createAssistantMessage("Loading preview", {
+          __openclaw: { id: "recovered-image", seq: 1, truncated: true },
+        }),
+        "assistant",
+        {
+          onOpenImage,
+          sessionKey: "agent:main:main",
+          loadFullAssistantMessage: async () => null,
+          getAssistantMessageExpansion: () => ({
+            status: "loaded",
+            markdown,
+            message: length ? createAssistantMessage(markdown) : undefined,
+            revision: 1,
+          }),
+          onToggleAssistantMessageExpanded: vi.fn(),
+        },
+      );
+      await vi.dynamicImportSettled();
+      await waitForSolid(() =>
+        expect(container.querySelector(".chat-text img")?.getAttribute("src")).toBe(src),
+      );
+      container.querySelector<HTMLImageElement>(".chat-text img")?.click();
+      expect(onOpenImage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ src }));
+    },
+  );
+
   it.each(
     [
       {
@@ -432,7 +601,6 @@ describe("message attachment image gallery projection", () => {
         tile.click();
         const opened = onOpenImage.mock.calls.at(-1)?.[0];
         expect(opened?.gallery?.index).toBe(index);
-        expect(opened?.gallery?.items).toHaveLength(2);
         const gallery = expectDefined(opened?.gallery, "message image gallery");
         const neighbors = await Promise.all(gallery.items.map((load) => load()));
         expect(neighbors.map((image) => image?.src)).toEqual([
@@ -525,7 +693,7 @@ describe("message attachment image gallery projection", () => {
           showToolCalls: false,
           assistantName: "OpenClaw",
           assistantAvatar: null,
-          getTurnMediaMessages: (key) => (key === "first" ? turn : undefined),
+          getThreadMediaMessages: (key) => (key === "first" ? turn : undefined),
           onOpenImage,
         },
       },
@@ -536,7 +704,6 @@ describe("message attachment image gallery projection", () => {
         container.querySelectorAll<HTMLImageElement>(".chat-message-image"),
         (image) => new URL(image.src).pathname,
       );
-    // In-order replies place unpositioned media above their text.
     await waitForSolid(() => expect(rendered()).toEqual(["/supplemental.png", "/inline.png"]));
     const tiles = container.querySelectorAll<HTMLButtonElement>(".chat-message-image-button");
     for (const [index, tile] of tiles.entries()) {

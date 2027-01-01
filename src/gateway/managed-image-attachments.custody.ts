@@ -45,7 +45,6 @@ export async function deleteManagedImageRecordArtifacts(
   try {
     await fs.rm(resolveManagedImageOriginalPath(record), { force: true });
   } catch {
-    // Keep the durable cleanup claim so the next sweep retries this exact file.
     return;
   }
   await deleteClaimedManagedImageRecord(record, stateDir, context);
@@ -68,7 +67,6 @@ export async function insertManagedImageRecordWithFile(
           try {
             await insertion;
           } catch (error) {
-            // An uncertain insert may already own these bytes; rejection still fences disclosure.
             await settleFile(hasSqliteWorkerOutcomeUnknown(error));
             return;
           }
@@ -86,7 +84,6 @@ export async function insertManagedImageRecordWithFile(
             context.admission.assertCurrent();
             claimed = applied;
           } finally {
-            // A changed or uncertain row keeps its descriptor's bytes.
             await settleFile(!claimed);
           }
           if (claimed) {
@@ -132,8 +129,6 @@ export async function deleteAgedOrphanManagedImageFiles(params: {
   nowMs: number;
   minAgeMs: number;
 }): Promise<void> {
-  // Destructive migration barrier only: runtime never parses or serves legacy metadata.
-  // Any legacy source may own an old file, so Doctor must retire all JSON before orphan reaping.
   if (await hasUnmigratedManagedImageMetadata(params.stateDir)) {
     return;
   }
@@ -160,8 +155,6 @@ export async function deleteAgedOrphanManagedImageFiles(params: {
     }
     try {
       await fs.rm(filePath, { force: true });
-    } catch {
-      // A later maintenance pass retries transient filesystem failures and races.
-    }
+    } catch {}
   }
 }

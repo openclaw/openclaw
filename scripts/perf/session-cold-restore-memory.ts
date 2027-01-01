@@ -1,37 +1,3 @@
-/**
- * Owner-level cold restore memory proof; synthetic state only, no Gateway or live state.
- * Prepare in a separate process so compression/fixture allocation cannot pollute VmHWM:
- *   node --import ./scripts/tsx.mjs scripts/perf/session-cold-restore-memory.ts \
- *     --prepare --state-dir "$PWD/.local/cold-fixture" --sessions 4 --chunks 2 --chunk-mib 60
- * Copy that closed fixture to a fresh directory before EACH measured process, then run:
- *   node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-cold-restore-memory.ts \
- *     --state-dir "$PWD/.local/cold-run" --requests 4 [--allocation] [--owner-module <path>]
- * --prepare --sessions 1 --events 20000 (also 100000/300000) prepares bounded 8 MiB chunks of mixed
- * user/assistant/tool history, one event per minute from 2024-01-01, instead of
- * filling --chunks. --profile measures native
- * SQL executions/preparations by table separately from untraced timing runs.
- * transactionTimings measures successful BEGIN IMMEDIATE through COMMIT/ROLLBACK;
- * PRAGMAs report configured page/cache/temp policy, not native cache hit counters.
- * Restored transcript and metadata hashes plus unchanged generation/window/node
- * snapshots are asserted after measurement. Fixture generation keeps one <=8 MiB
- * encoded chunk live in --events mode; compressed chunks are ordinary archive files.
- * --owner-module selects a frozen baseline worker module; all its changed dependencies
- * must also be frozen. Omit it for current source. Use >=5 alternating base/candidate
- * processes for timing/memory, and separate --allocation processes. --requests 1 is
- * one restore; larger values enqueue concurrent requests through the REAL process-wide
- * archive queue (which serializes them). This is an owner-kernel benchmark, not proof
- * of Gateway transport, whole-Gateway latency, or the native reclamation-worker pool.
- * One forced GC after imports/open is outside measurement; GC during restores is natural.
- * Main thread samples process RSS every 5ms while a worker executes real preparation
- * and the atomic write transaction. Per-isolate heap/external are sampled every 128
- * records and at phase boundaries; they are sampled lower bounds, not precise peaks.
- * Native proxy = RSS minus worker heapUsed and external; includes other isolates,
- * heap slack, SQLite and allocator retention. It is not native allocator accounting.
- * resourceUsage maxRSS includes module load; sampled RSS is bounded to the restore burst.
- * JSON output includes exact restored event-byte digest verification, counts, CPU,
- * natural GC time/count/max, heap/external, host load and allocation sampling separately.
- * CPU reports both the restore thread and the whole process (including GC helper threads).
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -46,8 +12,12 @@ import { isMainThread, parentPort, Worker, workerData } from "node:worker_thread
 import { zstdCompressSync } from "node:zlib";
 import type { SessionColdChunkMetadata } from "../../src/config/sessions/session-accessor.sqlite-archive-types.js";
 import type { SessionColdRecord } from "../../src/config/sessions/session-cold-storage-codec.js";
+import type { SessionColdMutationPlan } from "../../src/config/sessions/session-cold-storage-worker.js";
+import type { SessionColdMutationResult } from "../../src/config/sessions/session-cold-storage.types.js";
 import { isPostgresSqlConnection, type SqlConnection } from "../../src/infra/sql-connection.js";
 import type { DB } from "../../src/state/openclaw-agent-db.generated.js";
+import type { OpenClawAgentDatabase } from "../../src/state/openclaw-agent-db.js";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const MiB = 1024 * 1024;
 const { values } = parseArgs({
@@ -208,7 +178,6 @@ async function prepare() {
           expected.update(`${JSON.stringify([seq, event, createdAt])}\n`);
           seq++;
         } while (envelopeBytes < targetBytes && seq < (eventLimit ?? Infinity));
-        // Match the cold archive producer: records are grouped by kind, not interleaved.
         if (eventLimit ? seq === eventLimit : chunk === chunkCount - 1) {
           const row = {
             indexed_seq: seq - 1,
@@ -434,12 +403,22 @@ async function measureWorker() {
     await import("../../src/config/sessions/transcript-payload.js");
   const { runExclusiveSqliteTranscriptArchiveWorker } =
     await import("../../src/config/sessions/session-accessor.sqlite-archive.js");
-  const owner: typeof import("../../src/config/sessions/session-cold-storage-worker.js") =
-    await import(
-      values["owner-module"]
-        ? pathToFileURL(path.resolve(values["owner-module"])).href
-        : "../../src/config/sessions/session-cold-storage-worker.js"
-    );
+  type RestorePlan = Extract<SessionColdMutationPlan, { kind: "cold-restore" }>;
+  type LegacyRecords = (database: OpenClawAgentDatabase) => Iterable<SessionColdRecord>;
+  const legacyOwner:
+    | {
+        prepareSessionColdRestoreInWorker(plan: RestorePlan): Promise<LegacyRecords>;
+        mutateSessionColdTranscriptInWorker(
+          plan: RestorePlan,
+          records: LegacyRecords,
+          onCommit: (database: OpenClawAgentDatabase) => void,
+        ): SessionColdMutationResult;
+      }
+    | undefined = values["owner-module"]
+    ? await import(pathToFileURL(path.resolve(values["owner-module"])).href)
+    : undefined;
+  const { restoreSessionColdTranscriptInWorker } =
+    await import("../../src/config/sessions/session-cold-storage-restore.js");
   const manifest: Fixture = JSON.parse(readFileSync(manifestPath, "utf8"));
   const count = positive(values.requests, "requests");
   assert(count <= manifest.sessions.length, "requests exceeds prepared sessions");
@@ -510,12 +489,7 @@ async function measureWorker() {
   observer.observe({ entryTypes: ["gc"] });
   const inspector = new Session();
   if (values.allocation) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 32768,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 32768);
   }
   parentPort!.postMessage({ type: "ready" }, []);
   await new Promise<void>((resolve) => {
@@ -526,6 +500,7 @@ async function measureWorker() {
   const started = performance.now();
   gcStart = started;
   let records = 0;
+  let admissions = 0;
   await Promise.all(
     manifest.sessions.slice(0, count).map(({ sessionId }) =>
       runExclusiveSqliteTranscriptArchiveWorker(async () => {
@@ -537,21 +512,36 @@ async function measureWorker() {
           sessionId,
           archive,
         };
-        const prepared = await owner.prepareSessionColdRestoreInWorker(plan);
-        sample();
-        const result = owner.mutateSessionColdTranscriptInWorker(
-          plan,
-          (current) =>
-            (function* () {
-              for (const record of prepared(current)) {
-                if ((records++ & 127) === 0) {
-                  sample();
+        let result: SessionColdMutationResult;
+        if (legacyOwner) {
+          const prepared = await legacyOwner.prepareSessionColdRestoreInWorker(plan);
+          sample();
+          result = legacyOwner.mutateSessionColdTranscriptInWorker(
+            plan,
+            (current) =>
+              (function* () {
+                for (const record of prepared(current)) {
+                  if ((records++ & 127) === 0) {
+                    sample();
+                  }
+                  yield record;
                 }
-                yield record;
-              }
-            })(),
-          () => {},
-        );
+              })(),
+            () => {},
+          );
+        } else {
+          result = await restoreSessionColdTranscriptInWorker(
+            plan,
+            async (run) => {
+              admissions++;
+              sample();
+              const completed = run();
+              sample();
+              return completed;
+            },
+            () => {},
+          );
+        }
         assert(result.restored);
         sample();
       }),
@@ -565,15 +555,13 @@ async function measureWorker() {
   await new Promise<void>((resolve) => {
     parentPort!.once("message", () => resolve());
   });
-  // GC observer delivery is deferred until synchronous restore work yields.
   await new Promise<void>((resolve) => {
     setTimeout(resolve, 25);
   });
   observer.disconnect();
   let sampledAllocationBytes: number | undefined;
   if (values.allocation) {
-    const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    sampledAllocationBytes = profile.samples.reduce((sum, item) => sum + item.size, 0);
+    sampledAllocationBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
     inspector.disconnect();
   }
   const after = process.memoryUsage();
@@ -615,7 +603,7 @@ async function measureWorker() {
       envelopeBytes: manifest.envelopeBytes.slice(0, count * manifest.chunksPerSession),
       elapsedMs,
       cpuMs: (used.user + used.system) / 1000,
-      records,
+      ...(legacyOwner ? { records } : { admissions }),
       before,
       after,
       peaks,

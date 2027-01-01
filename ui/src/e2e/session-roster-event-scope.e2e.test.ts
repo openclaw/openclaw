@@ -24,7 +24,10 @@ suite.define(() => {
       let heldRequest = false;
       try {
         await page.goto(`${suite.server.baseUrl}sessions`);
-        const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+        await page.getByRole("button", { name: "Filters", exact: true }).click();
+        const refresh = page
+          .locator(".sessions-filter-popover:popover-open")
+          .getByRole("button", { name: "Refresh", exact: true });
         await refresh.waitFor();
         await gateway.waitForRequest("sessions.subscribe");
         await waitForSessionRosterHydration(page);
@@ -45,7 +48,8 @@ suite.define(() => {
         await page.clock.runFor(50);
         await page.clock.resume();
 
-        expect(await refresh.getAttribute("aria-label")).toBe("Refresh");
+        expect((await refresh.textContent())?.trim()).toBe("Refresh");
+        expect(await refresh.getAttribute("aria-busy")).toBeNull();
         expect(await refresh.isEnabled()).toBe(true);
       } finally {
         if (heldRequest) {
@@ -70,7 +74,6 @@ suite.define(() => {
       await expect.poll(() => selectedRow.textContent()).toContain("Weekly report");
       await gateway.waitForRequest("sessions.subscribe");
       await pauseVirtualClock(page);
-      // Let startup reconciliation settle before counting event-driven network traffic.
       await page.clock.runFor(1_200);
       const before = (await gateway.getRequests("sessions.list")).length;
       for (let burst = 0; burst < 3; burst += 1) {
@@ -81,8 +84,6 @@ suite.define(() => {
             updatedAt: burst + 2,
           });
         }
-        // Each burst crosses the full debounce window; sustained traffic must
-        // not make an unrelated selected roster poll once per burst.
         await page.clock.runFor(5_001);
       }
       expect((await gateway.getRequests("sessions.list")).length - before).toBe(0);
