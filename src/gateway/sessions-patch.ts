@@ -110,6 +110,7 @@ import { applySessionsPatchSubagentPolicy } from "./sessions-patch-subagent-poli
 import { resolveSessionPatchThinkingProfile } from "./sessions-patch-thinking.js";
 
 type SessionPatchProjectionParams = {
+  resolveLiteralCatalogIds?: boolean;
   cfg: OpenClawConfig;
   creation?: { via: SessionCreatedVia; actor?: SessionEntry["createdActor"] };
   existingEntry?: SessionEntry;
@@ -201,7 +202,9 @@ export async function prepareSessionsPatchEntry(
     kind: "model-catalog",
     finish: async (catalog) => {
       const literal =
-        profile && catalog?.entries.find(({ provider, id }) => `${provider}/${id}` === raw);
+        params.resolveLiteralCatalogIds &&
+        profile &&
+        catalog?.entries.find(({ provider, id }) => `${provider}/${id}` === raw);
       if (
         literal &&
         profile &&

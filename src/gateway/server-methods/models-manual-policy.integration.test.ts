@@ -140,6 +140,11 @@ it("round-trips a listed @ model without inventing an auth profile", async () =>
         thinkingLevels: expect.arrayContaining([expect.objectContaining({ id: "max" })]),
       });
       const model = `${row?.provider}/${row?.id}`;
+      const createdKey = "agent:main:profile-create";
+      await client.request("sessions.create", { key: createdKey, agentId: "main", model });
+      await expect(
+        client.request("chat.history", { sessionKey: createdKey }),
+      ).resolves.toMatchObject({ sessionInfo: { model: "x" } });
       for (const thinkingLevel of [undefined, "max"]) {
         const key = `agent:main:literal-${thinkingLevel ?? "auto"}`;
         const patch = await client.request<{ entry: Record<string, unknown> }>("sessions.patch", {

@@ -304,6 +304,7 @@ async function prepareSessionPatchArchiveFromSource(
   const planningEntry = selected.store[canonicalKey];
   const candidateKeys = new Set(selected.storeKeys);
   const preview = await projectSessionsPatchEntry({
+    resolveLiteralCatalogIds: true,
     cfg,
     existingEntry: planningEntry,
     isLabelInUse: (label) =>

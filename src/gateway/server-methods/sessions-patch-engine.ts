@@ -434,6 +434,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                           admission === "admitted" || group.length === 1 ? "prepare" : "ordered",
                         catalog: catalogPreparation,
                         projection: {
+                          resolveLiteralCatalogIds: true,
                           cfg,
                           creation,
                           existingEntry,

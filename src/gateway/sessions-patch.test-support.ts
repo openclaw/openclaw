@@ -20,6 +20,7 @@ async function applySessionsPatchToStore(
   const load = params.loadGatewayModelCatalog;
   const projected = await projectSessionsPatchEntry({
     ...params,
+    resolveLiteralCatalogIds: true,
     loadGatewayModelCatalogSnapshot: load
       ? async () => {
           const entries = await load();
