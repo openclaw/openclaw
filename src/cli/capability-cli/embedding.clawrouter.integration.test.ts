@@ -1807,3 +1807,175 @@ it("fails before dispatch when the saved Memory endpoint is malformed", async ()
     }
   }
 });
+
+it("keeps the ordinary Memory lookup on no-flag embedding commands", async () => {
+  const requests: unknown[] = [];
+  const fixture = await reserveTestPortListener({
+    offsets: [0],
+    createListener: () =>
+      createServer((request, response) => {
+        void readRequestText(request)
+          .then((text) => {
+            requests.push({ url: request.url, body: JSON.parse(text) });
+            respondJson(response, { data: [{ index: 0, embedding: [1, 0, 0, 0] }] });
+          })
+          .catch((error: unknown) =>
+            response.destroy(error instanceof Error ? error : new Error(String(error))),
+          );
+      }),
+  });
+  try {
+    const baseUrl = `http://127.0.0.1:${fixture.claim.port}/v1`;
+    await withOpenClawTestState({ label: "embedding-no-flag-memory-lookup" }, async (state) => {
+      await state.writeConfig({
+        agents: { ownership: "explicit", entries: { main: {} } },
+        memory: {
+          search: {
+            enabled: true,
+            provider: "OpenAI-Compatible",
+            model: "bge-m3",
+            remote: {
+              baseUrl: `${baseUrl}?tenant=lower`,
+              apiKey: "synthetic-shared-memory-key",
+            },
+          },
+        },
+        models: {
+          providers: {
+            "OpenAI-Compatible": {
+              api: "openai-completions",
+              baseUrl: `${baseUrl}?tenant=upper`,
+              models: [],
+            },
+            "openai-compatible": {
+              api: "openai-completions",
+              baseUrl: `${baseUrl}?tenant=lower`,
+              apiKey: "synthetic-lower-key",
+              models: [],
+            },
+          },
+        },
+        plugins: { enabled: false },
+      });
+      const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+      const errors = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+      vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
+        throw new Error(`exit ${code}`);
+      });
+      const argv = "infer embedding create --agent main --text hello --json".split(" ");
+      const program = new Command();
+      await registerCapabilityCli(program, ["node", "openclaw", ...argv]);
+      await expect(program.parseAsync(argv, { from: "user" })).rejects.toThrow("exit 1");
+      expect(errors.mock.calls.at(-1)?.[0]).toContain(
+        "Unknown memory embedding provider: OpenAI-Compatible",
+      );
+      expect(output).not.toHaveBeenCalled();
+      expect(requests).toEqual([]);
+    });
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    fixture.listener.closeAllConnections();
+    try {
+      await fixture.releaseListener();
+    } finally {
+      await fixture.claim.release();
+    }
+  }
+});
+
+it.each([
+  { label: "explicit", providerArgs: ["--provider", "auto"] },
+  { label: "implicit", providerArgs: [] },
+])(
+  "keeps automatic embedding selection on native OpenAI with an auto provider entry ($label)",
+  async ({ label, providerArgs }) => {
+    const requests: Array<{ url?: string; authorization?: string; body?: unknown }> = [];
+    const fixture = await reserveTestPortListener({
+      offsets: [0],
+      createListener: () =>
+        createServer((request, response) => {
+          void readRequestText(request)
+            .then((text) => {
+              requests.push({
+                url: request.url,
+                authorization: request.headers.authorization,
+                body: JSON.parse(text),
+              });
+              respondJson(response, { data: [{ index: 0, embedding: [1, 0, 0, 0] }] });
+            })
+            .catch((error: unknown) =>
+              response.destroy(error instanceof Error ? error : new Error(String(error))),
+            );
+        }),
+    });
+    try {
+      const baseUrl = `http://127.0.0.1:${fixture.claim.port}`;
+      await withOpenClawTestState({ label: `embedding-auto-sentinel-${label}` }, async (state) => {
+        await state.writeConfig({
+          agents: { ownership: "explicit", entries: { main: {} } },
+          memory: { search: { enabled: false } },
+          models: {
+            providers: {
+              openai: {
+                baseUrl: `${baseUrl}/openai/v1`,
+                apiKey: "synthetic-native-openai-key",
+                models: [],
+              },
+              auto: {
+                api: "openai-completions",
+                baseUrl: `${baseUrl}/auto/v1`,
+                apiKey: "synthetic-auto-key",
+                models: [],
+              },
+            },
+          },
+        });
+        const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+        vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+        vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
+          throw new Error(`exit ${code}`);
+        });
+        const argv = [
+          "infer",
+          "embedding",
+          "create",
+          "--agent",
+          "main",
+          ...providerArgs,
+          "--text",
+          "hello",
+          "--json",
+        ];
+        const program = new Command();
+        await registerCapabilityCli(program, ["node", "openclaw", ...argv]);
+        await program.parseAsync(argv, { from: "user" });
+        expect(output).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            ok: true,
+            provider: "openai",
+            model: "text-embedding-3-small",
+            outputs: [{ text: "hello", embedding: [1, 0, 0, 0], dimensions: 4 }],
+          }),
+          2,
+        );
+        expect(requests).toEqual([
+          {
+            url: "/openai/v1/embeddings",
+            authorization: "Bearer synthetic-native-openai-key",
+            body: { model: "text-embedding-3-small", input: ["hello"] },
+          },
+        ]);
+      });
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+      fixture.listener.closeAllConnections();
+      try {
+        await fixture.releaseListener();
+      } finally {
+        await fixture.claim.release();
+      }
+    }
+  },
+);

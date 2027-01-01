@@ -74,13 +74,15 @@ export function registerEmbeddingCapabilityCommands(capability: Command): void {
             : memorySearch.resolveMemorySearchConfig(cfg, agentId)
           : undefined;
         const configuredMemory = memory?.provider === "none" ? undefined : memory;
-        const requestedProvider =
-          requestedFlagProvider ??
-          resolveCliEmbeddingProviderId(
-            configuredMemory?.provider ?? explicitProvider ?? "auto",
-            cfg,
-          );
-        const providerAdapter = getEmbeddingProviderForCli(requestedProvider, cfg);
+        const hasExplicitProvider = Boolean(flagProvider || modelRef);
+        const requestedProvider = hasExplicitProvider
+          ? (requestedFlagProvider ??
+            resolveCliEmbeddingProviderId(explicitProvider ?? "auto", cfg))
+          : (configuredMemory?.provider ?? "auto");
+        const providerAdapter =
+          hasExplicitProvider && requestedProvider.trim().toLowerCase() !== "auto"
+            ? getEmbeddingProviderForCli(requestedProvider, cfg)
+            : undefined;
         const result = await createEmbeddingProvider({
           config: cfg,
           agentDir,
