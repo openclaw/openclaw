@@ -49,12 +49,19 @@ function existingSubscription(): PushSubscription {
 }
 
 function gatewayClient() {
-  const request = vi.fn(async (method: string): Promise<unknown> =>
-    method === "push.web.vapidPublicKey"
-      ? { vapidPublicKey: Buffer.from(vapidBytes).toString("base64url") }
-      : {},
+  const request = vi.fn(
+    async (method: string, _params?: unknown, _options?: unknown): Promise<unknown> =>
+      method === "push.web.vapidPublicKey"
+        ? { vapidPublicKey: Buffer.from(vapidBytes).toString("base64url") }
+        : {},
   );
   return { client: { request } as unknown as GatewayBrowserClient, request };
+}
+
+function questionRequests(request: ReturnType<typeof gatewayClient>["request"]) {
+  return request.mock.calls
+    .filter(([method]) => method === "question.get")
+    .map(([, params]) => params);
 }
 
 function grantPermission() {
@@ -124,7 +131,7 @@ it("dismisses settled question alerts on reconnect, resolution and late delivery
     request.mockClear();
     publishEvent(gatewayEventFrame("question.resolved", { id: "pending", status: "cancelled" }));
     await vi.waitFor(() => expect(pending.close).toHaveBeenCalledOnce());
-    expect(request).not.toHaveBeenCalledWith("question.get", expect.anything());
+    expect(questionRequests(request)).toHaveLength(0);
     publishEvent(gatewayEventFrame("question.resolved", { id: "unmarked", status: "answered" }));
     const late = notification("late");
     notifications.push(late);
@@ -203,7 +210,7 @@ it.each([
   const runtime = createWebPushCapabilityRuntime({ gateway: fixture.gateway, publish: () => {} });
   try {
     if (gatewayId !== "gateway-a") {
-      await vi.waitFor(() => expect(previous.request).toHaveBeenCalledWith("question.get", { id }));
+      await vi.waitFor(() => expect(questionRequests(previous.request)).toContainEqual({ id }));
       notifications.push(settled);
       fixture.gateway.connection.gatewayUrl = "ws://other-gateway.example.test";
       fixture.publish(
@@ -213,11 +220,11 @@ it.each([
     await vi.waitFor(() => expect(settled.close).toHaveBeenCalledOnce());
     expect(pending.close).not.toHaveBeenCalled();
     if (gatewayId === "gateway-a") {
-      expect(current.request).toHaveBeenCalledWith("question.get", { id });
+      expect(questionRequests(current.request)).toContainEqual({ id });
       fixture.publishEvent(gatewayEventFrame("question.resolved", { id, status: "answered" }));
       await vi.waitFor(() => expect(pending.close).toHaveBeenCalledOnce());
     } else {
-      expect(current.request).not.toHaveBeenCalledWith("question.get", { id });
+      expect(questionRequests(current.request)).not.toContainEqual({ id });
       settled.close.mockClear();
       fixture.publishEvent(gatewayEventFrame("question.resolved", { id, status: "answered" }));
       fixture.publishEvent(
