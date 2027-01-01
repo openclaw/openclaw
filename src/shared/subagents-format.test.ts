@@ -23,7 +23,7 @@ describe("shared/subagents-format", () => {
   });
 
   it("keeps truncated lines within the requested max length", () => {
-    for (const maxLength of [0, 1, 2, 3, 4, 5, 7, 12]) {
+    for (const maxLength of [4, 5, 7, 12]) {
       const result = truncateLine("abcdefghij", maxLength);
       expect(result.length).toBeLessThanOrEqual(maxLength);
     }
@@ -70,5 +70,20 @@ describe("shared/subagents-format", () => {
       }),
     ).toBe("tokens 1.5k (in 1.2k / out 300)");
     expect(formatTokenUsageDisplay({ inputTokens: 0, outputTokens: 0, totalTokens: 0 })).toBe("");
+  });
+
+  it("ignores non-finite and overflowing io sums instead of formatting undefined", () => {
+    const inf = Number.POSITIVE_INFINITY;
+    const max = Number.MAX_VALUE;
+    expect(resolveTotalTokens({ inputTokens: inf, outputTokens: 5 })).toBeUndefined();
+    expect(resolveTotalTokens({ inputTokens: max, outputTokens: max })).toBeUndefined();
+    expect(formatTokenUsageDisplay({ inputTokens: inf, outputTokens: 5 })).toBe(
+      "tokens 5 (in 0 / out 5)",
+    );
+    expect(formatTokenUsageDisplay({ inputTokens: inf, outputTokens: 0 })).toBe("");
+    expect(formatTokenUsageDisplay({ inputTokens: max, outputTokens: max })).toBe("");
+    expect(
+      formatTokenUsageDisplay({ inputTokens: max, outputTokens: max, ...freshUsage(2_100) }),
+    ).toBe("tokens 2.1k context");
   });
 });

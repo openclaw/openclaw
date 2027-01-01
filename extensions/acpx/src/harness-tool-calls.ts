@@ -45,7 +45,13 @@ function readOutput(event: ToolCallEvent): string | undefined {
 export function createAcpToolCallProjection(params: {
   label: string;
   emit: (event: AgentEvent) => Promise<void>;
+  /** Saves a finished call with its result. */
+  save: (messages: Array<AgentMessage & { idempotencyKey: string }>) => Promise<void>;
+  attribution: Parameters<typeof createAgentHarnessToolCallMessage>[0];
+  requestId: string;
   openclawToolTitles?: ReadonlyMap<string, string>;
+  /** Reports whether assistant text was published since the previous tool start. */
+  takeFollowsAssistantText?: () => boolean;
 }) {
   const calls = new Map<string, ToolCall>();
   const names = new Set(params.openclawToolTitles?.values());
@@ -99,8 +105,28 @@ export function createAcpToolCallProjection(params: {
         isError: result.isError,
       }),
     });
+    if (!result.unknown) {
+      const key = `${params.requestId}:acp:tool:${call.id}`;
+      await params.save([
+        {
+          ...createAgentHarnessToolCallMessage(
+            params.attribution,
+            { id: call.id, name: call.name, arguments: call.args },
+            call.startedAt,
+          ),
+          idempotencyKey: `${key}:call`,
+        },
+        {
+          ...createAgentHarnessToolResultMessage(
+            { id: call.id, name: call.name, text: result.text, isError: result.isError },
+            result.endedAt,
+          ),
+          idempotencyKey: `${key}:result`,
+        },
+      ]);
+    }
   };
-  const publishStart = async (call: ToolCall) => {
+  const publishStart = async (call: ToolCall, followsAssistantText = false) => {
     call.started = true;
     const meta = call.title ? { meta: call.title } : {};
     await params.emit({
@@ -122,10 +148,13 @@ export function createAcpToolCallProjection(params: {
         name: call.name,
         args: call.args,
         ...meta,
+        // Lets clients show the text streamed before this tool as commentary.
+        ...(followsAssistantText ? { followsAssistantText: true } : {}),
       },
     });
   };
   return {
+    isNew: (toolCallId: string | undefined) => Boolean(toolCallId && !calls.has(toolCallId)),
     async observe(event: ToolCallEvent): Promise<void> {
       if (!event.toolCallId) {
         return;
@@ -162,7 +191,7 @@ export function createAcpToolCallProjection(params: {
       const terminal = event.status === "completed" || event.status === "failed";
       const resolving = call.unwrapped ? call.awaitingArgs : call.envelope;
       if (!call.started && (terminal || !resolving)) {
-        await publishStart(call);
+        await publishStart(call, params.takeFollowsAssistantText?.() === true);
       }
       if (call.result || !terminal) {
         return;
@@ -192,35 +221,6 @@ export function createAcpToolCallProjection(params: {
           });
         }
       }
-    },
-    transcript(
-      attribution: Parameters<typeof createAgentHarnessToolCallMessage>[0],
-      requestId: string,
-    ): Array<{ message: AgentMessage; idempotencyKey: string }> {
-      return [...calls.values()].flatMap((call) => {
-        const result = call.result;
-        if (!result || result.unknown) {
-          return [];
-        }
-        const key = `${requestId}:acp:tool:${call.id}`;
-        return [
-          {
-            message: createAgentHarnessToolCallMessage(
-              attribution,
-              { id: call.id, name: call.name, arguments: call.args },
-              call.startedAt,
-            ),
-            idempotencyKey: `${key}:call`,
-          },
-          {
-            message: createAgentHarnessToolResultMessage(
-              { id: call.id, name: call.name, text: result.text, isError: result.isError },
-              result.endedAt,
-            ),
-            idempotencyKey: `${key}:result`,
-          },
-        ];
-      });
     },
   };
 }

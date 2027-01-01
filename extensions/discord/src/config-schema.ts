@@ -375,7 +375,9 @@ function normalizeShippedDiscordDmAliases(value: unknown): unknown {
 
 const DiscordAccountSchema = z.preprocess(
   normalizeShippedDiscordDmAliases,
-  DiscordAccountSchemaBase,
+  DiscordAccountSchemaBase.safeExtend({
+    dmAllowRoles: z.array(z.string().trim().min(1)).optional(),
+  }),
 );
 
 const DiscordConfigSchemaBase = DiscordAccountSchemaBase.safeExtend({

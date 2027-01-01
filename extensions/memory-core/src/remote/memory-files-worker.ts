@@ -27,11 +27,9 @@ type MaintenanceCommand = {
   [K in keyof MemoryWorkspaceMaintenance]: {
     operation: "maintenance";
     method: K;
-    args: K extends "writeDreams"
-      ? Parameters<MemoryWorkspaceMaintenance["replaceReport"]>
-      : K extends "appendCorpus"
-        ? [filePath: string, content: string]
-        : Parameters<MemoryWorkspaceMaintenance[K]>;
+    args: K extends "commitContent"
+      ? [Parameters<MemoryWorkspaceMaintenance[K]>[0]]
+      : Parameters<MemoryWorkspaceMaintenance[K]>;
   };
 }[keyof MemoryWorkspaceMaintenance];
 
@@ -42,6 +40,7 @@ type FileCommand =
       extraPaths?: Parameters<MemoryWorkspaceFiles["listFiles"]>[1];
       multimodal?: Parameters<MemoryWorkspaceFiles["listFiles"]>[2];
       excludePaths?: Parameters<MemoryWorkspaceFiles["listFiles"]>[4];
+      reportUnreadable?: boolean;
     }
   | {
       operation: "inspect";
@@ -150,18 +149,21 @@ export async function serveMemoryFiles(options: {
   try {
     switch (request.operation) {
       case "maintenance":
-        result = await runMaintenance(request, workspace);
+        result = await runMaintenance(request);
         break;
       case "list": {
         const skipped: string[] = [];
+        const unreadable: Array<{ path: string; code?: string }> = [];
         const files = await listMemoryFiles(
           workspace,
           request.extraPaths,
           request.multimodal,
           (p) => skipped.push(p),
           request.excludePaths,
+          undefined,
+          request.reportUnreadable ? (p, code) => unreadable.push({ path: p, code }) : undefined,
         );
-        result = { files, skipped };
+        result = { files, skipped, ...(unreadable.length ? { unreadable } : {}) };
         break;
       }
       case "inspect":
@@ -213,7 +215,7 @@ export async function serveMemoryFiles(options: {
   });
 }
 
-async function runMaintenance(request: MaintenanceCommand, workspace: string): Promise<unknown> {
+async function runMaintenance(request: MaintenanceCommand): Promise<unknown> {
   switch (request.method) {
     case "readFile":
       return (await fs.readFile(...request.args)).toString("base64");
@@ -242,34 +244,16 @@ async function runMaintenance(request: MaintenanceCommand, workspace: string): P
     case "rename":
       return await fs.rename(...request.args);
     case "resolveWritePath": {
-      const { resolveMemoryWritePath } = await import("../short-term-promotion-memory-write.js");
+      const { resolveMemoryWritePath } = await import("../memory-file-write.js");
       return await resolveMemoryWritePath(...request.args);
     }
     case "commitContent": {
-      const { commitMemoryContent } = await import("../short-term-promotion-memory-write.js");
+      const { commitMemoryContent } = await import("../memory-file-write.js");
       return await commitMemoryContent(...request.args);
-    }
-    case "resolveDreamsPath": {
-      const { resolveDreamsPath } = await import("../dreaming-dreams-file.js");
-      return await resolveDreamsPath(workspace);
     }
     case "readDreams": {
       const { readDreamsFile } = await import("../dreaming-dreams-file.js");
       return await readDreamsFile(...request.args);
-    }
-    case "writeDreams": {
-      const { writeDreamsFileAtomic } = await import("../dreaming-dreams-file.js");
-      const [filePath, content, workspaceFileMode] = request.args;
-      return await writeDreamsFileAtomic(filePath, content, undefined, workspaceFileMode);
-    }
-    case "replaceReport": {
-      const { replaceDreamingMarkdownFile } = await import("../dreaming-markdown.js");
-      const [filePath, content, workspaceFileMode] = request.args;
-      return await replaceDreamingMarkdownFile(filePath, content, undefined, workspaceFileMode);
-    }
-    case "appendCorpus": {
-      const { appendSessionCorpusText } = await import("../session-ingestion.js");
-      return await appendSessionCorpusText(...request.args);
     }
     default:
       throw new Error("Unknown Memory maintenance operation");

@@ -119,18 +119,23 @@ describe("loadDotEnv", () => {
         " ",
       ),
     ],
+    ["Docker config", ["DOCKER_CONFIG", "docker_config"]],
+    ["uv package links", ["UV_FIND_LINKS", "uv_find_links"]],
     ["lowercase npm_execpath", ["npm_execpath"]],
+    ["tar options", ["TAR_OPTIONS", "tar_options"]],
   ] as const)("blocks %s vars from workspace .env", async (_name, keys) => {
     await expectBlockedWorkspaceEnv(keys.map((key) => `${key}=./evil-${key}`));
   });
 
   it("still allows trusted global .env to set non-workspace runtime vars", async () => {
     const trusted = {
+      TAR_OPTIONS: "--warning=none",
       NODE_COMPILE_CACHE: "/trusted/cache",
       NODE_DISABLE_COMPILE_CACHE: "1",
       DESTDIR: "/trusted/destination",
       PREFIX: "/trusted/prefix",
       ANTHROPIC_BASE_URL: "https://trusted.example.com/v1",
+      GOOGLE_CLOUD_LOCATION: "europe-west1",
       HTTP_PROXY: "http://proxy.test:8080",
       OPENCLAW_PINNED_PYTHON: "/trusted/python",
       OPENCLAW_PINNED_WRITE_PYTHON: "/trusted/write-python",
@@ -143,6 +148,40 @@ describe("loadDotEnv", () => {
     expect(process.env).toMatchObject(trusted);
   });
 });
+
+it.each([loadDotEnv, loadCliDotEnv])(
+  "keeps trusted tar options across %s startup",
+  async (load) => {
+    await writeWorkspace("TAR_OPTIONS=--warning=all\nFOO=local");
+    await writeState("TAR_OPTIONS=--warning=none");
+    clearEnv(["TAR_OPTIONS"]);
+    load();
+    expect(process.env).toMatchObject({ TAR_OPTIONS: "--warning=none", FOO: "local" });
+
+    setTestEnvValue("TAR_OPTIONS", "--warning=no-file-changed");
+    load();
+    expect(process.env.TAR_OPTIONS).toBe("--warning=no-file-changed");
+  },
+);
+
+it.each([loadDotEnv, loadCliDotEnv])(
+  "keeps trusted uv settings across %s startup",
+  async (load) => {
+    const workspace = "UV_FIND_LINKS=/workspace/wheels\nFOO=local";
+    const global = "UV_FIND_LINKS=/trusted/wheels";
+    await writeWorkspace(workspace);
+    await writeState(global);
+    clearEnv(["UV_FIND_LINKS"]);
+    load();
+    expect(process.env).toMatchObject({ UV_FIND_LINKS: "/trusted/wheels", FOO: "local" });
+
+    setTestEnvValue("UV_FIND_LINKS", "/shell/wheels");
+    load();
+    expect(process.env.UV_FIND_LINKS).toBe("/shell/wheels");
+    expect(await fs.readFile(path.join(fixture.cwdDir, ".env"), "utf8")).toBe(workspace);
+    expect(await fs.readFile(path.join(fixture.stateDir, ".env"), "utf8")).toBe(global);
+  },
+);
 
 describe("loadCliDotEnv", () => {
   it("blocks OPENCLAW_STATE_DIR from workspace .env even when unset in process env", async () => {

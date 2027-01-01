@@ -47,9 +47,11 @@ import {
   setActiveDegradedSecretOwners,
   type DegradedSecretOwner,
 } from "./runtime-degraded-state.js";
+import type { PreparedConfigSecrets } from "./runtime-preflight.js";
 import {
   hasSameSecretProviderDefinition,
-  isSecretsRuntimeDisplayChange,
+  canReusePreparedCredentials,
+  projectCredentialNeutralChange,
 } from "./runtime-source-contract.js";
 import {
   cloneSecretsRuntimeSnapshot,
@@ -86,9 +88,34 @@ let activeSnapshotLineageAuthStores: PreparedSecretsRuntimeSnapshot["authStores"
 let activeSnapshotLineageAuthMutations: ReturnType<typeof captureAuthStoreMutationLineage> = {};
 let activeRefreshContext: SecretsRuntimeRefreshContext | null = null;
 const preparedSnapshotRefreshContext = new WeakMap<
-  PreparedSecretsRuntimeSnapshot,
+  PreparedConfigSecrets,
   SecretsRuntimeRefreshContext
 >();
+const verifiedSshWrites = new WeakMap<
+  object,
+  { snapshot: PreparedSecretsRuntimeSnapshot; expectedRevision: number }
+>();
+
+function isPreparedSnapshot(value: PreparedConfigSecrets): value is PreparedSecretsRuntimeSnapshot {
+  return preparedSnapshotRefreshContext.has(value);
+}
+
+export function rememberVerifiedSshWrite(
+  write: object,
+  snapshot: PreparedConfigSecrets,
+  expectedRevision: number,
+) {
+  if (isPreparedSnapshot(snapshot)) {
+    verifiedSshWrites.set(write, { snapshot, expectedRevision });
+  }
+}
+
+export function getVerifiedSshWrite(write: object | undefined) {
+  if (!write) {
+    return undefined;
+  }
+  return verifiedSshWrites.get(write);
+}
 
 type ProfileOwner = "absent" | "external" | "inherited" | "local";
 type ProfileOwnerMutationLineage = {
@@ -940,15 +967,21 @@ export function hasActiveSecretsRuntimeAuthStorePath(databasePath: string): bool
   );
 }
 
-export function prepareSecretsRuntimeDisplaySnapshot(
+export function prepareCredentialNeutralSnapshot(
   params: Omit<
-    Parameters<typeof isSecretsRuntimeDisplayChange>[0],
+    Parameters<typeof canReusePreparedCredentials>[0],
     "sourceConfig" | "refreshContext"
   >,
 ): PreparedSecretsRuntimeSnapshot | null {
   if (
     !activeSnapshot ||
     !activeRefreshContext ||
+    activeSnapshot.degradedOwners?.length ||
+    (!isDeepStrictEqual(activeSnapshot.sourceConfig.agents, params.config.agents) &&
+      (params.config.plugins?.load?.paths?.length ||
+        Array.from(activeRefreshContext.loadablePluginOrigins?.values() ?? []).some(
+          (origin) => origin !== "bundled",
+        ))) ||
     activeSnapshot.authStoreCredentialsRevision !==
       getRuntimeAuthProfileStoreCredentialsRevision() ||
     activeSnapshot.authStoreSnapshotsRevision !== getRuntimeAuthProfileStoreSnapshotsRevision()
@@ -956,7 +989,7 @@ export function prepareSecretsRuntimeDisplaySnapshot(
     return null;
   }
   if (
-    !isSecretsRuntimeDisplayChange({
+    !canReusePreparedCredentials({
       ...params,
       sourceConfig: activeSnapshot.sourceConfig,
       refreshContext: activeRefreshContext,
@@ -966,16 +999,11 @@ export function prepareSecretsRuntimeDisplaySnapshot(
   }
   const snapshot = getActiveSecretsRuntimeSnapshotState()!;
   snapshot.sourceConfig = cloneConfigWithResolutionFacts(params.config);
-  if (params.config.ui === undefined) {
-    delete snapshot.config.ui;
-  } else {
-    snapshot.config.ui = snapshot.sourceConfig.ui;
-  }
-  if (params.config.meta === undefined) {
-    delete snapshot.config.meta;
-  } else {
-    snapshot.config.meta = snapshot.sourceConfig.meta;
-  }
+  projectCredentialNeutralChange(
+    snapshot.config,
+    activeSnapshot.sourceConfig,
+    snapshot.sourceConfig,
+  );
   return snapshot;
 }
 

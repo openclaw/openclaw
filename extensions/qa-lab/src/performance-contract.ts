@@ -205,13 +205,13 @@ export function selectQaPerformanceCells(
     : cells;
 }
 
-export function qaPerformanceSampleKey(
+function qaPerformanceSampleKey(
   cell: Pick<QaPerformanceSample, "scenario" | "fixture" | "repeat">,
 ) {
   return `${cell.scenario}:${cell.fixture}#${cell.repeat}`;
 }
 
-export function expectedQaPerformancePhases(cell: QaPerformanceCell): string[] {
+function expectedQaPerformancePhases(cell: QaPerformanceCell): string[] {
   if (cell.boundary === "local-cli") {
     return ["cold-agent-turn", "warm-agent-turn", "status"];
   }
@@ -622,10 +622,6 @@ export function validateQaPerformanceSampleMeasurements(
   }
 
   return reasons;
-}
-
-export function validateQaPerformanceReport(value: unknown): QaPerformanceReport {
-  return evaluateQaPerformanceReport(reportSchema.parse(value));
 }
 
 export function evaluateQaPerformanceReport(report: QaPerformanceReport): QaPerformanceReport {

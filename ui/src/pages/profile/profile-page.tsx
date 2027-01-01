@@ -7,7 +7,6 @@ import {
   createSignal,
   Errored,
   For,
-  isPending,
   latest,
   Loading,
   onSettled,
@@ -266,7 +265,7 @@ export function ProfilePage(route: { routeData?: string | null }) {
             ) : (
               <SettingsEmpty
                 message={
-                  view().identityError ??
+                  view().identityFeedback ??
                   t(
                     !view().selfUser
                       ? "profilePage.identity.unidentified"
@@ -288,6 +287,8 @@ export function ProfilePage(route: { routeData?: string | null }) {
           });
           const canUpload = () => configuration()?.read().uploadsEnabled !== false;
           const canEditIdentity = () => latest(canWrite);
+          const displayNameChanged = () =>
+            view().displayName.trim() !== (profile().displayName ?? "");
           const isOwnerProfile = () => profile().id === GATEWAY_OWNER_PROFILE_ID;
           return (
             <div id={PROFILE_SETTINGS_TARGET_IDS.identity}>
@@ -402,7 +403,11 @@ export function ProfilePage(route: { routeData?: string | null }) {
                 <SettingsRow
                   setting="profile.displayName"
                   title={t("profilePage.identity.displayName")}
-                  description={t("profilePage.identity.displayNameDescription")}
+                  description={
+                    displayNameChanged()
+                      ? t("common.unsavedChanges")
+                      : t("profilePage.identity.displayNameDescription")
+                  }
                   control={
                     <form
                       class="identity-name-control"
@@ -429,11 +434,7 @@ export function ProfilePage(route: { routeData?: string | null }) {
                       <button
                         type="submit"
                         class="btn btn--sm"
-                        disabled={
-                          !canEditIdentity() ||
-                          busy() !== null ||
-                          view().displayName.trim() === (profile().displayName ?? "")
-                        }
+                        disabled={!canEditIdentity() || busy() !== null || !displayNameChanged()}
                       >
                         {busy() === "display-name" ? t("common.saving") : t("common.save")}
                       </button>
@@ -502,9 +503,9 @@ export function ProfilePage(route: { routeData?: string | null }) {
                   <OpenClawIdIdentity />
                   <ChannelAccounts />
                 </Show>
-                <Show when={view().identityError}>
+                <Show when={view().identityFeedback}>
                   <div class="settings-row identity-error" role="alert" data-settings-info>
-                    <span class="settings-row__desc">{view().identityError}</span>
+                    <span class="settings-row__desc">{view().identityFeedback}</span>
                   </div>
                 </Show>
               </SettingsSection>
@@ -580,10 +581,10 @@ export function ProfilePage(route: { routeData?: string | null }) {
                   </>
                 )}
               >
-                <Loading on={latest(identityScope)} fallback={<IdentityContent pending={true} />}>
+                <Loading on={latest(identityScope)} fallback={null}>
                   {(latest(identityRead), null)}
-                  <IdentityContent pending={isPending(identityRead)} />
                 </Loading>
+                <IdentityContent pending={view().identityLoading} />
               </Errored>
             </Show>
           </Show>

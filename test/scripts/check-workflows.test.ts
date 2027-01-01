@@ -116,9 +116,8 @@ describe("check-workflows", () => {
           "exit 0",
         ]);
       }
-      for (const command of tool === "unavailable" ? ["node"] : ["python3", "node"]) {
-        writeFileSync(path.join(binDir, command), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-      }
+      const nodeMarkerPath = path.join(tempDir, "node-args.txt");
+      writeCommand(binDir, "node", ['printf "%s\\n" "$*" >> "$NODE_MARKER"']);
 
       const result = spawnSync(testNodeExecPath, ["--import", "tsx", scriptPath], {
         encoding: "utf8",
@@ -129,6 +128,7 @@ describe("check-workflows", () => {
           PINNED_ACTIONLINT: path.join(binDir, "pinned-actionlint"),
           PINNED_ACTIONLINT_MARKER: pinnedMarkerPath,
           PRE_COMMIT_MARKER: preCommitMarkerPath,
+          NODE_MARKER: nodeMarkerPath,
           ACTIONLINT_MARKER: actionlintMarkerPath,
           PATH: binDir,
         },
@@ -161,6 +161,9 @@ describe("check-workflows", () => {
         }
         return;
       }
+      expect(readFileSync(nodeMarkerPath, "utf8").trimEnd().split("\n")).toContain(
+        "scripts/check-composite-action-input-interpolation.mjs",
+      );
       const preCommitArgs = readFileSync(preCommitMarkerPath, "utf8");
       expect(preCommitArgs.includes(" actionlint --files")).toBe(tool === "pre-commit");
       expect(preCommitArgs).toContain("run --config .pre-commit-config.yaml zizmor --files");
@@ -206,7 +209,6 @@ describe("check-workflows", () => {
       `  if [ '${mode}' = 'hook-failure' ]; then echo 'hook failed' >&2; exit 13; fi`,
       "  exit 0",
       "fi",
-      'if [ "$1" = "scripts/check-composite-action-input-interpolation.py" ]; then exit 0; fi',
       "exit 1",
     ]);
     const result = spawnSync(testNodeExecPath, ["--import", "tsx", scriptPath], {
@@ -344,7 +346,7 @@ describe("check-workflows", () => {
     });
     expect(native.steps.find((step) => step.name === "Setup pnpm")?.with).toMatchObject({
       "node-version":
-        "${{ inputs.windows_ci_replay != '' && env.OPENCLAW_WINDOWS_REPLAY_NODE_VERSION || inputs.installed_startup_package != '' && inputs.startup_node_version || '24.22.1' }}",
+        "${{ inputs.windows_ci_replay != '' && env.OPENCLAW_WINDOWS_REPLAY_NODE_VERSION || inputs.installed_startup_package != '' && inputs.startup_node_version || '24.24.0' }}",
     });
     expect(native.steps.find((step) => step.name === "Setup pnpm")?.uses).toBe(
       "./.github/actions/setup-pnpm-store-cache",
@@ -395,7 +397,7 @@ describe("check-workflows", () => {
     const { workflow, probe, native } = readWindowsProbe();
     expect(workflow.on.workflow_dispatch.inputs).toMatchObject({
       installed_startup_package: { default: "", type: "string" },
-      startup_node_version: { default: "26.12.1" },
+      startup_node_version: { default: "26.15.1" },
       installed_startup_cpu_diagnostic: { default: false, type: "boolean" },
     });
     const validation = findStep(probe, "startup_input", "id");

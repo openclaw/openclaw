@@ -59,13 +59,14 @@ type ListenerArgs<Body> = {
 };
 
 type Handler<Args> = (args: Args) => Promise<void>;
+type PrivateResponse = (payload: { text: string; response_type: string }) => Promise<void>;
 type ActionBody = Omit<ParsedSlackBlockAction["typedBody"], "user"> & {
   user: { id: string; team_id?: string };
 };
 type RegisteredHandler = Handler<
   ListenerArgs<ActionBody> & {
     action: Record<string, unknown>;
-    respond?: (payload: { text: string; response_type: string }) => Promise<void>;
+    respond?: PrivateResponse;
   }
 >;
 
@@ -89,7 +90,9 @@ type RegisteredViewHandler = Handler<
   }>
 >;
 
-type RegisteredShortcutHandler = Handler<ListenerArgs<SlackShortcutMiddlewareArgs["body"]>>;
+type RegisteredShortcutHandler = Handler<
+  ListenerArgs<SlackShortcutMiddlewareArgs["body"]> & { respond?: PrivateResponse }
+>;
 
 type ContextOverrides = {
   dmEnabled?: boolean;
@@ -180,6 +183,7 @@ export function createContext({
     app,
     accountId: "default",
     installationIdentity,
+    isInstallationCurrent: () => true,
     cfg,
     runtime: { log: runtimeLog },
     dmEnabled: policy.dmEnabled ?? true,

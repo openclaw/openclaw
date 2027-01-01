@@ -32,6 +32,14 @@ type BedrockEmbeddingClient = {
 
 export const DEFAULT_BEDROCK_EMBEDDING_MODEL = "amazon.titan-embed-text-v2:0";
 
+export function normalizeBedrockEmbeddingModel(model: string): string {
+  return normalizeEmbeddingModelWithPrefixes({
+    model,
+    defaultModel: DEFAULT_BEDROCK_EMBEDDING_MODEL,
+    prefixes: ["bedrock/", "amazon-bedrock/", "aws/"],
+  });
+}
+
 function inferFamily(modelId: string): BedrockEmbeddingFamily {
   const id = normalizeLowercaseStringOrEmpty(stripInferenceProfilePrefix(modelId));
   if (id.startsWith("amazon.titan-embed-text-v2")) {
@@ -198,11 +206,7 @@ function resolveBedrockEmbeddingClient(
   options: MemoryEmbeddingProviderCreateOptions,
   BedrockRuntimeClient: AwsSdk["BedrockRuntimeClient"],
 ): BedrockEmbeddingClient {
-  const model = normalizeEmbeddingModelWithPrefixes({
-    model: options.model,
-    defaultModel: DEFAULT_BEDROCK_EMBEDDING_MODEL,
-    prefixes: ["bedrock/", "amazon-bedrock/", "aws/"],
-  });
+  const model = normalizeBedrockEmbeddingModel(options.model);
   const spec = resolveBedrockEmbeddingSpec(model);
   const providerConfig = options.config.models?.providers?.["amazon-bedrock"];
   let endpoint =

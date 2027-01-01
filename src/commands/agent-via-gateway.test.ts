@@ -222,10 +222,6 @@ type GatewayAbortCall = {
   opts?: { timeoutMs?: number | null };
 };
 
-async function waitForAgentCommandCall(expectedCalls = 1) {
-  await vi.waitFor(() => expect(agentCommand).toHaveBeenCalledTimes(expectedCalls));
-}
-
 async function waitForGatewayCall(expectedCalls = 1) {
   await vi.waitFor(() => expect(callGateway).toHaveBeenCalledTimes(expectedCalls));
 }
@@ -376,6 +372,26 @@ it.each([
     expectUncalled(startOneShotDiagnosticsExporters, loadRuntimeConfig);
   },
 );
+
+it("passes TRACEPARENT through an agent model override without changing backend authority", async () => {
+  const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+  vi.stubEnv("TRACEPARENT", traceparent);
+  mockConfig(testStore.store, { agents: { ownership: "explicit", entries: { solo: {} } } });
+  callGateway.mockResolvedValue(gatewaySuccessReply("done"));
+  await agentCliCommand({ message: "hi", to: "+1555", model: "test/example" }, runtime);
+  const request = gatewayRequest();
+  expect(request).toMatchObject({
+    ...backendAuthority,
+    method: "agent",
+    params: { model: "test/example" },
+  });
+  const traceRequest = request.traceRequest;
+  if (typeof traceRequest !== "function") {
+    throw new Error("Expected the CLI trace callback on the agent RPC");
+  }
+  expect(traceRequest("connect")).toBeUndefined();
+  expect(traceRequest("agent")).toMatchObject({ traceparent });
+});
 
 it("keeps ordinary gateway URL override runs least-privilege", async () => {
   vi.stubEnv("OPENCLAW_GATEWAY_URL", "wss://gateway-override.example");
@@ -771,6 +787,7 @@ it.each([
   "releases local state after $signal ($outcome)",
   async ({ signal, exitCode, outcome }) => {
     const signals = captureAgentCliSignals();
+    const started = createDeferredCore();
     agentCommand.mockImplementationOnce(async (opts: { abortSignal?: AbortSignal }) => {
       expect(opts.abortSignal).toBeInstanceOf(AbortSignal);
       return await new Promise((resolve, reject) => {
@@ -792,11 +809,13 @@ it.each([
           },
           { once: true },
         );
+        started.resolve();
       });
     });
 
     const run = runTo({ local: true });
-    await waitForAgentCommandCall();
+    await Promise.race([run, started.promise]);
+    expect(agentCommand).toHaveBeenCalledTimes(1);
     signals.emit(signal);
 
     await expect(run).resolves.toBeUndefined();
@@ -949,6 +968,33 @@ it.each([
   },
 );
 
+it.each([
+  {
+    status: "error",
+    summary: "failed",
+    error: "No answer was returned. Ask again if you still need one.",
+  },
+  {
+    status: "timeout",
+    summary: "aborted",
+    error: "Reply ran out of time, with exec pending for 2 minutes",
+  },
+])("prints the Gateway $status detail instead of the summary in text mode", async (outcome) => {
+  callGateway.mockImplementation(() =>
+    settleGatewayAgentRequest({
+      response: {
+        ok: true,
+        payload: { runId: "idem-1", ...outcome, result: { payloads: [] } },
+      },
+    }),
+  );
+
+  await runTo();
+
+  expect(runtime.log).toHaveBeenCalledExactlyOnceWith(outcome.error);
+  expect(process.exitCode).toBe(1);
+});
+
 it("surfaces duplicate in-flight gateway runs without pretending a reply arrived", async () => {
   callGateway.mockResolvedValue({
     runId: "idem-1",
@@ -964,6 +1010,91 @@ it("surfaces duplicate in-flight gateway runs without pretending a reply arrived
   expect(runtime.log).not.toHaveBeenCalledWith("No reply from agent.");
   expect(runtime.exit).not.toHaveBeenCalled();
   expect(process.exitCode).toBe(1);
+});
+
+it("keeps waiting for its own running turn on one connection and prints that turn's reply", async () => {
+  const waits = [Promise.withResolvers<unknown>(), Promise.withResolvers<unknown>()];
+  const running = { runId: "idem-1", status: "in_flight", sessionKey: "agent:main:main" };
+  const answers = [running, running, gatewaySuccessReply("hello")];
+  const calls: unknown[][] = [];
+  const count = (method: string) => calls.filter(([called]) => called === method).length;
+  const request = vi.fn(async (...call: unknown[]) => {
+    calls.push(call);
+    return call[0] === "agent"
+      ? answers[count("agent") - 1]
+      : waits[count("agent.wait") - 1]?.promise;
+  });
+  const unresolved = { runId: "idem-1", status: "in_flight" };
+  callGateway.mockImplementation(async (input) => {
+    await input.onResponse?.(request, new AbortController().signal, unresolved, () => {});
+    return unresolved;
+  });
+
+  const run = runTo({ runId: "idem-1" });
+  await vi.waitUntil(() => count("agent.wait") === 1, { timeout: 30_000 });
+  expect(count("agent")).toBe(1);
+  vi.useFakeTimers();
+  waits[0]?.resolve({ runId: "idem-1", status: "timeout" });
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect([count("agent"), count("agent.wait")]).toEqual([2, 2]);
+  expect(runtime.log).not.toHaveBeenCalled();
+  waits[1]?.resolve({ runId: "idem-1", status: "ok" });
+  await vi.advanceTimersByTimeAsync(5_000);
+  await run;
+
+  const wait = ["agent.wait", { runId: "idem-1" }, { timeoutMs: null }];
+  const ask = ["agent", gatewayParams(), { expectFinal: true, timeoutMs: null }];
+  expect(calls).toEqual([ask, wait, ask, wait, ask]);
+  expect(gatewayParams().idempotencyKey).toBe("idem-1");
+  expect(callGateway).toHaveBeenCalledTimes(1);
+  expect(runtime.log).toHaveBeenCalledExactlyOnceWith("hello");
+  expect(runtime.error).not.toHaveBeenCalled();
+});
+
+it("does not send a session reset again while its turn is running", async () => {
+  const request = vi.fn();
+  const running = { runId: "idem-1", status: "in_flight", sessionKey: "agent:main:main" };
+  callGateway.mockImplementation(async (input) => {
+    await input.onResponse?.(request, new AbortController().signal, running, () => {});
+    return running;
+  });
+
+  await runTo({ runId: "idem-1", message: "/reset summarize the report" });
+
+  expect(callGateway).toHaveBeenCalledTimes(1);
+  expect(request).not.toHaveBeenCalled();
+  expect(process.exitCode).toBe(1);
+});
+
+it("aborts the running turn it waits for in that turn's chat", async () => {
+  const signals = captureAgentCliSignals();
+  const aborts: unknown[] = [];
+  mockAbortableAgent(async (input) => {
+    const call = input as {
+      signal?: AbortSignal;
+      onResponse: (...args: unknown[]) => Promise<void>;
+      onSignalAbort: (request: unknown) => Promise<void>;
+    };
+    const aborted = rejectOnGatewayAbort(call.signal, () =>
+      call.onSignalAbort(async (method: string, params: unknown) => {
+        aborts.push([method, params]);
+        return { ok: true, aborted: true, runIds: ["idem-1"] };
+      }),
+    );
+    const wait = async () => {
+      signals.emit("SIGTERM");
+      return await aborted;
+    };
+    const running = { runId: "idem-1", status: "in_flight", sessionKey: "agent:main:resolved" };
+    await call.onResponse(wait, new AbortController().signal, running, () => {});
+  });
+
+  await runTo({ runId: "idem-1" });
+
+  expect(aborts).toEqual([
+    ["chat.abort", expect.objectContaining({ sessionKey: "agent:main:resolved", runId: "idem-1" })],
+  ]);
+  expect(runtime.exit).toHaveBeenCalledWith(143);
 });
 
 it("promotes gateway deliveryStatus to the top-level JSON response", async () => {
@@ -1271,12 +1402,13 @@ it("scopes legacy explicit session keys before local embedded runs", async () =>
   expect(loadRuntimeConfig).toHaveBeenCalledWith();
 });
 
-it("rejects an unrepresentable --agent instead of dispatching to main", async () => {
+it("rejects an unrepresentable or partially rewritten --agent instead of dispatching", async () => {
   mockConfig(testStore.store, {
     agents: { ownership: "explicit", entries: { main: {}, support: { name: "客服" } } },
   });
   mockGatewaySuccessReply();
   await expect(runText({ agent: "客服" })).rejects.toThrow(/--agent/);
+  await expect(runText({ agent: "support 客服" })).rejects.toThrow(/--agent/);
   expectUncalled(callGateway, agentCommand);
   await runText({ agent: "SUPPORT" });
   expect(gatewayParams().agentId).toBe("support");
@@ -1294,6 +1426,7 @@ it.each([
     'Agent id "ops" does not match session key agent "main".',
   ],
   ["partial timeout", { to: "+1555", timeout: "10s" }, "Invalid --timeout"],
+  ["negative local timeout", { agent: "main", local: true, timeout: "-5" }, "Invalid --timeout"],
   [
     "inline and file messages together",
     { messageFile: "task.md", sessionKey: "agent:main:incident-42" },

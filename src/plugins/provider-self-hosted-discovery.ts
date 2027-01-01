@@ -14,6 +14,7 @@ import { readProviderJsonResponse } from "../agents/provider-http-errors.js";
 import { resolveProviderTransportSsrFPolicy } from "../agents/provider-network-policy.js";
 import {
   buildProviderRequestDispatcherPolicy,
+  normalizeBaseUrl,
   resolveProviderRequestPolicyConfig,
   sanitizeConfiguredModelProviderRequest,
 } from "../agents/provider-request-config.js";
@@ -21,7 +22,10 @@ import {
   SELF_HOSTED_DEFAULT_CONTEXT_WINDOW,
   SELF_HOSTED_DEFAULT_COST,
 } from "../agents/self-hosted-provider-defaults.js";
-import { resolveMergedModelProviderEntry } from "../config/model-provider-config.js";
+import {
+  createConfiguredProviderModelResolver,
+  resolveMergedModelProviderEntry,
+} from "../config/model-provider-config.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { cancelUnreadResponseBody } from "../infra/http-body.js";
@@ -32,9 +36,14 @@ import {
 import { shouldUseEnvHttpProxyForUrl } from "../infra/net/proxy-env.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
-  readEligibleOpenAICompatibleLiveModelId,
-  readLiveModelChatCapability,
-  readLiveModelContextWindow,
+  applyAudioInputModality,
+  type OpenAICompatibleModelDiscoveryRow,
+  projectLiveCatalogRow,
+  readLiveModelAudioInputDecision,
+  resolveListedModelDefaults,
+  readLiveModelMaxTokens,
+  selectLiveCatalogRows,
+  type SelectedLiveCatalogRow,
   readOpenAICompatibleLiveModelId,
 } from "../plugin-sdk/provider-catalog-live-normalize.internal.js";
 import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
@@ -52,18 +61,13 @@ export function resolveSelfHostedModelReasoning(modelId: string): boolean {
   return resolveVendorModelFacts({ id: modelId })?.reasoning ?? false;
 }
 
-type OpenAICompatibleModelDiscoveryRow = {
-  model: Record<string, unknown>;
-  props?: Record<string, unknown>;
-};
-
 type OpenAICompatibleModelDiscoveryResult =
   | {
       kind: "success";
       health: "ready" | "loading" | "unknown";
       rows: OpenAICompatibleModelDiscoveryRow[];
       modelIds: string[];
-      catalogRows: LocalCatalogRow[];
+      catalogRows: SelectedLiveCatalogRow[];
       fetchedAt: number;
       matchedLocalListener?: true;
     }
@@ -200,95 +204,6 @@ function shouldProbeRuntimeProps(model: Record<string, unknown>): boolean {
   );
 }
 
-type LocalCatalogCandidate = {
-  source: OpenAICompatibleModelDiscoveryRow;
-  id: string;
-  chat: boolean | undefined;
-  servingTokens: number | undefined;
-  peers?: Record<string, unknown>[];
-};
-
-type LocalCatalogRow = OpenAICompatibleModelDiscoveryRow & Omit<LocalCatalogCandidate, "source">;
-
-function catalogLimit({ source, servingTokens }: LocalCatalogCandidate) {
-  return servingTokens ?? readLiveModelContextWindow(source.model) ?? Infinity;
-}
-
-function selectCatalogRows(
-  rows: OpenAICompatibleModelDiscoveryRow[],
-  params: OpenAICompatibleLocalModelsParams,
-) {
-  const selected = new Map<string, LocalCatalogCandidate>();
-  for (const source of rows) {
-    const { model } = source;
-    const id = readEligibleOpenAICompatibleLiveModelId(model);
-    if (
-      !id ||
-      (!params.rawResult && !normalizeOptionalString(model.id)) ||
-      params.isCatalogModel?.(model) === false
-    ) {
-      continue;
-    }
-    const next: LocalCatalogCandidate = {
-      source,
-      id,
-      chat: readLiveModelChatCapability(model),
-      servingTokens: asPositiveSafeInteger(model.max_model_len),
-    };
-    const previous = selected.get(id);
-    if (!previous) {
-      selected.set(id, next);
-      continue;
-    }
-    // An endpoint can publish a chat and an embedding under one ID. A bare
-    // duplicate can't turn an explicit negative into a chat model.
-    if (previous.chat !== next.chat) {
-      if (next.chat === true || previous.chat === undefined) {
-        selected.set(id, next);
-      }
-      continue;
-    }
-    if (
-      params.routerModelProps &&
-      shouldProbeRuntimeProps(model) !== shouldProbeRuntimeProps(previous.source.model)
-    ) {
-      if (shouldProbeRuntimeProps(model)) {
-        selected.set(id, next);
-      }
-      continue;
-    }
-    // For equally eligible rows keep the tighter ceiling, and withhold
-    // conflicting parameter counts instead of guessing from listing order.
-    const peers = previous.peers ?? [previous.source.model];
-    peers.push(model);
-    const nextLimit = catalogLimit(next);
-    const previousLimit = catalogLimit(previous);
-    const chosen =
-      nextLimit < previousLimit ||
-      (nextLimit === previousLimit &&
-        next.servingTokens !== undefined &&
-        previous.servingTokens === undefined)
-        ? next
-        : previous;
-    chosen.peers = peers;
-    selected.set(id, chosen);
-  }
-  return [...selected.values()];
-}
-
-function projectCatalogRow({ source, ...entry }: LocalCatalogCandidate): LocalCatalogRow {
-  const selected = { ...source, ...entry };
-  const count = asPositiveSafeInteger(source.model.parameterCount);
-  if (
-    count !== undefined &&
-    entry.peers?.some((peer) => asPositiveSafeInteger(peer.parameterCount) !== count)
-  ) {
-    const { parameterCount: _count, ...model } = source.model;
-    selected.model = model;
-  }
-  return selected;
-}
-
 function resolveRuntimePropsUrl(params: { serverBaseUrl: string; modelId?: string }): string {
   const url = new URL(`${params.serverBaseUrl.replace(/\/+$/, "")}/props`);
   if (params.modelId) {
@@ -392,7 +307,12 @@ async function discoverOpenAICompatibleModelRows(
     return modelList ?? { kind: "unreachable", error: new Error("missing model response") };
   }
   const rows: OpenAICompatibleModelDiscoveryRow[] = modelList.models.map((model) => ({ model }));
-  const catalogRows = selectCatalogRows(rows, params);
+  const catalogRows = selectLiveCatalogRows(rows, {
+    accept: (model) =>
+      (params.rawResult === true || Boolean(normalizeOptionalString(model.id))) &&
+      params.isCatalogModel?.(model) !== false,
+    prefer: params.routerModelProps ? shouldProbeRuntimeProps : undefined,
+  });
   if (params.discoverRuntimeContext !== false) {
     const routerMode =
       params.routerModelProps &&
@@ -441,7 +361,7 @@ async function discoverOpenAICompatibleModelRows(
     health,
     rows,
     modelIds: modelList.modelIds,
-    catalogRows: catalogRows.map(projectCatalogRow),
+    catalogRows: catalogRows.map(projectLiveCatalogRow),
     fetchedAt: Date.now(),
     ...(params.localListenerArgument ? { matchedLocalListener: true as const } : {}),
   };
@@ -633,6 +553,13 @@ export async function discoverOpenAICompatibleLocalModels(
     }
   }
 
+  const configured = params.configuredProvider;
+  const savedModel =
+    configured &&
+    createConfiguredProviderModelResolver(
+      configured.catalogDeclaration ?? configured.config.models?.providers?.[configured.id],
+      configured.id,
+    );
   const models: ModelDefinitionConfig[] = [];
   for (const { id: modelId, model, props, chat, servingTokens } of result.catalogRows) {
     const meta = asOptionalRecord(model.meta);
@@ -649,6 +576,27 @@ export async function discoverOpenAICompatibleLocalModels(
       readOpenAICompatibleContextWindow(model) ??
       parentContextWindow ??
       SELF_HOSTED_DEFAULT_CONTEXT_WINDOW;
+    const defaults = chat === false ? undefined : resolveListedModelDefaults(modelId, model);
+    const saved = defaults && savedModel?.(modelId);
+    const optedOut =
+      saved?.reasoning === false &&
+      normalizeBaseUrl(saved.baseUrl, params.baseUrl) === normalizeBaseUrl(params.baseUrl);
+    const reasoning =
+      chat !== false &&
+      !optedOut &&
+      (defaults?.reasoning ?? resolveSelfHostedModelReasoning(modelId));
+    const audioDecision = chat === false ? undefined : readLiveModelAudioInputDecision(model);
+    const input = applyAudioInputModality(
+      defaults?.input ?? ["text"],
+      chat !== false && audioDecision === true,
+      chat === false || audioDecision === false,
+    );
+    const inference =
+      chat === false
+        ? { chat: false }
+        : audioDecision === false
+          ? { chat: true, audioInput: false }
+          : undefined;
     models.push({
       id: modelId,
       name:
@@ -657,18 +605,27 @@ export async function discoverOpenAICompatibleLocalModels(
         normalizeOptionalString(model.name) ??
         modelId,
       ...(parameterCount !== undefined ? { parameterCount } : {}),
-      reasoning: resolveSelfHostedModelReasoning(modelId),
-      ...(chat === false ? { inference: { chat: false } } : {}),
-      input: ["text"],
+      reasoning,
+      ...(defaults && reasoning
+        ? {
+            thinkingLevelMap: defaults.thinkingLevelMap,
+            compat: { ...defaults.compat, thinkingRequired: true },
+          }
+        : {}),
+      ...(inference ? { inference } : {}),
+      input,
       cost: SELF_HOSTED_DEFAULT_COST,
       contextWindow,
       maxTokens:
         params.maxTokens ??
-        resolveDefaultModelMaxTokens(
-          Math.min(
-            contextWindow,
-            runtimeContextTokens ?? contextWindow,
-            servingTokens ?? contextWindow,
+        Math.min(
+          defaults ? (readLiveModelMaxTokens(model) ?? Infinity) : Infinity,
+          resolveDefaultModelMaxTokens(
+            Math.min(
+              contextWindow,
+              runtimeContextTokens ?? contextWindow,
+              servingTokens ?? contextWindow,
+            ),
           ),
         ),
       ...(runtimeContextTokens ? { contextTokens: runtimeContextTokens } : {}),

@@ -1,3 +1,4 @@
+import { observesStreamedReasoning } from "@openclaw/ai/internal/openai-completions-compat";
 import { normalizeResolvedPricing } from "@openclaw/llm-core";
 import { ownsThinkingProfile } from "@openclaw/model-catalog-core/model-catalog-types";
 import {
@@ -15,6 +16,7 @@ import { mergeModelCost } from "../../config/model-cost.js";
 import { findConfiguredProviderModel } from "../../config/model-provider-config.js";
 import {
   authoredModelThinking,
+  hasDefaultedReasoning,
   materializeConfiguredProviderModelRows,
   projectModelThinkingDefaults,
 } from "../../config/model-provider-rows.js";
@@ -28,10 +30,13 @@ import {
   resolveProviderModelRoutes,
 } from "../../plugins/provider-model-routes.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
+import { configuredModelKey } from "../configured-provider-model.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import { mergeConfiguredRequestThinking } from "../model-catalog-metadata.js";
-import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
-import { modelKey } from "../model-ref-shared.js";
+import {
+  modelTransportRoutesMatch,
+  modelTransportRoutesPhysicallyMatch,
+} from "../model-compat-catalog.js";
 import { normalizeStaticProviderModelId } from "../model-selection-normalize.js";
 import {
   resolveBuiltInModelSuppressionFromManifest,
@@ -312,7 +317,7 @@ export function applyConfiguredProviderOverrides(params: {
       return undefined;
     }
     const directKeys = [
-      modelKey(params.provider, params.modelId),
+      configuredModelKey(params.cfg, params.provider, params.modelId),
       `${params.provider}/${params.modelId}`,
     ];
     for (const key of directKeys) {
@@ -702,6 +707,10 @@ export function applyConfiguredProviderOverrides(params: {
           api: requestConfig.api ?? "openai-responses",
           baseUrl: requestConfig.baseUrl ?? discoveredModel?.baseUrl,
           reasoning: resolvedReasoning,
+          ...(!resolvedReasoning &&
+          (hasDefaultedReasoning(configuredModel) || observesStreamedReasoning(discoveredModel))
+            ? { reasoningSource: "default" }
+            : {}),
           input: normalizedInput,
           cost: normalizeResolvedPricing(
             mergeModelCost(
@@ -712,6 +721,13 @@ export function applyConfiguredProviderOverrides(params: {
           contextWindow,
           ...(contextWindowSource && metadataOverrideModel?.contextWindow === undefined
             ? { contextWindowSource }
+            : {}),
+          ...(configuredModel &&
+          !discoveredModel?.contextWindows &&
+          params.cfg?.models?.mode !== "replace" &&
+          params.staticCatalogModel?.contextWindows &&
+          modelTransportRoutesPhysicallyMatch(params.staticCatalogModel, resolvedTransport)
+            ? { contextWindows: params.staticCatalogModel.contextWindows }
             : {}),
           contextTokens:
             metadataOverrideModel?.contextTokens ??

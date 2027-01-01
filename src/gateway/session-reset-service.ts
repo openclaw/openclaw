@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   ErrorCodes,
@@ -44,6 +45,7 @@ import {
 } from "../config/sessions/session-entry-provenance.js";
 import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { createSessionResetBoundaryId } from "../config/sessions/session-reset-boundary-event.js";
+import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import type { SessionAcpMeta } from "../config/sessions/types.js";
 import { logVerbose } from "../globals.js";
 import { createInternalHookEvent, triggerInternalHook } from "../hooks/internal-hooks.js";
@@ -63,6 +65,7 @@ import {
   SessionMutationPreemptTimeoutError,
 } from "../sessions/session-controller.lifecycle.js";
 import { recordSessionCreated } from "../sessions/session-created.js";
+import { supportsLocalSessionDiffBaseline } from "../sessions/session-diff-baseline.js";
 import {
   handleSessionStateSessionDeleted,
   handleSessionStateSessionReset,
@@ -135,6 +138,7 @@ export async function performGatewaySessionReset(
       resolved: { modelProvider?: string; model?: string };
       agentId: string;
       storePath: string;
+      repeated?: true;
     }
   | {
       ok: true;
@@ -262,6 +266,30 @@ async function performPreparedGatewaySessionReset({
   if (isModelSelectionLocked(initialResetEntry)) {
     return invalidSessionRequest(MODEL_SELECTION_LOCKED_RESET_MESSAGE);
   }
+  const requestBoundaryId = params.requestId && `reset:${sha256Hex(params.requestId)}`;
+  if (requestBoundaryId && initialResetEntry?.sessionId) {
+    const { onActivePath } = await readSessionTranscriptAnchorsAsync(
+      {
+        agentId: resetTarget.target.agentId,
+        sessionId: initialResetEntry.sessionId,
+        sessionKey: resetTarget.target.canonicalKey,
+        storePath: resetTarget.storePath,
+      },
+      { entryIds: [], activePathEntryId: requestBoundaryId },
+    );
+    assertReadAuthorized();
+    if (onActivePath) {
+      return {
+        ok: true,
+        key: resetTarget.target.canonicalKey,
+        entry: initialResetEntry,
+        resolved: {},
+        agentId: resetTarget.target.agentId,
+        storePath: resetTarget.storePath,
+        repeated: true,
+      };
+    }
+  }
   const workerPlacementContext =
     params.workerPlacementContext ??
     (await import("./session-worker-placement-context.js")).resolveSessionWorkerPlacementContext();
@@ -329,7 +357,7 @@ async function performPreparedGatewaySessionReset({
         waitingInputs: "cancel",
         reason: createAgentRunDirectAbortError("reset"),
         shouldPreempt: () => resetPreparationError === undefined,
-        stopChildren: async (applyParentStop) => {
+        stopChildren: async (applyParentStop, onSaveWait) => {
           const cleanup = await prepareSessionResetCleanupGuard({
             agentId: resetTarget.target.agentId,
             storePath: resetTarget.storePath,
@@ -342,8 +370,10 @@ async function performPreparedGatewaySessionReset({
               cfg: resetTarget.cfg,
               sessionKey: resetTarget.target.canonicalKey,
               agentId: resetTarget.target.agentId,
+              storePath: resetTarget.storePath,
               assertCurrent: cleanup.assertCurrent,
               beforeKill: applyParentStop,
+              onSaveWait,
             });
           } finally {
             cleanup.release();
@@ -662,7 +692,9 @@ async function performPreparedGatewaySessionReset({
         let createdNewEntry = false;
         assertCompletionAuthorized?.();
         let resetBoundaryAppended = false;
-        const resetBoundaryId = entry ? createSessionResetBoundaryId() : undefined;
+        const resetBoundaryId = entry
+          ? requestBoundaryId || createSessionResetBoundaryId()
+          : undefined;
         let resetSkipped = false;
         let creationAuthorizationError: ReturnType<typeof errorShape> | undefined;
         let fastModeSelectionError: ReturnType<typeof missingScopeErrorShape> | undefined;
@@ -775,13 +807,6 @@ async function performPreparedGatewaySessionReset({
                 : params.clearExecBinding
                   ? undefined
                   : currentEntry?.execCwd,
-              ...(params.armSessionDiffBaselineCapture &&
-              !nextExecNode &&
-              !currentEntry?.deviceFolder
-                ? {
-                    sessionDiffBaselineCapture: createSessionDiffBaselineCaptureClaim(),
-                  }
-                : {}),
               responseUsage: currentEntry?.responseUsage,
               ...preserveResetSessionPresentation(currentEntry),
               ...resetPreservedSelection,
@@ -815,6 +840,13 @@ async function performPreparedGatewaySessionReset({
               totalTokensFresh: true,
               totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
             };
+            if (
+              params.armSessionDiffBaselineCapture &&
+              !nextEntry.deviceFolder &&
+              supportsLocalSessionDiffBaseline(nextEntry)
+            ) {
+              nextEntry.sessionDiffBaselineCapture = createSessionDiffBaselineCaptureClaim();
+            }
             applySessionPermissionSelection(
               nextEntry,
               nextEntry.permissionMode,

@@ -328,6 +328,49 @@ struct ChatViewModelOlderHistoryTests {
         #expect(confirmed.presentingYouTubeEmbeds(restoredFromCache: false).content.contains { $0.preview != nil })
     }
 
+    @Test(arguments: ["original", "edited", "removed"]) @MainActor
+    func `cached full message retry ignores restored activity but not edits or removal`(result: String) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let cache = databases.store(gatewayID: "gateway")
+        func reply(_ text: String) -> AnyCodable {
+            AnyCodable([
+                "role": "assistant", "content": [["type": "text", "text": text]], "timestamp": 1000,
+                "__openclaw": ["id": "m1", "seq": 1, "truncated": true] as [String: Any],
+            ] as [String: Any])
+        }
+        let activity = try JSONDecoder().decode([OpenClawChatHistoryActivity].self, from: Data("""
+        [{"messageId":"m1","items":[{"itemId":"tool","kind":"tool","phase":"end","title":"Read","status":"ok"}]}]
+        """.utf8))
+        let cached = await OpenClawChatViewModel.decodeMessages([reply("original")], activity: activity)
+        #expect(cached.first?.activity?.count == 1)
+        await cache.storeHistoryPage(cached, sessionKey: "main", agentID: nil, cursor: "page", depth: 0)
+        let confirmed = OpenClawChatHistoryPayload(
+            sessionKey: "main", sessionId: "sess-main", messages: result == "removed" ? [] : [reply(result)],
+            thinkingLevel: "off", activity: activity, hasMore: false)
+        let log = OlderHistoryCursorLog()
+        let transport = TestChatTransport(historyResponses: [], historyCursorHook: { _, cursor in
+            guard let cursor else { return historyPage([historyRow("latest", id: "m2", seq: 2)], olderCursor: "page") }
+            await log.append(cursor)
+            if await log.cursors.count == 1 { throw URLError(.timedOut) }
+            return confirmed
+        })
+        let reader = OpenClawChatViewModel(sessionKey: "main", transport: transport, transcriptCache: cache)
+        defer { reader.detachTransport() }
+        #expect(await reader.refreshHistoryAfterRun().applied)
+        #expect(await reader.loadOlderHistory())
+        #expect(reader.olderHistoryLoadFailed)
+        #expect(reader.messages.first?.isTruncated == true)
+        #expect(reader.messages.first?.activity == nil)
+        let revision = reader.fullMessageRevision(for: "m1")
+        #expect(await reader.loadOlderHistory())
+        #expect(!reader.olderHistoryLoadFailed)
+        #expect((reader.fullMessageRevision(for: "m1") == revision) == (result == "original"))
+        if result != "removed" { #expect(reader.messages.first?.activity?.count == 1) }
+    }
+
     @Test(arguments: [true, false]) @MainActor
     func `confirmed history never restores a deleted cached prefix after retry`(partial: Bool) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -755,6 +798,138 @@ struct ChatViewModelOlderHistoryTests {
         #expect(observed.texts.isEmpty)
         #expect(!Self.texts(model).contains("one"))
         #expect(model.historyOlderCursor == nil)
+    }
+
+    @Test(arguments: [nil, "former"] as [String?]) @MainActor
+    func `confirming a local send retains the older reply being read`(alias: String?) async throws {
+        let question = AnyCodable([
+            "role": "user", "timestamp": 2000, "content": "Saved", "idempotencyKey": "turn:user",
+            "__openclaw": ["id": "m2", "seq": 2],
+        ])
+        let reply = historyRow("Reply", id: "m3", seq: 3)
+        let (_, reader) = self.fixture(newest: [
+            historyPage([historyRow("Older", id: "m1", seq: 1)]),
+            historyPage([question, reply], olderCursor: "more"),
+            historyPage([reply], olderCursor: "more"),
+            historyPage([question, reply], olderCursor: "more"),
+        ], older: [:])
+        defer { reader.detachTransport() }
+        try #require(await reader.refreshHistoryAfterRun().applied)
+        let local = OpenClawChatMessage(
+            role: "user",
+            content: [.init(type: "text", text: "Sending")],
+            timestamp: 2000,
+            transcriptMessageID: alias,
+            idempotencyKey: "turn:user")
+        reader.appendMessage(local)
+        let held = ChatReaderHistorySnapshot(
+            messages: reader.transcriptMessages, deletionRevision: reader.readerHistoryDeletionRevision)
+
+        try #require(await reader.refreshHistoryAfterRun().applied)
+        let rows = held.presentation(
+            current: reader.transcriptMessages, deletionRevision: reader.readerHistoryDeletionRevision)
+        #expect(rows.map(\.rawText) == ["Older", "Saved", "Reply"])
+        #expect(rows.first { $0.id == local.id }?.transcriptMessageID == "m2")
+
+        // An ordinary run refresh deliberately preserves the latest user turn.
+        // Reopen a partial page to force the confirmed send out of the model.
+        let opened = await reader.refreshHistoryOnOpen(
+            request: reader.beginHistoryRequest(),
+            policy: .init(preservingOptimisticLocalMessages: false, syncThinkingOptions: true),
+            openingPage: nil)
+        try #require(opened.applied)
+        let gap = held.presentation(
+            current: reader.transcriptMessages, deletionRevision: reader.readerHistoryDeletionRevision, previous: rows)
+        #expect(gap.map(\.rawText) == ["Reply"])
+        try #require(await reader.refreshHistoryAfterRun().applied)
+        let reloaded = held.presentation(
+            current: reader.transcriptMessages, deletionRevision: reader.readerHistoryDeletionRevision, previous: gap)
+        #expect(reloaded.map(\.rawText) == ["Older", "Saved", "Reply"])
+        #expect(reloaded.suffix(2).elementsEqual(reader.transcriptMessages))
+        #expect(reader.transcriptMessages.first?.id != local.id)
+    }
+
+    @Test @MainActor
+    func `pinned history follows confirmed edits across an interrupted window`() async throws {
+        let original = historyRow("Original", id: "m1", seq: 1)
+        let kept = historyRow("Shared", id: "m2", seq: 2)
+        let tail = historyRow("Later", id: "m3", seq: 3)
+        let earlier = historyRow("Earlier", id: "m0", seq: 0)
+        let edit = historyRow("Corrected", id: "m1", seq: 1)
+        let (_, reader) = self.fixture(newest: [
+            historyPage([original, kept]),
+            historyPage([earlier, edit, kept]),
+            historyPage([kept], olderCursor: "more"),
+            historyPage([tail], olderCursor: "more"),
+            historyPage([kept, tail], olderCursor: "more"),
+        ], older: [:])
+        defer { reader.detachTransport() }
+        try #require(await reader.refreshHistoryAfterRun().applied)
+        let held = ChatReaderHistorySnapshot(
+            messages: reader.transcriptMessages, deletionRevision: reader.readerHistoryDeletionRevision)
+        var previous = held.messages
+        let windows = [
+            ["Earlier", "Corrected", "Shared"], ["Corrected", "Shared"], ["Later"], ["Corrected", "Shared", "Later"],
+        ]
+        for expected in windows {
+            try #require(await reader.refreshHistoryAfterRun().applied)
+            previous = held.presentation(
+                current: reader.transcriptMessages,
+                deletionRevision: reader.readerHistoryDeletionRevision,
+                previous: previous)
+            #expect(previous.map(\.rawText) == expected)
+        }
+        #expect(previous.suffix(2).elementsEqual(reader.transcriptMessages))
+    }
+
+    @Test(arguments: ["page", "refresh", "delayed", "ordinary", "unavailable"]) @MainActor
+    func `an old reader prefix expires when a partial replacement reaches the first message`(end: String) async {
+        let old = historyRow("old", id: "m1", seq: 1)
+        let shared = historyRow("shared", id: "m2", seq: 2)
+        let expired = OpenClawChatHistoryPayload(
+            sessionKey: "main", sessionId: "sess-main", messages: [], thinkingLevel: nil, windowReset: true)
+        let lastPage = OpenClawChatHistoryPayload(
+            sessionKey: "main",
+            sessionId: "sess-main",
+            messages: [],
+            thinkingLevel: nil,
+            hasMore: end == "unavailable" ? true : nil)
+        let (_, reader) = self.fixture(
+            newest: [
+                historyPage([old, shared], olderCursor: "expired"),
+                historyPage([shared], olderCursor: "more"),
+                historyPage(end == "delayed" ? [] : [shared]),
+            ],
+            older: ["expired": expired, "more": end == "delayed" ? historyPage([]) : lastPage])
+        defer { reader.detachTransport() }
+        #expect(await reader.refreshHistoryAfterRun().applied)
+        let held = ChatReaderHistorySnapshot(
+            messages: reader.transcriptMessages, deletionRevision: reader.readerHistoryDeletionRevision)
+        @MainActor func visible() -> [String] {
+            let rows = held.presentation(
+                current: reader.transcriptMessages, deletionRevision: reader.readerHistoryDeletionRevision)
+            return rows.map(\.rawText)
+        }
+
+        if end == "ordinary" {
+            #expect(await reader.refreshHistoryAfterRun().applied)
+        } else {
+            #expect(await !(reader.loadOlderHistory()))
+        }
+        #expect(visible() == ["old", "shared"])
+        if end == "delayed" {
+            #expect(await reader.refreshHistoryAfterRun().applied)
+            #expect(visible() == ["old", "shared"])
+            #expect(reader.historyOlderCursor == "more")
+        }
+        if end == "refresh" {
+            #expect(await reader.refreshHistoryAfterRun().applied)
+        } else {
+            #expect(await !(reader.loadOlderHistory()))
+        }
+        #expect(reader.historyOlderCursor == nil)
+        let keepOld = end == "ordinary" || end == "unavailable"
+        #expect(visible() == (keepOld ? ["old", "shared"] : ["shared"]))
     }
 
     @Test(arguments: [false, true]) @MainActor

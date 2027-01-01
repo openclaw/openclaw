@@ -2,6 +2,9 @@
   "id": "fastino",
   "name": "Fastino GLiDE",
   "description": "Native GLiDE Boolean, Choice and Score decisions.",
+  "homepage": "https://fastino.ai/",
+  "privacyPolicyUrl": "https://agent.fastino.ai/privacy",
+  "termsOfServiceUrl": "https://agent.fastino.ai/terms",
   "categories": [
     "models"
   ],

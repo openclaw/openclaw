@@ -229,7 +229,10 @@ export function formatCompactionUserLabel(message: PersistedSenderCarrier): stri
   return `${compactionUserRole(message)}${formatPersistedSenderSuffix(message)}`;
 }
 
-export function serializeConversation(messages: Message[]): string {
+export function serializeConversation(
+  messages: Message[],
+  toolResultMaxChars = TOOL_RESULT_MAX_CHARS,
+): string {
   const parts: string[] = [];
   let omissionMessages = 0;
   for (const msg of messages) {
@@ -247,7 +250,7 @@ export function serializeConversation(messages: Message[]): string {
       }
       const content = [
         phase === 0 ? omissionText : "",
-        msg.role === "toolResult" ? truncateForSummary(text, TOOL_RESULT_MAX_CHARS) : text,
+        msg.role === "toolResult" ? truncateForSummary(text, toolResultMaxChars) : text,
       ]
         .filter(Boolean)
         .join("\n");

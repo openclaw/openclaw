@@ -31,9 +31,7 @@ WSL2 for the most Linux-compatible Gateway runtime.
 
 - VPS hub: [VPS hosting](/vps)
 - Azure (Linux VM): [Azure](/install/azure)
-- Daytona (cloud sandbox): [Daytona](/install/daytona)
 - EasyRunner (Podman + Caddy): [EasyRunner](/platforms/easyrunner)
-- exe.dev (VM + HTTPS proxy): [exe.dev](/install/exe-dev)
 - Fly.io: [Fly.io](/install/fly)
 - GCP (Compute Engine): [GCP](/install/gcp)
 - Hetzner (Docker): [Hetzner](/install/hetzner)
@@ -43,7 +41,6 @@ WSL2 for the most Linux-compatible Gateway runtime.
 - Install guide: [Getting Started](/start/getting-started)
 - Windows Hub: [Windows](/platforms/windows)
 - Gateway runbook: [Gateway](/gateway)
-- Mobile release evidence: [Mobile store release readiness](/platforms/mobile-store-release-readiness)
 - Gateway configuration: [Configuration](/gateway/configuration)
 - Service status: `openclaw gateway status`
 

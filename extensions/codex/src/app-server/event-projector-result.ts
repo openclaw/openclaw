@@ -115,6 +115,7 @@ export abstract class CodexTurnProjection {
   protected promptErrorSource: AttemptFailureSource | null = null;
   protected providerRefusal: CodexProviderRefusal | undefined;
   protected synthesizedMissingToolResultError: string | null = null;
+  locallyReleasedCallId?: string;
   protected aborted = false;
   protected contextTokens: number | undefined;
   protected contextTokensSource: "runtime" | "runtime-configured" | "resolved" | undefined;
@@ -142,20 +143,24 @@ export abstract class CodexTurnProjection {
       }
     }
     this.nativeToolLifecycleProjector.finalizeActive(undefined, retainedCommands);
-    const rawAssistantTexts = toolTelemetry.finalSourceReplyDelivered
+    const finalSourceReplyDelivered = toolTelemetry.finalSourceReplyDelivered === true;
+    const rawAssistantTexts = finalSourceReplyDelivered
       ? []
       : this.assistantProjection.collectAssistantTexts();
     const hasDeliverableAssistantOnCompletedTurn =
       this.completedTurn?.status === "completed" &&
-      rawAssistantTexts.some(
-        (text) =>
-          prepareAgentRunTerminalReply({ rawText: text }).terminalReply.disposition === "visible",
-      );
+      (finalSourceReplyDelivered ||
+        rawAssistantTexts.some(
+          (text) =>
+            prepareAgentRunTerminalReply({ rawText: text }).terminalReply.disposition === "visible",
+        ));
     const synthesized = this.toolTranscriptProjection.synthesizeMissingToolResults({
+      locallyReleasedCallId: this.locallyReleasedCallId,
       synthesize:
         !this.completedTurn ||
         this.completedTurn.status !== "completed" ||
-        this.assistantProjection.hasAssistantItemTextForSynthesis(),
+        this.assistantProjection.hasAssistantItemTextForSynthesis() ||
+        finalSourceReplyDelivered,
       retainedCommands,
       terminalDisposition: this.aborted
         ? "tool_error"
@@ -235,9 +240,9 @@ export abstract class CodexTurnProjection {
     );
     this.assistantProjection = new CodexAssistantProjection(
       this.settlement.params,
-      (event) => {
+      (event, clearedOccurrenceId) => {
         if (!options.hasDeliveredFinalSourceReply?.()) {
-          this.emitAgentEvent(event);
+          this.emitAgentEvent(event, clearedOccurrenceId);
         }
       },
       (text) => this.toolProgressProjection.matchesEcho(text),
@@ -534,9 +539,10 @@ export abstract class CodexTurnProjection {
 
   protected emitAgentEvent(
     event: Parameters<NonNullable<CodexRunAttemptParams["onAgentEvent"]>>[0],
+    clearedOccurrenceId?: string,
   ): void {
     if (!this.projectionClosed) {
-      emitCodexAgentEvent(this.params, event);
+      emitCodexAgentEvent(this.params, event, clearedOccurrenceId);
     }
   }
 }

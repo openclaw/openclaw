@@ -34,16 +34,18 @@ const qaLabFiles = [
   "extensions/qa-lab/src/control-ui-openclaw-delegation.real-gateway.e2e.test.ts",
 ] as const;
 const serialGatewayFiles =
-  `browser-dictation-recovery browser-pair-code browser-talk-end-detach chat-github-tool-surface chat-provider-failure-cause chat-send-leaf-ancestor chat-session-file-names chat-steer-deferred-custody chat-stop-external-run chat-steer-send-now chat-video-original chat-yield-pending-reply deepseek-search desktop-resize gateway-fresh-visit guest-owner-filter labs-graduation plugin-inline-view session-management.new-nested theme-startup template-upload`
+  `automation-session-queue browser-dictation-recovery browser-pair-code browser-talk-end-detach chat-fork-seq chat-github-tool-surface chat-provider-failure-cause chat-send-again chat-send-leaf-ancestor chat-session-file-names chat-steer-deferred-custody chat-stop-external-run chat-steer-send-now chat-video-original chat-yield-pending-reply deepseek-search desktop-resize gateway-fresh-visit guest-owner-filter hidden-home-landing labs-graduation new-session-personal-recents plugin-inline-view session-management.new-nested theme-startup template-upload`
     .split(/\s+/u)
     .concat(
       "chat-attachment-reconnect",
       "control-ui-plugin-cookie",
+      "control-ui-tracing",
       "required-human-action",
       "model-provider-remove-offline",
       "model-setup-agent",
       "provider-browser-login-first-model",
       "provider-browser-login-leave",
+      "subagent-recovery",
     )
     .map((name) => `ui/src/e2e/${name}.real-gateway.e2e.test.ts`)
     .concat("ui/src/e2e/mcp-app-conformance.e2e.test.ts");
@@ -67,7 +69,8 @@ const realGatewayFiles = `activity-run-inspector.real-gateway agent-file-lifecyc
   chat-stop-long-turn.real-gateway chat-stop-compaction.real-gateway
   chat-thinking-metadata.real-gateway chat-widget-sandbox.real-gateway
   chat-file-citations.real-gateway
-  chat-incognito-send.real-gateway chat-new-session-readers.real-gateway
+  chat-incognito-send.real-gateway chat-new-command-text.real-gateway
+  chat-new-session-readers.real-gateway
   chat-stop-owned-exec.real-gateway chat-wait-clock.real-gateway
   command-palette-catalog.real-gateway command-palette-search.real-gateway
   control-ui-auth-transports cron-duration-save.real-gateway cron-human-owner.real-gateway
@@ -210,7 +213,8 @@ function probeOwnership(
       fs.writeFileSync(outDir + "/bundle.html", "fixture");
       return lease(outDir, true);
     }
-    export async function startBuiltControlUiE2eServer(outDir) {
+    export async function startBuiltControlUiE2eServer(outDir, _bootstrap, _port, assetEncoding) {
+      if (assetEncoding !== "identity") throw new Error("expected uncompressed browser fixture assets");
       if (!fs.existsSync(${JSON.stringify(admissionsFile)})) throw new Error("preview preceded admission");
       if (outDir !== ${JSON.stringify(canonicalRoot)} || fs.readFileSync(outDir + "/bundle.html", "utf8") !== "canonical fixture") {
         throw new Error("preview did not borrow admitted artifacts");
@@ -553,7 +557,7 @@ describe("Control UI E2E resource ownership", () => {
         ].toSorted((left, right) => left.file.localeCompare(right.file)),
       );
       const parallel = result.files.filter((entry) => entry.phase === 2);
-      expect(parallel).toHaveLength(67);
+      expect(parallel).toHaveLength(68);
       expect(parallel.every((entry) => entry.fileParallelism)).toBe(true);
       expect(parallel.every((entry) => entry.workers === result.rootWorkers)).toBe(true);
       for (const entry of parallel) {

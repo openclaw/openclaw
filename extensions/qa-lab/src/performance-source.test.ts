@@ -16,11 +16,8 @@ vi.mock("./test-file-scenario-command-lifecycle.js", async (importOriginal) => (
   ...(await importOriginal<typeof import("./test-file-scenario-command-lifecycle.js")>()),
   runQaScenarioCommandLifecycle: processOwner.run,
 }));
-import {
-  runQaSourcePerformance,
-  selectQaSourceStartupCases,
-  withQaSourceGateway,
-} from "./performance-source.js";
+import { withQaSourceGateway } from "./performance-source-gateway.js";
+import { runQaSourcePerformance } from "./performance-source.js";
 
 let root: string;
 let child: ChildProcess | undefined;
@@ -158,25 +155,15 @@ it("rejects unconfirmed process cleanup even after a successful probe", async ()
   );
 });
 
-it("selects only advertised startup cases and requires the default", () => {
-  expect(
-    selectQaSourceStartupCases(
-      "  default (base)\n  fiftyPlugins (plugins)\n  unrelated (ignored)\n",
-    ),
-  ).toEqual(["default", "fiftyPlugins"]);
-  expect(() => selectQaSourceStartupCases("  fiftyPlugins (plugins)\n")).toThrow(
-    "required default",
-  );
-});
-
 it.each([
   { transported: false, cleanupFails: false },
   { transported: true, cleanupFails: false },
   { transported: false, cleanupFails: true },
   { transported: true, cleanupFails: true },
+  { transported: false, cleanupFails: false, missingDefault: true },
 ])(
   "preserves failure evidence and stops after uncertain cleanup: %j",
-  async ({ transported, cleanupFails }) => {
+  async ({ transported, cleanupFails, missingDefault = false }) => {
     if (cleanupFails) {
       const stop = owner.stop.getMockImplementation()!;
       owner.stop.mockImplementationOnce(async () => {
@@ -251,7 +238,10 @@ it.each([
         }
       }
       if (args.includes("--help")) {
-        return result("  default (base)\n  fiftyPlugins (plugins)\n");
+        return result(
+          (missingDefault ? "" : "  default (base)\n") +
+            "  fiftyPlugins (plugins)\n  unrelated (ignored)\n",
+        );
       }
       if (args[0] === "test:gateway:cpu-scenarios") {
         const dir = args[args.indexOf("--output-dir") + 1]!;
@@ -296,7 +286,7 @@ it.each([
       model: "fixture-model",
     });
     expect(report.status, JSON.stringify(report.errors)).toBe("fail");
-    expect(report.errors).toHaveLength(cleanupFails ? 2 : 1);
+    expect(report.errors).toHaveLength(1 + Number(cleanupFails) + Number(missingDefault));
     expect(report.probes.map((probe) => probe.id)).toEqual([
       "gateway-cpu",
       "extension-memory",
@@ -308,11 +298,24 @@ it.each([
     expect(
       commands.filter((execution) => execution.args[0] === "test:extensions:memory"),
     ).toHaveLength(1);
-    expect(
-      commands
-        .find((execution) => execution.args[0] === "test:gateway:cpu-scenarios")
-        ?.args.slice(-4),
-    ).toEqual(["--startup-case", "default", "--startup-case", "fiftyPlugins"]);
+    const startup = commands.find(
+      (execution) => execution.args[0] === "test:gateway:cpu-scenarios",
+    );
+    if (missingDefault) {
+      expect(startup).toBeUndefined();
+      expect(report.probes[0]).toMatchObject({
+        id: "gateway-cpu",
+        status: "fail",
+        reason: expect.stringContaining("required default"),
+      });
+    } else {
+      expect(startup?.args.slice(-4)).toEqual([
+        "--startup-case",
+        "default",
+        "--startup-case",
+        "fiftyPlugins",
+      ]);
+    }
     expect(
       JSON.parse(await fs.readFile(path.join(output, "qa-performance.json"), "utf8")),
     ).toMatchObject({ status: "fail", repeat: 2 });

@@ -59,11 +59,11 @@ it("returns typed ownership results for arbitrary bare keys before canonicalizat
   });
 });
 
-it.each(["", "агент✨"])(
+it.each(["", "агент✨", "_ops-"])(
   "rejects explicit unrepresentable agent id %j instead of selecting main",
   (agentId) => {
     const cfg: OpenClawConfig = {
-      agents: { ownership: "explicit", entries: { main: {}, ops: {} } },
+      agents: { ownership: "explicit", entries: { main: {}, ops: {}, "_ops-": {} } },
     };
 
     expect(resolve(cfg, "global", agentId)).toMatchObject({
@@ -90,6 +90,13 @@ it.each([
   [fixedStoreConfig("retired"), "global", undefined, false, [undefined, "retired", undefined]],
   [{ agents: { entries: { main: {} } } }, "global", undefined, false, [undefined, "main", "main"]],
   [configured, "global", "research", false, ["research", "research", "ops"]],
+  [
+    { ...configured, agents: { ...configured.agents, entries: { ops: {}, "_ops-": {} } } },
+    "global",
+    "_ops-",
+    false,
+    null,
+  ],
   [configured, qualifiedKey, "ops", false, null],
   [configured, qualifiedKey, undefined, false, [undefined, "research", undefined]],
   [configured, qualifiedKey, undefined, true, ["research", "research", undefined]],

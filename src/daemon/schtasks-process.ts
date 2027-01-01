@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { hostname } from "node:os";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { isGatewayProtocolResponseError } from "../../packages/gateway-client/src/protocol-request.js";
+import { hasErrnoCode } from "../infra/errno.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { readGatewayOwnerLeaseAsync } from "../infra/gateway-owner-lease.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
@@ -327,7 +328,7 @@ export async function readBoundedScheduledTaskProcess(
   env: GatewayServiceEnv,
   deadlineMs: number,
   installedCommand?: GatewayServiceCommandConfig | null,
-): Promise<{ port: number; pid: number | null; command: GatewayServiceCommandConfig } | null> {
+): Promise<{ port: number; pid?: number | null; command: GatewayServiceCommandConfig } | null> {
   const remaining = () => {
     const value = deadlineMs - performance.now();
     if (!Number.isFinite(value) || value <= 0) {
@@ -403,9 +404,13 @@ export async function readBoundedScheduledTaskProcess(
   if (pid === null && gateway && hasInstalledGatewayLauncher(snapshot, command.programArguments)) {
     return null;
   }
-  const complete =
-    pid !== null || isCompleteWindowsProcessSnapshot(snapshot, command.programArguments[0]);
+  const executable = command.programArguments[0];
+  const complete = pid !== null || isCompleteWindowsProcessSnapshot(snapshot, executable);
+  const readable = snapshot.filter((e) => e.CommandLine || getSnapshotProcessId(e) === null);
   remaining();
+  if (!complete && gateway && isCompleteWindowsProcessSnapshot(readable, executable)) {
+    return { port, command };
+  }
   return complete ? { port, pid, command } : null;
 }
 
@@ -644,17 +649,28 @@ export async function stopStalledGatewayStartup(
     assertCurrent?.();
     stalled.assertPhysicalCurrent();
   };
+  // The stalled process can exit naturally after the last identity assertion;
+  // ESRCH at signal time means the stop goal is already met.
+  const signalStalled = (signal: "SIGTERM" | "SIGKILL") => {
+    try {
+      process.kill(stalled.pid, signal);
+    } catch (error) {
+      if (!hasErrnoCode(error, "ESRCH")) {
+        throw error;
+      }
+    }
+  };
   if (isPidAlive(stalled.pid)) {
     if (process.platform === "win32") {
       await terminateGatewayProcessTree(stalled.pid, assertTarget, stalled.assertCurrent);
     } else {
       await stalled.assertCurrent();
       assertTarget();
-      process.kill(stalled.pid, "SIGTERM");
+      signalStalled("SIGTERM");
       if (!(await waitForProcessExit(stalled.pid, 300))) {
         await stalled.assertCurrent();
         assertTarget();
-        process.kill(stalled.pid, "SIGKILL");
+        signalStalled("SIGKILL");
       }
       if (!(await waitForProcessExit(stalled.pid, WINDOWS_FORCED_PROCESS_EXIT_TIMEOUT_MS))) {
         throw new Error(`Gateway startup pid ${stalled.pid} exit could not be confirmed`);

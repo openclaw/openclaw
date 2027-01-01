@@ -38,10 +38,7 @@ const missingSelectedBunError =
 beforeEach(() => {
   vi.spyOn(os, "totalmem").mockReturnValue(64 * 1024 ** 3);
   vi.spyOn(process, "constrainedMemory").mockReturnValue(0);
-  vi.spyOn(hostMemory, "readProcessMemory").mockReturnValue({
-    limitBytes: 0,
-    availableBytes: 64 * 1024 ** 3,
-  });
+  vi.spyOn(hostMemory, "readProcessMemoryLimitBytes").mockReturnValue(0);
 });
 
 afterEach(() => {

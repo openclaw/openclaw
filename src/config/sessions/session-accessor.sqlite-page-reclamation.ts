@@ -1,5 +1,9 @@
+import { performance } from "node:perf_hooks";
 import { publishSqliteWalCheckpointObservation } from "../../infra/sqlite-wal-checkpoint.js";
-import type { SqliteWalReclamationResult } from "../../infra/sqlite-wal.js";
+import {
+  createSqliteWalReclamationResult,
+  type SqliteWalReclamationResult,
+} from "../../infra/sqlite-wal-reclamation.js";
 import {
   assertExistingDatabaseIdentity,
   readDatabasePathIdentity,
@@ -38,7 +42,14 @@ import {
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import { createSessionWorkerExecutionSource } from "./session-worker-execution-source.js";
 
-export type SqliteSessionPageReclaimer = (maxPages?: number) => Promise<SqliteWalReclamationResult>;
+export type SqliteSessionPageReclaimer = (
+  maxPages?: number,
+  deadline?: number,
+) => Promise<SqliteWalReclamationResult>;
+
+function pageDeadlineReached(deadline: number | undefined): boolean {
+  return deadline !== undefined && performance.now() >= deadline;
+}
 
 export async function readSqliteSessionArchivePruning(
   input: OpenClawAgentDatabaseOptions,
@@ -174,7 +185,7 @@ export async function withSqliteSessionPageReclamation<T>(
       };
       assertNativeCurrent();
       return run(
-        (maxPages) =>
+        (maxPages, deadline) =>
           runExclusiveSqliteSessionWrite(
             databaseOptions,
             async () =>
@@ -182,6 +193,9 @@ export async function withSqliteSessionPageReclamation<T>(
                 databaseOptions,
                 (database) => {
                   assertNativeCurrent();
+                  if (pageDeadlineReached(deadline)) {
+                    return createSqliteWalReclamationResult();
+                  }
                   return database.walMaintenance.reclaimFreePages({
                     maxPages,
                     beforeMutation: assertNativeCurrent,
@@ -334,15 +348,16 @@ export async function withSqliteSessionPageReclamation<T>(
         async (reader) => {
           assertPruningCurrent();
           return run(
-            async (maxPages) => {
-              const result = await write(
-                (worker) =>
-                  worker.execute({
-                    type: "session.archivePruning.reclaimPages",
-                    input: { maxPages },
-                  }),
-                "session.history.free-pages",
-              );
+            async (maxPages, deadline) => {
+              const result = await write(async (worker) => {
+                if (pageDeadlineReached(deadline)) {
+                  return createSqliteWalReclamationResult();
+                }
+                return worker.execute({
+                  type: "session.archivePruning.reclaimPages",
+                  input: { maxPages },
+                });
+              }, "session.history.free-pages");
               if (result.checkpoint) {
                 result.checkpoint = publishSqliteWalCheckpointObservation(
                   databaseOptions.path,

@@ -67,7 +67,12 @@ let faviconShape: AgentTabIconShape = "square";
 let personalPreview: string | null = null;
 let touchSource: HTMLImageElement | string | null = null;
 let touchRequest = 0;
-let iconPreviews: Readonly<{ favicon: string | null; appleTouch: string | null }> = {
+let iconPreviews: Readonly<{
+  baseSvg: string | null;
+  favicon: string | null;
+  appleTouch: string | null;
+}> = {
+  baseSvg: null,
   favicon: null,
   appleTouch: null,
 };
@@ -160,10 +165,6 @@ function resolveFaviconPalette() {
   return { baseSvg, color, ring };
 }
 
-export function controlUiFaviconBaseSvg(): string | null {
-  return (faviconPalette ??= resolveFaviconPalette()).baseSvg;
-}
-
 export function syncControlUiFavicon(): void {
   const { baseSvg, color, ring } = (faviconPalette ??= resolveFaviconPalette());
   syncIconPreviews(baseSvg);
@@ -227,43 +228,47 @@ export function syncControlUiFavicon(): void {
   }
 }
 
-function publishIconPreviews(favicon: string | null, appleTouch: string | null): void {
+function publishIconPreviews(baseSvg: string | null, appleTouch: string | null): void {
+  const favicon = personalPreview ?? baseSvg;
   if (iconPreviews.appleTouch !== appleTouch) {
     const touchIcon = controlUiDocumentHead().appleTouchIcon;
     if (touchIcon) {
       touchIcon.link.href = appleTouch ?? touchIcon.defaultHref;
     }
   }
-  if (iconPreviews.favicon !== favicon || iconPreviews.appleTouch !== appleTouch) {
-    iconPreviews = { favicon, appleTouch };
+  if (
+    iconPreviews.baseSvg !== baseSvg ||
+    iconPreviews.favicon !== favicon ||
+    iconPreviews.appleTouch !== appleTouch
+  ) {
+    iconPreviews = { baseSvg, favicon, appleTouch };
     previewChanges.publish();
   }
 }
 
 function syncIconPreviews(baseSvg: string | null): void {
-  const favicon = personalPreview ?? baseSvg;
   const source = faviconImage ?? baseSvg;
   if (touchSource === source) {
-    publishIconPreviews(favicon, iconPreviews.appleTouch);
+    publishIconPreviews(baseSvg, iconPreviews.appleTouch);
     return;
   }
   touchSource = source;
   const request = ++touchRequest;
   if (typeof source === "string") {
-    publishIconPreviews(favicon, null);
+    publishIconPreviews(baseSvg, null);
     const image = new Image();
     image.src = source;
     void image.decode().then(
       () => {
         if (request === touchRequest) {
-          publishIconPreviews(iconPreviews.favicon, rasterizeAppleTouchIcon(image));
+          publishIconPreviews(baseSvg, rasterizeAppleTouchIcon(image));
         }
       },
       () => {},
     );
     return;
   }
-  publishIconPreviews(favicon, source ? rasterizeAppleTouchIcon(source) : null);
+  publishIconPreviews(baseSvg, source ? rasterizeAppleTouchIcon(source) : null);
 }
 
 type FaviconSource = { svg: Element } | { image: HTMLImageElement };

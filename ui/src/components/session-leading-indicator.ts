@@ -1,5 +1,9 @@
 import { t } from "../i18n/index.ts";
-import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
+import {
+  rowDemandsVisibility,
+  RowVisibilityReason,
+  type SidebarRecentSession,
+} from "./app-sidebar-session-types.ts";
 
 export function resolveSessionYieldWaitLabel(reasons: SidebarRecentSession["yieldWaitReasons"]) {
   return reasons?.includes("children")
@@ -9,9 +13,22 @@ export function resolveSessionYieldWaitLabel(reasons: SidebarRecentSession["yiel
       : undefined;
 }
 
+export function showsSessionActivity(row: SidebarRecentSession): boolean {
+  return Boolean(
+    row.isRunVisuallyActive ||
+    rowDemandsVisibility(row, RowVisibilityReason.ActiveRun) ||
+    resolveSessionYieldWaitLabel(row.yieldWaitReasons) ||
+    row.children.some(showsSessionActivity),
+  );
+}
+
+export function resolveSessionForkLabel(session: SidebarRecentSession) {
+  return session.isSideChat ? "chat.sidePanel.companion" : "sessionsView.forkedSession";
+}
+
 export function describeSessionState(session: SidebarRecentSession) {
   return [
-    !session.isChild && session.forkSource ? t("sessionsView.forkedSession") : "",
+    !session.isChild && session.forkSource ? t(resolveSessionForkLabel(session)) : "",
     (session.hasActiveRun ||
       resolveSessionYieldWaitLabel(session.yieldWaitReasons) ||
       (session.subagentSummary?.runningChildCount ?? session.runningChildCount) > 0) &&

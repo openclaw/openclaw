@@ -102,6 +102,7 @@ function rootRenderInputs(menu: ChatComposerPlusMenuContentProps) {
   if (menu.showCapabilities) {
     inputs.push(
       menu.basePath,
+      menu.skillsRestricted,
       menu.mutationBlockedReason,
       menu.webSearchBaseEnabled,
       menu.toolOverrides?.webSearch,
@@ -165,6 +166,9 @@ function rootItems(
     return finish();
   }
   for (const view of ["skills", "connectors"] as const) {
+    if (view === "skills" && menu.skillsRestricted) {
+      continue;
+    }
     entries.push({
       id: `open-${view}`,
       label: t(`chat.composer.menu.${view}`),

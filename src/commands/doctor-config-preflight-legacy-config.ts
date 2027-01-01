@@ -1,7 +1,7 @@
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { note } from "../../packages/terminal-core/src/note.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatUnparseableConfigNextSteps } from "../cli/config-recovery-hints.js";
 import {
   getDeferredPluginMigrationConfigFacts,
   preserveDeferredPluginMigrationConfig,
@@ -85,18 +85,18 @@ export async function migrateLegacyDoctorConfig(params: {
   return changes.length > 0;
 }
 
-export function formatUnparseableConfigNextSteps(): string {
-  return `Inspect the exact parse error with ${formatCliCommand("openclaw config validate")}, then hand-edit the file; or move it aside and run ${formatCliCommand("openclaw onboard")} to generate a fresh config.`;
-}
-
-export async function hasDoctorConfigRecoveryWork(snapshot: ConfigFileSnapshot): Promise<boolean> {
+export async function findDoctorConfigRecoveryBackupPath(
+  snapshot: ConfigFileSnapshot,
+  env?: NodeJS.ProcessEnv,
+): Promise<string | undefined> {
   if (!snapshot.valid || resolveFutureConfigActionBlock({ action: "recover config", snapshot })) {
-    return false;
+    return undefined;
   }
   const recovery = await prepareConfigRecoveryFromContext(
     createConfigIoContext(
       {
         configPath: snapshot.path,
+        env,
         deferredPluginMigrations: getDeferredPluginMigrationConfigFacts(snapshot.sourceConfig),
       },
       transformDoctorRecoveryCandidate,
@@ -104,7 +104,7 @@ export async function hasDoctorConfigRecoveryWork(snapshot: ConfigFileSnapshot):
     snapshot,
     "doctor-repair",
   );
-  return recovery !== null;
+  return recovery?.backupPath;
 }
 
 export async function prepareDoctorConfigRecovery(params: {
@@ -214,7 +214,7 @@ export async function prepareDoctorConfigRecovery(params: {
       !parseConfigJson5(snapshot.raw).ok
     ) {
       throw new Error(
-        `Config at ${snapshot.path} is not parseable and cannot be repaired automatically. The file remains unchanged. ${formatUnparseableConfigNextSteps()}`,
+        `Config at ${snapshot.path} is not parseable and cannot be repaired automatically. The file remains unchanged. ${formatUnparseableConfigNextSteps(snapshot.path, true)}`,
       );
     }
   }

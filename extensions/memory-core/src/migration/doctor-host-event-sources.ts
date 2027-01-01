@@ -2,12 +2,13 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { root } from "openclaw/plugin-sdk/memory-core-host-engine-fs";
-import { normalizeMemoryCoreWorkspaceKey } from "../dreaming-state.js";
+import { normalizeMemoryCoreWorkspaceKey } from "../memory-core-state.js";
 import { resolveConfiguredWorkspaces } from "./doctor-workspaces.js";
 
 export type LegacyMemoryHostEventSource =
   | {
       kind: "ready";
+      configuredWorkspaceDir: string;
       workspaceDir: string;
       filePath: string;
       relativePath: string;
@@ -18,6 +19,7 @@ export type LegacyMemoryHostEventSource =
     }
   | {
       kind: "rejected";
+      linked: boolean;
       workspaceDir: string;
       filePath: string;
       reason: string;
@@ -36,12 +38,45 @@ function legacyMemoryHostEventPatterns(relativePath: string) {
   };
 }
 
+export function memoryHostGenerationKey(generation: bigint) {
+  return generation.toString().padStart(20, "0");
+}
+
+export function legacyMemoryHostEventParser(relativePath: string) {
+  const active = path.basename(relativePath);
+  const { archivePattern, claimPattern } = legacyMemoryHostEventPatterns(relativePath);
+  return (entry: string) => {
+    if (entry === active) {
+      return { storage: "active", generation: undefined } as const;
+    }
+    const claim = claimPattern.exec(entry);
+    const match = claim ?? archivePattern.exec(entry);
+    if (!match) {
+      return undefined;
+    }
+    return {
+      storage: claim ? "claim" : "archive",
+      generation: BigInt(match[1] ?? "1"),
+    } as const;
+  };
+}
+
 export function memoryHostWorkspacePrefix(workspaceDir: string): string {
   return crypto
     .createHash("sha256")
     .update(normalizeMemoryCoreWorkspaceKey(workspaceDir))
     .digest("hex")
     .slice(0, 24);
+}
+
+export async function hasLinkedFolder(workspaceDir: string, folders: string[]) {
+  for (const folder of folders) {
+    const stat = await fs.lstat(path.join(workspaceDir, folder)).catch(() => undefined);
+    if (stat?.isSymbolicLink()) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export async function collectLegacyMemoryHostEventSources(
@@ -54,6 +89,7 @@ export async function collectLegacyMemoryHostEventSources(
   for (const workspaceDir of await resolveConfiguredWorkspaces(config, env)) {
     let canonicalWorkspaceDir = path.resolve(workspaceDir);
     let filePath = resolveMemoryHostEventLogPath(canonicalWorkspaceDir);
+    let linked = false;
     try {
       const workspaceRoot = await root(workspaceDir, {
         hardlinks: "reject",
@@ -69,7 +105,11 @@ export async function collectLegacyMemoryHostEventSources(
       filePath = resolveMemoryHostEventLogPath(canonicalWorkspaceDir);
       const relativePath = path.relative(canonicalWorkspaceDir, filePath);
       const directoryRelativePath = path.dirname(relativePath);
-      const { archivePattern, claimPattern } = legacyMemoryHostEventPatterns(relativePath);
+      const parse = legacyMemoryHostEventParser(relativePath);
+      linked = await hasLinkedFolder(canonicalWorkspaceDir, [
+        path.dirname(directoryRelativePath),
+        directoryRelativePath,
+      ]);
       const entries = await fs.readdir(path.join(workspaceRoot.rootReal, directoryRelativePath));
       const candidates: Array<{
         entry: string;
@@ -77,18 +117,9 @@ export async function collectLegacyMemoryHostEventSources(
         generation: bigint | undefined;
       }> = [];
       for (const entry of entries) {
-        if (entry === path.basename(relativePath)) {
-          candidates.push({ entry, storage: "active", generation: undefined });
-          continue;
-        }
-        const claim = claimPattern.exec(entry);
-        const match = claim ?? archivePattern.exec(entry);
-        if (match) {
-          candidates.push({
-            entry,
-            storage: claim ? "claim" : "archive",
-            generation: BigInt(match[1] ?? "1"),
-          });
+        const source = parse(entry);
+        if (source) {
+          candidates.push({ entry, ...source });
         }
       }
       candidates.sort((left, right) => {
@@ -107,20 +138,22 @@ export async function collectLegacyMemoryHostEventSources(
         if (!stat.isFile) {
           continue;
         }
-        const generationText = candidate.generation?.toString();
-        const generationKey = generationText?.padStart(20, "0");
+        if (linked) {
+          throw new Error("The folder is a link");
+        }
         sources.push({
           kind: "ready",
+          configuredWorkspaceDir: workspaceDir,
           workspaceDir: canonicalWorkspaceDir,
           filePath,
           relativePath: candidateRelativePath,
           root: workspaceRoot,
           storage: candidate.storage,
-          ...(candidate.storage === "active"
+          ...(candidate.generation === undefined
             ? {}
             : {
                 archiveRelativePath: `${relativePath}.migrated${candidate.generation === 1n ? "" : `.${candidate.generation}`}`,
-                generationKey,
+                generationKey: memoryHostGenerationKey(candidate.generation),
               }),
         });
       }
@@ -132,6 +165,7 @@ export async function collectLegacyMemoryHostEventSources(
       seenWorkspaces.add(canonicalWorkspaceDir);
       sources.push({
         kind: "rejected",
+        linked,
         workspaceDir: canonicalWorkspaceDir,
         filePath,
         reason: `Skipped unsafe Memory Core host event source ${filePath}: ${String(error)}. Check permissions and use regular files and directories inside the workspace, then rerun openclaw doctor --fix. For shared notes, use resolved paths in memory.search.extraPaths; this does not migrate legacy events.`,
@@ -150,15 +184,11 @@ export async function resolveMemoryHostEventArchivePath(
     resolveMemoryHostEventLogPath(source.workspaceDir),
   );
   const directoryPath = path.join(source.root.rootReal, path.dirname(activeRelativePath));
-  const { archivePattern, claimPattern } = legacyMemoryHostEventPatterns(activeRelativePath);
+  const parse = legacyMemoryHostEventParser(activeRelativePath);
   let latestGeneration = 0n;
   for (const entry of await fs.readdir(directoryPath)) {
-    const match = archivePattern.exec(entry) ?? claimPattern.exec(entry);
-    if (!match) {
-      continue;
-    }
-    const generation = BigInt(match[1] ?? "1");
-    if (generation > latestGeneration) {
+    const generation = parse(entry)?.generation;
+    if (generation !== undefined && generation > latestGeneration) {
       latestGeneration = generation;
     }
   }
@@ -174,6 +204,6 @@ export async function resolveMemoryHostEventArchivePath(
       path.dirname(activeRelativePath),
       `.${path.basename(activeRelativePath)}.doctor-importing${generationSuffix}`,
     ),
-    generationKey: generationText.padStart(20, "0"),
+    generationKey: memoryHostGenerationKey(generation),
   };
 }

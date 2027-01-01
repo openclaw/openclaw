@@ -1,5 +1,4 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { LEGACY_UPDATE_RUN_EXPIRED_REASON } from "../../../src/infra/update-run-legacy-expiry.js";
 import {
   isAcknowledgedAbandonedUpdateRun,
   type UpdateRunRecord,
@@ -10,10 +9,12 @@ import type { UpdateAvailable, UpdateScheduleState } from "../api/types.ts";
 import type { CustodianTurnAdmission } from "../components/custodian-alert-contract.ts";
 import { t } from "../i18n/index.ts";
 import { formatUiError, formatUiExternalText } from "../lib/format-error.ts";
+import { resolveKnownUpdateGuidance } from "./update-guidance.ts";
 import { resolveHeldUpdateCampaignId } from "./update-schedule-projection.ts";
 
 export type ApplicationStatusBanner = {
   source?: "read";
+  details?: string;
   tone: "danger" | "warn" | "info";
   text: string;
 };
@@ -42,33 +43,6 @@ type UpdateOutcomeRecord = { id: string | null; timestampMs: number | null };
 
 export type UpdateTriageAdmission = CustodianTurnAdmission;
 
-const UPDATE_FAILURE_REASON_KEYS: Record<string, string> = {
-  dirty: "updates.failureReasons.dirty",
-  "no-upstream": "updates.failureReasons.noUpstream",
-  "not-git-install": "updates.failureReasons.notGitInstall",
-  "not-openclaw-root": "updates.failureReasons.notOpenclawRoot",
-  "deps-install-failed": "updates.failureReasons.depsInstallFailed",
-  "build-failed": "updates.failureReasons.buildFailed",
-  "build-dirty": "updates.failureReasons.buildDirty",
-  "ui-build-failed": "updates.failureReasons.uiBuildFailed",
-  "global-install-failed": "updates.failureReasons.globalInstallFailed",
-  "restart-disabled": "updates.failureReasons.restartDisabled",
-  "restart-unavailable": "updates.failureReasons.restartUnavailable",
-  "external-supervisor-update-required": "updates.failureReasons.externalSupervisorUpdateRequired",
-  "restart-unhealthy": "updates.failureReasons.restartUnhealthy",
-  "restart-revision-mismatch": "updates.failureReasons.restartRevisionMismatch",
-  "restart-revision-unavailable": "updates.failureReasons.restartRevisionUnavailable",
-  "already-current": "updates.failureReasons.alreadyCurrent",
-  "managed-service-handoff-already-running":
-    "updates.failureReasons.managedServiceHandoffAlreadyRunning",
-  "managed-service-handoff-unavailable": "updates.failureReasons.managedServiceHandoffUnavailable",
-  "doctor-failed": "updates.failureReasons.doctorFailed",
-  "managed-service-handoff-failed": "updates.failureReasons.managedServiceHandoffFailed",
-  "managed-service-handoff-spawn-failed": "updates.failureReasons.managedServiceHandoffSpawnFailed",
-  "managed-service-handoff-helper-failed": "updates.failureReasons.managedServiceHandoffFailed",
-  "managed-service-handoff-parent-timeout":
-    "updates.failureReasons.managedServiceHandoffParentTimeout",
-};
 const MAX_UPDATE_FAILURE_CAUSE_CHARS = 180;
 
 type UpdateSentinelStep = {
@@ -145,9 +119,13 @@ export function projectUpdateSentinel(sentinel: UpdateRestartStatusResponse["sen
     ? resolveUpdateStatusBanner({
         status: sentinel.status,
         reason: stats?.reason ?? undefined,
-        cause,
       })
     : null;
+  if (banner && cause) {
+    banner.details = [banner.details, `[${cause.step}]\n${cause.detail}`]
+      .filter(Boolean)
+      .join("\n");
+  }
   if (banner && outcome === "failed") {
     banner.text += ` ${t("updates.triage.hostHint")}`;
   }
@@ -323,28 +301,8 @@ export async function projectUpdateRunFailure(
   ) {
     return null;
   }
-  const { renderUpdateRunSummary } = await import("../../../src/infra/update-run-notice.js");
-  const step = run.steps.findLast((entry) => entry.status === "failed");
-  return {
-    id: run.runId,
-    reconciledRecord: { id: run.runId, timestampMs: run.finishedAtMs ?? run.updatedAtMs },
-    outcome: "failed",
-    banner: {
-      tone: run.reason === LEGACY_UPDATE_RUN_EXPIRED_REASON ? "warn" : "danger",
-      text: renderUpdateRunSummary(run),
-    },
-    attempt: {
-      timestampMs: run.finishedAtMs ?? run.updatedAtMs,
-      status: run.status,
-      reason: run.reason ?? "unexpected-error",
-      installKind: run.target.kind ?? null,
-      beforeVersion: run.before.version ?? null,
-      beforeSha: run.before.sha ?? null,
-      afterVersion: run.after.version ?? null,
-      afterSha: run.after.sha ?? null,
-      failure: step ? { step: step.step, detail: step.detail ?? "" } : null,
-    },
-  };
+  const { projectRunFailure } = await import("./update-run-report.ts");
+  return projectRunFailure(run);
 }
 
 export function resolveUpdateStatusCheckBanner(error: unknown): ApplicationStatusBanner {
@@ -354,28 +312,20 @@ export function resolveUpdateStatusCheckBanner(error: unknown): ApplicationStatu
   };
 }
 
-export function resolveKnownUpdateGuidance(reason: string | null): string | undefined {
-  return reason && Object.hasOwn(UPDATE_FAILURE_REASON_KEYS, reason)
-    ? t(UPDATE_FAILURE_REASON_KEYS[reason]!)
-    : undefined;
-}
-
 export function resolveUpdateStatusBanner(params: {
   status?: string;
   reason?: string;
-  cause?: UpdateFailureCause | null;
 }): ApplicationStatusBanner {
   const status = (params.status ?? "error").trim() || "error";
   const reason = (params.reason ?? "unexpected-error").trim() || "unexpected-error";
   const guidance = resolveKnownUpdateGuidance(reason) ?? t("updates.failureReasons.default");
-  const cause = params.cause;
   return {
     tone: status === "skipped" ? "warn" : "danger",
-    text: cause
-      ? `${t("updates.failedAtStep", { step: cause.step, cause: cause.detail })} ${guidance}`
-      : status === "error"
-        ? t("updates.error", { error: `${reason}. ${guidance}` })
-        : t("updates.status", { status, reason, guidance }),
+    details: formatUiExternalText(reason),
+    text:
+      status === "skipped"
+        ? t("updates.skippedGuidance", { guidance })
+        : t("updates.error", { error: guidance }),
   };
 }
 

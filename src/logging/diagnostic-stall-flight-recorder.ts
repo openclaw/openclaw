@@ -1,7 +1,9 @@
+import type { Runtime } from "node:inspector";
 import { performance } from "node:perf_hooks";
 import { versions } from "node:process";
 import { getCallSites } from "node:util";
 import * as v8 from "node:v8";
+import { runInNewContext } from "node:vm";
 import { isMainThread } from "node:worker_threads";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
 import { hasProfilerConflict } from "./diagnostic-profile.js";
@@ -18,6 +20,31 @@ import {
 
 const WINDOW_MS = 5_000;
 const INTERRUPT_GRACE_MS = 100;
+type KernelStackErrorConstructor = new () => { stack: unknown };
+let KernelStackError: KernelStackErrorConstructor | undefined;
+
+function captureKernelReturnFrames(): Runtime.CallFrame[] | undefined {
+  const StackError: KernelStackErrorConstructor = (KernelStackError ??= runInNewContext(`
+    Error.stackTraceLimit = 34;
+    Error.prepareStackTrace = (_error, frames) => frames;
+    Error;
+  `));
+  const { stack } = new StackError();
+  if (!Array.isArray(stack)) {
+    return undefined;
+  }
+  return stack.slice(2).map((frame: NodeJS.CallSite) => {
+    const name = frame.getFunctionName() ?? "";
+    const url = frame.getFileName() ?? "";
+    return {
+      functionName: name.length <= 256 ? name : "[redacted]",
+      scriptId: "1",
+      url: url.length <= 2_048 ? url : "",
+      lineNumber: (frame.getLineNumber() ?? 0) - 1,
+      columnNumber: (frame.getColumnNumber() ?? 0) - 1,
+    };
+  });
+}
 
 export function createStallFlightRecorder(warn: (message: string) => void) {
   const packageRoot = isMainThread
@@ -69,15 +96,17 @@ export function createStallFlightRecorder(warn: (message: string) => void) {
       ) {
         return undefined;
       }
-      const frames = getCallSites(kernelBlocked ? 14 : 18, { sourceMap: false })
-        .slice(2)
-        .map((frame) => ({
-          functionName: frame.functionName.length <= 256 ? frame.functionName : "[redacted]",
-          scriptId: frame.scriptId,
-          url: frame.scriptName.length <= 2_048 ? frame.scriptName : "",
-          lineNumber: frame.lineNumber - 1,
-          columnNumber: frame.columnNumber - 1,
-        }));
+      const frames =
+        (kernelBlocked ? captureKernelReturnFrames() : undefined) ??
+        getCallSites(kernelBlocked ? 34 : 18, { sourceMap: false })
+          .slice(2)
+          .map((frame) => ({
+            functionName: frame.functionName.length <= 256 ? frame.functionName : "[redacted]",
+            scriptId: frame.scriptId,
+            url: frame.scriptName.length <= 2_048 ? frame.scriptName : "",
+            lineNumber: frame.lineNumber - 1,
+            columnNumber: frame.columnNumber - 1,
+          }));
       const sample = { at: captureStartedAt, frames };
       if (kernelBlocked && requestedAt !== undefined) {
         postReturnSamples ??= [];

@@ -2,9 +2,11 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import type { Worker } from "node:worker_threads";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { streamSessionEntries } from "../../../packages/memory-host-sdk/src/host/session-files.js";
 import { createDeferred, withTestTimeout } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
@@ -13,6 +15,7 @@ import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-messa
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../../infra/sqlite-database-admission.js";
+import { OpenClawStateExternalOwnershipError } from "../../infra/sqlite-lifecycle-errors.js";
 import { getTrackedWorkerLifecycleSnapshot } from "../../infra/worker-cpu.js";
 import { flushLogger, setLoggerOverride } from "../../logging/logger.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
@@ -36,6 +39,8 @@ import {
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
+import { claimOpenClawStateOwnership } from "../../state/openclaw-state-ownership-operations.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { formatSessionArchiveTimestamp } from "./artifacts.js";
 import {
   appendSessionTranscriptReport,
@@ -282,6 +287,90 @@ describe("cold transcript storage workers", () => {
     },
   );
 
+  it("keeps the committed restore but leaves later exports cold after stop", async () => {
+    const fixture = await createBatchFixture();
+    await expectCounts(maintain(fixture), 2);
+    const archive = path.join(
+      path.dirname(fixture.scope.storePath),
+      "accepted.jsonl.deleted.2026-07-01T10-00-00.000Z",
+    );
+    await fs.writeFile(
+      archive,
+      Array.from({ length: 4000 }, (_, index) =>
+        JSON.stringify({
+          type: "message",
+          message: { role: "user", content: `accepted ${index}` },
+        }),
+      ).join("\n"),
+    );
+    const archiveReady = createDeferred();
+    const releaseArchive = createDeferred();
+    const stopped = createDeferred();
+    const controller = new AbortController();
+    const reason = new Error("batch export stopped after restoration");
+    const siblingRows = transcriptRows(fixture, fixture.secondScope.sessionId);
+    const restore = archiveWorkers.runSqliteTranscriptArchiveWorkerOperation;
+    vi.spyOn(archiveWorkers, "runSqliteTranscriptArchiveWorkerOperation").mockImplementation(
+      async <Result>(...args: Parameters<typeof restore<Result>>) => {
+        const result = await restore<Result>(...args);
+        if ("diagnostics" in args[0] && args[0].diagnostics?.kind === "cold-restore") {
+          await archiveReady.promise;
+          controller.abort(reason);
+          stopped.resolve();
+        }
+        return result;
+      },
+    );
+    let archivePages = 0;
+    let settled = false;
+    const outcome = streamSessionEntries(
+      [
+        ...[fixture.scope, fixture.secondScope].map((scope) => ({
+          absPath: scope.sessionKey,
+          options: scope,
+        })),
+        {
+          absPath: archive,
+          options: { generatedByCronRun: false, generatedByDreamingNarrative: false },
+          stream: {
+            async onPage() {
+              archivePages++;
+              archiveReady.resolve();
+              await releaseArchive.promise;
+            },
+          },
+        },
+      ],
+      controller.signal,
+    ).then(
+      (result) => {
+        settled = true;
+        return result;
+      },
+      (error: unknown) => {
+        settled = true;
+        return error;
+      },
+    );
+    try {
+      await stopped.promise;
+      await yieldToEventLoop();
+      expect(settled).toBe(false);
+      releaseArchive.resolve();
+      expect(await outcome).toBe(reason);
+      expect(archivePages).toBe(1);
+    } finally {
+      releaseArchive.resolve();
+      await outcome;
+    }
+    expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeUndefined();
+    expect(transcriptRows(fixture, fixture.secondScope.sessionId)).toEqual(siblingRows);
+    expect(
+      readSessionColdTranscript(fixture.database(), fixture.secondScope.sessionId),
+    ).toBeDefined();
+    expect(await loadTranscriptEvents(fixture.scope)).toHaveLength(3);
+  });
+
   it("reuses cold restoration execution after closing each database lease and preserves every transcript", async () => {
     const fixture = await createBatchFixture();
     const storePath = fixture.scope.storePath;
@@ -501,7 +590,7 @@ describe("cold transcript storage workers", () => {
     return fixture;
   }
 
-  it("defers idle pages under pressure and resumes after a slow reclamation unit", async () => {
+  it("defers idle pages under pressure or a long writer wait and resumes after a slow unit", async () => {
     const fixture = await createIdleFixture();
     const database = fixture.database();
     database
@@ -515,9 +604,11 @@ describe("cold transcript storage workers", () => {
     const before = freePages();
     expect(before).toBeGreaterThan(8);
 
+    const prepare = vi.spyOn(archiveWorkers, "prepareSqliteColdArchiveBatch");
     const workers = vi.spyOn(archiveWorkers, "runSqliteTranscriptArchiveWorkerOperation");
     let clock = 0;
-    let unitMs = 1_000;
+    let waitMs = 1_000;
+    let unitMs = 0;
     let units = 0;
     vi.spyOn(performance, "now").mockImplementation(() => clock);
     const write = writeAdmission.runOpenClawAgentWorkerWrite;
@@ -525,7 +616,10 @@ describe("cold transcript storage workers", () => {
       <T>(...args: Parameters<typeof write<T>>) => {
         if (args[2]?.operationLabel === "session.history.free-pages") {
           units++;
-          clock += unitMs;
+          clock += waitMs;
+          return write(...args).finally(() => {
+            clock += unitMs;
+          });
         }
         return write(...args);
       },
@@ -538,15 +632,24 @@ describe("cold transcript storage workers", () => {
       }),
       0,
     );
+    expect(prepare).not.toHaveBeenCalled();
     expect(units).toBe(0);
     expect(freePages()).toBe(before);
 
     await expectCounts(maintain(fixture), 0);
-    const remaining = freePages();
+    expect(prepare).toHaveBeenCalled();
     expect(units).toBe(1);
+    expect(freePages()).toBe(before);
+
+    waitMs = 999;
+    unitMs = 1;
+    await expectCounts(maintain(fixture), 0);
+    const remaining = freePages();
+    expect(units).toBe(2);
     expect(remaining).toBeGreaterThan(0);
     expect(remaining).toBeLessThan(before);
 
+    waitMs = 0;
     unitMs = 0;
     await expectCounts(maintain(fixture), 0);
     expect(freePages()).toBeLessThan(remaining);
@@ -573,6 +676,34 @@ describe("cold transcript storage workers", () => {
     } finally {
       await fs.chmod(pathname, 0o600);
     }
+  });
+
+  it("archives and restores transcripts under external supervision", async () => {
+    await withOpenClawTestState(
+      { label: "supervised-cold-storage", env: { OPENCLAW_SUPERVISOR_MODE: "external" } },
+      async (state) => {
+        const fixture = await createSessionColdStorageFixture(
+          path.join(state.agentDir(), "openclaw-agent.sqlite"),
+        );
+        await closeOpenClawAgentDatabasesAsync();
+        await closeOpenClawStateDatabaseAsync();
+        claimOpenClawStateOwnership("fixture-supervisor", { env: state.env });
+        await closeOpenClawStateDatabaseAsync();
+        await expectCounts(maintain(fixture));
+        expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeDefined();
+        await closeOpenClawAgentDatabasesAsync();
+        await expect(
+          restoreSessionColdTranscript({
+            ...fixture.scope,
+            env: { OPENCLAW_STATE_DIR: state.stateDir },
+          }),
+        ).rejects.toBeInstanceOf(OpenClawStateExternalOwnershipError);
+        expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeDefined();
+        await closeOpenClawAgentDatabasesAsync();
+        await restoreSessionColdTranscript(fixture.scope);
+        expect(fixture.snapshot()).toEqual(fixture.original);
+      },
+    );
   });
 
   it("archives several inactive sessions in one maintenance pass and restores both exactly", async () => {

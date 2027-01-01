@@ -13,6 +13,7 @@ import {
   withSessionEntryReadOnlyInWorker,
   withSessionEntriesFromStoreInWorker,
 } from "../../../config/sessions/session-entry-read-runtime.js";
+import type { CapturedSessionEntryReadSource } from "../../../config/sessions/session-entry-read-source.types.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../../config/sessions/session-store-owner.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import {
@@ -25,6 +26,7 @@ import type { SessionControllerInput } from "../../../sessions/session-controlle
 import { resolveActiveSessionRunId } from "../../../sessions/session-controller.queries.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.target.js";
 import { withSubagentSessionSource } from "../spawn/subagent-session-source.js";
+import type { PreparedAnnounceRequester } from "./subagent-announce-dispatch.js";
 import { resolveRequesterStoreKey } from "./subagent-requester-store-key.js";
 
 type RequesterSessionEntryResult = {
@@ -34,6 +36,7 @@ type RequesterSessionEntryResult = {
   agentId?: string;
   storePath?: string;
   physicalStorePath?: string;
+  source?: CapturedSessionEntryReadSource;
 };
 
 export function hasUsableSessionEntry(entry: unknown): entry is Record<string, unknown> {
@@ -81,14 +84,14 @@ function resolveRequesterSessionEntryScope(
 ): Omit<RequesterSessionEntryResult, "entry"> & { storageKey: string } {
   const cfg = getRuntimeConfig();
   const rawStorageKey = requesterSessionKey.trim();
+  const agentId = tryResolveSubagentRequesterAgentId(cfg, rawStorageKey, explicitAgentId);
+  if (!agentId) {
+    return { cfg, canonicalKey: rawStorageKey, storageKey: rawStorageKey };
+  }
   const canonicalKey = resolveRequesterStoreKey(cfg, requesterSessionKey, explicitAgentId);
   const configuredMainKey = normalizeMainKey(cfg.session?.mainKey);
   const storageKey =
     rawStorageKey === "main" || rawStorageKey === configuredMainKey ? canonicalKey : rawStorageKey;
-  const agentId = tryResolveSubagentRequesterAgentId(cfg, rawStorageKey, explicitAgentId);
-  if (!agentId) {
-    return { cfg, canonicalKey, storageKey };
-  }
   const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId });
   return { cfg, canonicalKey, agentId, storePath, storageKey };
 }
@@ -96,6 +99,7 @@ function resolveRequesterSessionEntryScope(
 export async function loadRequesterSessionEntry(
   requesterSessionKey: string,
   explicitAgentId?: string,
+  prepared?: PreparedAnnounceRequester,
 ): Promise<RequesterSessionEntryResult> {
   const { storageKey, ...resolved } = resolveRequesterSessionEntryScope(
     requesterSessionKey,
@@ -103,6 +107,9 @@ export async function loadRequesterSessionEntry(
   );
   if (!resolved.agentId) {
     return { ...resolved, entry: undefined };
+  }
+  if (prepared) {
+    return { ...resolved, storePath: prepared.binding.storePath, entry: prepared.entry };
   }
   const scope = {
     storePath: resolved.storePath,
@@ -133,6 +140,7 @@ export async function loadRequesterSessionEntry(
             ...resolved,
             storePath,
             physicalStorePath: owner.scope?.storePath,
+            source: owner.source,
             entry: read.value,
           };
         },

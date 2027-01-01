@@ -211,7 +211,6 @@ it.each([
             if (!runtime) {
               throw new Error("Missing registered decision SDK");
             }
-            await import("./decision-inference.js");
             const options = () =>
               harness.decisionOptions({
                 agentId: "main",
@@ -251,6 +250,8 @@ it.each([
             });
             expect({ received, events }).toEqual({ received: [], events: [] });
             setRuntimeConfigSnapshot(cfg, sourceConfig);
+            await harness.warmPreparedDecisionHttp(registry, cfg, batch, options());
+            expect({ received, events }).toEqual({ received: [], events: [] });
             const outcome = await evaluate();
             expect(outcome, JSON.stringify({ outcome, received })).toMatchObject({
               status: "ok",
@@ -308,10 +309,18 @@ it.each([
             expect(events).toHaveLength(2);
             expect(events[1]?.costUsd).toBe(0);
             const legacy = { state: "Synthetic evidence", questions: batch.questions };
-            expect(await runtime.evaluate(legacy, options())).toMatchObject({
-              status: "unavailable",
-              reason: "unsupported-input",
+            const projected = await runtime.evaluate(legacy, options());
+            expect(projected).toMatchObject({
+              status: "ok",
+              result: { answers: { q: { probabilityTrue: 0.37 } } },
             });
+            expect(projected).not.toHaveProperty("result.metadata");
+            expect(projected).toHaveProperty("result.usage", {
+              inputTokens: 476,
+              outputTokens: 70,
+            });
+            expect(events).toHaveLength(3);
+            expect(events[2]).toMatchObject({ usage: { input: 476, output: 70 }, costUsd: 0 });
             cost = undefined;
             upstreamProvider = undefined;
             expect(await runtime.evaluate(legacy, options())).toMatchObject({

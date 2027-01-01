@@ -327,6 +327,12 @@ export function createSessionActorMemoryTranscript(options: {
           ) {
             throw new Error(predicate.errorMessage);
           }
+        } else if (predicate?.kind === "message-unsaved") {
+          if (
+            state.hot.transcript.idempotency.some(({ key }) => key === predicate.idempotencyKey)
+          ) {
+            continue;
+          }
         } else if (predicate) {
           const latest = selectSessionTranscriptTreePathNodes(tree(), tree().leafId).findLast(
             ({ entry: event }) =>

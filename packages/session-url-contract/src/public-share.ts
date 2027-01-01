@@ -64,3 +64,50 @@ export function parseControlUiPublicSessionShareUrl(
   const token = url.searchParams.get("token") ?? "";
   return isSyntacticallyValidPublicSessionToken(token) ? { token } : null;
 }
+
+const playerAssets = ["player.html", "clip.mp4", "poster.png"] as const;
+export type PublicSessionPlayerAsset = (typeof playerAssets)[number];
+
+export function buildPublicSessionPlayerAssetPath(params: {
+  basePath?: string;
+  token: string;
+  asset: PublicSessionPlayerAsset;
+  revision?: string;
+}): string {
+  if (
+    (params.asset !== "player.html" && !/^[a-f0-9]{64}$/u.test(params.revision ?? "")) ||
+    !isSyntacticallyValidPublicSessionToken(params.token)
+  ) {
+    throw new Error("invalid public session media locator");
+  }
+  const query = new URLSearchParams({ token: params.token });
+  if (params.asset !== "player.html" && params.revision) {
+    query.set("revision", params.revision);
+  }
+  return `${normalizeControlUiBasePath(params.basePath)}/share/session/${params.asset}?${query}`;
+}
+
+export function publicSessionPlayerAsset(
+  pathname: string,
+  basePath?: string,
+): PublicSessionPlayerAsset | undefined {
+  return playerAssets.find(
+    (asset) => pathname === `${normalizeControlUiBasePath(basePath)}/share/session/${asset}`,
+  );
+}
+
+export function parsePublicSessionPlayerAssetUrl(url: URL, basePath?: string) {
+  const asset = publicSessionPlayerAsset(url.pathname, basePath);
+  const token = url.searchParams.get("token") ?? "";
+  const revision = url.searchParams.get("revision") ?? "";
+  if (
+    !asset ||
+    url.href.length > 8192 ||
+    url.searchParams.size !== (asset === "player.html" ? 1 : 2) ||
+    !isSyntacticallyValidPublicSessionToken(token) ||
+    (asset !== "player.html" && !/^[a-f0-9]{64}$/u.test(revision))
+  ) {
+    return null;
+  }
+  return { asset, token, revision: asset === "player.html" ? undefined : revision };
+}

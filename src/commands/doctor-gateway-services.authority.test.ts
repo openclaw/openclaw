@@ -85,10 +85,7 @@ describe.skipIf(process.platform === "win32")("Doctor native repair authority or
   let state: OpenClawTestState | undefined;
 
   beforeEach(() => {
-    vi.spyOn(hostMemory, "readProcessMemory").mockReturnValue({
-      limitBytes: 8 * 1024 ** 3,
-      availableBytes: 8 * 1024 ** 3,
-    });
+    vi.spyOn(hostMemory, "readProcessMemoryLimitBytes").mockReturnValue(8 * 1024 ** 3);
   });
 
   afterEach(async () => {
