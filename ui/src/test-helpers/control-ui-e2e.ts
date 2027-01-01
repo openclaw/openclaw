@@ -1296,6 +1296,10 @@ function installControlUiMockGateway(
     }
   }
 
+  function configHash(value: unknown) {
+    return isRecord(value) && typeof value.hash === "string" && value.hash ? value.hash : null;
+  }
+
   function readMockSnapshot(value: unknown, allowParsed = false): MockConfigSnapshot | null {
     if (!isRecord(value)) {
       return null;
@@ -1310,7 +1314,7 @@ function installControlUiMockGateway(
     if (raw === undefined) {
       return null;
     }
-    const hash = typeof value.hash === "string" ? value.hash : "mock-config-hash-0";
+    const hash = configHash(value) ?? "mock-config-hash-0";
     const revision =
       value.configRevisionHash === null || typeof value.configRevisionHash === "string"
         ? value.configRevisionHash
@@ -1377,7 +1381,7 @@ function installControlUiMockGateway(
       value === null ? hasOwn(before, key) : !preferenceFixtures.sameValue(before[key], value),
     );
     if (changes.length === 0) {
-      if (!configState) {
+      if (!configHash(seed)) {
         replaceMockSnapshot(snapshot);
       }
       return { ok: true, noop: true, changedPaths: [], config: snapshot.config };
@@ -1412,7 +1416,7 @@ function installControlUiMockGateway(
       const seed = scenario.methodResponses["config.get"];
       const snapshot =
         configState ??
-        (isRecord(seed) && isRecord(seed.config) && typeof seed.hash === "string" && seed.hash
+        (isRecord(seed) && isRecord(seed.config) && configHash(seed)
           ? readMockSnapshot(seed, true)
           : null);
       if (snapshot) {
