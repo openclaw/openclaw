@@ -401,6 +401,12 @@ struct ChatMessageQueueViewModelTests {
         #expect(OpenClawChatViewModel.queuedDeleteFailure(CancellationError()) == unknown)
     }
 
+    @Test func `a delete that could not connect can be retried`() {
+        let disconnected = GatewayNodeSessionRequestError.routeChangedBeforeDispatch
+        #expect(OpenClawChatViewModel.queuedDeleteFailure(disconnected)
+            == String(localized: "Couldn’t delete the message. Try again."))
+    }
+
     @Test func `a refused delete says the message will still be sent`() {
         let refused = GatewayResponseError(
             method: "chat.abort", code: "INVALID_REQUEST", message: "not allowed", details: nil)

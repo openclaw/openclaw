@@ -626,7 +626,9 @@ extension OpenClawChatViewModel {
     /// A refusal from the Gateway won't change on retry; a dropped request might.
     static func queuedDeleteFailure(_ error: Error) -> String {
         guard let response = error as? GatewayResponseError else {
-            return String(localized: "Couldn’t confirm removal.")
+            return (error as? GatewayNodeSessionRequestError) == .routeChangedBeforeDispatch
+                ? String(localized: "Couldn’t delete the message. Try again.")
+                : String(localized: "Couldn’t confirm removal.")
         }
         if response.code != "UNAVAILABLE", response.retryable != true {
             return String(
