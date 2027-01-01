@@ -64,6 +64,7 @@ import { createPluginRegistry } from "../../plugins/registry.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import type { PluginRuntime } from "../../plugins/runtime/types.js";
+import { resolvePluginSetupCliBackend } from "../../plugins/setup-registry.js";
 import { setActiveDegradedSecretOwners } from "../../secrets/runtime-degraded-state.js";
 import {
   createReplyOperation,
@@ -4051,11 +4052,25 @@ describe("prepareCliRunContext", () => {
       const response = { output: "Batch number: 784", details: { origin: "native read" } };
       const records: unknown[] = [];
       let singleUse = false;
+      cliBackendsTesting.resetDepsForTest();
+      const stock = expectDefined(
+        resolvePluginSetupCliBackend({ backend: "google-gemini-cli" }),
+        "Google CLI backend",
+      ).backend;
+      const visitForkHistory = vi.fn<NonNullable<CliBackendPlugin["visitForkHistory"]>>(
+        async (...args) => (await stock.visitForkHistory?.(...args)) ?? false,
+      );
+      using discovery = vi.spyOn(fs.promises, "opendir");
+      const recordingLookups = () =>
+        discovery.mock.calls.filter(([directory]) =>
+          String(directory).startsWith(path.join(home, ".gemini")),
+        ).length;
       const backend: Parameters<typeof setRawCliBackendForPrepareTest>[0] = {
         id: "google-gemini-cli",
         pluginId: "google",
         modelProvider: "google",
         bundleMcp: false,
+        visitForkHistory,
         config: {
           ...createJsonlStdinBackendConfig(process.execPath),
           jsonlDialect: "gemini-stream-json",
@@ -4117,6 +4132,13 @@ describe("prepareCliRunContext", () => {
           model: "gemini-3-flash-preview",
         }),
       );
+      expect(recordingLookups()).toBe(0);
+      expect(visitForkHistory).not.toHaveBeenCalled();
+      await patchSessionEntryCore(sessionTarget, (entry) => {
+        const next = { ...entry };
+        applyCliSessionBindingResult(next, "google-gemini-cli", completed.meta.agentMeta);
+        return { cliSessionBindings: next.cliSessionBindings };
+      });
       const sessionKey = "agent:main:subagent:native-history";
       const fork = await forkSessionEntryFromParent({
         agentId: sessionTarget.agentId,
@@ -4161,15 +4183,18 @@ describe("prepareCliRunContext", () => {
       );
       expect(recovered.openClawHistoryPrompt).toContain("Recorded.");
       expect(recovered.openClawHistoryPrompt).not.toContain("PARENT-ONLY");
+      expect(visitForkHistory).toHaveBeenCalledTimes(1);
+      expect(recordingLookups()).toBeGreaterThan(0);
       expect(recovered.reusableCliSession.mode).not.toBe("reuse");
       const canonical = JSON.stringify(await loadTranscriptEvents(sessionTarget));
-      expect(canonical).toContain('"importedFrom":"google-gemini-cli"');
-      expect(canonical).toContain('"externalId":"reply"');
+      expect(canonical).not.toContain('"importedFrom":"google-gemini-cli"');
+      expect(canonical).not.toContain('"externalId":"reply"');
       expect(canonical).not.toContain("Batch number: 784");
       expect(completed.meta.agentMeta?.cliSessionBinding?.resumeCheckpointId).toBeUndefined();
 
       const resumed = await fixture.prepare({ ...child, cliSessionId: "healthy-child" });
       expect(resumed.openClawHistoryPrompt).toBeUndefined();
+      expect(visitForkHistory).toHaveBeenCalledTimes(1);
       response.output = "Batch number: 784 @native-batch.txt";
       fs.writeFileSync(nativeFile, records.map((record) => JSON.stringify(record)).join("\n"));
       setRawCliBackendForPrepareTest({
@@ -4212,6 +4237,7 @@ describe("prepareCliRunContext", () => {
       await upsertSessionEntryCore(isolated, { sessionId: isolated.sessionId, updatedAt: 1 });
       const isolatedManager = await SessionManager.openAsync(isolated, dir);
       await isolatedManager.appendMessageAsync(makeUserMessage(child.prompt, 2));
+      const beforeIsolated = recordingLookups();
       expect(
         (
           await fixture.prepare({
@@ -4224,6 +4250,7 @@ describe("prepareCliRunContext", () => {
           })
         ).openClawHistoryPrompt,
       ).toBeUndefined();
+      expect(recordingLookups()).toBe(beforeIsolated);
       fs.unlinkSync(nativeFile);
       const missing = await fixture.prepare(child);
       expect(missing.openClawHistoryPrompt).toContain("Recorded.");

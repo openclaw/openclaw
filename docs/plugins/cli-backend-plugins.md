@@ -219,6 +219,7 @@ Code's `terminal_reason` semantics. OpenClaw reports a reply-less `result` with
 | `normalizeConfig(config, context)` | Normalize the registered static adapter with runtime context                      |
 | `resolveExecutionArgs(ctx)`        | Add request-scoped flags such as thinking effort or side-question isolation       |
 | `prepareExecution(ctx)`            | Create temporary auth, config, or environment bridges before launch               |
+| `visitForkHistory(ctx, visit)`     | Supply native tool results when preparing inherited fork history                  |
 | `transformSystemPrompt(ctx)`       | Apply a final CLI-specific system prompt transform                                |
 | `textTransforms`                   | Bidirectional prompt/output replacements                                          |
 | `defaultAuthProfileId`             | Prefer a specific OpenClaw auth profile                                           |

@@ -28,6 +28,7 @@ export type ResolvedCliBackend = Pick<
   | "ownsNativeCompaction"
   | "manualCompaction"
   | "prepareExecution"
+  | "visitForkHistory"
   | "resolveExecutionArgs"
   | "encodeInput"
   | "openInputSession"
@@ -301,6 +302,7 @@ export function resolveCliBackendConfig(
     ownsNativeCompaction: backend.ownsNativeCompaction,
     manualCompaction: backend.manualCompaction,
     prepareExecution: backend.prepareExecution,
+    visitForkHistory: backend.visitForkHistory,
     resolveExecutionArgs: backend.resolveExecutionArgs,
     encodeInput: backend.encodeInput,
     openInputSession: backend.openInputSession,

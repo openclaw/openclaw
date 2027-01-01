@@ -24,6 +24,7 @@ import {
 import { markInboundContextLabel } from "../../auto-reply/reply/inbound-context-marker.js";
 import { resolveToolUseId } from "../../chat/tool-content.js";
 import {
+  getCliSessionBinding,
   readCliTranscriptCheckpointId,
   resolveInheritedCliForkReplay,
 } from "../../config/sessions/cli-session-binding.js";
@@ -32,6 +33,7 @@ import {
   type SessionTranscriptRuntimeTarget,
 } from "../../config/sessions/session-accessor.js";
 import { captureSessionActorTranscriptRead } from "../../config/sessions/session-actor-transcript-read.js";
+import { readSessionEntryByIdReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
 import { SessionTranscriptStorageUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
 import { resolveSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
@@ -44,6 +46,10 @@ import type { CliSessionBinding } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ToolResultMessage } from "../../llm/types.js";
 import { isImageMediaFact, readPersistedMediaFacts } from "../../media/media-facts.js";
+import type {
+  CliBackendForkHistoryTurn,
+  CliBackendVisitForkHistory,
+} from "../../plugins/cli-backend.types.js";
 import {
   annotateInterSessionPromptText,
   normalizeInputProvenance,
@@ -84,7 +90,6 @@ import {
   type SessionEntry,
   type SessionMessageEntry,
 } from "../sessions/session-manager.js";
-import { readGeminiCliNativeHistory } from "./gemini-history.js";
 import { cliBackendLog } from "./log.js";
 import {
   classifyCliReplies,
@@ -846,17 +851,11 @@ function renderCliPreservedTurns(
   };
 }
 
-async function includeClaudeForkToolResults(
-  source: ClaudeCliForkHistory,
+async function includeCliForkToolResults(
+  read: (visit: Parameters<CliBackendVisitForkHistory>[1]) => Promise<boolean>,
+  replies: ReadonlySet<number>,
   messages: AgentMessage[],
 ) {
-  const replies = new Map<string, number>();
-  messages.forEach((message, index) => {
-    const id = readCliTranscriptCheckpointId(message, source.cliSessionId);
-    if (id) {
-      replies.set(id, index);
-    }
-  });
   if (!replies.size) {
     return;
   }
@@ -875,10 +874,9 @@ async function includeClaudeForkToolResults(
   const pending = buffer<Result>();
   const results = buffer<Result & { index: number }>();
   let turn: unknown;
-  const complete = await visitClaudeCliForkMessages(source, (message) => {
-    const meta = readTranscriptRunMetadata(message);
-    if (turn !== meta?.turnExternalId) {
-      turn = meta?.turnExternalId;
+  const complete = await read((message) => {
+    if (turn !== message.turnId) {
+      turn = message.turnId;
       pending.drain();
     }
     for (const block of Array.isArray(message.content) ? message.content : []) {
@@ -897,8 +895,8 @@ async function includeClaudeForkToolResults(
         });
       }
     }
-    const index = typeof meta?.externalId === "string" ? replies.get(meta.externalId) : undefined;
-    if (index !== undefined) {
+    const index = message.replyIndex;
+    if (index !== undefined && replies.has(index)) {
       for (const result of pending.drain()) {
         results.push({ ...result, index });
       }
@@ -915,6 +913,42 @@ async function includeClaudeForkToolResults(
   }
 }
 
+function selectCliForkHistoryTurns(
+  messages: Extract<AgentMessage, { role: "user" | "assistant" | "toolResult" }>[],
+  through: number,
+  currentTurn: Parameters<typeof classifyTranscriptForModel>[1],
+): CliBackendForkHistoryTurn[] {
+  const visibility = classifyTranscriptForModel(messages, currentTurn);
+  const turns: CliBackendForkHistoryTurn[] = [];
+  let startedAt: number | undefined;
+  let completed: CliBackendForkHistoryTurn | undefined;
+  messages.forEach((message, index) => {
+    if (message.timestamp > through) {
+      return;
+    }
+    if (message.role === "user") {
+      if (completed) {
+        turns.push(completed);
+      }
+      completed = undefined;
+      startedAt = message.timestamp;
+    } else if (
+      message.role === "assistant" &&
+      message.stopReason === "stop" &&
+      visibility[index] === "replay" &&
+      startedAt !== undefined &&
+      Number.isFinite(startedAt) &&
+      Number.isFinite(message.timestamp)
+    ) {
+      completed = { index, startedAt, completedAt: message.timestamp };
+    }
+  });
+  if (completed) {
+    turns.push(completed);
+  }
+  return turns;
+}
+
 export async function loadCliSessionPromptContext(
   params: CliSessionHistoryParams & {
     allowRawTranscriptReseed?: boolean;
@@ -923,7 +957,10 @@ export async function loadCliSessionPromptContext(
     sessionId?: string;
     nativeSessionId?: string;
     claudeForkHistory?: ClaudeCliForkHistory;
-    geminiForkHistoryHome?: string;
+    forkHistory?: {
+      visit: CliBackendVisitForkHistory;
+      env: Readonly<Record<string, string | undefined>>;
+    };
     sessionEntry?: RunCliAgentParams["sessionEntry"];
     forkRequesterUserEntryId?: string;
     liveForkRequester?: LiveCliForkRequester;
@@ -1182,89 +1219,74 @@ export async function loadCliSessionPromptContext(
       hasSummary ? summary : undefined,
     );
   const source = params.claudeForkHistory;
+  const backendHistory = params.forkHistory;
   const recoverFork =
-    source || (params.geminiForkHistoryHome && manager)
+    source || backendHistory
       ? async (abortSignal?: AbortSignal) => {
+          let read:
+            | ((visit: Parameters<CliBackendVisitForkHistory>[1]) => Promise<boolean>)
+            | undefined;
+          const replyIndexes = new Set<number>();
           if (source) {
-            await includeClaudeForkToolResults({ ...source, abortSignal }, transcriptHistory);
-          } else if (params.geminiForkHistoryHome && manager) {
-            const inheritedEnd = findInheritedBranchEnd(manager, entries);
-            const inheritedReplies = new Set(
-              entries.slice(0, inheritedEnd + 1).flatMap((entry) => {
-                const meta =
-                  entry.type === "message" ? readTranscriptRunMetadata(entry.message) : undefined;
-                return meta?.importedFrom === "google-gemini-cli"
-                  ? [JSON.stringify([meta.cliSessionId, meta.externalId])]
-                  : [];
-              }),
-            );
-            const visibility = classifyTranscriptForModel(transcriptHistory, currentTurn);
-            const geminiReplies = new Map<string, Map<string, number>>();
+            const nativeReplies = new Map<string, number>();
             transcriptHistory.forEach((message, index) => {
-              if (
-                message.role !== "assistant" ||
-                message.provider !== "google-gemini-cli" ||
-                message.stopReason !== "stop" ||
-                visibility[index] !== "replay"
-              ) {
-                return;
+              const id = readCliTranscriptCheckpointId(message, source.cliSessionId);
+              if (id) {
+                nativeReplies.set(id, index);
+                replyIndexes.add(index);
               }
-              const meta = readTranscriptRunMetadata(message);
-              if (
-                meta?.importedFrom !== "google-gemini-cli" ||
-                typeof meta.cliSessionId !== "string" ||
-                typeof meta.externalId !== "string" ||
-                !inheritedReplies.has(JSON.stringify([meta.cliSessionId, meta.externalId]))
-              ) {
-                return;
-              }
-              const selected = geminiReplies.get(meta.cliSessionId) ?? new Map<string, number>();
-              selected.set(meta.externalId, index);
-              geminiReplies.set(meta.cliSessionId, selected);
             });
-            const recovered = new BoundedBuffer<
-              { index: number; text: string } & Pick<
-                ToolResultMessage,
-                "toolCallId" | "toolName" | "isError" | "timestamp"
-              >
-            >(
-              MAX_AUTO_CLI_SESSION_RESEED_HISTORY_CHARS,
-              {
-                mode: "drop-oldest",
-                fit: (result, capacity) => ({
-                  ...result,
-                  text: sliceUtf16Safe(result.text, -capacity),
-                }),
-              },
-              (result) => result.text.length,
-            );
-            for (const [cliSessionId, selected] of geminiReplies) {
-              assertActive?.();
-              const native = await readGeminiCliNativeHistory({
-                homeDir: params.geminiForkHistoryHome,
-                cliSessionId,
-                replyIds: [...selected.keys()],
-                abortSignal,
+            read = (visit) =>
+              visitClaudeCliForkMessages({ ...source, abortSignal }, (message) => {
+                const meta = readTranscriptRunMetadata(message);
+                visit({
+                  turnId:
+                    typeof meta?.turnExternalId === "string" ? meta.turnExternalId : undefined,
+                  replyIndex:
+                    typeof meta?.externalId === "string"
+                      ? nativeReplies.get(meta.externalId)
+                      : undefined,
+                  content: message.content,
+                  timestamp: typeof message.timestamp === "number" ? message.timestamp : undefined,
+                });
               });
-              assertActive?.();
-              const candidates = [
-                ...recovered.drain(),
-                ...(native?.toolResults ?? []).flatMap(({ externalId, ...result }) => {
-                  const index = selected.get(externalId);
-                  return index === undefined ? [] : [{ ...result, index }];
-                }),
-              ].toSorted((a, b) => a.index - b.index);
-              for (const result of candidates) {
-                recovered.push(result);
+          } else if (
+            backendHistory &&
+            manager &&
+            params.sessionTarget &&
+            params.sessionEntry?.forkSource
+          ) {
+            const parent = await readSessionEntryByIdReadOnlyInWorker({
+              agentId: params.sessionTarget.agentId,
+              storePath: params.sessionTarget.storePath,
+              sessionId: params.sessionEntry.forkSource.sessionId,
+            });
+            const binding = getCliSessionBinding(parent?.entry, params.provider ?? "");
+            const inherited = entries[findInheritedBranchEnd(manager, entries)];
+            const through = inherited && Date.parse(inherited.timestamp);
+            const turns =
+              typeof through === "number" && Number.isFinite(through)
+                ? selectCliForkHistoryTurns(transcriptHistory, through, currentTurn)
+                : [];
+            if (binding && turns.length) {
+              for (const turn of turns) {
+                replyIndexes.add(turn.index);
               }
+              read = (visit) =>
+                backendHistory.visit(
+                  {
+                    nativeId: binding.sessionId,
+                    env: backendHistory.env,
+                    turns,
+                    abortSignal,
+                  },
+                  visit,
+                );
             }
-            for (const { index, text, ...result } of recovered.drain().toReversed()) {
-              transcriptHistory.splice(index, 0, {
-                ...result,
-                role: "toolResult",
-                content: [{ type: "text", text }],
-              });
-            }
+          }
+          if (read) {
+            assertActive?.();
+            await includeCliForkToolResults(read, replyIndexes, transcriptHistory);
           }
           assertActive?.();
           return project();

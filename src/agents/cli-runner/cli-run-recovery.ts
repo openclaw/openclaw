@@ -143,7 +143,8 @@ export async function runCliRecovery<TAttempt>(params: {
         workspaceDir: context.workspaceDir,
         config: runParams.config,
         abortSignal: signal,
-        escapeFileReferences: context.preparedBackend.backend.imageArg === "@",
+        escapeFileReferences:
+          Boolean(context.freshForkRetry) && context.preparedBackend.backend.imageArg === "@",
         maxHistoryChars: resolveAutoCliSessionReseedHistoryChars(
           context.contextWindowInfo?.tokens ?? 0,
         ),

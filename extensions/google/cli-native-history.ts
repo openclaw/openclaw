@@ -1,80 +1,40 @@
 import fs from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import path from "node:path";
+import type { CliBackendVisitForkHistory } from "openclaw/plugin-sdk/cli-backend";
 import { root } from "openclaw/plugin-sdk/file-access-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { sliceUtf16Safe } from "openclaw/plugin-sdk/string-normalization-runtime";
 
 type RecordRange = { start: number; end: number };
-type GeminiCliTurnStart = { file?: string; position: number };
 type NativeMessage = RecordRange & {
   id: string;
   type: unknown;
   timestamp: number;
   userPrompt: boolean;
-  terminalMatches: boolean;
+  hasText: boolean;
   amendments: (RecordRange & { update: number })[];
   inMessages?: number;
 };
-
-type GeminiCliHistoryRequest = {
-  homeDir: string;
-  cliSessionId: string;
-  terminalText?: string;
-  startedAt?: number;
-  replyIds?: readonly string[];
-  maxChars: number;
-  abortSignal?: AbortSignal;
-  start?: GeminiCliTurnStart;
-};
-
-type GeminiCliHistoryResult = {
-  terminalMessageId?: string;
-  toolResults: {
-    externalId: string;
-    toolCallId: string;
-    toolName: string;
-    text: string;
-    isError: boolean;
-    timestamp: number;
-  }[];
-};
-
-function messageText(content: unknown): string {
-  if (typeof content === "string") {
-    return content;
-  }
-  return Array.isArray(content)
-    ? content
-        .map((part) => asOptionalRecord(part)?.text)
-        .filter((text) => typeof text === "string")
-        .join("")
-    : "";
-}
 
 function hasFunctionResponse(content: unknown): boolean {
   return Array.isArray(content) && content.some((part) => asOptionalRecord(part)?.functionResponse);
 }
 
-function setMessageContent(
-  message: NativeMessage,
-  content: unknown,
-  params: GeminiCliHistoryRequest,
-) {
+function setMessageContent(message: NativeMessage, content: unknown) {
   message.userPrompt = message.type === "user" && !hasFunctionResponse(content);
-  message.terminalMatches = Boolean(
-    params.terminalText?.trim() &&
-    message.type === "gemini" &&
-    params.startedAt !== undefined &&
-    message.timestamp >= params.startedAt &&
-    messageText(content).trim() === params.terminalText.trim(),
-  );
+  message.hasText =
+    typeof content === "string"
+      ? Boolean(content.trim())
+      : Array.isArray(content) &&
+        content.some((part) => {
+          const text = asOptionalRecord(part)?.text;
+          return typeof text === "string" && Boolean(text.trim());
+        });
 }
 
 function messageRecord(
   value: unknown,
   range: RecordRange,
-  params: GeminiCliHistoryRequest,
   inMessages?: number,
 ): NativeMessage | undefined {
   const record = asOptionalRecord(value);
@@ -87,11 +47,11 @@ function messageRecord(
     type: record.type,
     timestamp: typeof record.timestamp === "string" ? Date.parse(record.timestamp) : Number.NaN,
     userPrompt: false,
-    terminalMatches: false,
+    hasText: false,
     amendments: [],
     inMessages,
   };
-  setMessageContent(message, record.content, params);
+  setMessageContent(message, record.content);
   return message;
 }
 
@@ -107,12 +67,11 @@ async function readValue(
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 
-async function* readJsonLines(handle: FileHandle, signal?: AbortSignal, position = 0) {
-  let start = position;
-  let offset = position;
+async function* readJsonLines(handle: FileHandle, signal?: AbortSignal) {
+  let start = 0;
+  let offset = 0;
   let pending: Buffer[] = [];
-  const stream = handle.createReadStream({ start: position, autoClose: false, signal });
-  for await (const chunk of stream) {
+  for await (const chunk of handle.createReadStream({ autoClose: false, signal })) {
     let from = 0;
     for (let at = chunk.indexOf(10); at !== -1; at = chunk.indexOf(10, from)) {
       pending.push(chunk.subarray(from, at));
@@ -131,49 +90,8 @@ async function* readJsonLines(handle: FileHandle, signal?: AbortSignal, position
   }
 }
 
-async function readMetadata(handle: FileHandle, signal?: AbortSignal) {
-  const chunks: Buffer[] = [];
-  const buffer = Buffer.alloc(4096);
-  let position = 0;
-  while (true) {
-    signal?.throwIfAborted();
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
-    if (!bytesRead) {
-      break;
-    }
-    const chunk = buffer.subarray(0, bytesRead);
-    const newline = chunk.indexOf(10);
-    chunks.push(Buffer.from(newline < 0 ? chunk : chunk.subarray(0, newline)));
-    position += bytesRead;
-    if (newline >= 0) {
-      break;
-    }
-  }
-  const first = asOptionalRecord(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-  return {
-    sessionId: first?.sessionId,
-    projectHash: first?.projectHash,
-    messages: Array.isArray(first?.messages),
-  };
-}
-
-function matchesConversation<T extends { sessionId: unknown }>(
-  conversation: T | undefined,
-  params: Pick<GeminiCliHistoryRequest, "cliSessionId">,
-): conversation is T {
-  if (conversation?.sessionId !== params.cliSessionId) {
-    return false;
-  }
-  return true;
-}
-
-async function indexConversation(
-  handle: FileHandle,
-  params: GeminiCliHistoryRequest,
-  position = 0,
-) {
-  const metadata: Record<string, unknown> =
-    position > 0 ? await readMetadata(handle, params.abortSignal) : {};
+async function indexConversation(handle: FileHandle, signal?: AbortSignal) {
+  const metadata: Record<string, unknown> = {};
   const messages = new Map<string, NativeMessage>();
   const amend = (value: unknown, range: RecordRange, update: number) => {
     const patch = asOptionalRecord(value);
@@ -182,14 +100,13 @@ async function indexConversation(
       return;
     }
     if (patch.content !== undefined) {
-      setMessageContent(message, patch.content, params);
+      setMessageContent(message, patch.content);
     }
     if (message.type === "gemini" && Array.isArray(patch.toolCalls)) {
       message.amendments.push({ ...range, update });
     }
   };
-  for await (const { raw, ...range } of readJsonLines(handle, params.abortSignal, position)) {
-    params.abortSignal?.throwIfAborted();
+  for await (const { raw, ...range } of readJsonLines(handle, signal)) {
     let record: Record<string, unknown> | undefined;
     try {
       record = asOptionalRecord(JSON.parse(raw));
@@ -237,7 +154,7 @@ async function indexConversation(
         }
       }
     } else if (typeof record.id === "string") {
-      const message = messageRecord(record, range, params);
+      const message = messageRecord(record, range);
       if (message) {
         messages.set(message.id, message);
       }
@@ -253,7 +170,7 @@ async function indexConversation(
             messages.clear();
           }
           update.messages.forEach((value, index) => {
-            const message = messageRecord(value, range, params, index);
+            const message = messageRecord(value, range, index);
             if (message) {
               messages.set(message.id, message);
             }
@@ -268,7 +185,7 @@ async function indexConversation(
     }
   }
   return metadata.sessionId && metadata.projectHash
-    ? { sessionId: metadata.sessionId, messages: [...messages.values()] }
+    ? { nativeId: metadata.sessionId, messages: [...messages.values()] }
     : undefined;
 }
 
@@ -322,110 +239,104 @@ async function readMessage(
   return record;
 }
 
-async function readConversation(
+async function visitConversation(
   handle: FileHandle,
-  params: GeminiCliHistoryRequest,
-  position = 0,
-): Promise<GeminiCliHistoryResult | undefined> {
-  if (position > (await handle.stat()).size) {
-    return undefined;
+  context: Parameters<CliBackendVisitForkHistory>[0],
+  visit: Parameters<CliBackendVisitForkHistory>[1],
+): Promise<boolean> {
+  const conversation = await indexConversation(handle, context.abortSignal);
+  if (conversation?.nativeId !== context.nativeId) {
+    return false;
   }
-  const conversation = await indexConversation(handle, params, position);
-  if (!matchesConversation(conversation, params)) {
-    return undefined;
+  let turnId: string | undefined;
+  const turns = conversation.messages.map((message) => {
+    if (message.userPrompt || !turnId) {
+      turnId = message.id;
+    }
+    return turnId;
+  });
+  const selected = new Map<number, number>();
+  const ends = new Map<string, number>();
+  for (const turn of context.turns) {
+    const index = conversation.messages.findLastIndex(
+      (message) =>
+        message.type === "gemini" &&
+        message.hasText &&
+        message.timestamp >= turn.startedAt &&
+        message.timestamp <= turn.completedAt,
+    );
+    if (index >= 0) {
+      selected.set(index, turn.index);
+      const id = turns[index]!;
+      ends.set(id, Math.max(ends.get(id) ?? -1, index));
+    }
   }
-  const terminal = conversation.messages.at(-1);
-  const terminalMessageId = terminal?.terminalMatches ? terminal.id : undefined;
-  const toolResults: GeminiCliHistoryResult["toolResults"] = [];
-  const selected = new Set(params.replyIds);
-  let pending: NativeMessage[] = [];
-  let retainedChars = 0;
   let checkpoint: (RecordRange & { record: unknown }) | undefined;
-  for (const message of selected.size ? conversation.messages : []) {
-    params.abortSignal?.throwIfAborted();
-    if (message.userPrompt) {
-      pending = [];
-    }
-    if (message.type !== "gemini") {
+  for (const [index, source] of conversation.messages.entries()) {
+    const id = turns[index]!;
+    if (source.type !== "gemini" || index > (ends.get(id) ?? -1)) {
       continue;
     }
-    pending.push(message);
-    if (!selected.has(message.id)) {
-      continue;
+    if (
+      source.inMessages !== undefined &&
+      (checkpoint?.start !== source.start || checkpoint.end !== source.end)
+    ) {
+      checkpoint = { ...source, record: await readValue(handle, source, context.abortSignal) };
     }
-    for (const source of pending) {
-      if (
-        source.inMessages !== undefined &&
-        (checkpoint?.start !== source.start || checkpoint.end !== source.end)
-      ) {
-        checkpoint = {
-          start: source.start,
-          end: source.end,
-          record: await readValue(handle, source, params.abortSignal),
-        };
+    const record = await readMessage(handle, source, context.abortSignal, checkpoint?.record);
+    const content: Record<string, unknown>[] = [];
+    for (const value of Array.isArray(record?.toolCalls) ? record.toolCalls : []) {
+      const call = asOptionalRecord(value);
+      if (!call || typeof call.id !== "string" || !Array.isArray(call.result)) {
+        continue;
       }
-      const record = await readMessage(handle, source, params.abortSignal, checkpoint?.record);
-      for (const value of Array.isArray(record?.toolCalls) ? record.toolCalls : []) {
-        const call = asOptionalRecord(value);
-        if (!call || typeof call.id !== "string" || !Array.isArray(call.result)) {
-          continue;
-        }
-        const responseParts = hasFunctionResponse(call.result);
-        const text = sliceUtf16Safe(
-          call.result
-            .flatMap((part: unknown) => {
-              const block = asOptionalRecord(part);
-              const response = asOptionalRecord(block?.functionResponse);
-              return response?.response !== undefined &&
-                (typeof response.id !== "string" || response.id === call.id)
-                ? [
-                    typeof response.response === "string"
-                      ? response.response
-                      : JSON.stringify(response.response),
-                  ]
-                : !responseParts && typeof block?.text === "string"
-                  ? [block.text]
-                  : [];
-            })
-            .join("\n"),
-          -params.maxChars,
-        );
-        if (text) {
-          while (toolResults.length && retainedChars + text.length > params.maxChars) {
-            retainedChars -= toolResults.shift()!.text.length;
-          }
-          toolResults.push({
-            externalId: message.id,
-            toolCallId: call.id,
-            toolName: typeof call.name === "string" ? call.name : "tool",
-            text,
-            isError: call.status === "error",
-            timestamp: typeof call.timestamp === "string" ? Date.parse(call.timestamp) || 0 : 0,
-          });
-          retainedChars += text.length;
-        }
+      const responseParts = hasFunctionResponse(call.result);
+      const text = call.result
+        .flatMap((part: unknown) => {
+          const block = asOptionalRecord(part);
+          const response = asOptionalRecord(block?.functionResponse);
+          return response?.response !== undefined &&
+            (typeof response.id !== "string" || response.id === call.id)
+            ? [
+                typeof response.response === "string"
+                  ? response.response
+                  : JSON.stringify(response.response),
+              ]
+            : !responseParts && typeof block?.text === "string"
+              ? [block.text]
+              : [];
+        })
+        .join("\n");
+      if (text) {
+        content.push({
+          type: "tool_result",
+          tool_use_id: call.id,
+          name: typeof call.name === "string" ? call.name : "tool",
+          content: text,
+          is_error: call.status === "error",
+        });
       }
     }
-    pending = [];
+    visit({
+      turnId: id,
+      replyIndex: selected.get(index),
+      content,
+      timestamp: Number.isFinite(source.timestamp) ? source.timestamp : undefined,
+    });
   }
-  return { terminalMessageId, toolResults };
+  return true;
 }
 
-async function* recordingFiles(params: {
-  homeDir: string;
-  cliSessionId: string;
-  abortSignal?: AbortSignal;
-}) {
-  const geminiDir = path.join(params.homeDir, ".gemini");
+async function* recordingFiles(homeDir: string, nativeId: string, signal?: AbortSignal) {
+  const geminiDir = path.join(homeDir, ".gemini");
   const tmpDir = path.join(geminiDir, "tmp");
   for (const directory of [geminiDir, tmpDir]) {
     if (!(await fs.lstat(directory)).isDirectory()) {
       return;
     }
   }
-  const projects = await fs.opendir(tmpDir);
-  for await (const project of projects) {
-    params.abortSignal?.throwIfAborted();
+  for await (const project of await fs.opendir(tmpDir)) {
+    signal?.throwIfAborted();
     if (!project.isDirectory()) {
       continue;
     }
@@ -438,68 +349,37 @@ async function* recordingFiles(params: {
       continue;
     }
     for await (const file of chats) {
-      params.abortSignal?.throwIfAborted();
+      signal?.throwIfAborted();
       if (
-        !file.isFile() ||
-        !file.name.startsWith("session-") ||
-        !file.name.endsWith("-" + params.cliSessionId.slice(0, 8) + ".jsonl")
+        file.isFile() &&
+        file.name.startsWith("session-") &&
+        file.name.endsWith("-" + nativeId.slice(0, 8) + ".jsonl")
       ) {
-        continue;
+        yield path.join(".gemini", "tmp", project.name, "chats", file.name);
       }
-      yield path.join(".gemini", "tmp", project.name, "chats", file.name);
     }
   }
 }
 
-export async function captureGeminiCliNativeTurn(params: {
-  homeDir: string;
-  cliSessionId?: string;
-  abortSignal?: AbortSignal;
-}): Promise<GeminiCliTurnStart | undefined> {
-  if (!params.cliSessionId) {
-    return { position: 0 };
+export const visitGeminiCliForkHistory: CliBackendVisitForkHistory = async (context, visit) => {
+  const homeDir = context.env.GEMINI_CLI_HOME;
+  if (!homeDir || !context.turns.length) {
+    return false;
   }
-  const home = await root(params.homeDir);
-  const requested = { ...params, cliSessionId: params.cliSessionId };
-  for await (const file of recordingFiles(requested)) {
-    try {
-      await using opened = await home.open(file, { symlinks: "reject", hardlinks: "reject" });
-      const conversation = await readMetadata(opened.handle, params.abortSignal);
-      if (
-        matchesConversation(conversation, requested) &&
-        conversation.projectHash &&
-        !conversation.messages
-      ) {
-        return { file, position: (await opened.handle.stat()).size };
-      }
-    } catch {
-      params.abortSignal?.throwIfAborted();
-    }
-  }
-  return { position: 0 };
-}
-
-export async function readGeminiCliNativeHistory(
-  params: GeminiCliHistoryRequest,
-): Promise<GeminiCliHistoryResult | undefined> {
-  const home = await root(params.homeDir);
-  const files = params.start?.file ? [params.start.file] : recordingFiles(params);
-  for await (const file of files) {
-    try {
-      await using opened = await home.open(file, { symlinks: "reject", hardlinks: "reject" });
-      if (params.start && !params.start.file) {
-        const conversation = await readMetadata(opened.handle, params.abortSignal);
-        if (!matchesConversation(conversation, params)) {
-          continue;
+  try {
+    const home = await root(homeDir);
+    for await (const file of recordingFiles(homeDir, context.nativeId, context.abortSignal)) {
+      try {
+        await using opened = await home.open(file, { symlinks: "reject", hardlinks: "reject" });
+        if (await visitConversation(opened.handle, context, visit)) {
+          return true;
         }
+      } catch {
+        context.abortSignal?.throwIfAborted();
       }
-      const result = await readConversation(opened.handle, params, params.start?.position ?? 0);
-      if (result) {
-        return result;
-      }
-    } catch {
-      params.abortSignal?.throwIfAborted();
     }
+  } catch {
+    context.abortSignal?.throwIfAborted();
   }
-  return undefined;
-}
+  return false;
+};

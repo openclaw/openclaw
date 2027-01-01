@@ -1617,16 +1617,18 @@ async function prepareCliRunContextWithinReadFence(
             throughCheckpointId: params.cliSessionResumeAt,
           }
         : undefined;
-    const geminiHistoryHome =
+    const forkHistory =
       includeTurnContext &&
-      backendResolved.id === "google-gemini-cli" &&
-      backendResolved.pluginId === "google" &&
+      backendResolved.visitForkHistory &&
+      sessionEntryForkedFromParent(params.sessionEntry) &&
       executionTarget.kind !== "node" &&
       !preparedExecution?.singleUseSession &&
       preparedBackendFinal.backend.sessionMode !== "none" &&
-      effectiveAuthProfileId &&
       cliHistoryAdmission?.replaysHistory
-        ? preparedExecution?.env?.GEMINI_CLI_HOME
+        ? {
+            visit: backendResolved.visitForkHistory,
+            env: resolveCliChildEnv(preparedBackendFinal).env,
+          }
         : undefined;
     const sessionPromptContext = includeTurnContext
       ? await loadCliSessionPromptContext({
@@ -1645,9 +1647,7 @@ async function prepareCliRunContextWithinReadFence(
           rawTranscriptReseedReason,
           nativeSessionId: reusableCliSessionId,
           claudeForkHistory,
-          geminiForkHistoryHome: sessionEntryForkedFromParent(params.sessionEntry)
-            ? geminiHistoryHome
-            : undefined,
+          forkHistory,
           forkRequesterUserEntryId: cliHistoryAdmission?.forkRequesterUserEntryId,
           liveForkRequester: cliHistoryAdmission?.liveForkRequester,
           recoverForkImages:
@@ -1913,7 +1913,6 @@ async function prepareCliRunContextWithinReadFence(
         : { skillsSnapshot: preparedSkills.skillsSnapshot ?? params.skillsSnapshot },
       ...(turnAudience.memoryAudience ? { memoryAudience: turnAudience.memoryAudience } : {}),
       preparedBackend: preparedBackendFinal,
-      geminiHistoryHome,
       ...((mintProcessGrant && preparedBackend.renderRecoveryOverlay) || nativeSkills.claim
         ? {
             prepareRecoveryProcess: AsyncLocalStorage.bind(async () => {
