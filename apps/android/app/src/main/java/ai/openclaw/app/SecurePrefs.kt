@@ -3,6 +3,7 @@
 package ai.openclaw.app
 
 import ai.openclaw.app.chat.ChatDisplayOptions
+import ai.openclaw.app.chat.ChatEndPullDestination
 import ai.openclaw.app.gateway.GatewayBasicProxyAuthorization
 import ai.openclaw.app.gateway.GatewayBootstrapHandoff
 import ai.openclaw.app.gateway.GatewayCustomHeaders
@@ -130,6 +131,7 @@ class SecurePrefs(
     private const val appearanceThemeFamilyKey = "appearance.themeFamily"
     private const val appearanceAccentArgbKey = "appearance.accentArgb"
     private const val gatewayAccentArgbKey = "appearance.gatewayAccentArgb"
+    private const val gatewayAccentOwnerKey = "appearance.gatewayAccentOwner"
     private const val appearancePendingPreferencesKey = "appearance.pendingPreferences"
     private const val appearanceLocalOnlyKeysKey = "appearance.localOnlyKeys"
     private const val appearanceSyncMigrationVersionKey = "appearance.syncMigrationVersion"
@@ -288,6 +290,12 @@ class SecurePrefs(
 
   private val _chatWrapCodeLines = MutableStateFlow(plainPrefs.getBoolean("chat.wrapCodeLines", true))
   val chatWrapCodeLines: StateFlow<Boolean> = _chatWrapCodeLines
+
+  private val _chatEndPullEnabled = MutableStateFlow(plainPrefs.getBoolean("chat.endPull.enabled", false))
+  val chatEndPullEnabled: StateFlow<Boolean> = _chatEndPullEnabled
+
+  private val _chatEndPullDestination = MutableStateFlow(ChatEndPullDestination.fromRawValue(plainPrefs.getString("chat.endPull.destination", null)))
+  val chatEndPullDestination: StateFlow<ChatEndPullDestination> = _chatEndPullDestination
   val speakerEnabled: StateFlow<Boolean> = _speakerEnabled
   private val talkChimes = TalkChime.entries.associateWith { MutableStateFlow(plainPrefs.getBoolean(it.key, true)) }
 
@@ -321,9 +329,10 @@ class SecurePrefs(
   private val _appearanceAccentArgb = MutableStateFlow(plainPrefs.takeIf { it.contains(appearanceAccentArgbKey) }?.getLong(appearanceAccentArgbKey, 0L))
   val appearanceAccentArgb: StateFlow<Long?> = _appearanceAccentArgb
 
-  private val _gatewayAccentArgb = MutableStateFlow(plainPrefs.takeIf { it.contains(gatewayAccentArgbKey) }?.getLong(gatewayAccentArgbKey, 0L))
-
-  val gatewayAccentArgb: StateFlow<Long?> = _gatewayAccentArgb
+  private val _gatewayAccentArgb by lazy {
+    MutableStateFlow(if (plainPrefs.contains(gatewayAccentOwnerKey)) savedGatewayAccent(gatewayRegistry.activeStableId.value) else null)
+  }
+  val gatewayAccentArgb: StateFlow<Long?> get() = _gatewayAccentArgb
   private var pendingAppearancePreferences: List<PendingAppearancePreference> = loadPendingAppearancePreferences()
   private var localOnlyAppearancePreferenceKeys: Set<String> = loadLocalOnlyAppearancePreferenceKeys()
   private val appearancePreferenceRevisions = appearanceSyncKeys.associateWith { 0L }.toMutableMap()
@@ -968,6 +977,10 @@ class SecurePrefs(
 
   fun setChatWrapCodeLines(value: Boolean) = _chatWrapCodeLines.persistBoolean("chat.wrapCodeLines", value)
 
+  fun setChatEndPullEnabled(value: Boolean) = _chatEndPullEnabled.persistBoolean("chat.endPull.enabled", value)
+
+  fun setChatEndPullDestination(value: ChatEndPullDestination) = _chatEndPullDestination.persist(value) { putString("chat.endPull.destination", value.rawValue) }
+
   private fun chatDisplayKey(preference: ChatDisplayPreference) = "chat.display.${preference.key}"
 
   // A choice not yet confirmed by the Gateway it was made for outranks the shared one, across restarts and read-only access.
@@ -1057,7 +1070,37 @@ class SecurePrefs(
     )
   }
 
-  internal fun setGatewayAccentArgb(argb: Long?) = _gatewayAccentArgb.persist(argb) { if (argb == null) remove(gatewayAccentArgbKey) else putLong(gatewayAccentArgbKey, argb) }
+  private fun savedGatewayAccent(stableId: String?): Long? =
+    if (stableId != null && gatewayAccentOwner() == stableId && plainPrefs.contains(gatewayAccentArgbKey)) {
+      plainPrefs.getLong(gatewayAccentArgbKey, 0L)
+    } else {
+      null
+    }
+
+  internal fun selectGatewayAccent(stableId: String?) {
+    if (stableId == null) return clearGatewayAccent()
+    _gatewayAccentArgb.value = savedGatewayAccent(stableId)
+  }
+
+  internal fun gatewayAccentOwner(): String? = plainPrefs.getString(gatewayAccentOwnerKey, null)
+
+  internal fun clearGatewayAccent() =
+    _gatewayAccentArgb.persist(null) {
+      remove(gatewayAccentOwnerKey)
+      remove(gatewayAccentArgbKey)
+    }
+
+  internal fun setGatewayAccentArgb(
+    stableId: String,
+    argb: Long?,
+  ) {
+    if (stableId != gatewayRegistry.activeStableId.value) return
+    if (argb == null) return clearGatewayAccent()
+    _gatewayAccentArgb.persist(argb) {
+      putString(gatewayAccentOwnerKey, stableId)
+      putLong(gatewayAccentArgbKey, argb)
+    }
+  }
 
   @Synchronized
   fun setAppearanceTextScale(scale: AppearanceTextScale) = _appearanceTextScale.persist(scale) { putInt(appearanceTextScaleKey, scale.percent) }

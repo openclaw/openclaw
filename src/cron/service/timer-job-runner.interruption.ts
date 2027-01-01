@@ -25,6 +25,7 @@ export function settledRestartSessionId(
 }
 
 export type CronRunProgress = {
+  deliveryMayHaveStarted?: true;
   completedCoreResult?: CronCoreRunOutcome;
   webhookDelivery?: CronWebhookDeliveryOutcome;
   settledDeliveryResult?: CronCoreRunOutcome;

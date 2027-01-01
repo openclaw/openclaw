@@ -23,6 +23,7 @@ import type { AuthorizedGatewayHttpRequest } from "./http-auth-utils.js";
 import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js";
 import { resolveOpenAiCompatError, type OpenAiCompatError } from "./openai-compat-errors.js";
 import { prepareGatewayHttpOperatorRunAuthority } from "./operator-run-authority.js";
+import { captureOperatorRequesterOrigin } from "./server-methods/gateway-client-identity.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 import { areGatewayUploadsEnabled, GATEWAY_UPLOADS_DISABLED_MESSAGE } from "./upload-policy.js";
@@ -204,6 +205,10 @@ export async function runOpenAiCompatibleAgentCommand(params: {
         runId: params.runId,
         deliver: false,
         messageChannel: params.messageChannel,
+        requesterOrigin: captureOperatorRequesterOrigin(
+          params.requestAuth.authenticatedUserProfile,
+          { sessionKey: params.sessionKey },
+        ),
         runContext: mcpRequesterProfileId ? { mcpRequesterProfileId } : undefined,
         senderIsOwner: captured?.authority.grant.owner,
         bestEffortDeliver: false,

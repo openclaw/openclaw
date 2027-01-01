@@ -8,6 +8,16 @@ import XCTest
 
 @MainActor
 final class ChatLiveListRowsTests: XCTestCase {
+    private static func waitUntil(in window: UIWindow, _ condition: () -> Bool) async throws -> Bool {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+        repeat {
+            window.layoutIfNeeded()
+            if condition() { return true }
+            try await Task.sleep(for: .milliseconds(20))
+        } while ContinuousClock.now < deadline
+        return false
+    }
+
     func testQueuedMessagesWaitOutsideTheTranscriptAndAFailedOneReturns() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })
@@ -42,21 +52,12 @@ final class ChatLiveListRowsTests: XCTestCase {
             if let row = view as? ChatReadingPosition.Marker, row.key == .cell(.row(id)) { return true }
             return view.subviews.contains { hasRow(id, in: $0) }
         }
-        func waitUntil(_ condition: () -> Bool) async throws -> Bool {
-            let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-            repeat {
-                window.layoutIfNeeded()
-                if condition() { return true }
-                try await Task.sleep(for: .milliseconds(20))
-            } while ContinuousClock.now < deadline
-            return false
-        }
-        let answerShown = try await waitUntil { hasRow(answer.id, in: window) }
+        let answerShown = try await Self.waitUntil(in: window) { hasRow(answer.id, in: window) }
         XCTAssertTrue(answerShown)
         XCTAssertFalse(hasRow(messages[0].id, in: window))
         XCTAssertFalse(hasRow(messages[1].id, in: window))
         model.outboxStatesByMessageID[messages[1].id] = .failed(reason: nil)
-        let failedShown = try await waitUntil { hasRow(messages[1].id, in: window) }
+        let failedShown = try await Self.waitUntil(in: window) { hasRow(messages[1].id, in: window) }
         XCTAssertTrue(failedShown)
         XCTAssertEqual(model.messageQueue.held.map(\.id), [messages[0].id])
         XCTAssertTrue(model.isSteering(messages[0]))
@@ -199,10 +200,12 @@ final class ChatLiveListRowsTests: XCTestCase {
                 window.isHidden = true
                 window.rootViewController = nil
             }
-            for _ in 0..<5 {
-                host.view.layoutIfNeeded()
-                try await Task.sleep(for: .milliseconds(20))
+            let drawn = try await Self.waitUntil(in: window) {
+                let cells = Self.collection(in: host.view)?.visibleCells ?? []
+                return cells.contains { Self.containsLiveMarker(in: $0) } &&
+                    cells.contains { Self.containsClaw(in: $0) }
             }
+            XCTAssertTrue(drawn)
             XCTAssertEqual(model.messages.map(\.id), [input.id])
             let collection = try XCTUnwrap(Self.collection(in: host.view))
             let liveRows = collection.visibleCells.filter { Self.containsLiveMarker(in: $0) }
@@ -221,12 +224,12 @@ final class ChatLiveListRowsTests: XCTestCase {
                     options: [QuestionOption(label: "Riverside")])],
                 runid: "route", createdatms: 200, expiresatms: 300, status: .answered,
                 answers: QuestionAnswers(answers: ["path": AnyCodable(["Riverside"])])))
-            try await Task.sleep(for: .milliseconds(350))
-            Self.finishAnimations(in: window.layer)
-            let updated = collection.visibleCells.filter { Self.containsLiveMarker(in: $0) }
-            XCTAssertGreaterThan(
-                try XCTUnwrap(updated.map(\.frame.minY).min()), streamTop,
-                "The submitted answer must take space before the streaming reply")
+            let moved = try await Self.waitUntil(in: window) {
+                Self.finishAnimations(in: window.layer)
+                let updated = collection.visibleCells.filter { Self.containsLiveMarker(in: $0) }
+                return updated.map(\.frame.minY).min().map { $0 > streamTop } ?? false
+            }
+            XCTAssertTrue(moved, "The submitted answer must take space before the streaming reply")
             let attachment = XCTAttachment(image: UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
                 window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
             })

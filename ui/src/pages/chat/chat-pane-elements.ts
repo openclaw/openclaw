@@ -10,6 +10,7 @@ export type ChatPaneElement = HTMLElement & {
   readonly composerRestored?: Promise<void>;
   readonly headerElement?: HTMLElement | null;
   discardStagedAttachments?: () => void;
+  focusComposerInput?: () => boolean;
   paneId?: string;
   prepareForEviction?: () => void;
   hasQueuedMessageEdit?: boolean;
