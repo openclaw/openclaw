@@ -146,7 +146,13 @@ it.each([
     client: {
       authenticatedUserProfile: gatewayProfile(profileId),
       connect: gatewayConnect(scopes, { id: "cli", mode: "cli" }),
-      internal: kind === "synthetic" ? { syntheticClient: true } : { authenticatedOperator: true },
+      internal:
+        kind === "synthetic"
+          ? { syntheticClient: true }
+          : {
+              authenticatedOperator: true,
+              ...(kind === "own" ? { pluginSubagentToolsAllow: [] } : {}),
+            },
     },
     admittedOperatorAuthority: authority,
     inputProvenance:
@@ -177,6 +183,7 @@ it.each([
       deliver: false,
       lane: "custom",
       model: "test-override",
+      toolsAllow: [],
     });
   } else if (kind === "reset follow-up") {
     expect(options.recoverySource).toHaveProperty(

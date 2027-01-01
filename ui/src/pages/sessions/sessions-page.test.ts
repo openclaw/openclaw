@@ -905,7 +905,10 @@ describe("sessions page lifecycle", () => {
       if (job.name === "Morning brief") {
         throw new Error("unavailable");
       }
-      job.enabled = false;
+      const patch = asOptionalRecord(asOptionalRecord(params)?.patch);
+      if (method === "cron.update" && patch?.enabled === false) {
+        job.enabled = false;
+      }
       return { ...job };
     });
     connection.emit({
