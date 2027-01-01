@@ -32,7 +32,7 @@ export function createReferenceComposerBinding(
     const loader = createIdleImport(
       () => import("../../pages/chat/components/composer-editor-references.ts"),
     );
-    let editor: ReturnType<ReferenceComposerFeature["mountReferenceComposerEditor"]>["editor"];
+    let editor: ReturnType<ReferenceComposerFeature["mountReferenceComposerEditor"]>;
     let skillProbe:
       | ReturnType<typeof import("../chat/skill-references.ts").createNativeSkillProbe>
       | undefined;
