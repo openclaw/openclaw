@@ -42,16 +42,16 @@ node "{baseDir}/scripts/model_usage.mjs" --provider codex --mode all
 node "{baseDir}/scripts/model_usage.mjs" --provider claude --mode all --format json --pretty
 ```
 
-If Node.js is older or absent, use Bun 1.3.3 or later. Pass `--no-env-file --no-install` for these commands and the file and stdin examples below to keep CodexBar on the profile selected by your shell.
+If Node.js is older or absent, use Bun 1.3.3 or later. Start Bun in the installed skill directory so a project’s `bunfig.toml` cannot preload scripts. Keep these flags for file and stdin input to preserve the shell’s CodexBar profile. Pass an absolute path to `--input` or use `-` for stdin.
 
 ```bash
-bun --no-env-file --no-install "{baseDir}/scripts/model_usage.mjs" --provider codex --mode current
+bun --cwd "{baseDir}" --no-env-file --no-install "{baseDir}/scripts/model_usage.mjs" --provider codex --mode current
 ```
 
 With a normal JIT standalone OpenClaw installation, use the compiled executable's embedded Bun instead. This does not require `node` or `bun` on `PATH`:
 
 ```bash
-BUN_BE_BUN=1 openclaw --no-env-file --no-install "{baseDir}/scripts/model_usage.mjs" --provider codex --mode current
+BUN_BE_BUN=1 openclaw --cwd "{baseDir}" --no-env-file --no-install "{baseDir}/scripts/model_usage.mjs" --provider codex --mode current
 ```
 
 Use this command only with the compiled standalone executable, not an npm launcher; substitute its full path if it is not named `openclaw` on `PATH`. The macOS app supplies its own `bun` to agent commands. Experimental trimmed AOT builds do not provide this general script mode; use a separately available Node.js or Bun runtime with those builds.

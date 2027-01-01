@@ -357,6 +357,13 @@ function main() {
     console.log(help);
     return 0;
   }
+  // Detached copies can run outside OpenClaw's version checks. Require the Node 26
+  // JSON.parse fix before reading a report or launching CodexBar (CVE-2026-143945).
+  const [major, minor, patch] = process.versions.node.split(".").map(Number);
+  if (!process.versions.bun && major === 26 && (minor < 15 || (minor === 15 && patch < 1))) {
+    console.error("Update Node.js 26 to 26.15.1 or later, or use Node.js 24.24.0+ or Bun.");
+    return 1;
+  }
   try {
     const result = summarize(load(args), args);
     if (!result) {

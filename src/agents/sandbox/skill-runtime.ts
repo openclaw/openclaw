@@ -92,7 +92,7 @@ export type SandboxSkillRuntimeAdmission =
   | { kind: "pending"; reason: string };
 
 const MINIMUM_BUN_VERSION = "1.3.3";
-const INSTALLED_RUNTIME = `Node or Bun ${MINIMUM_BUN_VERSION} or later`;
+const INSTALLED_RUNTIME = `Node (26.15.1 or later on 26.x) or Bun ${MINIMUM_BUN_VERSION} or later`;
 const RUNTIME_PENDING = `Resume a sandboxed turn to qualify bundled helpers. If the runtime is incompatible, provide ${INSTALLED_RUNTIME} in the image.`;
 
 export type SkillRuntimeBudget = { signal: AbortSignal; timeoutMs: number };
@@ -119,11 +119,15 @@ async function probeInstalledRuntime(
   if (requiredRuntime?.kind === "bundled") {
     return undefined;
   }
+  // Reject Node 26 builds without the JSON.parse fix before selecting them over
+  // a working Bun or packaged Node. Detached helpers also check their own runtime.
   const installedProbe = [
     "const [executable,expectedFamily]=process.argv.slice(-2)",
     'let fatal=false;try{new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.of(255))}catch{fatal=true}',
     `const family=process.versions.bun?"bun":"node";const isolated=family!=="bun"||globalThis.Bun?.semver?.order(process.versions.bun,"${MINIMUM_BUN_VERSION}")>=0`,
-    'const supported=family===expectedFamily&&isolated&&fatal&&typeof TextDecoder==="function"&&typeof Buffer==="function"&&typeof require("node:util").parseArgs==="function"&&typeof Object.hasOwn==="function"&&typeof [].at==="function"&&typeof [].toSorted==="function";',
+    'const [major,minor,patch]=process.versions.node.split(".").map(Number)',
+    'const jsonReady=family==="bun"||major!==26||minor>15||(minor===15&&patch>=1)',
+    'const supported=family===expectedFamily&&jsonReady&&isolated&&fatal&&typeof TextDecoder==="function"&&typeof Buffer==="function"&&typeof require("node:util").parseArgs==="function"&&typeof Object.hasOwn==="function"&&typeof [].at==="function"&&typeof [].toSorted==="function";',
     "process.stdout.write(JSON.stringify({platform:process.platform,supported,family,executable}));if(!supported)process.exitCode=3;",
   ].join(";");
   const probeInstalled = `probe() {

@@ -78,6 +78,27 @@ describe("bundled model-usage helper", () => {
       },
     });
   });
+  it.each([
+    ["26.0.0", "26.15.1"],
+    ["26.15.0", "26.15.1"],
+    ["26.15.1", "absent.json"],
+    ["26.16.0", "absent.json"],
+    ["24.24.0", "absent.json"],
+  ] as const)("checks Node %s before reading input", (version, message) => {
+    const cwd = createTempDir("model-usage-runtime-");
+    const preload = path.join(cwd, "version.cjs");
+    fs.writeFileSync(
+      preload,
+      `Object.defineProperty(process.versions, "node", { value: "${version}" });`,
+    );
+    const result = spawnSync(node, ["--require", preload, helper, "--input", "absent.json"], {
+      cwd,
+      encoding: "utf8",
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(message);
+    expect(result.stdout).toBe("");
+  });
   it("reviews a BOM-prefixed UTF-8 upload outside the source checkout with no external commands", () => {
     const result = run(
       ["--provider", "claude", "--input", "-", "--format", "json", "--pretty"],

@@ -1082,7 +1082,7 @@ it.each(["node", "bun"] as const)(
     });
     const [usage] = await f.sync();
     expect(await fs.readFile(usage!.readPath, "utf8")).toContain(
-      `run JavaScript helpers with \`/bin/sh -c 'unset NODE_OPTIONS NODE_PATH && exec "$@"' openclaw-skill '/opt/custom runtime/bin/${family}'${family === "bun" ? " --no-env-file --no-install" : ""}\``,
+      `run JavaScript helpers with \`/bin/sh -c 'unset NODE_OPTIONS NODE_PATH && exec "$@"' openclaw-skill '/opt/custom runtime/bin/${family}'${family === "bun" ? " --config=/dev/null --no-env-file --no-install" : ""}\``,
     );
     expect(usage!.sourceRevision).toBe(sourceRevision);
   },
@@ -1100,7 +1100,7 @@ it("defers an older Bun projection until it can publish the corrected invocation
   const [published] = await f.sync();
   const directory = path.dirname(published!.readPath);
   const oldInstructions = (await fs.readFile(published!.readPath, "utf8")).replace(
-    "'/usr/bin/bun' --no-env-file --no-install",
+    "'/usr/bin/bun' --config=/dev/null --no-env-file --no-install",
     "'/usr/bin/bun' --no-install",
   );
   const mode = (await fs.stat(published!.readPath)).mode & 0o777;
@@ -1126,7 +1126,9 @@ it("defers an older Bun projection until it can publish the corrected invocation
   expect(f.admission).not.toHaveBeenCalled();
   await f.publish();
   const [corrected] = await f.sync();
-  expect(await fs.readFile(corrected!.readPath, "utf8")).toContain(" --no-env-file --no-install");
+  expect(await fs.readFile(corrected!.readPath, "utf8")).toContain(
+    " --config=/dev/null --no-env-file --no-install",
+  );
   expect(await fs.readFile(path.join(oldDirectory, "SKILL.md"), "utf8")).toBe(oldInstructions);
 });
 
