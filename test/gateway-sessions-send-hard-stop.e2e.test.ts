@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { rm, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { writeToolCall } from "../src/gateway/gateway-provider-fixture.test-support.js";
 import { createSubagentModelConfig } from "../src/gateway/server.subagent-stop-settlement.product.test-support.js";
 import { readSentTo, sentSessionMessages } from "../ui/src/lib/chat/sent-session-messages.js";
-import { restartToolNames } from "./gateway-restart.test-support.js";
+import {
+  connectRestartClient,
+  restartResumeEnv,
+  restartToolNames,
+} from "./gateway-restart.test-support.js";
 import { connectGatewayStatusClient } from "./helpers/gateway-e2e-harness.js";
 import { readRequestText } from "./helpers/gateway-integration-fixtures.js";
 import { startOpenAiResponsesModelServer } from "./helpers/openai-responses-model-fixture.js";
@@ -17,13 +23,14 @@ import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js"
 import { createDeferred } from "./helpers/promise.js";
 
 const TEXT = "MESSAGE-BEFORE-THE-STOP";
-const sender = "agent:main:sender";
-const receiver = "agent:main:receiver";
 
-it.skipIf(process.platform === "win32").each(["direct", "wrapped"])(
+it.skipIf(process.platform === "win32").each(["direct", "wrapped", "unreadable"])(
   "settles a send whose Gateway was killed after the message arrived: %s call",
   { timeout: 300_000 },
   async (shape) => {
+    const sender = shape === "unreadable" ? "agent:main:dashboard:sender" : "agent:main:sender";
+    const receiverAgent = shape === "unreadable" ? "other" : "main";
+    const receiver = `agent:${receiverAgent}:receiver`;
     const arrived = createDeferred();
     let stopped = false;
     let calls = 0;
@@ -87,19 +94,27 @@ it.skipIf(process.platform === "win32").each(["direct", "wrapped"])(
       runtime: true,
     });
     delete config.agents!.defaults!.workspace;
+    if (shape === "unreadable") {
+      config.agents!.entries = { main: {}, other: {} };
+    }
     config.tools = {
       ...config.tools,
       sessions: { visibility: "all" },
+      agentToAgent: { enabled: true, allow: ["*"] },
       toolSearch: shape === "wrapped" && { enabled: true, mode: "tools" },
     };
     const instance = await createOpenClawTestInstance({
       name: "session-send-hard-stop",
       config: config as Record<string, unknown>,
-      env: { OPENCLAW_TEST_MINIMAL_GATEWAY: "0" },
+      env: shape === "unreadable" ? restartResumeEnv : { OPENCLAW_TEST_MINIMAL_GATEWAY: "0" },
       startTimeoutMs: 120_000,
       stopTimeoutMs: 60_000,
     });
     let client: Awaited<ReturnType<typeof connectGatewayStatusClient>> | undefined;
+    const connect = () =>
+      shape === "unreadable"
+        ? connectRestartClient(instance, {}, undefined, 60_000)
+        : connectGatewayStatusClient(instance, 60_000);
     const requests: string[] = [];
     seen = requests;
     const within = async <T>(what: string, work: Promise<T>): Promise<T> => {
@@ -172,10 +187,9 @@ it.skipIf(process.platform === "win32").each(["direct", "wrapped"])(
     };
     try {
       await instance.startGateway();
-      client = await connectGatewayStatusClient(instance, 60_000);
-      for (const key of [sender, receiver]) {
-        await client.request("sessions.create", { key, agentId: "main" });
-      }
+      client = await connect();
+      await client.request("sessions.create", { key: sender, agentId: "main" });
+      await client.request("sessions.create", { key: receiver, agentId: receiverAgent });
       await client.request("chat.send", {
         sessionKey: sender,
         message: "SENDER-TASK: tell the other chat.",
@@ -204,9 +218,22 @@ it.skipIf(process.platform === "win32").each(["direct", "wrapped"])(
       );
       await stop();
       stopped = true;
+      if (shape === "unreadable") {
+        const database = path.join(instance.state.agentDir("other"), "openclaw-agent.sqlite");
+        await Promise.all(["-wal", "-shm"].map((end) => rm(database + end, { force: true })));
+        await writeFile(database, "not a database ".repeat(1000));
+        await instance.startGateway();
+        client = await connect();
+        await within(
+          "the sending chat to continue",
+          vi.waitUntil(() => resumed.length > 0, { timeout: 120_000, interval: 500 }),
+        );
+        expect(JSON.stringify(await history(sender))).not.toContain("notSent");
+        return;
+      }
       for (const when of ["after the start", "after another start"]) {
         await instance.startGateway();
-        client = await connectGatewayStatusClient(instance, 60_000);
+        client = await connect();
         await vi.waitFor(
           async () => {
             expect({ when, ...(await outcome()) }).toEqual({
@@ -222,7 +249,7 @@ it.skipIf(process.platform === "win32").each(["direct", "wrapped"])(
         await stop();
       }
       await instance.startGateway();
-      client = await connectGatewayStatusClient(instance, 60_000);
+      client = await connect();
       await client.request("chat.send", {
         sessionKey: sender,
         message: "What happened to that message?",

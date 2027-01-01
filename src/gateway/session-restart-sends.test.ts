@@ -1,5 +1,7 @@
+import fs from "node:fs";
+import path from "node:path";
 import { Value } from "typebox/value";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { readSentTo, sentSessionMessages } from "../../ui/src/lib/chat/sent-session-messages.js";
 import { resolveSessionsSendRunId } from "../agents/tools/sessions-send-run-id.js";
 import { SessionsSendOutputSchema } from "../agents/tools/sessions-send-tool.schema.js";
@@ -9,9 +11,13 @@ import {
   replaceSessionEntrySync,
 } from "../config/sessions/session-accessor.js";
 import { stageSessionPendingInput } from "../config/sessions/session-accessor.pending-inputs.js";
+import { StateDatabaseReadAdmissionInvalidatedError } from "../state/openclaw-state-db-async-lifecycle.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { settleInterruptedSends } from "./session-restart-sends.js";
 import { readSessionMessagesAsync } from "./session-transcript-readers.js";
+import * as storeWorker from "./session-utils-store-worker.js";
+
+vi.mock("./session-utils-store-worker.js", { spy: true });
 
 const RUN = "sender-run";
 const CALL = "call_1";
@@ -226,5 +232,70 @@ it.each(cases)("settles an interrupted send only from proof: $name", async (test
         true,
       );
     }
+  });
+});
+
+it("leaves only the call to an unreadable chat open", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const cfg = { agents: { entries: { main: {}, other: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const sender = {
+      agentId: "main",
+      sessionKey: SENDER,
+      sessionId: "sender-id",
+      env: state.env,
+    };
+    for (const [sessionKey, sessionId] of [
+      [SENDER, "sender-id"],
+      [RECEIVER, "receiver-id"],
+    ] as const) {
+      replaceSessionEntrySync(
+        { ...sender, sessionKey },
+        { sessionId, updatedAt: 1, sessionStartedAt: 1 },
+      );
+    }
+    const call = (id: string, sessionKey: string) => ({
+      type: "toolCall",
+      id,
+      name: "sessions_send",
+      arguments: { sessionKey, message: TEXT },
+    });
+    await appendTranscriptMessage(sender, {
+      message: {
+        role: "assistant",
+        timestamp: 1,
+        content: [call("unreadable", "agent:other:dashboard:receiver"), call("readable", RECEIVER)],
+        __openclaw: { runId: RUN },
+      },
+    });
+    const database = path.join(state.agentDir("other"), "openclaw-agent.sqlite");
+    fs.mkdirSync(path.dirname(database), { recursive: true });
+    fs.writeFileSync(database, "not a database ".repeat(1000));
+    const scope = {
+      ...sender,
+      storePath: path.join(state.agentDir("main"), "openclaw-agent.sqlite"),
+    };
+    const settle = (assertCurrent: () => void) =>
+      settleInterruptedSends({ cfg, env: state.env, scope, runId: RUN, assertCurrent });
+    const settledCalls = async () =>
+      (await readSessionMessagesAsync(scope, { mode: "recent", maxMessages: 10 })).flatMap(
+        (message) => (message as { toolCallId?: string }).toolCallId ?? [],
+      );
+
+    await expect(
+      settle(() => {
+        throw new Error("The Gateway is stopping");
+      }),
+    ).rejects.toThrow("The Gateway is stopping");
+    expect(await settledCalls()).toEqual([]);
+
+    vi.mocked(storeWorker.resolveGatewaySessionStoreTargetInWorker).mockRejectedValueOnce(
+      new StateDatabaseReadAdmissionInvalidatedError("The state lock was lost"),
+    );
+    await expect(settle(() => {})).rejects.toThrow("The state lock was lost");
+    expect(await settledCalls()).toEqual([]);
+
+    await settle(() => {});
+    expect(await settledCalls()).toEqual(["readable"]);
   });
 });
