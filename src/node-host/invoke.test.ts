@@ -906,6 +906,13 @@ describe("node host invoke", () => {
           execPolicy: { security: "allowlist", ask: "on-miss" },
           plan: { policySnapshot: { allowlistRules: [{ pattern: rule.pattern }] } },
         });
+        if (process.platform !== "linux") {
+          expect(preview.loginRule).toBeUndefined();
+          expect(preview.plan.loginOperation).toBeDefined();
+          await invoke("system.run", "ok");
+          expect(run).not.toHaveBeenCalled();
+          return;
+        }
         expect(preview.loginRule).toMatchObject({
           id: rule.id,
           active: false,

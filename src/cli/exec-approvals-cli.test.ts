@@ -21,6 +21,7 @@ import { registerExecApprovalsCli } from "./exec-approvals-cli.js";
 import { ExpectedCliError } from "./expected-cli-error.js";
 import { formatCliJsonFailure } from "./failure-output.js";
 import { closeActiveGatewayServers, startGateway } from "./gateway-backed-exit.test-helpers.js";
+import { resolveCliNode } from "./nodes-cli/rpc.js";
 
 const {
   callGatewayFromCli,
@@ -925,6 +926,10 @@ describe("exec approvals CLI", () => {
 describe("exec approvals login rule management", () => {
   beforeEach(resetExecApprovalsCliMocks);
   it("previews the live effects and saves or removes only the selected rule's consent", async () => {
+    let platform = "linux";
+    const node = vi
+      .mocked(resolveCliNode)
+      .mockImplementation(async () => ({ nodeId: "node-1", platform }));
     const entry = { id: "echo", pattern: "/usr/bin/echo", argPattern: "^[a-z]+$" };
     const snapshot = {
       exists: true,
@@ -1011,6 +1016,14 @@ describe("exec approvals login rule management", () => {
           },
         ]);
         const other = { ...entry, id: "narrow", argPattern: "^two$" };
+        snapshot.file.agents.main.allowlist = [allowed];
+        platform = "macos";
+        prompt.mockResolvedValue("yes");
+        await expect(runApprovalsCommand(review)).rejects.toThrow("__exit__:1");
+        expect(prompt).toHaveBeenCalledTimes(2);
+        platform = "linux";
+        expect(runtimeErrors.join(" ")).toContain("Linux node");
+        expect(writes).toHaveLength(1);
         const ambiguous = [allowed, { ...other, loginStartup: { binding } }];
         snapshot.file.agents.main.allowlist = ambiguous;
         await expect(runApprovalsCommand([...choose, "--revoke"])).rejects.toThrow("__exit__:1");
@@ -1024,7 +1037,9 @@ describe("exec approvals login rule management", () => {
         expect(writtenJson().preview).not.toContain("--revoke");
         expect(writes).toHaveLength(1);
         snapshot.file.agents.main.allowlist = [other, allowed];
+        platform = "macos";
         await runApprovalsCommand([...choose, "--revoke"]);
+        platform = "linux";
         expect(writes[1]).toEqual({
           nodeId: "node-1",
           baseHash: "initial",
@@ -1070,6 +1085,7 @@ describe("exec approvals login rule management", () => {
         expect(writes).toHaveLength(3);
       });
     } finally {
+      node.mockReset();
       prompt.mockRestore();
     }
   });

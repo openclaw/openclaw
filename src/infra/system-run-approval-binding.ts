@@ -12,7 +12,11 @@ import type {
 } from "./exec-approvals-core.js";
 import type { ExecAllowlistEntry } from "./exec-approvals.types.js";
 import { analyzeArgvCommand } from "./exec-argv-analysis.js";
-import { planShellAuthorization, resolveShellScriptPath } from "./exec-authorization-plan.js";
+import {
+  type ExecAuthorizationPlan,
+  planShellAuthorization,
+  resolveShellScriptPath,
+} from "./exec-authorization-plan.js";
 import { hasUnquotedShellExpansionSource } from "./exec-authorization-risks.js";
 import {
   isPosixScriptShell,
@@ -240,8 +244,10 @@ async function inspectShellPayload(
   argv: string[],
   cwd?: string,
   env?: NodeJS.ProcessEnv,
+  authorizationPlan?: ExecAuthorizationPlan,
 ) {
-  const plan = await planShellAuthorization({ command, shellArgv: argv, cwd, env });
+  const plan =
+    authorizationPlan ?? (await planShellAuthorization({ command, shellArgv: argv, cwd, env }));
   const segments = plan.ok
     ? plan.groups.flatMap((group) => group.candidates.map((candidate) => candidate.sourceSegment))
     : plan.inspection;
@@ -306,7 +312,7 @@ async function prepareLoginLauncher(argv: string[], cwd: string, env: NodeJS.Pro
 export async function prepareLoginOperation(params: {
   host: "gateway" | "node";
   payload?: SystemRunMutableFileBindingCommand;
-  inspectionSegments?: readonly ExecCommandSegment[];
+  authorizationPlan?: ExecAuthorizationPlan;
   launcherEnv?: NodeJS.ProcessEnv;
   pty?: boolean;
   approvedCwdSnapshot?: ApprovedCwdSnapshot;
@@ -350,7 +356,7 @@ export async function prepareLoginOperation(params: {
           shellCommand: false,
         };
       } else if (process.platform === "linux") {
-        if (!params.inspectionSegments) {
+        if (!params.authorizationPlan) {
           const file = await resolveMutableFileOperandSnapshot({
             argv,
             env,
@@ -362,9 +368,9 @@ export async function prepareLoginOperation(params: {
           }
           preparedOperand = file.snapshot;
         }
-        inspectionSegments =
-          params.inspectionSegments ??
-          segmentsForInspection(await inspectShellPayload(inline, argv, cwd, env));
+        inspectionSegments = segmentsForInspection(
+          await inspectShellPayload(inline, argv, cwd, env, params.authorizationPlan),
+        );
       }
     }
   }
@@ -433,7 +439,7 @@ export async function prepareLoginOperation(params: {
       ? params.approvalsFile?.agents?.[params.agentId]?.allowlist
       : undefined;
   const rule =
-    !oneShotDirectory && params.nodeId && allowlist?.length
+    process.platform === "linux" && !oneShotDirectory && params.nodeId && allowlist?.length
       ? await prepareLoginRule({ argv, cwd, env, context, allowlist })
       : undefined;
   return {
@@ -829,6 +835,7 @@ async function prepareMutableFileBindingsForArgv(params: {
   cwd?: string;
   shellCommand?: string | null;
   allowCommandTextBinding?: boolean;
+  revalidating?: boolean;
 }): Promise<SystemRunMutableFileBindingResult> {
   const operands: SystemRunMutableFileBinding["operands"] = [];
   const commands: string[][] = [];
@@ -932,6 +939,18 @@ async function prepareMutableFileBindingsForArgv(params: {
           argv: bindingArgv,
           snapshot: payload.snapshot,
         });
+      } else if (!params.revalidating) {
+        const segments = await inspectShellPayload(text, argv, params.cwd, params.env);
+        const inspected = await prepareSystemRunExecutableIdentityBinding({
+          segments: segmentsForInspection(segments),
+          cwd: params.cwd,
+          env: params.env,
+          shellCommand: true,
+        });
+        if (!inspected.ok) {
+          return inspected;
+        }
+        operands.push(...inspected.binding.operands);
       }
     }
   }
@@ -1266,6 +1285,7 @@ export async function revalidateSystemRunMutableFileBinding(params: {
 }): Promise<{ ok: true } | { ok: false; message: string }> {
   const current = await prepareMutableFileBindingsForArgv({
     commands: params.binding.commands.map((argv) => ({ argv })),
+    revalidating: true,
     cwd: params.cwd,
     env: params.env,
   });

@@ -424,7 +424,7 @@ async function evaluateSystemRunPolicyPhase(
       ? await prepareLoginOperation({
           host: "node",
           ...parsed,
-          inspectionSegments,
+          authorizationPlan: plan,
           pty: opts.params.pty,
           nodeId: opts.nodeId,
           overrides: parsed.envOverrides,

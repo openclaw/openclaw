@@ -1380,6 +1380,33 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
+  it.runIf(process.platform === "linux").each(["/bin/sh", "/usr/bin/env /bin/sh"])(
+    "dispatches the unchanged login payload %s after approval",
+    async (rawCommand) => {
+      const cwd = fixtureDir("login-shell-");
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "on-miss", "deny", { main: { allowlist: [] } }),
+      );
+      const command = buildNodeShellCommand(rawCommand, "linux");
+      const prepared = await buildSystemRunApprovalPlan({
+        command,
+        rawCommand,
+        cwd,
+        agentId: "main",
+      });
+      requireApprovalPlan(prepared);
+      expect(prepared.plan.loginOperation).toBeDefined();
+      const result = await runLocal({
+        preparedPlan: prepared.plan,
+        security: "allowlist",
+        ask: "on-miss",
+        approvalDecision: "allow-once",
+      });
+      expectOk(result.sendInvokeResult);
+      expect(runArgv(result.runCommand)).toEqual(command);
+    },
+  );
+
   it.skipIf(process.platform === "win32").each(["script", "interpreter"])(
     "checks the named %s in a login command at approval and immediately before use",
     async (target) => {

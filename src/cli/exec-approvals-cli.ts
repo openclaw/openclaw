@@ -1382,6 +1382,12 @@ export function registerExecApprovalsCli(program: Command) {
             await saveSnapshotTargeted({ ...context, opts });
             return;
           }
+          const platform = context.platform?.toLowerCase();
+          if (platform !== "linux") {
+            throw new Error(
+              "Login startup permissions require a Linux node. Use --revoke to remove an existing permission.",
+            );
+          }
           const example = opts.example;
           if (!example || !opts.cwd?.startsWith("/")) {
             throw new Error(
@@ -1409,7 +1415,7 @@ export function registerExecApprovalsCli(program: Command) {
               );
             }
           }
-          const command = buildNodeShellCommand(example, "linux");
+          const command = buildNodeShellCommand(example, platform);
           const response = await callGatewayFromCli("node.invoke", opts, {
             nodeId,
             command: "system.run.prepare",

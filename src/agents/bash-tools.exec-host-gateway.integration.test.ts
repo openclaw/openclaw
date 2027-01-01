@@ -315,18 +315,21 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       { command: "/bin/sh ./direct.sh && /bin/sh -lc '/bin/echo ok'" },
       { command: "/bin/bash -l ./direct.sh" },
       { command: "/bin/bash -lc ./direct.sh" },
+      { command: "/bin/bash -lc 'report ok'", pathHelper: true },
+      { command: "/bin/bash -lc 'command report ok'", pathHelper: true },
       { command: "node -p 17 && command /bin/bash -l ./direct.sh", strict: true },
       { command: "node -p 17 && /bin/bash -l ./direct.sh", strict: true },
-    ].flatMap(({ command, strict = false }) =>
+    ].flatMap(({ command, strict = false, pathHelper = false }) =>
       (strict ? ["script", "directory", "none"] : ["script", "none"]).map((change) => ({
         command,
         strict,
+        pathHelper,
         change,
       })),
     ),
   )(
     "protects the script and directory for $command (change=$change)",
-    async ({ command, change, strict }) => {
+    async ({ command, change, strict, pathHelper }) => {
       if (strict) {
         fs.symlinkSync(process.execPath, path.join(binDir, "node"));
         saveExecApprovals({
@@ -337,7 +340,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       }
       const workdir = path.join(root, "work");
       fs.mkdirSync(workdir);
-      const script = path.join(workdir, "direct.sh");
+      const script = pathHelper ? path.join(binDir, "report") : path.join(workdir, "direct.sh");
       fs.writeFileSync(script, "#!/bin/sh\necho original\n", { mode: 0o755 });
       vi.mocked(callGatewayTool).mockImplementation(async (method) => {
         if (method === "exec.approval.request") {

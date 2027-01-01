@@ -615,6 +615,11 @@ describe("hardenApprovedExecutionPaths", () => {
         return prepared.loginRule;
       };
       const preview = await prepare("/bin/echo ok");
+      if (process.platform !== "linux") {
+        expect(preview).toBeUndefined();
+        expect(await prepare("/bin/sh")).toBeUndefined();
+        return;
+      }
       expect(preview?.id).toBe("echo");
       const echo = allowlist[0];
       if (!echo || !preview) {
@@ -622,7 +627,7 @@ describe("hardenApprovedExecutionPaths", () => {
       }
       echo.loginStartup = { binding: preview.binding };
       const terminal = await prepare("/bin/echo two", true);
-      expect(terminal?.active).toBe(process.platform !== "linux");
+      expect(terminal?.active).toBe(false);
       for (const pattern of [glob.pattern, echo.pattern]) {
         allowlist.push({ ...glob, pattern });
         for (let i = 0; i < 2; i++) {
