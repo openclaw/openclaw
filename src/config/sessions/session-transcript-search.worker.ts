@@ -580,8 +580,9 @@ function* readSessionTranscriptSearch(
         undefined,
         markers,
       );
+    const readFtsExcerpt = useFts && (!substringTerms.length || params.includeMatchLines);
     const pgLocatedSnippet =
-      useFts && (params.includeMatchLines || (postgres && lead !== undefined))
+      readFtsExcerpt && (params.includeMatchLines || (postgres && lead !== undefined))
         ? fullText.postgresLocatedSnippet?.(
             textIndex,
             nativeSnippet(),
@@ -589,7 +590,6 @@ function* readSessionTranscriptSearch(
             params.includeMatchLines ? SESSION_SEARCH_SNIPPET_TOKENS : 0,
           )
         : undefined;
-    const readFtsExcerpt = useFts && (!substringTerms.length || params.includeMatchLines);
     const text = expression.ref("text");
     const singleMarkedSnippet = !postgres && readFtsExcerpt && lead !== undefined;
     const markerPos = (marker: string) =>
@@ -623,16 +623,13 @@ function* readSessionTranscriptSearch(
               .end()
               .as("snippet_focus");
     if (singleMarkedSnippet) {
-      snippetFocus = (
-        params.includeMatchLines
-          ? expression
-              .case()
-              .when(markerFree)
-              .then(null)
-              .else(nativeSnippet(SESSION_SEARCH_MATCH_MARKERS))
-              .end()
-          : expression.lit(null)
-      ).as("snippet_focus");
+      snippetFocus = expression
+        .case()
+        .when(markerFree)
+        .then(null)
+        .else(nativeSnippet(SESSION_SEARCH_MATCH_MARKERS))
+        .end()
+        .as("snippet_focus");
     }
     let snippetLine = sql.lit<number | null>(null);
     if (params.includeMatchLines && !postgres && useFts) {

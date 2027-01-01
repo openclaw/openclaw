@@ -423,6 +423,18 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
       expect(cjk.hits[0]!.snippet.indexOf("青森"), sessionId).toBeGreaterThanOrEqual(0);
       expect(cjk.hits[0]!.snippet.indexOf("青森"), sessionId).toBeLessThanOrEqual(12);
     }
+    await append("mixed-app", "mixed-app-hit", `restic ${filler.repeat(4)}前置き青森県完了`);
+    for (const includeMatchLines of [false, true]) {
+      const mixed = await search("restic 青森", {
+        sessionId: "mixed-app",
+        match: "prefix",
+        includeMatchLines,
+      });
+      expect(mixed.hits.map((hit) => hit.messageId)).toEqual(["mixed-app-hit"]);
+      expect(mixed.hits[0]!.snippet.indexOf("青森")).toBeGreaterThanOrEqual(0);
+      expect(mixed.hits[0]!.snippet.indexOf("青森")).toBeLessThanOrEqual(12);
+      expect(mixed.hits[0]!.matchLines).toEqual(includeMatchLines ? [0] : undefined);
+    }
   });
 
   it("folds diacritics, completes prefixes, ranks proximity and treats operators literally", async () => {

@@ -278,9 +278,12 @@ describe("searchSessionTranscripts", () => {
     const early = prefixHit("restic", "early");
     expect(early.snippet.startsWith("see restic backup")).toBe(true);
 
-    const sentinel = prefixHit("restic", "sentinel", true);
-    expect(sentinel.snippet).toContain("\uFDD0\u0001restic\uFDD1\u0001 kept");
-    expect(sentinel.matchLines).toEqual([0]);
+    for (const includeMatchLines of [false, true]) {
+      const sentinel = prefixHit("restic", "sentinel", includeMatchLines);
+      expect(sentinel.snippet).toContain("\uFDD0\u0001restic\uFDD1\u0001 kept");
+      expect(sentinel.snippet.indexOf("restic")).toBeLessThanOrEqual(26);
+      expect(sentinel.matchLines).toEqual(includeMatchLines ? [0] : undefined);
+    }
 
     const prepare = DatabaseSync.prototype.prepare;
     const queries: Array<{
