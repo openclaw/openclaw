@@ -921,10 +921,13 @@ function installControlUiMockGateway(
     );
   }
 
-  function hasConfigStatus(view: Record<string, unknown>) {
+  function isConfigStatusFor(view: Record<string, unknown>, file: Record<string, unknown>) {
     return (
+      configHash(view) !== null &&
+      view.hash === file.hash &&
       isRecord(view.config) &&
-      (hasOwn(view, "configRevisionHash") || hasOwn(view, "appliedConfigHash"))
+      (hasOwn(view, "configRevisionHash") || hasOwn(view, "appliedConfigHash")) &&
+      isRecord(file.config ?? readMockSnapshot(file)?.config)
     );
   }
 
@@ -940,7 +943,7 @@ function installControlUiMockGateway(
     if (!isRecord(current) || hash !== configHash(current)) {
       return false;
     }
-    const status = hasConfigStatus(view) && isRecord(current.config);
+    const status = isConfigStatusFor(view, current);
     if (!hasFileContents(current) && !status) {
       return false;
     }
@@ -1049,14 +1052,11 @@ function installControlUiMockGateway(
         } else if (hasOwn(next, "applyFailed") || hasOwn(next, "appliedConfigHash")) {
           delete current.applyFailed;
         }
+        const status = isConfigStatusFor(next, current);
         if (!configState) {
-          configFixture = hasConfigStatus(next) ? refreshConfigView(current, next) : current;
+          configFixture = status ? refreshConfigView(current, next) : current;
         } else {
-          if (
-            hasOwn(next, "raw") ||
-            structuredConfigFields(next).length > 0 ||
-            hasConfigStatus(next)
-          ) {
+          if (hasOwn(next, "raw") || structuredConfigFields(next).length > 0 || status) {
             configState = refreshSavedConfig(configState, next);
           }
           if (scriptIndex !== undefined) {
@@ -1733,6 +1733,8 @@ function installControlUiMockGateway(
       }
       const selectedFile =
         scripted &&
+        // A case miss can return to the startup file, but must not reset its refreshed status.
+        (configured.found || !sameConfigFile(rawFileOnLoad, configFixture)) &&
         selectConfigFixture(configured.found ? view : rawFileOnLoad, configured.scriptIndex);
       const literalFile = configScriptOnLoad && configured.found && selectedFile;
       const scriptedFile = scripted && (!rawFileOnLoad || literalFile);
@@ -1742,9 +1744,8 @@ function installControlUiMockGateway(
         if (
           isRecord(view) &&
           view.raw === null &&
-          hasConfigStatus(view) &&
           isRecord(file) &&
-          view.hash === file.hash
+          isConfigStatusFor(view, file)
         ) {
           return { ...file, raw: null };
         }

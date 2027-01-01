@@ -839,10 +839,15 @@ it.for(["direct", "cases", "sequence"] as const)(
   },
 );
 
-it.for(["direct", "cases", "sequence"] as const)(
-  "keeps a full save editable when a %s status withholds raw text",
-  async (mode, { gatewayPage }) => {
-    const initial = { hash: "initial", config: {} };
+it.for(
+  (["direct", "cases", "sequence"] as const).flatMap((mode) =>
+    ["initial", "saved"].map((source) => ({ mode, source })),
+  ),
+)(
+  "keeps the $source file editable when a $mode status withholds raw text",
+  async ({ mode, source }, { gatewayPage }) => {
+    const raw = "{ logging: { level: 'debug' } }";
+    const initial = source === "initial" ? { hash: "file", raw } : { hash: "initial", config: {} };
     const script = createControlUiMockGatewayInitScript({
       methodResponses: { "config.get": initial },
     });
@@ -850,8 +855,10 @@ it.for(["direct", "cases", "sequence"] as const)(
     const { request } = gatewayPage.connect();
     await flushMockTimers();
     const config = { logging: { level: "debug" } };
-    const raw = "{ logging: { level: 'debug' } }";
-    const saved = await request("save", "config.set", { baseHash: initial.hash, raw });
+    const saved =
+      source === "initial"
+        ? initial
+        : await request("save", "config.set", { baseHash: initial.hash, raw });
     const status = {
       hash: saved.hash,
       raw: null,
