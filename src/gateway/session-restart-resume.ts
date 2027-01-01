@@ -380,7 +380,6 @@ function registerPendingRestartTurn(
       sessionId: entry.sessionId,
       runId: restartTurnRunId(entry),
       stop: async (policy) => {
-        // Concurrent Stop requests may broaden the scope, never narrow it.
         pendingTurn.clearQueued ||= policy === "clear";
         stop.abort(new Error("The interrupted turn was stopped."));
         await (pendingTurn.retryStop?.() ?? finished.promise);
@@ -841,8 +840,6 @@ async function resumeRestartStore(
             if (!selected) {
               return { result: undefined };
             }
-            // A Stop registered at discovery still targets the original turn. Never
-            // attach its signal to a replacement, even before cancellation arrives.
             if (
               stop &&
               !isSameRestartTurn(
@@ -965,8 +962,6 @@ async function resumeRestartStore(
           return undefined;
         }
         const { entry, marker, parked, skip, childResume } = resumed;
-        // Interrupting an orphan clears lifecycleRunId, even for a generic marker.
-        // Carry our committed transition through access retries without adopting a replacement.
         selection.committed = entry;
         const pendingShell = selectPendingRestartShellCalls(entry, marker);
         let admissionStage = "principal";
@@ -1237,8 +1232,6 @@ async function resumeRestartStore(
               return { queueSessionId: entry.sessionId };
             }
           }
-          // Acceptance transfers the live turn, but Stop can still reach us during
-          // marker acknowledgement. Its saved queue belongs to this same occurrence.
           if (!failed) {
             return { queueSessionId: entry.sessionId };
           }
@@ -1294,8 +1287,6 @@ async function resumeRestartStore(
       });
     };
     const clearSavedInputs = async (sessionKey: string, sessionId: string) => {
-      // Exhausted discovery is not evidence of an empty queue. Recheck the
-      // acknowledged occurrence through the same prior-generation owner.
       const targets = store.queuedInputDiscoveryComplete
         ? orphaned
         : await listOrphanedSessionPendingInputTargets(target);
@@ -1304,7 +1295,6 @@ async function resumeRestartStore(
         return false;
       }
       const agentId = parseAgentSessionKey(queued.sessionKey)?.agentId ?? target.agentId;
-      // Use the pending-input owner without acquiring a replay permit or dispatching a send.
       const remaining = await continueSessionQueuedInputs(
         context,
         { ...target, ...queued, agentId },
@@ -1326,8 +1316,6 @@ async function resumeRestartStore(
     ) => {
       let cleared = false;
       if (turn?.clearQueued && result && "queueSessionId" in result) {
-        // A clear also suppresses unstaged wakes. A saved queue belonging to a
-        // different occurrence still needs normal recovery, even on access retry.
         cleared =
           (await clearSavedInputs(sessionKey, result.queueSessionId)) ||
           !queuedByKey.has(sessionKey);
@@ -1394,8 +1382,6 @@ async function resumeRestartStore(
       reason: unknown,
     ) => {
       const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? target.agentId;
-      // A Stop may already have selected this turn before checking descendants.
-      // Keep its registration and transfer settlement to the access retry.
       const turn =
         pendingTurns.get(session) ??
         registerPendingRestartTurn({ context, signal }, target, sessionKey, selection.snapshot);
@@ -1463,8 +1449,6 @@ async function resumeRestartStore(
         { settled: finished.promise },
       );
       turn.retryStop = async () => {
-        // A retry that reached queue settlement owns the Stop result. Only an
-        // access refusal before that point can be retried as a stopped turn.
         try {
           await flight;
         } catch (error) {
@@ -1503,8 +1487,6 @@ async function resumeRestartStore(
           await Promise.all(dependencies);
           session.predecessors = undefined;
           const admit = async (admissionSignal: AbortSignal) => {
-            // Shared checks take their own permit. Wait outside the session pool
-            // so a requester cannot occupy a slot needed by its child.
             const waitForCustody = (preparation: RestartCustodyPreparation) =>
               racePromiseWithAbortSignal(() => preparation.prepare(), admissionSignal);
             if (own.sharedBy.size > 0) {
@@ -1534,8 +1516,6 @@ async function resumeRestartStore(
                 throw error;
               }
             }
-            // Marker settlement can bypass occupied permits. Its empty custody
-            // must never be used to decide ownership of a preserved result.
             const settlement =
               admitted?.custody ??
               (await prepareRestartCompletionCustody(
@@ -1569,9 +1549,6 @@ async function resumeRestartStore(
             }
             const queued = queuedByKey.get(sessionKey);
             if (queued || pendingTurn?.stop.signal.aborted) {
-              // A completed helper can owe an earlier turn a result before it stages
-              // a queued input. Restore its custody after acknowledging Stop, even
-              // when the preserved queue has no row to replay.
               admitted ??= await admit(signal);
               if (queued) {
                 await replayQueuedInputs(queued, admitted.custody, isHuman);

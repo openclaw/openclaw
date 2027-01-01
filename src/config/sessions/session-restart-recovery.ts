@@ -61,8 +61,6 @@ export function isSameRestartTurn(
   captured: InternalSessionEntry,
   source: "summary" | "committed",
 ) {
-  // Discovery projects large markers. Compare the run fields it always reads,
-  // then require the complete saved marker on retries and acknowledgement.
   return (
     isSameSessionOccurrence(current, captured) &&
     current.lifecycleRunId === captured.lifecycleRunId &&
@@ -86,8 +84,6 @@ export async function acknowledgeRestartResumeMarker(
   await patchSessionEntryCore(
     target,
     (current) => {
-      // Parking consumes our own marker while Stop can be in flight.
-      // Compare the committed result, including an already absent marker.
       if (
         stopped
           ? !isSameRestartTurn(current, entry, "committed")

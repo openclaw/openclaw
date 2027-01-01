@@ -6,7 +6,6 @@ import { bindGatewayContextResolver } from "../plugins/runtime/gateway-context-b
 import { normalizeAgentId } from "../routing/session-key.js";
 import { resolveGlobalSet } from "../shared/global-singleton.js";
 
-// Both run and session stops preserve saved inputs unless the caller clears the queue.
 type RestartStopPolicy = "preserve" | "clear";
 
 export type WaitingRestartTurn = Readonly<{

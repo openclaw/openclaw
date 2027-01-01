@@ -163,8 +163,6 @@ export async function mutateSubagentRunForKill(
 
   const resolved = params.session;
   const legacy = resolveSubagentChildAuthority(initial).status === "legacy-unverified";
-  // The gateway plan owns both restart and mailbox selection. Recapturing here
-  // would cancel inputs that a session Stop kept or paused.
   const gatewaySourceSelection = !legacy && params.beforeSessionKill !== undefined;
   const exactRun = legacy || params.exactRunSelection === true;
   const commands = params.commands ?? captureSubagentCommands(initial, resolved);

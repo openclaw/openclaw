@@ -345,7 +345,6 @@ it.for(["pending-lost-exec", "owed-exec", "clear at commit", "writer changed at 
       using writes = vi.spyOn(entries, "applySessionEntryReplacements");
       let stopping: Promise<void> | undefined;
       if (clearing) {
-        // Deliver Stop after the durable write and before recovery sees its result.
         writes.mockImplementation(async (params) => {
           const result = await write(params);
           if (!stopping && params.sessionKeys?.includes(target.sessionKey)) {

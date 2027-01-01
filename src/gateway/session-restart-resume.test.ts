@@ -146,7 +146,6 @@ it.each(["original", "captured before outage", "replacement", "replacement befor
         sessionId: "projected-marker",
       };
       const runId = "interrupted";
-      // Discovery projects markers above 8 KiB without their source policy.
       const marker = { sourcePolicy: { context: "x".repeat(9000) } };
       replaceSessionEntrySync(target, {
         sessionId: target.sessionId,

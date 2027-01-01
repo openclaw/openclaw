@@ -109,8 +109,6 @@ export function prepareChatSessionAbort(
       acceptsRequest(identity),
   );
   const isCommandStop = isExplicitRunStopSource(params.stopSource);
-  // The dormant child hands its cancellation to this plan. Mutation drains own just
-  // that run, while a targeted Stop must also see other turns before committing.
   const waitingTurns = captureWaitingRestartTurns(
     {
       sessionKeys: isCommandStop || selectedRunId !== undefined ? sessionKeys : [],

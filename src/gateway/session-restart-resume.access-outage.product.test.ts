@@ -92,7 +92,6 @@ it.for([
             authority.mockImplementation(async (params) => {
               if (authority.mock.calls.length > 1) {
                 retryStarted.resolve();
-                // Hold this retry until the real Stop caller has cancelled its turn.
                 await vi.waitFor(
                   () =>
                     expect(() => params.assertCurrent?.()).toThrow(
@@ -133,7 +132,6 @@ it.for([
               const accepted = createDeferred();
               using receipt = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
               const acknowledge = restartRecovery.acknowledgeRestartResumeMarker;
-              // The live turn was accepted, but recovery still owns the saved replies.
               using marker = vi
                 .spyOn(restartRecovery, "acknowledgeRestartResumeMarker")
                 .mockImplementationOnce(async (...args) => {
@@ -280,7 +278,6 @@ it.for([true, false])(
           tools: { profile: "minimal" },
         }),
         async respond(body) {
-          // The title of a saved follow-up can quote the interrupted turn's first message.
           if (body.includes("conversationLabelSource")) {
             return "Restart stop test";
           }
@@ -370,7 +367,6 @@ it.for([true, false])(
               .soft((await readSessionEntryReadOnlyInWorker(stopped))?.resumeAfterRestart)
               .toBeUndefined();
             if (!clearQueued) {
-              // The stopped admission is gone. Replay must take a new permit.
               await vi.waitFor(() => expect(requests).toBe(3), { timeout: 5_000 });
               expect(restartRequests.some((body) => body.includes(FOLLOW_UP))).toBe(false);
             }
@@ -391,14 +387,12 @@ it.for([true, false])(
             const keys = handoff.mock.calls.map(([, options]) => options.sessionKey);
             expect(keys).toContain(unaffected.sessionKey);
             expect(keys).not.toContain(stopped.sessionKey);
-            // A legitimate follow-up includes the stopped message in its conversation history.
             for (const body of restartRequests) {
               if (body.includes(markers[0])) {
                 expect(body.includes(FOLLOW_UP)).toBe(true);
                 expect(body.includes(NOTICE)).toBe(false);
               }
             }
-            // Preserved input may already have its own admission marker.
             expect(
               (await readSessionEntryReadOnlyInWorker(stopped))?.resumeAfterRestart?.sourceRunId,
             ).not.toBe(`${scenario}-${markers[0]}`);
