@@ -1,0 +1,179 @@
+package main
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"reflect"
+	"strings"
+)
+
+const (
+	bunCommit    = "fd40ba44187c721ee023062fa153a6a27560e6b1"
+	webkitCommit = "aaa690bfbf34c9d50775716ac2fc3c7d0573e0b8"
+	compilerHash = "d9e1bbfd8e298c8d51bd1c5fe7a106827119355bff2b88528aa69cf823202c95"
+	minimumOS    = "27.0"
+)
+
+func digest(file string) (string, error) {
+	in, err := os.Open(file)
+	if err != nil {
+		return "", err
+	}
+	defer in.Close()
+	h := sha256.New()
+	if _, err = io.Copy(h, in); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
+func checkDigest(file, expected string) error {
+	sum, err := digest(file)
+	if err != nil {
+		return err
+	}
+	if sum != expected {
+		return fmt.Errorf("SHA-256 mismatch for %s", file)
+	}
+	return nil
+}
+
+func copyMember(root *os.Root, name string, h *tar.Header, data io.Reader) error {
+	if h.Typeflag == tar.TypeDir {
+		return root.MkdirAll(name, 0755)
+	}
+	if err := root.MkdirAll(path.Dir(name), 0755); err != nil {
+		return err
+	}
+	out, err := root.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = io.CopyN(out, data, h.Size)
+	if err == nil {
+		mode := os.FileMode(0644)
+		if h.Mode&0111 != 0 {
+			mode = 0755
+		}
+		err = out.Chmod(mode)
+	}
+	return errors.Join(err, out.Close())
+}
+
+// Check all effective names before creating the destination. Repeat the same
+// checks while copying so a later member can never introduce a link.
+func readBundle(in io.Reader, root *os.Root) error {
+	compressed, err := gzip.NewReader(in)
+	if err != nil {
+		return err
+	}
+	defer compressed.Close()
+	archive := tar.NewReader(compressed)
+	remaining := int64(5 * gib)
+	names := make(map[string]bool)
+	for {
+		h, err := archive.Next()
+		if err == io.EOF {
+			_, err = io.Copy(io.Discard, compressed)
+			return err
+		}
+		if err != nil {
+			return err
+		}
+		name := path.Clean(h.Name)
+		if strings.Contains(h.Name, `\`) || strings.Contains("/"+h.Name+"/", "/../") || (name != "toolchain" && !strings.HasPrefix(name, "toolchain/")) {
+			return fmt.Errorf("unsafe toolchain path %q", h.Name)
+		}
+		if (h.Typeflag != tar.TypeReg && h.Typeflag != tar.TypeDir) || (name == "toolchain" && h.Typeflag != tar.TypeDir) {
+			return fmt.Errorf("expected regular file or directory in toolchain: %q", h.Name)
+		}
+		if names[name] {
+			return fmt.Errorf("duplicate toolchain path %q", name)
+		}
+		names[name] = true
+		if h.Size < 0 || h.Size > remaining {
+			return errors.New("expanded toolchain exceeds 5 GiB")
+		}
+		remaining -= h.Size
+		if root != nil && name != "toolchain" {
+			if err := copyMember(root, strings.TrimPrefix(name, "toolchain/"), h, archive); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func unpackBundle(file, destination string) error {
+	in, err := os.Open(file)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	if err := readBundle(in, nil); err != nil {
+		return err
+	}
+	if _, err := in.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	if err := os.Mkdir(destination, 0755); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(destination)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return readBundle(in, root)
+}
+
+func extract(root string) error {
+	bundle := filepath.Join(root, "download/toolchain.tar.gz")
+	sum := os.Getenv("TOOLCHAIN_BUNDLE_SHA256")
+	if err := checkDigest(bundle, sum); err != nil {
+		return err
+	}
+	target := filepath.Join(root, "toolchain")
+	if err := unpackBundle(bundle, target); err != nil {
+		return err
+	}
+	var manifest map[string]any
+	if err := readJSON(filepath.Join(target, "manifest.json"), &manifest); err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(manifest, map[string]any{
+		"schemaVersion": float64(1), "bunCommit": bunCommit, "webkitCommit": webkitCommit, "profile": "standard",
+		"platform": "darwin", "arch": "arm64", "executable": "bin/bun", "executableSha256": compilerHash,
+	}) {
+		return errors.New("unexpected compiler bundle manifest")
+	}
+	compiler := filepath.Join(target, "bin/bun")
+	if err := checkDigest(compiler, compilerHash); err != nil {
+		return err
+	}
+	version, err := inspectMachO(compiler)
+	if err != nil {
+		return err
+	}
+	manifest["machOBuildVersion"] = version
+	manifest["bundleSha256"] = sum
+	receipt := filepath.Join(root, "evidence/compiler.json")
+	if err := writeJSON(receipt, manifest); err != nil {
+		return err
+	}
+	if version.Minimum != minimumOS {
+		return fmt.Errorf("compiler requires macOS %s, expected %s", version.Minimum, minimumOS)
+	}
+	revision, err := output(compiler, "--revision")
+	if err != nil {
+		return err
+	}
+	manifest["revision"] = strings.TrimSpace(revision)
+	return writeJSON(receipt, manifest)
+}

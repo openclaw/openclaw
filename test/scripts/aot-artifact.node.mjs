@@ -1,0 +1,118 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+  describeStandaloneRuntime,
+  sha256File,
+} from "../../scripts/lib/bun-standalone-contract.mjs";
+
+const verify = fileURLToPath(
+  new URL("../../scripts/aot-artifact/verify-output.mjs", import.meta.url),
+);
+const stem = "openclaw-aot-js-darwin-arm64-macos27-only";
+
+test(
+  "AOT output preserves the isolated smoke, executable mode and relative sidecar links",
+  { skip: process.platform !== "darwin" },
+  async (t) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "artifact with spaces-"));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const join = (...parts) => path.join(root, ...parts);
+    for (const dir of ["tmp", "evidence", "output/runtime", "unpacked"]) {
+      fs.mkdirSync(join(dir), { recursive: true });
+    }
+    const env = {
+      PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+      AOT_ROOT: root,
+      SOURCE_SHA: "a".repeat(40),
+      OPENCLAW_BUILD_TIMESTAMP: "2026-12-01T00:00:00.000Z",
+      OPENCLAW_MACOS_DEPLOYMENT_TARGET: "27.0",
+    };
+    const launch = () =>
+      spawnSync(process.execPath, [verify], { env, cwd: root, encoding: "utf8" });
+    const binary = join("output/openclaw");
+    fs.writeFileSync(
+      binary,
+      [
+        "#!/bin/bash",
+        "set -eu",
+        'test "$PWD" = "$HOME"',
+        'test -z "${AOT_ROOT-}"',
+        'test "$OPENCLAW_NO_RESPAWN" = 1',
+        'test "$OPENCLAW_CONFIG_PATH" = "$HOME/config.json"',
+        'test "$OPENCLAW_STATE_DIR" = "$HOME/state"',
+        'echo "$1"',
+      ].join("\n") + "\n",
+      { mode: 0o755 },
+    );
+    fs.writeFileSync(
+      join("helper"),
+      [
+        "#!/bin/bash",
+        "set -eu",
+        'test "$1" = inspect-output',
+        'echo \'{"minimumOperatingSystem":"27.0","sdk":"27.2"}\' > "$AOT_ROOT/evidence/output-mach-o.json"',
+      ].join("\n") + "\n",
+      { mode: 0o755 },
+    );
+    fs.writeFileSync(
+      join("evidence/compiler.json"),
+      JSON.stringify({
+        bunCommit: "b".repeat(40),
+        webkitCommit: "c".repeat(40),
+        executableSha256: "d".repeat(64),
+      }),
+    );
+    const resource = join("output/runtime/output-resource");
+    fs.writeFileSync(resource, "original");
+    fs.symlinkSync("output-resource", join("output/runtime/link"));
+    const manifest = {
+      mode: "aot",
+      target: { platform: "darwin", arch: "arm64" },
+      openclaw: { commit: env.SOURCE_SHA },
+      macos: { entitlements: { "com.apple.security.cs.disable-library-validation": true } },
+      executable: { path: "openclaw", sha256: await sha256File(binary) },
+      runtime: await describeStandaloneRuntime(join("output/runtime")),
+    };
+    const save = (value) => fs.writeFileSync(join("output/manifest.json"), JSON.stringify(value));
+    const archive = join(stem + ".tar.gz");
+    for (const change of [
+      { mode: "jit" },
+      { openclaw: { commit: "e".repeat(40) } },
+      { target: { platform: "darwin", arch: "x64" } },
+      { macos: { entitlements: {} } },
+      { executable: { path: "openclaw", sha256: "f".repeat(64) } },
+      { runtime: { ...manifest.runtime, symlinkCount: 0 } },
+    ]) {
+      save({ ...manifest, ...change });
+      const result = launch();
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, /\[aot-artifact\] FAILED \(exit 1\)/u);
+      assert.equal(fs.existsSync(archive), false);
+      assert.equal(fs.existsSync(join("smoke-home")), false);
+    }
+    save(manifest);
+    const result = launch();
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(fs.readFileSync(join("evidence/smoke.log"), "utf8"), "--version\n--help\n");
+    execFileSync("/usr/bin/tar", ["-xzf", archive, "-C", join("unpacked")]);
+    const out = join("unpacked", stem);
+    assert.deepEqual(fs.readdirSync(join("unpacked")), [stem]);
+    assert.equal(fs.readlinkSync(path.join(out, "runtime/link")), "output-resource");
+    assert.equal(fs.readFileSync(path.join(out, "runtime/link"), "utf8"), "original");
+    fs.accessSync(path.join(out, "openclaw"), fs.constants.X_OK);
+    const descriptor = JSON.parse(
+      fs.readFileSync(path.join(out, "experimental-artifact.json"), "utf8"),
+    );
+    assert.equal(descriptor.signed, false);
+    assert.equal(descriptor.notarized, false);
+    assert.equal(descriptor.sourceSha, env.SOURCE_SHA);
+    const receipt = JSON.parse(fs.readFileSync(join("evidence/output.json"), "utf8"));
+    assert.equal(receipt.archiveSha256, await sha256File(archive));
+    assert.equal(receipt.archiveBytes, fs.statSync(archive).size);
+  },
+);

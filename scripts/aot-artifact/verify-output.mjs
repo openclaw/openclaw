@@ -1,0 +1,107 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { describeStandaloneRuntime, sha256File } from "../lib/bun-standalone-contract.mjs";
+
+const archiveName = "openclaw-aot-js-darwin-arm64-macos27-only";
+
+function smoke(root, binary) {
+  const home = path.join(root, "smoke-home");
+  fs.mkdirSync(home);
+  const env = {
+    HOME: home,
+    PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+    TMPDIR: path.join(root, "tmp"),
+    OPENCLAW_STATE_DIR: path.join(home, "state"),
+    OPENCLAW_CONFIG_PATH: path.join(home, "config.json"),
+    OPENCLAW_NO_RESPAWN: "1",
+  };
+  const options = ["--version", "--help"];
+  const log = fs.openSync(path.join(root, "evidence/smoke.log"), "w");
+  try {
+    for (const option of options) {
+      execFileSync(binary, [option], {
+        cwd: home,
+        env,
+        timeout: 120_000,
+        killSignal: "SIGKILL",
+        stdio: ["ignore", log, log],
+      });
+    }
+  } finally {
+    fs.closeSync(log);
+  }
+  return options;
+}
+
+async function verify(root) {
+  assert(root && path.isAbsolute(root), "Set AOT_ROOT to the absolute workflow output directory");
+  const read = (name) => JSON.parse(fs.readFileSync(path.join(root, name), "utf8"));
+  const write = (name, data) =>
+    fs.writeFileSync(path.join(root, name), JSON.stringify(data, null, 2) + "\n");
+  const manifest = read("output/manifest.json");
+  assert.equal(manifest.mode, "aot");
+  assert.deepEqual(manifest.target, { platform: "darwin", arch: "arm64" });
+  assert.match(process.env.SOURCE_SHA ?? "", /^[a-f0-9]{40}$/u);
+  assert.equal(manifest.openclaw.commit, process.env.SOURCE_SHA);
+  assert.deepEqual(manifest.macos.entitlements, {
+    "com.apple.security.cs.disable-library-validation": true,
+  });
+  assert.equal(manifest.executable.path, "openclaw");
+
+  const binary = path.join(root, "output/openclaw");
+  assert.equal(await sha256File(binary), manifest.executable.sha256);
+  execFileSync(path.join(root, "helper"), ["inspect-output"], { stdio: "inherit" });
+  const runtime = await describeStandaloneRuntime(path.join(root, "output/runtime"));
+  for (const [key, value] of Object.entries(runtime)) {
+    assert.equal(manifest.runtime[key], value, "Runtime manifest mismatch for " + key);
+  }
+  const compiler = read("evidence/compiler.json");
+  const descriptor = {
+    sourceSha: process.env.SOURCE_SHA,
+    buildTimestamp: process.env.OPENCLAW_BUILD_TIMESTAMP,
+    requestedDeploymentTarget: process.env.OPENCLAW_MACOS_DEPLOYMENT_TARGET,
+    machOBuildVersion: read("evidence/output-mach-o.json"),
+    compatibility: "macOS 27-only experiment. macOS 15 unsupported.",
+    bunCommit: compiler.bunCommit,
+    webkitCommit: compiler.webkitCommit,
+    compilerSha256: compiler.executableSha256,
+    profile: "emitted-js-standard",
+    signed: false,
+    notarized: false,
+    smoke: smoke(root, binary),
+    qualification: "Experimental. Full runtime and distribution qualification remain separate.",
+  };
+  write("output/experimental-artifact.json", descriptor);
+
+  const archive = path.join(root, archiveName + ".tar.gz");
+  execFileSync(
+    "/usr/bin/tar",
+    [
+      "--no-mac-metadata",
+      "-czf",
+      archive,
+      "-s",
+      ",^output," + archiveName + ",S",
+      "-C",
+      root,
+      "output",
+    ],
+    { stdio: "inherit" },
+  );
+  write("evidence/output.json", {
+    ...descriptor,
+    archiveSha256: await sha256File(archive),
+    archiveBytes: fs.statSync(archive).size,
+    executableSha256: manifest.executable.sha256,
+  });
+}
+
+try {
+  await verify(process.env.AOT_ROOT);
+} catch (error) {
+  console.error(error);
+  console.error("[aot-artifact] FAILED (exit 1)");
+  process.exitCode = 1;
+}
