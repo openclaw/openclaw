@@ -510,17 +510,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       : this.selected;
   }
 
-  thinkingLevelForSubmission(): string {
-    const { thinkingSession } = resolveDraftModelControls({
-      model: this.effectiveModel,
-      selection: this,
-      metadata: this.metadataState,
-      agent: this.pendingAgent,
-      defaults: this.pendingContext?.sessions.state.result?.defaults,
-    });
-    return thinkingSession.thinkingLevel ?? "";
-  }
-
   accountSelectionReady(): boolean {
     if (!this.draftAccount) {
       return true;
@@ -708,6 +697,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       metadata: this.metadataState,
       agent: options.agent,
       defaults: sourceResult?.defaults,
+      recoverEffortLevels: true,
     });
     const client = snapshot?.client;
     const scope = this.metadataScope;

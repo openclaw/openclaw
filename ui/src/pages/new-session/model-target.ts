@@ -22,7 +22,6 @@ import {
   resolveChatModelEntry,
 } from "../../lib/chat/model-select-state.ts";
 import {
-  hasConfirmedThinkingLevels,
   normalizeThinkingOptionValue,
   resolveThinkingDisplayProfile,
   resolveThinkingProfileForSession,
@@ -101,6 +100,7 @@ export function resolveDraftModelControls(params: {
   metadata: NewSessionModelMetadata;
   agent?: GatewayAgentRow;
   defaults?: SessionsListResult["defaults"];
+  recoverEffortLevels?: boolean;
 }) {
   const { model, selection, metadata, agent, defaults } = params;
   const policy = metadata.modelSelectionPolicy;
@@ -128,7 +128,9 @@ export function resolveDraftModelControls(params: {
   ] as const;
   const submissionProfile = resolveThinkingProfileForSession(...thinkingArgs);
   const thinkingProfile =
-    entry?.reasoning === false ? submissionProfile : resolveThinkingDisplayProfile(...thinkingArgs);
+    params.recoverEffortLevels && entry?.reasoning !== false
+      ? resolveThinkingDisplayProfile(...thinkingArgs)
+      : submissionProfile;
   const thinkingSession = resolveDraftThinkingTarget(selectedTarget, undefined, selection);
   const thinkingDefaults = {
     modelProvider: defaultTarget?.provider ?? null,
@@ -156,32 +158,6 @@ export function resolveDraftModelControls(params: {
       thinkingLevels: submissionProfile?.thinkingLevels,
       thinkingDefault: submissionProfile?.thinkingDefault,
     });
-  const pickerDefaults = {
-    ...thinkingDefaults,
-    ...(keepThinkingReset ? { keepThinkingReset } : {}),
-  };
-  const offersSavedLevel = () => {
-    const value = normalizeThinkingOptionValue(selection.thinkingLevel);
-    const levels = resolveThinkingProfileForSession(
-      thinkingSession,
-      pickerDefaults,
-      metadata.catalog,
-    )?.thinkingLevels;
-    if (entry?.reasoning !== false && !hasConfirmedThinkingLevels(levels)) {
-      return (
-        !levels ||
-        metadata.status === "error" ||
-        levels.some((level) => normalizeThinkingOptionValue(level.id) === value)
-      );
-    }
-    return resolveChatThinkingSelectState({
-      catalog: metadata.catalog,
-      defaults: pickerDefaults,
-      session: thinkingSession,
-      sessionKey: "",
-      sessionsResult: null,
-    }).options.some((option) => option.value === value);
-  };
   const modelCatalogState: ChatModelCatalogState = {
     hasSnapshot: agent !== undefined && metadata.hasSnapshot,
     initialized: !metadata.retired && (metadata.initialized ?? metadata.hasSnapshot),
@@ -212,11 +188,11 @@ export function resolveDraftModelControls(params: {
       fastMode: selection.fastMode,
       effectiveFastMode: selection.fastMode ?? entry?.effectiveFastMode,
     },
-    thinkingDefaults: pickerDefaults,
-    thinkingSession:
-      !metadata.hasSnapshot || offersSavedLevel()
-        ? thinkingSession
-        : { ...thinkingSession, thinkingLevel: undefined },
+    thinkingDefaults: {
+      ...thinkingDefaults,
+      ...(keepThinkingReset ? { keepThinkingReset } : {}),
+    },
+    thinkingSession,
   };
 }
 

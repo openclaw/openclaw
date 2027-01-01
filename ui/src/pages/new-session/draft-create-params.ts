@@ -25,7 +25,7 @@ export function buildSelectedSessionCreateParams(
     model: place.modelControl.modelForSubmission(),
     agentRuntime: place.modelControl.agentRuntime,
     contextWindow: place.modelControl.contextWindow,
-    thinkingLevel: place.modelControl.thinkingLevelForSubmission(),
+    thinkingLevel: place.modelControl.thinkingLevel,
     fastMode: place.modelControl.fastMode,
     cyberAccessProgram: place.modelControl.accessProgramForSubmission(),
     projectId: selectedDraftProjectId(place),

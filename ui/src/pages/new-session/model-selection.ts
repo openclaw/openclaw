@@ -12,6 +12,7 @@ import {
   normalizeChatFastModeInput,
   type ChatFastModeSelectValue,
 } from "../../lib/chat/model-select-state.ts";
+import { normalizeThinkingOptionValue } from "../../lib/chat/thinking.ts";
 import { selectableRuntimeId } from "../../lib/model-runtime-choice.ts";
 import type { DraftCloudProfile } from "./discovery.ts";
 import {
@@ -304,13 +305,7 @@ export abstract class NewSessionModelSelection {
     });
     const accessChanged = this.cyberAccessProgram !== preference.cyberAccessProgram;
     this.cyberAccessProgram = preference.cyberAccessProgram;
-    const dropsModel = Boolean(preference.model) && !selection.model;
-    const changed =
-      this.applyModelSelection(
-        persistRepair || dropsModel
-          ? selection
-          : { ...selection, thinkingLevel: preference.thinkingLevel ?? "" },
-      ) || accessChanged;
+    const changed = this.applyModelSelection(selection) || accessChanged;
     if (selection.repaired && persistRepair) {
       this.persistSelection(preference.agentRuntime ? (this.agentRuntime ?? "") : undefined);
     }
@@ -338,7 +333,9 @@ export abstract class NewSessionModelSelection {
     if (
       selection.model === effectiveModel &&
       selection.agentRuntime === this.agentRuntime &&
-      selection.fastMode === this.fastMode
+      selection.fastMode === this.fastMode &&
+      normalizeThinkingOptionValue(selection.thinkingLevel) ===
+        normalizeThinkingOptionValue(this.thinkingLevel)
     ) {
       return false;
     }

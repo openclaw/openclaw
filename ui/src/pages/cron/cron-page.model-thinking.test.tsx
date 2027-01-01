@@ -112,6 +112,7 @@ it("shows an unchanged legacy mismatch but allows its unrelated edit to save", a
   await waitForCronPage(() =>
     expect(page.textContent).toContain("saved reasoning level is not available"),
   );
+  expect(page.querySelector("[data-chat-thinking-select]")?.textContent).toContain("Medium");
 
   page.patchForm({ name: "Renamed fixture automation" });
   page.submitForm();
