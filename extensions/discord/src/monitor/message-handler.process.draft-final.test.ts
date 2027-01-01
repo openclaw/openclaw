@@ -643,6 +643,7 @@ describe("processDiscordMessage draft streaming recovery", () => {
         if (previewFirst) {
           if (mode === "progress") {
             await params?.replyOptions?.onPlanUpdate?.({
+              phase: "update",
               steps: [{ step: statusText, status: "in_progress" }],
             });
           } else {
