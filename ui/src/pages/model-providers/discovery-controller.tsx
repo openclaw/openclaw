@@ -83,17 +83,17 @@ export function createModelProviderDiscovery(options: DiscoveryOptions) {
     return (
       <Show when={opened()} keyed>
         {(target) => {
-          const openedForBrowsing = getData().browseOnly;
+          const { browseOnly: openedForBrowsing, firstRun } = getData();
           if (openedForBrowsing) {
             loading = false;
           }
           const [retrySetup, setRetrySetup] = createSignal<(() => void) | undefined>();
           const ModelSetup = lazy(async () => {
-            const { ModelSetupPage } = await import("../model-setup/model-setup-page.tsx");
+            const setupPage = await import("../model-setup/model-setup-page.tsx");
             if (owner === target) {
               loading = false;
             }
-            return { default: ModelSetupPage };
+            return { default: firstRun ? setupPage.FirstRunModelSetup : setupPage.ModelSetupPage };
           });
           return (
             <>
@@ -146,7 +146,7 @@ export function createModelProviderDiscovery(options: DiscoveryOptions) {
                     }
                   >
                     <ModelSetup
-                      routeData={{ firstRun: getData().firstRun === true }}
+                      routeData={{ firstRun: firstRun === true }}
                       onSetup={
                         renderCatalog
                           ? (view) => {
