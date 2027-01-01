@@ -107,6 +107,9 @@ export async function runAgentLoop(
     await emit({ type: "agent_end", messages: [] });
     return [];
   }
+  if (config.toolRepeatRecovery?.budget) {
+    repeatState.recovery = config.toolRepeatRecovery.budget;
+  }
   return runLoop(
     state,
     newMessages,
