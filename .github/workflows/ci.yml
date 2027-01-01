@@ -3354,6 +3354,7 @@ jobs:
           fi
           source .ci-harness/scripts/ci-collect-checks.sh
           prepare_ratchet_base_args "$base_ref"
+          if [[ -n "${GITHUB_OUTPUT:-}" ]]; then echo 'prepared=true' >> "$GITHUB_OUTPUT"; fi
           if [[ -n "${RATCHET_PR_HEAD_SHA:-}" && "${RATCHET_RUN_NODE:-}" == "false" ]]; then
             run_check configurable-timeouts pnpm check:configurable-timeouts "${ratchet_base_args[@]}"
           elif has_package_script check:baseline-ratchets; then
@@ -3370,7 +3371,6 @@ jobs:
             run_check config-docs pnpm config:docs:check
             run_check plugin-inventory pnpm plugins:inventory:check
           fi
-          if [[ -n "${GITHUB_OUTPUT:-}" ]]; then echo 'prepared=true' >> "$GITHUB_OUTPUT"; fi
           finish_checks
 
       - name: Check model profile debt

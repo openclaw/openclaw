@@ -187,6 +187,40 @@ it("traces both operands through chained matchers without losing static mirrors"
   expect(check(1)).toContain("chained-model-profile.test.ts: 1 > 0");
 });
 
+it("traces matcher inputs independently of how the assertion factory was reached", () => {
+  const { write, check } = repo();
+  const file = "test/scripts/factory-model-profile.test.ts";
+  const imports = `import * as tests from 'vitest';
+    import { expect as verify } from 'vitest';
+    import { select } from './model-profile-selection.js';
+    const configured = verify.configure({soft: true});`;
+  const factories = [
+    "expect.soft",
+    "verify.soft",
+    "tests.expect.soft",
+    "configured",
+    "expect['soft']",
+  ];
+  for (const factory of factories) {
+    write(
+      file,
+      `${imports}
+      it('observes an override', () => {
+        const authored = parseYaml(input).spec.level;
+        ${factory}(select({override:'low'}).level).not.toBe(authored);
+      });`,
+    );
+    check(0);
+    write(
+      file,
+      `${imports}
+      it('repeats YAML', () => ${factory}(parseYaml(input).spec.level).toBe('high'));
+      it('repeats classes', () => ${factory}(['openclaw:demo']).toEqual(['openclaw:demo']));`,
+    );
+    expect(check(1)).toContain("factory-model-profile.test.ts: 2 > 0");
+  }
+});
+
 it("follows namespace imports through a local profile selector", () => {
   const { write, check } = repo();
   write(

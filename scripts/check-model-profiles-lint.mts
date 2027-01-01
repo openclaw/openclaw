@@ -350,6 +350,22 @@ function mirrorTests(file: string, source: string) {
   }
   function comparison(assertion: NodePath<CallExpression>) {
     const { node, scope, parentPath } = assertion;
+    let receiver: Node = node;
+    let matcher: NodePath = parentPath;
+    while (
+      (matcher.isMemberExpression() || matcher.isOptionalMemberExpression()) &&
+      matcher.node.object === receiver
+    ) {
+      receiver = matcher.node;
+      matcher = matcher.parentPath;
+    }
+    if (
+      receiver !== node &&
+      (matcher.isCallExpression() || matcher.isOptionalCallExpression()) &&
+      matcher.node.callee === receiver
+    ) {
+      return [...node.arguments.slice(0, 1), ...matcher.node.arguments];
+    }
     const callee = originOf(node.callee, scope);
     if (callee.type !== "Identifier") {
       return undefined;
@@ -362,23 +378,6 @@ function mirrorTests(file: string, source: string) {
       (!binding && callee.name === "assert")
     ) {
       return node.arguments.slice(0, 2);
-    }
-    const imported = binding?.isImportSpecifier() ? binding.node.imported : callee;
-    if (
-      imported.type === "Identifier" &&
-      imported.name === "expect" &&
-      node.callee.type === "Identifier"
-    ) {
-      let matcher: NodePath = parentPath;
-      while (matcher.isMemberExpression() || matcher.isOptionalMemberExpression()) {
-        matcher = matcher.parentPath;
-      }
-      return [
-        ...node.arguments.slice(0, 1),
-        ...(matcher.isCallExpression() || matcher.isOptionalCallExpression()
-          ? matcher.node.arguments
-          : []),
-      ];
     }
     return undefined;
   }

@@ -256,7 +256,7 @@ function runChecks(job: string, name: string, env: Record<string, string> = {}) 
       `${String.raw`
     pnpm() {
       printf 'CHECK %s\n' "$*"
-      if [ "$1" = "$FAIL_COMMAND" ]; then return 1; fi
+      if [ "$1" = "$FAIL_COMMAND" ]; then return "$FAIL_STATUS"; fi
       return 0
     }
     env() {
@@ -295,6 +295,7 @@ function runChecks(job: string, name: string, env: Record<string, string> = {}) 
         CI_CORE_TYPE_GRAPHS_JSON: "",
         CI_TYPE_GRAPHS_JSON: "",
         FAIL_COMMAND: "check:env-var-count",
+        FAIL_STATUS: "1",
         FAIL_SCRIPT: "",
         HAS_BASELINE_RATCHETS: "false",
         ...env,
@@ -447,6 +448,19 @@ describe("CI check failure collection", () => {
       eventName: "workflow_dispatch",
       fileHashes: { "scripts/check-model-profiles-lint.mts": "present" },
     });
+  });
+  it("publishes base readiness before a sibling timeout aborts collection", () => {
+    const output = path.join(temporary.make("ratchet-timeout-"), "output");
+    const result = runChecks("checks-baseline-ratchets", "Run baseline ratchets", {
+      GITHUB_OUTPUT: output,
+      RATCHET_BASE_REF: "base",
+      RATCHET_PR_HEAD_SHA: "",
+      HAS_BASELINE_RATCHETS: "true",
+      FAIL_COMMAND: "check:baseline-ratchets",
+      FAIL_STATUS: "124",
+    });
+    expect(result.status, result.stderr).toBe(124);
+    expect(readFileSync(output, "utf8").trim()).toBe("prepared=true");
   });
   it("uses the preflight ratchet ref when no release-gate override is set", () => {
     const result = runChecks("checks-baseline-ratchets", "Check model profile debt", {
