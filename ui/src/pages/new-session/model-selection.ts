@@ -139,12 +139,16 @@ export abstract class NewSessionModelSelection {
     }
   }
 
+  protected abstract isModelListComplete(): boolean;
+
   protected readonly selectThinkingLevel = (value: string) => {
     this.selectionGeneration += 1;
     this.restoringPreference = false;
     this.thinkingLevel = value;
     this.markExplicitSelection();
-    this.onSelectionChange({ thinkingLevel: value });
+    if (this.selected || this.isModelListComplete()) {
+      this.persistSelection();
+    }
     this.onDraftSelectionChange?.();
     this.notify();
   };

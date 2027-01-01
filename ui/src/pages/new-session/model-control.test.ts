@@ -1326,29 +1326,8 @@ it("keeps the saved choice when Effort changes while the saved model is loading"
   held.load();
   held.pick("xhigh");
   expect(held.control.thinkingLevel).toBe("xhigh");
-  expect(held.stored).toMatchObject({ model: "remembered/a", thinkingLevel: "xhigh" });
+  expect(held.stored).toMatchObject({ model: "remembered/a", thinkingLevel: "high" });
 });
-
-it.each(["while it is loading", "after it is confirmed gone"])(
-  "clears the saved model when Default is picked %s",
-  async (when) => {
-    const held = heldModel();
-    await held.start();
-    if (when === "after it is confirmed gone") {
-      await held.publish({ models: [held.fallback] });
-    }
-    const draw = () =>
-      renderControl(held.control, held.context, "main", {
-        id: "main",
-        model: { primary: "example/default" },
-      });
-    const findDefault = () =>
-      draw().querySelector<HTMLElement>('[data-chat-model-default="true"]') ?? undefined;
-    await vi.waitFor(() => expect(findDefault()).toBeDefined());
-    findDefault()!.click();
-    expect(held.stored).toMatchObject({ model: "" });
-  },
-);
 
 describe("remembered model scenarios", () => {
   it("keeps the model when Effort changes while the model list is incomplete", async () => {
@@ -1388,13 +1367,6 @@ describe("remembered model scenarios", () => {
     await held.start();
     held.control.selectModel("example/default");
     expect(held.stored.model).toBe("example/default");
-  });
-
-  it("clears the saved model when Default is picked while the model is hidden", async () => {
-    const held = heldModel();
-    await held.start();
-    held.control.selectModel("");
-    expect(held.stored.model).toBe("");
   });
 
   it("saves Effort again once a model saved by its short name is listed", async () => {

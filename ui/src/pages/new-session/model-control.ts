@@ -633,12 +633,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       this.ownsMetadata() && this.metadataState.status === "ready",
     );
     if (change === false) {
-      if (!value) {
-        this.markExplicitSelection();
-        this.persistSelection();
-        this.onDraftSelectionChange?.();
-        this.notify();
-      }
       return;
     }
     const { target, runtimeChanged } = change;
@@ -655,6 +649,11 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     this.persistSelection(runtimeChanged ? (this.agentRuntime ?? "") : undefined);
     this.onDraftSelectionChange?.();
     this.notify();
+  }
+
+  protected isModelListComplete() {
+    const { status, refreshFailed, pendingProviders } = this.metadataState;
+    return status === "ready" && !refreshFailed && !pendingProviders?.length;
   }
 
   hostedEnvironmentsLoading(): boolean {
@@ -712,7 +711,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       ownsAccountScope() && this.metadataState.accountSelection === accountSelection;
     return {
       ...modelControls,
-      defaultResetsHiddenModel: !this.selected,
       renderAccountSection: (model) =>
         renderChatModelAccountControl({
           owner: this,
