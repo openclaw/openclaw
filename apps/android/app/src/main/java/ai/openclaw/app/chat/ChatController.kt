@@ -394,23 +394,40 @@ class ChatController internal constructor(
     val authoritative: Boolean,
   )
 
+  /** Live placement events that arrived while a history or roster read was in flight. */
+  private class PlacementEvents {
+    private val events = mutableMapOf<String, ChatSessionEntry>()
+
+    fun observe(event: ChatSessionEntry) {
+      events[event.key] = event
+    }
+
+    fun clear() = events.clear()
+
+    /** Keeps the [live] placement if [read] was sampled before the event, or if either Gateway time is missing. */
+    fun reconcile(
+      read: ChatSessionEntry,
+      live: ChatSessionEntry?,
+    ): ChatSessionEntry {
+      val event = events[read.key] ?: return read
+      if (live?.key != read.key) return read
+      val eventAt = event.snapshotAtMs
+      val readAt = read.snapshotAtMs
+      if (eventAt != null && readAt != null && readAt > eventAt) return read
+      return read.copy(
+        category = live.category,
+        sidebarRoot = live.sidebarRoot,
+        sidebarParentKey = live.sidebarParentKey,
+        sidebarParentHidden = live.sidebarParentHidden,
+      )
+    }
+  }
+
   private class HistoryRead(
     val isCurrent: () -> Boolean,
   ) {
     var list: SessionListSample? = null
-    private var placementEvent: ChatSessionEntry? = null
-
-    fun observePlacement(event: ChatSessionEntry) {
-      placementEvent = event
-    }
-
-    // Without a Gateway time on both sides, an event that arrived during the read wins.
-    fun hasOlderPlacement(history: ChatSessionEntry): Boolean {
-      val event = placementEvent?.takeIf { it.key == history.key } ?: return false
-      val eventAt = event.snapshotAtMs ?: return true
-      val historyAt = history.snapshotAtMs ?: return true
-      return historyAt <= eventAt
-    }
+    val placementEvents = PlacementEvents()
   }
 
   private fun ChatSessionEntry.withGatewayClock(offsetMs: Long?): ChatSessionEntry =
@@ -459,6 +476,7 @@ class ChatController internal constructor(
   ) {
     val settingsSnapshots = mutableMapOf<String, SessionSettingsSnapshot>()
     val historyUpdates = mutableListOf<Pair<Long, ChatSessionEntry>>()
+    val placementEvents = PlacementEvents()
     var observedSession: Pair<Long, ChatSessionEntry>? = null
 
     fun reconcileSelected(sample: SessionListSample): ChatSessionEntry {
@@ -1713,7 +1731,15 @@ class ChatController internal constructor(
           val pushRead = personalPinPushRead
           if (pushRead != null && pushRead !== pushBefore && !pushRead.isCancelled && pushRead.await()) return@with true
         } else {
-          requestGateway("sessions.patch", params.toString())
+          try {
+            requestGateway("sessions.patch", params.toString())
+          } catch (err: GatewayRequestRejected) {
+            // Gateways that cannot group a filed chat in place need it moved to the top level; the expected placement still applies.
+            val groupsFiledChat = category != null && lifecycleSessionId != null && "expectedSidebarParentKey" in params && expectedCategory == null
+            val needsTopLevel = groupsFiledChat && sidebarRoot == null && err.gatewayError.message.startsWith("Chat placement changed.")
+            if (!needsTopLevel || requestCacheScope != currentCacheScope()) throw err
+            requestGateway("sessions.patch", JsonObject(params + ("sidebarRoot" to JsonPrimitive(true))).toString())
+          }
         }
         fetchSessionsForCurrentWindow()
         true
@@ -5673,6 +5699,7 @@ class ChatController internal constructor(
           synchronized(gatewayScopeApplyLock) {
             refresh.settingsSnapshots.clear()
             refresh.historyUpdates.clear()
+            refresh.placementEvents.clear()
             refresh.observedSession = null
             settingsMutationRevision(requestCacheScope) to historyRequestSequence.get()
           }
@@ -5730,6 +5757,9 @@ class ChatController internal constructor(
                 }
                 rememberSelectedManualTitle(winner.row, activeSessionKey, requestAgentId)
               }
+              // After the history merge above, which may carry an older placement than the event.
+              val liveSessions = _sessions.value.associateBy { it.key }
+              result.replaceAll { refresh.placementEvents.reconcile(it, liveSessions[it.key]) }
               val page = if (append) mergeSessionRosterPages(_sessions.value, result, rosterNavigationOnlyKey) else result
               // Keep an off-page selection for navigation, not as part of the Gateway-ranked prefix.
               val selected =
@@ -7779,8 +7809,12 @@ class ChatController internal constructor(
     val applied =
       synchronized(gatewayScopeApplyLock) {
         if (eventKey == _sessionKey.value && "label" in eventObject) rememberSelectedManualTitle(entry, entry.key, eventOwner)
-        if (eventKey == _sessionKey.value && ("sidebarRoot" in eventObject || "category" in eventObject || "sidebarParentKey" in eventObject)) {
-          activeHistoryReads.values.forEach { it.observePlacement(entry) }
+        if ("sidebarRoot" in eventObject || "category" in eventObject || "sidebarParentKey" in eventObject) {
+          val gatewayScope = currentCacheScope()
+          activeHistoryReads.values.forEach { it.placementEvents.observe(entry) }
+          activeSessionReads.forEach { read ->
+            if (read.gatewayScope == gatewayScope && read.ownerAgentId == eventOwner) read.placementEvents.observe(entry)
+          }
         }
         upsertSessionEntry(
           entry = if (ownedEntry.ownerAgentId == eventOwner) ownedEntry else ownedEntry.copy(ownerAgentId = eventOwner),
@@ -9542,16 +9576,8 @@ class ChatController internal constructor(
         ?: thinkingLevel?.let { ChatSessionEntry(key = history.sessionKey, updatedAtMs = null, thinkingLevel = it) }
         ?: return null
     val read = activeHistoryReads[sequence]
-    val placed = currentSelectedSession()?.takeIf { it.key == info.key && read?.hasOlderPlacement(info) == true } ?: info
-    val entry =
-      info.copy(
-        ownerAgentId = ownerAgentId,
-        thinkingLevel = thinkingLevel ?: info.thinkingLevel,
-        category = placed.category,
-        sidebarRoot = placed.sidebarRoot,
-        sidebarParentKey = placed.sidebarParentKey,
-        sidebarParentHidden = placed.sidebarParentHidden,
-      )
+    val placed = read?.placementEvents?.reconcile(info, currentSelectedSession()) ?: info
+    val entry = placed.copy(ownerAgentId = ownerAgentId, thinkingLevel = thinkingLevel ?: info.thinkingLevel)
     val hasSessionInfo = includeSessionInfo && history.sessionInfo != null
     val list = read?.list?.takeIf { hasSessionInfo && it.row.key == entry.key }
     if (list != null && !list.acceptsHistory(entry, sequence)) return currentSelectedSession()

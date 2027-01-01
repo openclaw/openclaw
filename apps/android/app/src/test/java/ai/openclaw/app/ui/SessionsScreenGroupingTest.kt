@@ -315,14 +315,14 @@ class SessionsScreenGroupingTest {
   }
 
   @Test
-  fun groupingMovesOnlyPlacedChatsToTheTopLevel() {
+  fun groupingAPlacedChatSendsItsExpectedPlacement() {
     val chat = session("agent:ops:dashboard:chat").copy(sessionId = "session-chat")
     val loose = chat.toActionTarget(null).groupPatch("Work")
     val placed = chat.copy(sidebarParentKey = "agent:ops:dashboard:project").toActionTarget(null).groupPatch("Work")
 
     assertEquals(ChatSessionPatch(key = chat.key, ownerAgentId = chat.ownerAgentId, category = "Work"), loose)
     assertEquals(
-      loose.copy(sidebarRoot = true, expectedSessionId = "session-chat", expectedSidebarParentKey = "agent:ops:dashboard:project"),
+      loose.copy(expectedSessionId = "session-chat", expectedSidebarParentKey = "agent:ops:dashboard:project"),
       placed,
     )
   }
@@ -354,14 +354,13 @@ class SessionsScreenGroupingTest {
         key = hidden.key,
         ownerAgentId = hidden.ownerAgentId,
         category = "Work",
-        sidebarRoot = true,
         expectedSessionId = "session-chat",
         expectedSidebarParentHiddenAt = 42,
       )
 
     assertEquals(grouped, hidden.toActionTarget(null).groupPatch("Work"))
     assertEquals(
-      grouped.copy(sidebarRoot = null, expectedCategory = "Home", expectedSidebarParentHiddenAt = null),
+      grouped.copy(expectedCategory = "Home", expectedSidebarParentHiddenAt = null),
       hidden.copy(category = "Home").toActionTarget(null).groupPatch("Work"),
     )
   }

@@ -1519,13 +1519,12 @@ internal data class SessionActionTarget(
 
   fun matchesGateway(activeGatewayStableId: String?): Boolean = gatewayStableId == activeGatewayStableId
 
-  /** Grouping a placed chat moves it to the top level; changing its group keeps the saved parent, as in the web. */
+  /** Asks only for the group so the Gateway can keep the saved parent; the controller promotes the chat if it must. */
   fun groupPatch(category: String) =
     ChatSessionPatch(
       key = key,
       ownerAgentId = ownerAgentId,
       category = category,
-      sidebarRoot = if (placedSessionId != null && placedCategory == null) true else null,
       expectedSessionId = placedSessionId,
       expectedSidebarParentKey = placedParentKey,
       expectedSidebarParentHiddenAt = placedHiddenAt,

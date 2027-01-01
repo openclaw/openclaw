@@ -134,17 +134,22 @@ class MainViewModelTest {
         assertEquals(message, ShadowToast.getTextOfLatestToast())
       }
 
-      val requested = CopyOnWriteArrayList<String>()
-      val taken: suspend (String, String?) -> String = { method, _ ->
-        requested += method
-        throw GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "label already in use: Kitchen"))
+      for ((rejection, message) in listOf(
+        "session not found" to "Could not update this thread. Open its menu and try again.",
+        "label already in use: Kitchen" to "Could not rename this thread. Try a different name.",
+      )) {
+        val requested = CopyOnWriteArrayList<String>()
+        val refuse: suspend (String, String?) -> String = { method, _ ->
+          requested += method
+          throw GatewayRequestRejected(ErrorShape("INVALID_REQUEST", rejection))
+        }
+        ReflectionHelpers.setField(controller, "requestGateway", refuse)
+        drainWithMainLooper {
+          withContext(Dispatchers.Main) { viewModel.patchChatSession(ChatSessionPatch(key = "agent:main:child", label = "Kitchen")) }
+        }
+        assertEquals(message, ShadowToast.getTextOfLatestToast())
+        assertTrue(waitUntil { "sessions.list" in requested })
       }
-      ReflectionHelpers.setField(controller, "requestGateway", taken)
-      drainWithMainLooper {
-        withContext(Dispatchers.Main) { viewModel.patchChatSession(ChatSessionPatch(key = "agent:main:child", label = "Kitchen")) }
-      }
-      assertEquals("Could not rename this thread. Try a different name.", ShadowToast.getTextOfLatestToast())
-      assertTrue(waitUntil { "sessions.list" in requested })
 
       val patchSent = CompletableDeferred<Unit>()
       val refusal = CompletableDeferred<Unit>()

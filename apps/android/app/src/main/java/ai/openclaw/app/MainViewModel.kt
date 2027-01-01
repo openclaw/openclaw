@@ -1786,7 +1786,7 @@ class MainViewModel internal constructor(
       when {
         !isConnected.value -> nativeString("Could not update this thread. Reconnect and try again.")
         rejection?.code == "FORBIDDEN" || rejection?.details?.code == "SESSION_PARTICIPATION_REQUIRED" -> nativeString("You don't have permission to change this thread.")
-        patch.label != null && rejection?.code == "INVALID_REQUEST" && rejection.details?.reason == null -> nativeString("Could not rename this thread. Try a different name.")
+        patch.label != null && rejection?.message?.startsWith("label already in use") == true -> nativeString("Could not rename this thread. Try a different name.")
         else -> nativeString("Could not update this thread. Open its menu and try again.")
       }
     Toast.makeText(getApplication(), message, Toast.LENGTH_LONG).show()
