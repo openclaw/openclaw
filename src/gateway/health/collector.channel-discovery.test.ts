@@ -11,6 +11,7 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as deliveryQueueState from "../../infra/delivery-queue-sqlite.js";
 import { setGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
+import { PluginInstanceUnavailableError } from "../../plugins/plugin-instance-error.js";
 import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createPluginRecord } from "../../plugins/status.test-fixtures.js";
@@ -188,3 +189,43 @@ it("preserves ingress failures and pressure when outbound admission capture fail
   expect(capture).toHaveBeenCalledTimes(1);
   expect(countOutbound).not.toHaveBeenCalled();
 });
+
+it.each(["marked", "retired"] as const)(
+  "publishes healthy channel and agent health while another plugin is %s",
+  async (phase) => {
+    const healthy = createChannelTestPluginBase({ id: "healthy-chat" });
+    const retiring = createChannelTestPluginBase({ id: "retiring-chat" });
+    retiring.config.listAccountIds = () => {
+      throw new PluginInstanceUnavailableError("retiring-chat");
+    };
+    setActivePluginRegistry(
+      createTestRegistry([
+        { pluginId: "healthy-owner", plugin: healthy, source: "fixture" },
+        { pluginId: "retiring-owner", plugin: retiring, source: "fixture" },
+      ]),
+    );
+    const snapshot = await collectHealth({
+      audience: "public",
+      probe: false,
+      runtimeSnapshot: {
+        channels: { "retiring-chat": { accountId: "default", running: true } },
+        channelAccounts: {
+          "retiring-chat": { default: { accountId: "default", running: true } },
+        },
+        reloadingChannels: phase === "marked" ? new Map([["retiring-chat", "default"]]) : undefined,
+      },
+    });
+
+    expect(snapshot.ok).toBe(true);
+    expect(snapshot.channels["healthy-chat"]?.accountId).toBe("default");
+    expect(snapshot.channels["retiring-chat"]).toMatchObject({
+      accountId: "default",
+      running: false,
+      lifecycle: "recovering",
+      accounts: { default: { running: false } },
+    });
+    expect(snapshot.agents).toEqual(
+      expect.arrayContaining([expect.objectContaining({ agentId: "main" })]),
+    );
+  },
+);

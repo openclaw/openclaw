@@ -26,6 +26,7 @@ import {
 } from "../../infra/heartbeat-summary-snapshot.js";
 import { redactToolPayloadTextWithConfig } from "../../logging/redact.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { PluginInstanceUnavailableError } from "../../plugins/plugin-instance-error.js";
 import {
   degradedPluginMatchesRoot,
   listActiveDegradedPlugins,
@@ -34,7 +35,7 @@ import {
 import { getActivePluginRegistry } from "../../plugins/runtime.js";
 import { listPluginServiceHealthFailures } from "../../plugins/service-health.js";
 import { buildChannelAccountBindings } from "../../routing/bindings.js";
-import { normalizeAgentId } from "../../routing/session-key.js";
+import { DEFAULT_ACCOUNT_ID, normalizeAgentId } from "../../routing/session-key.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { settleCurrentReadPreparations } from "../../shared/current-read-authority.js";
 import { createPermitPool } from "../../shared/permit-pool.js";
@@ -268,12 +269,35 @@ function buildPluginHealthSummary(cfg: OpenClawConfig): PluginHealthSummary | un
 
 type HealthChannelPlan = {
   plugin: ChannelPlugin;
+  reloading: boolean;
   defaultAccountId: string;
   preferredAccountId: string;
   accountIds: string[];
   configuredAccountIds: ReadonlySet<string>;
   accountSummaries: Record<string, ChannelAccountHealthSummary>;
 };
+
+function buildReloadingHealthAccountRecord(
+  runtime: ChannelRuntimeSnapshot | undefined,
+  channelId: string,
+  accountId: string,
+): ChannelAccountHealthSummary {
+  const recorded =
+    runtime?.channelAccounts[channelId]?.[accountId] ??
+    (runtime?.channels[channelId]?.accountId === accountId
+      ? runtime.channels[channelId]
+      : undefined);
+  return {
+    ...(recorded ? buildChannelAccountSnapshotFromRuntime(recorded) : { accountId }),
+    accountId,
+    running: false,
+    ...(typeof recorded?.connected === "boolean" ? { connected: false } : {}),
+    lifecycle: "recovering",
+    healthState: "reloading",
+    stateReason: "Plugin is reloading",
+    lastError: null,
+  };
+}
 
 const healthOperationPermits = createPermitPool(HEALTH_PROBE_CONCURRENCY);
 
@@ -526,12 +550,28 @@ export async function collectGatewayHealthSnapshot(params: {
   const channelLabels: Record<string, string> = {};
   const channelPlans: HealthChannelPlan[] = plugins.map((plugin) => {
     channelLabels[plugin.id] = plugin.meta.label ?? plugin.id;
-    const accountIds = plugin.config.listAccountIds(cfg);
-    const defaultAccountId = resolveChannelDefaultAccountId({
-      plugin,
-      cfg,
-      accountIds,
-    });
+    let reloading = params.runtimeSnapshot?.reloadingChannels?.has(plugin.id) === true;
+    let accountIds: string[] = [];
+    let defaultAccountId = DEFAULT_ACCOUNT_ID;
+    if (!reloading) {
+      try {
+        accountIds = plugin.config.listAccountIds(cfg);
+        defaultAccountId = resolveChannelDefaultAccountId({ plugin, cfg, accountIds });
+      } catch (error) {
+        if (!(error instanceof PluginInstanceUnavailableError)) {
+          throw error;
+        }
+        reloading = true;
+      }
+    }
+    if (reloading) {
+      accountIds = Object.keys(params.runtimeSnapshot?.channelAccounts[plugin.id] ?? {});
+      defaultAccountId =
+        params.runtimeSnapshot?.reloadingChannels?.get(plugin.id) ??
+        params.runtimeSnapshot?.channels[plugin.id]?.accountId ??
+        accountIds[0] ??
+        DEFAULT_ACCOUNT_ID;
+    }
     const boundAccounts = defaultAgentId
       ? (channelBindings.get(plugin.id)?.get(defaultAgentId) ?? [])
       : [];
@@ -560,6 +600,7 @@ export async function collectGatewayHealthSnapshot(params: {
     });
     return {
       plugin,
+      reloading,
       defaultAccountId,
       preferredAccountId,
       accountIds: accountIdsToProbe,
@@ -574,17 +615,28 @@ export async function collectGatewayHealthSnapshot(params: {
     tasks: accountTasks.map(({ plan, accountId }) => async () => ({
       plan,
       accountId,
-      record: await runHealthAccountWithinDeadline({
-        plugin: plan.plugin,
-        cfg,
-        accountId,
-        defaultAccountId: plan.defaultAccountId,
-        includeSensitive,
-        probe: params.probe,
-        deadlineAtMs,
-        runtimeSnapshot: params.runtimeSnapshot,
-        runtimeOnly: !plan.configuredAccountIds.has(accountId),
-      }),
+      record: plan.reloading
+        ? buildReloadingHealthAccountRecord(params.runtimeSnapshot, plan.plugin.id, accountId)
+        : await runHealthAccountWithinDeadline({
+            plugin: plan.plugin,
+            cfg,
+            accountId,
+            defaultAccountId: plan.defaultAccountId,
+            includeSensitive,
+            probe: params.probe,
+            deadlineAtMs,
+            runtimeSnapshot: params.runtimeSnapshot,
+            runtimeOnly: !plan.configuredAccountIds.has(accountId),
+          }).catch((error: unknown) => {
+            if (!(error instanceof PluginInstanceUnavailableError)) {
+              throw error;
+            }
+            return buildReloadingHealthAccountRecord(
+              params.runtimeSnapshot,
+              plan.plugin.id,
+              accountId,
+            );
+          }),
     })),
     limit: params.probe ? HEALTH_PROBE_CONCURRENCY : 1,
     throwOnError: true,
