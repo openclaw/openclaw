@@ -442,6 +442,21 @@ describe("GatewayChatClient", () => {
     },
   );
 
+  it("waits out a retry hint longer than five seconds on a refresh within the budget", async () => {
+    vi.useFakeTimers();
+    const data = { messages: [] };
+    const { request, client } = mockClient(data);
+    request.mockRejectedValueOnce(
+      startupError("history unavailable", { method: "chat.history" }, 8_000),
+    );
+    const refreshed = client.loadHistory({ sessionKey: "main" });
+    await vi.advanceTimersByTimeAsync(7_999);
+    expect(request).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(refreshed).resolves.toEqual(data);
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
   it("stops startup polling when a selected history read is superseded", async () => {
     vi.useFakeTimers();
     const { request, client } = mockClient();

@@ -15,7 +15,6 @@ type WriteRequest = <T>(method: string, params: unknown) => Promise<T>;
 
 const STARTUP_CHAT_HISTORY_RETRY_TIMEOUT_MS = 60_000;
 const STARTUP_CHAT_HISTORY_DEFAULT_RETRY_MS = 500;
-const STARTUP_CHAT_HISTORY_MAX_RETRY_MS = 5_000;
 
 function requestAgentId({ agentId, sessionKey }: TuiRequestScope) {
   return agentId ?? parseAgentSessionKey(sessionKey)?.agentId;
@@ -218,11 +217,7 @@ export class GatewayChatRequests {
         }
         rememberRetryHint(err.retryAfterMs ?? 0);
         const delay = Math.max(err.retryAfterMs ?? STARTUP_CHAT_HISTORY_DEFAULT_RETRY_MS, 100);
-        if (
-          recovery ||
-          delay > STARTUP_CHAT_HISTORY_MAX_RETRY_MS ||
-          performance.now() + delay > deadline
-        ) {
+        if (recovery || performance.now() + delay > deadline) {
           throw err;
         }
         await sleep(delay, signal);
