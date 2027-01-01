@@ -757,6 +757,7 @@ export function normalizeMetadata(
     allowDependencyLinks?: boolean;
     allowArchivedAt?: boolean;
     automationLaunch?: WorkboardLaunchState;
+    preserveAttemptId?: string;
     preserveProofId?: string;
     preserveNotificationId?: string;
   } = {},
@@ -961,7 +962,11 @@ export function appendLinkPreservingDependencies(
 
 export function trimMetadataToBudget(
   metadata: WorkboardMetadata,
-  options: { preserveProofId?: string; preserveNotificationId?: string } = {},
+  options: {
+    preserveAttemptId?: string;
+    preserveProofId?: string;
+    preserveNotificationId?: string;
+  } = {},
 ): WorkboardMetadata {
   let next = removeUndefinedMetadataFields(metadata);
   while (metadataByteSize(next) > MAX_CARD_METADATA_BYTES) {
@@ -981,13 +986,18 @@ export function trimMetadataToBudget(
       if (!entries?.length) {
         continue;
       }
-      const preserveId = key === "proof" ? options.preserveProofId : options.preserveNotificationId;
-      const index =
-        key === "proof" || key === "notifications"
-          ? (next[key]?.findIndex((entry) => entry.id !== preserveId) ?? -1)
-          : key === "links"
-            ? (next.links?.findIndex((link) => !isDependencyLink(link)) ?? -1)
-            : 0;
+      let index = 0;
+      if (key === "links") {
+        index = next.links?.findIndex((link) => !isDependencyLink(link)) ?? -1;
+      } else if (key === "attempts" || key === "proof" || key === "notifications") {
+        const preserveId =
+          key === "attempts"
+            ? options.preserveAttemptId
+            : key === "proof"
+              ? options.preserveProofId
+              : options.preserveNotificationId;
+        index = next[key]?.findIndex((entry) => entry.id !== preserveId) ?? -1;
+      }
       if (index < 0) {
         continue;
       }

@@ -120,11 +120,13 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     if (!ownedPatch) {
       return { card: current, updated: false };
     }
-    const { ownedLaunch, stoppedAttemptReason, ...patch } = ownedPatch;
+    const { ownedLaunch, stoppedAttempt, ...patch } = ownedPatch;
     const card = await this.updateCard(current, patch, {
       ...options,
       automationLaunch: ownedLaunch,
-      stoppedAttemptReason,
+      stoppedAttemptReason: stoppedAttempt?.reason,
+      preserveAttemptId: stoppedAttempt?.id ?? options.preserveAttemptId,
+      preserveNotificationId: stoppedAttempt?.notificationId ?? options.preserveNotificationId,
       expectedUpdatedAt: current.updatedAt,
     });
     return { card, updated: card.updatedAt !== current.updatedAt };

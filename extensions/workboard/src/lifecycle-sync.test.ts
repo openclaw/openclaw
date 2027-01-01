@@ -21,6 +21,7 @@ import {
 } from "./lifecycle-sync.js";
 import { createLinkedCard } from "./lifecycle-sync.test-support.js";
 import { workboardSessionKeyForCard } from "./session-link.js";
+import { MAX_CARD_METADATA_BYTES } from "./store-constants.js";
 import { WorkboardStore } from "./store.js";
 import {
   createWorkboardSqliteTestHarness,
@@ -995,6 +996,41 @@ describe("Workboard prepared launch restart recovery", () => {
     expect(blocked?.metadata?.claim).toBeUndefined();
   });
 
+  it("keeps the original attempt and stale notification when expiry needs metadata space", async () => {
+    const card = await read();
+    const expiresAt = card?.metadata?.claim?.expiresAt;
+    const attempt = card?.metadata?.attempts?.[0];
+    if (!card || !expiresAt || !attempt) {
+      throw new Error("expected a claimed attempt");
+    }
+    const filler = { id: "pad", body: "", createdAt: card.updatedAt };
+    const comments = Array.from({ length: 11 }, (_, i) => ({
+      id: String(i),
+      body: "x".repeat(2000),
+      createdAt: card.updatedAt,
+    }));
+    comments.push(filler);
+    const size = Buffer.byteLength(JSON.stringify({ ...card.metadata, comments }));
+    filler.body = "x".repeat(MAX_CARD_METADATA_BYTES - size);
+    const full = await store.update(card.id, { metadata: { comments } });
+    expect(Buffer.byteLength(JSON.stringify(full.metadata))).toBe(MAX_CARD_METADATA_BYTES);
+    expect(full.metadata?.attempts?.[0]?.id).toBe(attempt.id);
+    const now = expiresAt + 5 * 60_000 + 1;
+    await runSessionSweep({
+      sessions: [lifecycleSession(canonicalSessionKey, "done", expiresAt - 1)],
+      now,
+    });
+    const { card: reviewed, attempts } = await store.runs(card.id);
+    expect(reviewed.status).toBe("review");
+    expect(attempts).toMatchObject([{ id: attempt.id, status: "stopped" }]);
+    expect(reviewed.metadata?.notifications).toMatchObject([
+      { kind: "stale", runId: attempt.runId },
+    ]);
+    expect(Buffer.byteLength(JSON.stringify(reviewed.metadata))).toBeLessThanOrEqual(
+      MAX_CARD_METADATA_BYTES,
+    );
+  });
+
   it.each(["done", "failed", "ambiguous"] as const)(
     "settles the expired claim when dispatch sees expiry first (%s)",
     async (outcome) => {
@@ -1034,6 +1070,35 @@ describe("Workboard prepared launch restart recovery", () => {
           },
         });
         expect((await read())?.metadata?.attempts).toMatchObject([{ status: "stopped" }]);
+      }
+      if (settled && !ambiguous) {
+        const reopened = await store.move(
+          settled.id,
+          outcome === "done" ? "todo" : "running",
+          undefined,
+        );
+        const settle = (runId: string, ts: number) =>
+          service.onRunSettled({
+            sessionKey: canonicalSessionKey,
+            runId,
+            stream: "lifecycle",
+            seq: 1,
+            ts,
+            data: { phase: "end", executionSettled: true },
+          });
+        await settle("accepted-run", expiresAt - 1);
+        expect(await read()).toEqual(reopened);
+        await settle("replacement-run", Math.max(reopened.updatedAt, expiresAt + 5 * 60_000) + 2);
+        expect(await read()).toMatchObject({
+          status: "review",
+          runId: "replacement-run",
+          metadata: {
+            attempts: [
+              settled.metadata?.attempts?.[0],
+              { status: "succeeded", runId: "replacement-run" },
+            ],
+          },
+        });
       }
     },
   );
