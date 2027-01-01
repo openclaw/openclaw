@@ -73,3 +73,7 @@ export {
 export { createReadToolDefinition } from "../agents/sessions/tools/read.js";
 export { createSubscribedSessionHarness } from "../agents/embedded-agent-subscribe.e2e-harness.js";
 export { createAssistantOutput } from "../../packages/ai/src/transports/assistant-output.js";
+export {
+  createTurnHistoryHarness,
+  registerTurnHistoryContract,
+} from "./test-helpers/agents/turn-history-runtime-contract.js";

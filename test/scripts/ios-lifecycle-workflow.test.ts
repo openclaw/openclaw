@@ -288,7 +288,6 @@ touch -t 200001010000.00 "${source}"`,
       "-only-testing:OpenClawLogicTests/WatchVoiceTurnTrackerTests",
     ]);
     expect(tests[0]?.args.filter((arg) => arg.startsWith("-skip-testing:"))).toEqual([
-      "-skip-testing:OpenClawTests/ChatBlockReaderTests/`an open diagram finishes without its row`(code:isDrawn:)",
       "-skip-testing:OpenClawTests/ChatWidgetScreenRegistryTests/`third provisional row evicts oldest and leaving chat releases remaining pages`()",
       "-skip-testing:OpenClawTests/ESPSetupGatewayPreviewTests",
       "-skip-testing:OpenClawTests/ESPSetupSessionTests",

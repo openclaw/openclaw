@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
+import { helloSentSuppliedTokenAlone } from "../../packages/gateway-client/src/hello-auth-evidence.js";
 import { startGatewayClientWhenEventLoopReady } from "../../packages/gateway-client/src/readiness.js";
 import {
   GATEWAY_CLIENT_CAPS,
@@ -39,6 +40,7 @@ import type {
   CallGatewayCliOptions,
   CallGatewayOptions,
   CallGatewayResponseOptions,
+  GatewayCallBinding,
   GatewayRequestFunction,
 } from "./call-options.js";
 import { ensureGatewaySupportsRequiredFeatures } from "./call-required-features.js";
@@ -469,6 +471,21 @@ function isAllowlistedGatewayConnectRequestError(err: Error): boolean {
   );
 }
 
+type BoundGatewayCall = {
+  route: string;
+  credential: string;
+  deviceIdentity: NonNullable<
+    Awaited<ReturnType<typeof resolveGatewayCallDeviceAuth>>["deviceIdentity"]
+  >;
+};
+const boundGatewayCalls = new WeakMap<GatewayCallBinding, BoundGatewayCall>();
+const helloBindings = new WeakMap<object, GatewayCallBinding>();
+
+export function gatewayCallBindingFor(hello: object): GatewayCallBinding | undefined {
+  return helloBindings.get(hello);
+}
+const BOUND_CALL_CHANGED = "Gateway sign-in changed between reads. Run the command again.";
+
 async function callGatewayWithScopes<T = Record<string, unknown>>(
   input: CallGatewayResponseOptions<T>,
   scopes: OperatorScope[] | undefined,
@@ -495,8 +512,13 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
   const requestedStoredDeviceAuth = input.useStoredDeviceAuth === true;
   const hasExplicitAuth = Boolean(context.explicitAuth.token || context.explicitAuth.password);
   const useStoredDeviceAuth = requestedStoredDeviceAuth && !hasExplicitAuth;
+  const bound = input.boundTo ? boundGatewayCalls.get(input.boundTo) : undefined;
+  if (input.boundTo && !bound) {
+    throw new Error(BOUND_CALL_CHANGED);
+  }
   const bootstrap = await resolveGatewayClientBootstrap({
     ...gatewayCallBootstrapOptions(input, context),
+    ...(bound ? { explicitAuth: { token: bound.credential } } : {}),
     skipImplicitAuth: useStoredDeviceAuth || input.skipImplicitAuth === true,
     ...(useStoredDeviceAuth
       ? {}
@@ -515,15 +537,19 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
     throw new Error("Gateway destination changed. Refresh the selected Gateway before retrying.");
   }
   const deviceAuthScope = bootstrap.deviceAuthScope;
-  const token = useStoredDeviceAuth ? undefined : bootstrap.auth.token;
-  const password = useStoredDeviceAuth ? undefined : bootstrap.auth.password;
+  const route = JSON.stringify([url, deviceAuthScope, bootstrap.tlsFingerprint]);
+  if (bound && bound.route !== route) {
+    throw new Error(BOUND_CALL_CHANGED);
+  }
+  const token = bound?.credential ?? (useStoredDeviceAuth ? undefined : bootstrap.auth.token);
+  const password = bound || useStoredDeviceAuth ? undefined : bootstrap.auth.password;
   const resolvedAuth = resolveGatewayConnectionAuth({
     config: context.config,
     configSkipped: context.configSkipped,
     auth: { token, password },
   });
   const { clientOptions, omitDeviceIdentity, deviceIdentity } = await resolveGatewayCallDeviceAuth({
-    opts: input,
+    opts: bound ? { ...input, deviceIdentity: bound.deviceIdentity } : input,
     url,
     authMode: resolvedAuth.mode,
     isImplicitLocalTarget: !urlOverrideSource && !context.isRemoteMode,
@@ -531,7 +557,9 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
     password,
   });
   const opts = { ...input, ...clientOptions };
-  let storedAuth: DeviceAuthEntry | null | undefined = opts.preparedDeviceAuth;
+  let storedAuth: DeviceAuthEntry | null | undefined = bound
+    ? { token: bound.credential, role: "operator", scopes: [], updatedAtMs: 0 }
+    : opts.preparedDeviceAuth;
   if (useStoredDeviceAuth || (preferRead && deviceIdentity && !token && !password)) {
     storedAuth ??= await loadStoredOperatorDeviceAuthToken(
       deviceIdentity,
@@ -735,6 +763,18 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
         if (timeoutMs === null && timer) {
           clearTimeout(timer);
           timer = undefined;
+        }
+        const admittedByDeviceToken = hello.auth?.method === "device-token";
+        if (bound && !admittedByDeviceToken) {
+          stop(new Error(BOUND_CALL_CHANGED));
+          return;
+        }
+        const credential =
+          hello.auth?.deviceToken ?? (helloSentSuppliedTokenAlone(hello) ? token : undefined);
+        if (!bound && admittedByDeviceToken && credential && deviceIdentity) {
+          const binding: GatewayCallBinding = { kind: "gateway-call-binding" };
+          boundGatewayCalls.set(binding, { route, credential, deviceIdentity });
+          helloBindings.set(hello, binding);
         }
         try {
           opts.onHelloOk?.(hello);
