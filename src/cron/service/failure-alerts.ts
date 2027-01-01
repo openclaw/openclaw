@@ -444,7 +444,9 @@ export function resolveFailureAlertRoute(
     failureDestination !== undefined &&
     jobConfig?.to === undefined &&
     (alternateRoute.to === undefined
-      ? routeUsesPrimaryChannel
+      ? routeUsesPrimaryChannel &&
+        (to !== undefined ||
+          (jobConfig?.channel === undefined && jobConfig?.accountId === undefined))
       : failureDestination.to !== undefined);
 
   return {

@@ -217,7 +217,14 @@ it("delivers a routeless named-session alert to its creating conversation", asyn
   });
 });
 
-it.each([
+it.each<{
+  name: string;
+  keyed: boolean;
+  to: string;
+  blocked: boolean;
+  blockFirst?: boolean;
+  selector?: { channel?: string; accountId?: string };
+}>([
   { name: "keyed DM", keyed: true, to: "222222222", blocked: true },
   {
     name: "DM blocked before the switch",
@@ -242,7 +249,7 @@ it.each([
   },
   { name: "DM after redirecting the report", keyed: false, to: "222222222", blocked: true },
   { name: "group after redirecting the report", keyed: false, to: "-100123", blocked: false },
-] as const)(
+])(
   "checks the current DM policy for a failure chat: $name",
   async ({ keyed, to, blocked, blockFirst, selector }) => {
     await withOwnerConversation(async ({ storePath, cfg }) => {

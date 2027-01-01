@@ -137,6 +137,28 @@ it.each<RoutingCase>([
   [
     {
       directPolicy: "block",
+      target: "owner",
+      to: undefined,
+      threadId: undefined,
+      failureDestination: { mode: "announce" },
+    },
+    { channel: "telegram", accountId: "other" },
+    {
+      channel: "telegram",
+      accountId: "other",
+      to: undefined,
+      target: undefined,
+      directPolicy: undefined,
+    },
+  ],
+  [
+    { directPolicy: "block", failureDestination: { mode: "announce" } },
+    { channel: "telegram", accountId: "other" },
+    { channel: "telegram", accountId: "other", to: "telegram:19098680", directPolicy: "block" },
+  ],
+  [
+    {
+      directPolicy: "block",
       failureDestination: { mode: "webhook", to: "https://example.test/alerts" },
     },
     undefined,
