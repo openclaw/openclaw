@@ -22,6 +22,7 @@ export type SandboxRegistry = {
 };
 
 export type SandboxBrowserRegistryEntry = {
+  backendTarget?: SandboxContainerEngineTarget;
   workspaceDir?: string;
   containerName: string;
   sessionKey: string;

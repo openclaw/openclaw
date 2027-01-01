@@ -11,6 +11,7 @@ import { SandboxContainerEngineNotFoundError } from "./container-engine.js";
 import { withSandboxContainerLifecycle } from "./container-lifecycle.js";
 import { hasActiveContainerUsage } from "./container-usage.js";
 import { dockerSandboxBackendManager, podmanSandboxBackendManager } from "./docker-backend.js";
+import { removeSharedSandboxBrowser } from "./manage.js";
 import {
   maybeRunSandboxRegistryHousekeeping,
   startSandboxRegistryHousekeeping,
@@ -180,12 +181,15 @@ async function pruneSandboxContainers(
           retireSandboxDependencyBuilder(entry, assertRemovalCurrent, true, undefined, guard),
         );
       }
+      if (entry.sessionKey === "shared" && entry.backendId === "openshell" && !entry.configHash) {
+        return Promise.resolve();
+      }
       return removeSandboxRegistryRuntime(
         entry,
         async (current) => {
           using _ = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.prune.backend_remove");
           const backendId = current.backendId ?? "docker";
-          const manager = getSandboxBackendManager(backendId);
+          const manager = getSandboxBackendManager(backendId, current.sessionKey);
           if (!manager) {
             throw new Error(
               `Sandbox backend "${backendId}" is unavailable; enable its plugin before removing this runtime.`,
@@ -240,7 +244,7 @@ async function pruneSandboxBrowsers(
         assertPruneCurrent();
       };
       using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.prune.browser_lock");
-      await withSandboxRegistryEntryLock({ ...entry, backendId: "docker" }, async () => {
+      await withSandboxRegistryEntryLock(entry, async () => {
         phases.mark("attempt.setup.sandbox.prune.browser_read");
         assertRemovalCurrent();
         const current = (await readBrowserRegistry()).entries.find(
@@ -255,6 +259,9 @@ async function pruneSandboxBrowsers(
           assertSandboxRegistryRetirementCurrent("browser", entry);
         } catch {
           return;
+        }
+        if (current.sessionKey === "shared") {
+          return removeSharedSandboxBrowser(current, assertRemovalCurrent, false, guard);
         }
         phases.mark("attempt.setup.sandbox.prune.browser_bridge_stop");
         await guard?.prepareHost?.();

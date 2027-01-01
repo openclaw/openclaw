@@ -34,8 +34,14 @@ import {
   SANDBOX_BROWSER_SECURITY_HASH_EPOCH,
   SANDBOX_DOCKER_CREATE_ARGS_EPOCH,
 } from "./constants.js";
-import { DOCKER_SANDBOX_ENGINE } from "./container-engine.js";
+import { DOCKER_SANDBOX_ENGINE, type SandboxContainerEngine } from "./container-engine.js";
 import { handleHotSandboxConfigMismatch } from "./current-config.js";
+import {
+  captureDockerPersistentTarget,
+  bindDockerPersistentTarget,
+  dockerPersistentTargetToEngineTarget,
+  dockerPersistentTargetFromEngineTarget,
+} from "./docker-persistent-target.js";
 import {
   buildSandboxCreateArgs,
   dockerContainerState,
@@ -60,7 +66,11 @@ import {
   NOVNC_PASSWORD_ENV_KEY,
   issueNoVncObserverToken,
 } from "./novnc-auth.js";
-import { readBrowserRegistry, updateBrowserRegistry } from "./registry.js";
+import {
+  readBrowserRegistry,
+  updateBrowserRegistry,
+  withSandboxRegistryEntryLock,
+} from "./registry.js";
 import { buildSandboxContainerName, slugifySessionKey } from "./shared.js";
 import type { SandboxBrowserContext, SandboxConfig } from "./types.js";
 import {
@@ -121,7 +131,7 @@ async function waitForSandboxCdp(params: {
   return false;
 }
 
-async function ensureSandboxBrowserImage(image: string) {
+async function ensureSandboxBrowserImage(image: string, engine?: SandboxContainerEngine) {
   const result = await execDocker(
     [
       "image",
@@ -130,7 +140,7 @@ async function ensureSandboxBrowserImage(image: string) {
       `{{ index .Config.Labels "${SANDBOX_BROWSER_IMAGE_CONTRACT_LABEL}" }}`,
       image,
     ],
-    { allowFailure: true },
+    { allowFailure: true, engine },
   );
   if (result.code === 0) {
     const contract = result.stdout.trim();
@@ -154,6 +164,7 @@ async function ensureSandboxBrowserImage(image: string) {
 async function ensureDockerNetwork(
   network: string,
   opts?: {
+    engine?: SandboxContainerEngine;
     allowContainerNamespaceJoin?: boolean;
     assertCurrent?: () => void;
     prepareCurrent?: () => Promise<void>;
@@ -167,12 +178,16 @@ async function ensureDockerNetwork(
     return;
   }
   await browserNetworkLifecycleQueue.enqueue(normalized, async () => {
-    const inspect = await execDocker(["network", "inspect", network], { allowFailure: true });
+    const inspect = await execDocker(["network", "inspect", network], {
+      allowFailure: true,
+      engine: opts?.engine,
+    });
     if (inspect.code === 0) {
       return;
     }
     opts?.assertCurrent?.();
     await execDocker(["network", "create", "--driver", "bridge", network], {
+      engine: opts?.engine,
       assertCurrent: opts?.assertCurrent,
       prepareCurrent: opts?.prepareCurrent,
     });
@@ -213,10 +228,9 @@ export async function ensureSandboxBrowser(
   let provisioning = true;
   const withWorkspace = params.withWorkspace;
   const provision = () =>
-    browserContainerLifecycleQueue.enqueue(
-      containerName,
-      async () =>
-        await ensureSandboxBrowserContainer(
+    browserContainerLifecycleQueue.enqueue(containerName, async () => {
+      const setup = () =>
+        ensureSandboxBrowserContainer(
           {
             ...params,
             withWorkspace: withWorkspace
@@ -224,8 +238,11 @@ export async function ensureSandboxBrowser(
               : undefined,
           },
           containerName,
-        ),
-    );
+        );
+      return params.scopeKey === "shared"
+        ? withSandboxRegistryEntryLock({ containerName }, setup)
+        : setup();
+    });
   try {
     return await (withWorkspace ? withWorkspace(provision) : provision());
   } finally {
@@ -237,8 +254,32 @@ async function ensureSandboxBrowserContainer(
   params: EnsureSandboxBrowserParams,
   containerName: string,
 ): Promise<SandboxBrowserContext> {
-  const engine = { ...DOCKER_SANDBOX_ENGINE, stateGuard: params.guard };
+  const shared = params.scopeKey === "shared";
+  const previous = shared
+    ? (await readBrowserRegistry()).entries.find((entry) => entry.containerName === containerName)
+    : undefined;
+  const target = shared ? await captureDockerPersistentTarget() : undefined;
+  if (shared && !target) {
+    throw new Error("Use a local Docker socket to verify the shared browser daemon.");
+  }
+  if (previous) {
+    const recorded =
+      previous.backendTarget && dockerPersistentTargetFromEngineTarget(previous.backendTarget);
+    if (
+      !recorded ||
+      recorded.daemonId !== target?.daemonId ||
+      recorded.endpoint !== target.endpoint
+    ) {
+      throw new Error(
+        "Restore the original Docker daemon and recreate the shared browser by exact runtime name before retrying.",
+      );
+    }
+  }
+  params.assertCurrent?.();
+  const bound = target ? bindDockerPersistentTarget(target) : undefined;
+  const engine = { ...(bound ?? DOCKER_SANDBOX_ENGINE), stateGuard: params.guard };
   const commandGuard = {
+    ...(bound ? { engine: bound } : {}),
     assertCurrent: params.assertCurrent,
     prepareCurrent: params.guard?.prepareHost,
   };
@@ -249,7 +290,7 @@ async function ensureSandboxBrowserContainer(
     }
   }
   let existing = BROWSER_BRIDGES.get(bridgeKey);
-  const state = await dockerContainerState(containerName);
+  const state = await dockerContainerState(containerName, bound);
   params.assertCurrent?.();
   const browserImage = params.cfg.browser.image;
   const cdpSourceRange = normalizeOptionalString(params.cfg.browser.cdpSourceRange);
@@ -320,11 +361,12 @@ async function ensureSandboxBrowserContainer(
   if (hasContainer) {
     if (noVncEnabled) {
       noVncPassword =
-        (await readDockerContainerEnvVar(containerName, NOVNC_PASSWORD_ENV_KEY)) ?? undefined;
+        (await readDockerContainerEnvVar(containerName, NOVNC_PASSWORD_ENV_KEY, bound)) ??
+        undefined;
       params.assertCurrent?.();
     }
     cdpAuthToken =
-      (await readDockerContainerEnvVar(containerName, CDP_AUTH_TOKEN_ENV_KEY)) ?? undefined;
+      (await readDockerContainerEnvVar(containerName, CDP_AUTH_TOKEN_ENV_KEY, bound)) ?? undefined;
     params.assertCurrent?.();
     if (!cdpAuthToken) {
       defaultRuntime.log(
@@ -335,10 +377,13 @@ async function ensureSandboxBrowserContainer(
   }
 
   if (hasContainer) {
-    const registry = await readBrowserRegistry();
+    const registryEntry = shared
+      ? previous
+      : (await readBrowserRegistry()).entries.find(
+          (entry) => entry.containerName === containerName,
+        );
     params.assertCurrent?.();
-    const registryEntry = registry.entries.find((entry) => entry.containerName === containerName);
-    currentHash = await readDockerContainerLabel(containerName, "openclaw.configHash");
+    currentHash = await readDockerContainerLabel(containerName, "openclaw.configHash", bound);
     params.assertCurrent?.();
     if (!currentHash) {
       currentHash = registryEntry?.configHash ?? null;
@@ -369,6 +414,7 @@ async function ensureSandboxBrowserContainer(
 
   const registryEntry = {
     containerName,
+    ...(target ? { backendTarget: dockerPersistentTargetToEngineTarget(target) } : {}),
     sessionKey: params.scopeKey,
     workspaceDir: params.workspaceDir,
     createdAtMs: now,
@@ -376,7 +422,7 @@ async function ensureSandboxBrowserContainer(
     image: browserImage,
     configHash: currentHash !== expectedHash && running ? (currentHash ?? undefined) : expectedHash,
   };
-  if (params.withWorkspace) {
+  if (params.withWorkspace || (shared && !hasContainer)) {
     params.assertCurrent?.();
     await updateBrowserRegistry(
       { ...registryEntry, cdpPort: 0 },
@@ -394,9 +440,10 @@ async function ensureSandboxBrowserContainer(
     await ensureDockerNetwork(browserDockerCfg.network, {
       assertCurrent: params.assertCurrent,
       prepareCurrent: params.guard?.prepareHost,
+      engine: bound,
       allowContainerNamespaceJoin: browserDockerCfg.dangerouslyAllowContainerNamespaceJoin === true,
     });
-    await ensureSandboxBrowserImage(browserImage);
+    await ensureSandboxBrowserImage(browserImage, bound);
     params.assertCurrent?.();
     const { argv: args, env } = buildSandboxCreateArgs({
       name: containerName,
@@ -456,7 +503,7 @@ async function ensureSandboxBrowserContainer(
     await execDocker(["start", containerName], commandGuard);
   }
 
-  const mappedCdp = await readDockerPort(containerName, params.cfg.browser.cdpPort);
+  const mappedCdp = await readDockerPort(containerName, params.cfg.browser.cdpPort, bound);
   params.assertCurrent?.();
   if (!mappedCdp) {
     throw new Error(`Failed to resolve CDP port mapping for ${containerName}.`);
@@ -467,12 +514,12 @@ async function ensureSandboxBrowserContainer(
   const cdpUrl = buildSandboxCdpUrl({ cdpPort: mappedCdp, authToken: cdpAuthToken });
 
   const mappedNoVnc = noVncEnabled
-    ? await readDockerPort(containerName, params.cfg.browser.noVncPort)
+    ? await readDockerPort(containerName, params.cfg.browser.noVncPort, bound)
     : null;
   params.assertCurrent?.();
   if (noVncEnabled && !noVncPassword) {
     noVncPassword =
-      (await readDockerContainerEnvVar(containerName, NOVNC_PASSWORD_ENV_KEY)) ?? undefined;
+      (await readDockerContainerEnvVar(containerName, NOVNC_PASSWORD_ENV_KEY, bound)) ?? undefined;
     params.assertCurrent?.();
   }
 
@@ -511,7 +558,7 @@ async function ensureSandboxBrowserContainer(
   try {
     if (!bridge) {
       const startTarget = async () => {
-        const currentState = await dockerContainerState(containerName);
+        const currentState = await dockerContainerState(containerName, bound);
         params.assertCurrent?.();
         if (currentState.exists && !currentState.running) {
           validateSandboxBindsBeforeRestart(containerName, bindCheck);

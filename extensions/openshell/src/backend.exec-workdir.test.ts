@@ -776,6 +776,22 @@ it("refreshes materialized skills once per handle, not between remote operations
   });
 });
 
+it("does not create a shared sandbox from an ambiguous lookup error", async () => {
+  const dir = await createWorkspace("lookup");
+  cliMocks.runOpenShellCli.mockResolvedValue(
+    cliResult("", "cannot determine whether sandbox not found or offline", 1),
+  );
+  await expect(
+    createBackend("shared", dir, {
+      workspaceAccess: "none",
+      mode: "remote",
+      gatewayEndpoint: "http://primary.test",
+      bindSharedWorkspace: () => false,
+    }),
+  ).rejects.toThrow(/cannot determine/);
+  expect(cliActions()).toEqual(["get"]);
+});
+
 it("binds managed roots and destination before reusing a named shared sandbox", async () => {
   const dir = await createWorkspace("shared-identity");
   let saved: string | undefined;

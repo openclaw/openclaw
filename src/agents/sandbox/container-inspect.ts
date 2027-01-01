@@ -73,8 +73,9 @@ export async function containerHasTerminated(
 export async function readDockerContainerLabel(
   containerName: string,
   label: string,
+  engine = DOCKER_SANDBOX_ENGINE,
 ): Promise<string | null> {
-  return await readContainerLabel(DOCKER_SANDBOX_ENGINE, containerName, label);
+  return await readContainerLabel(engine, containerName, label);
 }
 
 async function readContainerLabel(
@@ -100,9 +101,10 @@ async function readContainerLabel(
 export async function readDockerContainerEnvVar(
   containerName: string,
   envVar: string,
+  engine = DOCKER_SANDBOX_ENGINE,
 ): Promise<string | null> {
   const result = await execContainer(
-    DOCKER_SANDBOX_ENGINE,
+    engine,
     ["inspect", "-f", "{{range .Config.Env}}{{println .}}{{end}}", containerName],
     { allowFailure: true },
   );
@@ -117,14 +119,14 @@ export async function readDockerContainerEnvVar(
   return null;
 }
 
-export async function readDockerPort(containerName: string, port: number) {
-  const result = await execContainer(
-    DOCKER_SANDBOX_ENGINE,
-    ["port", containerName, `${port}/tcp`],
-    {
-      allowFailure: true,
-    },
-  );
+export async function readDockerPort(
+  containerName: string,
+  port: number,
+  engine = DOCKER_SANDBOX_ENGINE,
+) {
+  const result = await execContainer(engine, ["port", containerName, `${port}/tcp`], {
+    allowFailure: true,
+  });
   if (result.code !== 0) {
     return null;
   }
@@ -137,8 +139,8 @@ export async function readDockerPort(containerName: string, port: number) {
   return Number.isFinite(mapped) ? mapped : null;
 }
 
-export async function dockerContainerState(name: string) {
-  return await containerState(DOCKER_SANDBOX_ENGINE, name);
+export async function dockerContainerState(name: string, engine?: SandboxContainerEngine) {
+  return await containerState(engine ?? DOCKER_SANDBOX_ENGINE, name, { strict: Boolean(engine) });
 }
 
 export async function containerState(

@@ -75,6 +75,14 @@ it.each([
             ...common,
             containerName: `${name}-browser`,
             sessionKey: scope === "exact" ? "shared" : `agent:${name}:current`,
+            ...(scope === "exact"
+              ? {
+                  backendTarget: {
+                    key: "docker:original",
+                    globalArgs: ["--host", "unix:///tmp/fixture.sock"],
+                  },
+                }
+              : {}),
             cdpPort: 9222,
           });
         }
@@ -104,15 +112,36 @@ it.each([
           const command = expectDefined(rawCommand, "container engine command");
           calls.push(argv);
           let target = command === "docker" ? "docker" : process.env.CONTAINER_HOST!;
+          if (args[0] === "--host") {
+            expect(args[1]).toBe("unix:///tmp/fixture.sock");
+            args.splice(0, 2);
+            if (args[0] === "info") {
+              return { ...success, stdout: Buffer.from("original") };
+            }
+          }
           if (args[0] === "--url") {
             target = expectDefined(args[1], "Podman --url value");
             args.splice(0, 2);
           }
           expect(["info", "system", "inspect", "rm"]).toContain(args[0]);
           if (args[0] === "inspect") {
+            if (
+              target === "docker" &&
+              args[2] === "{{.Id}}" &&
+              !physical.get(target)?.has(args.at(-1)!)
+            ) {
+              return {
+                ...success,
+                failed: true,
+                exitCode: 1,
+                stderr: Buffer.from("No such container"),
+                stdout: Buffer.alloc(0),
+              };
+            }
             expect(physical.get(target)?.has(args.at(-1)!)).toBe(true);
           } else if (args[0] === "rm") {
-            expect(physical.get(target)?.delete(args.at(-1)!)).toBe(true);
+            const name = target === "docker" && scope === "exact" ? "old-browser" : args.at(-1)!;
+            expect(physical.get(target)?.delete(name)).toBe(true);
           }
           const key = args[0] === "inspect" ? `inspect:${args[2]}` : args[0];
           const stdout =
@@ -183,7 +212,13 @@ it.each([
         );
         expect(calls.filter((call) => call.includes("rm"))).toEqual([
           browser
-            ? ["docker", "rm", "-f", removedName]
+            ? [
+                "docker",
+                ...(scope === "exact" ? ["--host", "unix:///tmp/fixture.sock"] : []),
+                "rm",
+                "-f",
+                scope === "exact" ? containerIds.get(removedName) : removedName,
+              ]
             : ["podman", ...oldEntry.backendTarget.globalArgs, "rm", "-f", removedName],
         ]);
         expect(calls.every(([command]) => command === (browser ? "docker" : "podman"))).toBe(true);

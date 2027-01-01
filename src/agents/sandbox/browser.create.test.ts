@@ -38,6 +38,7 @@ const dockerMocks = vi.hoisted(() => ({
 }));
 
 const registryMocks = vi.hoisted(() => ({
+  withSandboxRegistryEntryLock: vi.fn(async (_entry: unknown, op: () => Promise<unknown>) => op()),
   readPrivateSandboxRoots: vi.fn(async (roots: readonly string[] = []) => roots),
   readBrowserRegistry: vi.fn(),
   updateBrowserRegistry: vi.fn(),
@@ -261,7 +262,43 @@ function latestBridgeResolved(): Record<string, unknown> {
   );
 }
 
+it("preserves the original shared browser daemon through setup and reuse", async () => {
+  const target = {
+    kind: "docker" as const,
+    daemonId: "original",
+    endpoint: "unix:///tmp/fixture.sock",
+  };
+  using capture = vi
+    .spyOn(await import("./docker-persistent-target.js"), "captureDockerPersistentTarget")
+    .mockResolvedValue(target);
+  const child = path.join(testWorkspaceDir, "sandboxes", "shared");
+  mkdirSync(child, { recursive: true });
+  const create = () =>
+    ensureTestSandboxBrowser({
+      scopeKey: "shared",
+      cfg: { ...buildConfig(false), scope: "shared", workspaceAccess: "none" },
+      workspaceDir: child,
+    });
+  await create();
+  expect(registryMocks.updateBrowserRegistry.mock.calls[0]?.[0]).toMatchObject({
+    backendTarget: { key: "docker:original", globalArgs: ["--host", target.endpoint] },
+  });
+  reuseCreatedBrowser();
+  await create();
+  capture.mockResolvedValue({ ...target, daemonId: "replacement" });
+  dockerMocks.execDocker.mockClear();
+  await expect(create()).rejects.toThrow(/original Docker/i);
+  expect(dockerMocks.execDocker).not.toHaveBeenCalled();
+});
+
 it("refuses a covering shared browser mount before creation", async () => {
+  using capture = vi
+    .spyOn(await import("./docker-persistent-target.js"), "captureDockerPersistentTarget")
+    .mockResolvedValue({
+      kind: "docker",
+      daemonId: "original",
+      endpoint: "unix:///tmp/fixture.sock",
+    });
   const child = path.join(testWorkspaceDir, "sandboxes", "shared");
   mkdirSync(child, { recursive: true });
   await expect(
@@ -272,6 +309,7 @@ it("refuses a covering shared browser mount before creation", async () => {
       agentWorkspaceDir: testWorkspaceDir,
     }),
   ).rejects.toThrow(/workspaceRoot/i);
+  expect(capture).toHaveBeenCalledOnce();
   expect(dockerMocks.execDocker).not.toHaveBeenCalled();
 });
 

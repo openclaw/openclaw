@@ -126,8 +126,21 @@ export function getSandboxBackendFactory(id: string): SandboxBackendFactory | nu
   };
 }
 
-export function getSandboxBackendManager(id: string): SandboxBackendManager | null {
-  return resolveSandboxBackendRegistration(id)?.manager ?? null;
+export function getSandboxBackendManager(
+  id: string,
+  scopeKey?: string,
+): SandboxBackendManager | null {
+  const manager = resolveSandboxBackendRegistration(id)?.manager ?? null;
+  if (
+    scopeKey === "shared" &&
+    normalizeSandboxBackendId(id) === "openshell" &&
+    !manager?.sharedRuntimeId
+  ) {
+    throw new Error(
+      "Update the OpenShell plugin to match OpenClaw and restart the Gateway before using or managing shared sandboxes.",
+    );
+  }
+  return manager;
 }
 
 export function usesSandboxRuntimeReservations(id: string): boolean {
@@ -168,6 +181,36 @@ export async function createSandboxBackend(
     normalizeSandboxBackendId(input.cfg.backend) === "openshell"
       ? { ...input, cfg: { ...input.cfg, backend: "openshell" } }
       : input;
+  const name =
+    params.scopeKey !== "shared"
+      ? undefined
+      : params.cfg.backend === "openshell"
+        ? getSandboxBackendManager("openshell", "shared")?.sharedRuntimeId
+        : params.cfg.backend === "ssh"
+          ? resolveSshRuntimePaths(params.cfg.ssh.workspaceRoot, "shared").runtimeId
+          : undefined;
+  if (name) {
+    return withSandboxRegistryEntryLock({ containerName: name }, () =>
+      prepareSandboxBackend(
+        { ...params, registeredRuntimeIds: undefined },
+        operatorAuthority,
+        githubIdentity,
+        guard,
+        name,
+      ),
+    );
+  }
+  return prepareSandboxBackend(params, operatorAuthority, githubIdentity, guard);
+}
+
+async function prepareSandboxBackend(
+  params: CreateSandboxBackendParams,
+  operatorAuthority?: AdmittedRunOperatorAuthority,
+  githubIdentity?: PreparedGitHubToolEnvironment,
+  guard?: WorkspaceStateGuard,
+  sharedRuntimeId?: string,
+): Promise<SandboxBackendHandle> {
+  params.assertRuntimeCurrent?.();
   let factory = requireSandboxBackendFactory(params.cfg.backend);
   if (
     githubIdentity &&
@@ -233,6 +276,15 @@ export async function createSandboxBackend(
     }
   };
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.backend.factory");
+  if (
+    params.scopeKey === "shared" &&
+    params.cfg.backend === "openshell" &&
+    getSandboxBackendManager("openshell", "shared")?.sharedRuntimeId !== sharedRuntimeId
+  ) {
+    throw new Error(
+      "Shared OpenShell provider changed during setup. Retry with the current plugin.",
+    );
+  }
   const shared = params.scopeKey === "shared" && params.cfg.workspaceAccess !== "rw";
   const remote =
     params.scopeKey === "shared" &&
@@ -327,7 +379,7 @@ export async function createSandboxBackend(
             assertSelected();
             const row = prior.get(runtimeId);
             if (
-              (prior.size && !row) ||
+              (!row && (runtimeId !== sharedRuntimeId || prior.size > 0)) ||
               (row?.configHash && (row.configHash !== identity || !row.workspaceDir)) ||
               (row && factory === createSshSandboxBackend && row.image !== params.cfg.ssh.target)
             ) {

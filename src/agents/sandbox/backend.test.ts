@@ -3,7 +3,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as backend from "./backend.js";
-import type { ReservedSandboxBackendFactoryV1 } from "./backend.types.js";
+import type {
+  CreateSandboxBackendParams,
+  ReservedSandboxBackendFactoryV1,
+} from "./backend.types.js";
 import { resolveSandboxConfigForAgent as resolveTestSandboxConfig } from "./config.js";
 import * as registry from "./registry.js";
 const { getSandboxBackendCapabilities, getSandboxBackendFactory } = backend;
@@ -104,6 +107,23 @@ describe("sandbox backend registry", () => {
     expect(read).toHaveBeenCalledOnce();
   });
 
+  it("requires shared ownership support before an older OpenShell provider runs", async () => {
+    const factory = vi.fn(async () => {
+      throw new Error("provider called");
+    });
+    registerSandboxBackend("openshell", factory);
+    const cfg = { ...resolveTestSandboxConfig(), backend: "openshell" };
+    await expect(
+      backend.createSandboxBackend({
+        ...paramsFor(cfg, "shared"),
+        workspaceDir: process.cwd(),
+        agentWorkspaceDir: process.cwd(),
+        registeredRuntimeIds: [],
+      }),
+    ).rejects.toThrow(/update.*openshell/i);
+    expect(factory).not.toHaveBeenCalled();
+  });
+
   it.each(["none", "rw"] as const)(
     "reopens the registered OpenShell spelling for %s",
     async (workspaceAccess) => {
@@ -122,9 +142,20 @@ describe("sandbox backend registry", () => {
         configHash: "known",
       });
       vi.spyOn(registry, "readPrivateSandboxRoots").mockResolvedValue([]);
-      registerSandboxBackend("openshell", async (params) => {
-        expect(params.bindSharedWorkspace?.("oc-known", "known")).toBe(true);
-        throw new Error("verified provider");
+      vi.spyOn(registry, "withSandboxRegistryEntryLock").mockImplementation(async (_entry, op) =>
+        op(),
+      );
+      const manager = {
+        sharedRuntimeId: "oc-known",
+        describeRuntime: vi.fn(),
+        removeRuntime: vi.fn(),
+      };
+      registerSandboxBackend("openshell", {
+        manager,
+        factory: async (params: CreateSandboxBackendParams) => {
+          expect(params.bindSharedWorkspace?.("oc-known", "known")).toBe(true);
+          throw new Error("verified provider");
+        },
       });
       await expect(
         backend.createSandboxBackend({
@@ -172,7 +203,16 @@ describe("sandbox backend registry", () => {
       const factory = vi.fn(async () => {
         throw new Error("provider called");
       });
-      registerSandboxBackend("openshell", factory);
+      vi.spyOn(registry, "withSandboxRegistryEntryLock").mockImplementation(async (_entry, op) =>
+        op(),
+      );
+      const manager = {
+        sharedRuntimeId: "oc-known",
+        describeRuntime: vi.fn(),
+        removeRuntime: vi.fn(),
+      };
+      vi.spyOn(registry, "readRegisteredSandboxRuntimeIds").mockResolvedValue([]);
+      registerSandboxBackend("openshell", { manager, factory });
       await expect(
         backend.createSandboxBackend({
           ...paramsFor(cfg, "shared"),

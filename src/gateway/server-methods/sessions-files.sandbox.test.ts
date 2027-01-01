@@ -224,6 +224,51 @@ it("keeps real guest file requests in their session's private sandbox", async ()
         await write(shared.root, "team.txt", "team work");
         await expectContent("team.txt", "team work", admin, adminKey);
         await expectContent("guest.txt", "guest work");
+        const nested = path.join(shared.root, "archive");
+        const beforeEntries = cfg.agents!.entries;
+        cfg.agents!.entries = {
+          ...beforeEntries,
+          isolated: { sandbox: { scope: "session", workspaceRoot: nested } },
+        };
+        await expect(
+          error("get", { sessionKey: adminKey, path: "team.txt" }, admin),
+        ).resolves.toMatchObject({ code: "FORBIDDEN" });
+        cfg.agents!.entries = beforeEntries;
+        await updateRegistry({
+          sessionKey: "agent:isolated:chat",
+          containerName: "private-files",
+          backendId: "docker",
+          workspaceDir: path.join(nested, "workspace-" + "a".repeat(32)),
+          image: "test",
+          createdAtMs: 1,
+          lastUsedAtMs: 1,
+        });
+        await expect(error("list", { sessionKey: adminKey }, admin)).resolves.toMatchObject({
+          code: "FORBIDDEN",
+        });
+        await removeRegistryEntry("private-files");
+        await expectContent("team.txt", "team work", admin, adminKey);
+        {
+          using commands = vi.spyOn(engine, "execContainer");
+          using namespace = vi.spyOn(sourceNamespace, "resolveDockerSourceNamespace");
+          await mockStoppedWorkspaceContainer(shared.root);
+          await updateRegistry({
+            sessionKey: "shared",
+            containerName: "remote-peer",
+            backendId: "openshell",
+            workspaceDir: shared.root,
+            configHash: "verified",
+            image: "test",
+            createdAtMs: 1,
+            lastUsedAtMs: 1,
+          });
+          await expectContent("/workspace/team.txt", "team work", admin, adminKey);
+          expect(commands).toHaveBeenCalled();
+          expect(namespace).toHaveBeenCalled();
+          await removeRegistryEntry("media-fixture");
+          await error("get", { sessionKey: adminKey, path: "/workspace/team.txt" }, admin);
+          await removeRegistryEntry("remote-peer");
+        }
         sandbox.mode = "off";
         sandbox.scope = undefined;
         await write(layout.workspaceDir, "index.html", '<link rel="stylesheet" href="style.css">');
@@ -283,6 +328,16 @@ it("keeps real guest file requests in their session's private sandbox", async ()
           await error("get", { path: alias });
           expect(commands).not.toHaveBeenCalled();
           await mockStoppedWorkspaceContainer(layout.workspaceDir, "/task/work", mounts);
+          await updateRegistry({
+            sessionKey: "shared",
+            containerName: "remote-seed",
+            backendId: "ssh",
+            workspaceDir: layout.workspaceDir,
+            configHash: "verified",
+            image: "test",
+            createdAtMs: 1,
+            lastUsedAtMs: 1,
+          });
           const relative = await ok("get", { path: "guest.txt" });
           expect((await ok("get", { path: alias })).file).toMatchObject({
             content: "guest work",

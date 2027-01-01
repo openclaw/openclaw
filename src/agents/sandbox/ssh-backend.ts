@@ -69,7 +69,8 @@ async function verifiedSharedConfig({ entry, config, agentId }: ManagementParams
     });
     if (
       (await sharedSshIdentity({ cfg, ...layout })) === entry.configHash &&
-      (await resolveIdentityPathViaExistingAncestor(layout.workspaceDir)) === entry.workspaceDir
+      (cfg.workspaceAccess === "rw" ||
+        (await resolveIdentityPathViaExistingAncestor(layout.workspaceDir)) === entry.workspaceDir)
     ) {
       return { cfg, agentId: id };
     }

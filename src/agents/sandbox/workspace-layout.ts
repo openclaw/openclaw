@@ -21,7 +21,11 @@ import {
 import type { prepareLocalSandboxWorkspace } from "./local-workspace.js";
 import { validateSandboxContainerEngineTarget } from "./podman-runtime.js";
 import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
-import { assertSandboxRegistryRetirementCurrent, readSharedSandboxMounts } from "./registry.js";
+import {
+  assertSandboxRegistryRetirementCurrent,
+  readPrivateSandboxRoots,
+  readSharedSandboxMounts,
+} from "./registry.js";
 import type { resolveSandboxSession } from "./session-selection.js";
 import {
   isSandboxWorkspaceLink,
@@ -75,11 +79,27 @@ async function sharedMountCoversWorkspace(
 export async function resolveSandboxWorkspaceRefusal(
   dir: string,
   scopeKey?: string,
-  options: { config?: OpenClawConfig; abortSignal?: AbortSignal } = {},
+  options: {
+    config?: OpenClawConfig;
+    abortSignal?: AbortSignal;
+    additionalWorkspaceRoots?: readonly string[];
+  } = {},
 ): Promise<string | undefined> {
   options.abortSignal?.throwIfAborted();
   if (await isSandboxWorkspaceLink(dir)) {
     return `The sandbox workspace at ${dir} is a symbolic link. Move the link aside and retry to create a separate workspace.`;
+  }
+  if (
+    scopeKey === "shared" &&
+    (await sharedSourcesOverlapWorkspace(
+      [dir],
+      dir,
+      true,
+      undefined,
+      await readPrivateSandboxRoots(options.additionalWorkspaceRoots),
+    ))
+  ) {
+    return "Keep the shared workspace separate from private workspace roots. Move the overlapping workspaceRoot before retrying.";
   }
   const runtimes = await readSharedSandboxMounts();
   if (!runtimes.length) {
@@ -159,7 +179,10 @@ export async function ensureSandboxWorkspaceLayout(
     assertCurrent?.();
   }
   if (cfg.workspaceAccess !== "rw") {
-    const refusal = await resolveSandboxWorkspaceRefusal(sandboxWorkspaceDir, scopeKey, params);
+    const refusal = await resolveSandboxWorkspaceRefusal(sandboxWorkspaceDir, scopeKey, {
+      ...params,
+      additionalWorkspaceRoots: cfg.additionalWorkspaceRoots,
+    });
     assertCurrent?.();
     if (refusal) {
       throw new Error(refusal);

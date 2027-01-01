@@ -437,6 +437,9 @@ describe("openshell backend manager", () => {
     ]) {
       cliMocks.runOpenShellCli.mockResolvedValue(result);
       await expect(manager.describeRuntime(request)).rejects.toThrow(/openclaw-shared-8198076c/);
+      await expect(manager.removeRuntime({ ...request, explicitRecreate: true })).rejects.toThrow(
+        /openclaw-shared-8198076c/,
+      );
       await expect(manager.removeRuntime(request)).rejects.toThrow(/openclaw-shared-8198076c/);
     }
     cliMocks.runOpenShellCli.mockResolvedValue({
@@ -445,7 +448,8 @@ describe("openshell backend manager", () => {
       stderr: "sandbox not found",
     });
     await expect(manager.describeRuntime(request)).resolves.toMatchObject({ running: false });
-    await manager.removeRuntime(request);
+    await expect(manager.removeRuntime(request)).rejects.toThrow(/openclaw-shared-8198076c/);
+    await manager.removeRuntime({ ...request, explicitRecreate: true });
     for (const [call] of cliMocks.runOpenShellCli.mock.calls) {
       expect(call.args).toEqual([
         "sandbox",

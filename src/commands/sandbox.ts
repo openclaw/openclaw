@@ -282,7 +282,11 @@ export async function sandboxRecreateCommand(
         containers,
         async ({ containerName }) => {
           assertCurrent();
-          await remove(containerName);
+          if (selected.session === "shared" && selected.runtime === containerName) {
+            await remove(containerName, assertCurrent, true);
+          } else {
+            await remove(containerName);
+          }
         },
         ({ containerName }, failure) => {
           if (failure) {

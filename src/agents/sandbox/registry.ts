@@ -222,7 +222,7 @@ const REGISTRY_LOCK_RETRIES = 9_000;
 const REGISTRY_LOCK_RETRY_MS = 100;
 
 export async function withSandboxRegistryEntryLock<T>(
-  entry: SandboxRegistryEntry,
+  entry: Pick<SandboxRegistryEntry, "containerName">,
   operation: () => Promise<T>,
   context = captureOpenClawStateWorkerContext(),
 ): Promise<T> {

@@ -10,6 +10,7 @@ export type SandboxBackendRuntimeInfo = {
 };
 
 export type SandboxBackendManager = {
+  sharedRuntimeId?: string;
   describeRuntime(params: {
     entry: SandboxRegistryEntry;
     config: OpenClawConfig;
@@ -19,6 +20,7 @@ export type SandboxBackendManager = {
     entry: SandboxRegistryEntry;
     config: OpenClawConfig;
     agentId?: string;
+    explicitRecreate?: boolean;
   }): Promise<void>;
 };
 

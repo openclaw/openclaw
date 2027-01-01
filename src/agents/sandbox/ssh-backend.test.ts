@@ -337,6 +337,44 @@ describe("ssh sandbox backend", () => {
     expect(sshMocks.runSshSandboxCommand).not.toHaveBeenCalled();
   });
 
+  it("continues to manage a shared writable runtime after the first local owner departs", async () => {
+    const config = createConfig();
+    const first = await fs.realpath(tempDirs.make("first-source-"));
+    const peer = await fs.realpath(tempDirs.make("peer-source-"));
+    const sandbox = config.agents!.defaults!.sandbox!;
+    sandbox.scope = "shared";
+    sandbox.workspaceAccess = "rw";
+    const cfg = resolveSandboxConfigForAgent(config, "first");
+    const entry = {
+      ...runtimeEntry("shared"),
+      containerName: resolveSshRuntimePaths(cfg.ssh.workspaceRoot, "shared").runtimeId,
+      workspaceDir: first,
+      configHash: "",
+    };
+    await createSshSandboxBackend({
+      agentWorkspaceDir: first,
+      workspaceDir: first,
+      scopeKey: "shared",
+      sessionKey: "agent:first:main",
+      cfg,
+      registeredRuntimeIds: [entry.containerName],
+      bindSharedWorkspace(_name, identity) {
+        entry.configHash = identity;
+        return true;
+      },
+    });
+    sandbox.backend = "docker";
+    config.agents!.entries = {
+      peer: { workspace: peer, sandbox: { backend: "ssh", scope: "shared" } },
+    };
+    sshMocks.runSshSandboxCommand.mockResolvedValueOnce(commandResult("1"));
+    await expect(
+      sshSandboxBackendManager.describeRuntime({ entry, config }),
+    ).resolves.toMatchObject({ running: true, configLabelMatch: true });
+    await sshSandboxBackendManager.removeRuntime({ entry, config });
+    expect(sshMocks.createSshSandboxSessionFromSettings).toHaveBeenCalledTimes(2);
+  });
+
   it("does not block shared SSH management for an unrelated cold agent override", async () => {
     markCold("cold", "agents.entries.cold.sandbox.ssh.identityData", "MISSING_AGENT_SSH_IDENTITY");
     const config = createConfig();

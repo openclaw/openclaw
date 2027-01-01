@@ -510,10 +510,10 @@ export function createOpenShellSandboxBackendManager(params: {
       context,
       args: ["sandbox", "get", context.sandboxName, "--output", "json"],
     });
-  async function verifiedContext({
-    entry,
-    config,
-  }: Parameters<SandboxBackendManager["describeRuntime"]>[0]) {
+  async function verifiedContext(
+    { entry, config }: Parameters<SandboxBackendManager["describeRuntime"]>[0],
+    allowLegacyAbsence: boolean,
+  ) {
     const context = {
       config: resolveOpenShellPluginConfigFromConfig(config, params.pluginConfig),
       sandboxName: entry.containerName,
@@ -525,7 +525,11 @@ export function createOpenShellSandboxBackendManager(params: {
     if (entry.configHash?.startsWith(sharedDestination(shared) + ".")) {
       return shared;
     }
-    if (!entry.configHash && entry.containerName === buildLegacyOpenShellSandboxName("shared")) {
+    if (
+      allowLegacyAbsence &&
+      !entry.configHash &&
+      entry.containerName === buildLegacyOpenShellSandboxName("shared")
+    ) {
       const result = await inspect(shared);
       if (confirmedSandboxAbsence(result)) {
         return undefined;
@@ -536,8 +540,9 @@ export function createOpenShellSandboxBackendManager(params: {
     );
   }
   return {
+    sharedRuntimeId: buildOpenShellSandboxName("shared"),
     async describeRuntime(request) {
-      const execContext = await verifiedContext(request);
+      const execContext = await verifiedContext(request, true);
       if (!execContext) {
         return { running: false, configLabelMatch: true };
       }
@@ -557,7 +562,7 @@ export function createOpenShellSandboxBackendManager(params: {
       };
     },
     async removeRuntime(request) {
-      const execContext = await verifiedContext(request);
+      const execContext = await verifiedContext(request, request.explicitRecreate === true);
       if (!execContext) {
         return;
       }
@@ -1398,7 +1403,11 @@ class OpenShellSandboxBackendImpl {
     if (this.params.legacyRuntimeAdopted) {
       throw this.buildLegacyRuntimeUnavailableError(getResult.stderr.trim());
     }
-    if (!/\bsandbox not found\b/iu.test(getResult.stderr)) {
+    if (
+      this.params.createParams.scopeKey === "shared"
+        ? !confirmedSandboxAbsence(getResult)
+        : !/\bsandbox not found\b/iu.test(getResult.stderr)
+    ) {
       throw new Error(getResult.stderr.trim() || "openshell sandbox get failed");
     }
     const detachedCreateSupported = await this.supportsDetachedSandboxCreation();

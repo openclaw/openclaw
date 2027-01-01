@@ -170,6 +170,23 @@ describe("sandbox workspace preparation", () => {
     },
   );
 
+  it("does not infer historical shared browser absence on the current daemon", async () => {
+    const { prepare } = await setup();
+    await updateBrowserRegistry({
+      sessionKey: "shared",
+      containerName: "previous-shared",
+      image: "test",
+      createdAtMs: 1,
+      lastUsedAtMs: 1,
+      cdpPort: 9222,
+    });
+    using inspect = vi
+      .spyOn(engine, "execContainer")
+      .mockResolvedValue({ stdout: "", stderr: "No such container: previous-shared", code: 1 });
+    await expect(prepare()).rejects.toThrow(/verify.*previous-shared/i);
+    expect(inspect).not.toHaveBeenCalled();
+  });
+
   it.each(["container", "browser"])("waits for a shared %s to release the parent", async (kind) => {
     const { sandbox, dir, prepare } = await setup();
     await fs.mkdir(sandbox);
@@ -181,10 +198,20 @@ describe("sandbox workspace preparation", () => {
       lastUsedAtMs: 1,
     };
     if (kind === "browser") {
-      await updateBrowserRegistry({ ...entry, cdpPort: 9222 });
+      await updateBrowserRegistry({
+        ...entry,
+        cdpPort: 9222,
+        backendTarget: {
+          key: "docker:original",
+          globalArgs: ["--host", "unix:///tmp/fixture.sock"],
+        },
+      });
     } else {
       await updateRegistry(entry);
     }
+    using daemon = vi
+      .spyOn(await import("./docker-persistent-target.js"), "assertDockerPersistentTargetCurrent")
+      .mockResolvedValue(engine.DOCKER_SANDBOX_ENGINE);
     const alias = path.join(path.dirname(sandbox), "alias");
     await fs.symlink(sandbox, alias, "junction");
     using namespace = vi
@@ -202,6 +229,10 @@ describe("sandbox workspace preparation", () => {
     });
     inspect.mockResolvedValue(mounted("a", path.join(sandbox, "other")));
     await expect(resolveSandboxWorkspaceRefusal(dir)).resolves.toBeUndefined();
+    if (kind === "browser") {
+      expect(daemon).toHaveBeenCalled();
+      expect(inspect.mock.calls[0]?.[0].globalArgs).toEqual(["--host", "unix:///tmp/fixture.sock"]);
+    }
     inspect.mockResolvedValue(mounted("b", alias));
     await expect(prepare()).rejects.toThrow(/previous-shared.*recreate.*shared.*--runtime/i);
     expect(inspect).toHaveBeenCalledTimes(2);

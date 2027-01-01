@@ -19,7 +19,7 @@ import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js"
 import { runExecProcess } from "../bash-tools.exec-runtime.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import { agentProcessTestEntrypoints } from "../process-runtime.test-support.js";
-import { registerSandboxBackend } from "./backend.js";
+import { createSandboxBackend, registerSandboxBackend } from "./backend.js";
 import type {
   CreateSandboxBackendParams,
   CreateReservedSandboxBackendParamsV1,
@@ -716,6 +716,56 @@ describe("durable sandbox runtime generations", () => {
     });
   });
 
+  it.each([false, true])(
+    "shares one first OpenShell seed and lifetime (aged registration: %s)",
+    async (aged) => {
+      await fs.mkdir(workspaceDir);
+      const sandbox = config.agents!.defaults!.sandbox!;
+      sandbox.backend = "OpenShell";
+      sandbox.scope = "shared";
+      sandbox.prune = { idleHours: 0, maxAgeDays: 7 };
+      const runtimeId = "oc-test";
+      if (aged) {
+        await updateRegistry({
+          sessionKey: "shared",
+          backendId: "openshell",
+          containerName: runtimeId,
+          image: "provider-image",
+          createdAtMs: 1,
+          lastUsedAtMs: 1,
+        });
+      }
+      let seeds = 0;
+      const removeRuntime = vi.fn();
+      disposeBackend = registerSandboxBackend("openshell", {
+        manager: { sharedRuntimeId: runtimeId, describeRuntime: vi.fn(), removeRuntime },
+        factory: async (params: CreateSandboxBackendParams) => {
+          if (!params.bindSharedWorkspace?.(runtimeId, "verified")) {
+            seeds++;
+          }
+          return { ...handle({ ...params, runtimeId }), id: "openshell" };
+        },
+      });
+      const create = () =>
+        createSandboxBackend({
+          scopeKey: "shared",
+          sessionKey: "agent:main:one",
+          workspaceDir,
+          agentWorkspaceDir: workspaceDir,
+          cfg: resolveSandboxConfigForAgent(config, "main"),
+          registeredRuntimeIds: [],
+        });
+      await Promise.all([create(), create()]);
+      expect(seeds).toBe(1);
+      const first = await readRegistryEntry(runtimeId);
+      expect(first?.createdAtMs).toBeGreaterThan(1);
+      await create();
+      await maybePruneSandboxes(config);
+      expect(removeRuntime).not.toHaveBeenCalled();
+      expect((await readRegistryEntry(runtimeId))?.createdAtMs).toBe(first?.createdAtMs);
+      expect(seeds).toBe(1);
+    },
+  );
   it("serializes concurrent creators onto one durable generation", async () => {
     await using allocation = heldGate();
     const secondReservation = createDeferred();

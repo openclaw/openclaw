@@ -51,6 +51,14 @@ until you [recreate that runtime](/cli/sandbox#openclaw-sandbox-recreate).
    if you see an unexpected runtime.
 4. Restart the Gateway and open the chat. Leave private folders in place.
 
+For a shared browser, use the original local Docker socket. If its record predates daemon
+tracking, select the original daemon while the matching browser still exists and recreate
+that exact browser. If OpenClaw can't verify the original daemon or browser, it keeps the
+record. A missing name on another daemon can't confirm removal.
+
+If you installed OpenShell separately, update it to match OpenClaw and restart the Gateway
+before using shared sandboxes.
+
 For SSH and OpenShell, restore the original destination, workspace paths and access mode
 before reusing a shared sandbox. With `ro`, use the same agent workspace. If the local
 record predates these checks, OpenClaw can start fresh when the remote runtime is absent.

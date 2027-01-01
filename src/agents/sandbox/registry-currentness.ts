@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { registerOpenClawStateDatabaseAsyncResource } from "../../state/openclaw-state-db-cache.js";
 import { captureOpenClawStateReadWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
@@ -110,6 +111,7 @@ export function assertSandboxRegistryFactsCurrent(entry: Entry, kind: Kind): voi
     current.sessionKey !== entry.sessionKey ||
     current.createdAtMs !== entry.createdAtMs ||
     current.workspaceDir !== entry.workspaceDir ||
+    !isDeepStrictEqual(current.backendTarget, entry.backendTarget) ||
     current.configHash !== entry.configHash
   ) {
     throw new Error("Sandbox browser workspace owner changed");

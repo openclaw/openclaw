@@ -309,6 +309,15 @@ export function sameSandboxRegistryGeneration(
 }
 
 function containerEntryToRow(entry: SandboxRegistryEntry, existing?: SandboxRegistryEntry | null) {
+  if (
+    entry.sessionKey === "shared" &&
+    (entry.backendId === "ssh" || entry.backendId === "openshell") &&
+    entry.configHash &&
+    existing &&
+    !existing.configHash
+  ) {
+    return registryEntryToRow({ kind: "container", next: entry });
+  }
   const next: SandboxRegistryEntry = {
     ...entry,
     backendId: entry.backendId ?? existing?.backendId,
@@ -331,6 +340,7 @@ function browserEntryToRow(
 ) {
   const next: SandboxBrowserRegistryEntry = {
     ...entry,
+    backendTarget: entry.backendTarget ?? existing?.backendTarget,
     createdAtMs: existing?.createdAtMs ?? entry.createdAtMs,
     image: existing?.image ?? entry.image,
     configHash: entry.configHash ?? existing?.configHash,

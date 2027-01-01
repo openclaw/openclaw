@@ -97,7 +97,14 @@ export async function prepareLocalWorkspaceFileRead(params: {
 }) {
   const runtimes = (
     await readLocalWorkspaceRuntimes(params.runtimeWorkspaceDir ?? params.workspaceDir)
-  ).filter((runtime) => runtime.kind !== "persistent");
+  )
+    .filter((runtime) => runtime.kind !== "persistent")
+    .filter(
+      (runtime) =>
+        runtime.kind !== "container" ||
+        runtime.entry.sessionKey !== "shared" ||
+        (runtime.entry.backendId !== "ssh" && runtime.entry.backendId !== "openshell"),
+    );
   const assertCurrent = () => {
     params.assertCurrent();
     for (const runtime of runtimes) {
@@ -146,9 +153,10 @@ export function localWorkspaceRuntimeEngine(
   const backendTarget =
     runtime.kind === "persistent"
       ? dockerPersistentTargetToEngineTarget(runtime.record.backendTarget)
-      : runtime.kind === "container"
-        ? runtime.entry.backendTarget
-        : undefined;
+      : runtime.entry.backendTarget;
+  if (runtime.kind === "browser" && runtime.entry.sessionKey === "shared" && !backendTarget) {
+    throw new Error("Original shared browser Docker daemon is unknown");
+  }
   if (backendId !== "docker" && backendId !== "podman") {
     throw new Error("Local workspace backend cannot fence host projection writes");
   }

@@ -91,8 +91,11 @@ export async function execDockerRaw(
 
 const HOT_CONTAINER_WINDOW_MS = 5 * 60 * 1000;
 
-export async function execDocker(args: string[], opts?: ExecContainerRawOptions) {
-  return await execContainer(DOCKER_SANDBOX_ENGINE, args, opts);
+export async function execDocker(
+  args: string[],
+  opts?: ExecContainerRawOptions & { engine?: SandboxContainerEngine },
+) {
+  return await execContainer(opts?.engine ?? DOCKER_SANDBOX_ENGINE, args, opts);
 }
 
 type EnsureSandboxContainerParams = {
