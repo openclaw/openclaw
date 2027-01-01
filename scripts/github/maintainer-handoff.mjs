@@ -22,6 +22,16 @@ const QUOTA_BLOCKING_LABELS = new Set([
   "clawsweeper:needs-security-review",
 ]);
 
+const TERMINAL_ACTIONS_CONCLUSIONS = new Set([
+  "cancelled",
+  "failure",
+  "neutral",
+  "skipped",
+  "stale",
+  "success",
+  "timed_out",
+]);
+
 const REVIEW_STATUS = new Map([
   ["ready_for_maintainer_look", READY_FOR_MAINTAINER],
   ["waiting_on_maintainer", WAITING],
@@ -548,7 +558,7 @@ function requiredActionsAttempt(snapshot, check, selectedRun) {
     Array.isArray(jobs) &&
     !jobs.some((job) => job.name === check.name) &&
     run.status === "completed" &&
-    run.conclusion &&
+    TERMINAL_ACTIONS_CONCLUSIONS.has(run.conclusion) &&
     run.run_attempt > 1
   ) {
     if (
@@ -559,7 +569,8 @@ function requiredActionsAttempt(snapshot, check, selectedRun) {
           job.run_id === run.id &&
           job.head_sha === run.head_sha &&
           (job.run_attempt === undefined || job.run_attempt === run.run_attempt) &&
-          job.status === "completed",
+          job.status === "completed" &&
+          TERMINAL_ACTIONS_CONCLUSIONS.has(job.conclusion),
       )
     ) {
       return unknown();

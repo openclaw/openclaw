@@ -5048,6 +5048,8 @@ describe("protected contributor capacity", () => {
         let retained = false;
         let replaced = false;
         let incomplete = false;
+        let invalidConclusionAt = 0;
+        let omittedConclusion;
         h.github.rest.actions.listJobsForWorkflowRunAttempt = async (params) => {
           const response = await read(params);
           if (params.run_id !== run.id) {
@@ -5069,6 +5071,11 @@ describe("protected contributor capacity", () => {
             if (incomplete) {
               delete response.data.jobs[0].name;
             }
+            if (params.attempt_number === invalidConclusionAt) {
+              for (const job of response.data.jobs) {
+                job.conclusion = omittedConclusion;
+              }
+            }
           }
           response.data.total_count = response.data.jobs.length;
           return response;
@@ -5087,6 +5094,33 @@ describe("protected contributor capacity", () => {
         incomplete = true;
         assert.equal((await h.read()).status, "reconcile");
         incomplete = false;
+        for (const invalid of [undefined, null, "", "action_required", "pending", "unrecognized"]) {
+          run.conclusion = invalid;
+          assert.equal(
+            (await h.read()).status,
+            primary && invalid === "action_required" ? "restrict" : "reconcile",
+            `workflow outcome ${invalid}`,
+          );
+        }
+        run.conclusion = conclusion;
+        for (const attempt of [3, 2]) {
+          invalidConclusionAt = attempt;
+          for (const invalid of [
+            undefined,
+            null,
+            "",
+            "action_required",
+            "pending",
+            "unrecognized",
+          ]) {
+            omittedConclusion = invalid;
+            assert.equal((await h.read()).status, "reconcile", `attempt ${attempt}: ${invalid}`);
+            await h.run();
+            assert.deepEqual(closed(h), []);
+            assert.ok(!h.writes.some((write) => write.body?.includes(" admitted -->")));
+          }
+        }
+        invalidConclusionAt = 0;
         assert.equal((await h.read()).status, "admit");
         assert.ok(attempts.includes(2) && attempts.includes(1));
         replaced = true;
