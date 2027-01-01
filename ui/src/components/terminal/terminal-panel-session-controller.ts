@@ -19,6 +19,7 @@ import {
   focusTerminalSession,
   repaintTerminalSession,
 } from "./terminal-panel-session-rendering.ts";
+import { terminalFolderName } from "./terminal-panel-session-types.ts";
 import type {
   TerminalOperation,
   TerminalPanelError,
@@ -59,6 +60,10 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
   const ownedBootQueue = new TerminalTaskQueue();
   function updateState(next: Partial<TerminalPanelSessionState>): void {
     Object.assign(state, next);
+    const active = state.tabs.find((tab) => tab.id === state.activeId);
+    if (active) {
+      active.unread = false;
+    }
     host.publish();
   }
 
@@ -182,6 +187,12 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
       isCurrent: () => isTerminalOperationCurrent(operation, restore),
       shouldFocusOnOpen: restore && (() => !restore.input.interacted),
       onReady: (tab) => ownedReadiness.markReady(tab),
+      onOutput: (tab) => {
+        if (!tab.unread && tab.id !== state.activeId && state.tabs.includes(tab)) {
+          tab.unread = true;
+          host.publish();
+        }
+      },
       onExit: (tab, info) => handleExit(tab.id, info),
       captureDeliveryError: (tab) => captureDeliveryError(tab),
     });
@@ -211,19 +222,23 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
       readiness: ownedReadiness,
       onDeliveryError: reportDeliveryError,
     });
+    tab.folderName ??=
+      recovery.detailsFor(result.sessionId)?.name ??
+      terminalFolderName(tab, state.tabs, result.title);
     updateState({ tabs: [...state.tabs] });
     recovery.persist();
   }
 
   function removeTab(tab: TerminalPanelSessionTab): void {
     const wasActive = state.activeId === tab.id;
+    const index = state.tabs.indexOf(tab);
     disposeTab(tab);
     const tabs = state.tabs.filter((entry) => entry.id !== tab.id);
+    const replacement = tabs[Math.min(index, tabs.length - 1)];
     updateState({
       tabs,
-      activeId: wasActive ? (tabs.at(-1)?.id ?? null) : state.activeId,
+      activeId: wasActive ? (replacement?.id ?? null) : state.activeId,
     });
-    const replacement = tabs.at(-1);
     if (wasActive && replacement) {
       void host.updateComplete.then(() => {
         if (state.activeId === replacement.id) {
@@ -557,8 +572,11 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
       closeEmptyPanel();
     },
     switchTo(tabId: string, focus = true): void {
-      updateState({ activeId: tabId });
       const tab = state.tabs.find((entry) => entry.id === tabId);
+      if (!tab) {
+        return;
+      }
+      updateState({ activeId: tabId });
       void focusTerminalSession(tab, host.updateComplete, focus);
     },
   };
@@ -566,6 +584,7 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
   const recovery = new TerminalPanelSessionRecovery({
     storageScope: () =>
       host.inputs.page ? `:page:${JSON.stringify(host.inputs.routeTarget)}` : "",
+    durable: () => host.inputs.toolbar !== undefined,
     ownerDocument: () => host.inputs.ownerDocument,
     tabs: () => state.tabs,
     captureOperation: () => captureTerminalOperation(),

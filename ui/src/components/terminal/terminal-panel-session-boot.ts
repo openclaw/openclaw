@@ -107,6 +107,7 @@ export async function bootTerminalPanelSession(params: {
   isCurrent: () => boolean;
   shouldFocusOnOpen?: () => boolean;
   onReady: (tab: TerminalPanelSessionTab) => void;
+  onOutput: (tab: TerminalPanelSessionTab) => void;
   onExit: (tab: TerminalPanelSessionTab, info: Parameters<TerminalSink["onExit"]>[0]) => void;
   captureDeliveryError: (tab: TerminalPanelSessionTab) => (error: unknown) => void;
 }) {
@@ -147,7 +148,7 @@ export async function bootTerminalPanelSession(params: {
         parent,
         readOnly: controllerOptions?.readOnly ?? false,
         terminalOptions: {
-          fontSize: 11,
+          fontSize: panel.inputs.toolbar ? 14 : 11,
           fontFamily: panel.terminalFontFamily,
           cursorBlink: true,
           theme: terminalTheme(panel.inputs.themeMode),
@@ -195,6 +196,7 @@ export async function bootTerminalPanelSession(params: {
         tab.controller.write(TERMINAL_OUTPUT_ENCODER.encode(data));
         if (data.length > 0) {
           params.onReady(tab);
+          params.onOutput(tab);
         }
       }
     },
@@ -209,6 +211,7 @@ export async function bootTerminalPanelSession(params: {
         if (suffix) {
           tab.controller.write(TERMINAL_OUTPUT_ENCODER.encode(suffix));
           params.onReady(tab);
+          params.onOutput(tab);
         }
         return undefined;
       }
@@ -218,6 +221,9 @@ export async function bootTerminalPanelSession(params: {
             updateTerminalFont(tab.controller, panel.terminalFontFamily);
             if (data) {
               params.onReady(tab);
+            }
+            if (data.length > newlyObservedFrom) {
+              params.onOutput(tab);
             }
           }
         });

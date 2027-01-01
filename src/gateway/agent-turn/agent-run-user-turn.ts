@@ -62,6 +62,7 @@ import {
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import type { AgentRunRequest } from "../server-methods/agent-request-types.js";
 import { resolveSessionRuntimeCwd } from "../server-methods/agent-session-reset.js";
+import { isDirectGatewayUserClient } from "../server-methods/cron-creator-authority-admission.js";
 import { gatewayClientSenderFields } from "../server-methods/gateway-client-identity.js";
 import { isAttendedSessionCreator } from "../server-methods/gateway-personal-caller.js";
 import { resolveGatewayInputParticipant } from "../session-input-participant.js";
@@ -111,6 +112,22 @@ function captureOwnerAgentSource(
       deliver: false,
     },
   });
+}
+
+export function isDirectAgentUserRequest(
+  params: Pick<
+    Parameters<typeof prepareAgentRunUserTurn>[0],
+    "client" | "inputProvenance" | "suppressVisibleSessionEffects" | "request"
+  >,
+): boolean {
+  return (
+    isDirectGatewayUserClient(params.client) &&
+    !params.client?.internal?.agentToolCaller &&
+    !params.inputProvenance &&
+    !params.suppressVisibleSessionEffects &&
+    !params.request.swarmCollector &&
+    !params.request.internalEvents?.length
+  );
 }
 
 function captureQueuedAgentSource(params: Parameters<typeof prepareAgentRunUserTurn>[0]) {
@@ -481,6 +498,7 @@ export async function prepareAgentRunUserTurn(params: {
       };
       recorder = createUserTurnTranscriptRecorder({
         trackInputCompletion: trackRequesterCompletion || peerDelivery !== undefined,
+        awaitsCommittedReply: isDirectAgentUserRequest(params),
         pendingInputReplaySourceSessionKeys: settleWakeReplay?.sourceSessionKeys,
         input,
         target: trackRequesterCompletion
