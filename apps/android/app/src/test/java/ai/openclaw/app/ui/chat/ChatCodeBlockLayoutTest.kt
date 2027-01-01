@@ -29,6 +29,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -328,11 +329,11 @@ class ChatCodeBlockLayoutTest {
   }
 
   @Test
-  fun shortCodeKeepsItsCompleteHighlightedMonospaceLayoutWithoutNavigation() {
+  fun shortCodeKeepsItsCompleteHighlightedMonospaceLayoutWithCopy() {
     val code = "val answer = \"short\"\n  "
     show { ChatCodeBlock(code = code, language = "kotlin") }
 
-    composeRule.onNodeWithText("KOTLIN").assertIsDisplayed()
+    composeRule.onNodeWithText("Kotlin").assertIsDisplayed()
     visibleGlyph("short")
     val (_, layout) = renderedText("short")
     assertEquals(code.trimEnd(), layout.layoutInput.text.text)
@@ -342,9 +343,10 @@ class ChatCodeBlockLayoutTest {
       layout.layoutInput.text.spanStyles
         .isNotEmpty(),
     )
-    listOf("Start of code", "End of code", "Copy code").forEach { label ->
+    listOf("Start of code", "End of code").forEach { label ->
       composeRule.onNodeWithText(label).assertDoesNotExist()
     }
+    assertCopiedSource(code)
   }
 
   private fun show(
@@ -360,7 +362,7 @@ class ChatCodeBlockLayoutTest {
 
   private fun click(label: String) {
     composeRule
-      .onNode(hasText(label) and hasClickAction())
+      .onNode((hasText(label) or hasContentDescription(label)) and hasClickAction())
       .assertIsDisplayed()
       .assertIsEnabled()
       .performClick()

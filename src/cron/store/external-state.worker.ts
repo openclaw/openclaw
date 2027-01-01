@@ -1,3 +1,4 @@
+import { readOperatorRefusalCause } from "../../gateway/operator-refusal.js";
 import { getSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-context.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
@@ -50,6 +51,12 @@ export function mutateCronExternalStateInWorker(
               setCronSourceIdentity(job, sourceIdentity);
               if (change.kind === "failure") {
                 const { nowMs, cronConfig, defaultAgentId } = policy;
+                const alert = resolveFailureAlert(
+                  { deps: { cronConfig, defaultAgentId } },
+                  job,
+                  undefined,
+                  false,
+                );
                 const state: CronJobPolicyContext = {
                   deps: {
                     nowMs: () => nowMs,
@@ -59,9 +66,14 @@ export function mutateCronExternalStateInWorker(
                   },
                   preparedFailureAlert: {
                     jobId: input.jobId,
-                    value: resolveFailureAlert({ deps: { cronConfig, defaultAgentId } }, job),
+                    value:
+                      alert &&
+                      readOperatorRefusalCause(change.error)?.startsWith("automation-owner-")
+                        ? { ...alert, after: 1, cooldownMs: 0 }
+                        : alert,
                   },
                 };
+                const { queuedAtMs, runningAtMs, runningReceiptId } = job.state;
                 job.state.consecutiveErrors = Math.max(job.state.consecutiveErrors ?? 0, 4);
                 applyJobResult(
                   state,
@@ -78,6 +90,7 @@ export function mutateCronExternalStateInWorker(
                   { deferredNotifications: outcome.notifications },
                 );
                 job.state.nextRunAtMs = undefined;
+                Object.assign(job.state, { queuedAtMs, runningAtMs, runningReceiptId });
               }
               break;
             }
