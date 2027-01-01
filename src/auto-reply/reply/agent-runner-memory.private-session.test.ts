@@ -5,16 +5,18 @@ import { runMemoryFlushIfNeeded } from "./agent-runner-memory.js";
 import { compactionConfig, createFlushSessionEntry } from "./agent-runner-memory.test-support.js";
 import { createTestFollowupRun } from "./agent-runner.test-fixtures.js";
 
-const { resolveFollowupAgentRuntimeIdMock } = vi.hoisted(() => ({
-  resolveFollowupAgentRuntimeIdMock: vi.fn(() => {
-    throw new Error("flush continued past the private-session guard");
-  }),
+const { resolveMemoryFlushPlanMock } = vi.hoisted(() => ({
+  resolveMemoryFlushPlanMock: vi.fn(() => null),
 }));
 
 vi.mock("./agent-runner-memory-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./agent-runner-memory-runtime.js")>()),
   resolveMemoryFlushSandbox: async () => ({ writable: true, toolPolicy: undefined }),
-  resolveFollowupAgentRuntimeId: resolveFollowupAgentRuntimeIdMock,
+}));
+
+vi.mock("../../plugins/memory-state.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/memory-state.js")>()),
+  resolveMemoryFlushPlan: resolveMemoryFlushPlanMock,
 }));
 
 afterEach(() => {
@@ -42,10 +44,10 @@ function runFlush(privateSession: boolean) {
 it("skips the memory flush for a private session", async () => {
   const { sessionEntry, run } = runFlush(true);
   await expect(run).resolves.toEqual({ sessionEntry, outcome: "skipped" });
-  expect(resolveFollowupAgentRuntimeIdMock).not.toHaveBeenCalled();
+  expect(resolveMemoryFlushPlanMock).not.toHaveBeenCalled();
 });
 
 it("continues the memory flush for a normal session", async () => {
-  await runFlush(false).run.catch(() => undefined);
-  expect(resolveFollowupAgentRuntimeIdMock).toHaveBeenCalledOnce();
+  await runFlush(false).run;
+  expect(resolveMemoryFlushPlanMock).toHaveBeenCalledOnce();
 });
