@@ -471,7 +471,7 @@ export function prepareChatSessionAbort(
         }
         if (
           !hasUnauthorizedOwner &&
-          waitingTurns.stop(isCommandStop && isLifecycleAbort && !keepQueued)
+          waitingTurns.stop(isCommandStop && isLifecycleAbort && !keepQueued ? "clear" : "session")
         ) {
           result.aborted = true;
           waitingTurns.runIds.forEach(recordRun);

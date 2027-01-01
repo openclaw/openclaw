@@ -1,4 +1,3 @@
-import { isSameSessionOccurrence } from "./session-archive-undo.js";
 import type { InternalSessionEntry } from "./types.js";
 
 type RestartResumeMarker = NonNullable<InternalSessionEntry["resumeAfterRestart"]>;
@@ -10,20 +9,10 @@ const personOf = (source: RestartResumeMarker["operatorSource"]) =>
       ? undefined
       : source?.snapshot.profileId;
 
-type RestartTurn = Pick<
-  InternalSessionEntry,
-  "sessionId" | "lifecycleRevision" | "resumeAfterRestart" | "lifecycleRunId"
->;
-
-export function restartTurnRunId(entry: RestartTurn) {
+export function restartTurnRunId(
+  entry: Pick<InternalSessionEntry, "resumeAfterRestart" | "lifecycleRunId">,
+) {
   return entry.resumeAfterRestart?.sourceRunId ?? entry.lifecycleRunId;
-}
-
-export function isSameRestartTurn(current: RestartTurn, captured: RestartTurn) {
-  return (
-    isSameSessionOccurrence(current, captured) &&
-    restartTurnRunId(current) === restartTurnRunId(captured)
-  );
 }
 
 export function matchesRestartTurnFilter(

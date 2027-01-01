@@ -81,6 +81,10 @@ const MISSING_SOURCE_NOTICE =
 
 it.each([
   { requester: "preserved", ended: false, correction: false },
+  { requester: "run only without a row", ended: false, correction: false },
+  { requester: "generic marker", ended: false, correction: false },
+  { requester: "replaced terminal run", ended: false, correction: false },
+  { requester: "missed during discovery", ended: false, correction: false },
   { requester: "replaced without a row", ended: false, correction: false },
   { requester: "replaced before selection", ended: false, correction: false },
   { requester: "replaced before commit", ended: false, correction: false },
@@ -145,11 +149,17 @@ it.each([
           ...(current ? { createdActor: current.entry.createdActor } : {}),
         };
         replaceSessionEntrySync(target, entry);
-        const withoutRow = requester === "replaced without a row";
+        const runOnly = requester === "run only without a row";
+        const withoutRow = runOnly || requester === "replaced without a row";
+        const replacedTerminal = requester === "replaced terminal run";
+        const generic = requester === "generic marker" || replacedTerminal;
+        const missed = requester === "missed during discovery";
+        const clear = requester === "generic marker" || missed;
         const replaced =
-          withoutRow ||
+          requester === "replaced without a row" ||
           requester === "replaced before selection" ||
-          requester === "replaced before commit";
+          requester === "replaced before commit" ||
+          replacedTerminal;
         const failedPeer =
           requester === "preserved with failed peer"
             ? { ...target, sessionKey: "agent:main:dashboard:peer", sessionId: "peer-session" }
@@ -165,13 +175,22 @@ it.each([
             },
           });
         }
-        if (requester === "preserved" || failedPeer || replaced) {
+        const stopped = requester === "preserved" || failedPeer || replaced || runOnly || clear;
+        if (stopped) {
           replaceSessionEntrySync(target, {
             ...entry,
-            resumeAfterRestart: {
-              sourceRunId: "interrupted",
-              operatorSource: requesterOperatorSource,
-            },
+            ...(generic
+              ? {
+                  lifecycleRunId: "interrupted",
+                  activeWriterRunId: "interrupted",
+                  resumeAfterRestart: {},
+                }
+              : {
+                  resumeAfterRestart: {
+                    sourceRunId: "interrupted",
+                    operatorSource: requesterOperatorSource,
+                  },
+                }),
           });
         }
         if (correction === "scope") {
@@ -336,7 +355,7 @@ it.each([
           }
           expect(subagentRuns.isCompletionAuthorityRetired(child)).toBe(true);
           const restart = { context, signal: new AbortController().signal, log: { warn: vi.fn() } };
-          if (requester === "preserved" || failedPeer || replaced) {
+          if (stopped) {
             const before = (await readSessionQueuedInputPage(target)).rows;
             expect(before).toHaveLength(withoutRow ? 0 : 1);
             const create = admission.createRestartAdmissionQueue;
@@ -365,6 +384,11 @@ it.each([
                 };
               });
             using resume = vi.spyOn(registry, "resumeSubagentRun").mockImplementation(() => {});
+            const readOrphans = withdrawal.listOrphanedSessionPendingInputTargets;
+            using scan = vi.spyOn(withdrawal, "listOrphanedSessionPendingInputTargets");
+            if (missed) {
+              scan.mockRejectedValue(new Error("Queue scan unavailable"));
+            }
             const recovery = resumeMarkedSessions(restart);
             try {
               await Promise.race([waiting.promise, recovery]);
@@ -390,26 +414,74 @@ it.each([
                     operatorSource: requesterOperatorSource,
                   },
                 });
-              if (withoutRow || requester === "replaced before selection") {
+              if (
+                requester === "replaced without a row" ||
+                requester === "replaced before selection"
+              ) {
                 replaceRun();
               }
               const acknowledge = restartRecovery.acknowledgeRestartResumeMarker;
               using marker = vi.spyOn(restartRecovery, "acknowledgeRestartResumeMarker");
-              if (requester === "replaced before commit") {
+              if (requester === "replaced before commit" || replacedTerminal) {
                 marker.mockImplementationOnce(async (...args) => {
-                  replaceRun();
+                  if (replacedTerminal) {
+                    replaceSessionEntrySync(target, {
+                      ...entry,
+                      lastRunId: "replacement",
+                      resumeAfterRestart: {},
+                    });
+                  } else {
+                    replaceRun();
+                  }
                   return await acknowledge(...args);
                 });
               }
-              expect(stop.stop(replaced)).toBe(true);
+              if (missed) {
+                expect(scan).toHaveBeenCalledTimes(4);
+                scan.mockImplementation(readOrphans);
+              }
+              expect(stop.stop(clear || replaced ? "clear" : runOnly ? "run" : "session")).toBe(
+                true,
+              );
               await stop.settle();
+              if (clear || runOnly) {
+                const saved = await readSessionEntryReadOnlyInWorker(target);
+                expect(saved).toBeDefined();
+                expect(saved?.resumeAfterRestart).toBeUndefined();
+                if (generic) {
+                  expect(saved?.lastRunId).toBe("interrupted");
+                }
+                if (missed) {
+                  expect(scan).toHaveBeenCalledTimes(5);
+                }
+                if (clear) {
+                  expect(
+                    await readSessionSubmittedInput(target, `${runId}:user`, {
+                      includeSource: true,
+                    }),
+                  ).toMatchObject({
+                    source: "pending",
+                    state: "cancelled",
+                    endCause: "user-stop",
+                  });
+                }
+              }
               if (replaced) {
-                expect(marker).toHaveBeenCalledTimes(
-                  requester === "replaced before commit" ? 1 : 0,
-                );
-                expect(
-                  (await readSessionEntryReadOnlyInWorker(target))?.resumeAfterRestart?.sourceRunId,
-                ).toBe("replacement");
+                if (replacedTerminal) {
+                  expect(marker).toHaveBeenCalledOnce();
+                  expect(await readSessionEntryReadOnlyInWorker(target)).toMatchObject({
+                    lastRunId: "replacement",
+                    resumeAfterRestart: {},
+                  });
+                } else {
+                  expect(marker).toHaveBeenCalledTimes(
+                    requester === "replaced before commit" ? 1 : 0,
+                  );
+                  expect(
+                    (await readSessionEntryReadOnlyInWorker(target))?.resumeAfterRestart
+                      ?.sourceRunId,
+                  ).toBe("replacement");
+                }
               }
               if (failedPeer) {
                 const peer = captureWaitingRestartTurns(
@@ -424,7 +496,7 @@ it.each([
                 using write = vi
                   .spyOn(pendingStore, "preparePendingInputStore")
                   .mockRejectedValueOnce(new Error("Queue storage unavailable"));
-                expect(peer.stop(true)).toBe(true);
+                expect(peer.stop("clear")).toBe(true);
                 await expect(peer.settle()).rejects.toThrow("Queue storage unavailable");
                 expect(write).toHaveBeenCalledTimes(1);
               }
@@ -437,8 +509,10 @@ it.each([
                 await recovery;
               }
             }
-            expect((await readSessionQueuedInputPage(target)).rows).toEqual(before);
-            expect(resume.mock.calls.map(([resumed]) => resumed)).toEqual([child.runId]);
+            expect((await readSessionQueuedInputPage(target)).rows).toEqual(clear ? [] : before);
+            expect(resume.mock.calls.map(([resumed]) => resumed)).toEqual(
+              clear ? [] : [child.runId],
+            );
             if (failedPeer) {
               expect((await readSessionQueuedInputPage(failedPeer)).rows).toMatchObject([
                 { input_id: "failed-input", state: "queued" },

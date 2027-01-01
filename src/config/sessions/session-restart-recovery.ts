@@ -10,7 +10,6 @@ import { readSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.j
 import { captureSessionEntrySourceAssertion } from "./session-entry-source-authority.js";
 import {
   isRestartResumeEntryOutOfScope,
-  isSameRestartTurn,
   restartResumeMarkerMatchesRun,
   selectPendingRestartShellCalls,
   selectRestartResumeOperatorSource,
@@ -57,22 +56,41 @@ export function isRestartRecoveryPending(
   );
 }
 
+export function isSameRestartTurn(
+  current: InternalSessionEntry,
+  captured: InternalSessionEntry,
+  source: "summary" | "committed",
+) {
+  // Discovery projects large markers. Compare the run fields it always reads,
+  // then require the complete saved marker on retries and acknowledgement.
+  return (
+    isSameSessionOccurrence(current, captured) &&
+    current.lifecycleRunId === captured.lifecycleRunId &&
+    current.activeWriterRunId === captured.activeWriterRunId &&
+    current.lastRunId === captured.lastRunId &&
+    (source === "summary"
+      ? current.resumeAfterRestart?.sourceRunId === captured.resumeAfterRestart?.sourceRunId
+      : isDeepStrictEqual(current.resumeAfterRestart, captured.resumeAfterRestart))
+  );
+}
+
 export async function acknowledgeRestartResumeMarker(
   target: Target,
   entry: InternalSessionEntry,
   marker: Marker,
   assertCurrent: () => void,
   refused: boolean,
-  stoppedTurn?: InternalSessionEntry,
+  stopped = false,
 ) {
   let acknowledged = false;
   await patchSessionEntryCore(
     target,
     (current) => {
       if (
-        !isSameSessionOccurrence(current, entry) ||
-        (stoppedTurn && !isSameRestartTurn(current, stoppedTurn)) ||
-        !isDeepStrictEqual(current.resumeAfterRestart, marker)
+        stopped
+          ? !entry.resumeAfterRestart || !isSameRestartTurn(current, entry, "committed")
+          : !isSameSessionOccurrence(current, entry) ||
+            !isDeepStrictEqual(current.resumeAfterRestart, marker)
       ) {
         return null;
       }

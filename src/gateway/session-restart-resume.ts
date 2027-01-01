@@ -24,8 +24,10 @@ import {
   readQueuedWriterInputForYieldedSession,
   readUnreadSubagentTask,
 } from "../config/sessions/session-pending-input-source.js";
+import { listOrphanedSessionPendingInputTargets } from "../config/sessions/session-pending-input-withdrawal.js";
 import {
   acknowledgeRestartResumeMarker,
+  isSameRestartTurn,
   isRestartRecoveryPending,
   reconcileInterruptedShellCalls,
   resolveInterruptedShellNoticeRoute,
@@ -34,7 +36,6 @@ import {
   createLiveRestartResumeMarker,
   isCompletedRestartResumeSelection,
   isRestartResumeEntryOutOfScope,
-  isSameRestartTurn,
   restartTurnRunId,
   restartResumeMarkerMatchesRun,
   restartResumeSelectionOwnsRetainedRun,
@@ -70,7 +71,10 @@ import { chatRef } from "../sessions/chat-ref.js";
 import { shouldWake } from "../sessions/owed.js";
 import { resolveSendPolicy } from "../sessions/send-policy.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
-import { registerWaitingRestartTurn } from "../sessions/session-restart-waiting-turns.js";
+import {
+  registerWaitingRestartTurn,
+  type RestartStopPolicy,
+} from "../sessions/session-restart-waiting-turns.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
@@ -356,7 +360,7 @@ class DeferredRestartInputs extends Map<string, () => Promise<void>> {
 
 type PendingRestartTurn = {
   stop: AbortController;
-  clearQueued: boolean;
+  policy?: RestartStopPolicy;
   finish: (error?: unknown) => void;
 };
 
@@ -382,7 +386,7 @@ function registerPreparedRestartTurns(
       const stop = new AbortController();
       const finished = createDeferredCore();
       void finished.promise.catch(() => {});
-      const pendingTurn: PendingRestartTurn = { stop, clearQueued: false, finish };
+      const pendingTurn: PendingRestartTurn = { stop, finish };
       const unregister = registerWaitingRestartTurn(
         {
           agentId: parseAgentSessionKey(sessionKey)?.agentId ?? store.target.agentId,
@@ -390,8 +394,11 @@ function registerPreparedRestartTurns(
           sessionKey,
           sessionId: entry.sessionId,
           runId: restartTurnRunId(entry),
-          stop: async (clearQueued) => {
-            pendingTurn.clearQueued ||= clearQueued;
+          stop: async (policy) => {
+            // Concurrent Stop requests may broaden the scope, never narrow it.
+            if (!pendingTurn.policy || pendingTurn.policy === "run" || policy === "clear") {
+              pendingTurn.policy = policy;
+            }
             stop.abort(new Error("The interrupted turn was stopped."));
             await finished.promise;
           },
@@ -764,12 +771,17 @@ async function resumeRestartStore(
         session.ready.resolve();
       }
     }
+    type RestartSelection = {
+      snapshot: InternalSessionEntry;
+      committed?: { entry: InternalSessionEntry; captured: boolean };
+    };
     const resumeEntry = async (
       sessionKey: string,
-      snapshotEntry: InternalSessionEntry,
+      selection: RestartSelection,
       { assertCurrent: assertRecoveryCurrent, ownsInput }: RestartCompletionCustody,
       stop?: AbortSignal,
     ): Promise<{ accessUnavailable: unknown } | { stopped: string } | undefined> => {
+      const snapshotEntry = selection.snapshot;
       const assertWanted = () => {
         signal.throwIfAborted();
         stop?.throwIfAborted();
@@ -804,6 +816,7 @@ async function resumeRestartStore(
         }
         const resumed = await applySessionEntryReplacements<
           | {
+              captured: boolean;
               entry: InternalSessionEntry;
               marker: NonNullable<InternalSessionEntry["resumeAfterRestart"]>;
               parked: ReturnType<typeof resolveSessionYieldWait>;
@@ -862,7 +875,11 @@ async function resumeRestartStore(
             ) {
               parked = undefined;
             }
-            if (stop?.aborted && !isSameRestartTurn(selected, snapshotEntry)) {
+            const captured = selection.committed
+              ? selection.committed.captured &&
+                isSameRestartTurn(selected, selection.committed.entry, "committed")
+              : isSameRestartTurn(selected, snapshotEntry, "summary");
+            if (stop?.aborted && !captured) {
               return { result: undefined };
             }
             const sameRun = selected.lifecycleRunId === snapshotEntry.lifecycleRunId;
@@ -914,7 +931,7 @@ async function resumeRestartStore(
                   : {}),
             };
             return {
-              result: marker ? { entry, marker, parked, skip, childResume } : undefined,
+              result: marker ? { entry, marker, parked, skip, childResume, captured } : undefined,
               replacements:
                 orphanedRun ||
                 selected.mainRestartRecovery ||
@@ -935,6 +952,9 @@ async function resumeRestartStore(
           return undefined;
         }
         const { entry, marker, parked, skip, childResume } = resumed;
+        // Interrupting an orphan clears lifecycleRunId, even for a generic marker.
+        // Carry our committed transition through access retries without adopting a replacement.
+        selection.committed = { entry, captured: resumed.captured };
         const pendingShell = selectPendingRestartShellCalls(entry, marker);
         let admissionStage = "principal";
         if (skip && !childResume) {
@@ -1181,13 +1201,14 @@ async function resumeRestartStore(
             );
           }
           const acknowledge = () =>
+            (!stopped || resumed.captured) &&
             acknowledgeRestartResumeMarker(
               { ...target, agentId, sessionKey },
               entry,
               marker,
               assertRecoveryCurrent,
               failed,
-              stopped ? snapshotEntry : undefined,
+              stopped,
             );
           if (replacement) {
             void replacement
@@ -1255,7 +1276,16 @@ async function resumeRestartStore(
         }
       });
     };
-    const clearSavedInputs = async (queued: PreparedRestartStore["orphaned"][number]) => {
+    const clearSavedInputs = async (sessionKey: string, sessionId: string) => {
+      // Exhausted discovery is not evidence of an empty queue. Recheck the
+      // acknowledged occurrence through the same prior-generation owner.
+      const targets = store.queuedInputDiscoveryComplete
+        ? orphaned
+        : await listOrphanedSessionPendingInputTargets(target);
+      const queued = targets.find((row) => matchesSessionTranscriptRef(row, sessionKey, sessionId));
+      if (!queued) {
+        return false;
+      }
       const agentId = parseAgentSessionKey(queued.sessionKey)?.agentId ?? target.agentId;
       // Use the pending-input owner without acquiring a replay permit or dispatching a send.
       const remaining = await continueSessionQueuedInputs(
@@ -1270,6 +1300,7 @@ async function resumeRestartStore(
       if (remaining) {
         throw remaining.error;
       }
+      return true;
     };
     const replayQueuedInputs = async (
       session: PreparedRestartStore["orphaned"][number],
@@ -1326,7 +1357,7 @@ async function resumeRestartStore(
     };
     const retryWhenAccessReturns = (
       { sessionKey, own, isHuman }: (typeof plannedAdmissions)[number],
-      entry: InternalSessionEntry,
+      selection: RestartSelection,
       reason: unknown,
     ) => {
       const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? target.agentId;
@@ -1337,7 +1368,7 @@ async function resumeRestartStore(
       let flight: Promise<void> | undefined;
       const resume = async () => {
         const custody = await own.prepare();
-        const result = await resumeEntry(sessionKey, entry, custody, stop.signal);
+        const result = await resumeEntry(sessionKey, selection, custody, stop.signal);
         if (result && "accessUnavailable" in result) {
           throw result.accessUnavailable;
         }
@@ -1346,14 +1377,9 @@ async function resumeRestartStore(
         signal.removeEventListener("abort", unregister);
         try {
           const queued = queuedByKey.get(sessionKey);
-          if (
-            queued &&
-            clearSaved &&
-            result &&
-            matchesSessionTranscriptRef(queued, sessionKey, result.stopped)
-          ) {
-            await clearSavedInputs(queued);
-          } else if (queued) {
+          const cleared =
+            clearSaved && result && (await clearSavedInputs(sessionKey, result.stopped));
+          if (queued && !cleared) {
             await replayQueuedInputs(queued, custody, isHuman);
           }
           await own.resume();
@@ -1404,10 +1430,10 @@ async function resumeRestartStore(
           agentId,
           storePath: target.storePath,
           sessionKey,
-          sessionId: entry.sessionId,
-          runId: restartTurnRunId(entry),
-          stop: async (clearQueued) => {
-            clearSaved ||= clearQueued;
+          sessionId: selection.snapshot.sessionId,
+          runId: restartTurnRunId(selection.snapshot),
+          stop: async (policy) => {
+            clearSaved ||= policy === "clear";
             stop.abort(new Error("The interrupted turn was stopped."));
             // A retry that reached queue settlement owns the Stop result. Only an
             // access refusal before that point can be retried as a stopped turn.
@@ -1492,37 +1518,46 @@ async function resumeRestartStore(
                 { target, entries: [] },
               ));
             signal.throwIfAborted();
+            const selection = entry && { snapshot: entry };
             let result =
-              entry && (await resumeEntry(sessionKey, entry, settlement, pendingTurn?.stop.signal));
+              selection &&
+              (await resumeEntry(sessionKey, selection, settlement, pendingTurn?.stop.signal));
             if (
               result &&
               "accessUnavailable" in result &&
-              entry &&
+              selection &&
               pendingTurn?.stop.signal.aborted
             ) {
-              result = await resumeEntry(sessionKey, entry, settlement, pendingTurn.stop.signal);
+              result = await resumeEntry(
+                sessionKey,
+                selection,
+                settlement,
+                pendingTurn.stop.signal,
+              );
             }
-            if (result && "accessUnavailable" in result && entry) {
-              retryWhenAccessReturns(planned, entry, result.accessUnavailable);
+            if (result && "accessUnavailable" in result && selection) {
+              retryWhenAccessReturns(planned, selection, result.accessUnavailable);
               pendingTurn?.finish();
               return;
             }
             const queued = queuedByKey.get(sessionKey);
             if (
-              pendingTurn?.clearQueued &&
-              queued &&
+              pendingTurn?.policy === "clear" &&
               result &&
               "stopped" in result &&
-              matchesSessionTranscriptRef(queued, sessionKey, result.stopped)
+              (await clearSavedInputs(sessionKey, result.stopped))
             ) {
-              await clearSavedInputs(queued);
               pendingTurn.finish();
               return;
             }
             pendingTurn?.finish();
-            if (queued || (pendingTurn?.stop.signal.aborted && !result)) {
+            if (
+              queued ||
+              (pendingTurn?.stop.signal.aborted && (!result || pendingTurn.policy === "run"))
+            ) {
               // Acknowledge Stop first. Replay stays inside this session's ordered
-              // work and must regain normal admission before its first dispatch.
+              // work. A run-only stop can leave a completed helper awaiting delivery
+              // even before the helper has staged a queued input.
               admitted ??= await admit(signal);
               if (queued) {
                 await replayQueuedInputs(queued, admitted.custody, isHuman);

@@ -6,13 +6,16 @@ import { bindGatewayContextResolver } from "../plugins/runtime/gateway-context-b
 import { normalizeAgentId } from "../routing/session-key.js";
 import { resolveGlobalSet } from "../shared/global-singleton.js";
 
+// A run-only abort leaves the session's pending helper deliveries intact.
+export type RestartStopPolicy = "run" | "session" | "clear";
+
 export type WaitingRestartTurn = Readonly<{
   agentId: string;
   storePath: string;
   sessionKey: string;
   sessionId: string;
   runId?: string;
-  stop: (clearQueued: boolean) => Promise<void>;
+  stop: (policy: RestartStopPolicy) => Promise<void>;
 }>;
 
 const waitingTurns = resolveGlobalSet<WaitingRestartTurn>(
@@ -55,12 +58,12 @@ export function captureWaitingRestartTurns(
   return {
     turns,
     runIds: turns.flatMap((turn) => turn.runId ?? []),
-    stop(clearQueued = false): boolean {
+    stop(policy: RestartStopPolicy = "session"): boolean {
       const active = turns.filter((turn) => waitingTurns.has(turn));
       if (settled || active.length === 0) {
         return false;
       }
-      settled = Promise.all(active.map((turn) => turn.stop(clearQueued))).then(() => undefined);
+      settled = Promise.all(active.map((turn) => turn.stop(policy))).then(() => undefined);
       void settled.catch(() => {});
       return true;
     },

@@ -36,6 +36,7 @@ import type { InternalSessionEntry, SessionEntry } from "../config/sessions/type
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { rotateAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { attachSessionControllerInputOperation } from "../sessions/session-controller.mailbox-claim.js";
 import {
@@ -130,6 +131,64 @@ it("requests original recorded custody only at the actual marked restart admissi
       admission.mockRestore();
     }
   }));
+
+it.each([false, true])(
+  "checks the committed restart marker when Stop follows an access outage (replaced=%s)",
+  (replaced) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const cfg = { agents: { entries: { main: {} } } };
+      setRuntimeConfigSnapshot(cfg);
+      const context = createContext([], () => cfg);
+      context.resolveGatewayContext = () => context;
+      const target = {
+        agentId: "main",
+        sessionKey: "agent:main:projected-marker",
+        sessionId: "projected-marker",
+      };
+      const runId = "interrupted";
+      // Discovery projects markers above 8 KiB without their source policy.
+      const marker = { sourcePolicy: { context: "x".repeat(9000) } };
+      replaceSessionEntrySync(target, {
+        sessionId: target.sessionId,
+        updatedAt: 1,
+        lifecycleRunId: runId,
+        activeWriterRunId: runId,
+        resumeAfterRestart: marker,
+      });
+      const controller = new AbortController();
+      using authority = vi
+        .spyOn(systemTurnAuthority, "prepareSessionSystemTurnAuthority")
+        .mockRejectedValue(new GatewayOperatorAccessUnavailableError());
+      try {
+        await resumeMarkedSessions({ context, signal: controller.signal, log: { warn: vi.fn() } });
+        expect(authority).toHaveBeenCalled();
+        const entry = loadExactSessionEntry(target)!.entry;
+        expect(entry.lifecycleRunId).toBeUndefined();
+        expect(entry.lastRunId).toBe(runId);
+        expect(entry.resumeAfterRestart).toEqual(marker);
+        const replacement = { sourcePolicy: { context: "new" } };
+        if (replaced) {
+          replaceSessionEntrySync(target, { ...entry, resumeAfterRestart: replacement });
+        }
+        const stop = captureWaitingRestartTurns(
+          {
+            sessionKeys: [target.sessionKey],
+            sessionId: target.sessionId,
+            agentId: target.agentId,
+            runId,
+          },
+          context.resolveGatewayContext,
+        );
+        expect(stop.stop("run")).toBe(true);
+        await stop.settle();
+        expect(loadExactSessionEntry(target)!.entry.resumeAfterRestart).toEqual(
+          replaced ? replacement : undefined,
+        );
+      } finally {
+        controller.abort();
+      }
+    }),
+);
 
 it("limits restart discovery to the default store being admitted", ({ signal }) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {

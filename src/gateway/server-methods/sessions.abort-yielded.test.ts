@@ -42,7 +42,10 @@ import {
   listRpcSourceEntries,
   registerRpcSource,
 } from "../../sessions/session-controller.rpc-sources.js";
-import { registerWaitingRestartTurn } from "../../sessions/session-restart-waiting-turns.js";
+import {
+  registerWaitingRestartTurn,
+  type WaitingRestartTurn,
+} from "../../sessions/session-restart-waiting-turns.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db.js";
 import { listOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.test-support.js";
 import { createChatAbortOps } from "../chat-abort-ops.js";
@@ -283,7 +286,7 @@ const stopAdmin = {
 };
 
 function registerDormantRestart(runId: string) {
-  const stop = vi.fn<(clearQueued: boolean) => Promise<void>>().mockResolvedValue(undefined);
+  const stop = vi.fn<WaitingRestartTurn["stop"]>().mockResolvedValue(undefined);
   const unregister = registerWaitingRestartTurn(
     {
       agentId: "main",
@@ -335,7 +338,7 @@ it("drains the dormant restart turn on archive without clearing a different run"
     });
     await fixture.settle();
     expect(result.aborted).toBe(true);
-    expect(matching.stop).toHaveBeenCalledExactlyOnceWith(false);
+    expect(matching.stop).toHaveBeenCalledExactlyOnceWith("session");
     expect(other.stop).not.toHaveBeenCalled();
   } finally {
     other.unregister();
@@ -365,7 +368,7 @@ it.each([
     await fixture.settle();
     expect(respond.mock.calls[0]?.[0]).toBe(true);
     expect(respond.mock.calls[0]?.[1]).toMatchObject({ ok: true, status: "aborted" });
-    expect(stop).toHaveBeenCalledExactlyOnceWith(clear);
+    expect(stop).toHaveBeenCalledExactlyOnceWith(clear ? "clear" : "session");
     expect(queued.input.abortSignal.aborted).toBe(clear);
     expect(Boolean(queued.input.paused)).toBe(mode === "pause");
     if (mode === "pause") {
