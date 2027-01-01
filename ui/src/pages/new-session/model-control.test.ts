@@ -1472,6 +1472,12 @@ it.each([
     stops: ["default", "low", "medium", "high", "xhigh", "ultra"],
   },
   {
+    name: "a default model with mandatory reasoning and a saved level",
+    saved: "xhigh",
+    row: { reasoning: false },
+    stops: ["default", "low", "medium", "high", "xhigh", "ultra"],
+  },
+  {
     name: "a model without reasoning that lists Ultra",
     model: "openai/gpt-5.6-sol",
     row: { reasoning: false, thinkingLevels: levels(["off", "ultra"]) },
@@ -1498,11 +1504,32 @@ it.each([
   );
   await draft.settle();
   expect(draft.stops()).toEqual(stops);
+  expect(draft.sent()).toBe(saved);
   const sent = stops.map((stop) => {
     draft.pick(stop);
     return draft.sent() ?? "default";
   });
   expect(sent).toEqual(stops);
+});
+
+it.each([
+  { caller: "a scheduled job", recoverEffortLevels: undefined, reasoning: true, expected: "" },
+  { caller: "New Session", recoverEffortLevels: true, reasoning: true, expected: "xhigh" },
+  {
+    caller: "New Session with mandatory reasoning",
+    recoverEffortLevels: true,
+    reasoning: false,
+    expected: "xhigh",
+  },
+])("checks a level for $caller", ({ recoverEffortLevels, reasoning, expected }) => {
+  const { thinkingLevel } = modelTarget.reconcileDraftModelSelection({
+    model: "",
+    thinkingLevel: "xhigh",
+    agent: startupRoster,
+    catalog: [{ ...recoveredSol, reasoning }],
+    recoverEffortLevels,
+  });
+  expect(thinkingLevel).toBe(expected);
 });
 
 it("sends a picked level through a partial list and a failed refresh", async () => {

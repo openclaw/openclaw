@@ -127,10 +127,9 @@ export function resolveDraftModelControls(params: {
     metadata.catalog,
   ] as const;
   const submissionProfile = resolveThinkingProfileForSession(...thinkingArgs);
-  const thinkingProfile =
-    params.recoverEffortLevels && entry?.reasoning !== false
-      ? resolveThinkingDisplayProfile(...thinkingArgs)
-      : submissionProfile;
+  const thinkingProfile = params.recoverEffortLevels
+    ? resolveThinkingDisplayProfile(...thinkingArgs)
+    : submissionProfile;
   const thinkingSession = resolveDraftThinkingTarget(selectedTarget, undefined, selection);
   const thinkingDefaults = {
     modelProvider: defaultTarget?.provider ?? null,
@@ -355,6 +354,7 @@ export function reconcileDraftModelSelection(params: {
   defaults?: SessionsListResult["defaults"];
   catalog: ModelCatalogEntry[];
   modelSelectionPolicy?: ModelCatalogResult["modelSelectionPolicy"];
+  recoverEffortLevels?: boolean;
 }): {
   model: string;
   agentRuntime?: string;
@@ -410,26 +410,22 @@ export function reconcileDraftModelSelection(params: {
   if (!params.thinkingLevel) {
     return { ...selection, thinkingLevel: "", repaired };
   }
-  const thinkingTarget = resolveDraftThinkingTarget(
-    selectedTarget ?? defaultTarget,
-    selected ? undefined : agent,
-    { agentRuntime: params.agentRuntime },
-  );
+  const thinkingArgs = [
+    resolveDraftThinkingTarget(selectedTarget ?? defaultTarget, selected ? undefined : agent, {
+      agentRuntime: params.agentRuntime,
+    }),
+    selected ? undefined : defaults,
+    params.catalog,
+  ] as const;
   const normalizedThinking = normalizeThinkingOptionValue(params.thinkingLevel);
-  const supported = [resolveThinkingProfileForSession, resolveThinkingDisplayProfile].some(
-    (resolveProfile) => {
-      const levels = resolveProfile(
-        thinkingTarget,
-        selected ? undefined : defaults,
-        params.catalog,
-      )?.thinkingLevels;
-      return (
-        !levels ||
-        levels.some((level) => normalizeThinkingOptionValue(level.id) === normalizedThinking)
-      );
-    },
-  );
-  if (targetEntry?.reasoning === false || !supported) {
+  const offers = (profile: ReturnType<typeof resolveThinkingProfileForSession>) =>
+    profile?.thinkingLevels?.some(
+      (level) => normalizeThinkingOptionValue(level.id) === normalizedThinking,
+    );
+  const recovered =
+    params.recoverEffortLevels && offers(resolveThinkingDisplayProfile(...thinkingArgs));
+  const supported = offers(resolveThinkingProfileForSession(...thinkingArgs));
+  if (!recovered && (targetEntry?.reasoning === false || supported === false)) {
     return { ...selection, thinkingLevel: "", repaired: true };
   }
   return {
