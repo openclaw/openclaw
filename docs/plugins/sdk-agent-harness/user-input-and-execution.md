@@ -91,6 +91,11 @@ operator profile may steer it. Omitting the field permits cross-profile steering
 
 ### Harness and attempt types
 
+When `bootstrapContextMode` is `"none"`, skip workspace files, bootstrap
+hooks, and native project document discovery on start and resume. Unlike
+`"lightweight"`, this mode does not allow hooks to add files. If the harness
+cannot enforce this boundary, reject the attempt before sending model input.
+
 New harnesses should implement `AgentHarnessV2`. It requires `hostCapabilities`. Packages
 that adopt V2 must declare `openclaw.compat.pluginApi: ">=2026.8.1"` or newer. Import the
 parameter types from the runtime subpath:

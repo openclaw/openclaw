@@ -588,7 +588,7 @@ describe("createVoiceCallRuntime lifecycle", () => {
           "*": { inbound: "per-call", outbound: "none" },
           "+15550001234": { inbound: "per-phone", outbound: "per-phone" },
           "+15550009999": { outbound: key },
-          "+15550008888": { inbound: "main" },
+          "+15550008888": { inbound: "main", outbound: "main" },
         },
       }),
       createConsultRuntime(runAgentTurn, { [key]: { sessionId: "desk-id", updatedAt: 1 } }),
@@ -611,6 +611,11 @@ describe("createVoiceCallRuntime lifecycle", () => {
       runAgentTurn.mock.calls[0]?.[0].sessionId,
     );
     await ask("inbound", "+15550009999");
+    await expect(
+      ask("outbound", "+15550008888", {
+        sessionCreation: { sandbox: "required" },
+      }),
+    ).resolves.toMatchObject({ error: expect.stringContaining("no longer exists") });
     await ask("inbound", "+15550008888");
     expect(runAgentTurn.mock.calls.at(-1)?.[0].toolsAllow).toEqual(["voice_call"]);
     expect(mocks.resolveRealtimeFastContextConsult).not.toHaveBeenCalled();

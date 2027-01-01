@@ -348,10 +348,11 @@ export async function createVoiceCallRuntime(params: {
           const numberRouteKey = resolveVoiceCallNumberRouteKeyForCall(call);
           const effectiveConfig = resolveVoiceCallEffectiveConfig(config, numberRouteKey).config;
           const agentId = resolveCallAgentId(call);
-          const { disabled, pinnedKey, scope } = resolveConsultRoute(
-            effectiveConfig.realtime,
-            call,
-          );
+          const {
+            disabled,
+            pinnedKey: configuredKey,
+            scope,
+          } = resolveConsultRoute(effectiveConfig.realtime, call);
           if (disabled) {
             return { error: "Agent consultation is disabled for this call." };
           }
@@ -360,7 +361,7 @@ export async function createVoiceCallRuntime(params: {
             callId: call.callId,
             phone: call.direction === "outbound" ? call.to : call.from,
             mappedConsult: scope !== undefined,
-            explicitSessionKey: scope ? undefined : (pinnedKey ?? call.sessionKey),
+            explicitSessionKey: scope ? undefined : (configuredKey ?? call.sessionKey),
             coreSession: cfg.session,
           });
           if (scope === "main" && sessionKey === "global") {
@@ -370,6 +371,10 @@ export async function createVoiceCallRuntime(params: {
             typeof call.metadata?.requesterSessionKey === "string"
               ? call.metadata.requesterSessionKey
               : undefined;
+          const sessionCreation =
+            readCallSessionCreation(call) ??
+            (scope === "per-phone" ? { sandbox: "required" as const } : undefined);
+          const pinnedKey = scope === "main" && sessionCreation ? sessionKey : configuredKey;
           const parentKey = scope || pinnedKey ? undefined : requesterSessionKey;
           const assertCallCurrent = () => {
             handlerContext.abortSignal?.throwIfAborted();
@@ -409,9 +414,6 @@ export async function createVoiceCallRuntime(params: {
           };
           await assertRealtimeVoiceAgentConsultModelSelectionUnlockedAsync(modelLockParams);
           assertCallCurrent();
-          const sessionCreation =
-            readCallSessionCreation(call) ??
-            (scope === "per-phone" ? { sandbox: "required" as const } : undefined);
           if (sessionCreation) {
             await ensureRequiredCallSession({
               agentRuntime,

@@ -246,7 +246,8 @@ Mapped calls skip fast context and standard workspace bootstrap files.
 Mapped per-phone sessions require a sandbox from the first call so a later
 sandboxed call can use the same history safely. Mapped per-phone and per-call sessions start with separate
 history; existing phone chats stay intact. A mapped `main` route refuses a
-global session. Choose Main or a pin only if every matching caller may hear
+global session. Sandboxed calls require an existing sandboxed Main.
+Choose Main or a pin only if every matching caller may hear
 its history and add phone turns. Mapped Main and named chats allow only
 the bound hang-up tool, not memory search or other agent tools. A `none` call keeps the voice profile and custom instructions,
 but its no-lookup rule overrides any request to consult. On that route, a model without an
