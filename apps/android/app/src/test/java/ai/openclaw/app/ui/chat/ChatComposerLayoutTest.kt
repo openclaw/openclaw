@@ -7113,7 +7113,7 @@ class ChatComposerLayoutTest {
       composeRule.onNode(hasText(title, substring = true) and inHistory).assertDoesNotExist()
       composeRule.onNodeWithText(title, substring = true).performScrollTo().assertIsDisplayed()
     }
-    composeRule.onAllNodesWithText("Retry")[1].performScrollTo().performClick()
+    composeRule.onAllNodes(hasText("Retry") and !inHistory)[1].performScrollTo().performClick()
     composeRule.waitUntil { composeRule.runOnIdle { model.chatOutboxItems.value.any { it.id == "Winter" && it.status == ChatOutboxStatus.Queued } } }
     composeRule.onNode(hasText("Delete") and !inHistory).performScrollTo().performClick()
     composeRule.waitUntil { composeRule.runOnIdle { model.chatOutboxItems.value.map { it.id } == listOf("Winter") } }
