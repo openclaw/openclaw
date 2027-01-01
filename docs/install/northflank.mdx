@@ -32,9 +32,10 @@ Use the dashboard or the service shell to [configure a channel](/channels).
 
 ## Backups and migration
 
-An OpenClaw archive does not include settings stored only in Northflank.
-Keep required service variables in a secure store or provision replacements.
-Verify the replacement service can use them before retiring the original.
+An OpenClaw archive is not a full volume backup. Save required service variables
+securely or provision replacements. Inventory tools installed under
+`/data/npm` and `/data/pnpm` separately. Reinstall them and verify the tools
+and settings before retiring the original service or volume.
 
 For older templates, use a consistent snapshot or stop the service and
 all other writers before copying state. A live file copy can capture SQLite
@@ -46,9 +47,13 @@ the import can write to production even if you never start the Gateway.
 
 Keep a verified [off-host backup](/install/backups#full-archives). The original
 release lacks `backup restore`. Rehearse [archive recovery](/install/backups#restore-a-full-archive)
-with a newer CLI that supports it on a separate admin machine. Keep the
-restored copy offline unless you have isolated its data, disabled live
-integrations, and replaced production credentials and endpoints with test values.
+with a newer CLI that supports it on a separate admin machine.
+
+Inspect the restored volume offline, including the workspace's `bootstrap.sh`.
+The wrapper can run it before the Gateway starts. Keep test copies stopped
+unless the entire container is isolated from production, live integrations
+are disabled, and service variables and restored state use only test credentials
+and endpoints.
 
 [Northflank volume backups](https://northflank.com/docs/v1/application/databases-and-persistence/backup-and-clone-volumes)
 restore to **new volumes**. Keep the service stopped during recovery. Verify

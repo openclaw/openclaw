@@ -51,10 +51,10 @@ Use the dashboard or Railway shell to [configure a channel](/channels).
 
 ## Backups and migration
 
-An OpenClaw archive does not include settings stored only in Railway.
-Keep required service variables in a secure store or provision replacements,
-including any sealed variables.
-Verify the replacement service can use them before retiring the original.
+An OpenClaw archive is not a full volume backup. Save required service variables
+securely or provision replacements, including sealed values. Inventory tools installed under
+`/data/npm` and `/data/pnpm` separately. Reinstall them and verify the tools
+and settings before retiring the original service or volume.
 
 For older templates, use a consistent snapshot or stop the whole deployment and
 all other writers before copying state. A live file copy can capture SQLite
@@ -71,12 +71,14 @@ replacement. The original template's OpenClaw release has no `backup restore`
 command: stage the archive with a newer OpenClaw CLI that supports it on a
 separate admin machine, and rehearse the restore before relying on it.
 
-Before starting any test Gateway, isolate it from production. Railway's
-[restore into a new service](https://docs.railway.com/volumes/backups#restore-into-a-new-service)
-can copy service variables. Even without a public domain, a copy can poll
-live channels. Use separate test data, disable live integrations, and replace
-production credentials and endpoints in both the variables and restored state.
-If you cannot isolate the copy before startup, leave it stopped.
+Railway's [restore into a new service](https://docs.railway.com/volumes/backups#restore-into-a-new-service)
+can copy service variables. Even without a public domain, a copy can poll live channels.
+
+Inspect the restored volume offline, including the workspace's `bootstrap.sh`.
+The wrapper can run it before the Gateway starts. Keep test copies stopped
+unless the entire container is isolated from production, live integrations
+are disabled, and service variables and restored state use only test credentials
+and endpoints.
 
 [Railway volume backups](https://docs.railway.com/volumes/backups) do not
 restore the application image or external data. Applying a volume restore
