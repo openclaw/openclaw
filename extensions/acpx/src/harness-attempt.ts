@@ -2389,7 +2389,7 @@ export async function runAcpHarnessAttempt(params: {
     }
     if (
       !generationFailure &&
-      (emptyReply ||
+      ((emptyReply && !cancelled) ||
         (text === SILENT_REPLY_TOKEN &&
           (input.trigger === "cron" || cancelled) &&
           toolFacts?.didSendViaMessagingTool)) &&
