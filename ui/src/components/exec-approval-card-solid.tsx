@@ -4,9 +4,10 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { For, Show, createMemo, createSignal, createUniqueId, onSettled } from "solid-js";
 import type { GatewaySessionRow } from "../api/types.ts";
 import { CONTROL_UI_DOCUMENT_ROUTE_PATHS, normalizeBasePath } from "../app-route-paths.ts";
-import { compactApprovalCommand, grantsForSession } from "../app/approval-presentation.ts";
+import { grantsForSession } from "../app/approval-presentation.ts";
 import {
   canDecideApproval,
+  compactApprovalCommand,
   missingLoginTarget,
   requiresLoginReview,
   type ExecApprovalDecision,
