@@ -14,6 +14,11 @@ TTS config lives under `tts` in `~/.openclaw/openclaw.json`. Pick a
 preset and adapt the provider block. The `speakerVoice`/`speakerVoiceId`
 fields replace the legacy names `voice`, `voiceId`, and `voiceName`, which still work.
 
+Google and OpenRouter speech fallbacks resolve saved Models accounts when the
+speech and Models endpoints match. If the account cannot be resolved, the
+configured value is used unchanged. For a different speech endpoint, configure
+its key explicitly in `tts.providers.<provider>.apiKey`.
+
 <a id="saved-api-keys" />
 
 A chosen speech provider or a supported `agents.defaults.voiceModel` fallback can
@@ -34,9 +39,9 @@ readiness uses the same recovery path as synthesis.
 Saved profiles do not record which endpoint or service an older key was created
 for. This feature does not add that history or infer it from your current Models
 URL. Keep keys for unrelated services in their own provider setup.
-
 <Tabs>
-  <Tab title="Azure Speech">
+<Tab title="Azure Speech">
+
 ```json5
 {
   tts: {
@@ -55,6 +60,7 @@ URL. Keep keys for unrelated services in their own provider setup.
   },
 }
 ```
+
   </Tab>
   <Tab title="ElevenLabs">
 ```json5

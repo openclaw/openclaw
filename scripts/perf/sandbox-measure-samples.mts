@@ -33,6 +33,18 @@ export function* persistentTrials(pairs: number) {
   }
 }
 
+export function sampleDistribution(samples: number[]) {
+  assert(samples.length > 0 && samples.every(Number.isFinite), "Expected finite samples");
+  const values = samples.toSorted((a, b) => a - b);
+  const center = (values.length - 1) / 2;
+  return {
+    median: (values[Math.floor(center)]! + values[Math.ceil(center)]!) / 2,
+    min: values[0]!,
+    p95: values[Math.ceil(0.95 * values.length) - 1]!,
+    max: values[values.length - 1]!,
+  };
+}
+
 function summarize<P extends string>(rows: Record<P, Metrics>[], keys: readonly P[]) {
   const first = rows[0];
   assert(first, "Missing measurement group");
@@ -41,15 +53,8 @@ function summarize<P extends string>(rows: Record<P, Metrics>[], keys: readonly 
       phase,
       Object.fromEntries(
         Object.keys(first[phase]).map((metric) => {
-          const values = rows.map((row) => row[phase][metric]!).toSorted((a, b) => a - b);
-          const center = (values.length - 1) / 2;
-          return [
-            metric,
-            {
-              median: (values[Math.floor(center)]! + values[Math.ceil(center)]!) / 2,
-              p95: values[Math.ceil(0.95 * values.length) - 1]!,
-            },
-          ];
+          const { median, p95 } = sampleDistribution(rows.map((row) => row[phase][metric]!));
+          return [metric, { median, p95 }];
         }),
       ),
     ]),

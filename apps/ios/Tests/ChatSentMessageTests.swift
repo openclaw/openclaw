@@ -137,6 +137,40 @@ struct ChatSentMessageTests {
         #expect(Self.sent(transcript).map(\.uncertainty) == ["The run failed."])
     }
 
+    private static func dispatchedLong(_ text: String) throws -> [String] {
+        let omitted = #""[Nested tool input omitted: exceeds display limit]""#
+        var rows = try Self.dispatched("s1", #"{"status":"accepted","sessionKey":"\#(Self.target)"}"#)
+        rows[0] = rows[0].replacingOccurrences(of: "Pick the toast fix", with: text)
+        rows[1] = rows[1].replacingOccurrences(of: Self.arguments, with: omitted)
+        #expect(rows[0].contains(text) && rows[1].contains(omitted))
+        return rows
+    }
+
+    @Test func `a message too long to save twice is shown in full`() async throws {
+        let text = String(repeating: "Long ", count: 2000) + "end"
+        let (transcript, model) = try await self.transcript(Self.dispatchedLong(text) + [Self.answer])
+        defer { model.detachTransport() }
+        #expect(Self.sent(transcript).map(\.text) == [text])
+        #expect(Self.sent(transcript).map(\.sessionKey) == [Self.target])
+        #expect(Self.tools(transcript).isEmpty)
+    }
+
+    @Test(arguments: [true, false])
+    func `long messages with the same call ID keep their own text`(hasSecondCall: Bool) async throws {
+        var second = try Self.dispatchedLong("Second message")
+        if !hasSecondCall { second.removeFirst() }
+        second = ([Self.user] + second + [Self.answer]).map {
+            $0.replacingOccurrences(of: Self.run, with: "run-second")
+                .replacingOccurrences(of: #""id":"ask""#, with: #""id":"ask-second""#)
+                .replacingOccurrences(of: #""id":"answer""#, with: #""id":"answer-second""#)
+                .replacingOccurrences(of: #""id":"s1-"#, with: #""id":"s1-second-"#)
+        }
+        let (transcript, model) = try await self.transcript(
+            Self.dispatchedLong("First message") + [Self.answer] + second)
+        defer { model.detachTransport() }
+        #expect(Self.sent(transcript).map(\.text) == ["First message"] + (hasSecondCall ? ["Second message"] : []))
+    }
+
     @Test func `a message sent beside a repeated failure stays`() async throws {
         let read = #"{"path":"missing.md"}"#
         let both = Self.call("r2", "read", read).replacingOccurrences(

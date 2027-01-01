@@ -142,6 +142,11 @@ export const vitestDeclaredInputs = [
     "test/scripts/sandbox-container-burst-pty.mjs",
   ].map((input) => ["test/scripts/sandbox-container-burst-measure.test.ts", input] as const),
   ...[
+    "scripts/perf/sandbox-pnpm-home-measure.mjs",
+    "scripts/perf/fixture-path.mts",
+    "scripts/perf/sandbox-measure-samples.mts",
+  ].map((input) => ["test/scripts/sandbox-pnpm-home-measure.test.ts", input] as const),
+  ...[
     "scripts/perf/sandbox-tmpfs-retention-measure.mjs",
     "scripts/perf/fixture-path.mts",
     "scripts/perf/sandbox-podman-measure.mjs",
