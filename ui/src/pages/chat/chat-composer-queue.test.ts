@@ -82,6 +82,9 @@ describe("chat composer steering queue", () => {
     expect(container.textContent).not.toContain("Notify or invite");
     expect(preview.textContent).toBe(source.trim());
 
+    const generic = renderQueue({ queue: [waiting("c", 3, { text: "/skill review_pr now" })] });
+    const pending = find(generic.container, "text")!;
+    expect(pending.textContent).toBe("/skill review_pr now");
     replaceSlashCommands([
       ...originalCommands,
       {
@@ -97,6 +100,14 @@ describe("chat composer steering queue", () => {
       expect(preview.querySelectorAll(".chat-composer-skill")).toHaveLength(1),
     );
     expect(preview.textContent).toBe("@Alex check PR Review, not `$review-pr`, $unknown, or @Alex");
+
+    expect(pending.textContent).toBe("/skill PR Review now");
+    const slashQueue = renderQueue({
+      queue: [waiting("b", 2, { text: "  /review-pr fix $review-pr  " })],
+    });
+    const slashPreview = find(slashQueue.container, "text")!;
+    expect(slashPreview.querySelectorAll(".chat-composer-skill")).toHaveLength(1);
+    expect(slashPreview.textContent).toBe("PR Review fix $review-pr");
   });
 
   it("keeps inline mentions on the server-backed queue without editing controls", () => {

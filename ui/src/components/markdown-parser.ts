@@ -1,4 +1,8 @@
-import MarkdownIt, { type MarkdownIt as MarkdownItParser, type Token } from "markdown-it";
+import MarkdownIt, {
+  type MarkdownIt as MarkdownItParser,
+  type StateCore,
+  type Token,
+} from "markdown-it";
 import markdownItCjkFriendly from "markdown-it-cjk-friendly";
 import { escapeHtml } from "../../../src/shared/html-escape.js";
 import { SKILL_REFERENCE_TOKEN } from "../lib/chat/skill-reference-token.ts";
@@ -56,6 +60,49 @@ type MarkdownFileLinkDecoration = {
 };
 
 const PROGRESS_HTML_RE = /^(?:<progress(?:\s[^<>]*)?>\s*(?:<\/progress>)?|<\/progress>)$/iu;
+
+function replaceLeadingSkillCommand(state: StateCore, literal: string, label: string) {
+  const [open, inline] = state.tokens;
+  const children = inline?.children;
+  if (open?.type !== "paragraph_open" || inline?.type !== "inline" || !children) {
+    return;
+  }
+  const name = literal.slice(/^\/skill\s+/iu.exec(literal)?.[0].length ?? 0);
+  const multiline = /[\r\n]/u.test(literal);
+  const index = multiline ? 2 : 0;
+  if (
+    multiline &&
+    (children[0]?.type !== "text" ||
+      !/^\/skill\s*$/iu.test(children[0].content) ||
+      !["softbreak", "hardbreak"].includes(children[1]?.type ?? ""))
+  ) {
+    return;
+  }
+  const text = children[index];
+  const expected = multiline ? name : literal;
+  if (text?.type !== "text" || !text.content.startsWith(expected)) {
+    return;
+  }
+  const rest = text.content.slice(expected.length);
+  if (rest && !/^\s/u.test(rest)) {
+    return;
+  }
+  const chip = new state.Token("skill_reference", "", 0);
+  chip.content = label;
+  chip.markup = literal;
+  const prefix = expected.slice(0, -name.length);
+  const replacement = [chip];
+  if (prefix) {
+    const command = new state.Token("text", "", 0);
+    command.content = prefix;
+    replacement.unshift(command);
+  }
+  if (rest) {
+    text.content = rest;
+    replacement.push(text);
+  }
+  children.splice(index, 1, ...replacement);
+}
 
 function renderRawMarkdownHtml(
   tokens: readonly Token[],
@@ -616,6 +663,11 @@ export function createMarkdownParser(
     // SAFETY: Markdown render options are supplied by markdown.ts.
     const references = (state.env as Partial<MarkdownRenderEnv> | undefined)?.skillReferences;
     if (!references?.length) {
+      return;
+    }
+    const leading = references[0];
+    if (leading?.[0].startsWith("/")) {
+      replaceLeadingSkillCommand(state, ...leading);
       return;
     }
     const labels = new Map(references);
