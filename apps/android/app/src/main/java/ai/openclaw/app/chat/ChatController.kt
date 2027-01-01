@@ -419,6 +419,8 @@ class ChatController internal constructor(
         sidebarRoot = live.sidebarRoot,
         sidebarParentKey = live.sidebarParentKey,
         sidebarParentHidden = live.sidebarParentHidden,
+        // Guards a move out of a hidden parent, so it must belong to the same row as the placement.
+        updatedAtMs = live.updatedAtMs ?: read.updatedAtMs,
       )
     }
   }
@@ -1000,6 +1002,9 @@ class ChatController internal constructor(
   private val historyRequestSequence = AtomicLong(0)
   private val settingsPublicationGeneration = AtomicLong(0)
   private val sessionsRequestSequence = AtomicLong(0)
+
+  // Events for an agent that is not selected are dropped, so a roster read must not span a switch away and back.
+  private val rosterAgentGeneration = AtomicLong(0)
 
   // Every live history path awaits this gateway/session readiness. Per-gateway locking keeps
   // rapid agent switches from letting an older lookup refresh before the new session is ready.
@@ -3470,7 +3475,10 @@ class ChatController internal constructor(
         val previousAgent = resolveAgentIdForSessionKey(_sessionKey.value)
         _sessionKey.value = key
         _sessionOwnerAgentId.value = owner
-        if (previousAgent != resolveAgentIdForSessionKey(key)) clearSessionWindowWake()
+        if (previousAgent != resolveAgentIdForSessionKey(key)) {
+          rosterAgentGeneration.incrementAndGet()
+          clearSessionWindowWake()
+        }
         pendingHealthRefresh = if (refreshHealth) HealthRefresh(generation, force = true, refreshSessions = refreshSessions) else null
         retireSessionSettingsLanes { settingsKey, lane ->
           lane.reconciliation?.pending?.isCompleted == true &&
@@ -5695,6 +5703,7 @@ class ChatController internal constructor(
         // authoritative session events and restore stale picker state.
         waitForPendingSessionSettings(requestCacheScope)
         if (!requestOwnerIsCurrent() || requestSequence != sessionsRequestSequence.get()) return false
+        val agentGeneration = rosterAgentGeneration.get()
         val (settingsRevision, historyAtRequest) =
           synchronized(gatewayScopeApplyLock) {
             refresh.settingsSnapshots.clear()
@@ -5720,16 +5729,17 @@ class ChatController internal constructor(
         val parsed = parseSessions(res, offset ?: 0)
         val result = parsed.sessions.mapTo(mutableListOf()) { session -> session.copy(ownerAgentId = requestAgentId) }
         var retainedSessionKey: String? = null
-        var settingsChanged = false
+        var readAgain = false
 
         fun publishRoster(): List<ChatSessionEntry>? =
           publishGatewayState(wakeLease, { requestOwnerIsCurrent() && requestSequence == sessionsRequestSequence.get() }) {
             if (
+              agentGeneration != rosterAgentGeneration.get() ||
               settingsRevision != settingsMutationRevision(requestCacheScope) ||
               pendingSettingsMutations.any { (key, lane) -> key.gatewayScope == requestCacheScope && !lane.tail.isCompleted } ||
               refresh.hasConflictingSettings(result)
             ) {
-              settingsChanged = true
+              readAgain = true
               null
             } else {
               val activeSessionKey = _sessionKey.value
@@ -5807,7 +5817,7 @@ class ChatController internal constructor(
           }
 
         val appliedSessions = historyPublicationMutex.withLock { publishRoster() }
-        if (settingsChanged) continue
+        if (readAgain) continue
         if (appliedSessions == null) return false
         unreadPatchSessionKey?.let { trackedKey ->
           acknowledgeUnreadIfNeeded(

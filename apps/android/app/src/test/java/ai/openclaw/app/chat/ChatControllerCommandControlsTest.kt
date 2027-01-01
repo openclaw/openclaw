@@ -4,11 +4,14 @@ import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayRequestNotEnqueued
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
+import ai.openclaw.app.ui.toActionTarget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -1093,6 +1096,91 @@ class ChatControllerCommandControlsTest {
       advanceUntilIdle()
       assertEquals(Triple(null, "agent:main:kitchen", false), placement("agent:main:tiles"))
       assertEquals(Triple(null, "agent:main:garden", false), placement("main"))
+    }
+
+  @Test
+  fun lateRosterKeepsTheGuardOfAHiddenParent() =
+    runTest {
+      fun tiles(
+        placement: String,
+        at: Int,
+      ) = """{"key":"agent:main:tiles","agentId":"main","sessionId":"session-tiles","snapshotAt":$at,"updatedAt":$at,$placement,"sidebarRoot":false}"""
+      var release = CompletableDeferred(Unit)
+      val (controller, requests) =
+        chatControllerTestSetup {
+          respond("sessions.list") {
+            release.await()
+            """{"sessions":[${tiles(""""sidebarParentKey":"agent:main:kitchen"""", 100)}]}"""
+          }
+          respond("sessions.patch", "{}")
+          respond("health", "{}")
+          respond("chat.history", """{"sessionId":"session-main","messages":[]}""")
+        }
+      controller.handleGatewayEvent("health", null)
+      controller.load("main")
+      controller.refreshSessions(limit = 50)
+      advanceUntilIdle()
+
+      release = CompletableDeferred()
+      controller.refreshSessions(limit = 50)
+      runCurrent()
+      controller.handleGatewayEvent(
+        "sessions.changed",
+        """{"reason":"patch","sessionKey":"agent:main:tiles","agentId":"main","session":${tiles(""""sidebarParentHidden":true""", 200)}}""",
+      )
+      runCurrent()
+      release.complete(Unit)
+      advanceUntilIdle()
+
+      val filed = controller.sessions.value.single { it.key == "agent:main:tiles" }
+      assertEquals(true, filed.sidebarParentHidden)
+      controller.patchSession(filed.toActionTarget(null).groupPatch("Work"))
+      advanceUntilIdle()
+      val patch = json.parseToJsonElement(requests.single { it.first == "sessions.patch" }.second.orEmpty()).jsonObject
+      assertEquals("""{"hiddenAt":200}""", patch["expectedSidebarParentKey"].toString())
+    }
+
+  @Test
+  fun heldRosterIsReadAgainAfterSwitchingAgentsAndBack() =
+    runTest {
+      fun tiles(
+        parent: String,
+        at: Int,
+      ) = """{"key":"agent:main:tiles","agentId":"main","sessionId":"session-tiles","snapshotAt":$at,"sidebarParentKey":"agent:main:$parent","sidebarRoot":false}"""
+      var roster = tiles("kitchen", 1)
+      val release = CompletableDeferred<Unit>()
+      val (controller) =
+        chatControllerTestSetup {
+          respond("sessions.list") {
+            val answer = roster
+            release.await()
+            """{"sessions":[$answer]}"""
+          }
+          respond("health", "{}")
+          respond("chat.history", """{"sessionId":"session-main","messages":[]}""")
+        }
+      controller.handleGatewayEvent("health", null)
+      controller.load("agent:main:main")
+      controller.refreshSessions(limit = 50)
+      runCurrent()
+      val parents = mutableListOf<String?>()
+      backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+        controller.sessions.collect { sessions -> sessions.find { it.key == "agent:main:tiles" }?.let { parents += it.sidebarParentKey } }
+      }
+
+      controller.switchSession("agent:garden:main")
+      runCurrent()
+      roster = tiles("paint", 2)
+      controller.handleGatewayEvent(
+        "sessions.changed",
+        """{"reason":"patch","sessionKey":"agent:main:tiles","agentId":"main","session":$roster}""",
+      )
+      controller.switchSession("agent:main:main")
+      runCurrent()
+      release.complete(Unit)
+      advanceUntilIdle()
+
+      assertEquals(listOf<String?>("agent:main:paint"), parents.distinct())
     }
 
   @Test
