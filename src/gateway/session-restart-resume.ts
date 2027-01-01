@@ -959,8 +959,12 @@ async function resumeRestartStore(
             const unresolved = checked?.pendingShellCalls;
             pendingShellCalls = unresolved?.calls.length;
             const shellRoute = unresolved && resolveInterruptedShellNoticeRoute(unresolved, marker);
-            const originalRoute = shellRoute ?? (marker.route?.to ? marker.route : undefined);
-            const local = browser || marker.route?.channel === INTERNAL_MESSAGE_CHANNEL;
+            const originalRoute =
+              shellRoute ?? (marker.route?.channel && marker.route.to ? marker.route : undefined);
+            const local =
+              browser ||
+              marker.route?.channel === INTERNAL_MESSAGE_CHANNEL ||
+              Boolean(marker.route && !originalRoute);
             const showProgress =
               !childResume &&
               !memoryImport &&

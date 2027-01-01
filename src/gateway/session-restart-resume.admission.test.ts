@@ -242,53 +242,66 @@ it.each([
     route: { channel: "webchat" },
     expected: { deliver: false, deliveryContext: { channel: "webchat", to: "agent:main:main" } },
   },
-])(
-  "answers a crashed $name turn where it came from, not where the session was used last",
-  ({ route, expected }) =>
-    withOpenClawTestState({ scenario: "minimal" }, async () => {
-      const cfg = restartConfig();
-      setRuntimeConfigSnapshot(cfg);
-      const target = { agentId: "main", sessionKey: "agent:main:main" };
-      replaceSessionEntrySync(target, {
-        sessionId: "crashed-main",
-        updatedAt: 110,
-        startedAt: 110,
-        lifecycleRunId: "crashed-run",
-        delivery: {
-          kind: "external",
-          context: { channel: "telegram", to: "telegram:456", accountId: "default" },
-          origin: { provider: "telegram" },
-          route: { channel: "telegram", target: { to: "telegram:456" } },
-        },
+  {
+    name: "channel without a recipient",
+    route: { channel: "telegram", accountId: "default" },
+    expected: { deliver: false, deliveryContext: { channel: "webchat", to: "agent:main:main" } },
+  },
+  {
+    name: "recipient without a channel",
+    route: { to: "telegram:123" },
+    expected: { deliver: false, deliveryContext: { channel: "webchat", to: "agent:main:main" } },
+  },
+  {
+    name: "older marker",
+    route: undefined,
+    expected: { deliver: undefined, deliveryContext: undefined },
+  },
+])("picks the reply target of a crashed turn from its saved route: $name", ({ route, expected }) =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = restartConfig();
+    setRuntimeConfigSnapshot(cfg);
+    const target = { agentId: "main", sessionKey: "agent:main:main" };
+    replaceSessionEntrySync(target, {
+      sessionId: "crashed-main",
+      updatedAt: 110,
+      startedAt: 110,
+      lifecycleRunId: "crashed-run",
+      delivery: {
+        kind: "external",
+        context: { channel: "telegram", to: "telegram:456", accountId: "default" },
+        origin: { provider: "telegram" },
+        route: { channel: "telegram", target: { to: "telegram:456" } },
+      },
+    });
+    replaceSessionEntrySync(target, {
+      ...loadExactSessionEntry(target)!.entry,
+      resumeAfterRestart: {
+        sourceRunId: "crashed-run",
+        admittedSource: recordedRestartSource,
+        route,
+      },
+    });
+    const { resume } = spyOnResumeSources("crashed-route-resume");
+    const warn = vi.fn();
+    try {
+      const context = createContext([], () => cfg);
+      context.restartResumeWindows = { main: [{ startedAt: 100, endedAt: 200 }] };
+      await resumeMarkedSessions({
+        context,
+        signal: new AbortController().signal,
+        log: { warn },
       });
-      replaceSessionEntrySync(target, {
-        ...loadExactSessionEntry(target)!.entry,
-        resumeAfterRestart: {
-          sourceRunId: "crashed-run",
-          admittedSource: recordedRestartSource,
-          route,
-        },
-      });
-      const { resume } = spyOnResumeSources("crashed-route-resume");
-      const warn = vi.fn();
-      try {
-        const context = createContext([], () => cfg);
-        context.restartResumeWindows = { main: [{ startedAt: 100, endedAt: 200 }] };
-        await resumeMarkedSessions({
-          context,
-          signal: new AbortController().signal,
-          log: { warn },
-        });
-        expect(resume, JSON.stringify(warn.mock.calls)).toHaveBeenCalledOnce();
-        const options = resume.mock.calls[0]![1];
-        expect(options.expectedTarget?.deliveryContext).toMatchObject({ to: "telegram:456" });
-        expect({ deliver: options.deliver, deliveryContext: options.deliveryContext }).toEqual(
-          expected,
-        );
-      } finally {
-        resume.mockRestore();
-      }
-    }),
+      expect(resume, JSON.stringify(warn.mock.calls)).toHaveBeenCalledOnce();
+      const options = resume.mock.calls[0]![1];
+      expect(options.expectedTarget?.deliveryContext).toMatchObject({ to: "telegram:456" });
+      expect({ deliver: options.deliver, deliveryContext: options.deliveryContext }).toEqual(
+        expected,
+      );
+    } finally {
+      resume.mockRestore();
+    }
+  }),
 );
 
 it.each(["interrupted", "earlier"] as const)(
