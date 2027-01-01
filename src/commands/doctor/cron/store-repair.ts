@@ -347,21 +347,9 @@ export async function completeCronRepairBackup(
   try {
     const { completeDoctorMigrationRepairBackup } =
       await import("../../doctor-migration-backup-artifacts.js");
-    const { getAgentDatabaseStartupAdmission } =
-      await import("../../../state/agent-database-startup.js");
-    const { activeGitReleaseLauncherPrefix } = await import("../../../infra/git-release-paths.js");
-    const launcherPrefix = activeGitReleaseLauncherPrefix();
     const { getAdmittedUpdateRunId } =
       await import("../../../infra/update-doctor-migration-attribution.js");
-    let admittedUpdateRunId: string | undefined = getAdmittedUpdateRunId();
-    if (
-      !admittedUpdateRunId &&
-      (getAgentDatabaseStartupAdmission()?.updateCanary || launcherPrefix)
-    ) {
-      const { readTrial, resolvePrefix } = await import("../../../update/store.js");
-      const trial = await readTrial(launcherPrefix ?? resolvePrefix(scope.env)).catch(() => null);
-      admittedUpdateRunId = trial?.phase === "trial" ? trial.runId : undefined;
-    }
+    const admittedUpdateRunId = getAdmittedUpdateRunId();
     completeDoctorMigrationRepairBackup(scope.env, {
       manifestPath: backup.manifestPath,
       archivePath: backup.backupPath,

@@ -256,7 +256,7 @@ export function collectRecoveryInventory(params: {
       params.committedTrialAt ?? 0,
     );
     startedSupersededBefore = Math.max(
-      history?.latestCompletedStartedAt ?? 0,
+      history?.latestVerifiedSuccessStartedAt ?? 0,
       params.committedTrialAt ?? 0,
     );
     ownership = createUpdateRunArtifactOwnership(

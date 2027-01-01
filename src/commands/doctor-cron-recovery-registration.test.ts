@@ -104,6 +104,26 @@ it.each(["owner", "legacy"] as const)(
         expect(inventory().report.artifacts).toContainEqual(
           expect.objectContaining({
             path: backups[0],
+            outcome: "protected",
+            reason: "awaiting-later-completed-update",
+          }),
+        );
+        recordUpdateRunVerification(
+          run.runId,
+          {
+            serviceRunning: true,
+            versionMatch: true,
+            settled: true,
+            readyz: true,
+            channelsReady: true,
+            coreReady: true,
+            pluginErrors: [],
+          },
+          { env: state.env },
+        );
+        expect(inventory().report.artifacts).toContainEqual(
+          expect.objectContaining({
+            path: backups[0],
             outcome: "candidate",
             reason: "producer-verified-original",
           }),
