@@ -179,17 +179,18 @@ Open **Automations** in the sidebar to create, edit, pause, run, or delete sched
 
 ## Settings
 
-Open **Settings** in the sidebar. **Appearance**, **Voice & Talk**, **Permissions**, **Accessories**, and **Keep screen awake** work without a Dashboard connection.
+**Settings → Appearance** offers **Theme** (System, Light, Dark) and **Chat text size** (Smaller, Default, Larger). Sizing affects native chat and Side Chat locally. Accessibility sizes take priority. Dashboard sizing is separate.
 
-- **Appearance**: **System** (default), **Light**, or **Dark**.
-- **Notifications**: alerts, **Live Activities**, and [Agent finished](#agent-finished-alerts).
-- **Voice & Talk**: Voice Wake, Talk, background listening, and speakerphone. The Gateway's Talk configuration owns provider, voice, and speech language (`talk.speechLocale`).
-- **Accessories**: Apple Watch and ESP setup. **About** has **Diagnostics**.
-- **Advanced**: Dashboard settings for full-access (`operator.admin`) connections, including channels, skills, providers, and credentials.
+**Appearance**, **Voice & Talk**, **Permissions**, **Accessories**, and **Keep screen awake** work offline.
 
-Tap the model in chat to adjust effort and speed. For accounts, choose **More** > **Provider sign in**.
+- **Notifications** manages alerts, **Live Activities**, and [Agent finished](#agent-finished-alerts).
+- **Voice & Talk** includes Voice Wake, Talk, background listening, and speakerphone. The Gateway sets provider, voice, and language (`talk.speechLocale`).
+- **Accessories** covers Apple Watch and ESP setup. **About** includes **Diagnostics**.
+- **Advanced** opens Dashboard settings for channels, skills, providers, and credentials.
 
-The sidebar opens these Gateway pages in the embedded Dashboard. They need a connected `operator.admin` session:
+For effort and speed, tap the model. Use **More** > **Provider sign in** for accounts.
+
+**Advanced** and these pages require `operator.admin` access.
 
 | Sidebar destination | Dashboard path      |
 | ------------------- | ------------------- |

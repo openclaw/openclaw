@@ -150,7 +150,8 @@ final class AdaptiveLayoutUITests: XCTestCase {
         input.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         XCTAssertTrue(share.waitForNonExistence(timeout: 5), "Share moves into the chat menu")
-        XCTAssertTrue(chatActions.isHittable)
+        let overflow = app.toolbars.buttons["More"].firstMatch
+        XCTAssertTrue(chatActions.isHittable || overflow.isHittable)
 
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.3)).press(
             forDuration: 0.05,
@@ -162,6 +163,20 @@ final class AdaptiveLayoutUITests: XCTestCase {
             XCTWaiter.wait(for: [self.expectation(for: returned, evaluatedWith: nil)], timeout: 5),
             .completed,
             "The buttons return to their own space below New Chat")
+
+        // iOS can nest the chat menu in the toolbar overflow while typing.
+        // Verify the actual action, since an overflow button alone proves very little.
+        input.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(share.waitForNonExistence(timeout: 5))
+        if chatActions.exists {
+            chatActions.tap()
+        } else {
+            overflow.tap()
+            app.cells.buttons["More"].firstMatch.tap()
+        }
+        XCTAssertTrue(share.waitForExistence(timeout: 5))
+        XCTAssertTrue(share.isHittable)
     }
 
     func testFoldedDuoRailHidesPagesOnNestedDashboardScreens() throws {

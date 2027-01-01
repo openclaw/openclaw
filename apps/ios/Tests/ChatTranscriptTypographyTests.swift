@@ -132,7 +132,7 @@ struct ChatTranscriptTypographyTests {
         #expect(below < betweenBlocks)
     }
 
-    @Test func inlineFacesPreserveCodeWeightAndDynamicType() throws {
+    @Test func `inline faces preserve code weight and dynamic type`() throws {
         let typography = ChatMarkdownRenderer.Typography.response
         let heading = typography.headingFont(level: 2)
         let headingSpec = OpenClawChatTypography.headingSpec(level: 2, transcript: true)
@@ -384,7 +384,8 @@ struct ChatTranscriptTypographyTests {
         let window = try self.window(ChatSideChatSheet(
             visit: visit, assistantName: "Molty", userAccent: blue, options: [],
             dictationControl: nil, voiceNoteControl: nil, onClose: {})
-            .environment(app))
+            .environment(app)
+            .environment(AppAppearanceModel()))
         defer { self.close(window) }
         for _ in 0..<50 where visit.model.messages.isEmpty {
             try await Task.sleep(for: .milliseconds(100))

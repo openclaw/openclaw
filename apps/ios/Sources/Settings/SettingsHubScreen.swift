@@ -45,7 +45,16 @@ struct SettingsHubScreen: View {
             }
 
             Section {
-                self.appearance
+                self.theme
+                self.chatTextSize
+            } header: {
+                SettingsSectionTitle("Appearance")
+            } footer: {
+                SettingsFootnote(
+                    "Chat text size applies to native chats on this device. iOS accessibility sizes take priority.")
+            }
+
+            Section {
                 NotificationSettingsHubRow()
                 self.link("Voice & Talk", icon: "mic", route: .voiceAndTalk)
                 self.link("Permissions", icon: "checkmark.shield", route: .permissions)
@@ -257,7 +266,7 @@ struct SettingsHubScreen: View {
         return nil
     }
 
-    private var appearance: some View {
+    private var theme: some View {
         Picker(selection: Binding(
             get: { self.appearanceModel.preference },
             set: { self.appearanceModel.select($0) }))
@@ -266,10 +275,25 @@ struct SettingsHubScreen: View {
             Text("Light").font(OpenClawType.body).tag(AppAppearancePreference.light)
             Text("Dark").font(OpenClawType.body).tag(AppAppearancePreference.dark)
         } label: {
-            self.label("Appearance", icon: "sun.max")
+            self.label("Theme", icon: "sun.max")
         }
         .settingsMenuPicker()
         .accessibilityIdentifier("SettingsHub.Appearance")
+    }
+
+    private var chatTextSize: some View {
+        Picker(selection: Binding(
+            get: { self.appearanceModel.chatTextSize },
+            set: { self.appearanceModel.selectChatTextSize($0) }))
+        {
+            ForEach(NativeChatTextSize.allCases) { size in
+                Text(verbatim: size.title).font(OpenClawType.body).tag(size)
+            }
+        } label: {
+            self.label("Chat text size", icon: "textformat.size")
+        }
+        .settingsMenuPicker()
+        .accessibilityIdentifier("SettingsHub.ChatTextSize")
     }
 
     private func label(_ title: LocalizedStringKey, icon: String) -> some View {

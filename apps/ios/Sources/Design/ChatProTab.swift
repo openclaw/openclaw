@@ -1135,6 +1135,7 @@ struct ChatProTab: View {
                 .environment(\.openClawChatPluginTile, OpenClawChatPluginTile { id, name in
                     AnyView(ChatPluginRecommendationTile(id: id, fallbackName: name))
                 })
+                .modifier(NativeChatTextSizing())
                 .environment(
                     \.openClawEmbeddedBrowserUnavailableReason,
                     self.appModel.activeGatewayConnectConfig?.ingressAuthorization == nil ? nil :

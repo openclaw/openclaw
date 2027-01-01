@@ -400,6 +400,7 @@ struct ChatSideChatSheet: View {
                 .environment(\.openClawChatArtifactStage, nil)
                 .environment(\.openClawChatPanelStage, nil)
                 .environment(\.openClawChatPane, nil)
+                .modifier(NativeChatTextSizing())
                 .navigationTitle(Text(verbatim: self.title))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
