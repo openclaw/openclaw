@@ -91,6 +91,16 @@ it("rejects tampered native bytes before copying or fetching", async () => {
   expect(f.fetch).not.toHaveBeenCalled();
 });
 
+it("names the package when its download fails", async () => {
+  const f = await fixture();
+  f.fetch.mockImplementation(() => {
+    throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+  });
+  await expect(prepareWorkerDarwinNativeAssets(f.snapshot, f.manifest)).rejects.toThrow(
+    /Could not download @openclaw\/fs-safe-darwin-\w+@1\.2\.3: TimeoutError/u,
+  );
+});
+
 it("optionally copies only the complete pinned set", async () => {
   const f = await fixture();
   await fs.writeFile(path.join(f.cache, "unrelated-private.tgz"), "must not copy");
