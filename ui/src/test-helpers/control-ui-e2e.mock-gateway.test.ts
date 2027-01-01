@@ -498,11 +498,15 @@ it.for(["config.set", "config.apply", "replacement"] as const)(
     const { request, frames } = gatewayPage.connect();
     await flushMockTimers();
     const raw = JSON.stringify({ ui: { prefs: { themeMode: "dark" } } });
+    const rejected = { ok: false, error: { code: "INVALID_REQUEST" } };
+    if (repair !== "replacement") {
+      for (const [id, value] of Object.entries({ syntax: "{oops", array: "[]", nonString: null })) {
+        await request(id, repair, { baseHash: invalid.hash, raw: value });
+        expect(frames.find((frame) => frame.id === id)).toMatchObject(rejected);
+      }
+    }
     await request("patch", "config.patch", { raw });
-    expect(frames.find((frame) => frame.id === "patch")).toMatchObject({
-      ok: false,
-      error: { code: "INVALID_REQUEST" },
-    });
+    expect(frames.find((frame) => frame.id === "patch")).toMatchObject(rejected);
     expect(await request("read", "config.get", {})).toMatchObject(invalid);
     if (repair === "replacement") {
       getGateway(gatewayPage.window).setMethodResponse("config.get", {

@@ -1361,20 +1361,23 @@ function installControlUiMockGateway(
         if (isRecord(configuredAck["__mockError"])) {
           return configuredAck;
         }
-        let saved = configState;
-        if (isRecord(params) && typeof params.raw === "string") {
-          const config = parseMockConfig(params.raw, configState.config);
-          saved = writeMockConfig(
-            {
-              ...configState,
-              raw: params.raw,
-              config,
-              ...(isRecord(configState.sourceConfig) ? { sourceConfig: config } : {}),
-              ...(isRecord(configState.resolved) ? { resolved: config } : {}),
-            },
-            method,
-          );
+        const raw = isRecord(params) ? params.raw : undefined;
+        const config = typeof raw === "string" ? parseMockConfig(raw, null) : null;
+        if (typeof raw !== "string" || !isRecord(config)) {
+          return {
+            __mockError: { code: "INVALID_REQUEST", message: "Expected a config object in raw" },
+          };
         }
+        const saved = writeMockConfig(
+          {
+            ...configState,
+            raw,
+            config,
+            ...(isRecord(configState.sourceConfig) ? { sourceConfig: config } : {}),
+            ...(isRecord(configState.resolved) ? { resolved: config } : {}),
+          },
+          method,
+        );
         return {
           ...configuredAck,
           ok: true,
