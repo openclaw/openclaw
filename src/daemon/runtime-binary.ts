@@ -135,6 +135,7 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
       const nodeOption = !bun && process.allowedNodeEnvironmentFlags.has(option);
       const knownBoolean =
         RUNTIME_BOOLEAN_OPTIONS.has(option) ||
+        (readingNodeOptions && (arg === "-c" || arg === "--check")) ||
         (bun && (option === "--hot" || option === "--no-install" || option === "--no-env-file")) ||
         (nodeOption && process.allowedNodeEnvironmentFlags.has(negated));
       if (sourceIndices.length === 0 && !knownBoolean && !/^--[^=]+=/.test(arg)) {

@@ -154,17 +154,23 @@ function resolveEnvSplitPayload(
   payload: string,
   trailingArgv: string[],
   depth: number,
-): { argv: string[]; assignmentKeys: string[]; uncertainCwd: boolean } | null {
+): {
+  argv: string[];
+  assignmentKeys: string[];
+  uncertainCwd: boolean;
+  pythonInspect?: boolean;
+} | null {
   const innerArgv = splitShellArgs(payload);
   if (!innerArgv || innerArgv.length === 0) {
     return null;
   }
   const carriedArgv = [...innerArgv, ...trailingArgv];
   const innerEnvArgv = ["env", ...carriedArgv];
-  const { prelude, uncertainCwd } = inspectEnvInvocation(innerEnvArgv, depth + 1);
+  const { prelude, uncertainCwd, pythonInspect } = inspectEnvInvocation(innerEnvArgv, depth + 1);
   return {
     argv: prelude ? (prelude.splitArgv ?? innerEnvArgv.slice(prelude.commandIndex)) : carriedArgv,
     assignmentKeys: prelude?.assignmentKeys ?? [],
+    pythonInspect,
     uncertainCwd,
   };
 }
@@ -186,7 +192,12 @@ export function parseEnvInvocationPrelude(
 export function inspectEnvInvocation(
   argv: string[],
   depth = 0,
-): { prelude: ParsedEnvInvocationPrelude | null; uncertainCwd: boolean; changesLookup?: boolean } {
+): {
+  prelude: ParsedEnvInvocationPrelude | null;
+  uncertainCwd: boolean;
+  changesLookup?: boolean;
+  pythonInspect?: boolean;
+} {
   if (
     normalizeExecutableToken(argv[0] ?? "") !== "env" ||
     (argv.length === 2 && (argv[1] === "--help" || argv[1] === "--version"))
@@ -199,6 +210,7 @@ export function inspectEnvInvocation(
   let usesModifiers = false;
   let uncertainCwd = false;
   let changesLookup = false;
+  let pythonInspect: boolean | undefined;
   let optionsAllowed = true;
   const assignmentKeys: string[] = [];
   for (let index = 1; index < argv.length; index += 1) {
@@ -206,9 +218,15 @@ export function inspectEnvInvocation(
     if (!token) {
       return { prelude: null, uncertainCwd: true };
     }
-    if (isEnvAssignmentToken(token)) {
+    const equals = token.indexOf("=");
+    if (equals !== -1 && (!optionsAllowed || !token.startsWith("-"))) {
+      optionsAllowed = false;
       usesModifiers = true;
-      assignmentKeys.push(token.slice(0, token.indexOf("=")));
+      const key = token.slice(0, equals);
+      assignmentKeys.push(key);
+      if (key === "PYTHONINSPECT") {
+        pythonInspect = equals + 1 < token.length;
+      }
       continue;
     }
     if (optionsAllowed && (token === "-" || token === "--")) {
@@ -216,6 +234,7 @@ export function inspectEnvInvocation(
       if (token === "-") {
         usesModifiers = true;
         changesLookup = true;
+        pythonInspect = false;
       }
       continue;
     }
@@ -226,6 +245,17 @@ export function inspectEnvInvocation(
       }
       usesModifiers = true;
       uncertainCwd ||= option.some(({ name }) => name === "-C" || name === "--chdir");
+      if (
+        option.some(
+          ({ name, inlineValue }) =>
+            name === "-i" ||
+            name === "--ignore-environment" ||
+            ((name === "-u" || name === "--unset") &&
+              (inlineValue ?? argv[index + 1]) === "PYTHONINSPECT"),
+        )
+      ) {
+        pythonInspect = false;
+      }
       changesLookup ||= option.some(
         ({ name, inlineValue }) =>
           name === "-i" ||
@@ -249,6 +279,7 @@ export function inspectEnvInvocation(
         return {
           uncertainCwd: uncertainCwd || split.uncertainCwd,
           changesLookup: true,
+          pythonInspect: split.pythonInspect ?? pythonInspect,
           prelude: {
             assignmentKeys: [...assignmentKeys, ...split.assignmentKeys],
             commandIndex: trailingIndex,
@@ -266,6 +297,7 @@ export function inspectEnvInvocation(
       prelude: { assignmentKeys, commandIndex: index, usesModifiers },
       uncertainCwd,
       changesLookup: changesLookup || assignmentKeys.some(isExecutableSearchKey),
+      pythonInspect,
     };
   }
   return { prelude: null, uncertainCwd };

@@ -265,11 +265,29 @@ async function readsTerminalInput(
   cwd: string,
   env: NodeJS.ProcessEnv,
 ) {
-  const pending = [...segmentsForInspection(segments)];
-  for (const segment of pending) {
-    const { argv, executable } = resolveMutableShellStep(segment.argv);
+  const pending = segmentsForInspection(segments).map((segment) => ({
+    segment,
+    inspect: Boolean(env.PYTHONINSPECT),
+  }));
+  for (const { segment, inspect } of pending) {
+    const { argv, executable, pythonInspect } = resolveMutableShellStep(segment.argv);
+    let effective = pythonInspect ?? inspect;
+    if (pythonInspect === undefined && segment.raw.includes("PYTHONINSPECT")) {
+      const words = splitShellArgs(segment.raw, { rejectShellSyntax: true });
+      if (!words) {
+        return true;
+      }
+      for (const word of words) {
+        if (!isEnvAssignmentToken(word)) {
+          break;
+        }
+        if (word.startsWith("PYTHONINSPECT=")) {
+          effective = word !== "PYTHONINSPECT=";
+        }
+      }
+    }
     if (!POSIX_SHELL_WRAPPERS.has(executable)) {
-      if (interpreterReadsTerminalInput(argv, executable)) {
+      if (interpreterReadsTerminalInput(argv, executable, effective)) {
         return true;
       }
       continue;
@@ -286,7 +304,9 @@ async function readsTerminalInput(
       if (!children.length) {
         return true;
       }
-      pending.push(...segmentsForInspection(children));
+      pending.push(
+        ...segmentsForInspection(children).map((child) => ({ segment: child, inspect: effective })),
+      );
     }
   }
   return false;
@@ -804,68 +824,90 @@ function bindingCommand(segment: ExecCommandSegment): BindingCommand {
   };
 }
 
-async function resolveCompoundLoginPayload(
+async function resolveLoginPayload(
   command: string,
   shellArgv: string[],
-  zsh: boolean,
   cwd?: string,
   env?: NodeJS.ProcessEnv,
-): Promise<string[] | null> {
-  const expanded = hasUnquotedShellExpansionSource(command, zsh);
-  if (!expanded && !command.includes("=")) {
-    return [];
-  }
-  const plan = await planShellAuthorization({ command, shellArgv, cwd, env });
-  if (!plan.ok) {
-    if (plan.reason !== "dynamic-assignment") {
-      return expanded ? null : [];
+): Promise<{ commands: BindingCommand[]; segments?: ExecCommandSegment[] } | null> {
+  const zsh =
+    /[=#^]/u.test(command) &&
+    path.basename(resolveExecWrapperTrustPlan(shellArgv).argv[0] ?? "") === "zsh";
+  let firstExpansion: number | undefined;
+  const expanded = (index: number) => {
+    firstExpansion ??= index;
+  };
+  const words = splitShellArgs(command, {
+    rejectShellSyntax: true,
+    onUnquotedTilde: expanded,
+    onUnquotedZshExpansion: zsh ? expanded : undefined,
+    onUnquotedGlob: expanded,
+  });
+  if (words?.length && !isEnvAssignmentToken(words[0] ?? "")) {
+    const dispatch = SHELL_BUILTIN_DISPATCHERS.has(words[0] ?? "") || words[0] === "exec";
+    if (!dispatch && firstExpansion === undefined) {
+      return { commands: [{ argv: words }] };
     }
-    if (!plan.loginOperand || expanded) {
-      return null;
-    }
-    const operand = bindingCommand(plan.loginOperand);
-    return operand.shellBinding ? null : operand.argv;
-  }
-  const candidates = plan.groups.flatMap((group) => group.candidates);
-  for (const { sourceSegment, sourceStep } of candidates) {
-    const { argv, firstExpansion, shellBinding } = bindingCommand(sourceSegment);
-    const expands = hasUnquotedShellExpansionSource(sourceSegment.raw, zsh);
-    if (!expands && !sourceStep.assignmentContext) {
-      continue;
-    }
+    const plan = resolveExecWrapperTrustPlan(words);
     if (
-      expands &&
-      (shellBinding ||
-        hasUnquotedShellExpansionSource(argv[0] ?? "", zsh) ||
-        resolveExecWrapperTrustPlan(argv).dispatchChain?.length !== 1)
+      firstExpansion !== undefined &&
+      (!plan.dispatchChain?.every((args) => (firstExpansion ?? 0) > words.length - args.length) ||
+        plan.argv.length !== unwrapArgvForMutableOperand(words).argv.length)
     ) {
       return null;
     }
-    const target = await resolveSystemRunMutableFileOperandTarget({
-      argv,
-      cwd,
-      env,
-      shellCommand: null,
-    });
-    if (!target.ok) {
-      if (
-        !expands &&
-        !target.unboundScript &&
-        target.reason === "unsupported-command-shape" &&
-        isSystemRunCommandTextBoundInterpreterInvocation(argv)
-      ) {
-        continue;
-      }
+    if (
+      dispatch &&
+      (plan.policyBlocked ||
+        !plan.wrapperChain.every((name) => SHELL_BUILTIN_DISPATCHERS.has(name) || name === "exec"))
+    ) {
       return null;
     }
-    if (target.argvIndex !== null) {
-      if (expands && (firstExpansion ?? 0) <= target.argvIndex) {
+    const argv = dispatch ? plan.argv : words;
+    return {
+      commands: [
+        {
+          argv,
+          firstExpansion:
+            firstExpansion === undefined
+              ? undefined
+              : firstExpansion - (words.length - argv.length),
+        },
+      ],
+    };
+  }
+  const plan = await planShellAuthorization({ command, shellArgv, cwd, env });
+  if (!plan.ok) {
+    if (hasUnquotedShellExpansionSource(command, zsh)) {
+      return null;
+    }
+    if (plan.reason === "dynamic-assignment") {
+      const operand = plan.loginOperand && bindingCommand(plan.loginOperand);
+      return !operand || operand.shellBinding ? null : { commands: [operand] };
+    }
+    const segments = Array.isArray(plan.inspection) ? plan.inspection : [];
+    return { commands: segments.map(bindingCommand), segments };
+  }
+  const segments = plan.groups.flatMap((group) =>
+    group.candidates.map((candidate) => candidate.sourceSegment),
+  );
+  const commands: BindingCommand[] = [];
+  for (const segment of segments) {
+    const step = bindingCommand(segment);
+    if (hasUnquotedShellExpansionSource(segment.raw, zsh)) {
+      if (
+        step.shellBinding ||
+        hasUnquotedShellExpansionSource(step.argv[0] ?? "", zsh) ||
+        resolveExecWrapperTrustPlan(step.argv).dispatchChain?.length !== 1
+      ) {
         return null;
       }
-      return candidates.length === 1 && !shellBinding ? argv : null;
+      commands.push({ ...step, firstExpansion: step.firstExpansion ?? 0 });
+    } else {
+      commands.push(step);
     }
   }
-  return [];
+  return { commands, segments };
 }
 
 type BindingCommand = Pick<ExecCommandSegment, "argv" | "firstExpansion" | "shellBinding">;
@@ -914,79 +956,55 @@ async function prepareMutableFileBindingsForArgv(params: {
       operands.push({ kind: "mutable", argv: [...argv], snapshot: prepared.snapshot });
     } else if (shellCommand === null && hasPosixShellStartupBeforeInlineCommand(argv)) {
       const text = extractShellWrapperInlineCommand(argv) ?? "";
-      const zsh =
-        /[=#^]/u.test(text) &&
-        path.basename(resolveExecWrapperTrustPlan(argv).argv[0] ?? "") === "zsh";
-      const expansions = new Set<number>();
-      const expanded = (index: number) => {
-        expansions.add(index);
-      };
-      const payloadArgv =
-        splitShellArgs(text, {
-          rejectShellSyntax: true,
-          onUnquotedTilde: expanded,
-          onUnquotedZshExpansion: zsh ? expanded : undefined,
-          onUnquotedGlob: expanded,
-        }) ?? (await resolveCompoundLoginPayload(text, argv, zsh, params.cwd, params.env));
-      if (!payloadArgv) {
+      const payload = await resolveLoginPayload(text, argv, params.cwd, params.env);
+      if (!payload) {
         return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
       }
-      if (payloadArgv.length && expansions.size) {
-        const payloadExpansion = expansions.values().next().value ?? Infinity;
-        const plan = resolveExecWrapperTrustPlan(payloadArgv);
-        if (
-          isEnvAssignmentToken(payloadArgv[0] ?? "") ||
-          !plan.dispatchChain?.every(
-            (args) => payloadExpansion > payloadArgv.length - args.length,
-          ) ||
-          plan.argv.length !== unwrapArgvForMutableOperand(payloadArgv).argv.length
-        ) {
-          return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
-        }
-      }
-      let bindingArgv = payloadArgv;
-      if (SHELL_BUILTIN_DISPATCHERS.has(payloadArgv[0] ?? "") || payloadArgv[0] === "exec") {
-        const plan = resolveExecWrapperTrustPlan(payloadArgv);
-        if (
-          plan.policyBlocked ||
-          !plan.wrapperChain.every((name) => SHELL_BUILTIN_DISPATCHERS.has(name) || name === "exec")
-        ) {
-          return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
-        }
-        bindingArgv = plan.argv;
-      }
-      const payload = bindingArgv.length
-        ? await resolveMutableFileOperandSnapshot({
-            argv: bindingArgv,
-            env: params.env,
-            cwd: params.cwd,
-            shellCommand: null,
-            expansions,
-          })
-        : null;
-      if (
-        payload &&
-        !payload.ok &&
-        (payload.unboundScript || payload.reason !== "unsupported-command-shape")
-      ) {
-        return payload;
-      }
-      if (payload?.ok && payload.snapshot) {
-        const launcher = await prepareLoginLauncher(
-          bindingArgv,
-          params.cwd ?? process.cwd(),
-          params.env ?? process.env,
-        );
-        if (!launcher.ok) {
-          return launcher;
-        }
-        operands.push(...launcher.binding.operands, {
-          kind: "mutable",
-          argv: bindingArgv,
-          snapshot: payload.snapshot,
+      let boundLauncher = false;
+      for (const step of payload.commands) {
+        const file = await resolveMutableFileOperandSnapshot({
+          argv: step.argv,
+          env: params.env,
+          cwd: params.cwd,
+          shellCommand: null,
+          expansions:
+            step.firstExpansion === undefined ? undefined : new Set([step.firstExpansion]),
         });
-      } else if (!params.revalidating) {
-        const segments = await inspectShellPayload(text, argv, params.cwd, params.env);
+        if (!file.ok) {
+          if (
+            file.unboundScript ||
+            file.reason !== "unsupported-command-shape" ||
+            (payload.segments &&
+              (step.firstExpansion !== undefined ||
+                !isSystemRunCommandTextBoundInterpreterInvocation(step.argv)))
+          ) {
+            return file;
+          }
+          continue;
+        }
+        if (!file.snapshot) {
+          continue;
+        }
+        if (step.shellBinding) {
+          return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
+        }
+        if (payload.commands.length === 1) {
+          const launcher = await prepareLoginLauncher(
+            step.argv,
+            params.cwd ?? process.cwd(),
+            params.env ?? process.env,
+          );
+          if (!launcher.ok) {
+            return launcher;
+          }
+          operands.push(...launcher.binding.operands);
+          boundLauncher = true;
+        }
+        operands.push({ kind: "mutable", argv: step.argv, snapshot: file.snapshot });
+      }
+      if (!boundLauncher && !params.revalidating) {
+        const segments =
+          payload.segments ?? (await inspectShellPayload(text, argv, params.cwd, params.env));
         const inspected = await prepareSystemRunExecutableIdentityBinding({
           segments: segmentsForInspection(segments),
           cwd: params.cwd,
@@ -1191,7 +1209,7 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
       if (invocation.changedLookup && (!path.isAbsolute(name) || invocation.launchers.length > 1)) {
         return UNBOUND_LOOKUP;
       }
-      for (const launcher of invocation.launchers) {
+      for (const launcher of invocation.launchers.slice(1)) {
         external.push(await resolveExternalLauncher([launcher], params));
       }
       loginUtility = invocation.argv;

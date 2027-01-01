@@ -284,6 +284,10 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     "/bin/sh -lc '/usr/bin/python3 -BX dev -- -'",
     "/bin/sh -lc '/usr/bin/python3 -BiW ignore -c pass'",
     "/bin/sh -lc '/usr/bin/python3 -i -c pass'",
+    "/bin/sh -lc '/usr/bin/env PYTHONINSPECT=1 /usr/bin/python3 -c pass'",
+    "/bin/sh -lc 'PYTHONINSPECT=1 /usr/bin/python3 -c pass'",
+    "/bin/sh -lc '/usr/bin/env PYTHONINSPECT=1 /usr/bin/python3 -c pass -E'",
+    "/bin/sh -lc '/usr/bin/env PYTHONINSPECT=1 /usr/bin/python3 -Ei -c pass'",
     "/bin/sh -lc '/usr/bin/python3 -m code'",
     "/bin/sh -lc '/usr/bin/python3 -Bmcode'",
     "/bin/sh -lc '/usr/bin/python3 -W ignore -m asyncio'",
@@ -315,6 +319,15 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     { command: "/bin/sh -lc /usr/bin/python3", pty: false },
     { command: "/bin/sh -lc '/usr/bin/python3 -c pass'", pty: true },
     { command: "/bin/sh -lc '/usr/bin/python3 -m timeit pass'", pty: true },
+    ...["-E", "-BI"].map((flag) => ({
+      command: `/bin/sh -lc '/usr/bin/env PYTHONINSPECT=1 /usr/bin/python3 ${flag} -c pass'`,
+      pty: true,
+    })),
+    {
+      command: "/bin/sh -lc '/usr/bin/env PYTHONINSPECT=1 PYTHONINSPECT= /usr/bin/python3 -c pass'",
+      pty: true,
+    },
+    { command: "/bin/sh -lc '/usr/bin/env PYTHONINSPECT=1 /usr/bin/python3 -c pass'", pty: false },
     { command: "/bin/sh -lc '/usr/bin/node --title report'", pty: false },
     { command: "/bin/sh -lc '/usr/bin/node --title report -e 0'", pty: true },
     { command: "/bin/sh -lc '/usr/bin/node --eval=0 -- -i'", pty: true },
@@ -333,29 +346,41 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     expect(callGatewayTool).not.toHaveBeenCalled();
   });
 
-  it.each(["report.js", "input.txt"])(
-    "binds the Node script separately from data when %s changes",
-    async (file) => {
+  it.each(
+    (
+      [
+        ["node --no-warnings report.js input.txt", "report.js"],
+        ["node report.js input.txt && /bin/echo ok", "report.js"],
+        ["/bin/echo ok && python3 -u report.py input.txt", "report.py"],
+        ["python3 -u report.py input.txt", "report.py"],
+        ["node --check report.js", "report.js"],
+      ] as const
+    ).flatMap(([payload, script]) =>
+      [true, false].map((changed) => ({ payload, script, changed })),
+    ),
+  )(
+    "binds the script separately from data for $payload (script changed $changed)",
+    async ({ payload, script, changed }) => {
       fs.symlinkSync(process.execPath, path.join(binDir, "node"));
-      fs.writeFileSync(path.join(root, "report.js"), "console.log(1)");
+      fs.writeFileSync(path.join(root, script), "original");
       fs.writeFileSync(path.join(root, "input.txt"), "input");
       vi.mocked(callGatewayTool).mockImplementation(async (method) => {
         if (method === "exec.approval.request") {
           return { status: "accepted", id: "node-files" };
         }
-        fs.writeFileSync(path.join(root, file), "changed");
+        fs.writeFileSync(path.join(root, changed ? script : "input.txt"), "changed");
         return { decision: "allow-once" };
       });
       const result = await makeTool("ask").execute("node-files", {
-        command: "/bin/sh -lc 'node --no-warnings report.js input.txt'",
+        command: `/bin/sh -lc '${payload}'`,
       });
-      if (file === "report.js") {
+      if (changed) {
         expect(result.content[0]).toMatchObject({
           text: expect.stringContaining("script operand changed"),
         });
       }
-      expect(result.details.status).toBe(file === "report.js" ? "failed" : "completed");
-      expect(spawn).toHaveBeenCalledTimes(file === "report.js" ? 0 : 1);
+      expect(result.details.status).toBe(changed ? "failed" : "completed");
+      expect(spawn).toHaveBeenCalledTimes(changed ? 0 : 1);
     },
   );
 

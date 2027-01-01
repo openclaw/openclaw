@@ -286,13 +286,16 @@ enum ExecLoginApproval {
         cwd: String,
         env: [String: String]) -> [ExecCommandResolution]
     {
-        let shell = ExecEnvInvocationUnwrapper.unwrapDispatchWrappersForResolution(command)
+        var shell = command
         var resolutions: [ExecCommandResolution] = []
-        let wrappers = command.dropLast(shell.count).filter { $0 != "--" }
-        for name in wrappers {
-            guard let wrapper = ExecCommandResolution.resolve(command: [name], cwd: cwd, env: env),
+        while let name = shell.first, ExecCommandToken.basenameLower(name) == "env",
+              let invocation = ExecEnvInvocationUnwrapper.unwrapWithMetadata(shell, loginPayload: true)
+        {
+            guard resolutions.count < ExecEnvInvocationUnwrapper.maxWrapperDepth,
+                  let wrapper = ExecCommandResolution.resolve(command: [name], cwd: cwd, env: env),
                   wrapper.rawExecutable == name else { return [] }
             resolutions.append(wrapper)
+            shell = invocation.command
         }
         guard let target = ExecCommandResolution.resolve(command: shell, cwd: cwd, env: env),
               target.rawExecutable == shell.first else { return [] }

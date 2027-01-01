@@ -24,11 +24,13 @@ enum ExecEnvInvocationUnwrapper {
 
     static func unwrapWithMetadata(
         _ command: [String],
-        skippingEmptyArguments: Bool = false) -> UnwrapResult?
+        skippingEmptyArguments: Bool = false,
+        loginPayload: Bool = false) -> UnwrapResult?
     {
         var idx = 1
         var expectsOptionValue = false
         var usesModifiers = false
+        var optionsAllowed = true
         while idx < command.count {
             let token = command[idx].trimmingCharacters(in: .whitespacesAndNewlines)
             if token.isEmpty {
@@ -42,21 +44,29 @@ enum ExecEnvInvocationUnwrapper {
                 idx += 1
                 continue
             }
-            if token == "--" {
+            if optionsAllowed, token == "--" {
                 idx += 1
-                break
+                guard loginPayload else { break }
+                optionsAllowed = false
+                continue
             }
-            if token == "-" {
+            if optionsAllowed, token == "-" {
                 usesModifiers = true
                 idx += 1
-                break
+                guard loginPayload else { break }
+                optionsAllowed = false
+                continue
             }
-            if self.isEnvAssignment(token) {
+            let assignment = loginPayload
+                ? command[idx].contains("=") && (!optionsAllowed || !command[idx].hasPrefix("-"))
+                : self.isEnvAssignment(token)
+            if assignment {
+                if loginPayload { optionsAllowed = false }
                 usesModifiers = true
                 idx += 1
                 continue
             }
-            if token.hasPrefix("-") {
+            if optionsAllowed, token.hasPrefix("-") {
                 let lower = token.lowercased()
                 let flag = lower.split(separator: "=", maxSplits: 1).first.map(String.init) ?? lower
                 if ExecEnvOptions.withValue.contains(flag), !ExecEnvOptions.flagOnly.contains(flag) {

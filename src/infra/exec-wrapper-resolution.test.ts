@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { unwrapEnvInvocation } from "./command-carriers.js";
+import { isEnvAssignmentToken, unwrapEnvInvocation } from "./command-carriers.js";
 import {
   isDispatchWrapperExecutable,
   resolveDispatchWrapperTrustPlan,
@@ -92,6 +92,15 @@ describe("unwrapKnownShellMultiplexerInvocation", () => {
 });
 
 describe("unwrapEnvInvocation", () => {
+  test("keeps utility assignments distinct from shell assignment prefixes", () => {
+    expect(isEnvAssignmentToken("FEATURE-X=on")).toBe(false);
+    expect(unwrapEnvInvocation(["env", "--unset=LANG", "FEATURE-X=on", "report", "ok"])).toEqual([
+      "report",
+      "ok",
+    ]);
+    expect(unwrapEnvInvocation(["env", "--", "-key=value", "report"])).toEqual(["report"]);
+  });
+
   test.each([
     [
       ["env", "FOO=bar", "bash", "-lc", "echo hi"],

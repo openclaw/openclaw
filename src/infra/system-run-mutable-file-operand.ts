@@ -61,15 +61,10 @@ import {
 
 const PACKAGE_MANAGER_EXECUTABLES = new Set(["corepack", "npm", "npx", "pnpm", "yarn"]);
 
-const PYTHON_EXECUTABLE = /^python(?:\d+(?:\.\d+)*)?$/;
+const PYTHON_EXECUTABLE = /^(?:python|pypy)(?:\d+(?:\.\d+)*)?$/;
 const PYTHON_VALUE_OPTIONS = new Set(["-W", "-X", "--check-hash-based-pycs"]);
 
-const MUTABLE_ARGV1_INTERPRETER_PATTERNS = [
-  /^perl$/,
-  /^php$/,
-  PYTHON_EXECUTABLE,
-  /^ruby$/,
-] as const;
+const MUTABLE_ARGV1_INTERPRETER_PATTERNS = [/^perl$/, /^php$/, /^ruby$/] as const;
 
 const GENERIC_MUTABLE_SCRIPT_RUNNERS = new Set([
   "esno",
@@ -95,6 +90,7 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
   uncertainCwd: boolean;
   unboundLauncher: boolean;
   changedLookup: boolean;
+  pythonInspect?: boolean;
   powerShell: ReturnType<typeof resolvePowerShellInvocation>;
   launchers: string[];
 } {
@@ -106,6 +102,7 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
   let unboundPosix = false;
   let unboundPowerShell = false;
   let changedLookup = false;
+  let pythonInspect: boolean | undefined;
   let ambiguousUtility = false;
   const launchers: string[] = [];
   for (let depth = 0; ; depth++) {
@@ -113,6 +110,7 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
     if (normalizeExecutableToken(current[0] ?? "") === "env") {
       const invocation = inspectEnvInvocation(current);
       uncertainCwd ||= invocation.uncertainCwd;
+      pythonInspect = invocation.pythonInspect ?? pythonInspect;
       const { prelude } = invocation;
       if (!prelude) {
         break;
@@ -158,6 +156,7 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
     opaqueMultiplexerSeen,
     uncertainCwd,
     changedLookup,
+    pythonInspect,
     unboundLauncher:
       ambiguousUtility ||
       ((unboundLauncher || unboundPosix) && isPosixScriptShell(current[0] ?? "")) ||
@@ -245,7 +244,6 @@ function resolveOptionFilteredPositionalIndex(params: {
 async function resolveGenericInterpreterScriptOperandIndex(params: {
   argv: string[];
   cwd: string | undefined;
-  optionsWithValue?: ReadonlySet<string>;
 }): Promise<number | null> {
   let afterDoubleDash = false;
   const hits: number[] = [];
@@ -269,10 +267,6 @@ async function resolveGenericInterpreterScriptOperandIndex(params: {
       return null;
     }
     if (!afterDoubleDash && token.startsWith("-")) {
-      if (params.optionsWithValue?.has(token)) {
-        i += 1;
-        continue;
-      }
       continue;
     }
     if (await resolvesToExistingFile(token, params.cwd)) {
@@ -392,7 +386,53 @@ export function isSystemRunCommandTextBoundInterpreterInvocation(argv: string[])
   return isInformationalInvocation(unwrapped.argv);
 }
 
-export function interpreterReadsTerminalInput(argv: string[], executable: string): boolean {
+function resolvePythonInvocation(argv: string[], pythonInspect = false) {
+  let inspect = pythonInspect;
+  const options: string[] = [];
+  const index = resolveOptionFilteredPositionalIndex({
+    argv,
+    startIndex: 1,
+    options,
+    optionsWithValue: PYTHON_VALUE_OPTIONS,
+  });
+  let interactive = false;
+  for (const option of options) {
+    if (option === "--check-hash-based-pycs") {
+      continue;
+    }
+    if (option === "--version" || option.startsWith("--help")) {
+      return { script: null, terminal: false };
+    }
+    const match = /^-([bBdEhiIOPqRsStuvVx3?]*)(?:([WXcm])(.*))?$/su.exec(option);
+    if (!match) {
+      return { script: "unbound" as const, terminal: true };
+    }
+    const [, flags = "", mode, value] = match;
+    if (/[hV?]/u.test(flags)) {
+      return { script: null, terminal: false };
+    }
+    interactive ||= flags.includes("i");
+    inspect &&= !/[EI]/u.test(flags);
+    if (mode === "c" || mode === "m") {
+      const name = value || (index === null ? undefined : argv[index]);
+      return {
+        script: null,
+        terminal:
+          interactive ||
+          inspect ||
+          (mode === "m" && (name === "code" || name === "asyncio" || name === "pdb")),
+      };
+    }
+  }
+  const stdin = index === null || argv[index] === "-";
+  return { script: stdin ? null : index, terminal: stdin || interactive || inspect };
+}
+
+export function interpreterReadsTerminalInput(
+  argv: string[],
+  executable: string,
+  pythonInspect = false,
+): boolean {
   if (isNodeRuntime(executable)) {
     const { position, sourceIndices, interactive } = resolveRuntimeScriptPosition(argv);
     return (
@@ -402,37 +442,20 @@ export function interpreterReadsTerminalInput(argv: string[], executable: string
         : sourceIndices.length === 0 && !isInformationalInvocation(argv))
     );
   }
-  const python = PYTHON_EXECUTABLE.test(executable) || /^pypy(?:\d+(?:\.\d+)*)?$/.test(executable);
-  if (!python && !isInterpreterLikeSafeBin(executable)) {
+  if (PYTHON_EXECUTABLE.test(executable)) {
+    return resolvePythonInvocation(argv, pythonInspect).terminal;
+  }
+  if (!isInterpreterLikeSafeBin(executable)) {
     return false;
   }
   const options: string[] = [];
-  const index = resolveOptionFilteredPositionalIndex({
-    argv,
-    startIndex: 1,
-    options,
-    optionsWithValue: python ? PYTHON_VALUE_OPTIONS : undefined,
-  });
-  if (python) {
-    for (const option of options) {
-      if (/^-[^WmXc-]*i/u.test(option)) {
-        return true;
-      }
-      if (option === "-V") {
-        return false;
-      }
-      const module = /^-[^WmXc-]*m(.*)$/u.exec(option);
-      if (module) {
-        const name = module[1] || (index === null ? undefined : argv[index]);
-        return name === "code" || name === "asyncio" || name === "pdb";
-      }
-    }
-  } else if (options.includes("--interactive")) {
+  const index = resolveOptionFilteredPositionalIndex({ argv, startIndex: 1, options });
+  if (options.includes("--interactive")) {
     return true;
   }
   return (
     (index === null || argv[index] === "-") &&
-    (python || !options.includes("-v")) &&
+    !options.includes("-v") &&
     !options.includes("--version") &&
     !options.includes("--help") &&
     !options.includes("-h") &&
@@ -495,6 +518,10 @@ async function resolveMutableFileOperandIndex(
       ? unwrapped.baseIndex + position
       : null;
   }
+  if (PYTHON_EXECUTABLE.test(executable)) {
+    const { script } = resolvePythonInvocation(unwrapped.argv);
+    return typeof script === "number" ? unwrapped.baseIndex + script : script;
+  }
   if (MUTABLE_ARGV1_INTERPRETER_PATTERNS.some((pattern) => pattern.test(executable))) {
     const operand = unwrapped.argv[1];
     if (operand !== undefined && !operand.startsWith("-")) {
@@ -531,7 +558,6 @@ async function resolveMutableFileOperandIndex(
   const genericIndex = await resolveGenericInterpreterScriptOperandIndex({
     argv: unwrapped.argv,
     cwd,
-    optionsWithValue: PYTHON_EXECUTABLE.test(executable) ? PYTHON_VALUE_OPTIONS : undefined,
   });
   return genericIndex === null ? null : unwrapped.baseIndex + genericIndex;
 }

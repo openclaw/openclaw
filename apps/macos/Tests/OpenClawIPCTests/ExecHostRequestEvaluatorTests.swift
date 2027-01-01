@@ -79,6 +79,12 @@ struct ExecHostRequestEvaluatorTests {
             ["/bin/sh", "true", "/bin/sh", "/bin/bash"])
         #expect(operation(["/bin/sh", "-c", "/bin/sh -c '/bin/echo ok'"]) == nil)
         #expect(operation(["/bin/sh", "-c", "/bin/echo ok"]) == nil)
+        for prefix in ["/usr/bin/env LANG=C", "/usr/bin/env /usr/bin/env LANG=C"] {
+            let envCommand = ["/bin/sh", "-lc", "\(prefix) /bin/echo ok"]
+            let launchers = ExecLoginApproval.launchers(command: envCommand, cwd: "/", env: [:])
+            let wrappers = prefix.split(separator: " ").filter { $0 == "/usr/bin/env" }.map(String.init)
+            #expect(launchers?.map(\.rawExecutable) == ["/bin/sh"] + wrappers + ["/bin/echo"])
+        }
         let wrapped = ["/usr/bin/env"] + command
         #expect(operation(wrapped) == "31d7c5e0415c22aac14245e14bc63138a375ceff2bd30fcb0084b801c1da8b9b")
         #expect(operation(["/usr/bin/env"] + wrapped) ==

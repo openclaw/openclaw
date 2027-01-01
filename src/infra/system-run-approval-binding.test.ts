@@ -14,6 +14,7 @@ import {
   buildSystemRunApprovalBinding,
   buildSystemRunApprovalEnvBinding,
   matchSystemRunApprovalBinding,
+  prepareLoginOperation,
   prepareSystemRunMutableFileBinding,
   prepareSystemRunMutableFileApproval,
   prepareSystemRunExecutableIdentityBinding,
@@ -1535,6 +1536,41 @@ describe("mutable file operand binding", () => {
 
       fs.writeFileSync(second, "print('changed')\n");
       await expectRevalidation(binding, cwd, false);
+    });
+  });
+
+  it.runIf(process.platform !== "win32").each([
+    ["/usr/bin/env LANG=C", ["/usr/bin/env"]],
+    ["/usr/bin/env LANG=C FEATURE-X=on", ["/usr/bin/env"]],
+    ["/usr/bin/env -- FEATURE-X=on", ["/usr/bin/env"]],
+    ["/usr/bin/env /usr/bin/env LANG=C", ["/usr/bin/env", "/usr/bin/env"]],
+  ] as const)("binds each login launcher once for %s", async (prefix, wrappers) => {
+    await withTempDir("login-utility-", async (dir) => {
+      const cwd = fs.realpathSync(dir);
+      const env = { PATH: cwd };
+      const helper = path.join(cwd, "report");
+      const prepare = async () => {
+        const login = await prepareLoginOperation({
+          host: "node",
+          cwd,
+          env,
+          argv: ["/bin/sh", "-lc", `${prefix} report ok`],
+        });
+        assert(login?.ok);
+        expect(login.binding.operands.map(({ argv }) => argv[0])).toEqual([
+          "/bin/sh",
+          ...wrappers,
+          "report",
+        ]);
+        return login.binding;
+      };
+      const absent = await prepare();
+      fs.writeFileSync(helper, "original", { mode: 0o755 });
+      await expectRevalidation(absent, cwd, false);
+      const stable = await prepare();
+      await expectRevalidation(stable, cwd);
+      fs.writeFileSync(helper, "replacement");
+      await expectRevalidation(stable, cwd, false);
     });
   });
 

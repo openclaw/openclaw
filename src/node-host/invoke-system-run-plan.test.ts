@@ -459,6 +459,10 @@ describe("hardenApprovedExecutionPaths", () => {
   });
 
   const mutableOperandCases = [
+    runtimeFixture("Node syntax check", ["node", "-c", "./run.js"], 2, { binName: "node" }),
+    runtimeFixture("Node long syntax check", ["node", "--check", "./run.js"], 2, {
+      binName: "node",
+    }),
     runtimeFixture("python flagged file", ["python3", "-B", "./run.py"], 2, { binName: "python3" }),
     runtimeFixture("lua direct file", ["lua", "./run.lua"], 1, { binName: "lua" }),
     runtimeFixture("versioned node alias file", ["node20", "./run.js"], 1, { binName: "node20" }),
