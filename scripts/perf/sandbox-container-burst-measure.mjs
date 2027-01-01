@@ -150,18 +150,18 @@ async function measure() {
       writeFileSync(1, line);
       return;
     }
-    await new Promise((resolve, reject) => {
-      const abort = () => reject(stop.signal.reason);
-      stop.signal.addEventListener("abort", abort, { once: true });
+    await new Promise((resolve) => {
+      const done = () => resolve();
+      stop.signal.addEventListener("abort", done, { once: true });
       process.stdout.write(line, (error) => {
-        stop.signal.removeEventListener("abort", abort);
+        stop.signal.removeEventListener("abort", done);
         if (error) {
-          reject(error);
-        } else {
-          resolve();
+          stop.abort(error);
         }
+        done();
       });
     });
+    stop.signal.throwIfAborted();
   }
 
   let maxRssKiB = 0;
