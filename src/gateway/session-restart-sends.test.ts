@@ -195,8 +195,8 @@ it.each(cases)("settles an interrupted send only from proof: $name", async (test
           message,
         });
         if (cancelled) {
-          receipt.finish("cancelled", "failed");
-          await receipt.settled?.();
+          receipt!.finish("cancelled", "failed");
+          await receipt!.settled?.();
         }
       } else {
         await append(receiver, message);

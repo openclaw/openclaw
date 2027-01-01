@@ -100,7 +100,10 @@ export async function settleInterruptedSends(params: {
               : asOptionalRecord(recent[0])?.timestamp;
           const { items, total } = await listSessionPendingInputs(receiver);
           const stored = JSON.stringify([recent, items]);
-          const olderSend = [...recent, ...items.map((item) => item.message)].some((candidate) => {
+          const olderSend = [
+            ...recent,
+            ...items.filter((item) => item.state !== "cancelled").map((item) => item.message),
+          ].some((candidate) => {
             const input = asOptionalRecord(candidate);
             return (
               asOptionalRecord(input?.provenance)?.sourceSessionKey === scope.sessionKey &&
