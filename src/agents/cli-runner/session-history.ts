@@ -189,6 +189,7 @@ export function escapeCliFileReferences(text: string): string {
 export async function prepareCliSessionHistoryInput(
   params: CliForkImageInput & {
     messages: CliSessionReseedMessage[];
+    forkRequesterImageUrls?: string[];
     prompt: string;
     maxHistoryChars?: number;
     escapeFileReferences?: boolean;
@@ -196,6 +197,8 @@ export async function prepareCliSessionHistoryInput(
   },
 ) {
   const images: { kind: "image"; url: string; start: number }[] = [];
+  const requesterImageIndexes: number[] = [];
+  const historyImageIndexes: number[] = [];
   const maxHistoryChars = params.maxHistoryChars ?? MAX_CLI_SESSION_RESEED_HISTORY_CHARS;
   const historyBudget = maxHistoryChars - CLI_SESSION_RESEED_CURRENCY_GUIDANCE.length - "\n".length;
   if (historyBudget <= 0) {
@@ -223,6 +226,10 @@ export async function prepareCliSessionHistoryInput(
       }
       tailRaw += line;
       for (const { url } of media ?? []) {
+        (params.forkRequesterImageUrls?.includes(url)
+          ? requesterImageIndexes
+          : historyImageIndexes
+        ).push(images.length);
         images.push({ kind: "image", url, start: tailRaw.length + 1 });
         tailRaw += `\n[Screenshot ${images.length}]`;
       }
@@ -298,7 +305,16 @@ export async function prepareCliSessionHistoryInput(
     hydrationSuppressed: start < firstKept || i < images.length - MAX_CLI_FORK_IMAGES,
   }));
   const historyImages = media.some((image) => !image.hydrationSuppressed)
-    ? (await loadCliForkImages(params, media, params.abortSignal)).images
+    ? (
+        await loadCliForkImages(
+          params,
+          media,
+          params.abortSignal,
+          params.forkRequesterImageUrls?.length
+            ? [...requesterImageIndexes, ...historyImageIndexes]
+            : undefined,
+        )
+      ).images
     : undefined;
   return { openClawHistoryPrompt: prompt, historyImages };
 }
@@ -957,6 +973,7 @@ export async function loadCliSessionPromptContext(
     if (!assertActive) {
       return {
         reseedMessages: [],
+        forkRequesterImageUrls: undefined,
         durableContext: undefined,
         sessionGapContext: undefined,
         resumeContext: undefined,
@@ -1041,7 +1058,16 @@ export async function loadCliSessionPromptContext(
       ? "The attached images belong to the selected user message in the conversation history."
       : undefined
     : handoff?.context;
+  const requester =
+    !contentBlocked && params.recoverForkImages && params.forkRequesterUserEntryId
+      ? entries.find((entry) => entry.id === params.forkRequesterUserEntryId)
+      : undefined;
+  const forkRequesterImageUrls =
+    requester?.type === "message"
+      ? savedCliForkImages(requester.message)?.map((image) => image.url)
+      : undefined;
   const resume = {
+    forkRequesterImageUrls,
     freshForkImageContext: handoff?.freshForkImageContext,
     resumeContext:
       loaded && (loaded.failedMediaCount || media.length > MAX_CLI_FORK_IMAGES)

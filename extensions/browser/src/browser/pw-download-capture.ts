@@ -40,6 +40,7 @@ type BrowserDownloadPage = {
 export type BrowserDownloadCaptureOptions = {
   beforeSave?: (download: BrowserDownloadCandidate, signal?: AbortSignal) => Promise<void> | void;
   pendingDownload?: PendingBrowserDownload;
+  browserFilesystemLocal?: boolean;
   cancelOnBeforeSaveError?: (error: unknown) => boolean;
   claimableLater?: boolean;
   /** The timeout that the caller asked for, unset when it asked for none. */
@@ -248,7 +249,8 @@ export async function saveBrowserDownload(
         }
         const file = await readBrowserPath();
         const browser = download.page().context().browser();
-        if (!isSandboxBrowser(browser) || !file || fileExists(file)) {
+        const canStream = opts.browserFilesystemLocal === false || isSandboxBrowser(browser);
+        if (!canStream || !file || fileExists(file)) {
           throw error;
         }
         browserDownloads.add(download);

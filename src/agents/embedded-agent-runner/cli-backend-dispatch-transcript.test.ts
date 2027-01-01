@@ -103,9 +103,9 @@ it.each(recallCases)("mirrors %s recall", async (shape) => {
     },
     assistantMessage("Lemon pepper.", "stop"),
   ]);
-  for (const message of saved.slice(1)) {
-    expect(message.__openclaw?.turnTainted).toBeUndefined();
-    expect(message.__openclaw?.resultContentSource).toBeUndefined();
+  for (const { __openclaw: metadata } of saved.slice(1)) {
+    expect(metadata?.turnTainted).toBeUndefined();
+    expect(metadata?.resultContentSource).toBeUndefined();
   }
 });
 

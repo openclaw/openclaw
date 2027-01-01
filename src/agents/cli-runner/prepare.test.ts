@@ -3947,7 +3947,7 @@ describe("prepareCliRunContext", () => {
     expect(claude.forkImages?.map((image) => image.data)).toEqual([png.toString("base64")]);
   });
 
-  it("gives a fresh Gemini CLI fork the screenshots from answered parent turns", async () => {
+  it("gives a fresh Gemini CLI fork requester screenshots before answered parent turns", async () => {
     const { dir, sessionTarget } = fixture.session;
     setCliBackendForPrepareTest({
       id: "google-gemini-cli",
@@ -3972,8 +3972,19 @@ describe("prepareCliRunContext", () => {
       message: "A pink square.",
     });
     expect(reply.ok).toBe(true);
+    const currentPng = createSolidPngBuffer(1, 1, { r: 10, g: 180, b: 240 });
+    const current = await saveMediaBuffer(currentPng, "image/png");
+    const requesterScreenshot = {
+      ...makeUserMessage("Read the code in this new screenshot.", 2),
+      __openclaw: {
+        media: [{ kind: "image", url: `media://inbound/${current.id}` }],
+        mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
+      },
+    };
+    const forkRequesterUserEntryId = await parent.appendMessageAsync(requesterScreenshot);
     const sessionKey = "agent:main:subagent:gemini-fork";
     const fork = await forkSessionEntryFromParent({
+      entryPatch: { forked: { forkRequesterUserEntryId } },
       agentId: sessionTarget.agentId,
       fallbackEntry: { sessionId: "", updatedAt: 2 },
       storePath: sessionTarget.storePath,
@@ -4000,8 +4011,14 @@ describe("prepareCliRunContext", () => {
     await recorder.persistApproved();
 
     const fresh = await fixture.prepare({ ...child, userTurnTranscriptRecorder: recorder });
-    expect(fresh.openClawHistoryPrompt).toContain("[Screenshot 1]");
-    expect(fresh.historyImages?.map((image) => image.data)).toEqual([png.toString("base64")]);
+    expect(fresh.openClawHistoryPrompt).toContain("What is in this screenshot?\n[Screenshot 1]");
+    expect(fresh.openClawHistoryPrompt).toContain(
+      "Read the code in this new screenshot.\n[Screenshot 2]",
+    );
+    expect(fresh.historyImages?.map((image) => image.data)).toEqual([
+      currentPng.toString("base64"),
+      png.toString("base64"),
+    ]);
 
     const resumed = await fixture.prepare({ ...child, cliSessionId: "child-native-session" });
     expect(resumed.historyImages).toBeUndefined();
