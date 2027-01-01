@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { Key } from "node:readline";
 import { confirm as clackConfirm, isCancel } from "@clack/prompts";
 import {
@@ -173,6 +174,9 @@ export async function sandboxListCommand(
 export async function sandboxRecreateCommand(
   opts: {
     all: boolean;
+    runtime?: string;
+    originalDockerDaemon?: string;
+    originalPodmanStore?: string;
     session?: string;
     agent?: string;
     browser: boolean;
@@ -181,6 +185,7 @@ export async function sandboxRecreateCommand(
   runtime: RuntimeEnv,
 ): Promise<void> {
   for (const [flag, value] of [
+    ["--runtime", opts.runtime],
     ["--session", opts.session],
     ["--agent", opts.agent],
   ] as const) {
@@ -190,15 +195,36 @@ export async function sandboxRecreateCommand(
       return;
     }
   }
-  if (!opts.all && !opts.session && !opts.agent) {
+  if (
+    opts.originalDockerDaemon !== undefined &&
+    (!opts.runtime || !/^[a-zA-Z0-9][a-zA-Z0-9:._-]{0,255}$/u.test(opts.originalDockerDaemon))
+  ) {
+    runtime.error("--original-docker-daemon requires --runtime and a valid Docker daemon ID.");
+    runtime.exit(1);
+    return;
+  }
+  if (
+    opts.originalPodmanStore !== undefined &&
+    (!opts.runtime ||
+      !path.isAbsolute(opts.originalPodmanStore) ||
+      opts.browser ||
+      opts.originalDockerDaemon !== undefined)
+  ) {
     runtime.error(
-      `Choose the sandbox scope: --all, --session <key>, or --agent <id>. Run ${formatCliCommand(`openclaw sandbox list${opts.browser ? " --browser" : ""}`)} to inspect active runtimes first.`,
+      "--original-podman-store requires --runtime and an absolute Podman graph-root path. Use it without --browser or --original-docker-daemon.",
     );
     runtime.exit(1);
     return;
   }
-  if ([opts.all, opts.session, opts.agent].filter(Boolean).length > 1) {
-    runtime.error("Choose only one sandbox scope: --all, --session, or --agent.");
+  if (!opts.all && !opts.runtime && !opts.session && !opts.agent) {
+    runtime.error(
+      `Choose the sandbox scope: --all, --runtime <name>, --session <key>, or --agent <id>. Run ${formatCliCommand(`openclaw sandbox list${opts.browser ? " --browser" : ""}`)} to inspect active runtimes first.`,
+    );
+    runtime.exit(1);
+    return;
+  }
+  if ([opts.all, opts.runtime, opts.session, opts.agent].filter(Boolean).length > 1) {
+    runtime.error("Choose only one sandbox scope: --all, --runtime, --session, or --agent.");
     runtime.exit(1);
     return;
   }
@@ -207,17 +233,18 @@ export async function sandboxRecreateCommand(
   await runWithLocalStateOwner({
     method: "sandbox.recreate",
     params: {},
-    target: selected.session ?? selected.agent ?? "all sandbox runtimes",
+    target: selected.runtime ?? selected.session ?? selected.agent ?? "all sandbox runtimes",
     onForeignOwner: "refuse",
-    onlineAlternative: selected.browser
-      ? undefined
-      : "The running Gateway can recreate Docker sandboxes: https://docs.openclaw.ai/cli/sandbox#recreate-while-the-gateway-runs.",
-    runLocal: async ({ assertCurrent }) => {
-      const matches = createSandboxScopeMatcher({
-        sessionKey: selected.session,
-        agent: selected.agent,
-      });
-      const selection = { matches, requireLiveStatus: true };
+    onlineAlternative:
+      selected.browser || selected.runtime
+        ? undefined
+        : "The running Gateway can recreate Docker sandboxes: https://docs.openclaw.ai/cli/sandbox#recreate-while-the-gateway-runs.",
+    runLocal: async ({ assertCurrent, signal }) => {
+      const matches = selected.runtime
+        ? (item: Pick<SandboxContainerInfo, "containerName">) =>
+            item.containerName === selected.runtime
+        : createSandboxScopeMatcher({ sessionKey: selected.session, agent: selected.agent });
+      const selection = { matches, liveStatus: selected.runtime ? "skip" : "required" } as const;
       const containers = selected.browser
         ? await listSandboxBrowsers(selection)
         : await listSandboxContainers(selection);
@@ -236,7 +263,9 @@ export async function sandboxRecreateCommand(
         const label = selected.browser
           ? container.containerName
           : formatRecreateRuntimeLabel(container);
-        runtime.log(`  - ${label} (${container.running ? "running" : "stopped"})`);
+        const status =
+          container.running === null ? "registered" : container.running ? "running" : "stopped";
+        runtime.log(`  - ${label} (${status})`);
       }
       runtime.log(`\nTotal: ${containers.length} runtime(s)`);
 
@@ -264,7 +293,15 @@ export async function sandboxRecreateCommand(
         containers,
         async ({ containerName }) => {
           assertCurrent();
-          await remove(containerName);
+          if (selected.runtime) {
+            await remove(containerName, assertCurrent, {
+              signal,
+              originalDockerDaemon: selected.originalDockerDaemon,
+              originalPodmanStore: selected.originalPodmanStore,
+            });
+          } else {
+            await remove(containerName);
+          }
         },
         ({ containerName }, failure) => {
           if (failure) {

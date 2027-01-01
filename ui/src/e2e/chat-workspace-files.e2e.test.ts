@@ -12,12 +12,13 @@ import {
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { chatDelta } from "./chat-flow-fixtures.test-support.ts";
 import {
+  chatMessage,
   createChatFlowE2eSuite,
   installMockGateway,
   requireRecord,
   requireString,
 } from "./chat-flow.test-support.ts";
-import { openChatSidePanelType } from "./chat-side-panel.test-support.ts";
+import { expectPanelScrollsToEnd, openChatSidePanelType } from "./chat-side-panel.test-support.ts";
 import { createControlUiE2eContextOptions } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
@@ -403,12 +404,20 @@ suite.define(() => {
       await gateway.deferNext("sessions.files.list");
       await gateway.emitChatFinal({ runId: "files-revision", text: "Checklist updated." });
       await expect.poll(listRequests).toHaveLength(2);
+      const reason = [
+        "Session workspace changed during file read.",
+        `Previous runtime (${"0".repeat(64)}) needs recovery.`,
+        ...Array.from({ length: 64 }, (_, index) => `Check runtime ${index + 1}.`),
+        "Retry after the workspace is ready.",
+      ].join("\n");
       await gateway.rejectDeferred("sessions.files.list", {
         code: "UNAVAILABLE",
-        message: "Session workspace changed during file read",
+        message: reason,
       });
-      const error = rail.getByText("Session workspace changed during file read", { exact: true });
-      await error.waitFor();
+      const error = rail.getByRole("alert");
+      // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- Rendered text exposes collapsed line breaks.
+      await expect.poll(() => error.innerText()).toBe(reason);
+      await expectPanelScrollsToEnd(rail);
       await selectChatLayoutAction(page, "Collapse session workspace");
       await rail.waitFor({ state: "hidden" });
       await openChatSidePanelType(page, "Files");
@@ -435,6 +444,33 @@ suite.define(() => {
       expect(await denied.count()).toBe(0);
       expect(await retry.count()).toBe(0);
     });
+  });
+
+  it("scrolls long recovery guidance in a mobile file preview", async () => {
+    await suite.withPage(
+      { ...createControlUiE2eContextOptions(), viewport: { width: 400, height: 1000 } },
+      async ({ page }) => {
+        const reason = [
+          `Previous runtime (${"0".repeat(64)}) needs recovery.`,
+          ...Array.from({ length: 64 }, (_, index) => `Check runtime ${index + 1}.`),
+        ].join("\n");
+        await installMockGateway(page, {
+          workspace: "/workspace",
+          historyMessages: [chatMessage("assistant", "[Report](/workspace/report.md)")],
+          methodResponses: {
+            "sessions.files.get": { __mockError: { code: "UNAVAILABLE", message: reason } },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "chat");
+        await page.locator('.chat-thread a[data-file-path="/workspace/report.md"]').click();
+        const preview = page.locator(".chat-files-panel__page:not([hidden])").filter({
+          has: page.locator(".chat-files-panel__reader"),
+        });
+        // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- Rendered text exposes collapsed line breaks.
+        await expect.poll(() => preview.getByRole("alert").innerText()).toContain(reason);
+        await expectPanelScrollsToEnd(preview);
+      },
+    );
   });
 
   it("keeps Files lazy, scrolls below its toolbar, and reveals reviewed files", async () => {

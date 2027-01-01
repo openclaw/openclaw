@@ -27,6 +27,7 @@ type RequestMutationOptions = Pick<
 
 type RequestMutationAuthorityBase = {
   assertPreparationCurrent: () => void;
+  administrator?: boolean;
   questionCallerRead?: PreparedQuestionCallerRead;
   assertCurrent: () => void;
   assertLifetimeCurrent: () => void;
@@ -178,6 +179,7 @@ export function bindGatewayRequestHandlerMutationAuthority<T extends GatewayRequ
   expectedProfileBinding: ExpectedProfileBinding | undefined,
   sessionScope?: SessionOperatorScope,
   assertInvocationCurrent?: SessionSourceAssertion,
+  administrator?: boolean,
 ): T {
   const source = readGatewayRequestMutationAuthority(request);
   const retainedProfileBinding = expectedProfileBinding ?? source.expectedProfileBinding;
@@ -208,6 +210,7 @@ export function bindGatewayRequestHandlerMutationAuthority<T extends GatewayRequ
   );
   const authority: GatewayRequestMutationAuthority = {
     assertPreparationCurrent: source.assertPreparationCurrent,
+    administrator: administrator ?? source.administrator,
     questionCallerRead: source.questionCallerRead,
     assertCurrent,
     assertLifetimeCurrent: source.assertLifetimeCurrent,

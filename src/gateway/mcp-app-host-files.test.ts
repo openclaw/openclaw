@@ -1,15 +1,19 @@
 import { type PathLike, type Stats, statSync, watchFile, writeFileSync } from "node:fs";
-import { appendFile, readFile, rename, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setImmediate as settle } from "node:timers/promises";
+import { readDirectoryIdentity } from "@openclaw/fs-safe/advanced";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { SessionMcpRuntime } from "../agents/agent-bundle-mcp-types.js";
 import { fetchMcpAppView, getMcpAppViewLease } from "../agents/mcp-ui-resource.js";
 import { testing as viewTesting } from "../agents/mcp-ui-resource.test-support.js";
+import type { SandboxWorkspaceFileRoot } from "../agents/sandbox/registry-lifecycle.js";
+import { registerAgentWorkspaceAccess } from "../agents/workspace-access.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import { runWithSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
+import { root as fsSafeRoot } from "../infra/fs-safe.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import {
   acceptGatewayDeviceSourceAuthority,
@@ -24,6 +28,7 @@ const state = vi.hoisted(() => ({
   sessionId: "session-1",
   execNode: undefined as string | undefined,
   repositoryWorkspaceId: undefined as string | undefined,
+  preparedRoot: undefined as SandboxWorkspaceFileRoot | undefined,
 }));
 const statRead = vi.hoisted(() =>
   vi.fn<
@@ -57,6 +62,7 @@ vi.mock("./server-methods/session-files-root.js", () => ({
     const root = state.root;
     return {
       root,
+      prepareFiles: () => state.preparedRoot,
       assertCurrent: () => {
         if (root !== state.root) {
           throw new Error("App file workspace changed. Open the file again.");
@@ -167,6 +173,7 @@ beforeEach(async () => {
   state.sessionId = "session-1";
   state.execNode = undefined;
   state.repositoryWorkspaceId = undefined;
+  state.preparedRoot = undefined;
   allowed = true;
   connection = new AbortController();
   publish.mockReset();
@@ -204,6 +211,49 @@ afterEach(() => {
 });
 
 describe("registered MCP App host-file routes", () => {
+  it("keeps resource reads, writes and subscriptions bound to the admitted sandbox directory", async () => {
+    state.preparedRoot = {
+      root: await fsSafeRoot(state.root, { hardlinks: "reject", symlinks: "reject" }),
+      identity: await readDirectoryIdentity(state.root),
+    };
+    const file = await prepareMcpAppHostFile(options("mcp.app.view", {}), fileTarget);
+    getMcpAppViewLease(viewId, runtime)!.hostFile = file;
+    uri = file.resourceUri;
+    expect((await read())[0]).toBe(true);
+    await subscribe();
+    publish.mockClear();
+    const previous = path.join(dirs.make("mcp-host-file-retained-"), "workspace");
+    await rename(state.root, previous);
+    await mkdir(state.root);
+    await writeFile(filePath(), "replacement workspace");
+    expect((await read())[0]).toBe(false);
+    expect((await write({ text: "rejected update" }))[0]).toBe(false);
+    await appendFile(path.join(previous, "part.stl"), "\noriginal changed");
+    await expect.poll(() => getMcpAppViewLease(viewId, runtime)?.disposeCallbacks?.size).toBe(0);
+    expect(publish).not.toHaveBeenCalled();
+    expect((await invoke("mcp.app.subscribeResource", { uri }))[0]).toBe(false);
+    expect(await fileContents("utf8")).toBe("replacement workspace");
+  });
+
+  it("refuses an open local resource after a remote adapter takes over its workspace", async () => {
+    expect((await read())[0]).toBe(true);
+    const readRemote = vi.fn(async () => Buffer.from("remote bytes"));
+    const release = registerAgentWorkspaceAccess(state.root, {
+      bridge: {
+        readFile: readRemote,
+        writeFile: vi.fn(),
+        stat: async () => ({ type: "file", size: 12, mtimeMs: 1 }),
+      },
+    });
+    try {
+      expect((await read())[0]).toBe(false);
+      expect((await write({ text: "rejected update" }))[0]).toBe(false);
+      expect(readRemote).not.toHaveBeenCalled();
+    } finally {
+      release();
+    }
+  });
+
   it("keeps memory file handles after their opening RPC and refuses them after owner closure", async () => {
     vi.stubEnv("OPENCLAW_STATE_DIR", state.root);
     const memoryKey = "agent:main:dashboard:incognito-file";

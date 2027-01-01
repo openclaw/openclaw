@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { CronSandboxStreamSource } from "../../cron/store/stream-source-admission.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import type { GatewayScheduledJob, GatewayScheduler } from "../../infra/gateway-scheduler.js";
 import type { ManagedRun, RunExit } from "../../process/supervisor/types.js";
@@ -9,7 +10,10 @@ import {
   listDockerPersistentExecContainers,
   stopDockerPersistentExec,
 } from "./docker-persistent-exec.js";
-import { dockerPersistentTargetFromEngineTarget } from "./docker-persistent-target.js";
+import {
+  DockerPersistentTargetChangedError,
+  dockerPersistentTargetFromEngineTarget,
+} from "./docker-persistent-target.js";
 import { createSandboxPersistentExecStore } from "./persistent-exec-store.js";
 import type {
   SandboxPersistentExecExpected,
@@ -33,6 +37,7 @@ type ActiveExecution = {
   containerId: string;
   attemptId: string;
   stop: () => Promise<void>;
+  completed: Promise<RunExit>;
 };
 
 const active = new Map<string, ActiveExecution>();
@@ -134,7 +139,10 @@ export async function hasSandboxPersistentExecCustody(params: {
   containerId?: string;
 }): Promise<boolean> {
   const store = createSandboxPersistentExecStore();
-  const records = await store.list(params);
+  const records = await store.list({
+    containerName: params.containerName,
+    containerId: params.containerId,
+  });
   return (
     records.length > 0 ||
     [...active.values()].some(
@@ -146,9 +154,83 @@ export async function hasSandboxPersistentExecCustody(params: {
   );
 }
 
-export async function recoverSandboxPersistentExecOrphans(entries: SandboxRegistryEntry[]) {
+export async function waitForSandboxPersistentExecCustody(params: {
+  containerName: string;
+  containerId: string;
+  signal?: AbortSignal;
+}): Promise<void> {
   const store = createSandboxPersistentExecStore();
-  await recoverOrphanContainers(store, await store.list(), entries);
+  const owners = [...active.values()].filter(
+    (owner) =>
+      owner.databasePath === store.databasePath &&
+      owner.containerName === params.containerName &&
+      owner.containerId === params.containerId,
+  );
+  await racePromiseWithAbortSignal(
+    Promise.all(owners.map((owner) => owner.completed)),
+    params.signal,
+  );
+  if (await hasSandboxPersistentExecCustody(params)) {
+    throw new Error("Legacy sandbox persistent execution cleanup is uncertain; recovery retained");
+  }
+}
+
+export async function recoverSandboxPersistentExecOrphans(
+  selection:
+    | SandboxRegistryEntry[]
+    | {
+        target: DockerPersistentExecTarget;
+        containerIds: readonly string[];
+        env?: NodeJS.ProcessEnv;
+        assertCurrent?: () => void;
+        signal?: AbortSignal;
+      },
+) {
+  const store = createSandboxPersistentExecStore(Array.isArray(selection) ? {} : selection);
+  if (Array.isArray(selection)) {
+    await recoverOrphanContainers(store, await store.list(), selection);
+  } else {
+    await recoverOrphansOnTarget(store, selection.target, selection.containerIds, selection.signal);
+  }
+}
+
+async function recoverOrphansOnTarget(
+  store: Store,
+  target: DockerPersistentExecTarget,
+  containerIds?: readonly string[],
+  signal?: AbortSignal,
+) {
+  const failures: unknown[] = [];
+  const retainFailure = (error: unknown) => {
+    signal?.throwIfAborted();
+    store.assertCurrent();
+    if (error instanceof DockerPersistentTargetChangedError) {
+      throw error;
+    }
+    failures.push(error);
+  };
+  for (const receipt of await listDockerPersistentExecContainers(
+    target,
+    store.custodyScope,
+    containerIds,
+    signal,
+    { assertCurrent: store.assertCurrent, onInspectionError: retainFailure },
+  )) {
+    const current = await store.list();
+    store.assertCurrent();
+    if (!current.some((record) => record.attemptId === receipt.attemptId)) {
+      try {
+        await stopDockerPersistentExec(receipt, store.assertCurrent, signal);
+      } catch (error) {
+        retainFailure(error);
+      }
+    }
+  }
+  if (failures.length) {
+    throw new AggregateError(failures, [...new Set(failures.map(formatErrorMessage))].join("\n"), {
+      cause: failures[0],
+    });
+  }
 }
 
 async function recoverOrphanContainers(
@@ -169,13 +251,7 @@ async function recoverOrphanContainers(
     }
   }
   for (const target of targets.values()) {
-    for (const receipt of await listDockerPersistentExecContainers(target, store.custodyScope)) {
-      const current = await store.list();
-      store.assertCurrent();
-      if (!current.some((record) => record.attemptId === receipt.attemptId)) {
-        await stopDockerPersistentExec(receipt, store.assertCurrent);
-      }
-    }
+    await recoverOrphansOnTarget(store, target);
   }
 }
 
@@ -450,6 +526,7 @@ export function createSandboxPersistentExecOwner(params: { scheduler: GatewaySch
           containerId: capability.containerId,
           attemptId,
           stop: settle,
+          completed: completion.promise,
         };
         active.set(activeKey, activeEntry);
         preparation = await capability.prepare({

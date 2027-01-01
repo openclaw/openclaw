@@ -470,7 +470,10 @@ it("preserves the admin dispatch shortcut without preparing private rows", async
       throw new Error("unexpected projection read before handler validation");
     },
   });
-  await expect(authorizeGatewayRequestPreDispatch(request)).resolves.toEqual({ error: null });
+  await expect(authorizeGatewayRequestPreDispatch(request)).resolves.toEqual({
+    error: null,
+    administrator: true,
+  });
   expect(prepare).not.toHaveBeenCalled();
 });
 

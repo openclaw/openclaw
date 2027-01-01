@@ -3,12 +3,16 @@ import { ErrorCodes } from "../../packages/gateway-protocol/src/index.js";
 import { FailoverError } from "../agents/failover-error.js";
 import { throwFallbackFailureSummary } from "../agents/model-fallback-attempt.js";
 import { formatPodmanNetworkBlockedMessage } from "../agents/sandbox/network-mode.js";
-import { toSandboxProvisioningError } from "../agents/sandbox/provisioning-error.js";
+import {
+  SandboxWorkspaceRecoveryError,
+  toSandboxProvisioningError,
+} from "../agents/sandbox/provisioning-error.js";
 import { attachErrorDiagnostic, formatErrorMessageForDisplay } from "../infra/error-diagnostics.js";
 import { decodePostgresError } from "../infra/postgres-sync/protocol.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
 import { IncognitoSessionEndedError } from "../state/incognito-session-error.js";
 import { errorShapeFromError } from "./error-shape.js";
+import { formatForLog } from "./ws-log.js";
 
 it("preserves actionable sandbox recovery instead of its log summary", () => {
   const message = formatPodmanNetworkBlockedMessage("pasta:--map-gw");
@@ -17,11 +21,74 @@ it("preserves actionable sandbox recovery instead of its log summary", () => {
     errorShapeFromError(ErrorCodes.UNAVAILABLE, error, { message: "shortened log summary" }),
   );
   const wire: unknown = JSON.parse(packet);
-  expect(wire).toMatchObject({ message: expect.stringContaining(message) });
-  expect(wire).toMatchObject({
-    message: expect.stringContaining("Existing sandboxes keep running"),
-  });
+  expect(wire).toMatchObject({ message });
+  expect(error.code).toBe("sandbox_provisioning");
   expect(wire).not.toHaveProperty("cause");
+});
+
+it("omits the sandbox classification from wrapped recovery text while retaining other codes", () => {
+  const cause = Object.assign(new Error("Engine unavailable"), { code: "EACCES" });
+  const provisioning = toSandboxProvisioningError(cause, "docker");
+  const wrapped = Object.assign(new Error("Workspace setup failed", { cause: provisioning }), {
+    code: "WORKSPACE_FAILED",
+  });
+  const shape = errorShapeFromError(ErrorCodes.UNAVAILABLE, wrapped);
+  expect(shape.message).toBe(
+    "Workspace setup failed | WORKSPACE_FAILED | Engine unavailable | EACCES",
+  );
+  expect(
+    errorShapeFromError(ErrorCodes.UNAVAILABLE, toSandboxProvisioningError(wrapped, "docker"))
+      .message,
+  ).not.toContain("sandbox_provisioning");
+  expect(provisioning.code).toBe("sandbox_provisioning");
+});
+
+it.each([
+  "Could not check engine 1. Engine unavailable",
+  "Could not check engine | 1 | Engine unavailable",
+])("keeps a native exit code once when sandbox recovery text is formatted again: %s", (text) => {
+  const native = Object.assign(new Error("Engine unavailable"), { code: 1 });
+  const recovery = new Error(text, { cause: native });
+  const provisioning = toSandboxProvisioningError(recovery, "docker");
+  const message = `${text} | 1`;
+  expect(errorShapeFromError(ErrorCodes.UNAVAILABLE, provisioning).message).toBe(message);
+  expect(
+    errorShapeFromError(
+      ErrorCodes.UNAVAILABLE,
+      new Error("Files unavailable", { cause: provisioning }),
+    ).message,
+  ).toBe(`Files unavailable | ${message}`);
+});
+
+it("omits the sandbox classification from serialized recovery errors", () => {
+  const serialized = {
+    name: "SandboxProvisioningError",
+    message: "Engine unavailable",
+    code: "sandbox_provisioning",
+    cause: { code: "EACCES" },
+  };
+  const compact = Object.defineProperty({ status: 503, code: serialized.code }, "name", {
+    value: serialized.name,
+  });
+  for (const error of [serialized, new Error("Workspace setup failed", { cause: serialized })]) {
+    const { message } = errorShapeFromError(ErrorCodes.UNAVAILABLE, error);
+    expect(message).toContain("Engine unavailable");
+    expect(message).toContain("EACCES");
+    expect(message).not.toContain("sandbox_provisioning");
+  }
+  expect(errorShapeFromError(ErrorCodes.UNAVAILABLE, compact).message).toBe(
+    "status=503 code=unknown",
+  );
+  expect(serialized.code).toBe("sandbox_provisioning");
+});
+
+it("shows members the workspace recovery notice without the internal error name", () => {
+  const error = new SandboxWorkspaceRecoveryError(new Error("PRIVATE_RUNTIME"));
+  const packet = JSON.stringify(
+    errorShapeFromError(ErrorCodes.UNAVAILABLE, error, { message: formatForLog(error) }),
+  );
+  expect(JSON.parse(packet)).toMatchObject({ message: error.notice });
+  expect(packet).not.toContain("PRIVATE_RUNTIME");
 });
 
 const workerError = (code: ConstructorParameters<typeof SqliteWorkerError>[1]) =>

@@ -2,13 +2,17 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { withEnvAsync } from "../../test-utils/env.js";
 import { hydratePromptMediaMessages } from "../embedded-agent-runner/run/images.js";
 import { prepareEmbeddedAttemptPromptExecution } from "../embedded-agent-runner/run/prompt-image-preparation.js";
 import { prepareCronStreamExecPolicy } from "../tools/cron-tool-write.js";
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
 import { registerSandboxBackend } from "./backend.js";
 import type { CreateSandboxBackendParams } from "./backend.types.js";
+import { execEmptySandboxContainerInventory } from "./container-engine.inventory.test-support.js";
+import { execContainer } from "./container-engine.js";
 import { isSandboxContainerInUse } from "./container-usage.js";
 import { createConfig } from "./context-custody.test-support.js";
 import { resolveSandboxFileMutationQueueKey } from "./file-mutation-identity.js";
@@ -27,6 +31,10 @@ vi.mock("./docker-backend.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./docker-backend.js")>()),
   createPodmanSandboxBackend: createBackend,
 }));
+vi.mock("./container-engine.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./container-engine.js")>()),
+  execContainer: vi.fn(),
+}));
 
 const { resolveSandboxContext, resolveSandboxContextBeforeStart } = await import("./context.js");
 let start = Promise.withResolvers<SandboxBackendHandle>();
@@ -35,6 +43,7 @@ const openSandboxes: SandboxContext[] = [];
 beforeEach(() => {
   start = Promise.withResolvers();
   requested = Promise.withResolvers();
+  vi.mocked(execContainer).mockImplementation(execEmptySandboxContainerInventory);
   createBackend.mockReset().mockImplementation(() => {
     requested.resolve();
     return start.promise;
@@ -85,6 +94,7 @@ async function open(
   startInBackground = true,
   assertCurrent?: () => void,
   docker?: { setupCommand: string },
+  scope: "session" | "shared" = "session",
 ) {
   const workspaceDir = await fs.realpath(tempDirs.make("openclaw-background-start-"));
   const sandbox = await (
@@ -92,7 +102,7 @@ async function open(
   )({
     config: createConfig({
       backend: "podman",
-      scope: "session",
+      scope,
       workspaceAccess: "rw",
       docker,
     }),
@@ -109,6 +119,34 @@ async function open(
 
 const pending = async (work: Promise<unknown>) =>
   (await Promise.race([work.then(() => "done"), nextTurn("waiting")])) === "waiting";
+
+it("waits for workspace admission before returning the new shared container name", async () => {
+  const root = tempDirs.make("openclaw-background-admission-");
+  await withEnvAsync({ OPENCLAW_STATE_DIR: root }, async () => {
+    const inventory = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    vi.mocked(execContainer).mockImplementation(async (engine, args) => {
+      if (args[0] === "ps") {
+        inventory.resolve();
+        await release.promise;
+      }
+      return execEmptySandboxContainerInventory(engine, args);
+    });
+    const opened = open(true, undefined, undefined, "shared");
+    try {
+      await awaitGateBeforeSettlement(inventory.promise, opened, "Workspace admission was skipped");
+      expect(await pending(opened)).toBe(true);
+      expect(createBackend).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+    }
+    const { sandbox, backend } = await opened;
+    expect(sandbox.runtimeId).toBe("openclaw-sbx-podman-shared-a4d26868");
+    start.resolve(startedBackend({ runtimeId: sandbox.runtimeId }));
+    await getSandboxStart(backend)!();
+    sandbox[Symbol.dispose]?.();
+  });
+});
 
 it("returns before the container runs, and commands wait for it", async () => {
   const { sandbox, backend, bridge, workspaceDir } = await open();

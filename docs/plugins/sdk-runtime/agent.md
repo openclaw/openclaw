@@ -571,8 +571,6 @@ Each `SessionTranscriptMessageEntry` contains:
 
   </Accordion>
   <Accordion title="api.runtime.sandbox">
-    Inspect the effective sandbox workspace authority for an agent session.
-
     ```typescript
     const authority = api.runtime.sandbox.resolveWorkspaceAuthority({
       config: cfg,
@@ -589,23 +587,25 @@ Each `SessionTranscriptMessageEntry` contains:
     });
     ```
 
-    The result reports whether the session is sandboxed and whether its workspace
-    is unavailable, read-only, or writable. `confinementError` is set when the
-    effective Docker, tool, session, browser, or elevated policy can escape that
-    workspace. Use it so delegation does not grant a worker more access than its
-    caller. It does not replace checking the caller's own authorization.
+    Results report sandbox status and workspace access (unavailable, read-only, writable).
+    `confinementError` identifies Docker, tool, session, browser, or elevated policy allowing
+    workspace escape. Limit delegated access to the caller's authorization.
 
-    `prepareWorkspaceAuthority(...)` also prepares the Docker sandbox for
-    `workspaceDir`, and rejects a running container whose config does not match the
-    requested mounts or policy. Pass only exact tool names that your plugin
-    confines.
+    `prepareWorkspaceAuthority(...)` prepares the Docker or Podman sandbox for
+    `workspaceDir` and rejects running containers with incompatible mounts or policy.
+    Pass exact names of tools your plugin confines.
 
     With sandboxing enabled, `prepareWorkspaceAuthority(...)` and
-    `resolveSandboxContext(...)` from `openclaw/plugin-sdk/agent-harness-runtime`
-    must run in the process that owns the state directory. Otherwise they fail with
-    `code: "GATEWAY_STATE_OWNER_REQUIRED"`. Run the call inside that Gateway's
-    plugin runtime, or stop the Gateway, wait for embedded runs to finish, and
-    retry.
+    `resolveSandboxContext(...)` from `openclaw/plugin-sdk/agent-harness-runtime` require
+    the process owning the state directory. On `code: "GATEWAY_STATE_OWNER_REQUIRED"`,
+    use that Gateway's plugin runtime or stop it, wait for embedded runs and retry.
+
+    Both calls check the Gateway's and caller's protected workspace paths (including
+    defaults) and shared engines. Each configuration's container and browser prefixes
+    apply to its selected engines. Gateway prefixes also cover its backend when
+    requested, even with sandboxing off, and engines recorded for previous shared runtimes.
+    If different prefixes conflict with an active Gateway check, the error chain includes
+    `AbortError`. Retry after the check finishes.
 
   </Accordion>
 </AccordionGroup>

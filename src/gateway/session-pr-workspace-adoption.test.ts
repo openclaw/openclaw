@@ -19,7 +19,10 @@ import {
 import { createProcessTool } from "../agents/bash-tools.process.js";
 import { truncateOversizedToolResultsInSessionManager } from "../agents/embedded-agent-runner/tool-result-transcript-truncation.test-support.js";
 import type { PreparedGitHubPublicationIdentity } from "../agents/github-tool-identity.types.js";
+import { execEmptySandboxContainerInventory } from "../agents/sandbox/container-engine.inventory.test-support.js";
+import * as containerEngine from "../agents/sandbox/container-engine.js";
 import * as sandboxContext from "../agents/sandbox/context.js";
+import { mockStoppedWorkspaceContainer } from "../agents/sandbox/mount-plan.test-helpers.js";
 import { createSandboxTestContext } from "../agents/sandbox/test-fixtures.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "../agents/test-helpers/assistant-message-fixtures.js";
@@ -90,6 +93,162 @@ async function requestSessionFile(
   expect(respond).toHaveBeenCalledOnce();
   return respond.mock.calls[0]!;
 }
+
+const hostPathLayouts = process.platform === "win32" ? ["separate"] : ["separate", "overlapping"];
+
+it.each(hostPathLayouts)("restores chat files with %s sandbox paths", async (layout) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    vi.spyOn(containerEngine, "execContainer").mockImplementation(
+      execEmptySandboxContainerInventory,
+    );
+    const root = state.path("sandboxes");
+    const shared = path.join(root, "shared-a4d26868");
+    const checkout = state.path("checkout");
+    const workdir = layout === "overlapping" ? path.dirname(root) : "/workspace";
+    const cfg: OpenClawConfig = {
+      agents: {
+        defaults: {
+          sandbox: {
+            mode: "all",
+            scope: "shared",
+            workspaceAccess: "none",
+            workspaceRoot: root,
+            docker: { workdir },
+          },
+        },
+        entries: { main: { workspace: state.workspaceDir } },
+      },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:moved-shared",
+      storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+      sessionId: "moved-shared",
+    };
+    const entry = { sessionId: target.sessionId, updatedAt: 1, sessionRoot: state.workspaceDir };
+    await upsertSessionEntryCore(target, entry);
+    const manager = await SessionManager.openAsync(target, state.workspaceDir);
+    const messageEntryId = await manager.appendMessageAsync(makeUserMessage("Open notes.md", 1));
+    assert(messageEntryId);
+    const oldNotes = path.join(root, "notes.md");
+    const privateFile = path.join(root, "workspace-private", "secret.txt");
+    await manager.appendMessageAsync(
+      makeAssistantMessageFixture({
+        stopReason: "toolUse",
+        content: [
+          { type: "toolCall", id: "edit", name: "edit", arguments: { path: oldNotes } },
+          { type: "toolCall", id: "read", name: "read", arguments: { path: "notes.md" } },
+          { type: "toolCall", id: "private", name: "read", arguments: { path: privateFile } },
+        ],
+      }),
+    );
+    const { watermark } = await readSessionTranscriptAnchorsAsync(target, {
+      entryIds: [],
+      includeWatermark: true,
+    });
+    assert(watermark);
+    await fs.mkdir(shared, { recursive: true });
+    await fs.mkdir(checkout);
+    await fs.mkdir(path.dirname(privateFile));
+    await fs.writeFile(privateFile, "private workspace");
+    await fs.writeFile(path.join(root, "notes.md"), "old shared file");
+    await fs.writeFile(path.join(shared, "notes.md"), "restored shared file");
+    await fs.writeFile(path.join(checkout, "notes.md"), "current project file");
+    if (layout === "overlapping") {
+      await fs.mkdir(path.join(shared, "sandboxes"));
+      await fs.writeFile(path.join(shared, "sandboxes", "notes.md"), "nested shared file");
+      await mockStoppedWorkspaceContainer(shared, workdir);
+      const mockEngine = vi.mocked(containerEngine.execContainer);
+      const inspectContainer = mockEngine.getMockImplementation()!;
+      mockEngine.mockImplementation((engine, args, options) =>
+        args[0] === "inspect"
+          ? inspectContainer(engine, args, options)
+          : execEmptySandboxContainerInventory(engine, args),
+      );
+    }
+    const moved = {
+      ...entry,
+      sessionRoot: checkout,
+      spawnedCwd: checkout,
+      spawnedWorkspaceDir: checkout,
+      worktree: { id: "moved-worktree", branch: "moved", repoRoot: checkout },
+      priorWorkspace: {
+        sessionId: target.sessionId,
+        worktreeId: "moved-worktree",
+        workspaceDir: state.workspaceDir,
+        fileRoot: root,
+        through: watermark,
+      },
+    };
+    const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+    const read = (file: string) =>
+      requestSessionFile(context, target.sessionKey, { messageEntryId, path: file });
+    const ordinary = await read(path.join(root, "notes.md"));
+    expect(ordinary[0]).toBe(true);
+    expect(ordinary[1].file.content).toBe("restored shared file");
+    const { request, respond } = startExactAuthorizationRequest(
+      "sessions.files.list",
+      { sessionKey: target.sessionKey },
+      { client: null, context, extraHandlers: sessionsFilesHandlers },
+    );
+    await request;
+    expect(respond.mock.calls[0]).toMatchObject([
+      true,
+      {
+        files: expect.arrayContaining([
+          expect.objectContaining({
+            path: oldNotes,
+            workspacePath: "notes.md",
+            kind: "modified",
+            missing: false,
+          }),
+          expect.objectContaining({ path: privateFile, missing: true }),
+        ]),
+        browser: {
+          entries: expect.arrayContaining([
+            expect.objectContaining({ path: "notes.md", sessionKind: "modified" }),
+          ]),
+        },
+      },
+    ]);
+    expect(ordinary[1].file.kind).toBe("modified");
+    expect((await read("notes.md"))[1].file.kind).toBe("modified");
+    if (layout === "overlapping") {
+      expect((await read("sandboxes/notes.md"))[1].file.content).toBe("nested shared file");
+    }
+    expect((await read(privateFile))[0]).toBe(false);
+    await upsertSessionEntryCore(target, moved);
+    for (const file of ["notes.md", path.join(root, "notes.md"), path.join(shared, "notes.md")]) {
+      const result = await read(file);
+      expect(result[2]).toBeUndefined();
+      expect(result[0]).toBe(true);
+      expect(result[1].file.content).toBe("restored shared file");
+      expect(result[1].file.hash).toBeUndefined();
+    }
+    for (const file of [
+      privateFile,
+      "../workspace-private/secret.txt",
+      path.join(checkout, "notes.md"),
+    ]) {
+      expect((await read(file))[0]).toBe(false);
+    }
+    await upsertSessionEntryCore(target, {
+      ...moved,
+      priorWorkspace: { ...moved.priorWorkspace, fileRoot: shared },
+    });
+    const movedAfterUpgrade = await read(path.join(root, "notes.md"));
+    expect(movedAfterUpgrade[0]).toBe(true);
+    expect(movedAfterUpgrade[1].file.content).toBe("restored shared file");
+    await upsertSessionEntryCore(target, {
+      ...moved,
+      priorWorkspace: { ...moved.priorWorkspace, fileRoot: state.workspaceDir },
+    });
+    const denied = await read("notes.md");
+    expect(denied[0]).toBe(false);
+    expect(denied[2]?.message).toContain("original file source is no longer admitted");
+  });
+});
 
 it("adopts one empty owner and keeps original message files separate from same-name current files", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {

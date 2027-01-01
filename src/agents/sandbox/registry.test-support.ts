@@ -1,7 +1,9 @@
 import path from "node:path";
-import { afterEach, beforeEach, vi } from "vitest";
+import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
+import { afterEach, beforeEach, expect, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { clearRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { formatErrorMessageWithCode } from "../../infra/errors.js";
 import { readGatewayLockProcessNamespace } from "../../infra/gateway-lock-payload.js";
 import { acquireGatewayStateOwner } from "../../infra/gateway-state-owner.js";
 import {
@@ -10,6 +12,28 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
+import {
+  formatSandboxProvisioningMessage,
+  SandboxWorkspaceRecoveryError,
+} from "./provisioning-error.js";
+
+export async function expectSandboxWorkspaceRecovery(operation: Promise<unknown>, detail: RegExp) {
+  const error = await operation.then(
+    () => undefined,
+    (failure: unknown) => failure,
+  );
+  const recovery = collectNestedErrorCandidates(error).find(
+    (candidate) => candidate instanceof SandboxWorkspaceRecoveryError,
+  );
+  expect(recovery).toBeInstanceOf(SandboxWorkspaceRecoveryError);
+  expect(error).toMatchObject({
+    message:
+      "This sandbox workspace needs attention. Ask a Gateway administrator to check Files or the Gateway log for recovery details.",
+  });
+  expect(formatErrorMessageWithCode(error)).not.toMatch(detail);
+  expect(formatSandboxProvisioningMessage(recovery?.administratorError)).toMatch(detail);
+  return error;
+}
 
 export function acquireSandboxGatewayOwner(configRoot: string) {
   const owner = acquireGatewayStateOwner({

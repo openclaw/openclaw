@@ -1,21 +1,24 @@
-.sidebar-content:has(> openclaw-session-diff .session-diff--mobile) {
+.sidebar-content:has(> openclaw-session-diff :is(.session-diff--desktop, .session-diff--mobile)) {
   display: flex;
   overflow: hidden;
   padding: 0;
 }
 
-openclaw-session-diff:has(> .session-diff--mobile) {
+openclaw-session-diff:has(> :is(.session-diff--desktop, .session-diff--mobile)) {
   display: flex;
   flex: 1;
   min-height: 0;
   min-width: 0;
 }
 
-.session-diff--mobile {
+.session-diff:is(.session-diff--desktop, .session-diff--mobile) {
   flex: 1;
   min-width: 0;
   min-height: 0;
   margin: 0;
+}
+
+.session-diff--mobile {
   font-variant-numeric: tabular-nums;
 }
 
@@ -40,7 +43,6 @@ openclaw-session-diff:has(> .session-diff--mobile) {
   }
 }
 
-.session-diff-mobile__rail .btn,
 .session-diff--mobile .session-diff__file-menu {
   flex-shrink: 0;
   width: 32px;
@@ -51,7 +53,6 @@ openclaw-session-diff:has(> .session-diff--mobile) {
   color: var(--muted);
 }
 
-.session-diff-mobile__rail .btn svg,
 .session-diff--mobile .session-diff__file-menu svg {
   width: 16px;
   height: 16px;
@@ -235,17 +236,10 @@ openclaw-session-diff:has(> .session-diff--mobile) {
 }
 
 .session-diff--mobile .session-diff__file :is(.chat-diff, .session-diff-split) {
-  margin: 0;
   padding-block: 6px 8px;
   border: 0;
-  border-radius: 0;
   background: transparent;
-  font-size: 12px;
   line-height: 20px;
-}
-
-.session-diff--mobile :is(.chat-diff__gutter, .session-diff-split__gutter) {
-  font-variant-numeric: tabular-nums;
 }
 
 .session-diff--mobile.session-diff--wrap
@@ -277,9 +271,19 @@ openclaw-session-diff:has(> .session-diff--mobile) {
   }
 }
 
-.session-diff--desktop > .callout,
-.session-diff--mobile > .callout {
-  margin: 12px;
+.session-diff--desktop,
+.session-diff--mobile {
+  & > .callout {
+    margin: 12px;
+  }
+
+  & .chat-diffstat__add {
+    color: var(--ok);
+  }
+
+  & .chat-diffstat__del {
+    color: var(--destructive);
+  }
 }
 
 .session-diff-menu--mobile .session-menu__item {
@@ -287,27 +291,9 @@ openclaw-session-diff:has(> .session-diff--mobile) {
 }
 
 .session-diff--mobile .chat-diffstat {
-  gap: 5px;
   font-size: 12px;
-  font-variant-numeric: tabular-nums;
 }
 
-.session-diff--mobile .chat-diffstat__add,
-.session-diff--desktop .chat-diffstat__add {
-  color: var(--ok);
-}
-
-.session-diff--mobile .chat-diffstat__del,
-.session-diff--desktop .chat-diffstat__del {
-  color: var(--destructive);
-}
-
-.session-diff-mobile__rail .btn {
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  box-shadow: none;
-}
 .session-diff-mobile__rail .session-diff__scope svg {
   width: 16px;
   height: 16px;

@@ -101,6 +101,7 @@ export type FsSafeWorkspaceObservationCommand = { nativeMode: FsSafeNativeMode }
   | {
       type: "probe-workspace-file";
       rootDir?: string;
+      rootIdentity?: WorkspaceObservationRoot;
       path: string;
       workspaceKey?: string;
       deadline?: number;

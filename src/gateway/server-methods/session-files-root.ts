@@ -1,3 +1,4 @@
+import { resolveToCwd } from "../../agents/sessions/tools/path-utils.js";
 import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import type { SessionEntryReadScope } from "../../config/sessions/session-accessor.types.js";
 import { captureSessionActorStorageOwner } from "../../config/sessions/session-actor-storage-binding.js";
@@ -15,7 +16,7 @@ import type { SessionTranscriptReadScope } from "../session-transcript-readers.j
 import { retainGatewaySessionEntryReadOnly } from "../session-utils-read-lifetime.js";
 import type { GatewaySessionEntryRead } from "../session-utils-store.js";
 import { sessionFileWorkspaceMatches } from "./session-file-read-authority.js";
-import { prepareSessionFileReadPath } from "./session-file-read.js";
+import { prepareSessionFileReadPath, resolvePreviousSandboxFilePath } from "./session-file-read.js";
 import {
   resolveSessionWorkspaceAccess,
   type SessionWorkspaceAccess,
@@ -140,6 +141,7 @@ export async function loadSessionFiles(
   filePath?: string,
   options: {
     touchedFiles?: boolean;
+    administrator?: boolean;
     deviceActivity?: boolean;
     observeSpan?: (name: string) => (() => void) | undefined;
   } = {},
@@ -202,11 +204,20 @@ export async function loadSessionFiles(
       repository: await resolveWorkspaceAccess(),
     };
   }
+  const preparedRoot = await loaded.fileWorkspace?.prepareFiles?.(
+    () => {
+      assertSourceCurrent();
+      assertReaderCurrent();
+    },
+    options.administrator,
+    "read",
+  );
+  const sandboxWorkspace = loaded.fileWorkspace?.sandboxWorkspace;
   const preparedPath = await prepareSessionFileReadPath({
     root: loaded.root,
     fileRoot: loaded.fileRoot,
     filePath,
-    sandboxWorkspace: loaded.fileWorkspace?.sandboxWorkspace,
+    sandboxWorkspace,
     historical: loaded.fileWorkspace?.historical,
     worktreeId: entry.worktree?.id,
     assertCurrent: assertSourceCurrent,
@@ -220,10 +231,19 @@ export async function loadSessionFiles(
     repository: await resolveWorkspaceAccess(),
     readPath: preparedPath,
     readRoot: preparedPath.readRoot,
+    preparedRoot,
     root: loaded.root,
     fileRoot: loaded.fileRoot,
     diffCwd: loaded.diffCwd,
     files,
+    resolveActivity: sandboxWorkspace?.previousHostRoot
+      ? (activityPath, cwd) => {
+          const absolute = resolveToCwd(activityPath, cwd);
+          return (
+            resolvePreviousSandboxFilePath(sandboxWorkspace, activityPath, absolute) ?? absolute
+          );
+        }
+      : undefined,
   };
 }
 

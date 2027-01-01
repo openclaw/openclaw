@@ -31,6 +31,7 @@ function startReader() {
   const child = fork(url, ["--workspace-file-probe"], {
     execArgv: resolveRuntimeWorkerArgv(url).slice(0, -1),
     env: resolveRuntimeWorkerEnv(url, process.env),
+    serialization: "advanced",
     stdio: ["ignore", "ignore", "ignore", "ipc"],
     windowsHide: true,
   });

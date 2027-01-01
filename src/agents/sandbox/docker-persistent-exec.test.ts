@@ -642,5 +642,72 @@ it.each(["current", "foreign"] as const)(
       `label=openclaw.streamStore=${custodyScope}`,
     );
     expect(mocks.exec.mock.calls.some(([, args]) => args[0] === "rm")).toBe(false);
+    mocks.exec.mockClear();
+    await expect(
+      listDockerPersistentExecContainers(target, custodyScope, [receipt.containerId]),
+    ).resolves.toEqual(scope === "current" ? [receipt] : []);
+    expect(mocks.exec.mock.calls.some(([, args]) => args[0] === "ps")).toBe(false);
+    expect(mocks.exec.mock.calls.some(([, args]) => args[0] === "rm")).toBe(false);
   },
 );
+
+it.each(["before", "after"] as const)(
+  "keeps a verified orphan receipt when an inspection %s it reaches its deadline",
+  async (timing) => {
+    runtime();
+    cancellableProbes();
+    const slow = "d".repeat(64);
+    const entered = createDeferredCore();
+    interceptOnce(
+      (args) => args[0] === "inspect" && args.at(-1) === slow,
+      async (signal) => {
+        entered.resolve();
+        await awaitAbort(signal);
+      },
+    );
+    const onInspectionError = vi.fn();
+    const discovery = listDockerPersistentExecContainers(
+      target,
+      custodyScope,
+      timing === "before" ? [slow, childId] : [childId, slow],
+      undefined,
+      { onInspectionError },
+    );
+    const settled = discovery.then(
+      (receipts) => ({ receipts }),
+      (error: unknown) => ({ error }),
+    );
+    await entered.promise;
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(settled).resolves.toEqual({ receipts: [receipt] });
+    expect(onInspectionError).toHaveBeenCalledOnce();
+    expect(onInspectionError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "control probe timeout" }),
+    );
+  },
+);
+
+it("stops discovery when authority is lost during a successful inspection", async () => {
+  const f = runtime();
+  const second = "d".repeat(64);
+  const lost = new Error("sandbox owner changed");
+  let current = true;
+  interceptOnce(
+    (args) => args[0] === "inspect" && args.at(-1) === childId,
+    async () => {
+      current = false;
+      f.state.exists = false;
+    },
+    true,
+  );
+  await expect(
+    listDockerPersistentExecContainers(target, custodyScope, [childId, second], undefined, {
+      assertCurrent() {
+        if (!current) {
+          throw lost;
+        }
+      },
+    }),
+  ).rejects.toBe(lost);
+  expect(mocks.exec.mock.calls.some(([, args]) => args.at(-1) === second)).toBe(false);
+});

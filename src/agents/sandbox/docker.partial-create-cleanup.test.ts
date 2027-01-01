@@ -147,9 +147,12 @@ describe("fresh sandbox container cleanup", () => {
       ["rm", "-f", "a".repeat(64)],
       { allowFailure: true },
     );
-    expect(registryMocks.removeRegistryEntry).toHaveBeenCalledWith("oc-test-shared", {
-      preserveRemovalIntent: true,
-    });
+    expect(registryMocks.removeRegistryEntry).toHaveBeenCalledWith(
+      "oc-test-partial-create-bd0bfced",
+      {
+        preserveRemovalIntent: true,
+      },
+    );
     if (setup) {
       expect(registryMocks.updateRegistry).toHaveBeenCalledWith(
         expect.objectContaining({ runtimeState: "pending", workspaceDir }),

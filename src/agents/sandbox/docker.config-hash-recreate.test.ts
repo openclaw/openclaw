@@ -66,14 +66,14 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
   };
   const recordContainer = (config: SandboxConfig, entry: Record<string, unknown>) =>
     registryMocks.readRegistryEntry.mockResolvedValue({
-      containerName: "oc-test-shared",
+      containerName: "oc-test-shared-a4d26868",
       sessionKey: "shared",
       createdAtMs: 1,
       lastUsedAtMs: 0,
       image: config.docker.image,
       ...entry,
     });
-  const allocatedContainer = (containerName = "oc-test-shared") => ({
+  const allocatedContainer = (containerName = "oc-test-shared-a4d26868") => ({
     containerName,
     containerId: "c".repeat(64),
     configHash: expect.any(String),
@@ -203,7 +203,9 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     fs.symlinkSync(outside, source);
     spawnState.inspectRunning = false;
     const restart = ensure();
-    await expect(restart).rejects.toThrow('Sandbox container "oc-test-shared" was not restarted.');
+    await expect(restart).rejects.toThrow(
+      'Sandbox container "oc-test-shared-a4d26868" was not restarted.',
+    );
     await expect(restart).rejects.toThrow(`bind mount "${source}:/cache:rw"`);
     await expect(restart).rejects.toThrow("put the original directory back at that path");
     expect(calls("start")).toHaveLength(2);
@@ -353,7 +355,8 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
         const stateConfig = createSandboxConfig([], []);
         stateConfig.backend = backendId;
         stateConfig.docker.setupCommand = "echo setup";
-        const containerName = backendId === "podman" ? "oc-test-podman-shared" : "oc-test-shared";
+        const containerName =
+          backendId === "podman" ? "oc-test-podman-shared-a4d26868" : "oc-test-shared-a4d26868";
         await registry.updateRegistry({
           containerName,
           backendId,
@@ -408,6 +411,43 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       sessionKey: scopeKey,
     });
   });
+
+  it.each(["docker", "podman"] as const)(
+    "reuses the registered %s runtime for an isolated session under shared configuration",
+    async (backendId) => {
+      cfg = createSandboxConfig([], [`${workspaceDir}:/workspace:rw`]);
+      cfg.backend = backendId;
+      const scopeKey = `agent:main:required-session:${"a".repeat(32)}:workspace:${"b".repeat(32)}`;
+      const previousName = backendId === "docker" ? "oc-test-shared" : "oc-test-podman-shared";
+      const genericHash = await computeTestSandboxHash({
+        ...hashInput(cfg, workspaceDir),
+        scopeKey,
+        dockerEnvPolicyEpoch: harness.resolveDockerEnvPolicyEpoch(cfg.docker.env),
+      });
+      spawnState.labelHash =
+        backendId === "docker"
+          ? genericHash
+          : `${genericHash}:podman-runtime-v9:keep-id:${cfg.dockerTmpfsSource}`;
+      const entry = {
+        containerName: previousName,
+        sessionKey: scopeKey,
+        backendId,
+        ...(backendId === "podman" ? { backendTarget: { key: "local", globalArgs: [] } } : {}),
+        workspaceDir,
+        createdAtMs: 1,
+        lastUsedAtMs: 1,
+        image: cfg.docker.image,
+        configHash: spawnState.labelHash,
+      };
+      registryMocks.readRegistryEntry.mockImplementation(async (name) =>
+        name === previousName ? entry : null,
+      );
+      await expect(
+        ensure({ ...(backendId === "podman" ? podmanParams() : {}), scopeKey }),
+      ).resolves.toMatchObject(allocatedContainer(previousName));
+      expectNoMutation();
+    },
+  );
 
   it("recreates shared container when previously filtered explicit env becomes allowed", async () => {
     cfg = createSandboxConfig(["1.1.1.1"], undefined, "rw", {
@@ -616,7 +656,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     "handles a recorded Podman target that is %s",
     async (state) => {
       cfg = createSandboxConfig([], [`${workspaceDir}:/workspace:rw`]);
-      const containerName = "oc-test-podman-shared";
+      const containerName = "oc-test-podman-shared-a4d26868";
       const backendTarget =
         state === "changed"
           ? { key: "local", globalArgs: [] }
@@ -629,7 +669,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       } else if (state === "missing") {
         spawnState.containerExists = spawnState.inspectRunning = false;
         spawnState.inspectError =
-          'Error: no container with name or ID "oc-test-podman-shared" found: no such container';
+          'Error: no container with name or ID "oc-test-podman-shared-a4d26868" found: no such container';
       } else {
         spawnState.inspectError = "Error: unable to connect to Podman socket: connection refused";
       }
@@ -684,7 +724,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     spawnState.inspectRunning = false;
     spawnState.labelHash = oldHash;
     recordContainer(cfg, {
-      containerName: "oc-test-podman-shared",
+      containerName: "oc-test-podman-shared-a4d26868",
       backendId: "podman",
       backendTarget: { key: "local", globalArgs: [] },
       configHash: oldHash,

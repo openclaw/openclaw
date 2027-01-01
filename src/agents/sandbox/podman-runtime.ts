@@ -1,6 +1,8 @@
 import { isIP } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { splitSandboxBindSpec } from "./bind-spec.js";
 import {
@@ -16,7 +18,6 @@ import { mountTargetCoversPodmanInit, PODMAN_INIT_PATH } from "./podman-init-mou
 import { readPodmanVolatileStorageConfigFile } from "./podman-unsynced-root.js";
 import type { SandboxConfig, SandboxDockerConfig, SandboxWorkspaceAccess } from "./types.js";
 
-const SANDBOX_ENGINE_PROBE_TIMEOUT_MS = 30_000;
 const PODMAN_KEEP_ID_MAPPING_MIN_VERSION = [4, 3] as const;
 const PODMAN_GPUS_MIN_VERSION = [5, 0] as const;
 
@@ -79,7 +80,8 @@ function assertPodmanVersionAtLeast(
 }
 
 async function probePodman(args: string[]) {
-  const signal = AbortSignal.timeout(SANDBOX_ENGINE_PROBE_TIMEOUT_MS);
+  const timeoutMs = resolveTimeoutMs("sandbox.engine-command", 30_000);
+  const signal = AbortSignal.timeout(timeoutMs);
   try {
     return await execContainer(PODMAN_SANDBOX_ENGINE, args, { allowFailure: true, signal });
   } catch (error) {
@@ -87,7 +89,7 @@ async function probePodman(args: string[]) {
       throw error;
     }
     throw new Error(
-      `Podman did not answer \`podman ${args[0]}\` within ${SANDBOX_ENGINE_PROBE_TIMEOUT_MS / 1000}s. Check that Podman is responsive on the Gateway host (for example, \`podman info\`), then retry.`,
+      `Podman did not answer \`podman ${args[0]}\` within ${timeoutMs / 1000}s. Check that Podman is responsive on the Gateway host (for example, \`podman info\`), then retry.`,
       { cause: error },
     );
   }
@@ -246,11 +248,17 @@ async function assertSupportedPodmanConnection(remoteSocketPath: string): Promis
 
 let processRuntimeInfo: Promise<PodmanSandboxRuntimeInfo> | undefined;
 
-export function resolvePodmanSandboxRuntimeInfo(): Promise<PodmanSandboxRuntimeInfo> {
-  return (processRuntimeInfo ??= probePodmanSandboxRuntimeInfo().catch((error: unknown) => {
-    processRuntimeInfo = undefined;
-    throw error;
-  }));
+export function resolvePodmanSandboxRuntimeInfo(
+  signal?: AbortSignal,
+): Promise<PodmanSandboxRuntimeInfo> {
+  return racePromiseWithAbortSignal(
+    () =>
+      (processRuntimeInfo ??= probePodmanSandboxRuntimeInfo().catch((error: unknown) => {
+        processRuntimeInfo = undefined;
+        throw error;
+      })),
+    signal,
+  );
 }
 
 async function probePodmanSandboxRuntimeInfo(): Promise<PodmanSandboxRuntimeInfo> {
@@ -290,17 +298,19 @@ async function probePodmanSandboxRuntimeInfo(): Promise<PodmanSandboxRuntimeInfo
 export async function validateSandboxContainerEngineTarget(
   engine: SandboxContainerEngine,
   expectedTarget?: SandboxContainerEngineTarget,
+  callerSignal?: AbortSignal,
 ): Promise<void> {
   if (engine.id === "docker" && expectedTarget) {
     const { assertDockerPersistentTargetCurrent, dockerPersistentTargetFromEngineTarget } =
       await import("./docker-persistent-target.js");
+    const timeout = AbortSignal.timeout(resolveTimeoutMs("sandbox.engine-command", 30_000));
     await assertDockerPersistentTargetCurrent(
       dockerPersistentTargetFromEngineTarget(expectedTarget),
-      AbortSignal.timeout(30_000),
+      callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout,
     );
   }
   if (engine.id === "podman") {
-    const runtimeInfo = await resolvePodmanSandboxRuntimeInfo();
+    const runtimeInfo = await resolvePodmanSandboxRuntimeInfo(callerSignal);
     assertPodmanSandboxTarget(expectedTarget, runtimeInfo.target);
   }
 }

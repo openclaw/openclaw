@@ -78,6 +78,15 @@ export function registerSandboxCli(program: Command) {
     .command("recreate")
     .description("Remove containers to force recreation with updated config")
     .option("--all", "Recreate all sandbox containers", false)
+    .option("--runtime <name>", "Recreate one exact runtime from sandbox list --json")
+    .option(
+      "--original-docker-daemon <id>",
+      "Confirm the original daemon for a shared Docker runtime",
+    )
+    .option(
+      "--original-podman-store <path>",
+      "Confirm the original local Podman account and storage configuration by graph-root path",
+    )
     .option("--session <key>", "Exact scope key from sandbox list")
     .option("--agent <id>", "Recreate containers for specific agent")
     .option("--browser", "Only recreate browser containers", false)
@@ -93,7 +102,7 @@ export function registerSandboxCli(program: Command) {
           "This command removes them so they'll be recreated automatically with current config when next needed.",
         )}\n\n${theme.heading("Filter options:")}\n${theme.muted(
           "  --all          Remove all sandbox containers",
-        )}\n${theme.muted(
+        )}\n${theme.muted("  --runtime      Remove one exact registered runtime")}\n${theme.muted(
           "  --session      Remove container for specific session key",
         )}\n${theme.muted(
           "  --agent        Remove containers for agent (includes agent:id:* variants)",

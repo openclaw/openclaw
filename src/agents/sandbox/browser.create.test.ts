@@ -480,6 +480,34 @@ describe("sandbox browser lifecycle", () => {
     }
   });
 
+  it("reuses the registered browser for an isolated session under shared configuration", async () => {
+    const cfg = { ...buildConfig(false), scope: "shared" as const };
+    const previousName = `${cfg.browser.containerPrefix}shared`;
+    const configHash = await computeTestBrowserHash({
+      cfg,
+      createArgsEpoch: SANDBOX_DOCKER_CREATE_ARGS_EPOCH,
+    });
+    seedExistingBrowser(configHash, "existing-cdp-token", false);
+    registryMocks.readBrowserRegistry.mockResolvedValue({
+      entries: [
+        {
+          containerName: previousName,
+          sessionKey: scopeKey,
+          createdAtMs: 1,
+          lastUsedAtMs: 1,
+          image: cfg.browser.image,
+          configHash,
+          cdpPort: 49100,
+        },
+      ],
+    });
+    await expect(ensureTestSandboxBrowser({ cfg })).resolves.toMatchObject({
+      containerName: previousName,
+    });
+    expect(dockerArgs("rm")).toBeUndefined();
+    expect(dockerArgs("create")).toBeUndefined();
+  });
+
   it.each([
     { policy: "SSRF", change: { ssrfPolicy: { allowedHostnames: ["example.com"] } } },
     { policy: "evaluate", change: { evaluateEnabled: false } },

@@ -248,14 +248,14 @@ export type WorkspaceFileUpdateResult =
   | { status: "unsafe" };
 
 export async function updateWorkspaceFile(
-  rootDir: string,
+  rootDir: string | WorkspaceRoot,
   browserPath: string,
   content: string | Buffer,
   expectedHash: string | undefined,
   assertCurrent?: () => void,
   options?: { maxBytes?: number },
 ): Promise<WorkspaceFileUpdateResult> {
-  const workspaceRoot = await openWorkspaceRoot(rootDir);
+  const workspaceRoot = typeof rootDir === "string" ? await openWorkspaceRoot(rootDir) : rootDir;
   if (!workspaceRoot) {
     return { status: "unsafe" };
   }

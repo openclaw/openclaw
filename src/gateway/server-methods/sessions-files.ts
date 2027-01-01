@@ -32,7 +32,10 @@ import {
   deviceFolderRelativePath,
   liveWorkspaceAssetPath,
 } from "../control-ui-assistant-media-device-folder.js";
-import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
+import {
+  SessionFileWorkspaceChangedError,
+  SessionMutationAuthorizationChangedError,
+} from "../session-mutation-authorization-error.js";
 import { hasSessionReadAccessChanged } from "../session-sharing-policy.js";
 import { startSlowRequestDiagnostics } from "../slow-request-diagnostics.js";
 import { readSessionWorkerPlacementAsync } from "../worker-environments/session-placement-lifecycle.js";
@@ -176,7 +179,11 @@ async function handleSessionFilesRead(
           retainedTransport ? () => read?.assertCurrent() : assertSourceCurrent,
           assertReaderCurrent,
           request.kind === "list" ? undefined : request.params.path,
-          { deviceActivity: request.kind === "list", observeSpan: timing?.observeSpan },
+          {
+            administrator: authority.administrator,
+            deviceActivity: request.kind === "list",
+            observeSpan: timing?.observeSpan,
+          },
         );
         assertReadCurrent = loaded.readPath?.assertCurrent;
         timing?.mark("read");
@@ -476,7 +483,8 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
     validateSessionsFilesStatParams,
     handleSessionFilesStat,
   ),
-  "sessions.files.set": async ({ params, respond, context, sessionMutationAuthorization }) => {
+  "sessions.files.set": async (options) => {
+    const { params, respond, context, sessionMutationAuthorization } = options;
     if (!assertValidParams(params, validateSessionsFilesSetParams, "sessions.files.set", respond)) {
       return;
     }
@@ -490,6 +498,7 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
     if (!agentId) {
       return;
     }
+    const authority = readGatewayRequestMutationAuthority(options);
     return withSessionFileRoot(
       { ...params, agentId, getRuntimeConfig: context.getRuntimeConfig },
       context.getRuntimeConfig(),
@@ -504,6 +513,7 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
         const source = loaded.source;
         const authorize = () => {
           assertSourceCurrent();
+          authority.assertCurrent();
           sessionMutationAuthorization?.assertCurrent();
           if (
             (params.expectedSource !== undefined ||
@@ -521,6 +531,7 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
           }
         };
         authorize();
+        await loaded.fileWorkspace?.prepareFiles?.(authorize, authority.administrator);
         using repository = await resolveRepositoryWorkspaceAccess(loaded, context, authorize);
         if (repository?.kind === "stored") {
           throw new Error("Start this cloud session before editing its repository files.");
@@ -622,7 +633,9 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
   "sessions.files.reveal": defineValidatedGatewayHandler(
     "sessions.files.reveal",
     validateSessionsFilesRevealParams,
-    async ({ params, respond, context }) => {
+    async (options) => {
+      const { params, respond, context } = options;
+      const authority = readGatewayRequestMutationAuthority(options);
       const agentId = requireSessionFilesAgentId({
         cfg: context.getRuntimeConfig(),
         sessionKey: params.key,
@@ -632,10 +645,16 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
       if (!agentId) {
         return;
       }
+      let reportedOutcome = false;
       return withSessionFileRoot(
         { sessionKey: params.key, agentId, getRuntimeConfig: context.getRuntimeConfig },
         context.getRuntimeConfig(),
-        async (loaded, assertCurrent) => {
+        async (loaded, assertSourceCurrent) => {
+          const assertCurrent = () => {
+            assertSourceCurrent();
+            authority.assertCurrent();
+            options.sessionMutationAuthorization?.assertCurrent();
+          };
           if (rejectDeviceFolderFileChanges(loaded.entry, respond)) {
             return;
           }
@@ -656,6 +675,7 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
             return;
           }
           if (loaded.entry?.execNode || getAgentWorkspaceAccess(workspaceRoot)) {
+            assertCurrent();
             respond(true, {
               ok: false,
               path: workspaceRoot,
@@ -670,6 +690,7 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
             sessionId: loaded.entry?.sessionId,
           });
           if (isCloudWorkerPlacementState(placement?.state)) {
+            assertCurrent();
             respond(true, {
               ok: false,
               path: workspaceRoot,
@@ -678,12 +699,31 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
             return;
           }
           const command = resolveOpenPathCommand(workspaceRoot);
+          await loaded.fileWorkspace?.prepareFiles?.(assertCurrent, authority.administrator);
+          assertCurrent();
+          if (getAgentWorkspaceAccess(workspaceRoot)) {
+            throw new SessionFileWorkspaceChangedError();
+          }
+          let failure: { error: unknown } | undefined;
           try {
-            assertCurrent();
             await execOpenPath(command);
-            assertCurrent();
-            respond(true, { ok: true, path: workspaceRoot });
           } catch (error) {
+            failure = { error };
+          }
+          try {
+            assertSourceCurrent();
+            authority.assertLifetimeCurrent();
+            options.sessionMutationAuthorization?.readTargetSharing?.({
+              sessionKey: loaded.canonicalKey,
+              agentId,
+            });
+          } catch {
+            respond(true, { ok: !failure });
+            reportedOutcome = true;
+            return;
+          }
+          if (failure) {
+            const { error } = failure;
             const errorMessage = formatOpenPathError(error);
             const detailedError = isHeadlessOpenPathError(error, command)
               ? `Cannot open path in headless environment. Path: ${workspaceRoot}. This environment appears to lack a graphical or terminal browser handler.`
@@ -692,9 +732,16 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
               `sessions.files.reveal failed path=${sanitizePathForLog(workspaceRoot)}: ${errorMessage}`,
             );
             respond(true, { ok: false, path: workspaceRoot, error: detailedError });
+          } else {
+            respond(true, { ok: true, path: workspaceRoot });
           }
+          reportedOutcome = true;
         },
-      );
+      ).catch((error: unknown) => {
+        if (!reportedOutcome || !(error instanceof SessionFileWorkspaceChangedError)) {
+          throw error;
+        }
+      });
     },
   ),
 };

@@ -203,8 +203,19 @@ export async function ensureSandboxBrowser(
     );
   }
 
-  const slug = params.cfg.scope === "shared" ? "shared" : slugifySessionKey(params.scopeKey);
-  const containerName = buildSandboxContainerName(params.cfg.browser.containerPrefix, slug);
+  const slug = slugifySessionKey(params.scopeKey);
+  let containerName = buildSandboxContainerName(params.cfg.browser.containerPrefix, slug);
+  if (params.cfg.scope === "shared" && params.scopeKey !== "shared") {
+    const previousName = buildSandboxContainerName(params.cfg.browser.containerPrefix, "shared");
+    const { entries } = await readBrowserRegistry();
+    if (
+      entries.some(
+        (entry) => entry.containerName === previousName && entry.sessionKey === params.scopeKey,
+      )
+    ) {
+      containerName = previousName;
+    }
+  }
 
   let provisioning = true;
   const withWorkspace = params.withWorkspace;
@@ -267,6 +278,7 @@ async function ensureSandboxBrowserContainer(
   });
   params.assertCurrent?.();
   const expectedHash = computeSandboxBrowserConfigHash({
+    scopeKey: params.scopeKey,
     docker: browserDockerCfg,
     dockerEnvPolicyEpoch: resolveDockerEnvPolicyEpoch(browserDockerCfg.env),
     browser: {

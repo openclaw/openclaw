@@ -15,6 +15,7 @@ import {
   projectMcpAppModelContextInput,
 } from "./mcp-app-model-context.js";
 import { type McpAppCsp, normalizeMcpAppCsp } from "./mcp-app-sandbox.js";
+import type { SandboxWorkspaceFileRoot } from "./sandbox/registry-lifecycle.js";
 
 const MCP_APP_RESOURCE_MIME_TYPE = "text/html;profile=mcp-app";
 const MCP_APP_RESOURCE_MAX_BYTES = 2 * 1024 * 1024;
@@ -57,6 +58,7 @@ export type McpAppHostFile = {
   resourceUri: string;
   name: string;
   rootDir: string;
+  preparedRoot?: SandboxWorkspaceFileRoot;
   path: string;
   sessionId: string;
   requesterId?: string;

@@ -1,6 +1,7 @@
 import path from "node:path";
 import { resolveSandboxPathMapping } from "../../agents/path-policy.js";
-import { resolveToCwd } from "../../agents/sessions/tools/path-utils.js";
+import type { SandboxWorkspaceFileRoot } from "../../agents/sandbox/registry-lifecycle.js";
+import { expandFileToolPath, resolveToCwd } from "../../agents/sessions/tools/path-utils.js";
 import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { resolveAbsolutePathForRead, root as fsSafeRoot } from "../../infra/fs-safe.js";
 import { isPathInside } from "../../infra/path-guards.js";
@@ -14,8 +15,32 @@ export type SessionFileReadBoundary = {
   root?: string;
   fileRoot?: string;
   readRoot?: string;
+  preparedRoot?: SandboxWorkspaceFileRoot | null;
   authorizeHostRead?: () => Promise<boolean>;
 };
+
+export function resolvePreparedSessionFileRoot(boundary: SessionFileReadBoundary) {
+  return boundary.root &&
+    boundary.preparedRoot !== undefined &&
+    !boundary.readRoot &&
+    !getAgentWorkspaceAccess(boundary.root)
+    ? boundary.preparedRoot
+    : undefined;
+}
+
+export function resolvePreviousSandboxFilePath(
+  sandbox: SessionFileSandboxWorkspace,
+  filePath: string,
+  absolute: string,
+): string | undefined {
+  const previous = sandbox.previousHostRoot;
+  return previous &&
+    path.isAbsolute(expandFileToolPath(filePath)) &&
+    !isPathInside(sandbox.hostRoot, absolute) &&
+    isPathInside(previous, absolute)
+    ? path.join(sandbox.hostRoot, path.relative(previous, absolute))
+    : undefined;
+}
 
 export async function prepareSessionFileReadPath(
   params: SessionFileReadBoundary & {
@@ -37,8 +62,12 @@ export async function prepareSessionFileReadPath(
     params.filePath && params.root
       ? resolveToCwd(params.filePath, params.fileRoot ?? params.root)
       : undefined;
+  const previousPath =
+    sandbox && params.filePath && absolute
+      ? resolvePreviousSandboxFilePath(sandbox, params.filePath, absolute)
+      : undefined;
   const mapped =
-    absolute && params.root && sandbox && !isPathInside(params.root, absolute)
+    !previousPath && absolute && params.root && sandbox && !isPathInside(params.root, absolute)
       ? resolveSandboxPathMapping([sandbox], absolute)
       : null;
   let assertWorkspaceCurrent: (() => void) | undefined;
@@ -74,7 +103,7 @@ export async function prepareSessionFileReadPath(
     assertCurrent();
   }
   if (!mapped || !sandbox || !absolute) {
-    return { path: params.filePath, readRoot, readFileConflict, assertCurrent };
+    return { path: previousPath ?? params.filePath, readRoot, readFileConflict, assertCurrent };
   }
   if (
     !params.root ||
@@ -109,7 +138,13 @@ export async function prepareSessionFileReadPath(
 }
 
 type SessionFileReadCandidate =
-  | { root: string; path: string; absolutePath: string; outside: false }
+  | {
+      root: string;
+      path: string;
+      absolutePath: string;
+      outside: false;
+      preparedRoot?: SandboxWorkspaceFileRoot;
+    }
   | { absolutePath: string; outside: true };
 
 export async function resolveSessionFileReadCandidate(
@@ -121,8 +156,13 @@ export async function resolveSessionFileReadCandidate(
   }
   const absolutePath = resolveToCwd(filePath, boundary.fileRoot ?? boundary.root);
   if (isPathInside(boundary.root, absolutePath)) {
+    const preparedRoot = resolvePreparedSessionFileRoot(boundary);
+    if (preparedRoot === null) {
+      return undefined;
+    }
     return {
       root: boundary.readRoot ?? boundary.root,
+      preparedRoot,
       path: literalHomeRelativePath(path.relative(boundary.root, absolutePath)),
       absolutePath,
       outside: false,
@@ -140,7 +180,7 @@ export async function openSessionFileReadCandidate(
   { root: string | WorkspaceRoot; path: string; absolutePath: string; outside: boolean } | undefined
 > {
   if (!candidate.outside) {
-    return candidate;
+    return { ...candidate, root: candidate.preparedRoot?.root ?? candidate.root };
   }
   const { absolutePath } = candidate;
   try {

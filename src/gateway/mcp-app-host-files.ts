@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { stat, watch } from "node:fs";
 import path from "node:path";
+import { assertDirectoryIdentitySync } from "@openclaw/fs-safe/advanced";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
@@ -8,6 +9,7 @@ import {
   type McpAppHostFile,
   type McpAppViewLease,
 } from "../agents/mcp-ui-resource.js";
+import { getAgentWorkspaceAccess } from "../agents/workspace-access.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { captureSessionActorStorageOwner } from "../config/sessions/session-actor-storage-binding.js";
 import { readRetainedSessionEntryFacts } from "../config/sessions/session-entry-read-facts.js";
@@ -20,6 +22,7 @@ import {
   sessionFileWorkspaceMatches,
 } from "./server-methods/session-file-read-authority.js";
 import { prepareLocalSessionWorkspaceRoot } from "./server-methods/session-files-root.js";
+import { readGatewayRequestMutationAuthority } from "./server-methods/session-mutation-guards.js";
 import { retainSessionScopedRead } from "./server-methods/session-scoped-read.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
 import {
@@ -80,6 +83,7 @@ async function captureHostFileSession(
     source: { entry: initial, cfg: config },
   });
   return {
+    prepareFiles: workspace?.prepareFiles,
     assertCurrent() {
       assertRoutingCurrent(getConfig());
       const current = readEntry();
@@ -102,7 +106,8 @@ async function captureHostFileSession(
           unscopedHostRoot: workspace?.unscopedHostRoot,
         });
       }
-      return workspace?.root;
+      const root = workspace?.root;
+      return root && !getAgentWorkspaceAccess(root) ? root : undefined;
     },
   };
 }
@@ -123,13 +128,15 @@ export async function prepareMcpAppHostFile(
     }
     const requesterId = resolveMcpAppRequesterId(options.client);
     const sessionId = entry.sessionId;
+    const authority = readGatewayRequestMutationAuthority(options);
     const assertCurrent = () => {
+      authority.assertCurrent();
       session.assertCurrent();
       read?.assertCurrent();
       if (
         resolveMcpAppRequesterId(options.client) !== requesterId ||
         session.readEntry()?.sessionId !== sessionId ||
-        session.readRoot() !== rootDir
+        session.readRoot(options) !== rootDir
       ) {
         throw new Error("App file workspace changed. Open the file again.");
       }
@@ -139,9 +146,11 @@ export async function prepareMcpAppHostFile(
       throw new Error("File is outside the session workspace");
     }
     const browserPath = path.relative(rootDir, resolved);
-    const result = await readWorkspaceFile(rootDir, browserPath, {
-      assertCurrent,
-    });
+    const prepared = await session.prepareFiles?.(assertCurrent, authority.administrator, "read");
+    const result =
+      prepared === null
+        ? undefined
+        : await readWorkspaceFile(prepared?.root ?? rootDir, browserPath, { assertCurrent });
     assertCurrent();
     if (!result || result === "too-large") {
       throw new Error("File is missing, unsafe, or too large");
@@ -150,6 +159,7 @@ export async function prepareMcpAppHostFile(
       resourceUri: "openclaw-file://" + randomUUID(),
       name: path.basename(result.canonicalPath),
       rootDir,
+      ...(prepared ? { preparedRoot: prepared } : {}),
       path: result.canonicalPath,
       sessionId,
       requesterId,
@@ -220,7 +230,9 @@ export async function readMcpAppHostFile(
     if (representation !== undefined && representation !== "text" && representation !== "blob") {
       throw new Error("Invalid resource representation");
     }
-    const result = await readWorkspaceFile(file.rootDir, file.path, { assertCurrent });
+    const result = await readWorkspaceFile(file.preparedRoot?.root ?? file.rootDir, file.path, {
+      assertCurrent,
+    });
     assertCurrent();
     if (!result || result === "too-large") {
       throw new Error("File is missing, unsafe, or too large");
@@ -289,7 +301,7 @@ export async function writeMcpAppHostFile(
   }
   return withHostFile(options, view, params.uri, async (file, assertCurrent) => {
     const result = await updateWorkspaceFile(
-      file.rootDir,
+      file.preparedRoot?.root ?? file.rootDir,
       file.path,
       bytes,
       typeof params.ifMatch === "string" ? params.ifMatch : undefined,
@@ -337,7 +349,9 @@ export async function subscribeMcpAppHostFile(
     if (watchers.size >= 32) {
       throw new Error("Resource subscription limit reached");
     }
-    const result = await readWorkspaceFile(file.rootDir, file.path, { assertCurrent });
+    const result = await readWorkspaceFile(file.preparedRoot?.root ?? file.rootDir, file.path, {
+      assertCurrent,
+    });
     assertCurrent();
     if (!result || result === "too-large") {
       throw new Error("Resource cannot be subscribed");
@@ -349,6 +363,11 @@ export async function subscribeMcpAppHostFile(
       ));
     let closed = false;
     let notifying = false;
+    const assertWorkspaceRoot = () => {
+      if (file.preparedRoot) {
+        assertDirectoryIdentitySync(file.rootDir, file.preparedRoot.identity);
+      }
+    };
     const isCurrent = () => {
       session.assertCurrent();
       return (
@@ -366,6 +385,7 @@ export async function subscribeMcpAppHostFile(
       }
       notifying = true;
       try {
+        assertWorkspaceRoot();
         if (!isCurrent()) {
           close("File subscription view, session, requester, or connection ended");
           return;
@@ -402,14 +422,16 @@ export async function subscribeMcpAppHostFile(
         }
       });
     };
-    const arm = () =>
-      watch(filePath, { persistent: false }, (event) => {
+    const arm = () => {
+      assertWorkspaceRoot();
+      return watch(filePath, { persistent: false }, (event) => {
         if (event === "rename") {
           watcher.close();
           rearm();
         }
         void notify();
       }).on("error", close);
+    };
     const rearm = (recovered = false) => {
       if (closed || (polling && !recovered)) {
         return;
@@ -455,8 +477,13 @@ export async function subscribeMcpAppHostFile(
     subscriptions.set(view, watchers);
     view.disposeCallbacks ??= new Set();
     view.disposeCallbacks.add(close);
-    if (!isCurrent()) {
-      close("File subscription target or connection changed during setup");
+    try {
+      if (!isCurrent()) {
+        close("File subscription target or connection changed during setup");
+      }
+    } catch (error) {
+      close(error);
+      throw error;
     }
     return {};
   });

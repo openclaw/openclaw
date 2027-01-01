@@ -32,6 +32,7 @@ import {
   readDockerPersistentExecExtinctionProof,
   stopDockerPersistentExec,
 } from "./docker-persistent-exec.js";
+import { assertDockerPersistentTargetCurrent } from "./docker-persistent-target.js";
 import { createSandboxFsBridge } from "./fs-bridge.js";
 import { bindLocalSandboxWorkspace, prepareLocalSandboxWorkspace } from "./local-workspace.js";
 import * as persistentExecStore from "./persistent-exec-store.js";
@@ -39,6 +40,7 @@ import { createSandboxPersistentExecStore } from "./persistent-exec-store.js";
 import type { SandboxPersistentExecRecord } from "./persistent-exec-store.types.js";
 import {
   createSandboxPersistentExecOwner,
+  recoverSandboxPersistentExecOrphans,
   settleSandboxPersistentExecsForRetirement,
 } from "./persistent-exec.js";
 import {
@@ -506,6 +508,53 @@ it("keeps live custody acquired while orphan discovery is pending", async () => 
   await f.expectCustody({ phase: "reserved" });
 });
 
+it.each(["cancellation", "owner loss", "daemon change"] as const)(
+  "stops orphan recovery immediately on %s",
+  async (interruption) => {
+    const controller = new AbortController();
+    const error = new Error(interruption);
+    let owned = true;
+    const other = {
+      ...f.receipt,
+      attemptId: "00000000-0000-4000-8000-000000000002",
+      containerId: "d".repeat(64),
+    };
+    vi.mocked(listDockerPersistentExecContainers).mockResolvedValueOnce([f.receipt, other]);
+    vi.mocked(stopDockerPersistentExec).mockImplementationOnce(async () => {
+      if (interruption === "daemon change") {
+        vi.spyOn(containerEngine, "execContainer").mockResolvedValue({
+          code: 0,
+          stdout: "replacement-daemon",
+          stderr: "",
+        });
+        await assertDockerPersistentTargetCurrent(f.receipt.target);
+      }
+      if (interruption === "cancellation") {
+        controller.abort(error);
+      } else {
+        owned = false;
+      }
+      throw new Error("Docker removal failed");
+    });
+    const recovery = recoverSandboxPersistentExecOrphans({
+      target: f.receipt.target,
+      containerIds: [f.receipt.containerId, other.containerId],
+      signal: controller.signal,
+      assertCurrent() {
+        if (!owned) {
+          throw error;
+        }
+      },
+    });
+    if (interruption === "daemon change") {
+      await expect(recovery).rejects.toThrow("daemon changed");
+    } else {
+      await expect(recovery).rejects.toBe(error);
+    }
+    expect(stopDockerPersistentExec).toHaveBeenCalledOnce();
+  },
+);
+
 it.each([
   { status: "live", phase: "running" },
   { status: "foreign", phase: "running" },
@@ -528,7 +577,11 @@ it.each([
     await expect(f.start()).rejects.toThrow("replacement is blocked");
     expect(await f.store.list()).toEqual(prior);
     expect(f.prepare).not.toHaveBeenCalled();
-    expect(stopDockerPersistentExec).toHaveBeenCalledExactlyOnceWith(orphan, expect.any(Function));
+    expect(stopDockerPersistentExec).toHaveBeenCalledExactlyOnceWith(
+      orphan,
+      expect.any(Function),
+      undefined,
+    );
     vi.mocked(stopDockerPersistentExec).mockClear();
     replaceProcessOwner(record);
     await f.owner.recover();

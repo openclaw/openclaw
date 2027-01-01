@@ -27,6 +27,7 @@ import type { ReadFileConflict } from "../worker-environments/local-workspace-ty
 import { WORKSPACE_PREVIEW_MAX_BYTES } from "../workspace-file-limits.js";
 import {
   openSessionFileReadCandidate,
+  resolvePreparedSessionFileRoot,
   resolveSessionFileReadCandidate,
   type SessionFileReadBoundary,
 } from "./session-file-read.js";
@@ -61,6 +62,7 @@ export type TouchedFile = { path: string; kind: "modified" | "read" };
 export type LoadedSessionFiles = SessionFileReadBoundary & {
   diffCwd?: string;
   files: TouchedFile[];
+  resolveActivity?: ActivityPathResolver;
 };
 const MAX_BROWSER_ENTRIES = 250;
 const MAX_FILE_NAME_SEARCH_DIRECTORIES = 32;
@@ -138,7 +140,10 @@ function buildSessionRelevanceMap(
     if (!resolved) {
       continue;
     }
-    relevance.set(workspaceRelativePath(root, resolved), file.kind);
+    const relative = workspaceRelativePath(root, resolved);
+    if (file.kind === "modified" || !relevance.has(relative)) {
+      relevance.set(relative, file.kind);
+    }
   }
   return relevance;
 }
@@ -191,6 +196,7 @@ async function toSessionFileEntry(
     admitRead?: boolean;
     workspaceRoot?: WorkspaceRoot;
     readRoot?: string;
+    preparedRoot?: SessionFileReadBoundary["preparedRoot"];
     readFileConflict?: ReadFileConflict;
     assertCurrent?: () => void;
     authorizeHostRead?: () => Promise<boolean>;
@@ -201,7 +207,13 @@ async function toSessionFileEntry(
   } = {},
 ): Promise<SessionFileEntry | undefined> {
   const candidate = await resolveSessionFileReadCandidate(
-    { root, fileRoot, readRoot: opts.readRoot, authorizeHostRead: opts.authorizeHostRead },
+    {
+      root,
+      fileRoot,
+      readRoot: opts.readRoot,
+      preparedRoot: opts.preparedRoot,
+      authorizeHostRead: opts.authorizeHostRead,
+    },
     opts.resolvedPath ?? touched.path,
   );
   const base = {
@@ -218,8 +230,12 @@ async function toSessionFileEntry(
   if (opts.admitRead && (candidate.outside || !getAgentWorkspaceAccess(candidate.root))) {
     opts.assertCurrent?.();
     const originatingWorkspace = root ?? opts.readRoot ?? path.dirname(candidate.absolutePath);
+    const prepared = candidate.outside ? undefined : candidate.preparedRoot;
     const probe = {
       ...(candidate.outside ? {} : { rootDir: candidate.root }),
+      ...(prepared
+        ? { rootIdentity: { ...prepared.identity, path: prepared.identity.realPath } }
+        : {}),
       path: candidate.outside ? candidate.absolutePath : candidate.path,
       workspaceKey: path.resolve(originatingWorkspace),
     };
@@ -411,6 +427,7 @@ export function createWorkspaceFileSearchBudget(): WorkspaceFileSearchBudget {
 
 export async function searchWorkspaceFileNames(params: {
   rootDir: string;
+  rootIdentity?: WorkspaceObservationRoot;
   names: ReadonlySet<string>;
   budget: WorkspaceFileSearchBudget;
   assertCurrent: () => void;
@@ -419,7 +436,7 @@ export async function searchWorkspaceFileNames(params: {
   const deadline = (budget.deadline ??=
     performance.timeOrigin + performance.now() + MAX_FILE_NAME_SEARCH_MS);
   const matches = new Map<string, string | null>();
-  let rootIdentity: WorkspaceObservationRoot | undefined;
+  let rootIdentity = params.rootIdentity;
   const pending = [""];
   for (const directory of pending) {
     const remaining = Math.ceil(deadline - (performance.timeOrigin + performance.now()));
@@ -483,7 +500,6 @@ export async function listSessionWorkspaceFiles(
     path?: string;
     search?: string;
     assertCurrent?: () => void;
-    resolveActivity?: ActivityPathResolver;
   },
 ) {
   const root = params.root;
@@ -495,7 +511,11 @@ export async function listSessionWorkspaceFiles(
       filePath: file.path,
       resolveActivity,
     });
-  const workspaceRoot = root ? await openWorkspaceRoot(params.readRoot ?? root) : undefined;
+  const preparedRoot = resolvePreparedSessionFileRoot(params);
+  const workspaceRoot =
+    root && preparedRoot !== null
+      ? (preparedRoot?.root ?? (await openWorkspaceRoot(params.readRoot ?? root)))
+      : undefined;
   const gitCheckout =
     workspaceRoot && "access" in workspaceRoot
       ? undefined
@@ -514,6 +534,7 @@ export async function listSessionWorkspaceFiles(
     workspaceFiles.map((file) =>
       toSessionFileEntry(file, params.root, params.fileRoot, {
         workspaceRoot,
+        preparedRoot: params.preparedRoot,
         assertCurrent: params.assertCurrent,
         authorizeHostRead: params.authorizeHostRead,
         ...(resolveActivity && root ? { resolvedPath: activityPath(file) } : {}),
@@ -522,7 +543,7 @@ export async function listSessionWorkspaceFiles(
   );
   const { assertCurrent, fileRoot, path: requestedPath, search: requestedSearch } = params;
   const browser = await (async (): Promise<SessionFileBrowserResult | undefined> => {
-    if (!root) {
+    if (!root || preparedRoot === null) {
       return undefined;
     }
     const search = normalizeOptionalString(requestedSearch);
@@ -614,6 +635,7 @@ export async function getSessionWorkspaceFile(
   let probeReason: ProbeReason | undefined;
   const options = {
     readRoot: params.readRoot,
+    preparedRoot: params.preparedRoot,
     readFileConflict: params.readFileConflict,
     probeDeadline: params.probeDeadline,
     includeContent: params.includeContent !== false,
@@ -628,6 +650,20 @@ export async function getSessionWorkspaceFile(
     },
   };
   let touched = params.files.find((file) => file.path === params.path);
+  const { root, fileRoot, resolveActivity } = params;
+  if (touched?.kind === "read" && root && resolveActivity) {
+    const absolute = resolveTouchedFilePath({ root, fileRoot, filePath: params.path });
+    if (
+      absolute &&
+      params.files.some(
+        (file) =>
+          file.kind === "modified" &&
+          path.relative(absolute, resolveActivity(file.path, fileRoot ?? root)) === "",
+      )
+    ) {
+      touched = { ...touched, kind: "modified" };
+    }
+  }
   if (!touched) {
     if (!params.root) {
       return {};
@@ -645,7 +681,12 @@ export async function getSessionWorkspaceFile(
         filePath: params.path,
       })
     ) {
-      const relevance = buildSessionRelevanceMap(params.files, params.root, params.fileRoot);
+      const relevance = buildSessionRelevanceMap(
+        params.files,
+        params.root,
+        params.fileRoot,
+        params.resolveActivity,
+      );
       for (const candidate of candidates) {
         const browserPath = workspaceRelativePath(params.root, candidate);
         const sessionKind = relevance.get(browserPath);

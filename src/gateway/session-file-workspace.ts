@@ -1,14 +1,23 @@
 import { isDeepStrictEqual } from "node:util";
-import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
+import {
+  resolveSandboxWorkspaceAdmissionConfig,
+  resolveSandboxWorkspaceMountConfigForAgent,
+} from "../agents/sandbox/config.js";
 import { SANDBOX_AGENT_WORKSPACE_MOUNT } from "../agents/sandbox/constants.js";
+import {
+  SandboxWorkspaceRecoveryError,
+  toSandboxProvisioningError,
+} from "../agents/sandbox/provisioning-error.js";
 import { resolveSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import { resolveSandboxSession } from "../agents/sandbox/session-selection.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js";
+import { getAgentWorkspaceAccess } from "../agents/workspace-access.js";
 import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   SessionFileWorkspaceChangedError,
+  SessionMutationAuthorizationChangedError,
   sessionMutationForbiddenError,
 } from "./session-mutation-authorization-error.js";
 import {
@@ -20,6 +29,7 @@ export type SessionFileSandboxWorkspace = {
   hostRoot: string;
   containerRoot: string;
   runtimeWorkspaceDir: string;
+  previousHostRoot?: string;
 };
 
 export async function prepareSessionFileWorkspace(
@@ -37,7 +47,7 @@ export async function prepareSessionFileWorkspace(
       sessionKey,
       preparedSessionEntry: current,
     }),
-    sandbox: resolveSandboxConfigForAgent(config, agentId),
+    sandbox: resolveSandboxWorkspaceMountConfigForAgent(config, agentId, { includeBrowser: false }),
     librarySelections: current.skillsSnapshot?.librarySelections ?? [],
     worktreeId: current.worktree?.id,
   });
@@ -133,6 +143,7 @@ export async function prepareSessionFileWorkspace(
         workspaceDir: roots.diffCwd,
       })
     : undefined;
+  let previousHostRoot: string | undefined;
   if (
     roots.root &&
     !selectedEntry.worktree?.id &&
@@ -145,8 +156,15 @@ export async function prepareSessionFileWorkspace(
   ) {
     const root = layout?.workspaceDir;
     roots = { ...roots, root, spawnedCwd: undefined, diffCwd: undefined, readScope: "root" };
+    if (layout?.scopeKey === "shared") {
+      previousHostRoot = layout.workspaceRoot;
+    }
   }
-  if (historical && roots.root !== prior?.fileRoot) {
+  if (
+    historical &&
+    roots.root !== prior?.fileRoot &&
+    (!previousHostRoot || previousHostRoot !== prior?.fileRoot)
+  ) {
     throw sessionMutationForbiddenError(
       "The original file source is no longer admitted by this conversation's policy.",
     );
@@ -165,13 +183,79 @@ export async function prepareSessionFileWorkspace(
         hostRoot: readOnlyAgent ? layout.agentWorkspaceDir : layout.workspaceDir,
         containerRoot: readOnlyAgent ? SANDBOX_AGENT_WORKSPACE_MOUNT : sandbox.cfg.docker.workdir,
         runtimeWorkspaceDir: layout.workspaceDir,
+        previousHostRoot,
       };
     }
   }
+  const sandboxedFileRoot =
+    selected.runtime.sandboxed && !selectedEntry.repositoryWorkspaceId ? roots.root : undefined;
   return {
     ...roots,
     sandboxWorkspace,
     historical,
+    prepareFiles: sandboxedFileRoot
+      ? async (assertCurrent: () => void, administrator = false, access?: "read" | "diff") => {
+          if (
+            !selectedEntry.worktree?.id &&
+            access !== "diff" &&
+            sandboxedFileRoot !== layout?.sandboxWorkspaceDir &&
+            getAgentWorkspaceAccess(sandboxedFileRoot)
+          ) {
+            return undefined;
+          }
+          try {
+            const { prepareSandboxWorkspaceAdmission } =
+              await import("../agents/sandbox/registry-lifecycle.js");
+            await prepareSandboxWorkspaceAdmission(
+              resolveSandboxWorkspaceAdmissionConfig(cfg, selected.sandbox.backend),
+              assertCurrent,
+            );
+            if (sandbox && layout && sandbox.cfg.workspaceAccess !== "rw") {
+              const { prepareManagedSandboxWorkspaceDirectory } =
+                await import("../agents/sandbox/workspace-layout.js");
+              const prepared = await prepareManagedSandboxWorkspaceDirectory({
+                rootDir: layout.workspaceRoot,
+                workspaceDir: layout.sandboxWorkspaceDir,
+                create: layout.scopeKey === "shared" && sandbox.cfg.workspaceAccess === "none",
+                fileAccess:
+                  roots.root === layout.sandboxWorkspaceDir
+                    ? access === "read"
+                      ? "read"
+                      : "reuse"
+                    : "layout",
+                guard: { assertHost: assertCurrent, beforeLegacyApply: assertCurrent },
+                ...(layout.scopeKey === "shared"
+                  ? {
+                      shared: {
+                        config: cfg,
+                        agentWorkspaceDir: layout.agentWorkspaceDir,
+                        sandbox: sandbox.cfg,
+                      },
+                    }
+                  : {}),
+              });
+              if (access === "read" && roots.root === layout.sandboxWorkspaceDir) {
+                return prepared ?? null;
+              }
+            }
+            return undefined;
+          } catch (error) {
+            if (error instanceof SessionMutationAuthorizationChangedError) {
+              throw error;
+            }
+            assertCurrent();
+            if (administrator) {
+              throw toSandboxProvisioningError(
+                error instanceof SandboxWorkspaceRecoveryError ? error.administratorError : error,
+                selected.sandbox.backend,
+              );
+            }
+            throw error instanceof SandboxWorkspaceRecoveryError
+              ? error
+              : new SandboxWorkspaceRecoveryError(error);
+          }
+        }
+      : undefined,
     unscopedHostRoot: isUnscopedSessionHostWorkspace(
       { cfg, agentId, sessionKey, entry: selectedEntry },
       { root: roots.root, sandboxed: selected.runtime.sandboxed },

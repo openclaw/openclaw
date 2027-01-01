@@ -4,6 +4,8 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { resolveSandboxConfigForAgent } from "../../agents/sandbox/config.js";
+import { execEmptySandboxContainerInventory } from "../../agents/sandbox/container-engine.inventory.test-support.js";
+import * as engine from "../../agents/sandbox/container-engine.js";
 import { resolveSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../../agents/sandbox/shared.js";
 import {
@@ -88,6 +90,7 @@ function prepareHostFileRead(
   });
   const sandbox = resolveSandboxConfigForAgent(cfg, "main");
   if (runtime.sandboxed && sandbox.workspaceAccess === "none") {
+    vi.spyOn(engine, "execContainer").mockImplementation(execEmptySandboxContainerInventory);
     const layout = resolveSandboxWorkspaceLayoutPaths({
       cfg: runtime.sandboxRequired
         ? { ...sandbox, scope: "agent", workspaceAccess: runtime.workspaceAccess }

@@ -154,7 +154,8 @@ describe("sandboxListCommand", () => {
 });
 
 describe("sandboxRecreateCommand", () => {
-  const missingScope = "Choose the sandbox scope: --all, --session <key>, or --agent <id>";
+  const missingScope =
+    "Choose the sandbox scope: --all, --runtime <name>, --session <key>, or --agent <id>";
   const scopes = [
     { browser: false, command: "sandbox list" },
     { browser: true, command: "sandbox list --browser" },
@@ -164,7 +165,41 @@ describe("sandboxRecreateCommand", () => {
     [{ browser: true }, missingScope, "sandbox list --browser to inspect active runtimes first."],
     [
       { all: true, session: "test" },
-      "Choose only one sandbox scope: --all, --session, or --agent.",
+      "Choose only one sandbox scope: --all, --runtime, --session, or --agent.",
+      undefined,
+    ],
+    [
+      { all: true, originalDockerDaemon: "original" },
+      "--original-docker-daemon requires --runtime",
+      undefined,
+    ],
+    [
+      { runtime: "previous-shared", originalDockerDaemon: "" },
+      "--original-docker-daemon requires --runtime",
+      undefined,
+    ],
+    [
+      { all: true, originalPodmanStore: "/original/store" },
+      "--original-podman-store requires --runtime",
+      undefined,
+    ],
+    [
+      { runtime: "previous-shared", originalPodmanStore: "relative" },
+      "--original-podman-store requires --runtime",
+      undefined,
+    ],
+    [
+      { runtime: "previous-shared", originalPodmanStore: "/original/store", browser: true },
+      "Use it without --browser or --original-docker-daemon.",
+      undefined,
+    ],
+    [
+      {
+        runtime: "previous-shared",
+        originalPodmanStore: "/original/store",
+        originalDockerDaemon: "original",
+      },
+      "Use it without --browser or --original-docker-daemon.",
       undefined,
     ],
   ] as const)("rejects invalid scopes: %j", async (options, message, advice) => {
@@ -178,6 +213,8 @@ describe("sandboxRecreateCommand", () => {
     expect(mocks.listSandboxBrowsers).not.toHaveBeenCalled();
   });
   it.each([
+    { options: { runtime: "", all: true }, flag: "--runtime" },
+    { options: { runtime: "  " }, flag: "--runtime" },
     { options: { agent: "" }, flag: "--agent" },
     { options: { agent: "   ", all: true }, flag: "--agent" },
     { options: { session: "" }, flag: "--session" },
@@ -186,7 +223,7 @@ describe("sandboxRecreateCommand", () => {
       options: { all: true, session: "test-session", agent: "" },
       flag: "--agent",
     },
-  ])("rejects blank --session/--agent before scope selection: %j", async ({ options, flag }) => {
+  ])("rejects blank scope options before scope selection: %j", async ({ options, flag }) => {
     await recreate({ force: true, ...options });
     expectOutput("error", `${flag} must not be blank.`);
     expect(runtime.exit).toHaveBeenCalledWith(1);
@@ -210,6 +247,22 @@ describe("sandboxRecreateCommand", () => {
     expect(clackConfirm).toHaveBeenCalledOnce();
     expect(mocks.listSandboxBrowsers).not.toHaveBeenCalled();
   });
+
+  it.each([{ originalDockerDaemon: "original" }, { originalPodmanStore: "/original/store" }])(
+    "removes one named runtime when several use the shared scope (%j)",
+    async (confirmation) => {
+      const containers = ["previous-shared", "current-shared"].map((containerName) =>
+        createContainer({ containerName, sessionKey: "shared" }),
+      );
+      mocks.listSandboxContainers.mockImplementation(async ({ matches }) =>
+        containers.filter(matches),
+      );
+      await recreate({ runtime: "previous-shared", ...confirmation, force: true });
+      expect(mocks.removeSandboxContainer.mock.calls).toEqual([
+        ["previous-shared", expect.any(Function), { signal: undefined, ...confirmation }],
+      ]);
+    },
+  );
 
   it.each(scopes)(
     "handles redirected confirmation and missing input (browser=$browser)",

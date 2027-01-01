@@ -526,6 +526,10 @@ export function createMcpAppWorkspaceUploadProvider(params: {
           }
           return { relativePath, data: file.data };
         });
+        await loaded.fileWorkspace?.prepareFiles?.(
+          assertCurrent,
+          readGatewayRequestMutationAuthority(request.options).administrator,
+        );
         const saved = await createWorkspaceUploadBatch({
           rootDir: params.workspaceDir,
           files,

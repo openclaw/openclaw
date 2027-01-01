@@ -31,20 +31,24 @@ Replace `<exact-scope-key>` with the full `Session` value from `openclaw sandbox
 
 ```bash
 openclaw sandbox recreate --all
+openclaw sandbox recreate --runtime openclaw-sbx-shared
 openclaw sandbox recreate --agent mybot        # includes agent:mybot:* sub-sessions
 openclaw sandbox recreate --session "<exact-scope-key>"
 openclaw sandbox recreate --browser --all      # only browser containers
 ```
 
-Stop the Gateway first. Pass exactly one of `--all`, `--session`, or `--agent`.
+Stop the Gateway first. Pass exactly one of `--all`, `--runtime`, `--session`, or `--agent`.
 
-| Flag              | Effect                                                    |
-| ----------------- | --------------------------------------------------------- |
-| `--all`           | Recreate every sandbox.                                   |
-| `--session <key>` | Recreate one, by the exact key that `sandbox list` shows. |
-| `--agent <id>`    | Recreate all sandboxes of one agent.                      |
-| `--browser`       | Only browser containers.                                  |
-| `--force`         | Skip the confirmation.                                    |
+| Flag                             | Effect                                                                |
+| -------------------------------- | --------------------------------------------------------------------- |
+| `--all`                          | Recreate every sandbox.                                               |
+| `--runtime <name>`               | Recreate one runtime by its `containerName` in `sandbox list --json`. |
+| `--original-docker-daemon <id>`  | Confirm the original Docker daemon when using `--runtime`.            |
+| `--original-podman-store <path>` | Confirm the original local Podman account and storage configuration.  |
+| `--session <key>`                | Recreate one, by the exact key that `sandbox list` shows.             |
+| `--agent <id>`                   | Recreate all sandboxes of one agent.                                  |
+| `--browser`                      | Only browser containers.                                              |
+| `--force`                        | Skip the confirmation.                                                |
 
 Without `--force`, recreate asks for confirmation. Scripts can pipe an answer (`y` or `n`) or use
 `--force` after checking the selected runtimes. Ctrl-C cancels removal. A missing or unrecognized
@@ -55,9 +59,35 @@ For `ssh` and OpenShell `remote`, this deletes the remote workspace. Changes tha
 next run copies your local workspace again.
 </Warning>
 
-The selected sandbox's backend must be reachable. If `sandbox list` fails because a Podman connection changed,
+Named recreation shows the registered runtime before confirmation. It checks the native engine during
+removal. The selected sandbox's backend must be reachable. If `sandbox list` fails because a Podman connection changed,
 restore the original connection, or use `recreate --session` with the exact key. Do not guess a key or fall back
 to `--all`.
+
+The named command requires the original daemon ID for shared Docker or browser registrations without a
+recorded daemon, even when the Docker connection is unchanged. This includes shared browsers
+and shared Docker sandboxes created through TCP or SSH. Select the original Docker connection and verify the daemon's ID with
+`docker info --format '{{.ID}}'`. Save any needed files from the runtime. Pass that ID with
+`--original-docker-daemon` and the runtime name with `--runtime`. Add `--browser` for a browser. OpenClaw checks
+the daemon and the registered container labels and removes the matching container by its ID. If the original
+daemon confirms that the container is gone, the command clears the stale registration. For previous shared
+runtimes, OpenClaw first removes verified orphaned stream containers on that daemon. If a stream still depends
+on the registration, recovery keeps the registration and reports the stream. For previous shared
+runtimes without a recorded daemon, bulk and live recreation leave the registrations in place and direct you
+to the named command.
+
+If a previous shared local Podman runtime is missing, restore the original Podman account and
+storage configuration before clearing its registration. Verify the graph-root path with
+`podman info --format '{{.Store.GraphRoot}}'`. Pass that path with `--original-podman-store` and
+the runtime name with `--runtime`. This confirms that you restored the original account and complete
+storage configuration. OpenClaw checks the active graph-root path before clearing the registration.
+If restoring the original store makes the runtime visible, restart the Gateway to stop and retain it.
+The confirmation option refuses to remove a present runtime. Bulk recreation leaves missing
+previous shared local Podman runtimes for named recovery.
+
+If a different runtime has the registered name in the confirmed original store, stop the Gateway
+and use `podman rename <name> <temporary-name>` to free the name. Run the named recovery command
+with `--original-podman-store`, then restore the other runtime's name before restarting the Gateway.
 
 #### Recreate while the Gateway runs
 
@@ -75,6 +105,8 @@ openclaw gateway call sandbox.recreate --port 18789 --admin --timeout 180000 --p
 every workspace. An empty list means no sandbox was found under this key and nothing was removed. For chats that use
 skills from the skill library, use the full key. For a sandbox shared by all chats of one agent, use
 `agent`, `all`, or the full key. For one shared by all agents, use `all` or the full key, `shared`.
+The `shared` key covers both current and retained Docker sandboxes. To remove only one, stop
+the Gateway and use `openclaw sandbox recreate --runtime <name>`.
 
 The result lists each sandbox as `removed`, `in-use`, or `failed`. Background commands still running in a removed
 sandbox are stopped.

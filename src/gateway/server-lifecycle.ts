@@ -70,7 +70,7 @@ export async function prepareGatewayLifecycle(params: {
   const { runtime, port, log, logCron, shutdownRuntime } = params;
   const requestEntryLifetime = new GatewayRequestEntryLifetime();
   const worktreeRunEnd = prepareWorktreeRunEndClose();
-  const sandboxRegistry = prepareSandboxRegistryClose();
+  const sandboxRegistry = prepareSandboxRegistryClose(runtime.opts.updateCanary);
   const talkClose = prepareTalkConnectionClose(runtime.clients, log);
   const {
     transportBridge,

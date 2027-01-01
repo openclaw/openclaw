@@ -522,6 +522,7 @@ export async function handleGatewayRequest(
             profileBinding,
             authorization.sessionScope,
             profileBinding?.assertCurrent,
+            authorization.administrator === true,
           );
         handlerOptions.copySessionCatalogToGateway = async (source) => {
           if (!sessionMutationAuthorization) {

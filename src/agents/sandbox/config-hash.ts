@@ -2,8 +2,10 @@ import { hashTextSha256 } from "./hash.js";
 import type { SandboxBrowserConfig, SandboxDockerConfig, SandboxWorkspaceAccess } from "./types.js";
 
 export const SANDBOX_DOCKER_EXPLICIT_ENV_POLICY_EPOCH = "explicit-config-env-v1";
+export const SHARED_SANDBOX_CONFIG_HASH_PREFIX = "shared-workspace-v1:";
 
 type SandboxHashInput = {
+  scopeKey?: string;
   docker: SandboxDockerConfig;
   dockerEnvPolicyEpoch?: string;
   workspaceAccess: SandboxWorkspaceAccess;
@@ -47,8 +49,10 @@ function normalizeForHash(value: unknown): unknown {
 }
 
 export function computeSandboxConfigHash(input: SandboxHashInput): string {
-  const { agentBindSource: _agentBindSource, ...docker } = input.docker;
-  return hashTextSha256(JSON.stringify(normalizeForHash({ ...input, docker })));
+  const { scopeKey, ...config } = input;
+  const { agentBindSource: _agentBindSource, ...docker } = config.docker;
+  const hash = hashTextSha256(JSON.stringify(normalizeForHash({ ...config, docker })));
+  return scopeKey === "shared" ? `${SHARED_SANDBOX_CONFIG_HASH_PREFIX}${hash}` : hash;
 }
 
 export function computeSandboxBrowserConfigHash(input: SandboxBrowserHashInput): string {

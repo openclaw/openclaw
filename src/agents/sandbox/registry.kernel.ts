@@ -67,9 +67,24 @@ export function reserveSandboxRegistryInDatabase(
   const existing = rows.map((row) => rowToContainerEntry(row)).find((entry) => entry !== null);
   if (existing) {
     assertSandboxRegistryReservationCurrent(existing, candidate);
-    if (!existing.runtimeState || !existing.workspaceDir) {
+    if (existing.sessionKey === "shared" && !existing.workspaceDir) {
+      throw Object.assign(
+        new Error(
+          `Shared sandbox ${existing.containerName} has no recorded workspace. Save any remote work, stop the Gateway, and run openclaw sandbox recreate --runtime ${existing.containerName} from its original workspace before retrying.`,
+        ),
+        { code: "SANDBOX_WORKSPACE_RECOVERY" },
+      );
+    }
+    const confirmWorkspace =
+      !existing.configHash &&
+      candidate.configHash &&
+      existing.workspaceDir === candidate.workspaceDir;
+    if (!existing.runtimeState || !existing.workspaceDir || confirmWorkspace) {
       existing.runtimeState ??= "pending";
       existing.workspaceDir ??= candidate.workspaceDir;
+      if (confirmWorkspace) {
+        existing.configHash = candidate.configHash;
+      }
       insertSandboxRegistryRowInDatabase(db, containerEntryToRow(existing));
     }
     return existing;

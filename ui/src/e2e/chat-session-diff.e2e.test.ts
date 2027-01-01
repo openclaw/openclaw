@@ -17,6 +17,7 @@ import {
 import { diffResponse, nextPaint, singleFileDiff } from "./chat-session-diff.test-support.ts";
 import {
   activateChatHeaderPanelAction,
+  expectPanelScrollsToEnd,
   focusChatSidePanel,
   openChatSidePanelType,
 } from "./chat-side-panel.test-support.ts";
@@ -425,6 +426,25 @@ suite.define(() => {
       .poll(() => page.locator(".session-diff .session-diff__note").textContent())
       .toBe("OpenClaw couldn’t find or read a Git repository for this workspace.");
     expect(await gateway.getRequests("sessions.files.list")).toHaveLength(0);
+    expect(await reviewReads(gateway)).toEqual([allChanges]);
+  });
+
+  it("preserves line breaks in workspace recovery instructions", async () => {
+    const reason = [
+      "This workspace needs recovery.",
+      `Previous runtime (${"0".repeat(64)}) needs recovery.`,
+      ...Array.from({ length: 64 }, (_, index) => `Check runtime ${index + 1}.`),
+      "Retry when ready.",
+    ].join("\n");
+    const { page, gateway } = await openDiff({
+      "sessions.diff": { __mockError: { code: "UNAVAILABLE", message: reason } },
+    });
+    await openChatSidePanelType(page, "Review");
+    const panel = page.locator(".session-diff");
+    const alert = panel.getByRole("alert");
+    // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- Rendered text exposes collapsed line breaks.
+    await expect.poll(() => alert.innerText()).toContain(reason);
+    await expectPanelScrollsToEnd(panel);
     expect(await reviewReads(gateway)).toEqual([allChanges]);
   });
 

@@ -236,7 +236,7 @@ export function createSandboxContainerTestHarness() {
       workspaceAccess: input.workspaceAccess,
       binds: input.docker.binds,
     });
-    return computeSandboxConfigHash({ ...input, managedMounts: plan.binds });
+    return computeSandboxConfigHash({ scopeKey: "shared", ...input, managedMounts: plan.binds });
   }
 
   async function ensureSandboxCreateCallForTest(params: {

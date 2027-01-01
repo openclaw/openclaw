@@ -88,6 +88,7 @@ export async function authorizeGatewayRequestPreDispatch(params: {
   admitted?: true;
 }): Promise<{
   error: ErrorShape | null;
+  administrator?: true;
   sessionScope?: SessionOperatorScope;
   sessionMutationAuthorization?: SessionMutationAuthorization;
   sessionAccessAuthority?: GatewaySessionAccessAuthority;
@@ -571,6 +572,7 @@ export async function authorizeGatewayRequestPreDispatch(params: {
       transferred = true;
       return {
         error: null,
+        administrator: scopeAuthorization.administrator,
         sessionScope: scopeAuthorization.sessionScope,
         ...(sessionAccessAuthority ? { sessionAccessAuthority } : {}),
         ...(sessionMutation.authorization

@@ -26,6 +26,7 @@ import {
   readSqliteShmPosixLocks,
 } from "../../infra/sqlite-posix-locks.test-support.js";
 import { WorkerTaskError, WorkerTaskPool } from "../../infra/worker-task-pool.js";
+import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { sessionMutationForbiddenError } from "../session-mutation-authorization-error.js";
 import { sessionsFilesHandlers } from "./sessions-files.js";
@@ -816,6 +817,76 @@ describe("sessions.files RPC handlers", () => {
     });
   });
 
+  it.each(["request", "session"] as const)(
+    "refuses workspace reveal when %s access is lost before opening",
+    async (change) => {
+      const assertCurrent = () => {
+        throw sessionMutationForbiddenError("Request lost access");
+      };
+      await expect(
+        files.request("reveal", {}, undefined, {
+          ...(change === "request" ? { sessionMutationCommitGuard: assertCurrent } : {}),
+          ...(change === "session"
+            ? {
+                sessionMutationAuthorization: { assertCurrent, assertTargetCurrent: assertCurrent },
+              }
+            : {}),
+        }),
+      ).rejects.toMatchObject({ error: { code: "FORBIDDEN", message: "Request lost access" } });
+      expect(hoisted.execOpenPath).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["request", true],
+    ["request", false],
+    ["session", true],
+    ["workspace", true],
+    ["effect", true],
+  ] as const)(
+    "reports the opener outcome after %s authority changes (success=%s)",
+    async (change, success) => {
+      let active = true;
+      hoisted.execOpenPath.mockImplementationOnce(async () => {
+        active = false;
+        if (change === "workspace") {
+          sessionChanges.emit({ sessionKey, agentId: "main" });
+        }
+        if (!success) {
+          throw new Error("opener failed");
+        }
+      });
+      const assertCurrent = () => {
+        if (!active) {
+          throw sessionMutationForbiddenError("Request lost access");
+        }
+      };
+      const payload = await files.ok("reveal", {}, undefined, {
+        ...(change === "request" ? { sessionMutationCommitGuard: assertCurrent } : {}),
+        ...(change === "session" || change === "effect"
+          ? {
+              sessionMutationAuthorization: {
+                assertCurrent,
+                assertTargetCurrent: assertCurrent,
+                ...(change === "session"
+                  ? {
+                      readTargetSharing: () => {
+                        throw sessionMutationForbiddenError("Session lost access");
+                      },
+                    }
+                  : {}),
+              },
+            }
+          : {}),
+      });
+      expect(payload).toEqual({
+        ok: success,
+        ...(change === "effect" ? { path: workspaceRoot } : {}),
+      });
+      expect(hoisted.execOpenPath).toHaveBeenCalledOnce();
+    },
+  );
+
   it("prefers the spawned workspace root over a nested spawned cwd", async () => {
     writeWorkspace("packages/app/src/readme.md", "# Nested read me\n");
     writeWorkspace("packages/shared/config.ts", "export const shared = true;\n");
@@ -1387,6 +1458,23 @@ describe("sessions.files preview formats", () => {
   afterEach(() => {
     releaseRemote?.();
     releaseRemote = undefined;
+  });
+
+  it("refuses to reveal a workspace that switches to a node adapter during placement", async () => {
+    const context = {
+      workerSessionPlacementService: {
+        getManyAsync: async () => {
+          releaseRemote = registerAgentWorkspaceAccess(workspaceRoot, {
+            bridge: { readFile: vi.fn(), writeFile: vi.fn(), stat: vi.fn() },
+          });
+          return new Map();
+        },
+      },
+    };
+    await expect(files.request("reveal", {}, context)).rejects.toThrow(
+      "Session workspace changed during file access",
+    );
+    expect(hoisted.execOpenPath).not.toHaveBeenCalled();
   });
 
   it("browses and previews the workspace owner's files without exposing a local copy or unsafe edits", async () => {

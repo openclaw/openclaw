@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { withEnvAsync } from "../../test-utils/env.js";
-import { restoreTimersAndMocks } from "../../test-utils/mock-cleanup.js";
+import { restoreTimersMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { DEFAULT_SANDBOX_IMAGE } from "./constants.js";
 
 type SpawnCall = {
@@ -170,7 +170,7 @@ describe("resolvePodmanSandboxRuntimeInfo", () => {
         return controller.signal;
       });
     });
-    afterEach(restoreTimersAndMocks);
+    afterEach(restoreTimersMocksAndEnvs);
 
     it("shares one slow but healthy discovery across concurrent preparations", async () => {
       spawnState.podmanInfoDelayMs = 12_000;
@@ -182,15 +182,37 @@ describe("resolvePodmanSandboxRuntimeInfo", () => {
       expect(spawnState.calls.filter((call) => call.args[0] === "info")).toHaveLength(1);
     });
 
-    it("names a timed-out probe and retries discovery after recovery", async () => {
-      spawnState.podmanInfoDelayMs = 60_000;
-      const assertion = expect(podmanRuntime.resolvePodmanSandboxRuntimeInfo()).rejects.toThrow(
-        /^Podman did not answer `podman info` within 30s\./u,
-      );
-      await vi.advanceTimersByTimeAsync(30_000);
-      await assertion;
-      spawnState.podmanInfoDelayMs = 0;
-      expect((await podmanRuntime.resolvePodmanSandboxRuntimeInfo()).rootless).toBe(true);
+    it.each([
+      [undefined, 30_000],
+      [5_000, 5_000],
+      [60_000, 60_000],
+      [0, 30_000],
+    ] as const)(
+      "names a timed-out probe and retries with setting %s",
+      async (configured, expected) => {
+        vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "sandbox.engine-command": configured }));
+        spawnState.podmanInfoDelayMs = 90_000;
+        const assertion = expect(podmanRuntime.resolvePodmanSandboxRuntimeInfo()).rejects.toThrow(
+          "Podman did not answer `podman info` within " + String(expected / 1000) + "s.",
+        );
+        await vi.advanceTimersByTimeAsync(expected);
+        await assertion;
+        spawnState.podmanInfoDelayMs = 0;
+        expect((await podmanRuntime.resolvePodmanSandboxRuntimeInfo()).rootless).toBe(true);
+      },
+    );
+
+    it("ends a cancelled wait without cancelling another preparation's discovery", async () => {
+      spawnState.podmanInfoDelayMs = 12_000;
+      const cancel = new AbortController();
+      const first = podmanRuntime.resolvePodmanSandboxRuntimeInfo(cancel.signal);
+      const second = podmanRuntime.resolvePodmanSandboxRuntimeInfo();
+      const aborted = expect(first).rejects.toThrow("Operation aborted");
+      cancel.abort();
+      await aborted;
+      await vi.advanceTimersByTimeAsync(12_000);
+      await expect(second).resolves.toMatchObject({ rootless: true });
+      expect(spawnState.calls.filter((call) => call.args[0] === "info")).toHaveLength(1);
     });
   });
 

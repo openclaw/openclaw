@@ -3,11 +3,16 @@ import { readFileWindowFully, sameFileIdentity } from "@openclaw/fs-safe/advance
 import type {
   FsSafeWorkspaceObservationCommand,
   FsSafeWorkspaceObservationReply,
+  WorkspaceObservationRoot,
 } from "./fs-safe-copy-worker-contract.js";
 import { resolveAbsolutePathForRead, root } from "./fs-safe.js";
 import { withWorkerFsSafeNativeMode } from "./worker-fs-safe.js";
 
-async function probeWorkspaceFile(params: { rootDir?: string; path: string }) {
+async function probeWorkspaceFile(params: {
+  rootDir?: string;
+  rootIdentity?: WorkspaceObservationRoot;
+  path: string;
+}) {
   try {
     const outside = params.rootDir === undefined;
     const file = outside
@@ -17,6 +22,16 @@ async function probeWorkspaceFile(params: { rootDir?: string; path: string }) {
       hardlinks: outside ? "allow" : "reject",
       symlinks: "reject",
     });
+    if (params.rootIdentity) {
+      const { exactIdentity } = await workspace.stat(".");
+      if (
+        !exactIdentity ||
+        workspace.rootReal !== params.rootIdentity.path ||
+        !sameFileIdentity(exactIdentity, params.rootIdentity)
+      ) {
+        return undefined;
+      }
+    }
     const relativePath = outside ? `.${path.sep}${path.basename(file)}` : file;
     const { handle, stat } = await workspace.open(relativePath);
     await using owned = handle;

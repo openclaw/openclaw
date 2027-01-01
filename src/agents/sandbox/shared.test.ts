@@ -72,6 +72,26 @@ describe("resolveSandboxWorkspaceLayoutPaths", () => {
     expect(createLayout("shared", workspaceB).scopeKey).toBe("shared");
   });
 
+  it.each(["none", "ro"] as const)(
+    "keeps the %s shared workspace beside private workspaces",
+    (workspaceAccess) => {
+      const layout = (scope: "shared" | "agent" | "session") =>
+        resolveSandboxWorkspaceLayoutPaths({
+          cfg: { scope, workspaceAccess, workspaceRoot: "/tmp/openclaw-sandboxes" },
+          rawSessionKey: sessionKey,
+          workspaceDir: workspaceA,
+        });
+      const shared = layout("shared");
+      expect(shared.workspaceDir).toBe("/tmp/openclaw-sandboxes/shared-a4d26868");
+      expect(shared.skillsWorkspaceDir).toBe(shared.workspaceDir);
+      for (const scope of ["agent", "session"] as const) {
+        expect(layout(scope).workspaceDir).toMatch(
+          /^\/tmp\/openclaw-sandboxes\/workspace-[a-f0-9]{32}$/u,
+        );
+      }
+    },
+  );
+
   it("uses the prepared agent owner for a bare agent-scoped session key", () => {
     const layout = createLayout("agent", workspaceA, {
       rawSessionKey: "global",
