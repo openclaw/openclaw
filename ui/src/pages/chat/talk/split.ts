@@ -1,4 +1,5 @@
 import type { RealtimeVoiceCloseOptions } from "../../../../../src/talk/provider-types.js";
+import { isCodeHeavySpeechText, normalizeSpeechText } from "../../../../../src/tts/speech-text.js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import { t } from "../../../i18n/index.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
@@ -148,7 +149,7 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
       },
     });
     let prefix = "";
-    const queued: Array<{ paragraph: boolean; text: string; withdraw: AbortController }> = [];
+    const queued: Array<{ paragraph: boolean; text: string; withdraw?: AbortController }> = [];
     const enqueue = (text: string, final: boolean) => {
       if (this.closed) {
         return;
@@ -184,10 +185,10 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
           }
         }
         for (const item of queued.splice(leading, start)) {
-          item.withdraw.abort();
+          item.withdraw?.abort();
         }
         for (const item of queued.splice(kept)) {
-          item.withdraw.abort();
+          item.withdraw?.abort();
         }
         const last = parts[kept - 1];
         prefix = last ? text.slice(0, last.index + last.segment.length) : "";
@@ -199,10 +200,15 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
         }
         const paragraph = prefix.endsWith("\n\n");
         prefix += segment;
-        if (segment.trim()) {
+        const clip = segment.trim();
+        if (clip) {
+          if (!isCodeHeavySpeechText(clip) && !normalizeSpeechText(clip)) {
+            queued.push({ paragraph, text: clip });
+            continue;
+          }
           const withdraw = new AbortController();
-          queued.push({ paragraph, text: segment.trim(), withdraw });
-          output.enqueue({ text: segment.trim(), signal: withdraw.signal });
+          queued.push({ paragraph, text: clip, withdraw });
+          output.enqueue({ text: clip, signal: withdraw.signal });
         }
       }
     };
@@ -215,9 +221,10 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
       }
       if (
         committed &&
-        !/[\p{Sentence_Terminal}…:：]["'_*~`\p{Pe}\p{Pf}\s\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\uFE0F\u200D]*$/u.test(
-          committed,
-        )
+        (/\p{Nd}[.:．：]$/u.test(committed) ||
+          !/[\p{Sentence_Terminal}…:：]["'_*~`\p{Pe}\p{Pf}\s\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\uFE0F\u200D]*$/u.test(
+            committed,
+          ))
       ) {
         return;
       }
@@ -237,7 +244,7 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
         this.options.maxTextLength,
       ),
     ]);
-    return queued.length > 0;
+    return queued.some((clip) => clip.withdraw);
   }
 
   private async send(message: string, onDelta: (text: string) => void): Promise<string> {

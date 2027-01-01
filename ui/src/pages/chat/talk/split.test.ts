@@ -4,6 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../../packages/gateway-protocol/src/startup-unavailable.js";
+import { normalizeSpeechText } from "../../../../../src/tts/speech-text.js";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import type { GatewayEventFrame } from "../../../api/gateway.ts";
 import { patchSettings } from "../../../app/settings.ts";
@@ -515,15 +516,24 @@ it("withdraws pending progress before keeping the streamed answer", async () => 
   await h.nextCapture.promise;
 });
 
-it("holds an unfinished instruction across a clear", async () => {
+it.each([
+  ["Leave the door", "Leave the door closed."],
+  ["Set the timer to 1.", "Set the timer to 1.5 minutes."],
+  ["Set it to 1. ", "Set it to 1."],
+  ["Meet at 10:", "Meet at 10:30."],
+  ["Set it to １．", "Set it to １．５ minutes."],
+  ["Meet at １０：", "Meet at １０：３０."],
+])("holds an unfinished instruction across a clear: %s", async (partial, complete) => {
   const h = harness();
-  await startStream(h, "Leave the door");
+  await startStream(h, partial);
   streamDelta(h, "");
   streamDelta(h, "Check again.");
   await vi.advanceTimersByTimeAsync(0);
-  h.answer("Leave the door closed.\n\nCheck again.");
+  expect(h.spoken()).toEqual([]);
+  h.answer(`${complete}\n\nCheck again.`);
+  await speechStarted.promise;
   const audio = await finishPlayback();
-  expect(audio.played).toEqual(["Leave the door closed.", "Check again."]);
+  expect(audio.played).toEqual([complete, "Check again."]);
   await h.nextCapture.promise;
 });
 
@@ -683,6 +693,16 @@ it("reads a cut reply in a global chat from the agent the question went to", asy
   await vi.advanceTimersByTimeAsync(500);
   await finishPlayback();
   expect(h.spoken()).toEqual([{ text: "Opening sentence." }, { text: "Second sentence." }]);
+  await h.nextCapture.promise;
+});
+
+it("keeps the spoken code cue even when speech cleanup removes the block", async () => {
+  const h = harness();
+  const fence = "```js\n-------------------------\n```";
+  await startStream(h, fence);
+  h.answer(fence);
+  await vi.waitFor(() => expect(h.spoken()).toEqual([{ text: fence }]));
+  await finishPlayback();
   await h.nextCapture.promise;
 });
 
@@ -1039,13 +1059,50 @@ it("keeps split Talk listening after a successfully completed empty utterance", 
   expect(h.called("chat.send")).toBe(false);
 });
 
+it.each<[string, string[], boolean]>([
+  ["Checking now! 🔍", ["Checking now!"], false],
+  ["Done! 👍🏽", ["Done!"], true],
+  ["Done! 👩‍💻", ["Done!", "👩‍💻"], true],
+  ["Done! 🇺🇸", ["Done!"], true],
+])("reads all steps and listens again after %s", async (progress, opening, keepProgress) => {
+  const h = harness("openai");
+  h.intercept("talk.speak", async (next, params) => {
+    if (!normalizeSpeechText(String(asOptionalRecord(params)?.text ?? ""))) {
+      throw new Error("Empty speech input");
+    }
+    return next();
+  });
+  const steps = ["Step one.", "Step two.", "Step three."];
+  await startStream(h, progress);
+  streamDelta(h, "");
+  streamDelta(h, "Step one. Old answer. Working");
+  await speechStarted.promise;
+  const audio = await finishPlayback(opening.length);
+  expect(audio.played).toEqual([...opening, steps[0]]);
+  h.answer(keepProgress ? `${progress}\n\n${steps.join(" ")}` : steps.join(" "));
+  await finishPlayback();
+  expect(audio.played).toEqual([...opening, ...steps]);
+  expect(h.state.realtimeTalk.snapshot.realtimeTalkStatus).toBe("listening");
+});
+
+it("resumes listening without a reply chime for an emoji-only answer", async () => {
+  patchSettings({ talkChimeReply: true });
+  const resumed = vi.spyOn(TalkChimes.prototype, "resumedSplitCapture");
+  const h = harness();
+  await startStream(h, "👍🏽");
+  h.answer("👍🏽");
+  await vi.waitFor(() =>
+    expect(h.state.realtimeTalk.snapshot.realtimeTalkStatus).toBe("listening"),
+  );
+  expect(h.spoken()).toEqual([]);
+  expect(resumed).not.toHaveBeenCalled();
+});
+
 it.each<[string, boolean]>([
   ["Let me check:", true],
+  ["All set.", true],
+  ["Meet at 10:”", true],
   ["**Checking.**", true],
-  ["Checking now! 🔍", true],
-  ["Done! 👍🏽", true],
-  ["Done! 👩‍💻", true],
-  ["Done! 🇺🇸", true],
   ["Let me check", false],
   ["Step 1", false],
   ["Hi 🇺🇸", false],
@@ -1057,6 +1114,9 @@ it.each<[string, boolean]>([
   streamDelta(h, "");
   streamDelta(h, "Step one. Step two. Step three.");
   await vi.advanceTimersByTimeAsync(0);
+  if (streams) {
+    await vi.waitFor(() => expect(audios[0]?.played.length).toBeGreaterThan(0));
+  }
   if (audios[0]) {
     await finishPlayback(2);
   }
