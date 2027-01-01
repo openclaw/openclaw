@@ -176,15 +176,16 @@ export function createUsagePage(context: ApplicationContext) {
     currentQuery,
     freshness: () => rankingFreshness,
     onAccessLoss: applyUsageError,
-    isCurrent: (target) =>
-      Boolean(
-        !creatorModels.read() &&
-        canLoadCreatorBreakdown() &&
-        isCurrentQuery(target.query, "ranking") &&
-        usageSnapshot?.result?.aggregates.byCreator?.some(
-          (creator) => creator.key === target.key && creator.totals.totalTokens === target.total,
-        ),
-      ),
+    currentTotal: ({ key, query }) => {
+      if (creatorModels.read() || !canLoadCreatorBreakdown() || !isCurrentQuery(query, "ranking")) {
+        return undefined;
+      }
+      const groups = usageSnapshot?.result?.aggregates.byCreator;
+      if (groups?.length === 1 && filters.creatorKey === null) {
+        return undefined;
+      }
+      return groups?.find((creator) => creator.key === key)?.totals.totalTokens;
+    },
   });
 
   const usageRequest = createPageRequest(notify, {

@@ -956,20 +956,58 @@ it("clears the report if a breakdown read loses operator access", async () => {
   expect(page.read().data.creatorBreakdown).toBeNull();
 });
 
-it("retries a failed breakdown without reloading the report", async () => {
-  const { page, reads } = await fixture();
-  page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!.click();
-  reads[1]!.settled = true;
-  reads[1]!.reply.reject(new Error("breakdown failed"));
-  await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("error"));
-  page.querySelector<HTMLButtonElement>('[aria-label="Retry model breakdown for 0"]')!.click();
-  expect(reads).toHaveLength(3);
-  expect(reads[2]?.params.creatorKey).toBe("0");
-  reads[2]!.settled = true;
-  reads[2]!.reply.resolve(report(reads[2]!.params));
-  await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
-  expect(page.read().data.error).toBeNull();
-});
+it.each(["error", "partial"] as const)(
+  "returns focus to the same creator on Retry after %s",
+  async (status) => {
+    const { page, reads } = await fixture();
+    const trigger = page.querySelectorAll<HTMLButtonElement>(".usage-creator-tokens")[1]!;
+    trigger.click();
+    reads[1]!.settled = true;
+    if (status === "error") {
+      reads[1]!.reply.reject(new Error("breakdown failed"));
+    } else {
+      reads[1]!.reply.resolve({ ...report(reads[1]!.params), partial });
+    }
+    await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe(status));
+    const retry = page.querySelector<HTMLButtonElement>(
+      '[aria-label="Retry model breakdown for 1"]',
+    )!;
+    retry.focus();
+    expect(document.activeElement).toBe(retry);
+    retry.click();
+    await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("loading"));
+    expect(document.activeElement === trigger).toBe(true);
+    expect(reads).toHaveLength(3);
+    expect(reads[2]?.params.creatorKey).toBe("1");
+    reads[2]!.settled = true;
+    reads[2]!.reply.resolve(report(reads[2]!.params));
+    await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
+    expect(page.read().data.error).toBeNull();
+  },
+);
+
+it.each([true, false])(
+  "returns only focused Retry on a background refresh (focused: %s)",
+  async (focused) => {
+    const { page, actions, reads } = await fixture();
+    const [trigger, otherTrigger] =
+      page.querySelectorAll<HTMLButtonElement>(".usage-creator-tokens");
+    trigger!.click();
+    actions.failed();
+    await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("error"));
+    const retry = page.querySelector<HTMLButtonElement>(
+      '[aria-label="Retry model breakdown for 0"]',
+    )!;
+    (focused ? retry : otherTrigger!).focus();
+    actions.publish();
+    await waitForSolid(() => expect(reads).toHaveLength(3));
+    actions.accepted();
+    await waitForSolid(() => expect(reads).toHaveLength(4));
+    expect(document.activeElement === (focused ? trigger : otherTrigger)).toBe(true);
+    actions.accepted();
+    await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
+  },
+);
 
 it.each(["date", "disconnect", "identity", "select", "unmount"] as const)(
   "cancels a pending breakdown on %s and ignores its late reply",
@@ -987,16 +1025,49 @@ it.each(["date", "disconnect", "identity", "select", "unmount"] as const)(
   },
 );
 
-it("closes a breakdown after an accepted refresh", async () => {
-  const { page, actions, reads } = await fixture();
-  page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!.click();
-  actions.accepted();
-  await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
-  actions.refresh();
-  expect(reads).toHaveLength(3);
-  actions.updated();
-  await waitForSolid(() => expect(page.read().data.creatorBreakdown).toBeNull());
-});
+it.each(["unchanged", "changed", "pending"] as const)(
+  "keeps the creator expanded on publication (%s)",
+  async (scenario) => {
+    const { page, actions, reads } = await fixture();
+    const trigger = page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!;
+    trigger.click();
+    const original = reads[1]!;
+    if (scenario !== "pending") {
+      actions.accepted();
+      await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
+    }
+    const changed = scenario === "changed";
+    const rows = changed
+      ? newer
+      : [one, session("1", [["cloud", 92, "Atlas"]]), ...entries.slice(2)];
+    actions.publish();
+    await waitForSolid(() => expect(reads).toHaveLength(3));
+    expect(reads[2]!.params.creatorKey).toBeUndefined();
+    reads[2]!.settled = true;
+    reads[2]!.reply.resolve(report(reads[2]!.params, rows));
+    await waitForSolid(() => expect(page.usageLoading).toBe(false));
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(reads).toHaveLength(4);
+    const refreshed = reads[3]!;
+    expect(refreshed.params.creatorKey).toBe("0");
+    if (scenario === "pending") {
+      expect(original.signal?.aborted).toBe(true);
+      original.settled = true;
+      original.reply.resolve(report(original.params));
+      await page.updateComplete;
+    }
+    expect(page.read().data.creatorBreakdown?.status).toBe("loading");
+    refreshed.settled = true;
+    refreshed.reply.resolve(report(refreshed.params, rows));
+    await waitForSolid(() =>
+      expect(texts(page.element, ".usage-creator-models li")).toEqual([
+        changed ? "Atlas 189 · 100%" : "Atlas 91 · 100%",
+      ]),
+    );
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(reads).toHaveLength(4);
+  },
+);
 
 it("shows only the selected model’s provider shares from the comparison, not whole sessions", async () => {
   const { page, actions, reads } = await fixture([

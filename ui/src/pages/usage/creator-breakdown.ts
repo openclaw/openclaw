@@ -58,7 +58,7 @@ export function createCreatorBreakdown(
     client: () => GatewayBrowserClient | null;
     canRead: () => boolean;
     currentQuery: () => SessionUsageQuery;
-    isCurrent: (target: Target) => boolean;
+    currentTotal: (target: Target) => number | undefined;
     freshness: () => number;
     onAccessLoss: (error: unknown) => void;
   },
@@ -90,29 +90,37 @@ export function createCreatorBreakdown(
     target = undefined;
     value = { status: "loading" };
   }
-  function reconcile() {
-    if (
-      target &&
-      (target.client !== inputs.client() ||
-        target.freshness !== inputs.freshness() ||
-        !inputs.isCurrent(target))
-    ) {
-      close();
-    }
-  }
-  function retry() {
-    reconcile();
-    if (!target || request.pending) {
-      notify();
-      return;
-    }
+  function load(current: Target) {
     if (!inputs.canRead()) {
       close();
       notify();
       return;
     }
+    target = current;
     value = { status: "loading" };
-    void request.run(target);
+    void request.run(current);
+  }
+  function reconcile() {
+    if (!target) {
+      return;
+    }
+    const total = inputs.currentTotal(target);
+    if (target.client !== inputs.client() || !total || total <= 0) {
+      close();
+      return;
+    }
+    const freshness = inputs.freshness();
+    if (target.freshness !== freshness || target.total !== total) {
+      load({ ...target, query: inputs.currentQuery(), total, freshness });
+    }
+  }
+  function retry() {
+    reconcile();
+    if (target && !request.pending) {
+      load(target);
+    } else {
+      notify();
+    }
   }
   return {
     toggle(this: void, key: string, total: number) {
