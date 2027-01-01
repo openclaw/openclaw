@@ -417,8 +417,13 @@ describe("deferred workspace sync", () => {
     expect(saved).toBe("updated while running");
     expect(checkpoint).toHaveBeenCalledOnce();
     expect(released).toHaveBeenCalledTimes(queued ? 1 : 0);
+    contents = "updated after barrier";
+    await sync[boundary]();
+    const copies = boundary === "finish" ? 1 : 2;
+    expect(checkpoint).toHaveBeenCalledTimes(copies);
+    expect(saved).toBe(boundary === "finish" ? "updated while running" : "updated after barrier");
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(checkpoint).toHaveBeenCalledOnce();
+    expect(checkpoint).toHaveBeenCalledTimes(copies);
     contents = "updated before exit";
     await backend.finalizeExec!(finalization("completed", spec.finalizeToken));
     if (boundary === "settle") {
