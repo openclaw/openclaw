@@ -19,6 +19,7 @@ import {
   threadRead,
   turnStartedNotification,
 } from "./native-subagent-monitor.test-support.js";
+import type { JsonObject } from "./protocol.js";
 import { createCodexTestBindingStore } from "./session-binding.test-helpers.js";
 import { createCodexThreadLifecycleTimingTracker } from "./thread-lifecycle-timing.js";
 import { releaseCodexBoundLiveThread } from "./thread-lifecycle-warm.js";
@@ -51,7 +52,7 @@ async function setupParentRetention(agentDir: string, releaseCustody = () => {})
   return { client, runtime, monitor, releaseForResume };
 }
 
-it("keeps an interrupted assignment resumable without pinning its restored parent", async () => {
+async function restoreInterruptedAssignment(activity: JsonObject[]) {
   const identity = { kind: "session" as const, agentId: "main", sessionId: "parent-session" };
   const binding = {
     threadId: "parent-thread",
@@ -87,7 +88,12 @@ it("keeps an interrupted assignment resumable without pinning its restored paren
   );
   client.setThreadRead(
     "child-thread",
-    threadRead({ turnId: "interrupted-turn", status: "interrupted", threadStatus: "notLoaded" }),
+    threadRead({
+      turnId: "interrupted-turn",
+      status: "interrupted",
+      startedAt: 1_779_063_000,
+      threadStatus: "notLoaded",
+    }),
   );
   runtime.captureAgentHarnessCompletionCustody.mockImplementation(async () =>
     custody.root.retain(),
@@ -95,6 +101,10 @@ it("keeps an interrupted assignment resumable without pinning its restored paren
   const bindingGuard = await store.prepareNativeSubagentGuard(identity, historyOwner);
   expect(bindingGuard).toBeDefined();
   onTestFinished(() => bindingGuard?.release());
+  client.setThreadTurns("parent-thread", {
+    data: [{ id: "parent-turn", status: "completed", completedAt: 1_779_063_200, items: activity }],
+    nextCursor: null,
+  });
   const parent = await monitor.registerParent({
     parentThreadId: binding.threadId,
     agentId: "main",
@@ -109,13 +119,27 @@ it("keeps an interrupted assignment resumable without pinning its restored paren
     }),
   });
   await parent.ready;
+  const readAssignments = () => store.readNativeSubagentAssignments?.(identity, historyOwner);
+  return { client, runtime, monitor, releaseForResume, assignment, parent, readAssignments };
+}
+
+const childActivity = (kind: string) => ({
+  type: "subAgentActivity",
+  id: kind,
+  kind,
+  agentThreadId: "child-thread",
+});
+
+it("keeps a deliberately interrupted assignment resumable without pinning its restored parent", async () => {
+  const { client, runtime, monitor, releaseForResume, assignment, parent, readAssignments } =
+    await restoreInterruptedAssignment([childActivity("started"), childActivity("interrupted")]);
   await parent.unregister();
   await expect(releaseForResume()).resolves.toBe(true);
-  expect(await store.readNativeSubagentAssignments?.(identity, historyOwner)).toEqual([assignment]);
+  expect(await readAssignments()).toEqual([assignment]);
   expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
 
-  await retainCodexAppServerLiveThread(client.client, binding.threadId);
-  const continued = await registerParent(monitor, binding.threadId, "agent:main:main");
+  await retainCodexAppServerLiveThread(client.client, "parent-thread");
+  const continued = await registerParent(monitor, "parent-thread", "agent:main:main");
   await client.notify(turnStartedNotification("continued-turn"));
   await expect(releaseForResume()).rejects.toMatchObject({
     code: "NATIVE_THREAD_BUSY",
@@ -125,8 +149,36 @@ it("keeps an interrupted assignment resumable without pinning its restored paren
     childTurnCompletedNotification({ turnId: "continued-turn", status: "interrupted" }),
   );
   await expect(releaseForResume()).resolves.toBe(true);
-  expect(await store.readNativeSubagentAssignments?.(identity, historyOwner)).toHaveLength(1);
+  expect(await readAssignments()).toHaveLength(1);
   await continued.unregister();
+});
+
+it("reports an assignment that a Gateway restart cut off once", async () => {
+  const { runtime, monitor, parent, assignment, readAssignments } =
+    await restoreInterruptedAssignment([childActivity("started")]);
+  const deliver = runtime.deliverAgentHarnessCompletion;
+  await parent.unregister();
+  await vi.waitFor(async () => expect(await readAssignments()).toEqual([]));
+  expect(deliver).toHaveBeenCalledOnce();
+  expect(deliver).toHaveBeenCalledWith(
+    expect.objectContaining({
+      status: "failed",
+      statusLabel: "interrupted",
+      result: expect.stringContaining(
+        "A Gateway restart interrupted this subagent before it finished. It worked outside the Gateway",
+      ),
+    }),
+  );
+
+  const reconnected = await registerParent(
+    monitor,
+    "parent-thread",
+    "agent:main:main",
+    assignment.owner,
+  );
+  expect(deliver).toHaveBeenCalledOnce();
+  await reconnected.unregister();
+  expect(deliver).toHaveBeenCalledOnce();
 });
 
 it("permits parent cold resume once every child is terminal, while preserving undelivered results", async () => {

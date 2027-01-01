@@ -301,6 +301,7 @@ export type ThreadRecovery = {
   priorInterruptions?: readonly string[];
   agentPath?: string;
   nativeTurnId?: string;
+  nativeTurnStartedAt?: number;
   nativeTurnState?: NativeTurnState;
   interruptedSuccessorId?: string;
   observedPendingTurns: NativeTurnObservation[];

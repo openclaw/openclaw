@@ -19,7 +19,10 @@ import type {
   RecoveredCompletion,
   ThreadRecovery,
 } from "./native-subagent-monitor-types.js";
-import { isNoFinalCompletion } from "./native-subagent-notification.js";
+import {
+  isNoFinalCompletion,
+  type CodexNativeSubagentCompletion,
+} from "./native-subagent-notification.js";
 import {
   sameRunId,
   type CodexNativeSubagentPendingAssignment,
@@ -72,6 +75,35 @@ export class CodexNativeSubagentHistoryRecovery {
       .catch(() => undefined);
     const [first] = Array.isArray(page?.data) && page.data.length === 1 ? page.data : [];
     return isJsonObject(first) ? first : undefined;
+  }
+
+  async readRestartInterruption(
+    { childThreadId, nativeParentThreadId }: ChildState,
+    startedAt = Infinity,
+  ): Promise<CodexNativeSubagentCompletion | undefined> {
+    if (startedAt * 1_000 >= performance.timeOrigin) {
+      return undefined;
+    }
+    const page = await this.client
+      .request(
+        "thread/turns/list",
+        { threadId: nativeParentThreadId, sortDirection: "desc", limit: 100, itemsView: "full" },
+        { timeoutMs: THREAD_READ_TIMEOUT_MS },
+      )
+      .catch(() => undefined);
+    const since = page?.data.filter((turn) => (turn.completedAt ?? Infinity) >= startedAt);
+    const stopped = since?.some(({ items }) =>
+      items.some((item) => item.kind === "interrupted" && item.agentThreadId === childThreadId),
+    );
+    return !since || stopped || (page?.nextCursor && since.length === page.data.length)
+      ? undefined
+      : {
+          childThreadId,
+          status: "failed",
+          statusLabel: "interrupted",
+          result:
+            "A Gateway restart interrupted this subagent before it finished. It worked outside the Gateway, and that work may have gone on. Check what it changed before you repeat it.",
+        };
   }
 
   async isNativeChildThread(threadId: string): Promise<boolean> {
@@ -492,6 +524,7 @@ export class CodexNativeSubagentHistoryRecovery {
       confirmedInitialTurnId,
       ...identity,
       nativeTurnId: readString(selected, "id"),
+      nativeTurnStartedAt: asFiniteNumber(selected?.startedAt),
       nativeTurnState,
       interruptedSuccessorId,
       observedPendingTurns,
