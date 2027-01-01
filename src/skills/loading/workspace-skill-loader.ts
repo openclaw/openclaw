@@ -342,7 +342,11 @@ async function prepareCapturedWorkspaceSkillEntries(
           .filter((root) => root.source === entry.skill.source)
           .map((root) => root.order ?? -1),
       );
-    return order(left) - order(right);
+    const layoutOrder =
+      left.skill.source === "openclaw-extra" && right.skill.source === "openclaw-extra"
+        ? Number(Boolean(left.skill.baseDir)) - Number(Boolean(right.skill.baseDir))
+        : 0;
+    return layoutOrder || order(left) - order(right);
   });
   return {
     entries: bundledOnly

@@ -294,7 +294,7 @@ function resolvePluginSkillRecords(record: PluginSkillManifest, config?: OpenCla
   return [
     ...new Map(
       records.flatMap((file) =>
-        "entry" in file && selected.has(file.filePath)
+        "entry" in file && (file.entry.skill.baseDir || selected.has(file.filePath))
           ? [[file.filePath, file.entry] as const]
           : [],
       ),

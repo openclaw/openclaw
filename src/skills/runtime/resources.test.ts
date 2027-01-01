@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SkillResourceDelivery } from "../../../packages/gateway-protocol/src/schema/skill-resources.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as temporaryRoot from "../../infra/tmp-openclaw-dir.js";
 import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
@@ -17,8 +18,10 @@ import { buildWorkspaceSkillCommandSpecs } from "../discovery/command-specs.js";
 import { prepareSkillBundle } from "../library/bundle.js";
 import { escapeSkillXml, formatSkillsCompactForPrompt } from "../loading/skill-contract.js";
 import { loadSkillRootRecords } from "../loading/skill-root-loader.js";
-import { loadWorkspaceSkills } from "../loading/workspace-skill-loader.js";
+import { loadWorkspaceSkills, prepareWorkspaceSkills } from "../loading/workspace-skill-loader.js";
 import { buildSkillSnapshot } from "../loading/workspace-skill-prompt.js";
+import { readWorkspaceSkillSources } from "../loading/workspace-skill-source-reader.js";
+import { bumpSkillsSnapshotVersion } from "./refresh-state.js";
 import { closeSkillsWatchers } from "./refresh.js";
 import {
   materializeSkillResources,
@@ -556,6 +559,68 @@ it.each(["flat", "directory"])(
     }
   },
 );
+
+it("retains remote configured directories over Gateway flat agents without changing higher tiers", async () => {
+  const remote = await fs.realpath(temps.make("remote-skill-source-"));
+  const plugin = await fs.realpath(temps.make("gateway-skill-plugin-"));
+  await fs.mkdir(path.join(plugin, ".claude-plugin"));
+  await fs.writeFile(
+    path.join(plugin, ".claude-plugin", "plugin.json"),
+    JSON.stringify({ name: "remote-collision" }),
+  );
+  await fs.mkdir(path.join(plugin, "agents"));
+  await fs.writeFile(
+    path.join(plugin, "agents", "reviewer.md"),
+    "---\nname: reviewer\ndescription: Gateway flat\n---\nGateway instructions.\n",
+  );
+  const directory = path.join(remote, "configured", "reviewer");
+  await fs.mkdir(directory, { recursive: true });
+  await fs.writeFile(
+    path.join(directory, "SKILL.md"),
+    "---\nname: reviewer\ndescription: Remote directory\n---\nRemote instructions.\n",
+  );
+  const mapPath = (file: string) => path.join(remote, path.relative(workspace, file));
+  const unexpected = async () => {
+    throw new Error("Unexpected document access");
+  };
+  releases.push(
+    registerAgentWorkspaceAccess(workspace, {
+      bridge: { readFile: unexpected, writeFile: unexpected, stat: unexpected },
+      loadSkills: (request) =>
+        readWorkspaceSkillSources({
+          ...request,
+          sourcePlan: {
+            ...request.sourcePlan,
+            workspaceDir: remote,
+            managedSkillsDir: mapPath(request.sourcePlan.managedSkillsDir),
+            roots: request.sourcePlan.roots.map((root) => ({ ...root, dir: mapPath(root.dir) })),
+          },
+        }),
+    }),
+  );
+  releases.push(() => closeSkillsWatchers(true));
+  const config = {
+    plugins: {
+      allow: ["remote-collision"],
+      load: { paths: [plugin] },
+      entries: { "remote-collision": { enabled: true } },
+    },
+    skills: { load: { extraDirs: [path.join(workspace, "configured")], watch: false } },
+  };
+  const selectedPath = async () =>
+    (await prepareWorkspaceSkills(workspace, { config, watch: false })).find(
+      ({ skill }) => skill.name === "reviewer",
+    )?.skill.filePath;
+  expect(await selectedPath()).toBe(path.join(directory, "SKILL.md"));
+  const higher = path.join(remote, "skills", "reviewer");
+  await fs.mkdir(higher, { recursive: true });
+  await fs.writeFile(
+    path.join(higher, "SKILL.md"),
+    "---\nname: reviewer\ndescription: Workspace override\n---\nOverride instructions.\n",
+  );
+  bumpSkillsSnapshotVersion({ workspaceDir: workspace, reason: "watch" });
+  expect(await selectedPath()).toBe(path.join(higher, "SKILL.md"));
+});
 
 it("names an unavailable explicit skill and root", async () => {
   await writeSkill("visible");
