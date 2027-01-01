@@ -32,13 +32,8 @@ export function splitRatio(weights: number[], index: number, context: string): n
   return before / (before + after);
 }
 
-const reservedPaneIds = new Set<string>();
-
-/** Keeps a closed pane's id from being handed to a new pane until the returned function runs. */
-export function reservePaneId(paneId: string): () => void {
-  reservedPaneIds.add(paneId);
-  return () => void reservedPaneIds.delete(paneId);
-}
+/** Closed panes that may still return. A new pane does not take their ids. */
+export const reservedPanes = new Set<{ id: string }>();
 
 function nextSplitId(entries: readonly { id: string }[], prefix: "c" | "p"): string {
   const max = entries.reduce(
@@ -84,10 +79,7 @@ export function insertPane(
   if (!location) {
     return layout;
   }
-  const newPaneId = nextSplitId(
-    [...panesOf(layout), ...[...reservedPaneIds].map((id) => ({ id }))],
-    "p",
-  );
+  const newPaneId = nextSplitId([...panesOf(layout), ...reservedPanes], "p");
   const horizontal = edge === "left" || edge === "right";
   const weights = [...(horizontal ? layout.columnWeights : location.column.paneWeights)];
   const columns = [...layout.columns];
@@ -172,53 +164,6 @@ export function closePane(
   }
   next.columnWeights = normalizeSplitLayoutWeights(next.columnWeights);
   return next;
-}
-
-function rejoinWeights(before: number[], current: number[], index: number): number[] {
-  const share = expectDefined(
-    normalizeSplitLayoutWeights(before)[index],
-    "weight of the returning split entry",
-  );
-  return normalizeSplitLayoutWeights(current)
-    .map((weight) => weight * (1 - share))
-    .toSpliced(index, 0, share);
-}
-
-/** Returns a closed pane to where it was in `before`, keeping every later change to the others. */
-export function returnPane(
-  before: ChatSplitLayout,
-  current: ChatSplitLayout | undefined,
-  paneId: string,
-): ChatSplitLayout | undefined {
-  if (!current) {
-    return setActivePane(before, paneId);
-  }
-  const location = findPane(before, paneId);
-  if (!location) {
-    return undefined;
-  }
-  const { column, columnIndex, pane, paneIndex } = location;
-  if (column.panes.length === 1) {
-    return current.columns.length === before.columns.length - 1
-      ? {
-          columns: current.columns.toSpliced(columnIndex, 0, column),
-          columnWeights: rejoinWeights(before.columnWeights, current.columnWeights, columnIndex),
-          activePaneId: paneId,
-        }
-      : undefined;
-  }
-  const home = current.columns[columnIndex];
-  return home?.id === column.id && home.panes.length === column.panes.length - 1
-    ? {
-        ...current,
-        columns: current.columns.with(columnIndex, {
-          ...home,
-          panes: home.panes.toSpliced(paneIndex, 0, pane),
-          paneWeights: rejoinWeights(column.paneWeights, home.paneWeights, paneIndex),
-        }),
-        activePaneId: paneId,
-      }
-    : undefined;
 }
 
 export function setPaneSession(

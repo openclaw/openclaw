@@ -2,13 +2,8 @@ import type { ApplicationContext } from "../../app/context.ts";
 import { isArchiveHeld, subscribeHeldArchives } from "../../components/session-archive-hold.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import type { PaneSessionChangeOptions, SplitPanePage } from "./chat-pane-shared.ts";
-import {
-  panesOf,
-  reservePaneId,
-  returnPane,
-  setActivePane,
-  setPaneSession,
-} from "./split-layout.ts";
+import { returnPane } from "./split-layout-return.ts";
+import { panesOf, reservedPanes, setActivePane, setPaneSession } from "./split-layout.ts";
 
 type LeftPane = { restore: () => void; release?: () => void };
 
@@ -49,7 +44,9 @@ function leavePane(page: SplitPanePage): LeftPane {
       },
     };
   }
-  const release = reservePaneId(page.paneId);
+  const reserved = { id: page.paneId };
+  reservedPanes.add(reserved);
+  const release = () => void reservedPanes.delete(reserved);
   page.close(setActivePane(layout, parentPane.id), page.paneId, false, true);
   const left = openPanes();
   return {
@@ -66,16 +63,23 @@ function leavePane(page: SplitPanePage): LeftPane {
   };
 }
 
-export function leaveArchivedSideChat(
+export async function archiveSideChat(
   key: string,
   sessions: Pick<ApplicationContext["sessions"], "archiveVisibility" | "subscribe">,
-  change: (options: PaneSessionChangeOptions) => void,
-): void {
-  if (!isArchiveHeld(key)) {
+  pane: {
+    sessionKey: () => string;
+    archive: () => Promise<unknown>;
+    change: (options: PaneSessionChangeOptions) => void;
+  },
+): Promise<void> {
+  const isShown = () => areUiSessionKeysEquivalent(key, pane.sessionKey());
+  const wasShown = isShown();
+  await pane.archive();
+  if (!wasShown || !isShown() || !isArchiveHeld(key)) {
     return;
   }
   let left: LeftPane | undefined;
-  change({
+  pane.change({
     takeOver: (page) => {
       left = leavePane(page);
       return true;

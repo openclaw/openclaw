@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { normalizeChatSplitLayout } from "./split-layout-persistence.ts";
+import { returnPane } from "./split-layout-return.ts";
 import type { ChatSplitLayout } from "./split-layout-types.ts";
 import {
   applyUiCommandToSplitLayout,
@@ -9,9 +10,8 @@ import {
   insertPane,
   panesOf,
   resizeColumns,
-  reservePaneId,
+  reservedPanes,
   resizePanes,
-  returnPane,
   setActivePane,
   setPaneSession,
   singlePaneLayout,
@@ -55,10 +55,11 @@ describe("chat split layout", () => {
   });
 
   it("does not give a reserved pane id to a new pane", () => {
-    const release = reservePaneId("p2");
+    const closed = { id: "p2" };
+    reservedPanes.add(closed);
     const single = singlePaneLayout("c1", "p1", "main");
     expect(insertPane(single, "p1", "side", "right").activePaneId).toBe("p3");
-    release();
+    reservedPanes.delete(closed);
     expect(insertPane(single, "p1", "side", "right").activePaneId).toBe("p2");
   });
 

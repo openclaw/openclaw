@@ -116,21 +116,15 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
   };
 
   protected archiveSideChat(row: GatewaySessionRow, parentSessionKey: string): void {
-    const { paneId, onPaneSessionChange } = this;
-    const { sessions } = this.context;
-    const shown = areUiSessionKeysEquivalent(row.key, this.sessionKey);
-    void (async () => {
-      await this.runSessionShortcut(row, { kind: "toggle-archived" });
-      if (!shown || !areUiSessionKeysEquivalent(row.key, this.sessionKey)) {
-        return;
-      }
-      const { leaveArchivedSideChat } = await retryControlUiImport(
-        () => import("./side-chat-archive.runtime.ts"),
-      );
-      leaveArchivedSideChat(row.key, sessions, (options) =>
-        onPaneSessionChange?.(paneId, parentSessionKey, options),
-      );
-    })().catch((error: unknown) => this.publishHeaderError(error));
+    void retryControlUiImport(() => import("./side-chat-archive.runtime.ts"))
+      .then(({ archiveSideChat }) =>
+        archiveSideChat(row.key, this.context.sessions, {
+          sessionKey: () => this.sessionKey,
+          archive: () => this.runSessionShortcut(row, { kind: "toggle-archived" }),
+          change: (options) => this.onPaneSessionChange?.(this.paneId, parentSessionKey, options),
+        }),
+      )
+      .catch((error: unknown) => this.publishHeaderError(error));
   }
 
   protected async loadHeaderPlatform(
