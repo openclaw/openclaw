@@ -27,13 +27,6 @@ const usage =
   name +
   ".mjs --root DIR [--files N] [--file-bytes N] [--samples N] [--interval SECONDS] [--bytes-per-hour N] [--feasibility]";
 
-function run(...cmd) {
-  const result = Bun.spawnSync(cmd, { stdin: "ignore", stdout: "ignore", stderr: "inherit" });
-  assert(result.success, cmd[0] + " failed: " + (result.signalCode ?? result.exitCode));
-  const { user, system } = result.resourceUsage.cpuTime;
-  return Number(user + system) / 1_000;
-}
-
 function report(row) {
   return writeSample(
     JSON.stringify(row, (_key, value) =>
@@ -42,8 +35,8 @@ function report(row) {
   );
 }
 
-async function snapshot(command) {
-  cancellation.signal.throwIfAborted();
+async function run(command, signal = cancellation.signal) {
+  signal?.throwIfAborted();
   const owner = acquireLinuxChildSubreaper();
   const child = Bun.spawn(command, {
     detached: true,
@@ -52,18 +45,18 @@ async function snapshot(command) {
     stderr: "inherit",
   });
   const interrupt = () => child.kill("SIGKILL");
-  cancellation.signal.addEventListener("abort", interrupt, { once: true });
+  signal?.addEventListener("abort", interrupt, { once: true });
   let status;
   try {
     status = await child.exited;
   } finally {
-    cancellation.signal.removeEventListener("abort", interrupt);
-    while (!owner.drain(cancellation.signal.aborted || status !== 0 ? "SIGKILL" : undefined)) {
+    signal?.removeEventListener("abort", interrupt);
+    while (!owner.drain(signal?.aborted || status !== 0 ? "SIGKILL" : undefined)) {
       await sleep(10);
     }
   }
-  cancellation.signal.throwIfAborted();
-  assert.equal(status, 0, "strace failed (" + status + ")");
+  signal?.throwIfAborted();
+  assert.equal(status, 0, command[0] + " failed (" + status + ")");
   const { user, system } = child.resourceUsage().cpuTime;
   return Number(user + system);
 }
@@ -87,15 +80,21 @@ function identity(file) {
 
 function create(path) {
   assert(!lstatSync(path, { throwIfNoEntry: false }), "Subvolume path already exists: " + path);
-  run("btrfs", "subvolume", "create", path);
+  return run(["btrfs", "subvolume", "create", path]);
 }
 
-function remove(path) {
-  return run("btrfs", "subvolume", "delete", path);
+function remove(path, signal) {
+  return run(["btrfs", "subvolume", "delete", path], signal);
+}
+
+async function cleanup(path) {
+  if (lstatSync(path, { throwIfNoEntry: false })) {
+    await remove(path, null);
+  }
 }
 
 async function feasibility(root, source, files, size) {
-  create(source);
+  await create(source);
   const payload = Buffer.alloc(size, "x");
   for (let i = 0; i < files; i++) {
     const dir = join(source, "d" + String(Math.floor(i / 1000)).padStart(2, "0"));
@@ -111,12 +110,18 @@ async function feasibility(root, source, files, size) {
     const target = join(root, "capture-" + sample);
     assert(!lstatSync(target, { throwIfNoEntry: false }), "Capture path already exists: " + target);
     const start = performance.now();
-    let childCpuMs = run("btrfs", "subvolume", "snapshot", source, target);
-    const captured = performance.now();
-    const sourceIdentity = identity(join(source, file));
-    const snapshotIdentity = identity(join(target, file));
     const recursive = sample % 2 === 1;
-    childCpuMs += recursive ? run("rm", "-rf", "--", target) : remove(target);
+    let childCpu, captured, sourceIdentity, snapshotIdentity;
+    try {
+      childCpu = await run(["btrfs", "subvolume", "snapshot", source, target]);
+      captured = performance.now();
+      sourceIdentity = identity(join(source, file));
+      snapshotIdentity = identity(join(target, file));
+      childCpu += await (recursive ? run(["rm", "-rf", "--", target]) : remove(target));
+    } catch (error) {
+      await cleanup(target);
+      throw error;
+    }
     const done = performance.now();
     await report({
       control: sample < 2,
@@ -124,7 +129,7 @@ async function feasibility(root, source, files, size) {
       createMs: captured - start,
       removeMs: done - captured,
       remove: recursive ? "rm-rf" : "subvolume-delete",
-      childCpuMs,
+      childCpuMs: childCpu / 1_000,
       sourceIdentity,
       snapshotIdentity,
     });
@@ -189,9 +194,9 @@ async function main() {
   const steady = nearestEven((bytesPerHour * interval) / 3600);
   assert(steady <= bytes, "Steady writes exceed the fixture size");
   mkdirSync(root, { mode: 0o700 });
-  create(source);
   let fd;
   try {
+    await create(source);
     const payload = randomBytes(size);
     const paths = Array.from({ length: files }, (_, i) => join(source, "file-" + i + ".bin"));
     for (const file of paths) {
@@ -223,7 +228,7 @@ async function main() {
       const cpu = process.cpuUsage();
       let captured, snapshotCpuMs, dirtyAfterKiB, removeStarted;
       try {
-        const childCpu = await snapshot([
+        const childCpu = await run([
           "strace",
           "-qq",
           "-tt",
@@ -250,9 +255,7 @@ async function main() {
         writeFileSync(paths.at(-1), payload);
       } finally {
         removeStarted = performance.now();
-        if (lstatSync(target, { throwIfNoEntry: false })) {
-          remove(target);
-        }
+        await cleanup(target);
       }
       await report({
         regime,
@@ -301,7 +304,7 @@ async function main() {
     if (fd !== undefined) {
       closeSync(fd);
     }
-    remove(source);
+    await cleanup(source);
   }
 }
 

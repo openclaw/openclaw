@@ -245,6 +245,56 @@ describe.runIf(process.platform === "linux")("Btrfs diagnostic commands", () => 
     expect(stderr).toContain("FAILED (exit 130)");
     expect(readdirSync(root).filter((file) => !file.endsWith(".strace"))).toEqual([]);
   });
+  it.each(["snapshot", "rm"])(
+    "interrupts a stalled feasibility %s before cleanup",
+    async (stage) => {
+      const { root, bun, env, args, tool } = fixture();
+      mkdirSync(root);
+      const started = join(env.HOME, "stalled");
+      const stall = `/bin/sleep 4 </dev/null >/dev/null 2>&1 &
+echo "$$ $!" > "$HOME/stalled"
+wait`;
+      if (stage === "rm") {
+        tool("rm", stall);
+      } else {
+        tool(
+          "btrfs",
+          `case "$2" in
+  create) /bin/mkdir "$3";;
+  snapshot) /bin/cp -a "$3" "$4"; ${stall};;
+  delete) /bin/rm -rf -- "$3";;
+esac`,
+        );
+      }
+      const probe = spawn(bun, [...args, "--feasibility"], {
+        env,
+        timeout: 9000,
+        killSignal: "SIGKILL",
+      });
+      const done = once(probe, "close");
+      let output = "";
+      probe.stdout.setEncoding("utf8").on("data", (chunk) => {
+        output += chunk;
+      });
+      try {
+        await expect
+          .poll(() => existsSync(started) && readFileSync(started, "utf8").trim(), {
+            timeout: 3000,
+          })
+          .toMatch(/^\d+ \d+$/u);
+      } finally {
+        probe.kill("SIGTERM");
+        await done;
+      }
+      expect(probe.exitCode).toBe(143);
+      for (const pid of readFileSync(started, "utf8").trim().split(" ")) {
+        expect(existsSync("/proc/" + pid)).toBe(false);
+      }
+      expect(output).not.toContain('"sample":' + (stage === "rm" ? 1 : 0));
+      expect(readdirSync(root)).toEqual(["source"]);
+    },
+    12000,
+  );
   it("drains a stalled tracer and removes its capture before exiting", async () => {
     const { root, bun, env, args, tool } = fixture();
     const started = join(env.HOME, "stalled");

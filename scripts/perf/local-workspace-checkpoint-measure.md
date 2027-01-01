@@ -337,7 +337,7 @@ bun --no-install scripts/perf/local-workspace-snapshot-writeback.mjs \
   --root /owned-btrfs/writeback-probe > writeback.jsonl
 ```
 
-Run this probe in the installed source checkout. Bun compiles a small C helper to capture the Linux `syncfs` error number before returning to JavaScript. The driver adopts and waits for the traced process even if the tracer exits. Snapshot CPU includes the driver and waited tools. It seeds 62,000 files/1.1 GB, then compares snapshots with and without explicit
+Run this probe in the installed source checkout. Bun compiles a small C helper against the glibc runtime to capture the Linux `syncfs` error number before returning to JavaScript. No development headers are required. The driver adopts and waits for the traced process even if the tracer exits. Snapshot CPU includes the driver and waited tools. It seeds 62,000 files/1.1 GB, then compares snapshots with and without explicit
 pre-capture `syncfs`. Steady samples write 1.7 GB/hour in five-second intervals;
 separate burst samples rewrite the whole tree immediately before capture. Keep
 those regimes separate: an hourly average does not describe burst size. The
