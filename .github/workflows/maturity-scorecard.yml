@@ -57,9 +57,6 @@ on:
       OPENAI_API_KEY:
         description: OpenAI API key used by live QA profile scenarios
         required: true
-      OPENCLAW_MATURITY_SCORECARD_AGENT_OPENAI_API_KEY:
-        description: Optional OpenAI API key used by maturity scorecard agent steps
-        required: false
       OPENCLAW_QA_CONVEX_SITE_URL:
         description: Optional Convex credential broker URL supplied by qa-live-shared
         required: false
@@ -321,8 +318,7 @@ jobs:
                   fail(f"Ref '{input_ref}' is not an ancestor of pull request base '{publication_base}'.",
                        "Historical divergent refs remain available through artifact-only workflow calls.")
               if not probe("diff", "--quiet", selected_revision, publication_ref, "--", ".",
-                           ":(exclude)qa/maturity-scores.yaml", ":(exclude)docs/maturity/scorecard.md",
-                           ":(exclude)docs/maturity/taxonomy.md"):
+                           ":(exclude)docs/maturity/scorecard.md", ":(exclude)docs/maturity/taxonomy.md"):
                   fail(f"Pull request base '{publication_base}' changed maturity inputs after '{input_ref}' resolved.",
                        "Dispatch again from the latest base before generating release evidence.")
               publication_key = hashlib.sha256(f"{evidence_run_id}\n{publication_base}\n{selected_revision}\n".encode()).hexdigest()[:16]
@@ -586,67 +582,6 @@ jobs:
           );
           NODE
 
-      - name: Ensure maturity scorecard agent key exists
-        env:
-          OPENAI_API_KEY: ${{ secrets.OPENCLAW_MATURITY_SCORECARD_AGENT_OPENAI_API_KEY || secrets.OPENAI_API_KEY }}
-        run: |
-          set -euo pipefail
-          if [[ -z "${OPENAI_API_KEY:-}" ]]; then
-            echo "Missing OPENCLAW_MATURITY_SCORECARD_AGENT_OPENAI_API_KEY or OPENAI_API_KEY secret." >&2
-            exit 1
-          fi
-
-      - name: Run Codex maturity scorecard agent
-        uses: openai/codex-action@bdf19a4a223ec2549a3e2274a0cf61556bc07675 # v1.13
-        env:
-          MATURITY_EVIDENCE_DIR: .artifacts/maturity-evidence
-          MATURITY_SCORES_PATH: qa/maturity-scores.yaml
-          MATURITY_TAXONOMY_PATH: taxonomy.yaml
-        with:
-          openai-api-key: ${{ secrets.OPENCLAW_MATURITY_SCORECARD_AGENT_OPENAI_API_KEY || secrets.OPENAI_API_KEY }}
-          prompt-file: .github/codex/prompts/maturity-scorecard-agent.md
-          model: ${{ vars.OPENCLAW_CI_OPENAI_MODEL_BARE }}
-          effort: high
-          sandbox: workspace-write
-          safety-strategy: drop-sudo
-
-      - name: Enforce focused maturity score patch
-        run: |
-          set -euo pipefail
-          git restore --staged :/
-
-          allowed='^qa/maturity-scores\.yaml$'
-          bad_tracked="$(
-            git diff --name-only HEAD -- | while IFS= read -r path; do
-              if [[ ! "$path" =~ $allowed ]]; then
-                printf '%s\n' "$path"
-              fi
-            done
-          )"
-          if [[ -n "$bad_tracked" ]]; then
-            echo "Maturity scorecard agent touched forbidden tracked paths:"
-            printf '%s\n' "$bad_tracked"
-            exit 1
-          fi
-
-          bad_untracked="$(
-            git ls-files --others --exclude-standard | while IFS= read -r path; do
-              if [[ "$path" != "qa/maturity-scores.yaml" ]]; then
-                printf '%s\n' "$path"
-              fi
-            done
-          )"
-          if [[ -n "$bad_untracked" ]]; then
-            echo "Maturity scorecard agent created forbidden untracked paths:"
-            printf '%s\n' "$bad_untracked"
-            exit 1
-          fi
-
-          if [[ ! -f qa/maturity-scores.yaml ]]; then
-            echo "Maturity scorecard agent must produce qa/maturity-scores.yaml." >&2
-            exit 1
-          fi
-
       - name: Prepare aggregate QA evidence for rendering
         env:
           QA_EVIDENCE_PATH: ${{ steps.evidence.outputs.qa_evidence_path }}
@@ -716,7 +651,6 @@ jobs:
         with:
           name: maturity-scorecard-pr-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            qa/maturity-scores.yaml
             docs/maturity/scorecard.md
             docs/maturity/taxonomy.md
           retention-days: 1
@@ -785,7 +719,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: maturity-scorecard-pr-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ steps.staging.outputs.path }}
+          path: ${{ steps.staging.outputs.path }}/docs/maturity
 
       - name: Validate and copy generated PR files
         env:
@@ -793,7 +727,6 @@ jobs:
         run: |
           set -euo pipefail
           expected=(
-            qa/maturity-scores.yaml
             docs/maturity/scorecard.md
             docs/maturity/taxonomy.md
           )
@@ -820,7 +753,7 @@ jobs:
               exit 1
             fi
           done
-          for directory in selected selected/qa selected/docs selected/docs/maturity; do
+          for directory in selected selected/docs selected/docs/maturity; do
             if [[ ! -d "$directory" || -L "$directory" ]]; then
               echo "Selected worktree destination must be a real directory: $directory" >&2
               exit 1
@@ -856,15 +789,16 @@ jobs:
           commit-message: "docs: update maturity scorecard"
           pr-title: "docs: update maturity scorecard"
           generated-paths: |
-            qa/maturity-scores.yaml
             docs/maturity/scorecard.md
             docs/maturity/taxonomy.md
-          invalidation-paths: ""
+          invalidation-paths: |
+            qa/maturity-scores.yaml
+            taxonomy.yaml
           overlap-policy: fail
           pr-body: |
             ## What Problem This Solves
 
-            Keep the release maturity source and rendered docs synchronized with full-taxonomy QA evidence.
+            Refresh the generated maturity docs without changing the reviewed scores.
 
             ## Why This Change Was Made
 

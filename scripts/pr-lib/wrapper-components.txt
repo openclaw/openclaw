@@ -103,6 +103,7 @@ packages/llm-core/src/utils/request-headers.ts
 packages/llm-core/src/validation.ts
 packages/media-core/src/constants.ts
 packages/media-core/src/file-name.ts
+packages/media-core/src/mime-hints.ts
 packages/media-core/src/mime.ts
 packages/memory-host-sdk/package.json
 packages/memory-host-sdk/src/host/config-utils.ts
@@ -1733,6 +1734,7 @@ src/llm/types.ts
 src/media/inbound-media-uri.ts
 src/media/media-facts.ts
 src/media/parse-output.ts
+src/media/persisted-media-facts.ts
 src/media/staged-inputs.ts
 src/memory-host-sdk/host/config-utils.ts
 src/memory/root-memory-files.ts

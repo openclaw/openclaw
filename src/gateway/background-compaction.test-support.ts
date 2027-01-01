@@ -81,6 +81,7 @@ const createDefaultFx = () => ({
     | "fail"
     | "fail once"
     | "break once"
+    | "disconnect once"
     | "stall"
     | "too long"
     | "unusable",
@@ -302,6 +303,11 @@ export function createBackgroundCompactionHarness() {
         requests.push("summary");
         summaryBodies.push(body);
         summaryKeys.push(response.req.headers["x-api-key"] ?? response.req.headers.authorization);
+        if (fx.summaries === "disconnect once") {
+          fx.summaries = "write";
+          response.destroy();
+          return undefined;
+        }
         if (
           fx.summaries === "fail" ||
           fx.summaries === "fail once" ||
