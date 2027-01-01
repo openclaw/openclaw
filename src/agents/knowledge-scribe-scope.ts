@@ -6,9 +6,22 @@ import { AsyncContext } from "../shared/async-context.js";
 export class ConversationScribeScopeError extends Error {
   constructor() {
     super(
-      "Unsupported conversation scope. Open Knowledge → Scribes and restart with a supported time range.",
+      scheduledScribe.getStore()
+        ? "Unsupported conversation scope. Open Knowledge → Scribes. Use Settings → Reset… or, for older instructions, Replace with new… to restore a supported time range."
+        : "Unsupported conversation scope. Open Knowledge → Scribes and choose Start again… with a supported time range.",
     );
   }
+}
+
+export function readConversationScribeScope(prompt: string) {
+  const settings =
+    /^[ \t]*- Conversations: (active only|active and archived), (from any time|from the last (30|90) days|from today on \(new conversations only\))\.[ \t]*$/m.exec(
+      prompt,
+    );
+  if (!settings) {
+    throw new ConversationScribeScopeError();
+  }
+  return settings;
 }
 
 export const memoryImportResult = new AsyncContext<(complete: boolean, refusal?: string) => void>(
