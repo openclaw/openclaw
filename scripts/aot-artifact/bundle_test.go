@@ -97,6 +97,7 @@ func TestInvalidMembersLeaveNoTree(t *testing.T) {
 		{"other/bin/bun", tar.TypeReg, 0, ""}, {`toolchain\bin\bun`, tar.TypeReg, 0, ""},
 		{"toolchain/./bin//bun", tar.TypeReg, 0, "second"}, {"toolchain", tar.TypeReg, 0, "x"},
 		{"toolchain/link", tar.TypeSymlink, 0777, "../../outside"}, {"toolchain/hard", tar.TypeLink, 0644, "toolchain/bin/bun"},
+		{"hdrcharset", tar.TypeXGlobalHeader, 0, "BINARY"},
 		{"size", tar.TypeXGlobalHeader, 0, "invalid"}, {"path", tar.TypeXGlobalHeader, 0, "other/bin"}, {"size", tar.TypeXGlobalHeader, 0, "4096"},
 		{"linkpath", tar.TypeXGlobalHeader, 0, "another"}, {"GNU.sparse.map", tar.TypeXGlobalHeader, 0, "0,1"},
 		{"toolchain/device", tar.TypeChar, 0644, ""}, {"toolchain/pipe", tar.TypeFifo, 0644, ""},
@@ -129,6 +130,32 @@ func rawBundle(t *testing.T, data []byte) (string, string) {
 	must(t, gz.Close())
 	must(t, out.Close())
 	return archive, filepath.Join(base, "toolchain")
+}
+
+func TestGlobalMetadata(t *testing.T) {
+	for _, records := range []map[string]string{{}, {"charset": "ISO-IR 8859 1 1998"}} {
+		var raw bytes.Buffer
+		w := tar.NewWriter(&raw)
+		must(t, w.WriteHeader(&tar.Header{Typeflag: tar.TypeXGlobalHeader, PAXRecords: records}))
+		must(t, w.Flush())
+		partial, dest := rawBundle(t, raw.Bytes())
+		if err := unpackBundle(partial, dest); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Errorf("expected a missing member after %v, got %v", records, err)
+		}
+		if _, err := os.Stat(dest); !os.IsNotExist(err) {
+			t.Fatalf("extracted a header without its member: %v", err)
+		}
+		must(t, w.WriteHeader(&tar.Header{Name: "toolchain/bin/bun", Size: 2, Mode: 0700}))
+		_, err := io.WriteString(w, "ok")
+		must(t, err)
+		must(t, w.Close())
+		archive, dest := rawBundle(t, raw.Bytes())
+		if err := unpackBundle(archive, dest); err != nil {
+			t.Errorf("global records %v: %v", records, err)
+		} else if contents(t, filepath.Join(dest, "bin/bun")) != "ok" {
+			t.Errorf("global records %v changed the compiler", records)
+		}
+	}
 }
 
 func TestIncompleteMetadataLeavesNoTree(t *testing.T) {

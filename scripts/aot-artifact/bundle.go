@@ -138,13 +138,14 @@ func readBundle(in io.Reader, root *os.Root) error {
 		afterGlobal = h.Typeflag == tar.TypeXGlobalHeader
 		if afterGlobal {
 			// archive/tar exposes global records without applying them to later
-			// members. Only ignore metadata that cannot change their extraction.
-			if len(h.PAXRecords) == 0 {
+			// members. A nil map signals a decode failure. An empty map is valid.
+			// charset describes the contents, while hdrcharset can affect names.
+			if h.PAXRecords == nil {
 				return errors.New("invalid global PAX header")
 			}
 			for key := range h.PAXRecords {
 				switch key {
-				case "comment", "uid", "gid", "uname", "gname", "atime", "mtime", "ctime":
+				case "charset", "comment", "uid", "gid", "uname", "gname", "atime", "mtime", "ctime":
 				default:
 					return fmt.Errorf("unsupported global PAX record %q", key)
 				}

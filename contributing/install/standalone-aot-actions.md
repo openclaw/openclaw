@@ -40,8 +40,9 @@ with WebKit `aaa690bfbf34c9d50775716ac2fc3c7d0573e0b8`; its executable SHA256 mu
 
 The selected Actions artifact contains one file, `toolchain.tar.gz`. Its gzip tar
 contains only regular files/directories under `toolchain/`; links and special
-files are rejected. Global PAX headers may contain comments, owner information
-and timestamps. Include `toolchain/bin/bun` and the compiler's required
+files are rejected. Global PAX headers can be empty or carry a file
+character set, comments, owner information and timestamps. A file or directory
+must follow the metadata. Include `toolchain/bin/bun` and the compiler's required
 adjacent resources with their original relative layout, plus this exact
 `toolchain/manifest.json`:
 
