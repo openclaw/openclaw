@@ -448,9 +448,14 @@ export async function handleAgentExecutionError(params: {
     toolExecutionStarted: params.toolExecutionStarted,
     config: params.runtimeConfig,
   });
+  // The last candidate's backstop still owns execution settlement. Replace its
+  // observation with the same selected attempt used for the reply, never merge resets.
+  const terminalMetadata = failoverFacts.requestedAttemptObservation
+    ? { errorObservation: projectChatErrorDetail(failoverFacts.requestedAttemptObservation) }
+    : undefined;
   if (sharedText) {
     defaultRuntime.error(`Embedded agent failed before reply: ${message}`);
-    const result = await settleFailure({ text: sharedText }, undefined, deferPendingExec);
+    const result = await settleFailure({ text: sharedText }, terminalMetadata, deferPendingExec);
     if (
       result.payload.text &&
       !isNonDirectConversationContext(turn.sessionCtx) &&
@@ -472,11 +477,6 @@ export async function handleAgentExecutionError(params: {
     // A missing saved login is a host selection error, not a provider rejection.
     return settleFailure({ text: selectedLoginCopy }, { errorObservation: undefined });
   }
-  // The last candidate's backstop still owns execution settlement. Replace its
-  // observation with the same selected attempt used for the reply, never merge resets.
-  const terminalMetadata = failoverFacts.requestedAttemptObservation
-    ? { errorObservation: projectChatErrorDetail(failoverFacts.requestedAttemptObservation) }
-    : undefined;
   if (!providerRequestError) {
     defaultRuntime.error(`Embedded agent failed before reply: ${message}`);
     if (isContextOverflow) {

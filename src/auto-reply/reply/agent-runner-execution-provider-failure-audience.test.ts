@@ -631,6 +631,50 @@ describe("provider failures in rooms and direct chats", () => {
     },
   );
 
+  it.each([member, dmMember])(
+    "records the requested route's failure in $ChatType history after fallback",
+    async (sessionCtx) => {
+      const requested = { provider: "openai", model: "requested", reason: "rate_limit" } as const;
+      const fallback = {
+        provider: "anthropic",
+        model: "fallback",
+        reason: "rate_limit",
+        rateLimitResetAt: resetAt,
+      } as const;
+      const onTerminalEvent = vi.fn();
+      const followupRun = await admit(sessionCtx);
+      followupRun.run.internalEventExecution = {
+        onStarted: vi.fn(),
+        onTerminal: vi.fn(),
+        onTerminalEvent,
+      };
+      state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+        await params.onAgentEvent?.({
+          stream: "lifecycle",
+          data: {
+            phase: "finishing",
+            error: "429 rate limited",
+            errorObservation: { ...fallback, failoverReason: "rate_limit" },
+          },
+        });
+        throw new FailoverError("All models failed (2)", {
+          ...fallback,
+          requested,
+          attempts: [requested, fallback],
+        });
+      });
+      const execute = await getExecuteAgentTurnForTest();
+      const result = await execute(createMinimalRunAgentTurnParams({ followupRun, sessionCtx }));
+      expect(result).toMatchObject({
+        kind: "final",
+        payload: { text: "⚠️ The AI service is rate limiting this assistant. Try again later." },
+      });
+      const observation = onTerminalEvent.mock.calls.at(-1)?.[0].data.errorObservation;
+      expect(observation).toMatchObject({ provider: "openai", model: "requested" });
+      expect(observation?.rateLimitResetAt).toBeUndefined();
+    },
+  );
+
   it("does not restart an earlier attempt’s relative wait after fallback finishes", async () => {
     const requested = {
       provider: "openai",
