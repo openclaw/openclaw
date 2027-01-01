@@ -90,6 +90,12 @@ const legacy = () => ({
 });
 const prepare = (sessionKey = "agent:main:private") =>
   ensureSandboxWorkspaceForSession({ config, sessionKey, workspaceDir });
+const administratorMessage = (error: unknown) => {
+  if (!(error instanceof SandboxWorkspaceRecoveryError)) {
+    throw new Error("Expected a sandbox workspace recovery error");
+  }
+  return formatSandboxProvisioningMessage(error.administratorError);
+};
 
 beforeEach(async () => {
   root = path.join(state.root, "sandboxes");
@@ -1614,15 +1620,39 @@ it.each([
       }
       return original(engine, args, options);
     });
-    await expectSandboxWorkspaceRecovery(
+    const error = await expectSandboxWorkspaceRecovery(
       prepare(),
       /old-shared.*original (?:Docker|Podman).*connection refused.*Until recovery finishes, an older sandbox/su,
     );
+    expect(administratorMessage(error).split("connection refused")).toHaveLength(2);
     expect(await fs.readdir(root)).toEqual([]);
     reachable = true;
     await expect(prepare()).resolves.toBeDefined();
   },
 );
+
+it("reports only the selected Docker connection when the original daemon retires its runtime", async () => {
+  await updateRegistry(legacy());
+  const unavailable = "unix:///tmp/selected-unavailable.sock";
+  vi.stubEnv("DOCKER_HOST", unavailable);
+  const original = vi.mocked(execContainer).getMockImplementation()!;
+  vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+    if (engine.globalArgs?.[1] === unavailable) {
+      throw new Error("Selected Docker connection unavailable");
+    }
+    return original(engine, args, options);
+  });
+  const error = await expectSandboxWorkspaceRecovery(
+    prepare(),
+    /Selected Docker connection unavailable/u,
+  );
+  expect(administratorMessage(error)).not.toMatch(
+    /old-shared|original Docker daemon|Until recovery finishes/u,
+  );
+  expect({ running, restart }).toEqual({ running: false, restart: "no" });
+  vi.stubEnv("DOCKER_HOST", target.globalArgs[1]);
+  await expect(prepare()).resolves.toBeDefined();
+});
 
 it.each([false, true])(
   "checks a previous Podman target without changing its runtime (running=%s)",
@@ -1800,12 +1830,6 @@ it("retires a recorded runtime independently of a previous browser with no recor
   let podmanInspectionFailure = false;
   let podmanNameConflict = false;
   let recordedDockerUnavailable = false;
-  const administratorMessage = (error: unknown) => {
-    if (!(error instanceof SandboxWorkspaceRecoveryError)) {
-      throw new Error("Expected a sandbox workspace recovery error");
-    }
-    return formatSandboxProvisioningMessage(error.administratorError);
-  };
   const original = vi.mocked(execContainer).getMockImplementation()!;
   vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
     if (engine.id === "podman") {
