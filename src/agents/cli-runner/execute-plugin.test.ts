@@ -1021,14 +1021,26 @@ describe("plugin-owned CLI execution host boundary", () => {
     },
   );
 
-  it.each(["live", "retiring"])(
-    "settles a %s predecessor before reporting an expired user slot wait on retry",
-    async (state) => {
+  it.each([
+    { state: "live", timedOut: false },
+    { state: "retiring", timedOut: false },
+    { state: "live", timedOut: true },
+    { state: "retiring", timedOut: true },
+  ])(
+    "settles a $state predecessor before reporting an expired user slot wait on retry (timedOut=$timedOut)",
+    async ({ state, timedOut }) => {
       const { context, first } = await queueBehindTwoBusySessions(100);
-      const admitted = runTurn(context, () => "first", { liveSession: true });
-      await vi.advanceTimersByTimeAsync(50);
+      const initial = runTurn(context, () => "first", { liveSession: true }).catch(
+        (error: unknown) => error,
+      );
+      await vi.advanceTimersByTimeAsync(timedOut ? 100 : 50);
       first.handle.close("abort");
-      await expect(admitted).resolves.toBe("first");
+      await vi.advanceTimersByTimeAsync(0);
+      if (timedOut) {
+        expect(await initial).toMatchObject({ code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE });
+      } else {
+        expect(await initial).toBe("first");
+      }
       const owner = await registerOwnerSession(context, state);
       const exit = createDeferred();
       vi.spyOn(owner.handle, "waitForExit").mockReturnValue(exit.promise);

@@ -311,7 +311,7 @@ async function waitForAdmission(
   const { context, signal, foreground } = entry;
   const instance = context.params.admittedRunContext.operationalRunInstance;
   let deadline = slotDeadlines.get(instance);
-  if (deadline === 0 || (!foreground && deadline !== undefined && deadline <= performance.now())) {
+  if (!foreground && deadline !== undefined && deadline <= performance.now()) {
     throw createSessionLimitError(context, signal, entry.cleanupScope);
   }
   const wait = async (operation: () => Promise<void>, queueDeadline?: number) => {
