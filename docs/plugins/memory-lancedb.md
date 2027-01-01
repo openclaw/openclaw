@@ -275,11 +275,40 @@ openclaw ltm query --filter "category = 'preference'" --order-by createdAt:desc
 
 Agents get three tools from the active memory plugin:
 
-- `memory_recall`: vector search over stored memories.
+- `memory_recall`: vector search over stored memories. Shows each memory's ID.
 - `memory_store`: save a fact, preference, decision, or entity. Rejects text
   that looks like prompt injection and skips exact duplicates.
 - `memory_forget`: delete by `memoryId`, or by `query`. A single match above 90%
   is deleted automatically; otherwise the tool lists candidate IDs.
+
+A fourth tool, `memory_replace`, is off by default. It corrects one memory by
+`memoryId` in a single write. If the new text can't be saved, the old memory
+stays. It keeps the ID and creation time, and any importance or category you
+leave out. Only the current row changes: older versions of the LanceDB table can
+still hold the old text, so do not use it to remove sensitive text.
+
+To turn it on:
+
+```bash
+openclaw config set plugins.entries.memory-lancedb.config.allowReplace true
+```
+
+The change applies without a restart, unless `gateway.reload.mode` is `"off"`. The
+tool then follows the normal [tool policy](/gateway/config-tools/tool-policy). An
+agent that is denied `memory_forget` can still overwrite memories with it, so
+deny `memory_replace` for that agent too.
+
+To go back to a plugin version without this setting, remove it before you install
+that version. The older version will not install while the setting is saved, even
+as `false`:
+
+```bash
+openclaw config unset plugins.entries.memory-lancedb.config.allowReplace
+```
+
+If the older version is already installed, delete `allowReplace` from
+`openclaw.json` by hand. `openclaw doctor --fix` turns the plugin off and removes
+all its settings instead.
 
 ## Storage
 

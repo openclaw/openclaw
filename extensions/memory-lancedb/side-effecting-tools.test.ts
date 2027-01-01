@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 
 describe("memory-lancedb durable tool metadata", () => {
-  it.each(["memory_store", "memory_forget"])(
+  it.each(["memory_store", "memory_replace", "memory_forget"])(
     "declares %s as owner-backed side effect",
     async (toolName) => {
       const manifest = JSON.parse(

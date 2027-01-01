@@ -9,7 +9,7 @@ import { asOptionalRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-ru
 import { DEFAULT_CAPTURE_MAX_CHARS, DEFAULT_RECALL_MAX_CHARS } from "./memory-policy-data.js";
 
 type ProducedMemoryConfig = ReturnType<typeof memoryConfigSchema.parse>;
-type OptionalMemoryFields = "dbPath" | "autoCapture" | "autoRecall";
+type OptionalMemoryFields = "dbPath" | "allowReplace" | "autoCapture" | "autoRecall";
 type OptionalEmbeddingFields = "apiKey" | "baseUrl" | "dimensions";
 export type MemoryConfig = Omit<ProducedMemoryConfig, "embedding" | OptionalMemoryFields> &
   Partial<Pick<ProducedMemoryConfig, OptionalMemoryFields>> & {
@@ -136,6 +136,7 @@ export const memoryConfigSchema = {
       [
         "embedding",
         "dbPath",
+        "allowReplace",
         "autoCapture",
         "autoRecall",
         "captureMaxChars",
@@ -214,6 +215,7 @@ export const memoryConfigSchema = {
         dimensions,
       },
       dbPath: configuredDbPath(cfg.dbPath),
+      allowReplace: cfg.allowReplace === true,
       autoCapture: cfg.autoCapture === true,
       autoRecall: cfg.autoRecall !== false,
       captureMaxChars,

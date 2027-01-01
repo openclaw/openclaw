@@ -32,7 +32,7 @@ export type MemoryEntry = {
   createdAt: number;
 };
 
-type MemoryListEntry = Omit<MemoryEntry, "vector">;
+type MemoryListEntry = Omit<MemoryEntry, "text" | "vector"> & { text: string | null };
 
 type MemoryListOptions = {
   orderByCreatedAt?: boolean;
@@ -166,6 +166,34 @@ export class MemoryDB {
     }
   }
 
+  private buildRow(storedEntry: StoredMemoryRow): Arrow.Table {
+    const schema = createMemoryTableSchema(this.vectorDim);
+    const columns: Record<string, Arrow.Data> = {};
+    for (const field of schema.fields) {
+      // SAFETY: createMemoryTableSchema enumerates exactly the StoredMemoryRow keys.
+      const value = storedEntry[field.name as keyof StoredMemoryRow];
+      const builder = makeBuilder({ type: field.type });
+      if (value == null) {
+        builder.setValid(0, false);
+      } else {
+        builder.append(value);
+        if (field.name === "vector") {
+          for (
+            let index = 0;
+            index < Math.min(storedEntry.vector.length, this.vectorDim);
+            index++
+          ) {
+            if (storedEntry.vector[index] === null) {
+              builder.children[0]!.setValid(index, false);
+            }
+          }
+        }
+      }
+      columns[field.name] = builder.finish().toVector().data[0]!;
+    }
+    return new Table(schema, columns);
+  }
+
   async store(agentId: string, entry: Omit<MemoryEntry, "id" | "createdAt">): Promise<MemoryEntry> {
     return await this.useTable(async (table) => {
       const fullEntry: MemoryEntry = {
@@ -173,29 +201,18 @@ export class MemoryDB {
         id: randomUUID(),
         createdAt: Date.now(),
       };
-      const storedEntry: StoredMemoryRow = { ...fullEntry, agentId };
-      const schema = createMemoryTableSchema(this.vectorDim);
-      const columns: Record<string, Arrow.Data> = {};
-      for (const field of schema.fields) {
-        // SAFETY: createMemoryTableSchema enumerates exactly the StoredMemoryRow keys.
-        const value = storedEntry[field.name as keyof StoredMemoryRow];
-        const builder = makeBuilder({ type: field.type });
-        if (value == null) {
-          builder.setValid(0, false);
-        } else {
-          builder.append(value);
-          if (field.name === "vector") {
-            for (let index = 0; index < Math.min(entry.vector.length, this.vectorDim); index++) {
-              if (entry.vector[index] === null) {
-                builder.children[0]!.setValid(index, false);
-              }
-            }
-          }
-        }
-        columns[field.name] = builder.finish().toVector().data[0]!;
-      }
-      await table.add(new Table(schema, columns));
+      await table.add(this.buildRow({ ...fullEntry, agentId }));
       return fullEntry;
+    });
+  }
+
+  async replace(agentId: string, id: string, entry: Omit<MemoryEntry, "id">): Promise<boolean> {
+    return await this.useTable(async (table) => {
+      const result = await table
+        .mergeInsert(["id", "agentId"])
+        .whenMatchedUpdateAll()
+        .execute(this.buildRow({ ...entry, id, agentId }));
+      return result.numUpdatedRows > 0;
     });
   }
 
@@ -258,7 +275,7 @@ export class MemoryDB {
     });
     const entries = rows.map((row) => ({
       id: row.id as string,
-      text: row.text as string,
+      text: row.text as string | null,
       importance: row.importance as number,
       category: row.category as MemoryEntry["category"],
       createdAt: row.createdAt as number,

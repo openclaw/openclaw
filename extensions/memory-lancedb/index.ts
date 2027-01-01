@@ -31,6 +31,7 @@ import {
   isMemoryRecallTimeoutError,
   MemoryRecallEmbeddingError,
 } from "./embeddings.js";
+import { isStoredReplyRetry } from "./lancedb-schema.js";
 import { MemoryDB, type MemoryEntry } from "./lancedb-store.js";
 import { dropMediaNoteLines, sanitizeForMemoryCapture } from "./memory-capture-sanitization.js";
 import { registerMemoryCli } from "./memory-cli.js";
@@ -44,6 +45,8 @@ import {
   findCleanDuplicateMemory,
   formatRecalledMemoryForModel,
   formatRelevantMemoriesContext,
+  isRecallableMemoryText,
+  isSameMemoryText,
   looksLikePromptInjection,
   normalizeRecallQuery,
   prepareAutoCaptureMessages,
@@ -91,6 +94,17 @@ const memoryStoreSchema = Type.Object({
   category: Type.Optional(Type.Enum(MEMORY_CATEGORIES, { type: "string" })),
 });
 
+const memoryReplaceSchema = Type.Object({
+  memoryId: Type.String({ description: "ID of the memory to replace, from memory_recall" }),
+  text: Type.String({ description: "New text of the memory" }),
+  importance: Type.Optional(
+    Type.Number({ description: "Importance 0-1 (default: unchanged)", minimum: 0, maximum: 1 }),
+  ),
+  category: Type.Optional(
+    Type.Enum(MEMORY_CATEGORIES, { type: "string", description: "Default: unchanged" }),
+  ),
+});
+
 const memoryForgetSchema = Type.Object({
   query: Type.Optional(Type.String({ description: "Search to find memory" })),
   memoryId: Type.Optional(Type.String({ description: "Specific memory ID" })),
@@ -106,6 +120,22 @@ function memoryDeleteFailureResult(id: string) {
   return textResult(error, { action: "not_found", status: "error", error, id });
 }
 
+function memoryReplaceFailureResult(
+  id: string,
+  action: "not_found" | "conflict" | "invalid_input",
+  reason: string,
+  existingId?: string,
+) {
+  const error = `Memory ${id} was not replaced because ${reason}`;
+  return textResult(error, {
+    action,
+    status: "error",
+    error,
+    id,
+    ...(existingId ? { existingId } : {}),
+  });
+}
+
 function memoryStoreTooLongResult(maxChars: number) {
   const text = `Memory was not stored because it exceeds the configured ${maxChars}-character limit. Shorten it and retry.`;
   return textResult(text, {
@@ -114,6 +144,39 @@ function memoryStoreTooLongResult(maxChars: number) {
     reason: "text_too_long",
     status: "blocked",
   });
+}
+
+function readMemoryInput(params: unknown) {
+  return params as {
+    memoryId?: string;
+    text: string;
+    importance?: unknown;
+    category?: MemoryEntry["category"];
+  };
+}
+
+function rejectMemoryText(sessionKey: string | undefined, text: string, maxChars: number) {
+  if (isIncognitoSessionKey(sessionKey)) {
+    return textResult("Memory was not stored because this is an incognito session.", {
+      action: "rejected",
+      reason: "incognito_session",
+      status: "blocked",
+    });
+  }
+  if (text.length > maxChars) {
+    return memoryStoreTooLongResult(maxChars);
+  }
+  if (looksLikePromptInjection(text)) {
+    return textResult(
+      "Memory was not stored because it looks like prompt instructions rather than a durable user fact, preference, or decision.",
+      {
+        action: "rejected",
+        reason: "prompt_injection_detected",
+        status: "blocked",
+      },
+    );
+  }
+  return undefined;
 }
 
 export default definePluginEntry({
@@ -335,7 +398,7 @@ export default definePluginEntry({
         const text = results
           .map(({ entry, score }, i) => {
             const visibleText = formatRecalledMemoryForModel(entry.text, recallMaxChars);
-            return `${i + 1}. [${entry.category}] ${visibleText} (${(score * 100).toFixed(0)}%)`;
+            return `${i + 1}. [${entry.category}] ${visibleText} (${(score * 100).toFixed(0)}%, id ${entry.id})`;
           })
           .join("\n");
 
@@ -354,38 +417,13 @@ export default definePluginEntry({
       async execute(_toolCallId, params) {
         assertRetainedToolEnabled(agentId, ctx.getRuntimeConfig);
         const currentCfg = resolveCurrentHookConfig();
-        if (isIncognitoSessionKey(ctx.sessionKey)) {
-          return textResult("Memory was not stored because this is an incognito session.", {
-            action: "rejected",
-            reason: "incognito_session",
-            status: "blocked",
-          });
+        const input = readMemoryInput(params);
+        const { text, category = "other" } = input;
+        const rejected = rejectMemoryText(ctx.sessionKey, text, currentCfg.captureMaxChars);
+        if (rejected) {
+          return rejected;
         }
-        const { text, category = "other" } = params as {
-          text: string;
-          category?: MemoryEntry["category"];
-        };
-        const importance =
-          readFiniteNumberParam(params as Record<string, unknown>, "importance", {
-            min: 0,
-            max: 1,
-          }) ?? 0.7;
-
-        const captureMaxChars = currentCfg.captureMaxChars;
-        if (text.length > captureMaxChars) {
-          return memoryStoreTooLongResult(captureMaxChars);
-        }
-
-        if (looksLikePromptInjection(text)) {
-          return textResult(
-            "Memory was not stored because it looks like prompt instructions rather than a durable user fact, preference, or decision.",
-            {
-              action: "rejected",
-              reason: "prompt_injection_detected",
-              status: "blocked",
-            },
-          );
-        }
+        const importance = readFiniteNumberParam(input, "importance", { min: 0, max: 1 }) ?? 0.7;
 
         const vector = await embeddings.embed(agentId, text, currentCfg.embedding);
 
@@ -411,6 +449,111 @@ export default definePluginEntry({
         });
       },
     }));
+
+    if (cfg.allowReplace) {
+      const replaceTails = new Map<string, Promise<void>>();
+      registerMemoryTool("memory_replace", (ctx, agentId) => ({
+        label: "Memory Replace",
+        description:
+          "Correct or update one stored memory in place. The old text stays unless the new text is saved.",
+        parameters: memoryReplaceSchema,
+        async execute(_toolCallId, params) {
+          assertRetainedToolEnabled(agentId, ctx.getRuntimeConfig);
+          const currentCfg = resolveCurrentHookConfig();
+          const input = readMemoryInput(params);
+          const { memoryId = "", text, category } = input;
+          if (
+            typeof text !== "string" ||
+            !isRecallableMemoryText(text) ||
+            (category !== undefined && !MEMORY_CATEGORIES.includes(category))
+          ) {
+            return memoryReplaceFailureResult(
+              memoryId,
+              "invalid_input",
+              `it needs a plain text without message headers, and a category, if set, must be one of: ${MEMORY_CATEGORIES.join(", ")}.`,
+            );
+          }
+          if (isStoredReplyRetry(text)) {
+            return memoryReplaceFailureResult(
+              memoryId,
+              "invalid_input",
+              "recall hides OpenClaw's own reply instructions.",
+            );
+          }
+          const rejected = rejectMemoryText(ctx.sessionKey, text, currentCfg.captureMaxChars);
+          if (rejected) {
+            return rejected;
+          }
+          const importance = readFiniteNumberParam(input, "importance", { min: 0, max: 1 });
+          const missing = () =>
+            memoryReplaceFailureResult(
+              memoryId,
+              "not_found",
+              "it was not found. Use memory_recall to get its current ID.",
+            );
+          if (!memoryId) {
+            return missing();
+          }
+          const findTarget = async () => {
+            const memories = await db.list(agentId);
+            const previous = memories.find(({ id }) => id === memoryId);
+            if (!previous) {
+              return { failure: missing() };
+            }
+            const existing = memories.find(
+              (memory) =>
+                memory.id !== memoryId &&
+                memory.text !== null &&
+                isSameMemoryText(memory.text, text),
+            );
+            return existing
+              ? {
+                  failure: memoryReplaceFailureResult(
+                    memoryId,
+                    "conflict",
+                    `memory ${existing.id} already has this text. Both were kept.`,
+                    existing.id,
+                  ),
+                }
+              : { previous };
+          };
+          const { failure } = await findTarget();
+          if (failure) {
+            return failure;
+          }
+
+          const vector = await embeddings.embed(agentId, text, currentCfg.embedding);
+          return await enqueueKeyedTask({
+            tails: replaceTails,
+            key: agentId,
+            task: async () => {
+              const target = await findTarget();
+              if (!target.previous) {
+                return target.failure;
+              }
+              const {
+                importance: oldImportance,
+                category: oldCategory,
+                createdAt,
+              } = target.previous;
+              const replaced = await db.replace(agentId, memoryId, {
+                text,
+                vector,
+                importance: importance ?? oldImportance,
+                category: category ?? oldCategory,
+                createdAt,
+              });
+              return replaced
+                ? textResult(`Replaced memory ${memoryId}: "${truncateUtf16Safe(text, 100)}..."`, {
+                    action: "replaced",
+                    id: memoryId,
+                  })
+                : missing();
+            },
+          });
+        },
+      }));
+    }
 
     registerMemoryTool("memory_forget", (ctx, agentId) => ({
       label: "Memory Forget",

@@ -443,7 +443,7 @@ extensions/memory-core/src/standing-intents-tool.ts	1
 extensions/memory-core/src/tools.ts	2
 extensions/memory-lancedb/doctor-contract-api.ts	1
 extensions/memory-lancedb/embeddings.ts	1
-extensions/memory-lancedb/index.ts	8
+extensions/memory-lancedb/index.ts	7
 extensions/memory-lancedb/lancedb-store.ts	12
 extensions/memory-lancedb/memory-cli.ts	7
 extensions/memory-wiki/doctor-contract-api.ts	1
