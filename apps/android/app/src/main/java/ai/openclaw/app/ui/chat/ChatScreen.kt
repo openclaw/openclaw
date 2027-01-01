@@ -106,6 +106,8 @@ import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -114,6 +116,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -121,6 +124,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.Interaction
@@ -160,7 +165,6 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
-import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Bolt
@@ -210,6 +214,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -227,6 +232,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -234,15 +241,22 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.input.key.onPreInterceptKeyBeforeSoftKeyboard
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -252,6 +266,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -270,6 +285,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -1018,7 +1034,7 @@ internal fun ChatScreen(
     }
   }
 
-  val headerContent: @Composable ((() -> Unit)?, () -> Unit) -> Unit = { onJumpToLatest, dismissDetails ->
+  val headerContent: @Composable ((() -> Unit)?, () -> Unit) -> Unit = { jumpMenuAction, dismissDetails ->
     ChatHeader(
       sessionOwner = composerOwner,
       contextUsage = contextUsage,
@@ -1036,13 +1052,7 @@ internal fun ChatScreen(
         dismissDetails()
         onOpenSidebar()
       },
-      onJumpToLatest =
-        onJumpToLatest?.let { jump ->
-          {
-            dismissDetails()
-            jump()
-          }
-        },
+      jumpMenuAction = jumpMenuAction,
       healthOk = healthOk,
       pendingRunCount = pendingRunCount,
       waitingForApproval = pendingApproval != null,
@@ -1237,8 +1247,9 @@ internal fun ChatScreen(
         }
       }
     },
-    header = { onJumpToLatest, compactHeight, tabletop ->
-      if ((!compactHeight || tabletop) && !detailsExpanded) headerContent(onJumpToLatest) { detailsExpanded = false }
+    detailsExpanded = detailsExpanded,
+    header = { jumpMenuAction, compactHeight, tabletop ->
+      if ((!compactHeight || tabletop) && !detailsExpanded) headerContent(jumpMenuAction) { detailsExpanded = false }
     },
   ) { onJumpToLatest, compactHeight, tabletop ->
     ChatComposer(
@@ -1249,7 +1260,17 @@ internal fun ChatScreen(
       compactHeight = compactHeight,
       detailsExpanded = detailsExpanded,
       onDetailsExpandedChange = { detailsExpanded = it },
-      conversationHeader = { dismissDetails -> headerContent(onJumpToLatest, dismissDetails) },
+      conversationHeader = { dismissDetails ->
+        headerContent(null, dismissDetails)
+        if (onJumpToLatest != null) {
+          TextButton(
+            onClick = {
+              dismissDetails()
+              onJumpToLatest()
+            },
+          ) { Text(nativeString("Jump to latest")) }
+        }
+      },
       composerNotices = {
         if (!tabletop) conversationStatus()
         renameWarnings.forEach { (id, warning) ->
@@ -1748,7 +1769,7 @@ private fun ChatHeader(
   sessionColor: String?,
   showSidebarButton: Boolean,
   onOpenSidebar: () -> Unit,
-  onJumpToLatest: (() -> Unit)?,
+  jumpMenuAction: (() -> Unit)?,
   healthOk: Boolean,
   pendingRunCount: Int,
   waitingForApproval: Boolean,
@@ -1766,7 +1787,7 @@ private fun ChatHeader(
   onOpenReviewDiff: () -> Unit,
   onOpenBranchSwitcher: () -> Unit,
 ) {
-  var actionsMenuExpanded by remember(sessionOwner) { mutableStateOf(false) }
+  var actionsMenuShowsJump by remember(sessionOwner) { mutableStateOf<Boolean?>(null) }
   val newChatInWorktreeLabel = stringResource(R.string.new_chat_in_worktree)
   val statusLabel =
     when {
@@ -1801,7 +1822,7 @@ private fun ChatHeader(
         Modifier
           .align(Alignment.CenterStart)
           .fillMaxWidth()
-          .padding(start = 52.dp, end = if (onJumpToLatest != null) 100.dp else 52.dp)
+          .padding(horizontal = 52.dp)
           .clearAndSetSemantics {
             contentDescription = listOfNotNull(projectLabel, sessionTitle, statusLabel).joinToString(", ")
           },
@@ -1875,74 +1896,68 @@ private fun ChatHeader(
         }
       }
     }
-    Row(modifier = Modifier.align(Alignment.CenterEnd)) {
-      if (onJumpToLatest != null) {
-        HeaderIcon(
-          icon = Icons.Default.ArrowDownward,
-          contentDescription = nativeString("Jump to latest"),
-          onClick = onJumpToLatest,
-        )
-      }
-      Box {
-        HeaderIcon(
-          icon = Icons.Default.MoreVert,
-          contentDescription = nativeString("Chat actions"),
-          onClick = { actionsMenuExpanded = true },
-        )
-        FoldAwareDropdownMenu(
-          expanded = actionsMenuExpanded,
-          onDismissRequest = { actionsMenuExpanded = false },
-          items =
-            buildList {
+    Box(modifier = Modifier.align(Alignment.CenterEnd)) {
+      HeaderIcon(
+        icon = Icons.Default.MoreVert,
+        contentDescription = nativeString("Chat actions"),
+        onClick = { actionsMenuShowsJump = jumpMenuAction != null },
+      )
+      FoldAwareDropdownMenu(
+        expanded = actionsMenuShowsJump != null,
+        onDismissRequest = { actionsMenuShowsJump = null },
+        items =
+          buildList {
+            if (actionsMenuShowsJump == true) {
+              add(FoldAwareMenuItem("jump", nativeString("Jump to latest"), { jumpMenuAction?.invoke() }, enabled = jumpMenuAction != null))
+            }
+            add(
+              FoldAwareMenuItem(
+                "refresh",
+                if (modelDiscoveryRetrying) nativeString("Refreshing") else nativeString("Refresh chat"),
+                onRefresh,
+                Icons.Default.Refresh,
+                enabled = !modelDiscoveryRetrying,
+              ),
+            )
+            add(
+              FoldAwareMenuItem(
+                "context",
+                nativeString("Context"),
+                onOpenContext,
+                enabled = contextEnabled,
+                iconContent = {
+                  val summary = chatContextSummary(contextUsage)
+                  CircularProgressIndicator(
+                    progress = { summary?.fraction ?: 0f },
+                    modifier = Modifier.size(18.dp).clearAndSetSemantics { summary?.let { stateDescription = it.detail } },
+                    color = chatContextColor(summary),
+                    trackColor = ClawTheme.colors.borderStrong,
+                    strokeWidth = 2.dp,
+                  )
+                },
+              ),
+            )
+            if (branches.size > 1) {
               add(
                 FoldAwareMenuItem(
-                  "refresh",
-                  if (modelDiscoveryRetrying) nativeString("Refreshing") else nativeString("Refresh chat"),
-                  onRefresh,
-                  Icons.Default.Refresh,
-                  enabled = !modelDiscoveryRetrying,
+                  "branches",
+                  nativeString("Switch branch"),
+                  onOpenBranchSwitcher,
+                  Icons.Default.ArrowDropDown,
+                  enabled = branchSwitchEnabled,
                 ),
               )
-              add(
-                FoldAwareMenuItem(
-                  "context",
-                  nativeString("Context"),
-                  onOpenContext,
-                  enabled = contextEnabled,
-                  iconContent = {
-                    val summary = chatContextSummary(contextUsage)
-                    CircularProgressIndicator(
-                      progress = { summary?.fraction ?: 0f },
-                      modifier = Modifier.size(18.dp).clearAndSetSemantics { summary?.let { stateDescription = it.detail } },
-                      color = chatContextColor(summary),
-                      trackColor = ClawTheme.colors.borderStrong,
-                      strokeWidth = 2.dp,
-                    )
-                  },
-                ),
-              )
-              if (branches.size > 1) {
-                add(
-                  FoldAwareMenuItem(
-                    "branches",
-                    nativeString("Switch branch"),
-                    onOpenBranchSwitcher,
-                    Icons.Default.ArrowDropDown,
-                    enabled = branchSwitchEnabled,
-                  ),
-                )
-              }
-              if (sessionDiffAvailable) {
-                add(FoldAwareMenuItem("review-diff", nativeString("Review changes"), onOpenReviewDiff, Icons.Default.Difference))
-              }
-              add(FoldAwareMenuItem("dashboard", nativeString("Dashboard"), onOpenDashboard, Icons.Default.Dashboard))
-              onOpenBrowser?.let { add(FoldAwareMenuItem("browser", nativeString("Agent browser"), it, Icons.Default.Language)) }
-              if (workspaceGit) {
-                add(FoldAwareMenuItem("worktree", newChatInWorktreeLabel, onNewChatInWorktree, Icons.Default.CreateNewFolder, enabled = newChatEnabled))
-              }
-            },
-        )
-      }
+            }
+            if (sessionDiffAvailable) {
+              add(FoldAwareMenuItem("review-diff", nativeString("Review changes"), onOpenReviewDiff, Icons.Default.Difference))
+            }
+            add(FoldAwareMenuItem("dashboard", nativeString("Dashboard"), onOpenDashboard, Icons.Default.Dashboard))
+            onOpenBrowser?.let { add(FoldAwareMenuItem("browser", nativeString("Agent browser"), it, Icons.Default.Language)) }
+            if (workspaceGit) {
+              add(FoldAwareMenuItem("worktree", newChatInWorktreeLabel, onNewChatInWorktree, Icons.Default.CreateNewFolder, enabled = newChatEnabled))
+            }
+          },
+      )
     }
   }
 }
@@ -1962,6 +1977,29 @@ private fun HeaderIcon(
   ) {
     Box(contentAlignment = Alignment.Center) {
       Icon(imageVector = icon, contentDescription = contentDescription, modifier = Modifier.size(20.dp))
+    }
+  }
+}
+
+@Composable
+private fun JumpToLatestButton(
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Surface(
+    onClick = onClick,
+    modifier =
+      modifier
+        .size(ClawTheme.spacing.touchTarget)
+        .dropShadow(CircleShape, Shadow(radius = 6.dp, color = Color.Black.copy(alpha = 0.133f), offset = DpOffset(0.dp, 1.dp)))
+        .semantics { role = Role.Button },
+    shape = CircleShape,
+    color = ClawTheme.colors.surfaceRaised,
+    contentColor = ClawTheme.colors.text,
+    border = BorderStroke(1.dp, ClawTheme.colors.border),
+  ) {
+    Box(contentAlignment = Alignment.Center) {
+      Icon(painterResource(R.drawable.ic_symbol_arrow_downward), contentDescription = nativeString("Jump to latest"), modifier = Modifier.size(21.dp))
     }
   }
 }
@@ -2026,6 +2064,7 @@ private fun ChatMessageList(
   features: List<DisplayFeature>,
   conversationStatus: @Composable () -> Unit,
   browser: @Composable (Dp) -> Unit,
+  detailsExpanded: Boolean,
   header: @Composable ((() -> Unit)?, Boolean, Boolean) -> Unit,
   composer: @Composable ((() -> Unit)?, Boolean, Boolean) -> Unit,
 ) {
@@ -2092,8 +2131,24 @@ private fun ChatMessageList(
 
   val onJumpToLatest = readerScroll.jumpToLatest.takeIf { readerScroll.showJumpToLatest }
   val density = LocalDensity.current
+  val listState = readerScroll.listState
+  val touchTarget = ClawTheme.spacing.touchTarget
   val headerTextHeight = minimumChatLineHeight(chatProjectStyle()) + minimumChatLineHeight(chatTitleStyle())
   val readerLineHeight = minimumChatLineHeight(ClawTheme.type.body)
+  val jumpFadeStart = 80.dp
+  val jumpFadeEnd = 47.dp
+  val jumpHeight = with(density) { jumpFadeStart.roundToPx() }
+  val canFloatJump by
+    remember(listState, jumpHeight, readerLineHeight, timeline, historyPaging.hasNewer, historyPaging.hasOlder) {
+      derivedStateOf {
+        val layout = listState.layoutInfo
+        val first = listState.firstVisibleItemIndex - if (historyPaging.hasNewer) 1 else 0
+        val oldest = layout.visibleItemsInfo.lastOrNull()
+        val overlapsPaging = historyPaging.hasOlder && oldest?.key == "history-older" && oldest.offset < layout.viewportStartOffset + jumpHeight
+        layout.viewportSize.height >= jumpHeight + readerLineHeight && !overlapsPaging && timeline.items.getOrNull(first) !is ChatTimelineItem.QuestionPrompt
+      }
+    }
+  val floatJump = onJumpToLatest != null && !detailsExpanded && canFloatJump
   val minimumHeaderHeight =
     with(density) {
       maxOf(ClawTheme.spacing.touchTarget.roundToPx(), headerTextHeight).toDp()
@@ -2108,12 +2163,12 @@ private fun ChatMessageList(
     minimumInputHeight = minimumChatInputHeight(),
     minimumHeaderHeight = minimumHeaderHeight,
     minimumReaderHeight = minimumReaderHeight,
-    touchTarget = ClawTheme.spacing.touchTarget,
+    touchTarget = touchTarget,
     modifier = modifier,
-    header = { compact, tabletop -> header(onJumpToLatest, compact, tabletop) },
+    header = { compact, tabletop -> header(onJumpToLatest.takeUnless { floatJump }, compact, tabletop) },
     status = conversationStatus,
     composer = { compact, tabletop -> composer(onJumpToLatest, compact, tabletop) },
-    transcript = {
+    transcript = { dockGap ->
       CompositionLocalProvider(LocalChatReaderNavigation provides readerScroll.navigation) {
         ChatMessageDisclosure(
           messages = messages,
@@ -2128,7 +2183,28 @@ private fun ChatMessageList(
             }
           ChatBrowserLayout(browser = browser, modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
             LazyColumn(
-              modifier = Modifier.fillMaxSize().nestedScroll(readerScroll.nestedScrollConnection).onGloballyPositioned(readerScroll.navigation.anchors::viewportPlaced),
+              modifier =
+                Modifier
+                  .fillMaxSize()
+                  .graphicsLayer { compositingStrategy = if (floatJump) CompositingStrategy.Offscreen else CompositingStrategy.Auto }
+                  .drawWithContent {
+                    drawContent()
+                    if (floatJump) {
+                      val dockTop = size.height + dockGap.toPx()
+                      drawRect(
+                        Brush.verticalGradient(listOf(Color.Black, Color.Transparent), startY = dockTop - jumpFadeStart.toPx(), endY = dockTop - jumpFadeEnd.toPx()),
+                        blendMode = BlendMode.DstIn,
+                      )
+                    }
+                  }.pointerInput(floatJump, dockGap) {
+                    if (!floatJump) return@pointerInput
+                    val hiddenTop = (dockGap - jumpFadeEnd).toPx()
+                    awaitEachGesture {
+                      val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                      if (down.position.y >= size.height + hiddenTop) down.consume()
+                    }
+                  }.nestedScroll(readerScroll.nestedScrollConnection)
+                  .onGloballyPositioned(readerScroll.navigation.anchors::viewportPlaced),
               state = readerScroll.listState,
               reverseLayout = true,
               verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -2320,6 +2396,17 @@ private fun ChatMessageList(
               }
             }
 
+            AnimatedVisibility(
+              visible = floatJump,
+              modifier = Modifier.align(Alignment.BottomCenter),
+              enter = fadeIn(tween(180, easing = EaseOut)) + slideInVertically(tween(180, easing = EaseOut)) { with(density) { 12.dp.roundToPx() } },
+              exit = ExitTransition.None,
+            ) {
+              JumpToLatestButton(
+                onClick = readerScroll.jumpToLatest,
+                modifier = Modifier.padding(start = 8.dp, top = 8.dp, end = 8.dp, bottom = 12.dp - dockGap),
+              )
+            }
             if (timeline.items.isEmpty() && !historyPaging.hasOlder && !historyPaging.hasNewer) {
               val empty = emptyChatState(historyLoading = historyLoading, historyAccess = historyAccess, healthOk = healthOk, gatewayOffline = gatewayOffline)
               if (empty != EmptyChatState.GatewayOffline || showRecovery) {
