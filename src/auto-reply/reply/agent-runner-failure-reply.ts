@@ -34,6 +34,11 @@ import {
   findLocalWorkerTaskFailure,
 } from "../../agents/failover/local-preparation-error.js";
 import { resolveExecutionApprovalFailureMessage } from "../../agents/failover/message-patterns.js";
+import {
+  formatProviderAuthPermanentErrorUserText,
+  formatProviderAuthenticationErrorUserText,
+  renderProviderAwareMissingApiKeyReplyCopy,
+} from "../../agents/failover/provider-auth-user-copy.js";
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
 import {
   GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
@@ -43,7 +48,6 @@ import {
   renderCodexAppServerFailureCopy,
   renderControlUiAgentFailureCopy,
   renderFailoverCodeUserCopy,
-  renderMissingApiKeyReplyCopy,
   renderRateLimitOrOverloadedCopy,
   renderRateLimitReplyCopy,
   type ReplyFallbackAttempt,
@@ -52,6 +56,7 @@ import { isAgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import {
   InlineProviderApiKeyCooldownError,
   isProviderAuthError,
+  type ProviderAuthError,
 } from "../../agents/model-auth-runtime-shared.js";
 import { TranscriptContinuationUnsupportedError } from "../../agents/model-fallback-transcript-continuation.js";
 import {
@@ -80,7 +85,10 @@ import {
 import { formatInlineCodeSpan } from "../../shared/markdown-code.js";
 import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../shared/run-failure-notice.js";
 import { SkillResourceDeliveryLimitError } from "../../skills/runtime/resource-delivery-error.js";
-import { buildProviderLoginRecovery } from "../provider-login-recovery.js";
+import {
+  buildProviderAuthLoginPresentation,
+  buildProviderLoginRecovery,
+} from "../provider-login-recovery.js";
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
@@ -250,6 +258,8 @@ export function buildExternalRunFailureReply(
     includeDetails?: boolean;
     replayPrevented?: boolean;
     failoverFacts?: ReplyFailoverFacts;
+    /** Runtime config so sign-in buttons honor disabled-plugin settings. */
+    config?: OpenClawConfig;
     failureSummary?: ReturnType<typeof resolveReplyFailureSummary>;
     shouldSurfaceToControlUi?: boolean;
   },
@@ -467,16 +477,64 @@ export function buildExternalRunFailureReply(
     return { text: options.failureSummary.text, isGenericRunnerFailure: false };
   }
   if (providerRequestError) {
-    return { text: providerRequestError.userMessage, isGenericRunnerFailure: false };
+    const typedAuthError =
+      providerRequestError.code === "provider_authentication_error"
+        ? collectErrorGraphCandidates(error, readErrorCauses).find(
+            (candidate): candidate is ProviderAuthError => isProviderAuthError(candidate),
+          )
+        : undefined;
+    const missingCredentialCopy = typedAuthError
+      ? renderProviderAwareMissingApiKeyReplyCopy({
+          provider: typedAuthError.provider,
+          providerGuidance: typedAuthError.providerGuidance,
+        })
+      : undefined;
+    const presentation =
+      providerRequestError.code === "provider_authentication_error"
+        ? buildProviderAuthLoginPresentation(failoverFacts.provider, options?.config)
+        : undefined;
+    return {
+      text: missingCredentialCopy ?? providerRequestError.userMessage,
+      isGenericRunnerFailure: false,
+      ...(presentation ? { presentation } : {}),
+    };
   }
-  const authError = isProviderAuthError(error) ? error : undefined;
-  const missingApiKeyFailure = renderMissingApiKeyReplyCopy(
-    authError
-      ? { provider: authError.provider, providerGuidance: authError.providerGuidance }
-      : undefined,
+  // Lane/failover wrapping can bury the typed auth error in the cause graph, and
+  // flattened attempts keep only provider+reason facts. Either form must still
+  // reach sign-in guidance instead of generic (silenceable) boilerplate. Only
+  // typed errors use missing-credential copy; facts-only auth failures get the
+  // generic sign-in (auth) or not-accepting-login (auth_permanent) wording so
+  // revoked keys never read as "isn't signed in yet".
+  const authError = collectErrorGraphCandidates(error, readErrorCauses).find(
+    (candidate): candidate is ProviderAuthError => isProviderAuthError(candidate),
   );
+  const factsAuthFailure =
+    !authError &&
+    failoverFacts.provider &&
+    (failoverFacts.reason === "auth" || failoverFacts.reason === "auth_permanent")
+      ? `⚠️ ${
+          failoverFacts.reason === "auth_permanent"
+            ? formatProviderAuthPermanentErrorUserText(failoverFacts.provider)
+            : formatProviderAuthenticationErrorUserText(failoverFacts.provider)
+        }`
+      : undefined;
+  const missingApiKeyFailure =
+    factsAuthFailure ??
+    renderProviderAwareMissingApiKeyReplyCopy(
+      authError
+        ? { provider: authError.provider, providerGuidance: authError.providerGuidance }
+        : undefined,
+    );
   if (missingApiKeyFailure) {
-    return { text: missingApiKeyFailure, isGenericRunnerFailure: false };
+    const presentation = buildProviderAuthLoginPresentation(
+      authError?.provider ?? failoverFacts.provider,
+      options?.config,
+    );
+    return {
+      text: missingApiKeyFailure,
+      isGenericRunnerFailure: false,
+      ...(presentation ? { presentation } : {}),
+    };
   }
   const codexAppServerFailure = renderCodexAppServerFailureCopy(normalizedMessage);
   if (codexAppServerFailure) {

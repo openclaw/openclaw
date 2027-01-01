@@ -312,7 +312,7 @@ classification and transcript filename parsing) and `node-crypto-runtime`
     | `plugin-sdk/tool-send` | Extract normalized send target fields from tool args |
     | `plugin-sdk/temp-path` | Temp-download paths and private temp workspaces. `buildRandomTempFilePath` accepts an optional `uuid` (nonblank values must be safe filename components); `sanitizeTempFileName` adds a suffix to reserved Windows device names |
     | `plugin-sdk/logging-core` | Subsystem logger and redaction helpers |
-    | `plugin-sdk/model-session-runtime` | Model/session override helpers such as `applyModelOverrideToSessionEntry` and `resolveAgentMaxConcurrent` |
+    | `plugin-sdk/model-session-runtime` | Model/session override helpers such as `applyModelOverrideToSessionEntry` and `resolveAgentMaxConcurrent`. Picker adapters pass `authReadinessMenu` to `applySessionModelSelection` to opt in to the shared auth-readiness policy: a selection whose provider has no working sign-in resolves `{ status: "rejected", reason: "auth", authBlock }` before persistence, and the adapter renders `authBlock` with its own sign-in actions. Default selections are never gated. |
     | `plugin-sdk/json-store` | Small JSON state read/write helpers |
     | `plugin-sdk/persistent-dedupe` | Disk-backed dedupe cache helpers |
     | `plugin-sdk/ingress-effect-once` | Durable claim/commit guard for ingress side effects that are not safe to repeat |
