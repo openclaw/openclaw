@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.MainViewModel
+import ai.openclaw.app.R
 import ai.openclaw.app.chat.ComposerMicPermission
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawTheme
@@ -10,16 +11,12 @@ import android.content.Intent
 import android.os.Bundle
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
-import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.outlined.MicNone
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -31,9 +28,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -465,7 +464,7 @@ internal fun ChatComposerMicButton(
     } else if (dictationActive) {
       nativeString("Stop Dictation")
     } else {
-      nativeString("Dictation")
+      nativeString("Dictate")
     }
 
   Surface(
@@ -495,7 +494,7 @@ internal fun ChatComposerMicButton(
     contentColor =
       when {
         dictationActive -> ClawTheme.colors.primary
-        dictationEnabled || voiceNoteEnabled -> ClawTheme.colors.textMuted
+        dictationEnabled || voiceNoteEnabled -> ClawTheme.colors.text
         else -> ClawTheme.colors.textSubtle
       },
   ) {
@@ -506,12 +505,12 @@ internal fun ChatComposerMicButton(
       Icon(
         imageVector =
           when (dictationState) {
-            ChatDictationState.Starting, ChatDictationState.Transcribing -> Icons.Default.Close
-            ChatDictationState.Listening -> Icons.Default.Stop
-            else -> Icons.Outlined.MicNone
+            ChatDictationState.Starting, ChatDictationState.Transcribing -> ImageVector.vectorResource(R.drawable.ic_symbol_close)
+            ChatDictationState.Listening -> ImageVector.vectorResource(R.drawable.ic_symbol_stop)
+            else -> ImageVector.vectorResource(R.drawable.ic_symbol_mic_none)
           },
         contentDescription = dictationActionLabel,
-        modifier = Modifier.size(20.dp),
+        modifier = Modifier.size(22.dp),
       )
     }
   }

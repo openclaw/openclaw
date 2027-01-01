@@ -429,6 +429,9 @@ extension OpenClawChatViewModel {
         /// message is sent linked to it, with its own text only (web `chat-send-submit.ts`).
         var outgoingMessageText: String {
             guard let replyTarget, self.replyToID == nil else { return self.trimmed }
+            if let question = ChatReplyQuote.sideQuestion(in: self.trimmed) {
+                return "/btw\n" + ChatReplyQuote.prepend(message: question, replyTarget: replyTarget)
+            }
             return ChatReplyQuote.prepend(message: self.trimmed, replyTarget: replyTarget)
         }
 
@@ -670,13 +673,15 @@ extension OpenClawChatViewModel {
             preparationIDs: preparationIDs,
             trimmed: trimmed,
             session: currentSessionSnapshot(),
-            replyTarget: Self.isSlashCommandDraft(trimmed) ? nil : replyTarget,
+            replyTarget: Self.isSlashCommandDraft(trimmed) && ChatReplyQuote.sideQuestion(in: trimmed) == nil
+                ? nil : replyTarget,
             queueMode: queueMode ?? (
                 self.sendsFollowUp && self.canSendDuringRun && !Self.isSlashCommandDraft(trimmed)
                     ? defaultFollowUpMode : nil),
             composerSessionKey: visibleComposerKey,
             composerRevision: composerRevision(for: sessionKey),
-            optimisticMessageID: localSessionCommands.contains(trimmed.lowercased()) && !self.isAwaitingSessionOpen
+            optimisticMessageID: !self.isAwaitingSessionOpen &&
+                (localSessionCommands.contains(trimmed.lowercased()) || self.newChatMessage(in: trimmed) != nil)
                 ? nil : UUID(),
             isDraftStored: composerDraftKey != nil)
         let workingDraft = self.inputHistoriesBySession[draft.composerSessionKey]?.stashedDraft
@@ -686,17 +691,36 @@ extension OpenClawChatViewModel {
         return draft
     }
 
+    private func newChatMessage(in trimmed: String) -> String? {
+        guard self.openNewChat != nil, let command = trimmed.range(
+            of: #"^/new(?=$|[:\s]):?\s*"#,
+            options: [.regularExpression, .caseInsensitive]) else { return nil }
+        return String(trimmed[command.upperBound...])
+    }
+
     private func validateSendDraft(_ draft: SendDraft) async -> Bool {
         let command = draft.trimmed.lowercased()
         // A chat that doesn't exist yet sends its first command with the request that creates it.
         if self.isAwaitingSessionOpen { return true }
-        if command == "/new", let openNewChat {
+        if let openNewChat, let message = self.newChatMessage(in: draft.trimmed) {
+            guard message.isEmpty || draft.attachments.isEmpty else {
+                errorText = String(localized: "Commands can’t include attachments.")
+                return false
+            }
+            guard message.isEmpty || !self.isCreatingSession && self.canCreateSessionForImmediateSwitch()
+            else { return false }
+            self.openingNewChatMessage = message
+            if !message.isEmpty, !Self.isSlashCommandDraft(message), let target = self.replyTarget {
+                self.openingNewChatMessage = ChatReplyQuote.prepend(message: message, replyTarget: target)
+                self.consumeReplyTarget(target, sessionKey: draft.composerSessionKey)
+            }
             if input == draft.input { input = "" }
             self.flushComposerDraftText()
             self.recordSuccessfulInput(
                 draft.trimmed,
                 submittedRevision: draft.composerRevision,
                 sessionKey: draft.composerSessionKey)
+            if !message.isEmpty { draft.onLocalAcceptance?() }
             openNewChat()
             return false
         }

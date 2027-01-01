@@ -244,6 +244,8 @@ export function cronRefusalDetail(
   job: CronJob & Partial<Pick<CronStoredJob, "runtimeAuthority" | "streamSandbox">>,
 ): string {
   const details =
-    job.runtimeAuthority || job.streamSandbox ? RECREATE_REFUSAL_DETAIL : OWNER_REFUSAL_DETAIL;
+    job.runtimeAuthority || job.streamSandbox || job.streamExecutionHost === "sandbox"
+      ? RECREATE_REFUSAL_DETAIL
+      : OWNER_REFUSAL_DETAIL;
   return details[cause] ?? operatorRefusalGuidance(cause);
 }

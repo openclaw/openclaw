@@ -59,7 +59,9 @@ export async function prepareEmbeddedSkills(params: {
   }
   const {
     skillsEligibility,
+    skillsPending,
     skillUsagePaths,
+    skillOverrides,
     skillsPromptWorkspaceDir,
     skillsSnapshot: preparedSnapshot,
     skillsWorkspaceDir,
@@ -88,6 +90,7 @@ export async function prepareEmbeddedSkills(params: {
       config: params.attempt.config,
       agentId: params.sessionAgentId,
       eligibility: skillsEligibility,
+      skillOverrides,
       preserveEntryOrder,
       assertCurrent: params.assertCurrent,
     }));
@@ -102,6 +105,7 @@ export async function prepareEmbeddedSkills(params: {
       workspaceDir: skillsPromptWorkspaceDir,
       agentId: params.sessionAgentId,
       eligibility: skillsEligibility,
+      skillOverrides,
       preserveEntryOrder,
     }),
     params.sandbox?.enabled
@@ -136,7 +140,7 @@ export async function prepareEmbeddedSkills(params: {
     skillEnv,
     skillReadResources,
     skillUsagePaths,
-    skillsPrompt,
+    skillsPrompt: [skillsPrompt, skillsPending].filter(Boolean).join("\n\n"),
     skillsSnapshotForRun: skillsSnapshot,
     codeModeSkills,
     installedSkills,
@@ -155,7 +159,11 @@ export async function preparePluginHarnessSkills(
     skillFile: path.join(mount.hostPath, "SKILL.md"),
     readPath: path.posix.join(mount.containerPath, "SKILL.md"),
   }));
-  if (sandbox?.enabled && !sandbox.readOnlyResourceMounts?.length && skillsSnapshot) {
+  if (
+    sandbox?.enabled &&
+    (sandbox.skillsSelectionBound || !sandbox.readOnlyResourceMounts?.length) &&
+    skillsSnapshot
+  ) {
     const prepared = await prepareEmbeddedSkills({
       ...params,
       resolveSkillEnvironment: false,

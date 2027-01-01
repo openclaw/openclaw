@@ -414,6 +414,13 @@ it.each([
     expected: allow.tools,
   },
   {
+    name: "the deny of a parent channel that loads on the second try",
+    guild: { ...allow, channels: { "*": {}, lobby: deny } },
+    fetchChannel: vi.fn(lobby).mockRejectedValueOnce(new Error("temporary network failure")),
+    expected: deny.tools,
+    requests: 2,
+  },
+  {
     name: "the deny of a parent channel with an accent in its name",
     guild: { ...allow, channels: { "*": {}, café: deny, caf: allow } },
     fetchChannel: cafe,
@@ -598,6 +605,7 @@ it.each([
     channels: { "*": {}, lobby: {} },
     fetchChannel: missing,
     notice: tryAgain,
+    requests: 2,
   },
   {
     name: "an unknown parent channel",

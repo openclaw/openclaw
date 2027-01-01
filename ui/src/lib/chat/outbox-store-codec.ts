@@ -337,7 +337,12 @@ export function normalizeStoredQueueItem(
     item.sendState = "failed";
     item.sendError = INTERRUPTED_SETTINGS_WAIT_ERROR;
   }
-  for (const key of ["sendError", "sendRunId", "supersededFailureRunId"] as const) {
+  for (const key of [
+    "sendError",
+    "sendRunId",
+    "supersededFailureRunId",
+    "replacesQueued",
+  ] as const) {
     const fieldValue = normalizeOptionalString(entry[key]);
     if (fieldValue) {
       item[key] = fieldValue;

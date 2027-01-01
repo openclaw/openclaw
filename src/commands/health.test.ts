@@ -7,6 +7,7 @@ import { GatewayClientRequestError } from "../../packages/gateway-client/src/ind
 import { retainGatewayResponsePayload } from "../../packages/gateway-client/src/protocol-request.js";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import { waitForGatewayDiagnosticReadiness } from "../cli/daemon-cli/diagnostic-readiness.js";
+import { ExpectedCliError } from "../cli/expected-cli-error.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { ExitError } from "../runtime.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -146,6 +147,26 @@ describe("healthCommand", () => {
     } else {
       expect(textOutput()).toBe(`${GATEWAY_HEALTH_REACHABLE_LINE}\n${message}`);
     }
+  });
+
+  it.each([null, undefined, {}, { sessions: {} }, { sessions: { recent: "none" } }])(
+    "rejects a health reply without a sessions.recent array: %j",
+    async (reply) => {
+      const message =
+        "Gateway health reply did not include a sessions.recent array. Try again, or contact the Gateway admin if the problem persists.";
+      for (const opts of [{ json: true }, {}]) {
+        rpc.callGateway.mockResolvedValueOnce(reply);
+        const error = await runHealth(opts).catch((err: unknown) => err);
+        expect(error).toBeInstanceOf(ExpectedCliError);
+        expect(error).toMatchObject({ message, humanOutput: message, machineOutput: message });
+        expect(runtime.log).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("preserves an empty recent session list while health is pending", async () => {
+    await renderHealth(createHealthSummary({ ts: 0 }), { json: true });
+    expect(JSON.parse(requireFirstRuntimeLog())).toMatchObject({ ts: 0, sessions: { recent: [] } });
   });
 
   it("preserves plugin health in JSON while surfacing configured failures and unavailable warnings", async () => {

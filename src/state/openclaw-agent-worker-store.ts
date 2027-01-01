@@ -42,7 +42,10 @@ import { readOpenClawAgentDatabaseIdentity } from "./openclaw-agent-db-identity.
 import { registerOpenClawAgentDatabaseAsyncResource } from "./openclaw-agent-db-lifecycle.js";
 import { getOpenClawAgentDatabaseIfOpen } from "./openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "./openclaw-agent-db.paths.js";
-import type { AgentDatabaseRequestExecutionSource } from "./openclaw-agent-execution-admission-contract.js";
+import type {
+  AgentDatabaseGenerationClaim,
+  AgentDatabaseRequestExecutionSource,
+} from "./openclaw-agent-execution-admission-contract.js";
 import type {
   AgentDatabaseExecutionScope,
   OpenClawAgentDatabaseExecution,
@@ -162,8 +165,9 @@ export function openOpenClawAgentSqliteWorkerStore<Operations extends SqliteWork
   publicationSource:
     | EngineConnection
     | {
-        execution: AgentWorkerPublicationExecution &
-          Pick<OpenClawAgentDatabaseExecution, "capturePreparedGenerationClaim">;
+        execution: AgentWorkerPublicationExecution & {
+          capturePreparedGenerationClaim(): AgentDatabaseGenerationClaim | undefined;
+        };
       },
   worker: AgentWorkerPublicationOptions,
 ): Promise<OpenClawAgentSqliteWorkerStore<Operations>>;
