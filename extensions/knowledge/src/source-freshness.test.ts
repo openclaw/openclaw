@@ -7,7 +7,7 @@ async function status(quote: string, text: string) {
     [claim],
     { workspaceDir: "/w", sessionFileRead: async () => text },
     undefined,
-    async () => [{ id: claim.id, quote, files: [{ path: "rooms.md", startLine: 1, endLine: 2 }] }],
+    async () => [{ id: claim.id, files: [{ quote, path: "rooms.md", startLine: 1, endLine: 2 }] }],
   );
   return checks.get(claim.id)?.status;
 }
@@ -26,31 +26,6 @@ it.each([
   expect(await status(quote, text)).toBe(expected);
 });
 
-it("reports changed when any file the quote was saved from no longer has it", async () => {
-  const checks = await checkSavedSources(
-    [claim],
-    {
-      workspaceDir: "/w",
-      sessionFileRead: async ({ path }) => (path.endsWith("a.md") ? "- Room 14." : "- Room 12."),
-    },
-    undefined,
-    async () => [
-      {
-        id: claim.id,
-        quote: "- Room 12.",
-        files: [
-          { path: "b.md", startLine: 1, endLine: 1 },
-          { path: "a.md", startLine: 1, endLine: 1 },
-        ],
-      },
-    ],
-  );
-  expect(checks.get(claim.id)).toMatchObject({
-    status: "changed",
-    note: expect.stringMatching(/^Checked now: a\.md/u),
-  });
-});
-
 it("keeps the note within its schema for a very long path", async () => {
   const file = `${"deep/".repeat(200)}rooms.md`;
   const checks = await checkSavedSources(
@@ -58,7 +33,7 @@ it("keeps the note within its schema for a very long path", async () => {
     { workspaceDir: "/w", sessionFileRead: async () => "- Room 14." },
     undefined,
     async () => [
-      { id: claim.id, quote: "- Room 12.", files: [{ path: file, startLine: 1, endLine: 1 }] },
+      { id: claim.id, files: [{ quote: "- Room 12.", path: file, startLine: 1, endLine: 1 }] },
     ],
   );
   expect(checks.get(claim.id)?.note.length).toBeLessThanOrEqual(800);

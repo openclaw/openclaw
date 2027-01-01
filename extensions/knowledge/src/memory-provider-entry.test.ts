@@ -124,7 +124,7 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
     "knowledge_ontology",
   ]);
   expect(pageOnly).toContain("knowledge-capture");
-  expect(pageOnly).not.toMatch(/knowledge_remember/);
+  expect(pageOnly).not.toMatch(/knowledge_remember|quoteOnly/);
   expect(capability!.providerFlushPlanResolver({}).persistenceToolNames).toStrictEqual([
     "knowledge_remember",
     "knowledge_save_page",

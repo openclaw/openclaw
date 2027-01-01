@@ -13,6 +13,7 @@ import {
 } from "./chronicle.js";
 import type { ConnectionsInput } from "./connections-contract.js";
 import { connections } from "./connections.js";
+import { inspectEvidence } from "./evidence-files.js";
 import { EvidenceReadInput } from "./evidence-read-contract.js";
 import { VerifyInput, type VerifyOutput } from "./ingestion-contract.js";
 import { buildGateEntries, buildMemoryIndex } from "./memory-index.js";
@@ -39,6 +40,7 @@ import {
   returnedRecords,
   type ActivityInput,
 } from "./session-activity.js";
+import type { SavedQuote } from "./source-freshness.js";
 import { StorageConversations } from "./storage-conversations.js";
 import { scopeKey } from "./storage-types.js";
 import { verifyRecords } from "./verification.js";
@@ -124,19 +126,17 @@ export class KnowledgeStorage extends StorageConversations {
     return this.run(access, async (vault) => {
       const data = await vault.scan();
       const scope = scopeKey(access.scope);
-      const found: {
-        id: string;
-        day?: string;
-        quote?: string;
-        files?: { path: string; startLine: number; endLine: number }[];
-      }[] = [];
+      const found: SavedQuote[] = [];
       for (const id of input.ids) {
         const records = data.records.filter((r) => r.id === id);
         const record = records.length === 1 ? records[0] : undefined;
-        if (record?.kind !== "claim" || !record.metadata.attribution?.startsWith("Document: ")) {
+        if (
+          record?.kind !== "claim" ||
+          record.lifecycle === "withdrawn" ||
+          !record.metadata.attribution?.startsWith("Document: ")
+        ) {
           continue;
         }
-        const day = record.metadata.recorded_at?.slice(0, 10);
         const evidence = record.metadata.evidence ?? [];
         const rows = input.workspace
           ? this.store.withDatabase((db) =>
@@ -148,42 +148,40 @@ export class KnowledgeStorage extends StorageConversations {
               ),
             )
           : [];
-        const cited = evidence.find((e) => rows.some((row) => row.artifact === e.path));
-        let quote = cited?.quote;
-        if (cited && quote === undefined) {
-          const first = {
-            id,
-            path: cited.path,
-            sha256: cited.sha256,
-            ...(cited.start_line ? { startLine: cited.start_line } : {}),
-            ...(cited.end_line ? { endLine: cited.end_line } : {}),
-          };
-          let page = await vault.evidenceRead(first).catch(() => undefined);
-          let text = page?.text ?? "";
-          while (page?.nextCursor) {
-            page = await vault
-              .evidenceRead({ id, path: cited.path, sha256: cited.sha256, cursor: page.nextCursor })
-              .catch(() => undefined);
-            text += page?.text ?? "";
+        const files: SavedQuote["files"] = [];
+        let unmapped = false;
+        for (const cited of evidence) {
+          const matches = rows.filter((row) => row.artifact === cited.path);
+          if (!matches.length) {
+            unmapped = true;
+            continue;
           }
-          quote = page ? text : undefined;
-        }
-        found.push({
-          id,
-          ...(day ? { day } : {}),
-          ...(cited && quote !== undefined
-            ? {
-                quote,
-                files: rows
-                  .filter((row) => row.artifact === cited.path)
-                  .map((row) => ({
-                    path: row.path,
-                    startLine: row.start_line || (cited.start_line ?? 1),
-                    endLine: row.end_line || (cited.end_line ?? Number.MAX_SAFE_INTEGER),
-                  })),
+          let quote = cited.quote;
+          if (quote === undefined) {
+            try {
+              const { excerpt } = inspectEvidence(
+                path.join(this.config.root, scope),
+                cited,
+                cited.size ?? Number.MAX_SAFE_INTEGER,
+              );
+              if (!excerpt.includes("\u0000")) {
+                quote = excerpt;
               }
-            : {}),
-        });
+            } catch {
+              unmapped = true;
+              continue;
+            }
+          }
+          for (const row of matches) {
+            files.push({
+              path: row.path,
+              startLine: row.start_line || (cited.start_line ?? 1),
+              endLine: row.end_line || (cited.end_line ?? Number.MAX_SAFE_INTEGER),
+              quote,
+            });
+          }
+        }
+        found.push({ id, day: record.metadata.recorded_at?.slice(0, 10), files, unmapped });
       }
       access.assertCurrent();
       return found;

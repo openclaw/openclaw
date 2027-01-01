@@ -843,8 +843,8 @@ export class StorageIngestion extends StorageLifecycle {
             artifact,
             workspace,
             path: cited.split(path.sep).join("/"),
-            start_line: citation.start_line,
-            end_line: citation.end_line,
+            start_line: quotedFile ? citation.start_line : 0,
+            end_line: quotedFile ? citation.end_line : 0,
           }),
         );
       }

@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { buildMemoryIndex, promptLabel } from "./memory-index.js";
+import { buildKnowledgeMemoryPrompt } from "./memory-prompt.js";
 import type { LoadedRecord } from "./model.js";
 
 const AS_OF = Date.parse("2026-10-23T06:00:00Z");
@@ -223,9 +224,13 @@ it("lists a claim saved from a document without its value", () => {
     meta: { claim_kind: "fact", attribution: "Ada" },
   });
   const index = buildMemoryIndex([quoted, spoken], AS_OF);
-  expect(index).toContain(
-    `- fact saved from rooms.md: value not shown until checked; knowledge_record({ id: "${quoted.id}" }) checks it against the file`,
-  );
+  const prompt = (tools: string[]) =>
+    [index, ...buildKnowledgeMemoryPrompt({ availableTools: new Set(tools) })].join("\n");
+  const limited = prompt(["memory_search", "memory_get"]);
+  expect(limited).toContain(quoted.id);
+  expect(limited).not.toContain("knowledge_record");
+  expect(limited).toContain("memory_search");
+  expect(prompt(["knowledge_record"])).toContain("knowledge_record({ id })");
   expect(index).not.toContain("Room 12");
   expect(index).toContain("- fact: Budget is fixed");
 });

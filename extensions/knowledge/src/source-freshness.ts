@@ -7,8 +7,8 @@ import type { SourceCheck } from "./source-check-contract.js";
 export type SavedQuote = {
   id: string;
   day?: string;
-  quote?: string;
-  files?: { path: string; startLine: number; endLine: number }[];
+  unmapped?: boolean;
+  files: { path: string; startLine: number; endLine: number; quote?: string }[];
 };
 
 const DOCUMENT = "Document: ";
@@ -78,14 +78,18 @@ export async function checkSavedSources(
       checks.set(claim.id, unavailable("this chat cannot read workspace files"));
       continue;
     }
-    if (!entry?.quote || !entry.files?.length) {
+    if (!entry?.files.length) {
       checks.set(claim.id, unavailable("Knowledge has no workspace file on record for it"));
       continue;
     }
     let missing: string | undefined;
-    let unreadable = false;
+    let unreadable = entry.unmapped ?? false;
     let shown: { path: string; startLine: number; endLine: number } | undefined;
     for (const file of entry.files) {
+      if (!file.quote) {
+        unreadable = true;
+        continue;
+      }
       let pending = texts.get(file.path);
       if (!pending) {
         pending = read({ path: path.join(workspace, file.path), signal });
@@ -100,8 +104,8 @@ export async function checkSavedSources(
         .split(/\r?\n/u)
         .slice(file.startLine - 1, file.endLine)
         .join("\n");
-      if (!containsQuote(lines, entry.quote)) {
-        missing = `${displayPath(file.path)} no longer has this quote where it was saved${containsQuote(text, entry.quote) ? " (the same words appear elsewhere in the file)" : ""}`;
+      if (!containsQuote(lines, file.quote)) {
+        missing = `${displayPath(file.path)} no longer has this quote where it was saved${containsQuote(text, file.quote) ? " (the same words appear elsewhere in the file)" : ""}`;
         break;
       }
       shown ??= file;

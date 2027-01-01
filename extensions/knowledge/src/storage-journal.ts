@@ -211,14 +211,15 @@ export class StorageJournal extends StorageBase {
       }
       const after = JSON.stringify(plan.after),
         serializedReceipt = JSON.stringify(receipt);
-      const excerptPath = plan.rememberPlan && `${plan.scope}/artifacts/${requestId}/excerpt.txt`;
+      const excerpt =
+        plan.rememberPlan && this.rememberExcerpt(plan.changes, plan.scope, requestId);
       const gitChanges: GitChange[] = [...gitFiles].map(([file, raw]) => ({ path: file, raw }));
       for (const [relative, fileHash] of Object.entries(plan.originals ?? {})) {
         gitChanges.push({ path: `${plan.scope}/${relative}`, fileHash, raw: null });
       }
       const publishedPlan =
-        receipt.state === "published" && excerptPath && gitFiles.has(excerptPath)
-          ? JSON.stringify({ ...plan, changes: plan.changes.filter((c) => c.path !== excerptPath) })
+        receipt.state === "published" && excerpt
+          ? JSON.stringify({ ...plan, changes: plan.changes.filter((c) => c !== excerpt) })
           : null;
       this.hook("before-settlement");
       access.assertCurrent();

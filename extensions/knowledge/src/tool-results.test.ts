@@ -8,6 +8,7 @@ import { Check } from "typebox/value";
 import { expect, it } from "vitest";
 import { HASH_PREFIX_CHARS, hashMatches } from "./hash-fence.js";
 import { SqliteIdentityStore } from "./identity-store.js";
+import type { Evidence } from "./model.js";
 import { KnowledgeStorage } from "./storage.js";
 import { accessFor, toolContext } from "./test-support.js";
 import {
@@ -110,13 +111,28 @@ it("publishes only the verified quote from a workspace file", async () => {
   }
   const history = execFileSync("git", ["-C", f.root, "log", "--all", "-p"], { encoding: "utf8" });
   expect(history).not.toContain(secret);
-  const chunkLeaks = new SqliteIdentityStore(f.config.statePath).withDatabase(
-    (db) =>
-      db
-        .prepare("SELECT count(*) AS n FROM attachment_chunks WHERE instr(CAST(data AS TEXT), ?)")
-        .get(secret)?.n,
-  );
-  expect(chunkLeaks).toBe(0);
+  new SqliteIdentityStore(f.config.statePath).withDatabase((db) => {
+    const chunkLeaks = db
+      .prepare("SELECT count(*) AS n FROM attachment_chunks WHERE instr(CAST(data AS TEXT), ?)")
+      .get(secret)?.n;
+    expect(chunkLeaks).toBe(0);
+    const artifact = `private/artifacts/${input.requestId}/knowledge-quote.txt`;
+    const mutation = db
+      .prepare(
+        "SELECT value FROM mutations, json_each(plan, '$.changes') WHERE request=? AND json_extract(value, '$.path')=?",
+      )
+      .get(input.requestId, artifact);
+    const committed = db
+      .prepare(
+        "SELECT json_extract(value, '$.raw') AS raw, json_extract(value, '$.fileHash') AS hash FROM git_jobs, json_each(batch, '$.changes') WHERE state='committed' AND json_extract(value, '$.path')=?",
+      )
+      .get(artifact);
+    expect.soft(mutation).toBeUndefined();
+    expect(committed).toMatchObject({
+      raw: null,
+      hash: createHash("sha256").update(excerpt).digest("hex"),
+    });
+  });
   const reused = await save({
     requestId: randomUUID(),
     attribution: { source: record.evidence[0].source, start_line: 1, end_line: 1 },
@@ -170,8 +186,68 @@ it.each([false, true])(
       .map((e) => readFileSync(path.join(f.root, e.relativePath), "utf8"));
     expect(files.some((text) => text.includes("Door code rotates monthly"))).toBe(!flush);
     expect(record.record.sourceCheck).toMatchObject({ status: "verified" });
+    if (!flush) {
+      const second = await tool("knowledge_remember", {
+        requestId: randomUUID(),
+        attribution: { filePath: "office.md", start_line: 2, end_line: 2 },
+        excerpt: "Door code rotates monthly.",
+        items: [{ kind: "fact", text: "The office door code rotates monthly." }],
+      });
+      const other = await tool("knowledge_record", { id: second.items[0].id });
+      expect(other.record.sourceCheck).toMatchObject({ status: "verified" });
+    }
   },
 );
+
+it("checks each cited passage when a claim has two attached files", async () => {
+  const { f, tool, context, write, attach } = await registered();
+  const workspace = path.join(path.dirname(f.root), "workspace");
+  await mkdir(workspace);
+  context.workspaceDir = workspace;
+  context.sessionFileRead = async ({ path: target }: { path: string }) =>
+    readFileSync(target, "utf8");
+  const cite = async (filePath: string, text: string) => {
+    writeFileSync(path.join(workspace, filePath), text);
+    const upload = await write("knowledge_attach_file", {
+      filePath,
+      filename: filePath,
+      sha256: createHash("sha256").update(text).digest("hex"),
+      attribution: "Facilities team",
+    });
+    return { ...upload.evidence, start_line: 1, end_line: 1 };
+  };
+  const expectedOntologyFingerprint = (await tool("knowledge_status")).ontologyFingerprint;
+  const quote = "Rehearsals in Room 12.";
+  const room = { ...(await cite("rooms.md", quote)), quote };
+  const claim = async (title: string, other: Evidence) => {
+    const { id } = await write("knowledge_create_claim", {
+      expectedOntologyFingerprint,
+      title,
+      body: title,
+      claim_kind: "fact",
+      assertion_origin: "source",
+      attribution: "Document: Facilities",
+      evidence: [room, other],
+    });
+    return async () => (await tool("knowledge_record", { id })).record.sourceCheck;
+  };
+  const schedule = "Weekly schedule. ".repeat(200);
+  const check = await claim(
+    "Rehearsals in Room 12 start at noon.",
+    await cite("hours.md", `${schedule}Rehearsals start at noon.`),
+  );
+  const mixed = await claim(
+    "Rehearsals in Room 12 are on Fridays.",
+    await attach("Rehearsals are on Fridays.", "Facilities team"),
+  );
+  expect(await check()).toMatchObject({ status: "verified" });
+  expect.soft(await mixed()).toMatchObject({ status: "unavailable" });
+  writeFileSync(path.join(workspace, "hours.md"), `${schedule}Rehearsals start at two.`);
+  expect(await check()).toMatchObject({
+    status: "changed",
+    note: expect.stringContaining("hours.md"),
+  });
+});
 
 it("checks a saved file quote against the live file only through this chat's read", async () => {
   const { f, tool, context, attach } = await registered();
