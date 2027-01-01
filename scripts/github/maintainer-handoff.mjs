@@ -378,6 +378,15 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   if (marker.at < baseChangedAt) {
     return no("review-before-base-change");
   }
+  const forcePushedAt = Math.max(
+    0,
+    ...snapshot.timeline
+      .filter((event) => event.event === "head_ref_force_pushed")
+      .map((event) => time(event.created_at)),
+  );
+  if (marker.at <= forcePushedAt) {
+    return no("review-before-force-push");
+  }
   if (!pr.base?.ref || !Number.isSafeInteger(pr.base.repo?.id)) {
     return { state: "unknown", reason: "unverified-pr-base" };
   }
@@ -438,20 +447,20 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   }
   const interruptedAt = Math.max(
     baseChangedAt,
+    forcePushedAt,
     marker.previousHeadAt ?? 0,
     marker.handback === READY_FOR_MAINTAINER ? marker.prior : 0,
     ...(snapshot.changeRequests ?? []).map((request) => request.until || request.at),
     ...snapshot.timeline
       .filter(
         (event) =>
-          event.event === "head_ref_force_pushed" ||
-          (event.event === "labeled" &&
-            [
-              "status: ⏳ waiting on author",
-              "status: 🛠️ actively grinding",
-              "status: 📣 needs proof",
-              "status: 🔁 re-review loop",
-            ].includes(event.label?.name?.toLowerCase())),
+          event.event === "labeled" &&
+          [
+            "status: ⏳ waiting on author",
+            "status: 🛠️ actively grinding",
+            "status: 📣 needs proof",
+            "status: 🔁 re-review loop",
+          ].includes(event.label?.name?.toLowerCase()),
       )
       .map((event) => time(event.created_at)),
   );

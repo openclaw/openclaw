@@ -4426,7 +4426,26 @@ describe("protected contributor capacity", () => {
       created_at: "2026-12-21T00:00:00Z",
     });
     assert.deepEqual((await h.read()).protectedNumbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-    s.timeline.pop();
+    const confirmation = s.comments[0].body;
+    s.comments[0].body = confirmation.replaceAll(reviewed, original);
+    s.comments[0].updated_at = original;
+    s.timeline.push({
+      id: 905,
+      event: "head_ref_force_pushed",
+      created_at: "2026-12-22T00:00:00Z",
+    });
+    s.workflowRuns[0].created_at = s.workflowRuns[0].updated_at = reviewed;
+    s.statuses[0].created_at = reviewed;
+    assert.deepEqual((await h.read()).protectedNumbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    assert.equal(quotaReadiness(s, NOW).state, "not-ready");
+    s.comments[0].body = confirmation.replaceAll(reviewed, "2026-12-22T00:00:00Z");
+    s.comments[0].updated_at = "2026-12-22T00:00:00Z";
+    assert.equal(quotaReadiness(s, NOW).state, "not-ready");
+    s.comments[0].body = confirmation;
+    s.comments[0].updated_at = reviewed;
+    assert.equal(quotaReadiness(s, NOW).since, Date.parse(reviewed));
+    assert.deepEqual((await h.read()).protectedNumbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    s.timeline.splice(-2);
     s.timeline.push(
       {
         id: 903,
