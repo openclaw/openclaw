@@ -552,11 +552,12 @@ async function openTakeover(
     turnOn?: () => CronJob;
     taken?: Partial<CronJob>;
     scopes?: string[];
+    users?: () => unknown;
   } = {},
 ) {
   let current = job;
   const request = cronRpc({
-    "users.list": people,
+    "users.list": options.users ?? people,
     "cron.list": () => cronListResponse([current]),
     "cron.get": () => current,
     "cron.update": (params) => {
@@ -796,6 +797,23 @@ it.each([
     expect(page.querySelector(shown("owner"))?.textContent).toContain(says),
   );
   expect(page.querySelector(shown("take-over")) !== null).toBe(button);
+});
+
+it("offers the paused automations when the Gateway has one person", async () => {
+  const { page } = await openTakeover(
+    scheduledJob("weekly", {
+      ownerProfileId: "sam",
+      configRevision: "initial",
+      enabled: false,
+      transferBlockedBySuspension: true,
+    }),
+    { viewer: "sam", users: () => ({ profiles: people().profiles.slice(1) }) },
+  );
+  await waitForCronPage(() =>
+    expect(page.querySelector(shown("review-paused"))?.textContent).toBe(
+      "Review paused automations",
+    ),
+  );
 });
 
 const stream = { kind: "stream" as const, command: ["watch"] };

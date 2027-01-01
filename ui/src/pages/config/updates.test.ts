@@ -715,6 +715,8 @@ describe("renderUpdates", () => {
       expect(automatic.row.textContent).toContain(
         "Automatic dev updates require a source (git) install. This install is a package install — use stable or beta for automatic updates.",
       );
+    } else {
+      expect(automatic.row.textContent?.trim()).toBe("Automatic updates");
     }
   });
 

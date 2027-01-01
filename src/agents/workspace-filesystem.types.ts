@@ -15,7 +15,9 @@ export type WorkspaceFilesystemMutation =
       relativePath: string;
       strictWorkspaceRoot?: boolean;
       boundary: "workspace" | "sandbox";
-      effect: { type: "write" | "create"; content: string } | { type: "remove" | "mkdir" };
+      effect:
+        | { type: "write" | "create"; content: string; executableBits?: number }
+        | { type: "remove" | "mkdir" };
     }
   | {
       kind: "publish" | "seed" | "purpose";
