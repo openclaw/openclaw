@@ -687,11 +687,12 @@ export function enqueueSessionEventForHost(
       }
       const onlyPersonalReplyFailed =
         status === "completed" &&
-        delivery.deliveryError !== undefined &&
+        (delivery.deliveryError !== undefined || delivery.deliveryAmbiguous) &&
         automationResult?.result?.outcome === "no_change" &&
         owesJoinedChannelReply(operation);
       if (onlyPersonalReplyFailed) {
         deliverySuppressionReason = "silent";
+        delivery.deliveryError ??= "The chat did not confirm the answer to a joined message.";
       } else if (delivery.deliveryAmbiguous) {
         deliverySuppressionReason = undefined;
       }

@@ -1089,6 +1089,7 @@ it.for<{
   reported?: boolean;
   thrown?: boolean;
   rejected?: Error;
+  noId?: boolean;
   late?: boolean;
   meta: Awaited<ReturnType<typeof runEmbeddedAgent>>["meta"];
   sent: string[];
@@ -1134,13 +1135,22 @@ it.for<{
     rejected: Object.assign(new Error("chat rejected it"), { code: "ECONNRESET", syscall: "read" }),
     sent: ["Joined answer", "Joined answer"],
   },
+  {
+    ...joined,
+    label: "keeps a quiet job done when the chat returns no message id for the joined answer",
+    noId: true,
+    sent: ["Joined answer"],
+  },
   { ...joined, label: "fails a joined job that breaks", thrown: true, sent: ["finish this reply"] },
-])("$label", ({ text, quiet, reported, thrown, rejected, late, meta, sent }, { signal }) =>
+])("$label", ({ text, quiet, reported, thrown, rejected, noId, late, meta, sent }, { signal }) =>
   withOpenClawTestState(
     { label: "automation-notice-only", env: { OPENCLAW_TEST_FAST: "0" } },
     async (state) => {
       const { scope, sessionId } = await prepareAutomationSession(state, "notice-only");
       const { sendText, restore } = useTelegram();
+      if (noId) {
+        sendText.mockResolvedValue({ channel: "telegram", messageId: "" });
+      }
       if (rejected) {
         sendText.mockRejectedValue(rejected);
       }
@@ -1202,7 +1212,7 @@ it.for<{
         expect(outcome.diagnostics?.entries.map((entry) => entry.severity) ?? []).toEqual(
           thrown ? ["error"] : [],
         );
-        if (rejected) {
+        if (rejected || noId) {
           const delivery =
             outcome.deliveryState ??
             resolveDeliveryState({
@@ -1212,7 +1222,7 @@ it.for<{
               error: outcome.deliveryError,
               deliverySuppressionReason: outcome.deliverySuppressionReason,
             });
-          expect(delivery.error).toContain("chat rejected it");
+          expect(delivery.error).toContain(rejected ? "chat rejected it" : "did not confirm");
           expect(delivery.status).toBe(
             rejected instanceof PlatformMessageNotDispatchedError ? "not-delivered" : "unknown",
           );
