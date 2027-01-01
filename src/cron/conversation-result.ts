@@ -18,6 +18,7 @@ export type CronConversationResultParams = {
   displayOnly?: true;
   payloads: ReplyPayload[];
   signal?: AbortSignal;
+  onCommitAttempt?: () => void;
   deliveryAttemptFence: CronCompletionDeliveryFence | null;
 };
 
@@ -42,6 +43,7 @@ export async function commitCronConversationResult(
     displayOnly: params.displayOnly,
     config: params.config,
     signal: params.signal,
+    onCommitAttempt: params.onCommitAttempt,
     assertCurrent: () => {
       params.signal?.throwIfAborted();
       params.deliveryAttemptFence?.assertCurrent();

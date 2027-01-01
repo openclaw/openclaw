@@ -509,7 +509,6 @@ it.each([
     try {
       await loadChatHistory(state);
 
-      // Hidden tool-call commentary before the final answer must still be retired.
       await gateway.emit(
         runId,
         "assistant",
@@ -533,7 +532,6 @@ it.each([
       });
       expect(gateway.chatRunState.resolveBuffer(runId).text).toBe("");
 
-      // Hidden interim narration before the final answer must still be retired.
       await gateway.emit(
         runId,
         "assistant",
@@ -554,7 +552,6 @@ it.each([
       });
       expect(gateway.chatRunState.resolveBuffer(runId).text).toBe("");
 
-      // Stream the final scheduled answer, then persist its hidden execution-only row.
       const answer = "Scheduled answer ready.";
       const hiddenKey = `cli-assistant:${runId}`;
       await gateway.emit(runId, "assistant", { itemId: hiddenKey, text: answer }, { seq: 3 });
@@ -576,7 +573,6 @@ it.each([
       expect(gateway.chat().slice(chatsBeforeHidden)).toEqual([]);
       expect(renderedText(state, false)).toBe(`Earlier question\n${answer}`);
 
-      // Emit lifecycle end before the visible cron-current-completion row is committed.
       await gateway.emit(
         runId,
         "lifecycle",
@@ -595,12 +591,10 @@ it.each([
       });
       expect(renderedText(state, false)).toBe(`Earlier question\n${answer}`);
 
-      // History reload before the visible completion row lands must keep the live terminal answer.
       history.inFlightRun = undefined;
       await loadChatHistory(state);
       expect(renderedText(state, false)).toBe(`Earlier question\n${answer}`);
 
-      // Commit and publish the visible cron-current-completion row.
       const visibleKey = `cron-current-completion:${runId}`;
       const visibleRow = {
         role: "assistant",
@@ -625,7 +619,6 @@ it.each([
       });
       expect(renderedText(state, false)).toBe(`Earlier question\n${answer}`);
 
-      // Reload history containing the saved visible row; answer must stay shown once.
       history.messages = [original, visibleRow];
       history.inFlightRun = undefined;
       await loadChatHistory(state);

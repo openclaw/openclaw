@@ -72,6 +72,7 @@ it.each([
         snapshotRef: "refs/openclaw/snapshots/unavailable",
       });
     } else if (scenario === "conflict") {
+      await fs.mkdir(path.dirname(record.path), { recursive: true });
       await fs.mkdir(record.path);
       await fs.writeFile(path.join(record.path, "other.txt"), "another checkout's files\n");
     }

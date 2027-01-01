@@ -5,7 +5,6 @@ import {
   CODE_MODE_STORE_CUSTOM_TYPE,
   collectCodeModeStoreWrites,
 } from "../../agents/code-mode-session-store-replay.js";
-import { projectChatWorkContextForDisplay } from "../../chat/work-context.js";
 import {
   buildSessionPreviewItems,
   projectSessionDisplayMessage,
@@ -77,6 +76,44 @@ import {
 } from "./transcript-tree.js";
 
 type Navigation = ReturnType<typeof createSessionActorMemoryHistoryNavigation>;
+
+export function readMemoryVisibilityInputs(navigation: Navigation, runIds: Set<string>) {
+  if (!runIds.size) {
+    return [];
+  }
+  const inputKeys = new Set(Array.from(runIds, buildRunUserTurnIdempotencyKey));
+  const inputs: SessionActorMemoryHistoryFactsReads["session.history.visibility-inputs"]["output"] =
+    [];
+  for (const [index, { event }] of navigation.visibleHistory.entries()) {
+    const message = asOptionalRecord(asOptionalRecord(event)?.message);
+    if (message?.role !== "user") {
+      continue;
+    }
+    const meta = asOptionalRecord(message["__openclaw"]);
+    const runId = readSessionTranscriptRunId(message);
+    const inputKey = message.idempotencyKey ?? meta?.idempotencyKey;
+    if (
+      (runId && runIds.has(runId)) ||
+      (typeof meta?.steerTargetRunId === "string" && runIds.has(meta.steerTargetRunId)) ||
+      (typeof inputKey === "string" && inputKeys.has(inputKey))
+    ) {
+      inputs.push({
+        seq: index + 1,
+        message: {
+          role: "user",
+          idempotencyKey: message.idempotencyKey,
+          provenance: message.provenance,
+          __openclaw: {
+            runId,
+            steerTargetRunId: meta?.steerTargetRunId,
+            idempotencyKey: meta?.idempotencyKey,
+          },
+        },
+      });
+    }
+  }
+  return inputs;
+}
 
 function messageEvent(row: SessionActorMemoryHistoryRow): SessionTranscriptMessageEvent {
   return { event: row.event, eventSeq: row.rawSeq, seq: row.messagePosition! + 1 };
@@ -400,41 +437,8 @@ export function readSessionActorMemoryHistoryFacts(
   }
   const navigation = createSessionActorMemoryHistoryNavigation(window);
   switch (query.type) {
-    case "session.history.visibility-inputs": {
-      const runIds = new Set(query.input.runIds);
-      const inputKeys = new Set(query.input.runIds.map(buildRunUserTurnIdempotencyKey));
-      return navigation.visibleHistory.flatMap(({ event }, index) => {
-        const message = asOptionalRecord(asOptionalRecord(event)?.message);
-        const meta = asOptionalRecord(message?.["__openclaw"]);
-        const runId = readSessionTranscriptRunId(message);
-        const inputKey = message?.idempotencyKey ?? meta?.idempotencyKey;
-        if (
-          message?.role !== "user" ||
-          !(
-            (typeof runId === "string" && runIds.has(runId)) ||
-            (typeof meta?.steerTargetRunId === "string" && runIds.has(meta.steerTargetRunId)) ||
-            (typeof inputKey === "string" && inputKeys.has(inputKey))
-          )
-        ) {
-          return [];
-        }
-        return [
-          {
-            seq: index + 1,
-            message: {
-              role: "user" as const,
-              idempotencyKey: message.idempotencyKey,
-              provenance: message.provenance,
-              __openclaw: {
-                runId,
-                steerTargetRunId: meta?.steerTargetRunId,
-                idempotencyKey: meta?.idempotencyKey,
-              },
-            },
-          },
-        ];
-      });
-    }
+    case "session.history.visibility-inputs":
+      return readMemoryVisibilityInputs(navigation, new Set(query.input.runIds));
     case "session.history.title": {
       let firstUserMessage: string | null = null;
       for (const { event } of navigation.visibleMessages.slice(0, 100)) {
@@ -442,7 +446,7 @@ export function readSessionActorMemoryHistoryFacts(
         if (message?.excludeFromContext === true) {
           continue;
         }
-        const projected = projectSessionDisplayMessage(projectChatWorkContextForDisplay(message), {
+        const projected = projectSessionDisplayMessage(message, {
           maxChars: SESSION_TITLE_OPENING_MAX_CHARS,
         });
         if (

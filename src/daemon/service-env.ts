@@ -271,6 +271,7 @@ export function buildNodeServiceEnvironment(
     OPENCLAW_HOME: normalizeHomeDirValue(env.OPENCLAW_HOME)
       ? resolveRequiredHomeDir(env)
       : undefined,
+    OPENCLAW_WRAPPER: normalizeOptionalString(env.OPENCLAW_WRAPPER),
     OPENCLAW_GATEWAY_TOKEN: normalizeOptionalString(env.OPENCLAW_GATEWAY_TOKEN),
     OPENCLAW_GATEWAY_PASSWORD: normalizeOptionalString(env.OPENCLAW_GATEWAY_PASSWORD),
     CF_ACCESS_CLIENT_ID: normalizeOptionalString(env.CF_ACCESS_CLIENT_ID),

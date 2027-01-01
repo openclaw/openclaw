@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { chunkMarkdownText } from "openclaw/plugin-sdk/reply-runtime";
+import { chunkText } from "openclaw/plugin-sdk/reply-runtime";
 import { expect, it, vi } from "vitest";
 import type { ReplyPayload } from "../api.js";
 import { createDeps, createQuickReply } from "./auto-reply-delivery.test-helpers.js";
@@ -39,7 +39,7 @@ const lineData = { flexMessage: { altText: "card", contents: { type: "bubble" as
 
 it("quotes only the first quotable message in a reply-token batch", async () => {
   remember("multi");
-  const { replyMessageLine } = createDeps({ chunkMarkdownText: (text) => text.split("|") });
+  const { replyMessageLine } = createDeps({ chunkText: (text) => text.split("|") });
   await deliver({ text: "first|second|third", replyToId: "multi" }, lineData);
   const messages = expectDefined(replyMessageLine.mock.calls[0]?.[1], "reply messages");
   expect(messages.map((message) => "quoteToken" in message)).toEqual([true, false, false, false]);
@@ -66,7 +66,7 @@ it.each(["no carrier", "another chat"] as const)(
 
 it("quotes only the first chunk through the text message adapter", async () => {
   const { context, mocks } = pushReply("push");
-  mocks.chunkMarkdownText.mockImplementation((text: string) => text.split("|"));
+  mocks.chunkText.mockImplementation((text: string) => text.split("|"));
   await lineMessageAdapter.send!.text!({ ...context, text: "first|second" });
   expect(mocks.pushMessagesLine).toHaveBeenCalledExactlyOnceWith(
     context.to,
@@ -111,8 +111,7 @@ it("quotes a media caption but never its image", async () => {
 
 it.each([1, 5])("quotes text once after %i non-quotable cards", async (count) => {
   const { send, mocks } = pushReply("ordered");
-  mocks.resolveTextChunkLimit.mockReturnValue(5000);
-  mocks.chunkMarkdownText.mockImplementation(chunkMarkdownText);
+  mocks.chunkText.mockImplementation(chunkText);
   const cards = Array(count).fill("```js\nfirst()\n```");
   const result = await send({ text: [...cards, "After the card"].join("\n\n") });
   expect(result.messageId).toBe(count === 1 ? "m-1" : "m-6");

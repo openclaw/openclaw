@@ -13,6 +13,12 @@ Choose **Dashboard** in the side panel to open the current thread's board. The
 first pinned widget also opens it, unless a plugin pinned its own full-page
 board. The board survives `/new` and `/reset`.
 
+On iPhone, tap the chat title and choose **Dashboard**. A plugin panel can make
+this shortcut available before you pin a widget if the Gateway advertises
+`control-ui-dashboard-panels`. With older Gateways or a custom Control UI,
+the shortcut still opens saved boards. On Android,
+open **Chat actions → Dashboard**, then use **+** to choose a panel.
+
 ## Find your dashboards
 
 Open `/dashboards` to browse threads that have dashboards. Search by thread or

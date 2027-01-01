@@ -6,6 +6,7 @@ import {
   captureDiagnosticToolExecutionAwaiting,
   recordDiagnosticToolExecutionDeadline,
 } from "../infra/diagnostic-tool-execution-liveness.js";
+import { getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import type { EventSessionRoutingPolicy } from "../infra/event-session-routing.js";
 import {
   resolveExecApprovalAllowedDecisions,
@@ -57,6 +58,7 @@ import { prepareHostExecSpawn, resolveExecLaunchEnv } from "./bash-tools.exec-ho
 import { createExecLaunchLifecycle } from "./bash-tools.exec-launch.js";
 import {
   armExecStallNotice,
+  captureExecSource,
   maybeNotifyOnExit,
   prepareExecExitNotification,
 } from "./bash-tools.exec-notify.js";
@@ -236,6 +238,7 @@ export async function runExecProcess({
   agentId?: string;
   eventRouting?: EventSessionRoutingPolicy;
   notifyDeliveryContext?: DeliveryContext;
+  replyOnExit?: boolean;
   timeoutSec: number | null;
   deadlineSource?: "default" | "explicit";
   processContinuationAvailable?: boolean;
@@ -261,6 +264,7 @@ export async function runExecProcess({
   const operatorSignal = operatorAuthority?.signal;
   let releaseOperatorAuthority: (() => void) | undefined;
   const startedAt = Date.now();
+  const trace = getActiveDiagnosticTraceContext();
   const timeoutMs = resolveExecTimeoutMs(opts.timeoutSec);
   if (timeoutMs !== undefined) {
     recordDiagnosticToolExecutionDeadline(startedAt + timeoutMs);
@@ -300,6 +304,7 @@ export async function runExecProcess({
         scopeKey: opts.scopeKey,
         sessionKey: opts.sessionKey,
         startedByRunId: opts.startedByRunId,
+        diagnosticTrace: trace,
         startedByTaskRunId: task?.taskRunId,
         taskOwnershipChecked: Boolean(taskCleanup),
         pendingSubagentTask: task?.pendingTask,
@@ -355,10 +360,15 @@ export async function runExecProcess({
     opts.subagentSession === true,
     opts.sessionsYieldAvailable === true,
     opts.runtimePolicySessionKey,
+    opts.replyOnExit,
   );
   if (notificationTarget) {
     await notificationTarget;
   }
+  // The launch below runs outside the tool call that knows who asked.
+  const operatorSource = opts.durable
+    ? captureExecSource(session.notifySessionTarget).operatorSource
+    : undefined;
 
   let onUpdate = initialOnUpdate && AsyncLocalStorage.bind(initialOnUpdate);
   let assertPolicyCurrent = initialAssertCurrent;
@@ -476,12 +486,19 @@ export async function runExecProcess({
     stopFailure?: unknown,
     observedExitCode?: number,
   ): Promise<ExecProcessOutcome> => {
-    secretEgressGrant?.revoke();
     let finalOutcome = outcome;
     session.finalizing = true;
     try {
       if (!opts.sandbox && managedRun?.waitForExtinction) {
-        finalOutcome = await settleHostExecDescendants(session, managedRun, outcome, opts.warnings);
+        finalOutcome = await settleHostExecDescendants(
+          session,
+          managedRun,
+          outcome,
+          opts.warnings,
+          secretEgressGrant?.revoke,
+        );
+      } else {
+        secretEgressGrant?.revoke();
       }
       if (outcome.exitReason !== "exit") {
         beginSandboxTermination();
@@ -549,6 +566,9 @@ export async function runExecProcess({
       if (!opts.sandbox.buildExecSpec) {
         throw new Error("sandbox backend does not provide buildExecSpec");
       }
+      if (opts.sandbox.ready) {
+        await opts.sandbox.ready(startupSignal);
+      }
       const cleanup = opts.sandbox.prepareProcessCleanup?.(shellRuntimeEnv);
       terminateSandboxProcess = cleanup?.terminate.bind(cleanup);
       const backendExecSpec = await opts.sandbox.buildExecSpec({
@@ -577,7 +597,7 @@ export async function runExecProcess({
         stdinMode: backendExecSpec.stdinMode,
       };
     }
-    return prepareHostExecSpawn({ ...opts, env: shellRuntimeEnv });
+    return prepareHostExecSpawn({ ...opts, env: shellRuntimeEnv, acceptsInput: !durable });
   };
 
   let durable: DurableExecOptions | undefined;
@@ -617,6 +637,7 @@ export async function runExecProcess({
       outcome,
       sessionKey: opts.sessionKey,
       target: opts.sandbox ? "sandbox" : "host",
+      trace,
     });
   const spawn = async (input: SpawnInput) => {
     const assertHostPolicyCurrent = () => assertPolicyCurrent?.();
@@ -643,7 +664,7 @@ export async function runExecProcess({
             beforeSpawn: assertHostPolicyCurrent,
             initiateSpawn: launchLifecycle.wrap(assertCurrent, assertHostPolicyCurrent),
           },
-          durable,
+          { ...durable, operatorSource },
           opts.spillOwner,
         );
       }
@@ -739,6 +760,7 @@ export async function runExecProcess({
               mode: "child",
               argv: spawnSpec.argv,
               stdinMode: spawnSpec.stdinMode,
+              ...("input" in spawnSpec ? { input: spawnSpec.input } : {}),
               ...(opts.sandbox ? {} : { releaseOnRootExit: true as const }),
             },
       );

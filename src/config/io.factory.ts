@@ -11,7 +11,7 @@ import {
 } from "./io.observe-recovery-effects.js";
 import { recoverConfigFromLastKnownGoodCore } from "./io.observe-recovery.js";
 import { createConfigHealthFingerprint, readConfigHealthEntry } from "./io.observe-state.js";
-import { resolveConfigObserveSuspiciousReasons } from "./io.observe-suspicious.js";
+import { createConfigObservationCheck } from "./io.observe-suspicious.js";
 import { readConfigComparisonCopy } from "./io.observe.js";
 import { recoverConfigFromJsonRootSuffixWithContext } from "./io.recovery.js";
 import {
@@ -51,14 +51,23 @@ async function inspectConfigHealth({ deps }: ConfigIoContext, snapshot: ConfigFi
   const lastGoodPath = `${configPath}.last-good`;
   const { path: copyPath, fingerprint: copy } = await readConfigComparisonCopy(deps, configPath);
   const entry = readConfigHealthEntry(healthSnapshot.state, configPath);
-  const lastKnownGood = { bytes: 0, gatewayMode: null, ...copy, ...entry.lastKnownGood };
+  const baseline = entry.lastKnownGood ?? copy;
+  const lastKnownGood = {
+    bytes: 0,
+    gatewayMode: null,
+    ...copy,
+    ...entry.lastKnownGood,
+    // A partial record can borrow size for a notice, but never for reading a different backup.
+    hash: baseline?.bytes === undefined ? undefined : baseline.hash,
+  };
   const before = lastKnownGood.bytes;
-  const suspicious = resolveConfigObserveSuspiciousReasons({
+  const suspicious = await createConfigObservationCheck(deps, configPath, {
     ...entry,
     ...current,
     parsed,
+    valid,
     lastKnownGood,
-  });
+  }).async();
   const notice =
     !exists ||
     !valid ||

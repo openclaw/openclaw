@@ -54,6 +54,7 @@ type ServiceWorkerFetchEventStub = {
   data?: {
     type: string;
     active?: boolean;
+    signedIn?: boolean;
     offlinePrecache?: { saveData?: boolean; effectiveType?: string };
   };
   source?: { id: string; type: string; url: string };
@@ -103,6 +104,7 @@ export function createFetchServiceWorker(
   });
   const fetch = vi.fn<(request: CacheRequest, options?: RequestInit) => Promise<Response>>();
   const skipWaiting = vi.fn(async () => undefined);
+  const serviceWorker = Object.assign(new EventTarget(), { state: "installing" });
   const navigator = { onLine: options.online ?? true };
   const probeReply = vi.fn();
   const info = vi.fn();
@@ -139,13 +141,14 @@ export function createFetchServiceWorker(
     TextEncoder,
     btoa,
     AbortController,
+    AbortSignal,
     setTimeout,
     clearTimeout,
     console: { info },
     Date,
     caches: {
       match: cacheMatch,
-      open: async () => ({ put: cachePut }),
+      open: async () => ({ put: cachePut, delete: async (url: string) => cache.delete(url) }),
       keys: async () => [...generations.keys()],
       delete: cacheDelete,
     },
@@ -156,6 +159,7 @@ export function createFetchServiceWorker(
       location: new URL("sw.js", scope),
       registration: { scope },
       navigator,
+      serviceWorker,
       skipWaiting,
       clients: {
         get: getClient,
@@ -186,6 +190,10 @@ export function createFetchServiceWorker(
     getClient,
     matchClients,
     skipWaiting,
+    setState(state: ServiceWorkerState) {
+      serviceWorker.state = state;
+      serviceWorker.dispatchEvent(new Event("statechange"));
+    },
     waitUntil,
     probeReply,
     foregroundActivity(active: boolean, windowIndex = 0) {
@@ -210,13 +218,30 @@ export function createFetchServiceWorker(
       });
       await Promise.all(pendingWrites);
     },
-    probe(offlinePrecache?: { saveData?: boolean; effectiveType?: string }) {
+    probe(
+      offlinePrecache?: { saveData?: boolean; effectiveType?: string },
+      signedIn = true,
+      sourceUrl?: string,
+    ) {
       const start = pendingWrites.length;
       listeners.get("message")?.({
-        data: { type: "sw-version-probe", offlinePrecache },
+        data: { type: "sw-version-probe", signedIn, offlinePrecache },
+        source: sourceUrl ? { ...windowClients[0], url: sourceUrl } : windowClients[0],
         ports: [{ postMessage: probeReply }],
         request: createLifecycleRequest(),
         clientId: "requesting-window",
+        respondWith: vi.fn(),
+        waitUntil,
+      });
+      return Promise.all(pendingWrites.slice(start));
+    },
+    retireEarlyOpen(windowIndex = 0) {
+      const start = pendingWrites.length;
+      listeners.get("message")?.({
+        data: { type: "openclaw-retire-early-open" },
+        source: windowClients[windowIndex],
+        request: createLifecycleRequest(),
+        clientId: "",
         respondWith: vi.fn(),
         waitUntil,
       });

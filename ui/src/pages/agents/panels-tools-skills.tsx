@@ -1,4 +1,5 @@
 import { Errored, For, Loading, Show, createMemo, createSignal, onSettled } from "solid-js";
+import { ALL_SSH_MACHINES } from "../../../../src/shared/ssh-nodes.ts";
 import type { ToolsCatalogResult } from "../../api/types.ts";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
@@ -130,64 +131,70 @@ export function AgentTools(
 
   function MachineAccess() {
     const saved = () => config().ssh;
-    const allowed = () => agentTools().exec?.allowMachines;
+    const own = () => agentTools().exec?.allowMachines;
+    const allowed = () => own() ?? globalTools().exec?.allowMachines ?? [];
+    const allowsAll = () => allowed().includes(ALL_SSH_MACHINES);
     const names = createMemo(() =>
-      [...new Set([...Object.keys(saved() ?? {}), ...(allowed() ?? [])])].toSorted(),
+      [...new Set([...Object.keys(saved() ?? {}), ...allowed()])].toSorted(),
     );
     const disabled = () => !canWrite() || params.configLoading || params.configSaving;
+    const hint = () => {
+      const inherited = own() === undefined;
+      if (allowsAll()) {
+        return t(inherited ? "agentTools.sshDefaultAll" : "agentTools.sshAllHint");
+      }
+      if (allowed().some((name) => Object.hasOwn(saved() ?? {}, name))) {
+        return t(inherited ? "agentTools.sshDefaultSelected" : "agentTools.sshSelectedHint");
+      }
+      return t(inherited ? "agentTools.sshDefaultNone" : "agentTools.sshNone");
+    };
     return (
       <SettingsSection title={t("agentTools.sshMachines")}>
         <SettingsRow
           setting="agent.tools.ssh"
           title={t("agentTools.sshAccess")}
-          description={
-            allowed() === undefined
-              ? t("agentTools.sshAllHint")
-              : allowed()?.some((name) => Object.hasOwn(saved() ?? {}, name))
-                ? t("agentTools.sshSelectedHint")
-                : t("agentTools.sshNone")
-          }
+          description={hint()}
           stackedOnNarrow
           control={
             <SettingsSegmented
               mode="buttons"
               ariaLabel={t("agentTools.sshAccess")}
-              value={allowed() === undefined ? "all" : "selected"}
+              value={own() === undefined ? "default" : allowsAll() ? "all" : "selected"}
               options={[
+                { value: "default", label: t("agentTools.sshDefault") },
                 { value: "all", label: t("agentTools.sshAll") },
                 { value: "selected", label: t("agentTools.sshSelected") },
               ]}
               disabled={disabled()}
               onChange={(mode) =>
-                params.onMachinesChange(params.agentId, mode === "all" ? undefined : [])
+                params.onMachinesChange(
+                  params.agentId,
+                  mode === "default" ? undefined : mode === "all" ? [ALL_SSH_MACHINES] : [],
+                )
               }
             />
           }
         />
-        <Show when={allowed()}>
-          {(selected) => (
-            <For each={names()}>
-              {(name) => (
-                <SettingsToggleRow
-                  setting={`agent.tools.ssh.${encodeURIComponent(name)}`}
-                  title={<bdi translate="no">{name}</bdi>}
-                  description={
-                    Object.hasOwn(saved() ?? {}, name) ? undefined : t("agentTools.sshRemoved")
-                  }
-                  checked={selected().includes(name)}
-                  disabled={disabled()}
-                  onChange={(enabled) =>
-                    params.onMachinesChange(
-                      params.agentId,
-                      enabled
-                        ? [...selected(), name]
-                        : selected().filter((entry) => entry !== name),
-                    )
-                  }
-                />
-              )}
-            </For>
-          )}
+        <Show when={!allowsAll()}>
+          <For each={names()}>
+            {(name) => (
+              <SettingsToggleRow
+                setting={`agent.tools.ssh.${encodeURIComponent(name)}`}
+                title={<bdi translate="no">{name}</bdi>}
+                description={
+                  Object.hasOwn(saved() ?? {}, name) ? undefined : t("agentTools.sshRemoved")
+                }
+                checked={allowed().includes(name)}
+                disabled={disabled()}
+                onChange={(enabled) =>
+                  params.onMachinesChange(
+                    params.agentId,
+                    enabled ? [...allowed(), name] : allowed().filter((entry) => entry !== name),
+                  )
+                }
+              />
+            )}
+          </For>
         </Show>
       </SettingsSection>
     );

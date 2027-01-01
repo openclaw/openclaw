@@ -82,6 +82,7 @@ export {
   waitForSessionControllerSettlement,
   captureSessionControllerSettlement,
   isSessionControllerWorkActive,
+  shouldDeferImplicitReset,
   consumeSessionEffectHandoff,
 } from "./session-controller.lifecycle-observation.js";
 export {

@@ -14,7 +14,7 @@ export function installWarmReloadTranscriptProbe(mode: "reader" | "end" = "end")
     const thread = document.querySelector<HTMLElement>(
       ".chat-pane-cache__pane--active .chat-thread",
     );
-    const inner = thread?.querySelector<HTMLElement>(".chat-thread-inner--virtual");
+    const inner = thread?.querySelector<HTMLElement>(".chat-thread-inner");
     if (thread && inner?.checkVisibility({ checkOpacity: true, visibilityProperty: true })) {
       if (!readerReady) {
         if (!readerFrame) {
@@ -36,9 +36,7 @@ export function installWarmReloadTranscriptProbe(mode: "reader" | "end" = "end")
         return;
       }
       const viewport = thread.getBoundingClientRect();
-      const rows = [
-        ...inner.querySelectorAll<HTMLElement>(".chat-virtual-row:not([data-prepared-row])"),
-      ].map((row) => {
+      const rows = [...inner.querySelectorAll<HTMLElement>(".chat-virtual-row")].map((row) => {
         const rect = row.getBoundingClientRect();
         return {
           key: row.dataset.virtualRowKey ?? "",

@@ -3,6 +3,7 @@ import path from "node:path";
 import { expect, it as baseIt, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { captureTranscriptSql } from "../../../test/helpers/transcript-plan-stats.js";
 import { CURRENT_SESSION_VERSION, SessionManager } from "../../agents/sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
@@ -38,7 +39,9 @@ import {
 } from "./session-accessor.sqlite-history.test-support.js";
 import { seedUnindexedTranscriptForTest } from "./session-accessor.sqlite-import.test-support.js";
 import { withTranscriptWriteSequence } from "./session-accessor.sqlite-transcript-write.js";
+import { restoreHeldTranscriptEntries } from "./session-actor-transcript-replica.js";
 import { prepareSessionTranscriptHydration } from "./session-transcript-hydration.js";
+import type { HeldTranscriptEntries } from "./session-transcript-hydration.types.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import { waitForSessionTranscriptProjection as waitProjection } from "./session-transcript-reconcile.js";
 import { transcriptMessage } from "./transcript-message.test-support.js";
@@ -139,6 +142,120 @@ const it = baseIt.extend<{ scope: Scope }>({
   scope: async ({ task: _task }, use) => withBoundedContextScope(use),
 });
 
+function pendingResult() {
+  return {
+    ...makeAgentAssistantMessage({
+      provider: "openclaw",
+      model: "automation-result",
+      content: [{ type: "text" as const, text: "Retained background result" }],
+    }),
+    excludeFromContext: true,
+    openclawModelPlacement: "pending",
+  };
+}
+
+it("limits dependency probes to nonempty or missing facts beyond a 100-event window", async ({
+  scope,
+}) => {
+  await persist(scope, [transcriptMessage("pending", null, pendingResult())]);
+  await waitProjection(scope);
+  const database = openOpenClawAgentDatabase({ agentId: scope.agentId });
+  const db = requireNativeSqliteDatabase(database.db);
+  let identityReads = 0;
+  let emptyDecodes = 0;
+  let sourceDecodes = 0;
+  db.function("observe_identity", (value) => {
+    identityReads++;
+    return value;
+  });
+  db.function("observe_navigation", (value) => {
+    if (value === "{}") {
+      emptyDecodes++;
+    } else {
+      sourceDecodes++;
+    }
+    return value;
+  });
+  const { sessionId } = scope;
+  let previous = 1;
+  let expectedDecodes: number | undefined;
+  db.exec("SAVEPOINT dependency_scale");
+  try {
+    for (const count of [1_000, 10_000, 50_000]) {
+      db.prepare(
+        `WITH RECURSIVE tail(seq) AS (SELECT CAST(? AS INTEGER) UNION ALL SELECT seq + 1 FROM tail WHERE seq < CAST(? AS INTEGER))
+         INSERT INTO transcript_events (session_id, seq, created_at, event_json)
+         SELECT ?, seq, seq, json_object('type', 'message', 'id', 'm' || seq,
+           'parentId', CASE WHEN seq = 2 THEN 'pending' ELSE 'm' || (seq - 1) END,
+           'message', json_object('role', 'user', 'content', 'continue')) FROM tail`,
+      ).run(previous + 1, count, sessionId);
+      db.prepare(
+        `INSERT INTO transcript_event_identities (session_id, event_id, seq, event_type, created_at)
+         SELECT session_id, 'm' || seq, seq, 'message', seq FROM transcript_events
+         WHERE session_id = ? AND seq > ?`,
+      ).run(sessionId, previous);
+      db.prepare(
+        `INSERT INTO session_transcript_active_events
+           (session_id, active_position, event_seq, message_position, context_eligible)
+         SELECT session_id, seq - 1, seq, seq - 1, 1 FROM transcript_events
+         WHERE session_id = ? AND seq > ?`,
+      ).run(sessionId, previous);
+      db.prepare(
+        `INSERT INTO session_transcript_active_event_facts
+           (session_id, seq, serialized_bytes, dependency_navigation_json)
+         SELECT session_id, seq, octet_length(event_json) + 1, '{}' FROM transcript_events
+         WHERE session_id = ? AND seq > ? AND seq <> 2`,
+      ).run(sessionId, previous);
+      db.prepare(
+        `UPDATE session_transcript_index_state SET indexed_seq = ?, leaf_event_id = ?,
+           active_event_count = ?, active_message_count = ? WHERE session_id = ?`,
+      ).run(count, `m${count}`, count, count, sessionId);
+      previous = count;
+      const { queries } = captureTranscriptSql(db, () => {
+        const context = boundedContext(scope, {
+          maxBytes: 65_536,
+          maxEvents: 100,
+          transaction: database,
+        });
+        expect(eventIds(context.events)).toEqual([
+          sessionId,
+          "pending",
+          ...Array.from({ length: 100 }, (_, i) => `m${count - 99 + i}`),
+        ]);
+        expect(context.serializedBytes).toBe(serializedBytes(context.events));
+      });
+      const query = queries.find(({ sql }) => sql.startsWith('with "dependency"'));
+      assert(query);
+      const plan = db.prepare(`EXPLAIN QUERY PLAN ${query.sql}`).all();
+      expect(plan).toContainEqual(
+        expect.objectContaining({
+          detail: expect.stringMatching(/^SEARCH indexed USING (?:COVERING )?INDEX /u),
+        }),
+      );
+      expect(plan).not.toContainEqual(
+        expect.objectContaining({
+          detail: expect.stringMatching(/LIST SUBQUERY/u),
+        }),
+      );
+      identityReads = emptyDecodes = sourceDecodes = 0;
+      const observed = query.sql
+        .replaceAll('"indexed"."event_type"', 'observe_identity("indexed"."event_type")')
+        .replaceAll(
+          '"dependency"."navigation_json"',
+          'observe_navigation("dependency"."navigation_json")',
+        );
+      expect(db.prepare(observed).all()).toMatchObject([{ event_seq: 1 }]);
+      expect(identityReads).toBe(1);
+      expect(emptyDecodes).toBe(0);
+      expectedDecodes ??= sourceDecodes;
+      expect(expectedDecodes).toBeGreaterThan(0);
+      expect(sourceDecodes).toBe(expectedDecodes);
+    }
+  } finally {
+    db.exec("ROLLBACK TO dependency_scale; RELEASE dependency_scale");
+  }
+});
+
 it("keeps bounded hydration identical with complete, partial and absent active facts", async ({
   scope,
 }) => {
@@ -175,15 +292,7 @@ it("keeps bounded hydration identical with complete, partial and absent active f
     }
     expect(countFacts()).toBe(count);
   };
-  const pending = {
-    ...makeAgentAssistantMessage({
-      provider: "openclaw",
-      model: "automation-result",
-      content: [{ type: "text" as const, text: "Retained background result" }],
-    }),
-    excludeFromContext: true,
-    openclawModelPlacement: "pending",
-  };
+  const pending = pendingResult();
   await persist(scope, [
     user("root", null),
     transcriptMessage("pending", "root", pending),
@@ -519,6 +628,49 @@ it.for(["identity", "compressed"] as const)(
     }
   },
 );
+
+it("rebuilds the full context from held entries without reading their payloads again", async ({
+  scope,
+}) => {
+  const marker = "synthetic-held-payload:";
+  await persist(scope, [
+    user("a", null, "first"),
+    assistant("b", "a", `${marker}b`),
+    user("c", "b", `${marker}c`),
+  ]);
+  const limits = { maxBytes: 16_384, maxEvents: 10 };
+  let held: HeldTranscriptEntries | undefined;
+  let heldSequences: number[] = [];
+  const full = boundedContext(scope, {
+    ...limits,
+    onRead: (projection, rows) => {
+      heldSequences = rows.map(({ rawSeq }) => rawSeq);
+      held = { version: projection.version, ranges: heldSequences.map((seq) => [seq, seq]) };
+    },
+  });
+  const heldEvents = new Map(heldSequences.map((seq, index) => [seq, full.events[index]]));
+  expect(eventIds(full.events)).toEqual([scope.sessionId, "a", "b", "c"]);
+  const { db } = openOpenClawAgentDatabase({ agentId: scope.agentId });
+  let reused: typeof full | undefined;
+  let residentRows: Array<{ rawSeq: number; serializedBytes: number }> | undefined;
+  const acquisition = observePayloadAcquisition(db, marker, () => {
+    reused = boundedContext(scope, {
+      ...limits,
+      held,
+      onRead: (_projection, rows) => {
+        residentRows = rows;
+      },
+    });
+  });
+  expect(acquisition).toMatchObject({ acquiredBytes: 0, decodedRows: 0 });
+  expect(reused?.events).toEqual([full.events[0], full.events[1], undefined, undefined]);
+  const restored = restoreHeldTranscriptEntries(
+    { kind: "bounded", snapshot: reused!, residentRows },
+    heldEvents,
+  );
+  expect(restored.snapshot).toEqual(full);
+  expect(eventIds(restored.snapshot.events)).toEqual([scope.sessionId, "a", "b", "c"]);
+});
 
 it.for(["header", "compaction"] as const)(
   "bounds oversized %s before acquiring its payload",

@@ -152,6 +152,8 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
     autoFallbackPrimaryProbe?: AutoFallbackPrimaryProbe;
     thinkingCatalog?: ThinkingCatalogEntry[];
     readonly thinkLevelOverride?: ThinkLevel | "default";
+    thinkLevelOverrideTarget?: { readonly provider: string; readonly model: string };
+    readonly normalizeThinkingLevelOverride?: boolean;
     fastModeOverride?: boolean;
     fastModeAutoOnSecondsOverride?: boolean;
     verboseLevelOverride?: VerboseLevel;
