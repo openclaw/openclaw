@@ -146,6 +146,14 @@ describe("normalizeSlackOutboundText", () => {
     );
   });
 
+  it("separates adjacent code fences when a heading triggers fallback", () => {
+    const source = "- ```ts\n  first\n  ```\n  ```js\n  second\n  ```\n\n## Title";
+    const chunks = markdownToSlackMrkdwnChunks(source, 4000);
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0]).toContain("```\nfirst\n```\n```\nsecond\n```");
+    expect(chunks[0]).toContain("*Title*");
+  });
+
   it("handles core markdown formatting conversions", () => {
     const cases = [
       [

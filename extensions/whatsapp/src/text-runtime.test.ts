@@ -26,6 +26,14 @@ function writeMapping(dir: string, key: string, value: string) {
 }
 
 describe("WhatsApp text runtime", () => {
+  it("separates adjacent code fences when a heading triggers fallback", () => {
+    const source = "- ```ts\n  first\n  ```\n  ```js\n  second\n  ```\n\n## Title";
+    const chunks = markdownToWhatsAppChunks(source, 4000);
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0]).toContain("```\nfirst\n```\n```\nsecond\n```");
+    expect(chunks[0]).toContain("*Title*");
+  });
+
   it.each([
     ["*text*", "_text_"],
     ["", ""],
