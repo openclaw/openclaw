@@ -684,6 +684,26 @@ export function createKnowledgeService(
                     };
                   }
                 }
+                const unfinishedKey = key(path + ":unfinished-save");
+                const unfinished = await progress.lookup(unfinishedKey);
+                if (typeof unfinished === "string") {
+                  const { receipt } = await runtime.client.call("mutation", access, {
+                    requestId: unfinished,
+                    includeFiles: false,
+                  });
+                  if (receipt && receipt.state !== "published") {
+                    const { state } = await runtime.client.call("resume", access, {
+                      requestId: unfinished,
+                    });
+                    if (state !== "published") {
+                      throw new Error(
+                        `Knowledge could not finish the interrupted save for ${path}. Check request ${unfinished} before retrying. Its checkpoint has not advanced.`,
+                      );
+                    }
+                    runtime.client.invalidate();
+                  }
+                  await progress.delete(unfinishedKey);
+                }
                 const pendingKey = key(path + ":pending-dates");
                 const prior = await progress.lookup(pendingKey);
                 const sourceHash = source?.sha256;
@@ -724,6 +744,7 @@ export function createKnowledgeService(
                         }
                         return replayed;
                       }
+                      await progress.register(unfinishedKey, requestId);
                       const saved = await runtime.client.call("remember", access, {
                         value: {
                           ...publication,
@@ -742,6 +763,7 @@ export function createKnowledgeService(
                           `Knowledge has not confirmed every item for ${path}. Check request ${requestId} before retrying. Its checkpoint has not advanced.`,
                         );
                       }
+                      await progress.delete(unfinishedKey);
                       return saved.items;
                     };
                     results = await publish(cited);
