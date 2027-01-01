@@ -43,6 +43,7 @@ export function createTelegramSetupPluginBase(params: {
         "messages.inbound",
         "messages.ackReactionScope",
         ...[
+          "ackReactionScope",
           "dmPolicy",
           "allowFrom",
           "groupAllowFrom",

@@ -13,6 +13,7 @@ import {
 import { PLUGIN_COMMAND_DISPATCH } from "openclaw/plugin-sdk/plugin-command-runtime";
 import { isFastModeAutoProgressPayload } from "openclaw/plugin-sdk/reply-payload";
 import { logVerbose, warn } from "openclaw/plugin-sdk/runtime-env";
+import { resolveTelegramAckReactionScope } from "./account-config.js";
 import { resolveTelegramBotLoopProtection } from "./bot-loop-protection.js";
 import { deliverQueuedNotice, sendPayload } from "./bot-message-dispatch-delivery.js";
 import {
@@ -243,10 +244,9 @@ export async function runTelegramDispatchTurn(
 async function showJoinedReaction(turn: Turn): Promise<void> {
   const { cfg, context } = turn;
   const { accountId, agentId } = context.route;
-  const ackScope = cfg.messages?.ackReactionScope ?? "group-mentions";
   if (
     context.statusReactionController ||
-    ackScope !== "group-mentions" ||
+    resolveTelegramAckReactionScope(cfg, turn.telegramCfg) !== "group-mentions" ||
     !resolveAckReaction(cfg, agentId, { channel: "telegram", accountId }) ||
     resolveTelegramReactionLevel({ cfg, accountId }).level === "off" ||
     (await context.ackReactionPromise)
