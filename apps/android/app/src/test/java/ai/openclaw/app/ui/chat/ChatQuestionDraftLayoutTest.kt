@@ -48,6 +48,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
@@ -215,7 +216,7 @@ class ChatQuestionDraftLayoutTest {
 
     val visitedMessages = mutableSetOf<String>()
     repeat(12) {
-      history.performTouchInput { swipeDown(durationMillis = 500) }
+      history.performTouchInput { swipeDown(startY = height * 0.25f, durationMillis = 500) }
       composeRule.waitForIdle()
       composeRule.onAllNodes(hasText("Earlier discussion", substring = true)).fetchSemanticsNodes().forEach { node ->
         if (node.boundsInRoot.height > 0f) {
@@ -273,7 +274,7 @@ class ChatQuestionDraftLayoutTest {
     composeRule
       .onNode(hasSetTextAction() and hasText("Other answer"))
       .performTextReplacement("Use the current question")
-    action.assertIsEnabled().performClick()
+    action.performScrollTo().assertIsEnabled().performClick()
     composeRule.waitUntil {
       controller.questions.value
         .single()
@@ -302,7 +303,6 @@ class ChatQuestionDraftLayoutTest {
             talkActive = false,
             showSidebarButton = true,
             onOpenSidebar = {},
-            onToggleTalk = {},
             onOpenDashboard = {},
             onOpenGatewaySettings = {},
           )

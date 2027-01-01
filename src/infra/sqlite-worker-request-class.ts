@@ -301,7 +301,6 @@ const coreCommands = new Set([
   "session.messageRewrite.prepare",
   "session.metadata.append",
   "session.metadata.initialize",
-  "session.metadata.mutation",
   "session.nativeBindings.delete",
   "session.parentFork.commit",
   "session.parentFork.prepare",
@@ -328,7 +327,6 @@ const coreCommands = new Set([
 ]);
 
 const projectionCommands = new Map([
-  ["preflight", "transcript-projection.preflight"],
   ["listPendingSessions", "transcript-projection.preflight"],
   ["sweep", "transcript-projection.sweep"],
   ["claim", "transcript-projection.claim"],
@@ -426,6 +424,7 @@ export const workerTaskKinds: ReadonlySet<string> = new Set([
   "transcript-visible-delta",
   "transcript-replay-groups",
   "transcript-latest-assistant",
+  "session-fork-plan",
   "board-snapshot",
   "board-widget-document",
   "session-pending-archives",

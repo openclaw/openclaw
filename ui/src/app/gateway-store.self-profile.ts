@@ -21,48 +21,23 @@ export function createGatewaySelfProfile(options: {
   resourceBasePath?: string;
 }) {
   let selfProfileRequest: Promise<UsersSelfProfile | null> | null = null;
-  let cachedSelfProfile: {
-    client: NonNullable<ApplicationGatewaySnapshot["client"]>;
-    hello: NonNullable<ApplicationGatewaySnapshot["hello"]>;
-    selfUserId: string | null;
-    profile: UsersSelfProfile;
-  } | null = null;
+  let cachedSelfProfile: UsersSelfProfile | null = null;
   let fallbackAvatarUrl: string | undefined;
   const readCachedSelfProfile = (): UsersSelfProfile | null => {
-    const snapshot = options.getSnapshot();
-    if (
-      !cachedSelfProfile ||
-      snapshot.phase !== "connected" ||
-      !snapshot.client ||
-      !snapshot.hello ||
-      !hasOperatorSelfReadAccess(snapshot.hello.auth ?? null)
-    ) {
-      return null;
-    }
-    if (
-      cachedSelfProfile.client !== snapshot.client ||
-      cachedSelfProfile.hello !== snapshot.hello
-    ) {
-      return null;
-    }
-    const currentSelfId = snapshot.selfUser?.id ?? null;
-    if (
-      currentSelfId !== null &&
-      currentSelfId !== cachedSelfProfile.selfUserId &&
-      currentSelfId !== cachedSelfProfile.profile.id
-    ) {
-      return null;
-    }
-    return cachedSelfProfile.profile;
+    const { hello, selfUser } = options.getSnapshot();
+    return cachedSelfProfile &&
+      (!selfUser || selfUser.id === cachedSelfProfile.id) &&
+      hasOperatorSelfReadAccess(hello?.auth ?? null)
+      ? cachedSelfProfile
+      : null;
   };
   const loadSelfProfile = (): Promise<UsersSelfProfile | null> => {
-    const requestClient = options.getSnapshot().client;
-    const hello = options.getSnapshot().hello;
-    if (!requestClient || !hello || options.getSnapshot().phase !== "connected") {
+    const { client: requestClient, hello, phase, selfUser: selfAtStart } = options.getSnapshot();
+    if (!requestClient || !hello || phase !== "connected") {
       return Promise.resolve(null);
     }
     if (!hasOperatorSelfReadAccess(hello.auth ?? null)) {
-      if (!options.getSnapshot().selfUser) {
+      if (!selfAtStart) {
         options.publish(null);
       }
       return Promise.resolve(null);
@@ -74,12 +49,7 @@ export function createGatewaySelfProfile(options: {
     if (selfProfileRequest) {
       return selfProfileRequest;
     }
-    const selfAtStart = options.getSnapshot().selfUser;
-    const isCurrent = (): boolean =>
-      options.getSnapshot().client === requestClient &&
-      options.getSnapshot().hello === hello &&
-      options.getSnapshot().phase === "connected" &&
-      selfProfileRequest === request;
+    const isCurrent = () => selfProfileRequest === request;
     const request: Promise<UsersSelfProfile | null> = requestClient
       .request<UsersSelfResult>("users.self", {})
       .then(({ profile }) => {
@@ -117,22 +87,16 @@ export function createGatewaySelfProfile(options: {
                 profile.githubIdentity?.login,
               ),
           email: profile.emails[0],
+          ownerChannelSenders: profile.ownerChannelSenders,
           avatarUrl,
         };
-        if (!sameSelfUser(options.getSnapshot().selfUser, selfUser)) {
+        if (!sameSelfUser(currentSelf, selfUser)) {
           options.publish(selfUser);
         }
         if (!isCurrent()) {
           return null;
         }
-        cachedSelfProfile = newerDisplay
-          ? null
-          : {
-              client: requestClient,
-              hello,
-              selfUserId: selfUser.id,
-              profile,
-            };
+        cachedSelfProfile = newerDisplay ? null : profile;
         return profile;
       })
       .catch((error: unknown) => {

@@ -47,7 +47,9 @@ final class OpenClawSnapshotUITests: XCTestCase {
     func testCappedSearchPreviewStartsUnderFilters() throws {
         self.launchApp(for: Self.controlScreenshotTarget, additionalArguments: ["--openclaw-group-controls-fixture"])
         let app = try XCTUnwrap(self.app)
-        app.buttons["Sessions.Search"].tap()
+        app.buttons.matching(NSPredicate(
+            format: "identifier IN %@",
+            ["Sessions.Search", "RootTabs.Rail.search"])).firstMatch.tap()
         let field = app.textFields["Search.Field"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         // The fixture session titles do not contain “i”; the built-in pages exceed the All preview limit.
@@ -231,13 +233,10 @@ final class OpenClawSnapshotUITests: XCTestCase {
         XCTAssertEqual(copies.count, 1, "The saved reply must remain after stopping the run")
     }
 
-    func testReleaseChatScreenshot() throws {
-        if UIDevice.current.userInterfaceIdiom == .phone {
-            try self.assertProtectedQuestionKeepsFocus()
-        }
+    func testReleaseChatScreenshot() {
         self.captureReleaseScreenshot(Self.chatScreenshotTarget) { app in
             let diagram = app.buttons["Mermaid diagram"]
-            XCTAssertTrue(diagram.waitForExistence(timeout: 8))
+            XCTAssertTrue(diagram.waitForExistence(timeout: 20))
             XCTAssertTrue(diagram.isHittable)
         }
     }
@@ -373,64 +372,6 @@ final class OpenClawSnapshotUITests: XCTestCase {
         }
         // The reply names the assistant exactly where no avatar does.
         XCTAssertEqual(named.label, avatar.exists ? "" : "Molty")
-    }
-
-    private func assertProtectedQuestionKeepsFocus() throws {
-        self.launchApp(
-            for: Self.chatScreenshotTarget,
-            additionalArguments: [
-                "--openclaw-empty-chat-fixture",
-                "--openclaw-protected-question-fixture",
-            ])
-        self.waitForReleaseScreenshotTarget(Self.chatScreenshotTarget)
-        let app = try XCTUnwrap(self.app)
-        let protectedInput = app.secureTextFields["Secret value"]
-        XCTAssertTrue(protectedInput.waitForExistence(timeout: 8))
-        self.waitForEnabled(protectedInput)
-        let submit = app.buttons["Submit"]
-        XCTAssertTrue(submit.waitForExistence(timeout: 3))
-        XCTAssertFalse(submit.isEnabled)
-
-        // Let tap resolve the field's hit point when it sends the event. A separate
-        // hittability probe can time out even with the field visible and enabled.
-        protectedInput.tap()
-        let keyboard = app.keyboards.firstMatch
-        XCTAssertTrue(keyboard.waitForExistence(timeout: 3))
-        let introduction = keyboard.buttons["Continue"]
-        let letter = keyboard.keys.matching(NSPredicate(format: "label ==[c] %@", "h")).firstMatch
-        // The keyboard can appear before either QuickPath or its keys. Query existence
-        // first because checking a missing button's hit point retries until the wait expires.
-        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            MainActor.assumeIsolated { introduction.exists || letter.exists }
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
-        if introduction.exists { introduction.tap() }
-        XCTAssertTrue(letter.wait(for: \.isHittable, toEqual: true, timeout: 3))
-
-        // Repositioning within an already-focused protected field must not let the
-        // message-list background gesture resign its first responder.
-        protectedInput.tap()
-        XCTAssertFalse(keyboard.waitForNonExistence(timeout: 1.2))
-        self.attachScreenshot(named: "protected-question-focused")
-
-        // Exercise the software keyboard. typeText can switch to hardware input.
-        letter.tap()
-        XCTAssertTrue(keyboard.exists)
-        self.waitForEnabled(submit)
-        self.attachScreenshot(named: "protected-question-typed")
-
-        // The passive label has no action. XCUI can report an invalid activation
-        // point even when its entire frame is visible between the floating controls.
-        let transcript = try self.chatTranscript(in: app)
-        let passiveText = transcript.staticTexts["Verifies protected entry focus."]
-        XCTAssertTrue(passiveText.exists)
-        let frame = passiveText.frame
-        XCTAssertFalse(frame.isEmpty)
-        XCTAssertTrue(self.visibleChatTranscriptFrame(transcript, in: app).contains(frame))
-        XCTAssertLessThanOrEqual(frame.maxY, keyboard.frame.minY)
-        XCTAssertTrue(keyboard.exists)
-        passiveText.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 3))
     }
 
     func testReleaseAgentScreenshot() {

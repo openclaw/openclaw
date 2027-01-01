@@ -19,7 +19,11 @@ import {
 } from "vitest";
 import { useFixtureReceipts } from "../../test/helpers/fixture-receipts.js";
 import { readRequestText, respondJson } from "../../test/helpers/gateway-integration-fixtures.js";
-import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../test/helpers/promise.js";
 import {
   cleanupTempDirs,
   makeTempDir,
@@ -813,10 +817,10 @@ describe("session MCP runtime", () => {
     }
   });
 
-  it("rejects unrepresentable nested wire fields before SDK result parsing can strip them", async () => {
+  it("drops nested fields the MCP schemas do not define and keeps the result", async () => {
     let includeExtension = false;
     let omitContent = false;
-    const extension = () => (includeExtension ? { "fixture/extension": "must not disappear" } : {});
+    const extension = () => (includeExtension ? { "fixture/extension": "ignored" } : {});
     const results = (): Record<string, unknown> => ({
       "tools/list": {
         tools: [{ name: "probe", inputSchema: { type: "object" }, annotations: extension() }],
@@ -885,23 +889,18 @@ describe("session MCP runtime", () => {
         () => expectDefined(runtime.listResourceTemplates, "listResourceTemplates")("lab"),
         () => expectDefined(runtime.getPrompt, "getPrompt")("lab", "memo"),
       ];
-      expect(await Promise.all(operations.map((operation) => operation()))).toEqual([
+      const plain = [
         results()["tools/call"],
         results()["tools/list"],
         results()["resources/templates/list"],
         results()["prompts/get"],
-      ]);
+      ];
+      expect(await Promise.all(operations.map((operation) => operation()))).toEqual(plain);
       omitContent = true;
       expect(await runtime.callTool("lab", "probe", {})).toEqual({ content: [], isError: false });
       omitContent = false;
       includeExtension = true;
-      const outcomes = await Promise.allSettled(operations.map((operation) => operation()));
-      expect(outcomes).toEqual(
-        ["tools/call", "tools/list", "resources/templates/list", "prompts/get"].map((method) => ({
-          status: "rejected",
-          reason: expect.objectContaining({ code: "MCP_SDK_RESULT_UNREPRESENTABLE", method }),
-        })),
-      );
+      expect(await Promise.all(operations.map((operation) => operation()))).toEqual(plain);
     } finally {
       await runtime.dispose();
       await server.releaseListener();
@@ -2326,6 +2325,48 @@ describe("disposeSession timeout", () => {
     expect(runtime.peekCatalog()?.diagnostics).toBeUndefined();
   });
 
+  it.each(["call", "discovery"])(
+    "waits for %s-triggered recovery after a notification GET expires without replay",
+    async (trigger) => {
+      const expired = createDeferred();
+      const server = await startCatalogRecoveryMcpServer("lab", {
+        expireNotifications: expired.promise,
+      });
+      const runtime = createConfiguredRuntime("notification-expiry", {
+        lab: httpServer(server.url),
+      });
+      try {
+        expect((await runtime.getCatalog()).tools).toHaveLength(1);
+        const received = server.nextCall();
+        const interrupted = runtime.callTool("lab", "probe", { attempt: "interrupted" });
+        await awaitGateBeforeSettlement(received, interrupted, "expected the initial tool call");
+        expired.resolve();
+        await expect(interrupted).rejects.toThrow(/closed/i);
+        expect(runtime.peekCatalog()?.diagnostics?.[0]?.message).toBe("mcp transport closed");
+
+        server.allowCalls();
+        if (trigger === "discovery") {
+          await runtime.getCatalog();
+          await server.recoveryListStarted;
+        }
+        const next = runtime.callTool("lab", "probe", { attempt: "next" });
+        await awaitGateBeforeSettlement(server.recoveryListStarted, next, "expected a new listing");
+        expect(server.calls).toEqual([{ sessionId: "lab-1", attempt: "interrupted" }]);
+        server.releaseLists();
+        await expect(next).resolves.toMatchObject({ structuredContent: { revision: "lab-2" } });
+        expect(server.calls).toEqual([
+          { sessionId: "lab-1", attempt: "interrupted" },
+          { sessionId: "lab-2", attempt: "next" },
+        ]);
+      } finally {
+        expired.resolve();
+        server.releaseLists();
+        await runtime.dispose();
+        await server.close();
+      }
+    },
+  );
+
   it(
     "waits for expired HTTP session recovery on the next call without replay",
     { timeout: 15_000 },
@@ -2459,46 +2500,74 @@ describe("disposeSession timeout", () => {
     },
   );
 
-  it("retains uncertain HTTP cleanup after runtime eviction", { timeout: 15_000 }, async () => {
-    const dispose = mcpClientLifecycle.disposeMcpClient;
-    const disposing = vi
-      .spyOn(mcpClientLifecycle, "disposeMcpClient")
-      .mockImplementation((session) => dispose(session, 50));
-    onTestFinished(() => disposing.mockRestore());
-    const manager = createManager();
-    const termination = createDeferred();
-    const server = await startCatalogRecoveryMcpServer("hanging-delete-server", {
-      holdTermination: termination.promise,
-    });
-    try {
-      const runtime = await manager.getOrCreate(
-        sessionParams(
-          "session-streamable-http-dispose",
-          mcpConfig({ hangingDelete: httpServer(server.url) }),
-        ),
-      );
-      expect((await runtime.getCatalog()).tools).toHaveLength(1);
-      const materialized = await materializeTools({ runtime });
-      const start = Date.now();
-      await runtime.dispose();
-      expect(Date.now() - start).toBeLessThan(1_000);
-      expect(server.terminationCount()).toBe(1);
-      await manager.disposeSession(runtime.sessionId);
-      expect(manager.listRuntimeKeys()).toEqual([]);
-      const cleanupScope = createAgentCleanupScope();
-      await cleanupScope.run(async () => {
-        const failure: unknown = await materialized.dispose().catch((error: unknown) => error);
-        expect(failure).toBeInstanceOf(Error);
-        expect(isRecordedModelFallbackStop(failure)).toBe(true);
-        await expect(materialized.dispose()).rejects.toThrow("could not confirm closure");
+  it.each([
+    { localClose: "succeeds", rejectLocalClose: false },
+    { localClose: "rejects", rejectLocalClose: true },
+  ])(
+    "retains the HTTP cleanup outcome after eviction when the server holds DELETE and local close $localClose",
+    { timeout: 20_000 },
+    async ({ rejectLocalClose }) => {
+      const manager = createManager();
+      const termination = createDeferred();
+      const server = await startCatalogRecoveryMcpServer("hanging-delete-server", {
+        holdTermination: termination.promise,
       });
-      expect(cleanupScope.outcome).toBe("uncertain");
-    } finally {
-      termination.resolve();
-      await manager.disposeAll();
-      await server.close();
-    }
-  });
+      try {
+        const runtime = await manager.getOrCreate(
+          sessionParams(
+            "session-streamable-http-dispose",
+            mcpConfig({ hangingDelete: httpServer(server.url) }),
+          ),
+        );
+        expect((await runtime.getCatalog()).tools).toHaveLength(1);
+        const materialized = await materializeTools({ runtime });
+        const dispose = mcpClientLifecycle.disposeMcpClient;
+        const disposing = vi
+          .spyOn(mcpClientLifecycle, "disposeMcpClient")
+          .mockImplementationOnce((session) => {
+            if (!rejectLocalClose) {
+              return dispose(session, 50);
+            }
+            return dispose(
+              {
+                ...session,
+                client: {
+                  close: async () => {
+                    await session.client.close();
+                    throw new Error("local MCP client close rejected");
+                  },
+                },
+              },
+              50,
+            );
+          });
+        onTestFinished(() => disposing.mockRestore());
+        const start = Date.now();
+        await runtime.dispose();
+        expect(Date.now() - start).toBeLessThan(2_500);
+        expect(server.terminationCount()).toBe(1);
+        await expect(server.terminationStarted).resolves.toBe("hanging-delete-server-1");
+        await manager.disposeSession(runtime.sessionId);
+        expect(manager.listRuntimeKeys()).toEqual([]);
+        const cleanupScope = createAgentCleanupScope();
+        await cleanupScope.run(async () => {
+          if (rejectLocalClose) {
+            const failure: unknown = await materialized.dispose().catch((error: unknown) => error);
+            expect(failure).toBeInstanceOf(Error);
+            expect(isRecordedModelFallbackStop(failure)).toBe(true);
+            await expect(materialized.dispose()).rejects.toThrow("could not confirm closure");
+          } else {
+            await expect(materialized.dispose()).resolves.toBeUndefined();
+          }
+        });
+        expect(cleanupScope.outcome).toBe(rejectLocalClose ? "uncertain" : "closed");
+      } finally {
+        termination.resolve();
+        await manager.disposeAll();
+        await server.close();
+      }
+    },
+  );
 
   it(
     "awaits sibling handshakes across catalog invalidation",

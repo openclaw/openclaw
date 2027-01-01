@@ -115,6 +115,7 @@ export type GeneratedCatalog = {
 
 type AndroidSourceFacts = {
   inventory: NativeI18nInventoryEntry[];
+  sharedInventory: NativeI18nInventoryEntry[];
   baseStrings: Map<string, ResourceString>;
   thirdPartyBaseStrings: Map<string, ResourceString>;
   wearBaseStrings: Map<string, ResourceString>;
@@ -427,8 +428,41 @@ export function collectToolDisplaySources(
   return sources;
 }
 
+export function collectToolActivitySources(value: unknown): Set<string> {
+  const sources = new Set<string>();
+  if (!value || typeof value !== "object" || !("labels" in value)) {
+    return sources;
+  }
+  const labels = value.labels;
+  if (!labels || typeof labels !== "object" || !("activity" in labels)) {
+    return sources;
+  }
+  const activity = labels.activity;
+  if (!activity || typeof activity !== "object") {
+    return sources;
+  }
+  for (const [key, text] of Object.entries(activity)) {
+    if (
+      /^(?:commands|readChanges|reads|changes|searches|fetches|memoryReads|memoryUpdates|memoryReadUpdates|memory|messages|waits|questions|other|unknown)(?:Running|Summary|Pending)$/.test(
+        key,
+      ) &&
+      typeof text === "string"
+    ) {
+      sources.add(text);
+    }
+  }
+  return sources;
+}
+
 async function readToolDisplaySources(): Promise<Set<string>> {
-  return collectToolDisplaySources(JSON.parse(await readFile(TOOL_DISPLAY_PATH, "utf8")));
+  const [display, operations] = await Promise.all([
+    readFile(TOOL_DISPLAY_PATH, "utf8"),
+    readFile(path.join(path.dirname(TOOL_DISPLAY_PATH), "tool-operations.json"), "utf8"),
+  ]);
+  return new Set([
+    ...collectToolDisplaySources(JSON.parse(display)),
+    ...collectToolActivitySources(JSON.parse(operations)),
+  ]);
 }
 
 const DIRECT_UI_LITERAL_PATTERNS = [
@@ -507,12 +541,16 @@ const ALLOWED_UI_LITERALS = new Map<string, ReadonlySet<string>>([
     new Set(["$versionName-dev"]),
   ],
   [
-    "apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt",
+    "apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatWorkSummary.kt",
     new Set(["$completedCount/${steps.size}", "✓"]),
   ],
   [
-    "apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsScreens.kt",
-    new Set(["${endpoint.host}:${endpoint.port}"]),
+    "apps/android/app/src/main/java/ai/openclaw/app/ui/GatewaySettingsScreen.kt",
+    new Set(["${endpoint.host}:${endpoint.port}", "gateway.example.test"]),
+  ],
+  [
+    "apps/android/app/src/main/java/ai/openclaw/app/ui/GatewayTrustDialog.kt",
+    new Set(["12:34:56:78:9A:BC:…"]),
   ],
   [
     "apps/android/app/src/main/java/ai/openclaw/app/ui/SidebarShell.kt",
@@ -834,30 +872,34 @@ function collectHelperLiteralFindings(source: string, repoPath: string): Android
 function collectTypedModelLiteralFindings(
   source: string,
   repoPath: string,
+  modelSource = source,
 ): AndroidUiLiteralFinding[] {
   const findings: AndroidUiLiteralFinding[] = [];
   const classPattern = /\b(?:data\s+class|class)\s+([A-Za-z_][A-Za-z0-9_]*)\s*/gu;
-  for (const declaration of source.matchAll(classPattern)) {
+  for (const declaration of modelSource.matchAll(classPattern)) {
     const className = declaration[1];
     if (!className) {
       continue;
     }
+    const classFields = UI_MODEL_CLASS_FIELDS.get(className);
+    if (modelSource !== source && !classFields) {
+      continue;
+    }
     const openingParen = findParameterOpening(
-      source,
+      modelSource,
       (declaration.index ?? 0) + declaration[0].length,
     );
     if (openingParen === null) {
       continue;
     }
-    const closingParen = findClosingDelimiter(source, openingParen, "(", ")");
+    const closingParen = findClosingDelimiter(modelSource, openingParen, "(", ")");
     if (closingParen === null) {
       continue;
     }
-    const parameters = splitTopLevelSegments(source, openingParen + 1, closingParen, {
+    const parameters = splitTopLevelSegments(modelSource, openingParen + 1, closingParen, {
       trackTypeArguments: true,
     });
     const userFacingParameters = new Map<string, number>();
-    const classFields = UI_MODEL_CLASS_FIELDS.get(className);
     parameters.forEach((parameter, index) => {
       const field = parameter.value.match(
         /\bval\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*String\??(?=\s*(?:=|$))/u,
@@ -872,7 +914,7 @@ function collectTypedModelLiteralFindings(
     const callPattern = new RegExp(`\\b${className}\\b`, "gu");
     for (const call of source.matchAll(callPattern)) {
       const callOpening = findParameterOpening(source, (call.index ?? 0) + call[0].length);
-      if (callOpening === null || callOpening === openingParen) {
+      if (callOpening === null || (modelSource === source && callOpening === openingParen)) {
         continue;
       }
       const callClosing = findClosingDelimiter(source, callOpening, "(", ")");
@@ -939,6 +981,7 @@ function findParameterOpening(source: string, startOffset: number): number | nul
 export function findUnlocalizedAndroidUiLiterals(
   source: string,
   repoPath: string,
+  modelSources: readonly string[] = [],
 ): AndroidUiLiteralFinding[] {
   if (!shouldScanUiLiterals(repoPath)) {
     return [];
@@ -977,7 +1020,9 @@ export function findUnlocalizedAndroidUiLiterals(
   }
   for (const finding of [
     ...collectHelperLiteralFindings(source, repoPath),
-    ...collectTypedModelLiteralFindings(source, repoPath),
+    ...[...new Set([source, ...modelSources])].flatMap((modelSource) =>
+      collectTypedModelLiteralFindings(source, repoPath, modelSource),
+    ),
   ]) {
     if (!isAllowedUiLiteral(repoPath, finding.source)) {
       findings.set(`${finding.line}\u0000${finding.source}`, finding);
@@ -1016,9 +1061,7 @@ export function selectDeterministicTranslation(source: string, values: readonly 
 }
 
 async function readInventory(): Promise<NativeI18nInventoryEntry[]> {
-  return parseNativeI18nInventory(await readFile(INVENTORY_PATH, "utf8")).filter(
-    (entry) => entry.surface === "android",
-  );
+  return parseNativeI18nInventory(await readFile(INVENTORY_PATH, "utf8"));
 }
 
 async function readArtifacts(): Promise<Map<string, NativeTranslations>> {
@@ -1137,7 +1180,7 @@ function renderKotlin(sourceToKey: ReadonlyMap<string, string>): string {
 
 async function readAndroidSourceFacts(): Promise<AndroidSourceFacts> {
   const [
-    inventory,
+    sharedInventory,
     baseStrings,
     thirdPartyBaseStrings,
     wearBaseStrings,
@@ -1151,6 +1194,7 @@ async function readAndroidSourceFacts(): Promise<AndroidSourceFacts> {
     readAllAndroidSource(),
     readToolDisplaySources(),
   ]);
+  const inventory = sharedInventory.filter((entry) => entry.surface === "android");
   const manualBase = [...baseStrings.values()].filter(
     (entry) => !entry.key.startsWith(MANAGED_PREFIX),
   );
@@ -1174,6 +1218,7 @@ async function readAndroidSourceFacts(): Promise<AndroidSourceFacts> {
   }
   return {
     inventory,
+    sharedInventory,
     baseStrings,
     thirdPartyBaseStrings,
     wearBaseStrings,
@@ -1185,7 +1230,25 @@ async function readAndroidSourceFacts(): Promise<AndroidSourceFacts> {
 
 export async function buildAndroidAppI18nCatalog(): Promise<GeneratedCatalog> {
   const [facts, artifacts] = await Promise.all([readAndroidSourceFacts(), readArtifacts()]);
-  const { inventory, thirdPartyBaseStrings, wearBaseStrings, sources, sourceToKey } = facts;
+  const {
+    inventory,
+    sharedInventory,
+    thirdPartyBaseStrings,
+    wearBaseStrings,
+    sources,
+    sourceToKey,
+  } = facts;
+  const sharedActivitySources = new Set(
+    inventory
+      .filter((entry) =>
+        entry.sites.some(
+          (site) =>
+            site.path ===
+            "apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-operations.json",
+        ),
+      )
+      .map((entry) => entry.source),
+  );
   const appMainInventoryBySource = new Map(
     inventory
       .filter((entry) => entry.sites.some((site) => site.path === APP_MAIN_STRINGS_REPO_PATH))
@@ -1213,7 +1276,15 @@ export async function buildAndroidAppI18nCatalog(): Promise<GeneratedCatalog> {
   const resources = new Map<string, string>();
   for (const locale of NATIVE_I18N_LOCALES) {
     const localeTranslations = artifacts.get(locale) ?? {};
-    const artifactTranslationsBySource = translationsBySource(inventory, localeTranslations);
+    const artifactTranslationsBySource = new Map([
+      ...translationsBySource(
+        sharedInventory.filter(
+          (entry) => entry.surface === "apple" && sharedActivitySources.has(entry.source),
+        ),
+        localeTranslations,
+      ),
+      ...translationsBySource(inventory, localeTranslations),
+    ]);
     try {
       await readFile(path.join(RESOURCE_ROOT, localeDirectory(locale), "strings.xml"), "utf8");
     } catch (error) {
@@ -1376,8 +1447,13 @@ export async function verifyAndroidAppI18n(catalog?: GeneratedCatalog) {
     );
     problems.push([`${label} English unused`, findUnusedAndroidResourceKeys(keys, references)]);
   }
+  const modelNames = [...UI_MODEL_CLASS_FIELDS.keys()].join("|");
+  const modelPattern = new RegExp(`\\bclass\\s+(?:${modelNames})\\b`, "u");
+  const modelSources = facts.sourceFiles
+    .map((file) => file.source)
+    .filter((source) => modelPattern.test(source));
   const uiFindings = facts.sourceFiles.flatMap((file) =>
-    findUnlocalizedAndroidUiLiterals(file.source, file.path),
+    findUnlocalizedAndroidUiLiterals(file.source, file.path, modelSources),
   );
   problems.push([
     "Unlocalized UI literals",

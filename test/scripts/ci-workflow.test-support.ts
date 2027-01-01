@@ -140,6 +140,7 @@ type WorkflowContext = Strings<"action" | "actor" | "authorAssociation" | "maint
     jobResults?: Record<string, string>;
     failureReportOutputs?: Record<string, string>;
     pullRequestNumber?: number;
+    baseRef?: string;
     resolveTargetOutputs?: Record<string, string>;
     validationTier?: "full" | "main";
     repository: string;
@@ -204,6 +205,7 @@ export function evaluateWorkflowExpression(
     github: {
       actor: context.actor ?? "",
       event_name: context.eventName,
+      base_ref: context.baseRef ?? "",
       job: context.job ?? "",
       repository: context.repository,
       repository_owner: context.repository.split("/")[0],

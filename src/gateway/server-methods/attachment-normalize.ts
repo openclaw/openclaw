@@ -9,6 +9,8 @@ import type { MediaFact } from "../../media/media-facts.js";
 
 export type ChatAttachment = SchemaContract<Omit<Static<typeof ChatAttachmentSchema>, "origin">> & {
   origin?: MediaFact["origin"];
+  imageUploadId?: string;
+  sha256?: string;
 };
 
 export type RpcAttachmentInput = Partial<Record<keyof ChatAttachment | "source", unknown>>;
@@ -75,6 +77,12 @@ function normalizeAttachmentContent(content: unknown): string | undefined {
   return undefined;
 }
 
+export function hasChatPhotoReference(
+  item: RpcAttachmentInput | undefined,
+): item is RpcAttachmentInput & { imageUploadId: string } {
+  return typeof item?.imageUploadId === "string";
+}
+
 export function normalizeRpcAttachmentsToChatAttachments(
   attachments: RpcAttachmentInput[] | undefined,
 ): ChatAttachment[] {
@@ -97,6 +105,12 @@ export function normalizeRpcAttachmentsToChatAttachments(
         const height = normalizeAttachmentNumber(a?.height);
 
         return {
+          ...(hasChatPhotoReference(a)
+            ? {
+                imageUploadId: a.imageUploadId,
+                sha256: typeof a.sha256 === "string" ? a.sha256 : undefined,
+              }
+            : {}),
           ...(typeof a?.videoUploadId === "string" ? { videoUploadId: a.videoUploadId } : {}),
           type: typeof a?.type === "string" ? a.type : undefined,
           ...(a?.type === "native-audio" && typeof a.recordingRevision === "string"
@@ -114,7 +128,10 @@ export function normalizeRpcAttachmentsToChatAttachments(
       })
       .filter(
         (a) =>
-          a.type === "native-audio" || a.content !== undefined || a.videoUploadId !== undefined,
+          a.type === "native-audio" ||
+          a.content !== undefined ||
+          a.videoUploadId !== undefined ||
+          a.imageUploadId !== undefined,
       ) ?? []
   );
 }

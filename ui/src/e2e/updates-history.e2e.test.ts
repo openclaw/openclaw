@@ -534,9 +534,10 @@ suite.define(() => {
       expect(
         await current.getByRole("link", { name: "Compare on GitHub" }).getAttribute("target"),
       ).toBe("_blank");
-      expect(await page.locator(".updates-facts").textContent()).toContain(
-        "Installed asGit checkout on main",
-      );
+      const installed = page
+        .locator(".updates-facts .settings-row")
+        .filter({ hasText: "Installed as" });
+      expect(await installed.locator(".settings-row__control").textContent()).toBe("Git checkout");
       await shot(page, "updates-git-light-1280");
     });
     await suite.withPage(pageOptions(390), async ({ page }) => {

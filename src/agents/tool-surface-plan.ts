@@ -172,9 +172,13 @@ export function applyAgentToolSurfaceCatalog({
       catalogParams.tools.some(
         (tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME && isAgentToolExecutionAvailable(tool),
       ));
+  const setting = catalogParams.config?.tools?.toolSearch;
   const keepLocalDefaults = toolSearchConfig.include
     ? !deferOptional
-    : catalogParams.config?.tools?.toolSearch === undefined;
+    : setting === undefined ||
+      (typeof setting === "object" &&
+        setting.exclude !== undefined &&
+        Object.keys(setting).every((key) => key === "exclude"));
   if (!codeModeControlsEnabled && keepLocalDefaults) {
     if (
       catalogParams.tools.some(

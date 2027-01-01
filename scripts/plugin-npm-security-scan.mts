@@ -85,6 +85,7 @@ const REVIEWED_CRITICAL_FINDING_CONTENT_SHA256 = new Map<string, readonly string
       "29c9b8d2f815484d2c9f76c3d83c9e8141cbf36c159c11162797f78d1185166b",
       "af3072ff71b6415d903847a03545b1b66e93f83c5e6c85bf9f1d043d8119044a",
       "e46a7ef4cd96c0847847fb1ae105999541308ab0b7723c04d4dc4ef56e9429cd",
+      "f28596d4c91e777d88b16cb53f4c757cb9a6082d9d6fdff90ad938932a613a06",
     ],
   ],
 ]);
@@ -105,6 +106,30 @@ const REVIEWED_PACKED_FILES = new Map<string, { sha256: string; ruleId: string; 
       sha256: "dd8c058c54b4a97e230df65514686f67cb1d638d3049a24e701e0cb103976654",
       ruleId: "dangerous-exec",
       limit: 1,
+    },
+  ],
+  [
+    "@openclaw/matrix:node_modules/re2js/build/index.cjs",
+    {
+      sha256: "30264a26082c75b4948a06b0df2025615f7974533c1c2ca3515b9172361413e7",
+      ruleId: "dynamic-code-execution",
+      limit: 4,
+    },
+  ],
+  [
+    "@openclaw/matrix:node_modules/re2js/build/index.js",
+    {
+      sha256: "364ae3d3d6bee0521a3d37f613dd760d329e5a815581dc1ea6338dfed7d0f06f",
+      ruleId: "dynamic-code-execution",
+      limit: 4,
+    },
+  ],
+  [
+    "@openclaw/matrix:node_modules/re2js/build/index.umd.js",
+    {
+      sha256: "6643cae301745d87d9120042d50e3b4de11e20b00a9fca6590ecbea30229be4a",
+      ruleId: "dynamic-code-execution",
+      limit: 4,
     },
   ],
 ]);

@@ -117,7 +117,6 @@ it("keeps the agent run on message observations when channel preparation throws"
           openaiWsWarmup: false,
         };
         config.agents!.entries = { main: {} };
-        // Expose the actual message tool, without unrelated discovery/code-mode hops.
         config.tools = { profile: "full", allow: ["message"], codeMode: false, toolSearch: false };
         config.gateway = { auth: { mode: "token", token }, controlUi: { enabled: false } };
         const fixtureConfig = withFixturePlugin(config, pluginDir, CHANNEL);
@@ -140,7 +139,6 @@ it("keeps the agent run on message observations when channel preparation throws"
             deliver: false,
             idempotencyKey: randomUUID(),
           });
-          // Queue custody is pending, not terminal; retain the original wait budget.
           const deadline = Date.now() + 30_000;
           let settled: { runId: string; status: string };
           do {

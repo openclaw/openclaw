@@ -3,10 +3,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  WORKER_PROTOCOL_FEATURES,
-  WORKER_RPC_SET_VERSION,
-} from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -23,6 +19,7 @@ import {
   type WorkerProcessResult,
 } from "./worker-process-protocol.js";
 import { runWorkerProcess } from "./worker-process.js";
+import { createWorkerLaunchDescriptorForTest } from "./worker-process.test-support.js";
 import { createWorkerRuntimeEnvironment, runWorkerDescriptor } from "./worker.runtime.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -51,31 +48,8 @@ vi.mock("./worker.runtime.js", () => ({
   createWorkerRuntimeEnvironment: vi.fn(),
 }));
 
-const descriptor = {
-  version: 4,
-  connectionEndpoint: { kind: "unix", socketPath: "/tmp/openclaw-worker/gateway.sock" },
-  admission: {
-    environmentId: "environment-1",
-    credential: ["worker", "fixture", "value"].join("-"),
-    sessionId: "session-1",
-    ownerEpoch: 1,
-    rpcSetVersion: WORKER_RPC_SET_VERSION,
-    handshake: {
-      bundleHash: "a".repeat(64),
-      openclawVersion: "2026.7.12",
-      protocolFeatures: [...WORKER_PROTOCOL_FEATURES],
-    },
-  },
+const descriptor = createWorkerLaunchDescriptorForTest({
   assignment: {
-    agentId: "agent-1",
-    operationalRunInstance: { instanceId: "instance-run-1", runId: "run-1" },
-    agentRuntimeIdentityToken: "signed-runtime-token",
-    runId: "run-1",
-    turnId: "turn-1",
-    prompt: "Inspect the workspace.",
-    suppressPromptTranscript: false,
-    workspaceDir: "/tmp/openclaw-worker/workspace",
-    modelRef: { provider: "provider-1", model: "model-1" },
     inferenceOptions: { reasoning: "medium", maxTokens: 512 },
     initialMessages: [
       { role: "user", content: [{ type: "text", text: "Earlier context." }], timestamp: 1 },
@@ -84,11 +58,12 @@ const descriptor = {
     liveEvents: { ackedSeq: 12, nextSeq: 13 },
     toolAuthority: { allowedToolNames: ["read", "exec"] },
   },
-} satisfies WorkerLaunchDescriptor;
+});
+const serializedDescriptor = JSON.stringify(descriptor);
 
 function commandInput() {
   const input = new PassThrough();
-  input.end(JSON.stringify(descriptor));
+  input.end(serializedDescriptor);
   return input;
 }
 
