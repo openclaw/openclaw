@@ -117,7 +117,7 @@ it.skipIf(process.platform !== "linux" || process.getuid?.() === 0)(
     vi.stubEnv("SHELL", shell);
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(home, "state"));
     const request = {
-      command: "printf ready",
+      command: 'test /proc/$$/exe -ef "$HOME/sh" && printf ready',
       workdir: home,
       env: { HOME: home, OPENCLAW_SHELL: "exec" },
       usePty: false,
@@ -128,8 +128,7 @@ it.skipIf(process.platform !== "linux" || process.getuid?.() === 0)(
       prepareHostExecSpawn({ ...request, shellBinding, execCommand: request.command });
     const launch = await prepare();
     const argv = launch.argv;
-    expect(argv[0]).toBe(shell);
-    const ran = spawnSync(shell, argv.slice(1), { env: launch.env, encoding: "utf8" });
+    const ran = spawnSync(argv[0]!, argv.slice(1), { env: launch.env, encoding: "utf8" });
     expect(ran).toMatchObject({ status: 0, stdout: "ready" });
     fs.chmodSync(shell, 0o711);
     await expect(prepare()).rejects.toThrow(/shell changed/i);
@@ -137,6 +136,7 @@ it.skipIf(process.platform !== "linux" || process.getuid?.() === 0)(
 );
 
 it.skipIf(process.platform === "win32").each([
+  { durable: false, github: false },
   { durable: false, github: true },
   { durable: true, github: true },
   { durable: true, github: false },

@@ -611,7 +611,7 @@ export async function runExecProcess({
         stdinMode: backendExecSpec.stdinMode,
       };
     }
-    if (settleShell && (opts.githubProfileDir || durable) && opts.shellBinding) {
+    if (settleShell && opts.shellBinding) {
       shellCheck = await trackDeferredShellLaunch();
     }
     const spec = await prepareHostExecSpawn({

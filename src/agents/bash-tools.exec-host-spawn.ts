@@ -122,7 +122,7 @@ export async function prepareHostExecSpawn(
               shellIdentity: params.shellBinding?.assertPinned(),
               shellCheck: params.shellCheck,
             })
-          : params.durable && params.shellBinding
+          : params.shellBinding
             ? buildDeferredShellArgv(
                 shellArgv,
                 params.shellBinding.assertPinned(),

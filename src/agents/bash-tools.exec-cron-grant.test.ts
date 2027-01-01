@@ -674,26 +674,31 @@ it
   },
 );
 
-it.skipIf(process.platform === "win32").each([false, true])(
-  "counts a scheduled GitHub command only when the final shell is accepted (PTY %s)",
-  async (usePty) => {
+it.skipIf(process.platform === "win32").each(["service", "GitHub", "GitHub PTY"])(
+  "counts a scheduled %s command only when the final shell is accepted",
+  async (mode) => {
     const shell = path.join(workdir, "sh");
-    const profile = path.join(workdir, "profile");
-    fs.mkdirSync(profile, { mode: 0o700 });
-    fs.writeFileSync(path.join(profile, "hosts.yml"), "github.com:\n  oauth_token: synthetic\n", {
-      mode: 0o600,
-    });
+    const profile = mode === "service" ? undefined : path.join(workdir, "profile");
+    if (profile) {
+      fs.mkdirSync(profile, { mode: 0o700 });
+      fs.writeFileSync(path.join(profile, "hosts.yml"), "github.com:\n  oauth_token: synthetic\n", {
+        mode: 0o600,
+      });
+    } else {
+      vi.stubEnv("OPENCLAW_SERVICE_MARKER", "test");
+    }
     fs.writeFileSync(shell, '#!/bin/sh\nexec /bin/sh "$@"\n', { mode: 0o700 });
     vi.stubEnv("SHELL", shell);
     const command =
-      'test "$GH_TOKEN" = synthetic && echo ran >> effects; echo "The Gateway shell changed" >&2; exit 1';
+      (profile ? 'test "$GH_TOKEN" = synthetic && ' : "") +
+      'echo ran >> effects; echo "The Gateway shell changed" >&2; exit 1';
     await prepareCronRun(true, null, undefined, command);
     const request = {
       command,
       env: { HOME: workdir, PATH: process.env.PATH ?? "/usr/bin:/bin" },
       workdir,
       githubProfileDir: profile,
-      usePty,
+      usePty: mode === "GitHub PTY",
     };
     const run = async (change: "metadata" | "replace" | "retry") => {
       const shellBinding = await bindHostExecShell(request);
@@ -717,11 +722,20 @@ it.skipIf(process.platform === "win32").each([false, true])(
         settleShell: approval.settleShell,
         initiateSpawn: (launch, settlement) =>
           initiate(() => {
-            const started = launch();
-            if (change === "replace") {
+            if (change !== "replace") {
+              return launch();
+            }
+            const replaceShell = () => {
               fs.renameSync(shell, shell + ".old");
               fs.writeFileSync(shell, "#!/bin/sh\necho changed >> effects\n", { mode: 0o700 });
+            };
+            if (!profile) {
+              expect(settlement).toBeDefined();
+              replaceShell();
+              return launch();
             }
+            const started = launch();
+            replaceShell();
             return started;
           }, settlement),
       });
@@ -733,7 +747,7 @@ it.skipIf(process.platform === "win32").each([false, true])(
     const initial = await listCronStandingGrants();
     expect(initial).toMatchObject([{ useCount: 1, lastUsedAtMs: expect.any(Number) }]);
     fs.unlinkSync(effects);
-    if (!usePty) {
+    if (mode === "GitHub") {
       const build = githubLaunch.buildGitHubExecLaunchArgv;
       using verifier = vi.spyOn(githubLaunch, "buildGitHubExecLaunchArgv");
       verifier.mockImplementation((...args) => {
