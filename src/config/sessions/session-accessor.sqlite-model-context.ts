@@ -1,12 +1,15 @@
 import { isMainThread } from "node:worker_threads";
 import type { AgentMessage, SessionTreeEntry } from "@openclaw/agent-core";
 import { sql, type Compilable, type Expression } from "kysely";
+import { readConsumedBoundary } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
 import {
   iterateSessionContextEntries,
   iterateSessionContextMessages,
   projectSessionContextMessage,
 } from "../../../packages/agent-core/src/harness/session/session.js";
 import {
+  hasUnsettledToolStatus,
+  UNSETTLED_TOOL_RESULT_DETAIL_KEY,
   isSyntheticMissingToolResult,
   SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY,
 } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
@@ -56,6 +59,7 @@ import type {
   SessionTranscriptContextSnapshot,
   SessionTranscriptModelContext,
 } from "./session-history-read.types.js";
+import { projectSessionModelContextNavigation } from "./session-model-context-navigation.js";
 import {
   readModelContextNavigationPages,
   readModelContextNavigationRevision,
@@ -676,7 +680,7 @@ function withTranscriptContextSnapshot<T>(
             rows: navigation,
             entries,
             anchorFound,
-            prepared,
+            prepared: cachedPreparation,
           } = readModelContextNavigationPages({
             database: database.db,
             navigationWriteRevision,
@@ -721,6 +725,66 @@ function withTranscriptContextSnapshot<T>(
                 parameter((row) => row.seq),
               ),
           );
+          let prepared = cachedPreparation;
+          const checkpointIndex = entries.findLastIndex(
+            (entry) => entry.type === "compaction" || entry.type === "reset",
+          );
+          const checkpoint = entries[checkpointIndex];
+          const marked =
+            checkpoint?.type === "compaction" && readConsumedBoundary(checkpoint.details);
+          if (marked || limits?.forCompaction) {
+            const first = marked
+              ? entries.findIndex((entry) => entry.id === checkpoint.firstKeptEntryId)
+              : checkpointIndex + 1;
+            const retained =
+              first < 0
+                ? []
+                : entries.slice(first, limits?.forCompaction ? undefined : checkpointIndex);
+            if (
+              retained.some(
+                (entry) =>
+                  entry.type === "message" &&
+                  entry.message.role === "assistant" &&
+                  entry.message.api === undefined,
+              )
+            ) {
+              const sources = retained.filter(
+                (entry) =>
+                  entry.type === "message" &&
+                  (entry.message.role === "assistant" || entry.message.role === "toolResult"),
+              );
+              for (const batch of chunkItems(sources, MODEL_CONTEXT_PAYLOAD_BATCH_SIZE)) {
+                const pending = new Map(batch.map((entry) => [entry.seq, entry]));
+                for (const row of iterateSqliteQuerySync(
+                  database.db,
+                  transcriptRows
+                    .select(["seq", transcriptEventJsonSql(database.db).as("event_json")])
+                    .where("seq", "in", sqliteNumberSet([...pending.keys()])),
+                )) {
+                  const entry = pending.get(row.seq);
+                  if (entry?.type !== "message") {
+                    throw new Error("Unexpected checkpoint tool source");
+                  }
+                  const projected = projectSessionModelContextNavigation(
+                    hydrateContextEntry(row.event_json, entry),
+                  );
+                  if (
+                    projected.type !== "message" ||
+                    projected.id !== entry.id ||
+                    projected.message.role !== entry.message.role
+                  ) {
+                    throw new Error("Checkpoint tool source does not match the selected history");
+                  }
+                  entry.message = projected.message;
+                  pending.delete(row.seq);
+                }
+                if (pending.size) {
+                  throw new Error("Checkpoint tool source is unavailable");
+                }
+              }
+              prepared = undefined;
+            }
+          }
           if (seed) {
             if (seed.admittedKey) {
               const source = transcriptEventNavigationSql(database.db);
@@ -931,11 +995,14 @@ function withTranscriptContextSnapshot<T>(
                 if (
                   entry.type === "message" &&
                   entry.message.role === "toolResult" &&
-                  isSyntheticMissingToolResult(entry.message) &&
                   hydrated.type === "message" &&
                   hydrated.message.role === "toolResult"
                 ) {
-                  hydrated.message.details = { [SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY]: true };
+                  if (isSyntheticMissingToolResult(entry.message)) {
+                    hydrated.message.details = { [SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY]: true };
+                  } else if (hasUnsettledToolStatus(entry.message.details)) {
+                    hydrated.message.details = { [UNSETTLED_TOOL_RESULT_DETAIL_KEY]: true };
+                  }
                 }
                 if (
                   maxChars !== undefined &&

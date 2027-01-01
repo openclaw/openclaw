@@ -68,15 +68,15 @@ describe("applyAgentCompactionSettingsFromConfig", () => {
     expect(applyOverrides).not.toHaveBeenCalled();
   });
 
-  it("applies keepRecentTokens when explicitly configured", () => {
-    const { settingsManager, applyOverrides } = applyReserve(20_000, undefined, {
-      keepRecentTokens: 15_000,
-    });
-    expect(settingsManager.getCompactionKeepRecentTokens()).toBe(15_000);
-    expect(applyOverrides).toHaveBeenCalledWith({
-      compaction: { keepRecentTokens: 15_000 },
-    });
-  });
+  it.each([15_000, 20_000])(
+    "applies keepRecentTokens=%i when explicitly configured",
+    (keepRecentTokens) => {
+      const cfg = { keepRecentTokens };
+      const { settingsManager, applyOverrides } = applyReserve(20_000, undefined, cfg);
+      expect(settingsManager.getCompactionKeepRecentTokens(0)).toBe(keepRecentTokens);
+      expect(applyOverrides).toHaveBeenCalledWith({ compaction: { keepRecentTokens } });
+    },
+  );
 
   it("preserves current keepRecentTokens when it is unset", () => {
     const { settingsManager, applyOverrides } = applyReserve(25_000, undefined, {});

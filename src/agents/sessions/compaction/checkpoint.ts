@@ -1293,6 +1293,7 @@ export async function runCheckpointCompaction(params: {
       firstKeptEntryId: preparation.firstKeptEntryId,
       tokensBefore: preparation.tokensBefore,
       details: {
+        ...preparation.details,
         readFiles,
         modifiedFiles,
         ...(preparation.latestUnresolvedUserRequest

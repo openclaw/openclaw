@@ -1,6 +1,10 @@
 import type { AgentMessage } from "@openclaw/agent-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
+import {
+  hasUnsettledToolStatus,
+  SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY,
+  UNSETTLED_TOOL_RESULT_DETAIL_KEY,
+} from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { memoizeFrozenPlainDataProjection } from "./immutable-data.js";
 import {
   isOwnedTranscriptPayload,
@@ -11,16 +15,19 @@ export const MODEL_CONTEXT_PRIVATE_METADATA_KEYS = ["upstreamUserText"] as const
 
 const stripDetails = memoizeFrozenPlainDataProjection((record: Record<string, unknown>) => {
   const details = asOptionalRecord(record.details);
-  if (
-    details?.[SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY] === true &&
-    Object.keys(details).length === 1
-  ) {
+  const key =
+    details?.[SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY] === true
+      ? SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY
+      : hasUnsettledToolStatus(details)
+        ? UNSETTLED_TOOL_RESULT_DETAIL_KEY
+        : undefined;
+  if (key && details?.[key] === true && Object.keys(details).length === 1) {
     return record;
   }
   const owned = isOwnedTranscriptPayload(record);
   const sanitized = { ...record };
-  if (details?.[SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY] === true) {
-    const marker = { [SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY]: true };
+  if (key) {
+    const marker = { [key]: true };
     sanitized.details = owned ? Object.freeze(marker) : marker;
   } else {
     delete sanitized.details;

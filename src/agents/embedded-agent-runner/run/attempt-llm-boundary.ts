@@ -46,6 +46,7 @@ import {
 import type { LlmBoundaryOptions, UserTranscriptContext } from "./attempt-llm-boundary.types.js";
 import {
   materializeSteeringRuntimeContext,
+  buildSystemUpdateMessage,
   projectSystemUpdateMessage,
   type RuntimeContextCustomMessage,
 } from "./runtime-context-prompt.js";
@@ -422,6 +423,7 @@ export function installModelPromptProjection(params: {
   prependContext?: string;
   appendContext?: string;
   shouldCapturePrompt: () => boolean;
+  replayCurrentTranscript?: boolean;
   carrier?: RuntimeContextCustomMessage;
   recorder?: UserTurnTranscriptRecorder;
   getUserTranscriptContexts?: () => readonly UserTranscriptContext[] | undefined;
@@ -430,6 +432,7 @@ export function installModelPromptProjection(params: {
   assertCurrent?: SessionSourceAssertion;
 }): () => void {
   if (
+    !params.replayCurrentTranscript &&
     !params.recorder?.captureModelPromptProjection &&
     !params.getUserTranscriptContexts &&
     (!params.modelPrompt?.trim() || params.modelPrompt === params.transcriptPrompt) &&
@@ -495,6 +498,11 @@ export function installModelPromptProjection(params: {
     if (target?.role !== "user") {
       return undefined;
     }
+    const sourceIndex = messages.indexOf(target);
+    const continuing =
+      params.replayCurrentTranscript &&
+      sourceIndex >= 0 &&
+      messages.slice(sourceIndex + 1).some((message) => message.role === "assistant");
     const firstText =
       typeof target.content === "string"
         ? target.content
@@ -505,7 +513,7 @@ export function installModelPromptProjection(params: {
       frozen ??
       (firstText === undefined
         ? undefined
-        : context
+        : context || continuing
           ? firstText
           : resolveModelPromptText({ ...params, text: firstText }));
     if (
@@ -516,13 +524,35 @@ export function installModelPromptProjection(params: {
     ) {
       text = firstText;
     }
+    const continuation =
+      continuing && !context
+        ? [
+            params.prependContext,
+            params.transcriptPrompt !== firstText && params.transcriptPrompt !== frozen
+              ? params.transcriptPrompt
+              : undefined,
+            params.modelPrompt !== params.transcriptPrompt &&
+            params.modelPrompt !== firstText &&
+            params.modelPrompt !== frozen
+              ? params.modelPrompt
+              : undefined,
+            params.appendContext,
+          ]
+            .filter(Boolean)
+            .join("\n\n")
+        : "";
     if (
       text === undefined ||
-      !(frozen !== undefined || text !== firstText || recorder?.captureModelPromptProjection)
+      !(
+        frozen !== undefined ||
+        text !== firstText ||
+        recorder?.captureModelPromptProjection ||
+        continuation
+      )
     ) {
       return undefined;
     }
-    return { target, targetProjection, frozen, text, recorder };
+    return { target, targetProjection, frozen, text, recorder, continuation };
   };
   const releaseCarrier =
     params.carrier && params.recorder?.prepareModelPromptProjection
@@ -579,6 +609,11 @@ export function installModelPromptProjection(params: {
             continue;
           }
           const { target, targetProjection, frozen, recorder } = projection;
+          if (projection.continuation) {
+            promptMessages = promptMessages.concat(
+              buildSystemUpdateMessage(projection.continuation, "runtime-context", true, "append"),
+            );
+          }
           let { text } = projection;
           const captureProjection = recorder?.captureModelPromptProjection;
           if (frozen === undefined && captureProjection) {

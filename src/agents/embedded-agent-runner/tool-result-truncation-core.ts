@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { hasUnsettledToolStatus } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import { formatFullOutputFooter } from "../sessions/tools/tool-contracts.js";
 import { resolveLiveToolResultMaxChars } from "../tool-result-limits.js";
@@ -432,6 +433,13 @@ export function buildToolResultReplacementPlan(params: {
     aggregateCandidates.length * estimateToolResultTextChars(DEFAULT_SUFFIX(1))
       ? COMPACT_RECOVERY_SUFFIX
       : DEFAULT_SUFFIX;
+  if (aggregatePressureExceeded) {
+    aggregateCandidates.sort(
+      (a, b) =>
+        Number(hasUnsettledToolStatus(a.source.details)) -
+        Number(hasUnsettledToolStatus(b.source.details)),
+    );
+  }
   const aggregateIndices = new Set<number>();
   let remainingReduction = aggregatePressureExceeded
     ? remainingChars - params.aggregateBudgetChars

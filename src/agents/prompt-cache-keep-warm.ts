@@ -303,6 +303,7 @@ function readCompactionSettings(
   { agentId }: Pick<Candidate, "agentId">,
   sessionId: string,
   contextTokenBudget: number,
+  keepRecentTokens?: number,
 ): CompactionSettings {
   return createPreparedEmbeddedAgentSettingsManager({
     agentId,
@@ -311,7 +312,7 @@ function readCompactionSettings(
     agentDir: resolveAgentDir(cfg, agentId),
     cfg,
     contextTokenBudget,
-  }).getCompactionSettings();
+  }).getCompactionSettings(keepRecentTokens);
 }
 
 async function readPlan(
@@ -325,7 +326,7 @@ async function readPlan(
   /** Window of the reply that just settled, when planning the summary ahead of the trigger. */
   settledWindow?: number,
   previous?: ServedRoute,
-  betweenTools = false,
+  turn?: RunningTurn,
 ): Promise<Plan | string> {
   if (entry.archivedAt !== undefined || entry.pendingFinalDelivery) {
     return "archived or delivering";
@@ -388,7 +389,7 @@ async function readPlan(
       return "idle summary held";
     }
   }
-  const settled = readSettledReply(branch, entry.status === "done", betweenTools);
+  const settled = readSettledReply(branch, entry.status === "done", turn !== undefined);
   if (
     !last ||
     !settled ||
@@ -454,7 +455,13 @@ async function readPlan(
   if (!ahead && promptTokens >= maxPromptTokens) {
     return "near context limit";
   }
-  const settings = readCompactionSettings(cfg, candidate, entry.sessionId, contextWindow);
+  const settings = readCompactionSettings(
+    cfg,
+    candidate,
+    entry.sessionId,
+    contextWindow,
+    turn?.pendingUserEntryId ? 0 : undefined,
+  );
   const extraParams = resolveExtraParams({
     cfg,
     provider: route.provider,
@@ -902,6 +909,7 @@ async function summarizeIdleSession(params: {
   requester: SessionForkRequester;
   workspaceDir: string;
   compaction: NonNullable<Series["compaction"]>;
+  pendingUserEntryId?: string;
   expiresAt: number;
   series: Pick<Series, "promptTokens" | "ttlMs" | "nextView" | "windowCovers">;
   signal: AbortSignal;
@@ -927,6 +935,7 @@ async function summarizeIdleSession(params: {
         {
           itemId: generateSessionEntryId(),
           settings: compaction.settings,
+          pendingUserEntryId: params.pendingUserEntryId,
           mode: "auto",
           requestBudget: createCompactionRequestBudget({
             contextWindow: compaction.contextWindow,
@@ -1651,7 +1660,12 @@ function trackSummary(
   return summary;
 }
 
-type RunningTurn = { promptTokens: number; contextWindow: number; onStarted: () => void };
+type RunningTurn = {
+  promptTokens: number;
+  contextWindow: number;
+  pendingUserEntryId?: string;
+  onStarted: () => void;
+};
 
 async function writeEarlySummary(
   cfg: OpenClawConfig,
@@ -1678,7 +1692,7 @@ async function writeEarlySummary(
     observed,
     previous ? undefined : (turn?.contextWindow ?? entry.contextTokens),
     previous,
-    turn !== undefined,
+    turn,
   );
   if (typeof plan === "string" || !plan.source || !plan.series.compaction) {
     log.info("Early compaction summary not started", {
@@ -1726,6 +1740,7 @@ async function writeEarlySummary(
     expiresAt: touchAt + series.ttlMs,
     signal,
     owner: EARLY_SUMMARY_OWNER,
+    pendingUserEntryId: turn?.pendingUserEntryId,
     onAttempt: (cut) => tracked.onAttempt(source.entryId, cut),
     onProgress: tracked.onProgress,
     onUsage: compacting?.onUsage,

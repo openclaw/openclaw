@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { AgentMessage } from "../../types.js";
+import {
+  buildSessionContext,
+  collectSessionContextEntryFact,
+  iterateSessionContextEntryFacts,
+} from "../session/session.js";
 import type { SessionTreeEntry } from "../types.js";
 import {
   collectCompactionPreparationEntryFact,
@@ -10,7 +15,12 @@ import {
   createContextUsage,
   createMessageEntry as messageEntry,
 } from "./compaction.test-support.js";
-import { assistant as assistantMessage, toolResult, user } from "./shard-fixtures.test-support.js";
+import {
+  assistant as assistantMessage,
+  toolResult,
+  toolCall,
+  user,
+} from "./shard-fixtures.test-support.js";
 import { compactionEntry } from "./summary-capture.test-support.js";
 
 const settings = { enabled: true, reserveTokens: 1_000, keepRecentTokens: 1 };
@@ -189,4 +199,122 @@ it("prepares detached source indexes with reset retention, exact usage and uncha
   expect(() =>
     prepareCompactionEntryFacts([...facts.slice(0, 1), ...facts.slice(-1)], settings),
   ).toThrow("Invalid background result placement marker");
+});
+
+it.each([
+  "complete",
+  "running",
+  "async",
+  "async-next",
+  "placed",
+  "native",
+  "error",
+  "duplicate",
+  "unpaired",
+  "aborted",
+  "late",
+  "unknown",
+  "old",
+  "foreign",
+  "positive",
+])("keeps uncertain tool groups and reads the %s checkpoint", (kind) => {
+  const first = {
+    ...toolCall("read", {}, "one"),
+    ...(kind.startsWith("async") ? { async: true as const } : {}),
+  };
+  const entries: SessionTreeEntry[] = [
+    messageEntry(user("Original request"), 0),
+    messageEntry(assistantMessage([first], { stopReason: "toolUse", responseId: "first" }), 1),
+    messageEntry(
+      toolResult("outcome", {
+        toolCallId: "one",
+        isError: kind === "error",
+        details: kind === "running" ? { status: "running" } : {},
+      }),
+      2,
+    ),
+    messageEntry(user("Hold delivery"), 3),
+    messageEntry(
+      assistantMessage([toolCall("read", {}, kind === "duplicate" ? "one" : "two")], {
+        stopReason: kind === "aborted" ? "aborted" : "toolUse",
+        responseId: kind === "async" ? "first" : "second",
+        api: kind === "native" ? "cli" : "test-api",
+      }),
+      4,
+    ),
+    messageEntry(
+      toolResult([{ type: "image", data: "AA==", mimeType: "image/png" }], { toolCallId: "two" }),
+      5,
+    ),
+  ];
+  if (kind === "unpaired") {
+    entries.splice(2, 1);
+  }
+  if (kind === "placed") {
+    entries.push({
+      ...messageEntry(
+        Object.assign(
+          assistantMessage("background", { provider: "openclaw", model: "automation-result" }),
+          { excludeFromContext: true, openclawModelPlacement: "pending" },
+        ),
+        6,
+      ),
+      id: "pending",
+    });
+    entries.push({
+      type: "custom",
+      id: "placement",
+      parentId: "pending",
+      timestamp: new Date(0).toISOString(),
+      customType: "openclaw.background-result-placement",
+      data: { afterEntryId: "entry-5", resultEntryIds: ["pending"] },
+    });
+  }
+  if (kind === "late") {
+    entries.push(messageEntry(toolResult("late", { toolCallId: "one" }), 6));
+  }
+  const constraints = {
+    requestBoundary: { entryId: "entry-0", preserve: true, summarizeConsumed: kind !== "positive" },
+  };
+  const budget = { ...settings, keepRecentTokens: kind === "positive" ? 20_000 : 0 };
+  const result = prepareCompaction(entries, budget, "unresolved", constraints);
+  const sources = entries.map(collectCompactionPreparationEntryFact);
+  const facts = prepareCompactionEntryFacts(sources, budget, "unresolved", constraints);
+  expect(facts.ok).toBe(result.ok);
+  if (!result.ok || !facts.ok) {
+    throw new Error("Unexpected preparation failure");
+  }
+  expect(facts.value?.details).toEqual(result.value?.details);
+  const checkpoint = compactionEntry(7, "summary", "entry-0", {
+    details:
+      kind === "old"
+        ? {}
+        : {
+            consumedBeforeEntryId:
+              kind === "foreign" ? "other-branch" : kind === "unknown" ? 42 : "entry-4",
+          },
+  });
+  const path = [...entries, checkpoint];
+  const selected = Array.from(
+    iterateSessionContextEntryFacts(path.map(collectSessionContextEntryFact)),
+  ).map(({ entry }) => entry.id);
+  const drops = kind === "complete" || kind === "positive" || kind === "async-next";
+  expect(selected.includes("entry-1")).toBe(!drops);
+  expect(selected.includes("entry-2")).toBe(kind !== "unpaired" && !drops);
+  expect(selected).toContain("entry-0");
+  expect(selected).toContain("entry-3");
+  expect(buildSessionContext(path).messages).toContainEqual(
+    expect.objectContaining({
+      role: "toolResult",
+      content: [{ type: "image", data: "AA==", mimeType: "image/png" }],
+    }),
+  );
+  if (kind === "complete") {
+    expect(result.value?.messagesToSummarize).toEqual(
+      entries.slice(1, 3).map((e) => (e.type === "message" ? e.message : undefined)),
+    );
+  }
+  if (kind === "positive") {
+    expect(result.value?.details).toBeUndefined();
+  }
 });

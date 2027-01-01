@@ -133,11 +133,11 @@ export class SettingsManager {
     return this.settings.compaction?.reserveTokens ?? 16384;
   }
 
-  getCompactionKeepRecentTokens(): number {
-    return this.settings.compaction?.keepRecentTokens ?? 20000;
+  getCompactionKeepRecentTokens(fallback = 20_000): number {
+    return this.settings.compaction?.keepRecentTokens ?? fallback;
   }
 
-  getCompactionSettings(): {
+  getCompactionSettings(keepRecentTokens?: number): {
     enabled: boolean;
     reserveTokens: number;
     keepRecentTokens: number;
@@ -145,7 +145,7 @@ export class SettingsManager {
     return {
       enabled: this.getCompactionEnabled(),
       reserveTokens: this.getCompactionReserveTokens(),
-      keepRecentTokens: this.getCompactionKeepRecentTokens(),
+      keepRecentTokens: this.getCompactionKeepRecentTokens(keepRecentTokens),
     };
   }
 

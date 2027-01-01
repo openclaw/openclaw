@@ -85,7 +85,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
 
   protected appendEntryAsync<T extends SessionEntry>(
     entry: T,
-    options?: AppendPersistenceOptions,
+    options?: AppendPersistenceOptions & { expectedMutationAt?: number | null },
     preserveParent = false,
     modelPromptProjection?: PreparedModelPromptProjection,
   ): Promise<{
@@ -164,7 +164,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
           "reload",
           message,
           options?.beforeFreshMessageCommit,
-          undefined,
+          options?.expectedMutationAt,
           !activeBranchAppend ||
             canonical.type !== "message" ||
             canonical.message.role === "user" ||

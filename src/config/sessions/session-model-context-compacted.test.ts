@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
+import * as msg from "../../../packages/agent-core/src/harness/compaction/shard-fixtures.test-support.js";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { buildSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
 import { SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
@@ -55,6 +56,74 @@ import { readActiveTranscriptEntryAnchorAsync } from "./session-transcript-ancho
 import { reconcileSessionTranscriptIndexInTransaction } from "./session-transcript-index.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import { createTranscriptEventInserter, transcriptEventJsonSql } from "./transcript-payload.js";
+
+it("refreshes older tool facts before filtering a marked checkpoint", () =>
+  withOpenClawTestState({ label: "midturn-legacy-navigation" }, async (state) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "midturn",
+      sessionKey: "agent:main:midturn",
+      storePath: state.statePath("transcript.sqlite"),
+    };
+    await importSqliteSessionRowsBatch([
+      {
+        ...scope,
+        entry: { sessionId: scope.sessionId, updatedAt: 1 },
+        transcriptMtimeMs: 1,
+        readTranscriptEvents(append) {
+          append({ ...header, id: scope.sessionId });
+          let parentId: string | null = null;
+          const add = (id: string, event: Record<string, unknown>) => {
+            append({ id, parentId, timestamp, ...event });
+            parentId = id;
+          };
+          const message = (id: string, value: unknown) =>
+            add(id, { type: "message", message: value });
+          message("user", msg.user("Original request"));
+          for (const [i, text] of ["pending-result", "consumed-result", "last-result"].entries()) {
+            message(
+              "call-" + i,
+              msg.assistant([msg.toolCall("read", {}, "tool-" + i)], { stopReason: "toolUse" }),
+            );
+            message(
+              "result-" + i,
+              msg.toolResult(text, {
+                toolCallId: "tool-" + i,
+                details: i === 0 ? { status: "running" } : {},
+              }),
+            );
+          }
+          add("checkpoint", {
+            type: "compaction",
+            firstKeptEntryId: "user",
+            summary: "summary",
+            tokensBefore: 100,
+            details: { readFiles: [], modifiedFiles: [], consumedBeforeEntryId: "call-2" },
+          });
+        },
+      },
+    ]);
+    const original = loadTranscriptEventsSync(scope);
+    runOpenClawAgentWriteTransaction(
+      ({ db }) => {
+        db.prepare(
+          "UPDATE transcript_events SET navigation_json=json_remove(navigation_json, '$.model.message.api', '$.model.message.responseId', '$.model.message.turnId', '$.model.message.details.status') WHERE session_id=?",
+        ).run(scope.sessionId);
+      },
+      toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
+    );
+    const request = { limits: { maxBytes: 100000, maxEvents: 100 } };
+    for (const result of await readWorker({
+      scope,
+      requests: [request, request, { mode: "messages" }],
+    })) {
+      expect(result.json).toContain("Original request");
+      expect(result.json).toContain("pending-result");
+      expect(result.json).toContain("last-result");
+      expect(result.json).not.toContain("consumed-result");
+    }
+    expect(loadTranscriptEventsSync(scope)).toEqual(original);
+  }));
 
 const timestamp = "2026-01-01T00:00:00.000Z";
 const header = { type: "session", version: 3, timestamp, cwd: "/synthetic" };

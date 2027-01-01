@@ -12,7 +12,6 @@ export function applyAgentCompactionSettingsFromConfig(params: {
   contextTokenBudget?: number;
 }): void {
   const currentReserveTokens = params.settingsManager.getCompactionReserveTokens();
-  const currentKeepRecentTokens = params.settingsManager.getCompactionKeepRecentTokens();
   const compactionCfg = params.cfg?.agents?.defaults?.compaction;
   const configuredEnabled = compactionCfg?.enabled;
 
@@ -29,14 +28,16 @@ export function applyAgentCompactionSettingsFromConfig(params: {
           contextTokenBudget,
           reserveTokens: requestedReserveTokens,
         });
-  const targetKeepRecentTokens = configuredKeepRecentTokens ?? currentKeepRecentTokens;
 
   const overrides: { reserveTokens?: number; keepRecentTokens?: number } = {};
   if (targetReserveTokens !== currentReserveTokens) {
     overrides.reserveTokens = targetReserveTokens;
   }
-  if (targetKeepRecentTokens !== currentKeepRecentTokens) {
-    overrides.keepRecentTokens = targetKeepRecentTokens;
+  if (
+    configuredKeepRecentTokens !== undefined &&
+    configuredKeepRecentTokens !== params.settingsManager.getCompactionKeepRecentTokens(0)
+  ) {
+    overrides.keepRecentTokens = configuredKeepRecentTokens;
   }
 
   const shouldApplyEnabled =
