@@ -198,9 +198,11 @@ Levels: `on|off|stream`. Alias: `/reason`. `/reasoning` with no argument shows t
 
 If a reply hits its output token limit before any visible answer, OpenClaw reports that instead of showing unfinished reasoning.
 
+<a id="heartbeats" />
+
 ## Scheduled jobs
 
-Directives in a scheduled job's prompt apply as usual. Avoid changing session defaults from a scheduled job. A scheduled job that produces only reasoning sends no alert.
+An isolated job resolves its thinking level from the job's own settings, not from directives in its prompt: `/think high` inside the job message is prompt text and does not raise the level. Set a per-job override with `--thinking high` when creating or editing the job, and add `--include-reasoning` when the job's result should carry a meaningful reasoning summary. Avoid changing session defaults from a scheduled job. A scheduled job that produces only reasoning sends no alert.
 
 ## Web chat UI
 
