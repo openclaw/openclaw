@@ -637,6 +637,36 @@ describe("applyPatch", () => {
 });
 
 describe("applyPatch through directory aliases", () => {
+  it("refuses an alias moved to a different workspace directory during write admission", async () => {
+    const cwd = makeDir();
+    const alias = path.join(cwd, "alias");
+    const first = path.join(cwd, "first");
+    const second = path.join(cwd, "second");
+    await fs.mkdir(first);
+    await fs.mkdir(second);
+    await makeFile("before\n", "note", first);
+    await makeFile("other\n", "note", second);
+    await fs.symlink(first, alias, "junction");
+    let moved = false;
+    await expect(
+      applyPatch(buildUpdatePatch("alias/note", "-before\n+after"), {
+        cwd,
+        workspaceOnly: true,
+        prepareHostFileMutation: async () => ({
+          assertCurrent() {
+            if (!moved) {
+              syncFs.unlinkSync(alias);
+              syncFs.symlinkSync(second, alias, "junction");
+              moved = true;
+            }
+          },
+        }),
+      }),
+    ).rejects.toThrow(/destination changed/i);
+    expect(await fs.readFile(path.join(first, "note"), "utf8")).toBe("before\n");
+    expect(await fs.readFile(path.join(alias, "note"), "utf8")).toBe("other\n");
+  });
+
   it.runIf(process.platform !== "win32").each([
     { name: "direct root", aliasedRoot: false, selfMove: false },
     { name: "canonical input under an aliased root", aliasedRoot: true, selfMove: false },

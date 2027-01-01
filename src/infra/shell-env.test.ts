@@ -583,6 +583,27 @@ describe("shell env fallback", () => {
     expect(syncExec).toHaveBeenCalledOnce();
   });
 
+  it.skipIf(process.platform === "win32")(
+    "keeps the direct executable when an optional login shell is refused",
+    async () => {
+      const { GatewayShellError } = await import("../agents/workspace-write-scope.js");
+      const env = { SHELL: "/bin/bash", PATH: "/bin" };
+      const assertShell = vi.fn(() => {
+        throw GatewayShellError.changed();
+      });
+      const resolve = (executable: string) =>
+        api.resolveExecutableFromUserShellPath(executable, {
+          env,
+          strategy: "prefer",
+          assertShell,
+        });
+      expect(resolve("sh")).toEqual({ executable: "/bin/sh" });
+      expect(() => resolve("missing-executable")).toThrow(GatewayShellError);
+      expect(assertShell).toHaveBeenCalledTimes(2);
+      expect(syncExec).not.toHaveBeenCalled();
+    },
+  );
+
   it("keeps Bash PATH discovery noninteractive and cached separately from env imports", () => {
     const shell = "/bin/bash";
     const env: NodeJS.ProcessEnv = { SHELL: shell };

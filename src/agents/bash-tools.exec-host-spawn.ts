@@ -60,7 +60,7 @@ export async function bindHostExecShell(request: HostShellRequest & { defaultCwd
       if (
         params.command !== request.command ||
         params.workdir !== request.workdir ||
-        !isDeepStrictEqual(prepared, expected)
+        !isDeepStrictEqual(prepared, { ...expected, env: omitGatewayCredentialEnv(expected.env) })
       ) {
         throw new GatewayShellError(
           "Gateway command or environment changed. Review the command and retry.",
@@ -133,7 +133,7 @@ export async function prepareHostExecSpawn(
               )
             ) {
               throw new GatewayShellError(
-                "Gateway shell invocation changed before launch. Check the command and retry.",
+                "The Gateway shell invocation changed. Check the command and retry.",
               );
             }
             params.shellBinding?.assertPinned();

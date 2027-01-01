@@ -95,6 +95,7 @@ import {
   getGatewayToolCallerIdentity,
   withoutGatewayToolCallerIdentity,
 } from "./tools/gateway-caller-context.js";
+import { GatewayShellError } from "./workspace-write-scope.js";
 export { applyPathPrepend, normalizePathPrepend } from "../infra/path-prepend.js";
 
 function resolveExecTimeoutMs(timeoutSec: number | null | undefined): number | undefined {
@@ -204,6 +205,7 @@ export async function runExecProcess({
   approvalTransport,
   assertCurrent: initialAssertCurrent,
   initiateSpawn: initialInitiateSpawn,
+  onShellRefused,
   releaseSpawn: initialReleaseSpawn,
   onSettledBeforeNotify: initialOnSettledBeforeNotify,
   ...opts
@@ -256,6 +258,7 @@ export async function runExecProcess({
   beforeSpawn?: () => Promise<AgentToolResult<ExecToolDetails> | undefined>;
   assertCurrent?: () => void;
   initiateSpawn?: SpawnInitiation;
+  onShellRefused?: () => Promise<void>;
   releaseSpawn?: (reason?: "retry") => void;
 }): Promise<ExecProcessHandle> {
   const processOwners = opts.requestOwners ?? opts.accessLossOwners;
@@ -742,6 +745,9 @@ export async function runExecProcess({
           argv: spawnSpec.argv,
         });
       } catch (err) {
+        if (err instanceof GatewayShellError) {
+          throw err;
+        }
         if (launchLifecycle.initiated) {
           launchLifecycle.release();
           throw err;
@@ -779,7 +785,15 @@ export async function runExecProcess({
     if (operatorSignal?.aborted) {
       onOperatorRevoked();
     }
-  } catch (error) {
+  } catch (failure) {
+    let error = failure;
+    if (!launchLifecycle.initiated && failure instanceof GatewayShellError && onShellRefused) {
+      try {
+        await onShellRefused();
+      } catch (settlementError) {
+        error = settlementError;
+      }
+    }
     launchLifecycle.release();
     onUpdate = undefined;
     const outcome = await finalizeAndSettleSession(runtimeErrorOutcome(error)).finally(

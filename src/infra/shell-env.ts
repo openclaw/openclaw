@@ -475,7 +475,15 @@ export function resolveExecutableFromUserShellPath(
   if (direct && opts.strategy === "fallback") {
     return { executable: direct };
   }
-  const shellPath = getShellPathFromLoginShell(opts);
+  let shellPath: string | null;
+  try {
+    shellPath = getShellPathFromLoginShell(opts);
+  } catch (error) {
+    if (direct && error instanceof GatewayShellError) {
+      return { executable: direct };
+    }
+    throw error;
+  }
   if (!shellPath) {
     return direct ? { executable: direct } : undefined;
   }

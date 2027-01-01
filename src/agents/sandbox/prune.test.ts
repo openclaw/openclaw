@@ -19,6 +19,17 @@ vi.mock("../bash-process-registry.js", async (original) => ({
   ...processMocks,
 }));
 const roots = useAutoCleanupTempDirTracker(afterEach);
+const browserDocker = vi.hoisted(() => ({
+  clearBrowserIdleStop: vi.fn(),
+  pendingBrowserIdleStop: vi.fn(),
+  containerState: vi.fn(),
+  execContainer: vi.fn(),
+  DOCKER_SANDBOX_ENGINE: { id: "docker" },
+}));
+vi.mock("./docker.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./docker.js")>()),
+  ...browserDocker,
+}));
 
 const { configMocks, backendMocks, registryMocks, runtimeMocks, bridgeMocks, persistentExecMocks } =
   vi.hoisted(() => ({
@@ -135,6 +146,9 @@ function entry(
 
 beforeEach(async () => {
   vi.resetModules();
+  browserDocker.pendingBrowserIdleStop.mockReset();
+  browserDocker.containerState.mockReset();
+  browserDocker.execContainer.mockReset();
   for (const mock of [configMocks, registryMocks, runtimeMocks, bridgeMocks]) {
     Object.values(mock).forEach((fn) => fn.mockReset());
   }
@@ -353,6 +367,49 @@ describe("maybePruneSandboxes", () => {
       await gateway.drain();
       vi.useRealTimers();
     }
+  });
+
+  it("stops only the refused browser generation after its workspace and commands drain", async () => {
+    const { acquireSandboxRuntimeUse } = await import("./registry-lifecycle.js");
+    const browser = { ...browserEntry(), workspaceDir: "/synthetic/legacy-workspace" };
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const pending = { id: "a".repeat(64), startedAt: "2026-01-01T00:00:00Z", entry: browser };
+    const observed = { exists: true, running: true, ...pending };
+    browserDocker.containerState.mockResolvedValue(observed);
+    registryMocks.readRegistry.mockResolvedValue({ entries: [] });
+    registryMocks.readBrowserRegistry.mockResolvedValue({ entries: [browser] });
+    configMocks.getRuntimeConfig.mockReturnValue({
+      agents: { defaults: { sandbox: { mode: "all", prune: { idleHours: 0, maxAgeDays: 0 } } } },
+    });
+    const prune = () => {
+      now += 5 * 60 * 1000;
+      return maybePruneSandboxes();
+    };
+    await prune();
+    browserDocker.pendingBrowserIdleStop.mockReturnValue(pending);
+    {
+      using _ = await acquireSandboxRuntimeUse({ workspaceDir: browser.workspaceDir });
+      await prune();
+    }
+    persistentExecMocks.hasSandboxPersistentExecCustody.mockResolvedValueOnce(true);
+    await prune();
+    registryMocks.readBrowserRegistry.mockResolvedValue({
+      entries: [{ ...browser, lastUsedAtMs: Date.now() }],
+    });
+    await prune();
+    registryMocks.readBrowserRegistry.mockResolvedValue({ entries: [browser] });
+    browserDocker.containerState.mockResolvedValueOnce({ ...observed, startedAt: "later" });
+    await prune();
+    expect(browserDocker.execContainer).not.toHaveBeenCalled();
+    await prune();
+    expect(browserDocker.execContainer).toHaveBeenCalledExactlyOnceWith(
+      browserDocker.DOCKER_SANDBOX_ENGINE,
+      ["stop", pending.id],
+      expect.objectContaining({ assertCurrent: expect.any(Function) }),
+    );
+    expect(backendMocks.removeRuntime).not.toHaveBeenCalled();
+    expect(registryMocks.removeBrowserRegistryEntry).not.toHaveBeenCalled();
   });
 
   it("keeps an expired browser while its workspace is in use", async () => {

@@ -468,6 +468,7 @@ export async function processGatewayAllowlist(
         execCommandOverride: enforcedCommand,
         assertCurrent: consumeGrant.assertCurrent,
         initiateSpawn: consumeGrant.initiateSpawn,
+        onShellRefused: consumeGrant.onShellRefused,
         releaseSpawn: consumeGrant.releaseSpawn,
         revalidateBeforeExecution: async () => {
           await params.shellBinding?.assertCurrent();

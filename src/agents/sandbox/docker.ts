@@ -53,8 +53,10 @@ import {
   completeSandboxRegistryReservation,
   readRegistryEntry,
   removeRegistryEntry,
+  type SandboxBrowserRegistryEntry,
   updateRegistry,
 } from "./registry.js";
+import { sameSandboxRegistryGeneration } from "./registry.kernel.js";
 import { resolveDockerEnvPolicyEpoch } from "./sanitize-env-vars.js";
 import { buildSandboxContainerName, slugifySessionKey } from "./shared.js";
 import type { SandboxConfig } from "./types.js";
@@ -164,11 +166,30 @@ export async function ensureSandboxContainer<T>(
   );
 }
 
+const legacyBrowsers = new Map<
+  string,
+  { entry: SandboxBrowserRegistryEntry; id: string; startedAt: string }
+>();
+
+export function pendingBrowserIdleStop(entry: SandboxBrowserRegistryEntry) {
+  const pending = legacyBrowsers.get(entry.containerName);
+  if (pending && sameSandboxRegistryGeneration(entry, pending.entry)) {
+    return pending;
+  }
+  return undefined;
+}
+
+export function clearBrowserIdleStop(entry: SandboxBrowserRegistryEntry) {
+  if (pendingBrowserIdleStop(entry)) {
+    legacyBrowsers.delete(entry.containerName);
+  }
+}
+
 export async function checkDockerBindReceipts(
   name: string,
   state: Extract<Awaited<ReturnType<typeof containerState>>, { exists: true }>,
   files: readonly PinnedDockerBind[] = [],
-  started = false,
+  { started, browser }: { started?: boolean; browser?: SandboxBrowserRegistryEntry } = {},
 ) {
   const { readConfigMachineStateAsync, writeConfigMachineStateAsync } =
     await import("../../state/config-machine-state-async.js");
@@ -202,6 +223,9 @@ export async function checkDockerBindReceipts(
     );
     if (!started && previous?.[entry] !== receipt) {
       if (bind.ordinaryDirectory && !previous?.[entry]) {
+        if (browser && state.running) {
+          legacyBrowsers.set(name, { entry: browser, id: state.id, startedAt: state.startedAt });
+        }
         throw new Error(
           `Cannot verify running writable Docker bind ${bind.source} -> ${bind.destination} after upgrade. ` +
             `Let work finish and wait for idle stop, or stop ${name} normally. ` +
@@ -222,6 +246,7 @@ export async function checkDockerBindReceipts(
     assertDockerBindsCurrent(files);
     await writeConfigMachineStateAsync(key, receipts);
   }
+  legacyBrowsers.delete(name);
 }
 
 export async function startSandboxWithBinds(params: {
@@ -262,7 +287,7 @@ export async function startSandboxWithBinds(params: {
     if (!current.exists || current.id !== id || !current.running) {
       throw unverifiedDockerBind(tracked);
     }
-    await checkDockerBindReceipts(containerName, current, files, true);
+    await checkDockerBindReceipts(containerName, current, files, { started: true });
   }
 }
 

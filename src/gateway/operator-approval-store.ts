@@ -455,6 +455,13 @@ export function consumeCronStandingGrant(
   return execute("operatorApprovals.consumeCronGrant", { ...input, assertCurrent }, { context });
 }
 
+export function settleRefusedCronShell(
+  context: OpenClawStateWorkerContext,
+  input: Input<"operatorApprovals.settleRefusedCronShell">,
+) {
+  return execute("operatorApprovals.settleRefusedCronShell", input, { context });
+}
+
 export function readPlacementStandingGrant(
   input: import("./operator-approval-placement-grants.read.worker.js").PlacementGrantReadInput,
   options: Options,

@@ -184,6 +184,7 @@ export async function executeWorkspaceFilesystemOperation(
             operation.workspace,
             operation.filePath,
             operation.strictWorkspaceRoot,
+            effect.type === "write" ? absolutePath : undefined,
           );
           const toRelative =
             operation.boundary === "workspace" ? toRelativeWorkspacePath : toRelativeSandboxPath;

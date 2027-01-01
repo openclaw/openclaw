@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { sanitizeHostExecEnv } from "../infra/host-env-security.js";
+import { sanitizeHostExecEnv, setGatewayCredentialEnvKeys } from "../infra/host-env-security.js";
 import { createMainThreadStallMonitor, getMainThreadTaskName } from "../infra/main-thread-stall.js";
 import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { bindHostExecShell, prepareHostExecSpawn } from "./bash-tools.exec-host-spawn.js";
@@ -19,6 +19,34 @@ vi.mock("./shell-snapshot.js", async (original) => ({
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(restoreMocksAndEnvs);
+
+it.skipIf(process.platform === "win32")(
+  "allows only the newly required credential removal from a pending shell request",
+  async () => {
+    const home = tempDirs.make("openclaw-credential-reload-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(home, "state"));
+    vi.stubEnv("HOOK_SOURCE", "fixture");
+    const env = { OPENCLAW_SHELL: "exec", HOOK_SOURCE: "fixture", LANG: "C" };
+    const request = { command: "env", workdir: home, env };
+    const shellBinding = await bindHostExecShell(request);
+    const spawn = (environment: Record<string, string>) =>
+      prepareHostExecSpawn({ ...request, env: environment, shellBinding, usePty: false });
+    setGatewayCredentialEnvKeys("host-spawn-test", ["HOOK_SOURCE"]);
+    try {
+      await expect(spawn({ ...env, LANG: "POSIX" })).rejects.toThrow(/environment changed/i);
+      await expect(spawn({ ...env, HOOK_SOURCE: "other" })).rejects.toThrow(/environment changed/i);
+      const { maybeWrapCommandWithShellSnapshot } = await import("./shell-snapshot.js");
+      vi.mocked(maybeWrapCommandWithShellSnapshot).mockImplementationOnce(
+        async ({ command }) => command,
+      );
+      const prepared = await spawn(env);
+      expect(prepared.env).not.toHaveProperty("HOOK_SOURCE");
+      expect(prepared.env.LANG).toBe("C");
+    } finally {
+      setGatewayCredentialEnvKeys("host-spawn-test", []);
+    }
+  },
+);
 
 it.skipIf(process.platform === "win32")(
   "keeps naturally present priority paths available during startup capture",

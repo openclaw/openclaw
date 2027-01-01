@@ -371,11 +371,15 @@ function* selectHostWorkspaceRoot(
   absolutePath: string,
   strictWorkspaceRoot: boolean,
   synchronous: boolean,
+  expectedWritePath?: string,
 ): WorkspaceReads<string> {
   const resolvedRoot = path.resolve(root);
   const target = path.resolve(absolutePath);
   const canonicalParent = yield* canonicalPath(path.dirname(target), synchronous);
   const canonicalTarget = path.join(canonicalParent, path.basename(target));
+  if (expectedWritePath && path.relative(expectedWritePath, canonicalTarget) !== "") {
+    throw new Error("Workspace write destination changed. Check the path and retry.");
+  }
   const canonicalRoot = yield* canonicalPath(resolvedRoot, synchronous);
   const repository = yield* findRepository(canonicalRoot, synchronous);
   const inConfiguredRoot = isPathInside(resolvedRoot, target);
@@ -412,8 +416,15 @@ export function resolveHostWorkspaceRoot(
   root: string,
   absolutePath: string,
   strictWorkspaceRoot = false,
+  expectedWritePath?: string,
 ): string {
-  const result = selectHostWorkspaceRoot(root, absolutePath, strictWorkspaceRoot, true).next();
+  const result = selectHostWorkspaceRoot(
+    root,
+    absolutePath,
+    strictWorkspaceRoot,
+    true,
+    expectedWritePath,
+  ).next();
   if (!result.done) {
     throw new Error("Synchronous workspace root selection yielded filesystem work");
   }
@@ -490,7 +501,13 @@ function hasWorkspaceAccess(file: string, mode: number) {
   }
 }
 
-export class GatewayShellError extends Error {}
+export class GatewayShellError extends Error {
+  static changed() {
+    return new GatewayShellError(
+      "The Gateway shell changed. Check the shell installation and retry.",
+    );
+  }
+}
 
 export function assertGatewayShellPin(file: string, stat: fs.BigIntStats) {
   const current = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
@@ -500,9 +517,7 @@ export function assertGatewayShellPin(file: string, stat: fs.BigIntStats) {
     current.ino !== stat.ino ||
     current.ctimeNs !== stat.ctimeNs
   ) {
-    throw new GatewayShellError(
-      "The Gateway shell changed before launch. Check the shell installation and retry.",
-    );
+    throw GatewayShellError.changed();
   }
 }
 
@@ -558,9 +573,7 @@ function checkGatewayShellFile(
     const realPath = fs.realpathSync.native(file);
     const stat = fs.statSync(realPath, { bigint: true });
     if (!stat.isFile()) {
-      throw new GatewayShellError(
-        "The Gateway shell changed before launch. Check the shell installation and retry.",
-      );
+      throw GatewayShellError.changed();
     }
     fs.accessSync(realPath, fs.constants.X_OK);
     if (writes.length && matchRestrictedShellWrite(writes, realPath, stat)) {

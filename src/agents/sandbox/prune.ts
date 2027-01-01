@@ -12,6 +12,13 @@ import { withSandboxContainerLifecycle } from "./container-lifecycle.js";
 import { hasActiveContainerUsage } from "./container-usage.js";
 import { dockerSandboxBackendManager, podmanSandboxBackendManager } from "./docker-backend.js";
 import {
+  clearBrowserIdleStop,
+  containerState,
+  DOCKER_SANDBOX_ENGINE,
+  execContainer,
+  pendingBrowserIdleStop,
+} from "./docker.js";
+import {
   maybeRunSandboxRegistryHousekeeping,
   startSandboxRegistryHousekeeping,
   withSandboxRuntimePrune,
@@ -51,6 +58,7 @@ async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(
   assertCurrent?: () => void;
   entries: TEntry[];
   startAfter?: string;
+  canStopIdle?: (entry: TEntry) => boolean;
   remove: (
     entry: TEntry,
     prune: SandboxRegistryPrune,
@@ -83,7 +91,7 @@ async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(
     };
     const retire = shouldPruneSandboxRegistryEntry(entry, prune)
       ? params.remove
-      : shouldStopIdleContainer(entry, now)
+      : shouldStopIdleContainer(entry, now) && (params.canStopIdle?.(entry) ?? true)
         ? params.stopIdle
         : undefined;
     if (!retire) {
@@ -234,6 +242,62 @@ async function pruneSandboxBrowsers(
     config,
     assertCurrent,
     entries: (await readBrowserRegistry()).entries,
+    canStopIdle: (entry) => Boolean(pendingBrowserIdleStop(entry)),
+    stopIdle: (entry, prune, assertPruneCurrent) =>
+      withSandboxRegistryEntryLock({ ...entry, backendId: "docker" }, async () => {
+        const { containerName } = entry;
+        const pending = pendingBrowserIdleStop(entry);
+        if (!pending || hasActiveContainerUsage(entry)) {
+          return;
+        }
+        const { hasSandboxPersistentExecCustody } = await import("./persistent-exec.js");
+        if (await hasSandboxPersistentExecCustody({ containerName })) {
+          return;
+        }
+        const current = (await readBrowserRegistry()).entries.find(
+          (candidate) => candidate.containerName === containerName,
+        );
+        if (
+          !current ||
+          current.lastUsedAtMs !== entry.lastUsedAtMs ||
+          !shouldStopIdleContainer(current, prune.now)
+        ) {
+          return;
+        }
+        const assertStopCurrent = () => {
+          assertCurrent?.();
+          assertPruneCurrent();
+          assertSandboxRegistryRetirementCurrent("browser", entry);
+          if (hasActiveContainerUsage(entry) || pendingBrowserIdleStop(current) !== pending) {
+            throw new Error("Sandbox browser is no longer idle");
+          }
+        };
+        assertStopCurrent();
+        const state = await containerState(DOCKER_SANDBOX_ENGINE, containerName, {
+          strict: true,
+          includePaused: true,
+        });
+        if (
+          !state.exists ||
+          !state.running ||
+          state.paused ||
+          state.id !== pending.id ||
+          state.startedAt !== pending.startedAt
+        ) {
+          return;
+        }
+        await guard?.prepareHost?.();
+        assertStopCurrent();
+        await stopCachedBrowserBridgesForContainer(containerName, assertStopCurrent);
+        assertStopCurrent();
+        await execContainer(DOCKER_SANDBOX_ENGINE, ["stop", state.id], {
+          assertCurrent: assertStopCurrent,
+          prepareCurrent: guard?.prepareHost,
+        });
+        if (pendingBrowserIdleStop(current) === pending) {
+          clearBrowserIdleStop(current);
+        }
+      }),
     remove: async (entry, prune, assertPruneCurrent) => {
       const assertRemovalCurrent = () => {
         assertCurrent?.();
@@ -277,6 +341,7 @@ async function pruneSandboxBrowsers(
         assertRemovalCurrent();
         phases.mark("attempt.setup.sandbox.prune.browser_registry_remove");
         await removeSandboxRegistryGeneration("browser", current, assertRemovalCurrent, {}, guard);
+        clearBrowserIdleStop(current);
         assertRemovalCurrent();
       });
     },

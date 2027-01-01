@@ -138,6 +138,10 @@ export const operatorApprovalOperations = {
     transact(input, context, grants.consumeCronStandingGrantInDatabase, (result) =>
       result.outcome === "consumed" ? { grantUse: result.grant } : undefined,
     ),
+  "operatorApprovals.settleRefusedCronShell": (
+    input: Input<typeof grants.settleRefusedCronShellInDatabase>,
+    context,
+  ) => transact(input, context, grants.settleRefusedCronShellInDatabase),
   "operatorApprovals.revokeCronGrant": (
     input: Input<typeof grants.revokeCronStandingGrantInDatabase>,
     context,

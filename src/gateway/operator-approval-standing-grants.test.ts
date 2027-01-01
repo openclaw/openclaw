@@ -52,6 +52,7 @@ import {
   resolveOperatorApproval,
   validateCronStandingGrant,
   consumeCronStandingGrant,
+  settleRefusedCronShell,
 } from "./operator-approval-store.js";
 import { insertOperatorApprovalInDatabase as insertOperatorApprovalNative } from "./operator-approval-store.kernel.worker.js";
 import { createExecApprovalPresentation } from "./operator-approval-store.test-support.js";
@@ -584,6 +585,24 @@ describe("cron standing grant consumption", () => {
       throw new Error("expected consumed");
     }
     expect(second.grant.useCount).toBe(2);
+    expect(second.previousUse).toEqual({ useCount: 1, lastUsedAtMs: NOW_MS + 10_000 });
+    const context = captureOpenClawStateWorkerContext(databaseOptions);
+    const settle = (
+      grant: typeof first.grant,
+      previousUse: NonNullable<typeof first.previousUse>,
+    ) => settleRefusedCronShell(context, { grant, previousUse });
+    await expect(settle(first.grant, first.previousUse!)).rejects.toThrow(/cannot confirm/i);
+    await expect(
+      settle({ ...second.grant, mintedByApprovalId: "replacement" }, second.previousUse!),
+    ).rejects.toThrow(/cannot confirm/i);
+    expect(await listCronStandingGrants({ databaseOptions })).toMatchObject([second.grant]);
+    await settle(second.grant, second.previousUse!);
+    await expect(settle(second.grant, second.previousUse!)).rejects.toThrow(/cannot confirm/i);
+    expect(await listCronStandingGrants({ databaseOptions })).toMatchObject([first.grant]);
+    expect(await consume({ databaseOptions, revision })).toMatchObject({
+      outcome: "consumed",
+      grant: { useCount: 2 },
+    });
   });
 
   it.each([

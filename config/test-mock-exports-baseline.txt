@@ -1325,7 +1325,6 @@
 ["src/agents/embedded-agent-runner/run/attempt-prompt-phase.test-support.ts","./attempt-prompt-build.js","da76c3f5f7bca28be514db768fc0d52d766895a1441d6bd931432bb69af2c3f8",1]
 ["src/agents/embedded-agent-runner/run/attempt-prompt-phase.test-support.ts","./attempt-prompt-support.js","6c095e39bedbf169e1f3072e300ea3f3096aa1949913067344452f4b27428f9b",1]
 ["src/agents/embedded-agent-runner/run/attempt-prompt-phase.test-support.ts","./prompt-image-preparation.js","5db03c23c840b78d7b57351140e93bfc9d1368e596428378c5e3bc335ef3e332",1]
-["src/agents/embedded-agent-runner/run/attempt-required-work.test.ts","../../../infra/shell-env.js","f27bbd01bd7da07311fb2473f0b96cc510e3614cdba55b2dcde3a26b065df220",1]
 ["src/agents/embedded-agent-runner/run/attempt-required-work.test.ts","../../../process/supervisor/index.js","2fc39f9c96b8603d48adfad5fc8c91ccc3007b3675bbf878aaf0011a64734991",1]
 ["src/agents/embedded-agent-runner/run/attempt-required-work.test.ts","../../bash-tools.exec-host-gateway.js","07e481b41673b8261a2629504babd6ed889f8fbd3791b6776ec37c676d417561",1]
 ["src/agents/embedded-agent-runner/run/attempt-session-cleanup.test.ts","../../tool-search.js","41f07f40c99880c76ea2289f157aae8f028ec54338d7f43cfafd02f38799e6b8",1]

@@ -577,17 +577,21 @@ it.each([
   },
 );
 
-it.skipIf(process.platform === "win32")(
-  "leaves a standing grant unused when its shell changes on the way to write admission",
-  async () => {
+it.skipIf(process.platform === "win32").each(["before", "after"])(
+  "leaves a standing grant unused when its shell changes %s consumption",
+  async (when) => {
     await prepareCronRun();
+    const initial = await listCronStandingGrants();
+    expect(initial).toMatchObject([{ useCount: 0, lastUsedAtMs: null }]);
     const shell = path.join(workdir, "sh");
-    fs.copyFileSync("/bin/sh", shell);
+    const install = () =>
+      fs.writeFileSync(shell, '#!/bin/sh\nexec /bin/sh "$@"\n', { flag: "wx", mode: 0o700 });
+    install();
     vi.stubEnv("SHELL", shell);
     const prepare = cronGrant.prepareCronStandingGrantConsumption;
     const delayed = vi
       .spyOn(cronGrant, "prepareCronStandingGrantConsumption")
-      .mockImplementation(async (...args) => {
+      .mockImplementationOnce(async (...args) => {
         const prepared = await prepare(...args);
         if (!prepared) {
           return prepared;
@@ -595,9 +599,10 @@ it.skipIf(process.platform === "win32")(
         return {
           ...prepared,
           async consume(...input: Parameters<typeof prepared.consume>) {
+            const result = when === "after" ? await prepared.consume(...input) : undefined;
             fs.renameSync(shell, shell + ".old");
-            fs.copyFileSync("/bin/sh", shell);
-            return prepared.consume(...input);
+            install();
+            return result ?? prepared.consume(...input);
           },
         };
       });
@@ -618,7 +623,17 @@ it.skipIf(process.platform === "win32")(
       );
       expect(fs.existsSync(shell + ".old")).toBe(true);
       expect(result.details.status).toBe("failed");
+      expect(await listCronStandingGrants()).toEqual(initial);
       await expectNoNativeEffects(0);
+      fs.renameSync(shell + ".old", shell);
+      const retry = await tool.execute(
+        "restored",
+        { command: grantCommand, awaitResults: true },
+        controller.signal,
+      );
+      expect(retry.details.status).toBe("completed");
+      expect(readNativeEffects()).toBe("cron-native-launch");
+      expect(await readGrantUseCounts()).toEqual([1]);
     } finally {
       delayed.mockRestore();
       vi.unstubAllEnvs();

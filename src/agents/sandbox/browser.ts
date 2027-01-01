@@ -59,7 +59,11 @@ import {
   NOVNC_PASSWORD_ENV_KEY,
   issueNoVncObserverToken,
 } from "./novnc-auth.js";
-import { readBrowserRegistry, updateBrowserRegistry } from "./registry.js";
+import {
+  readBrowserRegistry,
+  updateBrowserRegistry,
+  type SandboxBrowserRegistryEntry,
+} from "./registry.js";
 import { buildSandboxContainerName, slugifySessionKey } from "./shared.js";
 import type { SandboxBrowserContext, SandboxConfig } from "./types.js";
 import {
@@ -294,6 +298,7 @@ async function ensureSandboxBrowserContainer(
   let hasContainer = state.exists;
   let running = state.running;
   let currentHash: string | null = null;
+  let retained: SandboxBrowserRegistryEntry | undefined;
   const noVncEnabled = isNoVncEnabled(params.cfg.browser);
   let noVncPassword: string | undefined;
   let cdpAuthToken: string | undefined;
@@ -331,6 +336,7 @@ async function ensureSandboxBrowserContainer(
     const registry = await readBrowserRegistry();
     params.assertCurrent?.();
     const registryEntry = registry.entries.find((entry) => entry.containerName === containerName);
+    retained = registryEntry;
     currentHash = await readDockerContainerLabel(containerName, "openclaw.configHash");
     params.assertCurrent?.();
     if (!currentHash) {
@@ -363,7 +369,7 @@ async function ensureSandboxBrowserContainer(
   const files = mountPlan.pinnedBinds;
   const verifyRunning = async (observed: typeof state) => {
     if (observed.exists && observed.running && (files || browserDockerCfg.binds?.length)) {
-      await checkDockerBindReceipts(containerName, observed, files);
+      await checkDockerBindReceipts(containerName, observed, files, { browser: retained });
       params.assertCurrent?.();
     }
   };

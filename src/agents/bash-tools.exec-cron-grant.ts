@@ -5,11 +5,15 @@ import type {
 } from "../gateway/operator-approval-standing-grants.types.js";
 import {
   consumeCronStandingGrant,
+  settleRefusedCronShell,
   validateCronStandingGrant,
 } from "../gateway/operator-approval-store.js";
 import { lookupCronRunExecSource, type CronRunExecSource } from "../infra/cron-run-exec-source.js";
 import { prepareCronExecHostPolicyUse } from "../infra/exec-approvals-cron-policy.js";
+import { createKeyedFifoLeaseRegistry, type KeyedFifoLease } from "../shared/keyed-fifo-lease.js";
 import type { ProcessGatewayAllowlistParams } from "./bash-tools.exec-host-gateway.types.js";
+
+const pendingUses = createKeyedFifoLeaseRegistry(Symbol.for("openclaw.cronGrantLaunches"));
 
 export async function prepareCronStandingGrantConsumption(
   params: Pick<
@@ -88,6 +92,8 @@ export async function prepareCronStandingGrantConsumption(
     mintedByApprovalId: initial.grant.mintedByApprovalId,
   };
   let consumed: CronStandingGrantRecord | undefined;
+  let useLease: KeyedFifoLease | undefined;
+  let pendingUse: Parameters<typeof settleRefusedCronShell>[1] | undefined;
   let terminal = false;
   let ready = false;
   let launchSignal: AbortSignal | undefined;
@@ -95,6 +101,9 @@ export async function prepareCronStandingGrantConsumption(
     ready = false;
     if (reason !== "retry") {
       terminal = true;
+      pendingUse = undefined;
+      useLease?.release();
+      useLease = undefined;
       policy.release();
     }
   };
@@ -115,6 +124,13 @@ export async function prepareCronStandingGrantConsumption(
   return {
     assertCurrent,
     releaseSpawn,
+    async onShellRefused(this: void) {
+      const use = pendingUse;
+      pendingUse = undefined;
+      if (use) {
+        await settleRefusedCronShell(context, use);
+      }
+    },
     initiateSpawn<T>(this: void, launch: () => T, settlement?: Promise<unknown>): T {
       assertCurrent();
       try {
@@ -144,6 +160,13 @@ export async function prepareCronStandingGrantConsumption(
             throw new Error("Cron standing grant expired before launch");
           }
         };
+        if (assertShell && !useLease) {
+          useLease = pendingUses.reserve([
+            JSON.stringify([context.admission.identity.key, expectedGrant.grantId]),
+          ]);
+          await useLease?.wait();
+          assertAttempt();
+        }
         const result = await consumeCronStandingGrant(
           context,
           { ...lookup, expectedGrant, recordUse: consumed === undefined },
@@ -152,6 +175,9 @@ export async function prepareCronStandingGrantConsumption(
         if (result.outcome !== "consumed") {
           releaseSpawn();
           return result;
+        }
+        if (!consumed && result.previousUse && useLease) {
+          pendingUse = { grant: result.grant, previousUse: result.previousUse };
         }
         consumed = result.grant;
         ready = true;

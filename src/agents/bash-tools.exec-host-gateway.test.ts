@@ -974,7 +974,7 @@ describe("processGatewayAllowlist", () => {
     approvalDecisionMock.mockReturnValue(approval.promise);
     mockCompletedProcess();
 
-    const assertPinned = vi.fn<() => void>();
+    const assertPinned = () => fs.statSync("/bin/sh", { bigint: true });
     const result = await runGatewayAllowlist({
       shellBinding: {
         config: { shell: "/bin/sh", args: ["-c"], commandTransport: "argv" },

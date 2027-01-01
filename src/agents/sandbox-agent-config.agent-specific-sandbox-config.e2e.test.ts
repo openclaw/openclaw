@@ -95,24 +95,35 @@ async function spawnDockerProcess(commandAndArgs: string[]) {
       ? { containerId: (spawnCalls.length + 1).toString(16).padStart(64, "0") }
       : {}),
   });
-  const shouldFailContainerInspect =
+  const inspectState =
     command === "docker" &&
     args[0] === "inspect" &&
     args[1] === "-f" &&
     args[2]?.includes('"State":{{json .State}}');
-  const code = command === "docker" && !shouldFailContainerInspect ? 0 : 1;
+  const created = inspectState && spawnCalls.some((call) => call.containerId === args[3]);
+  const code = command === "docker" && (!inspectState || created) ? 0 : 1;
   let stdout = "";
   if (command === "docker" && args[0] === "context" && args[1] === "inspect") {
     stdout = JSON.stringify({ Host: "unix:///fixture-docker.sock", SkipTLSVerify: false });
   } else if (command === "docker" && args[0] === "info") {
     stdout = "fixture-daemon";
-  } else if (command === "docker" && args[0] === "inspect" && args[2] === "{{json .State}}") {
-    stdout = JSON.stringify({
-      Running: true,
+  } else if (
+    created ||
+    (command === "docker" && args[0] === "inspect" && args[2] === "{{json .State}}")
+  ) {
+    const { containerId, mounts, tmpfs } = inspectCreatedDockerMounts(args[3]);
+    const running = spawnCalls.some(
+      (call) => call.args[0] === "start" && call.args[1] === containerId,
+    );
+    const state = {
+      Running: running,
       Paused: false,
-      Pid: 123,
+      Pid: running ? 123 : 0,
       StartedAt: "2026-01-01T00:00:00.000Z",
-    });
+    };
+    stdout = JSON.stringify(
+      created ? { Id: containerId, State: state, Mounts: mounts, Tmpfs: tmpfs } : state,
+    );
   } else if (command === "docker" && args[0] === "create") {
     stdout = inspectCreatedDockerMounts(args[args.indexOf("--name") + 1]).containerId;
   } else if (command === "docker" && args[0] === "inspect" && args[2] === "{{.Id}}") {

@@ -150,7 +150,9 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     expect(fs.readFileSync(shell, "utf8")).toBe("other");
     expect(denied.details.status).toBe("failed");
     expect(denied.content[0]).toMatchObject({
-      text: expect.stringMatching(/Gateway shell changed before launch/i),
+      text: expect.stringContaining(
+        "The Gateway shell changed. Check the shell installation and retry.",
+      ),
     });
     expect(spawn).not.toHaveBeenCalled();
   });
@@ -169,6 +171,9 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
         if (field === "script" && input.env) {
           input.env.OPENCLAW_EXEC_SCRIPT = "echo changed";
         } else if (field === "argv") {
+          if (!("argv" in input)) {
+            throw new Error("Expected a shell argument vector");
+          }
           input.argv = ["/bin/sh", "-c", "true"];
         } else if (field === "cwd") {
           input.cwd = binDir;

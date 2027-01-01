@@ -203,9 +203,6 @@ export async function getShellConfig(): Promise<ShellConfig> {
   return createArgvShellConfig(shell, getPosixShellArgs(shell));
 }
 
-const shellDrift =
-  "The Gateway shell changed before launch. Check the shell installation and retry.";
-
 export async function bindGatewayShell(cwd: string, env: NodeJS.ProcessEnv, defaultCwd = cwd) {
   const selected = await getShellConfig();
   const initial = await resolveShellReceiver(
@@ -232,7 +229,7 @@ export async function bindGatewayShell(cwd: string, env: NodeJS.ProcessEnv, defa
   const assertCurrent = async (launchEnv: NodeJS.ProcessEnv = env) => {
     const { shell } = await getShellConfig();
     if (shell !== selected.shell) {
-      throw new GatewayShellError(shellDrift);
+      throw GatewayShellError.changed();
     }
     const current = await resolveShellReceiver(shell, defaultCwd, launchEnv);
     if (
@@ -243,7 +240,7 @@ export async function bindGatewayShell(cwd: string, env: NodeJS.ProcessEnv, defa
       (current.stat.ctimeNs !== verified.ctimeNs &&
         (!snapshot || sha256Hex(await fsp.readFile(current.realPath)) !== snapshot.snapshot.sha256))
     ) {
-      throw new GatewayShellError(shellDrift);
+      throw GatewayShellError.changed();
     }
     verified = current.stat;
   };
@@ -255,7 +252,7 @@ export async function bindGatewayShell(cwd: string, env: NodeJS.ProcessEnv, defa
         useCache: false,
       }) !== initial.file
     ) {
-      throw new GatewayShellError(shellDrift);
+      throw GatewayShellError.changed();
     }
     assertGatewayShellPin(initial.file, verified);
     return verified;

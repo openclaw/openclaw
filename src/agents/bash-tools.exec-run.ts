@@ -772,6 +772,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           assertCurrent: gatewayApproval?.assertCurrent,
           approvalTransport,
           initiateSpawn: gatewayApproval?.initiateSpawn,
+          onShellRefused: gatewayApproval?.onShellRefused,
           releaseSpawn: gatewayApproval?.releaseSpawn,
         });
         bindShellProcess(run.session, receipt, {
