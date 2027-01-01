@@ -54,7 +54,7 @@ export class AgentsApiMessageProjection {
   readonly reply: AgentsApiReply = { assistantUsage: makeAgentsApiZeroUsage() };
   private readonly items = new Map<string, NativeTextState>();
   private readonly turnByItem = new Map<string, string>();
-  private readonly usageByTurn = new Map<string, NormalizedUsage>();
+  private usageByTurn = new Map<string, NormalizedUsage>();
   private environmentLost = false;
   private canonicalUsageRecorded = false;
   private readonly nativeTools: AgentsApiNativeToolProjection;
@@ -111,15 +111,20 @@ export class AgentsApiMessageProjection {
   recordUsage(model: AgentHarnessAttemptParamsV2["model"], turns: SDKTurn[]): void {
     this.canonicalUsageRecorded = true;
     const aggregated = aggregateAgentsApiUsage(model, turns, this.usageByTurn);
+    this.usageByTurn = aggregated.contributions;
     this.reply.usage = aggregated.usage;
     this.reply.assistantUsage = aggregated.assistantUsage;
   }
 
-  get tokenUsage(): NormalizedUsage | undefined {
-    if (this.canonicalUsageRecorded) {
-      return this.reply.usage;
+  takeUsage(countedTurns = new Set<string>()): NormalizedUsage {
+    const uncounted = new Map([...this.usageByTurn].filter(([id]) => !countedTurns.has(id)));
+    if (this.usageByTurn.size && !uncounted.size) {
+      return {};
     }
-    return aggregateAgentsApiUsage(this.params.model, [], this.usageByTurn).usage;
+    for (const id of uncounted.keys()) {
+      countedTurns.add(id);
+    }
+    return aggregateAgentsApiUsage(this.params.model, [], uncounted).usage;
   }
 
   async observe(event: AgentsApiEvent): Promise<void> {

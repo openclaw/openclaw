@@ -19,6 +19,7 @@ import {
   PLACED_SESSIONS_SEND_DESCRIPTION,
 } from "./sessions-placement-tool-contract.js";
 import { executeSessionsSend } from "./sessions-send-executor.js";
+import { resolveSessionsSendRunId } from "./sessions-send-run-id.js";
 import { createSelfHeldSendRetainer } from "./sessions-send-self-hold.js";
 import { withSessionsSendRequesterSource } from "./sessions-send-session-source.js";
 import { readSessionsSendMode, readSessionsSendTimeout } from "./sessions-send-tool.input.js";
@@ -32,7 +33,7 @@ import { jsonResult } from "./tool-results.js";
 
 const SESSIONS_SEND_UNREAD_WAIT_MS = 30_000;
 const SESSIONS_SEND_UNREAD_NOTE =
-  "Queued in the running turn, not read yet. Do not send it again. sessions_history may not show it yet. If that turn ends first, it normally starts its own turn.";
+  "Queued in the running turn, not read yet. Do not send it again while that turn is active. sessions_history may not show it yet. If that turn ends first, it normally starts its own turn; check the chat before sending it again.";
 
 export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgentTool {
   const ownerMode =
@@ -40,6 +41,7 @@ export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgent
   const retain = createSelfHeldSendRetainer(opts, (options, args) =>
     executeSessionsSendWithDeadline(options, "retained", args),
   );
+  const usedRunIds = new Set<string>();
   return {
     label: "Session Send",
     name: "sessions_send",
@@ -58,9 +60,19 @@ export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgent
         ? WorkerSendSchema
         : SessionsSendToolSchema,
     outputSchema: SessionsSendOutputSchema,
-    execute: wrapGatewayPersonalToolExecution((toolCallId, args) =>
-      executeSessionsSendWithDeadline(opts, toolCallId, args, retain),
-    ),
+    execute: wrapGatewayPersonalToolExecution((toolCallId, args) => {
+      const runId = resolveSessionsSendRunId(opts?.requesterTurnRunId, toolCallId, args);
+      if (!runId || opts?.idempotencyKey || usedRunIds.has(runId)) {
+        return executeSessionsSendWithDeadline(opts, toolCallId, args, retain);
+      }
+      usedRunIds.add(runId);
+      return executeSessionsSendWithDeadline(
+        { ...opts, idempotencyKey: runId },
+        toolCallId,
+        args,
+        retain,
+      );
+    }),
   };
 }
 

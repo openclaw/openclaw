@@ -795,6 +795,7 @@ async function runPreparedCliAgentOwned(
         const agentEndMessages = buildAgentEndMessages(lastAssistant);
         const assistantTranscript = await persistCliAssistantTranscript({
           runParams: params,
+          turn: nativeReplies.turn,
           ...resolveCliAssistantRows({
             output,
             preserveNativeWrites:
@@ -811,6 +812,7 @@ async function runPreparedCliAgentOwned(
             finalMessageText: preparedReply.nativeFinalText,
             cliSessionId: effectiveCliSessionId,
             nativeReplies: nativeReplies.replies.values(),
+            savedReplies: nativeReplies.turn.savedByReplyKey,
             sourceReplyWasDelivered,
           }),
           modelId: context.modelId,

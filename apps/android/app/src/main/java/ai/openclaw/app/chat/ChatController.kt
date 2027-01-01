@@ -9217,6 +9217,7 @@ class ChatController internal constructor(
       hasSharingRoleMetadata = "sharingRole" in obj,
       hasVisibilityMetadata = "visibility" in obj,
       unread = obj["unread"].asBooleanOrNull(),
+      createdAt = obj["createdAt"].asLongOrNull(),
       lastReadAt = obj["lastReadAt"].asLongOrNull(),
       markedUnreadAt = obj["markedUnreadAt"].asLongOrNull(),
       hasMarkedUnreadMetadata = "markedUnreadAt" in obj,
@@ -9586,7 +9587,10 @@ class ChatController internal constructor(
       unreadActivationObserved = true
       unreadActivationMarkedUnreadAt = entry.markedUnreadAt
     }
-    if (entry.unread == false) {
+    val neverRead =
+      entry.lastActivityAt != null && entry.createdAt == null && entry.lastReadAt == null &&
+        reactionAccess.canWrite && entry.sharingRole != "viewer"
+    if (entry.unread == false && !neverRead) {
       unreadActivationMarkedUnreadAt = null
       unreadPatchRequested = false
       return
@@ -9595,7 +9599,7 @@ class ChatController internal constructor(
     if (markedUnreadAt != null && markedUnreadAt != unreadActivationMarkedUnreadAt) {
       return
     }
-    if (entry.unread != true || unreadPatchRequested) return
+    if ((entry.unread != true && !neverRead) || unreadPatchRequested) return
     // switchSession acknowledges before _sessionKey updates; background upserts only
     // re-acknowledge the session that is currently open.
     if (requireActive && key != _sessionKey.value) return
@@ -10679,6 +10683,7 @@ internal fun mergeChatSessionEntry(
     hasSharingRoleMetadata = existing.hasSharingRoleMetadata || next.hasSharingRoleMetadata,
     hasVisibilityMetadata = existing.hasVisibilityMetadata || next.hasVisibilityMetadata,
     unread = next.unread ?: existing.unread,
+    createdAt = next.createdAt ?: existing.createdAt,
     lastReadAt = next.lastReadAt ?: existing.lastReadAt,
     markedUnreadAt =
       if (next.hasMarkedUnreadMetadata) next.markedUnreadAt else existing.markedUnreadAt,

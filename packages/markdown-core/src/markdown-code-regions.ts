@@ -6,12 +6,14 @@ type MarkdownCodeRegion = {
   end: number;
   block: boolean;
   fence?: { openEnd: number; closeStart?: number };
+  indented?: { lineStart: number; text: string };
 };
 
 export function findMarkdownCodeRegions(
   text: string,
   options?: {
     includeFenceBounds?: boolean;
+    includeIndentedText?: boolean;
     ignoreInlineCode?: (start: number, end: number) => boolean;
   },
 ): MarkdownCodeRegion[] {
@@ -47,7 +49,19 @@ export function findMarkdownCodeRegions(
   const events = postprocess(parser.document().write(preprocess()(text, undefined, true)));
   const regions: MarkdownCodeRegion[] = [];
   let imageDepth = 0;
-  for (const [phase, token] of events) {
+  let indented: MarkdownCodeRegion["indented"];
+  for (const [phase, token, context] of events) {
+    if (indented) {
+      if (phase === "exit" && token.type === "codeIndented") {
+        indented = undefined;
+      } else if (
+        phase === "enter" &&
+        (token.type === "codeFlowValue" || token.type === "lineEnding")
+      ) {
+        indented.text += context.sliceSerialize(token);
+      }
+      continue;
+    }
     if (token.type === "image") {
       imageDepth += phase === "enter" ? 1 : -1;
     }
@@ -67,11 +81,16 @@ export function findMarkdownCodeRegions(
       imageDepth === 0 &&
       (token.type === "codeText" || token.type === "codeFenced" || token.type === "codeIndented")
     ) {
-      regions.push({
+      const region: MarkdownCodeRegion = {
         start: token.start.offset,
         end: token.end.offset,
         block: token.type !== "codeText",
-      });
+      };
+      if (options?.includeIndentedText && token.type === "codeIndented") {
+        indented = { lineStart: token.start.offset - (token.start.column - 1), text: "" };
+        region.indented = indented;
+      }
+      regions.push(region);
     }
   }
   return regions;
