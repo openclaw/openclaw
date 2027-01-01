@@ -115,7 +115,7 @@ class ShellGatewayNavigationTest {
         composeRule.onNodeWithText("Manage Gateways").performClick()
         composeRule.waitForIdle()
       }
-      composeRule.onNodeWithText("Connection between this phone and OpenClaw.").assertIsDisplayed()
+      composeRule.onNodeWithText("Scan QR code").assertIsDisplayed()
       composeRule.runOnIdle {
         assertNull(model.requestedHomeDestination.value)
         assertNull(model.requestedSettingsRoute.value)
