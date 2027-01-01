@@ -1,5 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ChannelResolverAdapter } from "../channels/plugins/types.adapters.js";
+import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
+import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction-registry.test-support.js";
 import { channelsResolveCommand } from "./channels/resolve.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
@@ -150,6 +152,16 @@ describe("channelsResolveCommand", () => {
     await expect(
       channelsResolveCommand({ channel: "slakc", entries: ["general"] }, runtime),
     ).rejects.toThrow(/Unknown channel "slakc".*channels list --all/);
+  });
+
+  it("masks a multiline unknown channel and keeps the catalog hint", async () => {
+    mocks.resolveInstallableChannelPlugin.mockResolvedValueOnce({});
+    const channel = "lineA9\nlineB7";
+    onTestFinished(resetSecretRedactionRegistryForTest);
+    registerSecretValueForRedaction(channel);
+    await expect(
+      channelsResolveCommand({ channel, entries: ["general"] }, runtime),
+    ).rejects.toThrow(/Unknown channel "\*\*\*".*channels list --all/);
   });
 
   it("tells users to add an explicit catalog channel before resolving", async () => {

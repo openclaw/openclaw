@@ -21,6 +21,7 @@ import { throwExpectedCliError } from "../../cli/expected-cli-error.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import { danger } from "../../globals.js";
 import { resolveMessageChannelSelection } from "../../infra/outbound/channel-selection.js";
+import { redactSensitiveText } from "../../logging/redact.js";
 import { groupPluginRecords as groupRecords } from "../../plugins/record-groups.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../../runtime.js";
 import { resolveInstallableChannelPlugin } from "../channel-setup/channel-plugin-resolution.js";
@@ -120,7 +121,9 @@ export async function channelsResolveCommand(opts: ChannelsResolveOptions, runti
     );
   }
   if (explicitChannel && !resolvedExplicit?.channelId) {
-    throwExpectedCliError(formatUnknownChannelMessage({ channel: explicitChannel }));
+    throwExpectedCliError(
+      redactSensitiveText(formatUnknownChannelMessage({ channel: explicitChannel })),
+    );
   }
   const selection = explicitChannel
     ? {
