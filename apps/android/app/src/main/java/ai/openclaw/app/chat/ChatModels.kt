@@ -161,6 +161,7 @@ data class ChatTranscriptMarker(
   val tokensBefore: Double? = null,
   val tokensAfter: Double? = null,
   val projectName: String? = null,
+  val conflict: ChatWorkspaceConflict? = null,
 )
 
 /** One selectable transcript branch returned by sessions.branches.list. */
@@ -536,6 +537,8 @@ data class ChatSessionEntry(
   val forkedFromParent: Boolean? = null,
   val spawnedBy: String? = null,
   val hasActiveSubagentRun: Boolean? = null,
+  val placement: ChatPlacement? = null,
+  val hasPlacementMetadata: Boolean = placement != null,
   val subagentRunState: String? = null,
   val swarmGroupId: String? = null,
   val swarmPhase: String? = null,

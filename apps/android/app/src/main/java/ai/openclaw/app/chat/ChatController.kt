@@ -96,6 +96,7 @@ private const val INPUT_CUSTODY_CAPABILITY = "chat-input-custody-v1"
 internal const val CHAT_HISTORY_TRUNCATION_SUFFIX = "\n...(truncated)..."
 
 // chat.history defaults to 200 in chat-history-handler.ts and caps limit in chat-history-constants.ts.
+private const val WORKSPACE_START_REQUEST_TIMEOUT_MS = 300_000L
 private const val CHAT_HISTORY_DEFAULT_ENTRIES = 200
 private const val CHAT_HISTORY_MAX_ENTRIES = 1000
 private const val CHAT_INPUT_RECEIPT_MAX_RUN_IDS = 50
@@ -8513,6 +8514,42 @@ class ChatController internal constructor(
     }
   }
 
+  private val _workspaceStarts = MutableStateFlow(emptyMap<String, ChatWorkspaceStart>())
+  val workspaceStarts: StateFlow<Map<String, ChatWorkspaceStart>> = _workspaceStarts.asStateFlow()
+
+  fun canRestartWorkspace(): Boolean = gatewayAdvertisesMethod("sessions.dispatch") == true
+
+  /** Prepares the failed workspace again. It never sends the draft. */
+  fun restartWorkspace() {
+    val session = _sessions.value.firstOrNull { sameOutboxSession(it.key, _sessionKey.value) } ?: return
+    val sessionId = session.sessionId ?: return
+    val placement = session.placement ?: return
+    val gatewayScope = currentCacheScope()
+    if (chatPlacementNotice(placement, _workspaceStarts.value[sessionId]) != ChatPlacementNotice.FailedWithRetry) return
+    _workspaceStarts.update { it + (sessionId to ChatWorkspaceStart(placement.generation)) }
+    scope.launch {
+      try {
+        val lease = captureRequestLease(gatewayScope) ?: throw GatewayRequestNotEnqueued("gateway unavailable")
+        val params =
+          buildJsonObject {
+            put("key", JsonPrimitive(session.key))
+            resolveAgentIdForSessionKey(session.key)?.let { put("agentId", JsonPrimitive(it)) }
+            placement.profileId?.let { put("profileId", JsonPrimitive(it)) }
+          }
+        lease.request("sessions.dispatch", params.toString(), WORKSPACE_START_REQUEST_TIMEOUT_MS)
+      } catch (err: CancellationException) {
+        dismissWorkspaceStart(sessionId)
+        throw err
+      } catch (_: Throwable) {
+        // The row reports a start that outlived its reply. Without one, the failure and its retry return.
+        dismissWorkspaceStart(sessionId)
+      }
+      refreshSessions()
+    }
+  }
+
+  fun dismissWorkspaceStart(sessionId: String) = _workspaceStarts.update { it - sessionId }
+
   private fun handleProgressCardChanged(payloadJson: String) {
     val payload = json.parseToJsonElement(payloadJson).asObjectOrNull() ?: return
     val eventSessionKey = payload["sessionKey"].asJsonStringOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: return
@@ -9347,6 +9384,10 @@ class ChatController internal constructor(
       val projectName = message["details"].asObjectOrNull()?.get("projectName").asStringOrNull() ?: return null
       return ChatTranscriptMarker(kind = "project-move", id = obj?.get("id").asJsonStringOrNull(), projectName = projectName)
     }
+    if (role == "custom" && message["customType"].asStringOrNull() == "cloud-workspace-conflict") {
+      val conflict = parseChatWorkspaceConflict(message["details"]) ?: return null
+      return ChatTranscriptMarker(kind = "workspace-conflict", id = obj?.get("id").asJsonStringOrNull(), conflict = conflict)
+    }
     if (obj == null) return null
     return ChatTranscriptMarker(
       kind = obj["kind"].asJsonStringOrNull() ?: return null,
@@ -9452,6 +9493,8 @@ class ChatController internal constructor(
       pinned = obj["pinned"].asBooleanOrNull(),
       archived = obj["archived"].asBooleanOrNull(),
       sharingRole = obj.nonBlankString("sharingRole"),
+      placement = parseChatPlacement(obj["placement"]),
+      hasPlacementMetadata = "placement" in obj,
       visibility = obj.nonBlankString("visibility"),
       hasSharingRoleMetadata = "sharingRole" in obj,
       hasVisibilityMetadata = "visibility" in obj,
@@ -10943,6 +10986,8 @@ internal fun mergeChatSessionEntry(
     pinned = next.pinned ?: existing.pinned,
     archived = next.archived ?: existing.archived,
     sharingRole = if (next.hasSharingRoleMetadata) next.sharingRole else existing.sharingRole,
+    placement = if (next.hasPlacementMetadata) next.placement else existing.placement,
+    hasPlacementMetadata = existing.hasPlacementMetadata || next.hasPlacementMetadata,
     visibility = if (next.hasVisibilityMetadata) next.visibility else existing.visibility,
     hasSharingRoleMetadata = existing.hasSharingRoleMetadata || next.hasSharingRoleMetadata,
     hasVisibilityMetadata = existing.hasVisibilityMetadata || next.hasVisibilityMetadata,

@@ -12,6 +12,7 @@ import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatQuestionPrompt
 import ai.openclaw.app.chat.ChatSubagentCompletion
 import ai.openclaw.app.chat.ChatToolActivity
+import ai.openclaw.app.chat.ChatWorkspaceConflict
 import ai.openclaw.app.chat.OUTBOX_OWNER_CHANGED_ERROR
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.providerDisplayName
@@ -84,6 +85,11 @@ internal sealed class ChatTimelineItem {
 
   data class ConnectorSignIn(
     val request: ChatConnectorSignInRequest,
+  ) : ChatTimelineItem()
+
+  data class WorkspaceConflict(
+    val key: String,
+    val conflict: ChatWorkspaceConflict,
   ) : ChatTimelineItem()
 
   data class WorkedSummary(
@@ -630,6 +636,7 @@ internal fun chatTimelineItemKey(item: ChatTimelineItem): String =
     is ChatTimelineItem.ToolActivity -> "tools:${item.disclosureKey}"
     is ChatTimelineItem.QuestionPrompt -> "question:${item.prompt.record.id}"
     is ChatTimelineItem.ConnectorSignIn -> "connector-signin:${item.request.serverName}"
+    is ChatTimelineItem.WorkspaceConflict -> item.key
     is ChatTimelineItem.WorkedSummary -> "worked:${item.key}"
     is ChatTimelineItem.NodePermission -> "node-permission:${item.permission.nodeId}:${item.permission.command}"
     is ChatTimelineItem.CatalogLimit -> "catalog-limit:${item.messageId}"
@@ -673,6 +680,10 @@ private fun classifyTranscriptMessage(
           label = nativeString("Session reset"),
           secondary = nativeString("The earlier conversation was cleared."),
         )
+      }
+
+      "workspace-conflict" -> {
+        marker.conflict?.let { ChatTimelineItem.WorkspaceConflict("workspace-conflict:$keySuffix", it) }
       }
 
       "project-move" -> {
