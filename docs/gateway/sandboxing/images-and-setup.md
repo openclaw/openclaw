@@ -9,8 +9,8 @@ Build the image that your sandboxes run in, add tools to it, and set its network
 ## Images and setup
 
 The default image is `openclaw-sandbox:trixie-slim`, based on Debian 13. You must build it.
-Until then, sandboxed runs fail with build instructions. OpenClaw does not use another image
-instead.
+Until then, commands and file tools fail with build instructions. A reply that needs no tool can
+still arrive, so test a new setup with a command. OpenClaw does not use another image instead.
 
 If you upgrade from the older Bookworm images, build the trixie images before you start new
 sandboxes. Custom image settings do not change. To switch a custom image, update the setting
@@ -24,8 +24,8 @@ and [recreate the sandboxes](/cli/sandbox#openclaw-sandbox-recreate).
     openclaw doctor --fix
     ```
 
-    To build the image before you turn on sandboxing, run the builder yourself. For a global
-    npm install:
+    To rebuild an existing image after upgrading OpenClaw, run the packaged builder directly.
+    You can also run it before enabling sandboxing. For a global npm install:
 
     ```bash
     bash "$(npm root -g)/openclaw/scripts/sandbox-image-build.sh"
@@ -39,14 +39,17 @@ and [recreate the sandboxes](/cli/sandbox#openclaw-sandbox-recreate).
     scripts/sandbox-setup.sh
     ```
 
-    The default image does **not** include Node. If a skill needs it, use the common image or
-    your own image, or install it with [`setupCommand`](/gateway/sandboxing/setup-command).
+    The default image includes Node 24 for standalone skill scripts. Rebuild the image and
+    [recreate existing sandboxes](/cli/sandbox#openclaw-sandbox-recreate) to pick it up.
+    Use the common image if a skill also needs npm or pnpm.
 
   </Step>
   <Step title="Optional: build the common image">
-    The common image adds `curl`, `jq`, Node 24, pnpm, `python3`, `git`, and the system
-    libraries that Chromium needs. Projects install their own browser. `INSTALL_NODE=0`
-    skips the browser libraries.
+    The common image installs npm, pnpm, build tools, and the system libraries that Chromium
+    needs. Its default Node major is 24. Set `NODE_MAJOR` when building to select another
+    major. Set `INSTALL_NODE=0 INSTALL_PNPM=0` to build the common image from the standard
+    base without Node, pnpm, or Chromium's system libraries. With those switches, a custom
+    base keeps its own Node installation. Projects install their own browser.
 
     From a source checkout:
 

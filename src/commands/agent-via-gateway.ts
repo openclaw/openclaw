@@ -37,6 +37,7 @@ import {
   randomIdempotencyKey,
   type GatewayRequestFunction,
 } from "../gateway/call.js";
+import { cliGatewayTraceOptions } from "../gateway/cli-trace.js";
 import { isGatewaySecretRefUnavailableError } from "../gateway/credentials.js";
 import { READ_SCOPE } from "../gateway/operator-scopes.js";
 import { createProcessSignalBridge, type ProcessSignal } from "../infra/process-signal-bridge.js";
@@ -58,6 +59,7 @@ import { resolveAgentGatewayIdentity } from "./agent-gateway-identity.js";
 import {
   createYieldFollower,
   formatGatewayAgentJsonEnvelope,
+  printAgentReplyPayloads,
   printGatewayAgentReply,
   readAcceptedRunContext,
   type GatewayAgentResponse,
@@ -525,7 +527,10 @@ async function agentViaGatewayCommand(
   const idempotencyKey = normalizeOptionalString(opts.runId) || randomIdempotencyKey();
   const modelOverride = normalizeOptionalString(opts.model);
   const needsAdminGatewayIdentity = Boolean(modelOverride) || isSessionResetCommand(body);
-  const gatewayIdentity = resolveAgentGatewayIdentity(needsAdminGatewayIdentity, remoteGateway);
+  const gatewayOptions = {
+    ...resolveAgentGatewayIdentity(needsAdminGatewayIdentity, remoteGateway),
+    ...cliGatewayTraceOptions(),
+  };
 
   let activeConnectionAbortAttempted = false;
   let activeConnectionAbortSucceeded = false;
@@ -579,6 +584,26 @@ async function agentViaGatewayCommand(
   };
   const follower = createYieldFollower({ json: opts.json, timeoutSeconds, runtime });
   let followedResponse: GatewayAgentResponse | undefined;
+  const turnParams = {
+    message: body,
+    agentId,
+    model: modelOverride,
+    to: opts.to,
+    replyTo: opts.replyTo,
+    sessionId: opts.sessionId,
+    sessionKey,
+    createSessionIfMissing: deferSessionId || undefined,
+    thinking: opts.thinking,
+    deliver: Boolean(opts.deliver),
+    channel,
+    replyChannel: opts.replyChannel,
+    replyAccountId: opts.replyAccount,
+    bestEffortDeliver: opts.bestEffortDeliver,
+    timeout: timeoutSeconds,
+    lane: opts.lane,
+    extraSystemPrompt: opts.extraSystemPrompt,
+    idempotencyKey,
+  };
   const dispatchGatewayAgentCall = async (activeCfg: OpenClawConfig) =>
     await withProgress(
       {
@@ -594,26 +619,7 @@ async function agentViaGatewayCommand(
           requiredCapabilities: deferSessionId
             ? [GATEWAY_SERVER_CAPS.AGENT_SESSION_ID_CREATE]
             : undefined,
-          params: {
-            message: body,
-            agentId,
-            model: modelOverride,
-            to: opts.to,
-            replyTo: opts.replyTo,
-            sessionId: opts.sessionId,
-            sessionKey,
-            createSessionIfMissing: deferSessionId || undefined,
-            thinking: opts.thinking,
-            deliver: Boolean(opts.deliver),
-            channel,
-            replyChannel: opts.replyChannel,
-            replyAccountId: opts.replyAccount,
-            bestEffortDeliver: opts.bestEffortDeliver,
-            timeout: timeoutSeconds,
-            lane: opts.lane,
-            extraSystemPrompt: opts.extraSystemPrompt,
-            idempotencyKey,
-          },
+          params: turnParams,
           expectFinal: true,
           timeoutMs: null,
           config: activeCfg,
@@ -631,7 +637,24 @@ async function agentViaGatewayCommand(
           onEvent: (event) => follower.onEvent(event, runContext.accepted?.runId),
           onResponse: async (request, connection, result) => {
             // SAFETY: the same final `agent` response this call returns as `response` below.
-            const turn = result as GatewayAgentResponse;
+            let turn = result as GatewayAgentResponse;
+            for (let asks = 0; turn.status === "in_flight"; asks += 1) {
+              if (isSessionResetCommand(body)) {
+                break;
+              }
+              if (!runContext.accepted?.sessionKey) {
+                runContext.accepted = readAcceptedRunContext(turn);
+              }
+              const sessionResolved = Boolean(runContext.accepted?.sessionKey);
+              if (asks > 0 || !sessionResolved) {
+                await sleep(1_000, connection);
+              }
+              if (sessionResolved) {
+                const params = { runId: turn.runId ?? idempotencyKey };
+                await request("agent.wait", params, { timeoutMs: null });
+              }
+              turn = await request("agent", turnParams, { expectFinal: true, timeoutMs: null });
+            }
             followedResponse = turn;
             await follower.follow({
               turn: turn.result ?? {},
@@ -644,7 +667,7 @@ async function agentViaGatewayCommand(
               progress,
             });
           },
-          ...gatewayIdentity,
+          ...gatewayOptions,
         }),
     );
 
@@ -653,6 +676,7 @@ async function agentViaGatewayCommand(
   for (;;) {
     try {
       response = await dispatchGatewayAgentCall(cfg);
+      response = followedResponse ?? response;
       break;
     } catch (err) {
       if (follower.following) {
@@ -680,7 +704,7 @@ async function agentViaGatewayCommand(
             timeoutMs: requestOpts?.timeoutMs,
             expectFinal: requestOpts?.expectFinal,
             config: cfg,
-            ...gatewayIdentity,
+            ...gatewayOptions,
           }),
         );
       }
@@ -707,7 +731,10 @@ async function agentViaGatewayCommand(
   }
   markAgentRunExitCode(response.status);
   if (follower.following) {
-    follower.finish(runContext.accepted?.sessionKey);
+    const payloads = follower.finish(runContext.accepted?.sessionKey);
+    if (payloads?.length) {
+      await printAgentReplyPayloads(payloads, runtime);
+    }
   } else {
     await printGatewayAgentReply(response, { json: opts.json }, runtime);
   }
@@ -810,6 +837,7 @@ export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
   const signalBridge = createProcessSignalBridge();
   try {
     if (dispatchOpts.local === true) {
+      parseTimeoutSeconds(dispatchOpts.timeout);
       const { runWithLocalStateOwner } = await import("../cli/local-state-owner.js");
       const result = await runWithLocalStateOwner({
         method: "agent --local",

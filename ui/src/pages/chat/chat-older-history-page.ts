@@ -20,11 +20,12 @@ import {
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import type { ChatHistoryPagination } from "./chat-history-pagination.ts";
 import {
-  CHAT_HISTORY_OLDER_PAGE_LIMIT,
   captureOlderHistoryWindow,
-  loadOlderChatHistoryPage,
+  stageNextOlderPage,
+  type StagedOlderHistory,
   readOlderHistoryWindow,
   type OlderHistoryPage,
+  type OlderHistoryRead,
 } from "./chat-history-request.ts";
 import {
   commitCurrentChatHistorySnapshot,
@@ -70,31 +71,6 @@ function prepareOlderHistory(messages: unknown[]) {
   return automation;
 }
 
-export type StagedOlderHistory = {
-  controller: AbortController;
-  page: OlderHistoryPage | null;
-  load: Promise<void> | null;
-};
-
-function stageNextOlderPage(state: ChatPageHost, staged: StagedOlderHistory) {
-  const pagination = state.chatHistoryPagination;
-  if (staged.page || staged.load || !pagination.hasMore || !pagination.olderCursor) {
-    return;
-  }
-  const cursor = pagination.olderCursor;
-  staged.load = (async () => {
-    try {
-      const page = await loadOlderChatHistoryPage(state, { cursor }, staged.controller.signal);
-      if (page && !staged.controller.signal.aborted) {
-        staged.page = page;
-      }
-    } catch {
-    } finally {
-      staged.load = null;
-    }
-  })();
-}
-
 export async function prependNativeHistoryPage(
   pane: {
     paneId: string;
@@ -110,12 +86,12 @@ export async function prependNativeHistoryPage(
   first: OlderHistoryPage | undefined,
   {
     readerIntent,
-    compactFill,
+    olderRead,
     isCurrent,
     clearStaged,
   }: {
     readerIntent: boolean;
-    compactFill: boolean;
+    olderRead: () => OlderHistoryRead;
     isCurrent: () => boolean;
     clearStaged: () => void;
   },
@@ -155,7 +131,7 @@ export async function prependNativeHistoryPage(
     staged.page = null;
     const page =
       (index === 0 ? first : undefined) ??
-      (ready?.isCurrent() ? ready : await readOlderHistoryWindow(window, signal, compactFill));
+      (ready?.isCurrent() ? ready : await readOlderHistoryWindow(window, signal, olderRead()));
     if (!isCurrent()) {
       return false;
     }
@@ -183,7 +159,7 @@ export async function prependNativeHistoryPage(
       return false;
     }
     if (applied.stage && !staged.controller.signal.aborted) {
-      stageNextOlderPage(state, staged);
+      stageNextOlderPage(state, staged, olderRead());
     }
     if (!applied.prepended || applied.visible || index + 1 === limit) {
       return applied.prepended;
@@ -235,17 +211,6 @@ async function applyOlderHistoryPage({
   if (!isCurrent()) {
     return undefined;
   }
-  const latestTotal = state.chatHistoryPagination.totalMessages;
-  if (
-    latestTotal !== undefined &&
-    nextPagination.totalMessages !== undefined &&
-    latestTotal > nextPagination.totalMessages
-  ) {
-    if (nextPagination.hasMore && nextPagination.nextOffset !== undefined) {
-      nextPagination.nextOffset += latestTotal - nextPagination.totalMessages;
-    }
-    nextPagination.totalMessages = latestTotal;
-  }
   const projection = getChatSessionProjection(state);
   const pendingRunIds = projection.entries.flatMap((entry) =>
     entry.pending && entry.identity?.role === "user" && entry.pendingRunId
@@ -290,7 +255,7 @@ async function applyOlderHistoryPage({
     return { current, next, visible };
   };
   let page = prepare();
-  if (readerIntent && !pendingRunIds.length && messages.length >= CHAT_HISTORY_OLDER_PAGE_LIMIT) {
+  if (readerIntent && !pendingRunIds.length) {
     const display = () => [
       state.chatRunId,
       state.chatReasoning,
@@ -323,6 +288,17 @@ async function applyOlderHistoryPage({
     ) {
       page = prepare();
     }
+  }
+  const latestTotal = state.chatHistoryPagination.totalMessages;
+  if (
+    latestTotal !== undefined &&
+    nextPagination.totalMessages !== undefined &&
+    latestTotal > nextPagination.totalMessages
+  ) {
+    if (nextPagination.hasMore && nextPagination.nextOffset !== undefined) {
+      nextPagination.nextOffset += latestTotal - nextPagination.totalMessages;
+    }
+    nextPagination.totalMessages = latestTotal;
   }
   const { next, visible } = page;
   const previousCount = state.chatMessages.length;
@@ -374,7 +350,6 @@ function hasVisibleOlderHistoryPage(
       showReasoning,
       reasoning,
     },
-    undefined,
     "history",
   ).some((item) => !isHandoffBoundaryItem(item));
 }

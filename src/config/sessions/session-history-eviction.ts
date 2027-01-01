@@ -514,6 +514,7 @@ async function enforceSessionHistoryMaintenanceForDatabase(
     afterNs: readProcessClockNs(),
     completedAtNs: 0n,
   });
+  checkpointGate.pagesBlockedBy = undefined;
   const archiveDirectory = resolveSqliteTranscriptArchiveDirectory(resolved);
   const pruneArchives = (trigger: SqliteSessionArchivePruningDiagnostics["trigger"]) => {
     assertDatabasePathIdentity(databasePath, expectedIdentity);
@@ -537,8 +538,10 @@ async function enforceSessionHistoryMaintenanceForDatabase(
   let { usage, removedFiles } = pruning;
   let removedEntries = 0;
   let deletedSessionEntries = 0;
-  const finish = () =>
-    createPhysicalBudgetResult({
+  const finish = () => {
+    const pagesBlockedBy =
+      usage.totalBytes > maxDiskBytes ? checkpointGate.pagesBlockedBy : undefined;
+    return createPhysicalBudgetResult({
       totalBytesBefore: initialUsage.totalBytes,
       totalBytesAfter: usage.totalBytes,
       removedEntries,
@@ -546,16 +549,19 @@ async function enforceSessionHistoryMaintenanceForDatabase(
       maxBytes: maxDiskBytes,
       highWaterBytes: configuredHighWaterBytes,
       walBytesAfter: usage.databaseWalBytes,
-      ...(pruning.checkpointIncomplete
+      ...(pruning.checkpointIncomplete || pagesBlockedBy
         ? {
             deferred: {
-              checkpoint: pruning.checkpoint,
+              checkpoint: pruning.checkpointIncomplete
+                ? pruning.checkpoint
+                : pagesBlockedBy?.health,
               walBytesBefore: initialUsage.databaseWalBytes,
               walBytesAfter: usage.databaseWalBytes,
             },
           }
         : {}),
     });
+  };
   if (pruning.checkpointIncomplete) {
     return finish();
   }

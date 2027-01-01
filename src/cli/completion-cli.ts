@@ -199,7 +199,8 @@ function generateZshArgs(cmd: Command): string {
         opt.required || opt.optional
           ? `${opt.optional ? "::" : ":"}${opt.attributeName()}:${choices ? `(${choices})` : ""}`
           : "";
-      const optionSpec = (flag: string) => (argument && flag.startsWith("--") ? `${flag}=` : flag);
+      const optionSpec = (flag: string) =>
+        argument ? `${flag}${flag.startsWith("--") ? "=" : "+"}` : flag;
       if (alternate) {
         return `"${visibility}(${name} ${alternate})"{${optionSpec(name)},${optionSpec(alternate)}}"[${desc}]${argument}"`;
       }
@@ -372,11 +373,11 @@ Register-ArgumentCompleter -Native -CommandName ${rootCmd} -ScriptBlock {
             $wordPrefix
         }
     }
-    $choicePrefix = $wordToComplete
     # PowerShell retains quotes in wordToComplete, even for an unfinished literal.
     if ($wordToComplete -ne '' -and $commandElements[-1] -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
-        $choicePrefix = $commandElements[-1].Value
+        $wordToComplete = $commandElements[-1].Value
     }
+    $choicePrefix = $wordToComplete
     $choiceCompletionPrefix = ''
     if ($wordToComplete -match '^(--[^=]+)=(.*)$') {
         $choiceFlag = $Matches[1]

@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveSubagentChildAuthority } from "../agents/subagents/registry/subagent-child-owner-match.js";
 import {
   getSubagentRunsForRequesterSession,
@@ -24,7 +25,7 @@ import { isTerminalSessionStatus, type InternalSessionEntry } from "../config/se
 import { hasAgentRunContextExecutionOwner } from "../infra/agent-run-registry.js";
 import { sleepWithAbort } from "../infra/backoff.js";
 import type { GatewayRestartResumeWindow } from "../infra/gateway-boot-lifecycle.js";
-import { retryAsync } from "../infra/retry.js";
+import { retryAsync, type RetryOptions } from "../infra/retry.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
@@ -111,10 +112,21 @@ async function prepareRestartStore(
   target: RestartStoreTarget,
 ): Promise<PreparedRestartStore | undefined> {
   const { signal, log } = params;
+  const retry: RetryOptions = {
+    attempts: 4,
+    minDelayMs: 250,
+    maxDelayMs: 1_000,
+    shouldRetry: () => !signal.aborted,
+    sleep: (ms) => sleepWithAbort(ms, signal, { ref: false }),
+    onRetry: ({ err, delayMs }) =>
+      log.warn(
+        `Agent ${target.agentId} resume deferred: agent database unavailable: ${String(err)}; retrying in ${delayMs}ms`,
+      ),
+  };
   let orphaned: PreparedRestartStore["orphaned"] = [];
   let queuedInputDiscoveryComplete = false;
   try {
-    orphaned = await listOrphanedSessionPendingInputTargets(target);
+    orphaned = await retryAsync(() => listOrphanedSessionPendingInputTargets(target), retry);
     signal.throwIfAborted();
     queuedInputDiscoveryComplete = true;
   } catch (error) {
@@ -124,48 +136,35 @@ async function prepareRestartStore(
   const orphanedKeys = new Set(orphaned.map(({ sessionKey }) => sessionKey));
   let selected: Pick<PreparedRestartStore, "entries" | "outOfScope">;
   try {
-    selected = await retryAsync(
-      async () => {
-        const outOfScope = new Set(isRestartResumeEntryOutOfScope({}) ? orphanedKeys : []);
-        const entries = await readSessionEntrySummariesInWorker({
-          ...target,
-          restartRecovery: {
-            signal,
-            sessionKeys: [
-              ...orphanedKeys,
-              ...[...listSubagentRequesterSessionKeys()].filter(hasPendingRequesterChild),
-            ],
-            select: ({ sessionKey, entry }) => {
-              if (orphanedKeys.has(sessionKey)) {
-                if (isRestartResumeEntryOutOfScope(entry)) {
-                  outOfScope.add(sessionKey);
-                } else {
-                  outOfScope.delete(sessionKey);
-                }
+    selected = await retryAsync(async () => {
+      const outOfScope = new Set(isRestartResumeEntryOutOfScope({}) ? orphanedKeys : []);
+      const entries = await readSessionEntrySummariesInWorker({
+        ...target,
+        restartRecovery: {
+          signal,
+          sessionKeys: [
+            ...orphanedKeys,
+            ...[...listSubagentRequesterSessionKeys()].filter(hasPendingRequesterChild),
+          ],
+          select: ({ sessionKey, entry }) => {
+            if (orphanedKeys.has(sessionKey)) {
+              if (isRestartResumeEntryOutOfScope(entry)) {
+                outOfScope.add(sessionKey);
+              } else {
+                outOfScope.delete(sessionKey);
               }
-              return Boolean(
-                entry.resumeAfterRestart ||
-                entry.mainRestartRecovery ||
-                (entry.lifecycleRunId && entry.status === undefined) ||
-                hasPendingRequesterChild(sessionKey),
-              );
-            },
+            }
+            return Boolean(
+              entry.resumeAfterRestart ||
+              entry.mainRestartRecovery ||
+              (entry.lifecycleRunId && entry.status === undefined) ||
+              hasPendingRequesterChild(sessionKey),
+            );
           },
-        });
-        return { entries, outOfScope };
-      },
-      {
-        attempts: 4,
-        minDelayMs: 250,
-        maxDelayMs: 1_000,
-        shouldRetry: () => !signal.aborted,
-        sleep: (ms) => sleepWithAbort(ms, signal, { ref: false }),
-        onRetry: ({ err, delayMs }) =>
-          log.warn(
-            `Agent ${target.agentId} resume deferred: agent database unavailable: ${String(err)}; retrying in ${delayMs}ms`,
-          ),
-      },
-    );
+        },
+      });
+      return { entries, outOfScope };
+    }, retry);
     signal.throwIfAborted();
   } catch (error) {
     signal.throwIfAborted();
@@ -298,13 +297,26 @@ export function resolveStartupRestartMarker(
             ? {
                 sourceRunId: orphanedRun,
                 ...(crashed?.memoryImport && { memoryImport: crashed.memoryImport }),
+                ...(crashed?.sourcePolicy !== undefined && { sourcePolicy: crashed.sourcePolicy }),
                 ...(operatorSource && { operatorSource }),
               }
             : {},
         )
       : undefined);
   if (marker) {
-    return { orphanedRun, marker, reason: undefined };
+    const limit = restartResumeMarkerMatchesRun(marker, retained?.runId)
+      ? retained?.toolsAllow
+      : undefined;
+    return {
+      orphanedRun,
+      marker: limit
+        ? {
+            ...marker,
+            sourcePolicy: { ...asOptionalRecord(marker.sourcePolicy), toolsAllow: limit },
+          }
+        : marker,
+      reason: undefined,
+    };
   }
   if (orphanedRun) {
     return { orphanedRun, marker, reason: "orphaned-run-interrupted" };

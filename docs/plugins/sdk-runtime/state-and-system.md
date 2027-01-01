@@ -278,7 +278,7 @@ Plugin worker stores using `configureSqliteConnectionPragmas` from
 
     `lookupMany` and `count` are optional in the public store types. To support older hosts or third-party adapters, use sequential `lookup` or `(await store.entries()).length` only when the method is absent, never after a failed call.
 
-    Use `openKeyedStoreV2<T>(...)` and await its methods. `openSyncKeyedStore<T>(...)` is deprecated through 2026-12-31 and removed in the first January 2027 stable release. See [Synchronous keyed store migration](#synchronous-keyed-store-migration).
+    Use `openKeyedStoreV2<T>(...)` and await its methods. `openSyncKeyedStore<T>(...)` is deprecated, with removal pending. See [Synchronous keyed store migration](#synchronous-keyed-store-migration).
 
     `openBlobStore<TMetadata>(...)` stores binary payloads in the state database. It requires per-entry byte, per-namespace byte, and row limits, copies byte arrays, and lists metadata without loading payloads.
 
@@ -391,8 +391,7 @@ with `hasSqliteWorkerOutcomeUnknown(error)` from
 rereading.
 
 The async store's `update` updater and `deleteIf` predicate are deprecated. They
-are supported through 2026-12-31, with removal in the first January 2027 stable
-release. Until you migrate, do not make their callbacks async, and do not replace
+still work while removal is pending. Until you migrate, do not make their callbacks async, and do not replace
 atomic operations with a separate lookup and write. Returning `undefined` from an
 updater leaves the entry unchanged. They are optional in public store types, so
 check for them on older hosts and third-party adapters.

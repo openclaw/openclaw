@@ -91,6 +91,8 @@ import {
   isSessionTranscriptLeafControl,
   isSessionTranscriptSideAppendEntry,
 } from "./transcript-tree.js";
+import { isolateTranscriptEvents } from "./transcript-v2-ranges.js";
+import { initializeTranscriptStorage } from "./transcript-v2.js";
 
 export {
   rewriteSqliteTranscriptEventRowsInTransaction,
@@ -197,6 +199,9 @@ export function appendTranscriptEventInTransaction(
             throw new SessionTranscriptColdError(scope.sessionId);
           }
           cursor.nextSeq = initial.nextSeq;
+          if (cursor.batch && initial.nextSeq === 0) {
+            cursor.batch.identitiesComplete = true;
+          }
           cursor.generation = initial.generation ?? undefined;
           cursor.appendToIndex = createTranscriptIndexAppenderInTransaction(
             database.db,
@@ -219,7 +224,7 @@ export function appendTranscriptEventInTransaction(
           actor?.transcript.identities.has(identity.eventId) ||
           batch?.knownEventIds.has(identity.eventId) ||
           (batch &&
-            !batch.preparedArray &&
+            !batch.identitiesComplete &&
             (cursor.readIdentity ??= createTranscriptIdentityReader(database, scope.sessionId))(
               identity.eventId,
             ));
@@ -230,7 +235,7 @@ export function appendTranscriptEventInTransaction(
       }
       const key = identity?.messageIdempotencyKey;
       const idempotencyKeyOwner = key
-        ? batch && (batch.preparedArray || batch.keyOwners.has(key))
+        ? batch && (batch.identitiesComplete || batch.keyOwners.has(key))
           ? batch.keyOwners.get(key)
           : readIdempotencyKeyOwner(database, scope.sessionId, key)
         : undefined;
@@ -268,6 +273,7 @@ export function appendTranscriptEventInTransaction(
           preparedPayload: options.preparedPayload,
         };
         row.preparedPayload = insertEvent.prepare(row);
+        initializeTranscriptStorage(database.db, scope, seq, options);
         if (batch) {
           batch.events.push(row);
           batch.bytes += serializedBytes;
@@ -376,6 +382,7 @@ export function appendTranscriptEventInTransaction(
             if (pending) {
               pending.messageIdempotencyKey = null;
             } else {
+              isolateTranscriptEvents(database.db, scope.sessionId, [idempotencyKeyOwner.seq]);
               executeSqliteQuerySync(
                 database.db,
                 db
@@ -607,6 +614,7 @@ export function replaceSqliteTranscriptEventsInTransaction(
       if (deleted || previousGeneration) {
         generation = rotateTranscriptGenerationInTransaction(database, resolved.sessionId);
       } else {
+        initializeTranscriptStorage(database.db, resolved, 0, {});
         ensureTranscriptGenerationInTransaction(database, resolved.sessionId);
         if (priorWorkspace) {
           generation = readTranscriptGenerationInTransaction(database, resolved.sessionId);
@@ -643,13 +651,13 @@ export function replaceSqliteTranscriptEventsInTransaction(
           const eventJson = withoutSqliteDatabaseWriteScope(database.db, () =>
             JSON.stringify(persistedEvent),
           );
-          const payload = insertEvent.prepare({
+          const preparedPayload = insertEvent.prepare({
             seq,
             eventJson,
             createdAt,
             parsedEvent: persistedEvent,
           });
-          insertEvent({ seq, eventJson, createdAt, preparedPayload: payload });
+          insertEvent({ seq, eventJson, createdAt, preparedPayload });
           if (priorWorkspace) {
             nextIdentities.push({
               id: identity?.eventId ?? null,
@@ -665,7 +673,7 @@ export function replaceSqliteTranscriptEventsInTransaction(
             });
           }
           appendToIndex.append({
-            preparedPayload: payload,
+            preparedPayload,
             serializedBytes: transcriptSerializedBytes(database.db, eventJson),
             seq,
             event: persistedEvent,

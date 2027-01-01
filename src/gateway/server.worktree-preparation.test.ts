@@ -26,6 +26,7 @@ import {
   registerProjectRegistry,
   selectStoredProjectRegistry,
 } from "../projects/project-registry.js";
+import * as monotonicTime from "../shared/monotonic-time.js";
 import * as writerQueue from "../shared/store-writer-queue.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { runOpenClawAgentWriteAdmission } from "../state/openclaw-agent-write-admission.js";
@@ -247,7 +248,7 @@ it("shares source waiting through preparation and final binding without charging
       return release;
     };
     let clock = 0;
-    const clockSpy = vi.spyOn(performance, "now").mockImplementation(() => clock);
+    const clockSpy = vi.spyOn(monotonicTime, "monotonicNow").mockImplementation(() => clock);
     const sleep = backoff.sleepWithAbort;
     const sleepSpy = vi.spyOn(backoff, "sleepWithAbort").mockImplementation(async (...args) => {
       const held = waiting;

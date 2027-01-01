@@ -120,8 +120,6 @@ export function createSessionTranscriptTurnKernel(
       const commit = () => {
         let result: SqliteExpectedSessionTranscriptTurnResult;
         validateSelected?.(fresh, resolved);
-        // A cron base row and its run can share an ID with independent revisions.
-        // Check the caller's selection in the write transaction, keeping the writer's own guards.
         const expected = options.expectedRequestedRow;
         if (expected) {
           const source =
@@ -197,7 +195,7 @@ export function createSessionTranscriptTurnKernel(
             }
           }
           if (!sessionTurnPredicateMatches(transactionDb, resolved, append.predicate)) {
-            predicateSkipped = true;
+            predicateSkipped ||= append.predicate?.kind !== "message-unsaved";
             continue;
           }
           const appended = appendTranscriptMessageInTransaction(

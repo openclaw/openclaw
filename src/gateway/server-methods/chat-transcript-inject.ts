@@ -32,6 +32,7 @@ export type GatewayInjectedTranscriptAppendResult = {
   commandConflict?: true;
   skipped?: boolean;
   error?: string;
+  cause?: unknown;
 };
 
 export type GatewayInjectedTtsSupplementMarker = {
@@ -82,6 +83,7 @@ type InjectedTranscriptAppendOptions = Pick<
     origin: ChatAbortOrigin;
     runId: string;
     producerSettled?: true;
+    previousWriterRunId?: string;
   };
   ttsSupplement?: GatewayInjectedTtsSupplementMarker;
   contextFreeCommand?: true;
@@ -185,6 +187,7 @@ export async function appendInjectedAssistantMessageToTranscript(
         runId: params.abortMeta.runId,
         message: messageBody,
         expectedLifecycleRevision,
+        previousWriterRunId: params.abortMeta.previousWriterRunId,
         now,
         config,
       });
@@ -276,6 +279,6 @@ export async function appendInjectedAssistantMessageToTranscript(
       ...(appended.appended ? {} : { replayed: true as const }),
     };
   } catch (err) {
-    return { ok: false, error: formatErrorMessage(err) };
+    return { ok: false, error: formatErrorMessage(err), cause: err };
   }
 }

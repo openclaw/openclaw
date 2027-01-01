@@ -40,10 +40,8 @@ import type { GatewayRequestContext } from "./types.js";
 export type GatewayAssistantInjection = {
   sessionKey: string;
   agentId?: string;
-  /** Optional caller-observed physical session and logical lifecycle fences. */
   sessionId?: string;
   expectedLifecycleRevision?: string | null;
-  /** Internal producer's physical conversation; never accepted from chat.inject wire params. */
   expectedTarget?: {
     agentId: string;
     storePath: string;
