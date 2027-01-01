@@ -104,6 +104,28 @@ function expectHistory(context: Parameters<typeof telegramPromptContextHistory>[
 
 const emptyReads = () => ({ pages: 0, rows: 0, lookups: 0, fullReads: 0 });
 
+it.each([
+  ["global", "global"],
+  ["per-sender", "agent:ops:main"],
+] as const)("selects the stored direct chat with %s scope", async (scope, expected) => {
+  const cfg = {
+    session: { scope },
+    agents: { ownership: "explicit", entries: { main: {}, ops: {} } },
+    bindings: [{ agentId: "ops", match: { channel: "telegram", accountId: "*" } }],
+  } as OpenClawConfig;
+  const session = await createTelegramMessageSessionRuntime({
+    accountId: "default",
+    resolveTelegramGroupConfig: () => ({}),
+  }).resolveTelegramSessionState({
+    chatId: 10,
+    isGroup: false,
+    threadSpec: { scope: "dm" },
+    senderId: 10,
+    runtimeCfg: cfg,
+  });
+  expect(session).toMatchObject({ agentId: "ops", sessionKey: expected });
+});
+
 describe("resolveCachedMessageThreadSpec", () => {
   it("keeps account cache ownership separate from a topic-routed session owner", async () => {
     const resolveStorePath = resolveStorePathMock.mockImplementation(

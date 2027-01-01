@@ -15,12 +15,152 @@ const changedDefinition = () =>
 
 useMockCleanup({ clearBody: true });
 
-it.each(["save", "toggle"] as const)(
-  "recovers a conflicted %s outside active filters before a deliberate retry",
-  async (operation) => {
+it.each([
+  { leave: "the list", changed: false },
+  { leave: "another page", changed: false },
+  { leave: "the list", changed: true },
+])(
+  "keeps unsaved text after visiting $leave (changed meanwhile: $changed)",
+  async ({ leave, changed }) => {
+    let current = scheduledJob("draft-job", { name: "Saved name", configRevision: "first" });
+    const request = cronRpc({
+      "cron.list": () => harness.cronListResponse([current]),
+      "cron.get": () => current,
+    });
+    const mounted = mountCronPage(createTestGatewayClient(request));
+    let { page } = mounted;
+    const name = () => page.querySelector<HTMLInputElement>("#cron-name")?.value;
+    await harness.editJob(page, current.id);
+    dom.fillInput(page, "#cron-name", "My unsaved name");
+    await page.settle();
+    if (leave === "the list") {
+      page.routeSearch = "";
+      page.closePanel();
+      await page.settle();
+      expect(page.cron.cronEditingJob).toBeNull();
+    } else {
+      page.remove();
+      page = harness.createPage(harness.createContext(mounted.gateway), { render: true });
+    }
+    if (changed) {
+      current = { ...current, configRevision: "second" };
+      mounted.gateway.emitRetiredEvent({
+        type: "event",
+        event: "cron.inventory.changed",
+        payload: {},
+      });
+      await harness.waitForCronPage(() =>
+        expect(page.cron.cronJobs[0]?.configRevision).toBe("second"),
+      );
+    }
+    await harness.editJob(page, current.id);
+    await harness.waitForCronPage(() => expect(name()).toBe("My unsaved name"));
+    const warning = "Saving again replaces their change.";
+    expect(page.textContent?.includes(warning)).toBe(changed);
+
+    page.querySelector<HTMLButtonElement>(dom.testId("cron-cancel"))!.click();
+    await page.settle();
+    page.routeSearch = "";
+    page.closePanel();
+    await page.settle();
+    await harness.editJob(page, current.id);
+    expect(name()).toBe("Saved name");
+    page.remove();
+  },
+);
+
+async function leaveToList(page: ReturnType<typeof harness.createPage>) {
+  page.routeSearch = "";
+  page.closePanel();
+  await page.settle();
+}
+
+it("forgets a name you typed and put back before leaving", async () => {
+  let current = scheduledJob("undone-job", { name: "Old name", configRevision: "first" });
+  const request = cronRpc({
+    "cron.list": () => harness.cronListResponse([current]),
+    "cron.get": () => current,
+  });
+  const { page, gateway } = mountCronPage(createTestGatewayClient(request));
+  await harness.editJob(page, current.id);
+  dom.fillInput(page, "#cron-name", "Something else");
+  dom.fillInput(page, "#cron-name", "Old name");
+  await page.settle();
+  await leaveToList(page);
+  current = { ...current, name: "Renamed by someone", configRevision: "second" };
+  gateway.emitRetiredEvent({ type: "event", event: "cron.inventory.changed", payload: {} });
+  await harness.waitForCronPage(() => expect(page.cron.cronJobs[0]?.configRevision).toBe("second"));
+  await harness.editJob(page, current.id);
+  await harness.waitForCronPage(() =>
+    expect(page.querySelector<HTMLInputElement>("#cron-name")?.value).toBe("Renamed by someone"),
+  );
+  page.remove();
+});
+
+it("forgets the draft when its save finishes after you left", async () => {
+  let current = scheduledJob("saving-job", { name: "Old name", configRevision: "first" });
+  const held = Promise.withResolvers<void>();
+  const request = cronRpc({
+    "cron.list": () => harness.cronListResponse([current]),
+    "cron.get": () => current,
+    "cron.update": async () => {
+      await held.promise;
+      current = { ...current, name: "New name", configRevision: "second" };
+      return current;
+    },
+  });
+  const { page } = mountCronPage(createTestGatewayClient(request));
+  await harness.editJob(page, current.id);
+  dom.fillInput(page, "#cron-name", "New name ");
+  await page.settle();
+  page.submitForm();
+  await leaveToList(page);
+  held.resolve();
+  await harness.waitForCronPage(() => expect(page.cron.cronJobs[0]?.name).toBe("New name"));
+  await page.settle();
+  await harness.editJob(page, current.id);
+  expect(page.cron.cronFormEdited).toBe(false);
+  expect(page.querySelector<HTMLInputElement>("#cron-name")?.value).toBe("New name");
+  page.remove();
+});
+
+it("lets a former owner discard a draft with Cancel", async () => {
+  let current = scheduledJob("taken-job", { configRevision: "first" });
+  const request = cronRpc({
+    "cron.list": () => harness.cronListResponse([current]),
+    "cron.get": () => current,
+  });
+  const { page, gateway } = mountCronPage(createTestGatewayClient(request));
+  const prompt = () => page.querySelector<HTMLTextAreaElement>("#cron-payload-text")?.value;
+  await harness.editJob(page, current.id);
+  const saved = prompt();
+  dom.fillInput(page, "#cron-payload-text", "My unsaved prompt");
+  await page.settle();
+  await leaveToList(page);
+  current = { ...current, ownerProfileId: "sam", canManage: false, configRevision: "second" };
+  gateway.emitRetiredEvent({ type: "event", event: "cron.inventory.changed", payload: {} });
+  await harness.waitForCronPage(() => expect(page.cron.cronJobs[0]?.configRevision).toBe("second"));
+  await harness.editJob(page, current.id);
+  await harness.waitForCronPage(() => expect(prompt()).toBe("My unsaved prompt"));
+  page.querySelector<HTMLButtonElement>(dom.testId("cron-cancel"))!.click();
+  await page.settle();
+  await leaveToList(page);
+  await harness.editJob(page, current.id);
+  expect(prompt()).toBe(saved);
+  page.remove();
+});
+
+it.each([
+  { operation: "save", taken: false },
+  { operation: "save", taken: true },
+  { operation: "toggle", taken: false },
+] as const)(
+  "keeps the typed text through a conflicted $operation (taken over: $taken) and saves it again",
+  async ({ operation, taken }) => {
     const staleJob = scheduledJob("filtered-conflict-job", {
       name: "Loaded name",
       updatedAtMs: 1,
+      ownerProfileId: "alex",
       configRevision: "revision-stale",
       schedule: { kind: "cron", expr: "0 9 * * *" },
     });
@@ -29,6 +169,7 @@ it.each(["save", "toggle"] as const)(
       name: "Authoritative name",
       description: "Latest Gateway definition",
       updatedAtMs: 2,
+      ...(taken ? { ownerProfileId: "sam" } : {}),
       configRevision: "revision-current",
     };
     let updates = 0;
@@ -48,6 +189,9 @@ it.each(["save", "toggle"] as const)(
       },
       "cron.get": () => authoritativeJob,
       "cron.status": () => ({ enabled: true, jobs: 1 }),
+      "users.list": () => ({
+        profiles: [{ id: "sam", displayName: "Sam", emails: [], createdAt: 1, updatedAt: 1 }],
+      }),
     });
     const { gateway, page } = mountCronPage(createTestGatewayClient(request));
 
@@ -80,14 +224,15 @@ it.each(["save", "toggle"] as const)(
     );
     expect(request).toHaveBeenCalledWith("cron.get", { id: staleJob.id });
     expect(page.cron).toMatchObject({ cronJobs: [], cronJobsTotal: 0 });
-    expect(dom.inputValue(page, "#cron-name")).toBe(authoritativeJob.name);
+    expect(dom.inputValue(page, "#cron-name")).toBe("My stale edit");
     expect(dom.text(page, ".cron-detail-title")).toBe("Edit automation");
     expect(page.querySelector('.cron-page[data-view="edit"]')).not.toBeNull();
-    expect(dom.text(page, ".callout.danger")).toContain(
-      operation === "save"
-        ? "Review the latest settings shown here, then reapply your edits."
-        : "Review the latest settings before trying again.",
+    expect(page.textContent).toContain(
+      taken
+        ? "Sam took over this automation while you were editing."
+        : "The owner or an administrator changed this automation while you were editing.",
     );
+    expect(page.textContent).toContain("Your text is still here.");
     expect(updates).toBe(1);
     await harness.waitForCronPage(() => expect(page.cron.cronMutations.size).toBe(0));
     dom.click(page, action);
@@ -97,7 +242,12 @@ it.each(["save", "toggle"] as const)(
       request.mock.calls.filter(([method]) => method === "cron.update").map(([, params]) => params),
     ).toEqual([
       expect.objectContaining({ expectedConfigRevision: "revision-stale" }),
-      expect.objectContaining({ expectedConfigRevision: "revision-current" }),
+      expect.objectContaining({
+        expectedConfigRevision: "revision-current",
+        ...(operation === "save"
+          ? { patch: expect.objectContaining({ name: "My stale edit" }) }
+          : {}),
+      }),
     ]);
     expect(page.querySelector(".callout.danger")).toBeNull();
   },

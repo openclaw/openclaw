@@ -23,7 +23,16 @@ const frozenBaselines = {
   upgradeBaseline: "openclaw@2026.7.35",
   upgradeSurvivorBaselines: ["openclaw@2026.7.35", "openclaw@2026.7.8", "openclaw@2026.7.9"],
 };
-const npmVersionsArgs = ["view", "openclaw", "versions", "--json", "--silent", "--prefer-online"];
+const npmVersionsArgs = [
+  "view",
+  "openclaw",
+  "versions",
+  "--json",
+  "--silent",
+  "--prefer-online",
+  "--fetch-retries=0",
+  expect.stringMatching(/^--cache=.+openclaw-baseline-[a-zA-Z0-9]+$/u),
+];
 
 function publicationArgs() {
   return [

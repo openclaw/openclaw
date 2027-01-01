@@ -196,8 +196,12 @@ extension OpenClawChatViewModel {
     }
 
     public func refreshSessions(limit: Int? = nil) {
+        self.refreshSessions(limit: limit, openChatOnly: false)
+    }
+
+    func refreshSessions(limit: Int?, openChatOnly: Bool) {
         let context = self.currentSessionSnapshot()
-        Task { await self.fetchSessions(limit: limit, sessionSnapshot: context) }
+        Task { await self.fetchSessions(limit: limit, sessionSnapshot: context, openChatOnly: openChatOnly) }
     }
 
     func generatedNewSessionKey(agentID explicitAgentID: String? = nil) -> String {
@@ -1232,7 +1236,7 @@ extension OpenClawChatViewModel {
               let entry = self.currentSessionEntry() ?? fallbackEntry,
               let revision = self.unreadPatchGuard.shouldPatch(
                   key: self.sessionMutationIdentity(for: entry.key, listedKey: entry.key, agentID: entry.agentId),
-                  unread: entry.unread,
+                  unread: entry.isNeverRead ? true : entry.unread,
                   markedUnreadAt: entry.markedUnreadAt)
         else { return }
         let identityKey = self.sessionMutationIdentity(for: entry.key, listedKey: entry.key, agentID: entry.agentId)
@@ -1256,7 +1260,7 @@ extension OpenClawChatViewModel {
                 revision: revision)
             else { return }
             if !self.applySidebarReadReceipt(receipt, target: entry, scopeRevision: scopeRevision) {
-                self.refreshSessions()
+                self.refreshSessions(limit: nil, openChatOnly: true)
             }
         } catch {
             guard self.unreadPatchGuard.patchFailed(key: identityKey, revision: revision) else { return }

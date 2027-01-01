@@ -3,8 +3,10 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { DeferredHookWake } from "../../cron/wake-contract.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { resetGatewayWorkAdmission } from "../../process/gateway-work-admission.js";
 import type { HookAgentDispatchPayload as HookPayload } from "../hooks.js";
+import type { GatewayRequestContext } from "../server-methods/types.js";
 
 let terminalObserved = createDeferred();
 let warningObserved = createDeferred();
@@ -15,7 +17,11 @@ const captureSessionEventTargetMock = vi.fn(async (agentId: string, sessionKey: 
   sessionId: "captured-session",
   generation: "captured-generation",
 }));
+const gatewayContext = {} as GatewayRequestContext;
+gatewayContext.resolveGatewayContext = () => gatewayContext;
+let enqueueOwner: GatewayRequestContext | undefined;
 const enqueueSessionEventMock = vi.fn((_text: string, _options: Record<string, unknown>) => {
+  enqueueOwner = getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext?.();
   terminalObserved.resolve();
   return {
     accepted: Promise.resolve({ ok: true }),
@@ -101,6 +107,7 @@ describe("global hook terminal target resolution", () => {
     ({ dispatchAgentHook: dispatch } = createGatewayHookDispatcher({
       deps: {} as never,
       deferHookWake: deferHookWakeMock,
+      resolveGatewayContext: gatewayContext.resolveGatewayContext,
       logHooks: {
         ...createSubsystemLogger("hook-terminal-test"),
         warn: logHooksWarnMock,
@@ -131,6 +138,7 @@ describe("global hook terminal target resolution", () => {
           sessionKey: "global",
           expectedTarget: { agentId: "main", sessionKey: "global", sessionId: "captured-session" },
         });
+        expect(enqueueOwner).toBe(gatewayContext);
         expect(captureSessionEventTargetMock).toHaveBeenCalledExactlyOnceWith("main", "global");
         expect(deferHookWakeMock).not.toHaveBeenCalled();
       } else {

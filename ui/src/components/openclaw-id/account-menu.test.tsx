@@ -696,6 +696,26 @@ describe("approved OpenClaw ID account menu", () => {
     },
   );
 
+  it.each(["local_operator", null] as const)(
+    "says that work may still run while an unlink is pending, channel=%s",
+    async (channel) => {
+      const reason = "Remote access has ended, but work that it started may still be running.";
+      const pending = (unlinkPending?: true) =>
+        status({
+          channel,
+          link: linked,
+          status: { state: "failed", reason, unlinkPending },
+          connection: { kind: "local", accountEmail: account.email, accountName: account.name },
+        });
+      expect(menu(pending(true)).text).toContain(reason);
+      await signIn(pending(true));
+      expect(menu(pending(true)).text).toContain(reason);
+      expect(menu(pending(true)).text).not.toContain("Remote access on");
+      expect(menu(pending()).text).toContain("Remote access on");
+      expect(menu(pending()).text).not.toContain(reason);
+    },
+  );
+
   it("points to the account menu when copying the Claw link fails", async () => {
     vi.spyOn(clipboard, "copyToClipboard").mockResolvedValue(false);
     const toast = document.body.appendChild(document.createElement("openclaw-toast-host"));

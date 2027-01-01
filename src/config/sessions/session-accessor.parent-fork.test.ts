@@ -16,6 +16,7 @@ import * as agentExecution from "../../state/openclaw-agent-execution.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { parseSqliteSessionFileMarker } from "./legacy-sqlite-marker.js";
 import {
+  appendTranscriptMessage,
   forkSessionAtMessage,
   forkSessionEntryFromParentTarget,
   forkSessionFromParentTranscript,
@@ -167,6 +168,12 @@ async function forkFixture(parentId: string, events: Record<string, unknown>[]) 
   await seedParentTranscript(storePath, parentId, [header(parentId, root), ...events]);
   const fork = await forkChildTranscript(storePath, parentId);
   return {
+    scope: {
+      agentId: "main",
+      sessionId: fork.sessionId,
+      sessionKey: "agent:main:child",
+      storePath,
+    },
     records: () => childEvents(storePath, fork.sessionId),
     open: () => openForkedChildSession(storePath, fork),
   };
@@ -257,6 +264,20 @@ it.each([undefined, "missing-ancestor"])(
     expect(JSON.stringify(forkedEntries)).not.toContain("side delivery");
   },
 );
+
+it("admits a recording at the visible leaf even when a fork appends after metadata", async () => {
+  const { scope, open, records } = await forkFixture("recorded-fork", [
+    messageEvent("visible", null, "assistant", "Earlier"),
+    metadata("hidden", "visible"),
+    leafEvent("selection", "hidden", "visible", { appendParentId: "hidden", appendMode: "side" }),
+  ]);
+  await open();
+  await appendTranscriptMessage(scope, {
+    recordingLeaf: "visible",
+    message: { role: "user", content: "Recording", timestamp: 2, idempotencyKey: "clip:user" },
+  });
+  expect((await records()).at(-1)).toMatchObject({ type: "message", parentId: "hidden" });
+});
 
 it("keeps opaque append-parent metadata on the active fork branch", async () => {
   const { records, open } = await forkFixture("parent-opaque", [
@@ -687,6 +708,58 @@ it.each(["linear", "side", "root"] as const)(
   },
 );
 
+it.each([false, true])(
+  "retries a rejected fork once and replays its committed snapshot after the source changes (crossStore=%s)",
+  async (crossStore) => {
+    const { root, storePath } = await createStore();
+    const parentSessionId = "retry-source";
+    const targetStorePath = crossStore ? path.join(root, "other.sqlite") : storePath;
+    const target = {
+      agentId: crossStore ? "work" : "main",
+      sessionKey: crossStore ? "agent:work:retry" : "agent:main:retry",
+      sessionId: "retry-child",
+      storePath: targetStorePath,
+    };
+    const request = {
+      agentId: "main",
+      parentEntry: { sessionId: parentSessionId, updatedAt: 1 },
+      parentSessionKey: "agent:main:main",
+      sessionKey: target.sessionKey,
+      storePath,
+      targetSessionId: target.sessionId,
+      ...(crossStore ? { targetStorePath } : {}),
+    };
+    const seed = (text: string) =>
+      seedParentTranscript(storePath, parentSessionId, [
+        header(parentSessionId, root),
+        messageEvent("question", null, "user", text),
+      ]);
+    await seed("rejected version");
+    await expect(
+      forkSessionFromParentTranscript({
+        ...request,
+        commitGuard() {
+          throw new Error("publication withdrawn");
+        },
+      }),
+    ).rejects.toThrow("publication withdrawn");
+    expect(await loadTranscriptEvents(target)).toEqual([]);
+    await seed("committed version");
+    const created = await forkSessionFromParentTranscript(request);
+    expect(created).toMatchObject({
+      status: "created",
+      transcript: { sessionId: target.sessionId },
+    });
+    const snapshot = await loadTranscriptEvents(target);
+    expect(snapshot).toMatchObject([
+      { type: "session", id: target.sessionId },
+      { type: "message", message: { content: "committed version" } },
+    ]);
+    await seed("later version");
+    expect(await forkSessionFromParentTranscript(request)).toEqual(created);
+    expect(await loadTranscriptEvents(target)).toEqual(snapshot);
+  },
+);
 const turn = (id: string, stopReason: "stop" | "toolUse" = "stop") => [
   messageEvent(`${id}-user`, undefined, "user", `${id} question`),
   event("message", `${id}-reply`, {

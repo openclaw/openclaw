@@ -1,14 +1,17 @@
-import { readFileSync } from "node:fs";
-import { expect, it } from "vitest";
+import fs, { readFileSync } from "node:fs";
+import path from "node:path";
+import { afterEach, expect, it } from "vitest";
 import {
   TUI_PTY_BUILT_CLI_CANARY_PATTERN,
+  canRunE2eFromSource,
   canUseRuntimeVitestWorkers,
   resolveCiVitestWorkerPreset,
   shouldUseRuntimeOnlyVitestWorkers,
   shouldUseToolingOnlyVitestWorkers,
 } from "../../scripts/lib/vitest-runtime-selection.mts";
 import { buildVitestRunPlans } from "../../scripts/test-projects.test-support.mts";
-import { boundaryTestFiles } from "../vitest/vitest.unit-paths.mjs";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { boundaryTestFiles, e2eSourceTestFiles } from "../vitest/vitest.unit-paths.mjs";
 
 const e2e = "test/vitest/vitest.e2e.config.ts";
 const tui = "test/vitest/vitest.tui-pty.config.ts";
@@ -418,4 +421,42 @@ it.each([
 it("keeps the built PTY CI canary aligned with runtime-only preparation", () => {
   const workflow = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
   expect(workflow).toContain(`--testNamePattern "${TUI_PTY_BUILT_CLI_CANARY_PATTERN}"`);
+});
+
+const e2eRoots = useAutoCleanupTempDirTracker(afterEach);
+const [listed = "", alsoListed = ""] = e2eSourceTestFiles;
+const unlisted = "test/openclaw-launcher.e2e.test.ts";
+
+it.each<{
+  name: string;
+  args?: string[];
+  env?: NodeJS.ProcessEnv;
+  patterns?: string[];
+  output?: string;
+  absolute?: boolean;
+  source: boolean;
+}>([
+  { name: "listed files", args: [listed, `./${alsoListed}`], source: true },
+  { name: "a listed plan", args: [], patterns: [listed], source: true },
+  { name: "an absolute path to a listed file", absolute: true, source: true },
+  { name: "an unlisted file", args: [unlisted], source: false },
+  { name: "a mix with one unlisted file", args: [listed, unlisted], source: false },
+  { name: "an existing build", output: "dist", source: false },
+  { name: "an existing runtime overlay", output: "dist-runtime", source: false },
+  { name: "a directory", args: [path.posix.dirname(listed)], source: false },
+  { name: "a glob", args: [], patterns: ["src/**/*.e2e.test.ts"], source: false },
+  { name: "the whole suite", args: [], source: false },
+  { name: "a prebuilt runtime", env: { OPENCLAW_E2E_USE_PREBUILT_DIST: "1" }, source: false },
+])("skips the E2E build only when safe: $name", (entry) => {
+  const cwd = e2eRoots.make("e2e-source-");
+  if (entry.output) {
+    fs.mkdirSync(path.join(cwd, entry.output));
+  }
+  const args = ["run", ...(entry.args ?? [entry.absolute ? path.join(cwd, listed) : listed])];
+  expect(canRunE2eFromSource(args, entry.env ?? {}, entry.patterns, cwd)).toBe(entry.source);
+});
+
+it("lists only existing E2E files that run without the build, sorted", () => {
+  expect(e2eSourceTestFiles.filter((file) => !fs.existsSync(file))).toEqual([]);
+  expect(e2eSourceTestFiles).toEqual([...new Set(e2eSourceTestFiles)].toSorted());
 });

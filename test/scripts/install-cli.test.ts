@@ -387,11 +387,15 @@ esac
       expect(repaired.stdout).toBe(`${join(binDir, "openclaw")}\n2026.11.5\n`);
       const files = pathLines[6]?.match(/~\/\.\w+/g) ?? [];
       expect(files, result.stdout).toHaveLength(2);
+      const verifyCli = "command -v openclaw && openclaw --version";
       for (const file of files) {
-        writeFileSync(join(f.root, file.slice(2)), `${repair}\n`, { flag: "a" });
-      }
-      for (const mode of ["-ic", "-lic"]) {
-        const fresh = spawnSync("/bin/bash", [mode, "command -v openclaw && openclaw --version"], {
+        const startupFile = join(f.root, file.slice(2));
+        writeFileSync(startupFile, `${repair}\n`, { flag: "a" });
+        const shellArgs =
+          file === "~/.bashrc"
+            ? ["-ic", verifyCli]
+            : ["--noprofile", "--norc", "-lic", `source "$1" && ${verifyCli}`, "bash", startupFile];
+        const fresh = spawnSync("/bin/bash", shellArgs, {
           cwd: f.root,
           env: { HOME: f.root, PATH: "/usr/bin:/bin", TERM: "dumb" },
           encoding: "utf8",
@@ -760,6 +764,139 @@ fi
           : "ERROR: unable to determine npm version; no package changes were made\nSupport: https://community.openclaw.ai/\n",
       );
       expect(existsSync(args)).toBe(false);
+    },
+  );
+
+  it.each([false, true])(
+    "reports actionable guidance when npm pnpm provisioning fails (json=%s)",
+    (json) => {
+      const root = tempDirs.make("openclaw-install-cli-pnpm-provision-failure-");
+      const repo = join(root, "repo");
+      mkdirSync(repo, { recursive: true });
+      writeFileSync(join(repo, "package.json"), '{"packageManager":"pnpm@12.15.0"}');
+      const npm = join(root, "npm");
+      writeShell(
+        npm,
+        [
+          `if [[ "$1" == "--version" ]]; then printf '10.9.2\\n'; exit 0; fi`,
+          `case "\${NPM_FAKE_INSTALL:-fail}" in`,
+          `  fail) printf 'npm ERR! code ECONNREFUSED\\n' >&2; exit 1 ;;`,
+          `  empty) exit 0 ;;`,
+          `  mismatch|noexec)`,
+          `    prefix="" prev=""`,
+          `    for arg in "$@"; do`,
+          `      if [[ "$prev" == "--prefix" ]]; then prefix="$arg"; fi`,
+          `      prev="$arg"`,
+          `    done`,
+          `    mkdir -p "$prefix/bin"`,
+          `    if [[ "$NPM_FAKE_INSTALL" == mismatch ]]; then`,
+          `      printf '#!/bin/bash\\nprintf "9.9.9\\\\n"\\n' > "$prefix/bin/pnpm"`,
+          `      chmod +x "$prefix/bin/pnpm"`,
+          `    else`,
+          `      printf '#!/bin/bash\\nprintf "12.15.0\\\\n"\\n' > "$prefix/bin/pnpm"`,
+          `    fi`,
+          `    exit 0 ;;`,
+          `esac`,
+        ].join("\n"),
+      );
+      const stubs = [
+        `node_dir() { printf '%s\\n' "$ROOT/empty"; }`,
+        `node_bin() { printf '%s\\n' "$FIXTURE_NODE"; }`,
+        `corepack() { return 1; }`,
+        `npm_bin() { printf '%s\\n' "$FIXTURE_NPM"; }`,
+        `JSON=${json ? 1 : 0}`,
+      ].join("\n");
+      const noCorepackStubs = [
+        stubs,
+        `command() {`,
+        `  if [[ "$1" == "-v" && "$2" == "corepack" ]]; then return 1; fi`,
+        `  builtin command "$@"`,
+        `}`,
+      ].join("\n");
+      const env = { ROOT: root, FIXTURE_NODE: nodeExecutable, FIXTURE_NPM: npm };
+      const npmEvents = [
+        { event: "step", name: "pnpm", status: "start", method: "corepack" },
+        { event: "step", name: "pnpm", status: "start", method: "npm" },
+      ];
+      const noCorepackEvents = [{ event: "step", name: "pnpm", status: "start", method: "npm" }];
+      const cases = [
+        {
+          stubs,
+          install: "fail",
+          events: npmEvents,
+          message: `Could not provision pnpm 12.15.0 for ${repo}. Fix the npm error above, then rerun the installer. If npm printed no error, replace any existing npm log-level environment setting with NPM_CONFIG_LOGLEVEL=error and rerun to see the cause.`,
+        },
+        {
+          stubs,
+          install: "empty",
+          events: npmEvents,
+          message: `Could not provision pnpm 12.15.0 for ${repo}. npm finished without creating the pnpm executable; make sure npm executable links (bin-links) are enabled, then rerun the installer, or build manually from source: https://docs.openclaw.ai/install#from-source`,
+        },
+        {
+          stubs,
+          install: "mismatch",
+          events: npmEvents,
+          message: `Could not provision pnpm 12.15.0 for ${repo}. Prepare the pinned release with the Corepack the installer selected (corepack), with the installer's Node runtime (${root}/empty/bin) first on PATH, from inside the checkout so it reads the checkout's configuration; do not activate a global default. Then rerun the installer, or build manually from source: https://docs.openclaw.ai/install#from-source`,
+        },
+        {
+          stubs: [
+            stubs,
+            `command() {`,
+            `  if [[ "$1" == "-v" && "$2" == "corepack" ]]; then printf './bin/corepack\\n'; return 0; fi`,
+            `  builtin command "$@"`,
+            `}`,
+          ].join("\n"),
+          install: "mismatch",
+          events: npmEvents,
+          message: `Could not provision pnpm 12.15.0 for ${repo}. Prepare the pinned release with the Corepack the installer selected (${realpathSync(process.cwd())}/bin/corepack), with the installer's Node runtime (${root}/empty/bin) first on PATH, from inside the checkout so it reads the checkout's configuration; do not activate a global default. Then rerun the installer, or build manually from source: https://docs.openclaw.ai/install#from-source`,
+        },
+        {
+          stubs: [
+            stubs,
+            `command() {`,
+            `  if [[ "$1" == "-v" && "$2" == "corepack" ]]; then printf './~/tools/corepack\\n'; return 0; fi`,
+            `  builtin command "$@"`,
+            `}`,
+          ].join("\n"),
+          install: "mismatch",
+          events: npmEvents,
+          message: `Could not provision pnpm 12.15.0 for ${repo}. Prepare the pinned release with the Corepack the installer selected (${realpathSync(process.cwd())}/~/tools/corepack), with the installer's Node runtime (${root}/empty/bin) first on PATH, from inside the checkout so it reads the checkout's configuration; do not activate a global default. Then rerun the installer, or build manually from source: https://docs.openclaw.ai/install#from-source`,
+        },
+        {
+          stubs,
+          install: "noexec",
+          events: npmEvents,
+          message: `Could not provision pnpm 12.15.0 for ${repo}. npm created the pnpm launcher but it cannot be executed; check its execute permissions and whether TMPDIR is on a noexec mount, then rerun the installer, or build manually from source: https://docs.openclaw.ai/install#from-source`,
+        },
+        {
+          stubs: noCorepackStubs,
+          install: "mismatch",
+          events: noCorepackEvents,
+          message: `Could not provision pnpm 12.15.0 for ${repo}. Check that your npm registry serves pnpm 12.15.0, then rerun the installer, or build manually from source: https://docs.openclaw.ai/install#from-source`,
+        },
+      ];
+      for (const { stubs: caseStubs, install, events, message } of cases) {
+        const result = runInstallCliShell(`${caseStubs}\nensure_pnpm "$ROOT/repo"`, {
+          ...env,
+          NPM_FAKE_INSTALL: install,
+        });
+        expect(result.status).toBe(1);
+        if (install === "fail") {
+          expect(result.stderr).toContain("npm ERR! code ECONNREFUSED");
+        }
+        if (json) {
+          expect(
+            result.stdout
+              .trim()
+              .split("\n")
+              .map((line) => JSON.parse(line)),
+          ).toEqual([...events, { event: "error", message }]);
+        } else {
+          expect(result.stdout).toContain(
+            `ERROR: ${message}\nSupport: https://community.openclaw.ai/\n`,
+          );
+        }
+      }
     },
   );
 
@@ -1467,6 +1604,7 @@ esac
     expect(result.status, result.stdout + result.stderr).toBe(1);
     expect(result.stdout).toContain("apk called");
     expect(result.stdout).toContain("Alpine Node package must provide Node >=");
+    expect(result.stdout).toContain("Use the node:26.15.1-alpine container");
     expect(readlinkSync(join(prefix, "tools", "node"))).toBe(oldRuntime);
     expect(readlinkSync(join(oldRuntime, "bin", "node"))).toBe(nodeExecutable);
     expect(existsSync(join(prefix, "tools", "node-v24.24.0"))).toBe(false);
@@ -1648,7 +1786,7 @@ esac
     f.node("prefix/tools/node-v22.23.2/bin/node", "v22.23.2");
     symlinkSync(oldRuntime, active);
     f.shell("new-node", "exit 126");
-    const install = () =>
+    const install = (env: NodeJS.ProcessEnv = {}) =>
       f.run(
         `
       is_musl_linux() { return 1; }
@@ -1656,11 +1794,11 @@ esac
       require_bin() { :; }
       download_file() {
         case "$1" in
-          */SHASUMS256.txt) printf 'fixture-sha  node-v24.24.0-linux-x64.tar.gz\\n' > "$2" ;;
+          */SHASUMS256.txt) printf '%s\\n' "$SHASUMS_LINE" > "$2" ;;
           *) printf 'node tarball fixture\\n' > "$2" ;;
         esac
       }
-      sha256_file() { printf 'fixture-sha\\n'; }
+      sha256_file() { printf '%s\\n' "$ACTUAL_SHA"; }
       tar() {
         local dest=''
         while [[ $# -gt 0 ]]; do
@@ -1675,6 +1813,11 @@ esac
       NODE_VERSION=24.24.0
       install_node linux x64
     `,
+        {
+          SHASUMS_LINE: "fixture-sha  node-v24.24.0-linux-x64.tar.gz",
+          ACTUAL_SHA: "fixture-sha",
+          ...env,
+        },
       );
     const expectActive = (target: string, version: string) => {
       expect(readlinkSync(active)).toBe(target);
@@ -1690,6 +1833,16 @@ esac
     );
     expect(failed.stdout).toContain("found Node unknown, SQLite unavailable");
     expectActive(oldRuntime, "v22.23.2");
+    const missingLine = install({ SHASUMS_LINE: "fixture-sha  other-file.tar.gz" });
+    expect(missingLine.status).toBe(1);
+    expect(missingLine.stdout).toContain("Failed to resolve Node shasum");
+    expect(missingLine.stdout).toContain("network or proxy settings, then rerun the installer");
+    expect(missingLine.stdout).toContain("/dist/v24.24.0/SHASUMS256.txt");
+    const mismatch = install({ ACTUAL_SHA: "other-sha" });
+    expect(mismatch.status).toBe(1);
+    expect(mismatch.stdout).toContain("(expected fixture-sha, got other-sha)");
+    expect(mismatch.stdout).toContain("network or proxy settings, then rerun the installer");
+    expect(mismatch.stdout).toContain("/dist/v24.24.0/node-v24.24.0-linux-x64.tar.gz");
     f.node("new-node", "v24.24.0");
     const retried = install();
     expect(retried.status, retried.stdout + retried.stderr).toBe(0);
@@ -1737,9 +1890,21 @@ esac
       "unbound variable",
     ],
     [
+      "missing required binary",
+      "PATH=/nonexistent require_bin tar",
+      "Missing required binary: tar. Install it with your system package manager, then rerun the installer.",
+      "",
+    ],
+    [
       "npm source target",
       "os_detect() { echo linux; }; OPENCLAW_VERSION=main; install_openclaw",
       "npm installs do not support OpenClaw GitHub source targets",
+      "",
+    ],
+    [
+      "missing downloader",
+      'PATH="$HOME/no-tools"; detect_downloader',
+      "Missing downloader (curl or wget required). Install curl or wget with your system package manager, then rerun the installer.",
       "",
     ],
   ])("rejects %s before installation", (name, body, message, absent) => {

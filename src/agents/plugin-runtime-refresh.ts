@@ -1,4 +1,6 @@
+import { pluginInvocationContext } from "../plugins/plugin-instance-scope.js";
 import { AsyncContext } from "../shared/async-context.js";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
 export type PluginRuntimeRefreshSource = "tool" | "reload";
 
@@ -8,7 +10,7 @@ type Refresh = {
   consumer?: () => boolean;
   requested: boolean;
   source?: PluginRuntimeRefreshSource;
-  stillWanted?: () => boolean;
+  stillWanted?: Set<() => boolean>;
   stopped?: boolean;
   getSupersededRuntimeRetries?: () => number;
 };
@@ -17,6 +19,10 @@ const refreshScope = new AsyncContext<Refresh>(Symbol.for("openclaw.agentPluginR
 
 export function runOutsideAgentPluginRefresh<T>(run: () => T): T {
   return refreshScope.exit(run);
+}
+
+function canHandOver(owner: Refresh | undefined): boolean {
+  return owner?.active === true && owner.holds === 0 && owner.consumer?.() === true;
 }
 
 export function captureAgentPluginRuntimeRefresh() {
@@ -36,17 +42,24 @@ export function captureAgentPluginRuntimeRefresh() {
       }
       owner.requested = true;
       owner.source = owner.source === "tool" ? "tool" : source;
-      owner.stillWanted = owner.source === "tool" ? undefined : stillWanted;
+      if (owner.source === "tool" || !stillWanted) {
+        owner.stillWanted = undefined;
+      } else {
+        (owner.stillWanted ??= new Set()).add(stillWanted);
+      }
       return true;
     },
-    stopAtStep: (): boolean => {
+    stopAtStep: (needsNextStep = true): boolean => {
       if (!owner?.active || !owner.requested || owner.holds !== 0) {
         return false;
       }
-      if (owner.stillWanted && !owner.stillWanted()) {
+      if (owner.stillWanted && ![...owner.stillWanted].some((wanted) => wanted())) {
         owner.requested = false;
         owner.source = undefined;
         owner.stillWanted = undefined;
+        return false;
+      }
+      if (owner.source === "reload" && !needsNextStep && !owner.stopped) {
         return false;
       }
       owner.stopped = true;
@@ -60,6 +73,7 @@ export function captureAgentPluginRuntimeRefresh() {
     requestSource: () => (owner?.active ? owner.source : undefined),
     isRequested: () => owner?.active === true && owner.requested,
     isOwned: () => owner?.active === true,
+    canHandOver: () => canHandOver(owner),
     supersededRuntimeRetries: () =>
       owner?.active === true ? (owner.getSupersededRuntimeRetries?.() ?? 0) : undefined,
     isPending: () => owner?.active === true && owner.requested && owner.holds === 0,
@@ -91,11 +105,38 @@ export function captureAgentPluginRuntimeRefresh() {
   };
 }
 
+const refreshCheckpoints = resolveGlobalSingleton(
+  Symbol.for("openclaw.pluginRuntimeRefreshCheckpoints"),
+  () => new WeakMap<() => boolean, (needsNextStep: boolean) => boolean>(),
+);
+
+export function bindPluginRuntimeRefreshPending(
+  refresh: Pick<ReturnType<typeof captureAgentPluginRuntimeRefresh>, "stopAtStep">,
+): () => boolean {
+  const pending = () => refresh.stopAtStep();
+  refreshCheckpoints.set(pending, refresh.stopAtStep);
+  return pending;
+}
+
+export function checkPluginRuntimeRefreshPending(
+  pending: (() => boolean) | undefined,
+  needsNextStep: boolean,
+): boolean {
+  if (!pending) {
+    return false;
+  }
+  const checkpoint = refreshCheckpoints.get(pending);
+  return checkpoint ? checkpoint(needsNextStep) : pending();
+}
+
 export function createAgentPluginRuntimeRefresh(options?: {
   getSupersededRuntimeRetries?: () => number;
 }) {
   let owner: Refresh | undefined;
+  let leaveScope: (() => void) | undefined;
+  const turnCanHandOver = () => canHandOver(owner);
   const close = () => {
+    leaveScope?.();
     if (owner) {
       owner.active = false;
       owner.consumer = undefined;
@@ -115,6 +156,7 @@ export function createAgentPluginRuntimeRefresh(options?: {
         requested: false,
         getSupersededRuntimeRetries: options?.getSupersededRuntimeRetries,
       };
+      leaveScope = pluginInvocationContext.getStore()?.admitTurn?.(turnCanHandOver);
       return refreshScope.run(owner, run);
     },
     close,

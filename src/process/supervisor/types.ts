@@ -148,7 +148,7 @@ export type SpawnInput =
       argv0?: string;
       exactEnv?: true;
       windowsVerbatimArguments?: boolean;
-      input?: string;
+      input?: string | (() => Promise<string>);
       prepareInput?: () => void | Promise<void>;
       onInputSubmitted?: () => void;
       prepareTargetSpawn?: () => void | Promise<void>;

@@ -30,6 +30,7 @@ import type {
   PlannedPluginDoctorAction,
   PluginDoctorRepairAuthority,
 } from "./state-migrations.types.js";
+import { createUpdateErrorFact } from "./update-failure-facts.js";
 import { resolveUpdateRehearsalRoot } from "./update-rehearsal-paths.js";
 
 type PluginDoctorInput = Omit<
@@ -641,9 +642,13 @@ export async function runPostSessionPluginDoctorStateRepairs(params: {
     }
     return result;
   } catch (error) {
+    const leaseLoss =
+      completed.leaseLoss ??
+      createUpdateErrorFact("plugin-doctor-post-session-state", error, env).leaseLoss;
     return {
       ...completed,
       completedPluginIds: undefined,
+      ...(leaseLoss ? { leaseLoss } : {}),
       warnings: [
         ...completed.warnings,
         `Plugin session repair did not settle: ${formatErrorMessage(error)}.`,

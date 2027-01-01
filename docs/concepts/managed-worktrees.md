@@ -14,15 +14,15 @@ Projects that OpenClaw cloned always use managed worktrees for new sessions. For
 
 ## Temporary files
 
-Agent shell commands use the checkout's `.openclaw/tmp/` for temporary files (`TMPDIR`, `TMP`, and `TEMP`). OpenClaw deletes entries there after 24 hours unchanged, so save anything you need elsewhere.
+Agent shell commands use the checkout's `.openclaw/tmp/` for temporary files (`TMPDIR`, `TMP`, and `TEMP`). OpenClaw deletes entries there after 24 hours unchanged, so save needed files elsewhere.
 
 If a command fails with `AF_UNIX path too long`, use a shorter workspace path or temp directory.
 
 ## Start a session in a worktree
 
-In **New session > Place**, choose a Gateway folder, then **Worktree**. The folder must be a Git checkout with at least one commit. You can name the worktree and enter any branch or commit. Branch suggestions come from local refs and do not fetch.
+In **New session > Place**, choose a Gateway folder, then **Worktree**. The folder must be a Git checkout with at least one commit. Name it and enter any branch or commit. Suggestions come from local refs, without fetching.
 
-The chat can start before the checkout is ready. Tools that need the files wait for it. If preparation fails, the turn ends with an error that you can retry.
+The chat can start before the checkout is ready; tools that need the files wait for it. If preparation fails, the turn ends with a retryable error. If the model started from an existing sandbox copy, only those tools fail.
 
 ## Existing folders on devices
 
@@ -133,11 +133,11 @@ If no remote default is available, repair `origin` or pass a base ref. A base co
 
 ## Capacity and disk space
 
-Before it creates a worktree, OpenClaw checks for free space:
+OpenClaw checks free space before creation:
 
 - 4 GiB on each volume, plus twice the size of the checkout and included files. Accelerated clones need less.
 - With a setup script, at least 4 GiB more.
-- To remove a worktree, 128 MiB plus the size of the snapshot. If that does not fit, the checkout is kept.
+- Removal requires 128 MiB plus the snapshot size. Otherwise OpenClaw keeps the checkout.
 
 ### Partial clones
 
@@ -152,7 +152,9 @@ Projects that OpenClaw clones have full history but download file contents when 
 | `.openclaw/worktree-setup.sh` and other Git commands   | 2 minutes   |
 | Automatic Git maintenance                              | 30 minutes  |
 
-A checkout can run past five minutes while it reports progress.
+Registration waits up to 30 seconds per preceding Git operation in the same repository.
+
+Checkouts reporting progress can exceed five minutes.
 
 ### Git maintenance
 

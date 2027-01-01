@@ -159,8 +159,8 @@ class MainActivity : AppCompatActivity() {
     if (!readyViewModel.claimInitialIntentRouting()) {
       pendingIntentRouter.discardInitialIntent()
     }
-    pendingIntentRouter.activate { initialIntent ->
-      handleLaunchIntent(viewModel = readyViewModel, intent = initialIntent)
+    pendingIntentRouter.activate { pending, initial ->
+      handleLaunchIntent(viewModel = readyViewModel, intent = pending, initial = initial)
     }
     readyViewModel.reportShareLaunchOverflow(pendingIntentRouter.takeShareOverflowCount())
   }
@@ -216,9 +216,10 @@ class MainActivity : AppCompatActivity() {
   private fun handleLaunchIntent(
     viewModel: MainViewModel,
     intent: Intent?,
+    initial: Boolean = false,
   ) {
     if (intent?.isShareLaunchIntent() == true) {
-      viewModel.handleShareLaunchIntent(intent)
+      viewModel.handleShareLaunchIntent(intent, initial)
       return
     }
     parseConversationNotificationLaunchIntent(
@@ -270,12 +271,12 @@ internal class MainActivityPendingIntentRouter {
     if (pendingNonShareIntent?.initial == true) pendingNonShareIntent = null
   }
 
-  fun activate(routeIntent: (Intent) -> Unit): Boolean {
+  fun activate(routeIntent: (Intent, Boolean) -> Unit): Boolean {
     if (activated) return false
     activated = true
     (pendingShareIntents + listOfNotNull(pendingNonShareIntent))
       .sortedBy(PendingLaunchIntent::sequence)
-      .forEach { pending -> routeIntent(pending.intent) }
+      .forEach { pending -> routeIntent(pending.intent, pending.initial) }
     pendingShareIntents.clear()
     pendingNonShareIntent = null
     return true

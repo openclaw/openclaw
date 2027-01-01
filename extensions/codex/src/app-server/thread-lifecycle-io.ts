@@ -19,6 +19,7 @@ import {
 } from "./client-thread-owner.js";
 import { CodexAppServerRpcError, isCodexAppServerOverloadError } from "./client.js";
 import { seedCodexHistory } from "./context-engine-history.js";
+import { retireReplacedCodexMcpRoutes } from "./mcp-oauth-projection.js";
 import { buildCodexAppServerConnectionFingerprint } from "./plugin-app-cache-key.js";
 import {
   attestCodexThreadToolSurface,
@@ -39,7 +40,7 @@ import {
   isCodexThreadMissingError,
   isCodexThreadReadMissingError,
 } from "./rpc-error.js";
-import type { CodexAppServerThreadBinding } from "./session-binding.js";
+import { bindingStoreKey, type CodexAppServerThreadBinding } from "./session-binding.js";
 import { getCurrentSharedClientEntry } from "./shared-client-lifecycle.js";
 import { buildContextEngineBinding } from "./thread-context-engine.js";
 import {
@@ -99,6 +100,7 @@ export type CodexStartThreadContext = CodexThreadRequestContext & {
   preserveExistingBinding: boolean;
   rotatedContextEngineBinding: boolean;
   replacementPredecessor?: CodexAppServerThreadBinding;
+  keepBackgroundRoutes: boolean;
 };
 
 export async function resumeExistingCodexThread(
@@ -143,7 +145,8 @@ export async function resumeExistingCodexThread(
       resumeBinding.ringZeroConfigFingerprint !== undefined ||
       context.ringZeroActive;
     const managedThreadUnloading = usesManagedCodexThreadUnloading(params.appServer.start);
-    const threadUnloaded = managedThreadUnloading && (await configuration.waitForUnload());
+    const requireUnloaded = managedThreadUnloading || params.mcpOAuthProjection?.hasRoutes === true;
+    const threadUnloaded = requireUnloaded && (await configuration.waitForUnload());
     const sharedEntry = getCurrentSharedClientEntry(params.client);
     if (
       configuration.settledSystemError &&
@@ -157,7 +160,7 @@ export async function resumeExistingCodexThread(
       await abandonClient();
       throw new CodexThreadClientReplacementError();
     }
-    if (managedThreadUnloading) {
+    if (requireUnloaded) {
       configuration.assertConfigured();
     }
     const authProfileId =
@@ -183,6 +186,7 @@ export async function resumeExistingCodexThread(
       context,
       pluginThreadConfig?.configPatch,
       finalConfigPatch.configPatch,
+      promptBinding.threadId,
     );
     const resumeParams = await lifecycleTiming.measure("thread-resume-params", () =>
       context.buildResumeParams(promptBinding, authProfileId, resumeConfig),
@@ -374,6 +378,13 @@ export async function resumeExistingCodexThread(
       throw new CodexThreadBindingConflictError(
         resumeBinding.threadId,
         "committing a resumed thread",
+      );
+    }
+    if (resumeBinding.clientId && resumeBinding.clientId !== resumePatch.clientId) {
+      retireReplacedCodexMcpRoutes(
+        resumeBinding.clientId,
+        resumeBinding.threadId,
+        bindingStoreKey(bindingIdentity),
       );
     }
     assertHandoffCurrent();
@@ -721,6 +732,13 @@ export async function startFreshCodexThread(
           replacementPredecessor?.threadId ?? response.thread.id,
           "committing a fresh thread",
         ),
+      );
+    }
+    if (replacementPredecessor && !context.keepBackgroundRoutes) {
+      retireReplacedCodexMcpRoutes(
+        replacementPredecessor.clientId,
+        replacementPredecessor.threadId,
+        bindingStoreKey(bindingIdentity),
       );
     }
   }

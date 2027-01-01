@@ -404,6 +404,7 @@ it.for(
       }
       expect(transport).toHaveBeenCalledTimes(source === "later registration" ? 0 : 1);
       expect(checkout).toHaveBeenCalledOnce();
+      expect(checkout.mock.calls[0]?.[0].checkoutFromRef).toBe(true);
       const saved = await readSessionEntryReadOnlyInWorker(target);
       expect(saved?.pendingWorktree?.baseCommit).toBe(
         await requireGit(selected, ["rev-parse", "HEAD"]),

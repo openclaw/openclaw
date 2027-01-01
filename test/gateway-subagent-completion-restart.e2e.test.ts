@@ -3,10 +3,11 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { asRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { readTranscriptExportSnapshotReadOnlySync } from "../src/config/sessions/session-accessor.sqlite-export-read.js";
-import type { GatewayClient } from "../src/gateway/client.js";
+import { type GatewayClient, isGatewayProtocolResponseError } from "../src/gateway/client.js";
 import {
   findSubagentRecords,
   findSubagentSpawnReceipt,
@@ -33,10 +34,37 @@ import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js"
 import { createDeferred } from "./helpers/promise.js";
 import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
+const RESTART_NOTICE = "The Gateway restarted while you were working.";
 const MISSING_REQUESTER_NOTICE =
   "OpenClaw did not resume this run after the Gateway restarted. " +
   "The original requester's sign-in was not saved, so its permissions cannot be checked. " +
   "Send a new message to start the task with your current permissions.";
+
+async function readCohortHistory(
+  client: Pick<GatewayClient, "request">,
+  sessionKey: string,
+  signal: AbortSignal,
+) {
+  const read = () =>
+    client.request<{ messages: unknown[] }>("chat.history", { sessionKey }, { signal });
+  try {
+    return await read();
+  } catch (error) {
+    if (
+      !isGatewayProtocolResponseError(error) ||
+      error.code !== "UNAVAILABLE" ||
+      !error.retryable ||
+      error.retryAfterMs === undefined ||
+      asRecord(error.details).method !== "chat.history" ||
+      error.message !== "session run changed while reading history; reload the conversation" ||
+      error.responsePayload !== undefined
+    ) {
+      throw error;
+    }
+    await delay(error.retryAfterMs, undefined, { signal });
+    return read();
+  }
+}
 
 it
   .skipIf(process.platform === "win32")
@@ -73,6 +101,7 @@ it
     const unconsumedAnnounce = preparingAnnounce || queuedPrivateAnnounce;
     const privateContinuation = kind.includes("private-");
     const spawnedRequester = kind === "spawned-private-announcing";
+    const verifyRecoveryCount = checkSettleRecovery || spawnedRequester;
     const busyRequester = kind === "busy-requester";
     const retryingRequester = kind === "retrying-requester";
     let rootKey = "agent:main:dashboard:restart-hub";
@@ -98,6 +127,9 @@ it
     let releasePreparation: (() => void) | undefined;
     let rootReceivedRecovery = false;
     let rootRecoveryRequests = 0;
+    let rootRequests = 0;
+    let settledRootRequests = 0;
+    let nestedReplies = 0;
     let rootReceivedChildError = false;
     let resumedChildRequests = 0;
     const reservation = await reserveTestPortListener({
@@ -151,11 +183,17 @@ it
               return;
             }
             if (text.includes("CUSTODY_ROOT_TASK")) {
-              const hasRecovery = text.includes(
-                "A running child resumes on its own only after a graceful restart.",
+              rootRequests++;
+              const lastResponse = input.findLastIndex(
+                (item) =>
+                  isRecord(item) &&
+                  (item.role === "assistant" ||
+                    item.type === "function_call" ||
+                    item.type === "function_call_output"),
               );
-              rootReceivedRecovery ||= hasRecovery;
-              if (hasRecovery && restarted) {
+              const currentInput = JSON.stringify(input.slice(lastResponse + 1));
+              rootReceivedRecovery ||= text.includes(RESTART_NOTICE);
+              if (restarted && currentInput.includes(RESTART_NOTICE)) {
                 rootRecoveryRequests++;
               }
               rootReceivedChildError ||= text.includes("Gateway stopped");
@@ -168,9 +206,7 @@ it
               if (
                 unconsumedAnnounce &&
                 capturedCompletionInputs.length === 0 &&
-                JSON.stringify(latestUserInput).includes(
-                  "The Gateway restarted while you were working.",
-                )
+                JSON.stringify(latestUserInput).includes(RESTART_NOTICE)
               ) {
                 reply("HUB_RESUMED_WAITING_FOR_COMPLETION");
                 return;
@@ -216,7 +252,18 @@ it
                 if (spawnedRequester) {
                   expect(capturedCompletionInputs).toHaveLength(1);
                 }
-                reply("HUB_RECEIVED_RESTART_COMPLETION");
+                if (
+                  checkSettleRecovery &&
+                  text.includes("HUB_RECEIVED_RESTART_COMPLETION") &&
+                  currentInput.includes("NESTED_CHILD_RECONCILED") &&
+                  !currentInput.includes("CAPTURED_CUSTODY_RESULT") &&
+                  !currentInput.includes(RESTART_NOTICE)
+                ) {
+                  nestedReplies++;
+                  reply("HUB_RECEIVED_NESTED_COMPLETION");
+                } else {
+                  reply("HUB_RECEIVED_RESTART_COMPLETION");
+                }
               } else if (!childRunId) {
                 call("sessions_send", {
                   sessionKey: childKey,
@@ -386,6 +433,7 @@ it
         NODE_ENV: undefined,
         OPENCLAW_NO_RESPAWN: "1",
         OPENCLAW_GATEWAY_RESTART_TRACE: "1",
+        OPENCLAW_GATEWAY_STARTUP_TRACE: undefined,
       },
     });
     if (holdCompletionPreparation) {
@@ -616,7 +664,8 @@ it
         assert(childRunId);
         assert(capturedRunId);
         assert(finishCaptured);
-        expect(readRun(childRunId)).toMatchObject({
+        const requestedChild = readRun(childRunId);
+        expect(requestedChild).toMatchObject({
           spawnMode: "session",
           completionTarget: "parent",
           completion: { required: true },
@@ -673,9 +722,7 @@ it
           { timeout: 15_000 },
         );
         if (!privateContinuation && !retryingRequester) {
-          const before = await client.request<{ messages: unknown[] }>("chat.history", {
-            sessionKey: rootKey,
-          });
+          const before = await readCohortHistory(client, rootKey, signal);
           expect(JSON.stringify(before.messages)).not.toContain("CAPTURED_CUSTODY_RESULT");
         }
         if (retryingRequester) {
@@ -820,7 +867,7 @@ it
           expect(readCapturedInputs()).toHaveLength(1);
           expect(
             readRestartSession(instance.state.agentDir("main"), rootKey)?.resumeAfterRestart,
-          ).toBeUndefined();
+          ).toMatchObject({ directChat: true });
         }
         if (kind === "captured") {
           expect(readRun(childRunId)).toMatchObject({ execution: { status: "running" } });
@@ -858,17 +905,6 @@ it
         await instance.startGateway();
         client = await connect(revoked ? observer : requester);
         phase = "completion delivery after restart";
-        if (spawnedRequester) {
-          const followup = await client.request<{ runId: string }>("chat.send", {
-            sessionKey: rootKey,
-            message: "Continue from the child result you already received.",
-            idempotencyKey: randomUUID(),
-            deliver: false,
-          });
-          expect(
-            await client.request("agent.wait", { runId: followup.runId, timeoutMs: 15_000 }),
-          ).toMatchObject({ status: "ok" });
-        }
         const expectCapturedDelivery = () => {
           expect(readRun(capturedRunId!)).toMatchObject({
             delivery: revoked
@@ -876,13 +912,24 @@ it
               : { status: "delivered" },
           });
         };
+        const expectOneRecoveryReply = (messages: unknown[]) => {
+          expect(
+            messages.filter(
+              (message) =>
+                isRecord(message) &&
+                message.role === "assistant" &&
+                JSON.stringify(message.content ?? "").includes("HUB_RECEIVED_RESTART_COMPLETION"),
+            ),
+          ).toHaveLength(1);
+        };
         await vi.waitFor(
           async () => {
             expectCapturedDelivery();
             expect(readCapturedInputs()).toHaveLength(1);
-            const history = await client!.request<{ messages: unknown[] }>("chat.history", {
-              sessionKey: rootKey,
-            });
+            const history = await client!.request<{
+              messages: unknown[];
+              sessionInfo: { hasActiveRun: boolean };
+            }>("chat.history", { sessionKey: rootKey });
             if (refusedRequesterRunId) {
               const notices = history.messages.filter(
                 (message) => isRecord(message) && message.customType === "run-failed-before-reply",
@@ -929,16 +976,30 @@ it
               expect(JSON.stringify(readRequesterEvents())).toContain("NESTED_CHILD_RECONCILED");
             }
             if (interruptAnnounce && !unconsumedAnnounce) {
-              expect(rootReceivedRecovery).toBe(!spawnedRequester && !refusesInterruptedAnnounce);
+              expect(rootReceivedRecovery).toBe(!refusesInterruptedAnnounce);
             }
             const rootEntry = readRestartSession(instance.state.agentDir("main"), rootKey);
             expect(rootEntry).toBeDefined();
             expect(rootEntry?.lifecycleRunId).toBeUndefined();
             expect(rootEntry?.resumeAfterRestart).toBeUndefined();
+            if (verifyRecoveryCount && !revoked) {
+              expectOneRecoveryReply(history.messages);
+            }
+            if (checkSettleRecovery && !revoked) {
+              phase = "requester and both child deliveries settle before shutdown";
+              expect(history.sessionInfo.hasActiveRun).toBe(false);
+              expect(rootEntry).toMatchObject({ status: "done", lastRunId: expect.any(String) });
+              const child = readChildRun();
+              expect(child.taskRunId ?? child.runId).toBe(requestedChild.taskRunId ?? childRunId);
+              for (const run of [child, readRun(capturedRunId!)]) {
+                expect(run.delivery).toMatchObject({ status: "delivered" });
+                expect(run.requesterSettleWake).toBeUndefined();
+              }
+            }
           },
           { timeout: 30_000 },
         );
-        if (checkSettleRecovery) {
+        if (verifyRecoveryCount) {
           expect(rootRecoveryRequests).toBe(revoked ? 0 : 1);
         }
         if (refusesInterruptedAnnounce && !revoked) {
@@ -956,17 +1017,58 @@ it
             { timeout: 30_000 },
           );
         }
+        settledRootRequests = rootRequests;
         phase = "delivered receipt survives another restart";
         await instance.stopGateway();
         await client.stopAndWait();
         client = undefined;
+        if (verifyRecoveryCount) {
+          if (!revoked) {
+            phase = "shutdown leaves the delivered requester unmarked";
+            const stopped = readRestartSession(instance.state.agentDir("main"), rootKey);
+            expect(stopped).toBeDefined();
+            expect(stopped?.resumeAfterRestart).toBeUndefined();
+          }
+          instance.env.OPENCLAW_GATEWAY_STARTUP_TRACE = "1";
+        }
         await instance.startGateway();
         client = await connect(revoked ? observer : requester);
+        if (verifyRecoveryCount) {
+          phase = "final boot admits recovery before checking for a duplicate resume";
+          const finalBoot = await vi.waitFor(
+            () => {
+              const logs = instance.logs();
+              const start = logs.lastIndexOf("startup trace: post-attach.subagent-registry ");
+              expect(start).toBeGreaterThanOrEqual(0);
+              const boot = logs.slice(start);
+              expect(boot).toContain("startup trace: post-attach.update-sentinel ");
+              return boot;
+            },
+            { timeout: 30_000 },
+          );
+          expect(finalBoot).toContain("startup trace: post-attach.restart-discovery ");
+          const outcomes = [
+            ...finalBoot.matchAll(/startup restart resume outcome: (\{[^\n]*\})/gu),
+          ].map((match) => JSON.parse(match[1]!));
+          expect(outcomes).not.toContainEqual(
+            expect.objectContaining({ sessionKey: rootKey, outcome: "resumed" }),
+          );
+          expect(outcomes).not.toContainEqual(
+            expect.objectContaining({
+              sessionKey: rootKey,
+              reason: expect.stringMatching(/^(waiting-for-access|resume-incomplete)$/u),
+            }),
+          );
+        }
         const after = await client.request<{ messages: unknown[] }>("chat.history", {
           sessionKey: rootKey,
         });
         if (!retryingRequester && !queuedPrivateAnnounce && !revoked) {
-          expect(JSON.stringify(after.messages)).toContain("HUB_RECEIVED_RESTART_COMPLETION");
+          if (verifyRecoveryCount) {
+            expectOneRecoveryReply(after.messages);
+          } else {
+            expect(JSON.stringify(after.messages)).toContain("HUB_RECEIVED_RESTART_COMPLETION");
+          }
         }
         expectCapturedDelivery();
         if (refusedRequesterRunId) {
@@ -989,7 +1091,7 @@ it
           expect(rootReceivedRecovery).toBe(false);
         }
         expect(readCapturedInputs()).toHaveLength(1);
-        if (checkSettleRecovery) {
+        if (verifyRecoveryCount) {
           expect(rootRecoveryRequests).toBe(revoked ? 0 : 1);
         }
         if (kind === "captured" || kind === "stale-settle-requester") {
@@ -1005,5 +1107,15 @@ it
       reservation.releaseListener,
       reservation.claim.release,
     );
+    if (verifyRecoveryCount) {
+      expect(rootRequests).toBe(settledRootRequests);
+      expect(nestedReplies).toBeLessThanOrEqual(1);
+      const drainedLogs = instance.logs();
+      expect(drainedLogs).not.toContain("Restart resume discovery failed");
+      expect(drainedLogs).not.toContain(
+        "Agent main restart recovery could not read its sessions after retries",
+      );
+      expect(drainedLogs).not.toContain("Skipped queued input recovery for agent main");
+    }
   },
 );

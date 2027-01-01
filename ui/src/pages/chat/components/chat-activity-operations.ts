@@ -9,7 +9,11 @@ import {
 import type { ToolCallGroup } from "../../../../../src/chat/tool-call-grouping.js";
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
 import { resolveToolCallInput } from "../../../lib/chat/tool-call-input.ts";
-import { isRoutineWidgetReceipt, resolveToolCardOutcome } from "../../../lib/chat/tool-cards.ts";
+import {
+  isShownAsMessage,
+  readSentSessionMessage,
+  resolveToolCardOutcome,
+} from "../../../lib/chat/tool-cards.ts";
 import {
   resolveSessionLaunchPresentation,
   readSubagentCancellation,
@@ -101,7 +105,7 @@ export function projectActivityOperations(
   for (const group of tree.toReversed()) {
     const activity = prepared.get(group.card);
     if (
-      (!isRoutineWidgetReceipt(group.card) &&
+      (!isShownAsMessage(group.card) &&
         !suppressed.has(group.card) &&
         !activity?.hideFromChannelProgress &&
         !activity?.suppressChannelProgress) ||
@@ -123,9 +127,9 @@ export function projectActivityOperations(
     const { group, target, executionCards } = pending.pop()!;
     const activity = prepared.get(group.card);
     if (
-      isRoutineWidgetReceipt(group.card) &&
-      activity?.status !== "failed" &&
-      activity?.status !== "blocked"
+      isShownAsMessage(group.card) &&
+      (readSentSessionMessage(group.card) ||
+        (activity?.status !== "failed" && activity?.status !== "blocked"))
     ) {
       hidden.add(group.card);
       for (const child of group.children.toReversed()) {
