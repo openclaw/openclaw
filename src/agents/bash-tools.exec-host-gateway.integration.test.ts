@@ -290,6 +290,10 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     "/bin/sh -lc '/usr/bin/node --title report'",
     "/bin/sh -lc '/usr/bin/node --title=report'",
     "/bin/sh -lc '/usr/bin/node -C development'",
+    "/bin/sh -lc '/usr/bin/node --eval=0 -i'",
+    "/bin/sh -lc '/usr/bin/node --eval=0 --interactive'",
+    "/bin/sh -lc /usr/bin/node-22",
+    "/bin/sh -lc /usr/bin/pypy3",
     "/bin/sh -lc '/usr/bin/env python3 -u'",
   ])("offers a writable login shell for one run only: %s", async (command) => {
     fs.symlinkSync("/bin/sh", path.join(binDir, "tcsh"));
@@ -313,6 +317,8 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     { command: "/bin/sh -lc '/usr/bin/python3 -m timeit pass'", pty: true },
     { command: "/bin/sh -lc '/usr/bin/node --title report'", pty: false },
     { command: "/bin/sh -lc '/usr/bin/node --title report -e 0'", pty: true },
+    { command: "/bin/sh -lc '/usr/bin/node --eval=0 -- -i'", pty: true },
+    { command: "/bin/sh -lc '/usr/bin/node --eval=0 - -i'", pty: true },
   ])("keeps exact consent for a fixed login operation $command", async ({ command, pty }) => {
     vi.mocked(callGatewayTool).mockImplementation(async (method) =>
       method === "exec.approval.request"
@@ -325,6 +331,42 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     await tool.execute("fixed-reuse", { command, pty });
     expect(spawn).toHaveBeenCalledTimes(2);
     expect(callGatewayTool).not.toHaveBeenCalled();
+  });
+
+  it.each(["report.js", "input.txt"])(
+    "binds the Node script separately from data when %s changes",
+    async (file) => {
+      fs.symlinkSync(process.execPath, path.join(binDir, "node"));
+      fs.writeFileSync(path.join(root, "report.js"), "console.log(1)");
+      fs.writeFileSync(path.join(root, "input.txt"), "input");
+      vi.mocked(callGatewayTool).mockImplementation(async (method) => {
+        if (method === "exec.approval.request") {
+          return { status: "accepted", id: "node-files" };
+        }
+        fs.writeFileSync(path.join(root, file), "changed");
+        return { decision: "allow-once" };
+      });
+      const result = await makeTool("ask").execute("node-files", {
+        command: "/bin/sh -lc 'node --no-warnings report.js input.txt'",
+      });
+      if (file === "report.js") {
+        expect(result.content[0]).toMatchObject({
+          text: expect.stringContaining("script operand changed"),
+        });
+      }
+      expect(result.details.status).toBe(file === "report.js" ? "failed" : "completed");
+      expect(spawn).toHaveBeenCalledTimes(file === "report.js" ? 0 : 1);
+    },
+  );
+
+  it("refuses a login when a Node option leaves the script ambiguous", async () => {
+    fs.symlinkSync(process.execPath, path.join(binDir, "node"));
+    const result = await makeTool("ask").execute("node-unbound", {
+      command: "/bin/sh -lc 'node --unknown report.js input.txt'",
+    });
+    expect(result.details.status).toBe("failed");
+    expect(callGatewayTool).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
   });
 
   it("launches the reviewed outer shell when a preferred shell appears during approval", async () => {

@@ -65,7 +65,6 @@ const PYTHON_EXECUTABLE = /^python(?:\d+(?:\.\d+)*)?$/;
 const PYTHON_VALUE_OPTIONS = new Set(["-W", "-X", "--check-hash-based-pycs"]);
 
 const MUTABLE_ARGV1_INTERPRETER_PATTERNS = [
-  /^(?:node|nodejs)$/,
   /^perl$/,
   /^php$/,
   PYTHON_EXECUTABLE,
@@ -95,6 +94,7 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
   opaqueMultiplexerSeen: boolean;
   uncertainCwd: boolean;
   unboundLauncher: boolean;
+  changedLookup: boolean;
   powerShell: ReturnType<typeof resolvePowerShellInvocation>;
   launchers: string[];
 } {
@@ -157,6 +157,7 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
     baseIndex,
     opaqueMultiplexerSeen,
     uncertainCwd,
+    changedLookup,
     unboundLauncher:
       ambiguousUtility ||
       ((unboundLauncher || unboundPosix) && isPosixScriptShell(current[0] ?? "")) ||
@@ -245,7 +246,6 @@ async function resolveGenericInterpreterScriptOperandIndex(params: {
   argv: string[];
   cwd: string | undefined;
   optionsWithValue?: ReadonlySet<string>;
-  optionsWithFileValue?: ReadonlySet<string>;
 }): Promise<number | null> {
   let afterDoubleDash = false;
   const hits: number[] = [];
@@ -272,18 +272,6 @@ async function resolveGenericInterpreterScriptOperandIndex(params: {
       if (params.optionsWithValue?.has(token)) {
         i += 1;
         continue;
-      }
-      const option = parseInlineOptionToken(token);
-      const flag = option.name;
-      const inlineValue = option.hasInlineValue ? option.inlineValue : undefined;
-      if (params.optionsWithFileValue?.has(normalizeLowercaseStringOrEmpty(flag))) {
-        if (inlineValue && (await resolvesToExistingFile(inlineValue, params.cwd))) {
-          return null;
-        }
-        const nextToken = readTrimmedArgToken(params.argv, i + 1);
-        if (!inlineValue && nextToken && (await resolvesToExistingFile(nextToken, params.cwd))) {
-          return null;
-        }
       }
       continue;
     }
@@ -389,10 +377,7 @@ export function isSystemRunCommandTextBoundInterpreterInvocation(argv: string[])
   if (POSIX_SHELL_WRAPPERS.has(executable)) {
     return false;
   }
-  if (
-    (executable === "node" || executable === "nodejs") &&
-    hasNodeFileLoadingOption(unwrapped.argv)
-  ) {
+  if (isNodeRuntime(executable) && hasNodeFileLoadingOption(unwrapped.argv)) {
     return false;
   }
   if (
@@ -408,16 +393,19 @@ export function isSystemRunCommandTextBoundInterpreterInvocation(argv: string[])
 }
 
 export function interpreterReadsTerminalInput(argv: string[], executable: string): boolean {
-  if (!isInterpreterLikeSafeBin(executable)) {
+  if (isNodeRuntime(executable)) {
+    const { position, sourceIndices, interactive } = resolveRuntimeScriptPosition(argv);
+    return (
+      interactive ||
+      (typeof position === "number"
+        ? argv[position] === "-"
+        : sourceIndices.length === 0 && !isInformationalInvocation(argv))
+    );
+  }
+  const python = PYTHON_EXECUTABLE.test(executable) || /^pypy(?:\d+(?:\.\d+)*)?$/.test(executable);
+  if (!python && !isInterpreterLikeSafeBin(executable)) {
     return false;
   }
-  if (isNodeRuntime(executable)) {
-    const { position, sourceIndices } = resolveRuntimeScriptPosition(argv);
-    return typeof position === "number"
-      ? argv[position] === "-"
-      : sourceIndices.length === 0 && !isInformationalInvocation(argv);
-  }
-  const python = PYTHON_EXECUTABLE.test(executable) || executable.startsWith("pypy");
   const options: string[] = [];
   const index = resolveOptionFilteredPositionalIndex({
     argv,
@@ -454,6 +442,7 @@ export function interpreterReadsTerminalInput(argv: string[], executable: string
 
 function isMutableScriptRunner(executable: string): boolean {
   return (
+    isNodeRuntime(executable) ||
     GENERIC_MUTABLE_SCRIPT_RUNNERS.has(executable) ||
     OPAQUE_MUTABLE_SCRIPT_RUNNERS.has(executable) ||
     isInterpreterLikeSafeBin(executable)
@@ -480,7 +469,7 @@ async function resolveMutableFileOperandIndex(
   argv: string[],
   cwd: string | undefined,
   unwrapped = unwrapArgvForMutableOperand(argv),
-): Promise<number | null> {
+): Promise<number | null | "unbound"> {
   const executable = normalizeExecutableToken(unwrapped.argv[0] ?? "");
   if (!executable) {
     return null;
@@ -494,6 +483,17 @@ async function resolveMutableFileOperandIndex(
     }
     const operand = resolvePosixShellScriptOperand(unwrapped.argv, executable);
     return operand === null ? null : unwrapped.baseIndex + operand.index;
+  }
+  if (isNodeRuntime(executable)) {
+    const { position, operands } = resolveRuntimeScriptPosition(unwrapped.argv);
+    const options =
+      typeof position === "number" ? unwrapped.argv.slice(0, position) : unwrapped.argv;
+    if (operands.length || hasNodeFileLoadingOption(options)) {
+      return "unbound";
+    }
+    return typeof position === "number" && unwrapped.argv[position] !== "-"
+      ? unwrapped.baseIndex + position
+      : null;
   }
   if (MUTABLE_ARGV1_INTERPRETER_PATTERNS.some((pattern) => pattern.test(executable))) {
     const operand = unwrapped.argv[1];
@@ -532,8 +532,6 @@ async function resolveMutableFileOperandIndex(
     argv: unwrapped.argv,
     cwd,
     optionsWithValue: PYTHON_EXECUTABLE.test(executable) ? PYTHON_VALUE_OPTIONS : undefined,
-    optionsWithFileValue:
-      executable === "node" || executable === "nodejs" ? NODE_OPTIONS_WITH_FILE_VALUE : undefined,
   });
   return genericIndex === null ? null : unwrapped.baseIndex + genericIndex;
 }
@@ -745,6 +743,7 @@ export type SystemRunBindingFailure = {
   ok: false;
   message: string;
   reason?: "unsupported-command-shape";
+  unboundScript?: true;
 };
 
 export const UNBOUND_INTERPRETER = {
@@ -886,6 +885,9 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     return { ok: true, argvIndex: unwrapped.baseIndex + program.index, programFile: program.file };
   }
   const argvIndex = await resolveMutableFileOperandIndex(params.argv, params.cwd, unwrapped);
+  if (argvIndex === "unbound") {
+    return { ...UNBOUND_INTERPRETER, unboundScript: true };
+  }
   if (argvIndex === null) {
     const unbound =
       params.shellCommand === null

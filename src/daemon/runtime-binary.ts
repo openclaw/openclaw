@@ -63,6 +63,7 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
   position: number | { kind: "not-runtime" | "other" } | { kind: "unclassified"; reason: string };
   operands: Array<{ value: string; module: boolean }>;
   sourceIndices: number[];
+  interactive?: true;
   runtimeCwd?: string | null;
   runtimeDotEnvDisabled?: boolean;
 } {
@@ -76,7 +77,9 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
   let pendingSubcommand: "run" | "watch" | undefined = bun ? "run" : tsx ? "watch" : undefined;
   let unresolved: { kind: "unclassified"; reason: string } | undefined;
   const sourceIndices: number[] = [];
-  if (!isNodeRuntime(executable) && !bun && !tsx) {
+  let readingNodeOptions = isNodeRuntime(executable);
+  const mode: { interactive?: true } = {};
+  if (!readingNodeOptions && !bun && !tsx) {
     return { position: { kind: "not-runtime" }, operands, sourceIndices };
   }
   for (let index = 1; index < args.length; index++) {
@@ -88,6 +91,7 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
           operands,
           sourceIndices,
           runtimeCwd,
+          ...mode,
           ...(runtimeDotEnvDisabled ? { runtimeDotEnvDisabled: true } : {}),
         };
       }
@@ -120,6 +124,10 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
         operands.push({ value, module: true });
       }
     } else if (arg.startsWith("-")) {
+      readingNodeOptions &&= arg !== "-";
+      if (readingNodeOptions && (arg === "-i" || arg === "--interactive")) {
+        mode.interactive = true;
+      }
       if (bun && arg === "--no-env-file") {
         runtimeDotEnvDisabled = true;
       }
@@ -144,9 +152,11 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
           operands,
           sourceIndices,
           runtimeCwd,
+          ...mode,
           ...(runtimeDotEnvDisabled ? { runtimeDotEnvDisabled: true } : {}),
         };
       }
+      readingNodeOptions = false;
       pendingSubcommand = undefined;
       operands.push({ value: arg, module: false });
     } else {
@@ -154,6 +164,7 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
     }
   }
   return {
+    ...mode,
     position: unresolved ?? { kind: "other" },
     operands,
     sourceIndices: unresolved ? [] : sourceIndices,

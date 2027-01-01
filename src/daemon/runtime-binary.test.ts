@@ -17,6 +17,20 @@ describe("isBunRuntime", () => {
   });
 });
 
+it.each(["-i", "--interactive"])("reports an active Node %s after eval", (flag) => {
+  const args = ["node-22", "--eval=0"];
+  expect(resolveRuntimeScriptPosition([...args, flag])).toEqual({
+    position: { kind: "other" },
+    operands: [],
+    sourceIndices: [1],
+    interactive: true,
+  });
+  for (const prefix of [["--title"], ["-"], ["--"], ["value"]]) {
+    expect(resolveRuntimeScriptPosition([...args, ...prefix, flag]).interactive).toBeUndefined();
+  }
+  expect(resolveRuntimeScriptPosition(["node", "report.js", flag]).interactive).toBeUndefined();
+});
+
 it.each([["--dns-result-order", "ipv4first"], ["--dns-result-order=ipv4first"]])(
   "locates the Node script after DNS options %j",
   (...options) => {

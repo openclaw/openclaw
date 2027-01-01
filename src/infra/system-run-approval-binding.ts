@@ -850,6 +850,7 @@ async function resolveCompoundLoginPayload(
     if (!target.ok) {
       if (
         !expands &&
+        !target.unboundScript &&
         target.reason === "unsupported-command-shape" &&
         isSystemRunCommandTextBoundInterpreterInvocation(argv)
       ) {
@@ -901,6 +902,7 @@ async function prepareMutableFileBindingsForArgv(params: {
     if (!prepared.ok) {
       if (
         params.allowCommandTextBinding !== false &&
+        !prepared.unboundScript &&
         prepared.reason === "unsupported-command-shape" &&
         isSystemRunCommandTextBoundInterpreterInvocation(argv)
       ) {
@@ -962,7 +964,11 @@ async function prepareMutableFileBindingsForArgv(params: {
             expansions,
           })
         : null;
-      if (payload && !payload.ok && payload.reason !== "unsupported-command-shape") {
+      if (
+        payload &&
+        !payload.ok &&
+        (payload.unboundScript || payload.reason !== "unsupported-command-shape")
+      ) {
         return payload;
       }
       if (payload?.ok && payload.snapshot) {
@@ -1157,6 +1163,7 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
       return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
     }
     const powerShellFile = invocation?.powerShell?.kind === "file";
+    let loginUtility: string[] | undefined;
     if (invocation && (powerShellFile || isPosixScriptShell(invocation.argv[0] ?? ""))) {
       const innerLaunchers = invocation.launchers.slice(1);
       if (
@@ -1168,9 +1175,35 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
       for (const name of [...innerLaunchers, invocation.argv[0] ?? ""]) {
         external.push(await resolveExternalLauncher([name], params));
       }
+    } else if (
+      params.loginPayload &&
+      segment.resolution?.blockedWrapper === "env" &&
+      invocation?.launchers.length
+    ) {
+      const name = invocation.argv[0] ?? "";
+      if (
+        !name ||
+        name !== name.trim() ||
+        invocation.launchers.some((token) => token !== token.trim())
+      ) {
+        return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
+      }
+      if (invocation.changedLookup && (!path.isAbsolute(name) || invocation.launchers.length > 1)) {
+        return UNBOUND_LOOKUP;
+      }
+      for (const launcher of invocation.launchers) {
+        external.push(await resolveExternalLauncher([launcher], params));
+      }
+      loginUtility = invocation.argv;
     }
     let primary = powerShellFile ? undefined : segment.resolution?.execution;
-    if (params.loginPayload && primary && !looksLikeExplicitPathToken(primary.rawExecutable)) {
+    if (loginUtility) {
+      primary = await resolveExternalLauncher(loginUtility, params);
+    } else if (
+      params.loginPayload &&
+      primary &&
+      !looksLikeExplicitPathToken(primary.rawExecutable)
+    ) {
       primary = await resolveExternalLauncher([primary.rawExecutable], params);
     }
     for (const execution of [...external, primary]) {
@@ -1192,7 +1225,8 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
       const lookup = {
         executable: true as const,
         literalArgv: !params.shellCommand,
-        argv: execution === primary ? [...segment.argv] : [execution.rawExecutable],
+        argv:
+          execution === primary ? [...(loginUtility ?? segment.argv)] : [execution.rawExecutable],
         pathSearch,
       };
       const resolvedExecutable = execution.resolvedRealPath ?? execution.resolvedPath;

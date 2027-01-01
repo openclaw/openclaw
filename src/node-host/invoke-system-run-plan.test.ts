@@ -739,7 +739,12 @@ describe("hardenApprovedExecutionPaths", () => {
 
   it
     .skipIf(process.platform === "win32")
-    .each(['"report " ok', 'command " report" ok', `/bin/bash -lc '"report " ok'`])(
+    .each([
+      '"report " ok',
+      '/usr/bin/env LANG=C "report " ok',
+      'command " report" ok',
+      `/bin/bash -lc '"report " ok'`,
+    ])(
     "refuses login approval when the executable name would change in lookup: %s",
     async (rawCommand) => {
       const cwd = createFixtureDir("login-literal-");
@@ -756,7 +761,9 @@ describe("hardenApprovedExecutionPaths", () => {
     },
   );
 
-  it.skipIf(process.platform === "win32").each(["report ok", "/bin/bash -lc 'report ok'"])(
+  it
+    .skipIf(process.platform === "win32")
+    .each(["report ok", "/usr/bin/env LANG=C report ok", "/bin/bash -lc 'report ok'"])(
     "binds a login helper selected on PATH outside the working directory before review for %s",
     async (rawCommand) => {
       const cwd = createFixtureDir("login-work-");
