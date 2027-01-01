@@ -360,15 +360,21 @@ export class CallManager {
           break;
         }
         if (call.direction === "outbound" && call.metadata?.requesterConsult === true) {
-          const providerCallId = call.providerCallId;
-          if (providerCallId) {
-            const status = await provider.getCallStatus({ providerCallId });
-            if (!status.isTerminal) {
-              await provider.hangupCall({ callId, providerCallId, reason: "hangup-bot" });
+          try {
+            const providerCallId = call.providerCallId;
+            if (providerCallId) {
+              const status = await provider.getCallStatus({ providerCallId });
+              if (!status.isTerminal) {
+                await provider.hangupCall({ callId, providerCallId, reason: "hangup-bot" });
+              }
             }
+            markRestoredCallSkipped(call, "hangup-bot");
+            await persistCallRecord(this.storePath, call, this.stateRuntime);
+          } catch {
+            console.warn(
+              "[voice-call] Interrupted requester call not settled. Check the carrier; the next startup will retry.",
+            );
           }
-          markRestoredCallSkipped(call, "hangup-bot");
-          await persistCallRecord(this.storePath, call, this.stateRuntime);
           continue;
         }
         try {

@@ -666,6 +666,7 @@ describe("createVoiceCallRuntime lifecycle", () => {
           toolPolicyCeilingSessionKey: key,
           deliver: false,
         });
+        expect(runtime.session.prepareSessionEntryPatch).not.toHaveBeenCalled();
         expect(runtime.session.getSessionEntry({ sessionKey: key })).toMatchObject({
           sessionId: "original",
         });
