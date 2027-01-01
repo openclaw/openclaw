@@ -59,10 +59,11 @@ suite.define(() => {
         const form = await openTencentTokenHubKeyForm(page);
         await form.getByRole("textbox", { name: "API key" }).fill("sk-synthetic-setup-check");
         await form.getByRole("button", { name: "Save provider", exact: true }).click();
-        await expect.poll(() => form.isVisible(), { timeout: 30_000 }).toBe(false);
+        const catalog = page.getByRole("dialog", { name: "Add a provider", exact: true });
+        await catalog.waitFor({ timeout: 30_000 });
+        expect(await form.isVisible()).toBe(false);
         expect(inferenceRequests).toBe(1);
         inferenceRequests = 0;
-        const catalog = page.getByRole("dialog", { name: "Add a provider", exact: true });
         const activation = page.getByRole("dialog", { name: "Set up a model", exact: true });
         await page.goto(await open("settings/model-setup"));
         await openModelSetup(page);
