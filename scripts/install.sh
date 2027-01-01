@@ -5215,8 +5215,12 @@ main() {
         return 1
     fi
 
-    local setup_pending=false
-    if [[ "$config_present" == "true" && "$verify_mode" != stopped && "$verify_mode" != verify ]]; then
+    finish_install "$is_upgrade" "$config_present" "$final_git_dir" "$should_open_dashboard"
+}
+
+finish_install() {
+    local is_upgrade="$1" config_present="$2" final_git_dir="$3" should_open_dashboard="$4" setup_pending=false
+    if [[ "$config_present" == "true" ]]; then
         if setup_is_pending; then
             setup_pending=true
             config_present=false
@@ -5225,11 +5229,6 @@ main() {
             ui_info "Config already present; skipping onboarding"
         fi
     fi
-    finish_install "$is_upgrade" "$config_present" "$final_git_dir" "$should_open_dashboard" "$setup_pending"
-}
-
-finish_install() {
-    local is_upgrade="$1" config_present="$2" final_git_dir="$3" should_open_dashboard="$4" setup_pending="${5:-false}"
     local shell_bin="" shell_bin_label=""
     if [[ "$INSTALL_METHOD" == "npm" ]]; then
         shell_bin="$(npm_global_bin_dir || true)"

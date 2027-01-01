@@ -1988,6 +1988,29 @@ EOF
     },
     { name: "resumes when only the profile was kept", upgrade: false, resumed: true },
     {
+      name: "resumes after the installer verified a new Gateway",
+      refreshed: "verify",
+      resumed: true,
+    },
+    {
+      name: "prints the next step after the installer verified a new Gateway",
+      refreshed: "verify",
+      answer: "n",
+      message: "Setup is not finished; run openclaw onboard to resume",
+    },
+    {
+      name: "keeps the upgrade path for finished setup with a new Gateway",
+      refreshed: "verify",
+      status: "complete",
+      dashboard: true,
+    },
+    {
+      name: "prints the next step when the new Gateway stays stopped",
+      refreshed: "stopped",
+      answer: "n",
+      message: "Setup is not finished; run openclaw onboard to resume",
+    },
+    {
       name: "skips onboarding when a kept profile is finished",
       upgrade: false,
       status: "complete",
@@ -2008,6 +2031,7 @@ EOF
       visible = true,
       noOnboard = false,
       upgrade = true,
+      refreshed = "",
       status = "pending",
       resumed = false,
       message,
@@ -2038,9 +2062,10 @@ fi
               load_nvm_for_node_detection promote_supported_node_binary ensure_default_node_active_shell \\
               check_node install_openclaw_from_git npm_global_bin_dir \\
               warn_duplicate_openclaw_global_installs warn_shell_path_missing_dir has_openclaw_config \\
-              refresh_gateway_service_if_loaded verify_installation show_footer_links; do
+              verify_installation show_footer_links; do
               eval "$name() { :; }"
             done
+            refresh_gateway_service_if_loaded() { verify_mode="$SCENARIO_REFRESHED"; }
             detect_os_or_die() { OS=linux; }
             detect_openclaw_checkout() { return 1; }
             check_existing_openclaw() { [[ "$SCENARIO_UPGRADE" == 1 ]]; }
@@ -2065,6 +2090,7 @@ fi
             SCENARIO_CLI: cli,
             SCENARIO_LOG: log,
             SCENARIO_PROMPTABLE: promptable ? "1" : "0",
+            SCENARIO_REFRESHED: refreshed,
             SCENARIO_STATUS: status,
             SCENARIO_UPGRADE: upgrade ? "1" : "0",
             SCENARIO_VISIBLE: visible ? "1" : "0",
@@ -2073,8 +2099,14 @@ fi
         );
         expect(result.status, result.stderr || result.stdout).toBe(0);
         expect(readFileSync(log, "utf8").trim().split("\n")).toEqual([
-          !upgrade || noOnboard || !promptable ? "doctor --fix --non-interactive" : "doctor --fix",
-          ...(upgrade && promptable ? ["plugins update --all"] : []),
+          ...(refreshed
+            ? []
+            : [
+                !upgrade || noOnboard || !promptable
+                  ? "doctor --fix --non-interactive"
+                  : "doctor --fix",
+              ]),
+          ...(upgrade && promptable && !refreshed ? ["plugins update --all"] : []),
           "onboard --status --json",
           ...(resumed ? ["onboard"] : []),
         ]);
