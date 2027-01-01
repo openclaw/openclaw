@@ -2,13 +2,13 @@ import type { PluginCompatRecord } from "./types.js";
 
 export const PLUGIN_SDK_PRIVATE_RUNTIME_EXPORT_COMPAT_RECORD = {
   code: "plugin-sdk-private-runtime-shipped-exports",
-  status: "deprecated",
+  status: "removal-pending",
   owner: "sdk",
   deprecated: "2026-10-15",
   warningStarts: "2026-10-15",
   removeAfter: "2027-01-15",
   replacement:
-    "Import the helper from a typed public SDK subpath that exports it, or keep a plugin-local copy; these JavaScript-only runtime facades are not a typed third-party contract",
+    "Import the helper from a typed public SDK subpath that exports it, or keep a plugin-local copy; these JavaScript-only runtime facades are not a typed third-party contract; removal is pending until a published-plugin artifact sweep confirms migration",
   docsPath: "/plugins/sdk-migration/compatibility-policy#private-runtime-facade-exports",
   surfaces: [
     "openclaw/plugin-sdk/acp-runtime.getAcpRuntimeBackend",

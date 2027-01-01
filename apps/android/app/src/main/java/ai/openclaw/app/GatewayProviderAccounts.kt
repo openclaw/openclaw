@@ -111,7 +111,7 @@ private fun parseProviderProfile(profile: JsonObject): GatewayProviderAccount? {
     profileId = profileId,
     name = profile.nonBlankString("displayName") ?: profile.nonBlankString("email"),
     plan = profile.nonBlankString("planLabel"),
-    removable = profile.boolean("logoutSupported"),
+    removable = profile.nonBlankString("source") == "saved" && profile.boolean("logoutSupported"),
   )
 }
 

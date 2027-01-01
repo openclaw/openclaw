@@ -83,6 +83,7 @@ function loadRemoteSlashCommands(
         ...(sessionKey ? { sessionKey } : {}),
         ...(projectId ? { projectId } : {}),
         includeArgs: true,
+        provider: "webchat",
         scope: "text",
       });
       return buildSlashCommandsFromEntries(result.commands);

@@ -1,16 +1,30 @@
+import { createHash } from "node:crypto";
+import { expectDefined } from "@openclaw/normalization-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { createAdmittedHostCapabilityTestFixture } from "../agents/harness/host-capability.test-support.js";
 import {
   appendTranscriptEvent,
   appendTranscriptMessage,
+  loadSessionEntry,
+  loadTranscriptEvents,
+  readActiveTranscriptEntryAnchor,
   upsertSessionEntryCore,
   waitForSessionTranscriptProjection,
 } from "../config/sessions/session-accessor.js";
 import { readCurrentProjectionSnapshot } from "../config/sessions/session-accessor.sqlite-projection-read.js";
 import { resolveSqliteTranscriptReadScope } from "../config/sessions/session-accessor.sqlite-read-scope.js";
 import { toDatabaseOptions } from "../config/sessions/session-accessor.sqlite-scope-helpers.js";
+import { replaceTranscriptSuffixEventsSync } from "../config/sessions/session-accessor.sqlite-transcript-suffix-write.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { rewritePreparedTranscriptMessageAtAnchor } from "../config/sessions/session-message-rewrite.js";
 import { reconcileSessionTranscriptIndexInTransaction } from "../config/sessions/session-transcript-index.js";
+import {
+  buildRunUserTurnIdempotencyKey,
+  createUserTurnTranscriptRecorder,
+} from "../sessions/user-turn-transcript.js";
+import { resetGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 import { withFreshOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly-open.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import { runOpenClawAgentWriteTransaction } from "../state/openclaw-agent-db.js";
@@ -107,6 +121,215 @@ function readSummariesForKey(
     : result.value.result;
   return { value, eventRows };
 }
+
+const REWRITE_HISTORY = 60;
+const lastListed = `h${REWRITE_HISTORY - 1}`;
+const fileMessage = { role: "assistant", content: [{ type: "file" }] };
+
+async function prepareListedHistory(storePath: string) {
+  const runId = "rewrite-run";
+  const scope = {
+    agentId: "main",
+    sessionId: "rewritten",
+    sessionKey: "agent:main:rewritten",
+    storePath,
+    expectedLifecycleRevision: "initial",
+    expectedWriterRunId: runId,
+  };
+  await upsertSessionEntryCore(scope, {
+    sessionId: scope.sessionId,
+    updatedAt: 1,
+    lifecycleRevision: "initial",
+    activeWriterRunId: runId,
+  });
+  const append = async (
+    eventId: string,
+    parentId: string | null,
+    message: Record<string, unknown>,
+  ) => {
+    expectDefined(await appendTranscriptMessage(scope, { eventId, parentId, message }), eventId);
+  };
+  await replaceTranscriptEvents(scope, [
+    { type: "session", version: 3, id: scope.sessionId },
+    ...Array.from({ length: REWRITE_HISTORY }, (_, index) =>
+      messageEvent(
+        `h${index}`,
+        {
+          role: index % 2 ? "assistant" : "user",
+          content: index % 10 ? `plain ${index}` : [{ type: "file" }],
+        },
+        index ? `h${index - 1}` : null,
+      ),
+    ),
+  ]);
+  const resolved = resolveSqliteTranscriptReadScope(scope);
+  const list = async () => {
+    await waitForSessionTranscriptProjection(scope);
+    const files = { includeAttachments: true };
+    const outputs = { messageRole: "assistant" as const };
+    const listed = readSummariesForKey(resolved, scope.sessionKey, files);
+    expect(listed.value).toEqual(await fullScan(scope, files));
+    expect(readSummariesForKey(resolved, scope.sessionKey, outputs).value).toEqual(
+      await fullScan(scope, outputs),
+    );
+    return listed.eventRows;
+  };
+  const annotatePrompt = async () => {
+    const recorder = createUserTurnTranscriptRecorder({
+      input: {
+        text: "prompt",
+        timestamp: 1,
+        idempotencyKey: buildRunUserTurnIdempotencyKey(runId),
+      },
+      target: { ...scope, sessionEntry: loadSessionEntry(scope), config: {} },
+    });
+    await recorder.persistApproved();
+    const host = await createAdmittedHostCapabilityTestFixture({
+      ...scope,
+      sessionTarget: scope,
+      runId,
+      config: {},
+      userTurnTranscriptRecorder: recorder,
+      abortSignal: new AbortController().signal,
+    });
+    try {
+      const upstreamUserText = "native prompt";
+      const annotate = expectDefined(host.hostCapabilities.annotateCurrentUserTurn, "annotation");
+      await annotate({
+        mirrorIdentity: "native-turn:prompt",
+        mirrorOrigin: "codex-app-server",
+        upstreamUserText,
+        mirrorSourceFingerprint: createHash("sha256")
+          .update(JSON.stringify({ role: "user", content: "prompt", upstreamUserText }))
+          .digest("hex")
+          .slice(0, 32),
+      });
+    } finally {
+      host.closeHost();
+      host.closeAdmission();
+    }
+    return expectDefined(recorder.getAdmissionReceipt(), "admission").entryId;
+  };
+  const rewrite = async (entryId: string) => {
+    await waitForSessionTranscriptProjection(scope);
+    const anchor = expectDefined(readActiveTranscriptEntryAnchor({ ...scope, entryId }), entryId);
+    const rewritten = await rewritePreparedTranscriptMessageAtAnchor(anchor, (message) => ({
+      ...(isRecord(message) ? message : {}),
+      content: [{ type: "file" }, { type: "file" }],
+    }));
+    expectDefined(rewritten, entryId);
+  };
+  const replaceSuffix = async (from: string, events: Record<string, unknown>[]) => {
+    const current = await loadTranscriptEvents(scope);
+    const start = current.findIndex((event) => isRecord(event) && event.id === from);
+    expect(start).toBeGreaterThan(0);
+    const next = [...current.slice(0, start), ...events];
+    expect(replaceTranscriptSuffixEventsSync(scope, current, next)).toBe(true);
+  };
+  const appendBoundary = async (event: Record<string, unknown> & { type: string }) => {
+    await appendTranscriptEvent(scope, { timestamp: new Date(1).toISOString(), ...event });
+  };
+  const reconcile = () =>
+    runOpenClawAgentWriteTransaction(
+      (writer) => reconcileSessionTranscriptIndexInTransaction(writer.db, scope.sessionId),
+      toDatabaseOptions(resolved),
+    );
+  return { append, annotatePrompt, appendBoundary, list, reconcile, replaceSuffix, rewrite };
+}
+
+type ListedHistory = Awaited<ReturnType<typeof prepareListedHistory>>;
+
+const withListedHistory = (run: (history: ListedHistory) => Promise<void>) =>
+  withOpenClawTestState({ scenario: "minimal", label: "artifact-rewrite" }, async (state) => {
+    const history = await prepareListedHistory(state.statePath("artifacts.sqlite"));
+    expect(await history.list()).toBeGreaterThanOrEqual(REWRITE_HISTORY);
+    expect(await history.list()).toBe(0);
+    await run(history);
+  });
+
+it("reads only the new rows after a finished turn annotates its prompt", () =>
+  withListedHistory(async ({ annotatePrompt, append, list, rewrite }) => {
+    const prompt = await annotatePrompt();
+    await append("answer", prompt, fileMessage);
+    expect(await list()).toBeLessThan(10);
+
+    await append("next-prompt", "answer", { role: "user", content: "next" });
+    await rewrite("next-prompt");
+    await append("next-answer", "next-prompt", fileMessage);
+    await rewrite("next-answer");
+    expect(await list()).toBeLessThan(10);
+  }));
+
+it("keeps extending the list after the change listeners are reset by a restart", () =>
+  withListedHistory(async ({ append, list, rewrite }) => {
+    await resetGlobalSingletonLifecycleState(Symbol.for("openclaw.sessionRowFactChanges"));
+    await append("prompt", lastListed, { role: "user", content: "next" });
+    await list();
+    await append("answer", "prompt", fileMessage);
+    await rewrite("answer");
+    expect(await list()).toBeLessThan(10);
+  }));
+
+it("reads only the new rows after trailing entries added since the last list are removed", () =>
+  withListedHistory(async ({ append, list, replaceSuffix }) => {
+    await append("prompt", lastListed, { role: "user", content: "next" });
+    await append("aborted", "prompt", fileMessage);
+    await replaceSuffix("aborted", []);
+    expect(await list()).toBeLessThan(10);
+  }));
+
+it.each<{ when: string; change: (history: ListedHistory) => Promise<void> }>([
+  { when: "an older message is rewritten", change: ({ rewrite }) => rewrite("h30") },
+  { when: "the last listed message is rewritten", change: ({ rewrite }) => rewrite(lastListed) },
+  {
+    when: "an older rewrite falls between two newer ones",
+    change: async ({ append, rewrite }) => {
+      await append("new", lastListed, fileMessage);
+      await rewrite("new");
+      await rewrite("h30");
+      await rewrite("new");
+    },
+  },
+  {
+    when: "listed messages are replaced",
+    change: ({ replaceSuffix }) =>
+      replaceSuffix("h50", [messageEvent("replacement", fileMessage, "h49")]),
+  },
+  {
+    when: "an earlier branch grows past the listed one after a rewrite",
+    change: async ({ append, reconcile, rewrite }) => {
+      await append("new", lastListed, fileMessage);
+      await rewrite("new");
+      for (let index = 0; index < 45; index++) {
+        await append(`branch-${index}`, index ? `branch-${index - 1}` : "h20", fileMessage);
+      }
+      reconcile();
+    },
+  },
+])("rescans the whole chat when $when", ({ change }) =>
+  withListedHistory(async (history) => {
+    await change(history);
+    expect(await history.list()).toBeGreaterThanOrEqual(50);
+  }),
+);
+
+it.each(["reset", "compaction"])("matches a full scan when a %s follows a rewrite", (type) =>
+  withListedHistory(async ({ append, appendBoundary, list, rewrite }) => {
+    await append("new", lastListed, fileMessage);
+    await rewrite("new");
+    await appendBoundary({
+      type,
+      id: "boundary",
+      parentId: "new",
+      firstKeptEntryId: "h55",
+      ...(type === "reset" ? { reason: "new" } : { summary: "summary", tokensBefore: 100 }),
+    });
+    await append("after", "boundary", fileMessage);
+    await list();
+    await rewrite("after");
+    await list();
+  }),
+);
 
 it("hydrates only sparse candidates on a cold Files scan and none on an unchanged read", () =>
   withOpenClawTestState({ scenario: "minimal", label: "sparse-summary" }, async (state) => {

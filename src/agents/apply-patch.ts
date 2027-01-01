@@ -624,6 +624,7 @@ async function commitPatchHunks(
         contents: applied,
         ops: fileOps,
         operation: "move",
+        sourcePath: target.resolved,
       });
       await remove(target.resolved);
       fileWriteObserver.getStore()?.(moveTarget.resolved)?.record("", applied);

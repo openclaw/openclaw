@@ -22,7 +22,7 @@ function toIMessageTargetKind(raw: BindingTargetKind): IMessageBindingTargetKind
   return raw === "subagent" ? "subagent" : "acp";
 }
 
-/** @deprecated Use createIMessageConversationBindingManagerV2; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use createIMessageConversationBindingManagerV2; removal is pending until published plugins have migrated. */
 export function createIMessageConversationBindingManager(params: {
   accountId?: string;
   cfg: OpenClawConfig;

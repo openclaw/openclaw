@@ -9,6 +9,8 @@ import type { PendingInputHistoryTerminalCheck } from "../../config/sessions/ses
 import { readAutomationDisplayState } from "../../infra/agent-run-registry.automation.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { isExecCompletionInputProvenance } from "../../sessions/input-provenance.js";
+import { isSessionControllerSourceQueued } from "../../sessions/session-controller.mailbox-source.js";
+import { getExistingSessionControllerMailbox } from "../../sessions/session-controller.mailbox.js";
 import {
   getRpcSourceForGateway,
   isRpcSourceQueued,
@@ -20,6 +22,7 @@ import {
   isSessionControllerInputBehindStuckRun,
 } from "../../sessions/session-controller.state.js";
 import { readSessionControllerSteerNow } from "../../sessions/session-controller.steer.js";
+import { readRunUserTurnRunId } from "../../sessions/user-turn-transcript.metadata.js";
 import { prepareForwardedMessageCronJobNameResolver } from "../chat-display-projection.cron.js";
 import {
   createCurrentUserProfileMessageProjector,
@@ -41,6 +44,13 @@ function isWaitingChatInput(source: RpcSourceRef): boolean {
   return isRpcSourceQueued(source) && source.input.phase === "waiting" && !source.input.injection;
 }
 
+function isQueuedChatInput(source: RpcSourceRef): boolean {
+  if (source.input.paused) {
+    return isRpcSourceQueued(source);
+  }
+  return isWaitingChatInput(source) && source.input.steer?.requestedAtSequence === undefined;
+}
+
 function waitingForOwner(source: RpcSourceRef) {
   const active = source.input.mailbox.owner.active;
   if (active && !active.result) {
@@ -57,21 +67,40 @@ function waitingForOwner(source: RpcSourceRef) {
   return undefined;
 }
 
+function heldSendRunIds(
+  target: ReturnType<typeof captureRuntimeSessionTarget>,
+  resolveGatewayContext: GatewayContextResolver | undefined,
+) {
+  const matchesGateway = captureGatewayScopeMatcher(resolveGatewayContext);
+  const mailbox = getExistingSessionControllerMailbox(target.sessionKey, target);
+  return new Set(
+    mailbox?.entries
+      .filter(
+        (input) =>
+          input.sentByChat &&
+          input.paused &&
+          isSessionControllerSourceQueued(input) &&
+          matchesGateway(input),
+      )
+      .flatMap((input) => readRunUserTurnRunId(input.sourceTurnId) ?? []),
+  );
+}
+
 export function captureQueuedChatInputRunIds(
   scope: SessionRuntimeScope & { sessionKey: string; agentId?: string },
 ): ReadonlySet<string> {
   const matchesGateway = captureGatewayScopeMatcher(scope.resolveGatewayContext);
-  return new Set(
-    listRpcSourceEntriesForTarget(captureRuntimeSessionTarget(scope, scope)).flatMap(
-      ([runId, source]) =>
-        runId.length > PENDING_INPUT_CORRELATION_MAX_CHARS ||
-        !matchesGateway(source.input) ||
-        !isWaitingChatInput(source) ||
-        source.input.steer?.requestedAtSequence !== undefined
-          ? []
-          : [runId],
+  const target = captureRuntimeSessionTarget(scope, scope);
+  return new Set([
+    ...heldSendRunIds(target, scope.resolveGatewayContext),
+    ...listRpcSourceEntriesForTarget(target).flatMap(([runId, source]) =>
+      runId.length > PENDING_INPUT_CORRELATION_MAX_CHARS ||
+      !matchesGateway(source.input) ||
+      !isQueuedChatInput(source)
+        ? []
+        : [runId],
     ),
-  );
+  ]);
 }
 
 function isHeldCommandResult({ state, endCause, message }: SessionPendingInput): boolean {
@@ -161,6 +190,7 @@ export async function readChatPendingInputs(
       { storePath: scope.storePath, physicalPaths: options.physicalPaths },
       scope,
     );
+  const heldSends = chat ? heldSendRunIds(chat, options.resolveGatewayContext) : undefined;
   const hiddenQueuedRunIds = new Set<string>();
   const visible = page.items.flatMap((input) => {
     const message = projectPendingInputMessage(
@@ -217,6 +247,9 @@ export async function readChatPendingInputs(
         display.runId = item.runId;
         if (item.state === "queued" && options.queuedRunIds?.has(item.runId)) {
           display.queued = true;
+          if (heldSends?.has(item.runId)) {
+            display.paused = true;
+          }
         }
         const source =
           item.state === "queued" &&
@@ -224,7 +257,11 @@ export async function readChatPendingInputs(
           getRpcSourceForGateway(item.runId, options.resolveGatewayContext, chat);
         if (source) {
           display.steerNow = readSessionControllerSteerNow(source.input);
+          if (source.input.paused) {
+            display.paused = true;
+          }
           if (isWaitingChatInput(source)) {
+            display.order = source.input.sequence;
             display.steerOutcome = source.input.steerOutcome;
             if (isSessionControllerInputBehindStuckRun(source.input)) {
               display.stuck = true;

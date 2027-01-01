@@ -112,14 +112,22 @@ suite.define(() => {
         expect(await rows.nth(0).getAttribute("aria-valuetext")).toBe(
           "72%. Runs out around 1:10 PM at this pace. Resets Jun 4, 2:00 PM.",
         );
-        await rows.nth(0).hover();
+        const rowFocused = () => rows.nth(0).evaluate((row) => row === document.activeElement);
+        for (let tabs = 0; tabs < 6 && !(await rowFocused()); tabs++) {
+          await page.keyboard.press("Tab");
+        }
+        expect(await rowFocused()).toBe(true);
         const shown = page.locator(".tooltip-content").filter({ visible: true });
+        await expect.poll(() => shown.allTextContents()).toEqual(["Runs out ~1:10 PM"]);
+        await rows.nth(0).blur();
+        await rows.nth(0).hover();
         await expect.poll(() => shown.allTextContents()).toEqual(["Runs out ~1:10 PM"]);
         await page.mouse.move(0, 0);
 
         await page.clock.fastForward("01:11:00");
         await expect.poll(tooltips).toEqual(["", "Runs out ~Thu 12:00 PM"]);
         expect(await rows.nth(0).getAttribute("aria-valuetext")).toBe("72%");
+        expect(await rows.nth(0).getAttribute("tabindex")).toBeNull();
       },
     );
   });
