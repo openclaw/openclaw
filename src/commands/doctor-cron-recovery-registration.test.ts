@@ -321,18 +321,11 @@ it.each(["env", "trial", "standalone"] as const)(
           expect(result.warnings).toEqual([]);
         };
         if (mode === "trial") {
-          const { resolvePrefix } = await import("../update/store.js");
-          const symbol = Symbol.for("openclaw.gitReleaseLauncher");
-          Reflect.set(
-            globalThis,
-            symbol,
-            path.join(resolvePrefix(state.env), "openclaw-launcher.mjs"),
-          );
-          try {
+          const { runWithAdmittedUpdateRunId } =
+            await import("../infra/update-doctor-migration-attribution.js");
+          await runWithAdmittedUpdateRunId(initiating.runId, async () => {
             await withDoctorConfigMaintenance(runRepair);
-          } finally {
-            Reflect.deleteProperty(globalThis, symbol);
-          }
+          });
         } else {
           await withDoctorConfigMaintenance(runRepair);
         }

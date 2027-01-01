@@ -37,6 +37,7 @@ export const updateDoctorMigrationContext = new AsyncLocalStorage<{
   companions?: readonly MigrationSource[];
   assertMigrationCurrent?: () => void;
   backup?: DoctorMigrationBackup;
+  admittedUpdateRunId?: string;
   fullBackups?: Map<string, DoctorMigrationFullBackup>;
   postgresRetention?: DoctorPostgresRetention;
 }>();

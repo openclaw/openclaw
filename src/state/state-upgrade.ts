@@ -843,7 +843,15 @@ export async function upgradeStateDirectory(params: {
                   log.warn(`${owner.id}: migration needs your choice. Run openclaw doctor.`);
                   continue;
                 }
-                const migrated = await measureStateUpgradeStep("automation-apply", owner.apply);
+                const applyOwner = async () => {
+                  if (!restore?.runId) {
+                    return owner.apply();
+                  }
+                  const { runWithAdmittedUpdateRunId } =
+                    await import("../infra/update-doctor-migration-attribution.js");
+                  return runWithAdmittedUpdateRunId(restore.runId, owner.apply);
+                };
+                const migrated = await measureStateUpgradeStep("automation-apply", applyOwner);
                 logStateMigrationResult(migrated, log);
                 upgraded ||= migrated.changes.length > 0;
               }

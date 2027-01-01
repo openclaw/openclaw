@@ -51,6 +51,14 @@ export function runWithDoctorMigrationBackup<T>(
   return captures.run({ ...captures.getStore(), backup, fullBackups: new Map() }, operation);
 }
 
+export function runWithAdmittedUpdateRunId<T>(runId: string, operation: () => T): T {
+  return captures.run({ ...captures.getStore(), admittedUpdateRunId: runId }, operation);
+}
+
+export function getAdmittedUpdateRunId(): string | undefined {
+  return captures.getStore()?.admittedUpdateRunId;
+}
+
 export function recordDoctorMigrationFullBackup(
   sourcePath: string,
   backup: DoctorMigrationFullBackup,
