@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Static } from "typebox";
 import type { ApprovalScopeSchema } from "../../packages/gateway-protocol/src/schema/approvals.js";
 import {
@@ -6,6 +7,35 @@ import {
 } from "./exec-approval-text-sanitize.js";
 
 export type ApprovalScope = Static<typeof ApprovalScopeSchema>;
+
+export type StandingGrantScope = Extract<ApprovalScope, { kind: "standing-grant" }>;
+
+export function readStandingGrantScope(value: unknown): StandingGrantScope | undefined {
+  if (!isRecord(value) || value.kind !== "standing-grant") {
+    return undefined;
+  }
+  const { automation, command, expiresInDays } = value;
+  if (
+    typeof automation !== "string" ||
+    !automation.trim() ||
+    typeof command !== "string" ||
+    !command.trim() ||
+    (expiresInDays !== undefined &&
+      (typeof expiresInDays !== "number" ||
+        !Number.isInteger(expiresInDays) ||
+        expiresInDays < 1 ||
+        expiresInDays > 3650))
+  ) {
+    return undefined;
+  }
+  const scope = sanitizeApprovalScope({
+    kind: "standing-grant",
+    automation,
+    command,
+    expiresInDays,
+  });
+  return scope?.kind === "standing-grant" ? scope : undefined;
+}
 
 export function summarizeApprovalScope(scope: ApprovalScope, offersAlways = true): string {
   switch (scope.kind) {

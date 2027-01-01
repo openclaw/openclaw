@@ -654,6 +654,7 @@ describe("hardenApprovedExecutionPaths", () => {
         allowlist.reverse();
         expect.soft(await prepare(`/bin/sh ${script}`)).toMatchObject({
           id: "script",
+          scriptPath: fs.realpathSync(script),
           active: false,
           unique: true,
         });

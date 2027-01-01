@@ -1289,7 +1289,11 @@ export async function processGatewayAllowlist(
         initiatingSurface,
         sentApproverDms,
         unavailableReason,
-        allowedDecisions: approvalAllowedDecisions,
+        scope: approvalRoute.scope,
+        allowedDecisions:
+          login && (cronExecutionSource || params.trigger === "cron") && !approvalRoute.scope
+            ? ["deny"]
+            : approvalAllowedDecisions,
         processContinuationAvailable: params.processContinuationAvailable,
       }),
     };

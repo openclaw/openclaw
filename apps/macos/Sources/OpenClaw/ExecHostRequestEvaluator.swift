@@ -70,31 +70,53 @@ enum ExecHostRequestEvaluator {
         }
     }
 
+    static func denialBeforeMatching(
+        policy: ExecApprovalPolicySnapshot,
+        approvalDecision: ExecApprovalDecision?,
+        approvalSource: ExecApprovalRequestSource?) -> ExecHostError?
+    {
+        let security = self.effectiveSecurity(policy: policy, approvalSource: approvalSource)
+        if security == .deny {
+            return ExecHostError(
+                code: "UNAVAILABLE",
+                message: "SYSTEM_RUN_DISABLED: security=deny",
+                reason: "security=deny")
+        }
+
+        if approvalDecision == .deny {
+            return ExecHostError(code: "UNAVAILABLE", message: "SYSTEM_RUN_DENIED: user denied", reason: "user-denied")
+        }
+
+        if approvalDecision == .allowAlways, !policy.allowAlways {
+            return ExecHostError(
+                code: "UNAVAILABLE",
+                message: "SYSTEM_RUN_DENIED: allow-always is disabled by host policy",
+                reason: "allow-always-disabled")
+        }
+
+        if approvalSource == .autoReview, policy.ask == .always {
+            return ExecHostError(
+                code: "UNAVAILABLE",
+                message: "SYSTEM_RUN_DENIED: auto-review cannot bypass ask=always",
+                reason: "ask=always")
+        }
+
+        return nil
+    }
+
     static func evaluate(
         context: ExecApprovalEvaluation,
         approvalDecision: ExecApprovalDecision?,
         approvalSource: ExecApprovalRequestSource? = nil) -> ExecHostPolicyDecision
     {
-        func deny(_ message: String, reason: String) -> ExecHostPolicyDecision {
-            .deny(ExecHostError(code: "UNAVAILABLE", message: message, reason: reason))
+        if let error = self.denialBeforeMatching(
+            policy: context.policySnapshot,
+            approvalDecision: approvalDecision,
+            approvalSource: approvalSource)
+        {
+            return .deny(error)
         }
-        let security = self.effectiveSecurity(context: context, approvalSource: approvalSource)
-        if security == .deny {
-            return deny("SYSTEM_RUN_DISABLED: security=deny", reason: "security=deny")
-        }
-
-        if approvalDecision == .deny {
-            return deny("SYSTEM_RUN_DENIED: user denied", reason: "user-denied")
-        }
-
-        if approvalDecision == .allowAlways, !context.policySnapshot.allowAlways {
-            return deny("SYSTEM_RUN_DENIED: allow-always is disabled by host policy", reason: "allow-always-disabled")
-        }
-
-        if approvalSource == .autoReview, context.ask == .always {
-            return deny("SYSTEM_RUN_DENIED: auto-review cannot bypass ask=always", reason: "ask=always")
-        }
-
+        let security = self.effectiveSecurity(policy: context.policySnapshot, approvalSource: approvalSource)
         let approvedByAsk = approvalDecision != nil || approvalSource == .autoReview
         let requiresPrompt = approvalSource == nil && ExecApprovalHelpers.requiresAsk(
             ask: context.ask,
@@ -110,18 +132,21 @@ enum ExecHostRequestEvaluator {
            !context.skillAllow,
            !approvedByAsk
         {
-            return deny("SYSTEM_RUN_DENIED: allowlist miss", reason: "allowlist-miss")
+            return .deny(ExecHostError(
+                code: "UNAVAILABLE",
+                message: "SYSTEM_RUN_DENIED: allowlist miss",
+                reason: "allowlist-miss"))
         }
 
         return .allow
     }
 
     static func effectiveSecurity(
-        context: ExecApprovalEvaluation,
+        policy: ExecApprovalPolicySnapshot,
         approvalSource: ExecApprovalRequestSource?) -> ExecSecurity
     {
         approvalSource == .askFallback
-            ? ExecSecurity.narrower(context.security, context.askFallback)
-            : context.security
+            ? ExecSecurity.narrower(policy.security, policy.askFallback)
+            : policy.security
     }
 }

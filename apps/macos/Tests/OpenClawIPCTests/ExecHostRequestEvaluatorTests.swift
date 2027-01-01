@@ -203,6 +203,26 @@ struct ExecHostRequestEvaluatorTests {
         }
     }
 
+    @Test func `cancelled login reviews do not issue a script identity`() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("echo report".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let command = ["/bin/bash", "-l", file.path]
+        let directory = try #require(ExecCommandResolution.captureApprovalCwdSnapshot("/"))
+        let launchers = try #require(ExecLoginApproval.launchers(command: command, cwd: "/", env: [:]))
+        let cancelled = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return ExecLoginApproval.operation(
+                command: command,
+                launchers: launchers,
+                directory: directory,
+                env: nil,
+                agentId: "main",
+                nodeId: "node-1")
+        }.value
+        #expect(cancelled == nil)
+    }
+
     @Test func `host policy rejects permanent approvals but permits one-time execution`() {
         let context = Self.makeContext(
             security: .allowlist,

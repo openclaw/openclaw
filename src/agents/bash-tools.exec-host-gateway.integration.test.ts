@@ -149,6 +149,46 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     },
   );
 
+  it.each([true, false])(
+    "discloses the registered job and duration for detached login review (scope=%s)",
+    async (available) => {
+      const scope = {
+        kind: "standing-grant",
+        automation: "Nightly report",
+        command: "report",
+        expiresInDays: 7,
+      };
+      vi.mocked(callGatewayTool).mockImplementation(async (method) =>
+        method === "exec.approval.request"
+          ? { status: "accepted", scope: available ? scope : undefined }
+          : { decision: "deny" },
+      );
+      const tool = createExecTool({
+        host: "gateway",
+        agentId: "main",
+        trigger: "cron",
+        approvalFollowupMode: "agent",
+        security: "allowlist",
+        ask: "on-miss",
+        cwd: root,
+        messageProvider: "webchat",
+      });
+      const result = await tool.execute("review-report", { command: "/bin/sh -lc '/bin/echo ok'" });
+      expect(result.details.status).toBe("approval-pending");
+      const content = result.content[0];
+      const text = content?.type === "text" ? content.text : "";
+      if (available) {
+        expect(text).toContain('for "Nightly report" without asking, for 7 days');
+        expect(text).toContain("allow-always");
+      } else {
+        expect(text).toContain("Review the full request");
+        expect(text).not.toContain("allow-always");
+        expect(text).not.toContain("allow-once");
+      }
+      expect(text).toContain(" deny");
+    },
+  );
+
   it("reuses saved login consent only in the original working directory", async () => {
     const cwd = path.join(root, "work");
     const original = path.join(root, "original");

@@ -70,6 +70,7 @@ type ExecApprovalUnavailableReason =
   | "initiating-platform-unsupported";
 
 type RegisteredExecApprovalRequestContext = {
+  scope?: ExecApprovalRegistration["scope"];
   approvalId: string;
   approvalSlug: string;
   warningText: string;
@@ -181,6 +182,7 @@ async function createAndRegisterDefaultExecApprovalRequest(
     warningText,
     expiresAtMs: registration.expiresAtMs ?? defaultExpiresAtMs,
     preResolvedDecision,
+    scope: registration.scope,
     hasAlternateDeliveryRoute: registration.hasAlternateDeliveryRoute,
     initiatingSurface,
     sentApproverDms: false,
@@ -409,6 +411,7 @@ export async function sendExecApprovalFollowupResult(
 export function buildExecApprovalPendingToolResult(params: {
   agentId?: string;
   loginOperation?: string;
+  scope?: ExecApprovalRegistration["scope"];
   host: "gateway" | "node";
   command: string;
   nodeArgv?: string[];
@@ -460,7 +463,7 @@ export function buildExecApprovalPendingToolResult(params: {
     expiresAtMs: params.expiresAtMs,
     allowedDecisions: params.allowedDecisions ?? resolveExecApprovalAllowedDecisions(),
     ...(params.loginOperation
-      ? { loginOperation: params.loginOperation, agentId: params.agentId }
+      ? { loginOperation: params.loginOperation, agentId: params.agentId, scope: params.scope }
       : {}),
   };
   const text = params.loginOperation

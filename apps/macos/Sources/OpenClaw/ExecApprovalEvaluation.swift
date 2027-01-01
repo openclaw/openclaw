@@ -279,9 +279,28 @@ enum ExecLoginApproval {
     }
 
     private static func fileDigest(_ url: URL) -> String? {
-        guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
-              let data = try? Data(contentsOf: url) else { return nil }
-        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        guard !Task.isCancelled else { return nil }
+        let descriptor = open(url.path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW)
+        guard descriptor >= 0 else { return nil }
+        defer { close(descriptor) }
+        var status = stat()
+        guard fstat(descriptor, &status) == 0, status.st_mode & S_IFMT == S_IFREG else { return nil }
+        var digest = SHA256()
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while !Task.isCancelled {
+            let count = read(descriptor, &buffer, buffer.count)
+            if count < 0 {
+                if errno == EINTR { continue }
+                return nil
+            }
+            if count == 0 {
+                return digest.finalize().map { String(format: "%02x", $0) }.joined()
+            }
+            buffer.withUnsafeBytes { bytes in
+                digest.update(bufferPointer: UnsafeRawBufferPointer(rebasing: bytes.prefix(count)))
+            }
+        }
+        return nil
     }
 
     static func operation(
@@ -350,6 +369,8 @@ enum ExecApprovalEvaluator {
         envOverrides: [String: String]?,
         agentId: String?,
         nodeId: String? = nil,
+        approvalDecision: ExecApprovalDecision? = nil,
+        approvalSource: ExecApprovalRequestSource? = nil,
         skillBinsCache: SkillBinsCache = .shared) async -> ExecApprovalEvaluation
     {
         let searchPaths = await self.searchPaths.value
@@ -368,13 +389,18 @@ enum ExecApprovalEvaluator {
             ExecCommandFormatter.displayString(for: command, rawCommand: rawCommand)
         if let launchers = ExecLoginApproval.launchers(command: command, cwd: effectiveCwd, env: env) {
             let directory = ExecCommandResolution.captureApprovalCwdSnapshot(effectiveCwd)
-            let operation = ExecLoginApproval.operation(
+            let policy = ExecApprovalPolicySnapshot(resolved: approvals)
+            let denial = ExecHostRequestEvaluator.denialBeforeMatching(
+                policy: policy,
+                approvalDecision: approvalDecision,
+                approvalSource: approvalSource)
+            let operation = denial == nil && approvals.unavailableReason == nil ? ExecLoginApproval.operation(
                 command: command,
                 launchers: launchers,
                 directory: directory,
                 env: envOverrides,
                 agentId: normalizedAgentId,
-                nodeId: nodeId)
+                nodeId: nodeId) : nil
             let marker = (directory?.birthtimeNs ?? 0) > 0 ? operation.map { ExecLoginApproval.prefix + $0 } : nil
             let match = approvals.allowlist.first {
                 ($0.source == "allow-always" && $0.pattern == marker && $0.commandText == nil && $0.argPattern == nil)
@@ -396,7 +422,7 @@ enum ExecApprovalEvaluator {
                 allowlistAuthorizationSatisfied: match != nil,
                 allowlistMatch: security == .allowlist ? match : nil,
                 skillTrust: nil,
-                policySnapshot: ExecApprovalPolicySnapshot(resolved: approvals),
+                policySnapshot: policy,
                 unavailableReason: approvals.unavailableReason,
                 loginOperation: operation,
                 requiresLoginReview: true)

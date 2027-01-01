@@ -33,7 +33,9 @@ enum ExecHostExecutor {
             cwd: effectiveCwd,
             envOverrides: request.env,
             agentId: request.agentId,
-            nodeId: request.nodeId)
+            nodeId: request.nodeId,
+            approvalDecision: request.approvalDecision,
+            approvalSource: validatedRequest.approvalSource)
         guard !Task.isCancelled else { return self.cancelledResponse() }
         if let reason = context.unavailableReason {
             return self.errorResponse(
@@ -45,11 +47,16 @@ enum ExecHostExecutor {
             context.allowlistResolutions + [ExecCommandResolution.resolve(
                 command: validatedRequest.command, cwd: effectiveCwd, env: context.env)].compactMap(\.self))
         let approvalSource = validatedRequest.approvalSource
-        let security = ExecHostRequestEvaluator.effectiveSecurity(context: context, approvalSource: approvalSource)
+        let security = ExecHostRequestEvaluator.effectiveSecurity(
+            policy: context.policySnapshot,
+            approvalSource: approvalSource)
         let policy = ExecHostRequestEvaluator.evaluate(
             context: context,
             approvalDecision: request.approvalDecision,
             approvalSource: approvalSource)
+        if case let .deny(error) = policy {
+            return self.errorResponse(error)
+        }
         let independent = if case .allow = policy {
             security == .full && approvalSource == nil &&
                 request.approvalDecision == nil && request.loginOperation == nil
@@ -72,12 +79,7 @@ enum ExecHostExecutor {
             request.approvalDecision == .allowAlways
         var persistAllowlist = request.approvalDecision == .allowAlways
 
-        switch policy {
-        case let .deny(error):
-            return self.errorResponse(error)
-        case .allow:
-            break
-        case .requiresPrompt:
+        if case .requiresPrompt = policy {
             guard let decision = await ExecApprovalsPromptPresenter.prompt(
                 ExecApprovalPromptRequest(
                     local: context, cwd: effectiveCwd, sessionKey: request.sessionKey, nodeId: request.nodeId),

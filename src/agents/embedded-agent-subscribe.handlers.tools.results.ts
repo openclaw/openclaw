@@ -7,6 +7,7 @@ import {
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
 import { readAutomationDisplayState } from "../infra/agent-run-registry.automation.js";
+import { readStandingGrantScope } from "../infra/approval-scope.js";
 import { consumeRootOptionToken } from "../infra/cli-root-options.js";
 import type {
   ExecApprovalPendingReplyParams,
@@ -415,6 +416,7 @@ function readExecApprovalPendingDetails(result: unknown): ExecApprovalPendingRep
     approvalSlug,
     agentId: readStringValue(details.agentId),
     loginOperation: readStringValue(details.loginOperation),
+    scope: readStandingGrantScope(details.scope),
     expiresAtMs: typeof details.expiresAtMs === "number" ? details.expiresAtMs : undefined,
     allowedDecisions: Array.isArray(details.allowedDecisions)
       ? details.allowedDecisions.filter(

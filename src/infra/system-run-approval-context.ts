@@ -28,7 +28,13 @@ type PreparedRunPayload = {
   wholeLoginAllowed?: true;
   pty?: true;
   oneShotDirectory?: true;
-  loginRule?: { id: string; binding: string; active: boolean; unique: boolean };
+  loginRule?: {
+    id: string;
+    binding: string;
+    active: boolean;
+    unique: boolean;
+    scriptPath?: string;
+  };
   plan: SystemRunApprovalPlan;
   execHost?: "app";
   appSupportsCwdArgvV2?: boolean;
@@ -125,6 +131,9 @@ export function parsePreparedSystemRunPayload(raw: unknown): PreparedRunPayload 
             binding: loginRule.binding,
             active: loginRule.active,
             unique: loginRule.unique === true,
+            ...(typeof loginRule.scriptPath === "string" && loginRule.scriptPath
+              ? { scriptPath: loginRule.scriptPath }
+              : {}),
           },
         }
       : {}),

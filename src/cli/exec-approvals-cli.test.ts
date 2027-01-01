@@ -933,7 +933,8 @@ describe("exec approvals login rule management", () => {
       file: { version: 1, agents: { main: { allowlist: [entry] } } },
     };
     const binding = "ab".repeat(32);
-    const example = "/bin/echo ok";
+    let example = "/bin/echo ok";
+    let scriptPath: string | undefined;
     let unique = true;
     const prompt = vi.spyOn(await import("./prompt.js"), "promptText");
     const writes: unknown[] = [];
@@ -970,7 +971,7 @@ describe("exec approvals login rule management", () => {
               argv: ["/bin/sh", "-lc", example],
               loginOperation: "aa".repeat(32),
             },
-            loginRule: { id: entry.id, binding, active: false, unique },
+            loginRule: { id: entry.id, binding, active: false, unique, scriptPath },
             execPolicy: { security: "allowlist", ask: "on-miss" },
           },
         };
@@ -1039,6 +1040,34 @@ describe("exec approvals login rule management", () => {
         expect(writes[2]).toMatchObject({
           file: { agents: { main: { allowlist: [other, allowed] } } },
         });
+        defaultRuntime.writeJson.mockClear();
+        entry.pattern = "/usr/bin/dash";
+        entry.argPattern = "^.*report[.]sh$";
+        snapshot.file.agents.main.allowlist = [entry];
+        example = "/bin/sh report.sh";
+        scriptPath = "/work/report.sh";
+        const scriptArgs = [
+          "approvals",
+          "allowlist",
+          "login",
+          entry.pattern,
+          "--node",
+          "linux",
+          "--agent",
+          "main",
+          "--example",
+          example,
+          "--cwd",
+          "/work",
+        ];
+        prompt.mockResolvedValueOnce("n");
+        await runApprovalsCommand(scriptArgs);
+        await runApprovalsCommand([...scriptArgs, "--json"]);
+        for (const preview of [loggedOutput(), writtenJson().preview]) {
+          expect(preview).toContain("/work/report.sh");
+          expect(preview).toContain("unchanged contents");
+        }
+        expect(writes).toHaveLength(3);
       });
     } finally {
       prompt.mockRestore();

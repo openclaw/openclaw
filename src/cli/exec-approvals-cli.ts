@@ -1453,6 +1453,11 @@ export function registerExecApprovalsCli(program: Command) {
           const summary = [
             `Allow ${example.split(" ")[0]} on ${nodeId} for agent ${agentKey} in ${displayLoginDirectory(prepared.plan.cwd)} ${days ? "for " + days + " days" : "until revoked"}.`,
             `Rule ${pattern} accepts ${entry.argPattern ? "arguments matching " + JSON.stringify(entry.argPattern) : "any arguments"}. Use the same executable spelling and single spaces. Words may contain letters A-Z and a-z, digits and _./@%:,+=- only. Quotes, expansions and command chains need separate review.`,
+            ...(rule.scriptPath
+              ? [
+                  `Only the script at ${displayLoginDirectory(rule.scriptPath)} with unchanged contents qualifies. Review a different or edited script separately, even if its arguments match.`,
+                ]
+              : []),
             `The same login shell can run qualifying commands without asking, including unattended. Explicit overrides must match this setup (${Object.keys(env).join(", ") || "none"}).`,
             prepared.pty
               ? "Only commands with a terminal qualify. Startup files can detect it. The node closes input after launch."

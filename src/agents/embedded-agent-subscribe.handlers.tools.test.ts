@@ -1341,6 +1341,15 @@ describe("handleToolExecutionEnd exec approval prompts", () => {
         const result = buildExecApprovalPendingToolResult({
           host,
           agentId: "reports-east",
+          scope:
+            host === "gateway"
+              ? {
+                  kind: "standing-grant",
+                  automation: "Nightly report",
+                  expiresInDays: 7,
+                  command: "report",
+                }
+              : undefined,
           command,
           cwd,
           warningText,
@@ -1373,6 +1382,9 @@ describe("handleToolExecutionEnd exec approval prompts", () => {
           if (warningText === LOGIN_APPROVAL_WARNING) {
             expect(text).toContain(display);
             expect(text).toContain("Agent: reports-east");
+            if (host === "gateway") {
+              expect(text).toContain('for "Nightly report" without asking, for 7 days');
+            }
             expect(text).toContain(
               "/approve --reviewed-login 12345678-1234-1234-1234-123456789012 allow-once",
             );

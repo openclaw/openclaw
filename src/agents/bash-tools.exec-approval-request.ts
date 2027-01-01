@@ -5,6 +5,7 @@ import {
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString as parseString } from "@openclaw/normalization-core/string-coerce";
 import { isApprovalNotFoundError } from "../infra/approval-errors.js";
+import { readStandingGrantScope } from "../infra/approval-scope.js";
 import { isUnsupportedShellWrapperArgv } from "../infra/command-explainer/format.js";
 import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../infra/exec-approvals-core.js";
 import type {
@@ -120,7 +121,16 @@ async function registerExecApprovalRequest(
     registrationResult?.status === "accepted" &&
     (registrationResult.deliveryRoute === "approval-client" ||
       registrationResult.deliveryRoute === "forwarder");
-  return { id, expiresAtMs, ...(hasAlternateDeliveryRoute ? { hasAlternateDeliveryRoute } : {}) };
+  const scope =
+    params.loginOperation && registrationResult?.status === "accepted"
+      ? readStandingGrantScope(registrationResult.scope)
+      : undefined;
+  return {
+    id,
+    expiresAtMs,
+    ...(scope ? { scope } : {}),
+    ...(hasAlternateDeliveryRoute ? { hasAlternateDeliveryRoute } : {}),
+  };
 }
 
 export async function resolveRegisteredExecApprovalDecision(params: {

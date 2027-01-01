@@ -1346,6 +1346,40 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "rechecks the executable selected on PATH after committing a login approval",
+    async () => {
+      const cwd = fixtureDir("login-work-");
+      const bin = fixtureDir("login-bin-");
+      const helper = path.join(bin, "report");
+      fs.writeFileSync(helper, "#!/bin/sh\necho original\n", { mode: 0o755 });
+      vi.stubEnv("PATH", `${bin}:/usr/bin:/bin`);
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "on-miss", "deny", { main: { allowlist: [] } }),
+      );
+      const command = buildNodeShellCommand("report ok", "linux");
+      const request = {
+        command,
+        rawCommand: "report ok",
+        cwd,
+        security: "allowlist",
+        ask: "on-miss",
+        approvalDecision: "allow-once",
+      } as const;
+      expect(runArgv((await runLocal(request)).runCommand)).toEqual(command);
+      const changed = await runLocal({
+        ...request,
+        commitExecAuthorization: async (input) => {
+          const assertCurrent = await commitExecAuthorizationLocked(input);
+          fs.writeFileSync(helper, "#!/bin/sh\necho changed\n");
+          return assertCurrent;
+        },
+      });
+      expect(changed.runCommand).not.toHaveBeenCalled();
+      expectError(changed.sendInvokeResult, "changed");
+    },
+  );
+
   it.skipIf(process.platform === "win32").each(["script", "interpreter"])(
     "checks the named %s in a login command at approval and immediately before use",
     async (target) => {

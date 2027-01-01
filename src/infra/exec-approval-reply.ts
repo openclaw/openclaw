@@ -352,11 +352,13 @@ export function buildExecApprovalPendingReplyPayload(
   params: ExecApprovalPendingReplyParams,
 ): ReplyPayload;
 export function buildExecApprovalPendingReplyPayload(params: PendingReplyInput): ReplyPayload {
-  const review = resolveLoginReview(params);
   const requested = resolveAllowedDecisions(params);
+  const review = requested.some((decision) => decision !== "deny")
+    ? resolveLoginReview(params)
+    : undefined;
   const allowedDecisions = genericDecisions(params, requested);
   const descriptors = buildExecApprovalActionDescriptors({
-    approvalCommandId: review
+    approvalCommandId: params.loginOperation
       ? params.approvalId
       : params.approvalCommandId?.trim() || params.approvalSlug,
     allowedDecisions: review ? requested : allowedDecisions,

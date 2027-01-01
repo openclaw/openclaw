@@ -236,7 +236,13 @@ export async function buildSystemRunApprovalPlan(
       wholeLoginAllowed?: true;
       pty?: true;
       oneShotDirectory?: true;
-      loginRule?: { id: string; binding: string; active: boolean; unique: boolean };
+      loginRule?: {
+        id: string;
+        binding: string;
+        active: boolean;
+        unique: boolean;
+        scriptPath?: string;
+      };
     }
   | SystemRunBindingFailure
 > {
@@ -312,7 +318,7 @@ export async function buildSystemRunApprovalPlan(
   const commandPreview =
     command.previewText && command.previewText !== commandText ? command.previewText : null;
   const loginScript =
-    command.shellPayload && login?.binding.operands.some((operand) => !operand.executable);
+    command.shellPayload && login?.binding.operands.find((operand) => !operand.executable);
   const mutableFileOperand =
     bindApproval && !loginScript && !login?.directOperand
       ? await resolveMutableFileOperandSnapshot({
@@ -373,7 +379,14 @@ export async function buildSystemRunApprovalPlan(
       : {}),
     ...(login?.nodePty ? { pty: true as const } : {}),
     ...(login?.oneShotDirectory ? { oneShotDirectory: true as const } : {}),
-    ...(login?.rule ? { loginRule: login.rule.preview } : {}),
+    ...(login?.rule
+      ? {
+          loginRule: {
+            ...login.rule.preview,
+            ...(loginScript ? { scriptPath: loginScript.snapshot.path } : {}),
+          },
+        }
+      : {}),
     plan: {
       argv: hardening.argv,
       cwd: hardening.cwd ?? null,

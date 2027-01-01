@@ -372,9 +372,10 @@ openclaw approvals allowlist login /usr/bin/echo --node lab --agent main --cwd /
 openclaw approvals allowlist login /usr/bin/echo --node lab --agent main --revoke
 ```
 
-Confirm one matching rule. Renewal replaces previous startup consent.
-Use `--pty` for a terminal instead of pipes. Startup can detect it despite closed input.
+Confirm one rule. Renewal replaces startup consent.
+Startup can detect `--pty` (terminal) despite closed input.
 Keep context, shell and executable spelling. Separate plain words with single spaces.
+Named shell scripts require the same path and unchanged contents.
 Review quotes and expansions separately. Optional flags include `--env KEY=VALUE` and `--expires-in-days 7`.
 
 `--revoke` preserves executable rules. For multiple permissions per path, use

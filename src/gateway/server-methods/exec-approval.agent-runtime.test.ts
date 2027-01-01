@@ -460,6 +460,13 @@ describe("exec approval signed agent runtime", () => {
           expect(await decide(false, "deny")).toMatchObject({ 0: true });
         }
         await pending;
+        if (cron) {
+          expect(opts.respond).toHaveBeenCalledWith(
+            true,
+            expect.objectContaining({ status: "accepted", scope: record.request.scope }),
+            undefined,
+          );
+        }
       });
     },
   );

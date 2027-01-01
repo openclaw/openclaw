@@ -509,7 +509,6 @@ async function evaluateSystemRunPolicyPhase(
 
   let executableBinding: SystemRunMutableFileBinding | undefined = login?.binding;
   if (
-    !login &&
     security !== "deny" &&
     (policy.approvedByAsk ||
       fallbackRequest ||
@@ -536,7 +535,11 @@ async function evaluateSystemRunPolicyPhase(
     if (!prepared.ok) {
       return parsed.deny(prepared.message);
     }
-    executableBinding = prepared.binding;
+    if (executableBinding) {
+      executableBinding.operands.push(...prepared.binding.operands);
+    } else {
+      executableBinding = prepared.binding;
+    }
   }
 
   if (!policy.allowed) {

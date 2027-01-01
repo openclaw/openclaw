@@ -61,6 +61,9 @@ const APPROVAL_ALREADY_RESOLVED_DETAILS = {
 } as const;
 
 type ApprovalTurnSourceFields = {
+  cronExecutionSource?: ExecApprovalRequestPayload["cronExecutionSource"];
+  scope?: ExecApprovalRequestPayload["scope"];
+  loginOperation?: string;
   turnSourceChannel?: string | null;
   turnSourceAccountId?: string | null;
 };
@@ -499,6 +502,12 @@ export async function handlePendingApprovalRequest<
         {
           status: "accepted",
           id: params.record.id,
+          ...(params.approvalKind === "exec" &&
+          params.record.request.loginOperation &&
+          params.record.request.cronExecutionSource &&
+          params.record.request.scope?.kind === "standing-grant"
+            ? { scope: params.record.request.scope }
+            : {}),
           deliveryRoute,
           createdAtMs: params.record.createdAtMs,
           expiresAtMs: params.record.expiresAtMs,
