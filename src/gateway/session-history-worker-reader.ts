@@ -156,6 +156,13 @@ export async function readSessionHistoryRequest(
       result: await options.readers.readSessionMessageByIdAsync(target, messageId, lookupOptions),
     };
   }
+  if (request.kind === "messages-by-ids") {
+    const { target, batch } = request.params;
+    return {
+      kind: "messages-by-ids",
+      result: await options.readers.readSessionMessagesByIdsAsync(target, batch),
+    };
+  }
   if (request.kind === "message-count") {
     return {
       kind: "message-count",

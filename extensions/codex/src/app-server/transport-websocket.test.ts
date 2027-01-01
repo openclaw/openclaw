@@ -13,8 +13,11 @@ import {
 } from "openclaw/plugin-sdk/test-env";
 import { WebSocketServer } from "openclaw/plugin-sdk/websocket-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CodexAppServerStartupError } from "./attempt-timeouts.js";
 import { rawDataToText } from "./client-websocket.test-support.js";
 import { CodexAppServerClient } from "./client.js";
+import { createCodexCatalogClientHandoff } from "./native-tool-catalog.js";
+import { createIsolatedCodexAppServerClient } from "./shared-client.js";
 import * as processRegistration from "./transport-process-registration.js";
 import { createWebSocketTransport } from "./transport-websocket.js";
 
@@ -245,6 +248,56 @@ describe("Codex app-server websocket transport", () => {
       "message",
       "Unexpected server response: 401",
     );
+  });
+
+  it("reconnects after a Unix catalog initialization timeout without waiting for a daemon exit", async () => {
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), "cdx-"));
+    tempDirs.push(tempDir);
+    const socketPath = path.join(tempDir, "c.sock");
+    const httpServer = http.createServer();
+    httpServers.push(httpServer);
+    const listening = once(httpServer, "listening");
+    httpServer.listen(socketPath);
+    await listening;
+    const server = new WebSocketServer({ server: httpServer });
+    servers.push(server);
+    const url = `unix://${socketPath}`;
+    const connected = once(server, "connection");
+    const error = new CodexAppServerStartupError("timed_out");
+    const probe = createIsolatedCodexAppServerClient({
+      startOptions: {
+        transport: "unix",
+        command: "codex",
+        args: [],
+        headers: {},
+        homeScope: "user",
+        url,
+      },
+      agentDir: tempDir,
+      authProfileId: null,
+      requireConfirmedStartupCleanup: true,
+      onStartedClient: (client) => {
+        clients.push(client);
+        vi.spyOn(client, "initialize").mockImplementationOnce(async () => {
+          await connected;
+          throw error;
+        });
+      },
+    });
+    await expect(probe).rejects.toBe(error);
+    const open = () => startClient(server, { transport: "unix", url });
+    const cleanup: Array<() => Promise<void>> = [];
+    const handoff = createCodexCatalogClientHandoff(open, (release) => cleanup.push(release));
+    const attached = once(server, "connection");
+    const current = await open();
+    await attached;
+    handoff.retain(current);
+    current.close();
+    const reconnected = once(server, "connection");
+    const replacement = await handoff.acquire();
+    await reconnected;
+    expect(replacement.getCloseError()).toBeUndefined();
+    await Promise.all(cleanup.map((release) => release()));
   });
 
   it("preserves UTF-8 JSON-RPC bytes split across writable chunks", async () => {

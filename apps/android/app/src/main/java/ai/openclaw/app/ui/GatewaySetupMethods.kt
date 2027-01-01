@@ -271,15 +271,7 @@ internal fun GatewaySetupMethods(
         onCodeChange = state::editCode,
         onPaste = {
           val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip
-          if (clip != null && clip.itemCount > 0) {
-            state.editCode(
-              clip
-                .getItemAt(0)
-                .coerceToText(context)
-                .toString()
-                .trim(),
-            )
-          }
+          if (clip != null && clip.itemCount > 0) state.editCode(clip.getItemAt(0).coerceToText(context).toString().trim())
         },
         onContinue = { accept(resolveScannedSetupCodeResult(state.code), SetupCodeSource.Entry) },
         onGetNewCode = { state.open(SetupMethodPage.Guide) },

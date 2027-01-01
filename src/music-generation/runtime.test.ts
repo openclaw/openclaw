@@ -166,6 +166,90 @@ it.each([
   }
 });
 
+it.each(["constructor", "toString", "valueOf", "hasOwnProperty", "__proto__"])(
+  "ignores inherited lyrics and instrumental overrides for %s",
+  async (model) => {
+    providers[0]!.capabilities = {
+      generate: {
+        supportsLyrics: false,
+        supportsInstrumental: false,
+        supportsLyricsByModel: { own: true },
+        supportsInstrumentalByModel: { own: true },
+      },
+    };
+    const result = await runGenerateMusic(
+      { lyrics: "rise up", instrumental: true, autoProviderFallback: false },
+      { primary: `music/${model}` },
+    );
+    expectRequest({ lyrics: undefined, instrumental: undefined });
+    expect(result.ignoredOverrides).toEqual([
+      { key: "lyrics", value: "rise up" },
+      { key: "instrumental", value: true },
+    ]);
+  },
+);
+
+it.each(["constructor", "toString", "valueOf", "hasOwnProperty", "__proto__"])(
+  "ignores inherited duration constraints for %s",
+  async (model) => {
+    providers[0]!.capabilities = {
+      generate: {
+        supportsDuration: true,
+        maxDurationSeconds: 30,
+        durationConstraintsByModel: { own: { minSeconds: 5, maxSeconds: 10 } },
+      },
+    };
+    const result = await runGenerateMusic(
+      { durationSeconds: 45, autoProviderFallback: false },
+      { primary: `music/${model}` },
+    );
+    expectRequest({ durationSeconds: 30 });
+    expect(result.normalization?.durationSeconds).toEqual({ requested: 45, applied: 30 });
+  },
+);
+
+it.each(["constructor", "toString", "valueOf", "hasOwnProperty", "__proto__"])(
+  "ignores inherited format overrides for %s",
+  async (model) => {
+    providers[0]!.capabilities = {
+      generate: {
+        supportsFormat: true,
+        supportedFormats: ["mp3"],
+        supportedFormatsByModel: { own: ["wav"] },
+      },
+    };
+    const result = await runGenerateMusic(
+      { format: "wav", autoProviderFallback: false },
+      { primary: `music/${model}` },
+    );
+    expectRequest({ format: undefined });
+    expect(result.ignoredOverrides).toEqual([{ key: "format", value: "wav" }]);
+  },
+);
+
+it.each(["constructor", "toString", "valueOf", "hasOwnProperty", "__proto__"])(
+  "ignores inherited edit reference limits for %s",
+  async (model) => {
+    const provider = createProvider("music", {
+      edit: { enabled: true, maxInputImages: 1, maxInputImagesByModel: { song: 0 } },
+    });
+    providers = [provider];
+    await expect(
+      runGenerateMusic(
+        {
+          inputImages: [
+            { url: "https://example.test/a.png" },
+            { url: "https://example.test/b.png" },
+          ],
+          autoProviderFallback: false,
+        },
+        { primary: `music/${model}` },
+      ),
+    ).rejects.toThrow(`music/${model} supports at most 1 reference image, 2 requested`);
+    expect(provider.generateMusic).not.toHaveBeenCalled();
+  },
+);
+
 it("skips a text-only music model when its sibling accepts the supplied cover", async () => {
   const provider = createProvider("music", {
     edit: { enabled: true, maxInputImages: 2, maxInputImagesByModel: { song: 0 } },
