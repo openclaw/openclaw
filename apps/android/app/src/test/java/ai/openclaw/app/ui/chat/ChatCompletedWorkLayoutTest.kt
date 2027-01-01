@@ -191,7 +191,6 @@ class ChatCompletedWorkLayoutTest {
               talkActive = false,
               showSidebarButton = true,
               onOpenSidebar = {},
-              onToggleTalk = {},
               onOpenDashboard = {},
               onOpenGatewaySettings = {},
             )

@@ -75,6 +75,8 @@ import { installLaneCompanions } from "./lane-companions.ts";
 import { maybeRunDiscordRoundtrip } from "./network-smokes.ts";
 import { runPackagedSelfUpdateTransition } from "./packaged-self-update.ts";
 import {
+  canConnectToLoopbackPort,
+  hasChildExited,
   reserveGatewayPortForLane,
   runCleanup,
   runCommand,
@@ -93,6 +95,14 @@ import {
   waitForGateway,
 } from "./runtime.ts";
 import { formatError, sleep, trimForSummary } from "./shared.ts";
+import {
+  needsCaptureProof,
+  pinWindowsRelease,
+  prepareWindowsCapture,
+  snapshotTree,
+  verifyRestartedGateway,
+  verifyUpgrade,
+} from "./windows-capture.ts";
 
 export async function runFreshLane(params: LaneBaseParams & { build: CandidateBuild }) {
   const lane = createLaneState("fresh");
@@ -232,6 +242,10 @@ export async function runUpgradeLane(
       version: readInstalledVersion(lane.prefixDir),
     };
 
+    const requireUpgrade = needsCaptureProof(params.build.candidateVersion);
+    if (requireUpgrade) {
+      verifyUpgrade(params.baselineSpec, baseline.version, params.build.candidateVersion);
+    }
     if (baseline.version === "2026.9.2" && params.build.candidateVersion === "2026.9.3") {
       return await runPackagedSelfUpdateTransition({
         ...params,
@@ -277,7 +291,10 @@ export async function runUpgradeLane(
       try {
         updateResult = await runUpdate();
       } catch (error) {
-        if (!isRecoverableWindowsPackagedUpgradeTimeoutError(error, process.platform)) {
+        if (
+          requireUpgrade ||
+          !isRecoverableWindowsPackagedUpgradeTimeoutError(error, process.platform)
+        ) {
           throw error;
         }
         usedWindowsPackagedUpgradeTimeoutFallback = true;
@@ -331,11 +348,15 @@ export async function runUpgradeLane(
       }
     }
     result.updateTimings = parsePackagedUpgradeUpdateTimings(updateResult.stdout);
+    const usedWindowsPackagedUpgradeFallback =
+      updateFallback?.action === "direct-candidate-install";
+    if (requireUpgrade && usedWindowsPackagedUpgradeFallback) {
+      verifyPackagedUpgradeUpdateResult(updateResult);
+      throw new Error("A direct install cannot qualify a Windows upgrade");
+    }
     if (updateFallback) {
       result.updateFallback = updateFallback;
     }
-    const usedWindowsPackagedUpgradeFallback =
-      updateFallback?.action === "direct-candidate-install";
     if (usedWindowsPackagedUpgradeFallback) {
       await runTimedLanePhase(lane, "update-fallback-install", async () => {
         await installPackageSpec({
@@ -416,6 +437,7 @@ export async function runUpgradeLane(
             );
             installed = activated;
             await installLaneCompanions({ ...params, lane, env, cliPath: activated.cliPath });
+            return activated.cliPath;
           }
         : undefined,
     });
@@ -516,7 +538,8 @@ async function runPackagedGatewaySmoke(
     env: NodeJS.ProcessEnv;
     cleanup: Cleanup[];
     beforeGatewayStart?: () => Promise<void>;
-    afterGatewayReady?: () => Promise<void>;
+    build: CandidateBuild;
+    afterGatewayReady?: () => Promise<void | string>;
   },
 ) {
   const { lane, env, cleanup } = params;
@@ -524,6 +547,9 @@ async function runPackagedGatewaySmoke(
   const logPath = (phase: string) => join(params.logsDir, `${lane.name}-${phase}.log`);
   const gatewayPortReservation = await reserveGatewayPortForLane(lane);
   cleanup.push(() => gatewayPortReservation.release());
+  const prefix = needsCaptureProof(params.build.candidateVersion)
+    ? snapshotTree(lane.prefixDir)
+    : undefined;
   await runTimedLanePhase(lane, "onboard", () =>
     runOnboard({
       lane,
@@ -557,15 +583,67 @@ async function runPackagedGatewaySmoke(
       logPath: logPath("gateway-status"),
     }),
   );
-  if (params.afterGatewayReady) {
-    await params.afterGatewayReady();
-  }
+  const activatedCli = await params.afterGatewayReady?.();
   await runTimedLanePhase(lane, "dashboard", () =>
     runDashboardSmoke({ lane, logPath: logPath("dashboard") }),
   );
-  return runTimedLanePhase(lane, "agent-turn", () =>
+  const agent = await runTimedLanePhase(lane, "agent-turn", () =>
     runAgentTurn({ lane, env, label: lane.name, logPath: logPath("agent") }),
   );
+  if (!prefix) {
+    return agent;
+  }
+  async function stopOwnedGateway() {
+    const gateway = gatewayHolder.current;
+    if (!gateway?.child.pid || hasChildExited(gateway.child)) {
+      throw new Error("Expected a running packaged Gateway");
+    }
+    await stopGateway(gateway);
+    if (!hasChildExited(gateway.child)) {
+      throw new Error("Packaged Gateway did not exit");
+    }
+    gatewayHolder.current = null;
+    if (await canConnectToLoopbackPort(lane.gatewayPort)) {
+      throw new Error("Gateway port still occupied after stop");
+    }
+  }
+  await runTimedLanePhase(lane, "capture-restart", async () => {
+    await stopOwnedGateway();
+    const release = pinWindowsRelease(lane, params.build, activatedCli || undefined);
+    const capture = prepareWindowsCapture(
+      lane,
+      params.build,
+      logPath("capture-integrity"),
+      release,
+      prefix,
+    );
+    await runInstalledCli({
+      cwd: lane.homeDir,
+      env,
+      cliPath: release.cliPath,
+      args: ["models", "set", params.providerConfig.model],
+      logPath: logPath("capture-models-set"),
+      timeoutMs: 120_000,
+    });
+    capture.verify("after-models-set");
+    gatewayHolder.current = await startGateway({
+      lane,
+      env,
+      logPath: logPath("capture-restart"),
+      force: false,
+    });
+    await waitForGateway({
+      lane,
+      env,
+      gateway: gatewayHolder.current,
+      logPath: logPath("capture-status"),
+    });
+    await verifyRestartedGateway(lane, env, params.build.candidateVersion, release.buildId);
+    capture.verify("after-restart-session-status");
+    await stopOwnedGateway();
+    capture.verify("after-stop");
+  });
+  return agent;
 }
 
 export async function runInstallerFreshSuite(

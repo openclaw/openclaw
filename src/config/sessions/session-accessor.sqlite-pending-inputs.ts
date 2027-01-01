@@ -763,16 +763,19 @@ export function resolveSessionPendingInputAppend(
   delete asOptionalRecord(asOptionalRecord(input)?.originFacts)?.sourcePolicy;
   const sourceTool =
     input.provenance?.kind === "inter_session" ? input.provenance.sourceTool : undefined;
+  const deferredChatRecovery = owner.deferredChatRecovery;
   const requesterRecovery =
     row?.origin_source_json &&
     idempotencyKey === `${row.run_id}:user` &&
-    (sourceTool === "subagent_settle"
-      ? row.run_id.startsWith("announce:requester-settle:")
-      : sourceTool === "sessions_send" || sourceTool === SESSION_CREATE_SOURCE_TOOL)
+    (deferredChatRecovery?.sourceRunId === row.run_id ||
+      (sourceTool === "subagent_settle"
+        ? row.run_id.startsWith("announce:requester-settle:")
+        : sourceTool === "sessions_send" || sourceTool === SESSION_CREATE_SOURCE_TOOL))
       ? {
           runId: row.run_id,
           originSourceJson: row.origin_source_json,
           independentSessionOnly: sourceTool === "sessions_send",
+          deferredChatRecovery,
           sourcePolicy: captureSourcePolicy({}, input["__openclaw"]?.requesterOrigin),
         }
       : undefined;

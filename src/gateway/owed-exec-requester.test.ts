@@ -953,6 +953,50 @@ describe("configured channel owner's saved work after a restart", () => {
       await Promise.all(waiting.mock.results.map(({ value }) => value.settled));
     }));
 
+  it("keeps the requester when a recovered result needs another try after a second restart", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const { exec, source, oweExec, replay } = await ownerFixture(stateDir);
+      await oweExec("exec:first", source);
+      try {
+        using saved = vi.spyOn(owedResults, "owe");
+        using turns = vi
+          .spyOn(handoff, "enqueueSessionEventForHost")
+          .mockImplementation((message, options) => ({
+            id: "failed-turn",
+            cancel: () => false,
+            accepted: Promise.resolve({ ok: true }),
+            settled: owedResults
+              .withhold(
+                {
+                  id: options.sourceTurnId!,
+                  to: chatRef(exec.target),
+                  kind: "exec",
+                  text: message,
+                },
+                "failed",
+              )
+              .then(() => ({
+                status: "failed" as const,
+                executionStarted: true,
+                delivered: false,
+                error: "model unavailable",
+              })),
+          }));
+        using waiting = vi.spyOn(wakeOwner, "wakeForOwed");
+        await scan(exec);
+        await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce(), { timeout: 10_000 });
+        await saved.mock.results[0]?.value;
+        expect(turns).toHaveBeenCalledOnce();
+        gatewayWork.markGatewayRestartDraining();
+        await Promise.all(waiting.mock.results.map(({ value }) => value.settled));
+      } finally {
+        gatewayWork.resetGatewayWorkAdmission();
+      }
+      expect(await replay()).toEqual([
+        [expect.stringContaining(text("exec:first")), expectedOwner],
+      ]);
+    }));
+
   it("lets Stop end a result that waits for its turn after a restart", () =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
       const { exec, source, oweExec } = await ownerFixture(stateDir);
@@ -2102,7 +2146,7 @@ describe("a running command's result", () => {
         prepareCurrent: async () => {},
         assertCurrent() {},
         assertEffectCurrent() {},
-        sourceReplyDelivered: () => false,
+        shouldSuppressFinal: () => false,
       });
       expect(delivery.channelRoute).toEqual(route);
     }),

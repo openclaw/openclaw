@@ -57,7 +57,7 @@ type SessionRowBadge = {
     | "gitPullRequestDraft"
     | "gitPullRequestClosed"
     | "alertTriangle"
-    | "draft"
+    | "pencil"
     | "globe";
   modifier: string;
   count?: number;
@@ -178,7 +178,7 @@ export function resolveSessionRowBadges(
   if (params.hasComposerDraft) {
     badges.push({
       label: translate("sessionsView.unsentDraft"),
-      icon: "draft",
+      icon: "pencil",
       modifier: "draft",
     });
   }

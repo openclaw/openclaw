@@ -72,6 +72,68 @@ describe("RestScheduler", () => {
     expect(executor).toHaveBeenCalledTimes(4);
   });
 
+  it("keeps the CLI alive during a rate limit until the last request is cancelled", async () => {
+    vi.useFakeTimers();
+    const timeout = vi.spyOn(globalThis, "setTimeout");
+    const scheduler = new RestScheduler(async () => "sent");
+    recordLimit(scheduler, 1);
+    const controller = new AbortController();
+    const request = scheduler.enqueue({ ...messageRequest, signal: controller.signal });
+
+    expect(timeout.mock.results[0]?.value.hasRef()).toBe(true);
+    controller.abort();
+    await expect(request).rejects.toMatchObject({ name: "AbortError" });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("preserves a shared bucket across an idle global pause", async () => {
+    vi.useFakeTimers({ now: 0 });
+    const gate = createDeferred<void>();
+    const dispatched: number[] = [];
+    const scheduler = new RestScheduler(async (req) => {
+      dispatched.push(Date.now());
+      if (dispatched.length <= 2) {
+        await gate.promise;
+        const headers = {
+          "X-RateLimit-Bucket": "shared",
+          "X-RateLimit-Remaining": "1",
+          "X-RateLimit-Reset-After": "5",
+        };
+        scheduler.recordResponse(req.routeKey, req.path, createJsonResponse({}, { headers }), {});
+      }
+    });
+    const sendPair = () =>
+      Promise.all(
+        ["a", "b"].map((id) =>
+          scheduler.enqueue({
+            ...messageRequest,
+            method: "PATCH",
+            path: `/channels/c1/messages/${id}`,
+          }),
+        ),
+      );
+
+    const learning = sendPair();
+    recordLimit(scheduler, 4);
+    gate.resolve();
+    await learning;
+    const pending = sendPair();
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(dispatched).toEqual([0, 0, 4_000]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await pending;
+    expect(dispatched).toEqual([0, 0, 4_000, 5_000]);
+  });
+
+  it("does not keep an idle global pause alive after the last request settles", async () => {
+    vi.useFakeTimers();
+    const scheduler = new RestScheduler(async () => "sent");
+    const active = scheduler.enqueue(messageRequest);
+    recordLimit(scheduler, 4);
+    await active;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("ignores deadlines beyond the Date range", async () => {
     vi.useFakeTimers({ now: MAX_DATE_TIMESTAMP_MS });
     const executor = vi.fn(async () => "sent");
@@ -81,6 +143,33 @@ describe("RestScheduler", () => {
     expect(executor).toHaveBeenCalledTimes(1);
     await expect(request).resolves.toBe("sent");
   });
+
+  it.each(["global", "route"])(
+    "releases the last %s wait while other requests are in flight",
+    async (scope) => {
+      vi.useFakeTimers({ now: 1_000 });
+      const first = createDeferred<void>();
+      const second = createDeferred<void>();
+      const executor = vi.fn(() => second.promise).mockReturnValueOnce(first.promise);
+      const scheduler = new RestScheduler(executor);
+      const active = scheduler.enqueue({ ...messageRequest, path: "/channels/c2/messages" });
+      const other = scheduler.enqueue({ ...messageRequest, path: "/channels/c3/messages" });
+      recordLimit(scheduler, 1, scope === "global" ? undefined : {});
+      const controller = new AbortController();
+      const waiting = scheduler.enqueue({ ...messageRequest, signal: controller.signal });
+      expect(vi.getTimerCount()).toBe(1);
+
+      controller.abort();
+      await expect(waiting).rejects.toMatchObject({ name: "AbortError" });
+      expect(vi.getTimerCount()).toBe(0);
+      first.resolve();
+      await active;
+      expect(vi.getTimerCount()).toBe(0);
+      second.resolve();
+      await other;
+      expect(executor).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it("caps oversized route rate-limit drain waits before scheduling", async () => {
     vi.useFakeTimers({ now: 1_000 });

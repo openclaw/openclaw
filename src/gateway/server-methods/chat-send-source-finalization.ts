@@ -34,6 +34,7 @@ import {
 } from "./chat-assistant-content.js";
 import {
   broadcastChatDelta,
+  broadcastChatError,
   broadcastChatFinal,
   broadcastChatQueueNotice,
   broadcastChatTerminal,
@@ -87,6 +88,7 @@ async function saveStalledRetry(params: {
   stalled: StalledRetryFacts;
   notice: string;
   partial: { text?: string; displayText?: string } | undefined;
+  onWaiting: () => void;
 }): Promise<string | undefined> {
   const { context, runId, notice, partial } = params;
   const { sessionId, previousWriterRunId, target } = params.stalled;
@@ -115,6 +117,7 @@ async function saveStalledRetry(params: {
           session,
         }),
         producerSettled: true,
+        onWaiting: params.onWaiting,
         previousWriterRunId,
       });
     } catch (error) {
@@ -289,17 +292,35 @@ export function createChatSendLateReplyFinalizer(
           context.chatRunState.flushPendingText(runId);
         }
         const stalled = readStalledRetryCompletion(completion);
-        const saveWarning =
+        const waiting = Promise.withResolvers<undefined>();
+        const save =
           completion.kind === "failed" && stalled
-            ? await saveStalledRetry({
+            ? saveStalledRetry({
                 context,
                 session,
                 runId,
                 stalled,
                 notice: completion.error,
                 partial: stalled.partialRejected ? undefined : buffered,
+                onWaiting: () => waiting.resolve(undefined),
               })
             : undefined;
+        void waiting.promise
+          .then(() => save)
+          .then((errorMessage) => {
+            if (errorMessage) {
+              broadcastChatError({
+                ...broadcastParams,
+                terminalEntry: undefined,
+                errorMessage,
+                stopReason: "aborted-partial-persistence-failed",
+              });
+            }
+          })
+          .catch((error: unknown) =>
+            context.logGateway.warn(`stalled retry save failed: ${formatErrorMessage(error)}`),
+          );
+        const saveWarning = await Promise.race([save, waiting.promise]);
         if (!isCurrent()) {
           return { kind: "dropped", reason: "no-visible-content" };
         }

@@ -294,6 +294,7 @@ export async function handleGatewayRequest(
     requestEntry?: GatewayRequestEntry;
     preparationSignal?: AbortSignal;
     onHandlerStart?: () => void;
+    responseTransport?: "in-process";
   },
   diagnostics?: GatewayRpcDiagnostics,
 ): Promise<void> {
@@ -333,6 +334,8 @@ export async function handleGatewayRequest(
       : undefined;
   const diffAdmissionStarted = diffTiming ? (diagnostics?.startedAt ?? performance.now()) : 0;
   const observation = methodRegistry.isObservation(req.method);
+  const observationConnectionSignal =
+    opts.responseTransport === "in-process" ? undefined : client?.connectionSignal;
   let observationResponded = false;
   let respondCancelled = opts.respond;
   const dispatch = async (retainRoot?: () => void) => {
@@ -643,9 +646,9 @@ export async function handleGatewayRequest(
     req.method === "sessions.github.readiness"
       ? (retainRoot) => withArtifactPreservingStateReads(() => dispatchObserved(retainRoot))
       : dispatchObserved,
-    [signal, client?.connectionSignal],
+    [signal, observationConnectionSignal],
     (error) => {
-      if (!observationResponded && !client?.connectionSignal?.aborted) {
+      if (!observationResponded && !observationConnectionSignal?.aborted) {
         respondCancelled(false, undefined, error);
       }
     },
