@@ -77,7 +77,7 @@ describe("gateway startup trace", () => {
         if (name === "gateway.startup" && trace?.spanId) {
           roots.set(trace.traceId, {
             spanId: trace.spanId,
-            kind: String(event.details?.restartKind),
+            kind: String(event.details?.restartKind ?? "no history"),
           });
           return;
         }
@@ -123,9 +123,14 @@ describe("gateway startup trace", () => {
         interrupted.close();
         recordGatewayBootRestart({ kind: "crash" }, Date.now());
         createGatewayStartupTrace(log).close();
+        const withoutHistory = createGatewayStartupTrace(log);
+        await withoutHistory.measure("sidecars.total", () => {});
+        await ready(withoutHistory);
         await waitForDiagnosticEventsDrained();
         expect([...roots.values()].map(({ kind }) => kind)).toEqual(
-          tracing ? ["first_start", "manual", "config", "crash"] : ["first_start", "manual"],
+          tracing
+            ? ["first_start", "manual", "config", "crash", "no history"]
+            : ["first_start", "manual"],
         );
         const child = (name: string, kind: string) => ({
           name,
@@ -138,6 +143,7 @@ describe("gateway startup trace", () => {
           child("post-ready.startup-maintenance", "first_start"),
           child("sidecars.total", "manual"),
           child("sidecars.total", "config"),
+          child("sidecars.total", "no history"),
         ]);
       } finally {
         unsubscribe();
@@ -146,6 +152,39 @@ describe("gateway startup trace", () => {
       }
     },
   );
+
+  it("keeps the exported startup parent for late work after a tracing service reload", async () => {
+    const exported = { traceId: "1234567890abcdef1234567890abcdef", spanId: "fedcba0987654321" };
+    const first = registerDiagnosticTracePropagationBridge({
+      prepareEvent: () => {},
+      resolveTraceContext: () => exported,
+    });
+    const startup = createGatewayStartupTrace(createSubsystemLogger("gateway-startup-test"));
+    try {
+      startup.mark("sidecars.ready");
+    } finally {
+      first();
+    }
+    const second = registerDiagnosticTracePropagationBridge({
+      prepareEvent: () => {},
+      resolveTraceContext: () => undefined,
+    });
+    const phases = vi.fn();
+    const unsubscribe = onTrustedInternalDiagnosticEvent(phases, {
+      include: ["diagnostic.phase.completed"],
+    });
+    try {
+      await startup.measure("post-ready.startup-maintenance", () => {});
+      expect(phases.mock.calls[0]?.[0].trace).toMatchObject({
+        traceId: exported.traceId,
+        parentSpanId: exported.spanId,
+      });
+    } finally {
+      startup.close();
+      unsubscribe();
+      second();
+    }
+  });
 
   it("reports plugin worker starts for a completed startup step", () => {
     vi.stubEnv("OPENCLAW_GATEWAY_STARTUP_TRACE", "0");

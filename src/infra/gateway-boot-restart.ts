@@ -8,8 +8,12 @@ import {
   createChildDiagnosticTraceContext,
   createDiagnosticTraceContext,
   type DiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
-import { hasDiagnosticTracePropagationConsumer } from "./diagnostic-trace-propagation.js";
+import {
+  getActivePropagatedDiagnosticTraceContext,
+  hasDiagnosticTracePropagationConsumer,
+} from "./diagnostic-trace-propagation.js";
 
 export type GatewayBootRestart = {
   kind: "first_start" | "crash" | "update" | "config" | "manual";
@@ -61,13 +65,11 @@ export function recordGatewayBootRestart(restart: GatewayBootRestart, startedAtM
   );
 }
 
-export function takeGatewayStartupDiagnostic() {
+export function takeGatewayStartupDiagnostic(fallbackStartedAtMs: number) {
   const startup = pendingStartup;
   pendingStartup = undefined;
-  if (!startup) {
-    return undefined;
-  }
-  const { kind, previousExit, reason } = startup.restart;
+  const startedAt = startup?.startedAtMs ?? fallbackStartedAtMs;
+  const { kind, previousExit, reason } = startup?.restart ?? {};
   let root: DiagnosticTraceContext | undefined;
   let phases: DiagnosticPhaseSnapshot[] | undefined = [];
   const record = (phase: DiagnosticPhaseSnapshot) => {
@@ -92,7 +94,7 @@ export function takeGatewayStartupDiagnostic() {
     phases = undefined;
     if (
       !pending ||
-      (milestone === "close" && !hasDiagnosticTracePropagationConsumer()) ||
+      ((!startup || milestone === "close") && !hasDiagnosticTracePropagationConsumer()) ||
       !areDiagnosticsEnabledForProcess()
     ) {
       return;
@@ -103,18 +105,22 @@ export function takeGatewayStartupDiagnostic() {
       type: "diagnostic.phase.completed",
       name: "gateway.startup",
       trace: root,
-      startedAt: startup.startedAtMs,
+      startedAt,
       endedAt,
-      durationMs: Math.max(0, endedAt - startup.startedAtMs),
+      durationMs: Math.max(0, endedAt - startedAt),
       details: {
         root: true,
-        restartKind: kind,
+        ...(kind ? { restartKind: kind } : {}),
         ...(previousExit ? { previousExit } : {}),
         ...(reason ? { restartReason: reason } : {}),
       },
     });
     for (const phase of pending) {
       record(phase);
+    }
+    const exported = runWithDiagnosticTraceContext(root, getActivePropagatedDiagnosticTraceContext);
+    if (exported?.spanId) {
+      root = exported;
     }
   };
   return { record, finish };

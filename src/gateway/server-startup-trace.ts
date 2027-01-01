@@ -104,7 +104,7 @@ export function createGatewayStartupTrace(
   updateCanary = false,
 ) {
   const progressEnabled = updateCanary && supportsUpdateCanaryProgress(process.argv);
-  const diagnostic = takeGatewayStartupDiagnostic();
+  const diagnostic = takeGatewayStartupDiagnostic(Math.round(performance.timeOrigin + startedAt));
   const logEnabled = isTruthyEnvValue(process.env.OPENCLAW_GATEWAY_STARTUP_TRACE);
   let timelineConfig: OpenClawConfig | undefined;
   let eventLoopDelay: ReturnType<typeof monitorEventLoopDelay> | undefined;
@@ -130,7 +130,7 @@ export function createGatewayStartupTrace(
     eventLoopDelay = undefined;
     closed = true;
     pluginWorkers.clear();
-    diagnostic?.finish("close");
+    diagnostic.finish("close");
   };
   const started = startedAt;
   let last = started;
@@ -266,7 +266,7 @@ export function createGatewayStartupTrace(
       emitEventLoopTimelineSample(name, eventLoopSample);
       last = now;
       if (name === "sidecars.ready") {
-        diagnostic?.finish(name);
+        diagnostic.finish(name);
       }
       if (name === "ready") {
         close();
@@ -330,7 +330,7 @@ export function createGatewayStartupTrace(
           mappedName,
           run,
           { traceName: name },
-          diagnostic?.record,
+          diagnostic.record,
         );
         reportProgress(name);
         const now = performance.now();
