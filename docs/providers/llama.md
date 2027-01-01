@@ -68,6 +68,7 @@ without rerunning setup.
 openclaw onboard \
   --non-interactive \
   --accept-risk \
+  --skip-health \
   --auth-choice llama-app \
   --custom-model-id "ggml-org/gemma-4-E4B-it-GGUF:Q8_0"
 ```

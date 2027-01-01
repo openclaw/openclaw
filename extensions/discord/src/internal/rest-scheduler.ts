@@ -85,7 +85,7 @@ export class RestScheduler<TData> {
     standard: 0,
     background: 0,
   };
-  private queuedRequests = 0;
+  private outstandingRequests = 0;
   private routeBuckets = new Map<string, string>();
 
   constructor(private readonly executor: (request: ScheduledRequest<TData>) => Promise<unknown>) {}
@@ -98,7 +98,7 @@ export class RestScheduler<TData> {
     query?: RequestQuery;
     signal?: AbortSignal;
   }): Promise<unknown> {
-    if (this.queuedRequests >= MAX_QUEUE_SIZE) {
+    if (this.outstandingRequests >= MAX_QUEUE_SIZE) {
       throw new Error("Discord request queue is full");
     }
     const signal = params.signal;
@@ -128,7 +128,7 @@ export class RestScheduler<TData> {
         signal.addEventListener("abort", onAbort, { once: true });
         request.detachAbort = () => signal.removeEventListener("abort", onAbort);
       }
-      this.queuedRequests += 1;
+      this.outstandingRequests += 1;
       this.queuedByLane[params.priority] += 1;
       bucket.pending[params.priority].push(request);
       this.drainQueues();
@@ -142,7 +142,20 @@ export class RestScheduler<TData> {
     request.state = "settled";
     request.detachAbort?.();
     request.detachAbort = undefined;
-    this.queuedRequests = Math.max(0, this.queuedRequests - 1);
+    this.outstandingRequests = Math.max(0, this.outstandingRequests - 1);
+  }
+
+  private hasWaitingRequests(): boolean {
+    return requestPriorities.some((lane) => this.queuedByLane[lane] > 0);
+  }
+
+  private recordDequeue(lane: RequestPriority): void {
+    this.queuedByLane[lane] = Math.max(0, this.queuedByLane[lane] - 1);
+    if (this.drainTimer && !this.hasWaitingRequests()) {
+      clearTimeout(this.drainTimer);
+      this.drainTimer = undefined;
+      this.drainTimerAt = undefined;
+    }
   }
 
   private cancelQueuedRequest(request: ScheduledRequest<TData>): void {
@@ -157,7 +170,7 @@ export class RestScheduler<TData> {
           continue;
         }
         queue.splice(index, 1);
-        this.queuedByLane[lane] = Math.max(0, this.queuedByLane[lane] - 1);
+        this.recordDequeue(lane);
         request.reject(abortReason(request.signal));
         return;
       }
@@ -257,7 +270,6 @@ export class RestScheduler<TData> {
       this.drainTimerAt = undefined;
       this.drainQueues();
     }, timeoutMs);
-    this.drainTimer.unref();
   }
 
   private drainQueues(): void {
@@ -284,7 +296,7 @@ export class RestScheduler<TData> {
     | { bucket?: never; queued?: never; waitMs?: number } {
     const now = Date.now();
     if (this.globalRateLimitUntil > now) {
-      return { waitMs: this.globalRateLimitUntil - now };
+      return this.hasWaitingRequests() ? { waitMs: this.globalRateLimitUntil - now } : {};
     }
     for (const [key, bucket] of this.buckets) {
       if (bucket.active !== 0 || countPending(bucket) > 0) {
@@ -325,7 +337,7 @@ export class RestScheduler<TData> {
           continue;
         }
         queued.state = "dispatched";
-        this.queuedByLane[lane] = Math.max(0, this.queuedByLane[lane] - 1);
+        this.recordDequeue(lane);
         this.laneCursor = (this.laneCursor + laneOffset + 1) % laneSchedule.length;
         return { bucket, queued };
       }

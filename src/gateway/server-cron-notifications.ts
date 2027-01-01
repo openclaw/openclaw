@@ -761,7 +761,7 @@ export function dispatchGatewayCronFinishedNotifications(params: {
       }
       const refusal = readOperatorRefusalCause(params.evt.error);
       const reason = refusal
-        ? cronRefusalDetail(refusal)
+        ? cronRefusalDetail(refusal, job)
         : `${params.evt.error ?? params.evt.summary ?? "The run was skipped."} Check automation history, resolve the cause, then run it again.`;
       const text = renewal
         ? [
