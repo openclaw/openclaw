@@ -213,8 +213,6 @@ export type EmbeddedRunAttemptParams = EmbeddedRunAttemptParamsBase & {
   hostCapabilities?: import("../agents/harness/host-capability-types.js").AgentHarnessHostCapabilities;
 };
 export type EmbeddedRunAttemptParamsV2 = EmbeddedRunAttemptParamsBase & {
-  /** @deprecated The host no longer tracks turn taint or supplies this callback. */
-  isTurnTainted?: () => boolean;
   hostCapabilities: import("../agents/harness/host-capability-types.js").AgentHarnessHostCapabilities;
 };
 export type EmbeddedRunAttemptParamsV3 =

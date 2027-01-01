@@ -201,6 +201,8 @@ export type EmbeddedRunAttemptParams = HarnessAttemptBase & {
   inputAttachmentMedia?: RunEmbeddedAgentParams["media"];
   trajectoryRecorder?: EmbeddedRunAttemptTrajectoryRecorder | null;
   onToolOutcome?: ToolOutcomeObserver;
+  /** @deprecated The host no longer tracks turn taint or supplies this callback. */
+  isTurnTainted?: () => boolean;
   onAttemptTimeoutArmed?: () => void;
   onAttemptDeadlineChanged?: (deadline: CommandQueueTaskDeadline) => void;
   onAttemptTimeout?: (reason: Error) => void;
