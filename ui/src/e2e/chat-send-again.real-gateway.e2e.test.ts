@@ -118,7 +118,7 @@ describe("sending an undelivered message again through a real Gateway", () => {
     const { sessionId } = await create(sender);
     await create(receiver);
     const result = {
-      runId: "send-docs",
+      runId: `send-${receiver}`,
       status: "error",
       sessionKey: receiver,
       error: "The Gateway stopped before this message reached the other chat.",
