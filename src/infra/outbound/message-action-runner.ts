@@ -53,7 +53,6 @@ import { MessageActionDeniedError } from "./message-action-denial.js";
 import {
   captureMessageDeliveryAuthority,
   beforeMessageDeliveryAttempt,
-  markMessageActing,
   executeMessagePlugin,
   executeMessagePoll,
   projectGatewayQueuedDeliveryResult,
@@ -69,6 +68,7 @@ import {
   resolveAttachmentMediaPolicy,
   resolveExtraActionMediaSourceParamKeysAsync,
 } from "./message-action-params.js";
+import { markMessageActing } from "./message-action-progress.js";
 import { prepareMessageRoute, resolveMessageTarget } from "./message-action-routing.js";
 import { withSendNormalization } from "./message-action-send-payload.js";
 import { buildMessagePayload, executeMessageSend } from "./message-action-send.js";
@@ -451,6 +451,7 @@ async function handleInternalSourceReplySendAction(
   let persistedTranscriptOwner = false;
   if (!dryRun) {
     await beforeMessageDeliveryAttempt(input, recommendations ? "after-lookup" : "send");
+    markMessageActing();
   }
   if (!dryRun && input.sessionId) {
     const sessionKey = input.sourceReplySessionKey;
@@ -739,9 +740,6 @@ export async function runMessageAction(
         },
         input.abortSignal,
       );
-      if (!context.dryRun) {
-        markMessageActing();
-      }
       if (!context.dryRun && !isFencedProviderReadAction(action)) {
         await beforeMessageDeliveryAttempt(context.input, offer === undefined ? "send" : "lookup");
         if (

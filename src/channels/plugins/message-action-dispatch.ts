@@ -4,6 +4,7 @@ import type { MessageActionAuthorization } from "../../gateway/message-action-tu
 import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { assertOutboundHandoffCurrent } from "../../infra/outbound/deliver-handoff.js";
 import { validateExplicitMessageAccountSelection } from "../../infra/outbound/message-account-selection.js";
+import { markMessageActing } from "../../infra/outbound/message-action-progress.js";
 import { enforceMessageActionAllowlist } from "../../infra/outbound/outbound-policy.js";
 import { stampAgentControls } from "../../interactive/agent-control.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
@@ -684,6 +685,7 @@ export async function dispatchChannelMessageAction(
       if (typeof match === "function") {
         prepared.assertAliasAuthorityCurrent();
       }
+      markMessageActing();
       return await actions.handleAction(authorizedActionContext);
     });
   if (!scheduledWrite) {

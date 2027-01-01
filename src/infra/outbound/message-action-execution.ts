@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { asOptionalRecord as asResultRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -43,6 +42,7 @@ import {
   type MessageActionResult,
   type ResolvedActionContext,
 } from "./message-action-contracts.js";
+import { markMessageActing } from "./message-action-progress.js";
 import { annotateSourceDelivery } from "./message-action-result-acceptance.js";
 import { resolveAndApplyOutboundThreadId } from "./message-action-threading.js";
 import {
@@ -82,20 +82,10 @@ export function captureMessageDeliveryAuthority(input: MessageActionInput): Sess
   );
 }
 
-export const messageActionProgress = new AsyncLocalStorage<{ acting: boolean }>();
-
-export function markMessageActing(): void {
-  const progress = messageActionProgress.getStore();
-  if (progress) {
-    progress.acting = true;
-  }
-}
-
 export async function beforeMessageDeliveryAttempt(
   input: MessageActionInput,
   phase: "send" | "lookup" | "after-lookup" = "send",
 ): Promise<void> {
-  markMessageActing();
   const deliveryAttempt = input.messageActionAuthorization?.deliveryAttempt;
   if (!deliveryAttempt) {
     return;
@@ -310,6 +300,7 @@ export async function executeGatewayAction(
         assertDirectAdapterHandoff,
         async () => {
           assertOutboundHandoffCurrent(assertDirectAdapterHandoff);
+          markMessageActing();
           return request<unknown>(call);
         },
         { checkAfter: false },

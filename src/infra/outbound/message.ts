@@ -34,6 +34,7 @@ import {
   type OutboundDeliveryResult,
 } from "./deliver.js";
 import type { ConversationDeliveryTarget } from "./delivery-completion.js";
+import { markMessageActing } from "./message-action-progress.js";
 import {
   GATEWAY_SEND_RECONCILIATION_TIMEOUT_MS,
   hasExplicitMessageGateway,
@@ -215,6 +216,7 @@ export async function callMessageGateway<T>(params: {
     : await params.gateway?.resolveAgentRuntimeIdentityToken?.();
   await params.onPlatformSendDispatch?.();
   assertOutboundHandoffCurrent(params.assertDirectAdapterHandoff);
+  markMessageActing();
   const request = async (timeoutMs: number) => {
     if (params.gateway?.request) {
       return await params.gateway.request<T>({
@@ -574,6 +576,7 @@ export async function sendPoll(params: MessagePollParams): Promise<MessagePollRe
     const resolvedTarget = await resolveDirectMessageTarget(params, cfg, channel, plugin);
 
     params.assertDirectAdapterHandoff?.();
+    markMessageActing();
     const result = await outbound.sendPoll({
       cfg,
       to: resolvedTarget.to,

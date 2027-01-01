@@ -38,6 +38,7 @@ import {
   attachOutboundDeliveryCommitHook,
   type OutboundDeliveryCommitHook,
 } from "./delivery-commit-hooks.js";
+import { markMessageActing } from "./message-action-progress.js";
 import type { OutboundMessageSendOverrides } from "./message-plan.js";
 
 const log = createSubsystemLogger("outbound/deliver");
@@ -231,6 +232,7 @@ function createPluginHandler(
       if (preparationFailure) {
         throw preparationFailure.error;
       }
+      markMessageActing();
       return send();
     };
     return params.withDirectAdapterHandoff
@@ -269,6 +271,9 @@ function createPluginHandler(
     let result: ChannelMessageSendResult;
     let afterCommit: OutboundDeliveryCommitHook | undefined;
     try {
+      if (messageLifecycle.beforeSendAttempt) {
+        markMessageActing();
+      }
       attemptToken = await messageLifecycle.beforeSendAttempt?.(ctx);
       result = await dispatchToAdapter(ctx, () => send(ctx));
       if (result.outcome !== "not_sent") {

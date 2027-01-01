@@ -26,10 +26,12 @@ import {
 import type { MessageActionResult } from "../../infra/outbound/message-action-contracts.js";
 import {
   describeMessageActionPartialDelivery,
-  markMessageActing,
-  messageActionProgress,
   projectGatewayQueuedDeliveryResult,
 } from "../../infra/outbound/message-action-execution.js";
+import {
+  markMessageActing,
+  messageActionProgress,
+} from "../../infra/outbound/message-action-progress.js";
 import { hasAcceptedMessageActionResult } from "../../infra/outbound/message-action-result-acceptance.js";
 import { getToolResult, runMessageAction } from "../../infra/outbound/message-action-runner.js";
 import { enforceMessageActionAllowlist } from "../../infra/outbound/outbound-policy.js";

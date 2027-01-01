@@ -1,18 +1,24 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
   CHANNEL_MESSAGE_ACTION_NAMES,
   type ChannelMessageActionName,
   resolveChannelMessageActionFacts,
 } from "../../channels/plugins/message-action-names.js";
-import type { ChannelMessageActionContext } from "../../channels/plugins/types.public.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
+import { deliverOutboundPayloadsInternal } from "../../infra/outbound/deliver.js";
+import { messageActionProgress } from "../../infra/outbound/message-action-progress.js";
 import {
   workspaceConfig,
   workspaceTestPlugin,
 } from "../../infra/outbound/message-action-runner.test-support.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 import { resetPluginRuntimeStateForTest } from "../../plugins/runtime.js";
-import type { AgentToolResult } from "../runtime/index.js";
 import { removeSpillFiles } from "../sessions/tools/private-temp-file.js";
 import { readToolEffectReceipt } from "../tool-effect-receipt.js";
 import { isReplaySafeToolCall } from "../tool-mutation.js";
@@ -22,6 +28,45 @@ import {
   registerMessageChannel,
   stubMessageSecrets,
 } from "./message-tool-execution.test-support.js";
+import { MessageToolSchema } from "./message-tool-schema.js";
+
+const effects = vi.hoisted(() => [] as { name: string; marked: boolean }[]);
+const viaGateway = vi.hoisted(() => ({ current: false }));
+function happened(name: string) {
+  effects.push({ name, marked: messageActionProgress.getStore()?.acting === true });
+}
+vi.mock("../../infra/outbound/deliver-queue-admission.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../infra/outbound/deliver-queue-admission.js")>();
+  const enqueue: typeof actual.stageAndEnqueueOutboundDelivery = async (params, ...rest) => {
+    if (params.payloads.length > 0) {
+      happened("queue");
+    }
+    return await actual.stageAndEnqueueOutboundDelivery(params, ...rest);
+  };
+  return { ...actual, stageAndEnqueueOutboundDelivery: enqueue };
+});
+vi.mock("../../media/store.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../media/store.js")>();
+  const save: typeof actual.saveMediaBuffer = async (...args) => {
+    const saved = await actual.saveMediaBuffer(...args);
+    happened("staged file");
+    return saved;
+  };
+  return { ...actual, saveMediaBuffer: save };
+});
+vi.mock("../../gateway/internal-source-reply-persistence.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../gateway/internal-source-reply-persistence.js")>()),
+  persistInternalSourceReply: async () => happened("transcript"),
+}));
+
+vi.mock("./message-tool-gateway.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./message-tool-gateway.js")>()),
+  createMessageToolGateway: () =>
+    viaGateway.current
+      ? { request: async () => await outward("gateway", { ok: true, messageId: "message-1" }) }
+      : undefined,
+}));
 
 const kinds: Record<ChannelMessageActionName, "read" | "write"> = {
   send: "write",
@@ -82,87 +127,222 @@ const kinds: Record<ChannelMessageActionName, "read" | "write"> = {
   "download-file": "write",
   "upload-file": "write",
 };
-const writesFile = new Set<ChannelMessageActionName>(["read", "channel-list"]);
+const routes = ["plugin", "core", "gateway", "gateway delivery", "webchat"] as const;
+type Route = (typeof routes)[number];
 const owner = { agentId: "main", sessionId: randomUUID() };
-const handleAction = vi.fn<
-  (context: ChannelMessageActionContext) => Promise<AgentToolResult<unknown>>
->(async () => jsonResult({ ok: true, messageId: "message-1" }));
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const config = { ...workspaceConfig, agents: { defaults: { mediaMaxMb: 1 } } };
+const sent = { channel: "workspace", messageId: "message-1" };
+let failure: Error | undefined;
+async function outward<T>(name: string, result: T): Promise<T> {
+  happened(name);
+  if (failure) {
+    throw failure;
+  }
+  return result;
+}
 
-beforeEach(() => {
-  stubMessageSecrets();
-  setRuntimeConfigSnapshot(workspaceConfig);
+function setup(route: Route) {
+  viaGateway.current = route.startsWith("gateway");
+  const viaCore = route === "core" || route === "gateway delivery";
   registerMessageChannel({
     ...workspaceTestPlugin,
+    outbound: {
+      deliveryMode: route === "gateway delivery" ? "gateway" : "direct",
+      sendText: async () => await outward("adapter", sent),
+      sendMedia: async () => await outward("adapter", sent),
+      sendPoll: async () => await outward("adapter", sent),
+    },
     actions: {
       describeMessageTool: () => ({ actions: [...CHANNEL_MESSAGE_ACTION_NAMES] }),
-      supportsAction: () => true,
-      handleAction,
+      supportsAction: ({ action }) => !viaCore || (action !== "send" && action !== "poll"),
+      resolveExecutionMode: () => (route === "gateway" ? "gateway" : "local"),
+      handleAction: async () =>
+        await outward("plugin", jsonResult({ ok: true, messageId: "message-1" })),
     },
   });
+}
+
+beforeEach(() => {
+  vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("openclaw-message-effects-"));
+  stubMessageSecrets();
+  setRuntimeConfigSnapshot(config);
 });
 afterEach(async () => {
   await removeSpillFiles(owner);
+  resetGlobalHookRunner();
   resetPluginRuntimeStateForTest();
   clearRuntimeConfigSnapshot();
-  handleAction.mockClear();
+  failure = undefined;
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 
-async function run(action: ChannelMessageActionName, options: Record<string, unknown>) {
-  const args = {
+async function run(
+  action: ChannelMessageActionName,
+  options: Record<string, unknown> = {},
+  route: Route = "plugin",
+) {
+  setup(route);
+  effects.length = 0;
+  const webchat = route === "webchat";
+  const args: Record<string, unknown> = {
     action,
-    channel: "workspace",
     message: "hello",
     messageId: "1733688000.000001",
-    pollQuestion: "Ready?",
-    pollOption: ["Yes", "No"],
+    ...(webchat ? {} : { channel: "workspace" }),
+    ...(action === "poll" ? { pollQuestion: "Ready?", pollOption: ["Yes", "No"] } : {}),
     ...(action === "broadcast" ? { targets: ["channel:C123"] } : {}),
-    ...(resolveChannelMessageActionFacts(action)?.targetMode === "none"
+    ...(webchat || resolveChannelMessageActionFacts(action)?.targetMode === "none"
       ? {}
       : { target: "channel:C123" }),
     ...options,
   };
-  if (action !== "poll") {
-    Reflect.deleteProperty(args, "pollQuestion");
-    Reflect.deleteProperty(args, "pollOption");
-  }
   const outcome = await createMessageTool({
-    config: workspaceConfig,
+    config,
     conversationReadOrigin: "direct-operator",
     ...owner,
+    ...(webchat
+      ? {
+          agentSessionKey: "agent:main:main",
+          currentChannelProvider: "webchat",
+          sourceReplyDeliveryMode: "message_tool_only" as const,
+        }
+      : {}),
   })
     .execute(action, args)
     .then(
       (value) => ({ value, failed: false }),
       (value: unknown) => ({ value, failed: true }),
     );
-  return {
-    ...outcome,
-    counts: !readToolEffectReceipt(outcome.value) && !isReplaySafeToolCall("message", args),
-  };
+  const safe = isReplaySafeToolCall("message", args);
+  const counts = !readToolEffectReceipt(outcome.value) && !safe;
+  const names = effects.map(({ name }) => name);
+  expect(
+    effects.filter(({ marked }) => !marked),
+    `${JSON.stringify(args)} acted before the tool said so`,
+  ).toEqual([]);
+  expect(counts, `${JSON.stringify(args)} did ${names.join(", ") || "nothing"}`).toBe(
+    names.length > 0 && !safe,
+  );
+  const error = outcome.failed ? String(outcome.value) : undefined;
+  return { failed: outcome.failed, error, counts, effects: names };
 }
 
-it.each(CHANNEL_MESSAGE_ACTION_NAMES)(
-  "reports the effect of %s for every option",
-  async (action) => {
-    const writes = kinds[action] === "write";
+it.each(CHANNEL_MESSAGE_ACTION_NAMES)("reports the effect of %s", async (action) => {
+  const writes = kinds[action] === "write";
+  const acted = { counts: writes, effects: ["plugin"] };
 
-    await expect(run(action, {})).resolves.toMatchObject({ failed: false, counts: writes });
-    expect(handleAction).toHaveBeenCalledOnce();
+  await expect(run(action)).resolves.toMatchObject({ failed: false, ...acted });
+  await expect(run(action, { dryRun: true })).resolves.toMatchObject({ effects: [] });
+  const writesFile = action === "read" || action === "channel-list";
+  await expect(run(action, { output: "file" })).resolves.toMatchObject(
+    writesFile
+      ? { failed: false, counts: true, effects: ["plugin"] }
+      : { failed: true, counts: false, effects: [] },
+  );
+  failure = new Error("connection lost");
+  await expect(run(action)).resolves.toMatchObject(acted);
+  failure = undefined;
 
-    handleAction.mockClear();
-    await expect(run(action, { dryRun: true })).resolves.toMatchObject({ counts: false });
-    await expect(run(action, { output: "file" })).resolves.toMatchObject(
-      writesFile.has(action) ? { failed: false, counts: true } : { failed: true, counts: false },
-    );
-    expect(handleAction).toHaveBeenCalledTimes(writesFile.has(action) ? 1 : 0);
+  for (const invalid of [
+    { channel: "missing" },
+    { accountId: "missing" },
+    { presentation: "{" },
+    { media: "data:image/png;base64,AAAA" },
+  ]) {
+    await expect(run(action, invalid), JSON.stringify(invalid)).resolves.toMatchObject({
+      counts: false,
+      effects: [],
+    });
+  }
+  if (resolveChannelMessageActionFacts(action)?.targetMode !== "none") {
+    await run(action, { target: "" });
+  }
+});
 
-    handleAction.mockClear();
-    await expect(run(action, { channel: "missing" })).resolves.toMatchObject({ counts: false });
-    expect(handleAction).not.toHaveBeenCalled();
+const tooLarge = Buffer.alloc(2 * 1024 * 1024).toString("base64");
+const nothingToSend = { message: "" };
+it.each<[string, ChannelMessageActionName, Record<string, unknown>, readonly Route[]]>([
+  ["empty", "send", nothingToSend, routes],
+  ["empty", "broadcast", nothingToSend, ["plugin", "core"]],
+  ["without targets", "broadcast", { targets: [] }, ["plugin", "core"]],
+  ["with poll fields", "send", { pollQuestion: "Ready?" }, ["plugin", "core", "gateway"]],
+  ["with broken base64", "send", { buffer: "%%%" }, ["plugin", "core"]],
+  ["with a large buffer", "send", { buffer: tooLarge }, ["plugin", "core", "webchat"]],
+  ["with a missing file", "upload-file", { media: "/missing/file.png" }, ["plugin", "gateway"]],
+  ["with a missing file", "reply", { media: "/missing/file.png" }, ["plugin", "gateway"]],
+  ["without a question", "poll", { pollQuestion: "" }, ["core", "gateway delivery"]],
+  ["with one option", "poll", { pollOption: ["Yes"] }, ["core", "gateway delivery"]],
+  ["with a broken duration", "poll", { pollDurationHours: -1 }, ["core", "gateway delivery"]],
+])("keeps the retry of a call %s: %s", async (_case, action, invalid, onRoutes) => {
+  for (const route of onRoutes) {
+    await expect(run(action, invalid, route), route).resolves.toMatchObject({
+      counts: false,
+      effects: [],
+    });
+  }
+});
 
-    handleAction.mockRejectedValueOnce(new Error("connection lost"));
-    await expect(run(action, {})).resolves.toMatchObject({ counts: writes });
-    expect(handleAction).toHaveBeenCalledOnce();
-  },
-);
+it.each(["refuses", "fails"])("keeps the retry when a hook %s", async (outcome) => {
+  initializeGlobalHookRunner(
+    createMockPluginRegistry([
+      {
+        hookName: "message_sending",
+        handler: () => {
+          if (outcome === "fails") {
+            throw new Error("hook failed");
+          }
+          return { cancel: true };
+        },
+      },
+    ]),
+  );
+  await expect(run("send", {}, "core")).resolves.toMatchObject(
+    outcome === "refuses" ? { counts: false, effects: [] } : {},
+  );
+});
+
+it("says that it is acting before every kind of effect", async () => {
+  await expect(run("send", {}, "core")).resolves.toMatchObject({ effects: ["queue", "adapter"] });
+  await expect(run("poll", {}, "core")).resolves.toMatchObject({ effects: ["adapter"] });
+  await expect(run("broadcast", {}, "core")).resolves.toMatchObject({
+    effects: ["queue", "adapter"],
+  });
+  for (const route of ["gateway", "gateway delivery"] as const) {
+    for (const action of ["send", "poll"] as const) {
+      await expect(run(action, {}, route)).resolves.toMatchObject({ effects: ["gateway"] });
+    }
+  }
+  await expect(run("send", {}, "webchat")).resolves.toMatchObject({ effects: ["transcript"] });
+  await expect(run("send", { buffer: "aGVsbG8=" }, "core")).resolves.toMatchObject({
+    effects: ["staged file", "queue", "adapter"],
+  });
+  failure = new Error("connection lost");
+  await expect(run("send", {}, "core")).resolves.toMatchObject({ failed: true, counts: true });
+});
+
+it("says that it is acting before an adapter call that skips the queue", async () => {
+  setup("core");
+  effects.length = 0;
+  const payloads = [{ text: "hello" }];
+  await messageActionProgress.run({ acting: false }, () =>
+    deliverOutboundPayloadsInternal({
+      cfg: config,
+      channel: "workspace",
+      to: "C123",
+      payloads,
+      skipQueue: true,
+    }),
+  );
+  expect(effects).toEqual([{ name: "adapter", marked: true }]);
+});
+
+it.each(routes)("matches what happened for any bad option on the %s route", async (route) => {
+  const schema = MessageToolSchema.properties;
+  for (const name of Object.keys(schema).filter((key) => key !== "action")) {
+    for (const value of ["", {}]) {
+      await run(route === "plugin" ? "reply" : "send", { [name]: value }, route);
+    }
+  }
+});
