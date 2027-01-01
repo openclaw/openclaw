@@ -2,6 +2,7 @@ import { setImmediate as drainContinuations } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { buildEmbeddedRunExecutionParams } from "../../auto-reply/reply/agent-runner-utils.js";
 import { createTestFollowupRun } from "../../auto-reply/reply/agent-runner.test-fixtures.js";
+import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { PluginInstance } from "../../plugins/plugin-instance.js";
 import { PluginInvocationScope } from "../../plugins/plugin-invocation-scope.js";
@@ -28,9 +29,13 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import {
   owesIdleSummaryNotes,
-  persistAppliedIdleSummary,
+  appliedIdleSummary,
   readOwedNotesSource,
 } from "../prompt-cache-idle-summary-store.js";
+import {
+  promptCacheKeepWarmCandidateKey,
+  promptCacheKeepWarmState,
+} from "../prompt-cache-keep-warm-candidates.js";
 import { waitForSessionMaintenance } from "./coordinator.js";
 import { createSessionMaintenanceFollowup, scheduleSessionMaintenance } from "./run.js";
 import { blockFlush, expectEffects, memory, setup } from "./run.test-support.js";
@@ -167,15 +172,18 @@ it.each([
         effectiveParentId: null,
         activeMessagePosition: 1,
       };
-      await persistAppliedIdleSummary({
-        source,
-        route: { provider: "test-provider", model: "test-model" },
-        expiresAt: 1,
-        endedAt: 1,
-        notesDue: "return",
-        row: scope,
-        result: { summary: "Summary", firstKeptEntryId: "reply", tokensBefore: 1 },
+      await upsertSessionEntryCore(scope, {
+        idleSummary: appliedIdleSummary({
+          source,
+          route: { provider: "test-provider", model: "test-model" },
+          expiresAt: 1,
+          endedAt: 1,
+          notesDue: true,
+          result: { summary: "Summary", firstKeptEntryId: "reply", tokensBefore: 1 },
+        }),
       });
+      const key = promptCacheKeepWarmCandidateKey(scope.agentId, scope.sessionKey);
+      promptCacheKeepWarmState.owedNotes.add(key);
       memory.runMemoryFlushIfNeeded.mockResolvedValueOnce({ outcome });
       schedule();
       await waitForSessionMaintenance(scope.sessionKey);

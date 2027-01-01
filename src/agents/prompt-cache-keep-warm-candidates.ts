@@ -46,12 +46,10 @@ export type PromptCacheIdleCompaction = SummarizedPrefix & {
   endedAt: number;
   result: CompactionResult;
   applicationAttempted?: true;
-  /**
-   * A memory-notes attempt for the history it replaces is still open; until then only this process
-   * holds it. Earlier versions stored a summary first, so a restored one gets one more attempt
-   * before it replaces an active chat's history.
-   */
-  notesDue?: true | "return" | "restored";
+  /** The memory notes for the history it replaces are not saved yet. */
+  notesDue?: true;
+  /** Its session row holds it, so releasing it clears the row. */
+  stored?: true;
   pendingAppend?: { itemId: string; before: ReturnType<typeof captureSessionModelContextView> };
   /** The session row that stores it while held. */
   row?: { agentId: string; sessionKey: string; storePath: string };

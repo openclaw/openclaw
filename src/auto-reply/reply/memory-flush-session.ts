@@ -22,11 +22,13 @@ export function deriveMemoryFlushId(params: {
   compactionCount: number;
   summarizedThrough?: string;
 }): string {
-  const owed = params.summarizedThrough ? `\0${params.summarizedThrough}` : "";
+  const stretch = params.summarizedThrough
+    ? `through\0${params.summarizedThrough}`
+    : params.compactionCount;
   const bytes = crypto
     .createHash("sha256")
     .update(
-      `openclaw-memory-flush\0${params.sourceSessionId}\0${params.sourceLifecycleRevision ?? ""}\0${params.compactionCount}${owed}`,
+      `openclaw-memory-flush\0${params.sourceSessionId}\0${params.sourceLifecycleRevision ?? ""}\0${stretch}`,
     )
     .digest()
     .subarray(0, 16);
@@ -37,6 +39,8 @@ export function deriveMemoryFlushId(params: {
 }
 
 export async function prepareMemoryFlushSession(params: {
+  /** Read this history instead of the chat's current one. */
+  history?: SessionManager;
   admission?: UserTurnTranscriptAdmissionReceipt;
   source: SessionTranscriptRuntimeTarget & { agentId: string; sessionKey: string };
   runId: string;
@@ -46,15 +50,17 @@ export async function prepareMemoryFlushSession(params: {
   params.signal?.throwIfAborted();
   await waitForSessionTranscriptProjection(params.source, params.signal);
   params.signal?.throwIfAborted();
-  const sessionManager = await withSessionContextAdmission(params.source, params.admission, () =>
-    withSessionTranscriptHydrationCaller("memory-flush", () =>
-      SessionManager.openDetachedBoundedAsync(params.source, {
-        signal: params.signal,
-        cwd: params.workspaceDir,
-        compaction: true,
-      }),
-    ),
-  );
+  const sessionManager =
+    params.history ??
+    (await withSessionContextAdmission(params.source, params.admission, () =>
+      withSessionTranscriptHydrationCaller("memory-flush", () =>
+        SessionManager.openDetachedBoundedAsync(params.source, {
+          signal: params.signal,
+          cwd: params.workspaceDir,
+          compaction: true,
+        }),
+      ),
+    ));
   const identity = resolveInternalSessionEffectsIdentity({
     agentId: params.source.agentId,
     runId: params.runId,
@@ -81,14 +87,22 @@ export async function prepareMemoryFlushSession(params: {
   > & { sessionFile: string };
 }
 
-/** The messages an idle summary replaced, so its notes can still quote the user. */
-export async function openSummarizedHistory(entry: SessionEntry, signal?: AbortSignal) {
+/** The messages a summary replaced, for the notes that are still due. */
+export async function openSummarizedHistory(
+  entry: SessionEntry,
+  workspaceDir: string,
+  signal?: AbortSignal,
+) {
   const source = readOwedNotesSource(entry);
   if (!source) {
     return undefined;
   }
   try {
-    return await SessionManager.openModelContextAsync(source, { through: source, signal });
+    return await SessionManager.openModelContextAsync(source, {
+      through: source,
+      cwd: workspaceDir,
+      signal,
+    });
   } catch (error) {
     signal?.throwIfAborted();
     log.warn(`Notes cannot quote the summarized history: ${formatErrorMessage(error)}`);

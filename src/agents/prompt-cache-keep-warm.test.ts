@@ -35,7 +35,7 @@ import { createEnteredGate } from "./entered-gate.test-support.js";
 import { makeResponsesModel } from "./openai-transport-stream.test-harness.js";
 import { readsForeignIdleSummary } from "./prompt-cache-idle-compaction.js";
 import {
-  persistAppliedIdleSummary,
+  appliedIdleSummary,
   persistIdleSummary,
   restoreHeldIdleSummary,
   settleIdleSummaryNotes,
@@ -2523,20 +2523,21 @@ describe("keep-warm eligibility", () => {
           vi.spyOn(memoryState, "getMemoryProviderRuntime").mockReturnValue({} as never);
         }
         if ("owesNotes" in row) {
-          await persistAppliedIdleSummary({
-            source: {
-              ...target,
-              generation: "1",
-              entryId: "earlier",
-              rawSeq: 1,
-              effectiveParentId: null,
-              activeMessagePosition: 0,
-            },
-            route: { provider: "openai", model: "gpt-5.6" },
-            expiresAt: 1,
-            endedAt: 1,
-            row: target,
-            result: { summary: "Earlier", firstKeptEntryId: "earlier", tokensBefore: 1 },
+          await upsertSessionEntryCore(target, {
+            idleSummary: appliedIdleSummary({
+              source: {
+                ...target,
+                generation: "1",
+                entryId: "earlier",
+                rawSeq: 1,
+                effectiveParentId: null,
+                activeMessagePosition: 0,
+              },
+              route: { provider: "openai", model: "gpt-5.6" },
+              expiresAt: 1,
+              endedAt: 1,
+              result: { summary: "Earlier", firstKeptEntryId: "earlier", tokensBefore: 1 },
+            }),
           });
         }
         let foregroundPath: string | undefined;

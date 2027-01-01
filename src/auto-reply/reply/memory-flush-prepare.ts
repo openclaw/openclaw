@@ -176,7 +176,21 @@ export async function prepareMemoryFlushAttempt(params: {
   };
   try {
     params.assertCurrent();
+    const summarized = await openSummarizedHistory(
+      sessionEntry,
+      followupRun.run.workspaceDir,
+      params.abortSignal,
+    );
+    const owed = sessionEntry.idleSummary;
+    const cached =
+      params.recoveryContextTokenBudget === undefined &&
+      owed !== undefined &&
+      Date.now() < owed.expiresAt &&
+      owed.route.provider === selection.provider &&
+      owed.route.model === selection.model;
+    params.assertCurrent();
     const memorySession = await prepareMemoryFlushSession({
+      ...(cached && summarized ? { history: summarized } : {}),
       admission: params.preflightAdmission,
       source: {
         agentId,
@@ -209,10 +223,6 @@ export async function prepareMemoryFlushAttempt(params: {
           assertCallerCurrent: params.assertCurrent,
         })
       : undefined;
-    const summarized = isToolsMemoryFlushPlan(plan)
-      ? await openSummarizedHistory(sessionEntry, params.abortSignal)
-      : undefined;
-    params.assertCurrent();
     const memoryFlushTools: MemoryFlushToolRunContext | undefined = isToolsMemoryFlushPlan(plan)
       ? {
           flushId: deriveMemoryFlushId({

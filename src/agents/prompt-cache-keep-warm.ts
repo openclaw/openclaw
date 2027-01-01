@@ -1469,7 +1469,7 @@ async function processCandidate(
       ...preparation.prefix,
       route: model,
       ...summary,
-      notesDue: summarize && notesNeedOwner ? "return" : true,
+      notesDue: true,
       row: {
         agentId: candidate.agentId,
         sessionKey: candidate.sessionKey,
@@ -1478,9 +1478,10 @@ async function processCandidate(
     };
     if (current === candidate) {
       preparation.hold(idle);
-      if (idle.notesDue === "return") {
+      if (summarize) {
         await persistIdleSummary(idle);
-      } else if (summarize && state.held.get(key, target) === idle) {
+      }
+      if (summarize && !notesNeedOwner && state.held.get(key, target) === idle) {
         await scheduleIdleMemoryFlush(cfg, candidate, entry, {
           model,
           requester,

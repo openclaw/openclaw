@@ -24,6 +24,7 @@ import {
   withOwnedSessionTranscriptWriterFence,
   withSessionTranscriptWriteAssertion,
 } from "../../config/sessions/transcript-write-context.js";
+import type { SessionIdleSummary } from "../../config/sessions/types.js";
 import { readUserTurnMentionInvitation } from "../../sessions/user-turn-transcript-admission.js";
 import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
@@ -93,6 +94,7 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
     assertNavigation?: () => void,
     initialModel?: ModelChangeEntry,
     modelPromptProjection?: SessionActorAppend["modelPromptProjection"],
+    idleSummary?: SessionIdleSummary,
   ): Promise<PersistWorkerRecordResult> {
     this.assertTranscriptWriteActive();
     const target = this.persistenceTarget;
@@ -283,6 +285,7 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
             scope: captured,
             event: wireEvent,
             ...(initialModel ? { initialModel } : {}),
+            ...(idleSummary ? { idleSummary } : {}),
             ...(wireMessage ? { message: wireMessage } : {}),
             options: {
               ...(appendIntent ? { appendIntent } : {}),
@@ -456,6 +459,7 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
                 scope: captured,
                 event: bytes,
                 ...(initialModel && event.type !== "session" ? { initialModel } : {}),
+                ...(idleSummary && event.type !== "session" ? { idleSummary } : {}),
                 ...(event.type === "message" ? { message: wireMessage } : {}),
                 options: {
                   ...(intent ? { appendIntent: intent } : {}),

@@ -38,7 +38,7 @@ import type {
   InitialSessionTranscriptWriter,
   SessionTranscriptWriterFence,
 } from "./session-transcript-writer.types.js";
-import type { InternalSessionEntry } from "./types.js";
+import type { InternalSessionEntry, SessionIdleSummary } from "./types.js";
 
 type MetadataTarget = Omit<SessionTranscriptWriteScope, "env"> & SessionTranscriptRuntimeTarget;
 
@@ -170,6 +170,8 @@ export type SessionMetadataOperations = SessionMaintenanceOperations &
         scope: MetadataTarget;
         event: Omit<SessionMessageEntry, "message"> | string;
         initialModel?: ModelChangeEntry;
+        /** Written to the session row in the append's own transaction. */
+        idleSummary?: SessionIdleSummary;
         message?: {
           messageJson: string;
           cwd: string;

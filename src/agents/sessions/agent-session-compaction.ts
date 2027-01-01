@@ -11,6 +11,7 @@ import { captureSessionModelContextView } from "../../config/sessions/session-mo
 import { SqliteTranscriptMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import { withSessionTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
+import type { SessionIdleSummary } from "../../config/sessions/types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import type { Model } from "../../llm/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -149,6 +150,7 @@ type CompactionWorkOutcome =
   | { status: "aborted" }
   | { status: "skipped"; reason: string };
 type SettledCompactionWorkOutcome = Exclude<CompactionWorkOutcome, { status: "aborted" }>;
+type OwedNotes = (result: CompactionResult) => SessionIdleSummary;
 type CompactionWorkOptions = {
   itemId: string;
   settings: ReturnType<SettingsManager["getCompactionSettings"]>;
@@ -171,6 +173,7 @@ type CompactionWorkOptions = {
   tokensBefore?: number;
   summaryTimeoutMs?: number;
   historyGuard?: CompactionRequestConstraints["historyGuard"];
+  owedNotes?: OwedNotes;
 };
 
 /** @internal */
@@ -894,6 +897,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           },
           tokensAfter,
           preparedIdle || options.historyGuard || options.writer ? options.itemId : undefined,
+          options.owedNotes?.(completedCompaction),
         );
       const target = this.sessionManager.getSessionTarget();
       if (preparedIdle) {
@@ -1009,6 +1013,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       announced?: AnnouncedCompaction;
       onError?: (error: unknown) => void;
       onExtensionCancel?: () => void;
+      owedNotes?: OwedNotes;
     },
   ): Promise<{ result: CompactionResult; tokensAfter: number } | undefined> {
     const settings = this.settingsManager.getCompactionSettings();
@@ -1062,6 +1067,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         signal: abortController.signal,
         summaryTimeoutMs: options.timeoutMs,
         onExtensionCancel: options.onExtensionCancel,
+        owedNotes: options.owedNotes,
         ...(summary ? { warmSummary: summary } : {}),
         ...(options.writer ? { writer: options.writer } : {}),
         ...(options.precomputed
