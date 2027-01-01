@@ -3467,7 +3467,7 @@ describe("protected contributor capacity", () => {
           event: "labeled",
           label: { name: label },
           actor: author,
-          created_at: at(30),
+          created_at: action === "reopened" ? at(24) : target.pr.created_at,
         });
         await h.run();
         assert.deepEqual(h.writes, []);
@@ -3492,6 +3492,51 @@ describe("protected contributor capacity", () => {
         h.context.payload = { action: "reopened", pull_request: structuredClone(target.pr) };
         await h.run();
         assert.deepEqual(closed(h), [21]);
+
+        const later = harness(inventory(21), 21, action);
+        const pr = later.state.get(21);
+        if (action === "reopened") {
+          pr.pr.updated_at = at(25);
+          pr.timeline.push({ id: 900, event: "reopened", created_at: at(25), actor: author });
+          later.context.payload.pull_request = structuredClone(pr.pr);
+        }
+        const interval = [
+          { id: 901, event: "labeled", label: { name: label }, actor: author, created_at: at(30) },
+          {
+            id: 902,
+            event: "unlabeled",
+            label: { name: label },
+            actor: author,
+            created_at: at(31),
+          },
+        ];
+        pr.pr.labels = [{ name: label }];
+        pr.timeline.push(structuredClone(interval[0]));
+        await later.run();
+        assert.deepEqual(later.writes, []);
+        pr.pr.labels = [];
+        const episodeEvents = pr.timeline.filter((event) => event.event === "reopened");
+        for (const events of [
+          [interval[1]],
+          [interval[0]],
+          [interval[0], interval[0], interval[1]],
+          [interval[0], { ...interval[1], id: 901 }],
+          [interval[0], { ...interval[1], created_at: "9999-01-01T00:00:00Z" }],
+          [
+            { ...interval[0], created_at: action === "reopened" ? at(25) : pr.pr.created_at },
+            interval[1],
+          ],
+        ]) {
+          pr.timeline = [...episodeEvents, ...structuredClone(events)];
+          assert.equal((await later.read()).status, "reconcile");
+          await later.run();
+          assert.deepEqual(later.writes, []);
+        }
+        pr.timeline = [...episodeEvents, ...structuredClone(interval)];
+        assert.equal((await later.read()).status, "restrict");
+        await later.run();
+        assert.deepEqual(closed(later), [21]);
+        assert.ok(!pr.comments.some((comment) => /episode=\S+ admitted/.test(comment.body)));
       });
     }
   }

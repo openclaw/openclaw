@@ -76,6 +76,40 @@ function capacityProtectionEvents(snapshot) {
   );
 }
 
+function temporaryProtectionMayCoverOpening(snapshot, episode, now) {
+  const events = capacityProtectionEvents(snapshot)
+    .filter(
+      (event) =>
+        event.label.name !== CAPACITY_OVERRIDE &&
+        (time(event.created_at) > episode.at ||
+          (time(event.created_at) === episode.at && event.id >= episode.eventId)),
+    )
+    .toSorted((a, b) => time(b.created_at) - time(a.created_at) || b.id - a.id);
+  if (
+    new Set(events.map((event) => event.id)).size !== events.length ||
+    events.some(
+      (event) =>
+        time(event.created_at) > now ||
+        Math.floor(time(event.created_at) / 1000) <= Math.floor(episode.at / 1000),
+    )
+  ) {
+    return true;
+  }
+  const labels = new Set(labelsOf(snapshot.pr));
+  for (const event of events) {
+    const name = event.label.name;
+    if (labels.has(name) !== (event.event === "labeled")) {
+      return true;
+    }
+    if (event.event === "labeled") {
+      labels.delete(name);
+    } else {
+      labels.add(name);
+    }
+  }
+  return events.some((event) => labels.has(event.label.name));
+}
+
 export function capacityEpisode(snapshot) {
   const events = snapshot.timeline.filter((event) => event.event === "reopened");
   const protections = capacityProtectionEvents(snapshot);
@@ -321,21 +355,17 @@ function evaluateCapacity(snapshots, candidateNumber, now = Date.now()) {
   }
   const protectionChanged =
     status === "restrict" &&
-    [
-      ...capacityProtectionEvents(candidate).filter(
-        (event) => event.label?.name !== CAPACITY_OVERRIDE,
-      ),
-      ...candidate.timeline.filter((event) =>
-        ["assigned", "unassigned", "locked", "unlocked"].includes(event.event),
-      ),
-    ].some((event) => {
-      const at = time(event.created_at);
-      return (
-        !at ||
-        at > episode.at ||
-        (at === episode.at && (!Number.isSafeInteger(event.id) || event.id >= episode.eventId))
-      );
-    });
+    (temporaryProtectionMayCoverOpening(candidate, episode, now) ||
+      candidate.timeline
+        .filter((event) => ["assigned", "unassigned", "locked", "unlocked"].includes(event.event))
+        .some((event) => {
+          const at = time(event.created_at);
+          return (
+            !at ||
+            at > episode.at ||
+            (at === episode.at && (!Number.isSafeInteger(event.id) || event.id >= episode.eventId))
+          );
+        }));
   if (protectionChanged) {
     status = "reconcile";
   }
