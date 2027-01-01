@@ -1403,8 +1403,12 @@ describe("handleSendChat", () => {
     const args = "Keep project decisions and unresolved questions. ".repeat(256);
     const message = `/compact ${args}`.trim();
     rejectStorageWritesWhen((_key, value) => value.length > message.length * 2 + 2048);
-    executeSlashCommandMock.mockResolvedValue({ content: "Compaction complete." });
-    const host = makeChatHost({ requestHandlers: {}, chatMessage: message });
+    const host = makeChatHost({
+      requestHandlers: {
+        "chat.send": (params: unknown) => sendAck(params, "quota-command", "ok"),
+      },
+      chatMessage: message,
+    });
     host.composerDraftChanged = () => {
       persistChatComposerState(host);
     };
@@ -1412,13 +1416,8 @@ describe("handleSendChat", () => {
 
     await handleSendChat(host);
 
-    expect(executeSlashCommandMock).toHaveBeenCalledWith(
-      host.client,
-      host.sessionKey,
-      "compact",
-      args.trim(),
-      expect.anything(),
-    );
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+    expect(host.request).toHaveBeenCalledWith("chat.send", expect.objectContaining({ message }));
     expect(host.chatMessage).toBe("");
     expect(host.chatQueue).toStrictEqual([]);
     expect(host.lastError).toBeNull();

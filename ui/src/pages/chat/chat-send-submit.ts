@@ -547,7 +547,7 @@ async function submitChat(
             inlineFailures,
           );
           recordHistory();
-          const composer = clearComposer("all");
+          const { previousRecall } = clearComposer("all");
           const queued = enqueueChatMessage(
             host,
             message,
@@ -564,7 +564,15 @@ async function submitChat(
           const result = chatOutboxOwner(host).admit(host, admission, queued);
           if (result !== "admitted") {
             if (result !== "unverified") {
-              cancelChatDelivery(host, queued, composer);
+              chatOutboxOwner(host).remove(host, queued.id);
+            }
+            if (fromComposer && result !== "unverified") {
+              host.chatMessage = previousDraft;
+              host.chatMentions = previousMentions ?? [];
+              host.chatInputRecall = previousRecall;
+              host.chatReplyTarget = previousReplyTarget;
+              host.chatAttachments = attachmentsToSend;
+              host.composerDraftChanged?.();
             }
             setChatError(host, formatChatQueueAdmissionError(result, false));
             return;
