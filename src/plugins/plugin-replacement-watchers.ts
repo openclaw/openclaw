@@ -2,33 +2,31 @@ const watchersByInstance = new WeakMap<object, Set<() => void>>();
 
 export function watchPluginReplacement(
   instance: { readonly replacementPending: boolean },
-  onRequested: () => void,
+  onChange: () => void,
 ): () => void {
   let watchers = watchersByInstance.get(instance);
   if (!watchers) {
     watchers = new Set();
     watchersByInstance.set(instance, watchers);
   }
-  watchers.add(onRequested);
+  watchers.add(onChange);
   const current = watchers;
   if (instance.replacementPending) {
     queueMicrotask(() => {
-      if (current.has(onRequested)) {
-        notifyReplacementRequested(onRequested);
+      if (current.has(onChange)) {
+        notifyReplacementChange(onChange);
       }
     });
   }
-  return () => current.delete(onRequested);
+  return () => current.delete(onChange);
 }
 
-export function announcePluginReplacement(instance: object, alreadyPending: boolean): void {
-  if (!alreadyPending) {
-    watchersByInstance.get(instance)?.forEach(notifyReplacementRequested);
-  }
+export function announcePluginReplacementChange(instance: object): void {
+  watchersByInstance.get(instance)?.forEach(notifyReplacementChange);
 }
 
-function notifyReplacementRequested(onRequested: () => void): void {
+function notifyReplacementChange(onChange: () => void): void {
   try {
-    onRequested();
+    onChange();
   } catch {}
 }

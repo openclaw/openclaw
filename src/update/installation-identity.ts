@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { UpdateRunParams } from "../../packages/gateway-protocol/src/index.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { mayConfigureLocalGateway } from "../config/io.factory.js";
 import { resolveStateDir } from "../config/paths.js";
 import { resolveNodeService } from "../daemon/node-service.js";
@@ -75,7 +75,7 @@ export class UnverifiedForegroundUpdateOwnerError extends Error {
 
   constructor(pid: number) {
     super(
-      `Cannot verify which installation the live foreground Gateway (PID ${pid}) uses. Run the update from that Gateway in Control UI or with operator access (\`openclaw update\`), or stop the Gateway through its owner and rerun this command.`,
+      `Cannot verify which installation the live foreground Gateway (PID ${pid}) uses. Run the update from that Gateway in Control UI or with operator access (\`${formatRecoveryCommand("openclaw update")}\`), or stop the Gateway through its owner and rerun this command.`,
     );
   }
 }
@@ -112,7 +112,7 @@ export async function updateInstallationMismatch(
   const own = installedRoot.startsWith(path.join(prefix, "releases", path.sep));
   const entry = path.join(own ? prefix : installedRoot, `openclaw${own ? "-launcher" : ""}.mjs`);
   const command = `${shellQuote(process.execPath)} ${shellQuote(entry)}`;
-  return `This state directory uses the OpenClaw installation at ${installedRoot}, not the invoking installation. Nothing changed. ${owner && owner !== prefix ? "Another profile updated that shared installation, so this profile needs its own: https://docs.openclaw.ai/gateway/multiple-gateways#give-a-profile-its-own-installation" : `To update that installation, run: ${formatCliCommand("openclaw update", env).replace("openclaw", () => command)}`}`;
+  return `This state directory uses the OpenClaw installation at ${installedRoot}, not the invoking installation. Nothing changed. ${owner && owner !== prefix ? "Another profile updated that shared installation, so this profile needs its own: https://docs.openclaw.ai/gateway/multiple-gateways#give-a-profile-its-own-installation" : `To update that installation, run: ${formatRecoveryCommand("openclaw update", env).replace("openclaw", () => command)}`}`;
 }
 
 export async function isNodeOnlyUpdateInstallation(
@@ -174,7 +174,7 @@ export function admitNodeOnlyTrialRetirement(
     "update-running",
     recordedUpdateRunDrivers(run).length
       ? admission.message
-      : `Earlier unstarted Gateway update ${run.runId} was active too recently for OpenClaw to treat it as abandoned. If no update is running, run ${formatCliCommand("openclaw update", env)} again after ${retryAt}.`,
+      : `Earlier unstarted Gateway update ${run.runId} was active too recently for OpenClaw to treat it as abandoned. If no update is running, run ${formatRecoveryCommand("openclaw update", env)} again after ${retryAt}.`,
   );
 }
 
@@ -207,7 +207,7 @@ export async function retireNodeOnlyPendingTrial(
     }
   } catch (error) {
     defaultRuntime.error(
-      `OpenClaw was updated, but its earlier unstarted Gateway update ${trial.runId} is still recorded: ${formatErrorMessage(error)}. If OpenClaw still runs from the same package path, run ${formatCliCommand("openclaw update", env)} again with a release that includes this fix to retire it. Otherwise, check ${formatCliCommand("openclaw update status", env)} before starting a Gateway.`,
+      `OpenClaw was updated, but its earlier unstarted Gateway update ${trial.runId} is still recorded: ${formatErrorMessage(error)}. If OpenClaw still runs from the same package path, run ${formatRecoveryCommand("openclaw update", env)} again with a release that includes this fix to retire it. Otherwise, check ${formatRecoveryCommand("openclaw update status", env)} before starting a Gateway.`,
     );
   }
 }

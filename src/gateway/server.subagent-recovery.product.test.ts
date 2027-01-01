@@ -9,7 +9,10 @@ import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/pr
 import { PreparedModelRuntimePublicationSupersededError } from "../agents/prepared-model-runtime.errors.js";
 import * as announceOutput from "../agents/subagents/announce/subagent-announce-output.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
-import { SubagentRegistryWriteError } from "../agents/subagents/registry/subagent-registry-persistence.js";
+import {
+  mutateSubagentRuns,
+  SubagentRegistryWriteError,
+} from "../agents/subagents/registry/subagent-registry-persistence.js";
 import * as wake from "../agents/subagents/registry/subagent-registry-requester-wake-mutation.js";
 import { resetSubagentRegistryForTests } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
 import * as recoveryControl from "../agents/subagents/registry/subagent-run-recovery-control.js";
@@ -23,6 +26,7 @@ import * as modelAdmission from "./agent-turn/agent-run-admission-model.js";
 import * as execution from "./agent-turn/agent-run-execution-phase.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { OperatorRefusalError } from "./operator-refusal.js";
+import * as runAuthority from "./operator-run-authority.js";
 import * as authorization from "./server-methods/request-authorization.js";
 import * as requestGuard from "./server-methods/session-mutation-guards.js";
 import * as dispatch from "./server-plugin-in-process-dispatch.js";
@@ -943,7 +947,23 @@ it.each([
         expect(after?.providerOverride).toBe(session?.providerOverride);
         expect(after?.agentRuntimeOverride).toBe(session?.agentRuntimeOverride);
         expect(after?.modelSelectionLocked).toBe(session?.modelSelectionLocked);
-        await checkReceipt();
+        const prepare = runAuthority.prepareGatewayOperatorRunAuthority;
+        const resaved = vi
+          .spyOn(runAuthority, "prepareGatewayOperatorRunAuthority")
+          .mockImplementation(async (params) => {
+            const id = successor!.runId;
+            await mutateSubagentRuns([id], (rows) => ({
+              value: undefined,
+              postimages: new Map([[id, { ...rows.get(id)! }]]),
+            }));
+            return prepare(params);
+          });
+        try {
+          await checkReceipt();
+          expect(resaved).toHaveBeenCalled();
+        } finally {
+          resaved.mockRestore();
+        }
       }
       finish.resolve();
       if (retry) {
