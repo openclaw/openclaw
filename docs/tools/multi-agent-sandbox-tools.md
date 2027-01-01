@@ -229,7 +229,7 @@ Provider keys accept a `provider` (such as `anthropic`) or a `provider/model` (s
 
 If an allowlist leaves the agent with no tools, the run stops before it reaches the model. For example, `allow: ["query_db"]` fails until you enable the plugin that registers `query_db`.
 
-Registered projects follow the requesting person's access. An agent's sandbox and `tools.fs.workspaceOnly` do not limit which registered projects it can list or open through `session_project`, `sessions_create`, and `sessions_spawn`. If that agent must not use these tools to access projects, add `session_project`, `sessions_create`, and `sessions_spawn` to `agents.entries.<agentId>.tools.deny`. See [Project grants](/gateway/operator-scopes#project-grants) to limit which projects a person can access.
+The requesting person's permissions determine which registered projects they can access, not the agent's sandbox or `tools.fs.workspaceOnly`. See [Project grants](/gateway/operator-scopes#project-grants). A visible `sessions_spawn` needs a [managed worktree](/concepts/managed-worktrees) if the project's host checkout is outside the sandboxed agent's workspace. [Moving a sandboxed conversation](/tools/session-project#what-a-move-does) with `session_project` requires Docker or Podman. To disable these project paths for an agent, add `session_project`, `sessions_create`, and `sessions_spawn` to `agents.entries.<agentId>.tools.deny`.
 
 Policies accept `group:*` names that cover several tools. See [Tool groups](/gateway/sandbox-vs-tool-policy-vs-elevated#tool-groups-shorthands).
 
