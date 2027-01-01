@@ -11,7 +11,6 @@ import { loadCronJobsStoreWithConfigJobsReadOnly } from "../../../cron/store.js"
 import { requireCronStoreSelection } from "../../../cron/store/paths.js";
 import type { CronStoredJob } from "../../../cron/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
-import { resolveTargetPrefixedChannel } from "../../../infra/outbound/channel-target-prefix.js";
 import { resolveSessionDeliveryTarget } from "../../../infra/outbound/targets-session.js";
 import type { PluginDoctorCronChange } from "../../../plugins/doctor-contract-module.js";
 import { resolveFirstBoundAccountId } from "../../../routing/bound-account-read.js";
@@ -19,6 +18,10 @@ import { getOpenClawDatabaseMaintenanceScope } from "../../../state/openclaw-sta
 import { resolveOpenClawStateSqlitePath } from "../../../state/openclaw-state-db.paths.js";
 import { readCronStoreSelectionForDoctor } from "../cron/default-store-selection.js";
 import { inspectCronJobsForDoctor, repairCronJobsForDoctor } from "../cron/store-repair.js";
+
+function namesQQBot(channel: string | undefined, to: string): boolean {
+  return channel === "qqbot" || ((channel ?? "last") === "last" && /^\s*qqbot:/iu.test(to));
+}
 
 function listUnnamedCronDefaults(cfg: OpenClawConfig): string[] {
   const cron = getRecord(cfg.cron);
@@ -31,8 +34,11 @@ function listUnnamedCronDefaults(cfg: OpenClawConfig): string[] {
     ["delivery", "failureAlert"].flatMap((field) => {
       const route = getRecord(getRecord(scope)?.[field]);
       const to = normalizeOptionalString(route?.to);
-      const channel = normalizeOptionalString(route?.channel) ?? resolveTargetPrefixedChannel(to);
-      const unnamed = to && channel === "qqbot" && route?.mode !== "webhook" && !route?.accountId;
+      const unnamed =
+        to &&
+        namesQQBot(normalizeOptionalString(route?.channel), to) &&
+        route?.mode !== "webhook" &&
+        !route?.accountId;
       return unnamed ? [`${path}.${field}`] : [];
     }),
   );
@@ -69,6 +75,11 @@ async function nameDefaultAccount(
     return;
   }
   const { delivery, failureAlert } = job;
+  for (const route of [delivery, delivery?.failureDestination, failureAlert || undefined]) {
+    if (route?.to && namesQQBot(route.channel, route.to)) {
+      route.channel = "qqbot";
+    }
+  }
   const saved = getRecord(definition.delivery);
   if (
     delivery?.to &&

@@ -86,6 +86,13 @@ const jobs: Array<[id: string, before: Partial<CronJob>, after?: Partial<CronJob
   ["unreadable", { name: "Unreadable", agentId: "damaged", delivery: announce }],
   ["named", { delivery: { ...announce, accountId: "default" } }],
   [
+    "prefix-only-named",
+    {
+      delivery: { mode: "announce", to, accountId: "default" },
+      failureAlert: { channel: "qqbot", to },
+    },
+  ],
+  [
     "inherits-named",
     { delivery: { ...announce, accountId: "default" }, failureAlert: { channel: "qqbot", to } },
   ],
@@ -169,6 +176,7 @@ it("keeps the previous default bot only for automations that relied on it", asyn
     const botsBefore = await chosenBots("work");
     expect(botsBefore).toEqual(expect.arrayContaining(["unnamed: work", "prefix-only: work"]));
     expect(await chosenBots("default")).not.toEqual(botsBefore);
+    setActivePluginRegistry(createTargetsTestRegistry([]));
     const owner = acquireGatewayStateOwner({ databasePath: openOpenClawStateDatabase().path });
     const maintenance = createOpenClawDatabaseMaintenanceScope({
       schemaMaintenance: true,
