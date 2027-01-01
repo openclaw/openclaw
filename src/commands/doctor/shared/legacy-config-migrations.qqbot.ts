@@ -312,15 +312,15 @@ function migrateApprovers(
   const after = hasExec && before.length === 0 ? [] : narrowTo(before, allowed);
   const approvers = after.length > 0 ? after : [APPROVALS_DISABLED_SENTINEL];
   delete entry.execApprovals;
+  if (opensDm) {
+    entry.dmPolicy = "open";
+  } else if (!people.some(Boolean)) {
+    entry.dmPolicy ??= "allowlist";
+  }
   if (!hasExec && !opensDm && isDeepStrictEqual(approvers, people)) {
     return;
   }
   entry.allowFrom = approvers;
-  if (opensDm) {
-    entry.dmPolicy = "open";
-  } else if (hasExec && !people.some(Boolean)) {
-    entry.dmPolicy ??= "allowlist";
-  }
   const names = approvers.filter((id) => !/^(openclaw|ACCESSGROUP):/.test(id)).join(", ");
   changes.push(
     `${path}.allowFrom now lets ${names || "no one"} approve actions and run admin commands. Owners in commands.ownerAllowFrom still can. To change who else can, edit ${path}.allowFrom${commands ? " and commands.allowFrom" : ""}.`,

@@ -726,23 +726,27 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     expect(migrate(config).changes).toEqual([]);
   });
 
-  it("doesn't open an account's direct messages when its allowFrom has only a bare prefix", () => {
-    const { qqbot } = migrate({
-      commands: { allowFrom: { qqbot: [] } },
-      channels: {
-        qqbot: {
-          appId: "1",
-          accounts: {
-            work: { allowFrom: ["qqbot:"], execApprovals: {}, directSenderAllowFrom: ["M2"] },
-          },
-        },
-      },
-    });
-    expect(qqbot).toMatchObject({
-      dmPolicy: "open",
-      accounts: { work: { dmPolicy: "allowlist", allowFrom: locked } },
-    });
-  });
+  it.each([
+    [{ execApprovals: {} }, { allowFrom: { qqbot: [] } }],
+    [{}, { allowFrom: { qqbot: [] } }],
+    [{}, {}],
+  ])(
+    "keeps an account closed when its allowFrom has only a bare prefix: %j %j",
+    (entry, commands) => {
+      const work = { ...entry, allowFrom: ["qqbot:"], directSenderAllowFrom: ["M2"] };
+      const { config, qqbot } = migrate({
+        commands,
+        channels: { qqbot: { appId: "1", accounts: { work } } },
+      });
+      expect(qqbot).toMatchObject({
+        dmPolicy: "open",
+        accounts: { work: { dmPolicy: "allowlist" } },
+      });
+      expect(migrate(config).qqbot).toMatchObject({
+        accounts: { work: { dmPolicy: "allowlist", allowFrom: locked } },
+      });
+    },
+  );
 
   it("selects the lowercase named default without closing wildcard DMs", () => {
     const { qqbot } = migrateChannel({
