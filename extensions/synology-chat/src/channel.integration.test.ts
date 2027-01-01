@@ -16,7 +16,7 @@ import {
   synologyIngressStopMock,
   tryHandleSynologyHostedMediaRequestMock,
 } from "./channel.test-mocks.js";
-import { sendHostedFileUrl, sendMessage } from "./client.js";
+import { sendHostedFileUrl, sendMessage, sendMessageWithStatus } from "./client.js";
 import { SynologyAttachmentError } from "./hosted-media-route.js";
 import { prepareSynologyHostedMedia } from "./outbound-media.js";
 import { makeFormBody, makeReq, makeRes } from "./test-http-utils.js";
@@ -328,6 +328,7 @@ describe("Synology channel wiring integration", () => {
       options: {
         load?: (file: string, signal?: AbortSignal) => void;
         sendText?: (text: string) => { messageIds: string[] } | false | void | Promise<never>;
+        sendNotice?: () => "rejected" | "indeterminate" | void | Promise<never>;
         fileStatus?: "accepted" | "rejected" | "indeterminate";
         beforeNotice?: () => void;
         afterDeliver?: () => void;
@@ -347,12 +348,15 @@ describe("Synology channel wiring integration", () => {
         return { status: options.fileStatus ?? "accepted" };
       });
       vi.mocked(sendMessage).mockImplementation(async (...args) => {
-        if (args[4]) {
-          options.beforeNotice?.();
-          await args[4]();
-        }
         posts.push(args[1]);
         return options.sendText?.(args[1]) ?? { messageIds: [] };
+      });
+      vi.mocked(sendMessageWithStatus).mockImplementation(async (...args) => {
+        options.beforeNotice?.();
+        await args[4]?.();
+        posts.push(args[1]);
+        const status = await options.sendNotice?.();
+        return status ? { status } : { status: "accepted", messageIds: [] };
       });
       let outcome: unknown;
       dispatchReplyWithBufferedBlockDispatcher.mockImplementationOnce(async (params) => {
@@ -469,8 +473,13 @@ describe("Synology channel wiring integration", () => {
     });
 
     const noticeFailures = [
-      { failure: "is refused", sendNotice: () => false as const },
-      { failure: "cannot be sent", sendNotice: () => Promise.reject(new Error("offline")) },
+      { failure: "is refused", repeated: [notice], sendNotice: () => "rejected" as const },
+      {
+        failure: "cannot be sent",
+        repeated: [notice],
+        sendNotice: () => Promise.reject(new Error("offline")),
+      },
+      { failure: "may have arrived", repeated: [], sendNotice: () => "indeterminate" as const },
     ];
     const loadWithoutChart = (name: string) => {
       if (name === "chart") {
@@ -494,10 +503,7 @@ describe("Synology channel wiring integration", () => {
       async ({ text, mediaUrls, sent, sendNotice }) => {
         const { posts, outcome } = await deliverReply(
           { text, mediaUrls },
-          {
-            sendText: (sentText) => (sentText === text ? undefined : sendNotice()),
-            load: loadWithoutChart,
-          },
+          { sendNotice, load: loadWithoutChart },
         );
         expect(posts).toEqual(sent);
         expect(isChannelPartialDeliveryError(outcome)).toBe(true);
@@ -512,7 +518,7 @@ describe("Synology channel wiring integration", () => {
       async ({ sendNotice }) => {
         const { posts, outcome } = await deliverReply(
           { mediaUrls: ["chart"] },
-          { sendText: sendNotice, load: loadWithoutChart },
+          { sendNotice, load: loadWithoutChart },
         );
         expect(posts).toEqual([notice]);
         expect(outcome).toBeInstanceOf(Error);
@@ -522,21 +528,27 @@ describe("Synology channel wiring integration", () => {
 
     it.each(noticeFailures)(
       "never leaves a file to the final reply once it may have arrived and the notice $failure",
-      async ({ sendNotice }) => {
+      async ({ repeated, sendNotice }) => {
         const { posts, outcome } = await deliverReply(
           { mediaUrls: ["chart"] },
-          { kind: "block", fileStatus: "indeterminate", sendText: sendNotice },
+          { kind: "block", fileStatus: "indeterminate", sendNotice },
         );
-        expect(posts).toEqual([file("chart"), notice, notice]);
+        expect(posts).toEqual([file("chart"), notice, ...repeated]);
         expect(outcome).toBeInstanceOf(Error);
         expect(isChannelPartialDeliveryError(outcome)).toBe(false);
       },
     );
 
     it.each([
-      { name: "once after the turn", stopped: false, sent: ["Hi.", file("chart"), notice, notice] },
-      { name: "never after a stop", stopped: true, sent: ["Hi.", file("chart"), notice] },
-    ])("repeats the refused notice of a streamed reply $name", async ({ stopped, sent }) => {
+      { name: "a refused notice once", status: "rejected", stopped: false, repeated: [notice] },
+      { name: "no notice after a stop", status: "rejected", stopped: true, repeated: [] },
+      {
+        name: "no notice that may have arrived",
+        status: "indeterminate",
+        stopped: false,
+        repeated: [],
+      },
+    ] as const)("repeats $name after a streamed reply", async ({ status, stopped, repeated }) => {
       const turn = new AbortController();
       let notices = 0;
       const { posts, errors } = await deliverReply(
@@ -545,18 +557,18 @@ describe("Synology channel wiring integration", () => {
           kind: "block",
           fileStatus: "rejected",
           abortSignal: turn.signal,
-          sendText: (text) => (text === "Hi." || ++notices > 1 ? undefined : false),
+          sendNotice: () => (++notices > 1 ? undefined : status),
           afterDeliver: () => stopped && turn.abort(),
         },
       );
-      expect(posts).toEqual(sent);
+      expect(posts).toEqual(["Hi.", file("chart"), notice, ...repeated]);
       expect(errors).not.toContainEqual(expect.stringContaining("notice could not be sent"));
     });
 
     it("leaves a streamed file to the final reply when the file and the notice are refused", async () => {
       const { posts, outcome } = await deliverReply(
         { mediaUrls: ["chart"] },
-        { kind: "block", fileStatus: "rejected", sendText: () => false },
+        { kind: "block", fileStatus: "rejected", sendNotice: () => "rejected" },
       );
       expect(posts).toEqual([file("chart"), notice]);
       expect(outcome).toEqual({ visibleReplySent: false });

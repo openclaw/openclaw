@@ -10,6 +10,7 @@ import {
   resolveLegacyWebhookNameToChatUserId as lookupUser,
   sendHostedFileUrl,
   sendMessage,
+  sendMessageWithStatus,
 } from "./client.js";
 import type { SynologyHostedMediaUrl } from "./outbound-media.js";
 
@@ -306,6 +307,18 @@ describe("sendMessage", () => {
   it("does not coerce partial numeric user ids into recipients", async () => {
     await sendText("Hello", "42abc");
     expect(payload()).toEqual({ text: "Hello" });
+  });
+});
+
+describe("sendMessageWithStatus", () => {
+  it.each([
+    ["a lost connection", requestError(new Error("connection reset")), "indeterminate"],
+    ["a server error", responseHandler(503, ["{}"]), "indeterminate"],
+    ["a refusal", responseHandler(200, ['{"success":false}']), "rejected"],
+  ] as const)("reports %s", async (_name, handler, status) => {
+    post.mockImplementation(handler);
+    expect(await settleTimers(sendMessageWithStatus(webhookUrl, "Hello"))).toEqual({ status });
+    expect(post).toHaveBeenCalledTimes(1);
   });
 });
 

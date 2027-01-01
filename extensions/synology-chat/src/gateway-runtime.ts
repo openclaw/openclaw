@@ -10,7 +10,7 @@ import { resolveOutboundMediaUrls, type ReplyPayload } from "openclaw/plugin-sdk
 import { buildAgentSessionKey } from "openclaw/plugin-sdk/routing";
 import { registerPluginHttpRoute } from "openclaw/plugin-sdk/webhook-ingress";
 import { listAccountIds, resolveAccount } from "./accounts.js";
-import { sendMessage } from "./client.js";
+import { sendMessage, sendMessageWithStatus } from "./client.js";
 import {
   resolveSynologyPublicWebhookRouteKey,
   SynologyAttachmentError,
@@ -220,7 +220,29 @@ function describeAttachmentFailure(error: unknown): string {
   return `The file could not be loaded${details.length > 0 ? ` (${details.join(", ")})` : ""}.`;
 }
 
-type AttachmentNoticeState = { owed: boolean; signal?: AbortSignal };
+type AttachmentNoticeState = { status?: "owed" | "unconfirmed"; signal?: AbortSignal };
+
+async function sendAttachmentNotice(
+  account: ResolvedSynologyChatAccount,
+  to: string,
+  state: AttachmentNoticeState,
+) {
+  if (state.status === "unconfirmed") {
+    return false;
+  }
+  state.status = undefined;
+  const { status } = await sendMessageWithStatus(
+    account.incomingUrl,
+    ATTACHMENT_FAILURE_NOTICE,
+    to,
+    account.allowInsecureSsl,
+    async () => state.signal?.throwIfAborted(),
+  );
+  if (status === "indeterminate") {
+    state.status = "unconfirmed";
+  }
+  return status === "accepted";
+}
 
 async function deliverSynologyReply(
   params: Omit<Parameters<typeof sendSynologyAttachment>[0], "mediaUrl" | "caption"> & {
@@ -231,21 +253,18 @@ async function deliverSynologyReply(
   },
 ) {
   const { payload, isFinal, noticeState, log, ...target } = params;
-  const sendText = async (text: string, beforePost?: () => Promise<void>) =>
-    Boolean(
-      await sendMessage(
-        target.account.incomingUrl,
-        text,
-        target.to,
-        target.account.allowInsecureSsl,
-        beforePost,
-      ),
-    );
   let visibleReplySent = false;
   let partialError: Error | undefined;
   if (payload.text) {
     try {
-      visibleReplySent = await sendText(payload.text);
+      visibleReplySent = Boolean(
+        await sendMessage(
+          target.account.incomingUrl,
+          payload.text,
+          target.to,
+          target.account.allowInsecureSsl,
+        ),
+      );
       if (!visibleReplySent) {
         if (!isFinal) {
           return { visibleReplySent };
@@ -285,24 +304,20 @@ async function deliverSynologyReply(
     let noticeSent = false;
     let noticeError: unknown;
     try {
-      noticeSent = await sendText(ATTACHMENT_FAILURE_NOTICE, async () =>
-        target.signal?.throwIfAborted(),
-      );
+      noticeSent = await sendAttachmentNotice(target.account, target.to, noticeState);
     } catch (error) {
       noticeError = error;
     }
-    if (noticeSent) {
-      noticeState.owed = false;
-    } else if (!target.signal?.aborted) {
+    if (!noticeSent && !target.signal?.aborted) {
       const failure = attachmentUnconfirmed
         ? new Error("Synology Chat did not confirm an attachment or accept the failure notice")
         : toErrorObject(noticeError, "Synology Chat did not accept the attachment failure notice");
-      if (!visibleReplySent && (isFinal || noticeError || attachmentUnconfirmed)) {
-        noticeState.owed = !isFinal;
-        throw failure;
+      const leftToFinal = !visibleReplySent && !isFinal && !noticeError && !attachmentUnconfirmed;
+      if (!isFinal && !leftToFinal) {
+        noticeState.status ??= "owed";
       }
-      if (visibleReplySent) {
-        noticeState.owed = !isFinal;
+      if (!visibleReplySent && !leftToFinal) {
+        throw failure;
       }
       partialError ??= createChannelPartialDeliveryError(failure, {
         visibleReplySent: true,
@@ -320,29 +335,16 @@ async function deliverSynologyReply(
 async function sendOwedAttachmentNotice(
   account: ResolvedSynologyChatAccount,
   to: string,
-  noticeState: AttachmentNoticeState,
+  state: AttachmentNoticeState,
   log?: WebhookHandlerDeps["log"],
 ) {
-  if (!noticeState.owed || noticeState.signal?.aborted) {
+  if (state.status !== "owed" || state.signal?.aborted) {
     return;
   }
-  try {
-    const sent = await sendMessage(
-      account.incomingUrl,
-      ATTACHMENT_FAILURE_NOTICE,
-      to,
-      account.allowInsecureSsl,
-      async () => noticeState.signal?.throwIfAborted(),
-    );
-    if (sent) {
-      return;
-    }
-  } catch {
-    if (noticeState.signal?.aborted) {
-      return;
-    }
+  const sent = await sendAttachmentNotice(account, to, state).catch(() => false);
+  if (!sent && !state.signal?.aborted) {
+    log?.error?.("Reply attachment failure notice could not be sent");
   }
-  log?.error?.("Reply attachment failure notice could not be sent");
 }
 
 export async function registerSynologyWebhookRoute(params: {
@@ -393,7 +395,7 @@ export async function registerSynologyWebhookRoute(params: {
             identityLinks: currentCfg.session?.identityLinks,
           });
 
-          const noticeState: AttachmentNoticeState = { owed: false };
+          const noticeState: AttachmentNoticeState = {};
           await rt.channel.inbound.run({
             channel: CHANNEL_ID,
             accountId: account.accountId,
