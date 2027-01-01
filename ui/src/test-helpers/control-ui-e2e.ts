@@ -795,10 +795,12 @@ function installControlUiMockGateway(
     raw: string | null;
     config: unknown;
     hash: string;
+    configRevisionHash: string | null;
     appliedConfigHash: string | null;
   };
   let configRevision = 0;
-  let configState = readMockSnapshot(scenario.methodResponses["config.get"]);
+  let fileFixture = readMockSnapshot(scenario.methodResponses["config.get"]);
+  let configState = fileFixture;
   try {
     const raw = window.sessionStorage.getItem(configStateKey);
     const stored: unknown = raw ? JSON.parse(raw) : null;
@@ -857,8 +859,12 @@ function installControlUiMockGateway(
     parsed = config,
   ) {
     const hash = `mock-config-hash-${++configRevision}`;
-    const fixture = readMockSnapshot(scenario.methodResponses["config.get"], true) ?? snapshot;
+    const fixture =
+      fileFixture ?? readMockSnapshot(scenario.methodResponses["config.get"], true) ?? snapshot;
     const before = mockConfigSource(fixture);
+    const wasApplied =
+      snapshot.appliedConfigHash === (snapshot.configRevisionHash ?? snapshot.hash);
+    const appliesRevision = method === "config.apply" || (method === "config.patch" && wasApplied);
     const saved: MockConfigSnapshot = {
       ...snapshot,
       exists: true,
@@ -876,8 +882,10 @@ function installControlUiMockGateway(
       issues: [],
       hash,
       configRevisionHash: hash,
-      appliedConfigHash: method === "config.set" ? snapshot.appliedConfigHash : hash,
+      appliedConfigHash: appliesRevision ? hash : snapshot.appliedConfigHash,
     };
+    delete saved.applyFailed;
+    delete saved.writeError;
     replaceMockSnapshot(saved);
     return saved;
   }
@@ -1422,7 +1430,7 @@ function installControlUiMockGateway(
           ? readMockSnapshot(seed, true)
           : null);
       if (snapshot) {
-        const scripted = configState ? undefined : responseFixtures.select(method, params);
+        const scripted = fileFixture ? undefined : responseFixtures.select(method, params);
         if (scripted?.found) {
           return scripted.value;
         }
@@ -2403,7 +2411,8 @@ function installControlUiMockGateway(
       responseFixtures.resetSequence(method);
       methodResponseOverrides[method] = payload;
       if (method === "config.get") {
-        replaceMockSnapshot(readMockSnapshot(payload));
+        fileFixture = readMockSnapshot(payload);
+        replaceMockSnapshot(fileFixture);
       }
       try {
         window.sessionStorage.setItem(

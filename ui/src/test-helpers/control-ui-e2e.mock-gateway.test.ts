@@ -519,6 +519,49 @@ it.for(["config.set", "config.apply"] as const)(
   },
 );
 
+it.for(["config.set", "config.apply"] as const)(
+  "keeps parsed %s replies in control after a preference save and reload",
+  async (method, { gatewayPage }) => {
+    const first = { ok: true, hash: "scripted", config: {} };
+    const second = { ok: true, hash: "next", config: { logging: { level: "info" } } };
+    const script = createControlUiMockGatewayInitScript({
+      methodResponses: {
+        "config.get": { config: {}, hash: "original" },
+        [method]: {
+          cases: [
+            { match: { raw: "{}" }, response: first },
+            { match: { baseHash: first.hash }, response: second },
+          ],
+        },
+      },
+    });
+    gatewayPage.execute(script);
+    const client = gatewayPage.connect();
+    await flushMockTimers();
+    const config = { ui: { prefs: { themeMode: "dark" } } };
+    const saved = await client.request("theme", "config.patch", { raw: JSON.stringify(config) });
+    gatewayPage.execute(script);
+    const { request, frames } = gatewayPage.connect();
+    await flushMockTimers();
+    const current = await request("before", "config.get", {});
+    expect(current).toMatchObject({ config, hash: saved.hash });
+    expect(await request("custom", method, { baseHash: current.hash, raw: "{}" })).toEqual(first);
+    const raw = JSON.stringify(second.config);
+    expect(await request("follow", method, { baseHash: first.hash, raw })).toEqual(second);
+    await request("stale", method, { baseHash: "original", raw });
+    expect(frames.find((frame) => frame.id === "stale")).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_REQUEST" },
+    });
+    expect(await request("after", "config.get", {})).toEqual(current);
+    expect(await request("default", method, { baseHash: current.hash, raw })).toEqual({
+      ok: true,
+      hash: "mock-config-hash-2",
+      config: second.config,
+    });
+  },
+);
+
 it.for(["unversioned", "versioned"] as const)(
   "refreshes an unchanged preference from %s parsed settings",
   async (kind, { gatewayPage }) => {
@@ -548,6 +591,60 @@ it.for(["unversioned", "versioned"] as const)(
     expect(
       await reloaded.request("save", "config.set", { baseHash: read.hash, raw: "{}" }),
     ).toMatchObject({ ok: true, hash: "mock-config-hash-1" });
+  },
+);
+
+it.for([{ appliedConfigHash: "running" }, { appliedConfigHash: null }])(
+  "keeps a full save pending through a preference change with applied revision $appliedConfigHash",
+  async ({ appliedConfigHash }, { gatewayPage }) => {
+    const config = { gateway: { port: 18789, reload: { mode: "off" } } };
+    const snapshot = {
+      config,
+      raw: JSON.stringify(config),
+      hash: "file",
+      configRevisionHash: "running",
+      appliedConfigHash,
+      ...(appliedConfigHash === null ? { applyFailed: true } : {}),
+    };
+    const script = createControlUiMockGatewayInitScript({
+      methodResponses: { "config.get": snapshot },
+    });
+    gatewayPage.execute(script);
+    const { request } = gatewayPage.connect();
+    await flushMockTimers();
+    const gateway = { ...config.gateway, port: 18790 };
+    const saved = await request("port", "config.set", {
+      baseHash: snapshot.hash,
+      raw: JSON.stringify({ gateway }),
+    });
+    const ui = { prefs: { themeMode: "dark" } };
+    const patch = { raw: JSON.stringify({ ui }) };
+    const edited = await request("theme", "config.patch", patch);
+    expect(saved).toMatchObject({ ok: true, hash: "mock-config-hash-1" });
+    expect(edited).toMatchObject({ ok: true, hash: "mock-config-hash-2" });
+    expect(edited.config).toEqual({ gateway, ui });
+    gatewayPage.execute(script);
+    const reloaded = gatewayPage.connect();
+    await flushMockTimers();
+    const pending = await reloaded.request("pending", "config.get", {});
+    expect(pending).toMatchObject({
+      config: edited.config,
+      hash: edited.hash,
+      configRevisionHash: edited.hash,
+      appliedConfigHash,
+    });
+    expect(pending).not.toHaveProperty("applyFailed");
+    expect(await reloaded.request("repeat", "config.patch", patch)).toMatchObject({ noop: true });
+    expect(await reloaded.request("after", "config.get", {})).toEqual(pending);
+    const applied = await reloaded.request("apply", "config.apply", {
+      baseHash: pending.hash,
+      raw: pending.raw,
+    });
+    expect(await reloaded.request("current", "config.get", {})).toMatchObject({
+      config: edited.config,
+      configRevisionHash: applied.hash,
+      appliedConfigHash: applied.hash,
+    });
   },
 );
 
@@ -670,6 +767,7 @@ it("keeps separate raw and applied revisions after an unchanged preference", asy
     parsed: null,
     config: edited,
     hash: write.hash,
+    appliedConfigHash: write.hash,
   });
 });
 
@@ -753,6 +851,7 @@ it.for([
       raw: initialRaw,
       config: {},
       hash: "invalid",
+      writeError: { code: "UNAVAILABLE", message: "Earlier save failed" },
       ...(initialRaw === null
         ? { parsed: null, configRevisionHash: null, appliedConfigHash: null }
         : {}),
@@ -786,6 +885,7 @@ it.for([
       });
       const repaired = await request("repaired", "config.get", {});
       expect(repaired).toMatchObject({ valid: true, issues: [] });
+      expect(repaired).not.toHaveProperty("writeError");
       if (initialRaw === null) {
         expect(repaired.parsed).toEqual({});
       }
@@ -795,7 +895,10 @@ it.for([
       hash: repair === "replacement" ? "mock-config-hash-1" : "mock-config-hash-2",
     });
     if (initialRaw === null) {
-      expect(await request("edited", "config.get", {})).toMatchObject({ parsed: JSON.parse(raw) });
+      expect(await request("edited", "config.get", {})).toMatchObject({
+        parsed: JSON.parse(raw),
+        appliedConfigHash: repair === "config.set" ? null : "mock-config-hash-2",
+      });
     }
   },
 );
