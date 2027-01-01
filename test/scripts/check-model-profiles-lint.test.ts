@@ -188,6 +188,39 @@ it("tracks the asserted fixture property rather than unrelated setup writes", ()
   expect(check(1)).toContain("fixture-model-profile.test.ts: 1 > 0");
 });
 
+it("follows nested destructuring and aliases to the exact assigned field", () => {
+  const { write, check } = repo();
+  const file = "test/scripts/destructured-model-profile.test.ts";
+  const fixture = `import { select } from './model-profile-selection.js';
+    const fixture = { inner: {} };
+    beforeEach(() => { fixture.inner.selection = select(); });`;
+  write(
+    file,
+    `${fixture}
+    it('compares a destructured result', () => {
+      const profile = parseYaml(input);
+      const { selection } = fixture.inner;
+      expect(selection.level).toBe(profile.spec.level);
+    });
+    it('compares an aliased result', () => {
+      const profile = parseYaml(input);
+      const { inner: { selection: picked } } = fixture;
+      expect(picked.level).toBe(profile.spec.level);
+    });`,
+  );
+  check(0);
+  write(
+    file,
+    `${fixture}
+    it('copies an unmodified field', () => {
+      const profile = parseYaml(input);
+      const { other: selected } = fixture.inner;
+      expect(selected.level).toBe(profile.spec.level);
+    });`,
+  );
+  expect(check(1)).toContain("destructured-model-profile.test.ts: 1 > 0");
+});
+
 it("does not credit a fixture passed through an imported copy helper", () => {
   const { write, check } = repo();
   write(
@@ -280,6 +313,24 @@ it("isolates staged sources and requires pruning without allowing a provider tra
   check(0);
   write(family, chat + behavior);
   expect(check(1)).toContain("[profile-leaf-count-ratchet]");
+});
+
+it("preserves sparse debt on prune but counts real working-tree deletions", () => {
+  const { write, read, check, git, commit, file } = repo();
+  const allowance = "profile-leaf-count-ratchet extensions/demo/model-profiles\t1\n";
+  write(family, chat + behavior);
+  write(baseline, allowance);
+  commit();
+  git("sparse-checkout", "set", "--cone", "config");
+  expect(fs.existsSync(file(family))).toBe(false);
+  check(0);
+  check(0, "--prune");
+  expect(read(baseline)).toContain(allowance);
+  git("sparse-checkout", "disable");
+  fs.rmSync(file(family));
+  expect(check(1)).toContain("--prune");
+  check(0, "--prune");
+  expect(read(baseline)).not.toContain(allowance);
 });
 
 it("counts inherited chat scope across the staged chain and respects narrower tasks", () => {

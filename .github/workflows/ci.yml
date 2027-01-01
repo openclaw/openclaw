@@ -4306,7 +4306,7 @@ jobs:
           time -p "${prefix[@]}" node --import tsx "$runner"
 
       - name: Upload adaptive CI observations
-        if: ${{ always() && github.repository == 'openclaw/openclaw' && needs.preflight.outputs.frozen_target == 'false' && matrix.adaptive_observations == true && (github.event_name == 'schedule' || (github.event_name == 'pull_request' && endsWith(github.run_id, '0'))) }}
+        if: &adaptive_observations ${{ always() && github.repository == 'openclaw/openclaw' && needs.preflight.outputs.frozen_target == 'false' && matrix.adaptive_observations == true && (github.event_name == 'schedule' || (github.event_name == 'pull_request' && endsWith(github.run_id, '0'))) }}
         continue-on-error: true
         uses: *upload_artifact_v7
         with:
@@ -4318,7 +4318,7 @@ jobs:
           retention-days: 7
 
       - name: Evaluate adaptive CI observations
-        if: ${{ always() && github.repository == 'openclaw/openclaw' && needs.preflight.outputs.frozen_target == 'false' && matrix.adaptive_observations == true && (github.event_name == 'schedule' || (github.event_name == 'pull_request' && endsWith(github.run_id, '0'))) }}
+        if: *adaptive_observations
         continue-on-error: true
         env:
           BOAT_TEST_RUNNER: ${{ github.run_attempt == 1 && startsWith(matrix.runner_label || matrix.runner, 'boat') }}
@@ -4342,7 +4342,7 @@ jobs:
           exit "$evaluation_status"
 
       - name: Upload adaptive CI evaluations
-        if: ${{ always() && github.repository == 'openclaw/openclaw' && needs.preflight.outputs.frozen_target == 'false' && matrix.adaptive_observations == true && (github.event_name == 'schedule' || (github.event_name == 'pull_request' && endsWith(github.run_id, '0'))) }}
+        if: *adaptive_observations
         continue-on-error: true
         uses: *upload_artifact_v7
         with:

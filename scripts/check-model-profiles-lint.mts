@@ -102,13 +102,56 @@ function mirrorTests(file: string, source: string) {
       /model-profiles?\b/iu.test(text(call)) &&
       /\.ya?ml/u.test(text(call))) ||
     (name === "parse" && /from ["']yaml["']/u.test(source));
-  function originOf(value: Node, scope: Scope) {
+  function keyOf(key: Node, computed: boolean) {
+    if (!computed && key.type === "Identifier") {
+      return key.name;
+    }
+    return key.type === "StringLiteral" || key.type === "NumericLiteral"
+      ? String(key.value)
+      : undefined;
+  }
+  function bindingKeys(pattern: Node, target: Node): string[] | undefined {
+    if (pattern === target) {
+      return [];
+    }
+    if (pattern.type === "AssignmentPattern") {
+      return bindingKeys(pattern.left, target);
+    }
+    if (pattern.type === "ObjectPattern") {
+      for (const prop of pattern.properties) {
+        if (prop.type === "ObjectProperty") {
+          const key = keyOf(prop.key, prop.computed);
+          const nested = bindingKeys(prop.value, target);
+          if (key !== undefined && nested) {
+            return [key, ...nested];
+          }
+        }
+      }
+    } else if (pattern.type === "ArrayPattern") {
+      for (const [index, item] of pattern.elements.entries()) {
+        const nested = item && bindingKeys(item, target);
+        if (nested) {
+          return [String(index), ...nested];
+        }
+      }
+    }
+    return undefined;
+  }
+  function accessOf(value: Node, scope: Scope) {
+    const keys: string[] = [];
+    let known = true;
     let origin = value;
     let current = scope;
     const seen = new Set<Node>();
     while (!seen.has(origin)) {
       seen.add(origin);
       if (origin.type === "MemberExpression" || origin.type === "OptionalMemberExpression") {
+        const key = keyOf(origin.property, origin.computed);
+        if (key === undefined) {
+          known = false;
+        } else {
+          keys.unshift(key);
+        }
         origin = origin.object;
       } else if (origin.type === "AwaitExpression") {
         origin = origin.argument;
@@ -120,14 +163,14 @@ function mirrorTests(file: string, source: string) {
         origin = origin.expression;
       } else if (origin.type === "Identifier") {
         const binding = current.getBinding(origin.name);
-        if (
-          !binding?.constant ||
-          !binding.path.isVariableDeclarator() ||
-          binding.path.node.id.type !== "Identifier" ||
-          !binding.path.node.init
-        ) {
+        if (!binding?.constant || !binding.path.isVariableDeclarator() || !binding.path.node.init) {
           break;
         }
+        const pathKeys = bindingKeys(binding.path.node.id, binding.identifier);
+        if (!pathKeys) {
+          break;
+        }
+        keys.unshift(...pathKeys);
         current = binding.path.scope;
         origin = binding.path.node.init;
       } else if (
@@ -140,23 +183,10 @@ function mirrorTests(file: string, source: string) {
         break;
       }
     }
-    return origin;
+    return { origin, member: known && keys.length ? JSON.stringify(keys) : undefined };
   }
-  function memberPath(value: Node) {
-    let node = value;
-    const keys: string[] = [];
-    while (node.type === "MemberExpression" || node.type === "OptionalMemberExpression") {
-      const key = node.property;
-      if (!node.computed && key.type === "Identifier") {
-        keys.unshift(key.name);
-      } else if (key.type === "StringLiteral" || key.type === "NumericLiteral") {
-        keys.unshift(String(key.value));
-      } else {
-        return undefined;
-      }
-      node = node.object;
-    }
-    return JSON.stringify(keys);
+  function originOf(value: Node, scope: Scope) {
+    return accessOf(value, scope).origin;
   }
   type Write = { owner: Node; position: number; scope: Scope; value?: Node; member?: string };
   const writes = new Map<Node, Write[]>();
@@ -203,13 +233,8 @@ function mirrorTests(file: string, source: string) {
     },
     AssignmentExpression({ node, scope }) {
       if (node.left.type === "MemberExpression") {
-        recordWrite(
-          originOf(node.left.object, scope),
-          scope,
-          node,
-          node.right,
-          memberPath(node.left),
-        );
+        const { origin, member } = accessOf(node.left, scope);
+        recordWrite(origin, scope, node, node.right, member);
       } else if (node.left.type === "Identifier" && node.operator === "=") {
         const binding = scope.getBinding(node.left.name);
         if (binding) {
@@ -249,17 +274,20 @@ function mirrorTests(file: string, source: string) {
       if (found) {
         return;
       }
-      if (part.type === "MemberExpression" || part.type === "OptionalMemberExpression") {
-        const member = memberPath(part);
+      if (
+        part.type === "MemberExpression" ||
+        part.type === "OptionalMemberExpression" ||
+        part.type === "Identifier"
+      ) {
+        const { origin, member } = accessOf(part, scope);
         const assignment =
-          member &&
-          visibleWrites(originOf(part.object, scope), assertion)?.findLast(
-            (write) => write.member === member,
-          );
+          member && visibleWrites(origin, assertion)?.findLast((write) => write.member === member);
         if (assignment && assignment.value) {
           found = usesProfile(assignment.value, assignment.scope, mode, assertion, seen);
+          return;
         }
-      } else if (part.type === "CallExpression") {
+      }
+      if (part.type === "CallExpression") {
         const callee = part.callee;
         if (parsesProfile(text(callee), part)) {
           found = mode === "input";
@@ -542,29 +570,44 @@ function readCounts(root: string, staged: boolean, ref?: string) {
         "ls-files",
         "-z",
         "--cached",
-        ...(staged ? [] : ["--others", "--exclude-standard"]),
+        ...(staged ? [] : ["-t", "--others", "--exclude-standard"]),
         "--",
         ...inputs,
       ];
+  const sparse = new Set<string>();
   const files = execFileSync("git", args, {
     cwd: root,
     encoding: "utf8",
     maxBuffer: 32 * 1024 * 1024,
   })
     .split("\0")
+    .map((entry) => {
+      if (staged || ref) {
+        return entry;
+      }
+      const file = entry.slice(2);
+      if (entry.startsWith("S ")) {
+        sparse.add(file);
+      }
+      return file;
+    })
     .filter((file) =>
       /(?:^|\/)model-profiles\/[^/]+\.yml$|profile.*\.(?:generated|test)\.ts$/u.test(file),
     );
   if (staged || ref) {
     return collect(loadRatchetSources(root, files, ref));
   }
-  return collect(
-    new Map(
-      files
-        .filter((file) => fs.existsSync(path.join(root, file)))
-        .map((file) => [file, fs.readFileSync(path.join(root, file), "utf8")]),
-    ),
-  );
+  const sources = new Map<string, string>();
+  const omitted: string[] = [];
+  for (const file of files) {
+    const absolute = path.join(root, file);
+    if (fs.existsSync(absolute)) {
+      sources.set(file, fs.readFileSync(absolute, "utf8"));
+    } else if (sparse.has(file)) {
+      omitted.push(file);
+    }
+  }
+  return collect(new Map([...sources, ...loadRatchetSources(root, omitted)]));
 }
 
 function findings(title: string, deltas: RatchetCountDelta[]) {
