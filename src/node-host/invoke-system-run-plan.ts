@@ -11,7 +11,7 @@ import {
   inspectDispatchInvocation,
 } from "../infra/dispatch-wrapper-resolution.js";
 import { maskExecApprovalCommand } from "../infra/exec-approval-command-display.js";
-import { hasExactCommandDurableExecApproval } from "../infra/exec-approvals-allow-always.js";
+import { findExactCommandDurableExecApproval } from "../infra/exec-approvals-allow-always.js";
 import {
   hasStableExecutableLookup,
   resolveLiteralWindowsFileDispatch,
@@ -698,17 +698,6 @@ async function resolvePayloadInvocation(
   return { launchers };
 }
 
-export function matchExactShellCommand(
-  commandText: string,
-  allowlist: readonly ExecAllowlistEntry[],
-) {
-  return allowlist.find(
-    (entry) =>
-      entry.pattern.startsWith("=command:") &&
-      hasExactCommandDurableExecApproval({ allowlist: [entry], commandText }),
-  );
-}
-
 export async function resolveSystemRunFiles(params: {
   argv: string[];
   env?: NodeJS.ProcessEnv;
@@ -796,7 +785,7 @@ export async function resolveSystemRunFiles(params: {
   if (unwrapped.uncertainCwd || unwrapped.unboundLauncher) {
     return { ok: false as const, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
   }
-  let argvIndex = selection?.index ?? params.argv.length - shell.length;
+  let argvIndex = selection?.index ?? unwrapped.baseIndex;
   if (unwrapped.opaqueMultiplexerSeen) {
     argvIndex -= params.argv[argvIndex - 1] === "--" ? 2 : 1;
     if (unwrapKnownShellMultiplexerInvocation(params.argv.slice(argvIndex)).kind !== "unwrapped") {
@@ -1447,7 +1436,11 @@ export async function buildSystemRunApprovalPlan(
         preparingAllowlist: allowlist,
         exactCommand:
           command.shellPayload && allowlist
-            ? matchExactShellCommand(commandText, allowlist)
+            ? findExactCommandDurableExecApproval({
+                commandText,
+                allowlist,
+                commandMarkerOnly: true,
+              })
             : undefined,
         approvedCwdSnapshot: hardening.approvedCwdSnapshot,
         delegated: preferMacAppExecHost,

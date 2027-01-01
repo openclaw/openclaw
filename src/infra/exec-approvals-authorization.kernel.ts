@@ -136,7 +136,7 @@ export function assertCurrentUsageAuthorization(params: {
 function applyRecordedAllowlistMetadata(params: {
   file: ExecApprovalsFile;
   agentId: string | undefined;
-  keys: ReadonlySet<string>;
+  keys: Set<string>;
   command: string;
   resolvedPath?: string;
   matches: ExecAuthorizationCommitInput["matches"];
@@ -146,11 +146,11 @@ function applyRecordedAllowlistMetadata(params: {
   if (keys.size === 0) {
     return null;
   }
-  const wildcardCommand =
+  const exactNodeCommand =
     params.authorization.requireExactCommandApproval &&
     params.authorization.nodeReceiverKeys !== undefined &&
     params.matches.every((entry) => classifyExecAllowlistScope(entry) === "command text");
-  const target = params.agentId || (wildcardCommand ? "*" : undefined);
+  const target = params.agentId || (exactNodeCommand ? "*" : undefined);
   if (!target) {
     throw new Error("Exec allowlist metadata update requires an explicit agent id.");
   }
@@ -173,14 +173,20 @@ function applyRecordedAllowlistMetadata(params: {
       if (!keys.has(matchKey) || !isActiveMatch(entry, params.authorization)) {
         return entry;
       }
+      const commandMarker = classifyExecAllowlistScope(entry) === "command text";
+      if (exactNodeCommand) {
+        if (!commandMarker) {
+          return entry;
+        }
+        keys.delete(matchKey);
+      }
       changed = true;
       entryChanged = true;
       return Object.assign({}, entry, {
         id: entry.id ?? crypto.randomUUID(),
         lastUsedAt: Date.now(),
         lastUsedCommand:
-          isGeneratedHashedArgPattern(entry.argPattern) ||
-          classifyExecAllowlistScope(entry) === "command text"
+          isGeneratedHashedArgPattern(entry.argPattern) || commandMarker
             ? undefined
             : params.command,
         lastResolvedPath: matchedPaths.get(matchKey) ?? params.resolvedPath,

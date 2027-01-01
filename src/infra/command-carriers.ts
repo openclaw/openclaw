@@ -152,18 +152,24 @@ function parseCarrierOptionToken(
 
 function resolveEnvSplitPayload(
   payload: string,
-  trailingArgv: string[],
+  argv: string[],
+  payloadIndex: number,
   depth: number,
-): { argv: string[]; assignmentKeys: string[]; uncertainCwd: boolean } | null {
+) {
   const innerArgv = splitShellArgs(payload);
   if (!innerArgv || innerArgv.length === 0) {
     return null;
   }
-  const carriedArgv = [...innerArgv, ...trailingArgv];
+  const carriedArgv = [...innerArgv, ...argv.slice(payloadIndex + 1)];
   const innerEnvArgv = ["env", ...carriedArgv];
   const { prelude, uncertainCwd } = inspectEnvInvocation(innerEnvArgv, depth + 1);
+  const index = prelude?.literalCommandIndex;
   return {
     argv: prelude ? (prelude.splitArgv ?? innerEnvArgv.slice(prelude.commandIndex)) : carriedArgv,
+    literalCommandIndex:
+      index !== undefined && index > innerArgv.length
+        ? payloadIndex + index - innerArgv.length
+        : undefined,
     assignmentKeys: prelude?.assignmentKeys ?? [],
     uncertainCwd,
   };
@@ -172,6 +178,7 @@ function resolveEnvSplitPayload(
 type ParsedEnvInvocationPrelude = {
   assignmentKeys: string[];
   commandIndex: number;
+  literalCommandIndex?: number;
   splitArgv?: string[];
   usesModifiers: boolean;
 };
@@ -238,10 +245,9 @@ export function inspectEnvInvocation(
       if (splitStringOption) {
         const payloadIndex = splitStringOption.inlineValue === undefined ? index + 1 : index;
         const payload = splitStringOption.inlineValue ?? argv[payloadIndex];
-        const trailingIndex = payloadIndex + 1;
         const split =
           typeof payload === "string"
-            ? resolveEnvSplitPayload(payload, argv.slice(trailingIndex), depth)
+            ? resolveEnvSplitPayload(payload, argv, payloadIndex, depth)
             : null;
         if (!split) {
           return { prelude: null, uncertainCwd: true };
@@ -251,7 +257,8 @@ export function inspectEnvInvocation(
           changesLookup: true,
           prelude: {
             assignmentKeys: [...assignmentKeys, ...split.assignmentKeys],
-            commandIndex: trailingIndex,
+            commandIndex: payloadIndex + 1,
+            literalCommandIndex: split.literalCommandIndex,
             splitArgv: split.argv,
             usesModifiers,
           },
@@ -263,7 +270,7 @@ export function inspectEnvInvocation(
       continue;
     }
     return {
-      prelude: { assignmentKeys, commandIndex: index, usesModifiers },
+      prelude: { assignmentKeys, commandIndex: index, literalCommandIndex: index, usesModifiers },
       uncertainCwd,
       changesLookup: changesLookup || assignmentKeys.some(isExecutableSearchKey),
     };

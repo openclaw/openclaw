@@ -108,20 +108,22 @@ export function unwrapArgvForMutableOperand(argv: string[]) {
   for (let depth = 0; ; depth++) {
     let next: string[] | null;
     const dispatch = inspectDispatchInvocation(current, depth);
+    let childIndex: number | undefined;
     if (dispatch) {
-      const prelude = dispatch.env?.prelude;
-      if (
-        prelude?.splitArgv &&
-        (prelude.splitArgv.length > current.length - prelude.commandIndex ||
-          prelude.splitArgv.some((arg, i, split) => arg !== current.at(i - split.length)))
-      ) {
-        ambiguousUtility = true;
-        break;
+      if (dispatch.command) {
+        const offset = dispatch.env
+          ? dispatch.env.prelude?.literalCommandIndex
+          : current.length - dispatch.command.length;
+        if (offset === undefined) {
+          ambiguousUtility = true;
+          break;
+        }
+        childIndex = baseIndex + offset;
       }
       dispatches.push({
         wrapper: dispatch.wrapper,
         index: baseIndex,
-        childIndex: dispatch.command ? argv.length - dispatch.command.length : undefined,
+        childIndex,
         file: dispatch.file,
       });
       if (dispatch.ambiguousUtility && !dispatch.env) {
@@ -167,7 +169,7 @@ export function unwrapArgvForMutableOperand(argv: string[]) {
     launchers.push(current[0] ?? "");
     unboundLauncher ||= depth >= MAX_DISPATCH_WRAPPER_DEPTH || next[0] !== next[0]?.trim();
     unboundLookup ||= changedLookup && !(next[0] ?? "").includes(path.sep);
-    baseIndex += current.length - next.length;
+    baseIndex = childIndex ?? baseIndex + current.length - next.length;
     current = next;
   }
   const powerShell = resolvePowerShellInvocation(current);

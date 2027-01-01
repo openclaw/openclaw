@@ -15,7 +15,10 @@ import {
   segmentsForInspection,
 } from "../infra/command-analysis/risks.js";
 import { createDedupeCache } from "../infra/dedupe.js";
-import { buildAllowlistEntryMatchKey } from "../infra/exec-approvals-allow-always.js";
+import {
+  buildAllowlistEntryMatchKey,
+  findExactCommandDurableExecApproval,
+} from "../infra/exec-approvals-allow-always.js";
 import { assertCurrentUsageAuthorization } from "../infra/exec-approvals-authorization.kernel.js";
 import {
   analyzeArgvCommand,
@@ -101,7 +104,6 @@ import {
   buildEnvOverrideRejectionMessage,
   getEnvAssignmentError,
   hardenApprovedExecutionPaths,
-  matchExactShellCommand,
   type SystemRunReceiver,
   matchSystemRunLaunchers,
   resolveSystemRunFiles,
@@ -377,7 +379,11 @@ async function evaluateNodeCommand(
   });
   const exactCommand =
     security === "allowlist" && parsed.shellPayload && !evaluation.uncertainCwd
-      ? matchExactShellCommand(formatExecCommand(parsed.argv), approvals.allowlist)
+      ? findExactCommandDurableExecApproval({
+          commandText: formatExecCommand(parsed.argv),
+          allowlist: approvals.allowlist,
+          commandMarkerOnly: true,
+        })
       : undefined;
   return { ...evaluation, exactCommand };
 }

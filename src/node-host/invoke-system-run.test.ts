@@ -1144,7 +1144,11 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       const split = [...timed, "/usr/bin/env", "-u", "date", "-S"];
       fs.writeFileSync(path.join(cwd, "date"), "unused");
       expect(await prepareCwd([...split, "./report a b"], cwd)).toMatchObject({ ok: false });
+      expect(await prepareCwd([...split, "-S", "./report", "./report"], cwd)).toMatchObject({
+        ok: false,
+      });
       requireApprovalPlan(await prepareCwd([...split, "X=1", "./report", "a", "b"], cwd));
+      requireApprovalPlan(await prepareCwd([...split, "-S", "X=1", "./report", ""], cwd));
       expect(await prepareCwd([...timed, "jump/../report"], cwd)).toMatchObject({ ok: false });
       requireApprovalPlan(await prepareCwd([...timed, "nested/../report"], cwd));
       const args = ["a", "", "c"];
@@ -5209,24 +5213,29 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.runIf(fs.existsSync("/bin/bash"))(
-    "preserves exact shell text and credits its wildcard owner",
+    "preserves exact shell text and credits only the supporting entry",
     async () => {
       const command = ["/bin/bash", "-c", "date -u"];
       const prepared = await prepareCwd(command, fixtureDir("saved-date-"));
       requireApprovalPlan(prepared);
       const pattern = createExactCommandPattern(prepared.plan.commandText);
-      for (const agentId of ["main", ""]) {
-        approvalsStore.saveExecApprovals(
-          policy("allowlist", "off", "deny", {
-            "*": { allowlist: [{ pattern, source: "allow-always" }] },
-          }),
-        );
+      const exact = { allowlist: [{ pattern, source: "allow-always" as const }] };
+      const manual = { allowlist: [{ pattern }] };
+      for (const [agentId, rules, owner] of [
+        ["", { "*": exact }, "*"],
+        ["main", { main: exact, "*": exact }, "*"],
+        ["main", { "*": manual, main: exact }, "main"],
+      ] as const) {
+        approvalsStore.saveExecApprovals(policy("allowlist", "off", "deny", rules));
         const result = await runLocal({ command, agentId, security: "allowlist", ask: "off" });
         expect(runArgv(result.runCommand)).toEqual(command);
-        const agents = loadExecApprovals().agents;
-        expect(agents?.["*"]?.allowlist?.[0]?.lastUsedAt).toBeDefined();
-        expect(agents?.["*"]?.allowlist?.[0]?.lastUsedCommand).toBeUndefined();
-        expect(agents?.main).toBeUndefined();
+        const agents = loadExecApprovals().agents ?? {};
+        expect(Object.keys(agents).toSorted()).toEqual(Object.keys(rules).toSorted());
+        for (const [key, agent] of Object.entries(agents)) {
+          const entry = agent.allowlist?.[0];
+          expect(Boolean(entry?.lastUsedAt)).toBe(key === owner);
+          expect(entry?.lastUsedCommand).toBeUndefined();
+        }
       }
     },
   );
