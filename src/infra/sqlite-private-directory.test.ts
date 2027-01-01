@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { scrubDoctorErrorMessage } from "../flows/doctor-error-message.js";
 import { withEnv } from "../test-utils/env.js";
 import { isPrivateDirectoryCreationRefused } from "./private-directory-creation.js";
 import { resolvePrivateSqliteSnapshotStagingRoot } from "./sqlite-private-directory.js";
@@ -52,21 +53,22 @@ it.each([
 describe.skipIf(process.platform === "win32")("private creation adapter on the native host", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-  it("points to a writable cache when the snapshot cache cannot be created", () => {
-    const root = tempDirs.make("sqlite-blocked-cache-");
-    const cache = path.join(root, "cache");
-    fs.writeFileSync(cache, "not a directory");
-    const error = captureFailure(() =>
-      resolvePrivateSqliteSnapshotStagingRoot({ XDG_CACHE_HOME: cache }),
-    );
-    expect(error).toMatchObject({
-      code: "EEXIST",
-      path: cache,
-      message: expect.stringContaining(
+  it.each(["cache", path.join("x".repeat(130), "y".repeat(130))])(
+    "keeps the writable cache hint in Doctor's bounded error for %s",
+    (name) => {
+      const root = tempDirs.make("sqlite-blocked-cache-");
+      const cache = path.join(root, name);
+      fs.mkdirSync(path.dirname(cache), { recursive: true });
+      fs.writeFileSync(cache, "not a directory");
+      const error = captureFailure(() =>
+        resolvePrivateSqliteSnapshotStagingRoot({ XDG_CACHE_HOME: cache }),
+      );
+      expect(error).toMatchObject({ code: "EEXIST", path: cache });
+      expect(scrubDoctorErrorMessage(error)).toContain(
         "set XDG_CACHE_HOME to an absolute path to a writable directory",
-      ),
-    });
-  });
+      );
+    },
+  );
 
   it("stages snapshots outside a group-writable home only for the default cache", () => {
     const home = tempDirs.make("sqlite-shared-home-");
