@@ -17,13 +17,7 @@ import {
   runOpenClawStateWriteTransaction,
 } from "../../state/openclaw-state-db.js";
 import { createSessionRepositoryWorkspaceInDatabase } from "../../state/session-repository-workspaces.kernel.js";
-import {
-  areDiagnosticsEnabledForProcess,
-  setDiagnosticsEnabledForProcess,
-} from "../diagnostic-events.js";
-import type { DiagnosticWorkerRequestFields } from "../diagnostic-process-types.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
-import { onWorkerRequestMetrics } from "../worker-request-diagnostics.js";
 import { withEngineStoreAdmission } from "./admission-scope.js";
 import {
   denyWhileSourceReserved,
@@ -33,6 +27,7 @@ import {
 import {
   mixedAgentConnection,
   mixedAgentPairs,
+  traceWrites,
   useMixedAgentPair,
 } from "./mixed-agent.conformance.test-support.js";
 import { getPostgresPhysicalFactsForPath } from "./physical-facts.js";
@@ -90,41 +85,24 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
             repositoryBranch: row.branch,
           });
         const source = await prepare();
-        const enabled = areDiagnosticsEnabledForProcess();
-        setDiagnosticsEnabledForProcess(true);
-        const writes: { request: string; timing: DiagnosticWorkerRequestFields["timing"] }[] = [];
-        const stop = onWorkerRequestMetrics(
-          (kind, request, phase, _depth, _wait, _duration, timing) => {
-            if (
-              kind === "sqlite_writer" &&
-              phase === "completed" &&
-              timing?.executeStarted !== undefined
-            ) {
-              writes.push({ request, timing });
-            }
-          },
-        );
         try {
-          await expect(
-            stateEngine === "postgres"
-              ? insertWithReservedSource(row, source, signal)
-              : insertRepositoryGitHubPublicationAsync(row, source),
-          ).resolves.toMatchObject({
-            request_id: row.request_id,
-            status: "requested",
-          });
+          const writes = await traceWrites(async () => {
+            await expect(
+              stateEngine === "postgres"
+                ? insertWithReservedSource(row, source, signal)
+                : insertRepositoryGitHubPublicationAsync(row, source),
+            ).resolves.toMatchObject({ request_id: row.request_id, status: "requested" });
+          }, "execute");
           if (stateEngine === "postgres") {
-            expect(writes).toContainEqual({
-              request: "execute",
-              timing: expect.objectContaining({
-                postgresStatementMs: expect.any(Number),
-                postgresCommitMs: expect.any(Number),
-              }),
+            const timing = writes.find(({ owner }) => owner?.engine === "postgres")?.owner
+              ?.postgresTiming;
+            expect(timing).toMatchObject({
+              statementMs: expect.any(Number),
+              commitMs: expect.any(Number),
             });
+            expect(timing?.lockWaitMs).toBeUndefined();
           }
         } finally {
-          stop();
-          setDiagnosticsEnabledForProcess(enabled);
           await source.release();
         }
         const queuedSource = await prepare();

@@ -73,6 +73,12 @@ type PostgresStatementTiming = {
   outcome: "ok" | "error";
 };
 
+export type PostgresWorkerTiming = {
+  lockWaitMs?: number;
+  statementMs?: number;
+  commitMs?: number;
+};
+
 export type PostgresStatementBatch = {
   failed?: true;
   statements: PostgresStatementTiming[];
@@ -110,9 +116,6 @@ export type DiagnosticWorkerRequestFields = {
       | "walCheckpointMs"
       | "admissionWaitMs"
       | "lockWaitMs"
-      | "postgresLockWaitMs"
-      | "postgresStatementMs"
-      | "postgresCommitMs"
       | "commitMs"
       | "nativeCommitMs",
       number

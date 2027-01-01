@@ -24,20 +24,6 @@ import {
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
-import {
-  areDiagnosticsEnabledForProcess,
-  registerDiagnosticExporterListener,
-  setDiagnosticsEnabledForProcess,
-  waitForDiagnosticEventsDrained,
-  type DiagnosticExporterPrivateData,
-} from "../diagnostic-events.js";
-import { markTrustedOtelDiagnosticListener } from "../diagnostic-otel-listener-provenance.js";
-import type { DiagnosticWorkerRequestFields } from "../diagnostic-process-types.js";
-import {
-  createDiagnosticTraceContext,
-  runWithDiagnosticTraceContext,
-} from "../diagnostic-trace-context.js";
-import { registerDiagnosticTracePropagationBridge } from "../diagnostic-trace-propagation.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import { PostgresSyncConnection } from "../postgres-sync/connection.js";
 import { isPostgresSqlConnection } from "../sql-connection.js";
@@ -47,6 +33,7 @@ import { withEngineStoreAdmission } from "./admission-scope.js";
 import {
   mixedAgentConnection,
   mixedAgentPairs,
+  traceWrites,
   useMixedAgentPair,
 } from "./mixed-agent.conformance.test-support.js";
 import { getPostgresPhysicalFacts } from "./physical-facts.js";
@@ -95,55 +82,6 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
       }
     };
 
-    async function traceWrites(run: (sample: () => void) => Promise<void>) {
-      const enabled = areDiagnosticsEnabledForProcess();
-      setDiagnosticsEnabledForProcess(true);
-      const trace = createDiagnosticTraceContext();
-      const events: {
-        request: string;
-        timing: DiagnosticWorkerRequestFields["timing"];
-        owner: DiagnosticExporterPrivateData["workerDatabase"];
-        postgres: DiagnosticExporterPrivateData["postgres"];
-      }[] = [];
-      const stop = registerDiagnosticExporterListener(
-        markTrustedOtelDiagnosticListener(
-          (event, _metadata, data: DiagnosticExporterPrivateData) => {
-            if (
-              event.type === "worker.request" &&
-              event.phase === "completed" &&
-              event.trace?.traceId === trace.traceId &&
-              event.requestClass.startsWith("session.")
-            ) {
-              events.push({
-                request: event.requestClass,
-                timing: event.timing,
-                owner: data.workerDatabase,
-                postgres: data.postgres,
-              });
-            }
-          },
-        ),
-        { include: ["worker.request"] },
-      );
-      let sampled = false;
-      const unregister = registerDiagnosticTracePropagationBridge({
-        resolveTraceContext: () => (sampled ? trace : undefined),
-      });
-      try {
-        await runWithDiagnosticTraceContext(trace, () =>
-          run(() => {
-            sampled = true;
-          }),
-        );
-        await waitForDiagnosticEventsDrained();
-        return events;
-      } finally {
-        unregister();
-        stop();
-        setDiagnosticsEnabledForProcess(enabled);
-      }
-    }
-
     it("attributes session writes to the agent store even without statement capture", async () => {
       await captureRuntimeConfigAsyncReader()();
       const scope = { agentId: "traced", env: env(), sessionKey: "agent:traced:main" };
@@ -168,15 +106,16 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
       expect(writes.every(({ owner }) => owner?.engine === agentEngine)).toBe(true);
       expect(writes[0]?.postgres).toBeUndefined();
       if (agentEngine === "postgres") {
-        for (const { request, timing } of writes) {
+        for (const { request, timing, owner } of writes) {
+          expect(Object.keys(timing ?? {}).filter((key) => key.startsWith("postgres"))).toEqual([]);
           if (request === "session.turn.prepare") {
-            expect(timing?.postgresLockWaitMs).toBeUndefined();
+            expect(owner?.postgresTiming?.lockWaitMs).toBeUndefined();
             continue;
           }
-          expect(timing).toMatchObject({
-            postgresLockWaitMs: expect.any(Number),
-            postgresStatementMs: expect.any(Number),
-            postgresCommitMs: expect.any(Number),
+          expect(owner?.postgresTiming).toMatchObject({
+            lockWaitMs: expect.any(Number),
+            statementMs: expect.any(Number),
+            commitMs: expect.any(Number),
           });
         }
         for (const { postgres } of writes.slice(1)) {
@@ -281,13 +220,13 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
           });
         }
         if (stateEngine === "postgres" || agentEngine === "postgres") {
-          expect(deletion?.timing).toMatchObject({
-            postgresLockWaitMs: expect.any(Number),
-            postgresStatementMs: expect.any(Number),
-            postgresCommitMs: expect.any(Number),
+          expect(deletion?.owner?.postgresTiming).toMatchObject({
+            lockWaitMs: expect.any(Number),
+            statementMs: expect.any(Number),
+            commitMs: expect.any(Number),
           });
         } else {
-          expect(deletion?.timing?.postgresLockWaitMs).toBeUndefined();
+          expect(deletion?.owner?.postgresTiming).toBeUndefined();
         }
         expect(fixture.readEntry()).toBeUndefined();
         expect(fixture.readBinding()).toBeUndefined();

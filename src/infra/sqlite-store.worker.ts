@@ -677,9 +677,7 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
     if (timing) {
       timing.replied = readProcessTimeMs();
       if (transactions?.postgresTiming) {
-        timing.postgresLockWaitMs = transactions.postgresTiming.lockWaitMs;
-        timing.postgresStatementMs = transactions.postgresTiming.statementMs;
-        timing.postgresCommitMs = transactions.postgresTiming.commitMs;
+        reply.postgresTiming = transactions.postgresTiming;
       }
       if (transactions?.count) {
         timing.admissionWaitMs = transactions.admissionWaitMs;

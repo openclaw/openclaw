@@ -21,18 +21,24 @@ function lockKeys(value: string | readonly string[]) {
 
 const committingReads = new WeakSet<PostgresSqlConnection>();
 
-function execWriteStep(db: PostgresSqlConnection, sql: string, phase: "lockWaitMs" | "commitMs") {
+function runWriteStep(phase: "lockWaitMs" | "commitMs", run: () => void) {
   const totals = currentSqliteOperationTiming()?.transactions;
   if (!totals) {
-    return db.exec(sql);
+    return run();
   }
   const previous = totals.postgresPhase;
   totals.postgresPhase = phase;
   try {
-    db.exec(sql);
+    run();
   } finally {
     totals.postgresPhase = previous;
   }
+}
+
+export function lockPostgresSourceSync(db: PostgresSqlConnection): void {
+  runWriteStep("lockWaitMs", () => {
+    db.prepare("SELECT pg_advisory_xact_lock(?)").get(db.advisoryLockKey);
+  });
 }
 
 export function commitPostgresReadSnapshot(db: PostgresSqlConnection): void {
@@ -146,7 +152,7 @@ function runTransaction<T>(
         if (readOnly) {
           db.exec(begin);
         } else {
-          execWriteStep(db, begin, "lockWaitMs");
+          runWriteStep("lockWaitMs", () => db.exec(begin));
         }
       }
       const previousTimeout =
@@ -174,7 +180,7 @@ function runTransaction<T>(
             db.exec("ROLLBACK");
           } else {
             prepareSqliteTransactionCommit(db);
-            execWriteStep(db, "COMMIT", "commitMs");
+            runWriteStep("commitMs", () => db.exec("COMMIT"));
             writeCommitted = true;
           }
         };

@@ -1504,13 +1504,13 @@ test.each([
           lockWaitMs: 2,
           commitMs: 3,
           nativeCommitMs: 4,
-          postgresLockWaitMs: 5,
-          postgresStatementMs: 6,
-          postgresCommitMs: 7,
         },
       },
       {
-        workerDatabase: { engine: requestEngine },
+        workerDatabase: {
+          engine: requestEngine,
+          postgresTiming: { lockWaitMs: 5, statementMs: 6, commitMs: 7 },
+        },
         postgres: {
           traceparent: traceparent!,
           dropped: 0,
@@ -1738,10 +1738,13 @@ test("links fast PostgreSQL statements to the RPC without exporting SQL or error
     ],
   };
   emitDiagnosticEvent(worker);
-  emitHostPostgres(
-    { ...worker, timing: { postgresLockWaitMs: 3, postgresStatementMs: 7, postgresCommitMs: 2 } },
-    { postgres },
-  );
+  emitHostPostgres(worker, {
+    postgres,
+    workerDatabase: {
+      engine: "postgres",
+      postgresTiming: { lockWaitMs: 3, statementMs: 7, commitMs: 2 },
+    },
+  });
   emit({ ...rpc, ...dispatched(5) });
   await waitForDiagnosticEventsDrained();
   const spans = finishedSpans();
