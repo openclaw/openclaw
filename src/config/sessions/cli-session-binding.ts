@@ -79,7 +79,6 @@ export function resolveCliTranscriptResumeStart(params: {
   windowStart: number;
 }): number | undefined {
   const { entries, binding, localSessionId, lastOrdinaryReply, windowStart } = params;
-  let forkStart: number | undefined;
   if (binding?.forkNextResume) {
     const checkpointId = binding.resumeCheckpointId;
     if (!checkpointId) {
@@ -93,20 +92,19 @@ export function resolveCliTranscriptResumeStart(params: {
           readCliTranscriptCheckpointId(entry.message, binding.sessionId) === checkpointId),
     );
     if (checkpoint >= windowStart) {
-      forkStart = checkpoint + 1;
-    } else {
-      const marker = entries[checkpoint];
-      return marker?.type === "reset" &&
-        checkpoint + 1 === windowStart &&
-        marker === entries.findLast((entry) => entry.type === "reset")
-        ? windowStart
-        : undefined;
+      return checkpoint + 1;
     }
+    const marker = entries[checkpoint];
+    return marker?.type === "reset" &&
+      checkpoint + 1 === windowStart &&
+      marker === entries.findLast((entry) => entry.type === "reset")
+      ? windowStart
+      : undefined;
   }
 
   const cursor = binding?.transcriptCursor;
   if (cursor && cursor.localSessionId !== localSessionId) {
-    return forkStart;
+    return undefined;
   }
   const since = cursor
     ? cursor.entryId === null
@@ -118,11 +116,9 @@ export function resolveCliTranscriptResumeStart(params: {
     since < windowStart - 1 ||
     (cursor && cursor.entryId !== null && since < 0)
   ) {
-    return forkStart;
+    return undefined;
   }
-  return cursor && forkStart !== undefined
-    ? Math.min(forkStart, since + 1)
-    : (forkStart ?? since + 1);
+  return since + 1;
 }
 
 export function normalizeCliSessionReseedReceipt(

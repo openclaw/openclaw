@@ -102,6 +102,10 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
   const native = {
     sessionId: "native-parent",
     resumeCheckpointId: trailingThinking ? "held-thinking" : "completed-checkpoint",
+    transcriptCursor:
+      checkpoint === "compaction summary"
+        ? { localSessionId: "parent", entryId: null, runId: "completed-parent" }
+        : undefined,
   };
   const parent = {
     agentId: "main",
