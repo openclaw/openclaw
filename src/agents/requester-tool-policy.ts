@@ -461,10 +461,7 @@ function readParentRoomKey(params: RequesterToolPolicyParams): string | undefine
     return undefined;
   }
   const entry = readPolicySessionEntry(params, params.sessionKey);
-  const parentKey =
-    entry?.inheritedToolPolicyVersion === undefined
-      ? resolveSessionLimitSource(entry).sessionKey
-      : undefined;
+  const parentKey = resolveSessionLimitSource(entry).sessionKey;
   return resolveSessionKeyConversationScope(parentKey) ? parentKey : undefined;
 }
 
