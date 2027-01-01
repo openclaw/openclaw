@@ -102,7 +102,13 @@ export async function readSessionDiskBudgetFiles(storePath: string) {
     ...new Set(databasePaths.flatMap((file) => [file, canonicalizePathForComparison(file)])),
   ];
   const files = entries.filter(
-    (file) => !backupSources.some((source) => isDoctorMigrationBackupPath(source, file.path)),
+    (file) =>
+      !backupSources.some(
+        (source) =>
+          isDoctorMigrationBackupPath(source, file.path) ||
+          (file.canonicalPath !== file.path &&
+            isDoctorMigrationBackupPath(source, file.canonicalPath)),
+      ),
   );
   return { sessionsDir, files, databasePaths, trajectoryDatabases };
 }

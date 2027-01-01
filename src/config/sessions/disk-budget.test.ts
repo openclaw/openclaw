@@ -195,17 +195,23 @@ describe("enforceSessionDiskBudget", () => {
   });
 
   it("excludes recovery images of the physical database target (#211853)", async ({ dir }) => {
-    const storePath = path.join(dir, "alias.sqlite");
-    const physicalDatabasePath = path.join(dir, "physical.sqlite");
+    const realDir = path.join(dir, "real");
+    const linkedDir = path.join(dir, "linked");
+    await fs.mkdir(realDir);
+    await fs.symlink(realDir, linkedDir, "dir");
+    const storePath = path.join(realDir, "alias.sqlite");
+    const physicalDatabasePath = path.join(realDir, "physical.sqlite");
     await fs.writeFile(physicalDatabasePath, "db");
     await fs.symlink(physicalDatabasePath, storePath);
     const backupId = "0f0e0d0c-0b0a-4090-8070-605040302010";
     const doctorImage = doctorMigrationBackupPath(physicalDatabasePath, backupId, "full");
     await fs.writeFile(doctorImage, "r".repeat(4096));
     const withImage = await measureSessionPhysicalDiskUsage(storePath);
+    const linked = await measureSessionPhysicalDiskUsage(path.join(linkedDir, "alias.sqlite"));
     await fs.rm(doctorImage);
     const withoutImage = await measureSessionPhysicalDiskUsage(storePath);
     expect(withImage.totalBytes).toBe(withoutImage.totalBytes);
+    expect(linked.totalBytes).toBe(withoutImage.totalBytes);
     const nonAliasImage = doctorMigrationBackupPath(storePath, backupId, "full");
     await fs.writeFile(nonAliasImage, "r".repeat(4096));
     expect(await measureSessionPhysicalDiskUsage(storePath)).toMatchObject({
