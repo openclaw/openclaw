@@ -59,10 +59,24 @@ suite.define(() => {
         const form = await openTencentTokenHubKeyForm(page);
         await form.getByRole("textbox", { name: "API key" }).fill("sk-synthetic-setup-check");
         await form.getByRole("button", { name: "Save provider", exact: true }).click();
+        const warning = form.getByText(/API key saved, but/i);
+        const retry = form.getByRole("button", { name: "Test access", exact: true });
+        await warning.waitFor({ timeout: 30_000 });
+        expect(inferenceRequests).toBe(1);
+        expect(await form.getByRole("textbox", { name: "API key" }).count()).toBe(0);
+        await retry.click();
+        await expect.poll(() => inferenceRequests, { timeout: 30_000 }).toBe(2);
+        await warning.waitFor({ timeout: 30_000 });
+        expect(await retry.isEnabled()).toBe(true);
+        await form
+          .locator("openclaw-modal-actions")
+          .getByRole("button", { name: "Close", exact: true })
+          .click();
         const catalog = page.getByRole("dialog", { name: "Add a provider", exact: true });
         await catalog.waitFor({ timeout: 30_000 });
         expect(await form.isVisible()).toBe(false);
-        expect(inferenceRequests).toBe(1);
+        expect(await catalog.getByRole("searchbox").inputValue()).toBe("tencent-tokenhub");
+        expect(inferenceRequests).toBe(2);
         inferenceRequests = 0;
         const activation = page.getByRole("dialog", { name: "Set up a model", exact: true });
         await page.goto(await open("settings/model-setup"));
