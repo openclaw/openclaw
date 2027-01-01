@@ -9,7 +9,12 @@ import {
 import { resolveDiscordGroupToolPolicy } from "../group-policy.js";
 import * as channels from "../resolve-channels.js";
 import * as users from "../resolve-users.js";
-import { resolveDiscordGuildEntry, resolveDiscordChannelConfigWithFallback } from "./allow-list.js";
+import {
+  normalizeDiscordSlug,
+  resolveDiscordChannelConfigWithFallback,
+  resolveDiscordGuildEntry,
+  resolveDiscordMemberAccessState,
+} from "./allow-list.js";
 import { resolveDiscordAllowlistConfig } from "./provider.allowlist.js";
 
 const denyExec = { deny: ["exec"] };
@@ -179,84 +184,6 @@ it.each(["general", "246", undefined])(
   },
 );
 
-it.each([
-  ["caf", "café"],
-  ["café", "caf"],
-  ["caf", "#café"],
-  ["#café", "caf"],
-])("links a channel to its full name with %s listed before %s", async (...keys) => {
-  vi.mocked(channels.resolveDiscordChannelAllowlist).mockImplementationOnce(async ({ entries }) =>
-    entries.map((input) => resolvedChannel(input, "café")),
-  );
-  const entry = (key: string) =>
-    key === "caf" ? { users: ["111"], tools: allowExec } : { tools: denyExec };
-  const guilds = { "145": { channels: Object.fromEntries(keys.map((key) => [key, entry(key)])) } };
-  const { guildEntries } = await resolve({ guildEntries: guilds });
-  expect(guildEntries?.["145"]?.channels?.["246"]).toEqual({ tools: denyExec });
-  expect(
-    resolveDiscordGroupToolPolicy({
-      accountId: "default",
-      groupSpace: "145",
-      groupId: "246",
-      groupChannel: "#café",
-      cfg: { channels: { discord: { guilds } } },
-    }),
-  ).toEqual(denyExec);
-});
-
-it.each([
-  ["#135000000000000444", "café"],
-  ["café", "#135000000000000444"],
-])("puts an entry by ID before a full name with %s listed before %s", async (...keys) => {
-  const channelId = "135000000000000444";
-  vi.mocked(channels.resolveDiscordChannelAllowlist).mockImplementationOnce(async ({ entries }) =>
-    entries.map((input) => resolvedChannel(input, "café", channelId)),
-  );
-  const entry = (key: string) =>
-    key === "café" ? { users: ["111"], tools: allowExec } : { enabled: false, tools: denyExec };
-  const guilds = { "145": { channels: Object.fromEntries(keys.map((key) => [key, entry(key)])) } };
-  const { guildEntries } = await resolve({ guildEntries: guilds });
-  expect(guildEntries?.["145"]?.channels?.[channelId]).toEqual({
-    enabled: false,
-    users: ["111"],
-    tools: denyExec,
-  });
-  expect(
-    resolveDiscordGroupToolPolicy({
-      accountId: "default",
-      groupSpace: "145",
-      groupId: channelId,
-      groupChannel: "#café",
-      cfg: { channels: { discord: { guilds } } },
-    }),
-  ).toEqual(denyExec);
-});
-
-it.each([
-  ["lobby", "#lobby", allowExec],
-  ["#lobby", "lobby", denyExec],
-])("combines two entries for one name with %s listed before %s", async (first, second, tools) => {
-  vi.mocked(channels.resolveDiscordChannelAllowlist).mockImplementationOnce(async ({ entries }) =>
-    entries.map((input) => resolvedChannel(input, "lobby")),
-  );
-  const entries: NonNullable<DiscordGuildEntry["channels"]> = {
-    lobby: { tools: allowExec },
-    "#lobby": { users: ["111"], tools: denyExec },
-  };
-  const guilds = { "145": { channels: { [first]: entries[first]!, [second]: entries[second]! } } };
-  const { guildEntries } = await resolve({ guildEntries: guilds });
-  expect(guildEntries?.["145"]?.channels?.["246"]).toEqual({ users: ["111"], tools });
-  expect(
-    resolveDiscordGroupToolPolicy({
-      accountId: "default",
-      groupSpace: "145",
-      groupId: "246",
-      groupChannel: "#lobby",
-      cfg: { channels: { discord: { guilds } } },
-    }),
-  ).toEqual(tools);
-});
-
 it("keeps the resolved guild restrictions over wildcard policy when a channel is missing", async () => {
   const ops = { users: ["222"], tools: denyExec, channels: { missing: { tools: denyExec } } };
   vi.mocked(channels.resolveDiscordChannelAllowlist).mockResolvedValueOnce([
@@ -295,3 +222,112 @@ it("blocks ambiguous guilds ahead of wildcard access without changing authored p
   expect(lookup("999")?.id).toBe("999");
   expect(Object.keys(guilds).toSorted()).toEqual(["*", "145", "ops"]);
 });
+
+const alice = { users: ["111"] };
+const bob = { users: ["222"] };
+const everyone = ["alice", "bob", "carol"];
+it.each<{
+  name: string;
+  channels: NonNullable<DiscordGuildEntry["channels"]>;
+  unlinked: string[];
+  linked: string[];
+  linkedReversed?: string[];
+}>([
+  { name: "café", channels: { caf: alice, café: {} }, unlinked: ["alice"], linked: ["alice"] },
+  {
+    name: "café",
+    channels: { caf: alice, café: { users: ["*"] } },
+    unlinked: ["alice"],
+    linked: ["alice"],
+    linkedReversed: everyone,
+  },
+  {
+    name: "café",
+    channels: { caf: bob, café: alice },
+    unlinked: [],
+    linked: ["bob"],
+    linkedReversed: ["alice"],
+  },
+  { name: "café", channels: { caf: {}, café: alice }, unlinked: ["alice"], linked: ["alice"] },
+  {
+    name: "café",
+    channels: { caf: { roles: ["555"] }, café: {} },
+    unlinked: ["carol"],
+    linked: ["carol"],
+  },
+  { name: "café", channels: { caf: { enabled: false }, café: {} }, unlinked: [], linked: [] },
+  {
+    name: "café",
+    channels: { caf: { enabled: false }, café: { enabled: true } },
+    unlinked: [],
+    linked: [],
+    linkedReversed: everyone,
+  },
+  { name: "café", channels: { caf: {}, café: { enabled: false } }, unlinked: [], linked: [] },
+  { name: "café", channels: { caf: alice, "*": {} }, unlinked: ["alice"], linked: ["alice"] },
+  { name: "café", channels: { "#caf": {}, "*": alice }, unlinked: ["alice"], linked: everyone },
+  { name: "café", channels: { caf: {}, "*": alice }, unlinked: everyone, linked: everyone },
+  { name: "lobby", channels: { "#lobby": alice, "*": {} }, unlinked: ["alice"], linked: ["alice"] },
+  { name: "lobby", channels: { "#lobby": {}, "*": alice }, unlinked: everyone, linked: everyone },
+  {
+    name: "lobby",
+    channels: { lobby: {}, "#lobby": alice },
+    unlinked: ["alice"],
+    linked: ["alice"],
+  },
+])(
+  "admits the same people to $name after a restart with $channels",
+  async ({ name, channels: entries, unlinked, linked, linkedReversed = linked }) => {
+    const keys = Object.keys(entries);
+    for (const [order, whenLinked] of [
+      [keys, linked],
+      [keys.toReversed(), linkedReversed],
+    ] as const) {
+      const ordered = Object.fromEntries(order.map((key) => [key, entries[key]!]));
+      for (const [isLinked, expected] of [
+        [false, unlinked],
+        [true, whenLinked],
+      ] as const) {
+        vi.mocked(channels.resolveDiscordChannelAllowlist).mockImplementationOnce(async (params) =>
+          params.entries.map((input) =>
+            isLinked ? resolvedChannel(input, name) : { input, resolved: false },
+          ),
+        );
+        const { guildEntries } = await resolve({ guildEntries: { "145": { channels: ordered } } });
+        const guildInfo = { ...guildEntries?.["145"], id: "145" };
+        const slug = normalizeDiscordSlug(name);
+        for (const location of [
+          { channelId: "246", channelName: name, channelSlug: slug },
+          {
+            channelId: "357",
+            channelSlug: "",
+            parentId: "246",
+            parentName: name,
+            parentSlug: slug,
+            scope: "thread" as const,
+          },
+        ]) {
+          const channelConfig = resolveDiscordChannelConfigWithFallback({ guildInfo, ...location });
+          const admitted = [
+            { person: "alice", id: "111", memberRoleIds: [] },
+            { person: "bob", id: "222", memberRoleIds: [] },
+            { person: "carol", id: "333", memberRoleIds: ["555"] },
+          ].filter(
+            ({ id, memberRoleIds }) =>
+              channelConfig?.allowed !== false &&
+              resolveDiscordMemberAccessState({
+                channelConfig,
+                guildInfo,
+                memberRoleIds,
+                sender: { id },
+              }).memberAllowed,
+          );
+          expect(
+            admitted.map(({ person }) => person),
+            `${location.scope ?? "channel"}, linked: ${isLinked}, ${order.join(" before ")}`,
+          ).toEqual(expected);
+        }
+      }
+    }
+  },
+);

@@ -577,6 +577,33 @@ it.each([
 });
 
 it.each([
+  { name: "no wildcard entry", channels: { lobby: {} }, requests: 0 },
+  {
+    name: "a disabled wildcard entry",
+    channels: { "*": { enabled: false }, lobby: {} },
+    requests: 0,
+  },
+  {
+    name: "a wildcard entry without the sender",
+    channels: { "*": { users: ["1"] }, lobby: { users: ["123456789"] } },
+    requests: 0,
+  },
+  {
+    name: "a parent beside a disabled entry for its short name",
+    channels: { "*": {}, café: {}, caf: { enabled: false } },
+    fetchChannel: cafe,
+  },
+  {
+    name: "a parent beside an entry for its short name without the sender",
+    channels: { "*": {}, café: {}, caf: { users: ["1"] } },
+    fetchChannel: cafe,
+  },
+  {
+    name: "a named parent beside a disabled entry for its short name",
+    parent: { name: "café" },
+    channels: { "*": {}, café: {}, caf: { enabled: false } },
+    requests: 0,
+  },
   { name: "a disabled parent channel", channels: { "*": {}, lobby: { enabled: false } } },
   { name: "a parent channel without the sender", channels: { "*": {}, lobby: { users: ["1"] } } },
   { name: "a # parent without the sender", channels: { "*": {}, "#lobby": { users: ["1"] } } },
@@ -649,29 +676,6 @@ it.each([
     ephemeral: true,
   });
   expect(fetchChannel).toHaveBeenCalledTimes(row.requests ?? 1);
-});
-
-it.each([
-  { name: "no wildcard entry", channels: { lobby: {} } },
-  { name: "a disabled wildcard entry", channels: { "*": { enabled: false }, lobby: {} } },
-  {
-    name: "a wildcard entry without the sender",
-    channels: { "*": { users: ["1"] }, lobby: { users: ["123456789"] } },
-  },
-  {
-    name: "a disabled entry for its short name",
-    channels: { "*": {}, café: {}, caf: { enabled: false } },
-    fetchChannel: cafe,
-  },
-])("accepts a button in a thread of a listed parent beside $name", async (row) => {
-  const fetchChannel = row.fetchChannel ?? lobby;
-  const { name } = await fetchChannel();
-  for (const parent of [undefined, { name }]) {
-    dispatchReplyMock.mockClear();
-    const guild = { channels: row.channels };
-    const { payload } = await tapInThread({ parentId: "9001", parent, guild, fetchChannel });
-    expect(payload, parent ? "named" : "loaded").toBeDefined();
-  }
 });
 
 it.each([undefined, { name: "lobby" }])(

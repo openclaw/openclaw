@@ -132,13 +132,35 @@ export async function resolveAuthorizedComponentInteraction(params: {
     name: interactionCtx.user.username,
     tag: formatDiscordUserTag(interactionCtx.user),
   };
+  const admitMember = async (rule: typeof guildContext.channelConfig) => {
+    const access = resolveDiscordMemberAccessState({
+      channelConfig: rule,
+      guildInfo,
+      memberRoleIds: interactionCtx.memberRoleIds,
+      sender,
+      allowNameMatching,
+    });
+    const allowed = await ensureGuildComponentMemberAllowed({
+      ...params,
+      ...interactionCtx,
+      ...guildContext,
+      groupPolicy: guildContext.groupPolicy,
+      channelConfig: rule,
+      memberAllowed: access.memberAllowed,
+    });
+    return allowed ? access : null;
+  };
   let { channelConfig } = guildContext;
+  let member = await admitMember(channelConfig);
+  if (!member) {
+    return null;
+  }
   let { parentName } = channelCtx;
   const { isThread, parentId } = channelCtx;
   if (
     isThread &&
     !parentName &&
-    (!channelConfig?.matchSource || channelConfig.matchSource === "wildcard") &&
+    channelConfig?.matchSource === "wildcard" &&
     Object.keys(guildInfo?.channels ?? {}).some((key) => key !== "*" && !isDiscordChannelIdKey(key))
   ) {
     const { client } = params.interaction;
@@ -152,24 +174,10 @@ export async function resolveAuthorizedComponentInteraction(params: {
       return null;
     }
     channelConfig = guildContext.resolveChannelConfig(parentName);
-  }
-  const member = resolveDiscordMemberAccessState({
-    channelConfig,
-    guildInfo,
-    memberRoleIds: interactionCtx.memberRoleIds,
-    sender,
-    allowNameMatching,
-  });
-  const allowed = await ensureGuildComponentMemberAllowed({
-    ...params,
-    ...interactionCtx,
-    ...guildContext,
-    groupPolicy: guildContext.groupPolicy,
-    channelConfig,
-    memberAllowed: member.memberAllowed,
-  });
-  if (!allowed) {
-    return null;
+    member = await admitMember(channelConfig);
+    if (!member) {
+      return null;
+    }
   }
   const owner = resolveDiscordOwnerAccess({ allowFrom: ctx.allowFrom, sender, allowNameMatching });
   const commandAuthorized =

@@ -72,9 +72,7 @@ it.each<{
   { name: "lobby", channels: { "*": {}, "#lobby": { roles: ["555"] } }, allowed: ["333"] },
   { name: "lobby", channels: { "*": { users: ["111"] }, "#lobby": {} } },
   { name: "General", channels: { "*": {}, General: { users: ["111"] } }, allowed: ["111"] },
-  { name: "café", channels: { caf: {}, café: { users: ["111"] } }, allowed: ["111"] },
-  { name: "café", channels: { caf: {}, "#café": { users: ["111"] } }, allowed: ["111"] },
-  { name: "café", channels: { caf: { users: ["111"] }, café: {} } },
+  { name: "café", channels: { caf: { users: ["111"] }, café: {} }, allowed: ["111"] },
   { name: "café", channels: { "*": {}, caf: { users: ["111"] } }, allowed: ["111"] },
   { name: "lobby", channels: { "246": {}, lobby: { users: ["111"] } } },
 ])("admits the senders of the entry for $name: $channels", ({ name, channels, allowed }) => {
@@ -100,6 +98,27 @@ it.each<{
       });
     }
   }
+});
+
+it("leaves command rights to the other lists when only the full name lists the sender", () => {
+  const guildInfo: DiscordGuildEntryResolved = {
+    channels: { caf: {}, café: { users: ["111"] } },
+  };
+  const channelConfig = resolveDiscordChannelConfigWithFallback({
+    guildInfo,
+    channelId: "246",
+    channelName: "café",
+    channelSlug: "caf",
+  });
+  const access = (id: string) =>
+    resolveDiscordMemberAccessState({
+      channelConfig,
+      guildInfo,
+      memberRoleIds: [],
+      sender: { id },
+    });
+  expect(access("111")).toMatchObject({ hasAccessRestrictions: false, memberAllowed: true });
+  expect(access("222")).toMatchObject({ hasAccessRestrictions: true, memberAllowed: false });
 });
 
 it("blocks a channel whose # entry is disabled", () => {

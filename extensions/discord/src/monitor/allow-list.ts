@@ -12,7 +12,7 @@ import {
 } from "openclaw/plugin-sdk/channel-targets";
 import type { DiscordGuildEntry } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { listDiscordChannelNameKeys } from "../channel-policy-state.js";
+import { isDiscordChannelIdKey, normalizeDiscordDisplaySlug } from "../channel-policy-state.js";
 import type { Guild, User } from "../internal/discord.js";
 import { formatDiscordUserTag } from "./format.js";
 
@@ -45,6 +45,7 @@ export type DiscordChannelConfigResolved = DiscordChannelOverrideConfig & {
   allowed: boolean;
   matchKey?: string;
   matchSource?: ChannelMatchSource;
+  nameRules?: DiscordChannelConfigResolved[];
 };
 
 export function normalizeDiscordAllowList(raw: string[] | undefined, prefixes: string[]) {
@@ -180,18 +181,21 @@ export function resolveDiscordMemberAccessState(params: {
 }) {
   const channelUsers = params.channelConfig?.users ?? params.guildInfo?.users;
   const channelRoles = params.channelConfig?.roles ?? params.guildInfo?.roles;
+  const memberAllowed = (params.channelConfig?.nameRules ?? [params.channelConfig]).every((rule) =>
+    resolveDiscordMemberAllowed({
+      userAllowList: rule?.users ?? params.guildInfo?.users,
+      roleAllowList: rule?.roles ?? params.guildInfo?.roles,
+      memberRoleIds: params.memberRoleIds,
+      userId: params.sender.id,
+      userName: params.sender.name,
+      userTag: params.sender.tag,
+      allowNameMatching: params.allowNameMatching,
+    }),
+  );
   const hasAccessRestrictions =
+    !memberAllowed ||
     (Array.isArray(channelUsers) && channelUsers.length > 0) ||
     (Array.isArray(channelRoles) && channelRoles.length > 0);
-  const memberAllowed = resolveDiscordMemberAllowed({
-    userAllowList: channelUsers,
-    roleAllowList: channelRoles,
-    memberRoleIds: params.memberRoleIds,
-    userId: params.sender.id,
-    userName: params.sender.name,
-    userTag: params.sender.tag,
-    allowNameMatching: params.allowNameMatching,
-  });
   return { channelUsers, channelRoles, hasAccessRestrictions, memberAllowed } as const;
 }
 
@@ -328,6 +332,13 @@ export function resolveDiscordChannelConfig(params: {
   });
 }
 
+function listDiscordAccessNameKeys(name = ""): string[] {
+  const fullName = normalizeDiscordDisplaySlug(name);
+  return [normalizeDiscordSlug(name), name, fullName, `#${fullName}`, `#${name}`].filter(
+    (key) => key && key !== "#" && key !== "*" && !isDiscordChannelIdKey(key),
+  );
+}
+
 export function resolveDiscordChannelConfigWithFallback(params: {
   guildInfo?: DiscordGuildEntryResolved | null;
   channelId: string;
@@ -352,22 +363,32 @@ export function resolveDiscordChannelConfigWithFallback(params: {
   if (!hasConfiguredDiscordChannels(channels)) {
     return null;
   }
+  const nameKeys = scope === "thread" ? [] : listDiscordAccessNameKeys(channelName || channelSlug);
+  const parentNameKeys = listDiscordAccessNameKeys(parentName || parentSlug);
   const match = resolveChannelEntryMatchWithFallback({
     entries: channels,
-    keys: buildChannelKeyCandidates(
-      channelId,
-      ...(scope === "thread" ? [] : listDiscordChannelNameKeys(channelName || channelSlug)),
-    ),
-    parentKeys:
-      parentId || parentName || parentSlug
-        ? buildChannelKeyCandidates(
-            parentId,
-            ...listDiscordChannelNameKeys(parentName || parentSlug),
-          )
-        : undefined,
+    keys: buildChannelKeyCandidates(channelId, ...nameKeys),
+    parentKeys: buildChannelKeyCandidates(parentId, ...parentNameKeys),
     wildcardKey: "*",
   });
-  return resolveChannelMatchConfig(match, resolveDiscordChannelConfigEntry) ?? { allowed: false };
+  const config = resolveChannelMatchConfig(match, resolveDiscordChannelConfigEntry);
+  if (!config) {
+    return { allowed: false };
+  }
+  const matchedKeys = match.matchSource === "parent" ? parentNameKeys : nameKeys;
+  if (!config.matchKey || !matchedKeys.includes(config.matchKey)) {
+    return config;
+  }
+  const nameRules = [...new Set(matchedKeys)].flatMap((key) => {
+    const entry = Object.hasOwn(channels, key) ? channels[key] : undefined;
+    return entry ? [resolveDiscordChannelConfigEntry(entry)] : [];
+  });
+  if (nameRules.length < 2) {
+    return config;
+  }
+  return nameRules.every((rule) => rule.allowed)
+    ? { ...config, nameRules }
+    : { ...config, allowed: false, enabled: false, nameRules };
 }
 
 type DiscordMentionPolicyParams = {

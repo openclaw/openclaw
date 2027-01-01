@@ -65,7 +65,8 @@ export function intersectToolPolicies(
   ceiling: SandboxToolPolicyConfig | undefined,
 ): SandboxToolPolicy | undefined {
   if (!policy || !ceiling) {
-    return policy ?? ceiling;
+    const only = policy ?? ceiling;
+    return only?.alsoAllow ? pickSandboxToolPolicy(only) : only;
   }
   const policies = [policy, ceiling].flatMap((entry) => pickSandboxToolPolicy(entry) ?? []);
   const limits = policies.flatMap(({ allow }) => {
