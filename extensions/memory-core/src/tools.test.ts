@@ -376,7 +376,7 @@ describe("memory_search unavailable payloads", () => {
       warning:
         "Memory index is stale: embedding request timed out. Search results may be incomplete.",
       action:
-        "Run: openclaw memory status --index --agent main. Rebuilding may call the configured embedding provider and can incur provider cost.",
+        "Run: openclaw memory status --index --agent main. If this Gateway is running, it must be stopped first and started again afterward. Rebuilding may call the configured embedding provider and can incur provider cost.",
     });
   });
 });

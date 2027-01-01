@@ -1469,13 +1469,15 @@ describe("runWithModelFallback", () => {
     ]);
   });
 
-  it("falls back normally when a provider wraps its own timeout as AbortError(cause: TimeoutError) WITHOUT the abortable() marker", async () => {
-    const unmarkedAbortError = namedError(
+  it.each([
+    AbortSignal.abort().reason,
+    namedError(
       "AbortError",
       "aborted",
       namedError("TimeoutError", "provider request timed out after 60s"),
-    );
-    const run = recoverAfter(unmarkedAbortError);
+    ),
+  ])("falls back after a provider abort without a caller stop: %s", async (error) => {
+    const run = recoverAfter(error);
 
     const result = await runWithModelFallback({
       provider: "anthropic",

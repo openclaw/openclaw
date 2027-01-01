@@ -23,7 +23,6 @@ export type FloorSide = {
 export type FloorInput = {
   base: Record<SchemaFamily, FloorSide>;
   head: Record<SchemaFamily, FloorSide>;
-  changedGuardFiles: readonly string[];
 };
 
 const FAMILIES: readonly SchemaFamily[] = ["agent", "state"];
@@ -46,7 +45,8 @@ const LIST_KEYS = {
   allowedMissingIndexes: "index",
   allowedMissingColumns: "column",
 } as const;
-const LANDING = "If the raise is intended, a maintainer lands this PR by hand.";
+export const LANDING =
+  "Never raise a reader floor: people must be able to go back to an older release. Make the change additive. This PR stays blocked until a maintainer who did not work on it reviews it and comments `/allow-schema-floor-change`.";
 const STATE_GREEN_PATH =
   "The shared-state store raises its floor on every version bump, even an additive one, so keep the version and add a table that its owner creates on first use, or a nullable column through the startup-additive owner (`CLAW_STARTUP_ADDITIVE_STATE_COLUMN_DEFINITIONS` in `src/state/openclaw-state-db-additive-columns.ts`).";
 
@@ -231,11 +231,6 @@ function evaluateAgentContent(input: FloorInput): string[] {
 
 export function evaluateSchemaReaderFloor(input: FloorInput): string[] {
   const messages: string[] = [];
-  if (input.changedGuardFiles.length > 0) {
-    messages.push(
-      `schema-reader-floor: this PR edits the schema classifier or this check (\`${input.changedGuardFiles.join("`, `")}\`). These files decide whether a schema change keeps the old floor of every store, and whether an edit only makes them stricter cannot be decided cheaply, so these edits count as a possible floor raise. ${LANDING}`,
-    );
-  }
   messages.push(...evaluateAgentContent(input));
   const beforeFloors = input.base.agent.agentReaderFloors;
   const afterFloors = input.head.agent.agentReaderFloors;

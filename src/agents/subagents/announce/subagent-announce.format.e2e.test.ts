@@ -844,7 +844,7 @@ describe("subagent announce formatting", () => {
       agentSpy.mockResolvedValueOnce(visibleAgentResponse("run-parent-phase-2:wake"));
       const lifecycleGeneration = getAgentEventLifecycleGeneration();
       registry.countPendingDescendantRuns.mockReturnValueOnce(1).mockReturnValueOnce(1);
-      expect(await announceWake(parentKey, parentRunId)).toBe("undelivered");
+      expect(await announceWake(parentKey, parentRunId)).toBe("awaiting_descendants");
       expect(agentSpy).not.toHaveBeenCalled();
       const didAnnounce = await announceWake(parentKey, parentRunId, {
         runTimeoutSeconds,
@@ -875,6 +875,7 @@ describe("subagent announce formatting", () => {
         nextRunId: "run-parent-phase-2:wake",
         lifecycleGeneration,
         preserveFrozenResultFallback: true,
+        preserveRequesterSettleWake: true,
         task: expect.stringContaining("All pending descendants for that run have now settled"),
       });
       registry.replaceSubagentRunAfterSteerCore.mockClear();

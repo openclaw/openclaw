@@ -51,7 +51,8 @@ export type SessionWorkspaceState = {
   diffContent?: Extract<SidebarContent, { kind: "session-diff" }>;
   error: string | null;
   errorOwner?: object;
-  list: SessionWorkspaceListResult | null;
+  pendingReveal?: string;
+  list: (SessionWorkspaceListResult & { revealPath?: string }) | null;
   loading: boolean;
   pendingReload: boolean;
   sessionKey: string;

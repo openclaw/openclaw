@@ -4,6 +4,7 @@ import { messageSubagentCompletions } from "../../../../../src/shared/subagent-c
 import type { GatewaySessionRow } from "../../../api/types.ts";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
 import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
+import { readSentTo } from "../../../lib/chat/sent-session-messages.ts";
 import { extractToolCardsCached } from "../../../lib/chat/tool-cards.ts";
 import {
   agentRunFrameActiveStatusParts,
@@ -11,6 +12,7 @@ import {
   coalesceAgentRunFrames,
   type AgentRunFrameRenderItem,
 } from "../chat-agent-run-grouping.ts";
+import { agentRunFrameResumes } from "../chat-agent-run-resumes.ts";
 import {
   assistantGroupCanOwnActiveRunStatus,
   explicitlyAbortedRunId,
@@ -304,7 +306,35 @@ function projectChainPart(
       recordedBackups.add(saved.phase === "restored" ? saved.fromModel : saved.toModel);
     }
   };
+  let sender: AgentRunFrameRenderItem | undefined;
   const transcriptItems = collapsedItems.filter((item, index) => {
+    if (item.kind === "agent-run-frame") {
+      item.sendContinues = false;
+      const sent = sender?.runId === item.runId ? sender : undefined;
+      if (sent) {
+        sent.sendContinues = true;
+      }
+      item.continuesAfterSend = Boolean(sent && (!sent.peerReplyOnly || sent.continuesAfterSend));
+      const tail = item.parts.at(-1);
+      sender = undefined;
+      if (tail?.kind === "group" && tail.recipientSession) {
+        item.peerReplyOnly = item.parts.every(
+          (part) =>
+            part === tail ||
+            (part.kind === "activity-run" &&
+              !agentRunFrameResumes(item).has(`${part.kind}:${part.key}`) &&
+              !collectRenderableActivityGroup(part.groups, {
+                showToolCalls: options.showToolCalls,
+                showReasoning: false,
+              })),
+        );
+        if (readSentTo(tail.messages[0]?.message)) {
+          sender = item;
+        }
+      }
+    } else {
+      sender = undefined;
+    }
     if (item.kind === "group" && item.role === "user") {
       fallback = undefined;
     } else if (item.kind === "system-event-group") {
@@ -647,6 +677,7 @@ function completedFrameRows(
   }
   const groups = chatItemGroups(frame);
   if (
+    frame.peerReplyOnly ||
     (seenLive.has(frame.key) &&
       groups.reduce((count, group) => count + group.messages.length, 0) <=
         MAX_WHOLE_FRAME_MESSAGES) ||

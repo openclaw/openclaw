@@ -76,6 +76,7 @@ type ModelCallObservationState = {
   producerStopAtMs?: number;
   terminalReason?: "stop" | "length" | "toolUse" | "error" | "aborted";
   timeToFirstByteMs?: number;
+  timeToFirstTextDeltaMs?: number;
   firstOutput?: OutputArrival;
   chunkSnapshot?: OutputArrival;
   pendingOutput?: OutputArrival;
@@ -707,7 +708,7 @@ export function createModelObserver(params: {
       if (timing?.pendingOutput && !live) {
         return;
       }
-      state.firstOutput = earlierOutput(state.firstOutput, {
+      const arrival = {
         elapsed: live ? Math.max(0, live.first - startedAt) : elapsed,
         order: live?.order ?? timing?.order,
         delivery: state.delivery,
@@ -723,7 +724,19 @@ export function createModelObserver(params: {
           timing.snapshotAt <= timing.first
             ? timing.snapshotAt
             : undefined,
-      });
+      };
+      state.firstOutput = earlierOutput(state.firstOutput, arrival);
+      if (
+        typeof text === "string" &&
+        isRecord(chunk) &&
+        chunk.type === "text_delta" &&
+        (!arrival.buffered || timing?.liveTextAt !== undefined)
+      ) {
+        state.timeToFirstTextDeltaMs ??=
+          timing?.liveTextAt === undefined
+            ? arrival.elapsed
+            : Math.max(0, timing.liveTextAt - startedAt);
+      }
     },
     observeFinalResult(eventBase: ModelCallEventBase, startedAt: number, result: unknown) {
       const observeTiming = request.observeOutputTiming === true;
@@ -896,6 +909,9 @@ export function createModelObserver(params: {
       const endedAt = state.producerStopAtMs ?? request.completionEndAt;
       return {
         ...(first !== undefined ? { timeToFirstTokenMs: first } : {}),
+        ...(request.snapshot?.kind !== "buffered" && state.timeToFirstTextDeltaMs !== undefined
+          ? { timeToFirstTextDeltaMs: state.timeToFirstTextDeltaMs }
+          : {}),
         ...(first !== undefined && settled && endedAt !== undefined
           ? { generationDurationMs: Math.max(0, endedAt - startedAt - first) }
           : {}),

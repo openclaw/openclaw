@@ -772,7 +772,7 @@ export async function executePreparedReplyRun(
     },
   };
   if (opts?.turnAdoptionLifecycle?.queuedMessage) {
-    bindQueuedMessageRefresh(followupRun, ctx);
+    bindQueuedMessageRefresh(followupRun, ctx, params.selectPreparedLinks);
   }
   const { readEditedBodies } = state.promptBodies;
   if (userTurnTranscriptRecorder?.replaceTextBeforePersistence && readEditedBodies) {

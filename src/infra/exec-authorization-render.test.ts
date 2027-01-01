@@ -95,7 +95,6 @@ describe("exec authorization renderer", () => {
   });
 
   it.each<[string, RenderOptions["mode"], RenderOptions["segmentSatisfiedBy"], unknown]>([
-    ["env rg -n needle", "safeBins", ["safeBins"], "rg -n needle"],
     [
       "sh -c 'git status && head -c 16'",
       "safeBins",
@@ -122,12 +121,30 @@ describe("exec authorization renderer", () => {
       expect.stringMatching(/^LIMIT=1 \/.+\/head -n 5$/),
     ],
   ])("preserves authorized shell semantics: %s", async (command, mode, satisfiedBy, expected) => {
-    const env = command.startsWith("env ") ? makePathEnv(makeExecApprovalsTempDir()) : POSIX_ENV;
-    await expect(render(command, mode, satisfiedBy, env)).resolves.toEqual({
+    await expect(render(command, mode, satisfiedBy)).resolves.toEqual({
       ok: true,
       command: expected,
     });
   });
+
+  it.skipIf(process.platform === "win32")(
+    "retains nested dispatch arguments in order",
+    async () => {
+      const { dir, env } = executableEnv("nice", "flock", "tool");
+      await expect(
+        render("LIMIT=1 /usr/bin/env head -n 5", "safeBins", ["safeBins"]),
+      ).resolves.toEqual({
+        ok: true,
+        command: expect.stringMatching(/^LIMIT=1 \/usr\/bin\/env \/.+\/head -n 5$/),
+      });
+      const source = "nice -n 4 flock -n 'shared lock' tool '' report";
+      const command = `${dir}/nice -n 4 ${dir}/flock -n 'shared lock' ${dir}/tool '' report`;
+      await expect(render(source, "enforced", ["allowlist"], env)).resolves.toEqual({
+        ok: true,
+        command,
+      });
+    },
+  );
 
   it.skipIf(process.platform === "win32")(
     "renders only the verified home script operand",

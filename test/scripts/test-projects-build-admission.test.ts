@@ -1889,6 +1889,37 @@ describe("test-projects build admission", () => {
   );
 });
 
+describe("source-only E2E admission", () => {
+  const listed = "src/gateway/gateway.exec-parameter-names.e2e.test.ts";
+
+  it.each([
+    { name: "a listed file", files: [listed], source: true },
+    { name: "a listed and an unlisted file", files: [listed, e2eTarget], source: false },
+    { name: "a listed file and a QA runtime test", files: [listed, lifecycle], source: false },
+    {
+      name: "a listed file and a real-Gateway UI test",
+      files: [listed, "ui/src/e2e/chat-agent-avatar.real-gateway.e2e.test.ts"],
+      source: false,
+    },
+  ])("decides from the whole request: $name", async ({ files, source }) => {
+    const existsSync = vi.mocked(fs.existsSync).getMockImplementation()!;
+    const outputs = new Set(["dist", "dist-runtime"].map((name) => path.resolve(name)));
+    vi.mocked(fs.existsSync).mockImplementation(
+      (file) => !outputs.has(path.resolve(String(file))) && existsSync(file),
+    );
+    await start(files);
+    await expectPassed();
+    expect(commands.prepareE2e).toHaveBeenCalledTimes(source ? 0 : 1);
+    const e2eReaders = commands.reader.mock.calls.filter(([options]) =>
+      options.pnpmArgs.includes(e2eConfig),
+    );
+    expect(e2eReaders.length).toBeGreaterThan(0);
+    for (const [options] of e2eReaders) {
+      expect(options.env.OPENCLAW_E2E_SKIP_BUILD).toBe(source ? "1" : "");
+    }
+  });
+});
+
 describe("plugin batch build admission", () => {
   const qaConfig = configPath("extension-qa");
   const databaseConfig = configPath("extension-database-workers");
