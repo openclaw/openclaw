@@ -158,6 +158,7 @@ export type EmbeddedRunAttemptInternalParams<
     getRunAbortRemainingMs?: () => number | undefined;
     effectiveResponseWindowMs?: number;
     allowThinkLevelClamp?: boolean;
+    exchangedKeyHash?: string;
   };
 
 export type RunEmbeddedAgentParamsWithSessionFile = RunEmbeddedAgentInternalParams & {

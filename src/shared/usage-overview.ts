@@ -6,7 +6,7 @@ import {
 import type { UsageDailyBucket } from "../infra/session-cost-usage.types.js";
 import { createUsageAggregateAccumulator, UNKNOWN_USAGE_CREATOR_KEY } from "./usage-aggregates.js";
 import { createUsageCalendar, type UsageCalendar } from "./usage-calendar.js";
-import { hasExactCreatorModelSelection } from "./usage-creator-model.js";
+import { createCreatorModelUsage, hasExactCreatorModelSelection } from "./usage-creator-model.js";
 import { extractQueryTerms } from "./usage-query.js";
 import {
   sessionRowTotals,
@@ -446,7 +446,7 @@ function creatorModelUsage(
   if (!hasExactCreatorModelSelection(pair)) {
     return { ...pair, unavailable: true };
   }
-  const tokensByCreator = new Map<string, number>();
+  const comparison = createCreatorModelUsage(pair);
   for (const { creatorKey = UNKNOWN_USAGE_CREATOR_KEY, usage, computing } of rows) {
     if (computing || usage?.refreshing || usage?.staleSince !== undefined) {
       return { ...pair, unavailable: true };
@@ -463,10 +463,10 @@ function creatorModelUsage(
         continue;
       }
       const amount = "tokens" in entry ? entry.tokens : entry.totals.totalTokens;
-      tokensByCreator.set(creatorKey, (tokensByCreator.get(creatorKey) ?? 0) + amount);
+      comparison.add(creatorKey, amount, entry.provider);
     }
   }
-  return { ...pair, rows: Array.from(tokensByCreator, ([key, tokens]) => ({ key, tokens })) };
+  return comparison.finish();
 }
 
 export function selectUsageOverviewPage(params: {

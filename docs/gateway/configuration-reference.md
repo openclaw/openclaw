@@ -127,6 +127,7 @@ These waits have their own settings in `timeouts`. Raising `session-title` does 
 
 | Operation key                       | Default  | What it controls                                                                                                                                                     |
 | ----------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agent.cli-session-slot-user`       | No limit | How long a user message waits for a busy Claude CLI session slot before reporting that none opened. Use positive whole milliseconds.                                 |
 | `agent.cli-session-slot`            | 10000 ms | How long an internal turn waits for a busy Claude CLI session slot before reporting that none opened. User messages do not use this limit.                           |
 | `agent.prompt-worker-capacity-wait` | 2000 ms  | How long optional prompt-history recovery and the provider stream watchdog may wait for a busy prompt worker, capped by the earliest enclosing turn or job deadline. |
 | `cli-state-read`                    | 5000 ms  | How long a one-shot CLI command waits for a schema lease before a fresh shared SQLite read.                                                                          |

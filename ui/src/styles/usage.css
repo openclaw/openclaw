@@ -989,6 +989,11 @@
   overflow-x: auto;
 }
 
+.usage-creator-providers li {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .usage-creators-table {
   width: 100%;
   table-layout: fixed;

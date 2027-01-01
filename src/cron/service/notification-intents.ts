@@ -93,7 +93,7 @@ export function resolveCronNotificationQueueOwner(
 
 export type CronFailureAlertRoute = {
   target?: CronDelivery["target"];
-  listedOwnerOnly?: true;
+  listedOwnerOnly?: true | "if-configured";
   directPolicy?: CronDelivery["directPolicy"];
   channel: CronMessageChannel;
   to?: string;
@@ -104,7 +104,7 @@ export type CronFailureAlertRoute = {
 };
 
 export function resolveCronFailureAlertSessionRoute(
-  job: CronNotificationJob,
+  job: Pick<CronNotificationJob, "sessionTarget" | "sessionKey" | "sourceConversation" | "owner">,
   agentId: string,
   route: Pick<
     CronFailureAlertRoute,

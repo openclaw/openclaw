@@ -44,6 +44,13 @@ function isWaitingChatInput(source: RpcSourceRef): boolean {
   return isRpcSourceQueued(source) && source.input.phase === "waiting" && !source.input.injection;
 }
 
+function isQueuedChatInput(source: RpcSourceRef): boolean {
+  if (source.input.paused) {
+    return isRpcSourceQueued(source);
+  }
+  return isWaitingChatInput(source) && source.input.steer?.requestedAtSequence === undefined;
+}
+
 function waitingForOwner(source: RpcSourceRef) {
   const active = source.input.mailbox.owner.active;
   if (active && !active.result) {
@@ -89,8 +96,7 @@ export function captureQueuedChatInputRunIds(
     ...listRpcSourceEntriesForTarget(target).flatMap(([runId, source]) =>
       runId.length > PENDING_INPUT_CORRELATION_MAX_CHARS ||
       !matchesGateway(source.input) ||
-      !isWaitingChatInput(source) ||
-      source.input.steer?.requestedAtSequence !== undefined
+      !isQueuedChatInput(source)
         ? []
         : [runId],
     ),

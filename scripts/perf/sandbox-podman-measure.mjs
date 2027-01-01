@@ -34,16 +34,8 @@ read -r release || :
 exit "$status"
 `;
 
-export function createPodmanMeasurement(
-  engine = ["podman", "--remote=false"],
-  interruptGrace = 1000,
-) {
-  assert(
-    Number.isSafeInteger(interruptGrace) &&
-      interruptGrace > 0 &&
-      5 * interruptGrace + 1000 <= 2147483647,
-    "Invalid --interrupt-grace-ms",
-  );
+/** Keep host and container probes interruptible when a collector stops reading. */
+export function createMeasurementOutput() {
   const stop = new AbortController();
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
     process.on(signal, () => stop.abort(new Error(`Received ${signal}`)));
@@ -64,6 +56,20 @@ export function createPodmanMeasurement(
     });
     stop.signal.throwIfAborted();
   }
+  return { stop, writeSample };
+}
+
+export function createPodmanMeasurement(
+  engine = ["podman", "--remote=false"],
+  interruptGrace = 1000,
+) {
+  assert(
+    Number.isSafeInteger(interruptGrace) &&
+      interruptGrace > 0 &&
+      5 * interruptGrace + 1000 <= 2147483647,
+    "Invalid --interrupt-grace-ms",
+  );
+  const { stop, writeSample } = createMeasurementOutput();
 
   const captured = new Set();
   const containerId = /^[a-f0-9]{64}$/;
@@ -184,9 +190,9 @@ export function createPodmanMeasurement(
     },
   };
 }
-export function measurementFailed(name, error) {
+export function measurementFailed(name, error, status = 1) {
   const message = error instanceof Error ? error.message : String(error);
-  const exit = () => process.exit(1);
+  const exit = () => process.exit(status);
   setTimeout(exit, 500);
-  writeFile(2, `[${name}] ${message}\n[${name}] FAILED (exit 1)\n`, exit);
+  writeFile(2, `[${name}] ${message}\n[${name}] FAILED (exit ${status})\n`, exit);
 }

@@ -777,6 +777,17 @@ it("keeps accepted Changes totals through a same-workspace refresh, never across
   stale.resolve(totals(1));
   await staleLoad;
   expect(diff()?.uncommitted?.additions).toBe(4700);
+  const changed = gatewayRequestError("UNAVAILABLE", "Session workspace changed", {
+    retryable: true,
+  });
+  request.mockRejectedValueOnce(changed).mockResolvedValueOnce(totals(4701));
+  await expect(diff()?.load({ scope: "all" })).resolves.toMatchObject({ additions: 4701 });
+  request.mockRejectedValueOnce(changed).mockRejectedValueOnce(changed);
+  await expect(diff()?.load({ scope: "all" })).rejects.toBe(changed);
+  request.mockClear().mockRejectedValueOnce(changed);
+  const previous = diff()?.load({ scope: "all" });
   state.sessionKey = "agent:main:other";
+  await expect(previous).rejects.toBe(changed);
+  expect(request).toHaveBeenCalledTimes(1);
   expect(diff()?.uncommitted).toBeUndefined();
 });

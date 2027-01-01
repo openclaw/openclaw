@@ -24,7 +24,7 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import { cancelPendingQueuedChatInput, withdrawQueuedChatInput } from "./chat-history-actions.ts";
+import { withdrawQueuedChatInput } from "./chat-history-actions.ts";
 import {
   getAcceptedChatRetryTarget,
   getChatHistoryLoadState,
@@ -32,6 +32,7 @@ import {
   isInitialChatHistoryUnavailable,
   setChatError,
 } from "./chat-history-state.ts";
+import { loadChatHistory } from "./chat-history.ts";
 import { chatOutboxItemMatchesPane } from "./chat-outbox-owner.projection.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import type { ChatRetryIntent } from "./chat-outbox-readiness.ts";
@@ -179,21 +180,80 @@ async function patchGatewayQueue(
   }
 }
 
-export function resumeChatQueue(host: ChatHost): void {
+export async function resumeChatQueue(host: ChatHost): Promise<void> {
   setChatQueuePaused(host, false);
   void flushChatQueueForEvent(host);
   const view = getChatPendingInputs(host);
-  if (view?.queuedInputs.some((input) => input.paused)) {
+  const current = captureChatConnectionOwner(host, false);
+  if (!view?.queuedInputs.some((input) => input.paused)) {
+    return;
+  }
+  const cleared = view.clearing ? await view.clearing : true;
+  if (cleared && current() && getChatPendingInputs(host) === view) {
     void patchGatewayQueue(host, view, { queuePausedAt: null });
   }
 }
 
-export function clearChatQueue(host: ChatHost): void {
-  for (const input of getChatPendingInputs(host)?.queuedInputs ?? []) {
-    const id = `pending-input:${input.id}`;
-    if (input.paused && isRealUserInput(input.message) && !isQueuedMessageBeingEdited(host, id)) {
-      cancelPendingQueuedChatInput(host, id);
+async function clearGatewayQueue(host: ChatHost, view: ChatPendingInputView): Promise<boolean> {
+  const { client } = host;
+  if (!client || !host.connected) {
+    return false;
+  }
+  const connected = captureChatConnectionOwner(host, false);
+  const current = () => connected() && getChatPendingInputs(host) === view;
+  const beingEdited = (input: { id: string }) =>
+    isQueuedMessageBeingEdited(host, `pending-input:${input.id}`);
+  const editedAtStart = new Set(view.queuedInputs.filter(beingEdited).map((input) => input.id));
+  const waiting: ChatPendingInputView["queuedInputs"] = [];
+  let pendingBefore: number | undefined;
+  try {
+    do {
+      const { sessionId, pendingInputs } = await client.request<{
+        sessionId?: string;
+        pendingInputs?: ChatPendingInputView["page"];
+      }>("chat.history", {
+        sessionKey: view.sessionKey,
+        agentId: view.agentId,
+        limit: 20,
+        maxBytes: 8 * 1024,
+        toolResultMaxChars: 2_000,
+        ...(pendingBefore === undefined ? {} : { pendingBefore }),
+      });
+      if (!current() || sessionId !== view.sessionId || !pendingInputs) {
+        return false;
+      }
+      waiting.push(...pendingInputs.items.filter((input) => input.queued));
+      pendingBefore = pendingInputs.nextBefore;
+    } while (pendingBefore !== undefined);
+  } catch (error) {
+    if (current()) {
+      setChatError(host, formatUiError(error));
     }
+    return false;
+  }
+  const withdrawn = await Promise.all(
+    waiting
+      .filter(
+        (input) =>
+          input.paused &&
+          isRealUserInput(input.message) &&
+          !editedAtStart.has(input.id) &&
+          !beingEdited(input),
+      )
+      .map((input) => withdrawQueuedChatInput(host, view, input)),
+  );
+  if (current()) {
+    void loadChatHistory(host, { supersedeInFlight: true });
+  }
+  return withdrawn.every(Boolean);
+}
+
+export function clearChatQueue(host: ChatHost): void {
+  const view = getChatPendingInputs(host);
+  if (view && !view.clearing) {
+    view.clearing = clearGatewayQueue(host, view).finally(() => {
+      view.clearing = undefined;
+    });
   }
   const parked = parkedChatQueueRows(host);
   for (const item of host.chatQueue) {
@@ -207,6 +267,8 @@ export function clearChatQueue(host: ChatHost): void {
     }
   }
 }
+
+const QUEUE_ORDER_MAX = 100;
 
 const hasWholeGatewayQueue = (view: ChatPendingInputView) =>
   view.queueBefore === undefined || view.queuedInputs.length >= view.queuedCount;
@@ -226,7 +288,16 @@ function moveGatewayQueuedMessage(
   const rows = view && hasWholeGatewayQueue(view) ? movableGatewayInputs(view) : [];
   const from = rows.findIndex((input) => `pending-input:${input.id}` === id);
   const to = rows.findIndex((input) => `pending-input:${input.id}` === targetId);
-  if (!view || !host.client || !host.connected || from < 0 || to < 0 || from === to) {
+  const count = Math.max(from, to) + 1;
+  if (
+    !view ||
+    !host.client ||
+    !host.connected ||
+    from < 0 ||
+    to < 0 ||
+    from === to ||
+    count > QUEUE_ORDER_MAX
+  ) {
     return "noop";
   }
   const orders = rows.map((input) => input.order);
@@ -236,7 +307,9 @@ function moveGatewayQueuedMessage(
     moved.has(input.id) ? { ...input, order: moved.get(input.id) } : input,
   );
   chatRunPresentation(host).publish();
-  void patchGatewayQueue(host, view, { queueOrder: rows.flatMap((input) => input.runId ?? []) });
+  void patchGatewayQueue(host, view, {
+    queueOrder: rows.slice(0, count).flatMap((input) => input.runId ?? []),
+  });
   return "moved";
 }
 
