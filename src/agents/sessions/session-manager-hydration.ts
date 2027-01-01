@@ -10,7 +10,10 @@ import type { SessionEntryCohortRequest } from "../../config/sessions/session-en
 import { captureSessionModelContextView } from "../../config/sessions/session-model-context-view.js";
 import { isColdSessionTranscript } from "../../config/sessions/session-transcript-cold-error.js";
 import { sameSessionTranscriptContextVersion } from "../../config/sessions/session-transcript-context-version.js";
-import type { SessionTranscriptMaintenanceRead } from "../../config/sessions/session-transcript-hydration.types.js";
+import type {
+  SessionTranscriptMaintenanceFacts,
+  SessionTranscriptMaintenanceRead,
+} from "../../config/sessions/session-transcript-hydration.types.js";
 import {
   assertTranscriptRewriteVersion,
   REWRITE_PAGE_ROWS,
@@ -113,24 +116,26 @@ export class SessionManagerHydration extends SessionManagerCore {
           return [kept];
         }),
       };
-      const page = await reader.readMaintenance(request).catch((error: unknown) => {
-        const cold = isColdSessionTranscript(error, target);
-        if (!cold && !isRebuildingSessionTranscript(error, target)) {
-          throw error;
-        }
-        throw new TranscriptRewriteReadPending(
-          this,
-          cold ? "cold" : "projection",
-          () => {
-            assertCurrent();
-            reader.assertCurrent();
-          },
-          error,
-        );
-      });
+      const page: SessionTranscriptMaintenanceFacts = await reader
+        .readMaintenance(request)
+        .catch((error: unknown) => {
+          const cold = isColdSessionTranscript(error, target);
+          if (!cold && !isRebuildingSessionTranscript(error, target)) {
+            throw error;
+          }
+          throw new TranscriptRewriteReadPending(
+            this,
+            cold ? "cold" : "projection",
+            () => {
+              assertCurrent();
+              reader.assertCurrent();
+            },
+            error,
+          );
+        });
       assertCurrent();
       reader.assertCurrent();
-      const { rewrite } = page;
+      const { rewrite }: SessionTranscriptMaintenanceFacts = page;
       assertTranscriptRewriteVersion(version, page.version);
       if (
         rewrite?.order[0] !== entryId ||

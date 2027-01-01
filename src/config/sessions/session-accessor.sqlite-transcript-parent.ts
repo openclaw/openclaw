@@ -24,7 +24,7 @@ import type {
 import { iterateUnindexedTranscriptNavigation } from "./session-accessor.sqlite-history-navigation.js";
 import { selectActiveTranscriptEventRows } from "./session-accessor.sqlite-projection-read.js";
 import type { CurrentTranscriptProjection } from "./session-accessor.sqlite-projection-read.js";
-import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
+import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
 import {
   selectTranscriptAppendParentIdentity,
   selectTranscriptNavigationIdentity,
