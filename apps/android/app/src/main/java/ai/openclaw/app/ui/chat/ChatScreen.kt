@@ -1158,16 +1158,11 @@ internal fun ChatScreen(
         } else {
           scope.launch {
             val ownerSnapshot = composerOwner
-            val transcript = dictationController.start()
-            // Recognition can finish after navigation. Only the composer that started
-            // dictation may receive its transcript; otherwise a late result crosses drafts.
-            if (transcript != null && viewModel.isCurrentChatComposerOwner(ownerSnapshot)) {
-              inputDrafts[ownerSnapshot] =
-                appendChatDictationTranscript(inputDrafts[ownerSnapshot], transcript)
-            }
-            // Send waits for the last words. A recognition failure keeps the draft for another try.
-            val send = sendAfterDictation && dictationController.state.value !is ChatDictationState.Failure
+            val result = dictationController.startForDraft()
+            val send = sendAfterDictation && result?.isFinal == true
             sendAfterDictation = false
+            if (result == null || !viewModel.isCurrentChatComposerOwner(ownerSnapshot)) return@launch
+            inputDrafts[ownerSnapshot] = appendChatDictationTranscript(inputDrafts[ownerSnapshot], result.text)
             if (send) submitDraft(ownerSnapshot)
           }
         }
