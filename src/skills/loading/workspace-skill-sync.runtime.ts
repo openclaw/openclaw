@@ -141,26 +141,27 @@ export async function retireWorkspaceSkillGenerations(params: {
     key,
     signal: params.signal,
     task: async () => {
-      const guard = (check: () => void) =>
-        retainMutationAuthority(() => {
-          params.signal?.throwIfAborted();
-          check();
-        });
-      const assertReady = guard(params.assertCurrent);
+      const assertReady = retainMutationAuthority(() => {
+        params.signal?.throwIfAborted();
+        params.assertCurrent();
+      });
       assertReady();
-      const prepared = await syncSkillsFilesystem(
-        { operation: "prepare", directory },
-        assertReady,
-        phase,
-        params.stateOwnerPath,
-      );
-      assertReady();
-      if (!prepared || !("target" in prepared)) {
-        throw new Error("Sandbox generation retirement has no current directory.");
-      }
       await params.retire(async (assertRetirement) => {
-        const assertCurrent = guard(assertRetirement);
+        const assertCurrent = retainMutationAuthority(() => {
+          assertReady();
+          assertRetirement();
+        });
         assertCurrent();
+        const prepared = await syncSkillsFilesystem(
+          { operation: "prepare", directory },
+          assertCurrent,
+          phase,
+          params.stateOwnerPath,
+        );
+        assertCurrent();
+        if (!prepared || !("target" in prepared)) {
+          throw new Error("Sandbox generation retirement has no current directory.");
+        }
         const result = await syncSkillsFilesystem(
           {
             operation: "retire-generations",

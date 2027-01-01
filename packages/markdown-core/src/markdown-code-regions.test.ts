@@ -50,8 +50,11 @@ describe("range-only Markdown ownership", () => {
   });
 
   it("retains exact raw offsets through partially expanded container tabs", () => {
-    expect(findMarkdownCodeRegions(">\t\t`code`\n>\tmore")).toEqual([
-      { start: 2, end: 9, block: true },
+    const text = ">\t\t`code`\n>\tmore";
+    const block = { start: 2, end: 9, block: true };
+    expect(findMarkdownCodeRegions(text)).toEqual([block]);
+    expect(findMarkdownCodeRegions(text, { includeIndentedText: true })).toEqual([
+      { ...block, indented: { lineStart: 0, text: "  `code`" } },
     ]);
   });
 

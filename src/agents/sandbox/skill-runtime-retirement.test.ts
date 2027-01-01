@@ -1,24 +1,26 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { withinTest } from "../../../test/helpers/promise.js";
 import { prepareSkillBundle } from "../../skills/library/bundle.js";
 import { projectSandboxSkillFiles } from "../../skills/loading/workspace-skill-runtime-generation.js";
+import { withSandboxContainerLifecycle } from "./container-lifecycle.js";
 import { retainSandboxContainerUsage } from "./container-usage.js";
 import * as persistent from "./persistent-exec.js";
 import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
-import { updateRegistry } from "./registry.js";
+import { removeRegistryEntry, updateRegistry, withSandboxRegistryEntryLock } from "./registry.js";
 import { useSandboxRegistryState } from "./registry.test-support.js";
 import { retireUnusedSandboxSkillGenerations } from "./skill-runtime-retirement.js";
 
 const state = useSandboxRegistryState("sandbox-skill-retirement-");
 
-it.each(
-  (["background", "persistent", "lease"] as const).flatMap((kind) =>
+it.for(
+  (["background", "persistent", "lease", "registry", "lifecycle"] as const).flatMap((kind) =>
     [false, true].map((legacy) => ({ kind, legacy })),
   ),
 )(
-  "preserves old copies while $kind execution owns them (legacy=$legacy)",
-  async ({ kind, legacy }) => {
+  "preserves old copies while $kind is busy (legacy=$legacy)",
+  async ({ kind, legacy }, { signal }) => {
     const workspaceDir = path.join(state.root, "workspace");
     const targetWorkspaceDir = path.join(state.root, "skill-workspace");
     const directory = path.join(targetWorkspaceDir, "skills");
@@ -77,7 +79,7 @@ it.each(
         },
       }),
     );
-    await updateRegistry({
+    const entry = {
       containerName: "fixture",
       backendId: "docker",
       sessionKey: "scope",
@@ -85,7 +87,9 @@ it.each(
       createdAtMs: 1,
       lastUsedAtMs: 1,
       image: "fixture",
-    });
+    };
+    await updateRegistry(entry);
+    const peer = { ...entry, containerName: "peer", sessionKey: "peer" };
     using use = await acquireSandboxRuntimeUse({ workspaceDir, scopeKey: "scope" });
     const custody = vi
       .spyOn(persistent, "hasSandboxPersistentExecCustody")
@@ -109,7 +113,19 @@ it.each(
         },
       });
     try {
-      await retire();
+      if (kind === "registry" || kind === "lifecycle") {
+        await updateRegistry(peer);
+        const attempt = () => withinTest(retire(), signal);
+        if (kind === "registry") {
+          await withSandboxRegistryEntryLock(peer, attempt);
+        } else {
+          await withSandboxContainerLifecycle(peer.containerName, undefined, attempt);
+        }
+        expect(custody).not.toHaveBeenCalled();
+        await removeRegistryEntry(peer.containerName);
+      } else {
+        await retire();
+      }
       expect(await fs.readFile(path.join(directory, "old", "SKILL.md"), "utf8")).toBe("old");
     } finally {
       release();

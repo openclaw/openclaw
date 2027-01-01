@@ -977,9 +977,11 @@ it.each([
   expect(scheduler.tick(atMs, elapsed * minute).accepted).toHaveLength(accepted);
 });
 
-it("shifts repeated idle-only retries off a five-minute busy cycle", () => {
+it.each(["every", "at"] as const)("varies repeated idle-only %s busy retries", (kind) => {
   const dueAt = now + 1_000;
-  const scheduler = singleJobScheduler("idle-retry", dueAt, {
+  const id = `idle-retry-${kind}`;
+  const scheduler = singleJobScheduler(id, dueAt, {
+    ...(kind === "at" ? { schedule: { kind, at: new Date(dueAt).toISOString() } } : {}),
     idleOnly: true,
     payload: { kind: "agentTurn", message: "Wait for quiet" },
     state: { nextRunAtMs: dueAt, lastRunStatus: "ok", consecutiveErrors: 0 },
@@ -1000,7 +1002,7 @@ it("shifts repeated idle-only retries off a five-minute busy cycle", () => {
     });
     expect(scheduler.tick(atMs + 2_000, atMs + 2_000 - now).launches).toEqual([]);
     atMs += delay;
-    expect(scheduler.job("idle-retry").state).toMatchObject({
+    expect(scheduler.job(id).state).toMatchObject({
       nextRunAtMs: dueAt,
       admissionDeferred: { retryAtMs: atMs },
     });

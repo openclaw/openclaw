@@ -1,6 +1,10 @@
 import type { SyncedSkillGeneration } from "../../skills/loading/workspace-skill-runtime-generation.js";
 import type { SandboxStateOwnerPath } from "./state-owner-path.js";
 
+/**
+ * Read-write guests mount skills by scope, while other guests share a sandbox workspace.
+ * Defer cleanup on contention and recheck the registered consumers under exclusive access.
+ */
 export async function retireUnusedSandboxSkillGenerations(params: {
   workspaceDir: string;
   materializedScopeKey?: string;
@@ -12,99 +16,99 @@ export async function retireUnusedSandboxSkillGenerations(params: {
   assertCurrent: () => void;
   retire: (run: (assertCurrent: () => void) => Promise<void>) => Promise<void>;
 }): Promise<void> {
-  params.assertCurrent();
+  const assertCurrent = () => {
+    params.signal?.throwIfAborted();
+    params.assertCurrent();
+  };
+  assertCurrent();
   if (!params.qualified.length) {
     return;
   }
-  const {
-    readRegistry,
-    readRegistryEntry,
-    withSandboxRegistryEntryLock,
-    assertSandboxRegistryRetirementCurrent,
-  } = await import("./registry.js");
-  const { withSandboxContainerLifecycle } = await import("./container-lifecycle.js");
+  const { readRegistry, withSandboxRegistryEntryLock, assertSandboxRegistryRetirementCurrent } =
+    await import("./registry.js");
+  const { withSandboxContainerLifecycle, isSandboxContainerLifecycleBusy } =
+    await import("./container-lifecycle.js");
   const { hasOtherActiveContainerUsage } = await import("./container-usage.js");
   const { hasSandboxPersistentExecCustody } = await import("./persistent-exec.js");
-  const { entries } = await readRegistry({ workspaceDir: params.workspaceDir });
-  params.assertCurrent();
+  const filter =
+    params.materializedScopeKey === undefined
+      ? { workspaceDir: params.workspaceDir }
+      : { scopeKey: params.materializedScopeKey };
+  const { entries } = await readRegistry(filter);
+  assertCurrent();
   if (
     !entries.length ||
     entries.some(
-      (entry) => entry.backendId && entry.backendId !== "docker" && entry.backendId !== "podman",
+      (entry) =>
+        (entry.backendId && entry.backendId !== "docker" && entry.backendId !== "podman") ||
+        hasOtherActiveContainerUsage(entry, params.setupUse),
     )
   ) {
     return;
   }
-  const ordered = entries.toSorted((a, b) => a.containerName.localeCompare(b.containerName, "en"));
-  const held: typeof entries = [];
-  const assertRetirement = () => {
-    params.assertCurrent();
-    for (const entry of held) {
-      assertSandboxRegistryRetirementCurrent("container", entry);
-      if (hasOtherActiveContainerUsage(entry, params.setupUse)) {
-        throw new Error("Sandbox generation still has an active command.");
-      }
-    }
-  };
   const lockNext = async (index: number): Promise<void> => {
-    const entry = ordered[index];
-    if (!entry) {
-      assertRetirement();
-      const { retireWorkspaceSkillGenerations } =
-        await import("../../skills/loading/workspace-skill-sync.runtime.js");
-      const consumers = held.filter(
-        (current) =>
-          params.materializedScopeKey === undefined ||
-          current.sessionKey === params.materializedScopeKey,
-      );
-      if (!consumers.length) {
-        return;
-      }
-      await retireWorkspaceSkillGenerations({
-        registeredConsumers: consumers.map((current) => current.containerName),
-        qualified: params.qualified,
-        targetWorkspaceDir: params.targetWorkspaceDir,
-        signal: params.signal,
-        stateOwnerPath: params.stateOwnerPath,
-        assertCurrent: assertRetirement,
-        retire: async (run) => {
-          await params.retire(async (assertUseCurrent) => {
-            const assertCurrent = () => {
-              assertRetirement();
-              assertUseCurrent();
-            };
-            for (const current of held) {
-              if (await hasSandboxPersistentExecCustody({ containerName: current.containerName })) {
-                return;
-              }
-              assertCurrent();
-            }
-            await run(assertCurrent);
-          });
+    assertCurrent();
+    const entry = entries[index];
+    if (entry) {
+      return withSandboxRegistryEntryLock(
+        entry,
+        async () => {
+          assertCurrent();
+          if (!isSandboxContainerLifecycleBusy(entry.containerName)) {
+            await withSandboxContainerLifecycle(entry.containerName, undefined, () =>
+              lockNext(index + 1),
+            );
+          }
         },
-      });
-      return;
+        { onBusy: () => undefined },
+      );
     }
-    await withSandboxRegistryEntryLock(entry, () =>
-      withSandboxContainerLifecycle(entry.containerName, undefined, async () => {
-        const current = await readRegistryEntry(entry.containerName);
-        params.assertCurrent();
-        if (
-          !current ||
-          current.workspaceDir !== params.workspaceDir ||
-          hasOtherActiveContainerUsage(current, params.setupUse)
-        ) {
-          return;
-        }
-        held.push(current);
-        try {
-          assertRetirement();
-          await lockNext(index + 1);
-        } finally {
-          held.pop();
-        }
-      }),
-    );
+    const { retireWorkspaceSkillGenerations } =
+      await import("../../skills/loading/workspace-skill-sync.runtime.js");
+    await retireWorkspaceSkillGenerations({
+      registeredConsumers: entries.map((current) => current.containerName),
+      qualified: params.qualified,
+      targetWorkspaceDir: params.targetWorkspaceDir,
+      signal: params.signal,
+      stateOwnerPath: params.stateOwnerPath,
+      assertCurrent,
+      retire: async (run) => {
+        await params.retire(async (assertUseCurrent) => {
+          const { sameSandboxRegistryGeneration } = await import("./registry.kernel.js");
+          const current = await readRegistry(filter);
+          assertCurrent();
+          assertUseCurrent();
+          if (
+            current.entries.length !== entries.length ||
+            current.entries.some(
+              (row, i) =>
+                !sameSandboxRegistryGeneration(row, entries[i]!) ||
+                hasOtherActiveContainerUsage(row, params.setupUse),
+            )
+          ) {
+            return;
+          }
+          const assertExclusive = () => {
+            assertUseCurrent();
+            for (const entry of entries) {
+              assertSandboxRegistryRetirementCurrent("container", entry);
+              if (hasOtherActiveContainerUsage(entry, params.setupUse)) {
+                throw new Error("Sandbox generation still has an active command.");
+              }
+            }
+          };
+          for (const { containerName } of entries) {
+            if (await hasSandboxPersistentExecCustody({ containerName })) {
+              return;
+            }
+            assertCurrent();
+            assertExclusive();
+          }
+          await run(assertExclusive);
+        });
+      },
+    });
   };
   await lockNext(0);
+  assertCurrent();
 }
