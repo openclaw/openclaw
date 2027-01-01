@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -26,6 +26,7 @@ type LifecycleReport = {
 };
 
 test.skipIf(process.platform !== "linux").for([
+  { scenario: "controller-failure", exit: 1 },
   { scenario: "success", exit: 0, retained: false, descendant: false, suite: true },
   { scenario: "leader-failure", exit: 42, retained: false, descendant: true, suite: false },
   { scenario: "cancel", exit: 143, retained: false, descendant: false, suite: true },
@@ -45,7 +46,9 @@ test.skipIf(process.platform !== "linux").for([
     );
     const root = command.createTempDir("openclaw-openshell-lifecycle-");
     const script = join(root, "run.sh");
-    writeFileSync(script, run.replaceAll("${{ matrix.command }}", "fixture-suite"));
+    const controllerFailure = scenario.scenario === "controller-failure";
+    const suite = controllerFailure ? "docker network rm unknown" : "fixture-suite";
+    writeFileSync(script, run.replaceAll("${{ matrix.command }}", suite));
     const result = await command.run(
       requireNodeTool("node"),
       [fixturePath, root, script, scenario.scenario],
@@ -53,6 +56,13 @@ test.skipIf(process.platform !== "linux").for([
     );
 
     expect(result.error, result.stderr).toBeUndefined();
+    if (controllerFailure) {
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stderr).toContain("Unexpected fixture network removal");
+      expect(existsSync(join(root, "lifecycle.json"))).toBe(false);
+      expect(readdirSync(join(root, "runner"))).toEqual([]);
+      return;
+    }
     expect(result.status, result.stderr).toBe(0);
     const report = JSON.parse(
       readFileSync(join(root, "lifecycle.json"), "utf8"),

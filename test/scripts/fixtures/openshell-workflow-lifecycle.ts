@@ -114,7 +114,7 @@ function dockerFixture(scenario: string) {
       return { code: 19 };
     }
     const network = args[2];
-    assert.ok(network && networks.delete(network));
+    assert.ok(network && networks.delete(network), "Unexpected fixture network removal");
     return {};
   }
   return { run, containers, networks };
@@ -152,7 +152,7 @@ async function supervise(root: string, script: string, scenario: string) {
   let descendant: number | undefined;
   let reapedDescendants = 0;
   let fixtureRoot: string | undefined;
-  let interrupted = false;
+  let failure: Error | undefined;
   let exited = false;
   let gatewayReady = false;
   let firstProbe = true;
@@ -222,7 +222,7 @@ async function supervise(root: string, script: string, scenario: string) {
       }
       state = inspectChildWaitState();
     }
-    if (exited || interrupted) {
+    if (exited || failure) {
       for (const [socket, role] of held) {
         emergency.push(role);
         held.delete(socket);
@@ -231,7 +231,7 @@ async function supervise(root: string, script: string, scenario: string) {
     }
     for (const [socket, gate] of pending) {
       if (
-        interrupted ||
+        failure ||
         (gate === "gateway" ? gatewayReady : held.size === 0 && descendant === undefined)
       ) {
         reply(socket);
@@ -246,13 +246,19 @@ async function supervise(root: string, script: string, scenario: string) {
   const server = createServer((socket) => {
     connections.add(socket);
     const input = createInterface({ input: socket });
+    input.on("error", stop);
     input.on("line", (line) => {
-      if (line === "term") {
-        const role = held.get(socket);
-        assert.ok(role);
-        terminated.push(role);
-      } else {
-        receive(socket, JSON.parse(line));
+      try {
+        if (line === "term") {
+          const role = held.get(socket);
+          assert.ok(role);
+          terminated.push(role);
+        } else {
+          receive(socket, JSON.parse(line));
+        }
+      } catch (error) {
+        reply(socket, { code: 1 });
+        stop(error);
       }
       settle();
     });
@@ -278,12 +284,18 @@ async function supervise(root: string, script: string, scenario: string) {
     },
     stdio: ["ignore", "inherit", "inherit"],
   });
-  function interrupt() {
-    interrupted = true;
+  function stop(error: unknown) {
+    if (failure) {
+      return;
+    }
+    failure = error instanceof Error ? error : new Error(String(error));
     if (!exited) {
       shell.kill("SIGTERM");
     }
     settle();
+  }
+  function interrupt() {
+    stop(new Error("fixture controller was interrupted"));
   }
   process.on("SIGINT", interrupt);
   process.on("SIGTERM", interrupt);
@@ -293,7 +305,9 @@ async function supervise(root: string, script: string, scenario: string) {
     exited = true;
     settle();
     await drained.promise;
-    assert.ok(!interrupted, "fixture controller was interrupted");
+    if (failure) {
+      throw failure;
+    }
     writeFileSync(
       join(root, "lifecycle.json"),
       JSON.stringify({
