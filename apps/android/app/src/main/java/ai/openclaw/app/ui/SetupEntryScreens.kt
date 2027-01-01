@@ -10,23 +10,16 @@ import ai.openclaw.app.ui.design.ClawRowIcon
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
-import ai.openclaw.app.ui.design.MascotMood
-import ai.openclaw.app.ui.design.OpenClawMascot
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -278,29 +271,5 @@ internal fun SetupCodeRefusedScreen(
       EnterSetupCodeRow(onEnterCode)
     }
     ConnectDetails(summary = nativeString("The code may have expired or been generated for another Gateway."), report = report)
-  }
-}
-
-@Composable
-internal fun WelcomeLogo(
-  mood: MascotMood,
-  // Only the welcome hero announces the logo; status/error reuses are
-  // decorative and must stay silent for TalkBack.
-  announceLogo: Boolean = false,
-) {
-  Surface(
-    modifier = Modifier.size(OnboardingHeroMarkSize),
-    shape = CircleShape,
-    color = ClawTheme.colors.surfaceRaised,
-    contentColor = Color.Unspecified,
-    border = BorderStroke(1.dp, ClawTheme.colors.border),
-  ) {
-    Box(modifier = Modifier.fillMaxSize().padding(12.dp), contentAlignment = Alignment.Center) {
-      OpenClawMascot(
-        contentDescription = if (announceLogo) nativeString("OpenClaw logo") else null,
-        modifier = Modifier.fillMaxSize(),
-        mood = mood,
-      )
-    }
   }
 }

@@ -1,300 +1,32 @@
 package ai.openclaw.app.ui
 
-import ai.openclaw.app.GATEWAY_TLS_HANDSHAKE_TIMEOUT_REASON
-import ai.openclaw.app.GatewayConnectionProblem
 import ai.openclaw.app.GatewayNodeApprovalActionState
 import ai.openclaw.app.GatewayNodeCapabilityApproval
 import ai.openclaw.app.R
-import ai.openclaw.app.gateway.GATEWAY_TLS_FINGERPRINT_MISMATCH
 import ai.openclaw.app.i18n.NativeText
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.nativeText
-import ai.openclaw.app.i18n.resolveNativeText
 import ai.openclaw.app.i18n.resolveNativeTextResource
 import ai.openclaw.app.i18n.verbatimText
 import ai.openclaw.app.ui.design.ClawPrimaryButton
 import ai.openclaw.app.ui.design.ClawRow
-import ai.openclaw.app.ui.design.ClawScaffold
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawStatus
 import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTextButton
-import ai.openclaw.app.ui.design.ClawTheme
-import ai.openclaw.app.ui.design.MascotMood
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.vectorResource
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-
-@Composable
-internal fun GatewayRecoveryScreen(
-  statusText: String,
-  serverName: String?,
-  attemptedGatewayName: String?,
-  operatorConnected: Boolean,
-  nodeConnected: Boolean,
-  gatewayConnectionProblem: GatewayConnectionProblem?,
-  onBack: () -> Unit,
-  onRetry: () -> Unit,
-  onUseAuthenticatedSetup: () -> Unit,
-  onConfigureProxy: () -> Unit,
-  onEnterFingerprint: () -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  val recoveryState =
-    gatewayPairingUiState(
-      gatewayPairingCanContinue = operatorConnected,
-      statusText = statusText,
-      gatewayConnectionProblem = gatewayConnectionProblem,
-    )
-  val context = LocalContext.current
-  val uriHandler = LocalUriHandler.current
-  val approvalCommand = recoveryGatewayApprovalCommand(gatewayConnectionProblem)
-  val protocolUpdateCommand = recoveryGatewayProtocolMismatchCommand(gatewayConnectionProblem)
-  val recoveryTitle: NativeText =
-    when {
-      recoveryState == GatewayRecoveryUiState.Connected -> {
-        nativeText("Gateway paired")
-      }
-
-      gatewayConnectionProblem?.requiresVerifiedSignIn == true -> {
-        nativeText("Verified sign-in required")
-      }
-
-      gatewayConnectionProblem?.code == "AUTH_BOOTSTRAP_TOKEN_INVALID" -> {
-        nativeText("Setup code was not accepted")
-      }
-
-      gatewayConnectionProblem?.code == GATEWAY_TLS_FINGERPRINT_MISMATCH -> {
-        nativeText("Gateway certificate mismatch")
-      }
-
-      else -> {
-        recoveryState.title
-      }
-    }
-  val recoveryMessage: NativeText =
-    when {
-      recoveryState == GatewayRecoveryUiState.Connected -> {
-        nativeText(
-          "Your phone is paired with \${recoveryGatewayName(serverName = serverName, attemptedGatewayName = attemptedGatewayName)}. Continue to finish node access.",
-          recoveryGatewayName(serverName = serverName, attemptedGatewayName = attemptedGatewayName),
-        )
-      }
-
-      gatewayConnectionProblem != null && recoveryState == GatewayRecoveryUiState.Failed -> {
-        verbatimText(recoveryGatewayAuthDetail(gatewayConnectionProblem))
-      }
-
-      else -> {
-        recoveryState.message
-      }
-    }
-  val primaryAction = gatewayRecoveryPrimaryAction(recoveryState, gatewayConnectionProblem)
-  val showDiagnosticAction =
-    gatewayRecoveryShowsDiagnosticAction(
-      state = recoveryState,
-      gatewayConnectionProblem = gatewayConnectionProblem,
-    )
-  val diagnosticText =
-    remember(
-      statusText,
-      serverName,
-      attemptedGatewayName,
-      operatorConnected,
-      nodeConnected,
-      gatewayConnectionProblem,
-    ) {
-      gatewayRecoveryDiagnosticText(
-        statusText = statusText,
-        gatewayName = recoveryGatewayName(serverName = serverName, attemptedGatewayName = attemptedGatewayName),
-        operatorConnected = operatorConnected,
-        nodeConnected = nodeConnected,
-        gatewayPairingCanContinue = operatorConnected,
-        gatewayConnectionProblem = gatewayConnectionProblem,
-      )
-    }
-  var diagnosticDialogVisible by rememberSaveable { mutableStateOf(false) }
-
-  if (diagnosticDialogVisible) {
-    GatewayRecoveryDiagnosticDialog(
-      diagnosticText = diagnosticText,
-      onDismiss = { diagnosticDialogVisible = false },
-      onCopy = { context.copyTextWithConfirmation("OpenClaw gateway diagnostic", diagnosticText, nativeText("Details copied").resolveNativeText()) },
-    )
-  }
-
-  OnboardingStatusScreen(
-    modifier = modifier,
-    title = if (recoveryState == GatewayRecoveryUiState.Connected) nativeText("Gateway paired") else nativeText("Pair Gateway"),
-    onBack = onBack,
-    mood = onboardingMascotMood(step = OnboardingStep.Recovery, recoveryState = recoveryState),
-    headline = recoveryTitle.resolveNativeTextResource(),
-    message = recoveryMessage.resolveNativeTextResource(),
-    actions = {
-      if (gatewayConnectionProblem?.code in setOf("PROXY_AUTH_REQUIRED", "PROXY_AUTH_CONFIGURATION")) {
-        ClawSecondaryButton(
-          text = nativeString("Configure proxy login"),
-          onClick = onConfigureProxy,
-          modifier = Modifier.onboardingActionButton(),
-        )
-      }
-      primaryAction?.let { action ->
-        OnboardingActions {
-          ClawPrimaryButton(
-            text = action.text.resolveNativeTextResource(),
-            icon = action.icon,
-            onClick =
-              when (action) {
-                GatewayRecoveryPrimaryAction.Finish -> onRetry
-                GatewayRecoveryPrimaryAction.Retry -> onRetry
-                GatewayRecoveryPrimaryAction.Back -> onBack
-                GatewayRecoveryPrimaryAction.UseAuthenticatedSetup -> onUseAuthenticatedSetup
-              },
-            modifier = Modifier.onboardingActionButton(),
-          )
-        }
-      }
-    },
-  ) {
-    approvalCommand?.let { command ->
-      Spacer(modifier = Modifier.height(18.dp))
-      ApprovalCommandBlock(command = command, onCopy = { context.copyTextWithConfirmation("OpenClaw pairing approval command", command, nativeText("Approval command copied").resolveNativeText()) })
-    }
-    protocolUpdateCommand?.let { command ->
-      Spacer(modifier = Modifier.height(18.dp))
-      Text(
-        text = nativeString("On the Gateway computer, run:"),
-        style = ClawTheme.type.caption,
-        color = ClawTheme.colors.textMuted,
-      )
-      Spacer(modifier = Modifier.height(8.dp))
-      ApprovalCommandBlock(command = command, onCopy = { context.copyTextWithConfirmation("OpenClaw gateway command", command, nativeText("Command copied").resolveNativeText()) })
-    }
-    if (showDiagnosticAction) {
-      Spacer(modifier = Modifier.height(14.dp))
-      TextButton(onClick = { diagnosticDialogVisible = true }) {
-        Text(nativeString("View details"), style = ClawTheme.type.body, color = ClawTheme.colors.text)
-      }
-    }
-    gatewayNetworkRecoveryHelpUrl(gatewayConnectionProblem)?.let { url ->
-      TextButton(onClick = { uriHandler.openUri(url) }) {
-        Text(nativeString("Set up Tailscale"), style = ClawTheme.type.body, color = ClawTheme.colors.text)
-      }
-    }
-    if (recoveryState == GatewayRecoveryUiState.Failed && gatewayConnectionProblem?.reason == GATEWAY_TLS_HANDSHAKE_TIMEOUT_REASON) {
-      TextButton(onClick = onEnterFingerprint) {
-        Text(nativeString("Enter fingerprint manually"), style = ClawTheme.type.body, color = ClawTheme.colors.text)
-      }
-    }
-  }
-}
-
-@Composable
-private fun OnboardingStatusScreen(
-  modifier: Modifier,
-  title: NativeText,
-  onBack: () -> Unit,
-  mood: MascotMood,
-  headline: String,
-  message: String,
-  actions: @Composable () -> Unit,
-  content: @Composable ColumnScope.() -> Unit,
-) {
-  ClawScaffold(modifier = modifier, contentPadding = onboardingContentPadding()) {
-    Column(modifier = Modifier.fillMaxSize()) {
-      OnboardingHeader(title = title, onBack = onBack)
-      Column(
-        modifier =
-          Modifier
-            .weight(1f)
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 6.dp, vertical = 12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-      ) {
-        WelcomeLogo(mood = mood)
-        Spacer(modifier = Modifier.height(13.dp))
-        Text(text = headline, style = ClawTheme.type.display, color = ClawTheme.colors.text, textAlign = TextAlign.Center)
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(text = message, style = ClawTheme.type.body, color = ClawTheme.colors.textMuted, textAlign = TextAlign.Center)
-        content()
-      }
-      actions()
-    }
-  }
-}
-
-@Composable
-private fun GatewayRecoveryDiagnosticDialog(
-  diagnosticText: String,
-  onDismiss: () -> Unit,
-  onCopy: () -> Unit,
-) {
-  AppAlertDialog(
-    onDismissRequest = onDismiss,
-    containerColor = ClawTheme.colors.surfaceRaised,
-    title = { Text(nativeString("Connection details"), style = ClawTheme.type.section, color = ClawTheme.colors.text) },
-    text = {
-      SelectionContainer {
-        Text(
-          text = diagnosticText,
-          style = ClawTheme.type.mono,
-          color = ClawTheme.colors.textMuted,
-        )
-      }
-    },
-    confirmButton = {
-      TextButton(onClick = onCopy) {
-        Text(nativeString("Copy"))
-      }
-    },
-    dismissButton = {
-      TextButton(onClick = onDismiss) {
-        Text(nativeString("Close"))
-      }
-    },
-  )
-}
 
 private val offeredNodeCapabilities = listOf("camera", "location", "notifications")
 
@@ -466,38 +198,3 @@ private fun nodeApprovalCapabilityLabel(capability: String): NativeText =
     "voiceWake" -> nativeText("Voice wake")
     else -> verbatimText(capability)
   }
-
-@Composable
-private fun ApprovalCommandBlock(
-  command: String,
-  onCopy: () -> Unit,
-) {
-  Surface(
-    modifier = Modifier.fillMaxWidth(),
-    shape = RoundedCornerShape(8.dp),
-    color = ClawTheme.colors.surfacePressed,
-    border = BorderStroke(1.dp, ClawTheme.colors.border),
-  ) {
-    Row(
-      modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-      SelectionContainer(modifier = Modifier.weight(1f)) {
-        Text(text = command, style = ClawTheme.type.body.copy(fontFamily = FontFamily.Monospace), color = ClawTheme.colors.text)
-      }
-      Surface(
-        onClick = onCopy,
-        modifier = Modifier.size(36.dp),
-        shape = RoundedCornerShape(8.dp),
-        color = ClawTheme.colors.surfaceRaised,
-        contentColor = ClawTheme.colors.text,
-        border = BorderStroke(1.dp, ClawTheme.colors.border),
-      ) {
-        Box(contentAlignment = Alignment.Center) {
-          Icon(imageVector = Icons.Default.ContentCopy, contentDescription = nativeString("Copy approval command"), modifier = Modifier.size(18.dp))
-        }
-      }
-    }
-  }
-}
