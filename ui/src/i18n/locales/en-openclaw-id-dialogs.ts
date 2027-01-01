@@ -209,8 +209,7 @@ const enOpenClawIdDialogs = {
       "approval-required": "Needs separate approval.",
     },
     automationsLoadError: "Couldn’t check which automations the reset paused.",
-    automationsRestoreError:
-      "Couldn’t confirm the result. Review the remaining automations before trying again.",
+    automationsRestoreError: "The automations below are still paused. Turn them on again to retry.",
     resetExpired: "The reset request expired.",
     resetCancelled: "The reset was cancelled.",
     resetFailed: "The reset failed.",

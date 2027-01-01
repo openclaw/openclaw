@@ -202,9 +202,9 @@ type RunCliAgentWithLifecycleParams = {
   lifecycleGeneration?: string;
   runParams: RunCliAgentInternalParams;
   startedAt?: number;
+  onExecutionTime?: (startedAt: number) => void;
   onAgentRunStart?: () => void;
   onCliLaunch?: () => void;
-  deferLifecycleStartUntilExecution?: true;
   suppressAssistantBridge?: boolean;
   onActivity?: () => void;
   preserveProgressCallbackStartOrder?: boolean;
@@ -237,8 +237,8 @@ export function runCliAgentWithLifecycle(
 async function runCliAgentWithLifecycleInternal(
   params: RunCliAgentWithLifecycleParams,
 ): Promise<EmbeddedAgentRunResult> {
-  const startedAt = params.startedAt ?? Date.now();
-  const fastModeStartedAtMs = params.runParams.fastModeStartedAtMs ?? startedAt;
+  const fastModeStartedAtMs =
+    params.runParams.fastModeStartedAtMs ?? params.startedAt ?? Date.now();
   const fastModeAutoOnSeconds =
     params.runParams.fastModeAutoOnSeconds ?? DEFAULT_FAST_MODE_AUTO_ON_SECONDS;
   const fastModeAutoProgressState: FastModeAutoProgressState = params.runParams
@@ -286,6 +286,14 @@ async function runCliAgentWithLifecycleInternal(
       await emitFastModeAutoProgress(next);
     }
   };
+  let startedAt: number | undefined;
+  const recordExecutionTime = () => {
+    if (startedAt === undefined) {
+      startedAt = params.startedAt ?? Date.now();
+      params.onExecutionTime?.(startedAt);
+    }
+    return startedAt;
+  };
   let lifecycleStarted = false;
   const startLifecycle = () => {
     if (lifecycleStarted) {
@@ -300,12 +308,9 @@ async function runCliAgentWithLifecycleInternal(
       ...(params.runParams.sessionId ? { sessionId: params.runParams.sessionId } : {}),
       ...(params.lifecycleGeneration ? { lifecycleGeneration: params.lifecycleGeneration } : {}),
       stream: "lifecycle",
-      data: { phase: "start", startedAt },
+      data: { phase: "start", startedAt: recordExecutionTime() },
     });
   };
-  if (!params.deferLifecycleStartUntilExecution) {
-    startLifecycle();
-  }
   const progressStartOrder = createAgentEventDeliveryStartOrder({
     preserveCallbackStartOrder: params.preserveProgressCallbackStartOrder === true,
   });
@@ -328,11 +333,24 @@ async function runCliAgentWithLifecycleInternal(
   let finalReasoningText: string | undefined;
   let lastReasoningText: string | undefined;
   let lastProgressTokens: number | undefined;
+  let waitingForSlot = false;
+  const endSlotWait = async () => {
+    if (!waitingForSlot) {
+      return;
+    }
+    waitingForSlot = false;
+    await params.onItemEvent?.({
+      itemId: "model-wait",
+      kind: "model-wait",
+      phase: "end",
+      suppressDurableProgress: true,
+    });
+  };
   const bridges = [
     params.onActivity
       ? createAgentEventBridge<Record<string, never>>({
           runId: params.runId,
-          read: () => ({}),
+          read: (event) => (event.stream === "lifecycle" ? undefined : {}),
           deliver: async () => {
             params.onActivity?.();
           },
@@ -427,6 +445,30 @@ async function runCliAgentWithLifecycleInternal(
           : undefined;
       },
     }),
+    createProgressBridge<boolean>("run_status", {
+      read: ({ data }) =>
+        data.phase === "waiting_for_model" && data.reason === "slot"
+          ? true
+          : data.phase === "starting_model"
+            ? false
+            : undefined,
+      deliver: params.onItemEvent
+        ? async (waiting) => {
+            if (!waiting) {
+              await endSlotWait();
+            } else if (!waitingForSlot) {
+              waitingForSlot = true;
+              await params.onItemEvent?.({
+                itemId: "model-wait",
+                kind: "model-wait",
+                phase: "update",
+                progressText: "Message queued. It will send automatically when a slot opens.",
+                suppressDurableProgress: true,
+              });
+            }
+          }
+        : undefined,
+    }),
     createProgressBridge("item", {
       read: (evt) =>
         evt.data.kind !== "preamble" && Value.Check(AgentActivityItemSchema, evt.data)
@@ -462,36 +504,35 @@ async function runCliAgentWithLifecycleInternal(
     await params.runParams.awaitSessionDiffBaseline?.();
     const rawResult = await runCliAgent({
       ...params.runParams,
-      ...(params.deferLifecycleStartUntilExecution
-        ? {
-            beforePrompt: async () => {
-              if (params.runParams.beforePrompt) {
-                await params.runParams.beforePrompt();
-              }
-              if (!lifecycleStarted) {
-                params.runParams.abortSignal?.throwIfAborted();
-                params.runParams.assertCurrent?.();
-                startLifecycle();
-              }
-            },
-            onExecutionPhase: (info) => {
-              if (!lifecycleStarted && info.phase === "process_spawned") {
-                params.onCliLaunch?.();
-                startLifecycle();
-              } else if (info.phase === "before_agent_reply") {
-                startLifecycle();
-              }
-              if (lifecycleStarted) {
-                params.runParams.onExecutionPhase?.(info);
-              }
-            },
+      beforePrompt: params.runParams.beforePrompt
+        ? async () => {
+            await params.runParams.beforePrompt?.();
+            recordExecutionTime();
           }
-        : {}),
+        : undefined,
+      onExecutionPhase: (info) => {
+        if (info.phase === "before_agent_reply") {
+          recordExecutionTime();
+        }
+        if (
+          !lifecycleStarted &&
+          (info.phase === "process_spawned" || info.phase === "model_call_started")
+        ) {
+          params.onCliLaunch?.();
+          startLifecycle();
+        }
+        if (lifecycleStarted || info.phase === "before_agent_reply") {
+          params.runParams.onExecutionPhase?.(info);
+        }
+      },
       emitCommentaryText: params.runParams.emitCommentaryText ?? Boolean(params.onCommentaryText),
     });
     const restartAbortReason = params.runParams.abortSignal?.reason;
     if (isAgentRunRestartAbortReason(restartAbortReason)) {
       throw restartAbortReason;
+    }
+    if (!lifecycleStarted && !rawResult.meta.aborted) {
+      startLifecycle();
     }
     const result = params.transformResult?.(rawResult) ?? rawResult;
     await stopAgentEventBridges(bridges);
@@ -520,6 +561,7 @@ async function runCliAgentWithLifecycleInternal(
     await params.onErrorBeforeLifecycle?.(err);
     throw err;
   } finally {
+    await endSlotWait().catch(() => undefined);
     if (params.runParams.isFinalFallbackAttempt !== false) {
       const reset = takeFastModeAutoReset(
         params.runParams.fastMode,

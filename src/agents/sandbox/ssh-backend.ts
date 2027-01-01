@@ -5,6 +5,8 @@ import type {
   SandboxBackendManager,
 } from "./backend.types.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
+import { retainSandboxContainerUsage } from "./container-usage.js";
+import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
 import {
   createRemoteShellSandboxBackend,
   resolveRemoteShellRuntimePaths as resolveSshRuntimePaths,
@@ -90,9 +92,24 @@ async function createSshSandboxBackendInternal(
     preprovisionedWorkdir,
     prepareCurrent: guard?.prepareHost,
     createSession: async (): Promise<RemoteShellSandboxSession> => {
-      const session = await createSshSandboxSessionFromSettings({ ...params.cfg.ssh, target });
+      await using resources = new AsyncDisposableStack();
+      if (
+        !preprovisionedWorkdir &&
+        params.cfg.workspaceAccess === "rw" &&
+        params.skillsWorkspaceDir
+      ) {
+        const { scopeKey, workspaceDir } = params;
+        resources.use(await acquireSandboxRuntimeUse({ scopeKey, workspaceDir }));
+        resources.defer(retainSandboxContainerUsage(scopeKey));
+        params.assertRuntimeCurrent?.();
+      }
+      const session = resources.adopt(
+        await createSshSandboxSessionFromSettings({ ...params.cfg.ssh, target }),
+        disposeSshSandboxSession,
+      );
       session.assertCurrent = params.assertRuntimeCurrent;
       session.prepareCurrent = guard?.prepareHost;
+      const lifetime = resources.move();
       return {
         runCommand: (command) => runSshSandboxCommand({ ...command, session }),
         uploadDirectory: (upload) => uploadDirectoryToSshTarget({ ...upload, session }),
@@ -100,7 +117,7 @@ async function createSshSandboxBackendInternal(
           ...(await prepareSshSandboxExec({ ...exec, session })),
           env: sanitizeEnvVars(process.env).allowed,
         }),
-        dispose: () => disposeSshSandboxSession(session),
+        dispose: () => lifetime.disposeAsync(),
       };
     },
   });

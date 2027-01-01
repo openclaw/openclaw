@@ -212,8 +212,9 @@ export function getCliSessionBinding(
 }
 
 export function forkCliSessionBindings(
-  parent: CliSessionBindingEntry | undefined,
+  parent: (CliSessionBindingEntry & Pick<SessionEntry, "sessionId">) | undefined,
   supportsFork: (provider: string) => boolean,
+  localSessionId: string,
 ): Record<string, CliSessionBinding> | undefined {
   const providers = new Set([
     ...Object.keys(parent?.cliSessionBindings ?? {}),
@@ -223,13 +224,16 @@ export function forkCliSessionBindings(
   for (const provider of providers) {
     const binding = getCliSessionBinding(parent, provider);
     if (binding?.resumeCheckpointId && supportsFork(provider)) {
-      const {
-        reseedReceipt: _reseedReceipt,
-        transcriptCursor: _transcriptCursor,
-        forceReuse: _forceReuse,
-        ...inherited
-      } = binding;
-      forked[normalizeProviderId(provider)] = { ...inherited, forkNextResume: true };
+      const { reseedReceipt: _reseedReceipt, forceReuse: _forceReuse, ...inherited } = binding;
+      forked[normalizeProviderId(provider)] = {
+        ...inherited,
+        forkNextResume: true,
+        transcriptCursor:
+          inherited.transcriptCursor &&
+          inherited.transcriptCursor.localSessionId === parent?.sessionId
+            ? { ...inherited.transcriptCursor, localSessionId }
+            : undefined,
+      };
     }
   }
   return Object.keys(forked).length > 0 ? forked : undefined;

@@ -4,6 +4,7 @@ import { listen } from "../lib/reactive/listener.ts";
 import { inferControlUiPublicAssetPath } from "./public-assets.ts";
 import type { ThemeName } from "./theme.ts";
 
+export { normalizeTypefaceOverride } from "./settings-contract.ts";
 export type TypefaceId = (typeof UI_APPEARANCE_TYPEFACE_VALUES)[number];
 type TypefacePair = { ui: TypefaceId; chat: TypefaceId };
 
@@ -58,10 +59,6 @@ const THEME_TYPEFACES = {
   miami: { ui: "space-grotesk", chat: "space-grotesk" },
   custom: { ui: "system", chat: "system" },
 } satisfies Record<ThemeName, TypefacePair>;
-
-export function normalizeTypefaceOverride(value: unknown): TypefaceId | undefined {
-  return UI_APPEARANCE_TYPEFACE_VALUES.find((face) => face === value);
-}
 
 export function resolveTypefaces(
   theme: ThemeName,

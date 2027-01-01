@@ -43,11 +43,8 @@ import {
   isCanonicalSessionTranscriptEntry,
   isSessionTranscriptLeafControl,
 } from "./transcript-tree.js";
-import {
-  assertTranscriptV2Coverage,
-  isTranscriptV2,
-  mayShareTranscript,
-} from "./transcript-v2-read.js";
+import { canShareTranscript } from "./transcript-v2-convert.worker.js";
+import { assertTranscriptV2Coverage, mayShareTranscript } from "./transcript-v2-read.js";
 import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 type SharedForkSizeBound = { tokens: number; rewrittenAt: number };
@@ -326,7 +323,7 @@ export function selectSharedSessionFork(
   earlier?: SharedForkPath,
 ): { events: TranscriptEvent[]; sharedFork: SessionSharedForkIntent } | undefined {
   if (
-    !isTranscriptV2(database.db, input.sessionId) ||
+    !canShareTranscript(database.db, input.sessionId) ||
     readSessionColdTranscript(database.db, input.sessionId)
   ) {
     return undefined;
@@ -516,7 +513,7 @@ export function readSharedMessageCutPath(
   database: OpenClawAgentReadOnlyDatabase,
   { sessionId, entryId }: { sessionId: string; entryId: string },
 ): SharedMessageCutPath | undefined {
-  if (!isTranscriptV2(database.db, sessionId)) {
+  if (!canShareTranscript(database.db, sessionId)) {
     return undefined;
   }
   const { generation } = readTranscriptContextVersionInTransaction(database, sessionId);

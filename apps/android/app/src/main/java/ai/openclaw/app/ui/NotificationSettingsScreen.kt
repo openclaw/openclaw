@@ -73,13 +73,17 @@ internal fun NotificationSettingsScreen(
   var pages by rememberSaveable { mutableStateOf(emptyList<NotificationSettingsPage>()) }
   var access by remember { mutableStateOf(readNotificationAccess(context)) }
   val page = pages.lastOrNull()
-  val closePage = { pages = pages.dropLast(1) }
+  val pageState = rememberSaveableStateHolder()
+  val closePage = {
+    if (page == NotificationSettingsPage.Destination) pageState.removeState(page.name)
+    pages = pages.dropLast(1)
+  }
   val openPage = { next: NotificationSettingsPage -> pages = pages + next }
 
   RefreshOnResume(LocalLifecycleOwner.current, context) { access = readNotificationAccess(context) }
   BackHandler(enabled = page != null, onBack = closePage)
 
-  rememberSaveableStateHolder().SaveableStateProvider(page?.name ?: "home") {
+  pageState.SaveableStateProvider(page?.name ?: "home") {
     when (page) {
       null -> NotificationHomePage(viewModel, access, onAccessChange = { access = it }, onOpen = openPage, onBack = onBack)
       NotificationSettingsPage.Access -> NotificationAccessPage(rememberActiveGatewayName(viewModel), access, onAccessChange = { access = it }, onBack = closePage)
