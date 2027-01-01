@@ -115,6 +115,7 @@ describe.each(["chat", "new-session"] as const)(
     }
 
     const separateSkillPrefixes = [
+      "[docs](https://example.org/guide)",
       "https://example.org/ use (",
       "https://example.org/ use ",
       "[docs](<https://example.org/a b>) ",
@@ -642,6 +643,27 @@ describe.each(["chat", "new-session"] as const)(
       },
     );
 
+    it("restores typing before the first URL paste with Undo and Redo", async () => {
+      const f = composerFixture(kind, "", []);
+      vi.useRealTimers();
+      const input = f.query("textarea") as HTMLTextAreaElement;
+      focusComposerInput(input);
+      const url = "https://example.org/notes";
+      await userEvent.keyboard("Review ");
+      f.edit(`Review ${url}`, { inputType: "insertFromPaste", data: url });
+      await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
+      for (const expected of ["Review ", ""]) {
+        await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        f.refresh();
+        f.expectValue(expected);
+      }
+      for (const expected of ["Review ", `Review ${url}`]) {
+        await userEvent.keyboard(`{${historyModifier}>}{Shift>}z{/Shift}{/${historyModifier}}`);
+        f.refresh();
+        f.expectValue(expected);
+      }
+    });
+
     it("keeps earlier native Undo steps when typing a URL after a plain paste", async () => {
       const f = composerFixture(kind, "", []);
       vi.useRealTimers();
@@ -661,27 +683,35 @@ describe.each(["chat", "new-session"] as const)(
       }
     });
 
-    it("undoes a typed URL after undoing its trailing space", async () => {
-      const f = composerFixture(kind, "", []);
-      vi.useRealTimers();
-      const input = f.query("textarea") as HTMLTextAreaElement;
-      focusComposerInput(input);
-      const url = "https://example.org/notes";
-      await userEvent.keyboard(url);
-      await vi.dynamicImportSettled();
-      await userEvent.keyboard(" ");
-      await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
-      for (const expected of [url, ""]) {
-        await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
-        f.refresh();
-        f.expectValue(expected);
-      }
-      for (const expected of [url, `${url} `]) {
-        await userEvent.keyboard(`{${historyModifier}>}{Shift>}z{/Shift}{/${historyModifier}}`);
-        f.refresh();
-        f.expectValue(expected);
-      }
-    });
+    it.each([false, true])(
+      "undoes a typed URL after undoing its trailing space (disjoint=%s)",
+      async (disjoint) => {
+        const f = composerFixture(kind, disjoint ? "draft" : "", []);
+        vi.useRealTimers();
+        const input = f.query("textarea") as HTMLTextAreaElement;
+        focusComposerInput(input);
+        if (disjoint) {
+          await userEvent.keyboard("{Home}X{End}");
+        }
+        const initial = disjoint ? "Xdraft" : "";
+        const url = `${disjoint ? " " : ""}https://example.org/notes`;
+        const typed = initial + url;
+        await userEvent.keyboard(url);
+        await vi.dynamicImportSettled();
+        await userEvent.keyboard(" ");
+        await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
+        for (const expected of [typed, initial]) {
+          await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+          f.refresh();
+          f.expectValue(expected);
+        }
+        for (const expected of [typed, `${typed} `]) {
+          await userEvent.keyboard(`{${historyModifier}>}{Shift>}z{/Shift}{/${historyModifier}}`);
+          f.refresh();
+          f.expectValue(expected);
+        }
+      },
+    );
 
     it("restores a selected URL prefix even when the suffix repeats", async () => {
       const f = composerFixture(kind, "", []);

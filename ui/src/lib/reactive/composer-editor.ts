@@ -29,6 +29,7 @@ export function createReferenceComposerBinding(
       | undefined;
     let previousInput: typeof entryHistory;
     let typingOrigin: typeof entryHistory;
+    let typingEnd: number | undefined;
     let pasteOrigin: (NativeComposerPaste & { hasUrl: boolean }) | undefined;
     const loader = createIdleImport(
       () => import("../../pages/chat/components/composer-editor-references.ts"),
@@ -109,8 +110,10 @@ export function createReferenceComposerBinding(
                 ? { kind: "delete", value: node.value }
                 : undefined;
           previousInput = entryHistory;
+          const precedingTyping = typingOrigin;
           typingOrigin =
             event.inputType === "insertText" ? (typingOrigin ?? previousInput) : undefined;
+          typingEnd = event.inputType === "insertText" ? node.selectionStart : undefined;
           const hasUrl = webScheme.test(node.value);
           if (!skillProbe?.hasReferences()) {
             entryHistory = snapshot();
@@ -136,6 +139,13 @@ export function createReferenceComposerBinding(
               }
               if (previousInput && (event.inputType === "insertFromPaste" || redo)) {
                 pasteOrigin ??= { applied: [], redo: [], hasUrl };
+                if (
+                  !pasteOrigin.applied.length &&
+                  precedingTyping &&
+                  precedingTyping.value !== previousInput.value
+                ) {
+                  pasteOrigin.applied.push({ before: precedingTyping, after: previousInput });
+                }
                 pasteOrigin.applied.push({ before: previousInput, after: entryHistory });
               }
             }
@@ -237,7 +247,9 @@ export function createReferenceComposerBinding(
         } else if (
           !composing &&
           event.inputType === "insertText" &&
-          (!typingOrigin || node.selectionStart !== node.selectionEnd)
+          (!typingOrigin ||
+            node.selectionStart !== typingEnd ||
+            node.selectionStart !== node.selectionEnd)
         ) {
           typingOrigin = snapshot();
         }
