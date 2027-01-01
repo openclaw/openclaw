@@ -272,10 +272,11 @@ export function resolveChatThinkingSelectState(params: {
       options.push(option);
     }
   }
-  const nonReasoningOffOnly =
+  const offOnly =
     profile?.reasoning === false && !ultra && options.length === 1 && options[0]?.value === "off";
   const useDefault = options.length === 0 && (hasFallback || ultra !== undefined);
-  if (nonReasoningOffOnly) {
+  const nonReasoningOffOnly = offOnly && !params.defaults?.keepThinkingReset;
+  if (offOnly) {
     options.length = 0;
   } else if (useDefault) {
     options.push({ value: "", label: t("chat.modelControls.default") });
@@ -287,10 +288,7 @@ export function resolveChatThinkingSelectState(params: {
     options.push(ultra);
   }
   const defaultLevel = profile?.thinkingDefault ?? "";
-  const effectiveOverride =
-    nonReasoningOffOnly && !params.defaults?.keepThinkingReset && currentOverride === "off"
-      ? ""
-      : currentOverride;
+  const effectiveOverride = nonReasoningOffOnly && currentOverride === "off" ? "" : currentOverride;
   const defaultValue = normalizeThinkingOptionValue(defaultLevel);
   const named = !useDefault || (ultra !== undefined && defaultValue === "ultra");
   const inherited = {

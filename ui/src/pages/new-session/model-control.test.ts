@@ -1571,6 +1571,23 @@ it("sends a saved level while a listed default model still has placeholder level
   expect(draft.sent()).toBe("xhigh");
 });
 
+it.each([
+  { saved: "medium", expected: undefined },
+  { saved: "high", expected: "high" },
+])("restores only a confirmed level of a mandatory model: $saved", async ({ saved, expected }) => {
+  const mandatory = {
+    ...recoveredSol,
+    reasoning: false,
+    thinkingLevels: [...placeholderLevels(["medium"]), ...levels(["high", "ultra"])],
+  };
+  const draft = openCreate(
+    { models: [mandatory] },
+    { model: "openai/gpt-5.6-sol", thinkingLevel: saved },
+  );
+  await draft.settle();
+  expect(draft.sent()).toBe(expected);
+});
+
 it("clears a picked Off with Default once the model lists only Off", async () => {
   const row = { ...recoveredSol, reasoning: false };
   const draft = openCreate({ models: [{ ...row, thinkingLevels: levels(["off", "low"]) }] }, {});

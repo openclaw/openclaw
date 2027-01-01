@@ -419,10 +419,8 @@ export function reconcileDraftModelSelection(params: {
     params.catalog,
   ] as const;
   const normalizedThinking = normalizeThinkingOptionValue(params.thinkingLevel);
-  const offers = (profile: ReturnType<typeof resolveThinkingProfileForSession>) =>
-    profile?.thinkingLevels?.some(
-      (level) => normalizeThinkingOptionValue(level.id) === normalizedThinking,
-    );
+  const matches = (level: { id: string }) =>
+    normalizeThinkingOptionValue(level.id) === normalizedThinking;
   const display = params.recoverEffortLevels
     ? resolveThinkingDisplayProfile(...thinkingArgs)
     : undefined;
@@ -431,10 +429,12 @@ export function reconcileDraftModelSelection(params: {
     display?.thinkingLevels?.some((level) => level.fallback);
   const recovered =
     provisional ||
-    (offers(display) &&
+    (display?.thinkingLevels?.some((level) => !level.fallback && matches(level)) &&
       (targetEntry?.reasoning !== false ||
         display?.thinkingLevels?.some(({ id }) => id !== "off")));
-  const supported = offers(resolveThinkingProfileForSession(...thinkingArgs));
+  const supported = resolveThinkingProfileForSession(...thinkingArgs)?.thinkingLevels?.some(
+    matches,
+  );
   if (!recovered && (targetEntry?.reasoning === false || supported === false)) {
     return { ...selection, thinkingLevel: "", repaired: true };
   }
