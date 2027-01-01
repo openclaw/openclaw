@@ -18,6 +18,7 @@ import {
   tryResolveAgentOperationAgentId,
   tryResolveSoleAgentId,
 } from "../agents/agent-scope-config.js";
+import { resolveAgentTimeoutMs } from "../agents/timeout.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { readCliGatewayRunFailure, recordCliGatewayRunFailure } from "../cli/failure-output.js";
@@ -29,6 +30,7 @@ import {
 } from "../config/gateway-dispatch-config.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../config/sessions/session-store-owner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { GatewayFeatureUnsupportedError } from "../gateway/call-required-features.js";
 import {
   callGateway,
   isGatewayCredentialsRequiredError,
@@ -230,6 +232,15 @@ function isTransientGatewayAgentConnectClose(err: unknown): boolean {
   return err.code === 1000 && (!reason || reason === "no close reason");
 }
 
+function isLostGatewayAgentConnection(err: unknown): boolean {
+  return (
+    isGatewayTransportError(err) &&
+    (err.code === 1006 ||
+      err.code === 1012 ||
+      (err.kind === "timeout" && err.requestDispatched === false))
+  );
+}
+
 function isRefusedGatewayAgentConnect(err: unknown): boolean {
   return isGatewayTransportError(err) && err.socketCode === "ECONNREFUSED";
 }
@@ -426,15 +437,23 @@ function returnAfterSignalExit<T>(
   return exitForReceivedSignal(signal, runtime) ? undefined : value;
 }
 
+type AgentRunContext = {
+  accepted?: ReturnType<typeof readAcceptedRunContext>;
+  config?: OpenClawConfig;
+  resendUntil?: number;
+};
+
 async function agentViaGatewayCommand(
   opts: AgentDispatchOpts,
   runtime: RuntimeEnv,
   signalBridge: ReturnType<typeof createProcessSignalBridge>,
-  runContext: { accepted?: ReturnType<typeof readAcceptedRunContext> },
+  runContext: AgentRunContext,
 ) {
   const body = opts.message;
   const explicitSessionKey = opts.sessionKey?.trim();
-  let cfg: OpenClawConfig = opts.gatewayDispatchConfig ?? readGatewayDispatchConfig();
+  let cfg: OpenClawConfig =
+    runContext.config ?? opts.gatewayDispatchConfig ?? readGatewayDispatchConfig();
+  runContext.config = cfg;
   const remoteGateway = usesRemoteGateway(cfg);
   const remoteRosterIsSole =
     opts.remoteGatewayRoster?.ownership === "sole" ||
@@ -617,9 +636,10 @@ async function agentViaGatewayCommand(
           method: "agent",
           caps: [GATEWAY_CLIENT_CAPS.CHAT_ONLY_ASSISTANT_TEXT],
           beforeDeviceIdentityLoad: prepareCliGatewayStateAccess,
-          requiredCapabilities: deferSessionId
-            ? [GATEWAY_SERVER_CAPS.AGENT_SESSION_ID_CREATE]
-            : undefined,
+          requiredCapabilities: [
+            ...(deferSessionId ? [GATEWAY_SERVER_CAPS.AGENT_SESSION_ID_CREATE] : []),
+            ...(runContext.resendUntil ? [GATEWAY_SERVER_CAPS.AGENT_RESEND_REPLY] : []),
+          ],
           params: turnParams,
           expectFinal: true,
           timeoutMs: null,
@@ -691,6 +711,7 @@ async function agentViaGatewayCommand(
         consumeShellEnvFallbackRetry()
       ) {
         cfg = await readGatewayDispatchConfigWithShellEnvFallback();
+        runContext.config = cfg;
         continue;
       }
       if (
@@ -748,12 +769,9 @@ async function agentViaGatewayCommandWithTransientRetries(
   runtime: RuntimeEnv,
   signalBridge: ReturnType<typeof createProcessSignalBridge>,
 ) {
-  const runContext: { accepted?: ReturnType<typeof readAcceptedRunContext> } = {};
+  const runContext: AgentRunContext = {};
   let requestSent = false;
-  for (const [attempt, retryDelayMs] of [
-    ...GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS,
-    0,
-  ].entries()) {
+  for (let attempt = 0; ; attempt += 1) {
     try {
       return await agentViaGatewayCommand(opts, runtime, signalBridge, runContext);
     } catch (err) {
@@ -763,18 +781,37 @@ async function agentViaGatewayCommandWithTransientRetries(
       requestSent ||=
         Boolean(runContext.accepted) ||
         (isGatewayTransportError(err) && err.requestDispatched === true);
-      const unavailableRetry = attempt < GATEWAY_UNAVAILABLE_CONNECT_RETRIES && !requestSent;
+      const connectionLost = isLostGatewayAgentConnection(err);
+      if (requestSent && connectionLost) {
+        runContext.resendUntil ??=
+          Date.now() +
+          resolveAgentTimeoutMs({
+            cfg: runContext.config,
+            overrideSeconds: parseTimeoutSeconds(opts.timeout),
+          });
+      }
+      const resendWaitMs = (runContext.resendUntil ?? 0) - Date.now();
+      const unavailableRetry =
+        resendWaitMs > 0 || (attempt < GATEWAY_UNAVAILABLE_CONNECT_RETRIES && !requestSent);
       const failure = isTransientGatewayAgentConnectClose(err)
         ? "Gateway agent connection closed during handshake"
-        : unavailableRetry && isRefusedGatewayAgentConnect(err)
-          ? "Gateway refused the connection"
-          : unavailableRetry && isRestartingGatewayAgentUpgrade(err)
-            ? "Gateway is restarting"
-            : undefined;
-      if (attempt === GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS.length || !failure) {
+        : resendWaitMs > 0 && connectionLost
+          ? "Lost the connection to the Gateway"
+          : unavailableRetry && isRefusedGatewayAgentConnect(err)
+            ? "Gateway refused the connection"
+            : unavailableRetry && isRestartingGatewayAgentUpgrade(err)
+              ? "Gateway is restarting"
+              : undefined;
+      const retriesLeft = runContext.resendUntil
+        ? resendWaitMs > 0
+        : attempt < GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS.length;
+      if (!retriesLeft || !failure) {
         const unavailable =
           isRefusedGatewayAgentConnect(err) || isRestartingGatewayAgentUpgrade(err);
-        if ((isGatewayTransportError(err) || unavailable) && (requestSent || !unavailable)) {
+        if (
+          ((isGatewayTransportError(err) || unavailable) && (requestSent || !unavailable)) ||
+          (runContext.resendUntil && err instanceof GatewayFeatureUnsupportedError)
+        ) {
           const timedOut = isGatewayTransportError(err) && err.kind === "timeout";
           const failureHint = timedOut ? "timed out" : "connection closed";
           const acceptedRun = readCliGatewayRunFailure(err);
@@ -786,11 +823,16 @@ async function agentViaGatewayCommandWithTransientRetries(
         }
         throw err;
       }
-      runtime.error?.(`${failure}; retrying in ${retryDelayMs}ms before failing.`);
+      const delayMs = GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS[attempt] ?? 15_000;
+      const retryDelayMs = runContext.resendUntil ? Math.min(delayMs, resendWaitMs) : delayMs;
+      runtime.error?.(
+        runContext.resendUntil
+          ? `${failure}; waiting for it to come back to get the reply. Next try in ${retryDelayMs}ms.`
+          : `${failure}; retrying in ${retryDelayMs}ms before failing.`,
+      );
       await sleep(retryDelayMs, signalBridge.signal);
     }
   }
-  throw new Error("Gateway agent retry loop exhausted unexpectedly.");
 }
 
 export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {

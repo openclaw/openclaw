@@ -6,6 +6,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
+import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import {
   configureExecutionIdentityAdmissionSink,
   hasExecutionIdentityAdmissionSink,
@@ -17,6 +18,7 @@ import {
   formatCliOperatorError,
 } from "../cli/failure-output.js";
 import type { OpenClawConfig } from "../config/config.js";
+import { GatewayFeatureUnsupportedError } from "../gateway/call-required-features.js";
 import { createGatewayUnreachableTransportError } from "../gateway/transport-error.js";
 import * as processSignalBridge from "../infra/process-signal-bridge.js";
 import { captureNativeSignalBridge } from "../infra/process-signal-bridge.test-support.js";
@@ -906,6 +908,65 @@ it.each([
     );
   },
 );
+
+it.each([1006, 1012])(
+  "waits for the Gateway after close %i and resends only where the reply can be looked up",
+  async (code) => {
+    vi.useFakeTimers();
+    const lost = Object.assign(createGatewayNormalCloseError(), { code, requestDispatched: true });
+    callGateway.mockRejectedValueOnce(lost);
+    for (let refused = 0; refused < 6; refused += 1) {
+      callGateway.mockRejectedValueOnce(createGatewayRefusedError());
+    }
+    callGateway.mockResolvedValueOnce(gatewaySuccessReply("saved reply"));
+
+    const run = runText({ sessionKey: "agent:main:restart" });
+    await vi.advanceTimersByTimeAsync(120_000);
+    await run;
+
+    const calls = callGateway.mock.calls.map(([request]) => request);
+    expect(calls).toHaveLength(8);
+    expect(calls[0].requiredCapabilities).toEqual([]);
+    expect(calls[7].requiredCapabilities).toEqual([GATEWAY_SERVER_CAPS.AGENT_RESEND_REPLY]);
+    expect(new Set(calls.map(({ params }) => params.idempotencyKey)).size).toBe(1);
+    expect(runtime.log).toHaveBeenCalledWith("saved reply");
+  },
+);
+
+it("does not resend to a Gateway that cannot look up the reply", async () => {
+  vi.useFakeTimers();
+  const unsupported = new GatewayFeatureUnsupportedError("unsupported");
+  callGateway
+    .mockRejectedValueOnce(
+      Object.assign(createGatewayNormalCloseError(), { code: 1012, requestDispatched: true }),
+    )
+    .mockRejectedValueOnce(unsupported);
+
+  const rejection = expect(runText({ sessionKey: "agent:main:restart" })).rejects.toBe(unsupported);
+  await vi.advanceTimersByTimeAsync(60_000);
+  await rejection;
+
+  expect(callGateway).toHaveBeenCalledTimes(2);
+  expect(mockMessages(runtime.error).join("\n")).toContain("may still be running");
+});
+
+it("stops waiting for the Gateway at --timeout", async () => {
+  vi.useFakeTimers();
+  const refused = createGatewayRefusedError();
+  callGateway
+    .mockRejectedValueOnce(
+      Object.assign(createGatewayNormalCloseError(), { code: 1006, requestDispatched: true }),
+    )
+    .mockRejectedValue(refused);
+
+  const rejection = expect(
+    runText({ sessionKey: "agent:main:restart", timeout: "30" }),
+  ).rejects.toBe(refused);
+  await vi.advanceTimersByTimeAsync(30_000);
+  await rejection;
+
+  expect(mockMessages(runtime.error).join("\n")).toContain("may still be running");
+});
 
 it("aborts while waiting for a transient gateway retry", async () => {
   vi.useFakeTimers();

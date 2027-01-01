@@ -112,7 +112,9 @@ On the Gateway, the command also waits when the agent yields to wait for a backg
 
 ### Interruptions and retries
 
-- If the connection drops or the CLI is killed, a run the Gateway accepted continues. Check `openclaw gateway status` and the session transcript before you retry, or the work can run twice.
+- If the Gateway restarts or the connection drops after the message was sent, the CLI waits for the Gateway to come back and then shows the reply. The message does not run twice. `--timeout` limits the wait for the Gateway; without it, the wait follows `agents.defaults.timeoutSeconds`.
+- If the Gateway is too old to recognize the repeated message, the CLI does not send it again and says that the turn may still be running.
+- If the CLI is killed, a run the Gateway accepted continues. Check `openclaw gateway status` and the session transcript before you retry, or the work can run twice.
 - `SIGINT` and `SIGTERM` also cancel the Gateway run.
 - While the Gateway restarts, the CLI retries the connection for about 18 seconds.
 - `reason: "input_withdrawn_before_turn"` means the message waited in the queue until `--timeout` and was not delivered. Raise `--timeout` and retry.
