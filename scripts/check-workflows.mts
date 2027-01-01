@@ -7,8 +7,7 @@ import { z } from "zod";
 import { chunkFormatFilesForCommand } from "./lib/format-command-batches.mts";
 import { parseStrictIntegerOption } from "./lib/strict-integer-option.ts";
 import {
-  cachedHookExecutable,
-  cachedHookPath,
+  resolveCachedHook,
   cargoLintTool,
   goActionlint,
   hasPrekPackage,
@@ -289,8 +288,8 @@ function runActionlint({ args: hookArgs, selected, cache }: SelectedHook) {
     }
     return;
   }
-  const cached = cachedHookExecutable(cache, hasPinnedActionlint);
-  if (cached) {
+  const cached = resolveCachedHook(cache, hasPinnedActionlint);
+  if (cached?.command) {
     hookExit(lint(cached.command));
     return;
   }
@@ -343,17 +342,24 @@ async function runZizmor({ args: hookArgs, selected, cache }: SelectedHook) {
     return;
   }
   const args = hookArgs ?? ["--no-progress"];
-  const lint = (command: string, hook?: string) =>
-    hookExit(runHookBatches("zizmor", command, args, selected, hook));
   const version = `zizmor ${ZIZMOR_VERSION}`;
-  if (matchesVersion("zizmor", version)) {
-    const split = chunkFormatFilesForCommand(selected, ["zizmor", ...args]).length > 1;
-    lint("zizmor", split ? cachedHookPath(cache) : undefined);
+  const direct = matchesVersion("zizmor", version);
+  const cached =
+    direct && chunkFormatFilesForCommand(selected, ["zizmor", ...args]).length === 1
+      ? undefined
+      : resolveCachedHook(cache, direct ? undefined : (file) => matchesVersion(file, version));
+  const lint = (command: string) =>
+    hookExit(runHookBatches("zizmor", command, args, selected, cached?.hookPath));
+  if (direct) {
+    lint("zizmor");
     return;
   }
-  const cached = cachedHookExecutable(cache, (file) => matchesVersion(file, version));
-  if (cached) {
-    lint(cached.command, cached.hookPath);
+  if (cached?.command) {
+    lint(cached.command);
+    return;
+  }
+  if (cached?.runPinnedZizmor) {
+    cached.runPinnedZizmor(lint);
     return;
   }
   const platform = zizmorWheel();

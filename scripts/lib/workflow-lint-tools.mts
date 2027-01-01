@@ -200,14 +200,20 @@ function sha256(bytes: Buffer) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-function trustedCachePath(file: string, root: string) {
+type CacheUse = "execute" | "pinned-input";
+
+function cachePathAllowed(file: string, root: string, use: CacheUse = "execute") {
+  const forbiddenWrites = use === "execute" ? 0o022 : 0o002;
   const uid = process.getuid?.();
   for (let current = file; ; current = dirname(current)) {
     const stat = lstatSync(current, { throwIfNoEntry: false });
     if (!stat || stat.isSymbolicLink()) {
       return false;
     }
-    if (uid !== undefined && ((stat.uid !== uid && stat.uid !== 0) || (stat.mode & 0o022) !== 0)) {
+    if (
+      uid !== undefined &&
+      ((stat.uid !== uid && stat.uid !== 0) || (stat.mode & forbiddenWrites) !== 0)
+    ) {
       return false;
     }
     if (current === root) {
@@ -225,7 +231,7 @@ function ownCacheDirectory(dir: string) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const resolved = realpathSync(dir);
   if (
-    !trustedCachePath(resolved, realpathSync(cacheHome())) ||
+    !cachePathAllowed(resolved, realpathSync(cacheHome())) ||
     (process.getuid && statSync(resolved).uid !== process.getuid())
   ) {
     throw new CacheOwnershipError(
@@ -277,7 +283,7 @@ function cacheExecutable<T extends string | undefined>(
   const root = ownCacheDirectory(dirname(file));
   const installed = join(root, basename(file));
   const matches = (candidate: string) =>
-    trustedCachePath(candidate, root) && statSync(candidate).isFile() && verify(candidate);
+    cachePathAllowed(candidate, root) && statSync(candidate).isFile() && verify(candidate);
   if (existsSync(installed)) {
     if (!matches(installed)) {
       throw new Error(mismatch);
@@ -393,7 +399,7 @@ export function goActionlint<T>(
       }
       const executable = stagedBuild(dir, file);
       if (
-        !trustedCachePath(executable, dir) ||
+        !cachePathAllowed(executable, dir) ||
         !statSync(executable).isFile() ||
         !verify(executable)
       ) {
@@ -539,36 +545,54 @@ type HookCache = {
   home?: string;
 };
 
-type SelectHook = (file: string, checkout: string) => string | undefined;
+type HookSelection = {
+  hookPath: string;
+  command?: string;
+  runPinnedZizmor?: (lint: (command: string) => void) => void;
+};
+type CheckHook = (file: string, verifiedCheckout?: string) => boolean;
 
-export function cachedHookExecutable(
-  hook: HookCache,
-  usable: (file: string, verifiedCheckout?: string) => boolean,
-) {
-  return findCachedHook(hook, (exe, checkout) => {
-    let candidate = exe;
-    const uid = process.getuid?.();
-    if (uid !== undefined && (statSync(exe).uid !== uid || statSync(checkout).uid !== uid)) {
-      const bytes = readFileSync(exe);
-      const digest = sha256(bytes);
-      candidate = installExecutable(
-        join(cacheHome(), "openclaw", "check-workflows", hook.revision, digest, basename(exe)),
-        bytes,
-        digest,
-      );
+// A shared store is only a source of bytes. Run the exact published binary from
+// a private directory even when the user's normal cache was created with umask 0002.
+function pinnedZizmor(file: string) {
+  const platform = zizmorWheel();
+  if (!platform) {
+    return undefined;
+  }
+  const bytes = readFileSync(file);
+  if (sha256(bytes) !== wheels[platform].binary) {
+    return undefined;
+  }
+  return (lint: (command: string) => void) => {
+    const stage = mkdtempSync(join(tmpdir(), "openclaw-zizmor-"));
+    try {
+      const command = join(stage, basename(file));
+      writeFileSync(command, bytes, { flag: "wx", mode: 0o700 });
+      lint(command);
+    } finally {
+      rmSync(stage, { recursive: true, force: true });
     }
-    return usable(candidate, checkout) ? candidate : undefined;
-  });
+  };
 }
 
-export function cachedHookPath(hook: HookCache) {
-  return findCachedHook(hook, (path) => path)?.hookPath;
+function ownedHookCommand(exe: string, checkout: string, revision: string) {
+  const uid = process.getuid?.();
+  if (uid === undefined || (statSync(exe).uid === uid && statSync(checkout).uid === uid)) {
+    return exe;
+  }
+  const bytes = readFileSync(exe);
+  const digest = sha256(bytes);
+  return installExecutable(
+    join(cacheHome(), "openclaw", "check-workflows", revision, digest, basename(exe)),
+    bytes,
+    digest,
+  );
 }
 
-function findCachedHook(hook: HookCache, select: SelectHook) {
+export function resolveCachedHook(hook: HookCache, usable?: CheckHook): HookSelection | undefined {
   const home = hook.home ?? (process.env.PRE_COMMIT_HOME || join(cacheHome(), "pre-commit"));
   try {
-    return readCachedHook(realpathSync(home), hook, select);
+    return readCachedHook(realpathSync(home), hook, usable);
   } catch (error) {
     if (types.isNativeError(error)) {
       if ("code" in error && error.code === "ENOENT") {
@@ -587,12 +611,12 @@ function findCachedHook(hook: HookCache, select: SelectHook) {
   }
 }
 
-function completedHook(dir: string, root: string) {
-  if (trustedCachePath(join(dir, ".install_state_v2"), root)) {
+function completedHook(dir: string, root: string, mode: CacheUse) {
+  if (cachePathAllowed(join(dir, ".install_state_v2"), root, mode)) {
     return true;
   }
   const state = join(dir, ".install_state_v1");
-  if (!trustedCachePath(state, root)) {
+  if (!cachePathAllowed(state, root, mode)) {
     return false;
   }
   try {
@@ -624,10 +648,11 @@ function hookEnvironments(checkout: string, { tool, languageVersion }: HookCache
   );
 }
 
-function readCachedHook(root: string, hook: HookCache, select: SelectHook) {
+function readCachedHook(root: string, hook: HookCache, usable?: CheckHook) {
   const { repo, revision, tool } = hook;
   const index = join(root, "db.db");
-  if (!trustedCachePath(index, root)) {
+  const mode = tool === "zizmor" ? "pinned-input" : "execute";
+  if (!cachePathAllowed(index, root, mode) || !lstatSync(index).isFile()) {
     return undefined;
   }
   const db = new DatabaseSync(index, { readOnly: true, timeout: 250 });
@@ -641,29 +666,58 @@ function readCachedHook(root: string, hook: HookCache, select: SelectHook) {
   } finally {
     db.close();
   }
-  if (dirname(checkout) !== root || !trustedCachePath(checkout, root)) {
+  if (dirname(checkout) !== root || !cachePathAllowed(checkout, root, mode)) {
     return undefined;
   }
-  const head = hookGit(checkout, ["rev-parse", "--verify", "HEAD"]);
-  if (head.status !== 0 || head.stdout.trim() !== revision) {
-    return undefined;
+  // Do not run Git against a shared checkout. Pre-commit checks out the pinned
+  // revision detached, so the plain HEAD is enough to locate a candidate.
+  const trusted = cachePathAllowed(index, root) && cachePathAllowed(checkout, root);
+  if (trusted) {
+    const head = hookGit(checkout, ["rev-parse", "--verify", "HEAD"]);
+    if (head.status !== 0 || head.stdout.trim() !== revision) {
+      return undefined;
+    }
+  } else {
+    const head = join(checkout, ".git", "HEAD");
+    if (
+      !cachePathAllowed(head, root, mode) ||
+      !lstatSync(head).isFile() ||
+      readFileSync(head, "utf8").trim() !== revision
+    ) {
+      return undefined;
+    }
   }
   const bin = process.platform === "win32" && tool === "zizmor" ? "Scripts" : "bin";
+  let hookPath: string | undefined;
   for (const name of hookEnvironments(checkout, hook)) {
     const dir = join(checkout, name);
     const exe = join(dir, bin, process.platform === "win32" ? tool + ".exe" : tool);
     if (
-      completedHook(dir, root) &&
-      statSync(exe, { throwIfNoEntry: false })?.isFile() &&
-      trustedCachePath(exe, root)
+      !completedHook(dir, root, mode) ||
+      !cachePathAllowed(exe, root, mode) ||
+      !lstatSync(exe).isFile()
     ) {
-      const command = select(exe, checkout);
-      if (command) {
-        return { command, hookPath: exe };
+      continue;
+    }
+    // The first completed hook owns pre-commit's logical command length even
+    // when another installation has to execute the physical batches.
+    hookPath ??= exe;
+    if (!usable) {
+      return { hookPath };
+    }
+    if (trusted && cachePathAllowed(exe, root) && completedHook(dir, root, "execute")) {
+      const command = ownedHookCommand(exe, checkout, revision);
+      if (usable(command, checkout)) {
+        return { command, hookPath };
+      }
+    } else if (tool === "zizmor") {
+      const runPinnedZizmor = pinnedZizmor(exe);
+      if (runPinnedZizmor) {
+        return { hookPath, runPinnedZizmor };
       }
     }
   }
-  return undefined;
+  return hookPath ? { hookPath } : undefined;
 }
 
 export async function stageZizmor(platform: WheelPlatform, downloadTimeoutMs: () => number) {
@@ -675,7 +729,7 @@ export async function stageZizmor(platform: WheelPlatform, downloadTimeoutMs: ()
   if (existsSync(exe)) {
     const installed = join(realpathSync(dirname(exe)), name);
     if (
-      !trustedCachePath(installed, realpathSync(cacheHome())) ||
+      !cachePathAllowed(installed, realpathSync(cacheHome())) ||
       (process.getuid && statSync(installed).uid !== process.getuid()) ||
       sha256(readFileSync(installed)) !== digests.binary
     ) {

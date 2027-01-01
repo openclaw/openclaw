@@ -18,7 +18,7 @@ import type { Duplex } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parse, stringify } from "yaml";
 import {
-  cachedHookExecutable,
+  resolveCachedHook,
   goActionlint,
   hasPrekPackage,
   installedPrek,
@@ -564,6 +564,7 @@ describe("check-workflows", () => {
     { extra: 1, hook: false, status: 1 },
     { extra: 1, hook: "legacy", status: 0 },
     { extra: 1, hook: "default", status: 0 },
+    { extra: 1, hook: "not-executable", status: 0 },
     { extra: 1, hook: "root", status: 1 },
     { extra: 1, hook: "override", status: 0 },
   ])(
@@ -605,7 +606,7 @@ describe("check-workflows", () => {
       if (multiple) {
         mkdirSync(generic, { recursive: true, mode: 0o700 });
         writeFileSync(path.join(generic, "..", ".install_state_v2"), "");
-        if (hook !== "default") {
+        if (hook === "root" || hook === "override") {
           settings.default_language_version = { python: "python3" };
           zizmor.language_version = hook === "override" ? "python3.14" : "default";
           writeFileSync(configPath, stringify(settings));
@@ -657,7 +658,9 @@ describe("check-workflows", () => {
       }
       for (const [index, dir] of [installed, bin].entries()) {
         writeCommand(dir, "zizmor", tool);
-        if (index === 1 && multiple) {
+        if (hook === "not-executable") {
+          chmodSync(path.join(installed, "zizmor"), 0o644);
+        } else if (index === 1 && multiple) {
           for (const cached of [installed, generic]) {
             writeCommand(cached, "zizmor", ['echo probe >> "$MARKER"', "exit 1"]);
           }
@@ -778,28 +781,51 @@ describe("check-workflows", () => {
       mkdirSync(bin, { recursive: true });
       const exe = path.join(bin, process.platform === "win32" ? tool + ".exe" : tool);
       writeFileSync(exe, "synthetic hook");
-      expect(cachedHookExecutable(hook, () => true)).toBeUndefined();
+      expect(resolveCachedHook(hook, () => true)).toBeUndefined();
       const expected = { command: realpathSync(exe), hookPath: realpathSync(exe) };
       const state = path.join(hookDir, ".install_state_v1");
       writeFileSync(state, '{"additional_dependencies":');
-      expect(cachedHookExecutable(hook, () => true)).toBeUndefined();
+      expect(resolveCachedHook(hook, () => true)).toBeUndefined();
       writeFileSync(state, '{"additional_dependencies": []}');
-      expect(cachedHookExecutable(hook, () => true)).toEqual(expected);
+      expect(resolveCachedHook(hook, () => true)).toEqual(expected);
       writeFileSync(state, '{"additional_dependencies":["other"]}');
-      expect(cachedHookExecutable(hook, () => true)).toBeUndefined();
+      expect(resolveCachedHook(hook, () => true)).toBeUndefined();
       writeFileSync(path.join(hookDir, ".install_state_v2"), "");
-      expect(cachedHookExecutable(hook, () => true)).toEqual(expected);
-      expect(cachedHookExecutable(hook, () => false)).toBeUndefined();
+      expect(resolveCachedHook(hook, () => true)).toEqual(expected);
+      expect(resolveCachedHook(hook, () => false)).toEqual({ hookPath: expected.hookPath });
       expect(
-        cachedHookExecutable({ ...hook, languageVersion: "missing" }, () => true),
+        resolveCachedHook({ ...hook, languageVersion: "missing" }, () => true),
       ).toBeUndefined();
+      if (process.platform !== "win32") {
+        // A pre-commit 4.7 store created under umask 0002 can be group writable.
+        // Only the published zizmor digest, never a version command, can authorize its bytes.
+        git(["checkout", "--detach", "--quiet", revision]);
+        const probe = vi.fn(() => true);
+        const shared = tool === "zizmor" ? { hookPath: expected.hookPath } : undefined;
+        const mode = statSync(home).mode & 0o777;
+        chmodSync(home, 0o775);
+        try {
+          expect(resolveCachedHook(hook, probe)).toEqual(shared);
+          expect(readFileSync(exe, "utf8")).toBe("synthetic hook");
+          const saved = exe + ".saved";
+          renameSync(exe, saved);
+          symlinkSync(saved, exe);
+          expect(resolveCachedHook(hook, probe)).toBeUndefined();
+          renameSync(saved, exe);
+          chmodSync(home, 0o777);
+          expect(resolveCachedHook(hook, probe)).toBeUndefined();
+          expect(probe).not.toHaveBeenCalled();
+        } finally {
+          chmodSync(home, mode);
+        }
+      }
       const removed = path.join(home, "removed");
       const removeDuringProbe = (file: string) => {
         renameSync(checkout, removed);
         return readFileSync(file).length > 0;
       };
-      expect(cachedHookExecutable(hook, removeDuringProbe)).toBeUndefined();
-      expect(cachedHookExecutable(hook, () => true)).toBeUndefined();
+      expect(resolveCachedHook(hook, removeDuringProbe)).toBeUndefined();
+      expect(resolveCachedHook(hook, () => true)).toBeUndefined();
       renameSync(removed, checkout);
       const caller = path.join(home, "caller");
       git(["init", "--quiet", caller]);
@@ -811,7 +837,7 @@ describe("check-workflows", () => {
       vi.stubEnv("GIT_INDEX_FILE", callerIndex);
       vi.stubEnv("GIT_OBJECT_DIRECTORY", path.join(gitDir, "objects"));
       try {
-        expect(cachedHookExecutable(hook, () => true)).toEqual(expected);
+        expect(resolveCachedHook(hook, () => true)).toEqual(expected);
         if (tool === "actionlint") {
           const dirty = `v0.0.0-20260419144658-${revision.slice(0, 12)}+dirty`;
           const acceptBuild = (_file: string, dir?: string) =>
@@ -821,10 +847,10 @@ describe("check-workflows", () => {
             const index = path.join(checkout, ".git/index");
             const original = readFileSync(index);
             utimesSync(source, 1, 1);
-            expect(cachedHookExecutable(hook, acceptBuild)).toEqual(expected);
+            expect(resolveCachedHook(hook, acceptBuild)).toEqual(expected);
             expect(readFileSync(index)).toEqual(original);
             writeFileSync(source, "package modified\n");
-            expect(cachedHookExecutable(hook, acceptBuild)).toBeUndefined();
+            expect(resolveCachedHook(hook, acceptBuild)).toEqual({ hookPath: expected.hookPath });
             writeFileSync(source, "package main\n");
           };
           checkTrackedSource();
@@ -837,8 +863,8 @@ describe("check-workflows", () => {
       } finally {
         vi.unstubAllEnvs();
       }
-      expect(cachedHookExecutable({ ...hook, revision: "wrong" }, () => true)).toBeUndefined();
-      expect(cachedHookExecutable({ ...hook, repo: repo + "-other" }, () => true)).toBeUndefined();
+      expect(resolveCachedHook({ ...hook, revision: "wrong" }, () => true)).toBeUndefined();
+      expect(resolveCachedHook({ ...hook, repo: repo + "-other" }, () => true)).toBeUndefined();
       git([
         "-c",
         "user.name=Fixture",
@@ -851,7 +877,7 @@ describe("check-workflows", () => {
         "-m",
         "changed",
       ]);
-      expect(cachedHookExecutable(hook, () => true)).toBeUndefined();
+      expect(resolveCachedHook(hook, () => true)).toBeUndefined();
     },
   );
 
@@ -859,7 +885,7 @@ describe("check-workflows", () => {
     const home = tempDirs.make("check-workflows-index-");
     const db = new DatabaseSync(path.join(home, "db.db"));
     const lookup = () =>
-      cachedHookExecutable({ repo: "repo", revision: "ref", tool: "zizmor", home }, () => true);
+      resolveCachedHook({ repo: "repo", revision: "ref", tool: "zizmor", home }, () => true);
     try {
       db.exec("BEGIN EXCLUSIVE");
       expect(lookup()).toBeUndefined();
