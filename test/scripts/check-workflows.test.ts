@@ -541,6 +541,9 @@ describe("check-workflows", () => {
     ["pre-commit", "actionlint", "run"],
     ["pre-commit", "lint:ci", "run"],
     ["prek", "actionlint", "validate-config"],
+    ["prek", "\x1cactionlint", "run"],
+    ["prek", "\u0085actionlint", "validate-config"],
+    ["prek", "\uFEFFactionlint", "run"],
     ["prek", "lint:ci", "run"],
   ] as const)("preserves %s validation for SKIP=%s using %s", (runner, skip, command) => {
     const { temp, config, configPath } = workflowFixture();

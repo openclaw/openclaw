@@ -111,13 +111,16 @@ const ZIZMOR_REPO = "https://github.com/zizmorcore/zizmor-pre-commit";
 const ZIZMOR_REVISION = "c92afdf2c6ca336aaa8f39e2bd8d48f62dbd8e1f";
 const ZIZMOR_NO_INPUTS = 3;
 const configPath = ".pre-commit-config.yaml";
-const skipped = new Set(
-  process.env.SKIP?.split(",")
-    .map((value) =>
-      value.replace(/^[\p{White_Space}\x1c-\x1f]+|[\p{White_Space}\x1c-\x1f]+$/gu, ""),
-    )
-    .filter(Boolean),
-);
+function skippedHooks(whitespace: RegExp) {
+  return new Set(
+    process.env.SKIP?.split(",")
+      .map((value) => value.replace(whitespace, ""))
+      .filter(Boolean),
+  );
+}
+
+const preCommitSkips = skippedHooks(/^[\p{White_Space}\x1c-\x1f]+|[\p{White_Space}\x1c-\x1f]+$/gu);
+const prekSkips = skippedHooks(/^\p{White_Space}+|\p{White_Space}+$/gu);
 const hookSettings = z.looseObject({
   id: z.string(),
   alias: z.string().nullish(),
@@ -279,7 +282,7 @@ function workflowPlan(
     caches: hooks.map((hook) => {
       const stages = hook.stages?.length ? hook.stages : settings.default_stages;
       const selected = !stages || stages.includes("pre-commit") || stages.includes("commit");
-      const skip = skipped.has(tool) || skipped.has(hook.alias ?? "");
+      const skip = preCommitSkips.has(tool) || preCommitSkips.has(hook.alias ?? "");
       const language = hook.language ?? (tool === "zizmor" ? "python" : "golang");
       return {
         tool,
@@ -308,7 +311,7 @@ type WorkflowPlan = ReturnType<typeof workflowPlan>;
 
 async function runPlan(plan: WorkflowPlan, files: string[], regular: string[]) {
   const { tool } = plan;
-  if (plan.kind === "stock" && skipped.has(tool)) {
+  if (plan.kind === "stock" && preCommitSkips.has(tool)) {
     return;
   }
   if (plan.kind === "configured") {
@@ -464,7 +467,7 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
         return run(runner.command, [...runner.args, ...args, "--files", ...selected], env);
       }
       env.PREK_HOME = home;
-      if (skipped.has(tool) && plan.caches.some((hook) => hook.selected)) {
+      if (prekSkips.has(tool) && plan.caches.some((hook) => hook.selected)) {
         return runPrek(local, ["validate-config", "--full", file], env, [], tool);
       }
       return runPrek(
