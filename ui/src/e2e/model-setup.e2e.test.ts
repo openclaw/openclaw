@@ -411,6 +411,7 @@ suite.define(() => {
         await page.getByRole("button", { name: "Back to Models" }).click();
         await page.locator("[data-models-add-provider]").click();
         await pollRequestCount(gateway, rpc.detect).toBe(detectCountBeforeDismiss + 1);
+        await page.locator('[data-models-catalog-provider="manual:qwen-cn"] button').click();
         await openProviderMenu();
         await selectProvider("gemini-api-key");
         await expectText(providerTrigger, "Google");
@@ -437,6 +438,7 @@ suite.define(() => {
       await openModelSetup(page, suite.server.baseUrl);
       const panel = page.locator("[data-models-catalog]");
       const close = button(panel, "Close provider setup");
+      await expectCount(panel.locator('[data-candidate-kind="saved-auth:fixture"]'), 12);
       for (const width of [1280, 390]) {
         await page.setViewportSize({ width, height: 900 });
         await expect

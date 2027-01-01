@@ -67,7 +67,13 @@
 }
 
 .model-provider-catalog__option .plugin-catalog-card__action {
+  max-width: 100%;
   margin-inline-start: auto;
+}
+
+.model-provider-catalog__option .btn {
+  max-width: 100%;
+  white-space: normal;
 }
 
 .model-provider-catalog__refresh {

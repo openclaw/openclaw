@@ -177,12 +177,8 @@ openclaw-model-setup-page,
 }
 
 .model-setup-provider-select > .model-setup-provider-select__menu {
-  width: min(620px, calc(100vw - 32px));
+  width: anchor-size(width);
   max-height: min(420px, 58dvh);
-}
-
-.model-setup-discovery .model-setup-provider-select__menu {
-  --oc-overlay-max-width: anchor-size(width);
 }
 
 .model-setup-provider-select__trigger {
