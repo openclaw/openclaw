@@ -84,6 +84,7 @@ describe("sending an undelivered message again through a real Gateway", () => {
       const server = await startChatGatewayServer(async () => {
         const created = await createChatGatewayInstance({
           name: "chat-send-again",
+          env: { NODE_ENV: undefined },
           provider: "send-again-fixture",
           identity: "Project assistant",
           model: "local",
