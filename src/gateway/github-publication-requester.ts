@@ -97,7 +97,7 @@ export type GitHubPublicationRequesterPolicyV2 = Omit<
   GitHubPublicationRequesterV2,
   "assertInvocationCurrent"
 >;
-/** @deprecated Use GitHubPublicationRequesterV2; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+/** @deprecated Use GitHubPublicationRequesterV2; removal is pending until published plugins have migrated. */
 export type GitHubPublicationRequester = Pick<
   GitHubPublicationRequesterV2,
   "snapshot" | "assertCurrent" | "assertInvocationCurrent"
