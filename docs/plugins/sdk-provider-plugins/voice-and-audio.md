@@ -57,7 +57,9 @@ Register each capability inside `register(api)` alongside your existing
 
     Shared speech preparation supplies eligible saved keys through `providerConfig.apiKey` after native readiness fails.
     `resolveModelProvider(ctx)` optionally identifies the Models connection used by the resolved speech endpoint;
-    it defaults to the speech provider ID. The shared path checks that connection’s matching endpoint, account
+    it defaults to the speech provider ID. Return `null` when speech uses an independent credential rather
+    than a Models connection. The context includes `personaProviderConfig` so an explicit persona endpoint
+    is distinguishable from inherited defaults. The shared path checks the connection’s matching endpoint, account
     binding and no-auth policy rather than choosing another connection at the same URL. Ordinary saved-key
     lookup still uses the speech provider ID. `selectedExplicitly` keeps its existing meaning.
 

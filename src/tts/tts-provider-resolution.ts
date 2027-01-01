@@ -504,6 +504,7 @@ export async function prepareTtsProviderConfiguration(params: {
   config: ResolvedTtsConfig;
   provider: SpeechProviderPlugin;
   context: SpeechProviderConfiguredContext;
+  personaProviderConfig?: SpeechProviderConfig;
   allowSavedKey: boolean;
 }): Promise<{ configured: boolean; providerConfig: SpeechProviderConfig }> {
   const { provider, context } = params;
@@ -546,9 +547,16 @@ export async function prepareTtsProviderConfiguration(params: {
   if (normalizeOptionalString(providerConfig.apiKey)) {
     return { configured: false, providerConfig };
   }
-  const modelProviderId =
-    provider.resolveModelProvider?.({ ...context, providerConfig }) ?? provider.id;
-  const modelProvider = resolveMergedModelProviderConfig(cfg, modelProviderId);
+  const modelProviderId = provider.resolveModelProvider
+    ? provider.resolveModelProvider({
+        ...context,
+        providerConfig,
+        personaProviderConfig: params.personaProviderConfig,
+      })
+    : provider.id;
+  const modelProvider = modelProviderId
+    ? resolveMergedModelProviderConfig(cfg, modelProviderId)
+    : undefined;
   const destination = (value: unknown) => {
     const href = URL.parse(normalizeOptionalString(value) ?? "")?.href;
     return href && !/[?#]/u.test(href) ? href.replace(/\/+$/u, "") : href;
@@ -575,7 +583,7 @@ export async function prepareTtsProviderConfiguration(params: {
     agentDir,
   };
   let boundApiKey: string | undefined;
-  if (speechUrl && speechUrl === modelUrl && modelApiKey) {
+  if (modelProviderId && speechUrl && speechUrl === modelUrl && modelApiKey) {
     const bindingParams = { provider: modelProviderId, cfg, agentDir };
     const { loadAuthProfileStoreForRuntimeAsync } =
       await import("../agents/auth-profiles/store-runtime.js");
@@ -730,8 +738,22 @@ function resolveSpeechProviderConfiguration(
     chosenProvider || allowSavedKey
       ? resolveTtsPersonaFromPrefs(config, selection?.prefs ?? {})
       : undefined;
+  const merged = mergeProviderConfigWithPersona({
+    providerConfig: resolveLazyProviderConfig(
+      config,
+      resolvedProvider.id,
+      effectiveCfg,
+      undefined,
+      resolvedProvider,
+      registry,
+    ).providerConfig,
+    persona,
+    provider: resolvedProvider,
+    isModelFallback: false,
+  });
   return {
     provider: resolvedProvider,
+    personaProviderConfig: merged.personaProviderConfig,
     allowSavedKey:
       allowSavedKey &&
       (persona?.fallbackPolicy !== "fail" ||
@@ -740,19 +762,7 @@ function resolveSpeechProviderConfiguration(
       cfg: effectiveCfg,
       agentDir: selection?.agentDir,
       selectedExplicitly: chosenProvider === resolvedProvider.id,
-      providerConfig: mergeProviderConfigWithPersona({
-        providerConfig: resolveLazyProviderConfig(
-          config,
-          resolvedProvider.id,
-          effectiveCfg,
-          undefined,
-          resolvedProvider,
-          registry,
-        ).providerConfig,
-        persona,
-        provider: resolvedProvider,
-        isModelFallback: false,
-      }).providerConfig,
+      providerConfig: merged.providerConfig,
       timeoutMs: resolveSpeechProviderTimeoutMs({ config, provider: resolvedProvider }),
     },
   };

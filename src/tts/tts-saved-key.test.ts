@@ -140,6 +140,9 @@ describe("speech with saved API keys", () => {
     ["elevenlabs", "matching", "api_key", "bound-key", "bound-key"],
     ["minimax", "inherited", "api_key", "bound-key", "bound-key"],
     ["minimax", "matching", "api_key", "bound-key", "bound-key"],
+    ["minimax", "shared-explicit", "api_key", "bound-key", "bound-key"],
+    ["minimax", "shared-env", "api_key", "bound-key", "bound-key"],
+    ["minimax", "shared-persona", "api_key", "bound-key", "bound-key"],
     ["openai", "different", "api_key", "bound-key", "ordered-key"],
     ["openai", "matching", "token", "bound-token", undefined],
     ["openai", "matching", "api_key", "", undefined],
@@ -161,6 +164,15 @@ describe("speech with saved API keys", () => {
             ...(endpoint === "inherited"
               ? { minimax: { baseUrl, apiKey: "literal-neighbor", models: [] } }
               : {}),
+            ...(endpoint.startsWith("shared-")
+              ? {
+                  "minimax-portal": {
+                    baseUrl: baseUrl + "/anthropic",
+                    apiKey: provider + ":ordered",
+                    models: [],
+                  },
+                }
+              : {}),
             [connection]: {
               baseUrl: endpoint === "different" ? "https://other.example.test/v1" : baseUrl,
               apiKey: provider + ":bound",
@@ -168,8 +180,18 @@ describe("speech with saved API keys", () => {
             },
           },
         };
-        if (endpoint === "inherited") {
+        if (["inherited", "shared-env", "shared-persona"].includes(endpoint)) {
           cfg.tts = { ...cfg.tts, providers: { minimax: {} } };
+        }
+        if (endpoint === "shared-env") {
+          process.env.MINIMAX_API_HOST = baseUrl;
+        }
+        if (endpoint === "shared-persona") {
+          cfg.tts = {
+            ...cfg.tts,
+            persona: "narrator",
+            personas: { narrator: { providers: { minimax: { baseUrl } } } },
+          };
         }
         await state.writeConfig(cfg);
         await state.writeAuthProfiles({
@@ -185,6 +207,37 @@ describe("speech with saved API keys", () => {
           success: Boolean(expected),
         });
         expect(keys).toEqual(expected ? [expected] : []);
+      },
+    ),
+  );
+
+  it.each([true, false])("keeps no-auth Models separate from chosen speech (%s)", (chosen) =>
+    withSpeech(
+      { provider: chosen ? "elevenlabs" : "unavailable" },
+      async ({ cfg, baseUrl, keys, state }) => {
+        cfg.agents = {
+          defaults: { voiceModel: { fallbacks: ["elevenlabs/eleven_multilingual_v2"] } },
+        };
+        cfg.auth = { order: { elevenlabs: ["elevenlabs:manual"] } };
+        cfg.models = {
+          providers: {
+            elevenlabs: { baseUrl, auth: "none", apiKey: "elevenlabs:bound", models: [] },
+          },
+        };
+        await state.writeConfig(cfg);
+        await state.writeAuthProfiles({
+          version: 1,
+          profiles: {
+            "elevenlabs:manual": apiKey("saved-speech-key"),
+            "elevenlabs:bound": apiKey("unused-model-key"),
+          },
+        });
+        setRuntimeConfigSnapshot(cfg, cfg);
+        await expect(
+          isTtsProviderConfiguredAsync(resolveTtsConfig(cfg), "elevenlabs", cfg),
+        ).resolves.toBe(chosen);
+        expect(await synthesizeSpeech({ text, cfg })).toMatchObject({ success: chosen });
+        expect(keys).toEqual(chosen ? ["saved-speech-key"] : []);
       },
     ),
   );

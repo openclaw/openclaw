@@ -77,17 +77,26 @@ function resolveMinimaxDirectTtsApiKey(configApiKey?: string): string | undefine
 function normalizeMinimaxProviderConfig(rawConfig: Record<string, unknown>, cfg?: OpenClawConfig) {
   const providers = asOptionalRecord(rawConfig.providers);
   const raw = asOptionalRecord(providers?.minimax);
+  const configuredBaseUrl = trimToUndefined(raw?.baseUrl);
+  const environmentBaseUrl = trimToUndefined(process.env.MINIMAX_API_HOST);
+  const portalBaseUrl = resolveConfiguredPortalTtsBaseUrl(cfg);
+  const modelProvider =
+    portalBaseUrl &&
+    ((!configuredBaseUrl && !environmentBaseUrl) ||
+      (raw?.modelProvider === MINIMAX_PORTAL_PROVIDER_ID &&
+        configuredBaseUrl &&
+        normalizeMinimaxTtsBaseUrl(configuredBaseUrl) === portalBaseUrl))
+      ? MINIMAX_PORTAL_PROVIDER_ID
+      : "minimax";
   return {
     apiKey: normalizeResolvedSecretInputString({
       value: raw?.apiKey,
       path: "tts.providers.minimax.apiKey",
     }),
     baseUrl: normalizeMinimaxTtsBaseUrl(
-      trimToUndefined(raw?.baseUrl) ??
-        trimToUndefined(process.env.MINIMAX_API_HOST) ??
-        resolveConfiguredPortalTtsBaseUrl(cfg) ??
-        DEFAULT_MINIMAX_TTS_BASE_URL,
+      configuredBaseUrl ?? environmentBaseUrl ?? portalBaseUrl ?? DEFAULT_MINIMAX_TTS_BASE_URL,
     ),
+    modelProvider,
     model: trimToUndefined(raw?.model) ?? trimToUndefined(process.env.MINIMAX_TTS_MODEL),
     voiceId:
       trimToUndefined(raw?.voiceId) ??
@@ -191,11 +200,10 @@ export function buildMinimaxSpeechProvider({
     models: MINIMAX_TTS_MODELS,
     voices: MINIMAX_TTS_VOICES,
     resolveConfig: ({ rawConfig, cfg }) => normalizeMinimaxProviderConfig(rawConfig, cfg),
-    resolveModelProvider: ({ cfg, providerConfig }) =>
-      readMinimaxProviderConfig(providerConfig, cfg).baseUrl ===
-      resolveConfiguredPortalTtsBaseUrl(cfg)
-        ? MINIMAX_PORTAL_PROVIDER_ID
-        : "minimax",
+    resolveModelProvider: ({ cfg, providerConfig, personaProviderConfig }) =>
+      trimToUndefined(personaProviderConfig?.baseUrl)
+        ? "minimax"
+        : readMinimaxProviderConfig(providerConfig, cfg).modelProvider,
     parseDirectiveToken,
     resolveTalkConfig: ({ cfg, baseTtsConfig, talkProviderConfig }) => {
       const base = normalizeMinimaxProviderConfig(baseTtsConfig, cfg);
@@ -210,7 +218,9 @@ export function buildMinimaxSpeechProvider({
                 path: "talk.providers.minimax.apiKey",
               }),
             }),
-        ...(talkBaseUrl ? { baseUrl: normalizeMinimaxTtsBaseUrl(talkBaseUrl) } : {}),
+        ...(talkBaseUrl
+          ? { baseUrl: normalizeMinimaxTtsBaseUrl(talkBaseUrl), modelProvider: "minimax" }
+          : {}),
         ...readMinimaxOverrides({ ...talkProviderConfig, model: talkProviderConfig.modelId }),
       };
     },

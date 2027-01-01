@@ -397,6 +397,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
           config,
           provider: candidateProvider,
           context,
+          personaProviderConfig: merged.personaProviderConfig,
           allowSavedKey: params.configuredProviderIds.has(candidateProvider.id),
         });
         if (!prepared.configured) {

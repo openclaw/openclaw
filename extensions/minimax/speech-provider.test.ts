@@ -51,20 +51,30 @@ describe("resolveConfig", () => {
   });
 
   it.each([
-    ["the portal host", {}, {}, "https://api.minimaxi.com"],
-    ["a TTS host", { baseUrl: "https://tts.example" }, {}, "https://tts.example"],
-    ["a Talk host", {}, { baseUrl: "https://talk.example" }, "https://talk.example"],
-  ])("uses %s for Talk", (_name, minimax, talkProviderConfig, baseUrl) => {
+    ["the portal host", {}, {}, "https://api.minimaxi.com", "minimax-portal"],
+    ["a TTS host", { baseUrl: "https://tts.example" }, {}, "https://tts.example", "minimax"],
+    ["a Talk host", {}, { baseUrl: "https://talk.example" }, "https://talk.example", "minimax"],
+    [
+      "an explicit Talk host matching the portal",
+      {},
+      { baseUrl: "https://api.minimaxi.com" },
+      "https://api.minimaxi.com",
+      "minimax",
+    ],
+  ] as const)("uses %s for Talk", (_name, minimax, talkProviderConfig, baseUrl, modelProvider) => {
     vi.stubEnv("MINIMAX_API_HOST", "");
     const portal = { baseUrl: "https://api.minimaxi.com/anthropic", models: [] };
+    const cfg = { models: { providers: { "minimax-portal": portal } } };
+    const config = provider.resolveTalkConfig?.({
+      cfg,
+      baseTtsConfig: { providers: { minimax } },
+      talkProviderConfig,
+      timeoutMs: 30_000,
+    });
+    expect(config).toMatchObject({ baseUrl });
     expect(
-      provider.resolveTalkConfig?.({
-        cfg: { models: { providers: { "minimax-portal": portal } } },
-        baseTtsConfig: { providers: { minimax } },
-        talkProviderConfig,
-        timeoutMs: 30_000,
-      }),
-    ).toMatchObject({ baseUrl });
+      provider.resolveModelProvider?.({ cfg, providerConfig: config ?? {}, timeoutMs: 30_000 }),
+    ).toBe(modelProvider);
   });
 
   it("leaves the Talk model unset for shared voice model selection", () => {

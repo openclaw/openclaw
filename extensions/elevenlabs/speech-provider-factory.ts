@@ -1,6 +1,7 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { parseStrictFiniteNumber, parseStrictInteger } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginCapabilityCatalogContext } from "openclaw/plugin-sdk/plugin-entry";
+import { resolveMergedModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-input";
 import type {
   SpeechProviderConfig,
@@ -527,6 +528,10 @@ export function buildElevenLabsSpeechProvider({
         }
       }
     },
+    resolveModelProvider: ({ cfg, selectedExplicitly }) =>
+      selectedExplicitly && resolveMergedModelProviderConfig(cfg, "elevenlabs")?.auth === "none"
+        ? null
+        : "elevenlabs",
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
     synthesize: async (req) => {

@@ -33,7 +33,9 @@ Automatic provider fallback and transcription-only references such as
 `elevenlabs/scribe_v2` do not activate saved keys. Explicit choices and existing
 provider order stay unchanged. Config and environment keys still take precedence
 over saved keys. For speech, an account selected on the matching Models connection
-takes precedence over the agent’s auth order.
+takes precedence over the agent’s auth order. A Models connection set to `auth: "none"`
+does not disable the saved speech key when you explicitly choose ElevenLabs; it still
+prevents saved-key recovery when ElevenLabs is only a configured fallback.
 
 ## Text-to-speech
 
