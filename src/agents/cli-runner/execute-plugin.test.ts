@@ -1021,6 +1021,27 @@ describe("plugin-owned CLI execution host boundary", () => {
     },
   );
 
+  it("keeps an expired user slot wait distinct from a retiring process on retry", async () => {
+    const { context, first } = await queueBehindTwoBusySessions(100);
+    const admitted = runTurn(context, () => "first", { liveSession: true });
+    await vi.advanceTimersByTimeAsync(50);
+    first.handle.close("abort");
+    await expect(admitted).resolves.toBe("first");
+    const owner = await registerOwnerSession(context, "retiring");
+    const exit = createDeferred();
+    vi.spyOn(owner.handle, "waitForExit").mockReturnValue(exit.promise);
+    owner.handle.close("idle");
+    await vi.advanceTimersByTimeAsync(100);
+    const launch = vi.fn();
+    const retry = runTurn(context, launch, { liveSession: true }).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(1);
+    exit.resolve();
+    const error = await retry;
+    expect(error).toMatchObject({ code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE });
+    expect(hasModelFallbackStop(error)).toBe(false);
+    expect(launch).not.toHaveBeenCalled();
+  });
+
   it("lets a user replace a session when required cleanup outlasts the slot limit", async () => {
     vi.useFakeTimers();
     const { context } = await createExecution({

@@ -311,12 +311,13 @@ async function waitForAdmission(
   const { context, signal, foreground } = entry;
   const instance = context.params.admittedRunContext.operationalRunInstance;
   let deadline = slotDeadlines.get(instance);
-  if (deadline !== undefined && deadline <= performance.now()) {
+  const waitingForUserCleanup = () => foreground && entry.cleanupScope !== undefined;
+  if (!waitingForUserCleanup() && deadline !== undefined && deadline <= performance.now()) {
     throw createSessionLimitError(context, signal, entry.cleanupScope);
   }
   const wait = async (operation: () => Promise<void>, queueDeadline?: number) => {
     signal.throwIfAborted();
-    if (foreground && entry.cleanupScope) {
+    if (waitingForUserCleanup()) {
       return racePromiseWithAbortSignal(operation, signal);
     }
     const start = performance.now();
