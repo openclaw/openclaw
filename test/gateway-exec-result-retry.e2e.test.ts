@@ -26,6 +26,8 @@ it.skipIf(process.platform === "win32").for([{ restart: false }, { restart: true
     void failed.promise.catch(() => {});
     const sessionKey = "agent:main:main";
     let refusals = 0;
+    let commands = 0;
+    let answering = false;
     let sequence = 0;
     const reservation = await reserveTestPortListener({
       offsets: [0],
@@ -48,8 +50,9 @@ it.skipIf(process.platform === "win32").for([{ restart: false }, { restart: true
             if (!tools.length) {
               reply("Title");
             } else if (text.includes("COMMAND_RESULT_READY")) {
-              if (refusals === 0) {
+              if (!answering) {
                 refusals++;
+                answering = !restart;
                 response.writeHead(400, { "content-type": "application/json" });
                 response.end(
                   JSON.stringify({
@@ -60,6 +63,7 @@ it.skipIf(process.platform === "win32").for([{ restart: false }, { restart: true
                 reply("RESULT_ANSWERED");
               }
             } else {
+              commands++;
               const calls = [
                 {
                   name: "exec",
@@ -110,12 +114,13 @@ it.skipIf(process.platform === "win32").for([{ restart: false }, { restart: true
         });
         await Promise.race([
           failed.promise,
-          vi.waitFor(() => expect(refusals).toBe(1), { timeout: 60_000, interval: 20 }),
+          vi.waitFor(() => expect(refusals).toBeGreaterThan(0), { timeout: 60_000, interval: 20 }),
         ]);
         if (restart) {
           await setTimeout(700, undefined, { signal });
           await client.stopAndWait();
           await instance.stopGateway();
+          answering = true;
           await instance.startGateway();
           client = await connectRestartClient(instance, {}, signal);
         }
@@ -125,16 +130,10 @@ it.skipIf(process.platform === "win32").for([{ restart: false }, { restart: true
         );
         await setTimeout(4_000, undefined, { signal });
         const shown = await messages();
-        console.log(
-          shown
-            .map((message) =>
-              `SHOWN ${JSON.stringify([message.role, message.content])}`.slice(0, 500),
-            )
-            .join("\n"),
-        );
         expect(
           shown.filter((message) => JSON.stringify(message).includes("RESULT_ANSWERED")),
         ).toHaveLength(1);
+        expect(commands).toBe(1);
       },
       async () => {
         await client?.stopAndWait();

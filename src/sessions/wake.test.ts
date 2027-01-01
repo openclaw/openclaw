@@ -297,6 +297,43 @@ test.each<Partial<SessionEventOutcome>>([
   await expect(result.settled).resolves.toBe(false);
 });
 
+test("Stop while the next try is being saved ends the result", async () => {
+  readsRowThenFails();
+  const saved = createDeferredCore();
+  vi.mocked(owedStore.owe).mockImplementationOnce(async (item) => {
+    await saved.promise;
+    rows.set(item.id, item.text);
+  });
+  const request = createExecRequestOwner({ runId: "first", agentId: "main", sessionKey });
+  const result = owed("a", { request });
+  await vi.advanceTimersByTimeAsync(1_000);
+  const stop = captureExecRequestCancellation({ agentId: "main", sessionKey });
+  stop.cancel();
+  const settled = stop.settle();
+  await vi.advanceTimersByTimeAsync(0);
+  saved.resolve();
+  await settled;
+  await vi.advanceTimersByTimeAsync(0);
+  expect([...rows.keys()]).toEqual([]);
+  expect(withheld).toEqual([["a:retry-1", "user-stop"]]);
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  expect(mocks.enqueue).toHaveBeenCalledOnce();
+  await expect(result.settled).resolves.toBe(false);
+});
+
+test("a next try that could not be saved is saved again", async () => {
+  readsRowThenFails();
+  vi.mocked(owedStore.owe).mockRejectedValueOnce(new Error("storage unavailable"));
+  owed("a");
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect([...rows.keys()]).toEqual([]);
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(mocks.enqueue.mock.calls.map(([, options]) => options.sourceTurnId)).toEqual([
+    "a",
+    "a:retry-1",
+  ]);
+});
+
 test("Stop between two tries ends the result", async () => {
   readsRowThenFails();
   const request = createExecRequestOwner({ runId: "first", agentId: "main", sessionKey });
