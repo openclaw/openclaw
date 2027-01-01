@@ -171,6 +171,13 @@ describe("LabsPage", () => {
       hostEnabled(false),
     ],
     ["Speech bubbles", "chatBubbles", true, {}, experimental({ chatBubbles: true })],
+    [
+      "Skill Workshop usage decay",
+      "skillWorkshopDecay",
+      true,
+      {},
+      { agents: { defaults: { experimental: { skillWorkshopDecay: true } } } },
+    ],
     ["Audio recordings", "audioRecordings", true, {}, experimental({ audioRecordings: true })],
     [
       "Desktop on the computer running OpenClaw",

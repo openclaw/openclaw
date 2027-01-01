@@ -21,6 +21,11 @@ const enLabs = {
       description:
         "Prefer frequently and recently used tools in Code Mode, Tool Search, and MCP tool directory prompt indexes. Off by default. Stores tool IDs, scores, and timestamps for 90 days in operator-owned storage, excluding incognito sessions. Changes apply at the next prompt-prefix boundary. Inspect, import, or reset with openclaw tools usage.",
     },
+    skillWorkshopDecay: {
+      title: "Skill Workshop usage decay",
+      description:
+        "Use usage-calibrated two-stage decay for learned Skill Workshop skills only (never touches repository, workspace, or ClawHub skills). Soft-archives learned skills unused for at least 7 days and 150 observed turns (50 turns if never used, capped at 30 days), then permanently deletes non-live archived copies untouched for 30 days. Off by default.",
+    },
     composerPredictions: {
       title: "Composer predictions",
       description:

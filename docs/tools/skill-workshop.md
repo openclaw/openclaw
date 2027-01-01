@@ -118,6 +118,13 @@ sandbox, restarts it. Nothing is archived until 30 days after that start, so
 after an upgrade or a switch back from another harness, skills get a full 30
 observed days before they can be archived.
 
+For faster usage-calibrated cleanup with a second permanent-prune stage for
+old archived snapshots, enable **Settings → Labs → Skill Workshop usage decay**
+(`agents.defaults.experimental.skillWorkshopDecay: true`). It only touches
+learned skills under `workshop-skills/` and never modifies repository,
+workspace, or ClawHub skills. See
+[Experimental features](/concepts/experimental-features#skill-workshop-usage-decay).
+
 ## Skill diet
 
 In `auto` mode, OpenClaw also shortens one oversized learned skill per agent each day. It considers

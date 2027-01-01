@@ -29,7 +29,7 @@ vi.mock("openclaw/plugin-sdk/skill-workshop-host-runtime", async (importOriginal
 const { run, scoped } = useWorkshopPluginScope();
 const lib = scoped(libraryModule);
 const { resolveWorkshopSkillsDir } = scoped(skillsRootModule);
-const { archiveUnusedWorkshopSkills } = scoped(unusedArchiveModule);
+const { archiveUnusedWorkshopSkills, runWorkshopDecayPass } = scoped(unusedArchiveModule);
 const { noteUnusedArchiveTurn } = scoped(cleanupBaselineModule);
 
 let state: OpenClawTestState;
@@ -861,5 +861,101 @@ describe("archiveUnusedWorkshopSkills", () => {
     } finally {
       run(() => setWorkshopRuntime(runtime));
     }
+  });
+
+  it("runs usage-calibrated Stage 1 archive and Stage 2 archive pruning strictly for workshop skills when experimental.skillWorkshopDecay is enabled", async () => {
+    const startMs = Date.now();
+    await createNamed("never-used");
+    await createNamed("once-used");
+    await createNamed("cron-kept");
+    await createNamed("active-used");
+    hostCron.payloadText = "Run cron-kept nightly.";
+
+    const siblingWorkspaceSkill = path.join(
+      path.dirname(resolveWorkshopSkillsDir({}, "main")),
+      "skills",
+      "workspace-skill",
+      "SKILL.md",
+    );
+    await fs.mkdir(path.dirname(siblingWorkspaceSkill), { recursive: true });
+    await fs.writeFile(siblingWorkspaceSkill, skill("workspace-skill", "1. Keep me."));
+
+    const onceUsedFile = canonicalizePath(skillPath("once-used", "SKILL.md"));
+    const activeUsedFile = canonicalizePath(skillPath("active-used", "SKILL.md"));
+    usage.set(onceUsedFile, { useCount: 2, lastUsedAtMs: startMs });
+    usage.set(activeUsedFile, { useCount: 5, lastUsedAtMs: startMs + 9 * DAY_MS });
+
+    await noteUnusedArchiveTurn(
+      "main",
+      { agentHarnessId: "openclaw", sessionKey: "agent:main:main" },
+      startMs,
+    );
+    for (let i = 0; i < 60; i += 1) {
+      await noteUnusedArchiveTurn(
+        "main",
+        { agentHarnessId: "openclaw", trigger: "cron", sessionKey: "agent:main:cron:nightly" },
+        startMs + 2 * DAY_MS + i * 1000,
+      );
+    }
+    for (let i = 0; i < 55; i += 1) {
+      await noteUnusedArchiveTurn(
+        "main",
+        { agentHarnessId: "openclaw", sessionKey: "agent:main:main" },
+        startMs + 3 * DAY_MS + i * 1000,
+      );
+    }
+
+    const labsConfig: OpenClawConfig = {
+      ...config,
+      agents: {
+        defaults: {
+          ...config.agents?.defaults,
+          experimental: { skillWorkshopDecay: true },
+        },
+      },
+    };
+    const day10 = startMs + 10 * DAY_MS;
+    liveConfig = config;
+    expect(await runWorkshopDecayPass(config, "main", day10)).toEqual({
+      archived: [],
+      pruned: [],
+    });
+
+    liveConfig = labsConfig;
+    const firstPass = await runWorkshopDecayPass(labsConfig, "main", day10);
+    expect(firstPass.archived.map((change) => change.skillName)).toEqual(["never-used"]);
+    expect(firstPass.pruned).toEqual([]);
+    expect(await liveNames()).toEqual(["active-used", "cron-kept", "once-used"]);
+
+    for (let i = 0; i < 100; i += 1) {
+      await noteUnusedArchiveTurn(
+        "main",
+        { agentHarnessId: "openclaw", sessionKey: "agent:main:main" },
+        startMs + 11 * DAY_MS + i * 1000,
+      );
+    }
+    const day12 = startMs + 12 * DAY_MS;
+    const secondPass = await runWorkshopDecayPass(labsConfig, "main", day12);
+    expect(secondPass.archived.map((change) => change.skillName)).toEqual(["once-used"]);
+    expect(secondPass.pruned).toEqual([]);
+    expect(await liveNames()).toEqual(["active-used", "cron-kept"]);
+
+    const archiveAt = (await versions()).find((entry) => entry.name === "never-used")!.versions[0]!
+      .createdAtMs;
+    liveConfig = config;
+    expect(await runWorkshopDecayPass(labsConfig, "main", archiveAt + 31 * DAY_MS)).toEqual({
+      archived: [],
+      pruned: [],
+    });
+    expect((await versions()).some((entry) => entry.name === "never-used")).toBe(true);
+
+    liveConfig = labsConfig;
+    const prunePass = await runWorkshopDecayPass(labsConfig, "main", archiveAt + 31 * DAY_MS);
+    expect(prunePass.pruned).toEqual(expect.arrayContaining(["never-used", "once-used"]));
+    expect(
+      (await versions()).some((entry) => entry.name === "never-used" || entry.name === "once-used"),
+    ).toBe(false);
+    expect(await fs.readFile(siblingWorkspaceSkill, "utf8")).toContain("Keep me.");
+    expect(await liveNames()).toContain("cron-kept");
   });
 });

@@ -19,8 +19,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock("./tool-policy-diagnostic.js", () => ({
   isSkillWorkshopDeniedForAgent: async () => false,
 }));
-// mock-isolation: the archive is held open to prove a stopping service waits for it.
-vi.mock("./unused-archive.js", () => ({ archiveUnusedWorkshopSkills: mocks.archive }));
+// mock-isolation: the decay pass is held open to prove a stopping service waits for it.
+vi.mock("./unused-archive.js", () => ({ runWorkshopDecayPass: mocks.archive }));
 // mock-isolation: turn observation writes plugin state the runtime mock does not provide.
 vi.mock("./cleanup-baseline.js", () => ({ noteUnusedArchiveTurn: mocks.note }));
 // mock-isolation: the diet's model call must not run after the stop signal.
@@ -29,7 +29,7 @@ vi.mock("./skill-diet.js", () => ({ runWorkshopSkillDiet: mocks.diet }));
 type Hook = (event: Record<string, unknown>, ctx: Record<string, unknown>) => unknown;
 
 it("runs daily maintenance once per agent as a service job that a stop waits for", async () => {
-  const archive = Promise.withResolvers<WorkshopChange[]>();
+  const archive = Promise.withResolvers<{ archived: WorkshopChange[]; pruned: string[] }>();
   mocks.archive.mockReturnValue(archive.promise);
   const runtime = createPluginRuntimeMock();
   vi.spyOn(runtime.config, "current").mockReturnValue({
@@ -68,8 +68,38 @@ it("runs daily maintenance once per agent as a service job that a stop waits for
     setTimeout(resolve, 20);
   });
   expect(stopped).toBe(false);
-  archive.resolve([]);
+  archive.resolve({ archived: [], pruned: [] });
   await stopping;
   expect(mocks.archive).toHaveBeenCalledTimes(1);
+  expect(mocks.diet).not.toHaveBeenCalled();
+});
+
+it("schedules decay without skill diet in propose mode when experimental.skillWorkshopDecay is enabled", async () => {
+  mocks.archive.mockReset();
+  mocks.diet.mockReset();
+  mocks.archive.mockResolvedValue({ archived: [], pruned: ["stale"] });
+  const runtime = createPluginRuntimeMock();
+  vi.spyOn(runtime.config, "current").mockReturnValue({
+    agents: { defaults: { experimental: { skillWorkshopDecay: true } } },
+    plugins: { entries: { "skill-workshop": { config: { autonomous: { mode: "propose" } } } } },
+  });
+  setWorkshopRuntime(runtime);
+  const on = vi.fn<Api["on"]>();
+  const registerService = vi.fn<Api["registerService"]>();
+  const api = createTestPluginApi({ id: "skill-workshop", runtime, on, registerService });
+  registerSkillWorkshopReview(api);
+  const service = registerService.mock.calls.find(([entry]) => entry.apiVersion === 2)?.[0];
+  if (service?.apiVersion !== 2) {
+    throw new Error("Expected service API version 2");
+  }
+  const agentEnd = on.mock.calls.find(([name]) => name === "agent_end")?.[1] as Hook | undefined;
+  const scheduler = createTestPluginServiceScheduler(createTestGatewayScheduler("fake-timers"));
+  const ctx = { config: {}, stateDir: "/tmp/skill-workshop-test", logger: api.logger, scheduler };
+  await service?.start(ctx);
+
+  agentEnd?.({}, { agentId: "propose-decay-agent" });
+  await vi.waitFor(() => expect(mocks.archive).toHaveBeenCalledTimes(1));
+  await service?.stop?.(ctx);
+  await scheduler.stop();
   expect(mocks.diet).not.toHaveBeenCalled();
 });

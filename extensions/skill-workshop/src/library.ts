@@ -27,6 +27,7 @@ import { resolveSkillWorkshopConfig } from "./config.js";
 import { recoverDetachedRestore } from "./restore-undo-recovery.js";
 import {
   prepareSkillMutation,
+  withSkillLock,
   type ApplySkillMutation,
   type WorkshopMutationContext,
 } from "./skill-mutation.js";
@@ -610,6 +611,39 @@ export async function archiveUnusedWorkshopSkill(
   cutoffMs: number,
 ): Promise<WorkshopChange | undefined> {
   return await prepareArchive(ctx, params).commitIfInactiveSince(cutoffMs);
+}
+
+export async function pruneArchivedWorkshopSkill(
+  ctx: Pick<WorkshopMutationContext, "config" | "agentId" | "assertLive">,
+  params: { name: string },
+  pruneBeforeMs: number,
+): Promise<boolean> {
+  const paths = resolveSkillPaths(ctx.config, ctx.agentId, params.name);
+  return await withSkillLock(paths.skillDir, async () => {
+    ctx.assertLive?.();
+    if (await pathExists(paths.skillDir)) {
+      return false;
+    }
+    const archiveRoot = path.join(paths.root, ARCHIVE_DIR);
+    if (
+      path.dirname(paths.versionsDir) !== archiveRoot ||
+      path.basename(paths.versionsDir) !== params.name
+    ) {
+      return false;
+    }
+    const stat = await fs.lstat(paths.versionsDir).catch(ignoreMissingPath);
+    if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) {
+      return false;
+    }
+    const versions = await listVersions(paths.versionsDir);
+    const newest = versions[0];
+    if (!newest || newest.createdAtMs > pruneBeforeMs) {
+      return false;
+    }
+    ctx.assertLive?.();
+    await fs.rm(paths.versionsDir, { recursive: true, force: true });
+    return true;
+  });
 }
 
 export async function restoreWorkshopSkill(

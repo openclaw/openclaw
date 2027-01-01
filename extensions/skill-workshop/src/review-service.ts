@@ -78,7 +78,9 @@ function stopSkillExperienceReview(params: {
 }
 
 function scheduleDailyWorkshopMaintenance(config: OpenClawConfig, agentId: string): void {
-  if (resolveSkillWorkshopConfig(config).autonomous.mode !== "auto") {
+  const mode = resolveSkillWorkshopConfig(config).autonomous.mode;
+  const smartDecayEnabled = config.agents?.defaults?.experimental?.skillWorkshopDecay === true;
+  if (mode === "off" || (mode !== "auto" && !smartDecayEnabled)) {
     return;
   }
   const scheduler = serviceScheduler;
@@ -117,11 +119,11 @@ async function runDailyWorkshopMaintenance(
     ) {
       return;
     }
-    const { archiveUnusedWorkshopSkills } = await import("./unused-archive.js");
-    const archived = await archiveUnusedWorkshopSkills(config, agentId, nowMs).catch(
+    const { runWorkshopDecayPass } = await import("./unused-archive.js");
+    const { archived, pruned } = await runWorkshopDecayPass(config, agentId, nowMs).catch(
       (error: unknown) => {
         workshopLog().warn(`unused skill archive failed: ${formatErrorMessage(error)}`);
-        return [];
+        return { archived: [], pruned: [] };
       },
     );
     if (archived.length > 0) {
@@ -129,7 +131,15 @@ async function runDailyWorkshopMaintenance(
         `archived ${archived.length} unused learned skill(s) for ${agentId}: ${archived.map((change) => change.skillName).join(", ")}`,
       );
     }
+    if (pruned.length > 0) {
+      workshopLog().info(
+        `pruned ${pruned.length} expired archived learned skill(s) for ${agentId}: ${pruned.join(", ")}`,
+      );
+    }
     if (abortSignal.aborted) {
+      return;
+    }
+    if (resolveSkillWorkshopConfig(readWorkshopRuntimeConfig()).autonomous.mode !== "auto") {
       return;
     }
     const { runWorkshopSkillDiet } = await import("./skill-diet.js");
