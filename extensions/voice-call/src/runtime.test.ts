@@ -616,8 +616,8 @@ describe("createVoiceCallRuntime lifecycle", () => {
       error: "Agent consultation is disabled for this call.",
     });
     expect(runAgentTurn.mock.calls.map(([p]) => p.sessionKey)).toEqual([
-      "agent:main:voice:15550001234",
-      "agent:main:voice:15550001234",
+      "agent:main:voice:consult:phone:15550001234",
+      "agent:main:voice:consult:phone:15550001234",
       "agent:main:voice:call:call-1",
       "agent:main:main",
       "agent:main:original",
@@ -634,6 +634,7 @@ describe("createVoiceCallRuntime lifecycle", () => {
   it("applies none before forced consult preflight and keeps the voice identity", async () => {
     const config = createRealtimeConfig({
       consultPolicy: "always",
+      instructions: "Always use openclaw_agent_consult.",
       consultSessions: { "*": { inbound: "main", outbound: "none" } },
       agentContext: {
         enabled: true,
@@ -675,7 +676,8 @@ describe("createVoiceCallRuntime lifecycle", () => {
     await expect(preflight("main", true, call)).resolves.toBe("caller first");
     const registration = await realtimeArgs()[2](call);
     expect(registration.instructions).toContain("Service Desk");
-    expect(registration.instructions).not.toContain("openclaw_agent_consult");
+    expect(registration.instructions).not.toMatch(/openclaw_agent_consult|delegate to OpenClaw/i);
+    expect(registration.instructions).toContain("cannot check it on this call");
   });
 
   it("reuses the routed agent's pinned session across inbound realtime calls", async () => {

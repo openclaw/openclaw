@@ -242,7 +242,11 @@ Use a scope from the table above, an existing session key owned by the routed
 agent, or `none` to keep the call connected without agent consultation or fast
 lookup. `per-phone` shares history in both directions. A wildcard pin shares
 history across everyone who matches it. Caller ID is not authentication.
-Mapped calls skip fast context. On a no-consult call, a model without an
+Mapped calls skip fast context. Mapped `per-phone` starts with separate
+history; existing phone chats stay intact. A mapped `main` route refuses a
+global session. Choose Main or a pin only if every matching caller may hear
+its history. A `none` call keeps the voice profile but replaces the base
+instructions with no-lookup guidance. On that route, a model without an
 independent hang-up tool asks the caller to hang up. These rules don't change
 admission, callbacks, reports, or tool permissions.
 

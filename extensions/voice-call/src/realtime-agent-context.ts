@@ -23,6 +23,7 @@ export async function buildRealtimeVoiceInstructions(params: {
       files:
         contextConfig.enabled && contextConfig.includeWorkspaceFiles ? contextConfig.files : [],
       includeIdentity: contextConfig.enabled && contextConfig.includeIdentity,
+      canConsult: !config.realtime.consultSessions || config.realtime.toolPolicy !== "none",
       maxChars: contextConfig.maxChars,
       warn: params.warn,
     }),

@@ -523,6 +523,7 @@ export function resolveVoiceCallSessionKey(params: {
   callId: string;
   phone?: string;
   explicitSessionKey?: string;
+  mappedConsult?: boolean;
   coreSession?: VoiceCallCoreSessionConfig;
 }): string {
   const explicit = params.explicitSessionKey?.trim();
@@ -562,6 +563,11 @@ export function resolveVoiceCallSessionKey(params: {
     return `${prefix}:call:${params.callId}`.toLowerCase();
   }
   const normalizedPhone = normalizePhoneNumber(params.phone);
+  if (params.mappedConsult) {
+    return normalizedPhone && E164Schema.safeParse(params.phone).success
+      ? `${prefix}:consult:phone:${normalizedPhone}`
+      : `${prefix}:call:${params.callId}`.toLowerCase();
+  }
   return (
     normalizedPhone ? `${prefix}:${normalizedPhone}` : `${prefix}:${params.callId}`
   ).toLowerCase();
