@@ -823,6 +823,7 @@ export async function syncWorkspaceSkills(params: {
         releasedRuntimeReady ??= await canRunReleasedSkill(
           sandboxRuntime.backend,
           sandboxRuntime.signal,
+          sandboxRuntime.pathPrepend,
         ).catch((error: unknown) => {
           admissionFailure(error);
           return false;

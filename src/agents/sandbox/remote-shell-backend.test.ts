@@ -20,7 +20,7 @@ import {
   type RemoteShellSandboxSession,
 } from "./remote-shell-transport.js";
 import { describeSkillsWorkspace } from "./remote-skills-manifest.js";
-import { admitSandboxSkillRuntime } from "./skill-runtime.js";
+import { admitSandboxSkillRuntime, canRunReleasedSkill } from "./skill-runtime.js";
 
 type RemoteShellUploadParams = Parameters<RemoteShellSandboxSession["uploadDirectory"]>[0];
 
@@ -558,9 +558,9 @@ const sessionFor = (
     buildCommand: ({ remoteCommand }) => ({ argv: argv(remoteCommand), env, cwd: root }),
   });
 
-it.runIf(process.platform === "linux" || process.platform === "darwin")(
-  "checks SSH helpers from the seeded workspace on first use without uploading skills",
-  async () => {
+it.runIf(process.platform === "linux" || process.platform === "darwin").each([false, true])(
+  "checks SSH helpers in the seeded workspace without uploading skills (exec prefix=%s)",
+  async (configured) => {
     const root = await fs.realpath(tempDirs.make("remote-skill-probe-"));
     const workspace = path.join(root, "source");
     const skillsWorkspaceDir = path.join(root, "materialized");
@@ -568,7 +568,9 @@ it.runIf(process.platform === "linux" || process.platform === "darwin")(
     await writeFile(path.join(skillsWorkspaceDir, "skills", "demo", "SKILL.md"), "later");
     const bootstrap = sessionFor(root);
     const seed = vi.spyOn(bootstrap, "uploadDirectory");
-    const node = path.join(root, "node");
+    const bin = configured ? path.join(root, "bin") : root;
+    await fs.mkdir(bin, { recursive: true });
+    const node = path.join(bin, "node");
     const session = sessionFor(root, undefined, {
       PATH: root,
       NODE_OPTIONS: "--require=/missing-probe-module.cjs",
@@ -584,8 +586,14 @@ it.runIf(process.platform === "linux" || process.platform === "darwin")(
       .mockResolvedValue(session);
     const backend = await createBackend(workspace, createSession, { cfg, skillsWorkspaceDir });
     const stage = vi.fn();
-    const params = { backend, rootIdentity: root, guestSkillsDir: "/workspace/skills", stage };
-    const runtime = path.join(root, "actual-node");
+    const params = {
+      backend,
+      rootIdentity: root,
+      guestSkillsDir: "/workspace/skills",
+      stage,
+      pathPrepend: configured ? [bin] : undefined,
+    };
+    const runtime = path.join(bin, "actual-node");
     await fs.symlink(resolveTestNodeExecPath(), runtime);
     await fs.writeFile(
       node,
@@ -603,6 +611,15 @@ it.runIf(process.platform === "linux" || process.platform === "darwin")(
       expect.objectContaining({ localDir: workspace, signal: expect.any(AbortSignal) }),
     );
     await expectText(path.join(backend.workdir, "seed.txt"), "seeded");
+    if (configured) {
+      await fs.writeFile(
+        path.join(bin, "python3"),
+        '#!/bin/sh\n[ "$1 $2 $3" = "-I -B -c" ] && printf 1\n',
+        { mode: 0o755 },
+      );
+      expect(await canRunReleasedSkill(backend, undefined, params.pathPrepend)).toBe(true);
+      expect(await canRunReleasedSkill(backend)).toBe(false);
+    }
     expect(await admitSandboxSkillRuntime({ ...params, requiredRuntime })).toMatchObject(
       requiredRuntime,
     );
@@ -621,8 +638,8 @@ it.runIf(process.platform === "linux" || process.platform === "darwin")(
         requiredRuntime: { ...requiredRuntime, kind: "bundled" },
       }),
     ).toMatchObject({ kind: "pending" });
-    expect(runCommand).toHaveBeenCalledTimes(4);
-    expect(dispose).toHaveBeenCalledTimes(4);
+    expect(runCommand).toHaveBeenCalledTimes(configured ? 6 : 4);
+    expect(dispose).toHaveBeenCalledTimes(configured ? 6 : 4);
     expect(upload).not.toHaveBeenCalled();
     expect(stage).not.toHaveBeenCalled();
     expect(seed).toHaveBeenCalledOnce();

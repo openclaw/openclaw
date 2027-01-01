@@ -79,10 +79,14 @@ export async function createRemoteShellSandboxBackend(
     !options.preprovisionedWorkdir
   ) {
     bindSandboxSkillRuntimeOwner(handle, {
-      runRuntimeProbe: ({ script, args, ...probeOptions }) => {
+      runRuntimeProbe: ({ script, args, pathPrepend, ...probeOptions }) => {
         const workdir = handle.workdir;
         const validate = buildRemoteWorkdirValidationCommand({ workdir, root: workdir });
-        const env = buildSandboxEnv({ containerWorkdir: workdir, sandboxEnv: handle.env });
+        const env = buildSandboxEnv({
+          containerWorkdir: workdir,
+          sandboxEnv: handle.env,
+          pathPrepend,
+        });
         return backend.runRemoteShellScript(
           {
             ...probeOptions,
