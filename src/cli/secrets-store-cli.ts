@@ -11,6 +11,7 @@ import { isSensitiveEnvName } from "../secrets/secret-env-name.js";
 import type { SecretStoreValidationError } from "../secrets/store/secret-store.js";
 import { formatDocsHelp } from "./help-format.js";
 import { runWithLocalStateOwner } from "./local-state-owner.js";
+import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
 import { runSecretsCommand } from "./secrets-cli-output.js";
 
 type OutputOptions = { json?: boolean; plain?: boolean; scope?: string };
@@ -38,7 +39,7 @@ class SecretStoreCliFailure extends Error {
 }
 
 function teamScope(scope: string | undefined): { kind: "team" } {
-  if (!scope || scope === "team") {
+  if (scope === undefined || scope === "team") {
     return { kind: "team" };
   }
   if (scope === "me") {
@@ -153,6 +154,7 @@ export function registerSecretStoreCli(secrets: Command): void {
     .command("store")
     .description("Manage the team-scoped SQLite secret and environment store")
     .addHelpText("after", () => formatDocsHelp("/cli/secrets"));
+  applyParentDefaultHelpAction(store.helpCommand(true));
 
   store
     .command("list")
@@ -244,7 +246,6 @@ export function registerSecretStoreCli(secrets: Command): void {
         if (options.value !== undefined && options.valueFile !== undefined) {
           throw new SecretStoreCliFailure(2, "Use only one of --value or --value-file.");
         }
-        // Secret argv values leak through shell history and process listings.
         if (kind === "secret" && options.value !== undefined) {
           throw new SecretStoreCliFailure(
             2,

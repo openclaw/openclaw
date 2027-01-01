@@ -15,7 +15,7 @@ const groupAllowMigration = defineKeyMoveMigration({
   to: ["enabled"],
   sourceOwn: false,
   match: (value) => typeof value === "boolean",
-  targetIsSet: (value) => typeof value === "boolean",
+  targetIsSet: (value) => value === false,
   movedMessage: ({ sourcePath, targetPath, mappedValue }) =>
     `Moved ${sourcePath} → ${targetPath} (${String(mappedValue)}).`,
   existingMessage: ({ sourcePath, targetPath, targetValue }) =>

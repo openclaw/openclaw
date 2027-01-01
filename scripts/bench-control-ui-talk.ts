@@ -1,5 +1,3 @@
-// Production Talk renderer with native synthetic audio and the existing E2E provider contract.
-// CPU comparisons: --pairs 10 (or 20) --aa. Diagnostic passes: --trace/--counters/--frames.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
@@ -388,8 +386,6 @@ function distribution(samples: number[]) {
       }
     : undefined;
 }
-// Coarse route proof: tolerate host stalls and a two-frame endpoint margin.
-// This is not a real-time latency acceptance band.
 function pcmDeliveryCadence(frames: number, nominalHz: number, seconds: number) {
   const expectedFrames = nominalHz * seconds;
   const minFrames = Math.max(2, Math.floor(expectedFrames * 0.6));
@@ -631,7 +627,6 @@ try {
     for (const cpuRate of cpuRates) {
       for (let pair = 0; pair < pairs; pair++) {
         for (const comparison of comparisons) {
-          // Reverse alternate pairs to remove consistently first/second browser bias.
           const sides = comparison === "A" ? [0] : pair % 2 ? [1, 0] : [0, 1];
           for (const side of sides) {
             const slot = slots[comparison === "AA" ? 0 : side]!;
@@ -822,8 +817,6 @@ try {
                 if (!worker) {
                   throw new Error("Active service worker inspector is unavailable");
                 }
-                // Network quiet can fall between cache hashing/writes. Observe the
-                // existing work to completion without adding a production test API.
                 const precache = await worker.evaluate<{
                   cacheName: string;
                   expectedAssets: number;
@@ -876,7 +869,6 @@ try {
                     },
                     { capture: true, once: true },
                   );
-                  // Preserve the fixture's muted native play wrapper and its own timing.
                   // oxlint-disable-next-line typescript/unbound-method
                   const play = HTMLMediaElement.prototype.play;
                   HTMLMediaElement.prototype.play = function () {
@@ -1068,7 +1060,6 @@ try {
               if (!values["startup-warm-cache"]) {
                 await waitForPrecacheAndQuiet();
               } else {
-                // Start may still issue lazy module GETs against the warmed cache.
                 await network.waitForQuiet();
               }
               const loadedAssets = await page.evaluate(() =>
@@ -1090,7 +1081,6 @@ try {
                 path.join(artifactDir, "manifest.json"),
                 JSON.stringify(manifest, null, 2),
               );
-              // Retire startup paint/audio-service setup before the first measured state.
               await new Promise((resolve) => {
                 setTimeout(resolve, 1000);
               });
@@ -1134,7 +1124,6 @@ try {
                     },
                   );
                   if (externalTranscripts) {
-                    // Establish a row before hiding so reveal also proves identity retention.
                     const seed = await page.evaluate(() =>
                       window.openclawTalkBench.deliverTranscriptChunk(false),
                     );
@@ -1206,7 +1195,6 @@ try {
                     });
                     await page.mouse.move(1, 1);
                     if (await stop.evaluate((element) => element === document.activeElement)) {
-                      // Re-enter through native keyboard navigation to establish focus modality.
                       await page.keyboard.press("Tab");
                       await page.keyboard.press("Shift+Tab");
                     } else {
@@ -1255,9 +1243,7 @@ try {
                     if (!reportedLayers) {
                       throw new Error("LayerTree did not report layers for the Talk sample");
                     }
-                    // Collect metadata before fixture.start() opens the counter window.
                     const { root } = await cdp.send("DOM.getDocument");
-                    // The meter draws on one canvas inside its host; both are layer candidates.
                     const selector =
                       ".agent-chat__voice-activity, .agent-chat__voice-activity-canvas";
                     const { nodeIds } = await cdp.send("DOM.querySelectorAll", {
@@ -1385,7 +1371,6 @@ try {
                     ({ readExternalTranscript, checkNativeAudio }) => {
                       const snapshot = window.openclawTalkBench;
                       if (readExternalTranscript) {
-                        // CPU timing ended above; this observation must not tax each hidden chunk.
                         snapshot.readTranscriptDom();
                       }
                       snapshot.stop();
@@ -1493,7 +1478,6 @@ try {
                   if (values.trace && !mainThread) {
                     throw new Error("Missing Talk page main-thread trace marker");
                   }
-                  // Canonical top-level events exclude nested V8 phases and other renderers.
                   const gc = traceEvents.filter(
                     ({ name, ph, ts, dur, pid, tid }) =>
                       pid === mainThread?.pid &&
@@ -1856,7 +1840,6 @@ try {
                   { polling: 25 },
                 );
                 const before = await page.evaluate(() => window.openclawTalkBench.readPcmCleanup());
-                // Two native input block periods plus an endpoint margin, outside all CPU windows.
                 await new Promise((resolve) => {
                   setTimeout(resolve, ((2 * 4096) / 24_000) * 1000 + 50);
                 });

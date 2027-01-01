@@ -72,6 +72,32 @@ it("caps returned and cached results when Exa exceeds the requested count", asyn
   });
 });
 
+it.each(["lite", "deep-lite", "neural", "fast", "instant", "deep-reasoning"])(
+  "sends Exa search mode %s",
+  async (type) => {
+    respondWith([]);
+    await requireExaTool().execute({ query: "Exa search mode", type });
+    expect(requestBody()).toHaveProperty("type", type);
+  },
+);
+
+it.each([true, false, { query: "key facts" }])(
+  "rejects lite with contents.summary set to %j before making a request",
+  async (summary) => {
+    respondWith([]);
+    const result = await requireExaTool().execute({
+      query: "Exa lite summary",
+      type: "lite",
+      contents: { summary },
+    });
+    expect(result).toMatchObject({
+      error: "invalid_contents",
+      message: expect.stringContaining("Omit contents.summary"),
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  },
+);
+
 it("shares cached answers only with the same resolved credential", async () => {
   fetchMock.mockImplementation(async (_url, init) => {
     const account = new Headers(init?.headers).get("x-api-key") === "fixture-exa-a" ? "a" : "b";
@@ -112,7 +138,6 @@ it.each(["before", "during"])("preserves cancellation %s transport", async (timi
         },
         { once: true },
       );
-      // Cancel at transport entry, after cold runtime loading has completed.
       controller.abort(reason);
     });
   });
@@ -191,6 +216,25 @@ it("applies scoped auth, endpoint, contents, freshness, and result normalization
 });
 
 it.each([
+  ["year", "2028-02-29T12:00:00.000Z", "2027-02-28T12:00:00.000Z"],
+  ["year", "2027-03-31T12:00:00.000Z", "2026-03-31T12:00:00.000Z"],
+  ["month", "2026-03-31T12:00:00.000Z", "2026-02-28T12:00:00.000Z"],
+] as const)(
+  "starts %s freshness on the matching calendar day of %s",
+  async (freshness, now, start) => {
+    vi.useFakeTimers({ now: new Date(now), toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    respondWith([]);
+
+    await requireExaTool({}, { cacheTtlMinutes: 0 }).execute({ query: "freshness", freshness });
+
+    expect(requestBody().startPublishedDate).toBe(start);
+  },
+);
+
+it.each([
   ["invalid_contents", { contents: { highlights: { numSentences: 0 } } }],
   ["conflicting_time_filters", { freshness: "day", date_after: "2026-03-01" }],
   ["invalid_date", { date_after: "2026-02-31" }],
@@ -244,7 +288,6 @@ it.each([0, 1])("honors the current cache TTL %s", async (cacheTtlMinutes) => {
 
 it.each([
   ["malformed JSON", "{ nope"],
-  // A quoted invalid byte: valid JSON if decoded non-fatally.
   ["invalid UTF-8", new Uint8Array([34, 0xff, 34])],
 ] as const)("rejects %s with a stable provider error", async (query, body) => {
   await expect(searchFailure(new Response(body), query)).rejects.toThrow(

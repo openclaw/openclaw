@@ -1,4 +1,3 @@
-// Exercise registered actions through session/requester owners; only GitHub I/O is synthetic.
 // oxfmt-ignore
 import { createPublicationActionFixture, createPublicationActionInvoker, publicationCheckpoint as checkpoint } from "./github-publication-actions.test-support.js";
 import { randomUUID } from "node:crypto";
@@ -115,13 +114,16 @@ async function fixture(previousPublication = false, prepared = true, bound = tru
     merge_commit_sha: null as string | null,
     title: "Original title",
     body: "Original contributor description",
+    assignees: [{ login: "existing" }],
   };
   const writes: { endpoint: string; input: Record<string, unknown> }[] = [];
   const previous = mocks.runCommand.getMockImplementation()!;
   let onRead: ((endpoint: string) => Promise<void>) | undefined;
-  let permission = "write";
+  let permission = "read";
+  let protectedHead = false;
   let loseEditResponse = false;
   let loseReviewResponse = false;
+  let assignmentIgnored = false;
   mocks.runCommand.mockImplementation(async (argv: string[], options) => {
     if (argv[0] !== "gh" || !argv.includes("--method")) {
       return await previous(argv, options);
@@ -129,6 +131,17 @@ async function fixture(previousPublication = false, prepared = true, bound = tru
     const endpoint = argv.find(
       (arg) => arg === "graphql" || arg.startsWith("repos/") || arg.startsWith("user/"),
     )!;
+    if (argv.includes("GET") && endpoint.endsWith("/pulls/7/commits?per_page=100")) {
+      return commandResult(
+        JSON.stringify({
+          type: "User",
+          id: 101,
+          name: "Contributor",
+          email: "contributor@example.test",
+          message: "fix: topic",
+        }),
+      );
+    }
     if (argv.includes("GET")) {
       await onRead?.(endpoint);
       const data =
@@ -137,7 +150,7 @@ async function fixture(previousPublication = false, prepared = true, bound = tru
           : endpoint === `repos/${head.full_name}`
             ? head
             : endpoint.endsWith("/branches/topic")
-              ? { name: "topic", commit: { sha: state.head.sha }, protected: false }
+              ? { name: "topic", commit: { sha: state.head.sha }, protected: protectedHead }
               : endpoint.endsWith("/pulls/7")
                 ? state
                 : endpoint === "user/101"
@@ -149,6 +162,13 @@ async function fixture(previousPublication = false, prepared = true, bound = tru
     }
     const input = JSON.parse(options!.input!);
     writes.push({ endpoint, input });
+    if (endpoint === "graphql" && String(input.query).includes("updatePullRequestBranch")) {
+      return commandResult(
+        JSON.stringify({
+          data: { updatePullRequestBranch: { pullRequest: { id: state.node_id } } },
+        }),
+      );
+    }
     if (endpoint === "graphql") {
       state.draft = false;
     } else if (endpoint.endsWith("/merge")) {
@@ -167,6 +187,11 @@ async function fixture(previousPublication = false, prepared = true, bound = tru
           user: { id: 42 },
         }),
       );
+    } else if (endpoint.endsWith("/assignees")) {
+      if (!assignmentIgnored) {
+        state.assignees.push({ login: "Contributor" });
+        throw new Error("Connection lost after GitHub accepted the assignment");
+      }
     } else if (endpoint.endsWith("/pulls/7")) {
       Object.assign(state, input);
       if (loseEditResponse) {
@@ -204,6 +229,12 @@ async function fixture(previousPublication = false, prepared = true, bound = tru
     loseReviewResponse() {
       loseReviewResponse = true;
     },
+    ignoreAssignment() {
+      assignmentIgnored = true;
+    },
+    protectHead() {
+      protectedHead = true;
+    },
     setPermission(value: string) {
       permission = value;
     },
@@ -215,6 +246,105 @@ describe("actions on the imported original PR", () => {
     creatorEmail: "publication-guest@example.test",
     sandbox: "required",
     realWorktree: true,
+  });
+
+  it("rebases a shared PR branch only for a linked writer and the expected head", async () => {
+    const f = await fixture(false, false, false);
+    const args = { action: "rebase", pullRequestUrl: url, expectedHeadCommit: headCommit };
+    await expect(
+      f.invoke("guest", { ...args, expectedHeadCommit: "d".repeat(40) }),
+    ).rejects.toThrow(/head changed/i);
+    f.state.user = { id: 999, login: "unrelated" };
+    f.setPermission("read");
+    await expect(f.invoke("guest", args)).rejects.toThrow(/write access/i);
+    expect(f.writes).toEqual([]);
+    f.setPermission("write");
+    expect(
+      (await f.invoke("guest", { action: "rebase", pullRequestUrl: url })).details,
+    ).toMatchObject({ status: "inspected", headCommit, url });
+    expect(f.writes).toEqual([]);
+    expect((await f.invoke("guest", args)).details).toMatchObject({ status: "requested", url });
+    expect(f.writes).toEqual([
+      {
+        endpoint: "graphql",
+        input: {
+          query: expect.stringContaining("updateMethod: REBASE"),
+          variables: { id: "PR_original", head: headCommit },
+        },
+      },
+    ]);
+  });
+
+  it("lets the verified personal fork owner rebase with maintainer edits, not just the bot's access", async () => {
+    const f = await fixture(false, false, false);
+    Object.assign(f.head.owner, { id: 101 });
+    f.setPermission("read");
+    const args = { action: "rebase", pullRequestUrl: url, expectedHeadCommit: headCommit };
+    f.state.maintainer_can_modify = false;
+    await expect(f.invoke("guest", args)).rejects.toThrow(
+      /publisher has no observed write permission/i,
+    );
+    expect(f.writes).toEqual([]);
+    f.state.maintainer_can_modify = true;
+    expect((await f.invoke("guest", args)).details).toMatchObject({ status: "requested", url });
+    expect(f.writes).toHaveLength(1);
+    f.protectHead();
+    await expect(f.invoke("guest", args)).rejects.toThrow(/head branch is protected/i);
+    expect(f.writes).toHaveLength(1);
+  });
+
+  it("adds a PR assignee without replacing others, even when GitHub loses the write response", async () => {
+    const f = await fixture(false, false, false);
+    const args = {
+      action: "add_assignee",
+      pullRequestUrl: url,
+      expectedHeadCommit: headCommit,
+      assignee: "contributor",
+    };
+    const first = (await f.invoke("guest", args)).details;
+    expect(first).toMatchObject({ assignment: { status: "assigned", login: "Contributor" } });
+    expect(Value.Check(SessionGitHubActionResultSchema, first)).toBe(true);
+    expect((await f.invoke("admin", args)).details).toMatchObject({
+      assignment: { status: "already_assigned", login: "Contributor" },
+    });
+    expect(f.state.assignees).toEqual([{ login: "existing" }, { login: "Contributor" }]);
+    expect(f.writes).toEqual([
+      {
+        endpoint: "repos/example/repository/issues/7/assignees",
+        input: { assignees: ["contributor"] },
+      },
+    ]);
+  });
+
+  it("closes an explicit PR only when it is the person's own", async () => {
+    const f = await fixture(false, false, false);
+    const args = { action: "close", pullRequestUrl: url, expectedHeadCommit: headCommit };
+    f.state.user = { id: 999, login: "unrelated" };
+    f.setPermission("read");
+    await expect(f.invoke("guest", args)).rejects.toThrow(/not authored/u);
+    expect(f.writes).toEqual([]);
+    f.state.user = { id: 101, login: "contributor" };
+    expect((await f.invoke("guest", args)).details).toMatchObject({
+      state: "closed",
+      pullRequest: { url },
+    });
+    expect(f.writes).toEqual([
+      { endpoint: "repos/example/repository/pulls/7", input: { state: "closed" } },
+    ]);
+  });
+
+  it("does not claim assignment when GitHub silently ignores the requested login", async () => {
+    const f = await fixture(false, false, false);
+    f.ignoreAssignment();
+    await expect(
+      f.invoke("admin", {
+        action: "add_assignee",
+        pullRequestUrl: url,
+        expectedHeadCommit: headCommit,
+        assignee: "not-assignable",
+      }),
+    ).rejects.toThrow(/GitHub did not confirm that not-assignable was assigned/u);
+    expect(f.writes).toHaveLength(1);
   });
 
   it("refuses native read-only edit of the bound PR without a selected linked account", async () => {
@@ -241,7 +371,7 @@ describe("actions on the imported original PR", () => {
         withGatewayToolCallerIdentity(caller, () =>
           createGitHubPublishTool().execute("native-read-control", { action: "edit" }),
         ),
-      ).rejects.toThrow("verified linked GitHub account");
+      ).rejects.toThrow("This channel cannot confirm who you are");
       expect(f.writes).toEqual([]);
       expect(f.externalWrites).toEqual([]);
     } finally {
@@ -369,7 +499,7 @@ describe("actions on the imported original PR", () => {
           title: "Guest change",
           expectedTitle: "Maintainer clarification",
         }),
-      ).rejects.toThrow(privateRepository ? /could not be verified/ : /not authored/);
+      ).rejects.toThrow(/not authored/);
       expect(f.writes).toEqual([
         {
           endpoint: "repos/example/repository/pulls/7",
@@ -560,7 +690,6 @@ describe("actions on the imported original PR", () => {
       const f = await fixture();
       let reads = 0;
       f.onRead(async (endpoint) => {
-        // Eligibility rereads the PR after inspection and the action's first metadata read.
         if (endpoint.endsWith("/pulls/7") && ++reads === 3) {
           f.state[field] = "New human edit";
         }
@@ -575,12 +704,13 @@ describe("actions on the imported original PR", () => {
     },
   );
 
-  it("keeps full-write inspect/merge separate from later guest turns", async () => {
+  it("keeps merge full-write while the guest manages its own bound PR", async () => {
     const f = await fixture();
-    await expect(
-      f.invoke("guest", { action: "inspect" }, SESSION_KEY, { raw: true }),
-    ).rejects.toThrow(/scope|permission/iu);
+    expect(
+      (await f.invoke("guest", { action: "inspect" }, SESSION_KEY, { raw: true })).details,
+    ).toMatchObject({ state: "draft", headCommit });
     await f.act("ready");
+    await expect(f.act("merge", { mergeMethod: "squash" })).rejects.toThrow(/scope|permission/iu);
     const merged = await f.invoke("admin", {
       action: "merge",
       mergeMethod: "squash",
@@ -589,7 +719,13 @@ describe("actions on the imported original PR", () => {
     expect(merged.details).toMatchObject({ state: "merged", mergeCommit: "e".repeat(40) });
     expect(f.writes.at(-1)).toMatchObject({
       endpoint: "repos/example/repository/pulls/7/merge",
-      input: { sha: headCommit, merge_method: "squash", commit_title: "Original title" },
+      input: {
+        sha: headCommit,
+        merge_method: "squash",
+        commit_title: "Original title",
+        commit_message:
+          "Co-authored-by: alice <7+alice@users.noreply.github.com>\nCo-authored-by: Contributor <contributor@example.test>",
+      },
     });
     expect(loadSessionEntryReadOnly(f.scope)).toMatchObject({
       sandbox: "required",
@@ -604,7 +740,7 @@ describe("actions on the imported original PR", () => {
     const worktree = structuredClone(loadSessionEntryReadOnly(f.scope)?.worktree);
     await expect(
       f.invoke("guest", { action: "inspect", pullRequestUrl: url }, undefined, { raw: true }),
-    ).rejects.toThrow(/scope|permission/iu);
+    ).rejects.toThrow(/not authored/u);
     await expect(
       f.invoke("admin", {
         action: "merge",
@@ -636,6 +772,9 @@ describe("actions on the imported original PR", () => {
       "graphql",
       "repos/example/repository/pulls/7/merge",
     ]);
+    expect(f.writes.at(-1)?.input.commit_message).toContain(
+      "Co-authored-by: Contributor <contributor@example.test>",
+    );
     expect(loadSessionEntryReadOnly(f.scope)?.worktree).toEqual(worktree);
   });
 

@@ -10,7 +10,6 @@ import { runAgentHarnessAttempt } from "./selection.js";
 import { createAttemptResult } from "./selection.test-support.js";
 import type { AgentHarness } from "./types.js";
 
-/** Registers under the caller's existing registry/generation lifecycle hooks. */
 export function registerSelectionContextCases({
   createAttemptParams,
   registerHarness,
@@ -47,7 +46,6 @@ export function registerSelectionContextCases({
           agentHarnessRuntimeOverride: runtime,
         });
         expect(result.sessionIdUsed).toBe(runtime);
-        // Embedded prompt assembly owns its later refresh; plugin consumers need it here.
         expect(prepare).toHaveBeenCalledTimes(runtime === "openclaw" ? 0 : 1);
       } finally {
         setActiveNodeContexts([]);
@@ -135,7 +133,6 @@ export function registerSelectionContextCases({
       operationalRunInstance: params.admittedRunContext.operationalRunInstance,
     });
     expect(params).not.toHaveProperty("operationalRunInstance");
-    // Only the owned attempt copy reads caller payload; authority receives its narrow facts.
     expect(promptReads).toBe(1);
     expect(attempt).not.toHaveProperty("systemAgentTool");
     expect(toolNames).toEqual(["openclaw"]);

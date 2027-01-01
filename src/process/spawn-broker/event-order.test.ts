@@ -49,6 +49,31 @@ it.for(["exit", "disconnect", "requested disconnect"] as const)(
   },
 );
 
+it.each([true, false])(
+  "distinguishes native close from broker loss after exit (%s)",
+  async (confirmed) => {
+    const child = new BrokerChild(1, ["fixture"], async () => {});
+    child.receive({
+      type: "spawned",
+      id: 1,
+      pid: 123,
+      spawnfile: "fixture",
+      spawnargs: ["fixture"],
+      connected: false,
+      stdioLength: 3,
+    });
+    child.receive({ type: "exit", id: 1, code: 0, signal: null });
+    await child.waitForClose();
+    const nativeClose = child.waitForNativeClose();
+    if (confirmed) {
+      child.receive({ type: "closed", id: 1 });
+    } else {
+      child.fail(new Error("broker exited"));
+    }
+    await expect(nativeClose).resolves.toBe(confirmed);
+  },
+);
+
 it.skipIf(process.platform === "win32")("orders IPC during backpressure", async ({ signal }) => {
   const preload = path.join(tempDirs.make("openclaw-broker-event-order-"), "backpressure.mjs");
   await writeFile(

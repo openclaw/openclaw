@@ -65,7 +65,6 @@ function refusePostgresAnchor(db: DatabaseSync, schema: StoreSchema): void {
   }
 }
 
-/** Reuses the physical SQLite admission exchange across worker handles and idle reopen. */
 export function openEngineStore(ref: {
   anchor: DatabaseSync;
   schema: StoreSchema;
@@ -74,15 +73,11 @@ export function openEngineStore(ref: {
   prepareAnchor: () => void;
   inspectSqlite: () => { hasExistingData: boolean; hasEngineAnchor: boolean };
   existingOnly?: boolean;
-  /** Existing-state short leases may retain an idle PG transport in this worker. */
   reusePostgresConnection?: boolean;
-  /** Inspection admits the declared source schema without running its migration. */
   existingVersion?: boolean;
-  /** Bind owner-local state inside the new anchor transaction before connecting. */
   onFreshAnchor?: (anchor: DatabaseSync) => void;
   admitPostgres?: (db: PostgresSqlConnection, fresh: boolean) => void;
   beforeMigrate?: AdmittedStore["beforeMigrate"];
-  /** Family custody for schema writes; shared state defaults to its physical owner. */
   assertMigrationCurrent?: () => void;
   closeOnFailure?: (db: PostgresSqlConnection, error: unknown) => never;
 }): EngineConnection {
@@ -102,7 +97,9 @@ export function openEngineStore(ref: {
     }
     ref.prepareAnchor();
     databaseEngineAdapters.sqlite.schema.bootstrap({ ...ref, input: ref.input }, anchor);
-    publishSqliteDatabaseAdmission(anchor, admissionKey, { engine: "sqlite" });
+    if (!known || !getSqliteDatabaseAdmission(anchor, admissionKey, { existingOnly: true })) {
+      publishSqliteDatabaseAdmission(anchor, admissionKey, { engine: "sqlite" });
+    }
     return databaseEngineAdapters.sqlite.openConnection({ ...ref, input: ref.input });
   }
   if (known?.engine === "sqlite") {
@@ -167,7 +164,8 @@ export function openEngineStore(ref: {
   const store: AdmittedStore = { ...ref, input: ref.input, ...identity };
   const adapter = databaseEngineAdapters.postgres;
   const db = adapter.openConnection(store);
-  const admit = (fresh: boolean) => {
+  db.traceStore = schema.id;
+  const admit = (fresh: boolean) =>
     admitPostgresPhysicalFacts({
       db,
       namespace: identity.namespace,
@@ -179,8 +177,10 @@ export function openEngineStore(ref: {
       preserveSchemaSeal: ref.existingVersion,
       requireSealedSchema: readOnly,
     });
-    ref.admitPostgres?.(db, fresh);
-  };
+  let admittedVersion = schema.version;
+  const { version: currentVersion, postgresWithdrawal } = schema;
+  const isOutdated = (version: number) =>
+    version < currentVersion || version === postgresWithdrawal?.version;
   try {
     const publishSearch = schema.search
       ? admitPostgresSearch(
@@ -191,12 +191,16 @@ export function openEngineStore(ref: {
         )
       : undefined;
     if (readOnly) {
-      // Standby reads verify the current schema without creating or migrating either store.
-      db.runTransaction(() => admit(false), undefined, true);
-    } else if (!known || (known.engine === "postgres" && known.version !== schema.version)) {
+      db.runTransaction(
+        () => {
+          admittedVersion = admit(false).version;
+          ref.admitPostgres?.(db, false);
+        },
+        undefined,
+        true,
+      );
+    } else if (!known || (known.engine === "postgres" && isOutdated(known.version))) {
       admitPostgresCapabilities(db);
-      // Bootstrap borrows opening custody; ordinary writes still require domain admission.
-      // Existing-only forbids creation; an unsealed port still needs writable schema admission.
       let migration: ReturnType<typeof beginUpdatePostgresMigration>;
       let assertMigrationCurrent: (() => void) | undefined;
       db.runTransaction(
@@ -232,10 +236,14 @@ export function openEngineStore(ref: {
                 `PostgreSQL database identity mismatch: expected ${identity.storeId}, found ${String(meta.store_id)}. Restore the matching anchor and PostgreSQL backup.`,
               );
             }
-            if (meta.version !== schema.version) {
+            if (isOutdated(Number(meta.version))) {
               if (ref.existingVersion) {
-                const source = schema.postgresMigrations?.find(
-                  (step) => step.version === Number(meta.version) + 1,
+                const source = (
+                  Number(meta.version) === schema.postgresWithdrawal?.version
+                    ? schema.postgresWithdrawal
+                    : schema.postgresMigrations?.find(
+                        (step) => step.version === Number(meta.version) + 1,
+                      )
                 )?.fromSchema;
                 if (!source) {
                   throw new Error("Missing PostgreSQL source schema for inspection");
@@ -268,7 +276,8 @@ export function openEngineStore(ref: {
               }
             }
           }
-          admit(!meta);
+          admittedVersion = admit(!meta).version;
+          ref.admitPostgres?.(db, !meta);
         },
         {
           maintenance: true,
@@ -282,16 +291,16 @@ export function openEngineStore(ref: {
       );
       migration?.committed();
     } else {
-      admit(false);
+      admittedVersion = admit(false).version;
+      ref.admitPostgres?.(db, false);
     }
-    if (!known || (known.engine === "postgres" && known.version !== schema.version)) {
+    if (!known || (known.engine === "postgres" && isOutdated(known.version))) {
       publishSqliteDatabaseAdmission(anchor, admissionKey, {
         engine: "postgres",
         ...identity,
-        version: schema.version,
+        version: admittedVersion,
       });
     }
-    // Publish against the committed schema revision, after bootstrap/migration settles.
     publishSearch?.();
     for (const extension of Object.values(getAdmittedPostgresSchema(db)?.searchExtensions ?? {})) {
       admitPostgresSearch(

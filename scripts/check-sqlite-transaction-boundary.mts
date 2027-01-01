@@ -28,7 +28,6 @@ const transactionBoundaries = new Map<string, { callback?: number; options?: num
   ["runSqliteImmediateTransactionSync", { callback: 1, options: 2 }],
   ["runSqliteSingleStatementSync", { callback: 1 }],
   ["runSqliteWorkerTransactionSync", { callback: 1, options: 2 }],
-  // Preparation may await, but the physical commit hook must remain synchronous.
   ["runSqliteImmediateTransaction", { options: 2 }],
   ["withSessionActorTransactionState", { callback: 2 }],
   ["withSqliteDatabaseWriteScope", { callback: 2 }],
@@ -78,8 +77,6 @@ function mayReturnThenable(type: Type, checker: Checker): boolean {
       ? result.getTypes().some(hasThen)
       : Boolean(checker.getTypeOfPropertyOfType(result, "then")?.getCallSignatures().length);
   const signatures = type.getNonNullableType().getCallSignatures();
-  // An overload set may expose a synchronous invocation. Do not condemn it from
-  // an unrelated async overload; unresolved/erased types are not proof either.
   return (
     signatures.length > 0 && signatures.every((s) => hasThen(checker.getReturnTypeOfSignature(s)))
   );
@@ -87,7 +84,6 @@ function mayReturnThenable(type: Type, checker: Checker): boolean {
 
 function valueDeclaration(expression: ts.Expression, checker: Checker) {
   const node = unwrapExpression(expression);
-  // A shorthand's name denotes the property; its value symbol owns the callback.
   let symbol = ts.isShorthandPropertyAssignment(node.parent)
     ? checker.getShorthandAssignmentValueSymbol(node.parent)
     : checker.getSymbolAtLocation(node);
@@ -113,8 +109,6 @@ function isAsyncCallback(
   ) {
     return true;
   }
-  // A void callback annotation can erase the Promise result. Follow the actual
-  // declaration, including imports, without confusing a shadowed local name.
   const declaration = valueDeclaration(node, checker);
   return declaration && ts.isFunctionDeclaration(declaration)
     ? hasAsyncModifier(declaration)
@@ -135,7 +129,6 @@ function hasAsyncCommitHook(expression: ts.Expression, checker: Checker): boolea
     return true;
   }
   if (ts.isObjectLiteralExpression(node)) {
-    // Last assignment wins. Optional spreads may leave an earlier hook intact.
     for (const property of node.properties.toReversed()) {
       if (ts.isSpreadAssignment(property)) {
         if (hasAsyncCommitHook(property.expression, checker)) {
@@ -171,8 +164,6 @@ function hasAsyncCommitHook(expression: ts.Expression, checker: Checker): boolea
     }
     return false;
   }
-  // Options properties remain mutable even on const bindings. An erased hook
-  // type cannot be recovered safely from the object's original initializer.
   return false;
 }
 
@@ -278,8 +269,6 @@ async function main() {
   });
   const violations: Array<{ path: string; line: number; reason: string }> = [];
   if (candidates.length) {
-    // One semantic snapshot resolves imported results and spread properties. Only
-    // candidate files are roots; unrelated repository diagnostics are not a gate.
     const configFileName = path.join(repoRoot, "tsconfig.transaction-boundary.json");
     using session = createNativeTypeScriptProject({
       cwd: repoRoot,

@@ -2,21 +2,53 @@ import { Type } from "typebox";
 import { SESSION_LABEL_MAX_LENGTH } from "../../sessions/session-label.js";
 import { requesterProfileSchema } from "../schema/typebox.js";
 
+export const SESSIONS_SEND_DESCRIPTION_MAX_LENGTH = 280;
+
+const MODE_DESCRIPTION =
+  'Omit for routine messages, including when asked to "follow up": a busy peer then reads them in its active run. mode followup means the opposite: the message waits for a separate turn after that run ends.';
+
 export const SessionsSendToolSchema = Type.Object({
   user: requesterProfileSchema({ defaultToTurnOwner: true }),
   sessionKey: Type.Optional(Type.String()),
   label: Type.Optional(Type.String({ minLength: 1, maxLength: SESSION_LABEL_MAX_LENGTH })),
   agentId: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
   message: Type.String(),
-  timeoutSeconds: Type.Optional(Type.Integer({ minimum: 0 })),
-  watch: Type.Optional(Type.Boolean()),
+  description: Type.Optional(
+    Type.String({
+      minLength: 1,
+      maxLength: SESSIONS_SEND_DESCRIPTION_MAX_LENGTH,
+      pattern: "\\S",
+      description:
+        "Optional sender-written preview: one short paragraph of at most 280 characters. Without it, the preview shows the start of the message. The full message remains expandable.",
+    }),
+  ),
+  timeoutSeconds: Type.Optional(
+    Type.Integer({
+      minimum: 0,
+      description:
+        "Omit unless you cannot continue without the reply. Above 0, a busy peer handles the message only after its active run.",
+    }),
+  ),
   mode: Type.Optional(
-    Type.Union([
-      Type.Literal("notify"),
-      Type.Literal("steer"),
-      Type.Literal("followup"),
-      Type.Literal("resume"),
-    ]),
+    Type.Union(
+      [
+        Type.Literal("notify"),
+        Type.Literal("steer"),
+        Type.Literal("followup"),
+        Type.Literal("resume"),
+      ],
+      { description: MODE_DESCRIPTION },
+    ),
+  ),
+});
+
+export const WorkerSendSchema = Type.Object({
+  ...Type.Omit(SessionsSendToolSchema, ["user", "mode", "timeoutSeconds", "label", "agentId"])
+    .properties,
+  mode: Type.Optional(
+    Type.Union([Type.Literal("steer"), Type.Literal("followup")], {
+      description: MODE_DESCRIPTION,
+    }),
   ),
 });
 
@@ -88,7 +120,7 @@ export const SessionsSendOutputSchema = Type.Union([
       ),
       sessionKey: Type.Optional(Type.String()),
       sentBeforeError: Type.Optional(Type.Literal(true)),
-      watched: Type.Optional(Type.Boolean()),
+      notSent: Type.Optional(Type.Literal(true)),
     },
     { additionalProperties: false },
   ),
@@ -99,7 +131,13 @@ export const SessionsSendOutputSchema = Type.Union([
       sessionKey: Type.String(),
       targetDisposition: Type.Union([Type.Literal("queued"), Type.Literal("steered")]),
       delivery: SessionsSendDeliverySchema,
-      watched: Type.Optional(Type.Boolean()),
+      note: Type.Optional(Type.String()),
+      replyWait: Type.Optional(
+        Type.Object(
+          { status: Type.Literal("unavailable"), reason: Type.String() },
+          { additionalProperties: false },
+        ),
+      ),
     },
     { additionalProperties: false },
   ),
@@ -111,7 +149,6 @@ export const SessionsSendOutputSchema = Type.Union([
       sentBeforeError: Type.Literal(true),
       sessionKey: Type.String(),
       delivery: Type.Optional(SessionsSendDeliverySchema),
-      watched: Type.Optional(Type.Boolean()),
     },
     { additionalProperties: false },
   ),
@@ -121,7 +158,6 @@ export const SessionsSendOutputSchema = Type.Union([
       status: Type.Literal("no_reply"),
       sessionKey: Type.String(),
       message: Type.String(),
-      watched: Type.Optional(Type.Boolean()),
     },
     { additionalProperties: false },
   ),
@@ -134,7 +170,6 @@ export const SessionsSendOutputSchema = Type.Union([
       reply: Type.String(),
       replyTruncated: Type.Optional(Type.Literal(true)),
       note: Type.Optional(Type.String()),
-      watched: Type.Optional(Type.Boolean()),
     },
     { additionalProperties: false },
   ),

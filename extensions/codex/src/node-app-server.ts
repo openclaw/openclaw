@@ -1,4 +1,3 @@
-/** Manifest-light commands for an explicitly enrolled dedicated worker. */
 import fs from "node:fs";
 import path from "node:path";
 import type {
@@ -42,7 +41,7 @@ export function createCodexNodeAppServerCommand(): OpenClawPluginNodeHostCommand
         return;
       }
       const { readWorkerCodexRuntime } = await import("./node-app-server.runtime.js");
-      await readWorkerCodexRuntime(command);
+      await readWorkerCodexRuntime(command, "prepare", env);
     },
     hasActiveWork: () => activeProcesses.size > 0,
     onDisconnect: async () => {

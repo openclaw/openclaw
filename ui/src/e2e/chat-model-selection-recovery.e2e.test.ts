@@ -71,8 +71,6 @@ suite.define(() => {
         __mockError: { code: "UNAVAILABLE", message: "Synthetic roster refresh unavailable" },
       });
       const listCount = (await gateway.getRequests("sessions.list")).length;
-      // The fixture commits the successful patch to its canonical session owner.
-      // No lifecycle event is emitted; the receipt must survive a failed read.
       await gateway.resolveDeferred("sessions.patch", {
         ok: true,
         key,
@@ -99,7 +97,6 @@ suite.define(() => {
     ["chat", "focus moved"],
   ] as const)("keeps /%s usable while model choices load (%s)", (route, state) =>
     suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
-      // Exercise cold demand without racing the shell's intentional idle warmup.
       await page.addInitScript(() => {
         Object.defineProperty(navigator, "connection", {
           configurable: true,

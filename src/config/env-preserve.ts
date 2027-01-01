@@ -42,10 +42,6 @@ function addEnvRefCounts(
   }
 }
 
-/**
- * Keyed by bare variable name: `${VAR}` and `${VAR:-x}` are one identity, so changing
- * an authored `$${VAR}` literal into either active reference is rejected.
- */
 function countAuthoredEnvRefsByPath(
   value: unknown,
   kind: EnvTemplateToken["kind"],
@@ -152,7 +148,6 @@ class EnvRefArrayMutationError extends Error {
   }
 }
 
-// Escaped references also change under substitution and must retain their authored text.
 function hasEnvVarRef(value: string): boolean {
   return scanEnvTemplateTokens(value).length > 0;
 }
@@ -513,7 +508,6 @@ function resolveEnvVarRefsForComparison(value: unknown, env: NodeJS.ProcessEnv):
   return value;
 }
 
-/** Restore authored references wherever their resolved values match the incoming config. */
 export function restoreEnvVarRefs(
   incoming: unknown,
   parsed: unknown,
@@ -526,7 +520,6 @@ export function restoreEnvVarRefs(
   );
 }
 
-/** Restore only references owned by the matching authored/resolved planning read. */
 export function restoreEnvVarRefsFromResolved(
   incoming: unknown,
   parsed: unknown,
@@ -534,8 +527,6 @@ export function restoreEnvVarRefsFromResolved(
   explicitSetPaths?: readonly (readonly string[])[],
 ): unknown {
   if (typeof incoming === "string" && typeof parsed === "string") {
-    // An explicitly authored template is intent, even when an old escaped
-    // template resolved to the same string. Literal descendants still restore.
     if (hasEnvVarRef(incoming) && explicitSetPaths?.some((path) => path.length === 0)) {
       return incoming;
     }
@@ -547,9 +538,6 @@ export function restoreEnvVarRefsFromResolved(
       path.length === 0 ? [path] : path[0] === key ? [path.slice(1)] : [],
     );
 
-  // Array template entries must retain a unique identity before authored refs
-  // can be restored; ambiguous moves would attach secrets or activate escaped
-  // literals on the wrong entry.
   if (Array.isArray(incoming) && Array.isArray(parsed) && Array.isArray(resolved)) {
     if (
       !containsAuthoredUnescapedEnvTemplate(parsed) &&
@@ -566,8 +554,6 @@ export function restoreEnvVarRefsFromResolved(
           : item,
       );
     }
-    // Keep same-name real/escaped scalar reorders fail-closed: a raw `${VAR}`
-    // is indistinguishable from a moved escaped literal or a newly active ref.
     const arrays = { incoming, parsed, resolved };
     const unescapedMatches = matchAuthoredTemplateArrayItems(arrays, "substitution");
     const escapedMatches = matchAuthoredTemplateArrayItems(
@@ -627,8 +613,6 @@ export function restoreEnvVarRefsFromResolved(
           incoming[incomingIndex],
           matchedParsedIndex === undefined ? undefined : parsed[matchedParsedIndex],
           matchedParsedIndex === undefined ? undefined : resolved[matchedParsedIndex],
-          // Explicit intent may activate only the same escaped leaf on its
-          // uniquely retained owner, never a scalar move or another owner.
           matchedParsedIndex === escapedParsedIndex &&
             stableIdentity.kind === "match" &&
             stableIdentity.incomingIndex === incomingIndex

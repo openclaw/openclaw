@@ -7,26 +7,18 @@ import { resolveSimpleCompletionSelectionForAgent } from "./simple-completion-se
 
 export type ModelAwareToolContext = {
   agentDir?: string;
-  /** Lifecycle generation prepared for the active run. */
   preparedModelRuntime?: PreparedModelRuntimeSnapshot;
-  /** Auth profiles already loaded for prompt-time tool availability. */
   authProfileStore?: AuthProfileStore;
-  /** Whether the active model accepts image content natively; this does not load arbitrary files. */
   modelHasVision?: boolean;
-  /** Active provider/model pair used for tool gating. */
   modelProvider?: string;
   modelId?: string;
-  /** Exact host-selected credential owner for model-backed tool calls. */
   modelAuthProfileId?: string;
-  /** Standalone tool invocation selection; does not change other tools' model eligibility. */
   webSearchModelSelection?: WebSearchProviderToolExecutionContext["modelSelection"];
-  /** Effective context ceiling for selected-model model-visible projections. */
   modelContextWindowTokens?: number;
-  /** Explicit agent ID override for cron and hook sessions. */
+  getToolResultMaxBytes?: () => number | Promise<number>;
   requesterAgentIdOverride?: string;
 };
 
-/** Preserve configured credential pins only for the same selected provider/model. */
 export function resolveWebSearchToolContext(
   cfg: OpenClawConfig,
   agentId: string,

@@ -2,8 +2,10 @@ import { closeSync } from "node:fs";
 import type { Socket } from "node:net";
 import { PassThrough, pipeline, type Readable, type Writable } from "node:stream";
 import { finished } from "node:stream/promises";
+import { EXIT_STDIO_MAX_DRAIN_MS } from "../child-process.js";
 import { releaseProcessStdin } from "../release-stdin.js";
 import type { SpawnStdioEntry } from "../spawn-secret-input.js";
+import { ROOT_EXIT_OUTPUT_GRACE_MS } from "./cancellation-policy.js";
 import type { ServiceChildStart } from "./service-child-protocol.js";
 import { reserveStdioEntry, setStdioEntry } from "./service-child-stdio.js";
 
@@ -36,14 +38,31 @@ export function delay(ms: number, retainOwner = false): Promise<void> {
   });
 }
 
-/** Relay owned output, returning a handoff that drains without breaking its writer. */
+const OUTPUT_DRAIN_POLL_MS = 25;
+
+export type CommandOutputRelay = {
+  isDraining: () => boolean;
+  release: () => Promise<void>;
+};
+
+export async function waitForCommandOutput(
+  relays: CommandOutputRelay[],
+  settled: Promise<unknown>,
+): Promise<void> {
+  const deadline = performance.now() + EXIT_STDIO_MAX_DRAIN_MS;
+  const completed = settled.then(() => true);
+  const settledWithin = (ms: number) => Promise.race([completed, delay(ms).then(() => false)]);
+  let done = await settledWithin(ROOT_EXIT_OUTPUT_GRACE_MS);
+  while (!done && performance.now() < deadline && relays.some((relay) => relay.isDraining())) {
+    done = await settledWithin(OUTPUT_DRAIN_POLL_MS);
+  }
+}
+
 export function relayCommandOutput(
   source: Readable,
   destination: Writable,
   settled: () => void,
-): () => Promise<void> {
-  // The source cannot be in pipeline: ending the host output during handoff
-  // would destroy the child's pipe, even after unpipe(), and break later writes.
+): CommandOutputRelay {
   const relay = new PassThrough();
   let released = false;
   source.once("error", (error) => relay.destroy(error));
@@ -54,23 +73,30 @@ export function relayCommandOutput(
   });
   pipeline(relay, destination, settled);
   source.pipe(relay);
-  return async () => {
-    released = true;
-    source.unpipe(relay);
-    // Flush the relayed tail to host EOF, then discard future service output.
-    relay.end();
-    const drained = finished(source, { cleanup: true }).catch(() => undefined);
-    source.resume();
-    await drained;
+  let lastReadAt = Number.NEGATIVE_INFINITY;
+  source.on("data", () => {
+    lastReadAt = performance.now();
+  });
+  return {
+    isDraining: () =>
+      relay.writableNeedDrain ||
+      source.readableLength > 0 ||
+      performance.now() - lastReadAt < OUTPUT_DRAIN_POLL_MS,
+    release: async () => {
+      released = true;
+      source.unpipe(relay);
+      relay.end();
+      const drained = finished(source, { cleanup: true }).catch(() => undefined);
+      source.resume();
+      await drained;
+    },
   };
 }
 
-/** Flush the anchor's last receipt, then release every host channel. */
 export function finishAnchorTransport(control: Socket | undefined, code: number): void {
   process.exitCode = code;
   releaseProcessStdin();
   const disconnect = () => {
-    // end() flushes the receipt; destroy() also releases the readable socket.
     control?.off("close", disconnect);
     control?.destroy();
     if (process.connected) {
@@ -85,7 +111,6 @@ export function finishAnchorTransport(control: Socket | undefined, code: number)
   }
 }
 
-/** Close inherited descriptors once, ignoring duplicates. */
 export function closeFds(fds: readonly number[] | undefined): void {
   for (const fd of new Set(fds ?? [])) {
     closeSync(fd);

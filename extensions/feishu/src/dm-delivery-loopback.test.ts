@@ -1,4 +1,3 @@
-// Prove Feishu DM routing against the real SDK, token exchange, and HTTP transport.
 import { buffer as consumeBuffer } from "node:stream/consumers";
 import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import { withServer } from "openclaw/plugin-sdk/test-env";

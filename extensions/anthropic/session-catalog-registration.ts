@@ -41,8 +41,6 @@ function isClaudeSessionCatalogEnabled(pluginConfig: unknown): boolean {
   );
 }
 
-// Node declarations expose catalog commands only when this machine owns a
-// Claude session store; otherwise the gateway must skip the node capability.
 function claudeProjectsAvailable(env: NodeJS.ProcessEnv): boolean {
   const homeDir = resolveClaudeCatalogHomeDir(env);
   const configDir = env.CLAUDE_CONFIG_DIR?.trim();
@@ -77,10 +75,18 @@ function registerClaudeSessionCatalog(api: OpenClawPluginApi): void {
         modelIds: CLAUDE_CLI_ROUTE_PROBE_MODEL_IDS,
         agentRuntime: CLAUDE_CLI_BACKEND_ID,
       }),
-    list: async ({ exportSource, ...query }) =>
-      await (
-        await loadCatalogRuntime()
-      ).list(exportSource ? { ...query, search: exportSource.threadId } : query),
+    list: async (query) => {
+      const source = query.exportSource;
+      if (
+        source &&
+        (source.hostId !== CLAUDE_LOCAL_SESSION_HOST_ID ||
+          (query.hostIds && !query.hostIds.includes(source.hostId)))
+      ) {
+        return [];
+      }
+      const runtime = await loadCatalogRuntime();
+      return runtime.list(source ? { ...query, hostIds: [source.hostId] } : query);
+    },
     read: async (request) => await (await loadCatalogRuntime()).read(request),
     continueSession: async (request) => await (await loadCatalogRuntime()).continueSession(request),
     startTerminalSession: async (request) =>

@@ -103,6 +103,7 @@ export function resolveOrphanRepairPlan(params: {
   if (
     !candidate ||
     !isUserSessionMessageEntry(candidate.messageEntry) ||
+    candidate.messageEntry.message["__openclaw"]?.humanAddressed === true ||
     !params.sessionManager.hasLoadedTranscriptTail(
       candidate.messageEntry.id,
       candidate.messageEntry.parentId,
@@ -111,8 +112,6 @@ export function resolveOrphanRepairPlan(params: {
     return undefined;
   }
   const provenance = candidate.messageEntry.message.provenance;
-  // Keep unanswered chat input in ordinary history. Merging it into a new turn
-  // would repeat it when that turn's stored model prompt is replayed later.
   if (
     !params.preserveLeaf &&
     !params.currentTurnPersisted &&

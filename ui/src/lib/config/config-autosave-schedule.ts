@@ -1,9 +1,5 @@
 import type { RuntimeConfigState } from "./config-state-model.ts";
 
-/**
- * The form autosave's debounce and its trailing write behind another one. State mirrors
- * whether either is queued, so the save status says "Saving…" only while a save is coming.
- */
 export function createConfigAutoSaveSchedule(
   state: RuntimeConfigState,
   delayMs: number,
@@ -15,7 +11,6 @@ export function createConfigAutoSaveSchedule(
     const scheduled = timer !== null || trailing;
     if (state.configAutoSaveScheduled !== scheduled) {
       state.configAutoSaveScheduled = scheduled;
-      // A blocked autosave clears this outside any write that would publish it.
       queueMicrotask(publish);
     }
   };
@@ -37,7 +32,6 @@ export function createConfigAutoSaveSchedule(
       }, delayMs);
       sync();
     },
-    /** Stops the debounce; true when one was waiting. */
     stopTimer(): boolean {
       if (!timer) {
         return false;

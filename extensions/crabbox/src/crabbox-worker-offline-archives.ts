@@ -33,7 +33,6 @@ export function validateCrabboxOfflineRuntimeArchives(
   }
 }
 
-// Embedded in the shared installer so local and downloaded archives use the same integrity check.
 export const CRABBOX_LOCAL_RUNTIME_ARCHIVE_SOURCE = `      if (artifact.localPath !== undefined) {
         reportPhase("local archive verification");
         if (!path.isAbsolute(artifact.localPath)) throw new Error("Cloud worker local archive path is invalid");

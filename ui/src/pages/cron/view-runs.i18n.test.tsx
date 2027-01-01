@@ -28,11 +28,7 @@ it.each<{
   const expected = i18n.t(key, params);
   translate.mockClear();
   const props = createCronViewProps({ runs: [createCronViewRun({ usage })] });
-  const { container, unmount } = mountSolid(() => <RunsSection {...props} />);
-  try {
-    expect(translate).toHaveBeenCalledWith(key, params);
-    expect(container.textContent).toContain(expected);
-  } finally {
-    unmount();
-  }
+  const { container } = mountSolid(() => <RunsSection {...props} />);
+  expect(translate).toHaveBeenCalledWith(key, params);
+  expect(container.textContent).toContain(expected);
 });

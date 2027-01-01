@@ -63,6 +63,14 @@ const aliases = [
   run("copy", { label: "Review copy", taskName: "copy_review" }),
 ];
 
+const taskRunId = "3bc6a5a4-a50a-4a47-aede-bd121eae811f";
+const resumedRunId = "announce:requester-settle:main:agent:main:subagent:example:leaf:yield-1";
+const resumed = run(resumedRunId, {
+  taskRunId,
+  childSessionKey: "agent:main:subagent:example",
+  createdAt: now - 1_000,
+});
+
 it.each([
   [[run("old"), run("new", { createdAt: now - 500 })], " last ", "new"],
   [numbered, "1", "running"],
@@ -73,6 +81,20 @@ it.each([
     labels,
     "agent:beta:subagent:missing",
     "⚠️ Unknown subagent session: agent:beta:subagent:missing",
+  ],
+  [[resumed], resumedRunId, resumedRunId],
+  [[resumed], taskRunId, resumedRunId],
+  [[resumed], "3bc6a5a4", "⚠️ Unknown subagent id: 3bc6a5a4"],
+  [
+    [resumed, run(resumed.childSessionKey, { childSessionKey: "agent:main:subagent:other" })],
+    resumed.childSessionKey,
+    resumedRunId,
+  ],
+  [[resumed, run(taskRunId)], taskRunId, `⚠️ Ambiguous run id prefix: ${taskRunId}`],
+  [
+    [resumed, run("superseded", { childSessionKey: resumed.childSessionKey })],
+    "superseded",
+    "⚠️ Unknown subagent id: superseded",
   ],
   [labels, "beta worker", "run-beta-1"],
   [labels, "beta", "run-beta-1"],

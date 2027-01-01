@@ -1,4 +1,3 @@
-// Public SDK compatibility for callers receiving legacy native fs.watch errors.
 export function getFileWatchCapacityCode(
   error: unknown,
 ): "EMFILE" | "ENFILE" | "ENOSPC" | undefined {

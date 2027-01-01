@@ -10,7 +10,6 @@ import {
   resolvePlaywrightChromiumExecutablePath,
   type MockGatewayWindow,
 } from "../../ui/src/test-helpers/control-ui-e2e.ts";
-/** Own a fresh browser with native visibility; Playwright's default launch forces focus. */
 export async function launchTalkObservationBrowser(artifactDir: string, headed: boolean) {
   const profile = await mkdtemp(path.join(artifactDir, "browser-"));
   const child = spawn(
@@ -20,8 +19,6 @@ export async function launchTalkObservationBrowser(artifactDir: string, headed: 
       "--remote-debugging-port=0",
       "--no-first-run",
       "--no-default-browser-check",
-      // Match Playwright: testing field trials can force redundant main frames
-      // for animations that already run on the compositor.
       "--disable-field-trial-config",
       "--disable-background-networking",
       "--disable-extensions",
@@ -218,11 +215,9 @@ type TalkBenchProof = {
 
 declare global {
   interface Window {
-    /** Installed before navigation by this benchmark's browser fixture. */
     openclawTalkBench: TalkBenchProof;
   }
 }
-/** Real Web Audio signal; provider data-channel messages use the existing E2E contract. */
 export async function installTalkPerfFixture(
   page: Pick<Page, "addInitScript" | "route">,
   includeCounters: boolean,
@@ -236,7 +231,6 @@ export async function installTalkPerfFixture(
       const nativeCancelAnimationFrame = window.cancelAnimationFrame.bind(window);
       const nativeAudioContexts: AudioContext[] = [];
       if (suspendAudio || transport === "gateway-relay") {
-        // Retain native contexts for PCM observations and the suspension counterfactual.
         window.AudioContext = new Proxy(window.AudioContext, {
           construct(target, args, newTarget) {
             const created: AudioContext = Reflect.construct(target, args, newTarget);
@@ -521,7 +515,6 @@ export async function installTalkPerfFixture(
           if (!gain) {
             throw new Error("Synthetic microphone not acquired");
           }
-          // Native oscillator is silent to speakers: it feeds only a MediaStreamDestination.
           gain.gain.value = state === "speaking" ? 0.12 : 0;
           if (modulationDepth) {
             modulationDepth.gain.value = state === "speaking" ? 0.1 : 0;
@@ -747,14 +740,12 @@ export async function installTalkPerfFixture(
           tooltipObserver?.disconnect();
           finishFocusedStop?.();
           finishFocusedStop = undefined;
-          // Observation ends after CPU sampling, before the native Stop action.
           finishResponding();
         },
       };
       window.openclawTalkBench = proof;
       if (transport === "gateway-relay") {
         const outputRecords = new WeakMap<AudioBufferSourceNode, PcmOutputRecord>();
-        // Observe before the production property callback; preserve the native node and callback.
         // oxlint-disable-next-line typescript/unbound-method
         const createProcessor = AudioContext.prototype.createScriptProcessor;
         AudioContext.prototype.createScriptProcessor = function (...args) {
@@ -779,7 +770,6 @@ export async function installTalkPerfFixture(
           });
           return node;
         };
-        // Only a source started synchronously by our current provider event belongs to this probe.
         // oxlint-disable-next-line typescript/unbound-method
         const start = AudioBufferSourceNode.prototype.start;
         AudioBufferSourceNode.prototype.start = function (...args) {
@@ -813,7 +803,6 @@ export async function installTalkPerfFixture(
             { once: true },
           );
         };
-        // An ended event can arrive late after explicit cancellation; do not call it completion.
         // oxlint-disable-next-line typescript/unbound-method
         const stop = AudioBufferSourceNode.prototype.stop;
         AudioBufferSourceNode.prototype.stop = function (...args) {
@@ -824,11 +813,9 @@ export async function installTalkPerfFixture(
           }
         };
       }
-      // Preserve the native method; call() below supplies the audio element receiver.
       // oxlint-disable-next-line typescript/unbound-method
       const nativePlay = HTMLMediaElement.prototype.play;
       HTMLMediaElement.prototype.play = async function () {
-        // Exercise native playback without playing synthetic tones through the host's speakers.
         this.volume = 0;
         const startedAt = performance.now();
         const index = proof.playbackStartLatenciesMs.length;
@@ -836,7 +823,6 @@ export async function installTalkPerfFixture(
         await nativePlay.call(this);
         proof.playbackStartLatenciesMs[index] = performance.now() - startedAt;
       };
-      // The original native method is called below with its analyser receiver.
       // oxlint-disable-next-line typescript/unbound-method
       const nativeAnalyse = AnalyserNode.prototype.getFloatTimeDomainData;
       AnalyserNode.prototype.getFloatTimeDomainData = function (samples) {
@@ -864,7 +850,6 @@ export async function installTalkPerfFixture(
               if (typeof callback !== "function") {
                 return Reflect.construct(target, args, newTarget);
               }
-              // Preserve native construction, subclass prototypes, callback receiver, and options.
               return Reflect.construct(
                 target,
                 [
@@ -968,7 +953,6 @@ export async function installTalkPerfFixture(
           this.readyState = "closed";
         }
       }
-      // Same offer/data-channel boundary as browser-talk-start-stop.fixtures.ts, with real audio.
       class FakePeerConnection extends EventTarget {
         connectionState = "new";
         channel = new FakeChannel();
@@ -991,7 +975,6 @@ export async function installTalkPerfFixture(
           if (!track) {
             throw new Error("Synthetic audio stream was not acquired");
           }
-          // The production onTrack handler attaches this real stream to its native audio element.
           this.dispatchEvent(Object.assign(new Event("track"), { streams: [stream], track }));
         }
         close() {

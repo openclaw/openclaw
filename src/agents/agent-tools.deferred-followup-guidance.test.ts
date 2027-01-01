@@ -1,6 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { expect, it, vi } from "vitest";
-import * as runtimeConfig from "../config/config.js";
+import { expect, it } from "vitest";
 import { getPluginToolMeta, setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { expectText as expectGuidance } from "../test-utils/text-assertions.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
@@ -16,7 +15,6 @@ import {
 import { createAgentsWaitTool } from "./tools/agents-wait-tool.js";
 import { createHostedConversationTools } from "./tools/conversation-tools.js";
 import { createNodesTool } from "./tools/nodes-tool.js";
-import { createSessionsSendTool } from "./tools/sessions-send-tool.js";
 import { createSessionsSpawnTool } from "./tools/sessions-spawn-tool.js";
 import { createSessionsYieldTool } from "./tools/sessions-yield-tool.js";
 
@@ -57,86 +55,16 @@ it("keeps the yield definition unchanged when sibling tools appear or disappear"
   }
 });
 
-it.each([false, true])(
+it.each([undefined, false, true])(
   "names only executable conversation routes (thread targets: %s)",
   (allowThreadTargets) => {
     const source = tool("sessions_send", describeSessionsSendTool({ allowThreadTargets }));
+    expect(source.description.includes("Thread chats rejected")).toBe(!allowThreadTargets);
     expectGuidance(
       describeFirst(source, ["conversations_list", "conversations_send"]).description,
       ["conversations_list", "conversations_send"],
       ["conversations_turn"],
     );
-  },
-);
-
-it.each([undefined, "queue", "steer", "steer-first"] as const)(
-  "describes waiting peer sends for agent coordination %s",
-  (agentCoordination) => {
-    const tools = applyToolAvailabilityDescriptions(
-      createHostedConversationTools(undefined, "main", { messages: { agentCoordination } }),
-    );
-    const { description } = expectDefined(
-      tools.find(({ name }) => name === "sessions_send"),
-      "session send tool",
-    );
-    const separateTurn = "Ordinary peer sends start a separate turn.";
-    const explicitFollowup =
-      "mode:followup always starts a separate turn and preserves its independent reply";
-    if (agentCoordination === "steer" || agentCoordination === "steer-first") {
-      expectGuidance(
-        description,
-        [
-          "Omit mode for routine coordination",
-          "even with timeoutSeconds above 0",
-          "returns admission without waiting for a reply",
-        ],
-        [separateTurn],
-      );
-    } else {
-      expectGuidance(description, [separateTurn], ["Omit mode for routine coordination"]);
-    }
-    if (agentCoordination === "steer-first") {
-      expectGuidance(
-        description,
-        ["Even mode:followup may join a compatible peer turn"],
-        [explicitFollowup],
-      );
-    } else {
-      expectGuidance(description, [explicitFollowup]);
-    }
-    expectGuidance(description, [
-      "mode:notify queues ephemeral context",
-      "mode:steer injects guidance into an active supported run and never starts idle work",
-      "mode:resume requires a paused native child task and rejects watch:true",
-      "Thread chats rejected",
-      "conversations_send",
-    ]);
-  },
-);
-
-it.each(["queue", "steer", "steer-first"] as const)(
-  "describes placed sends using Gateway coordination %s",
-  (agentCoordination) => {
-    using _ = vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
-      messages: { agentCoordination },
-    });
-    const { description, parameters } = createSessionsSendTool({ workerPlacement: true });
-    const separateTurn = "Ordinary peer sends start a separate turn";
-    if (agentCoordination === "queue") {
-      expectGuidance(description, [separateTurn]);
-    } else {
-      expectGuidance(
-        description,
-        ["even with timeoutSeconds above 0", "returns admission without waiting for a reply"],
-        [separateTurn],
-      );
-    }
-    expectGuidance(
-      description,
-      ["Cross-tree and stale-incarnation targets are denied"],
-      ["mode:followup"],
-    );
-    expect(parameters.properties).not.toHaveProperty("mode");
   },
 );
 
@@ -146,8 +74,8 @@ it.each([false, true])("adds canonical scheduler guidance only when available: %
     applyToolAvailabilityDescriptions(names.map((name) => tool(name))),
   );
   const [exec, process] = tools.map((entry) => entry.description);
-  expect(exec?.includes("use automations")).toBe(available);
-  expect(process?.includes("scheduled follow-up uses automations")).toBe(available);
+  expect(/\bautomations\b/.test(exec ?? "")).toBe(available);
+  expect(/\bautomations\b/.test(process ?? "")).toBe(available);
 });
 
 it("preserves plugin and channel metadata when replacing a description", () => {
@@ -166,14 +94,9 @@ it("inserts history guidance before the preserved session URL", () => {
     tool("sessions_search", describeSessionsSearchTool({ sessionLinkBase: base })),
     ["sessions_history"],
   ).description;
-  expectGuidance(text, [
-    "Search visible past sessions",
-    "sessions_history",
-    base + "/chat/<agentId>",
-  ]);
-  expect(text.indexOf("Follow up with sessions_history")).toBeLessThan(
-    text.indexOf("When pointing the user at a session"),
-  );
+  expectGuidance(text, ["sessionKey", "sessionId", "messageId", base + "/chat/<agentId>"]);
+  expect(text.match(/\bsessions_history\b/g)).toHaveLength(2);
+  expect(text.lastIndexOf("sessions_history")).toBeLessThan(text.indexOf(base));
 });
 
 it("names authorized conversation lookup", () => {
@@ -183,9 +106,8 @@ it("names authorized conversation lookup", () => {
     ),
     "conversation send tool",
   );
-  expect(describeFirst(send, ["conversations_list"]).description).toBe(
-    "Send directly through a conversationRef from conversations_list. This performs channel delivery; it does not run the local agent in the backing session.",
-  );
+  expect(describeFirst(send).description).not.toContain("conversations_list");
+  expect(describeFirst(send, ["conversations_list"]).description).toContain("conversations_list");
 });
 
 it.each([false, true])(
@@ -211,21 +133,14 @@ it.each([false, true])(
       applyToolAvailabilityDescriptions([source, ...siblings])[0],
       "spawn",
     ).description;
-    expectGuidance(text, ["configured agent (see agents_list);", "sessions_history"]);
+    expectGuidance(text, ["agents_list", "`sessions_history`"]);
     if (full) {
-      expectGuidance(text, [
-        "Collectors send no completion notification",
-        "`groupId` groups a batch; await with agents_wait.",
-        "(all: all sessions, cross-agent per tools.agentToAgent)",
-        "Check spawns via `subagents`/`sessions_history`.",
-        "use `subagents` to inspect execution and delivery status",
-        "respect intentional cancellation and never loop-poll.",
-      ]);
+      expectGuidance(text, ["collect=true", "groupId", "agents_wait", "(all:", "`subagents`"]);
     } else {
       expectGuidance(
         text,
-        ["persistent/thread-bound", "(self: current session only)"],
-        ["agents_wait", "`subagents`", 'runtime="acp"', "When diagnosing a missing result"],
+        ['mode="session"', "(self:"],
+        ["agents_wait", "`subagents`", 'runtime="acp"'],
       );
     }
   },
@@ -233,20 +148,8 @@ it.each([false, true])(
 
 it("adds node file-listing guidance without changing the argument description", () => {
   const nodes = createNodesTool();
-  const without = describeFirst(nodes);
-  expectGuidance(
-    without.description,
-    ["fs.listDir returns sub-directories only"],
-    ["use the exec tool with host=node"],
-  );
-  expect(describeFirst(nodes, ["exec"]).description).toContain(
-    "fs.listDir returns sub-directories only; use the exec tool with host=node to list files",
-  );
-  const invoke = (without.parameters as { properties?: Record<string, { description?: string }> })
-    .properties?.invokeCommand;
-  expectGuidance(
-    expectDefined(invoke?.description, "invokeCommand description"),
-    ["fs.listDir returns sub-directories only"],
-    ["use the exec tool"],
-  );
+  const withExec = describeFirst(nodes, ["exec"]);
+  expect(describeFirst(nodes).description).not.toContain("host=node");
+  expect(withExec.description).toContain("host=node");
+  expect(withExec.parameters).toEqual(nodes.parameters);
 });

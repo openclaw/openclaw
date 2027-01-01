@@ -1,9 +1,3 @@
-// Measure the private ingress adapter, with already-admitted synthetic upstream facts.
-// node --expose-gc scripts/perf/channel-run-admission-measure.mjs OWNER.ts timing|allocation
-// Save each revision's owner; run five alternating pairs per mode (5,000 admissions/arm).
-// Acceptance: identical facts/callback behavior, fewer freezes, lower CPU or allocation.
-// Upstream authentication, audit persistence, and complete Gateway turns are excluded.
-// The adapter has constant-size inputs; session/plugin/client counts do not enter it.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -18,10 +12,9 @@ const [file, mode] = process.argv.slice(2);
 assert(file && ["timing", "allocation"].includes(mode));
 assert(global.gc, "Use --expose-gc");
 const source = fs.readFileSync(file, "utf8");
-const start = source.indexOf("function consumeChannelRunAdmission(");
-const end = source.indexOf("/** Defer evidence consumption", start);
-assert(start >= 0 && end > start, "Locate the actual private adapter");
-const adapter = stripTypeScriptTypes(source.slice(start, end));
+const adapterSource = source.match(/^function consumeChannelRunAdmission\([\s\S]*?^\}$/mu)?.[0];
+assert(adapterSource, "Locate the actual private adapter");
+const adapter = stripTypeScriptTypes(adapterSource);
 const invoker = Object.freeze({ state: "present", kind: "person" });
 const gatewayFacts = Object.freeze({ ingress: { state: "present" }, invoker });
 const channelFacts = Object.freeze({

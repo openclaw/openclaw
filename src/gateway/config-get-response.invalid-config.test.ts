@@ -44,6 +44,7 @@ describe("config.get diagnostic revisions", () => {
     const hash = vi.spyOn(runtimeSnapshot, "hashRuntimeConfigValue");
 
     const response = await readConfigGetResponse({
+      disclosure: "admin",
       revisionProjector: {
         projectRawHash: (value) => `raw:${value}`,
         projectResolvedHash: (value) => `resolved:${value}`,

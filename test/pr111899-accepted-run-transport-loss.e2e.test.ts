@@ -14,7 +14,6 @@ import { listenProofProvider, useRuntimeProofFixture } from "./runtime-proof.tes
 
 const createFixture = useRuntimeProofFixture(afterEach);
 
-// Sever the real transport only after the Gateway has accepted the CLI run.
 function startAcceptedThenCloseProxy(targetUrl: string) {
   return new Promise<{ url: string; stop: () => void }>((resolve, reject) => {
     const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
@@ -38,23 +37,18 @@ function startAcceptedThenCloseProxy(targetUrl: string) {
               };
               if (message.type === "res" && message.payload?.status === "accepted") {
                 acceptedSeen = true;
-                // Transport loss happens right after Gateway acceptance.
                 clientWs.close();
                 targetWs.close();
                 wss.close();
               }
-            } catch {
-              // ignore non-JSON frames while sniffing for acceptance
-            }
+            } catch {}
           }
         });
         for (const event of ["close", "error"] as const) {
           source.on(event, () => {
             try {
               destination.close();
-            } catch {
-              // ignore double-close
-            }
+            } catch {}
           });
         }
       };
@@ -94,7 +88,6 @@ it(
     process.exitCode = undefined;
 
     try {
-      // Hold the model response so transport loss follows acceptance, not completion.
       providerServer = createServer((_request, response) => {
         response.socket?.setNoDelay(true);
       });

@@ -1,4 +1,3 @@
-// Native terminal settlement bounds projection and checkpoint work without harming sibling runs.
 import path from "node:path";
 import { resolveActiveEmbeddedRunSessionId } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -280,7 +279,6 @@ describe("Codex app-server terminal settlement", () => {
         });
         expect(settled).not.toHaveBeenCalled();
         expect(onAttemptTimeout).not.toHaveBeenCalled();
-        // Storage released after the deadline simulation must keep its native coordinator timers.
         vi.useRealTimers();
         held.resolve();
         await writer;
@@ -300,7 +298,22 @@ describe("Codex app-server terminal settlement", () => {
 
   it("releases a warm claim after degraded settlement without retiring a shared sibling client", async () => {
     const retired = vi.spyOn(sharedClient, "retireSharedCodexAppServerClientIfCurrent");
-    const physical = createInferenceReadyClientHarness();
+    let nextThread = "thread-settlement";
+    let nextTurn = "turn-warmup";
+    const physical = createInferenceReadyClientHarness({
+      onWrite: (line, send) => {
+        const { id, method } = JSON.parse(line) as { id: number; method: string };
+        if (method === "initialize") {
+          send({ id, result: { userAgent: `openclaw/${CODEX_APP_SERVER_VERSION} (macOS; test)` } });
+        } else if (method === "configRequirements/read") {
+          send({ id, result: { requirements: null } });
+        } else if (method === "thread/start") {
+          send({ id, result: threadStartResult(nextThread) });
+        } else if (method === "turn/start") {
+          send({ id, result: turnStartResult(nextTurn) });
+        }
+      },
+    });
     const startClient = vi.spyOn(CodexAppServerClient, "start").mockResolvedValue(physical.client);
     const projection = createDeferred<void>();
     const finalMirrorRelease = createDeferred<void>();
@@ -339,23 +352,8 @@ describe("Codex app-server terminal settlement", () => {
             params?: { threadId?: string };
           },
       );
-    const answer = async (method: string, result: unknown, since = 0) => {
-      const request = await waitForHarnessRequest(physical, method, since);
-      const nextRequest = physical.writes.length;
-      physical.send({ id: request.id, result });
-      return nextRequest;
-    };
-    const allowNativeToolPreflight = async (since = 0) => {
-      const nextRequest = await answer("configRequirements/read", { requirements: null }, since);
-      await answer("configRequirements/read", { requirements: null }, nextRequest);
-    };
     try {
-      await answer("initialize", {
-        userAgent: `openclaw/${CODEX_APP_SERVER_VERSION} (macOS; test)`,
-      });
-      await allowNativeToolPreflight();
-      await answer("thread/start", threadStartResult("thread-settlement"));
-      await answer("turn/start", turnStartResult("turn-warmup"));
+      await warmupRun.waitForTurnAccepted();
       physical.send({
         method: "turn/completed",
         params: {
@@ -364,20 +362,16 @@ describe("Codex app-server terminal settlement", () => {
         },
       });
       await warmupRun;
-      // Exact-claim cleanup is a warm-thread contract; a fresh auto-subscription
-      // has no branded handle and must retain its separate guarded cleanup path.
-      const firstStart = physical.writes.length;
+      nextThread = "thread-sibling";
+      nextTurn = "turn-settlement";
       firstRun = runCodexAppServerAttempt(firstParams);
       void firstRun.then(firstSettled, firstSettled);
-      await allowNativeToolPreflight(firstStart);
-      await answer("turn/start", turnStartResult("turn-settlement"), firstStart);
+      await firstRun.waitForTurnAccepted();
       expect(isCodexAppServerLiveThreadClaimed(physical.client, "thread-settlement")).toBe(true);
 
-      const siblingStart = physical.writes.length;
+      nextTurn = "turn-sibling";
       siblingRun = runCodexAppServerAttempt(siblingParams);
-      await allowNativeToolPreflight(siblingStart);
-      await answer("thread/start", threadStartResult("thread-sibling"), siblingStart);
-      await answer("turn/start", turnStartResult("turn-sibling"), siblingStart);
+      await siblingRun.waitForTurnAccepted();
       await vi.waitFor(() => {
         expect(resolveActiveEmbeddedRunSessionId(firstParams.sessionKey)).toBe(
           firstParams.sessionId,
@@ -396,8 +390,6 @@ describe("Codex app-server terminal settlement", () => {
       });
       vi.useFakeTimers();
       const receivedAt = Date.now();
-      // Queue both frames before yielding. The second callback starts only after
-      // the real router has finished handling the exact terminal notification.
       physical.send(
         completedTurn("Completed work remains visible.", "thread-settlement", "turn-settlement"),
       );
@@ -505,8 +497,6 @@ describe("Codex app-server terminal settlement", () => {
         );
         await writerAcquired.promise;
       };
-      // Database worker requests arm 60-second timeouts on the fake clock. A write parked behind
-      // the held writer starts after the deadline jump, which would otherwise expire its I/O.
       const deadlineJumped = createDeferred<void>();
       if (termination !== "timeout") {
         deadlineJumped.resolve();
@@ -548,7 +538,6 @@ describe("Codex app-server terminal settlement", () => {
       params.abortSignal = abort.signal;
       params.onAttemptTimeout = onAttemptTimeout;
       params.onAgentEvent = onAgentEvent;
-      // Whole-message preparation must not erase the terminal owner's warning.
       params.prepareAssistantTranscriptMessage = (message) => ({
         ...message,
         __openclaw: undefined,
@@ -644,14 +633,12 @@ describe("Codex app-server terminal settlement", () => {
           await vi.advanceTimersByTimeAsync(1);
         }
         if (release !== "after cutoff") {
-          // The replacement final still queues behind the authoritative writer.
           checkpoint.resolve();
           await Promise.allSettled(checkpointWrites);
         }
         if (release !== "during grace") {
           await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce(), fastWait);
         }
-        // Keep the grace clock fixed while accepted transcript work and cleanup settle.
         const result = await run;
         expect(settled).toHaveBeenCalledOnce();
         expectSettled(result, "Completed before checkpoint.", termination === "abort");
@@ -742,13 +729,11 @@ describe("Codex app-server terminal settlement", () => {
             replace: true,
             replaceable: true,
           });
-          // Successor I/O and relay retirement must outlive the completed deadline simulation.
           vi.useRealTimers();
           let nextThreadId = "thread-1";
           const nextHarness = createStartedThreadHarness(
             async (method) => {
               if (method === "thread/start" || method === "thread/resume") {
-                // A rotated native thread cannot reuse its persisted predecessor's ID.
                 nextThreadId = method === "thread/start" ? "thread-next" : "thread-1";
                 return threadStartResult(nextThreadId);
               }

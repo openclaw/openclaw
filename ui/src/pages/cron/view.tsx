@@ -1,5 +1,7 @@
+import type { JSX } from "@solidjs/web";
 import { lazy, Loading, Errored, Show } from "solid-js";
 import { SidebarAutomations } from "../../components/app-sidebar-automations.tsx";
+import { AutomationResetReview } from "../../components/automation-reset-review.tsx";
 import { SidebarViewBoundary } from "../../components/sidebar-view-boundary.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
@@ -21,43 +23,74 @@ registerEnglishCatalog(registerCronEnglish);
 const DetailView = lazy(() => import("./view-detail.tsx"), { export: "DetailView" });
 export function CronView(props: CronProps) {
   const mode = () => (props.editingJob ? "job" : props.createOpen ? "create" : "overview");
+  const canCreate = () => props.canCreate ?? props.canManage;
+  const sidebarListsJobs = () => sectionListsItems("automations");
+  const disconnected = () =>
+    !props.connected && (props.jobs.length === 0 || !sidebarListsJobs() || props.unresolvedJob);
+  const connectionLabel = () => t(`connection.${props.connectionStatus ?? "connecting"}`);
+  const knownEmpty = () =>
+    props.connected &&
+    props.jobsLoaded &&
+    !props.listError &&
+    !(props.jobs.length > 0 && sidebarListsJobs());
   return (
     <>
-      {mode() === "overview" && props.activityOpen ? (
+      {mode() === "overview" && props.unresolvedJob && props.connected && !props.listError ? (
+        <SettingsPage>
+          <BackRow {...props} />
+          <ErrorBanner error={props.error} statusError={props.statusError} />
+          <Show when={!props.error}>
+            <p role="status">{t("common.loading")}</p>
+          </Show>
+        </SettingsPage>
+      ) : mode() === "overview" && props.activityOpen ? (
         <ActivityView {...props} />
       ) : mode() === "overview" && props.listsJobs ? (
         <>
           <OverviewNotices {...props} />
-          <PageAutomations />
+          <PageAutomations
+            offline={
+              <PanelEmptyState
+                icon={<Icon name="automations" />}
+                heading={t("tabs.cron")}
+                description={connectionLabel()}
+              />
+            }
+          />
         </>
       ) : mode() === "overview" ? (
-        // The sidebar lists every automation; the page waits for one to open, or says why the
-        // list could not be read.
         <>
           <OverviewNotices {...props} />
           <div class="cron-overview-empty">
             <PanelEmptyState
               icon={<Icon name="automations" />}
-              heading={
-                props.listError || (props.jobs.length > 0 && sectionListsItems("automations"))
-                  ? t("tabs.cron")
-                  : t("cron.list.emptyTitle")
+              heading={t(knownEmpty() ? "cron.list.emptyTitle" : "tabs.cron")}
+              description={
+                disconnected() ? connectionLabel() : (props.listError ?? t("cron.list.emptyHint"))
               }
-              description={props.listError ?? t("cron.list.emptyHint")}
               action={
-                props.listError ? (
+                props.listError && !disconnected() ? (
                   <button type="button" class="btn btn--sm" onClick={() => void props.onRefresh()}>
                     {t("common.retry")}
                   </button>
-                ) : (props.canCreate ?? props.canManage) ? (
-                  <button
-                    type="button"
-                    class="btn primary btn--sm"
-                    data-test-id="cron-new-task"
-                    onClick={() => props.onOpenCreate()}
-                  >
-                    <Icon name="plus" /> {t("cron.list.newTask")}
-                  </button>
+                ) : canCreate() || !sidebarListsJobs() ? (
+                  <span class="row">
+                    <Show when={canCreate()}>
+                      <button
+                        type="button"
+                        class="btn primary btn--sm"
+                        data-test-id="cron-new-task"
+                        onClick={() => props.onOpenCreate()}
+                      >
+                        <Icon name="plus" /> {t("cron.list.newTask")}
+                      </button>
+                    </Show>
+                    <Show when={!sidebarListsJobs()}>
+                      <a class="btn btn--sm" href="?activity" data-app-route="">
+                        {t("cron.list.runHistory")}
+                      </a>
+                    </Show>
+                  </span>
                 ) : undefined
               }
             />
@@ -83,10 +116,12 @@ export function CronView(props: CronProps) {
   );
 }
 
-/** What the page reports with no automation open: the scheduler state and action outcomes. */
 function OverviewNotices(props: CronProps) {
   return (
     <>
+      <Show when={props.attached && props.connected && !props.activityOpen && props.gateway} keyed>
+        {(gateway) => <AutomationResetReview gateway={gateway} />}
+      </Show>
       <Show when={props.status?.enabled === false}>
         <InlineAlert
           tone="warning"
@@ -96,14 +131,13 @@ function OverviewNotices(props: CronProps) {
           {t("cron.runNotStarted.stopped")}
         </InlineAlert>
       </Show>
-      <ErrorBanner error={props.error} />
+      <ErrorBanner error={props.error} statusError={props.statusError} />
       <NoticeBanner notice={props.notice} />
     </>
   );
 }
 
-/** Without a sidebar the page lists the automations as the sidebar would. */
-function PageAutomations() {
+function PageAutomations(props: { offline: JSX.Element }) {
   const app = useApplication();
   return (
     <div class="cron-overview-list">
@@ -114,13 +148,13 @@ function PageAutomations() {
             activeRouteId: "cron",
             onNavigate: (route, options) => app.navigate(route, options),
           }}
+          offline={props.offline}
         />
       </SidebarViewBoundary>
     </div>
   );
 }
 
-/** Every automation's runs, opened from the sidebar's Run history. */
 function ActivityView(props: CronProps) {
   return (
     <section class="cron-page" data-panel-mode="activity">

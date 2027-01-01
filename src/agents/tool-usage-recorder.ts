@@ -18,14 +18,12 @@ export type RunToolUsageRecorder = {
 type ActiveRecorder = { discard: (generation: number) => void; runId: string };
 const activeRecorders = new Map<string, Set<ActiveRecorder>>();
 
-/** Reset publishes its committed generation before any later completion can add a count. */
 export function discardPendingAgentToolUsage(agentId: string, generation: number): void {
   for (const recorder of activeRecorders.get(agentId) ?? []) {
     recorder.discard(generation);
   }
 }
 
-/** An import also excludes admitted runs whose first transcript commit is still pending. */
 export function captureActiveAgentToolUsageRuns(agentId: string): string[] {
   return [...(activeRecorders.get(agentId) ?? [])].map((recorder) => recorder.runId);
 }
@@ -40,7 +38,6 @@ export function isToolUsageRecordingEnabled(params: {
   );
 }
 
-/** Successful calls only update a run-local map; the transcript owner commits its batches. */
 export function createRunToolUsageRecorder(params: {
   agentId: string;
   runId: string;
@@ -84,8 +81,6 @@ export function createRunToolUsageRecorder(params: {
       if (coCommit) {
         return undefined;
       }
-      // A foreign transcript store cannot write this agent's counters. Read its
-      // reset fence before execution, then use the existing retained settle writer.
       return trackAsyncWork(async () => {
         try {
           storage = await import("../config/sessions/tool-usage.js");
@@ -126,7 +121,6 @@ export function createRunToolUsageRecorder(params: {
       return { kind: "flush", runId: params.runId, generation, rows, now: now() };
     },
     committed(committedGeneration) {
-      // A reset published during the append owns the newer generation.
       generation ??= committedGeneration;
     },
     settle() {
@@ -148,8 +142,6 @@ export function createRunToolUsageRecorder(params: {
           const batchGeneration = generation;
           const rows = [...pending.values()];
           pending.clear();
-          // Late completions and noncanonical transcript stores retain the existing
-          // settlement writer. Ordinary appends already consumed their batches.
           storage ??= await import("../config/sessions/tool-usage.js");
           await storage.flushAgentToolUsage({
             agentId,
@@ -162,7 +154,6 @@ export function createRunToolUsageRecorder(params: {
             ...(env ? { env } : {}),
           });
         } catch (error) {
-          // A failed or uncertain write never authorizes replay of a usage delta.
           params.log.warn(`tool usage flush failed: ${String(error)}`);
         } finally {
           pending.clear();

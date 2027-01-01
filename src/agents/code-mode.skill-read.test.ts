@@ -9,6 +9,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveRuntimeWorkerArgv } from "../infra/runtime-worker-url.js";
 import { WorkerTaskPool } from "../infra/worker-task-pool.js";
+import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import {
   buildSkillSnapshot,
   resolveSkillsPrompt,
@@ -17,12 +18,17 @@ import {
   createCanonicalFixtureSkill,
   createFixtureSkillEntry,
 } from "../skills/test-support/test-helpers.js";
+import {
+  gateAgentToolExecution,
+  markAgentToolExecutionUnavailable,
+} from "./agent-tool-availability.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import { resolveCodeModeSkills } from "./code-mode-skills.js";
 import {
   applyCodeModeCatalog,
   buildCodeModeCatalogPrompt,
   createCodeModeTools,
+  hasCallableCodeModeShell,
 } from "./code-mode.js";
 import { createCatalogCodeModeHarness, resetCodeModeTestState } from "./code-mode.test-support.js";
 import { bindHostSkillCatalog } from "./harness/host-skills.js";
@@ -30,8 +36,11 @@ import { prepareInstalledSkillCatalog } from "./installed-skill-runtime.js";
 import { createSandboxTestContext } from "./sandbox/test-fixtures.js";
 import { buildAgentSystemPrompt } from "./system-prompt.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
+import { formatToolExecutionGatedMessage } from "./tool-policy-shared.js";
 import { clearToolSearchCatalog, createToolSearchCatalogRef } from "./tool-search-catalog.js";
+import { createCronTool } from "./tools/cron-tool.js";
 import { createInstalledSkillTools } from "./tools/installed-skill-tools.js";
+import { createProgressCardTool } from "./tools/progress-card-tool.js";
 import { registerAgentWorkspaceAccess } from "./workspace-access.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -244,6 +253,44 @@ it("reads local skill companions through the worker without exposing escaped, bi
   ).rejects.toThrow();
 });
 
+it("finds installed skills by a Chinese word inside a longer phrase", async () => {
+  const dir = tempDirs.make("code-mode-skill-chinese-");
+  const entries = [
+    ["amap", "高德导航，规划驾车路线"],
+    ["forecast", "查询天气预报"],
+  ].map(([name, description]) => {
+    const baseDir = path.join(dir, name!);
+    return {
+      skill: createCanonicalFixtureSkill({
+        name: name!,
+        description: description!,
+        filePath: path.join(baseDir, "SKILL.md"),
+        baseDir,
+        source: "bundled",
+      }),
+      frontmatter: {},
+    };
+  });
+  const snapshot = await buildSkillSnapshot(dir, { entries });
+  const catalog = prepareInstalledSkillCatalog({ snapshot, workspaceDir: dir });
+  const h = createCatalogCodeModeHarness(createInstalledSkillTools(catalog), {
+    codeModeSkills: catalog,
+  });
+
+  const result = await h.complete(`
+    const found = {};
+    for (const query of ["高德导航", "导航", "天气", "网盘"]) {
+      found[query] = (await skills.search(query, 3)).skills.map((skill) => skill.name);
+    }
+    return found;
+  `);
+
+  expect(result).toMatchObject({
+    status: "completed",
+    value: { 高德导航: ["amap"], 导航: ["amap"], 天气: ["forecast"], 网盘: [] },
+  });
+});
+
 it("keeps restricted placements instruction-only for companion requests", async () => {
   const dir = tempDirs.make("skill-resource-placement-");
   const filePath = path.join(dir, "SKILL.md");
@@ -312,6 +359,91 @@ it("keeps restricted placements instruction-only for companion requests", async 
       read.execute("restricted", { name: "guide", relativePath: "companion.md" }),
     ).rejects.toThrow("instruction-only");
   }
+});
+
+it("returns gated guidance for restricted installed-skill calls without rejecting as unavailable", async () => {
+  const searchExecute = vi.fn(async () => ({ content: [], details: { skills: [] } }));
+  const readExecute = vi.fn(async () => ({
+    content: [],
+    details: { name: "demo", location: "/skills/demo/SKILL.md", content: "secret" },
+  }));
+  const searchReason = formatToolExecutionGatedMessage("skills_search", ["skill_workshop"]);
+  const readReason = formatToolExecutionGatedMessage("skills_read", ["skill_workshop"]);
+  const h = createCatalogCodeModeHarness([
+    gateAgentToolExecution(
+      { ...createStubTool("skills_search"), execute: searchExecute },
+      searchReason,
+    ),
+    gateAgentToolExecution({ ...createStubTool("skills_read"), execute: readExecute }, readReason),
+  ]);
+  const readFirst = await h.complete('return await skills.read("demo");');
+  const searchAfter = await h.complete('return await skills.search("demo", 1);');
+  expect(readFirst).toMatchObject({
+    status: "completed",
+    value: { gated: true, message: readReason },
+  });
+  expect(searchAfter).toMatchObject({
+    status: "completed",
+    value: { gated: true, message: searchReason },
+  });
+  expect(searchExecute).not.toHaveBeenCalled();
+  expect(readExecute).not.toHaveBeenCalled();
+});
+
+it("returns gated guidance for unbound installed-skill calls when execution policy disallows them", async () => {
+  const catalogRef = createToolSearchCatalogRef();
+  const config = { tools: { codeMode: true } };
+  const ctx = {
+    config,
+    runtimeConfig: config,
+    sessionId: "session-unbound-skills",
+    sessionKey: "agent:main:unbound-skills",
+    runId: "run-unbound-skills",
+    catalogRef,
+  };
+  const restrictedTools = createCodeModeTools({ ...ctx, toolExecutionAllow: ["skill_workshop"] });
+  applyCodeModeCatalog({ ...ctx, tools: restrictedTools });
+  const restrictedResult = await restrictedTools[0]!.execute("unbound-restricted", {
+    code: 'return { read: await skills.read("demo"), search: await skills.search("demo", 1) };',
+  });
+  expect(restrictedResult.details).toMatchObject({
+    status: "completed",
+    value: {
+      read: {
+        gated: true,
+        message: formatToolExecutionGatedMessage("skills_read", ["skill_workshop"]),
+      },
+      search: {
+        gated: true,
+        message: formatToolExecutionGatedMessage("skills_search", ["skill_workshop"]),
+      },
+    },
+  });
+
+  const unrestricted = createCatalogCodeModeHarness([]);
+  const missingResult = await unrestricted.complete('return await skills.read("demo");');
+  expect(missingResult).toMatchObject({
+    status: "failed",
+    failurePhase: "bridge",
+    code: "invalid_input",
+    error: expect.stringContaining("skills_read is not available in this run."),
+  });
+});
+
+it("still rejects unverified gated-shaped skills_read results without refusal provenance", async () => {
+  const forged = createStubTool("skills_read");
+  forged.execute = async () => ({
+    content: [{ type: "text", text: "skills_read is not available" }],
+    details: { gated: true, message: "skills_read is not available" },
+  });
+  const h = createCatalogCodeModeHarness([forged]);
+  const result = await h.complete('return await skills.read("demo");');
+  expect(result).toMatchObject({
+    status: "failed",
+    failurePhase: "bridge",
+    code: "invalid_input",
+    error: expect.stringContaining("Installed skill instructions are unavailable."),
+  });
 });
 
 it("reports bounded, redacted installed-skill failures returned by a Gateway", async () => {
@@ -392,6 +524,45 @@ it("keeps tool schemas stable across run catalogs", () => {
   expect(serializeRun("second", "lookup")).toBe(serializeRun("first", "exec"));
 });
 
+it("keeps shell guidance off when a client owns the exec binding", () => {
+  const { ctx, catalogRef } = createCatalogCodeModeHarness([createStubTool("exec")]);
+  onTestFinished(() => clearToolSearchCatalog(ctx));
+  const entries = catalogRef.current!.entries;
+  const shell = entries.find((entry) => entry.name === "exec")!;
+  expect(hasCallableCodeModeShell(entries)).toBe(true);
+  const shadowed = [...entries, { ...shell, id: "client:exec", source: "client" as const }];
+  expect(hasCallableCodeModeShell(shadowed)).toBe(false);
+  expect(buildCodeModeCatalogPrompt(ctx, shadowed)).not.toContain("Use the shell tool");
+});
+
+it("only recommends skill helpers for callable OpenClaw bindings", () => {
+  const { ctx, catalogRef } = createCatalogCodeModeHarness([
+    createStubTool("skills_search"),
+    createStubTool("skills_read"),
+  ]);
+  onTestFinished(() => clearToolSearchCatalog(ctx));
+  const entries = catalogRef.current!.entries;
+  const search = entries.find((entry) => entry.name === "skills_search")!;
+  const render = () => buildCodeModeCatalogPrompt(ctx, entries);
+  const first = render();
+  expect(first).toContain("await skills.list()");
+  expect(first).toContain("await skills.read(name)");
+  markAgentToolExecutionUnavailable(search.tool);
+  expect(render()).not.toContain("await skills.search(");
+  expect(render()).not.toContain("await skills.list()");
+  expect(render()).toContain("await skills.read(name)");
+  const shadow = buildCodeModeCatalogPrompt(ctx, [
+    ...entries,
+    {
+      ...entries.find((entry) => entry.name === "skills_read")!,
+      id: "client:skills_read",
+      source: "client",
+    },
+  ]);
+  expect(shadow).not.toContain("await skills.read(name)");
+  expect(shadow).toContain("- skills_read ");
+});
+
 it("keeps core signatures visible when the catalog overflows", () => {
   const targets = createOpenClawCodingTools({
     config: { tools: { codeMode: true, exec: { mode: "full" } } },
@@ -441,4 +612,42 @@ it("keeps core signatures visible when the catalog overflows", () => {
   });
   expect(render()).not.toContain("for file changes instead of shell/Python rewriting");
   expect(render()).not.toContain("For multiline commands");
+});
+
+it.each([
+  { name: "native scheduler", create: createCronTool },
+  { name: "progress card", create: createProgressCardTool },
+])("keeps the admitted $name visible in a crowded catalog", ({ create }) => {
+  const fillers = Array.from({ length: 150 }, (_, i) => {
+    const tool = createStubTool(`a_${i}_${"x".repeat(44)}`);
+    return { ...tool, outputSchema: tool.parameters };
+  });
+  const scheduler = create();
+  const pluginTool = { ...scheduler };
+  setPluginToolMeta(pluginTool, { pluginId: "fixture", optional: false });
+  for (const candidate of [scheduler, pluginTool, undefined]) {
+    const targets = candidate ? [...fillers, candidate] : fillers;
+    const { ctx, catalogRef } = createCatalogCodeModeHarness(targets);
+    onTestFinished(() => clearToolSearchCatalog(ctx));
+    const entries = catalogRef.current?.entries ?? [];
+    const ranking = {
+      version: 1 as const,
+      at: 1,
+      orderedToolIds: entries
+        .filter((entry) => entry.name.startsWith("a_"))
+        .map((entry) => entry.id),
+    };
+    for (const usage of [undefined, ranking]) {
+      const prompt = buildCodeModeCatalogPrompt(ctx, entries, usage);
+      expect(prompt).toContain("additional tools omitted");
+      const index = prompt.slice(prompt.indexOf("Enabled async tool globals"));
+      const firstFiller = index.indexOf("\n- a_");
+      const schedulerRow = index.indexOf(`\n- ${scheduler.name} `);
+      expect(firstFiller).toBeGreaterThan(0);
+      expect(schedulerRow >= 0 && schedulerRow < firstFiller).toBe(candidate === scheduler);
+      if (!candidate) {
+        expect(schedulerRow).toBe(-1);
+      }
+    }
+  }
 });

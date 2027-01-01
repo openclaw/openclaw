@@ -3,7 +3,6 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { createPackageIntegrityReader } from "../src/infra/package-update-integrity.js";
 
-// Pass bundled baseline and candidate integrity modules; both scan the same inodes.
 const modules = await Promise.all(
   process.argv.slice(2).map(async (file) => {
     const module = (await import(pathToFileURL(path.resolve(file)).href)) as {

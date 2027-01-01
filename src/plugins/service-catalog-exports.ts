@@ -35,11 +35,11 @@ export type CatalogExportItem = Pick<
 export type PluginServiceExportCatalog = {
   id: string;
   processHomeFallbackAllowed: boolean;
-  /** Revalidate the selected row immediately before a protected effect. */
   assertCurrent(locator: Omit<SessionCatalogLocator, "catalogId">): void;
   list(params: {
     agentId?: string;
     limitPerHost?: number;
+    cursors?: Record<string, string>;
     source?: Pick<SessionCatalogLocator, "hostId" | "threadId" | "sourceHomeId">;
   }): Promise<CatalogExportHost[]>;
   read(
@@ -81,7 +81,6 @@ function projectItem(
     return { type: item.type, ...(item.truncated ? { truncated: true } : {}) };
   }
   const text = item.text && truncateUtf16Safe(item.text, 16_384);
-  // A conversation-local exporter needs equality, never profile names or account identifiers.
   const speakerId = item.sender
     ? createHmac("sha256", salt)
         .update(sourceKey)
@@ -162,10 +161,12 @@ export function createPluginServiceCatalogExports(params: {
             assertCurrent: assertSource,
             async list(request) {
               assertCurrent(request.agentId);
-              // Publishing a newer list retires grants and pending reads from the preceding one.
               const selected = new Set<string>();
               latest = selected;
               const source = request.source;
+              if (source && request.cursors !== undefined) {
+                throw new Error("Select an exact catalog source or request a page of hosts");
+              }
               if (source && (!source.hostId || !source.threadId || source.threadId.length > 500)) {
                 throw new Error("Invalid catalog source locator");
               }
@@ -185,12 +186,22 @@ export function createPluginServiceCatalogExports(params: {
                 return [];
               }
 
-              // Free-text search has no native-ID contract. The producer owns
-              // visibility, the home boundary and its cheapest authoritative lookup.
+              let cursors: Record<string, string> | undefined;
+              if (request.cursors) {
+                const admittedHostCursors: Record<string, string> = Object.create(null);
+                for (const hostId of hosts) {
+                  const cursor = request.cursors[hostId];
+                  if (Object.hasOwn(request.cursors, hostId) && typeof cursor === "string") {
+                    admittedHostCursors[hostId] = cursor;
+                  }
+                }
+                cursors = admittedHostCursors;
+              }
               const listed = await provider.list({
                 agentId,
                 allowProcessHomeFallback,
                 hostIds: [...hosts],
+                ...(cursors ? { cursors } : {}),
                 ...(source ? { exportSource: source } : {}),
                 listNodes: async () => ({ nodes: [] }),
                 limitPerHost: Math.min(Math.max(1, request.limitPerHost ?? 50), 100),

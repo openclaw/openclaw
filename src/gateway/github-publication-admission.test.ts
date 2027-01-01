@@ -1,4 +1,3 @@
-// Install the synthetic GitHub transport before loading the agent tool.
 // oxfmt-ignore
 import {
   SESSION_ID,
@@ -155,7 +154,7 @@ describe("GitHub publication selection admission", () => {
 
       expect(result).toBeInstanceOf(Error);
       expect(result).toMatchObject({
-        message: "GitHub publication lost the live session turn claim after verification.",
+        message: "GitHub publication turn ended. Retry the publication.",
       });
       expect(read("publish-stale")).toBeUndefined();
       expect(commands).toEqual([]);
@@ -396,7 +395,9 @@ describe("project issue creation through the guest tool and registered Gateway m
       .mockResolvedValue(commandResult(JSON.stringify({ number: 7, url, authorId: 42 })));
     const registry = createRequestGatewayMethodRegistry();
     const context = createGatewayRequestContext(
-      makeContextParams({ getAttachedGatewayMethodRegistry: () => registry }),
+      makeContextParams({
+        getAttachedGatewayMethodRegistry: () => registry,
+      }),
     );
     const invoke = async (args: Record<string, unknown>, client = f.guestSource.client) => {
       const operator = await prepareGatewayOperatorRunAuthority({
@@ -422,7 +423,10 @@ describe("project issue creation through the guest tool and registered Gateway m
   }
 
   installGitHubPublicationTestHarness({ creatorEmail: publicationGuestEmail, sandbox: "required" });
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
   it("files as the selected publisher without a worktree, then refuses if the project goes private", async () => {
     const { invoke, visibility } = await fixture();
     const result = await invoke(input);
@@ -479,13 +483,146 @@ describe("project issue creation through the guest tool and registered Gateway m
   it("does not guess a repository in a conversation without a project", async () => {
     const { f, invoke } = await fixture(false);
     expect(loadSessionEntryReadOnly(f.guestSource.session)?.projectId).toBeUndefined();
-    await expect(invoke(input)).rejects.toThrow(/registered GitHub project/);
+    const refused = invoke(input);
+    await expect(refused).rejects.toThrow(/registered GitHub project/);
+    await expect(refused).rejects.toThrow(/If .*Sessions.*Projects.*Register project/);
+    await expect(refused).rejects.toThrow(
+      /operator\.admin.*openclaw gateway call projects\.register/,
+    );
+    await expect(
+      invoke({ action: "create_comment", issueNumber: 7, body: "Update" }),
+    ).rejects.toThrow(/Comment from .*If .*Register project/);
+    expect(mocks.runCommand).not.toHaveBeenCalled();
+  });
+  it("directs archived project conversations to unarchive, not register again", async () => {
+    const { f, invoke } = await fixture();
+    await upsertSessionEntryCore(f.guestSource.session, { archivedAt: Date.now() });
+    const refused = invoke(input);
+    await expect(refused).rejects.toThrow(/Unarchive.*active conversation/);
+    await expect(refused).rejects.not.toThrow(/Register project|projects\.register/);
     expect(mocks.runCommand).not.toHaveBeenCalled();
   });
   it("does not retry or claim success after a lost GitHub response", async () => {
     const { invoke } = await fixture();
     mocks.runCommand.mockRejectedValue(new Error("connection closed"));
     await expect(invoke(input)).rejects.toThrow(/unconfirmed.*check.*issues before submitting/i);
+    expect(mocks.runCommand.mock.calls.filter(([args]) => args.includes("POST"))).toHaveLength(1);
+  });
+  const comment = { action: "create_comment", issueNumber: 7, body: "Fixed in **main**." };
+  const dispatchSecond = Math.ceil(Date.now() / 1000) * 1000;
+  const createdAt = (seconds: number) =>
+    new Date(dispatchSecond + seconds * 1000).toISOString().replace(".000Z", "Z");
+  const lostResponseFixture = async () => {
+    const prepared = await fixture();
+    vi.useFakeTimers({ now: dispatchSecond + 100, toFake: ["Date"] });
+    return prepared;
+  };
+  const postedComment = {
+    id: 900,
+    url: "https://github.com/Example/Handbook/pull/7#issuecomment-900",
+    body: comment.body,
+    authorId: 42,
+    createdAt: createdAt(0),
+  };
+  const otherComment = {
+    ...postedComment,
+    id: 901,
+    url: postedComment.url.replace("900", "901"),
+  };
+  const filedIssue = {
+    number: 7,
+    url,
+    title: input.title,
+    body: input.body,
+    authorId: 42,
+    createdAt: createdAt(0),
+  };
+  it.each([
+    { name: "comment", args: comment, item: postedComment, status: "posted", seconds: 0 },
+    { name: "issue", args: input, item: filedIssue, status: "created", seconds: 2 },
+  ])("returns the $name GitHub accepted when its response was lost", async (scenario) => {
+    const { args, item, status, seconds } = scenario;
+    const { invoke } = await lostResponseFixture();
+    mocks.runCommand
+      .mockImplementationOnce(async () => {
+        vi.setSystemTime(dispatchSecond + 2100);
+        throw new Error("connection closed");
+      })
+      .mockResolvedValueOnce(
+        commandResult(
+          JSON.stringify([
+            { ...item, authorId: 7 },
+            { ...item, body: "Other" },
+            { ...item, createdAt: createdAt(3) },
+            { ...item, createdAt: createdAt(seconds) },
+          ]),
+        ),
+      );
+    await expect(invoke(args)).resolves.toMatchObject({ details: { status, url: item.url } });
+    expect(mocks.runCommand.mock.calls.map(([argv]) => argv[argv.indexOf("--method") + 1])).toEqual(
+      ["POST", "GET"],
+    );
+    const lookup = mocks.runCommand.mock.calls[1]?.[0].find((arg: string) =>
+      arg.includes("since="),
+    );
+    const [endpoint, query] = lookup?.split("?") ?? [];
+    expect(endpoint).toBe(
+      item === postedComment
+        ? "repos/example/handbook/issues/7/comments"
+        : "repos/example/handbook/issues",
+    );
+    expect(new URLSearchParams(query).get("since")).toBe(createdAt(0));
+  });
+  it.each([
+    { name: "nothing matches", items: [{ ...postedComment, authorId: 7 }] },
+    { name: "two comments match", items: [postedComment, otherComment] },
+    {
+      name: "the only match was created after the attempt ended",
+      items: [{ ...otherComment, createdAt: createdAt(1) }],
+    },
+    {
+      name: "the match is older",
+      items: [{ ...postedComment, createdAt: createdAt(-1) }],
+    },
+    {
+      name: "the list is incomplete",
+      items: [
+        postedComment,
+        ...Array.from({ length: 99 }, () => ({ ...otherComment, body: "Other" })),
+      ],
+    },
+  ])("keeps a lost comment unconfirmed when $name", async ({ items }) => {
+    const { invoke } = await lostResponseFixture();
+    mocks.runCommand
+      .mockRejectedValueOnce(new Error("connection closed"))
+      .mockResolvedValueOnce(commandResult(JSON.stringify(items)));
+    await expect(invoke(comment)).rejects.toThrow(/comment is unconfirmed/);
+    expect(mocks.runCommand).toHaveBeenCalledTimes(2);
+  });
+  it("does not look up a lost comment after the project goes private", async () => {
+    const { invoke, visibility } = await fixture();
+    mocks.runCommand.mockImplementationOnce(async () => {
+      visibility.mockImplementation(async () => Response.json({ visibility: "private" }));
+      throw new Error("connection closed");
+    });
+    await expect(invoke(comment)).rejects.toThrow(/comment is unconfirmed/);
     expect(mocks.runCommand).toHaveBeenCalledTimes(1);
+  });
+  it("posts a guest comment only in its registered project", async () => {
+    const { body } = comment;
+    const commentUrl = "https://github.com/Example/Handbook/pull/7#issuecomment-900";
+    const { invoke, visibility } = await fixture();
+    mocks.runCommand.mockResolvedValue(
+      commandResult(JSON.stringify({ id: 900, url: commentUrl, body, authorId: 42 })),
+    );
+    await expect(invoke(comment)).resolves.toMatchObject({
+      details: { status: "posted", url: commentUrl },
+    });
+    visibility.mockImplementation(async () => Response.json({ visibility: "private" }));
+    await expect(invoke(comment)).rejects.toThrow(/no registered GitHub repository available/);
+    expect(mocks.runCommand).toHaveBeenCalledExactlyOnceWith(
+      expect.arrayContaining(["POST", "repos/example/handbook/issues/7/comments"]),
+      expect.objectContaining({ input: JSON.stringify({ body }) }),
+    );
   });
 });

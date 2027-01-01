@@ -7,13 +7,17 @@ import {
   wrapToolWithBeforeToolCallHook,
 } from "./agent-tools.before-tool-call.js";
 import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
-import { filterToolsByClientCaps } from "./openclaw-tools.client-caps.js";
+import { gateToolsByClientCaps } from "./openclaw-tools.client-caps.js";
 import type { OpenClawToolsOptions } from "./openclaw-tools.types.js";
 import { guardScheduledOwnerOnlyTools } from "./scheduled-owner-tool-guard.js";
+import {
+  resolveSessionReadInvocationPolicy,
+  wrapToolWithSessionReadInvocationPolicy,
+} from "./session-read-invocation-policy.js";
+import { listsFixedToolSet } from "./tool-search-config.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import { createGatewayToolCallerWrapper } from "./tools/gateway-caller-context.js";
 
-/** Apply the final policy before binding caller identity and invocation hooks. */
 export function finalizeOpenClawTools(params: {
   tools: AnyAgentTool[];
   options: OpenClawToolsOptions | undefined;
@@ -22,13 +26,16 @@ export function finalizeOpenClawTools(params: {
   gatewayCallerAccountId: string | undefined;
 }): AnyAgentTool[] {
   const { options, config, hookAgentId, gatewayCallerAccountId } = params;
+  const sessionKey = options?.runSessionKey ?? options?.agentSessionKey;
   const allTools = guardScheduledOwnerOnlyTools(
     finalizeAgentToolAvailability(
       applyGatewayToolPolicy(
-        filterToolsByClientCaps(
+        gateToolsByClientCaps(
           params.tools,
-          options?.listingClientCaps ?? options?.clientCaps,
           options?.clientCaps,
+          listsFixedToolSet(sessionKey)
+            ? undefined
+            : (options?.listingClientCaps ?? options?.clientCaps ?? []),
         ),
         config,
       ),
@@ -44,9 +51,12 @@ export function finalizeOpenClawTools(params: {
     hookAgentId,
     options ? { ...options, agentAccountId: gatewayCallerAccountId } : options,
   );
+  const sessionReadPolicy = resolveSessionReadInvocationPolicy(options);
+  const wrapExecutionContext = (tool: AnyAgentTool) =>
+    wrapGatewayCallerIdentity(wrapToolWithSessionReadInvocationPolicy(tool, sessionReadPolicy));
 
   if (options?.wrapBeforeToolCallHook === false) {
-    return allTools.map(wrapGatewayCallerIdentity);
+    return allTools.map(wrapExecutionContext);
   }
   const defaultHookContext: HookContext = {
     ...(hookAgentId ? { agentId: hookAgentId } : {}),
@@ -63,5 +73,5 @@ export function finalizeOpenClawTools(params: {
         ? tool
         : wrapToolWithBeforeToolCallHook(tool, hookContext),
     )
-    .map(wrapGatewayCallerIdentity);
+    .map(wrapExecutionContext);
 }

@@ -25,8 +25,12 @@ type SessionCreateEntry = {
   authorization: SessionCreateAuthorization;
   expiresAt: number;
   state:
-    | { kind: "inflight"; work: Promise<GatewayInflightResult> }
-    | { kind: "completed"; result: GatewayInflightResult };
+    | {
+        kind: "inflight";
+        work: Promise<GatewayInflightResult>;
+        canRetry: () => boolean;
+      }
+    | { kind: "completed"; work: Promise<GatewayInflightResult> };
 };
 
 const sessionCreatesByContext = new WeakMap<
@@ -34,14 +38,18 @@ const sessionCreatesByContext = new WeakMap<
   Map<string, Map<string, SessionCreateEntry>>
 >();
 
+function requestSourceEnded({ client, signal }: GatewayRequestHandlerOptions): boolean {
+  return Boolean(signal?.aborted || client?.invalidated || client?.connectionSignal?.aborted);
+}
+
 export function idempotentSessionCreate(
   handler: GatewayRequestHandler,
   replay?: (
     request: GatewayRequestHandlerOptions,
-    result: GatewayInflightResult,
-  ) => Promise<GatewayInflightResult>,
+    result: GatewayInflightResult | undefined,
+  ) => Promise<GatewayInflightResult | undefined>,
 ): GatewayRequestHandler {
-  return async (request) => {
+  const create: GatewayRequestHandler = async (request) => {
     const respond: RespondFn = (...args) => {
       if (args[0] && args.length > 1) {
         args[1] = projectSessionFastModeEntryResult(args[1], request.client);
@@ -55,7 +63,6 @@ export function idempotentSessionCreate(
       );
       return;
     }
-    // Hosted tools retain a live operator source without impersonating a human connection.
     const operatorAuthority = request.client?.internal?.operatorRunAuthority;
     const principal =
       request.client?.authenticatedUserProfile?.profileId ??
@@ -124,18 +131,26 @@ export function idempotentSessionCreate(
         );
         return;
       }
-      let result =
-        existing.state.kind === "completed" ? existing.state.result : await existing.state.work;
-      if (replay && result.ok) {
-        result = await replay(request, result);
+      const { state } = existing;
+      let result = await state.work.catch(() => undefined);
+      if (
+        !result?.ok &&
+        state.kind === "inflight" &&
+        state.canRetry() &&
+        !requestSourceEnded(request)
+      ) {
+        return await create(request);
       }
+      if (replay && existing.state.kind === "completed") {
+        result = (await replay(request, result)) ?? result;
+      }
+      result ??= await state.work;
       respond(result.ok, result.payload, result.error, {
         ...result.meta,
         cached: true,
       });
       return;
     }
-    // Reserve a full owner's capacity for other principals while bounding process-wide state.
     if ((entries?.size ?? 0) >= DEDUPE_MAX || retainedEntryCount >= DEDUPE_MAX * 2) {
       respondError(
         respond,
@@ -148,13 +163,18 @@ export function idempotentSessionCreate(
       entries = new Map();
       entriesByOwner.set(owner, entries);
     }
-    const releaseEntry = () => {
+    let effectsStarted = false;
+    const settle = (succeeded: boolean) => {
+      if (succeeded || (effectsStarted && requestSourceEnded(request))) {
+        entry.expiresAt = Date.now() + SESSION_CREATE_IDEMPOTENCY_RETENTION_MS;
+        entry.state = { kind: "completed", work };
+        return;
+      }
       entries.delete(idempotencyKey);
       if (entries.size === 0) {
         entriesByOwner.delete(owner);
       }
     };
-    // The entry is installed before work begins; in-flight identity is never TTL/cap-evictable.
     const work = Promise.resolve().then(async (): Promise<GatewayInflightResult> => {
       try {
         let result: GatewayInflightResult | undefined;
@@ -163,6 +183,9 @@ export function idempotentSessionCreate(
             request,
             {
               ...request,
+              markSessionCreateEffects: () => {
+                effectsStarted = true;
+              },
               respond: (ok, payload, error, meta) => {
                 result = { ok, payload, error, meta };
               },
@@ -174,15 +197,10 @@ export function idempotentSessionCreate(
           ok: false,
           error: errorShape(ErrorCodes.UNAVAILABLE, "session creation was interrupted"),
         };
-        if (result.ok) {
-          entry.expiresAt = Date.now() + SESSION_CREATE_IDEMPOTENCY_RETENTION_MS;
-          entry.state = { kind: "completed", result };
-        } else {
-          releaseEntry();
-        }
+        settle(result.ok);
         return result;
       } catch (error) {
-        releaseEntry();
+        settle(false);
         throw error;
       }
     });
@@ -190,10 +208,15 @@ export function idempotentSessionCreate(
       requestIdentity,
       authorization,
       expiresAt: now + SESSION_CREATE_IDEMPOTENCY_RETENTION_MS,
-      state: { kind: "inflight", work },
+      state: {
+        kind: "inflight",
+        work,
+        canRetry: () => !effectsStarted && requestSourceEnded(request),
+      },
     };
     entries.set(idempotencyKey, entry);
     const result = await work;
     respond(result.ok, result.payload, result.error, result.meta);
   };
+  return create;
 }

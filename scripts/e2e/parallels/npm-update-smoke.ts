@@ -1,6 +1,5 @@
 #!/usr/bin/env -S pnpm tsx
 import { spawn } from "node:child_process";
-// Npm Update Smoke script supports OpenClaw repository automation.
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { copyFile, readFile, rm } from "node:fs/promises";
@@ -713,8 +712,6 @@ export class NpmUpdateSmoke {
       statuses[platform] = "retry";
       this.recordTiming(phase, job, "retry");
       this.dumpLogTail(job.logPath);
-      // Each fresh wrapper restores its baseline snapshot before running. Retry the
-      // whole lane so a failed install or guest session cannot leak partial state.
       say(`${job.label} ${failureLabel} failed; retrying once from restored snapshot`);
       const retry = job.retry?.();
       if (!retry) {
@@ -1044,7 +1041,6 @@ export class NpmUpdateSmoke {
       { execArgs: macosUpdateExec.execArgs, mode: "700", runCommand: runMacosHostCommand },
     );
     const cleanup = () => this.removeGuestScript(this.macosVm, scriptPath, runMacosHostCommand);
-    // Checked host commands can exit the process; finally only handles thrown failures.
     process.once("exit", cleanup);
     try {
       runMacosHostCommand(
@@ -1227,9 +1223,7 @@ export class NpmUpdateSmoke {
         check: false,
         timeoutMs: 30_000,
       });
-    } catch {
-      // Cleanup must not hide the update failure that made the log useful.
-    }
+    } catch {}
   }
 
   private async runStreamingToJobLog(

@@ -17,7 +17,6 @@ export function setDiscordPolicyBindings(
   bindings: readonly DiscordChannelPolicyBinding[],
   guilds: ReadonlyMap<string, string> = new Map(),
 ): void {
-  // Each allowlist resolution replaces the account's complete snapshot, including misses.
   policyBindings.set(normalizeAccountId(accountId), { channels: bindings, guilds });
 }
 
@@ -48,4 +47,21 @@ export function findDiscordChannelPolicyKey(
     .get(normalizeAccountId(accountId))
     ?.channels.find((binding) => binding.guildKey === guildKey && binding.channelId === channelId)
     ?.channelKey;
+}
+
+export function isDiscordChannelIdKey(key = ""): boolean {
+  return /^#?\d{17,20}$/.test(key);
+}
+
+export function hasUnresolvedDiscordChannelName(
+  accountId: string,
+  channels: Record<string, unknown> = {},
+): boolean {
+  const bindings = policyBindings.get(normalizeAccountId(accountId))?.channels ?? [];
+  return Object.keys(channels).some(
+    (key) =>
+      key !== "*" &&
+      !isDiscordChannelIdKey(key) &&
+      !bindings.some((binding) => binding.channelKey === key && channels[binding.channelId]),
+  );
 }

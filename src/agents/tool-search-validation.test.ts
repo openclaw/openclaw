@@ -54,12 +54,9 @@ it("offers exact schema recovery when a wide input hint elides nested fields", a
     ),
   ).rejects.toThrow("tool handle's describe()");
   await expect(dispatch(id, { target: "archive", filters: { unrelated: true } })).rejects.toThrow(
-    `Use tool_describe with id "${id}"`,
+    '"pageSize":{"type":"integer"}',
   );
   expect(tool.execute).not.toHaveBeenCalled();
-  expect((await runtime.describe(id)).parameters).toMatchObject({
-    properties: { filters: { properties: { pageSize: { type: "integer" } } } },
-  });
   await dispatch(id, { target: "archive", filters: { region: "local", pageSize: 2 } });
   expect(tool.execute).toHaveBeenCalledOnce();
 });

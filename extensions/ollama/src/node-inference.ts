@@ -86,14 +86,10 @@ async function discoverOllamaNodeModels(baseUrl = OLLAMA_DEFAULT_BASE_URL, signa
   }
   const localModels = discovered.models.filter((model) => !isOllamaRemoteModel(model));
   const loaded = await fetchLoadedOllamaModelNames(apiBase, signal ? { signal } : undefined);
-  // Model discovery still works against Ollama versions without /api/ps.
   const loadedNames = new Set(loaded.models);
-  // Probe loaded models before the bounded catalog can hide already-runnable node models.
   const prioritizedModels = localModels.toSorted(
     (left, right) => Number(loadedNames.has(right.name)) - Number(loadedNames.has(left.name)),
   );
-  // Paired nodes must positively confirm completion; unlike provider catalogs,
-  // failed or legacy show probes must never expose unrunnable remote commands.
   const models = await enrichOllamaCompletionModels(apiBase, prioritizedModels, {
     requireCompletionCapability: true,
     ...(signal ? { signal } : {}),
@@ -235,7 +231,6 @@ export function createOllamaNodeHostCommands(options?: {
           const guarded = await fetchWithSsrFGuard({
             url: `${apiBase}/api/chat`,
             init,
-            // Guard-owned timeoutMs also bounds DNS/proxy preflight; init.signal does not.
             timeoutMs: requestTimeoutMs,
             ...(signal ? { signal } : {}),
             policy: buildOllamaBaseUrlSsrFPolicy(apiBase),
@@ -266,9 +261,7 @@ export function createOllamaNodeHostCommands(options?: {
             try {
               const parsed = asNullableRecord(JSON.parse(body));
               detail = typeof parsed?.error === "string" ? parsed.error : body;
-            } catch {
-              // Keep the bounded response text when Ollama returns a non-JSON error.
-            }
+            } catch {}
             throw new Error(
               `Ollama /api/chat failed (HTTP ${httpResponse.status})${detail ? `: ${detail}` : ""}`,
             );

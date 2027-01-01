@@ -82,7 +82,6 @@ test.each([
     scenario === "stale pending environment" ||
     scenario === "stale pending epoch"
   ) {
-    // Retained rows from another owner must never offer destructive recovery.
     executeSqliteQuerySync(
       database.db,
       getNodeSqliteKysely<Pick<StateDatabase, "worker_workspace_pending_results">>(database.db)
@@ -130,7 +129,10 @@ test.each([
     { context },
   );
   const recovery = scenario === "offline runner";
-  expect(result).toMatchObject({ ok: false, error: { code: "UNAVAILABLE", retryable: !recovery } });
+  expect(result).toMatchObject({
+    ok: false,
+    error: { code: "UNAVAILABLE", retryable: method === "sessions.delete" && !recovery },
+  });
   if (recovery) {
     expect(result.error?.details).toMatchObject({
       code: "SESSION_WORKSPACE_RECOVERY_REQUIRED",
@@ -145,6 +147,9 @@ test.each([
     });
   } else {
     expect(result.error?.details).toBeUndefined();
+    if (method === "sessions.patch") {
+      expect(result.error?.message).toContain(`worker placement claim ${claim.claimId}`);
+    }
   }
   expect(waitForTurnClaimRelease).toHaveBeenCalledTimes(recovery ? 0 : 1);
   expect(reclaim).not.toHaveBeenCalled();

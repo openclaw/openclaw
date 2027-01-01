@@ -1,6 +1,3 @@
-// Preload for the built Gateway: records module resolutions first seen after SIGTERM.
-// An in-place update replaces hashed dist chunks under a running Gateway, and Node
-// resolves each importer's first import against the files on disk (#160674).
 import fs from "node:fs";
 import { createRequire, registerHooks, syncBuiltinESMExports } from "node:module";
 import { isMainThread, threadId } from "node:worker_threads";
@@ -10,12 +7,27 @@ if (log) {
   const marker = `${log}.sigterm`;
   const seen = new Set();
   let afterSigterm = false;
-  if (isMainThread) {
+  const gateway = isMainThread && process.argv[2] === "gateway";
+  if (gateway) {
     process.prependListener("SIGTERM", () => {
       afterSigterm = true;
       fs.writeFileSync(marker, "");
     });
-    // Workers need the hook too; a worker spawned after SIGTERM is reported by its entry.
+  }
+  if (isMainThread) {
+    if (process.argv[2] === "update" && process.argv[3] === "plugins") {
+      process.env.OPENCLAW_TEST_HOLD_SQLITE_READ = "1";
+    } else if (
+      process.env.OPENCLAW_TEST_HOLD_SQLITE_READ &&
+      process.argv[2] === "--openclaw-sqlite-readonly-child"
+    ) {
+      fs.writeFileSync(`${log}.plugin-maintenance-read`, "");
+      const turn = new Int32Array(new SharedArrayBuffer(4));
+      const deadline = Date.now() + 240_000;
+      while (!fs.existsSync(marker) && Date.now() < deadline) {
+        Atomics.wait(turn, 0, 0, 10);
+      }
+    }
     const workerThreads = createRequire(import.meta.url)("node:worker_threads");
     const Worker = workerThreads.Worker;
     const self = import.meta.url;
@@ -29,11 +41,10 @@ if (log) {
     };
     syncBuiltinESMExports();
   }
-  // Modules this thread loaded before SIGTERM belong to the tree an update can replace.
   const loadedBeforeSigterm = new Set();
   registerHooks({
     resolve(specifier, context, next) {
-      afterSigterm ||= !isMainThread && fs.existsSync(marker);
+      afterSigterm ||= !gateway && fs.existsSync(marker);
       const parent = context.parentURL ?? null;
       const key = JSON.stringify([threadId, parent, specifier]);
       if (afterSigterm && !seen.has(key) && !specifier.startsWith("node:")) {

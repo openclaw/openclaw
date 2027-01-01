@@ -6,6 +6,20 @@ import XCTest
 @available(macOS 26.0, *)
 @MainActor
 final class ServeCommandTests: XCTestCase {
+    func testSavedMicrophoneIndexSelectsThatInputDevice() {
+        let devices = [
+            AudioInputDevice(uid: "built-in", name: "Built-in Microphone"),
+            AudioInputDevice(uid: "usb", name: "USB Microphone"),
+        ]
+        let logger = Logger(level: .error)
+        let uid = { ServeCommand.inputDeviceUID(index: $0, devices: devices, logger: logger) }
+
+        XCTAssertEqual(uid(1), "usb")
+        XCTAssertEqual(uid(0), "built-in")
+        XCTAssertNil(uid(-1), "unset index keeps the system default")
+        XCTAssertNil(uid(2), "missing device falls back to the system default")
+    }
+
     func testTranscriptStreamKeepsCooldownAndMeasuresStrippedText() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

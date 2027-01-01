@@ -1,0 +1,153 @@
+import type { AssistantHistoryMessage } from "../../../llm/types.js";
+import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
+import {
+  projectAgentRunAttemptTerminal,
+  type AgentRunAttemptTerminal,
+} from "../../agent-run-terminal-outcome.js";
+import { findCliTerminalStopError } from "../../failover-error.js";
+import { captureAgentPluginRuntimeRefresh } from "../../plugin-runtime-refresh.js";
+import {
+  isPreparedModelRuntimePublicationSupersededAssistantError,
+  isPreparedModelRuntimePublicationSupersededError,
+} from "../../prepared-model-runtime.errors.js";
+import {
+  buildAttemptReplayMetadata,
+  resolveCurrentAttemptAssistant,
+} from "./attempt-terminal-evidence.js";
+import {
+  resolveSettledToolBatchEvidence,
+  settledReplyStopReason,
+  settledToolsAllowContinuation,
+} from "./incomplete-turn-recovery.js";
+import { readSubscriptionCompletionEvidence } from "./subscription-completion-evidence.js";
+import {
+  isEmbeddedRunTerminalInterrupted,
+  resolveEmbeddedRunAttemptTerminalState,
+} from "./terminal-outcome.js";
+import type { EmbeddedRunAttemptParams, EmbeddedRunAttemptResult } from "./types.js";
+
+export const MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES = 2;
+
+export function canRecoverSupersededPreparedRuntimeAttempt(input: {
+  terminal: AgentRunAttemptTerminal;
+  terminalInterrupted: boolean;
+  signalOwnedInterruption: boolean;
+  attemptAssistant: AssistantHistoryMessage | undefined;
+  currentAttemptReplaySafe: boolean;
+  allToolsProvenSettled: boolean;
+  toolsAllowContinuation: boolean;
+  activeItemCount: number;
+  pluginHarnessOwnsTransport: boolean;
+  yieldDetected: boolean;
+  hasClientToolCalls: boolean;
+  hasCodexAppServerFailure: boolean;
+  modelRun?: boolean;
+  promptMode?: string;
+  supersededRetries: number;
+  reply: Parameters<typeof settledReplyStopReason>[0];
+  replyOperation?: EmbeddedRunAttemptParams["replyOperation"];
+}): boolean {
+  const {
+    externalAbort,
+    promptError,
+    promptErrorSource,
+    timedOutByRunBudget,
+    timedOutDuringCompaction,
+    timedOutDuringToolExecution,
+  } = projectAgentRunAttemptTerminal(input.terminal);
+  const supersededPreparedRuntime = promptError
+    ? isPreparedModelRuntimePublicationSupersededError(promptError)
+    : isPreparedModelRuntimePublicationSupersededAssistantError(input.attemptAssistant);
+
+  return (
+    supersededPreparedRuntime &&
+    (Boolean(promptError) || !settledReplyStopReason(input.reply, input.replyOperation)) &&
+    input.supersededRetries < MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES &&
+    !externalAbort &&
+    !input.signalOwnedInterruption &&
+    !input.terminalInterrupted &&
+    !timedOutByRunBudget &&
+    !timedOutDuringCompaction &&
+    !timedOutDuringToolExecution &&
+    !input.pluginHarnessOwnsTransport &&
+    !input.yieldDetected &&
+    !input.hasClientToolCalls &&
+    !input.hasCodexAppServerFailure &&
+    !findCliTerminalStopError(promptError) &&
+    (!promptError || promptErrorSource === "prompt" || promptErrorSource === "precheck") &&
+    !isTerminalAssistantError(input.attemptAssistant) &&
+    input.activeItemCount === 0 &&
+    input.toolsAllowContinuation &&
+    (input.currentAttemptReplaySafe ||
+      (input.allToolsProvenSettled && input.modelRun !== true && input.promptMode !== "none"))
+  );
+}
+
+export function shouldDeferHooksForSupersededPreparedRuntime(input: {
+  attempt: Pick<
+    EmbeddedRunAttemptParams,
+    "abortSignal" | "modelRun" | "promptMode" | "runId" | "replyOperation"
+  >;
+  terminal: AgentRunAttemptTerminal;
+  currentAttemptAssistant: EmbeddedRunAttemptResult["currentAttemptAssistant"];
+  currentAttemptCompletedAssistant: EmbeddedRunAttemptResult["currentAttemptCompletedAssistant"];
+  messagesSnapshot: EmbeddedRunAttemptResult["messagesSnapshot"];
+  subscription: Parameters<typeof readSubscriptionCompletionEvidence>[0] & {
+    getItemLifecycle(): EmbeddedRunAttemptResult["itemLifecycle"];
+    didSendDeterministicApprovalPrompt(): boolean;
+  };
+  yieldDetected: boolean;
+  hasClientToolCalls: boolean;
+}): boolean {
+  const refresh = captureAgentPluginRuntimeRefresh();
+  if (!refresh.isOwned()) {
+    return false;
+  }
+  const supersededRetries = refresh.supersededRuntimeRetries();
+  if (supersededRetries === undefined) {
+    return false;
+  }
+  const attemptAssistant = resolveCurrentAttemptAssistant({
+    currentAttemptAssistant: input.currentAttemptAssistant,
+    currentAttemptCompletedAssistant: input.currentAttemptCompletedAssistant,
+  });
+  const terminalState = resolveEmbeddedRunAttemptTerminalState({
+    attempt: { terminal: input.terminal, promptTimeoutOutcome: undefined },
+    assistant: attemptAssistant,
+    abortSignal: input.attempt.abortSignal,
+  });
+  const evidence = readSubscriptionCompletionEvidence(input.subscription);
+  const currentReplay = buildAttemptReplayMetadata(evidence);
+  const settledEvidence = resolveSettledToolBatchEvidence(
+    {
+      ...evidence,
+      terminal: input.terminal,
+      currentAttemptAssistant: attemptAssistant,
+      messagesSnapshot: input.messagesSnapshot,
+      didDeliverSourceReplyViaMessageTool: false,
+      replayMetadata: currentReplay,
+    },
+    { run: input.attempt },
+  );
+  const toolsAllowContinuation = settledToolsAllowContinuation(evidence, settledEvidence);
+
+  return canRecoverSupersededPreparedRuntimeAttempt({
+    terminal: input.terminal,
+    reply: evidence,
+    replyOperation: input.attempt.replyOperation,
+    terminalInterrupted: isEmbeddedRunTerminalInterrupted(terminalState.outcome),
+    signalOwnedInterruption: terminalState.signalOwnedInterruption,
+    attemptAssistant,
+    currentAttemptReplaySafe: currentReplay.replaySafe && !currentReplay.hadPotentialSideEffects,
+    allToolsProvenSettled: settledEvidence.allToolsProvenSettled,
+    toolsAllowContinuation,
+    activeItemCount: evidence.itemLifecycle.activeCount,
+    pluginHarnessOwnsTransport: false,
+    yieldDetected: input.yieldDetected,
+    hasClientToolCalls: input.hasClientToolCalls,
+    hasCodexAppServerFailure: false,
+    modelRun: input.attempt.modelRun,
+    promptMode: input.attempt.promptMode,
+    supersededRetries,
+  });
+}

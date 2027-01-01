@@ -1,10 +1,12 @@
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
+import { expect as browser } from "playwright/test";
 import { expect, it } from "vitest";
 import type { ModelCatalogEntry } from "../api/types.ts";
 import type { ControlUiMockGatewayScenario } from "../test-helpers/control-ui-e2e.ts";
 import { selectChatModelOption } from "../test-helpers/select-picker-e2e.ts";
 import {
+  captureDeviceRuntimeUiProof,
   createNewSessionPageE2eSuite,
   createdSessionListResult,
   installMockGateway,
@@ -19,8 +21,8 @@ const DEVICE_FOLDER_MODELS = ["worker", "remote"].map<ModelCatalogEntry>((id) =>
     id: id === "worker" ? "openclaw" : "remote",
     source: "model",
     cloudPlacementSupported: true,
-    cloudPlacementExecutionMode: id === "worker" ? "worker-turn" : "remote-exec",
-    devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: id === "worker" },
+    cloudPlacementExecutionMode: "remote-exec",
+    devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: false },
   },
 }));
 
@@ -213,13 +215,85 @@ suite.define(() => {
       expect(
         await page.getByText("Work in place on the selected device.", { exact: false }).isVisible(),
       ).toBe(false);
-      // Gateway checkout probes never run against a path that exists only on the device.
       expect(await gateway.getRequests("worktrees.branches")).toHaveLength(0);
       await message.fill("Plan the catalog review.");
       await start.click();
       expect((await gateway.waitForRequest("sessions.create")).params).toMatchObject({
         deviceFolder: { deviceId: "paired-runner", path: "/workspace/field-notes" },
       });
+    }));
+  it("keeps pasted text when removing a device-folder upload or choosing a new workspace", () =>
+    suite.withPage({ locale: "en-US", serviceWorkers: "block" }, async ({ page }) => {
+      const { gateway, project, input, message, start } = await setup(page, {
+        methodResponses: { "environments.list": environments() },
+      });
+      const folder = "/srv/project";
+      const prompt = "Review the notes";
+      const pastedText = page.getByRole("button", { name: /Pasted release context/ });
+      const remove = page.getByRole("button", { name: "Remove notes.txt", exact: true });
+      const notice = page.locator('.new-session-page__blocked-submit[role="status"]');
+      await page.locator('[data-value="device-folder"]').click();
+      await input.fill(folder);
+      const useFolder = page.getByRole("button", { name: "Use this folder" });
+      const inventory = { includeProfiles: false };
+      const beforeRefresh = (await gateway.getRequests("environments.list", inventory)).length;
+      await gateway.deferNext("environments.list", inventory);
+      await gateway.emitGatewayEvent("node.runnerInventory.changed", { nodeId: "paired-runner" });
+      await gateway.waitForRequest("environments.list", { after: beforeRefresh, match: inventory });
+      await browser(useFolder).toBeDisabled();
+      await captureDeviceRuntimeUiProof(suite, page, "01-device-folder-refresh-pending.png");
+      await browser(input).toHaveValue(folder);
+      await gateway.resolveDeferred("environments.list", environments(), { match: inventory });
+      await browser(useFolder).toBeEnabled();
+      await browser(input).toHaveValue(folder);
+      await captureDeviceRuntimeUiProof(suite, page, "02-device-folder-refresh-ready.png");
+      await useFolder.click();
+      await message.fill(prompt);
+      await message.evaluate((element) => {
+        const clipboardData = new DataTransfer();
+        clipboardData.setData(
+          "text/plain",
+          "Pasted release context\n\n" + "Release notes. ".repeat(100),
+        );
+        element.dispatchEvent(
+          new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData }),
+        );
+      });
+      await browser(pastedText).toBeVisible();
+      await browser(start).toBeEnabled();
+
+      for (const recovery of ["remove", "new-workspace"]) {
+        await page.locator(".agent-chat__file-input").setInputFiles({
+          name: "notes.txt",
+          mimeType: "text/plain",
+          buffer: Buffer.from("Fictional file contents."),
+        });
+        await browser(remove).toBeVisible();
+        await browser(start).toBeDisabled();
+        await message.press("Enter");
+        await browser(notice).toContainText("Refer to other files by their path in the folder.");
+        if (recovery === "remove") {
+          await remove.click();
+          await browser(remove).toHaveCount(0);
+          await browser(project).toHaveAttribute("aria-description", folder);
+        } else {
+          await project.click();
+          await page.locator('[data-value="new-workspace"]').click();
+          await browser(project).toContainText("New workspace");
+          await browser(remove).toBeVisible();
+        }
+        await browser(start).toBeEnabled();
+        await browser(notice).toHaveCount(0);
+        await browser(message).toHaveValue(prompt);
+        await browser(pastedText).toBeVisible();
+        await browser(page.locator("#new-session-where-trigger")).toHaveAttribute(
+          "data-device-id",
+          "paired-runner",
+        );
+      }
+      for (const method of ["sessions.create", "sessions.dispatch", "chat.send"]) {
+        expect(await gateway.getRequests(method)).toHaveLength(0);
+      }
     }));
   it("offers device browsing only to admins", () =>
     suite.withPage({ locale: "en-US", serviceWorkers: "block" }, async ({ page }) => {
@@ -232,7 +306,6 @@ suite.define(() => {
           }),
         },
       });
-      // Writers can apply a path without listing device directories.
       const folderChoice = page.locator('[data-value="device-folder"]');
       await folderChoice.waitFor();
       await folderChoice.click();

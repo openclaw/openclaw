@@ -1,4 +1,3 @@
-/** OpenClaw admission and budgets around native-owned systemd connections. */
 import { ProcSafeError } from "@openclaw/proc-safe/errors";
 import {
   SystemdBus,
@@ -59,7 +58,6 @@ function signature(value: string | undefined): SystemdSignature {
   }
 }
 
-/** Methods, unlike properties, carry their own wire signature in the reply. */
 function matchesReply(value: unknown, expected: string): boolean {
   if (expected.startsWith("a")) {
     return Array.isArray(value) && value.every((entry) => matchesReply(entry, expected.slice(1)));
@@ -109,7 +107,6 @@ function translateFailure(error: unknown, check: string): never {
   throw error;
 }
 
-/** The caller already authenticated this exact manager through its selected broker. */
 export async function openSystemdPrivatePeer(
   address: string,
   expected: SystemdPeerIdentity,
@@ -122,7 +119,6 @@ export async function openSystemdPrivatePeer(
   );
 }
 
-/** One broker connection: unique names never cross a reconnect or route fallback. */
 export async function openSystemdBroker(address: string, deadline: number) {
   return openSystemdConnection(
     (timeoutMs) => SystemdBus.connectBroker(address, { timeoutMs }),
@@ -130,7 +126,6 @@ export async function openSystemdBroker(address: string, deadline: number) {
   );
 }
 
-/** Preserve systemctl's explicit user@ machine route on one broker connection. */
 export async function openSystemdMachineBroker(machine: string, deadline: number) {
   return openSystemdConnection(
     (timeoutMs) => SystemdBus.connectMachineBroker(machine, { timeoutMs }),
@@ -138,7 +133,6 @@ export async function openSystemdMachineBroker(machine: string, deadline: number
   );
 }
 
-/** Ordinary local reads authenticate the connected manager without a session broker. */
 export async function openSystemdUserManager(address: string, deadline: number) {
   return openSystemdConnection(
     (timeoutMs) => SystemdBus.connectUserManager(address, { timeoutMs }),

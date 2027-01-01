@@ -1,7 +1,8 @@
 #if Talk && canImport(ElevenLabsKit) && (os(iOS) || os(macOS))
+import AVFAudio
 import Foundation
-import OpenClawKit
 import Testing
+@testable import OpenClawKit
 
 @Suite(.serialized) struct TalkBufferedAudioPlayerTests {
     @MainActor
@@ -9,9 +10,26 @@ import Testing
         let wav = makeWav16Mono(sampleRate: 8000, samples: 80)
         defer { _ = TalkBufferedAudioPlayer.shared.stop() }
 
-        _ = try await withTimeout(seconds: 10.0) {
-            await TalkBufferedAudioPlayer.shared.play(data: wav)
-        }
+        _ = try await AsyncTimeout.withTimeout(
+            seconds: 10.0,
+            onTimeout: { TimeoutError() },
+            operation: { await TalkBufferedAudioPlayer.shared.play(data: wav) })
+    }
+
+    @MainActor
+    @Test(arguments: [nil, 0.25] as [Double?])
+    func `stalled playback reports only the audio already played`(_ playedThrough: Double?) async throws {
+        defer { _ = TalkBufferedAudioPlayer.shared.stop() }
+        let result = try await AsyncTimeout.withTimeout(
+            seconds: 10,
+            onTimeout: { TimeoutError() },
+            operation: { @MainActor in
+                let clip = try StalledAudioPlayer(data: makeWav16Mono(sampleRate: 8000, samples: 8000))
+                clip.currentTime = playedThrough ?? 0
+                return await TalkBufferedAudioPlayer.shared.play(clip)
+            })
+        #expect(!result.finished)
+        #expect(result.interruptedAt == playedThrough)
     }
 
     @MainActor
@@ -24,34 +42,23 @@ import Testing
         }
 
         await Task.yield()
-        _ = await TalkBufferedAudioPlayer.shared.play(data: wav)
+        _ = try await AsyncTimeout.withTimeout(
+            seconds: 10.0,
+            onTimeout: { TimeoutError() },
+            operation: {
+                _ = await TalkBufferedAudioPlayer.shared.play(data: wav)
+                return await first.value
+            })
+    }
+}
 
-        _ = try await withTimeout(seconds: 10.0) {
-            await first.value
-        }
+private final class StalledAudioPlayer: AVAudioPlayer {
+    override func play() -> Bool {
+        true // Playback stopped advancing without a delegate callback.
     }
 }
 
 private struct TimeoutError: Error {}
-
-private func withTimeout<T: Sendable>(
-    seconds: Double,
-    _ work: @escaping @Sendable () async throws -> T) async throws -> T
-{
-    try await withThrowingTaskGroup(of: T.self) { group in
-        group.addTask {
-            try await work()
-        }
-        group.addTask {
-            try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-            throw TimeoutError()
-        }
-        let result = try await group.next()
-        group.cancelAll()
-        guard let result else { throw TimeoutError() }
-        return result
-    }
-}
 
 private func makeWav16Mono(sampleRate: UInt32, samples: Int) -> Data {
     let channels: UInt16 = 1

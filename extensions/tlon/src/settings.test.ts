@@ -68,11 +68,9 @@ describe("tlon settings store", () => {
   it("loads pre-upgrade and current pending approval records from persisted settings", async () => {
     const message = { messageId: "m", messageText: "hi", messageContent: [], timestamp: 1 };
     const stored = [
-      // Saved before sender provenance existed: no clubId, no verifiedDirect.
       { ...pendingApproval("dm-old", 1), originalMessage: message },
       { ...pendingApproval("dm-new", 2, "~nec"), verifiedDirect: true, originalMessage: message },
       { ...pendingApproval("dm-club", 3, "~zod"), clubId: "0v3.abcde" },
-      // Malformed provenance fields are rejected rather than coerced.
       { ...pendingApproval("dm-bad-club", 4), clubId: 7 },
       { ...pendingApproval("dm-bad-verified", 5), verifiedDirect: "yes" },
     ];
@@ -82,7 +80,6 @@ describe("tlon settings store", () => {
 
   it("loads autoDiscoverChannels and applies live subscription updates", async () => {
     const { manager, emit, emitDirect } = createMockSettingsApi({ autoDiscoverChannels: true });
-    // Regression: the parser previously read the dead `autoDiscover` key.
     expect((await manager.load()).autoDiscoverChannels).toBe(true);
     const updates: TlonSettingsStore[] = [];
     await manager.startSubscription((settings) => updates.push(settings));

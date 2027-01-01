@@ -107,8 +107,6 @@ function retainSource(root: string, sha: string, store: string, tooling: boolean
   for (const entry of selected) {
     if (entry.type !== "tree") {
       decoder.decode(Buffer.from(entry.path, "latin1"));
-      // The optional helper stays raw Git data. Core alone requires and validates
-      // its regular mode when a parsed publication step actually links it.
       if (
         !(tooling && entry.path === platformHelperPath) &&
         !["100644", "100755"].includes(entry.mode)
@@ -130,7 +128,6 @@ function retainSource(root: string, sha: string, store: string, tooling: boolean
   )
     .toString()
     .split("\n");
-  // A batch can exit successfully with missing objects. Bind every response before packing.
   for (const [index, oid] of objectIds.entries()) {
     const match = /^([a-f0-9]{40}) (0|[1-9][0-9]*)$/u.exec(sizes[index] ?? "");
     if (!match || match[1] !== oid) {
@@ -148,13 +145,10 @@ function retainSource(root: string, sha: string, store: string, tooling: boolean
   if (sizes.length !== objectIds.length + 1 || sizes.at(-1) !== "") {
     throw new Error("invalid publication source object-size response");
   }
-  // This retained pack is local and short-lived; skip cross-object delta search.
   const pack = localGit(
     root,
     ["pack-objects", "--stdout", "--no-reuse-delta", "--no-reuse-object", "--window=0"],
     objectInput,
-    // Up to 8192 zlib streams and pack headers add overhead beyond the 64 MiB
-    // raw-object limit. Reserve 1 MiB for that framing, only for pack output.
     65 * 1024 * 1024,
   );
   localGit(store, ["index-pack", "--stdin"], pack);
@@ -219,12 +213,10 @@ function projectSource(
         return false;
       }
       const legacyPinPath = join(snapshot, "apps/android/version.json");
-      // Build-time version defaults do not opt new Gateway releases into APK publication.
       if (!existsSync(legacyPinPath)) {
         return false;
       }
       const pin = JSON.parse(readFileSync(legacyPinPath, "utf8"))?.version;
-      // Match the publisher's exact pin syntax before comparing the parsed base.
       if (typeof pin !== "string" || !/^[0-9]{4}\.([1-9]|1[0-2])\.[0-9]{1,3}$/u.test(pin)) {
         throw new Error("apps/android/version.json must pin an exact YYYY.M.PATCH Android version");
       }
@@ -312,8 +304,6 @@ async function collectVerifiedObservations(
       }
     });
     child.stderr.on("data", (bytes: Buffer) => {
-      // Planners also log their retained advisory warnings. Drain them without
-      // converting warning volume into an admission failure; keep a bounded tail.
       stderr = Buffer.concat([stderr, bytes]).subarray(-16 * 1024);
     });
     child.once("error", (error) => {
@@ -335,9 +325,7 @@ async function collectVerifiedObservations(
           ) {
             message = diagnostic.error;
           }
-        } catch {
-          // Import/startup failures are not safe public registry diagnostics.
-        }
+        } catch {}
         reject(failure ?? new Error(message));
       } else {
         resolveResult(Buffer.concat(stdout).toString("utf8"));
@@ -363,8 +351,6 @@ async function admitPublicationSource(
   if (resolve(roots.tooling) !== executionRoot) {
     throw new Error("source admission requires its executing tooling checkout");
   }
-  // Bind the trusted checkout's adapter/helper bytes as well as the producer's
-  // independently retained imports. This does not attest a malicious bootstrap.
   for (const path of toolingPaths) {
     const file = join(executionRoot, path);
     if (
@@ -383,7 +369,6 @@ async function admitPublicationSource(
   mkdirSync(snapshot);
   try {
     localGit(store, ["-c", "init.templateDir=", "init", "--bare", "-q"]);
-    // A real empty-tree object is needed by the unchanged producer's pathspec diff.
     localGit(store, ["hash-object", "-w", "-t", "tree", "--stdin"], "");
     const entries = retainSource(roots.selected, request.candidateSha, store, false);
     retainSource(roots.tooling, request.tooling.sha, store, true);
@@ -399,7 +384,6 @@ async function admitPublicationSource(
             qualificationInputs: request.qualificationInputs,
           }),
     });
-    // Only regular committed metadata is materialized, after complete inventory verification.
     for (const entry of entries) {
       const path = new TextDecoder("utf-8", { fatal: true }).decode(
         Buffer.from(entry.path, "latin1"),
@@ -428,9 +412,7 @@ let invokedAsMain = false;
 if (process.argv[1]) {
   try {
     invokedAsMain = import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
-  } catch {
-    // Inline and stdin importers need not have a filesystem entrypoint.
-  }
+  } catch {}
 }
 if (invokedAsMain) {
   try {

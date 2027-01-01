@@ -20,7 +20,6 @@ const PrivateComposerRecoveryDialog = lazy(
   },
 );
 
-/** Pending memory-only input needs this escape surface before a build replaces its assets. */
 export async function preloadPrivateComposerRecovery(): Promise<void> {
   await Promise.all([
     PrivateComposerRecoveryDialog.preload(),

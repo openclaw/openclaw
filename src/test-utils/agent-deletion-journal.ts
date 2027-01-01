@@ -29,7 +29,6 @@ export function readAgentDeletionJournal(
   );
 }
 
-/** Seed a deletion journal while preserving native admission invalidation for fixtures. */
 export function beginAgentDeletionJournal(
   entry: AgentDeletionJournalInput,
   options: OpenClawStateDatabaseOptions = {},
