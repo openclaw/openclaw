@@ -62,7 +62,11 @@ import {
   collectStoredCronCodexRuntimePolicyTargets,
   type CronCodexRuntimePolicyTarget,
 } from "./store-migration.js";
-import { backupCronStoreForDoctor, inspectCronJobOwnersForDoctor } from "./store-repair.js";
+import {
+  backupCronStoreForDoctor,
+  completeCronRepairBackup,
+  inspectCronJobOwnersForDoctor,
+} from "./store-repair.js";
 
 export type LegacyCronRepairResult = {
   changes: string[];
@@ -219,8 +223,9 @@ export async function applyLegacyCronStoreRepair(
           ...(deleteQuarantineEntries.length > 0 ? { deleteQuarantineEntries } : {}),
           preserveRuntimeState: true,
         };
+        let backup: Awaited<ReturnType<typeof backupCronStoreForDoctor>> | undefined;
         if (state.ownerRows.length > 0 || state.persistedQuarantine.length > 0) {
-          const backup = await backupCronStoreForDoctor(
+          backup = await backupCronStoreForDoctor(
             { env: process.env },
             {
               plan: [
@@ -246,6 +251,9 @@ export async function applyLegacyCronStoreRepair(
           ...saveOptions,
           transactionHooks: { beforeWrite: assertSnapshotCurrent },
         });
+        if (backup) {
+          warnings.push(...(await completeCronRepairBackup({ env: process.env }, backup)));
+        }
       } else if (quarantine) {
         await saveCronQuarantinedJobs({ storePath: state.storePath, ...quarantine });
       }

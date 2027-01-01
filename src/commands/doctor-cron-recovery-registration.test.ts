@@ -9,7 +9,6 @@ import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { withDoctorConfigMaintenance } from "./doctor-config-flow.test-support.js";
-import { completeDoctorMigrationBackups } from "./doctor-migration-backup-artifacts.js";
 import { collectRecoveryInventory } from "./doctor-session-sqlite-recovery-inventory.js";
 import {
   applyLegacyCronStoreRepair,
@@ -72,23 +71,16 @@ it.each(["owner", "legacy"] as const)(
           expect.objectContaining({
             path: backups[0],
             outcome: "protected",
-            reason: "incomplete-recovery-operation",
+            reason: "awaiting-later-completed-update",
           }),
         );
         const refs = inventory().references.get(backups[0]!)!;
         expect(refs).toHaveLength(1);
         expect(refs[0]!.move.artifact?.classification).toBe("repair-original");
-        expect(refs[0]!.run.manifest.completedAt).toBeUndefined();
+        expect(refs[0]!.run.manifest.completedAt).toBeDefined();
+        expect(refs[0]!.target.validationBeforeArchive).toBe("passed");
         await repair();
         expect(backupPaths(databasePath)).toEqual(backups);
-        completeDoctorMigrationBackups(state.env, [databasePath]);
-        expect(inventory().report.artifacts).toContainEqual(
-          expect.objectContaining({
-            path: backups[0],
-            outcome: "protected",
-            reason: "awaiting-later-completed-update",
-          }),
-        );
         const completedAt = inventory().references.get(backups[0]!)![0]!.run.manifest.completedAt!;
         using clock = vi.spyOn(Date, "now");
         clock.mockReturnValue(Date.parse(completedAt) + 1_000);
@@ -126,6 +118,13 @@ it("reuses an interrupted plan's original but captures a different planned effec
       await expect(attempt("main")).rejects.toThrow("repair interrupted before write");
       const first = backupPaths(databasePath);
       expect(first).toHaveLength(1);
+      expect(collectRecoveryInventory({ cfg: {}, env: state.env }).report.artifacts).toContainEqual(
+        expect.objectContaining({
+          path: first[0],
+          outcome: "protected",
+          reason: "incomplete-recovery-operation",
+        }),
+      );
       const original = fs.readFileSync(first[0]!);
       await expect(attempt("main")).rejects.toThrow("repair interrupted before write");
       expect(backupPaths(databasePath)).toEqual(first);
@@ -140,6 +139,20 @@ it("reuses an interrupted plan's original but captures a different planned effec
       expect(result).toMatchObject({ changed: 1, backupPath: first[0] });
       expect(backupPaths(databasePath)).toHaveLength(2);
       expect(fs.readFileSync(first[0]!)).toEqual(original);
+      const artifacts = collectRecoveryInventory({ cfg: {}, env: state.env }).report.artifacts;
+      expect(artifacts).toContainEqual(
+        expect.objectContaining({
+          path: first[0],
+          outcome: "protected",
+          reason: "awaiting-later-completed-update",
+        }),
+      );
+      expect(artifacts).toContainEqual(
+        expect.objectContaining({
+          outcome: "protected",
+          reason: "incomplete-recovery-operation",
+        }),
+      );
     });
   });
 });

@@ -255,7 +255,7 @@ export async function backupCronStoreForDoctor(
     assertCurrent: () => void;
     assertRowsUnchanged: (db: EngineConnection) => void;
   },
-): Promise<{ backupPath?: string; warnings: string[] }> {
+): Promise<{ backupPath?: string; warnings: string[]; registrationFailed?: true }> {
   repair.assertCurrent();
   const sourcePath = resolveOpenClawStateSqlitePath(scope.env);
   const input = stateEngineInput();
@@ -329,7 +329,28 @@ export async function backupCronStoreForDoctor(
   if (!backupPath) {
     throw new Error("Cron Doctor repair requires a verified shared database backup.");
   }
-  return { backupPath, warnings: backup.warnings };
+  return {
+    backupPath,
+    warnings: backup.warnings,
+    ...(backup.registrationFailed ? { registrationFailed: backup.registrationFailed } : {}),
+  };
+}
+
+export async function completeCronRepairBackup(
+  scope: DoctorCronScope,
+  backup: { backupPath?: string; registrationFailed?: true },
+): Promise<string[]> {
+  if (!backup.backupPath || backup.registrationFailed) {
+    return [];
+  }
+  try {
+    const { completeDoctorMigrationRepairBackup } =
+      await import("../../doctor-migration-backup-artifacts.js");
+    completeDoctorMigrationRepairBackup(scope.env, backup.backupPath);
+    return [];
+  } catch (error) {
+    return [`Migration backup remains protected; completion registration failed: ${String(error)}`];
+  }
 }
 
 async function commitCronDoctorRepair(
@@ -363,5 +384,8 @@ async function commitCronDoctorRepair(
       { cause: error },
     );
   }
-  return backup;
+  return {
+    backupPath: backup.backupPath,
+    warnings: [...backup.warnings, ...(await completeCronRepairBackup(scope, backup))],
+  };
 }
