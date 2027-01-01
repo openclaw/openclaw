@@ -10,56 +10,56 @@ title: "Agent schema history"
 
 **Published in** names the first stable release with each change, or the first beta when no stable release has it. `Unreleased` means neither. Before an upgrade, read the target release's version of this page: your installed `openclaw update --dry-run` does not show the target's migrations.
 
-| Version | Change                                                     | Published in  |
-| ------- | ---------------------------------------------------------- | ------------- |
-| 1       | Initial per-agent store                                    | `v2026.6.1`   |
-| 2       | Memory index identity                                      | `v2026.8.1`   |
-| 4       | Sessions and transcripts moved into SQLite                 | `v2026.8.1`   |
-| 5-6     | Session lifecycle state                                    | `v2026.8.1`   |
-| 7       | Per-session status                                         | `v2026.8.1`   |
-| 8       | Transcript provenance                                      | `v2026.8.1`   |
-| 9       | `STRICT` tables                                            | `v2026.8.1`   |
-| 10      | Active transcript paths                                    | `v2026.8.1`   |
-| 11      | Deliveries, conversation addresses, and heartbeat outcomes | `v2026.8.1`   |
-| 12      | ACP parent-stream events                                   | `v2026.8.1`   |
-| 13      | Transcript rewrite positions                               | `v2026.8.1`   |
-| 14      | Session nodes and windows                                  | `v2026.8.1`   |
-| 15      | Board and session-sharing tables                           | `v2026.8.1`   |
-| 16      | Legacy transcript media fields removed                     | `v2026.8.1`   |
-| 17      | Per-agent lease table removed                              | `v2026.8.1`   |
-| 18      | Participant identity namespaces                            | `v2026.8.1`   |
-| 19      | Session creators recorded with their source                | `v2026.8.1`   |
-| 20      | Cold transcript archives                                   | `v2026.9.5`   |
-| 21      | Incremental session validation                             | `v2026.9.5`   |
-| 22      | Faster deletion of transcript search rows                  | `v2026.9.6`   |
-| 23      | Compressed transcripts and binary memory embeddings        | `v2026.9.6`   |
-| 24      | Session snapshots stored separately                        | `v2026.9.7`   |
-| 25      | Session validation moved to writers                        | `v2026.10.5`  |
-| 26      | Query columns for sessions and transcripts                 | `v2026.10.10` |
-| 27      | Context-engine outbox order                                | `v2026.10.10` |
-| 28      | Smaller transcript and conversation indexes                | `v2026.11.5`  |
-| 29      | Redundant indexes removed                                  | `v2026.11.5`  |
-| 30      | Compressed trajectory events                               | `v2026.11.5`  |
-| 31      | Memory index revision counted per batch                    | `v2026.11.5`  |
-| 32      | Faster PostgreSQL vector decoding                          | `v2026.11.5`  |
-| 33      | Approximate PostgreSQL memory vector search                | `v2026.11.5`  |
-| 34      | PostgreSQL index ordering                                  | `v2026.11.5`  |
-| 35      | PostgreSQL index ordering for partial indexes              | `v2026.11.5`  |
-| 36      | PostgreSQL indexes for exact-path memory search            | `v2026.11.5`  |
-| 37      | Large cold transcripts split into several files            | `v2026.11.5`  |
-| 38      | PostgreSQL search splits punctuation-joined words          | `v2026.11.5`  |
-| 39      | Cold transcript history readable without a restore         | `v2026.11.10` |
-| 40      | Session creation receipts                                  | `v2026.11.10` |
-| 41      | Active transcript sizes                                    | `v2026.11.10` |
-| 42      | Opt-in tool usage scores                                   | `v2026.11.10` |
-| 43      | Why a pending input ended                                  | `v2026.12.1`  |
-| 44      | Invitation levels for session members                      | `v2026.12.6`  |
-| 45      | Archive undo marker                                        | `v2026.12.6`  |
-| 46      | PostgreSQL keeps messages too large for its search index   | `v2026.12.9`  |
-| 47      | Language-independent PostgreSQL keyword search             | `v2026.12.9`  |
-| 48      | Trajectory archive tables                                  | `v2026.12.15` |
-| 49      | Smaller PostgreSQL cache indexes for open voice sessions   | Unreleased    |
-| 50      | SQLite index of helper result run IDs                      | Unreleased    |
+| Version | Change                                                     | Published in       |
+| ------- | ---------------------------------------------------------- | ------------------ |
+| 1       | Initial per-agent store                                    | `v2026.6.1`        |
+| 2       | Memory index identity                                      | `v2026.8.1`        |
+| 4       | Sessions and transcripts moved into SQLite                 | `v2026.8.1`        |
+| 5-6     | Session lifecycle state                                    | `v2026.8.1`        |
+| 7       | Per-session status                                         | `v2026.8.1`        |
+| 8       | Transcript provenance                                      | `v2026.8.1`        |
+| 9       | `STRICT` tables                                            | `v2026.8.1`        |
+| 10      | Active transcript paths                                    | `v2026.8.1`        |
+| 11      | Deliveries, conversation addresses, and heartbeat outcomes | `v2026.8.1`        |
+| 12      | ACP parent-stream events                                   | `v2026.8.1`        |
+| 13      | Transcript rewrite positions                               | `v2026.8.1`        |
+| 14      | Session nodes and windows                                  | `v2026.8.1`        |
+| 15      | Board and session-sharing tables                           | `v2026.8.1`        |
+| 16      | Legacy transcript media fields removed                     | `v2026.8.1`        |
+| 17      | Per-agent lease table removed                              | `v2026.8.1`        |
+| 18      | Participant identity namespaces                            | `v2026.8.1`        |
+| 19      | Session creators recorded with their source                | `v2026.8.1`        |
+| 20      | Cold transcript archives                                   | `v2026.9.5`        |
+| 21      | Incremental session validation                             | `v2026.9.5`        |
+| 22      | Faster deletion of transcript search rows                  | `v2026.9.6`        |
+| 23      | Compressed transcripts and binary memory embeddings        | `v2026.9.6`        |
+| 24      | Session snapshots stored separately                        | `v2026.9.7`        |
+| 25      | Session validation moved to writers                        | `v2026.10.5`       |
+| 26      | Query columns for sessions and transcripts                 | `v2026.10.10`      |
+| 27      | Context-engine outbox order                                | `v2026.10.10`      |
+| 28      | Smaller transcript and conversation indexes                | `v2026.11.5`       |
+| 29      | Redundant indexes removed                                  | `v2026.11.5`       |
+| 30      | Compressed trajectory events                               | `v2026.11.5`       |
+| 31      | Memory index revision counted per batch                    | `v2026.11.5`       |
+| 32      | Faster PostgreSQL vector decoding                          | `v2026.11.5`       |
+| 33      | Approximate PostgreSQL memory vector search                | `v2026.11.5`       |
+| 34      | PostgreSQL index ordering                                  | `v2026.11.5`       |
+| 35      | PostgreSQL index ordering for partial indexes              | `v2026.11.5`       |
+| 36      | PostgreSQL indexes for exact-path memory search            | `v2026.11.5`       |
+| 37      | Large cold transcripts split into several files            | `v2026.11.5`       |
+| 38      | PostgreSQL search splits punctuation-joined words          | `v2026.11.5`       |
+| 39      | Cold transcript history readable without a restore         | `v2026.11.10`      |
+| 40      | Session creation receipts                                  | `v2026.11.10`      |
+| 41      | Active transcript sizes                                    | `v2026.11.10`      |
+| 42      | Opt-in tool usage scores                                   | `v2026.11.10`      |
+| 43      | Why a pending input ended                                  | `v2026.12.1`       |
+| 44      | Invitation levels for session members                      | `v2026.12.6`       |
+| 45      | Archive undo marker                                        | `v2026.12.6`       |
+| 46      | PostgreSQL keeps messages too large for its search index   | `v2026.12.9`       |
+| 47      | Language-independent PostgreSQL keyword search             | `v2026.12.9`       |
+| 48      | Trajectory archive tables                                  | `v2026.12.15`      |
+| 49      | Smaller PostgreSQL cache indexes for open voice sessions   | `v2027.1.1-beta.1` |
+| 50      | SQLite index of helper result run IDs                      | `v2027.1.1-beta.1` |
 
 Version 3 never shipped. Versions 2 and 4-8 first appeared in `v2026.7.2-beta.1`, and version 9 in `v2026.7.2-beta.2`.
 

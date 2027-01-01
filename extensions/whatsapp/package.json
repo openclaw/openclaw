@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/whatsapp",
-  "version": "2026.12.25",
+  "version": "2027.1.1-beta.1",
   "description": "OpenClaw WhatsApp channel plugin for WhatsApp Web chats.",
   "repository": {
     "type": "git",
@@ -21,7 +21,7 @@
     "openclaw": "workspace:*"
   },
   "peerDependencies": {
-    "openclaw": ">=2026.12.25"
+    "openclaw": ">=2027.1.1-beta.1"
   },
   "peerDependenciesMeta": {
     "openclaw": {
@@ -79,11 +79,11 @@
       "minHostVersion": ">=2026.4.25"
     },
     "compat": {
-      "pluginApi": ">=2026.12.25"
+      "pluginApi": ">=2027.1.1-beta.1"
     },
     "build": {
       "bundledDist": false,
-      "openclawVersion": "2026.12.25"
+      "openclawVersion": "2027.1.1-beta.1"
     },
     "release": {
       "publishToClawHub": true,
