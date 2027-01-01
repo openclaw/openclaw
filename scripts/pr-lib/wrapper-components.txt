@@ -1124,6 +1124,7 @@ src/infra/agent-run-usage.ts
 src/infra/approval-resolution-ref.ts
 src/infra/backoff.ts
 src/infra/backup-audit-paths.ts
+src/infra/backup-scratch-listing.ts
 src/infra/backup-scratch.ts
 src/infra/backup-volatile-filter.ts
 src/infra/boundary-file-read.ts
@@ -1176,6 +1177,7 @@ src/infra/directory-watch-host.worker.ts
 src/infra/directory-watch-parent.worker.ts
 src/infra/disk-space.ts
 src/infra/dispatch-wrapper-resolution.ts
+src/infra/device-auth-store.kernel.ts
 src/infra/device-identity-store-options.ts
 src/infra/device-identity-store.ts
 src/infra/device-identity.ts
@@ -2242,6 +2244,7 @@ src/shared/avatar-policy.ts
 src/shared/conversation-ref.ts
 src/shared/dedupe-by-key.ts
 src/shared/deferred.ts
+src/shared/device-auth.ts
 src/shared/detached-async-context.ts
 src/shared/dot-path.ts
 src/shared/effect-authority.ts

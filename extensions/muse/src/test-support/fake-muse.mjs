@@ -192,12 +192,15 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         fail("providerError", "fixture provider rejected authentication");
       } else if (prompt === "loggedout") {
         fail("authRequired", "not logged in: run /login to add an API key");
-      } else if (prompt === "quota") {
+      } else if (prompt === "quota" || prompt === "quota-invalid") {
         complete("failed", {
           kind: "modelError",
           message: "fixture quota exhausted",
           retryable: false,
-          quota: { limitKind: "tierLimit", resetsAtMs: Date.UTC(2030, 0, 2, 3, 4) },
+          quota: {
+            limitKind: "tierLimit",
+            resetsAtMs: prompt === "quota" ? Date.UTC(2030, 0, 2, 3, 4) : 8_640_000_000_000_001,
+          },
         });
       } else if (["approval", "approval-settle", "approval-deny-only"].includes(prompt)) {
         const denyOnly = prompt === "approval-deny-only";

@@ -5,6 +5,7 @@ import type {
   CronScratchSetResult,
 } from "../../../packages/gateway-protocol/src/schema/cron.types.js";
 import { CRON_JOB_SCRATCH_MAX_BYTES } from "../../cron/scratch-contract.js";
+import { throwExpectedCliError } from "../expected-cli-error.js";
 import { addGatewayClientOptions, callGatewayFromCli } from "../gateway-rpc.js";
 import { CronCliError } from "./cron-cli-error.js";
 import { createCronOutputCommand } from "./output-mode.js";
@@ -44,6 +45,11 @@ export function registerCronScratchCommand(cron: Command) {
               id,
             })) as CronScratchGetResult;
             if (mutations === 0) {
+              if (current?.scratch !== null && typeof current?.scratch?.content !== "string") {
+                throwExpectedCliError(
+                  "Gateway cron.scratch.get reply did not include scratch as null or an object with text content. Try again, or contact the Gateway admin if the problem persists.",
+                );
+              }
               if (opts.json) {
                 printCronJson(current);
               } else if (current.scratch) {

@@ -23,6 +23,11 @@ struct ChatRunStartupTests {
         #expect(ChatRunStartup.state(phase: "something_new", retry: nil) == nil)
     }
 
+    @Test func `worktree base preparation shows workspace progress before the model starts`() {
+        #expect(ChatRunStartup.state(phase: "preparing_worktree_base", retry: nil)
+            == .status("Preparing workspace…", retrying: false))
+    }
+
     @Test func `a replayed older status does not come back after the run moved on`() {
         let waiting = self.status("Waiting for a response…", seq: 3)
         // Newer status replaces older; an older or unsequenced one is ignored.
