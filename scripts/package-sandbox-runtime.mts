@@ -7,6 +7,7 @@ import { pipeline } from "node:stream/promises";
 import type { ReadableStream } from "node:stream/web";
 import { constants, createZstdCompress, gunzipSync } from "node:zlib";
 import { create as createTar, Parser } from "tar/raw";
+import { syncDirectoryIfSupported } from "../src/infra/directory-durability.js";
 import { hasErrnoCode } from "../src/infra/errno.js";
 import { settleWithCleanup } from "../src/infra/error-graph-internal.js";
 import {
@@ -162,7 +163,7 @@ async function prepareSandboxNodeArchive(output: string, signal?: AbortSignal): 
               [constants.ZSTD_c_checksumFlag]: 1,
             },
           }),
-          createWriteStream(prepared, { flags: "wx", mode: 0o644 }),
+          createWriteStream(prepared, { flags: "wx", mode: 0o644, flush: true }),
           { signal },
         );
         for (const arch of arches) {
@@ -171,6 +172,7 @@ async function prepareSandboxNodeArchive(output: string, signal?: AbortSignal): 
         }
         signal?.throwIfAborted();
         await fs.rename(prepared, destination);
+        await syncDirectoryIfSupported(output);
       })(),
       () => fs.rm(temporary, { recursive: true, force: true }),
       "Packaged runtime preparation and retirement both failed.",

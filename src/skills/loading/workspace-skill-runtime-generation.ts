@@ -80,27 +80,59 @@ export function parseSyncedSkillRuntime(value: unknown): SyncedSkillRuntime | un
   return value as SyncedSkillRuntime;
 }
 
-export function currentSkillGenerations(generations: SyncedSkillGeneration[]) {
-  const selected = new Map<string, SyncedSkillGeneration>();
-  for (const generation of generations) {
-    selected.set(JSON.stringify([generation.contextKey, generation.identity]), generation);
+export async function planSkillRetirement(directory: string, runtime: SyncedSkillRuntime) {
+  const slot = (row: Pick<SyncedSkillGeneration, "contextKey" | "identity">) =>
+    JSON.stringify([row.contextKey, row.identity]);
+  const latest = new Map<string, SyncedSkillGeneration>();
+  const legacy = runtime.legacyRetirements ?? [];
+  const candidates = new Set(legacy.map(slot));
+  for (const generation of runtime.generations) {
+    const key = slot(generation);
+    if (latest.has(key)) {
+      candidates.add(key);
+    }
+    latest.set(key, generation);
   }
-  return [...selected.values()];
+  const verified = new Map<string, SyncedSkillGeneration>();
+  for (const key of candidates) {
+    const replacement = latest.get(key);
+    if (replacement && (await isIntactGeneration(directory, replacement))) {
+      verified.set(key, replacement);
+    }
+  }
+  const generations = runtime.generations.filter((generation) => {
+    const replacement = verified.get(slot(generation));
+    return !replacement || generation === replacement;
+  });
+  const replacedLegacy = new Set(
+    legacy
+      .filter((row) => verified.get(slot(row))?.destination === row.replacement)
+      .map((row) => row.destination),
+  );
+  if (generations.length === runtime.generations.length && !replacedLegacy.size) {
+    return;
+  }
+  return { generations, replacedLegacy };
 }
 
-export function replacedLegacySkillDestinations(runtime: SyncedSkillRuntime): Set<string> {
-  return new Set(
-    (runtime.legacyRetirements ?? [])
-      .filter((retirement) =>
-        runtime.generations.some(
-          (generation) =>
-            generation.contextKey === retirement.contextKey &&
-            generation.identity === retirement.identity &&
-            generation.destination === retirement.replacement,
-        ),
-      )
-      .map((retirement) => retirement.destination),
-  );
+async function isIntactGeneration(directory: string, bundle: SyncedSkillGeneration) {
+  const root = path.join(directory, bundle.destination);
+  try {
+    const verified = prepareSkillBundle(await readSkillBundleTree(root));
+    if (verified.revision !== bundle.revision) {
+      return false;
+    }
+    if (bundle.runtime.family === "bun") {
+      const document = verified.files.find((file) => file.path === "SKILL.md")!;
+      const instructions = Buffer.from(sandboxRuntimeInstructions(bundle.runtime));
+      if (!document.bytes.subarray(-instructions.length).equals(instructions)) {
+        return false;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return true;
 }
 
 export async function readSyncedSkillGeneration(
@@ -108,23 +140,10 @@ export async function readSyncedSkillGeneration(
   bundle: SyncedSkillGeneration,
   sourceFilePath: string,
 ): Promise<SkillUsagePath | undefined> {
-  const root = path.join(directory, bundle.destination);
-  try {
-    const verified = prepareSkillBundle(await readSkillBundleTree(root));
-    if (verified.revision !== bundle.revision) {
-      return undefined;
-    }
-    if (bundle.runtime.family === "bun") {
-      const document = verified.files.find((file) => file.path === "SKILL.md")!;
-      const instructions = Buffer.from(sandboxRuntimeInstructions(bundle.runtime));
-      if (!document.bytes.subarray(-instructions.length).equals(instructions)) {
-        return undefined;
-      }
-    }
-  } catch {
+  if (!(await isIntactGeneration(directory, bundle))) {
     return undefined;
   }
-  const readPath = path.join(root, "SKILL.md");
+  const readPath = path.join(directory, bundle.destination, "SKILL.md");
   return {
     readPath,
     sourceFilePath,
