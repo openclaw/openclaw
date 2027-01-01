@@ -1808,7 +1808,12 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     expect(context.broadcast).toHaveBeenCalledOnce();
   });
 
-  it.each([false, true])("steers document context with render failure=%s", async (renderFails) => {
+  const steerCases = [
+    { name: "rendered", renderFails: false, rewriteUrl: false },
+    { name: "render failed", renderFails: true, rewriteUrl: false },
+    { name: "staged URL", renderFails: false, rewriteUrl: true },
+  ];
+  it.each(steerCases)("steers document context ($name)", async ({ renderFails, rewriteUrl }) => {
     const { respond, send } = await createSqliteChatRequest("openclaw-chat-send-steer-document-");
     mockState.hasMessageReceivedHooks = true;
     const mediaStore =
@@ -1824,6 +1829,15 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     if (renderFails) {
       mockState.steerDocumentRenderError = new Error("lazy media runtime unavailable");
     }
+    const staging = await import("../../auto-reply/reply/stage-reply-media.js");
+    const stageReplyMedia = staging.stageReplyMedia;
+    const stage = rewriteUrl
+      ? vi.spyOn(staging, "stageReplyMedia").mockImplementation(async (params) => {
+          const result = await stageReplyMedia(params);
+          params.ctx.media = params.ctx.media?.map((fact) => ({ ...fact, url: fact.path }));
+          return result;
+        })
+      : undefined;
     const queueMessage = vi.fn(async (_text: string, options?: ReplyBackendQueueMessageOptions) => {
       await options?.userTurnTranscriptRecorder?.persistApproved();
     });
@@ -1863,9 +1877,13 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     } finally {
       operation.complete();
       mockState.steerDocumentRenderError = null;
+      stage?.mockRestore();
     }
     expect(queueMessage).toHaveBeenCalledOnce();
     const [injectedText] = expectDefined(queueMessage.mock.calls[0], "injected document text");
+    expect(injectedText.match(/\[media attached: /gu)).toHaveLength(1);
+    expect(injectedText).toContain(document.id);
+    expect(injectedText).toContain(" (text/plain)");
     if (renderFails) {
       expect(respond).toHaveBeenCalledWith(
         true,
@@ -4460,6 +4478,17 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       { channel: "telegram", to: "telegram:6812765697", accountId: "default", threadId: 42 },
       "agent:main:telegram:direct:6812765697",
       { deliver: true, external: true },
+    ],
+    [
+      "does not inherit a session key stored as the external target",
+      "session-key-target-no-inherit",
+      {
+        channel: "telegram",
+        to: "agent:main:telegram:direct:6812765697",
+        accountId: "default",
+      },
+      "agent:main:telegram:direct:6812765697",
+      { clientMode: GATEWAY_CLIENT_MODES.CLI, deliver: true },
     ],
     [
       "keeps explicit delivery routes for legacy thread sessions",

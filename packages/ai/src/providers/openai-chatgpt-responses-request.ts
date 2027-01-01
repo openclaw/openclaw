@@ -58,7 +58,7 @@ function buildRequestBody(
       ? {
           instructions:
             prepareSystemPrompt(context.systemPrompt ?? "", context.preparedSystemPrompt)
-              .stripped || "You are a helpful assistant.",
+              .instructions || "You are a helpful assistant.",
         }
       : {}),
     input: messages,

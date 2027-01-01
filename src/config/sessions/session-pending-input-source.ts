@@ -12,6 +12,7 @@ import {
   parseSessionPendingInputMessage,
   readSessionPendingInputEndCause,
 } from "./session-pending-input-value.js";
+import type { SessionPendingInputRow } from "./session-pending-input.types.js";
 import { withSessionTranscriptReadSource } from "./session-transcript-read-source.js";
 import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
@@ -179,12 +180,55 @@ function readQueuedRunInput(scope: PendingInputScope, runId: string) {
   );
 }
 
-export async function readUnreadSubagentTask(scope: PendingInputScope, taskRunId: string) {
-  const row = await readQueuedRunInput(scope, taskRunId);
+export function assertFailedSubagentInput(
+  row: SessionPendingInputRow,
+  sessionId: string,
+  message: string,
+) {
+  if (
+    row.session_id !== sessionId ||
+    parseSessionPendingInputMessage(row.message_json).content !== message
+  ) {
+    throw new Error("Retry requires the original unread task input in this conversation.");
+  }
+}
+
+export async function readUnreadSubagentTask(
+  scope: PendingInputScope,
+  taskRunId: string,
+  mode: "queued" | "failed" = "queued",
+) {
+  const row =
+    mode === "queued"
+      ? await readQueuedRunInput(scope, taskRunId)
+      : await readPendingInputSource(
+          scope,
+          taskRunId + ":user",
+          true,
+          true,
+          ({ current, pending, completion }) =>
+            current &&
+            !completion &&
+            pending?.run_id === taskRunId &&
+            pending.state === "cancelled" &&
+            pending.end_cause === "failed" &&
+            pending.consumed_event_id === null
+              ? pending
+              : undefined,
+        );
   if (!row) {
     return undefined;
   }
-  const { content, provenance } = parseSessionPendingInputMessage(row.message_json);
+  const message = parseSessionPendingInputMessage(row.message_json);
+  const { content, provenance } = message;
+  if (
+    mode === "failed" &&
+    (typeof content !== "string" ||
+      readMessageIdempotencyKey(message) !== row.idempotency_key ||
+      message["__openclaw"]?.media !== undefined)
+  ) {
+    return undefined;
+  }
   if (
     provenance?.sourceTool
       ? provenance.sourceTool !== "sessions_spawn"

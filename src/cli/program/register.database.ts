@@ -186,6 +186,7 @@ export function registerDatabaseCommand(program: Command): void {
   const migrationCapture = database
     .command("migration-capture")
     .description("Preserve exact offline or externally quiesced SQLite state for migration");
+  applyParentDefaultHelpAction(migrationCapture.helpCommand(true));
   migrationCapture
     .command("capabilities")
     .option("--json", "emit machine-readable JSON", false)

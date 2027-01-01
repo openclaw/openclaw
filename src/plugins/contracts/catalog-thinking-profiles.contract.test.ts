@@ -45,6 +45,10 @@ const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
     defaultLevel: "medium",
   },
   "mistral/zai-glm-5-3": { levels: ["low", "high", "max"], defaultLevel: "high" },
+  "mistral/zai-glm-5": { levels: ["low", "high", "max"], defaultLevel: "high" },
+  "mistral/zai-glm-latest": { levels: ["low", "high", "max"], defaultLevel: "high" },
+  "mistral/glm-5-latest": { levels: ["low", "high", "max"], defaultLevel: "high" },
+  "mistral/glm-5-latest-short": { levels: ["low", "high", "max"], defaultLevel: "high" },
   "mistral/zai-glm-5-3-flash": { levels: ["low", "high", "max"], defaultLevel: "high" },
   "openai/gpt-6.2-astra": {
     levels: ["minimal", "low", "medium", "high", "xhigh", "max"],

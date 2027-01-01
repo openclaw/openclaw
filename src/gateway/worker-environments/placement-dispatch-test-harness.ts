@@ -11,6 +11,7 @@ import {
   createDispatchEnvironmentFixtures,
   type DispatchStage,
   MANIFEST_REF,
+  PLACEMENT_CREATED_AT_MS,
   type PlacementStore,
   REQUEST,
   seedActivePlacement,
@@ -161,9 +162,10 @@ export async function createHarness(
       log.push("placement:reconciling", "placement:failed");
       return placementStore.failWorkspaceResultAndReleaseTurn(pending, error, assertCurrent);
     },
-    startDispatch: (params, dispatchOptions) => {
+    startDispatch: async (params, dispatchOptions) => {
       log.push("placement:requested");
-      return placementStore.startDispatch(params, dispatchOptions);
+      const placement = await placementStore.startDispatch(params, dispatchOptions);
+      return { ...placement, createdAtMs: PLACEMENT_CREATED_AT_MS };
     },
     transition: (params, assertCurrent) => {
       log.push(`placement:${params.to}`);

@@ -117,6 +117,7 @@ export function acquireLinuxChildSubreaper() {
   const owner = {
     retainSpawnedChild,
     children: childPids,
+    isEmpty: () => inspectChildWaitState().kind === "none",
     drain(signal?: "SIGTERM" | "SIGKILL", gracefulGroup?: number): boolean {
       if (closed) {
         return true;

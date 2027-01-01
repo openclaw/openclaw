@@ -80,16 +80,10 @@ function isPathUnsupported(path: string, unsupportedPaths: string[]): boolean {
   );
 }
 
-function analyze() {
-  const rawSchema = computeBaseConfigSchemaResponse({
-    generatedAt: "fixture",
-  }).schema as JsonSchema;
-  return { rawSchema, ...analyzeConfigSchema(rawSchema) };
-}
+const rawSchema = computeBaseConfigSchemaResponse({ generatedAt: "fixture" }).schema as JsonSchema;
+const analysis = analyzeConfigSchema(rawSchema);
 
 it("never drops accepted literals from mixed unions", () => {
-  const analysis = analyze();
-  const { rawSchema } = analysis;
   const mixedUnions = collectMixedUnions(rawSchema);
 
   expect(mixedUnions.length).toBeGreaterThan(0);
@@ -108,8 +102,6 @@ it("never drops accepted literals from mixed unions", () => {
 });
 
 it("keeps native command settings editable as tri-state controls", () => {
-  const analysis = analyze();
-
   for (const path of ["commands.native", "commands.nativeSkills"]) {
     expect(isPathUnsupported(path, analysis.unsupportedPaths)).toBe(false);
     expect(analysis.schema ? schemaAtPath(analysis.schema, path) : undefined).toMatchObject({

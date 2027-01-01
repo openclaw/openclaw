@@ -67,10 +67,3 @@ export function isAgentsApiTransportDisconnect(error: unknown): boolean {
   }
   return error.cause instanceof Error && isAgentsApiTransportDisconnect(error.cause);
 }
-
-export function isAgentsApiOptionalHistoryReadFailure(error: unknown): boolean {
-  return (
-    error instanceof OpenAI.APIConnectionError ||
-    (error instanceof OpenAI.APIError && (error.status === 429 || (error.status ?? 0) >= 500))
-  );
-}

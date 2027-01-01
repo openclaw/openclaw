@@ -5,7 +5,7 @@ import {
 } from "../infra/exec-approvals.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 
-/** @deprecated Await loadExecApprovalsReadOnlyAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Await loadExecApprovalsReadOnlyAsync; removal is pending until published plugins have migrated. */
 function loadExecApprovalsDeprecated() {
   warnPluginSdkDeprecation({
     family: "exec-approvals-sync-read",
@@ -15,7 +15,7 @@ function loadExecApprovalsDeprecated() {
   return loadExecApprovalsSync();
 }
 
-/** @deprecated Await readExecApprovalsSnapshotAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Await readExecApprovalsSnapshotAsync; removal is pending until published plugins have migrated. */
 function readExecApprovalsSnapshotDeprecated() {
   warnPluginSdkDeprecation({
     family: "exec-approvals-sync-read",
