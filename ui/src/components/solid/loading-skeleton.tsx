@@ -2,14 +2,16 @@ import type { JSX as SolidJSX } from "@solidjs/web";
 import { onSettled } from "solid-js";
 import {
   bootComposerElement,
+  bootCopyHint,
   settleBootComposer,
   snapshotBootComposerScroll,
 } from "../../app/boot-composer.ts";
 import { beginNativeWindowDrag } from "../../app/native-window-drag.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 
-function BootComposer() {
+export function BootComposer() {
   const textarea = bootComposerElement();
+  const hint = bootCopyHint();
   snapshotBootComposerScroll();
   onSettled(() => {
     settleBootComposer();
@@ -21,6 +23,7 @@ function BootComposer() {
       aria-hidden={textarea ? undefined : "true"}
     >
       {textarea}
+      {hint}
     </div>
   );
 }

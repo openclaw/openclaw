@@ -80,7 +80,20 @@ openclaw-session-progress-hovercard-provider {
   width: 48%;
 }
 
+#openclaw-boot-composer[hidden] {
+  display: none;
+}
+
+.loading-skeleton__composer > small {
+  position: absolute;
+  inset-inline-start: 14px;
+  bottom: 10px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
 .loading-skeleton__composer {
+  position: relative;
   flex: none;
   width: min(100%, 760px);
   height: 112px;

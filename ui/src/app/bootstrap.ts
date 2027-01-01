@@ -34,7 +34,7 @@ import { ControlUiPluginRuntime } from "../plugins/control-ui-runtime.ts";
 import { createAgentSelectionCapability } from "./agent-selection.ts";
 import { selectShellRouteState } from "./app-host-route-state.ts";
 import { AssistantDock } from "./assistant-dock.ts";
-import { finishBootFrame } from "./boot-composer.ts";
+import { confirmBootComposer, finishBootFrame } from "./boot-composer.ts";
 import { prepareApplicationStartup } from "./bootstrap-connection.ts";
 import {
   applicationRouteLocation,
@@ -443,6 +443,14 @@ export function bootstrapApplication(
   let firstConfigConnection = true;
   const stopPostConnect = gateway.subscribe((snapshot) => {
     if (snapshot.phase === "connected") {
+      confirmBootComposer(
+        snapshot.client?.recoveryScopeReady && snapshot.selfUser !== undefined
+          ? (snapshot.selfUser?.id ?? null)
+          : undefined,
+        gateway.connection.gatewayUrl,
+        snapshot.client?.recoveryScope,
+        snapshot.selfUser === undefined && snapshot.selfProfileFailed,
+      );
       browserBootstrapAttempted = true;
     }
     if (

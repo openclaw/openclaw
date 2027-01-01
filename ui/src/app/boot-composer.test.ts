@@ -7,6 +7,7 @@ import { createStorageMock } from "../test-helpers/storage.ts";
 import {
   adoptBootComposer,
   bootComposerElement,
+  confirmBootComposer,
   retireBootComposer,
   settleBootComposer,
   takeBootComposer,
@@ -133,6 +134,44 @@ describe("boot composer", () => {
       expect(bootComposerElement()).toBeNull();
     },
   );
+
+  it("does not adopt an undone edit for the cached account when Redo restores it", () => {
+    const textarea = bootDocument();
+    Object.assign(textarea, { bootInput: true });
+    cacheWriter("account-b");
+    adoptBootComposer(prepareApplicationStartup());
+    textarea.value = "Restored by Redo";
+    textarea.dispatchEvent(new InputEvent("input", { inputType: "historyRedo" }));
+    expect(takeBootComposer("account-b", loadSettings().gatewayUrl, "account-b-scope")).toBeNull();
+    expect(canReloadControlUiDocument()).toBe(true);
+  });
+
+  it("keeps an unresolved writer private and releases the guard on terminal lookup failure", () => {
+    const textarea = adoptStartupDraft();
+    const { gatewayUrl } = loadSettings();
+    confirmBootComposer(undefined, gatewayUrl);
+    expect(textarea.hidden).toBe(true);
+    expect(canReloadControlUiDocument()).toBe(false);
+    confirmBootComposer(undefined, gatewayUrl, undefined, true);
+    expect(bootComposerElement()).toBeNull();
+    expect(canReloadControlUiDocument()).toBe(true);
+    expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true);
+  });
+
+  it("releases the writing surface and reload guard when a different account connects", () => {
+    const textarea = bootDocument();
+    adoptBootComposer(prepareApplicationStartup());
+    textarea.value = "Unsent text";
+    const hint = document.createElement("small");
+    textarea.after(hint);
+    expect(canReloadControlUiDocument(true)).toBe(false);
+    expect(document.activeElement).toBe(textarea);
+    expect(takeBootComposer("account-b", loadSettings().gatewayUrl, "other-scope")).toBeNull();
+    expect(textarea.isConnected).toBe(false);
+    expect(hint.isConnected).toBe(false);
+    expect(canReloadControlUiDocument(true)).toBe(true);
+    expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true);
+  });
 
   it("does not move a startup draft to another Gateway", () => {
     const textarea = bootDocument();

@@ -981,11 +981,17 @@ export async function hydrateChatHistory(
   }
 
   async function fail(err: unknown): Promise<void> {
-    if (!isCurrent() || (retainedHistory && isChatHistoryDenied(err) && !ownsTurn())) {
+    if (!isCurrent()) {
       return;
     }
     const missingReadScope = isMissingOperatorReadScopeError(err);
     if (isChatHistoryDenied(err)) {
+      if (
+        retainedHistory &&
+        (state.currentSessionId !== turn?.sessionId || (!missingReadScope && !ownsTurn()))
+      ) {
+        return;
+      }
       requests.accessDenied = true;
       resetChatHistoryProjection(state, requestAgentId);
       state.chatVerboseLevel = null;
@@ -1044,10 +1050,7 @@ export async function hydrateChatHistory(
     const restore = (owns: () => boolean) =>
       restoreMissingOwnInputs(state, owns, commitOwnInputs, invited);
     if (timedOutTurn && retainedHistory) {
-      if (!ownsResult()) {
-        return;
-      }
-      const lookup = invited ? restore(ownsResult) : undefined;
+      const lookup = invited && ownsResult() ? restore(ownsResult) : undefined;
       const settledHistory = retainedHistory.then(
         async (result) => {
           if (!ownsResult() || !result.observation) {
@@ -1139,7 +1142,10 @@ export async function hydrateChatHistory(
             beforeCursorRead,
           });
         },
-        (error: unknown) => (isChatHistoryDenied(error) && ownsResult() ? fail(error) : undefined),
+        (error: unknown) =>
+          isChatHistoryDenied(error) && (ownsResult() || isMissingOperatorReadScopeError(error))
+            ? fail(error)
+            : undefined,
       );
       continuation = settledHistory.then(
         () => lookup ?? (ownsResult() ? restore(ownsResult) : undefined),

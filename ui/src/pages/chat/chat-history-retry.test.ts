@@ -852,7 +852,9 @@ describe("shared chat history transient recovery", () => {
         retryable: false,
         message: "History denied",
       });
-    } else if (kind === "missing scope" || kind === "replacement" || kind === "without cursor") {
+    } else if (
+      ["missing scope", "replacement", "without cursor", "leaf", "new turn"].includes(kind)
+    ) {
       expect(getChatHistoryLoadState(state)).toMatchObject({
         phase: "failed",
         retryable: false,
@@ -861,7 +863,12 @@ describe("shared chat history transient recovery", () => {
       expect(state.chatMessages).toEqual([]);
     } else {
       expect(getChatHistoryLoadState(state)).toBe(previous);
-      expect(state.chatMessages.at(-1)).toMatchObject({ content: "Finished" });
+      if (kind === "superseded") {
+        expect(previous).toMatchObject({ phase: "failed", message: "Newer denial" });
+        expect(state.chatMessages).toEqual([]);
+      } else {
+        expect(state.chatMessages.at(-1)).toMatchObject({ content: "Finished" });
+      }
     }
     expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
   });
@@ -1010,7 +1017,7 @@ describe("shared chat history transient recovery", () => {
     await vi.advanceTimersByTimeAsync(5_000);
     expect(history()).toHaveLength(attempts.length);
     expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
-    if (["newer terminal", "changed session", "hidden", "expired"].includes(scenario)) {
+    if (["changed session", "hidden", "expired"].includes(scenario)) {
       expect(getChatHistoryLoadState(state)).toBe(previous);
       expect(state.chatMessages).toContainEqual(question);
     } else {
@@ -1021,11 +1028,8 @@ describe("shared chat history transient recovery", () => {
           ? "History denied"
           : formatMissingOperatorReadScopeMessage("session history"),
       });
-      if (denied) {
-        expect(state.chatMessages).toContainEqual(question);
-      } else {
-        expect(state.chatMessages).toEqual([]);
-      }
+      expect(state.chatMessages).toEqual([]);
+      expect(chatHistoryRequests(state).accessDenied).toBe(true);
     }
   });
 
@@ -3342,8 +3346,16 @@ describe("shared chat history transient recovery", () => {
     },
   );
 
-  it.each(["current", "new turn", "newer terminal", "scope loss"] as const)(
-    "owns a retained denial before publishing it (%s)",
+  const retainedDenials = [
+    "current",
+    "new turn",
+    "newer terminal",
+    "scope loss",
+    "new turn with scope loss",
+    "late scope loss",
+  ] as const;
+  it.each(retainedDenials)(
+    "owns a retained denial before publishing it for the current session (%s)",
     async (kind) => {
       const { client, socket, reads, reply } = await connectHistoryClient({ holdOwn: true });
       const own = "chat.pendingInputs.own";
@@ -3360,7 +3372,8 @@ describe("shared chat history transient recovery", () => {
       const [initial, retry] = reads().filter((frame) => frame.method === "chat.history");
       reply(initial.id, []);
       const changed = kind === "new turn" || kind === "newer terminal";
-      if (changed) {
+      const lost = kind.endsWith("scope loss");
+      if (kind !== "current" && kind !== "scope loss") {
         handleChatGatewayEvent(state, {
           sessionKey: "main",
           runId: "run",
@@ -3384,7 +3397,9 @@ describe("shared chat history transient recovery", () => {
           });
         }
       }
-      const lost = kind === "scope loss";
+      if (kind === "late scope loss") {
+        await vi.advanceTimersByTimeAsync(29_125);
+      }
       socket.emitMessage({
         type: "res",
         id: retry.id,
@@ -3421,6 +3436,11 @@ describe("shared chat history transient recovery", () => {
         );
       }
       await pending;
+      if (kind === "new turn with scope loss") {
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(getChatHistoryLoadState(state).phase).toBe("failed");
+      }
+      expect(Boolean(chatHistoryRequests(state).accessDenied)).toBe(!changed);
       expect(state.chatMessages).toEqual(
         changed ? [expect.objectContaining({ content: "Question" })] : [],
       );

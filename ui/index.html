@@ -1526,6 +1526,7 @@
                   enterkeyhint="enter"
                   placeholder="Message…"
                 ></textarea>
+                <small hidden>Copy before sign-in</small>
               </div>
             </div>
           </div>
@@ -1561,28 +1562,20 @@
           event.preventDefault();
           input.toggleAttribute("data-submit-queued", input.value.trim() !== "");
         });
-        var editing;
-        input.addEventListener("beforeinput", function (event) {
-          editing =
-            event.isTrusted &&
-            !event.inputType.startsWith("history") &&
-            (!input.value || input.value === input.bootInput);
-        });
-        input.addEventListener("input", function (event) {
-          input.bootInput = editing && event.isTrusted ? input.value : undefined;
-          editing = false;
+        var hint = input.nextElementSibling;
+        input.onbeforeinput = (event) => {
+          input.bootInput ??=
+            event.isTrusted && !input.value && !event.inputType.startsWith("history");
+        };
+        input.oninput = (event) => {
+          hint.hidden = !event.isTrusted || !input.bootInput || !input.value;
           input.removeAttribute("data-submit-queued");
-        });
-        input.addEventListener("focus", function () {
-          input.setAttribute("data-focused", "");
-        });
-        input.addEventListener("blur", function () {
-          setTimeout(function () {
-            if (input.isConnected && document.activeElement !== input) {
-              input.removeAttribute("data-focused");
-            }
-          }, 0);
-        });
+        };
+        var guard = (event) => {
+          if (input.value) event.preventDefault();
+        };
+        addEventListener("beforeunload", guard);
+        input.releaseGuard = () => removeEventListener("beforeunload", guard);
       })();
     </script>
     <section

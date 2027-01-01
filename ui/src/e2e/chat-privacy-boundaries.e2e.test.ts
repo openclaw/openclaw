@@ -4,7 +4,7 @@ import { expect, it } from "vitest";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
-import { exactButton, polledClipboard, twoFrames } from "./chat-presentation.test-support.ts";
+import { polledClipboard, twoFrames } from "./chat-presentation.test-support.ts";
 import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
 import {
   createControlUiE2eSuite,
@@ -151,6 +151,11 @@ suite.define(() => {
           expect(hello).toBeTruthy();
 
           await page.addInitScript(watchPreviousContent, { title: "", body: "", draft });
+          await context.grantPermissions(["clipboard-read", "clipboard-write"], {
+            origin: new URL(suite.server.baseUrl).origin,
+          });
+          await page.evaluate(() => navigator.clipboard.writeText("Clipboard control"));
+          const hint = page.getByText("Copy before sign-in", { exact: true });
           const entry =
             account === "newly cached"
               ? await holdModuleResponse(page, controlUiE2eBuiltModuleRequest("ui/src/main.ts"))
@@ -161,7 +166,29 @@ suite.define(() => {
             });
             await entry?.request;
             const boot = page.locator("#openclaw-boot-composer");
+            if (!entry) {
+              await page.locator(".lazy-view-state--route #openclaw-boot-composer").waitFor();
+            }
+            expect(await hint.isVisible()).toBe(false);
             await boot.fill(draft);
+            expect(await hint.isVisible()).toBe(true);
+            if (account === "newly cached") {
+              expect(
+                await page.evaluate(() =>
+                  window.dispatchEvent(new Event("beforeunload", { cancelable: true })),
+                ),
+              ).toBe(false);
+              await boot.press("ControlOrMeta+z");
+              expect(await boot.inputValue()).toBe("");
+              expect(await hint.isVisible()).toBe(false);
+              await boot.press("ControlOrMeta+Shift+z");
+              expect(await boot.inputValue()).toBe(draft);
+              expect(await hint.isVisible()).toBe(true);
+              await boot.press("ControlOrMeta+a");
+              await boot.press("ControlOrMeta+c");
+              await polledClipboard(page).toBe(draft);
+              await page.evaluate(() => navigator.clipboard.writeText("Clipboard control"));
+            }
             await boot.press("Enter");
             expect(await boot.inputValue()).toBe(draft);
             if (entry) {
@@ -195,6 +222,11 @@ suite.define(() => {
             entry?.release();
           }
           const auth = await gateway.waitForRequest("connect");
+          if (entry) {
+            const boot = page.locator(".lazy-view-state--route #openclaw-boot-composer");
+            expect(await boot.inputValue()).toBe(draft);
+            expect(await hint.isVisible()).toBe(true);
+          }
           expect(await gateway.getRequests("chat.send")).toEqual([]);
           await gateway.deferNext("sessions.resolve");
           const client = isRecord(auth.params) ? auth.params.client : null;
@@ -222,6 +254,10 @@ suite.define(() => {
             .poll(() => evaluateControlUiContext(page, (ctx) => ctx.gateway.snapshot.selfUser?.id))
             .toBe(account === "same" ? "account-a" : "account-b");
           expect(await gateway.getRequests("chat.send")).toEqual([]);
+          if (account !== "same") {
+            expect(await hint.isVisible()).toBe(false);
+            expect(await page.locator("#openclaw-boot-composer").count()).toBe(0);
+          }
           await gateway.resolveDeferred("sessions.resolve");
           await page.getByText(firstBody, { exact: true }).waitFor();
           const composer = page.locator(
@@ -245,11 +281,11 @@ suite.define(() => {
               JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)]),
             ),
           ).not.toContain(draft);
-          await context.grantPermissions(["clipboard-read", "clipboard-write"], {
-            origin: new URL(suite.server.baseUrl).origin,
-          });
-          await exactButton(page.getByRole("status"), "Copy").click();
-          await polledClipboard(page).toBe(draft);
+          expect(await hint.isVisible()).toBe(false);
+          expect(await page.getByRole("status").getByRole("button", { name: "Copy" }).count()).toBe(
+            0,
+          );
+          await polledClipboard(page).toBe("Clipboard control");
           await page.reload({ waitUntil: "domcontentloaded" });
           const reconnect = await gateway.waitForRequest("connect");
           const reconnectClient = isRecord(reconnect.params) ? reconnect.params.client : null;

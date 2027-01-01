@@ -13,13 +13,15 @@ import {
   createControlUiE2eSuite,
   holdModuleResponse,
 } from "./control-ui-e2e-suite.test-support.ts";
+import { waitForCommittedComposerDraft } from "./settle.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Control UI warm reload",
   trackBrowserContexts: true,
 });
 const sessionKey = "agent:main:thread:warm-reload";
-const transcriptText = "This conversation is ready before the Gateway reconnects.";
+const transcriptText = "This conversation was saved before reload.";
+const liveTranscriptText = "This conversation came from the current Gateway read.";
 const reloadProfiles = [
   "matching",
   "different",
@@ -33,7 +35,7 @@ const reloadProfiles = [
 ];
 
 async function expectOwnMessageAlignment(page: Page): Promise<void> {
-  const own = page.locator(".chat-group.user", { hasText: "Morgan's saved message." });
+  const own = page.locator(".chat-group.user", { hasText: "My saved message." });
   await expect
     .poll(() =>
       own.evaluate((row) => ({
@@ -159,6 +161,7 @@ suite.define(() => {
     suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const key = "agent:main:thread:stable-reload";
       const physicalSession = "stable-reload-session";
+      const stableRow = { key, sessionId: physicalSession, kind: "direct" as const, updatedAt: 1 };
       const draftText = "Synthetic stable unsent draft";
       const queueText = "Synthetic stable held input";
       const attachmentText = "Exact synthetic stable attachment bytes.";
@@ -172,11 +175,12 @@ suite.define(() => {
         sessionKey: key,
         subscriptionInitialHistory: false,
         heldMethods: ["connect"],
-        sessions: [{ key, sessionId: physicalSession, kind: "direct", updatedAt: 1 }],
+        sessions: [stableRow],
         methodResponses: {
           "chat.startup": {
             messages: tail,
             sessionId: physicalSession,
+            sessionInfo: stableRow,
             hasMore: true,
             nextOffset: 80,
             totalMessages: messages.length,
@@ -461,6 +465,23 @@ suite.define(() => {
             ...(imported ? { importedFrom: "claude-cli" } : { seq: olderMessages.length + 1 }),
           },
         };
+        const ownMessages =
+          profile === "matching"
+            ? [
+                {
+                  role: "user",
+                  content: "My saved message.",
+                  __openclaw: {
+                    id: "own-message",
+                    seq: 2,
+                    senderId: "profile-a",
+                    senderIdentity: { type: "profile", id: "profile-a" },
+                    senderName: "Current writer",
+                  },
+                },
+              ]
+            : [];
+        const models = [{ id: "warm-model", provider: "openai", name: "Remembered model" }];
         const sessionRow = (
           id: string,
           label: string,
@@ -516,35 +537,13 @@ suite.define(() => {
             "chat.startup": {
               sessionId: "warm-reload-session",
               sessionInfo: currentRow,
-              messages: [
-                ...olderMessages,
-                rememberedMessage,
-                ...(profile === "matching"
-                  ? [
-                      {
-                        role: "user",
-                        content: "Morgan's saved message.",
-                        __openclaw: {
-                          id: "own-message",
-                          seq: 2,
-                          senderId: "profile-a",
-                          senderIdentity: { type: "profile", id: "profile-a" },
-                          senderName: "Morgan",
-                        },
-                      },
-                    ]
-                  : []),
-              ],
+              messages: [...olderMessages, rememberedMessage, ...ownMessages],
               deltaCursor: "warm-reload-cursor",
               hasMore: false,
               ...(olderMessages.length ? { totalMessages: olderMessages.length + 1 } : {}),
-              metadata: {
-                models: [{ id: "warm-model", provider: "openai", name: "Remembered model" }],
-              },
+              metadata: { models },
             },
-            "models.list": {
-              models: [{ id: "warm-model", provider: "openai", name: "Remembered model" }],
-            },
+            "models.list": { models },
           },
         });
         await page.addInitScript(() => {
@@ -580,13 +579,26 @@ suite.define(() => {
         await gateway.resolveDeferred("connect");
         const sidebar = page.locator("openclaw-app-sidebar");
         const transcript = page.locator(".chat-thread-inner");
-        await sidebar.getByText("Cached only session", { exact: true }).waitFor();
+        const composer = page.locator(".agent-chat__composer-combobox textarea");
+        const cachedRow = sidebar.getByText("Cached only session", { exact: true });
+        const expectHistoryWithheld = async () => {
+          await page
+            .locator(".chat-pane-cache__pane--active .chat-thread .lazy-view-state--loading")
+            .waitFor();
+          expect(await page.locator(".chat-pane-cache__pane--active .chat-text").count()).toBe(0);
+          expect(await page.getByText(transcriptText, { exact: true }).count()).toBe(0);
+        };
+        await cachedRow.waitFor();
         await transcript.getByText(transcriptText, { exact: true }).waitFor();
         if (profile === "matching") {
           await expectOwnMessageAlignment(page);
-          await page
-            .locator(".agent-chat__composer-combobox textarea")
-            .fill("A draft before reconnect");
+          await composer.fill("A draft before reconnect");
+          await waitForCommittedComposerDraft(
+            page,
+            `chat:v3:${sessionKey}\u0000agent:main`,
+            "A draft before reconnect",
+            0,
+          );
         }
         await waitForPersistedWarmState(page);
         const hello: unknown = await page.evaluate(() =>
@@ -624,9 +636,14 @@ suite.define(() => {
           expect(await sidebar.locator("aside.sidebar").getAttribute("data-snapshot-state")).toBe(
             "live",
           );
+          await expectHistoryWithheld();
+          expect(await cachedRow.count()).toBe(0);
           expect(await gateway.getRequests("sessions.list")).toEqual([]);
           await gateway.resolveDeferred("connect");
+          const startup = await gateway.waitForRequest("chat.startup");
+          expect(startup.params).not.toHaveProperty("cursor");
           await transcript.getByText(transcriptText, { exact: true }).waitFor();
+          await cachedRow.waitFor();
           return;
         }
 
@@ -667,11 +684,11 @@ suite.define(() => {
             const names: string[] = [];
             sessionStorage.setItem("openclaw.identity-proof.placeholders", "[]");
             new MutationObserver(() => {
-              const composer = document.querySelector<HTMLTextAreaElement>(
+              const field = document.querySelector<HTMLTextAreaElement>(
                 ".agent-chat__composer-combobox textarea",
               );
-              if (composer && names.at(-1) !== composer.placeholder) {
-                names.push(composer.placeholder);
+              if (field && names.at(-1) !== field.placeholder) {
+                names.push(field.placeholder);
                 sessionStorage.setItem(
                   "openclaw.identity-proof.placeholders",
                   JSON.stringify(names),
@@ -682,20 +699,6 @@ suite.define(() => {
         }
         if (profile === "offline") {
           await gateway.setOnline(false);
-          await page.reload();
-          await transcript.getByText(transcriptText, { exact: true }).waitFor();
-          await sidebar.getByText("Cached only session", { exact: true }).waitFor();
-          await page.locator(".chat-pane__connection-state").waitFor({ state: "visible" });
-          expect(
-            await page.evaluate(() =>
-              JSON.parse(sessionStorage.getItem("openclaw.identity-proof.placeholders") ?? "null"),
-            ),
-          ).toEqual(["Message Observatory"]);
-          expect(await page.locator(".chat-pane-cache__pane--active .skeleton").count()).toBe(0);
-          expect(await gateway.getRequests("connect")).toEqual([]);
-          expect(await gateway.getRequests("chat.send")).toEqual([]);
-          await capture("warm-offline-before-socket.png");
-          return;
         }
         if (profile === "matching") {
           await page.addInitScript(() => {
@@ -728,28 +731,32 @@ suite.define(() => {
         }
         await page.reload({ waitUntil: "commit" });
         await sidebar.locator(".sidebar-footer-bar__home").waitFor();
-        await sidebar.getByText("Cached only session", { exact: true }).waitFor();
-        await transcript.getByText(transcriptText, { exact: true }).waitFor();
+        await expectHistoryWithheld();
+        expect(await cachedRow.count()).toBe(0);
         expect(await gateway.getRequests("sessions.list")).toEqual([]);
         expect(await gateway.getRequests("chat.startup")).toEqual([]);
+        if (profile === "offline") {
+          await page.locator(".chat-pane__connection-state").waitFor({ state: "visible" });
+          expect(
+            await page.evaluate(() =>
+              JSON.parse(sessionStorage.getItem("openclaw.identity-proof.placeholders") ?? "null"),
+            ),
+          ).toEqual(["Message Assistant"]);
+          expect(await gateway.getRequests("connect")).toEqual([]);
+          expect(await gateway.getRequests("chat.send")).toEqual([]);
+          await capture("warm-offline-before-socket.png");
+          await gateway.setOnline(true);
+        }
         if (profile === "trusted-proxy") {
           await capture("bootstrap-before-hello.png");
           expect(bootstrapRequests).toBe(0);
           await sidebar.getByRole("button", { name: /^Observatory ·/u }).waitFor();
         }
         if (profile === "matching") {
-          await expectOwnMessageAlignment(page);
-          const composer = page.locator(".agent-chat__composer-combobox textarea");
-          await expect.poll(() => composer.inputValue()).toBe("A draft before reconnect");
           await expect.poll(() => composer.isEnabled()).toBe(true);
-          await expect
-            .poll(() => page.locator("[data-chat-model-select]").textContent())
-            .toContain("Remembered model");
-          await page.locator("[data-composer-catalog-state=stale]").waitFor({ state: "visible" });
-          await composer.fill("Typing while the Gateway is still connecting");
+          expect(await composer.inputValue()).toBe("");
+          expect(await page.locator("[data-composer-catalog-state=stale]").count()).toBe(0);
           expect(await gateway.getRequests("chat.send")).toEqual([]);
-        }
-        if (profile === "matching") {
           expect(await gateway.getRequests("connect")).toEqual([]);
           expect(await gateway.getSocketCount()).toBe(1);
           await page.evaluate(() =>
@@ -759,6 +766,18 @@ suite.define(() => {
         const connect = await gateway.waitForRequest("connect");
         await capture(`warm-${profile}-before-hello.png`);
 
+        const liveRow = {
+          ...currentRow,
+          ...(profile === "different"
+            ? {
+                sessionId: "profile-b-session",
+                owner: { actor: { type: "human" as const, id: "profile-b" } },
+              }
+            : {}),
+          label: "Live reload conversation",
+          updatedAt: timestamp + 1,
+        };
+        await gateway.setMethodResponse("sessions.describe", { session: liveRow });
         await gateway.setSessionsListResponse({
           ownerSessionCounts: [],
           ts: timestamp + 1,
@@ -766,7 +785,7 @@ suite.define(() => {
           count: 2,
           defaults: { model: null, modelProvider: null, contextTokens: null },
           sessions: [
-            { ...currentRow, label: "Live reload conversation", updatedAt: timestamp + 1 },
+            liveRow,
             sessionRow(
               "live-only",
               "Live only session",
@@ -775,25 +794,31 @@ suite.define(() => {
             ),
           ],
         });
-        await gateway.setMethodResponse("chat.startup", {
-          kind: "delta",
-          messages: [],
-          deltaCursor: "warm-reload-next-cursor",
-          sessionInfo: currentRow,
-          metadata: { models: [] },
-        });
         const messages = [
           ...olderMessages,
           {
             ...rememberedMessage,
+            content: liveTranscriptText,
             __openclaw: {
               ...rememberedMessage["__openclaw"],
               senderProfileAvatarUrl: "/api/users/synthetic/avatar?v=2",
             },
           },
+          ...ownMessages,
         ];
         const pageSize = imported ? 50 : 1_000;
-        const heldStart = messages.length - 80;
+        const heldStart = Math.max(0, messages.length - 80);
+        await gateway.setMethodResponse("chat.startup", {
+          sessionId: liveRow.sessionId,
+          sessionInfo: liveRow,
+          messages: messages.slice(heldStart),
+          deltaCursor: "warm-reload-next-cursor",
+          hasMore: heldStart > 0,
+          ...(heldStart ? { nextOffset: 80 } : {}),
+          ...(shortTail ? { olderCursor: "warm-before-held" } : {}),
+          totalMessages: messages.length,
+          metadata: { models },
+        });
         const firstStart = Math.max(0, heldStart - pageSize);
         const firstPage = messages.slice(firstStart, heldStart);
         if (profile === "large" || shortTail || imported) {
@@ -825,12 +850,13 @@ suite.define(() => {
             ],
           });
         }
+        await gateway.deferNext("chat.startup");
+        await gateway.deferNext("sessions.list");
         if (profile === "different") {
           const client = isRecord(connect.params) ? connect.params.client : null;
           if (!isRecord(client) || typeof client.instanceId !== "string") {
             throw new Error("Expected a client instance ID in the connect request");
           }
-          await gateway.deferNext("chat.startup");
           await gateway.resolveDeferred("connect", {
             ...hello,
             auth: { ...hello.auth, recoveryScope: "e2e-profile-b-recovery-scope" },
@@ -845,36 +871,44 @@ suite.define(() => {
           await gateway.resolveDeferred("connect");
         }
         const startup = await gateway.waitForRequest("chat.startup");
+        expect(startup.params).toMatchObject({ sessionKey });
+        expect(startup.params).not.toHaveProperty("cursor");
+        await expectHistoryWithheld();
+        expect(await cachedRow.count()).toBe(0);
         if (profile === "different") {
-          expect(startup.params).toMatchObject({ sessionKey });
-          expect(startup.params).not.toHaveProperty("cursor");
-          await expect
-            .poll(() => transcript.getByText(transcriptText, { exact: true }).count())
-            .toBe(0);
           await gateway.resolveDeferred("chat.startup", {
-            sessionId: "profile-b-session",
-            sessionInfo: { ...currentRow, sessionId: "profile-b-session" },
+            sessionId: liveRow.sessionId,
+            sessionInfo: liveRow,
             messages: [{ role: "assistant", content: "This is profile B's conversation." }],
             hasMore: false,
             deltaCursor: "profile-b-cursor",
             metadata: { models: [] },
           });
         } else {
-          expect(startup.params).toMatchObject({ sessionKey, cursor: "warm-reload-cursor" });
+          await gateway.resolveDeferred("chat.startup");
         }
         await gateway.waitForRequest("sessions.list");
+        const liveOnlyRow = sidebar.getByText("Live only session", { exact: true });
+        expect(await cachedRow.count()).toBe(0);
+        expect(await liveOnlyRow.count()).toBe(0);
+        await gateway.resolveDeferred("sessions.list");
         await sidebar.locator(".sidebar-footer-bar__home").waitFor();
-        await sidebar.getByText("Live only session", { exact: true }).waitFor();
-        expect(await sidebar.getByText("Cached only session", { exact: true }).count()).toBe(0);
+        await liveOnlyRow.waitFor();
+        expect(await cachedRow.count()).toBe(0);
         const finalText =
-          profile === "different" ? "This is profile B's conversation." : transcriptText;
+          profile === "different" ? "This is profile B's conversation." : liveTranscriptText;
         await transcript.getByText(finalText, { exact: true }).waitFor();
+        expect(await transcript.getByText(transcriptText, { exact: true }).count()).toBe(0);
         if (profile === "matching") {
+          await expect.poll(() => composer.inputValue()).toBe("A draft before reconnect");
+          await expect
+            .poll(() => page.locator("[data-chat-model-select]").textContent())
+            .toContain("Remembered model");
           expect(
             await page.evaluate(() =>
               JSON.parse(sessionStorage.getItem("openclaw.identity-proof.placeholders") ?? "null"),
             ),
-          ).toEqual(["Message Observatory"]);
+          ).toEqual(["Message Assistant", "Message Observatory"]);
         }
         await capture(`warm-${profile}-after-hello.png`);
         if (profile === "large" || shortTail || imported) {
@@ -889,16 +923,19 @@ suite.define(() => {
             expect(await openChatHistory()).toEqual([]);
             await thread.hover();
             await page.mouse.wheel(0, -100_000);
+            const history = await gateway.waitForRequest("chat.history", {
+              match: { messageId: `older-${heldStart + 1}` },
+            });
+            expect(history.params).toMatchObject({ messageId: `older-${heldStart + 1}`, limit: 1 });
+            expect(history.params).not.toHaveProperty("offset");
           }
-          const history = await gateway.waitForRequest("chat.history", {
-            match: { messageId: `older-${heldStart + 1}` },
+          const earlier = await gateway.waitForRequest("chat.history", {
+            match: { cursor: "warm-before-held" },
           });
-          expect(history.params).toMatchObject({ messageId: `older-${heldStart + 1}`, limit: 1 });
-          expect(history.params).not.toHaveProperty("offset");
-          await gateway.waitForRequest("chat.history", { match: { cursor: "warm-before-held" } });
+          expect(earlier.params).not.toHaveProperty("offset");
           await expect.poll(messageCount).toBe(firstPage.length + 80);
           if (shortTail) {
-            expect(await openChatHistory()).toHaveLength(2);
+            expect(await openChatHistory()).toHaveLength(1);
           }
           await page
             .getByText(`Older history ${heldStart}`, { exact: true })
@@ -930,10 +967,13 @@ suite.define(() => {
           await gateway.deferNext("connect");
           await gateway.closeLatest(1001, "Own-message alignment reconnect");
           await gateway.waitForRequest("connect", { after: connectCount });
-          await expectOwnMessageAlignment(page);
+          await expectHistoryWithheld();
+          await composer.fill("Typing while the Gateway is still connecting");
+          expect(await gateway.getRequests("chat.send")).toEqual([]);
           await gateway.resolveDeferred("connect");
           await gateway.waitForRequest("chat.startup", { after: startupCount });
           await expectOwnMessageAlignment(page);
+          expect(await composer.inputValue()).toBe("Typing while the Gateway is still connecting");
         }
       }),
   );

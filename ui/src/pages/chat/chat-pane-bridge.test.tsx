@@ -10,6 +10,7 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import {
   adoptBootComposer,
   bootComposerElement,
+  confirmBootComposer,
   retireBootComposer,
 } from "../../app/boot-composer.ts";
 import { prepareApplicationStartup } from "../../app/bootstrap-connection.ts";
@@ -394,6 +395,10 @@ it.each([
     expect(view.pane.querySelectorAll("textarea")).toHaveLength(1);
     expect(view.pane.querySelector("textarea")).toBe(bootComposer);
     expect(bootComposer.value).toBe("Keep the pending draft");
+    const undone = outcome === "unavailable-holding";
+    if (undone) {
+      Object.assign(bootComposer, { bootInput: true, value: "" });
+    }
     inactive.container.remove();
     if (available) {
       read.resolve({
@@ -452,18 +457,45 @@ it.each([
       expect(view.pane.querySelector(".agent-chat__disabled-banner--replacement")).toBeNull();
     };
     assertSnapshotHidden();
-    const composer = expectDefined(
-      view.pane.querySelector<HTMLTextAreaElement>(composerSelector),
-      "composer before sign-in",
-    );
-    expect(composer.value).toBe("");
-    expect(view.pane.querySelector<HTMLButtonElement>(".chat-send-btn--send")?.disabled).toBe(true);
+    expect(view.pane.querySelector("textarea")).toBe(bootComposer);
+    if (undone) {
+      expect(bootComposer.value).toBe("");
+      bootComposer.value = "Keep the pending draft";
+      bootComposer.dispatchEvent(new InputEvent("input", { inputType: "historyRedo" }));
+      bootComposer.setSelectionRange(5, 8, "backward");
+    }
+    expect(bootComposer.value).toBe("Keep the pending draft");
+    expect(view.pane.querySelector(composerSelector)).toBeNull();
+    expect(view.pane.querySelector(".chat-send-btn--send")).toBeNull();
     expect(view.pane.querySelectorAll("textarea")).toHaveLength(1);
     expect(liveRead).not.toHaveBeenCalled();
     expect(bootComposerElement()).toBe(bootComposer);
     if (!available) {
       read.resolve(undefined);
       await prepared;
+    }
+    if (outcome === "ready") {
+      confirmBootComposer(undefined, gatewayUrl);
+      fixture.pane.applyGatewaySnapshot({
+        ...gateway.snapshot,
+        phase: "connected",
+        selfUser: undefined,
+      });
+      await waitForSolid(() => expect(view.pane.querySelector(composerSelector)).not.toBeNull());
+      fixture.pane.applyGatewaySnapshot({
+        ...gateway.snapshot,
+        phase: "reconnecting",
+        selfUser: undefined,
+      });
+      await view.pane.updateComplete;
+      flush();
+      expect(bootComposer.hidden).toBe(true);
+      expect(view.pane.contains(bootComposer)).toBe(false);
+      expect(view.pane.querySelector(composerSelector)).toMatchObject({
+        value: "",
+        disabled: false,
+        hidden: false,
+      });
     }
     fixture.pane.applyGatewaySnapshot({
       ...gateway.snapshot,

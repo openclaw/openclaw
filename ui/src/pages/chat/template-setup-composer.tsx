@@ -1,4 +1,6 @@
 import { createMemo, lazy, Show, type Element } from "solid-js";
+import { hasBootDraft } from "../../app/boot-composer.ts";
+import { BootComposer } from "../../components/solid/loading-skeleton.tsx";
 import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { projectSource } from "../../lib/reactive/projection.ts";
 import type { ChatProps } from "./chat-view-frame.ts";
@@ -8,10 +10,7 @@ const SetupCreationComposer = lazy(() => import("../new-session/creation-compose
   export: "CreationComposer",
 });
 
-export function TemplateSetupComposer(props: {
-  chat: Pick<ChatProps, "sessionKey" | "ownsComposer" | "mobileComposer" | "onOpenImage">;
-  children: Element;
-}) {
+export function TemplateSetupComposer(props: { chat: ChatProps; children: Element }) {
   const application = useOptionalApplication();
   const creations =
     application &&
@@ -23,8 +22,9 @@ export function TemplateSetupComposer(props: {
   const composer = createMemo(() =>
     creations?.read().readSessionSetupComposer(props.chat.sessionKey),
   );
+  const writing = () => !props.chat.connected && props.chat.ownsRouteComposer?.() && hasBootDraft();
   return (
-    <Show when={composer()} keyed fallback={props.children}>
+    <Show when={composer()} keyed fallback={writing() ? <BootComposer /> : props.children}>
       {(owner) => (
         <Show when={props.chat.ownsComposer !== false}>
           <ChatLazyBoundary>
