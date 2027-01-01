@@ -25,7 +25,8 @@ export function projectCopiedForkMessages(
   inherited: WeakSet<AgentMessage>,
 ) {
   return messages.map((message, index) =>
-    inherited.has(readImageOmissionSource(message)) && isConversationRow(message)
+    (inherited.has(message) || inherited.has(readImageOmissionSource(message))) &&
+    isConversationRow(message)
       ? {
           ...message,
           [copied]: index,
