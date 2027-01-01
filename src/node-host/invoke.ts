@@ -713,7 +713,7 @@ export async function handleInvoke(
           execPolicy.agentExec?.strictInlineEval === true ||
           execPolicy.globalExec?.strictInlineEval === true;
         const prepared = await buildSystemRunApprovalPlan(
-          params,
+          { ...params, ask },
           bindApproval,
           security === "allowlist" && ask !== "always" ? execPolicy.approvals.allowlist : undefined,
         );

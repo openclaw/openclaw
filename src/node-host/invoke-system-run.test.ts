@@ -1058,6 +1058,30 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "uses the effective launch directory for a scoped timeout fallback",
+    async () => {
+      const child = ["/usr/bin/printf", "OK"];
+      const command = ["/bin/sh", "-c", child.join(" ")];
+      const prepared = await buildSystemRunApprovalPlan({ command, ask: "always" });
+      requireApprovalPlan(prepared);
+      const rule = {
+        pattern: fs.realpathSync("/usr/bin/printf"),
+        argPattern: commandResolution.buildCwdBoundHashedArgPattern(child, fs.realpathSync(".")),
+      };
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "always", "allowlist", { main: { allowlist: [rule] } }),
+      );
+      const invoke = await runLocal({
+        preparedPlan: prepared.plan,
+        security: "allowlist",
+        ask: "always",
+        approvalSource: "ask-fallback",
+      });
+      expect(invoke.runCommand).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "rechecks the authorized directory even for a child with no file arguments",
     async () => {
       const cwd = fixtureDir("scoped-directory-");
@@ -1073,15 +1097,24 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       const prepared = await buildSystemRunApprovalPlan({ command, cwd }, true, [rule]);
       requireApprovalPlan(prepared);
       const execute = () => runLocal({ preparedPlan: prepared.plan, security: "allowlist" });
+      const timed = fs.existsSync("/usr/bin/time")
+        ? await reviewedOnce(["/usr/bin/time", "-o", "/tmp/elapsed", "/bin/cat", "note.txt"], cwd)
+        : undefined;
       fs.renameSync(cwd, cwd + "-original");
       fs.mkdirSync(cwd);
       const changed = await execute();
       expect(changed.runCommand).not.toHaveBeenCalled();
       expectError(changed.sendInvokeResult, "working directory");
       expect(loadExecApprovals().agents?.main?.allowlist?.[0]?.lastUsedAt).toBeUndefined();
+      if (timed) {
+        expect((await timed()).runCommand).not.toHaveBeenCalled();
+      }
       fs.renameSync(cwd, cwd + "-replacement");
       fs.renameSync(cwd + "-original", cwd);
       expect((await execute()).runCommand).toHaveBeenCalledOnce();
+      if (timed) {
+        expect((await timed()).runCommand).toHaveBeenCalledOnce();
+      }
     },
   );
 
@@ -1174,13 +1207,26 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         "test ok != ok",
         "[ ok = ok ]",
         "test ! ok = ok",
+        "test -d /etc",
+        "[ ! -f /dev/null ]",
+        "test /etc -ef /etc",
+        fs.existsSync("/bin/test") ? "/bin/test -f /dev/null" : "/usr/bin/test -f /dev/null",
+        "test -2 -lt 1",
+        "/bin/ls --directory /etc",
+        "[ -2 -gt 1 ]",
         "test ok",
         "/usr/bin/basename report.txt",
         "/bin/ls --all /dev/null",
       ]) {
         requireApprovalPlan(await prepare(input));
       }
-      for (const input of ["test -f note.txt", "[ -f note.txt ]", "test -n *"]) {
+      for (const input of [
+        "test -f note.txt",
+        "[ -f note.txt ]",
+        "test /etc -ef note.txt",
+        "test -n *",
+        "/bin/ls --directory",
+      ]) {
         expect(await prepare(input)).toMatchObject({
           ok: false,
           message: expect.stringContaining("approved directory"),
@@ -1227,6 +1273,11 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         const check = (payload: string) => prepareCwd(["/bin/sh", "-c", payload], cwd);
         for (const flags of ["", "-w1 ", "-w 1 "]) {
           const wrapper = `/usr/bin/flock ${flags}/tmp/job.lock`;
+          const inline = await reviewedOnce(
+            [...wrapper.split(" "), "/usr/bin/env", "/bin/sh", "-c", "/usr/bin/printf OK"],
+            cwd,
+          );
+          expect((await inline()).runCommand).toHaveBeenCalledOnce();
           const reviewed = (input: string) =>
             reviewedOnce(["/bin/sh", "-c", `${wrapper} /bin/sh -lc '/bin/cat ${input}'`], cwd);
           const absolute = await reviewed("/dev/null");
@@ -1238,10 +1289,18 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
           const script = path.join(cwd, "job.sh");
           fs.writeFileSync(script, "echo original\n");
           expect(await check(`${wrapper} /bin/sh ./job.sh`)).toMatchObject({ ok: false });
-          const direct = await reviewedOnce([...wrapper.split(" "), "/bin/sh", "./job.sh"], cwd);
-          expect((await direct()).runCommand).toHaveBeenCalledOnce();
+          const scripts = await Promise.all(
+            [[], ["/usr/bin/env"]].map((prefix) =>
+              reviewedOnce([...wrapper.split(" "), ...prefix, "/bin/sh", "./job.sh"], cwd),
+            ),
+          );
+          for (const invoke of scripts) {
+            expect((await invoke()).runCommand).toHaveBeenCalledOnce();
+          }
           fs.appendFileSync(script, "echo changed\n");
-          expect((await direct()).runCommand).not.toHaveBeenCalled();
+          for (const invoke of scripts) {
+            expect((await invoke()).runCommand).not.toHaveBeenCalled();
+          }
           const login = (lock: string, input = "/dev/null") =>
             check(`/bin/sh -lc '/usr/bin/flock ${flags}${lock} /bin/cat ${input}'`);
           requireApprovalPlan(await login("/tmp/job.lock"));
@@ -1283,6 +1342,24 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
           requireApprovalPlan(await prepareCwd(["/usr/bin/env", ...lock, ...command], cwd));
         }
       }
+    },
+  );
+
+  it.runIf(fs.existsSync("/bin/zsh"))(
+    "keeps startup lookup inside an independently authorized nested shell",
+    async () => {
+      const cwd = fixtureDir("nested-startup-");
+      const inner = ["/bin/zsh", "-c", "uname"];
+      const command = ["/bin/sh", "-c", "/bin/zsh -c 'uname'"];
+      const rule = {
+        pattern: fs.realpathSync("/bin/zsh"),
+        argPattern: commandResolution.buildCwdBoundHashedArgPattern(inner, cwd),
+      };
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "deny", { main: { allowlist: [rule] } }),
+      );
+      const invoke = await runLocal({ command, cwd, security: "allowlist" });
+      expect(runArgv(invoke.runCommand)).toEqual(command);
     },
   );
 

@@ -20,6 +20,7 @@ import {
   changesShellDirectory,
 } from "../infra/exec-approvals-allowlist.js";
 import type {
+  ExecAsk,
   ExecCommandSegment,
   SystemRunApprovalFileOperand,
   SystemRunApprovalPlan,
@@ -56,6 +57,7 @@ import {
   validateSafeBinArgv,
 } from "../infra/exec-safe-bin-policy.js";
 import {
+  extractBindableShellWrapperInlineCommand,
   extractEnvAssignmentKeysFromDispatchWrappers,
   isBlockedShellWrapperCommand,
   isShellWrapperInvocation,
@@ -284,7 +286,7 @@ function hasOnlyAbsoluteInputs(name: "cat" | "ls", args: string[]) {
       const known =
         name === "ls"
           ? /^-[1AaBbCcdFfgHhikLlmnopqRrSstUuvx]+$/u.test(arg) ||
-            /^--(?:all|almost-all|color(?:=always|=auto|=never)?)$/u.test(arg)
+            /^--(?:all|almost-all|directory|color(?:=always|=auto|=never)?)$/u.test(arg)
           : /^-[AbeElnstTuv]+$/u.test(arg) ||
             /^--(?:number(?:-nonblank)?|show-(?:all|ends|tabs|nonprinting)|squeeze-blank)$/u.test(
               arg,
@@ -303,16 +305,31 @@ function hasOnlyAbsoluteInputs(name: "cat" | "ls", args: string[]) {
   return name === "cat" || hasInput;
 }
 
-function isStringTest(args: string[]) {
+function isDirectoryIndependentTest(args: string[]) {
   const words = args[0] === "!" ? args.slice(1) : args;
+  const [left = "", op = "", right = ""] = words;
+  if (words.length === 2) {
+    return (
+      left === "-n" ||
+      left === "-z" ||
+      (/^-[abcdefghkprsuwxGLNOS]$/u.test(left) && path.isAbsolute(op))
+    );
+  }
+  if (words.length === 3) {
+    if (["-ef", "-nt", "-ot"].includes(op)) {
+      return path.isAbsolute(left) && path.isAbsolute(right);
+    }
+    if (["=", "==", "!="].includes(op)) {
+      return true;
+    }
+  }
   return (
     words.length <= 1 ||
-    (words.length === 2 && (words[0] === "-n" || words[0] === "-z")) ||
-    (words.length === 3 && ["=", "==", "!="].includes(words[1] ?? ""))
+    /^(?:[+-] ?)?[0-9]+ -(?:eq|ne|lt|le|gt|ge) (?:[+-] ?)?[0-9]+$/u.test(words.join(" "))
   );
 }
 
-function isShellStringTest(argv: string[], step: Launch["step"]) {
+function isDirectoryIndependentShellTest(argv: string[], step: Launch["step"]) {
   const [name, ...args] = argv;
   if (!step || (name !== "test" && name !== "[" && name !== "[[")) {
     return false;
@@ -321,7 +338,9 @@ function isShellStringTest(argv: string[], step: Launch["step"]) {
     return false;
   }
   const source = step.text.startsWith(name) ? step.text.slice(name.length) : step.text;
-  return isStringTest(args) && !hasUnquotedShellExpansionSource(source, step.zshEquals);
+  return (
+    isDirectoryIndependentTest(args) && !hasUnquotedShellExpansionSource(source, step.zshEquals)
+  );
 }
 
 function hasDirectoryIndependentInput(program: string, args: string[]) {
@@ -331,7 +350,7 @@ function hasDirectoryIndependentInput(program: string, args: string[]) {
   }
   const name = path.basename(program);
   if (name === "test") {
-    return isStringTest(args);
+    return isDirectoryIndependentTest(args);
   }
   if (["echo", "printf", "uname", "id", "basename", "dirname"].includes(name)) {
     return true;
@@ -355,6 +374,20 @@ function hasDirectoryIndependentInput(program: string, args: string[]) {
 function usesRelativeScript(argv: string[]) {
   const script = resolvePosixShellScriptOperand(argv, normalizeExecutableToken(argv[0] ?? ""));
   return Boolean(script && !path.isAbsolute(argv[script.index] ?? ""));
+}
+
+async function hasIndependentOperands(program: SystemRunReceiver["execution"]) {
+  const { resolvedPath, resolvedRealPath, argv } = program;
+  return (
+    resolvedPath &&
+    resolvedRealPath &&
+    hasDirectoryIndependentInput(resolvedPath, argv.slice(1)) &&
+    isSystemLauncherTarget(resolvedPath, resolvedRealPath)
+  );
+}
+
+function hasRelativeSelector(program: SystemRunReceiver["execution"]) {
+  return hasPathSelector(program.rawExecutable) && !path.isAbsolute(program.rawExecutable);
 }
 
 async function canOpenRelativeScript(execution: SystemRunReceiver["execution"]) {
@@ -559,7 +592,7 @@ async function resolvePayloadInvocation(
       launchers: [],
       builtin: true,
       program: step.executable,
-      stringTest: isShellStringTest(step.argv, step),
+      independentTest: isDirectoryIndependentShellTest(step.argv, step),
     };
   }
   const selected = selectShellDispatch(argv, owner.shell, mac);
@@ -570,7 +603,12 @@ async function resolvePayloadInvocation(
     return { launchers: [], unbound: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
   }
   if (builtin) {
-    return { launchers: [], builtin, program, stringTest: isShellStringTest(selected.argv, step) };
+    return {
+      launchers: [],
+      builtin,
+      program,
+      independentTest: isDirectoryIndependentShellTest(selected.argv, step),
+    };
   }
   let plan = selected.plan;
   const launchers: SystemRunReceiver["execution"][] = [];
@@ -675,15 +713,27 @@ export async function resolveSystemRunFiles(params: {
       receivers?: SystemRunReceiver[];
     }
 > {
+  if (process.platform === "win32") {
+    return params.bindOperand
+      ? await resolvePreparedFileOperandSnapshot(params)
+      : { ok: true as const, snapshot: null };
+  }
+  const unwrapped = unwrapArgvForMutableOperand(params.argv);
+  const fileWrapper = unwrapped.launchers.some((token) =>
+    ["flock", "time"].includes(normalizeExecutableToken(token)),
+  );
+  const inspected = fileWrapper && (params.bindOperand || params.reviewed);
+  const selection = selectSystemRunShell(params.argv, inspected ? unwrapped.argv : undefined);
+  const transport = selection?.shell;
+  const shellCommand =
+    params.shellCommand ??
+    (inspected && transport ? extractBindableShellWrapperInlineCommand(transport) : null);
   const operand = params.bindOperand
-    ? await resolvePreparedFileOperandSnapshot(params)
+    ? await resolvePreparedFileOperandSnapshot({ ...params, shellCommand })
     : { ok: true as const, snapshot: null };
-  if (!operand.ok || process.platform === "win32") {
+  if (!operand.ok) {
     return operand;
   }
-  const selection = selectSystemRunShell(params.argv);
-  const transport = selection?.shell;
-  const unwrapped = unwrapArgvForMutableOperand(params.argv);
   const shell = transport ?? unwrapped.argv;
   const name = shell[0] ?? "";
   const bound =
@@ -700,12 +750,7 @@ export async function resolveSystemRunFiles(params: {
     (operand.snapshot || params.reviewed || params.relativeScriptSegments?.has(0)) &&
     usesRelativeScript(shell);
   if (direct) {
-    if (
-      !bound ||
-      !unwrapped.launchers.some((token) =>
-        ["flock", "time"].includes(normalizeExecutableToken(token)),
-      )
-    ) {
+    if (!bound || !fileWrapper) {
       return operand;
     }
   } else if (!transport && !operand.snapshot && !directScript && !scriptStartup) {
@@ -785,7 +830,18 @@ export async function resolveSystemRunFiles(params: {
     );
     index += argv.length - prefix.argv.length;
   }
-  if (!direct) {
+  if (direct) {
+    const receiver = launches.at(-1);
+    if (
+      receiver &&
+      (hasRelativeSelector(outerLauncher) ||
+        (!(await hasIndependentOperands(outerLauncher)) &&
+          (await hasRelativeInput(outerLauncher, params.cwd))))
+    ) {
+      receiver.requiresDirectory = true;
+      directoryInput = true;
+    }
+  } else {
     launches.push({ execution: outerLauncher, argvIndex, previous: launches.at(-1) });
   }
   let boundArgv: string[] | undefined;
@@ -808,10 +864,10 @@ export async function resolveSystemRunFiles(params: {
   let delegatedBuiltin = false;
   const pins: Parameters<typeof renderBoundShellLaunchers>[1] = [];
   const scopes = new Map<string, ShellScope & { step: ExecAuthorizationCandidate["sourceStep"] }>();
-  let plan = params.authorizationPlan;
-  if (params.shellCommand && isPosixScriptShell(name)) {
+  let plan = params.shellCommand === shellCommand ? params.authorizationPlan : undefined;
+  if (shellCommand && isPosixScriptShell(name)) {
     plan ??= await planShellAuthorization({
-      command: params.shellCommand,
+      command: shellCommand,
       shellArgv: shell,
       env: params.env,
       cwd: params.cwd,
@@ -825,11 +881,17 @@ export async function resolveSystemRunFiles(params: {
       }
       const { changedDirectory, loginPath } = owner;
       const scoped = index !== undefined && params.cwdBoundSegments?.has(index) === true;
+      const wholeLookup =
+        owner.wholeShell &&
+        !params.delegated &&
+        !scoped &&
+        !operand.snapshot &&
+        !(index !== undefined && params.relativeScriptSegments?.has(index));
       const context = {
         argvIndex: null,
         changedDirectory,
         loginPath,
-        pin: owner.pinLookup && (params.delegated || !functionCall),
+        pin: owner.pinLookup && (params.delegated || (!functionCall && !wholeLookup)),
         dynamicArguments: !hasLiteralShellWords(segment),
       };
       const {
@@ -837,7 +899,7 @@ export async function resolveSystemRunFiles(params: {
         primary,
         transparent,
         builtin,
-        stringTest,
+        independentTest,
         relativeScript,
         program: builtinName,
         unbound,
@@ -916,21 +978,14 @@ export async function resolveSystemRunFiles(params: {
         return { ok: false, message: LOGIN_CWD_DENIED };
       }
       if (loginPath || checkDirectory) {
-        const args = primary?.argv.slice(1) ?? [];
-        const relativeProgram =
-          primary &&
-          hasPathSelector(primary.rawExecutable) &&
-          !path.isAbsolute(primary.rawExecutable);
+        const relativeProgram = primary && hasRelativeSelector(primary);
         const expands = hasUnquotedShellExpansionSource(segment.raw, step?.zshEquals);
         const independent =
-          stringTest ||
+          independentTest ||
           (!relativeProgram &&
             !expands &&
             ((builtin && ["echo", "printf", "print", "string", "help"].includes(builtinName)) ||
-              (primary?.resolvedPath &&
-                hasDirectoryIndependentInput(primary.resolvedPath, args) &&
-                primary.resolvedRealPath &&
-                (await isSystemLauncherTarget(primary.resolvedPath, primary.resolvedRealPath)))));
+              (primary && (await hasIndependentOperands(primary)))));
         const childInput =
           !independent &&
           (expands ||
@@ -1083,14 +1138,14 @@ export async function resolveSystemRunFiles(params: {
     }
     files.push({ argvIndex: index ?? argvIndex, resolvedPath });
   }
-  if (pins.length && params.shellCommand) {
-    const rendered = renderBoundShellLaunchers(params.shellCommand, pins, scopes);
+  if (pins.length && shellCommand) {
+    const rendered = renderBoundShellLaunchers(shellCommand, pins, scopes);
     const argv = boundArgv ?? params.argv;
     const pinned =
       rendered.ok &&
       replacePosixShellInlineCommand({
         argv,
-        oldCommand: params.shellCommand,
+        oldCommand: shellCommand,
         nextCommand: rendered.command,
       });
     if (!pinned) {
@@ -1138,8 +1193,8 @@ export async function resolveSystemRunFiles(params: {
     programPreview:
       boundArgv &&
       params.bindOperand &&
-      params.shellCommand &&
-      maskExecApprovalCommand(params.shellCommand) !== params.shellCommand
+      shellCommand &&
+      maskExecApprovalCommand(shellCommand) !== shellCommand
         ? `Selected programs: ${formatExecCommand([
             ...launches.flatMap(({ argvIndex: index, execution }) =>
               index !== null && execution.resolvedPath ? [execution.resolvedPath] : [],
@@ -1229,6 +1284,7 @@ export function matchSystemRunLaunchers(
 
 export async function buildSystemRunApprovalPlan(
   params: {
+    ask?: ExecAsk;
     command?: unknown;
     rawCommand?: unknown;
     env?: Record<string, string> | null;
@@ -1321,7 +1377,7 @@ export async function buildSystemRunApprovalPlan(
   const mutableFileOperand = bindApproval
     ? await resolveSystemRunFiles({
         bindOperand: true,
-        bindLaunchDirectory: Boolean(cwd),
+        bindLaunchDirectory: Boolean(cwd) || params.ask === "always" || params.ask === "on-miss",
         preparingAllowlist: allowlist,
         approvedCwdSnapshot: hardening.approvedCwdSnapshot,
         delegated: preferMacAppExecHost,

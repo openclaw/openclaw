@@ -248,11 +248,12 @@ export function inspectFlockInvocation(argv: string[]) {
 function inspectTimeInvocation(argv: string[]) {
   let file: string | undefined;
   const command = unwrapDashOptionInvocation(argv, {
+    caseSensitive: true,
     onFlag: (flag, token, index) => {
-      if (TIME_FLAG_OPTIONS.has(flag)) {
+      const short = /^-[apqv]*([of]|$)/u.exec(token);
+      if (TIME_FLAG_OPTIONS.has(flag) || short?.[1] === "") {
         return "continue";
       }
-      const short = /^-[apqv]*([of])/u.exec(token);
       if (!short && !TIME_OPTIONS_WITH_VALUE.has(flag)) {
         return "invalid";
       }

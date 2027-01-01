@@ -31,6 +31,7 @@ import {
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
 } from "../infra/shell-inline-command.js";
+import { unwrapArgvForMutableOperand } from "../infra/system-run-mutable-file-operand.js";
 import { isLiteralWindowsDispatch } from "../infra/windows-shell-command.js";
 import type { RunResult } from "./invoke-types.js";
 
@@ -38,8 +39,12 @@ type SystemRunAllowlistAnalysis = ExecAllowlistAnalysis & {
   allowlistAuthorizationSatisfied: boolean;
 };
 
-export function selectSystemRunShell(argv: string[]) {
-  const shell = resolveShellWrapperTransportArgv(argv);
+export function selectSystemRunShell(argv: string[], inspected?: string[]) {
+  const shell =
+    resolveShellWrapperTransportArgv(argv) ??
+    (inspected &&
+      isPosixScriptShell(inspected[0] ?? "") &&
+      resolveShellWrapperTransportArgv(inspected));
   if (!shell) {
     return null;
   }
@@ -257,7 +262,7 @@ export async function resolveSystemRunExecArgv(params: {
 }
 
 export function resolvePosixShellPayload(argv: string[]) {
-  const selection = selectSystemRunShell(argv);
+  const selection = selectSystemRunShell(argv, unwrapArgvForMutableOperand(argv).argv);
   if (!selection) {
     return null;
   }

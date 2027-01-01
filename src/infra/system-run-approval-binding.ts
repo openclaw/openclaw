@@ -17,6 +17,7 @@ import {
   bindSandboxProfile,
   isPosixScriptShell,
   isTransparentEnv,
+  isSystemLauncherTarget,
   realpathForExec,
   resolveExternalLauncher,
   resolveExternalLaunchers,
@@ -940,22 +941,29 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
       const inspectedShell =
         reviewed &&
         !powerShellFile &&
-        invocation.launchers.length === 1 &&
         (wrapper === "flock" || wrapper === "time") &&
         (params.shellCommand ||
+          (reviewed.mutableFileOperand && extractShellWrapperInlineCommand(invocation.argv)) ||
           (script &&
             reviewed.mutableFileOperand?.argvIndex ===
               reviewed.argv.length - invocation.argv.length + script.index));
       if (
-        (wrapper !== "env" && !inspectedShell) ||
-        (isPosixScriptShell(invocation.argv[0] ?? "") &&
-          params.shellCommand &&
-          innerLaunchers.length > 0)
+        !inspectedShell &&
+        (wrapper !== "env" || (isPosixScriptShell(invocation.argv[0] ?? "") && params.shellCommand && innerLaunchers.length > 0))
       ) {
         return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
       }
       for (const name of innerLaunchers) {
-        external.push(await resolveExternalLauncher([name], params));
+        const launcher = await resolveExternalLauncher([name], params);
+        if (
+          inspectedShell &&
+          (!launcher.resolvedPath ||
+            !launcher.resolvedRealPath ||
+            !(await isSystemLauncherTarget(launcher.resolvedPath, launcher.resolvedRealPath)))
+        ) {
+          return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+        }
+        external.push(launcher);
       }
       const receiver = await resolveExternalLauncher(invocation.argv, params);
       if (selectedEnv) {
