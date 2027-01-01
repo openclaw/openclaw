@@ -125,6 +125,7 @@ export function registerTurnHistoryContract<T extends object>(
       { terminal: { kind: string }; assistantTexts: string[] }
     >
   >,
+  { steering = true }: { steering?: boolean } = {},
 ) {
   it("saves every answer, tool call and steer once, in the order they happened", async () => {
     const beforeSteer = [
@@ -133,13 +134,15 @@ export function registerTurnHistoryContract<T extends object>(
       "call:1",
       "result:1",
       "assistant:LONG ANSWER",
-      "user:STEER",
+      ...(steering ? ["user:STEER"] : []),
     ];
     const result = await harness.run(async ({ say, tool, steer }) => {
       await say("LOOKING");
       await tool("t1");
       await say("LONG ANSWER");
-      await steer("STEER");
+      if (steering) {
+        await steer("STEER");
+      }
       expect(await harness.rows()).toEqual(beforeSteer);
       await tool("t2");
       await say("SHORT ANSWER");
