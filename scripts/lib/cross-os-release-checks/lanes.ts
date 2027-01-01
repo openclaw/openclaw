@@ -99,6 +99,7 @@ import {
   needsCaptureProof,
   pinWindowsRelease,
   prepareWindowsCapture,
+  snapshotTree,
   verifyRestartedGateway,
   verifyUpgrade,
 } from "./windows-capture.ts";
@@ -241,6 +242,10 @@ export async function runUpgradeLane(
       version: readInstalledVersion(lane.prefixDir),
     };
 
+    const requireUpgrade = needsCaptureProof(params.build.candidateVersion);
+    if (requireUpgrade) {
+      verifyUpgrade(params.baselineSpec, baseline.version, params.build.candidateVersion);
+    }
     if (baseline.version === "2026.9.2" && params.build.candidateVersion === "2026.9.3") {
       return await runPackagedSelfUpdateTransition({
         ...params,
@@ -286,7 +291,10 @@ export async function runUpgradeLane(
       try {
         updateResult = await runUpdate();
       } catch (error) {
-        if (!isRecoverableWindowsPackagedUpgradeTimeoutError(error, process.platform)) {
+        if (
+          requireUpgrade ||
+          !isRecoverableWindowsPackagedUpgradeTimeoutError(error, process.platform)
+        ) {
           throw error;
         }
         usedWindowsPackagedUpgradeTimeoutFallback = true;
@@ -340,11 +348,15 @@ export async function runUpgradeLane(
       }
     }
     result.updateTimings = parsePackagedUpgradeUpdateTimings(updateResult.stdout);
+    const usedWindowsPackagedUpgradeFallback =
+      updateFallback?.action === "direct-candidate-install";
+    if (requireUpgrade && usedWindowsPackagedUpgradeFallback) {
+      verifyPackagedUpgradeUpdateResult(updateResult);
+      throw new Error("A direct install cannot qualify a Windows upgrade");
+    }
     if (updateFallback) {
       result.updateFallback = updateFallback;
     }
-    const usedWindowsPackagedUpgradeFallback =
-      updateFallback?.action === "direct-candidate-install";
     if (usedWindowsPackagedUpgradeFallback) {
       await runTimedLanePhase(lane, "update-fallback-install", async () => {
         await installPackageSpec({
@@ -388,14 +400,6 @@ export async function runUpgradeLane(
         }),
       );
     }
-    if (needsCaptureProof(params.build.candidateVersion)) {
-      verifyUpgrade(
-        params.baselineSpec,
-        baseline.version,
-        params.build.candidateVersion,
-        usedWindowsPackagedUpgradeFallback,
-      );
-    }
     let installed: { version: string; commit: string } | undefined;
     if (!preparedRunId) {
       await runTimedLanePhase(lane, "run-bundled-plugin-postinstall", () =>
@@ -415,7 +419,6 @@ export async function runUpgradeLane(
       lane,
       env,
       cleanup,
-      preparedRunId,
       afterGatewayReady: preparedRunId
         ? async () => {
             const activated = await runTimedLanePhase(
@@ -536,7 +539,6 @@ async function runPackagedGatewaySmoke(
     cleanup: Cleanup[];
     beforeGatewayStart?: () => Promise<void>;
     build: CandidateBuild;
-    preparedRunId?: string;
     afterGatewayReady?: () => Promise<void | string>;
   },
 ) {
@@ -545,34 +547,9 @@ async function runPackagedGatewaySmoke(
   const logPath = (phase: string) => join(params.logsDir, `${lane.name}-${phase}.log`);
   const gatewayPortReservation = await reserveGatewayPortForLane(lane);
   cleanup.push(() => gatewayPortReservation.release());
-  const proof = needsCaptureProof(params.build.candidateVersion);
-  const ordinary =
-    proof && !params.preparedRunId ? pinWindowsRelease(lane, params.build) : undefined;
-  async function configure(release?: ReturnType<typeof pinWindowsRelease>) {
-    const capture = release
-      ? prepareWindowsCapture(lane, params.build, logPath("capture-integrity"), release)
-      : undefined;
-    const phase = release?.generation ? "capture-models-set" : "models-set";
-    let observed = false;
-    await runTimedLanePhase(lane, phase, () =>
-      runModelsSet({
-        lane,
-        env,
-        cliPath: release?.cliPath,
-        providerConfig: params.providerConfig,
-        logPath: logPath(phase),
-        afterModelSet: () => {
-          capture?.verify("after-models-set");
-          observed = true;
-        },
-      }),
-    );
-    if (capture && !observed) {
-      throw new Error("Missing models set reclamation check");
-    }
-    capture?.verify("after-model-config");
-    return capture;
-  }
+  const prefix = needsCaptureProof(params.build.candidateVersion)
+    ? snapshotTree(lane.prefixDir)
+    : undefined;
   await runTimedLanePhase(lane, "onboard", () =>
     runOnboard({
       lane,
@@ -581,7 +558,14 @@ async function runPackagedGatewaySmoke(
       logPath: logPath("onboard"),
     }),
   );
-  const ordinaryCapture = await configure(ordinary);
+  await runTimedLanePhase(lane, "models-set", () =>
+    runModelsSet({
+      lane,
+      env,
+      providerConfig: params.providerConfig,
+      logPath: logPath("models-set"),
+    }),
+  );
   if (params.beforeGatewayStart) {
     await params.beforeGatewayStart();
   }
@@ -606,7 +590,7 @@ async function runPackagedGatewaySmoke(
   const agent = await runTimedLanePhase(lane, "agent-turn", () =>
     runAgentTurn({ lane, env, label: lane.name, logPath: logPath("agent") }),
   );
-  if (!proof) {
+  if (!prefix) {
     return agent;
   }
   async function stopOwnedGateway() {
@@ -624,17 +608,24 @@ async function runPackagedGatewaySmoke(
     }
   }
   await runTimedLanePhase(lane, "capture-restart", async () => {
-    ordinaryCapture?.verify("after-agent");
     await stopOwnedGateway();
-    if (params.preparedRunId && !activatedCli) {
-      throw new Error("Missing verified activated CLI");
-    }
-    const release = ordinary ?? pinWindowsRelease(lane, params.build, activatedCli || undefined);
-    const capture = ordinaryCapture ?? (await configure(release));
-    if (!capture) {
-      throw new Error("Missing Windows capture proof");
-    }
-    capture.verify("before-restart");
+    const release = pinWindowsRelease(lane, params.build, activatedCli || undefined);
+    const capture = prepareWindowsCapture(
+      lane,
+      params.build,
+      logPath("capture-integrity"),
+      release,
+      prefix,
+    );
+    await runOpenClaw({
+      lane,
+      env,
+      cliPath: release.cliPath,
+      args: ["models", "set", params.providerConfig.model],
+      logPath: logPath("capture-models-set"),
+      timeoutMs: 120_000,
+    });
+    capture.verify("after-models-set");
     gatewayHolder.current = await startGateway({
       lane,
       env,

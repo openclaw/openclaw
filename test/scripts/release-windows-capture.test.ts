@@ -38,15 +38,14 @@ it("requires a real pinned upgrade only on the selected Windows candidate", () =
   expect(needsCaptureProof(build.candidateVersion, "win32")).toBe(true);
   expect(needsCaptureProof(build.candidateVersion, "linux")).toBe(false);
   expect(needsCaptureProof("2026.11.36", "win32")).toBe(false);
-  const check = (baseline: string, direct = false) =>
-    verifyUpgrade(`openclaw@${baseline}`, baseline, build.candidateVersion, direct);
+  const check = (baseline: string) =>
+    verifyUpgrade(`openclaw@${baseline}`, baseline, build.candidateVersion);
   check("2026.11.36");
-  expect(() => check("2026.11.36", true)).toThrow(/real upgrade/);
   expect(() => check(build.candidateVersion)).toThrow(/real upgrade/);
   expect(() => check("2026.11.38")).toThrow(/real upgrade/);
-  expect(() =>
-    verifyUpgrade("openclaw@latest", "2026.11.36", build.candidateVersion, false),
-  ).toThrow(/pinned/);
+  expect(() => verifyUpgrade("openclaw@latest", "2026.11.36", build.candidateVersion)).toThrow(
+    /pinned/,
+  );
 });
 it("checks both the ordinary install and activated bytes independently of the bootstrap", () => {
   const root = dirs.make("release-capture-");

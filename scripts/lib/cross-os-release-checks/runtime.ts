@@ -172,25 +172,15 @@ export async function waitForGateway(params: GatewayReadinessParams) {
   );
 }
 
-export async function runModelsSet(
-  params: LaneCommandParams & {
-    providerConfig: ProviderConfig;
-    cliPath?: string;
-    afterModelSet?: () => void;
-  },
-) {
+export async function runModelsSet(params: LaneCommandParams & { providerConfig: ProviderConfig }) {
   for (const args of buildReleaseModelConfigCommands(params.providerConfig)) {
     await runOpenClaw({
       lane: params.lane,
       env: params.env,
       args,
-      cliPath: params.cliPath,
       logPath: params.logPath,
       timeoutMs: 2 * 60 * 1000,
     });
-    if (args[0] === "models" && args[1] === "set") {
-      params.afterModelSet?.();
-    }
   }
 }
 

@@ -16,10 +16,9 @@ export function needsCaptureProof(version: string, platform = process.platform) 
   return platform === "win32" && version === "2026.11.37";
 }
 
-export function verifyUpgrade(spec: string, baseline: string, candidate: string, direct: boolean) {
+export function verifyUpgrade(spec: string, baseline: string, candidate: string) {
   assert(
-    !direct &&
-      baseline &&
+    baseline &&
       spec === `openclaw@${baseline}` &&
       compareReleaseVersions(baseline, candidate) === -1,
     "Windows capture proof requires a pinned older baseline and a real upgrade.",
@@ -182,7 +181,9 @@ export function prepareWindowsCapture(
   build: CandidateBuild,
   logPath: string,
   release: ReturnType<typeof pinWindowsRelease>,
+  prefix: ReturnType<typeof snapshotTree>,
 ) {
+  assert.deepEqual(release.initial.prefix, prefix, "Install changed during live smoke");
   const isReclaimed = stageReleasedAdmission(lane);
   const state = lane.stateDir;
   const releases = directory(directory(state, "git-install"), "releases");
