@@ -154,6 +154,13 @@ function unresolvedStream(runtime: Runtime, child: { name: string; id: string })
   );
 }
 
+function streamCleanupError(cause: unknown): Error {
+  return new Error(
+    `Could not retire all previous shared Docker streams. Check the original Docker daemon and retry. Stop the Gateway before manually retiring a stream. ${cause instanceof Error ? cause.message : String(cause)}`,
+    { cause },
+  );
+}
+
 function missingRegistryOwner(
   runtime: { name: string; id: string },
   verifyPresence = false,
@@ -418,6 +425,7 @@ export async function retirePreviousSharedStreams(params: {
     throw unresolvedStream(runtime, first);
   }
   const { recoverSandboxPersistentExecOrphans } = await import("./persistent-exec.js");
+  const failures: unknown[] = [];
   try {
     await recoverSandboxPersistentExecOrphans({
       target: dockerPersistentTargetFromEngineTarget(target),
@@ -428,18 +436,22 @@ export async function retirePreviousSharedStreams(params: {
     });
   } catch (error) {
     assertCurrent();
-    const names = owned.map((row) => `${row.name} (${row.id})`).join(", ");
-    throw new Error(
-      `Could not retire all previous shared streams (${names}). Retire the remaining streams through their original Gateway or engine before recreating ${runtime.entry.containerName}. ${error instanceof Error ? error.message : String(error)}`,
-      { cause: error },
-    );
+    signal.throwIfAborted();
+    failures.push(streamCleanupError(error));
   }
-  rows = await inventory();
+  try {
+    rows = await inventory();
+  } catch (error) {
+    assertCurrent();
+    signal.throwIfAborted();
+    throw recoveryNotice([
+      ...failures,
+      error,
+      ...owned.map((row) => missingRegistryOwner(row, true)),
+    ]);
+  }
   const remaining = rows.filter((row) => !row.current && (owns(row) || linked(row)));
-  if (!remaining.length) {
-    return;
-  }
-  const { entries } = await readRegistry(database);
+  const entries = remaining.length ? (await readRegistry(database)).entries : [];
   assertCurrent();
   for (const child of remaining) {
     const parent = rows.find((row) => !row.current && row.id === child.streamParent);
@@ -456,8 +468,11 @@ export async function retirePreviousSharedStreams(params: {
           (runtime.kind !== "container" || entry.containerName !== runtime.entry.containerName),
       )
     ) {
-      throw unresolvedStream(runtime, child);
+      failures.push(unresolvedStream(runtime, child));
     }
+  }
+  if (failures.length) {
+    throw recoveryNotice(failures);
   }
 }
 
@@ -844,12 +859,7 @@ export async function retireLegacySharedSandboxes(
           signal,
         });
       } catch (error) {
-        retainFailure(
-          new Error(
-            `Could not retire all previous shared Docker streams. Check the original Docker daemon and retry. Stop the Gateway before manually retiring a stream. ${error instanceof Error ? error.message : String(error)}`,
-            { cause: error },
-          ),
-        );
+        retainFailure(streamCleanupError(error));
       }
       try {
         listed = await readInventory(selected);

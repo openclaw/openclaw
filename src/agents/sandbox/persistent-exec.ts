@@ -197,17 +197,33 @@ async function recoverOrphansOnTarget(
   containerIds?: readonly string[],
   signal?: AbortSignal,
 ) {
+  const failures: unknown[] = [];
+  const retainFailure = (error: unknown) => {
+    signal?.throwIfAborted();
+    store.assertCurrent();
+    failures.push(error);
+  };
   for (const receipt of await listDockerPersistentExecContainers(
     target,
     store.custodyScope,
     containerIds,
     signal,
+    retainFailure,
   )) {
     const current = await store.list();
     store.assertCurrent();
     if (!current.some((record) => record.attemptId === receipt.attemptId)) {
-      await stopDockerPersistentExec(receipt, store.assertCurrent, signal);
+      try {
+        await stopDockerPersistentExec(receipt, store.assertCurrent, signal);
+      } catch (error) {
+        retainFailure(error);
+      }
     }
+  }
+  if (failures.length) {
+    throw new AggregateError(failures, [...new Set(failures.map(formatErrorMessage))].join("\n"), {
+      cause: failures[0],
+    });
   }
 }
 

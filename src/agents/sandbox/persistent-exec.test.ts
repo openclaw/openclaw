@@ -39,6 +39,7 @@ import { createSandboxPersistentExecStore } from "./persistent-exec-store.js";
 import type { SandboxPersistentExecRecord } from "./persistent-exec-store.types.js";
 import {
   createSandboxPersistentExecOwner,
+  recoverSandboxPersistentExecOrphans,
   settleSandboxPersistentExecsForRetirement,
 } from "./persistent-exec.js";
 import {
@@ -505,6 +506,42 @@ it("keeps live custody acquired while orphan discovery is pending", async () => 
   expect(stopDockerPersistentExec).not.toHaveBeenCalled();
   await f.expectCustody({ phase: "reserved" });
 });
+
+it.each(["cancellation", "owner loss"] as const)(
+  "stops orphan recovery immediately on %s",
+  async (interruption) => {
+    const controller = new AbortController();
+    const error = new Error(interruption);
+    let owned = true;
+    const other = {
+      ...f.receipt,
+      attemptId: "00000000-0000-4000-8000-000000000002",
+      containerId: "d".repeat(64),
+    };
+    vi.mocked(listDockerPersistentExecContainers).mockResolvedValueOnce([f.receipt, other]);
+    vi.mocked(stopDockerPersistentExec).mockImplementationOnce(async () => {
+      if (interruption === "cancellation") {
+        controller.abort(error);
+      } else {
+        owned = false;
+      }
+      throw new Error("Docker removal failed");
+    });
+    await expect(
+      recoverSandboxPersistentExecOrphans({
+        target: f.receipt.target,
+        containerIds: [f.receipt.containerId, other.containerId],
+        signal: controller.signal,
+        assertCurrent() {
+          if (!owned) {
+            throw error;
+          }
+        },
+      }),
+    ).rejects.toBe(error);
+    expect(stopDockerPersistentExec).toHaveBeenCalledOnce();
+  },
+);
 
 it.each([
   { status: "live", phase: "running" },

@@ -1217,6 +1217,8 @@ it.each([
   "browser",
   "cleanup failure",
   "partial cleanup",
+  "first cleanup failure",
+  "first inspection failure",
   "other registered parent",
   "workspace settlement",
 ] as const)(
@@ -1238,7 +1240,9 @@ it.each([
     const otherAttempt = "00000000-0000-4000-8000-000000000002";
     const otherName = "other-registered-shared";
     const other = scenario === "other registered parent";
-    const partial = scenario === "partial cleanup";
+    const firstBlocked =
+      scenario === "first cleanup failure" || scenario === "first inspection failure";
+    const partial = scenario === "partial cleanup" || firstBlocked;
     if (other) {
       await updateRegistry({ ...legacy(), containerName: otherName });
       const reservation = await store.reserve(
@@ -1268,8 +1272,10 @@ it.each([
     );
     let childRunning = true;
     let secondRunning = partial;
-    let refuseSecond = partial;
-    let refuseRemoval = scenario === "cleanup failure";
+    let refuseSecond = partial && !firstBlocked;
+    let refuseRemoval = scenario === "cleanup failure" || scenario === "first cleanup failure";
+    let failInspection = scenario === "first inspection failure";
+    let failRefresh = false;
     listed = scenario !== "missing";
     const removed: string[] = [];
     const original = vi.mocked(execContainer).getMockImplementation()!;
@@ -1282,6 +1288,9 @@ it.each([
       if (args[0] === "ps" && args.includes("label=openclaw.sessionKey=shared")) {
         if (!originalEngine) {
           return result();
+        }
+        if (failRefresh && removed.length) {
+          throw new Error("Docker inventory refresh unavailable");
         }
         const rows = [
           listed && `${id}\t${name}\t${hash}`,
@@ -1303,6 +1312,9 @@ it.each([
         return result(`${id} false false`);
       }
       if (args[0] === "inspect" && (inspected === childId || inspected === otherChild)) {
+        if (failInspection && inspected === childId) {
+          throw new Error("Stream inspection failed");
+        }
         if (
           (inspected === childId && !childRunning) ||
           (inspected === otherChild && !other && !secondRunning)
@@ -1367,19 +1379,54 @@ it.each([
       return runtime;
     };
     if (partial) {
-      const failure = await expectSandboxWorkspaceRecovery(
-        prepare(),
-        /Original Docker stream container still exists/u,
-      );
+      const secondName = `openclaw-stream-${otherAttempt}`;
+      const blocked = firstBlocked
+        ? { name: childName, id: childId }
+        : { name: secondName, id: otherChild };
+      const cleared = firstBlocked
+        ? { name: secondName, id: otherChild }
+        : { name: childName, id: childId };
+      const attempted = failInspection ? [otherChild] : [childId, otherChild];
+      const detail = failInspection
+        ? /Stream inspection failed/u
+        : /Original Docker stream container still exists/u;
+      const failure = await expectSandboxWorkspaceRecovery(prepare(), detail);
       const message = administratorMessage(failure);
-      expect(removed).toEqual([childId, otherChild]);
-      expect(message).toContain(
-        `openclaw-stream-${otherAttempt} (${otherChild}) has no matching registry owner`,
-      );
-      expect(message).not.toContain(childName);
-      expect(message).not.toContain(childId);
-      expect(childRunning).toBe(false);
-      expect(secondRunning).toBe(true);
+      expect(removed).toEqual(attempted);
+      expect(message).toContain(`${blocked.name} (${blocked.id}) has no matching registry owner`);
+      expect(message).not.toContain(cleared.name);
+      expect(message).not.toContain(cleared.id);
+      expect(childRunning).toBe(firstBlocked);
+      expect(secondRunning).toBe(!firstBlocked);
+      for (const unavailable of [false, true]) {
+        childRunning = true;
+        secondRunning = true;
+        failRefresh = unavailable;
+        removed.length = 0;
+        const failed = await run();
+        expect(failed.exit).toHaveBeenCalledWith(1);
+        const notice = failed.error.mock.calls.flat().join("\n");
+        expect(notice).toMatch(detail);
+        expect(removed).toEqual(attempted);
+        if (unavailable) {
+          expect(notice).toContain("Docker inventory refresh unavailable");
+          for (const stream of [blocked, cleared]) {
+            expect(notice).toContain(
+              `${stream.name} (${stream.id}) was found without a matching registry owner`,
+            );
+          }
+        } else {
+          expect(notice).toContain(
+            `${blocked.name} (${blocked.id}) still depends on this registration`,
+          );
+          expect(notice).not.toContain(cleared.name);
+          expect(notice).not.toContain(cleared.id);
+        }
+        expect(await readRegistryEntry(name)).toMatchObject({ containerName: name });
+      }
+      failRefresh = false;
+      failInspection = false;
+      refuseRemoval = false;
       refuseSecond = false;
       removed.length = 0;
     }
@@ -1396,7 +1443,7 @@ it.each([
     expect(runtime.error.mock.calls).toEqual([]);
     expect(runtime.exit).not.toHaveBeenCalledWith(1);
     expect(removed).toEqual(
-      scenario === "missing" ? [childId] : [partial ? otherChild : childId, id],
+      scenario === "missing" ? [childId] : [partial && !firstBlocked ? otherChild : childId, id],
     );
     expect(childRunning).toBe(false);
     if (browser) {
