@@ -94,16 +94,6 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     sandbox,
   } = connection;
   const { toolBridge } = attemptTools;
-  const currentInboundContext =
-    params.spawnWorkspaceGuidance &&
-    toolBridge.callableTools.some((tool) => tool.name === "sessions_spawn")
-      ? {
-          text: joinPresentSections(
-            params.currentInboundContext?.text,
-            params.spawnWorkspaceGuidance,
-          ),
-        }
-      : params.currentInboundContext;
   const collaboration = buildTurnCollaborationMode(params).settings;
   const isTelegram = (params.messageChannel ?? params.messageProvider) === "telegram";
   const usesSelectedHistory = Boolean(
@@ -282,7 +272,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
           ),
           prompt: joinPresentSections(
             params.prompt,
-            currentInboundContext?.text,
+            params.currentInboundContext?.text,
             buildOpenClawPromptContext(true),
             inputAttachmentNote,
           ),
@@ -428,7 +418,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     resolveAgentHarnessBeforePromptBuildResult({
       currentUserMessage:
         admittedMessage ?? (params.pluginRuntimeRefreshMessages ? "" : params.prompt),
-      prompt: prependCurrentInboundContext(promptState.promptText, currentInboundContext),
+      prompt: prependCurrentInboundContext(promptState.promptText, params.currentInboundContext),
       developerInstructions: {
         build: ({ hasToolRestrictions }) => {
           if (hasToolRestrictions) {
@@ -753,7 +743,6 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
   let workspaceReferencesIncluded = true;
   return {
     context,
-    currentInboundContext,
     get contextImageGroups() {
       return turnContextImageGroups;
     },

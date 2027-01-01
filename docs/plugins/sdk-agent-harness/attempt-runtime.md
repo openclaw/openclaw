@@ -144,6 +144,12 @@ resumed sessions. Steering has its own `options.currentInboundContext`; do not r
 first turn's context. Keep this context out of the original user transcript and question
 answers. It is model context, not tool authority.
 
+If the host supplies `spawnWorkspaceGuidance`, check the final callable tools after
+applying the harness's exclusions and run policy. Include the instruction once in
+the current model input only if `sessions_spawn` can run. Check again on each
+retry or fallback. Keep the instruction out of session instructions, saved prompt
+projections, user transcripts and steering messages. It grants no permissions.
+
 `resolveAgentHarnessBeforePromptBuildResult` from
 `openclaw/plugin-sdk/agent-harness-runtime` runs prompt hooks:
 

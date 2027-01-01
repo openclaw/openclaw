@@ -186,6 +186,23 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it("scopes workspace guidance to the current callable helper across resume", async () => {
+  const guidance = "Omit workspace selectors for this helper.";
+  const fixture = await createFixture({
+    spawnWorkspaceGuidance: guidance,
+    currentInboundContext: { text: "Current context" },
+  });
+  promptFixture.declarations = toolDeclarations("sessions_spawn");
+  const binding = await fixture.run();
+  promptFixture.declarations = toolDeclarations("read");
+  await fixture.run(binding, { prompt: "Follow-up" });
+  expect(fixture.requests[0]?.agent.instructions).not.toContain(guidance);
+  expect(promptFixture.turnInputs[0]?.split(guidance)).toHaveLength(2);
+  expect(promptFixture.turnInputs[0]).toContain("Current context");
+  expect(promptFixture.turnInputs[1]).not.toContain(guidance);
+  expect(promptFixture.turnInputs[1]).toContain("Follow-up");
+});
+
 it.each([
   {
     environment: "openai_hosted",

@@ -1439,7 +1439,17 @@ export async function runAcpHarnessAttempt(params: {
     const instructions = built.developerInstructions
       ? `Conversation instructions:\n${built.developerInstructions}`
       : undefined;
-    const currentTurn = `Current turn:\n${built.prompt}`;
+    const canSpawn =
+      targetToolNames.includes("sessions_spawn") &&
+      (toolNames.includes("sessions_spawn") || toolNames.includes("dispatch_action"));
+    const currentPrompt = buildCurrentInboundPrompt({
+      context:
+        canSpawn && input.spawnWorkspaceGuidance
+          ? { text: input.spawnWorkspaceGuidance }
+          : undefined,
+      prompt: built.prompt,
+    });
+    const currentTurn = `Current turn:\n${currentPrompt}`;
     const inputImages = input.images ?? [];
     const windowTokens =
       (input.contextTokenBudget ?? input.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS) -

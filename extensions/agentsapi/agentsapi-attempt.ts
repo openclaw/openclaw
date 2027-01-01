@@ -532,12 +532,19 @@ export async function runAgentsApiAttempt(
       },
     });
     lifecycle.emitLifecycleStart({ provider: "openai", model: params.model.id });
+    const currentPrompt = buildCurrentInboundPrompt({
+      context:
+        params.spawnWorkspaceGuidance && surface?.callableToolNames.includes("sessions_spawn")
+          ? { text: params.spawnWorkspaceGuidance }
+          : undefined,
+      prompt: promptBuild.prompt,
+    });
     const turnInput = await buildAgentsApiTurnInput(
       params,
       declarations,
       !creatingSession && historyContext
-        ? [historyContext, "Current user request:", promptBuild.prompt].join("\n\n")
-        : promptBuild.prompt,
+        ? [historyContext, "Current user request:", currentPrompt].join("\n\n")
+        : currentPrompt,
       inputs.mappingText,
       environment.type,
       assertCurrent,
