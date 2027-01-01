@@ -35,6 +35,8 @@ export const SCHEMA_READER_FLOOR_GUARD_FILES = [
   "scripts/lib/typecheck-inert.mts",
   "scripts/lib/native-typescript.mts",
   "scripts/lib/ts-guard-utils.mts",
+  "src/infra/database-engine/postgres-schema-fragment.ts",
+  "src/state/openclaw-agent-transcript-v2-schema.ts",
 ];
 
 export const SCHEMA_READER_FLOOR_ALLOWLIST_FILES = {
@@ -76,4 +78,19 @@ export const SCHEMA_READER_FLOOR_PATHS = [
   ...Object.values(SCHEMA_READER_FLOOR_ENGINE_FILES),
   ...Object.values(SCHEMA_READER_FLOOR_STEP_FILES).flat(),
   ...SCHEMA_READER_FLOOR_CONTENT_FILES,
+];
+
+export const SCHEMA_READER_FLOOR_WATCHED_GLOBS = [
+  ...SCHEMA_READER_FLOOR_PATHS,
+  "src/state/openclaw-agent-member-access-schema.ts",
+  "src/state/postgres-schema.generated/**",
+  "src/infra/sqlite-schema-catalog*.ts",
+  "src/infra/sqlite-schema-contract*.ts",
+];
+
+export const SCHEMA_READER_FLOOR_CI_GLOBS = [
+  ".github/workflows/ci.yml",
+  ".github/actions/**",
+  "scripts/ci-build-manifest.mjs",
+  "scripts/tsx.mjs",
 ];

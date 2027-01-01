@@ -109,7 +109,7 @@ function makeRuntime(
   return {
     ensureSession: vi.fn(async () => ({ sessionKey: "native" })),
     advertisesHttpMcp: vi.fn(async () => false),
-    getAgentCapabilities: vi.fn(async () => ({})),
+    advertisesAntigravity: vi.fn(async () => false),
     advertisesSystemPromptAppend: vi.fn(async () => false),
     getCapabilities: vi.fn(async () => ({ controls: [], steer: false })),
     findSession: vi.fn(async () => ({ sessionKey: "native" })),
@@ -147,7 +147,7 @@ async function runTurn(runtime: CompleteAcpRuntime) {
       requestApproval: vi.fn(),
       waitForApproval: vi.fn(),
     },
-    model: { api: "acp", id: "test-model", contextWindow: 1_000_000 },
+    model: { api: "acp", id: "test-model", input: ["text"], contextWindow: 1_000_000 },
     modelId: "test-model",
     prompt: "next question",
     provider: "acpx",

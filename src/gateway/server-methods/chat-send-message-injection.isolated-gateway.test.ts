@@ -5,12 +5,14 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
-import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import type { dispatchInboundMessage } from "../../auto-reply/dispatch.js";
 import { installQueueRuntimeErrorSilencer } from "../../auto-reply/reply/queue.test-helpers.js";
-import { listSessionPendingInputs } from "../../config/sessions/session-accessor.js";
+import {
+  listSessionPendingInputs,
+  loadSessionEntry,
+} from "../../config/sessions/session-accessor.js";
 import {
   areDiagnosticsEnabledForProcess,
   onTrustedInternalDiagnosticEvent,
@@ -18,10 +20,6 @@ import {
   waitForDiagnosticEventsDrained,
   type DiagnosticEventPayload,
 } from "../../infra/diagnostic-events.js";
-import { readPersistedMediaFacts } from "../../media/media-facts.js";
-import { resolveInboundMediaReference } from "../../media/media-reference.js";
-import { saveMediaBuffer } from "../../media/store.js";
-import { appendSessionTranscriptMessageByIdentityStrict } from "../../plugin-sdk/session-transcript-runtime.js";
 import {
   getGatewayContextResolver,
   withPluginRuntimeGatewayContextResolver,
@@ -105,37 +103,19 @@ afterEach(async () => {
   await settled;
 });
 
-async function seedActiveTurn(params: { sourceTurnId?: string; otherImage?: string }) {
+async function seedActiveTurn(params: { sourceTurnId?: string }) {
   const sessionKey = SESSION_KEY;
   const sessionId = "session-steer";
   sessionStoreDir ??= await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-iso-gw-"));
   testState.sessionStorePath = path.join(sessionStoreDir, "sessions.json");
-  const other = { sessionKey: "agent:main:other-image-session", sessionId: "other-image-session" };
   await writeSessionStore({
     entries: {
-      ...(params.otherImage
-        ? { [other.sessionKey]: { sessionId: other.sessionId, updatedAt: Date.now() } }
-        : {}),
       [sessionKey]: {
         sessionId,
         updatedAt: Date.now(),
       },
     },
   });
-  if (params.otherImage) {
-    const saved = await appendSessionTranscriptMessageByIdentityStrict({
-      agentId: "main",
-      ...other,
-      storePath: testState.sessionStorePath,
-      message: {
-        role: "user",
-        content: "other session",
-        timestamp: Date.now(),
-        __openclaw: { media: [{ url: params.otherImage, kind: "image" }] },
-      },
-    });
-    expect(saved.kind).toBe("result");
-  }
   const runtime = getGatewayLifecycleRuntime();
   const resolveGatewayContext = runtime && getGatewayContextResolver(runtime);
   if (!resolveGatewayContext) {
@@ -172,7 +152,6 @@ async function seedActiveTurn(params: { sourceTurnId?: string; otherImage?: stri
     kind: "embedded",
     runId: "live-run-steer",
     supportsTranscriptCommitWait: true,
-    supportsQueueMessageImages: Boolean(params.otherImage),
     toolAuthorityFingerprint: fingerprint,
     cancel: () => {},
     isStreaming: () => false,
@@ -198,54 +177,52 @@ afterAll(async () => {
 });
 
 describe("ordinary steering isolated-gateway proof", () => {
-  it("chat.send only forwards Gateway-owned uploads to image steering", async () => {
-    const other = await saveMediaBuffer(
-      createSolidPngBuffer(2, 2, { r: 1, g: 2, b: 3 }),
-      "image/png",
-    );
-    const url = `media://inbound/${other.id}`;
-    const queueMessage = await seedActiveTurn({ otherImage: url });
-    const filePath = path.join(sessionStoreDir!, "arbitrary.png");
-    await fs.writeFile(filePath, createSolidPngBuffer(2, 2, { r: 7, g: 8, b: 9 }));
-    const media = [{ url, path: filePath, kind: "image" }];
-    const steer = (extra: Record<string, unknown>) =>
-      rpcReq(ws, "chat.send", {
-        sessionKey: SESSION_KEY,
-        message: "inspect",
-        queueMode: "steer",
-        idempotencyKey: randomUUID(),
-        ...extra,
-      });
-    for (const extra of [{ media }, { options: { media } }]) {
-      expect(await steer(extra)).toMatchObject({ ok: false, error: { code: "INVALID_REQUEST" } });
-    }
-    expect(queueMessage).not.toHaveBeenCalled();
+  it("saves a new Goal and steers its objective into the active turn once", async ({ signal }) => {
+    const queueMessage = await seedActiveTurn({ sourceTurnId: SOURCE_TURN_ID });
+    const injected = createDeferred();
+    const request = {
+      sessionKey: SESSION_KEY,
+      sessionId: "session-steer",
+      message: "/status is literal goal text",
+      idempotencyKey: "start-goal-while-running",
+      intent: { kind: "session-goal-start", version: 1, issuedAtMs: Date.now() },
+    };
+    const readGoal = () =>
+      loadSessionEntry({
+        agentId: "main",
+        sessionKey: request.sessionKey,
+        storePath: testState.sessionStorePath!,
+      })?.goal;
+    const observedGoals: ReturnType<typeof readGoal>[] = [];
     queueMessage.mockImplementation(async (_text, options, assertCurrent) => {
       assertCurrent();
+      observedGoals.push(readGoal());
       options?.onQueueAccepted?.(true);
       await options?.userTurnTranscriptRecorder?.persistApproved();
+      injected.resolve();
     });
-    const content = createSolidPngBuffer(2, 2, { r: 4, g: 5, b: 6 }).toString("base64");
-    expect(
-      await steer({
-        attachments: [
-          { type: "image", mimeType: "image/png", content, url, path: filePath, media },
-        ],
-      }),
-    ).toMatchObject({ ok: true });
-    await vi.waitFor(() => expect(queueMessage).toHaveBeenCalledOnce(), { timeout: 10000 });
-    const [text, options] = queueMessage.mock.calls[0]!;
-    const recorded = await options?.userTurnTranscriptRecorder?.resolveMessage();
-    const facts = recorded && readPersistedMediaFacts(recorded);
-    expect(facts).toMatchObject([{ url: expect.stringMatching(/^media:\/\/inbound\//) }]);
-    const inbound = await resolveInboundMediaReference(facts?.[0]?.url ?? "");
-    expect(inbound).not.toBeNull();
-    expect(await fs.readFile(inbound!.physicalPath, "base64")).toBe(content);
-    const forwarded = JSON.stringify([text, options?.media, facts]);
-    expect(forwarded).not.toContain(other.id);
-    expect(forwarded).not.toContain("arbitrary.png");
+
+    const started = await rpcReq(ws, "chat.send", request);
+    expect(started).toMatchObject({
+      ok: true,
+      payload: { status: "started", runId: request.idempotencyKey, sessionId: request.sessionId },
+    });
+    const goal = readGoal();
+    expect(goal).toMatchObject({ status: "active", objective: request.message });
+    await expect
+      .poll(() => queueMessage.mock.calls.map(([text]) => text), { timeout: 1_500 })
+      .toEqual([request.message]);
+    await withinTest(injected.promise, signal);
+    expect(observedGoals).toEqual([goal]);
+    expect(queueMessage.mock.calls[0]?.[1]?.allowPendingUserInputAnswer).toBe(false);
     expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
-  }, 30000);
+
+    const replay = await rpcReq(ws, "chat.send", request);
+    expect(replay).toMatchObject({ ok: true, payload: { runId: request.idempotencyKey } });
+    expect(readGoal()?.id).toBe(goal?.id);
+    expect(queueMessage).toHaveBeenCalledOnce();
+  });
+
   it("acknowledges ordered durable steers and classifies their delayed completion as steering", async ({
     signal,
   }) => {

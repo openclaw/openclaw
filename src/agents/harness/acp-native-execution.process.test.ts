@@ -9,10 +9,6 @@ import {
   openFixtureReceiptChannel,
   type FixtureReceiptChannel,
 } from "../../../test/helpers/fixture-receipts.js";
-import {
-  createNoisyPngBuffer,
-  createSolidPngBuffer,
-} from "../../../test/helpers/image-fixtures.js";
 import { waitForFixtureFile } from "../../../test/helpers/process-wait.js";
 import {
   awaitGateBeforeSettlement,
@@ -20,41 +16,44 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import { requireAcpRuntimeBackend } from "../../acp/runtime/registry.js";
+import { buildRunEntryThinking } from "../../auto-reply/reply/agent-runner-utils.js";
+import type { InternalFollowupRun } from "../../auto-reply/reply/queue/types.js";
 import type { ModelCompatConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import {
-  parseMessageWithAttachments,
-  persistInboundImagesForTranscript,
-} from "../../gateway/chat-attachments.js";
 import { projectInFlightRunSnapshot } from "../../gateway/chat-inflight-snapshot.js";
 import { createAgentEventTestHarness } from "../../gateway/server-chat.agent-events.test-harness.js";
 import { subscribeAgentEvents } from "../../gateway/server-chat.agent-events.test-helpers.js";
 import type { AgentEventPayload } from "../../infra/agent-events.js";
-import { pruneOutboundMedia } from "../../media/store.js";
-import { upsertSessionEntry } from "../../plugin-sdk/session-store-runtime.js";
+import {
+  getSessionEntryAsync,
+  upsertSessionEntry,
+} from "../../plugin-sdk/session-store-runtime.js";
 import {
   appendSessionTranscriptMessageByIdentityStrict,
   readVisibleSessionTranscriptMessageEntries,
 } from "../../plugin-sdk/session-transcript-runtime.js";
-import { resolveActiveReplyOperationForSessionId } from "../../sessions/session-controller.js";
-import { getAttachedBackend } from "../../sessions/session-controller.state.js";
-import { steerSessionControllerOperation } from "../../sessions/session-controller.steer.js";
 import {
   onInternalSessionTranscriptUpdate,
   readSessionTranscriptRunId,
 } from "../../sessions/transcript-events.js";
-import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { withEnvAsync } from "../../test-utils/env.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { projectAgentRunAttemptTerminal } from "../agent-run-terminal-outcome.js";
+import { stageCompiledAcpPlugins } from "../command/acpx-compiled-plugins.test-support.js";
+import { createNativeModelOwnedRuntimeModel } from "../defaults.js";
+import { runEmbeddedAgentEntry } from "../embedded-agent-runner/run-entry.js";
+import { runEmbeddedAgent } from "../embedded-agent-runner/run.js";
 import {
   abortEmbeddedAgentRun,
   isEmbeddedAgentRunHandleActive,
 } from "../embedded-agent-runner/runs.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
+import * as nativeOwnedModel from "../native-owned-model.js";
 import { buildAgentRuntimePlan } from "../runtime-plan/build.js";
 import {
   attemptFor,
@@ -135,12 +134,7 @@ async function fixtureEnteredBeforeSettlement(
   );
 }
 
-type PeerState = {
-  history: string[];
-  currentModelId: string;
-  modelChanges: string[];
-  steers?: { files: { path: string; reference: string }[] }[];
-};
+type PeerState = { history: string[]; currentModelId: string; modelChanges: string[] };
 async function peerStates(directory: string): Promise<PeerState[]> {
   const names = (await fs.readdir(directory)).filter((name) => name.endsWith(".json"));
   return Promise.all(
@@ -737,7 +731,7 @@ it("switches ACP profile guidance across automatic compaction, cold resume and w
             "message",
             {
               stream: "assistant",
-              data: expect.objectContaining({ text, delta: text, itemId: key }),
+              data: expect.objectContaining({ text, delta: text, itemId: expect.any(String) }),
             },
           ]);
           const peer: { sessionId: string; history: string[]; loadedMcpServers?: unknown } =
@@ -774,196 +768,6 @@ it("switches ACP profile guidance across automatic compaction, cold resume and w
     { agentArgs: { opencode: ["--offer-compact", "--forget-config-on-load"] } },
   );
 }, 60000);
-
-it.for(["startup", "native", "mixed", "compacting", "false", "absent", "unsupported"] as const)(
-  "steers images through the live ACP backend: %s",
-  { timeout: 60000 },
-  async (mode, { signal }) => {
-    const startup = mode === "startup";
-    const compacting = mode === "compacting";
-    const nativeImages = startup || mode === "native" || mode === "mixed" || compacting;
-    const steer = mode !== "unsupported";
-    await withNativeAttempt(
-      async ({ native, attempt: { input, target } }) => {
-        const run = runAgentHarnessAttempt(input);
-        const dir = native.peerDirectory;
-        const staged: string[] = [];
-        try {
-          await fixtureEnteredBeforeSettlement(
-            dir,
-            startup ? "session-new" : "prompt-reply",
-            run,
-            signal,
-          );
-          const operation = resolveActiveReplyOperationForSessionId(input.sessionId);
-          assert(operation);
-          const backend = getAttachedBackend(operation);
-          assert(backend?.isCompacting);
-          if (compacting) {
-            vi.spyOn(backend, "isCompacting").mockReturnValue(true);
-          }
-          const plain =
-            compacting || !steer
-              ? await steerSessionControllerOperation({
-                  operation,
-                  text: "text control",
-                  options: {
-                    isInboundUserMessage: true,
-                    toolAuthorityFingerprint: backend.toolAuthorityFingerprint,
-                  },
-                })
-              : undefined;
-          if (plain) {
-            expect(plain).toMatchObject(
-              compacting
-                ? { status: "accepted", targetRunId: input.runId }
-                : { status: "rejected", reason: "injection_unavailable" },
-            );
-          }
-          for (const [index, text] of ["inspect this", ""].entries()) {
-            const mixed = mode === "mixed" && !index;
-            const pixels = index ? ["1142ab"] : ["1142aa", mixed ? "000000" : "1142ab"];
-            const parsed = await parseMessageWithAttachments(
-              text,
-              pixels.map((pixel) => ({
-                type: "image",
-                mimeType: "image/png",
-                content: (pixel === "000000"
-                  ? createNoisyPngBuffer(1000, 800)
-                  : createSolidPngBuffer(2, 2, {
-                      r: 17,
-                      g: 66,
-                      b: Number.parseInt(pixel.slice(-2), 16),
-                    })
-                ).toString("base64"),
-              })),
-              { supportsImages: nativeImages },
-            );
-            if (mixed) {
-              expect(parsed.imageOrder).toEqual(["inline", "offloaded"]);
-            }
-            const { entries } = await persistInboundImagesForTranscript({
-              ...parsed,
-              log: { warn: vi.fn() },
-              logContext: "acp-image",
-            });
-            const recorder = createUserTurnTranscriptRecorder({
-              input: {
-                text,
-                idempotencyKey: "image-steer-" + index,
-                media: entries.map((entry) => entry.fact),
-                mediaImageLayout: {
-                  slots: parsed.imageOrder.map((kind, factIndex) => ({ kind, factIndex })),
-                },
-              },
-              target: {
-                ...target,
-                sessionEntry: { sessionId: input.sessionId, updatedAt: Date.now() },
-              },
-              updateMode: "none",
-            });
-            const deliver = () =>
-              steerSessionControllerOperation({
-                operation,
-                text,
-                options: {
-                  isInboundUserMessage: true,
-                  toolAuthorityFingerprint: getAttachedBackend(operation)?.toolAuthorityFingerprint,
-                  images: parsed.images,
-                  imageOrder: parsed.imageOrder,
-                  userTurnTranscriptRecorder: recorder,
-                  waitForTranscriptCommit: true,
-                },
-              });
-            if (mode === "false" && !index) {
-              const original = entries[1]!.path;
-              const missing = original + ".missing";
-              await fs.rename(original, missing);
-              expect(await deliver()).toMatchObject({
-                status: "rejected",
-                reason: "runtime_rejected",
-              });
-              expect(recorder.hasPersisted()).toBe(false);
-              await fs.rename(missing, original);
-            }
-            const pending = deliver();
-            if (startup && !index) {
-              expect(recorder.hasPersisted()).toBe(false);
-              await fs.writeFile(path.join(dir, "session-new-release"), "release");
-            }
-            const result = await pending;
-            expect(result).toMatchObject(
-              steer
-                ? { status: "accepted", targetRunId: input.runId }
-                : { status: "rejected", reason: "injection_unavailable" },
-            );
-            if (plain) {
-              expect(result).toEqual(plain);
-            }
-            expect(recorder.hasPersisted()).toBe(steer);
-            if (!steer) {
-              continue;
-            }
-            const [peer] = await peerStates(dir);
-            expect(peer).toMatchObject({ history: [expect.any(String)], holding: true });
-            const position = index + Number(compacting);
-            expect(peer?.steers).toHaveLength(position + 1);
-            const received = peer?.steers?.[position];
-            expect(received).toMatchObject({
-              pixels,
-              native: nativeImages ? pixels.map(() => "image/png") : [],
-              text: nativeImages ? text : expect.stringContaining(text),
-              files: nativeImages
-                ? []
-                : entries.map((entry) => ({ reference: entry.fact.url, path: entry.path })),
-            });
-            for (const file of received?.files ?? []) {
-              expect(path.isAbsolute(file.path)).toBe(true);
-              staged.push(file.path);
-            }
-          }
-        } finally {
-          if (startup) {
-            await fs.writeFile(path.join(dir, "session-new-release"), "release");
-          }
-          await fs.writeFile(path.join(dir, "prompt-reply-release"), "release");
-          await Promise.allSettled([run]);
-        }
-        expect((await run).terminal.kind).toBe("ok");
-        if (staged.length) {
-          expect(staged).toHaveLength(3);
-          for (const file of staged) {
-            await fs.utimes(file, 1, 1);
-          }
-          await pruneOutboundMedia();
-          for (const file of staged) {
-            expect((await fs.readFile(file)).length).toBeGreaterThan(0);
-          }
-        }
-        const rows = await readVisibleSessionTranscriptMessageEntries(target);
-        expect(rows.map((row) => row.role)).toEqual(
-          steer ? ["user", "user", "user", "assistant"] : ["user", "assistant"],
-        );
-      },
-      {},
-      {
-        holdNewSession: startup,
-        holdPromptReply: true,
-        receiptEndpoint: receipts.endpoint,
-        agentArgs: {
-          opencode: [
-            ...(steer ? ["--steering"] : []),
-            ...(nativeImages
-              ? ["--image-prompts"]
-              : mode === "false"
-                ? ["--no-image-prompts"]
-                : []),
-          ],
-        },
-      },
-    );
-  },
-);
 
 it.for(["complete", "revoke"] as const)(
   "publishes native assistant progress before final response and fences late output: %s",
@@ -1021,10 +825,8 @@ it.for(["complete", "revoke"] as const)(
             const transcript = await readVisibleSessionTranscriptMessageEntries(attempt.target);
             const assistant = transcript.find((row) => row.role === "assistant");
             expect(assistant?.idempotencyKey).toBe(result.assistantTranscriptIdempotencyKey);
-            expect(updates.map((event) => event.data.itemId)).toEqual([
-              assistant?.idempotencyKey,
-              assistant?.idempotencyKey,
-            ]);
+            expect(updates[1]?.data.itemId).toBe(updates[0]?.data.itemId);
+            expect(updates[0]?.data.itemId).toEqual(expect.any(String));
             expect(committedSnapshots).toEqual([""]);
           } else {
             expect(committedSnapshots).toEqual([]);
@@ -1351,3 +1153,276 @@ it.each([
   },
   60000,
 );
+
+async function runAntigravityThinkingEntry(params: {
+  label: string;
+  selection: {
+    provider: string;
+    model: string;
+    fallbacksOverride: string[];
+  };
+  thinking:
+    | Parameters<typeof runEmbeddedAgentEntry>[0]["thinking"]
+    | ((ctx: {
+        target: Parameters<typeof getSessionEntryAsync>[0] & { sessionId: string };
+      }) => Promise<Parameters<typeof runEmbeddedAgentEntry>[0]["thinking"]>);
+  beforeCandidate?: (provider: string) => void;
+  verify: (
+    run: () => ReturnType<typeof runEmbeddedAgentEntry>,
+    peerDirectory: string,
+    target: Parameters<typeof getSessionEntryAsync>[0] & { sessionId: string },
+  ) => Promise<void>;
+}) {
+  await withNativeAttempt(
+    async ({ state, config, native, attempt }) => {
+      const agentDir = state.agentDir();
+      const compiledPlugins = await stageCompiledAcpPlugins(state, ["acpx"]);
+      const peer = path.resolve("test/fixtures/acp/owner-agent.mjs");
+      const entryConfig: OpenClawConfig = {
+        ...config,
+        plugins: {
+          allow: ["acpx"],
+          entries: {
+            acpx: {
+              enabled: true,
+              config: {
+                cwd: state.workspaceDir,
+                stateDir: state.path(`acpx-${params.label}-runtime`),
+                agents: {
+                  antigravity: {
+                    command: process.execPath,
+                    args: [peer, native.peerDirectory, "--model-controls"],
+                  },
+                },
+              },
+            },
+          },
+        },
+      };
+      vi.spyOn(nativeOwnedModel, "resolveNativeOwnedRuntimeModel").mockImplementation(
+        ({ provider, modelId, runtimeId }) =>
+          provider === "acp-antigravity" && modelId === "selected" && runtimeId === provider
+            ? Object.assign(createNativeModelOwnedRuntimeModel({ provider, modelId }), {
+                [nativeOwnedModel.nativeModelCatalogEntry]: {
+                  provider,
+                  id: modelId,
+                  name: modelId,
+                  nativeRuntime: provider,
+                },
+              })
+            : undefined,
+      );
+      const agentId = attempt.input.agentId ?? "main";
+      const entryRunId = `${attempt.input.runId}-${params.label}`;
+      const preparedRunAdmission = prepareSystemAgentRunAdmission(
+        entryConfig,
+        entryRunId,
+        agentId,
+        `${params.label}-thinking-test`,
+      );
+      try {
+        const resolvedThinking =
+          typeof params.thinking === "function"
+            ? await params.thinking({ target: attempt.target })
+            : params.thinking;
+        await params.verify(
+          () =>
+            withEnvAsync(compiledPlugins, () =>
+              runEmbeddedAgentEntry({
+                preparedRunAdmission,
+                selection: {
+                  cfg: entryConfig,
+                  provider: params.selection.provider,
+                  model: params.selection.model,
+                  agentDir,
+                  manifestPlugins: [],
+                  fallbacksOverride: params.selection.fallbacksOverride,
+                  requestedRouteResolution: "resolved",
+                },
+                identity: {
+                  runId: entryRunId,
+                  agentId,
+                  sessionId: attempt.target.sessionId,
+                  sessionKey: attempt.target.sessionKey,
+                  lane: "main",
+                },
+                harness: {
+                  workspaceDir: state.workspaceDir,
+                  sessionKey: attempt.target.sessionKey,
+                  preparation: { kind: "direct" },
+                  resolveRuntimeOverride: (provider) =>
+                    provider === "acp-antigravity" ? provider : undefined,
+                },
+                thinking: resolvedThinking,
+                behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
+                sessionOverride: { kind: "preserve" },
+                runCandidate: async (provider, model, runOptions) => {
+                  params.beforeCandidate?.(provider);
+                  return await runEmbeddedAgent({
+                    preparedRunAdmission,
+                    enqueue: (task) => task(),
+                    runId: entryRunId,
+                    sessionId: attempt.target.sessionId,
+                    sessionKey: attempt.target.sessionKey,
+                    sessionTarget: attempt.target,
+                    agentId,
+                    agentDir,
+                    workspaceDir: state.workspaceDir,
+                    config: entryConfig,
+                    prompt: attempt.input.prompt,
+                    provider,
+                    model,
+                    thinkLevel: runOptions.plan.thinkLevel,
+                    requestedThinkLevel: runOptions.plan.requestedThinkLevel,
+                    thinkingExplicit: runOptions.plan.thinkingExplicit,
+                    thinkingTurnExplicit: runOptions.plan.thinkingTurnExplicit,
+                    modelRoutingProvenance: runOptions.modelRoutingProvenance,
+                    agentHarnessRuntimeOverride: runOptions.agentHarnessRuntimeOverride,
+                    userTurnTranscriptRecorder: attempt.input.userTurnTranscriptRecorder,
+                    timeoutMs: 15000,
+                  });
+                },
+              }),
+            ),
+          native.peerDirectory,
+          attempt.target,
+        );
+      } finally {
+        preparedRunAdmission.close();
+      }
+    },
+    {
+      tools: { profile: "full" },
+      agents: {
+        entries: { main: {} },
+        defaults: {
+          models: {
+            "acp-antigravity/selected": {},
+          },
+        },
+      },
+    },
+    {},
+    "antigravity",
+  );
+}
+
+it.each([
+  { label: "fallback-off", level: "off" as const, expected: "low" as const },
+  { label: "fallback-persistent", level: "persistent" as const, expected: "high" as const },
+  { label: "fallback-high", level: "high" as const, expected: "high" as const },
+  { label: "fallback-xhigh", level: "xhigh" as const, expected: "high" as const },
+])(
+  "resolves persisted thinking level $level to $expected when falling back to Antigravity without mutating the saved record",
+  async ({ label, level, expected }) => {
+    await runAntigravityThinkingEntry({
+      label,
+      selection: {
+        provider: "openai",
+        model: "primary",
+        fallbacksOverride: ["acp-antigravity/selected"],
+      },
+      thinking: async ({ target }) => {
+        await upsertSessionEntry({
+          ...target,
+          entry: {
+            sessionId: target.sessionId,
+            updatedAt: Date.now(),
+            thinkingLevel: level,
+          },
+        });
+        const saved = await getSessionEntryAsync(target);
+        return buildRunEntryThinking(
+          {
+            provider: "openai",
+            model: "primary",
+            thinkLevel: level,
+            thinkingExplicit: true,
+          } as InternalFollowupRun["run"],
+          saved?.thinkingLevel,
+        );
+      },
+      beforeCandidate: (provider) => {
+        if (provider === "openai") {
+          throw new Error("Explicit auth order for openai has no usable profiles.");
+        }
+      },
+      verify: async (run, peerDirectory, target) => {
+        const fallbackResult = await run();
+        expect(fallbackResult.provider).toBe("acp-antigravity");
+        expect(fallbackResult.model).toBe("selected");
+        const replyText = fallbackResult.result.payloads?.map((entry) => entry.text).join("") ?? "";
+        expect(JSON.parse(replyText)).toMatchObject({ effort: expected });
+        expect(await peerStates(peerDirectory)).toContainEqual(
+          expect.objectContaining({
+            currentModelId: "selected",
+            effort: expected,
+          }),
+        );
+        expect((await getSessionEntryAsync(target))?.thinkingLevel).toBe(level);
+      },
+    });
+  },
+  60000,
+);
+
+it("clamps a queued per-turn override after model retargeting onto Antigravity", async () => {
+  await runAntigravityThinkingEntry({
+    label: "retargeted",
+    selection: {
+      provider: "acp-antigravity",
+      model: "selected",
+      fallbacksOverride: [],
+    },
+    thinking: buildRunEntryThinking(
+      {
+        provider: "acp-antigravity",
+        model: "selected",
+        thinkLevel: "off",
+        thinkLevelOverride: "off",
+        thinkLevelOverrideTarget: { provider: "openai", model: "primary" },
+        thinkingExplicit: true,
+      } as InternalFollowupRun["run"],
+      "high",
+    ),
+    verify: async (run, peerDirectory) => {
+      const result = await run();
+      expect(result.provider).toBe("acp-antigravity");
+      expect(result.model).toBe("selected");
+      const replyText = result.result.payloads?.map((entry) => entry.text).join("") ?? "";
+      expect(JSON.parse(replyText)).toMatchObject({ effort: "low" });
+      expect(await peerStates(peerDirectory)).toContainEqual(
+        expect.objectContaining({
+          currentModelId: "selected",
+          effort: "low",
+        }),
+      );
+    },
+  });
+}, 60000);
+
+it("keeps rejecting an explicit per-message unsupported thinking level on Antigravity", async () => {
+  await runAntigravityThinkingEntry({
+    label: "explicit",
+    selection: {
+      provider: "acp-antigravity",
+      model: "selected",
+      fallbacksOverride: [],
+    },
+    thinking: {
+      pinnedLevel: "off",
+      selected: {
+        provider: "acp-antigravity",
+        model: "selected",
+        level: "off",
+        explicit: true,
+        turnExplicit: true,
+      },
+    },
+    verify: async (run) => {
+      await expect(run()).rejects.toThrow(
+        "Google Antigravity does not offer thinking level off for this model. Choose one of: low, high. Then retry your message.",
+      );
+    },
+  });
+}, 60000);

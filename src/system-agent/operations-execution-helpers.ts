@@ -57,8 +57,7 @@ export async function runGatewayLifecycle(
 ): Promise<void | boolean> {
   const lifecycle = await import("../cli/daemon-cli/lifecycle.js");
   if (operation === "start") {
-    await lifecycle.runDaemonStart();
-    return;
+    return await lifecycle.runDaemonStart();
   }
   if (operation === "stop") {
     await lifecycle.runDaemonStop({ force: true });
@@ -105,10 +104,6 @@ export async function resolveChannelSetupState() {
     },
     isConfigured: isStaticallyChannelConfigured,
   };
-}
-
-export function formatChannelDocsUrl(docsPath: string): string {
-  return `https://docs.openclaw.ai${docsPath.startsWith("/") ? docsPath : `/${docsPath}`}`;
 }
 
 export function formatConfigValidationLine(snapshot: ConfigFileSnapshot): string {

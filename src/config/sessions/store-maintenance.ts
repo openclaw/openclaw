@@ -15,6 +15,7 @@ import type { SessionMaintenanceConfig, SessionMaintenanceMode } from "../types.
 import { isPinnableSessionEntry } from "./session-pin-policy.js";
 import {
   getSessionMaintenanceActivityAt,
+  isCronBaseSessionKey,
   isGatewayModelRunSessionKey,
   isRecentSessionMaintenanceEntry,
   isSyntheticSessionMaintenanceKey,
@@ -227,6 +228,9 @@ export function pruneStaleEntries(
       continue;
     }
     if (entry?.updatedAt != null && entry.updatedAt < cutoffMs) {
+      if (isCronBaseSessionKey(key) && getSessionMaintenanceActivityAt(entry) >= cutoffMs) {
+        continue;
+      }
       if (isSyntheticSessionMaintenanceKey(key)) {
         opts.onPruned?.({ key, entry });
         delete store[key];

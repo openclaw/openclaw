@@ -296,7 +296,7 @@ extensions/google/embedding-batch.ts	3
 extensions/google/music-generation-provider.ts	1
 extensions/google/oauth-token-shared.ts	1
 extensions/google/provider-registration.ts	2
-extensions/google/realtime-voice-provider.ts	3
+extensions/google/realtime-voice-provider.ts	1
 extensions/google/transport-stream.ts	10
 extensions/google/vertex-adc.ts	3
 extensions/google/video-generation-provider.ts	1
@@ -702,7 +702,6 @@ extensions/slack/src/reply-blocks.ts	4
 extensions/slack/src/security-audit.ts	6
 extensions/slack/src/send.ts	1
 extensions/slack/src/setup-core.ts	4
-extensions/slack/src/setup-surface.ts	1
 extensions/slack/src/streaming.ts	3
 extensions/slack/src/target-parsing.ts	1
 extensions/sms/src/accounts.ts	1
@@ -755,7 +754,6 @@ extensions/telegram/src/probe.ts	3
 extensions/telegram/src/reply-parameters.ts	2
 extensions/telegram/src/request-timeouts.ts	1
 extensions/telegram/src/rich-message.ts	1
-extensions/telegram/src/security-audit.ts	3
 extensions/telegram/src/send-actions.ts	2
 extensions/telegram/src/send-context.ts	1
 extensions/telegram/src/send-edit.ts	1
@@ -864,7 +862,7 @@ packages/agent-core/src/turn-interruption.ts	1
 packages/ai/src/api-registry.ts	2
 packages/ai/src/internal/anthropic-inline-images.ts	1
 packages/ai/src/internal/default-runtime.ts	2
-packages/ai/src/openai-completions-messages.ts	7
+packages/ai/src/openai-completions-messages.ts	6
 packages/ai/src/provider-transcript-transform.ts	2
 packages/ai/src/providers/agent-tools-parameter-schema.ts	13
 packages/ai/src/providers/anthropic-model-contract.ts	1
@@ -1525,7 +1523,7 @@ src/config/mcp-config.ts	1
 src/config/merge-patch.ts	1
 src/config/model-input-normalization.ts	2
 src/config/model-input.ts	1
-src/config/mutate.ts	2
+src/config/mutate.ts	1
 src/config/official-external-channel-secret-schema.ts	3
 src/config/plugin-auto-enable.shared.ts	1
 src/config/plugin-install-record-map.ts	1
@@ -1577,7 +1575,6 @@ src/cron/isolated-agent/job-fixtures.ts	3
 src/cron/isolated-agent/model-preflight.runtime.ts	1
 src/cron/isolated-agent/run-config.ts	1
 src/cron/isolated-agent/run-current-context.ts	1
-src/cron/job-session-bindings.ts	1
 src/cron/normalize.ts	2
 src/cron/persisted-shape.ts	3
 src/cron/retry-hint.ts	3
@@ -1895,7 +1892,7 @@ src/media/audio-transcode.ts	1
 src/media/bounded-read-file.ts	2
 src/media/input-files.ts	1
 src/media/local-media-access.ts	1
-src/media/media-facts.ts	10
+src/media/media-facts.ts	8
 src/media/runtime-prompt-image-provenance.ts	1
 src/media/store.remote.runtime.ts	1
 src/media/store.ts	1
@@ -2067,7 +2064,7 @@ src/plugins/update-config.ts	2
 src/plugins/update-installed.ts	5
 src/plugins/web-search-install-catalog.ts	2
 src/poll-params.ts	1
-src/process/command-queue.ts	2
+src/process/command-queue.ts	1
 src/process/exec-spawn.ts	3
 src/process/exec.ts	3
 src/process/spawn-secret-input.ts	1

@@ -28,6 +28,7 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
     struct Request: Sendable {
         let method: String
         let target: String
+        let version: String
         let headers: [String: String]
 
         var isWebSocket: Bool {
@@ -39,6 +40,7 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
         var status = 200
         var headers: [String: String] = [:]
         var body = Data()
+        var interim = ""
         var holdBody = false
         var holdHeaders = false
     }
@@ -369,7 +371,7 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
         }
         let lines = text.components(separatedBy: "\r\n")
         let first = lines[0].split(separator: " ")
-        guard first.count >= 2 else { self.close(index)
+        guard first.count == 3 else { self.close(index)
             return
         }
         var headers: [String: String] = [:]
@@ -379,7 +381,8 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
                 headers[String(parts[0]).lowercased()] = parts[1].trimmingCharacters(in: .whitespaces)
             }
         }
-        let request = Request(method: String(first[0]), target: String(first[1]), headers: headers)
+        let request = Request(
+            method: String(first[0]), target: String(first[1]), version: String(first[2]), headers: headers)
         if !request.isWebSocket {
             client.phase = .http
             self.clients[index] = client
@@ -461,12 +464,12 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
     private func sendHTTP(_ response: HTTPResponse, request: Request, index: Int) {
         guard let client = self.clients[index] else { return }
         var headers = response.headers
-        headers["Content-Length"] = String(response.body.count)
+        if headers["Transfer-Encoding"] == nil { headers["Content-Length"] = String(response.body.count) }
         headers["Connection"] = "close"
         let head = (["HTTP/1.1 \(response.status) Fixture"] +
             headers.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" } + ["", ""])
             .joined(separator: "\r\n")
-        var data = Data(head.utf8)
+        var data = Data((response.interim + head).utf8)
         if request.method != "HEAD", !response.holdBody { data.append(response.body) }
         client.connection.send(content: data, completion: .contentProcessed { [weak self] error in
             if error != nil || !response.holdBody { self?.close(index) }

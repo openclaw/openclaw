@@ -8,6 +8,8 @@ import { createWebOnMessageHandler } from "./auto-reply/monitor/on-message.js";
 import { getIdentityAliasIds } from "./identity.js";
 import { createWhatsAppDurableInboundQueue } from "./inbound/durable-receive.js";
 import { resolveWhatsAppIngressLifecycle } from "./inbound/ingress-lifecycle.js";
+import { createWhatsAppInboundMessageDebouncer } from "./inbound/message-debounce.js";
+import { createTestWebInboundMessage } from "./inbound/test-message.test-helper.js";
 import {
   buildNotifyMessageUpsert,
   DEFAULT_ACCOUNT_ID,
@@ -18,7 +20,11 @@ import {
   waitForMessageCalls,
   type InboxOnMessage,
 } from "./monitor-inbox.test-harness.js";
-import { lookupInboundMessageMeta, lookupInboundMessageMetaForTarget } from "./quoted-message.js";
+import {
+  cacheInboundMessageMeta,
+  lookupInboundMessageMeta,
+  lookupInboundMessageMetaForTarget,
+} from "./quoted-message.js";
 
 installWebMonitorInboxUnitTestHooks();
 
@@ -137,6 +143,139 @@ it.each([
     "corrected",
     undefined,
   ]);
+});
+
+it.each([
+  ["555@lid", "999@s.whatsapp.net"],
+  ["999@s.whatsapp.net", "555@lid"],
+])("refreshes dispatched DM quotes across %s and %s", async (original, revision) => {
+  const onMessage = vi.fn<InboxOnMessage>(async () => {});
+  const { listener, sock } = await startInboxMonitor(onMessage, {
+    debounceMs: 60_000,
+    shouldDebounce: (msg) => !msg.quote?.id,
+  });
+  sock.signalRepository.lidMapping.getPNForLID.mockResolvedValue("999@s.whatsapp.net");
+  const direct = (remoteJid: string, id: string, message: proto.IMessage) => ({
+    key: {
+      remoteJid,
+      fromMe: false,
+      id,
+      participant: id === "edited" ? "999@s.whatsapp.net" : undefined,
+    },
+    message: proto.Message.fromObject(message),
+  });
+  try {
+    sock.ev.emit("messages.upsert", {
+      type: "notify",
+      messages: ["ordinary", "edited", "withdrawn"].map((id) =>
+        direct(original, id, {
+          extendedTextMessage: {
+            text: `${id} follow-up`,
+            contextInfo: {
+              stanzaId: "earlier-bot-message",
+              quotedMessage: { conversation: "Earlier answer" },
+            },
+          },
+        }),
+      ),
+    });
+    await waitForMessageCalls(onMessage, 3);
+    for (let index = 0; index < 497; index += 1) {
+      cacheInboundMessageMeta(DEFAULT_ACCOUNT_ID, original, `cache-fill-${index}`, {
+        body: `Quote ${index}`,
+      });
+    }
+    sock.ev.emit("messages.upsert", {
+      type: "notify",
+      messages: [
+        direct(revision, "edit-event", {
+          protocolMessage: {
+            type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT,
+            key: { id: "edited" },
+            editedMessage: { conversation: "Delivery Friday" },
+          },
+        }),
+        direct(revision, "withdraw-event", {
+          protocolMessage: {
+            type: proto.Message.ProtocolMessage.Type.REVOKE,
+            key: { id: "withdrawn" },
+          },
+        }),
+      ],
+    });
+    await waitForInboundWorkDrained();
+    expect(onMessage).toHaveBeenCalledTimes(3);
+    expect({
+      edited: lookupInboundMessageMetaForTarget(DEFAULT_ACCOUNT_ID, "999@s.whatsapp.net", "edited"),
+      ordinary: lookupInboundMessageMetaForTarget(
+        DEFAULT_ACCOUNT_ID,
+        "999@s.whatsapp.net",
+        "ordinary",
+      )?.body,
+    }).toMatchObject({
+      edited: {
+        remoteJid: original,
+        body: "Delivery Friday",
+        fromMe: false,
+        participant: "999@s.whatsapp.net",
+      },
+      ordinary: "ordinary follow-up",
+    });
+    expect(
+      lookupInboundMessageMetaForTarget(DEFAULT_ACCOUNT_ID, "999@s.whatsapp.net", "withdrawn"),
+    ).toBeUndefined();
+  } finally {
+    await listener.close();
+  }
+});
+
+it("withdraws dispatched DM quote aliases before an unrelated batch flushes", async () => {
+  const onMessage = vi.fn<InboxOnMessage>(async () => {});
+  const debouncer = createWhatsAppInboundMessageDebouncer({
+    resolveDebounceMs: () => 60_000,
+    onMessage,
+    markRead: async () => {},
+    onPendingWorkChanged: () => {},
+    onError: (error) => {
+      throw error;
+    },
+  });
+  const pending = createTestWebInboundMessage({
+    event: { id: "pending" },
+    payload: { body: "Keep this buffered" },
+    platform: { chatJid: "999@s.whatsapp.net" },
+    admission: { conversation: { kind: "direct", id: "+999" } },
+  });
+  const remoteJids = ["999@s.whatsapp.net", "555@lid"];
+  for (const remoteJid of remoteJids) {
+    cacheInboundMessageMeta(DEFAULT_ACCOUNT_ID, remoteJid, "dispatched", {
+      participantE164: "+999",
+      body: "Withdraw this quote",
+    });
+  }
+  cacheInboundMessageMeta("other-account", "999@s.whatsapp.net", "dispatched", {
+    body: "Keep the other account quote",
+  });
+  try {
+    await debouncer.enqueue(pending);
+    await debouncer.enqueue({
+      ...pending,
+      event: { id: "dispatched", revision: "revoke" },
+      payload: { body: "" },
+      wasMentioned: false,
+    });
+    expect(onMessage).not.toHaveBeenCalled();
+    expect(
+      remoteJids.map((remoteJid) =>
+        lookupInboundMessageMeta(DEFAULT_ACCOUNT_ID, remoteJid, "dispatched"),
+      ),
+    ).toEqual([undefined, undefined]);
+    expect(
+      lookupInboundMessageMeta("other-account", "999@s.whatsapp.net", "dispatched")?.body,
+    ).toBe("Keep the other account quote");
+  } finally {
+    await debouncer.drain();
+  }
 });
 
 function tagged(text: string): proto.IMessage {

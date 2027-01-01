@@ -23,15 +23,19 @@ const holdModeControl = process.argv.slice(3).includes("--hold-mode-control");
 const holdNewSession = process.argv.slice(3).includes("--hold-new-session");
 const holdPromptReply = process.argv.slice(3).includes("--hold-prompt-reply");
 const offerCompact = process.argv.slice(3).includes("--offer-compact");
-const steering = process.argv.includes("--steering");
 const imagePrompts = process.argv.slice(3).includes("--image-prompts");
 const promptGateUrl = process.argv
   .slice(3)
   .find((value) => value.startsWith("--prompt-gate-url="))
   ?.slice("--prompt-gate-url=".length);
 const captureWorkerEnv = process.argv.slice(3).includes("--capture-worker-env");
+const captureRefreshLaunchId = process.argv.slice(3).includes("--capture-refresh-launch-id");
 const forgetConfigOnLoad = process.argv.slice(3).includes("--forget-config-on-load");
 const antigravity = process.argv.slice(3).includes("--antigravity");
+const generationError = process.argv
+  .slice(3)
+  .find((value) => value.startsWith("--generation-error="))
+  ?.slice("--generation-error=".length);
 const backendError = process.argv
   .slice(3)
   .find((value) => value.startsWith("--backend-error="))
@@ -117,13 +121,10 @@ async function holdControl(name, value) {
 agent()
   .onRequest(methods.agent.initialize, () => ({
     protocolVersion: PROTOCOL_VERSION,
-    ...(steering ? { _meta: { steering: { supported: true } } } : {}),
     agentCapabilities: {
       loadSession,
       sessionCapabilities: { close: {} },
-      ...(imagePrompts || process.argv.includes("--no-image-prompts")
-        ? { promptCapabilities: { image: imagePrompts } }
-        : {}),
+      ...(imagePrompts ? { promptCapabilities: { image: true } } : {}),
       ...(httpMcp ? { mcpCapabilities: { http: true } } : {}),
       ...(antigravity ? { _meta: { antigravity: { tier: true } } } : {}),
     },
@@ -199,43 +200,6 @@ agent()
       return { configOptions: configOptions(state) };
     },
   )
-  .onRequest(
-    "_session/steering",
-    (params) => params,
-    async ({ params: { sessionId, prompt } }) => {
-      const state = sessions.get(sessionId);
-      if (!steering || !state?.holding) {
-        return { outcome: "promptRequired" };
-      }
-      const text = prompt
-        .filter((part) => part.type === "text")
-        .map((part) => part.text)
-        .join("");
-      const files = imagePrompts ? [] : JSON.parse(text.split("\n").at(-1));
-      const images = prompt.filter((part) => part.type === "image");
-      const buffers = images.map((part) => Buffer.from(part.data, "base64"));
-      for (const { path: filePath } of files) {
-        buffers.push(await fs.readFile(filePath));
-      }
-      const { default: photon } = await import("@silvia-odwyer/photon-node");
-      const pixels = buffers.map((bytes) => {
-        const image = photon.PhotonImage.new_from_byteslice(bytes);
-        try {
-          return Buffer.from(image.get_raw_pixels().subarray(0, 3)).toString("hex");
-        } finally {
-          image.free();
-        }
-      });
-      (state.steers ??= []).push({
-        text,
-        files,
-        native: images.map((part) => part.mimeType),
-        pixels,
-      });
-      await save(sessionId);
-      return { outcome: "injected" };
-    },
-  )
   .onRequest(methods.agent.session.prompt, async ({ client, params: { sessionId, prompt } }) => {
     const state = sessions.get(sessionId);
     if (offerCompact) {
@@ -278,6 +242,64 @@ agent()
       await fs.mkdir(effectsDirectory, { recursive: true });
       await fs.writeFile(path.join(effectsDirectory, `${sessionId}.txt`), state.history.join("\n"));
     }
+    if (generationError && state.history.length === 1) {
+      const sendUpdate = (update) =>
+        client.notify(methods.client.session.update, { sessionId, update });
+      if (["failed", "quota", "unknown-model"].includes(generationError)) {
+        await sendUpdate({
+          sessionUpdate: "tool_call",
+          toolCallId: "tool-1",
+          title: "Read an example",
+          kind: "read",
+          status: "in_progress",
+        });
+        await sendUpdate({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "tool-1",
+          status: "completed",
+          content: [{ type: "content", content: { type: "text", text: "example contents" } }],
+        });
+      }
+      const sendText = (text, messageId) =>
+        sendUpdate({
+          sessionUpdate: "agent_message_chunk",
+          messageId,
+          content: { type: "text", text },
+        });
+      if (generationError === "quota") {
+        await sendText(
+          "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 53m20s.\n",
+          "step-2",
+        );
+        return { stopReason: "end_turn" };
+      }
+      if (generationError === "unknown-model") {
+        await sendText(
+          "\n⚠ agent executor error: generating and executing: unknown model key ",
+          "step-2",
+        );
+        await sendText("MODEL_PLACEHOLDER_M123: model not found\n", "step-2");
+        return { stopReason: "end_turn" };
+      }
+      const prose = generationError === "quoted" ? "```text" : "Partial answer.";
+      const proseMessageId = ["quoted", "prose"].includes(generationError) ? "step-2" : "step-1";
+      await sendText(prose, proseMessageId);
+      const fragments = [
+        "\n⚠ agent executor error: generating and executing: A response attempt was discarded due to a ",
+        "generation error\nOutput retries ex",
+        "hausted after 4 att",
+        "empts\n",
+      ];
+      if (generationError === "quoted") {
+        fragments.push("```");
+      } else if (generationError === "answered") {
+        fragments.push("\nThe final answer.");
+      }
+      for (const text of fragments) {
+        await sendText(text, "step-2");
+      }
+      return { stopReason: "end_turn" };
+    }
     // Persisted history keeps this opt-in failure spent across a process restart and session/load.
     if (backendFailures > 0 && (!backendErrorOncePerSession || state.history.length === 1)) {
       backendFailures -= 1;
@@ -298,7 +320,15 @@ agent()
         sessionUpdate: "agent_message_chunk",
         content: {
           type: "text",
-          text: holdPromptReply ? "First chunk" : JSON.stringify({ sessionId, ...state }),
+          text: holdPromptReply
+            ? "First chunk"
+            : JSON.stringify({
+                sessionId,
+                ...state,
+                ...(captureRefreshLaunchId && {
+                  refreshLaunchId: process.env.ACPX_REFRESH_LAUNCH_ID ?? null,
+                }),
+              }),
         },
       },
     });
@@ -313,9 +343,7 @@ agent()
       });
     }
     if (holdPromptReply) {
-      state.holding = true;
       await holdControl("prompt-reply", sessionId);
-      state.holding = false;
       await client.notify(methods.client.session.update, {
         sessionId,
         update: {

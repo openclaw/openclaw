@@ -59,7 +59,6 @@ import {
   resolveActiveSessionRunId as resolveActiveEmbeddedRunSessionId,
 } from "../sessions/session-controller.queries.js";
 import { steerSessionControllerOperation } from "../sessions/session-controller.steer.js";
-import { loadAgentHarnessSteerImages } from "./agent-harness-attempt-runtime.js";
 
 export type {
   AgentExecutorBinding,
@@ -89,7 +88,7 @@ export const execPolicy = Object.freeze({ resolveExecModePolicy, minSecurity, ma
  * Harness runtimes that assemble their own instruction layers (e.g. Codex)
  * must surface the same watched-session facts as the embedded prompt, or the
  * model keeps refusing cross-session questions on those runtimes.
- * @deprecated Await prepareWatchedSessionsHarnessContext with current host authority. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release.
+ * @deprecated Await prepareWatchedSessionsHarnessContext with current host authority. Removal is pending until published plugins have migrated.
  */
 export function buildWatchedSessionsHarnessContext(params: {
   config?: OpenClawConfig;
@@ -506,11 +505,41 @@ export async function detectAndLoadAgentHarnessPromptImages(params: {
   skippedCount: number;
   failedMediaCount: number;
 }> {
-  return loadAgentHarnessSteerImages({
-    ...params,
-    session: undefined,
-    delivery: undefined,
-    signal: undefined,
+  const [
+    { resolveImageSanitizationLimits },
+    { detectAndLoadPromptImages },
+    { MAX_IMAGE_BYTES },
+    { sessionMediaLocalRoots },
+  ] = await Promise.all([
+    import("../agents/image-sanitization.js"),
+    import("../agents/embedded-agent-runner/run/images.js"),
+    import("@openclaw/media-core/constants"),
+    import("../media/session-media-local-roots.js"),
+  ]);
+
+  return detectAndLoadPromptImages({
+    prompt: params.prompt,
+    workspaceDir: params.workspaceDir,
+    agentWorkspaceDir: params.agentWorkspaceDir,
+    model: params.model,
+    existingImages: params.existingImages,
+    imageOrder: params.imageOrder,
+    media: params.media,
+    userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
+    maxBytes: MAX_IMAGE_BYTES,
+    maxDimensionPx: resolveImageSanitizationLimits(params.config).maxDimensionPx,
+    workspaceOnly: params.workspaceOnly,
+    localRoots:
+      params.localRoots ??
+      (params.agentId && !params.workspaceOnly
+        ? sessionMediaLocalRoots({
+            cfg: params.config,
+            agentId: params.agentId,
+            sessionWorkspaceDir: params.workspaceDir,
+            sessionOnly: true,
+          })
+        : undefined),
+    sandbox: params.sandbox,
   });
 }
 

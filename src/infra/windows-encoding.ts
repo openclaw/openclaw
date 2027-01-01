@@ -1,8 +1,13 @@
 import { spawnSync } from "node:child_process";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import iconv from "iconv-lite";
 import { resolveDiagnosticProcessEnv } from "./process-env.js";
 import { assertAppContainerSpawnSupported } from "./windows-appcontainer-spawn.js";
-import { getWindowsCmdExePath, queryWindowsRegistryValue } from "./windows-install-roots.js";
+import {
+  getWindowsCmdExePath,
+  getWindowsPowerShellExePath,
+  queryWindowsRegistryValue,
+} from "./windows-install-roots.js";
 
 const WINDOWS_CODEPAGE_ENCODING_MAP: Record<number, string> = {
   65001: "utf-8",
@@ -75,12 +80,11 @@ export function resolveWindowsConsoleEncoding(): string | null {
   if (cachedWindowsConsoleEncoding !== undefined) {
     return cachedWindowsConsoleEncoding;
   }
-  cachedWindowsConsoleEncoding = probeWindowsEncoding(getWindowsCmdExePath, [
-    "/d",
-    "/s",
-    "/c",
-    "chcp",
-  ]);
+  cachedWindowsConsoleEncoding = probeWindowsEncoding(
+    getWindowsCmdExePath,
+    ["/d", "/s", "/c", "chcp"],
+    { ...WINDOWS_CODEPAGE_ENCODING_MAP, ...WINDOWS_OEM_CODEPAGE_ENCODING_MAP },
+  );
   return cachedWindowsConsoleEncoding;
 }
 
@@ -92,13 +96,18 @@ function resolveWindowsSystemEncoding(): string | null {
     return cachedWindowsSystemEncoding;
   }
   cachedWindowsSystemEncoding = probeWindowsEncoding(
-    () => "powershell.exe",
+    () => getWindowsPowerShellExePath(),
     ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "[Text.Encoding]::Default.CodePage"],
+    WINDOWS_CODEPAGE_ENCODING_MAP,
   );
   return cachedWindowsSystemEncoding;
 }
 
-function probeWindowsEncoding(command: () => string, args: string[]): string | null {
+function probeWindowsEncoding(
+  command: () => string,
+  args: string[],
+  encodings: Record<number, string>,
+): string | null {
   assertAppContainerSpawnSupported();
   try {
     const result = spawnSync(command(), args, {
@@ -110,7 +119,7 @@ function probeWindowsEncoding(command: () => string, args: string[]): string | n
       timeout: WINDOWS_ENCODING_PROBE_TIMEOUT_MS,
     });
     const codePage = parseWindowsCodePage(`${result.stdout ?? ""}\n${result.stderr ?? ""}`);
-    return codePage !== null ? (WINDOWS_CODEPAGE_ENCODING_MAP[codePage] ?? null) : null;
+    return codePage !== null ? (encodings[codePage] ?? null) : null;
   } catch {
     return null;
   }
@@ -190,6 +199,21 @@ function decodeUtf16BomBuffer(buffer: Buffer): string | undefined {
     : undefined;
 }
 
+type OutputTextDecoder = {
+  decode(buffer?: Buffer, options?: { stream?: boolean }): string;
+};
+
+function createLegacyDecoder(encoding: string): OutputTextDecoder {
+  try {
+    return new TextDecoder(encoding);
+  } catch (error) {
+    if (!iconv.encodingExists(encoding)) {
+      throw error;
+    }
+    return { decode: (buffer) => (buffer ? iconv.decode(buffer, encoding) : "") };
+  }
+}
+
 function decodeWindowsBufferWithFallback(params: {
   buffer: Buffer;
   platform?: NodeJS.Platform;
@@ -215,7 +239,7 @@ function decodeWindowsBufferWithFallback(params: {
     return params.buffer.toString("utf8");
   }
   try {
-    return new TextDecoder(encoding).decode(params.buffer);
+    return createLegacyDecoder(encoding).decode(params.buffer);
   } catch {
     return params.buffer.toString("utf8");
   }
@@ -235,10 +259,10 @@ export function createWindowsOutputDecoder(params?: {
   const normalizedEncoding = normalizeLowercaseStringOrEmpty(encoding);
   const legacyDecoder =
     platform === "win32" && encoding && normalizedEncoding !== "utf-8"
-      ? new TextDecoder(encoding)
+      ? createLegacyDecoder(encoding)
       : null;
   const preserveUtf8Bom = params?.preserveUtf8Bom === true;
-  let decoder = new TextDecoder(
+  let decoder: OutputTextDecoder = new TextDecoder(
     "utf-8",
     legacyDecoder
       ? {

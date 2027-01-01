@@ -1,17 +1,40 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { handleSubagentsCommand } from "../../../auto-reply/reply/commands-subagents.js";
+import { buildCommandTestParams } from "../../../auto-reply/reply/commands.test-harness.js";
 import { getRuntimeConfig, type OpenClawConfig } from "../../../config/config.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
 import { replaceSessionEntry } from "../../../config/sessions/session-accessor.js";
 import { callGateway } from "../../../gateway/call.js";
-import { onAgentEvent } from "../../../infra/agent-events.js";
+import { emitAgentEvent, onAgentEvent } from "../../../infra/agent-events.js";
+import {
+  emitTrustedDiagnosticEvent,
+  onTrustedInternalDiagnosticEvent,
+  runWithSubagentDiagnostics,
+} from "../../../infra/diagnostic-events.js";
+import {
+  createDiagnosticTraceContext,
+  getActiveDiagnosticTraceContext,
+} from "../../../infra/diagnostic-trace-context.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.target.js";
+import { describeWatchdogStop } from "../../../sessions/session-controller.watchdog-error.js";
 import { matchesTranscriptEvent } from "../../../sessions/transcript-visible-record.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../../test-utils/openclaw-test-state.js";
 import "../spawn/subagent-spawn-model.mocks.shared.js";
+import {
+  createAcpToolLifecycleTracker,
+  emitAcpLifecycleEnd,
+  emitAcpLifecycleError,
+  resolveAcpLifecycleEndFields,
+} from "../../command/acp-lifecycle.js";
+import {
+  formatAgentInternalEventsForPrompt,
+  type AgentInternalEvent,
+} from "../../internal-events.js";
+import { createAgentRunDirectAbortError } from "../../run-termination.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../../runtime-plugins.js";
 import { createSessionsYieldTool } from "../../tools/sessions-yield-tool.js";
 import { testing as deliveryTesting } from "../announce/subagent-announce-delivery.test-support.js";
@@ -313,6 +336,15 @@ function getRequesterWakeCalls() {
   );
 }
 
+async function expectSettledInfo(runId: string) {
+  const info = await handleSubagentsCommand(
+    buildCommandTestParams(`/subagents info ${runId}`, getRuntimeConfig()),
+    true,
+  );
+  expect(info?.reply?.text).toContain("Completion handling: settled");
+  expect(info?.reply?.text).not.toContain("User-facing reply:");
+}
+
 it("delivers a yielded visible child exactly once", async () => {
   const requesterTurnRunId = "run-requester-visible-yield";
   const runId = "run-visible-yield";
@@ -370,6 +402,7 @@ it("delivers a yielded visible child exactly once", async () => {
     sessionKey: REQUESTER,
     message: expect.stringContaining("visible final answer"),
   });
+  await expectSettledInfo(runId);
 
   emitLifecycleEvent(runId, terminalResult, { sessionKey: childSessionKey });
   await advanceAndFlush(30_000);
@@ -394,6 +427,7 @@ it("does not replay a final delivered before requester yield", async () => {
     requesterTurnRunId,
     batchRunIds: [runId],
   });
+  await expectSettledInfo(runId);
   expect(getAgentCalls()).toHaveLength(1);
   expect(await markYielded(requesterTurnRunId)).toBe(1);
   await settleYieldedTurn(requesterTurnRunId, [
@@ -465,6 +499,8 @@ it("settles a yielded batch after racing sibling deliveries", async () => {
 
   await waitForDeliveredCleanup(runId);
   await waitForDeliveredCleanup("run-yield-beta");
+  await expectSettledInfo(runId);
+  await expectSettledInfo("run-yield-beta");
 
   expect(getRequesterWakeCalls()).toHaveLength(1);
   expect(getRequesterWakeCalls()[0]?.params).toMatchObject({
@@ -534,11 +570,36 @@ it.each(["transient-error", "terminal-error"] as const)(
     const retried = kind === "transient-error";
     const text = retried ? "Final answer transient" : "fatal summary";
     const { runId } = await prepareRun(kind, text);
-    emitLifecycleEvent(runId, {
-      phase: "error",
-      error: retried ? "rate limit" : "fatal failure",
-      endedAt: Date.now(),
+    const trace = createDiagnosticTraceContext();
+    const dispatch = callGatewayMock.getMockImplementation()!;
+    const observed = vi.fn();
+    callGatewayMock.mockImplementation(async (request) => {
+      if (request.method === "agent") {
+        observed(getActiveDiagnosticTraceContext());
+      }
+      return dispatch(request);
     });
+    onTestFinished(() => {
+      callGatewayMock.mockImplementation(dispatch);
+    });
+    onTestFinished(onTrustedInternalDiagnosticEvent(noop));
+    runWithSubagentDiagnostics(
+      (id) => id === runId,
+      () => {
+        emitTrustedDiagnosticEvent({
+          type: "run.completed",
+          runId,
+          trace,
+          outcome: "error",
+          durationMs: 1,
+        });
+        emitLifecycleEvent(runId, {
+          phase: "error",
+          error: retried ? "rate limit" : "fatal failure",
+          endedAt: Date.now(),
+        });
+      },
+    );
     await flushAsync();
     expect(getAgentCalls()).toHaveLength(0);
     if (retried) {
@@ -566,6 +627,7 @@ it.each(["transient-error", "terminal-error"] as const)(
     }
     await waitForCalls(1);
     expect(firstOutcome()?.status).toBe(retried ? "ok" : "error");
+    expect(observed).toHaveBeenCalledExactlyOnceWith(retried ? undefined : trace);
     if (!retried) {
       expect(firstOutcome()?.statusLabel).toContain("fatal failure");
     }
@@ -625,6 +687,140 @@ it("records a bare aborted end event as cancellation after retry grace", async (
     "ended without a result: 1 stopped, killed, or deleted before finishing",
   );
 });
+
+const STALL_TEXT = "the agent made no progress, so OpenClaw stopped it";
+const STOPPED_TEXT = "ended without a result: 1 stopped, killed, or deleted before finishing";
+
+it.each([
+  {
+    name: "stall",
+    reason: () => describeWatchdogStop([], undefined, undefined, false),
+    status: `${STOPPED_TEXT} (stall): ${STALL_TEXT}`,
+  },
+  {
+    name: "stall-backend-error",
+    reason: () => describeWatchdogStop([], undefined, undefined, false),
+    failure: new Error("backend rejected the stop"),
+    status: `${STOPPED_TEXT} (stall-backend-error): ${STALL_TEXT}`,
+  },
+  {
+    name: "stall-".padEnd(600, "x"),
+    reason: () => describeWatchdogStop([], undefined, undefined, false),
+    status: `${STOPPED_TEXT} (${"stall-".padEnd(300, "x")}): ${STALL_TEXT}`,
+  },
+  {
+    name: "closed-backend",
+    reason: () =>
+      describeWatchdogStop(
+        [],
+        { state: "closed", durationMs: 1 } as Parameters<typeof describeWatchdogStop>[1],
+        undefined,
+        false,
+      ),
+    status: `${STOPPED_TEXT} (closed-backend)`,
+  },
+  {
+    name: "user-stop",
+    reason: () => createAgentRunDirectAbortError("user-stop"),
+    status: `${STOPPED_TEXT} (user-stop)`,
+  },
+  {
+    name: "timeout",
+    reason: () => new DOMException("deadline", "TimeoutError"),
+    status: "timed out",
+  },
+] as {
+  name: string;
+  reason: () => Error;
+  failure?: Error;
+  status: string;
+}[])("tells the parent how an ACP run ended: $name", async ({ name, reason, failure, status }) => {
+  const { runId, childSessionKey } = await prepareRun(name, "Partial output");
+  const controller = new AbortController();
+  controller.abort(reason());
+  vi.mocked(emitAgentEvent).mockImplementationOnce((event) => {
+    lifecycleHandler?.({ ...event, seq: 1, ts: Date.now() } as Parameters<
+      NonNullable<typeof lifecycleHandler>
+    >[0]);
+  });
+  const context = {
+    runId,
+    sessionKey: childSessionKey,
+    toolTracker: createAcpToolLifecycleTracker(),
+  };
+  if (failure) {
+    emitAcpLifecycleError({ ...context, error: failure, abortSignal: controller.signal });
+  } else {
+    emitAcpLifecycleEnd({ ...context, endFields: resolveAcpLifecycleEndFields(controller.signal) });
+  }
+  await advanceAndFlush(30_000);
+  await waitForCalls(1);
+  expect(firstOutcome()?.statusLabel).toBe(status);
+  const parentParams = getAgentCalls()[0]?.params;
+  expect(JSON.stringify(parentParams)).not.toContain("backend rejected the stop");
+  expect(
+    formatAgentInternalEventsForPrompt(parentParams?.internalEvents as AgentInternalEvent[]),
+  ).toContain(status);
+  expect(getAgentCalls()).toHaveLength(1);
+});
+
+it.each([
+  { first: "old", second: "new", restart: false },
+  { first: "new", second: "old", restart: false },
+  { first: "old", second: "old", restart: false },
+  { first: "old", second: "old", restart: true },
+  { first: "old", second: "new", restart: true },
+  { first: "new", second: "old", restart: true },
+] as const)(
+  "tells the parent once when a stall is reported as $first, then as $second (restart: $restart)",
+  async ({ first, second, restart }) => {
+    const suffix = `stall-${first}-${second}-${restart}`;
+    const { runId, childSessionKey } = await prepareRun(suffix, "Partial");
+    agentCallGates.set(
+      childSessionKey,
+      new Promise<void>((resolve) => {
+        releaseAgentCallGate = resolve;
+      }),
+    );
+    const endedAt = Date.now();
+    const report = (text: "old" | "new", at: number) =>
+      emitLifecycleEvent(
+        runId,
+        {
+          phase: "end",
+          aborted: true,
+          stopReason: "aborted",
+          endedAt: at,
+          ...(text === "new" ? { error: STALL_TEXT } : {}),
+        },
+        { sessionKey: childSessionKey },
+      );
+    report(first, endedAt);
+    await waitForCalls(1);
+    if (restart) {
+      lifecycleHandler = undefined;
+      await mod.resetSubagentRegistryForTests({ persist: false });
+      await mod.initSubagentRegistry();
+      await mod.activateSubagentRegistry(() => ({}) as never);
+      await flushAsync();
+      expect(lifecycleHandler).toBeDefined();
+    }
+    expect(findRun(runId)).toMatchObject({
+      endedReason: "subagent-killed",
+      execution: { status: "terminal", endedAt },
+    });
+    for (const at of [endedAt - 1, endedAt, endedAt + 1_000]) {
+      report(second, at);
+      await advanceAndFlush(1_000);
+    }
+    agentCallGates.delete(childSessionKey);
+    releaseAgentCallGate?.();
+    await agentCallWaits.settle();
+    await advanceAndFlush(30 * 60_000);
+    expect(findRun(runId)?.delivery?.status).toBe(restart ? "pending" : undefined);
+    expect(getAgentCalls()).toHaveLength(1);
+  },
+);
 
 it.each([false, true])("settles provider timeout (recovered: %s)", async (recovered) => {
   const text = recovered ? "Final answer after recovery" : "Partial output before provider timeout";

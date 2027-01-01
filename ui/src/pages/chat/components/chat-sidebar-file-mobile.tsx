@@ -6,7 +6,7 @@ import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts
 import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import "../../../components/tooltip.ts";
 import { registerCodeBlocksEnglish } from "../../../i18n/locales/en-code-blocks.ts";
-import { registerFilePreviewEnglish } from "../../../i18n/locales/en-file-preview.ts";
+import { registerFilePreviewOptionalEnglish } from "../../../i18n/locales/en-file-preview-optional.ts";
 import { clearCompositionEnd, recordCompositionEnd } from "../../../lib/ime.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
@@ -21,7 +21,7 @@ registerEnglishCatalog(registerChatMediaEnglish);
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
 registerCodeBlocksEnglish();
-registerFilePreviewEnglish();
+registerEnglishCatalog(registerFilePreviewOptionalEnglish);
 
 type MobileFileMenuAction = {
   id: string;

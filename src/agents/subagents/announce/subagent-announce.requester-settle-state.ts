@@ -236,8 +236,9 @@ export function createRequesterSettleBatchCompletion(params: {
       if (params.pause || !delivery?.delivered) {
         return;
       }
+      const owner = { storePath: batch[0]?.requesterStorePath, agentId: params.requesterAgentId };
       if (wakeRunId) {
-        await resumeParkedGoal(params.requesterSessionKey, wakeRunId);
+        await resumeParkedGoal(params.requesterSessionKey, wakeRunId, owner);
         return;
       }
       await resumeParkedGoal(
@@ -246,6 +247,7 @@ export function createRequesterSettleBatchCompletion(params: {
           const receipt = entry.delivery?.requesterDelivery;
           return receipt?.state === "consumed" && receipt.runId ? [receipt.runId] : [];
         }),
+        owner,
       );
     });
   };

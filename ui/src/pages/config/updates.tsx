@@ -697,7 +697,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                 <>
                   <Show when={statusTitle().tone === "ok" && props.gatewayVersion}>
                     <p class="updates-event__body">
-                      {schedule()?.install?.kind === "git"
+                      {schedule()?.install?.kind === "git" && schedule()?.channel === "dev"
                         ? t("updates.history.now.upToDateGit", {
                             branch: branch(),
                             version: props.gatewayVersion!,
@@ -852,12 +852,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
     if (install.kind === "host") {
       return install.owner?.displayName ?? t("updates.installKind.host");
     }
-    return install.kind === "git"
-      ? t("updates.history.facts.installedOn", {
-          kind: t("updates.installKind.git"),
-          branch: branch(),
-        })
-      : t(`updates.installKind.${install.kind}`);
+    return t(`updates.installKind.${install.kind}`);
   };
 
   return (

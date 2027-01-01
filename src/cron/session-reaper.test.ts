@@ -113,6 +113,7 @@ describe("sweepCronRunSessions", () => {
       scenario: "minimal",
       env: { OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" },
     });
+    setRuntimeConfigSnapshot({});
     tmpDir = state.root;
     storePath = path.join(tmpDir, "sessions.json");
     now = Date.now();
@@ -313,7 +314,7 @@ describe("sweepCronRunSessions", () => {
     expect(sessionAccessor.loadSessionEntry(opsScope)).toBeUndefined();
   });
 
-  it("retains an expired continuation until its native child and completion settle", async () => {
+  it("retains an expired continuation through delivery until its child is archived", async () => {
     const parentKey = "agent:main:cron:job1:run:pending-parent";
     const idleKey = "agent:main:cron:job1:run:idle-sibling";
     const parent = continuation("pending-parent");
@@ -338,7 +339,16 @@ describe("sweepCronRunSessions", () => {
     expect(readSessionEntries(storePath)).toEqual({ [parentKey]: parent });
 
     child.delivery = { status: "delivered", disposition: "delivered" };
+    setRuntimeConfigSnapshot({ agents: { entries: { main: {}, research: {} } } });
+    const scope = { agentId: "research", sessionKey: "agent:research:dashboard:worker" };
+    const worker = { sessionId: "worker", updatedAt: now, spawnedBy: parentKey };
+    await replaceSessionEntry(scope, worker);
+    await writeEntry("agent:main:cron:job1:run:idle", continuation("idle"));
     await expectSweep(now + 10 * 60_000, 1);
+    expect(readSessionEntries(storePath)).toEqual({ [parentKey]: parent });
+
+    await replaceSessionEntry(scope, { ...worker, archivedAt: now });
+    await expectSweep(now + 15 * 60_000, 1);
     expect(log.warn).not.toHaveBeenCalled();
     expect(readSessionEntries(storePath)).toEqual({});
   });

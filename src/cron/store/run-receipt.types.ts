@@ -55,6 +55,17 @@ export type CronRunReceiptCurrentReadCommand = {
   includeAvailability: boolean;
 };
 
+export type CronRunWindows = {
+  open: Array<Pick<CronRunReceipt, "jobId" | "startedAtMs">>;
+  finished: Array<{ sessionKey: string; startedAtMs: number; finishedAtMs: number }>;
+};
+
+export type CronRunWindowsReadCommand = {
+  type: "cron.runWindows";
+  jobIds: string[];
+  sessionKeys: string[];
+};
+
 export type CronRunReceiptCurrentFacts = {
   receipt: CronRunReceiptHandle | undefined;
   job: (CronAgentScope & { hasCanonicalDeliveryMode: boolean }) | undefined;
