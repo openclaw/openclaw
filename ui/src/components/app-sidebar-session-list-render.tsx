@@ -344,6 +344,17 @@ function PinnedSessionSection(params: { host: SidebarSessionListHost }) {
 }
 
 export function renderSessionListFrame(host: () => SidebarSessionListHost, body: JSX.Element) {
+  let rootDrop: HTMLDivElement | undefined;
+  const listDrag = (event: DragEvent) => {
+    if (host().sessionsRunningOnly && event.target !== rootDrop) {
+      return;
+    }
+    if (event.type === "drop") {
+      host().sessionOrganizer.handleSessionListDrop(event);
+    } else {
+      host().sessionOrganizer.handleSessionListDragOver(event);
+    }
+  };
   const home = createMemo(() =>
     host().sidebarAgentsMode === "roster" ? null : host().mainSessionRow(),
   );
@@ -367,9 +378,9 @@ export function renderSessionListFrame(host: () => SidebarSessionListHost, body:
         "sidebar-sessions",
         host().sessionOrganizer.sessionListRemovalDrop && "sidebar-sessions--removal-drop",
       ]}
-      onDragOver={(event: DragEvent) => host().sessionOrganizer.handleSessionListDragOver(event)}
+      onDragOver={listDrag}
       onDragLeave={(event: DragEvent) => host().sessionOrganizer.handleSessionListDragLeave(event)}
-      onDrop={(event: DragEvent) => host().sessionOrganizer.handleSessionListDrop(event)}
+      onDrop={listDrag}
     >
       {host().sessionData.sessionsStartingUp && !host().sidebarSnapshot ? (
         <div
@@ -382,7 +393,13 @@ export function renderSessionListFrame(host: () => SidebarSessionListHost, body:
       ) : undefined}
       <For each={homeLoadKeys()}>{(key) => renderChildSessionLoadError(host, key)}</For>
       {host().sessionOrganizer.isDraggingChildSession ? (
-        <div class="sidebar-session-root-drop" data-session-root-drop="" role="status">
+        <div
+          ref={(element) => (rootDrop = element)}
+          class="sidebar-session-root-drop"
+          data-session-root-drop=""
+          role="status"
+          onDragLeave={(event) => host().sessionOrganizer.handleSessionListDragLeave(event)}
+        >
           {t("sessionsView.moveToTopLevel")}
         </div>
       ) : undefined}

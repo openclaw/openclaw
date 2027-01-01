@@ -500,7 +500,7 @@ export async function loadMoreSessionCatalog(
   owner.loadingMoreSessionCatalogIds = new Set([...owner.loadingMoreSessionCatalogIds, catalogId]);
   owner.requestSessionDataUpdate();
   try {
-    const result = await client.request<SessionsCatalogListResult>("sessions.catalog.list", {
+    let { catalogs } = await client.request<SessionsCatalogListResult>("sessions.catalog.list", {
       agentId,
       catalogId,
       ...(owner.sessionCatalogProfileRelation && catalog.capabilities.profileRelation
@@ -510,10 +510,32 @@ export async function loadMoreSessionCatalog(
       ...(Object.keys(cursors).length ? { cursors } : {}),
     });
     const { applySessionCatalogPage } = await loadSidebarSessionCatalog();
+    if (initial.size && isCurrent()) {
+      const pageDepths = new Map<string, number>();
+      for (const host of initial) {
+        const key = sessionCatalogHostKey(catalogId, host.hostId);
+        const depth = owner.sessionCatalogPageDepths.get(key);
+        if (depth) {
+          pageDepths.set(key, depth);
+        }
+      }
+      if (pageDepths.size) {
+        catalogs = await refetchExpandedSessionCatalogPages({
+          catalogs,
+          previousCatalogs: [catalog],
+          client,
+          agentId,
+          profileRelation: owner.sessionCatalogProfileRelation,
+          pageDepths,
+          isCurrent,
+          canRequestPage: () => isCurrent() && document.visibilityState !== "hidden",
+        });
+      }
+    }
     if (!isCurrent()) {
       return;
     }
-    applySessionCatalogPage(owner, catalogId, cursors, result, discovering, initial);
+    applySessionCatalogPage(owner, catalogId, cursors, { catalogs }, discovering, initial);
   } catch (error) {
     if (!isCurrent()) {
       return;

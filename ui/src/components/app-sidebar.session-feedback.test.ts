@@ -23,6 +23,7 @@ import {
   sessionKeys,
 } from "../test-helpers/app-sidebar-cases/roster.test-support.ts";
 import {
+  catalogErrorPage,
   catalogPage,
   createGateway,
   createGatewayHarness,
@@ -478,6 +479,58 @@ describe("sidebar session feedback", () => {
     expect(sidebar.textContent).toContain("Working chat");
     expect(sidebar.querySelectorAll("[data-catalog-session-key]")).toHaveLength(1);
     expect(sidebar.textContent).not.toContain(hint);
+  });
+
+  it("replays an exhausted catalog window before replacing its last running chat on Retry", async () => {
+    const { sidebar, request, enableCatalog, reply } = await emptyCatalogFixture();
+    const first = matchingCatalog();
+    first.catalogs[0]!.hosts[0]!.nextCursor = "older";
+    const last = matchingCatalog();
+    Object.assign(last.catalogs[0]!.hosts[0]!.sessions[0]!, {
+      threadId: "last",
+      name: "Working on the last page",
+      status: "running",
+    });
+    reply(async () => first);
+    enableCatalog();
+    await pageButton(sidebar, catalogMore);
+    sidebar.toggleRunningSessions();
+    await expectHint(sidebar);
+    reply(async () => last);
+    (await pageButton(sidebar, catalogMore)).click();
+    await vi.waitFor(() => expect(sidebar.textContent).toContain("Working on the last page"));
+    expect(sidebar.querySelector(catalogMore)).toBeNull();
+
+    reply(async () => catalogErrorPage("Discovery failed"));
+    await sidebar.sessionData.refreshSessionCatalogs();
+    const retry = await pageButton(sidebar, catalogMore);
+    expect(retry.textContent).toContain("Retry");
+    const refreshed = matchingCatalog();
+    refreshed.catalogs[0]!.hosts[0]!.nextCursor = "fresh-older";
+    const replay = createDeferred<SessionsCatalogListResult>();
+    const read = vi.fn().mockResolvedValueOnce(refreshed).mockReturnValueOnce(replay.promise);
+    reply(read);
+    retry.click();
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    expect(request).toHaveBeenLastCalledWith(
+      "sessions.catalog.list",
+      expect.objectContaining({
+        hostIds: ["gateway:local"],
+        cursors: { "gateway:local": "fresh-older" },
+      }),
+    );
+    expect(sidebar.textContent).toContain("Working on the last page");
+    replay.resolve(catalogErrorPage("Replay failed"));
+    await vi.waitFor(() => expect(retry.disabled).toBe(false));
+    expect(sidebar.textContent).toContain("Working on the last page");
+
+    const updated = structuredClone(last);
+    updated.catalogs[0]!.hosts[0]!.sessions[0]!.name = "Recovered last page";
+    reply(vi.fn().mockResolvedValueOnce(refreshed).mockResolvedValueOnce(updated));
+    retry.click();
+    await vi.waitFor(() => expect(sidebar.textContent).toContain("Recovered last page"));
+    expect(sidebar.querySelector(catalogMore)).toBeNull();
+    expect(sidebar.querySelectorAll("[data-catalog-session-key]")).toHaveLength(1);
   });
 
   it("retries the failed host without spending a healthy host's cursor", async () => {
