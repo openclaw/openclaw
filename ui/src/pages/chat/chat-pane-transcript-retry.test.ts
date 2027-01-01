@@ -7,6 +7,7 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
+import "./chat-history-held-gap.ts";
 import { createMountedPanes, refreshPane } from "./chat-pane-mounted.test-support.ts";
 import {
   installTranscriptDomMocks,
