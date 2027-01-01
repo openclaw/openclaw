@@ -2,14 +2,13 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { parse } from "@babel/parser";
-import traverse, { type Scope } from "@babel/traverse";
+import traverse, { type NodePath, type Scope } from "@babel/traverse";
 import { traverseFast, type Node } from "@babel/types";
 import { parse as parseYaml } from "yaml";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { intersectProfileScopes } from "./lib/model-profile-scope.mjs";
 import {
   compareRatchetCounts,
-  listRatchetRenames,
   loadRatchetReference,
   loadRatchetSnapshot,
   loadRatchetSources,
@@ -140,8 +139,9 @@ function mirrorTests(file: string, source: string) {
     }
     return origin;
   }
-  const writes = new Map<Node, { owner: Node; position: number }[]>();
-  function recordWrite(origin: Node, scope: Scope, node: Node) {
+  type Write = { owner: Node; position: number; scope: Scope; value?: Node };
+  const writes = new Map<Node, Write[]>();
+  function recordWrite(origin: Node, scope: Scope, node: Node, value?: Node) {
     const fn = scope.getFunctionParent()?.path;
     const registration = fn?.parentPath;
     const setup =
@@ -149,8 +149,22 @@ function mirrorTests(file: string, source: string) {
       /^(?:beforeEach|beforeAll)$/u.test(text(registration.node.callee));
     const owner = setup ? registration.scope.getFunctionParent()?.block : fn?.node;
     const entries = writes.get(origin) ?? [];
-    entries.push({ owner: owner ?? ast.program, position: setup ? -1 : (node.start ?? 0) });
+    entries.push({
+      owner: owner ?? ast.program,
+      position: setup ? -1 : (node.start ?? 0),
+      scope,
+      value,
+    });
     writes.set(origin, entries);
+  }
+  function visibleWrites(origin: Node, assertion: NodePath) {
+    return writes
+      .get(origin)
+      ?.filter(
+        ({ owner, position }) =>
+          position < (assertion.node.start ?? 0) &&
+          Boolean(assertion.findParent((ancestor) => ancestor.node === owner)),
+      );
   }
   const returns = new Map<Node, { value: Node; scope: Scope }[]>();
   traverse(ast, {
@@ -170,6 +184,11 @@ function mirrorTests(file: string, source: string) {
     AssignmentExpression({ node, scope }) {
       if (node.left.type === "MemberExpression") {
         recordWrite(originOf(node.left.object, scope), scope, node);
+      } else if (node.left.type === "Identifier" && node.operator === "=") {
+        const binding = scope.getBinding(node.left.name);
+        if (binding) {
+          recordWrite(binding.path.node, scope, node, node.right);
+        }
       }
     },
     CallExpression({ node, scope }) {
@@ -192,6 +211,7 @@ function mirrorTests(file: string, source: string) {
     value: Node,
     scope: Scope,
     mode: "result" | "input",
+    assertion: NodePath,
     seen = new Set<Node>(),
   ): boolean {
     if (seen.has(value)) {
@@ -215,7 +235,9 @@ function mirrorTests(file: string, source: string) {
         const imported = binding?.parentPath;
         const results = returns.get(binding?.node ?? receiver);
         if (results) {
-          found = results.some((result) => usesProfile(result.value, result.scope, mode, seen));
+          found = results.some((result) =>
+            usesProfile(result.value, result.scope, mode, assertion, seen),
+          );
         } else if (
           imported?.isImportDeclaration() &&
           /profile|model-catalog/iu.test(imported.node.source.value)
@@ -224,9 +246,10 @@ function mirrorTests(file: string, source: string) {
         } else if (
           mode === "result" &&
           receiver.type === "Identifier" &&
-          (binding || !Object.hasOwn(globalThis, receiver.name))
+          !binding &&
+          !Object.hasOwn(globalThis, receiver.name)
         ) {
-          found = part.arguments.some((arg) => usesProfile(arg, scope, "input"));
+          found = part.arguments.some((arg) => usesProfile(arg, scope, "input", assertion));
         }
       } else if (part.type === "Identifier") {
         const binding = scope.getBinding(part.name);
@@ -234,8 +257,11 @@ function mirrorTests(file: string, source: string) {
           const loop = binding.path.parentPath.parentPath;
           const input =
             binding.path.node.init ?? (loop?.isForOfStatement() ? loop.node.right : undefined);
-          if (input) {
-            found = usesProfile(input, binding.path.scope, mode, seen);
+          const assignment = visibleWrites(binding.path.node, assertion)?.at(-1);
+          if (assignment?.value) {
+            found = usesProfile(assignment.value, assignment.scope, mode, assertion, seen);
+          } else if (input) {
+            found = usesProfile(input, binding.path.scope, mode, assertion, seen);
           }
         }
       }
@@ -274,7 +300,8 @@ function mirrorTests(file: string, source: string) {
       let repeatsClass = false;
       const exposed = new Set<Node>();
       callback.traverse({
-        CallExpression({ node: call, scope, parentPath }) {
+        CallExpression(assertion) {
+          const { node: call, scope, parentPath } = assertion;
           const name = text(call.callee);
           if (parsesProfile(name, call)) {
             readsYaml = true;
@@ -305,15 +332,9 @@ function mirrorTests(file: string, source: string) {
           const parsed =
             origin.type === "CallExpression" && parsesProfile(text(origin.callee), origin);
           const profileField = /\.(?:spec|metadata|appliesTo)\b/u.test(text(actual));
-          const supplied = writes
-            .get(origin)
-            ?.some(
-              ({ owner, position }) =>
-                position < (call.start ?? 0) &&
-                Boolean(parentPath.findParent((ancestor) => ancestor.node === owner)),
-            );
+          const supplied = visibleWrites(origin, assertion)?.length;
           if (supplied || exposed.has(origin) || (!parsed && !isLiteralData(origin))) {
-            observesResult ||= usesProfile(origin, scope, "result");
+            observesResult ||= usesProfile(origin, scope, "result", assertion);
           } else if (parsed || profileField) {
             readsYaml = true;
           } else if (matcher?.type === "CallExpression") {
@@ -510,6 +531,34 @@ function readCounts(root: string, staged: boolean, ref?: string) {
   );
 }
 
+function* exactProfileRenames(root: string, ref: string, staged: boolean) {
+  const renameTokens = execFileSync(
+    "git",
+    [
+      "diff",
+      "--name-status",
+      "-z",
+      "--diff-filter=R",
+      "--find-renames=100%",
+      ...(staged ? ["--cached"] : []),
+      ref,
+      "--",
+      ...inputs,
+    ],
+    { cwd: root, encoding: "utf8", maxBuffer: 32 * 1024 * 1024 },
+  ).split("\0");
+  for (let i = 0; i < renameTokens.length - 1; i += 3) {
+    const from = renameTokens[i + 1];
+    const to = renameTokens[i + 2];
+    if (renameTokens[i] !== "R100" || !from || !to) {
+      throw new Error("Expected an exact Git rename for profile debt transfer");
+    }
+    if (path.posix.dirname(from) === path.posix.dirname(to)) {
+      yield { from, to };
+    }
+  }
+}
+
 function findings(title: string, deltas: RatchetCountDelta[]) {
   return Object.entries(fixes).map(([rule, fix]) => ({
     title: `${title} [${rule}] ${fix}`,
@@ -547,10 +596,7 @@ export function main(root = process.cwd(), argv = process.argv.slice(2)) {
         ? reference
         : loadRatchetSnapshot(root, baselinePath, args.staged, parseBaseline);
     if (ref && reference) {
-      for (const { from, to } of listRatchetRenames(root, ref, args.staged, inputs, "exact")) {
-        if (path.posix.dirname(from) !== path.posix.dirname(to)) {
-          continue;
-        }
+      for (const { from, to } of exactProfileRenames(root, ref, args.staged)) {
         for (const rule of Object.keys(fixes)) {
           if (rule === "profile-leaf-count-ratchet") {
             continue;

@@ -154,6 +154,38 @@ it("follows namespace imports through a local profile selector", () => {
   check(0);
 });
 
+it("follows selector assignments in setup, but not siblings or teardown", () => {
+  const { write, check } = repo();
+  const file = "test/scripts/setup-model-profile.test.ts";
+  const fixture = `import { select } from './model-profile-selection.js';
+    let selection;
+    it('checks the resolved default', () => {
+      const profile = parseYaml(input);
+      expect(selection.level).toBe(profile.spec.level);
+    });`;
+  write(file, `${fixture}\nbeforeEach(() => { selection = select(); });`);
+  check(0);
+  write(
+    file,
+    `${fixture}\nafterEach(() => { selection = select(); });
+    it('selects separately', () => { selection = select(); });`,
+  );
+  expect(check(1)).toContain("setup-model-profile.test.ts: 1 > 0");
+});
+
+it("does not credit a fixture passed through an imported copy helper", () => {
+  const { write, check } = repo();
+  write(
+    "test/scripts/copied-model-profile.test.ts",
+    `import { copy } from './copy.js';
+    it('copies the authored default', () => {
+      const profile = parseYaml(input);
+      expect(copy(profile.spec)).toEqual({level:'high'});
+    });`,
+  );
+  expect(check(1)).toContain("copied-model-profile.test.ts: 1 > 0");
+});
+
 it("rejects a cloned YAML spec as a behavioral observation", () => {
   const { write, check } = repo();
   const file = "test/scripts/copied-model-profile.test.ts";
