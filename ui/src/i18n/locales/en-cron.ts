@@ -23,7 +23,7 @@ const enCron = {
     saveConflict:
       "The owner or an administrator changed this automation while you were editing. Your text is still here. Saving again replaces their change.",
     saveRefusedNewOwner:
-      "{name} took over this automation while you were editing, so your changes weren’t saved. Your text is still here so you can copy it.",
+      "{name} took over this automation while you were editing, so your changes weren’t saved. Your text is still here.",
     saveConflictOwner:
       "{name} took over this automation while you were editing. Your text is still here. Saving again can undo changes {name} made.",
     runQueued: "Run queued. Run ID: {runId}",

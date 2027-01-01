@@ -547,7 +547,12 @@ async function updateCronJobDefinition(
           return undefined;
         }
         const ownerId = latest?.ownerProfileId;
-        if (!latest || !ownerId || ownerId === job.ownerProfileId || !ownsEditor()) {
+        if (
+          latest?.canManage !== false ||
+          !ownerId ||
+          ownerId === job.ownerProfileId ||
+          !ownsEditor()
+        ) {
           throw error;
         }
         replaceEditedCronJob(state, latest);

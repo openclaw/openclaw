@@ -818,7 +818,11 @@ it("offers the paused automations when the Gateway has one person", async () => 
   );
 });
 
-it("shows a former owner who took over and keeps their text", async () => {
+it.each([
+  { change: "took over", canManage: false },
+  { change: "took over but still lets them edit", canManage: true },
+])("explains a refused save after someone $change", async ({ canManage }) => {
+  const refusal = "Save this change first, then turn the automation on.";
   let current: CronJob = {
     ...scheduledJob("weekly", { ownerProfileId: "alex", configRevision: "first" }),
     canManage: true,
@@ -828,24 +832,24 @@ it("shows a former owner who took over and keeps their text", async () => {
     "cron.list": () => cronListResponse([current]),
     "cron.get": () => current,
     "cron.update": () => {
-      throw new Error("Only this automation's owner or an administrator can change it.");
+      throw new Error(refusal);
     },
   });
   const { page } = await mountOwner(request, "alex", 1);
   await editJob(page, current.id);
   fillInput(page, "#cron-name", "My unsaved text");
   await page.settle();
-  current = { ...current, ownerProfileId: "sam", canManage: false, configRevision: "second" };
+  current = { ...current, ownerProfileId: "sam", canManage, configRevision: "second" };
   page.querySelector<HTMLButtonElement>(shown("submit"))!.click();
-  await waitForCronPage(() =>
-    expect(page.textContent).toContain(
-      "Sam took over this automation while you were editing, so your changes weren’t saved.",
-    ),
-  );
-  expect(page.textContent).not.toContain("Only this automation's owner");
+  const takenOver =
+    "Sam took over this automation while you were editing, so your changes weren’t saved.";
+  await waitForCronPage(() => expect(page.textContent).toContain(canManage ? refusal : takenOver));
+  expect(page.textContent).not.toContain(canManage ? takenOver : refusal);
   expect(page.querySelector<HTMLInputElement>("#cron-name")?.value).toBe("My unsaved text");
-  expect(page.querySelector(shown("owner"))?.textContent).toContain("Owner: Sam");
-  expect(page.querySelector(shown("submit"))).toBeNull();
+  expect(page.querySelector(shown("submit")) !== null).toBe(canManage);
+  if (!canManage) {
+    expect(page.querySelector(shown("owner"))?.textContent).toContain("Owner: Sam");
+  }
 });
 
 const stream = { kind: "stream" as const, command: ["watch"] };
