@@ -294,7 +294,7 @@ The command uses actionlint built from the revision in `.pre-commit-config.yaml`
 If the installed version differs, it reuses a verified local build or tries
 `go install` for that revision, then the pinned Go hook. A successful build
 works offline, even without Go on PATH. A warm Go module cache alone can still
-require a registry lookup. If the cache prevents writing or running a build,
+require a registry lookup. If the cache fills up or prevents writing or running a build,
 the checker tries Go in a private temporary directory and removes it after the run.
 If Go cannot install there, the pinned hook can still run.
 On Unix, new Go and Cargo builds use private
@@ -311,7 +311,9 @@ The repository filters support verbose patterns, Unicode word boundaries,
 word characters and decimal digits. The checker batches long paths to fit the
 Windows command line. It checks later batches after lint findings. For zizmor,
 each serial hook group needs at least one usable file, even when the checker
-splits a group across several commands. Each group fits within 30,720 UTF-16
+splits a group across several commands. Grouping uses the hook name so the installation
+path cannot change the verdict. A group reports an empty input error only if none of its
+commands audited a file. Each group fits within 30,720 UTF-16
 code units on Windows or 128 KiB on Linux and macOS. Use `[^\w]` for a non-word
 character instead of nesting `\W` inside a character class.
 It applies `SKIP` to exact hook IDs before looking for any executable.

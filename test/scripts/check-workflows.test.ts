@@ -107,6 +107,8 @@ describe("check-workflows", () => {
     { actionlint: "released", go: "pass", expected: "go" },
     { actionlint: "released", go: "wrong-build", expected: "install", status: 1 },
     { actionlint: "released", go: "acquire-fail", expected: "prek" },
+    { actionlint: "released", go: "cache-full", expected: "go" },
+    { actionlint: "released", go: "cache-file", expected: "go", status: 7 },
     { actionlint: "missing", expected: "prek" },
     { actionlint: "missing", expected: "pnpm", wrongPrek: true },
     { actionlint: "released", go: "lint-fail", expected: "go", status: 7 },
@@ -131,9 +133,13 @@ describe("check-workflows", () => {
       ]);
     }
     if (scenario.go) {
+      if (scenario.go === "cache-file") {
+        writeFileSync(path.join(temp, "openclaw"), "occupied");
+      }
       writeCommand(bin, "go", [
         'if [ "$1" = version ]; then exit 0; fi',
         'echo "$*" >> "$MARKER"',
+        ...(scenario.go === "cache-full" ? ['case "$GOBIN" in */.install-*) exit 2 ;; esac'] : []),
         scenario.go === "acquire-fail"
           ? "exit 2"
           : '/bin/cp "$TEST_BIN/acquired" "$GOBIN/actionlint" && /bin/chmod 775 "$GOBIN/actionlint"',
@@ -143,7 +149,7 @@ describe("check-workflows", () => {
         'echo "$0" > "$MARKER.binary"',
         'echo go >> "$MARKER"',
         'printf "%s\\n" "$@" > "$MARKER.args"',
-        `exit ${scenario.go === "lint-fail" ? 7 : 0}`,
+        `exit ${scenario.go === "lint-fail" || scenario.go === "cache-file" ? 7 : 0}`,
       ]);
     }
     const checkEnv = 'test -z "$SKIP$PREK_SKIP$PREK_BINARY" || exit 24';
@@ -207,10 +213,24 @@ describe("check-workflows", () => {
     } else {
       expect(commands.some((line) => /^(?:prek|pnpm) /u.test(line))).toBe(false);
     }
+    if (scenario.go === "cache-file" || scenario.go === "cache-full") {
+      const executable = readFileSync(`${marker}.binary`, "utf8").trim();
+      expect(path.basename(path.dirname(executable))).toMatch(/^openclaw-actionlint-/u);
+      expect(existsSync(path.dirname(executable))).toBe(false);
+      expect(commands.filter((line) => line === "go")).toHaveLength(1);
+      expect(commands.filter((line) => line.startsWith("install "))).toHaveLength(
+        scenario.go === "cache-full" ? 2 : 1,
+      );
+      expect(result.stderr).not.toContain("Trying the pinned hook");
+    }
     if (scenario.go === "wrong-build") {
       expect(result.stderr).toContain("Expected actionlint 011a6d15e749");
       expect(commands).toHaveLength(1);
-    } else if (scenario.go !== "lint-fail" && !scenario.prekStatus) {
+    } else if (
+      scenario.go !== "lint-fail" &&
+      scenario.go !== "cache-file" &&
+      !scenario.prekStatus
+    ) {
       expect(commands.filter((line) => line.startsWith("zizmor arg:"))).toEqual(
         [
           "--config",
@@ -486,9 +506,10 @@ describe("check-workflows", () => {
       writeCommand(temp, tool, [
         `if [ "$1" = --version ]; then echo "${version}"; exit 0; fi`,
         'printf "%s\\n" "$@" >> "$MARKER"',
-        'if [ -e "$MARKER.first" ]; then exit "$SECOND"; fi',
-        ': > "$MARKER.first"',
-        'exit "$FIRST"',
+        'if [ -e "$MARKER.first" ]; then code=$SECOND; else code=$FIRST; : > "$MARKER.first"; fi',
+        'if [ "$code" = 13 ]; then printf "%131072s" " " >&2; fi',
+        'if [ "$code" = 3 ]; then echo "no inputs collected" >&2; else echo "tool diagnostic $code" >&2; fi',
+        'exit "$code"',
       ]);
       writeCommand(temp, "node", ['echo postcheck >> "$MARKER"']);
       const result = spawnSync(testNodeExecPath, [scriptPath], {
@@ -506,6 +527,19 @@ describe("check-workflows", () => {
       expect(result.status, result.stderr).toBe(failure);
       const args = readFileSync(marker, "utf8").trimEnd().split("\n");
       const batches = count === 840 ? 7 : 2;
+      if (tool === "zizmor") {
+        const emptyGroups =
+          (first === 3 && second === 3) || (count === 840 && second === 3) ? 1 : 0;
+        expect(result.stderr.match(/no inputs collected/gu) ?? []).toHaveLength(emptyGroups);
+        for (const code of [first, second]) {
+          if (code !== 3) {
+            expect(result.stderr).toContain("tool diagnostic " + code);
+          }
+        }
+      }
+      if (failure) {
+        expect(result.stderr.trimEnd()).toMatch(/\[check-workflows\] FAILED \(exit \d+\)$/u);
+      }
       const configs = tool === "zizmor" ? batches : 0;
       expect(args.filter((arg) => arg === "--config")).toHaveLength(configs);
       expect(args.filter((arg) => arg === ".github/zizmor.yml")).toHaveLength(configs);
@@ -513,6 +547,87 @@ describe("check-workflows", () => {
         [...files, "a.yaml"].map((file) => ".github/workflows/" + file),
       );
       expect(args.filter((arg) => arg === "postcheck")).toHaveLength(failure ? 0 : 3);
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each([0, 1])(
+    "uses the same zizmor group boundary on PATH and in a deep installation with %i extra byte",
+    (extra) => {
+      const { temp, workflowDir, config } = workflowFixture();
+      const bin = path.join(temp, "bin");
+      const cache = path.join(temp, "tool-cache-".repeat(10));
+      const installed = path.join(
+        cache,
+        "openclaw",
+        "check-workflows",
+        "cargo",
+        process.platform,
+        "s390x",
+        "zizmor",
+        "1.31.1",
+        "bin",
+      );
+      mkdirSync(bin);
+      mkdirSync(installed, { recursive: true, mode: 0o700 });
+      const args = (
+        parse(config) as { repos: { hooks: { id: string; args?: string[] }[] }[] }
+      ).repos
+        .flatMap((row) => row.hooks)
+        .find((hook) => hook.id === "zizmor")!.args!;
+      const prefix = ".github/workflows/";
+      const size = (arg: string) => Buffer.byteLength(arg) + 1;
+      const last = "zz-last.yml";
+      const count = 730;
+      const total =
+        128 * 1024 +
+        extra -
+        ["zizmor", ...args, prefix + "a.yaml", prefix + last].reduce((n, arg) => n + size(arg), 0);
+      const files = Array.from({ length: count }, (_, i) => {
+        const stem = String(i).padStart(3, "0") + "-é";
+        const length = Math.floor(total / count) + (i < total % count ? 1 : 0);
+        return stem + "x".repeat(length - size(prefix + stem + ".yml")) + ".yml";
+      });
+      for (const file of [...files, last]) {
+        writeFileSync(path.join(workflowDir, file), "");
+      }
+      writeCommand(bin, "node", ['echo postcheck >> "$MARKER"']);
+      const tool = [
+        'if [ "$1" = --version ]; then echo "zizmor 1.31.1"; exit 0; fi',
+        'printf "%s\\n" "$@" >> "$MARKER"',
+        'for arg in "$@"; do if [ "$arg" = .github/workflows/zz-last.yml ]; then exit 0; fi; done',
+        'echo "no inputs collected" >&2',
+        "exit 3",
+      ];
+      for (const [index, dir] of [installed, bin].entries()) {
+        writeCommand(dir, "zizmor", tool);
+        const marker = path.join(temp, "launch-" + index);
+        const result = spawnSync(
+          testNodeExecPath,
+          [
+            "--import",
+            "data:text/javascript,Object.defineProperty(process,'arch',{value:'s390x'})",
+            scriptPath,
+          ],
+          {
+            cwd: temp,
+            encoding: "utf8",
+            env: {
+              HOME: temp,
+              XDG_CACHE_HOME: cache,
+              PATH: bin,
+              SKIP: "actionlint",
+              MARKER: marker,
+            },
+          },
+        );
+        expect(result.status, result.stderr).toBe(extra);
+        expect(result.stderr.match(/no inputs collected/gu) ?? []).toHaveLength(extra);
+        const logged = readFileSync(marker, "utf8").trimEnd().split("\n");
+        expect(logged.filter((arg) => arg.startsWith(prefix))).toEqual(
+          [...files, "a.yaml", last].map((file) => prefix + file),
+        );
+        expect(logged.filter((arg) => arg === "postcheck")).toHaveLength(extra ? 0 : 3);
+      }
     },
   );
 

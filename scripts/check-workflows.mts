@@ -41,12 +41,26 @@ function hasPinnedActionlint(command = "actionlint", verifiedCheckout?: string):
 function run(command: string, args: readonly string[]): void {
   const failure = runChecked(command, args);
   if (failure) {
-    exitWithFailure(failure);
+    throw new WorkflowFailure(failure);
   }
 }
 
-function runChecked(command: string, args: readonly string[]) {
-  const result = spawnSync(command, args, { stdio: "inherit" });
+function runChecked(
+  command: string,
+  args: readonly string[],
+  deferEmpty?: (stderr: Buffer) => void,
+) {
+  const result = spawnSync(command, args, {
+    stdio: deferEmpty ? ["inherit", "inherit", "pipe"] : "inherit",
+    maxBuffer: Infinity,
+  });
+  if (result.stderr?.length) {
+    if (deferEmpty && !result.error && result.status === ZIZMOR_NO_INPUTS) {
+      deferEmpty(result.stderr);
+    } else {
+      process.stderr.write(result.stderr);
+    }
+  }
   if (result.error) {
     return {
       message: `[check-workflows] failed to run ${command}: ${result.error.message}`,
@@ -65,12 +79,12 @@ function runChecked(command: string, args: readonly string[]) {
   return null;
 }
 
-function exitWithFailure(failure: NonNullable<ReturnType<typeof runChecked>>): never {
-  if (failure.message) {
-    console.error(failure.message);
+class WorkflowFailure extends Error {
+  readonly status: number;
+  constructor(failure: NonNullable<ReturnType<typeof runChecked>>) {
+    super(failure.message ?? "");
+    this.status = failure.status;
   }
-  console.error(`[check-workflows] FAILED (exit ${failure.status})`);
-  process.exit(failure.status);
 }
 
 const ACTIONLINT_REPO = "https://github.com/rhysd/actionlint";
@@ -169,11 +183,11 @@ function selectPinnedHook(
 
 type SelectedHook = ReturnType<typeof selectPinnedHook>;
 
-function serialZizmorHookGroups(files: string[], prefix: string[]) {
+function serialZizmorHookGroups(files: string[], args: string[]) {
   const windows = process.platform === "win32";
   return chunkFormatFilesForCommand(
     files,
-    prefix,
+    ["zizmor", ...args],
     windows ? 30 * 1024 : 128 * 1024,
     (arg) => (windows ? arg.length : Buffer.byteLength(arg)) + 1,
   );
@@ -186,12 +200,20 @@ function runHookBatches(
   files: string[],
 ) {
   const prefix = [command, ...args];
-  const groups = tool === "zizmor" ? serialZizmorHookGroups(files, prefix) : [files];
+  const groups = tool === "zizmor" ? serialZizmorHookGroups(files, args) : [files];
   let highestStatus = 0;
   for (const group of groups) {
     let hasInputs = false;
-    for (const batch of chunkFormatFilesForCommand(group, prefix)) {
-      const failure = runChecked(command, [...args, ...batch]);
+    const batches = chunkFormatFilesForCommand(group, prefix);
+    let emptyDiagnostic: Buffer | undefined;
+    const deferEmpty =
+      tool === "zizmor" && batches.length > 1
+        ? (stderr: Buffer) => {
+            emptyDiagnostic ??= stderr;
+          }
+        : undefined;
+    for (const batch of batches) {
+      const failure = runChecked(command, [...args, ...batch], deferEmpty);
       const code = failure?.status ?? 0;
       if (tool === "zizmor" && code === ZIZMOR_NO_INPUTS) {
         continue;
@@ -204,6 +226,9 @@ function runHookBatches(
       highestStatus = Math.max(highestStatus, code);
     }
     if (!hasInputs) {
+      if (emptyDiagnostic) {
+        process.stderr.write(emptyDiagnostic);
+      }
       highestStatus = Math.max(highestStatus, ZIZMOR_NO_INPUTS);
     }
   }
@@ -212,7 +237,7 @@ function runHookBatches(
 
 function hookExit(failure: ReturnType<typeof runChecked>) {
   if (failure) {
-    exitWithFailure({ ...failure, status: 1 });
+    throw new WorkflowFailure({ ...failure, status: 1 });
   }
 }
 
@@ -226,7 +251,7 @@ function runActionlint({ args: hookArgs, selected }: SelectedHook) {
     : goActionlint(ACTIONLINT_REVISION, hasPinnedActionlint, lint);
   if (direct !== undefined) {
     if (direct) {
-      exitWithFailure(direct);
+      throw new WorkflowFailure(direct);
     }
     return;
   }
@@ -264,7 +289,7 @@ function runActionlint({ args: hookArgs, selected }: SelectedHook) {
     input: selected.join("\0") + "\0",
   });
   if (result.error || result.status !== 0) {
-    exitWithFailure({
+    throw new WorkflowFailure({
       status: result.status ?? 1,
       message: `[check-workflows] pinned prek Go hook failed: ${result.error?.message ?? result.status}`,
     });
@@ -331,8 +356,16 @@ try {
   run("node", ["scripts/check-composite-action-input-interpolation.mjs"]);
   run("node", ["scripts/check-no-conflict-markers.mjs"]);
 } catch (error) {
-  exitWithFailure({
-    message: `[check-workflows] ${error instanceof Error ? error.message : String(error)}`,
-    status: 1,
-  });
+  const failure =
+    error instanceof WorkflowFailure
+      ? error
+      : new WorkflowFailure({
+          message: `[check-workflows] ${error instanceof Error ? error.message : String(error)}`,
+          status: 1,
+        });
+  if (failure.message) {
+    console.error(failure.message);
+  }
+  console.error(`[check-workflows] FAILED (exit ${failure.status})`);
+  process.exitCode = failure.status;
 }

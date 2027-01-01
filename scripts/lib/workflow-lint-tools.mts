@@ -342,6 +342,8 @@ function tryActionlintBuild(prepare: () => string | undefined, cached = false) {
         error.code === "EROFS" ||
         error.code === "EPERM" ||
         error.code === "EDQUOT" ||
+        error.code === "ENOTDIR" ||
+        error.code === "EEXIST" ||
         error.code === "ENOSPC") &&
       (!cached || ("syscall" in error && error.syscall === "access"))
     ) {
@@ -372,9 +374,6 @@ export function goActionlint<T>(
       },
     );
     if (result.status !== 0) {
-      console.warn(
-        `[check-workflows] Go could not acquire pinned actionlint (${result.error?.message ?? result.status}); trying the pinned hook.`,
-      );
       return undefined;
     }
     return stagedBuild(stage, file);
@@ -396,8 +395,8 @@ export function goActionlint<T>(
       }),
     cached,
   );
-  if (installed !== null) {
-    return installed ? lint(installed) : undefined;
+  if (installed) {
+    return lint(installed);
   }
   if (cached && !hasGo()) {
     return undefined;
@@ -419,7 +418,13 @@ export function goActionlint<T>(
       }
       return executable;
     });
-    return temporary ? lint(temporary) : undefined;
+    if (!temporary) {
+      console.warn(
+        "[check-workflows] Go could not acquire pinned actionlint. Trying the pinned hook.",
+      );
+      return undefined;
+    }
+    return lint(temporary);
   } finally {
     if (stage) {
       rmSync(stage, { recursive: true, force: true });
