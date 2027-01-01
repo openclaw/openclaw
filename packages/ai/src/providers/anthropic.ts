@@ -10,6 +10,7 @@ import {
 } from "../transports/anthropic-payload-policy.js";
 import { runAnthropicStreamLifecycle } from "../transports/anthropic-stream-lifecycle.js";
 import { applyAnthropicThinkingOptions } from "../transports/anthropic-transport-options.js";
+import { withRequestCompression } from "../transports/compressed-request-fetch.js";
 import { withModelRequestBodyBytes } from "../transports/model-request-body.js";
 import { resolveOpencodeSessionHeaders } from "../transports/session-affinity.js";
 import { streamFragmentError } from "../transports/transport-utils.js";
@@ -161,7 +162,9 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
         const clientOptions = {
           baseURL: model.baseUrl,
           dangerouslyAllowBrowser: true,
-          fetch: modelFetch ? withModelRequestBodyBytes(requestOptions, modelFetch) : undefined,
+          fetch: modelFetch
+            ? withModelRequestBodyBytes(requestOptions, withRequestCompression(modelFetch))
+            : undefined,
           maxRetries: 0,
         };
         const baseHeaders = {
