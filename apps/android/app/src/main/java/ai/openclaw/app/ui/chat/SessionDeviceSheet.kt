@@ -224,6 +224,7 @@ internal fun SessionDeviceConfirmation(
     title = if (name == null) nativeString("Stop session on this device?") else nativeString("Stop session on \${name}?", name),
     onDismissRequest = onDismiss,
     onBack = onCancel,
+    titleMaxLines = 2,
     footer = {
       ClawTextButton(nativeString("Cancel"), onCancel)
       ClawSecondaryButton(nativeString("Stop session"), onStop)
