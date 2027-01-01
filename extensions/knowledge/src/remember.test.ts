@@ -540,7 +540,10 @@ it.each([
   const file = { path: "MEMORY.md", sha256: digest(note) };
   await writeFile(path.join(f.root, file.path), note);
   f.owner.tool.workspaceDir = f.root;
-  f.owner.tool.toolBindings = { knowledge_scribe: { kind: "memory", sources: ["memory-md"] } };
+  f.owner.tool.toolBindings = {
+    knowledge_scribe: { kind: "memory", sources: ["memory-md"] },
+    knowledge_memory_import_progress: async () => true,
+  };
   const checkpoints = new Map<string, unknown>();
   Object.assign(f.api.runtime.state, {
     openKeyedStoreV2: () => ({
@@ -551,16 +554,16 @@ it.each([
   });
   const save = (batch: string[]) =>
     createKnowledgeService(f.api).memory_import_progress(
-      {
-        operation: "save",
-        file,
-        result: batch.length
-          ? {
+      batch.length
+        ? {
+            operation: "save",
+            file,
+            result: {
               excerpt: batch[0]!,
               items: batch.map((text, n) => ({ kind: "fact", text, ...(n && { excerpt: text }) })),
-            }
-          : { noDurableFacts: "Nothing lasting here." },
-      },
+            },
+          }
+        : { operation: "complete", file, result: { noDurableFacts: "Nothing lasting here." } },
       f.owner,
     );
   const original = StorageClient.prototype.call;
