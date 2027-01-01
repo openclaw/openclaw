@@ -1,5 +1,4 @@
-import type { proto } from "baileys";
-import { extractMessageContent, getContentType, normalizeMessageContent } from "baileys";
+import { extractMessageContent, getContentType, normalizeMessageContent, proto } from "baileys";
 import {
   formatLocationText,
   type ChannelInboundMediaInput,
@@ -39,7 +38,7 @@ function getFutureProofInnerMessage(message: proto.IMessage): proto.IMessage | u
   return undefined;
 }
 
-type WhatsAppInboundMessageProjection = readonly proto.IMessage[];
+export type WhatsAppInboundMessageProjection = readonly proto.IMessage[];
 type WhatsAppInboundMessageSource = proto.IMessage | WhatsAppInboundMessageProjection | undefined;
 
 export function projectWhatsAppInboundMessage(
@@ -144,6 +143,34 @@ export function extractContextInfo(
     const contextInfo = extractContextInfoFromMessage(candidate);
     if (contextInfo) {
       return contextInfo;
+    }
+  }
+  return undefined;
+}
+
+export function extractMediaLink(
+  message: proto.IMessage | undefined,
+  projection: WhatsAppInboundMessageProjection,
+  kind: ChannelInboundMediaInput["kind"],
+) {
+  const types = proto.MessageAssociation.AssociationType;
+  for (const candidate of [message, message?.ephemeralMessage?.message, ...projection]) {
+    const association = candidate?.messageContextInfo?.messageAssociation;
+    const id = readNonBlankString(association?.parentMessageKey?.id);
+    if (!id) {
+      continue;
+    }
+    const type = proto.MessageAssociation.fromObject({
+      associationType: association?.associationType,
+    }).associationType;
+    if (type === types.MEDIA_ALBUM) {
+      return { album: { id }, index: association?.messageIndex ?? undefined };
+    }
+    if (
+      (kind === "image" && type === types.HD_IMAGE_DUAL_UPLOAD) ||
+      (kind === "video" && type === types.HD_VIDEO_DUAL_UPLOAD)
+    ) {
+      return { hdParent: { id, kind } };
     }
   }
   return undefined;

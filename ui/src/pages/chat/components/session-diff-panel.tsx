@@ -23,8 +23,9 @@ import {
 import {
   createDiffPairingBudget,
   pairSessionDiffLines,
+  type SessionSplitDiffRow,
 } from "../../../lib/chat/session-diff-split.ts";
-import { parseSessionDiffPatch } from "../../../lib/chat/session-diff.ts";
+import { parseSessionDiffPatch, type ParsedFilePatch } from "../../../lib/chat/session-diff.ts";
 import type { DiffLine } from "../../../lib/chat/tool-call-diff.ts";
 import { openEditor } from "../../../lib/editor-links.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
@@ -53,6 +54,18 @@ registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
 const shellArgument = (value: string) =>
   /^[A-Za-z0-9_./:@+-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`;
+
+function samePairing(before: SessionSplitDiffRow[], after: SessionSplitDiffRow[]) {
+  return (
+    before.length === after.length &&
+    before.every((row, index) => {
+      const next = after[index]!;
+      return row.kind === "span"
+        ? next.kind === "span" && row.line === next.line
+        : next.kind === "pair" && row.left === next.left && row.right === next.right;
+    })
+  );
+}
 
 export function SessionDiffPanel(props: SessionDiffProps) {
   const desktop = () => props.mobile === false;
@@ -179,14 +192,72 @@ export function SessionDiffPanel(props: SessionDiffProps) {
   });
   const renderMobileSync = () => <SessionDiffSyncMobile data={syncData()} />;
   const [gapRevision, setGapRevision] = createSignal(0);
+  const sourceGapRevisions = new WeakMap<
+    FileSource,
+    readonly [() => number, (update: (value: number) => number) => void]
+  >();
+  function getSourceGapRevisionPair(source: FileSource) {
+    let pair = sourceGapRevisions.get(source);
+    if (!pair) {
+      const [read, write] = createSignal(0);
+      pair = [read, write] as const;
+      sourceGapRevisions.set(source, pair);
+    }
+    return pair;
+  }
+  const sourceGapRevision = (source: FileSource) => getSourceGapRevisionPair(source)[0]();
+  function bumpGapRevision(source: FileSource) {
+    getSourceGapRevisionPair(source)[1]((revision) => revision + 1);
+    setGapRevision((revision) => revision + 1);
+  }
+  type CachedPairedRows = {
+    lines: readonly DiffLine[];
+    budgetBefore: number;
+    cost: number;
+    exhausted: boolean;
+    rows: SessionSplitDiffRow[];
+  };
+  const pairingCache = new WeakMap<FileSource, CachedPairedRows>();
   const pairedRows = createMemo(() => {
     gapRevision();
     const budget = createDiffPairingBudget();
-    return new Map(
-      (value()?.views ?? [])
-        .filter((view) => !isCollapsed(view.file.path))
-        .map((view) => [view, pairSessionDiffLines(view.source.parsed?.lines ?? [], budget)]),
-    );
+    const result = new Map<FileView, SessionSplitDiffRow[]>();
+    for (const view of value()?.views ?? []) {
+      if (isCollapsed(view.file.path)) {
+        continue;
+      }
+      const lines = view.source.parsed?.lines ?? [];
+      const cached = pairingCache.get(view.source);
+      if (
+        cached &&
+        cached.lines === lines &&
+        ((!cached.exhausted && budget.remaining >= cached.cost) ||
+          cached.budgetBefore === budget.remaining)
+      ) {
+        budget.remaining -= cached.cost;
+        if (cached.exhausted) {
+          budget.exhausted = true;
+        }
+        result.set(view, cached.rows);
+        continue;
+      }
+      const budgetBefore = budget.remaining;
+      const previouslyExhausted = budget.exhausted;
+      budget.exhausted = false;
+      const next = pairSessionDiffLines(lines, budget);
+      const rows = cached?.lines === lines && samePairing(cached.rows, next) ? cached.rows : next;
+      const exhausted = budget.exhausted;
+      budget.exhausted = previouslyExhausted || exhausted;
+      pairingCache.set(view.source, {
+        lines,
+        budgetBefore,
+        cost: budgetBefore - budget.remaining,
+        exhausted,
+        rows,
+      });
+      result.set(view, rows);
+    }
+    return result;
   });
   const codePresentations = new Map<string, DiffPresentation>();
   const fileTextCache = new WeakMap<FileSource, Promise<string[] | null>>();
@@ -250,25 +321,44 @@ export function SessionDiffPanel(props: SessionDiffProps) {
         JSON.stringify(previous.scope) === JSON.stringify(requestedScope)
           ? previous.views
           : [];
-      const views = result.files.map((file) => ({
-        file,
-        source: reusable.find(
-          (view) =>
-            view.file.path === file.path &&
-            view.file.oldPath === file.oldPath &&
-            view.file.patch === file.patch &&
-            view.file.binary === file.binary &&
-            view.file.truncated === file.truncated,
-        )?.source ?? {
-          parsed: file.patch
-            ? parseSessionDiffPatch(file.patch, (count) =>
-                t("chat.sessionDiff.unmodifiedLines", { count: String(count) }),
-              )
-            : null,
-        },
-      }));
-      setValue({ owner, scope: requestedScope, result, views });
-      props.onResult?.({ owner, scope: requestedScope, result });
+      const reusableByPath = new Map(reusable.map((view) => [view.file.path, view]));
+      const createLazySource = (patch: string | undefined): FileSource => {
+        let ready = !patch;
+        let cached: ParsedFilePatch | null = null;
+        return {
+          get hasParsed() {
+            return ready;
+          },
+          get parsed() {
+            if (!ready) {
+              ready = true;
+              cached = patch
+                ? parseSessionDiffPatch(patch, (count) =>
+                    t("chat.sessionDiff.unmodifiedLines", { count: String(count) }),
+                  )
+                : null;
+            }
+            return cached;
+          },
+          set parsed(next: ParsedFilePatch | null) {
+            ready = true;
+            cached = next;
+          },
+        };
+      };
+      const views = result.files.map((file) => {
+        const prior = reusableByPath.get(file.path);
+        const reuse =
+          prior &&
+          prior.file.oldPath === file.oldPath &&
+          prior.file.patch === file.patch &&
+          prior.file.binary === file.binary &&
+          prior.file.truncated === file.truncated;
+        return {
+          file,
+          source: reuse ? prior.source : createLazySource(file.patch),
+        };
+      });
       const currentPaths = new Set(views.map((view) => view.file.path));
       setCollapsedFiles((paths) => {
         for (const key of Object.keys(paths)) {
@@ -277,14 +367,16 @@ export function SessionDiffPanel(props: SessionDiffProps) {
           }
         }
         for (const view of desktop() ? views : []) {
-          if (!reusable.some((old) => old.file.path === view.file.path)) {
+          if (!reusableByPath.has(view.file.path)) {
             paths[`file:${view.file.path}`] = true;
           }
         }
       });
+      setValue({ owner, scope: requestedScope, result, views });
       if (!currentPaths.has(selectedPath() ?? "")) {
         setSelectedPath(null);
       }
+      props.onResult?.({ owner, scope: requestedScope, result });
       setSettledRead({ request: initialRequest, error: null });
     } catch (error) {
       if (isCurrent()) {
@@ -522,7 +614,7 @@ export function SessionDiffPanel(props: SessionDiffProps) {
       } else {
         unavailableFileText.add(view.source);
       }
-      setGapRevision((revision) => revision + 1);
+      bumpGapRevision(view.source);
     } finally {
       expandingGaps.delete(line);
     }
@@ -544,7 +636,7 @@ export function SessionDiffPanel(props: SessionDiffProps) {
     if (inserted && source.parsed) {
       source.parsed.lines = source.parsed.lines.filter((entry) => !inserted.has(entry));
       source.expandedGaps?.delete(line);
-      setGapRevision((revision) => revision + 1);
+      bumpGapRevision(source);
     }
   }
   function registerPresentation(path: string, presentation: DiffPresentation) {
@@ -580,6 +672,7 @@ export function SessionDiffPanel(props: SessionDiffProps) {
     value,
     syncData,
     gapRevision,
+    sourceGapRevision,
     pairedRows,
     effectiveSplit,
     toggleFile,

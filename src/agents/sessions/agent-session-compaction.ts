@@ -3,6 +3,7 @@ import type { SimpleStreamOptions } from "@openclaw/llm-core";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { parseCompactionDetails } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
 import { compactionSummaryMaxTokens } from "../../../packages/agent-core/src/harness/compaction/summary-checkpoint-prompt.js";
+import { serializeConversation } from "../../../packages/agent-core/src/harness/compaction/utils.js";
 import { buildSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
 import { resolveAgentReasoningOption } from "../../../packages/agent-core/src/reasoning.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
@@ -35,6 +36,7 @@ import {
 } from "../prompt-cache-keep-warm-candidates.js";
 import { estimateContextTokens, type CompactionResult } from "../runtime/index.js";
 import { COMPACTION_ATTEMPT_CUSTOM_TYPE, type UsageLike } from "../usage.js";
+import type { UtilityCheckpointWriter } from "../utility-checkpoint.types.js";
 import { AgentSessionInspection } from "./agent-session-inspection.js";
 import {
   agentSessionAnnounceCompaction,
@@ -70,6 +72,7 @@ import {
   requiredReplyTokens,
 } from "./compaction/request-budget.js";
 import { SAFETY_MARGIN, estimateCompactionHistoryTokens } from "./context-token-pressure.js";
+import { findUnseenImageMessages } from "./image-omission.js";
 import { createSessionCompactionEntry } from "./session-compaction-persistence.js";
 import { generateSessionEntryId } from "./session-manager-id.js";
 import type { CompactionEntry } from "./session-manager-types.js";
@@ -136,6 +139,7 @@ const unselectedCheckpoint = {
 
 type CompactionReason = "manual" | "threshold" | "history_guard";
 type AutomaticCompactionOptions = CompactionRequestConstraints & {
+  transport?: CompactionTransportBudget;
   onSummaryReady?: () => void;
   precomputed?: PromptCacheIdleCompaction;
   itemId?: string;
@@ -160,6 +164,7 @@ type CompactionWorkOptions = {
   onCheckpointFits?: () => void;
   onExtensionCancel?: () => void;
   warmSummary?: WarmCheckpointSummary;
+  writer?: UtilityCheckpointWriter;
   transport?: CompactionTransportBudget;
   precomputed?: PromptCacheIdleCompaction;
   /** Current size when a prepared summary is applied at the trigger, not on an idle return. */
@@ -592,6 +597,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       }
     }
 
+    const { writer } = options;
     const recoveryTools = () =>
       this.callableToolNames ?? new Set(this.agent.state.tools.map((tool) => tool.name));
     compactionResult ??= options.precomputed?.result;
@@ -603,7 +609,12 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         systemPrompt,
         tools,
       }).fixedTokens;
-      const knownWindow = checkpointContextWindow(model, requestBudget?.contextWindow);
+      const knownWindow = requestBudget?.replacementOnly
+        ? minPositiveContextTokens(
+            checkpointContextWindow(model) ?? requestBudget.contextWindow,
+            options.transport?.contextWindow,
+          )
+        : checkpointContextWindow(model, requestBudget?.contextWindow);
       const servingWindow = knownWindow ?? Number.POSITIVE_INFINITY;
       const { messages: sessionMessages } = this.agent.state;
       const { lastUsageIndex, usageTokens } = estimateContextTokens(sessionMessages);
@@ -709,6 +720,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           historyDropped:
             this.sessionManager.startsAfterOmittedHistory() &&
             !pathEntries.some((entry) => entry.type === "compaction"),
+          unseenImageMessages: findUnseenImageMessages(pathEntries, preparation.firstKeptEntryId),
         },
         toolNames: recoveryTools(),
         additionalInstructions: buildCoreCompactionInstructions(
@@ -716,10 +728,29 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           preparation.latestUnresolvedUserRequest,
         ),
         ...(warmSummary ? { warm: warmSummary } : {}),
-        cold: bound(cold),
+        optional: writer !== undefined,
+        lastingFacts: writer?.lastingFacts,
+        cold: bound(
+          writer
+            ? writer.createRequest(async (toolResultMaxChars) =>
+                serializeConversation(
+                  await this.agent.convertToLlm([
+                    ...preparation.messagesToSummarize,
+                    ...preparation.turnPrefixMessages,
+                  ]),
+                  toolResultMaxChars,
+                ),
+              )
+            : cold,
+        ),
         signal: options.signal,
         recordUsage: (usage) =>
-          billed.push({ usage, provider: model.provider, model: model.id, timestamp: Date.now() }),
+          billed.push({
+            usage,
+            provider: writer?.route.provider ?? model.provider,
+            model: writer?.route.model ?? model.id,
+            timestamp: Date.now(),
+          }),
       });
     }
     options.onSummaryReady?.();
@@ -857,10 +888,12 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           fromExtension,
           {
             itemId: options.itemId,
-            ...(preparedIdle && options.tokensBefore === undefined ? { idle: true as const } : {}),
+            ...((preparedIdle && options.tokensBefore === undefined) || options.writer
+              ? { idle: true as const }
+              : {}),
           },
           tokensAfter,
-          preparedIdle || options.historyGuard ? options.itemId : undefined,
+          preparedIdle || options.historyGuard || options.writer ? options.itemId : undefined,
         );
       const target = this.sessionManager.getSessionTarget();
       if (preparedIdle) {
@@ -879,20 +912,25 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           promptCacheKeepWarmState.held.settleAppend(preparedIdle);
         }
       } catch (error) {
-        if (!preparedIdle) {
+        if (!preparedIdle && !options.writer) {
           throw error;
         }
         if (error instanceof SqliteTranscriptMutationConflictError) {
-          promptCacheKeepWarmState.held.settleAppend(preparedIdle);
+          if (preparedIdle) {
+            promptCacheKeepWarmState.held.settleAppend(preparedIdle);
+          }
           throw error;
         }
         await this.sessionManager.reloadPersistedTranscriptAsync(options.signal);
         assertCommitCurrent();
-        const checkpoint = await this.reconcilePreparedAppend(
-          preparedIdle,
-          assertCommitCurrent,
-          options.signal,
-        );
+        const checkpoint = preparedIdle
+          ? await this.reconcilePreparedAppend(preparedIdle, assertCommitCurrent, options.signal)
+          : this.sessionManager
+              .getBranch()
+              .find(
+                (entry): entry is CompactionEntry =>
+                  entry.type === "compaction" && entry.id === options.itemId,
+              );
         if (!checkpoint) {
           throw error;
         }
@@ -966,6 +1004,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       historyGuardLimits?: { maxBytes: number; maxEvents: number };
       hooksHandled?: boolean;
       precomputed?: PromptCacheIdleCompaction;
+      writer?: UtilityCheckpointWriter;
       tokensBefore?: number;
       announced?: AnnouncedCompaction;
       onError?: (error: unknown) => void;
@@ -1024,6 +1063,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         summaryTimeoutMs: options.timeoutMs,
         onExtensionCancel: options.onExtensionCancel,
         ...(summary ? { warmSummary: summary } : {}),
+        ...(options.writer ? { writer: options.writer } : {}),
         ...(options.precomputed
           ? { precomputed: options.precomputed, onCheckpointFits: start }
           : {}),

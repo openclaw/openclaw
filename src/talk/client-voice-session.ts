@@ -294,6 +294,7 @@ function appendVoiceTranscript(
     entryId: string;
     role: "user" | "assistant";
     text: string;
+    onCommitted?: (sessionId: string) => void;
     providerOwned?: boolean;
     timestamp?: number;
     config?: OpenClawConfig;
@@ -408,6 +409,7 @@ function appendVoiceTranscript(
                   now: Date.now(),
                 });
               }
+              normalized.onCommitted?.(entry.sessionId);
             };
             const memory = await acquireSessionActorStorage(sessionTarget, {
               lifetime: {

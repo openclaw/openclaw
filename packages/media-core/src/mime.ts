@@ -71,12 +71,6 @@ const EXT_BY_MIME: Record<string, string> = {
   "text/xml": ".xml",
   "text/css": ".css",
   "application/xml": ".xml",
-  "model/gltf-binary": ".glb",
-  "model/stl": ".stl",
-  "model/obj": ".obj",
-  "model/step": ".step",
-  "application/x-kicad-pcb": ".kicad_pcb",
-  "application/x-kicad-schematic": ".kicad_sch",
 };
 
 function buildMimeByExtension(overrides: Record<string, string>): Record<string, string> {
@@ -108,7 +102,6 @@ const MIME_BY_EXT = /* @__PURE__ */ buildMimeByExtension({
   ".tsv": "text/tab-separated-values",
   ".xml": "text/xml",
   ".yml": "application/yaml",
-  ".stp": "model/step",
 });
 
 const AMBIGUOUS_VIDEO_MIME_BY_AUDIO_MIME: Readonly<Record<string, string>> = {
@@ -185,13 +178,38 @@ export function normalizeMimeType(mime?: string | null): string | undefined {
 
 export const HEADERLESS_CSV_MIME_TYPE = "text/csv; header=absent";
 
+const TEXT_APPLICATION_MIME = /^application\/(?:json|javascript|xml|yaml|x-yaml)$/;
+
+export function isTextMime(normalized: string): boolean {
+  return (
+    normalized.startsWith("text/") ||
+    TEXT_APPLICATION_MIME.test(normalized) ||
+    normalized.endsWith("+json") ||
+    normalized.endsWith("+xml")
+  );
+}
+
 export function isHeaderlessCsvMime(mime: string): boolean {
   return /^\s*text\/csv\s*(?:;(?!\s*header\s*=)(?:[^";]|"(?:[^"\\]|\\.)*")*)*;\s*header\s*=\s*(?:absent|"\\?a\\?b\\?s\\?e\\?n\\?t")\s*(?:;|$)/i.test(
     mime,
   );
 }
 
-async function sniffMime(buffer?: Buffer): Promise<string | undefined> {
+const WEAKLY_SIGNED_MEDIA_MIMES = new Set(["image/bmp", "image/gif", "video/quicktime"]);
+
+function isTextMistakenForMedia(buffer: Buffer, mime: string): boolean {
+  if (!WEAKLY_SIGNED_MEDIA_MIMES.has(mime)) {
+    return false;
+  }
+  if (mime === "image/gif" && /^GIF8[79]a/.test(buffer.toString("latin1", 0, 6))) {
+    return false;
+  }
+  return buffer
+    .subarray(0, 4096)
+    .every((byte) => (byte >= 0x20 && byte !== 0x7f) || (byte >= 0x09 && byte <= 0x0d));
+}
+
+async function sniffMime(buffer: Buffer | undefined): Promise<string | undefined> {
   if (!buffer) {
     return undefined;
   }
@@ -258,6 +276,12 @@ export async function detectMimeWithSniff(
     .filter((mime): mime is string => Boolean(mime));
   const headerMime = mimeHints[0];
   const sniffed = await sniffMime(opts.buffer);
+  if (opts.buffer && sniffed && isTextMistakenForMedia(opts.buffer, sniffed)) {
+    const textHint = [extMime, ...mimeHints].find((mime) => mime && isTextMime(mime));
+    if (textHint) {
+      return { mime: textHint, sniffed: undefined };
+    }
+  }
   const sniffedGenericContainer =
     sniffed === "application/octet-stream" || sniffed === "application/zip";
 

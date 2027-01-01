@@ -1,7 +1,6 @@
 import { statSync } from "node:fs";
 import path from "node:path";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
-import { listAgentIds } from "../../agents/agent-roster.js";
 import { resolveAgentSessionDirsFromAgentsDirSync } from "../../agents/session-dirs.js";
 import {
   readDatabasePathIdentitySync,
@@ -422,7 +421,7 @@ function qualifySessionStoreTargetInventory(
           (name) =>
             !excludedAgentIds.has(normalizeAgentId(name)) &&
             (selection === "recovery" || retired.has(normalizeAgentId(name))),
-          listAgentIds(config),
+          "include-leftovers",
         )) {
           logicalPaths.add(path.join(sessionsDir, "sessions.json"));
         }

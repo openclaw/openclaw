@@ -72,8 +72,13 @@ extension SettingsProTab {
             await gatewayController.connectActiveGateway()
         }
         if case let .failed(message) = result {
-            gatewayActionStatusText = message
+            self.gatewayActionStatusText = Self.gatewayActionFailure(
+                message, for: self.gatewayRegistry.activeStableID, appModel: self.appModel)
         }
+    }
+
+    static func gatewayActionFailure(_ message: String, for stableID: String?, appModel: NodeAppModel) -> String? {
+        appModel.lookupFailure(for: stableID) == nil ? message : nil
     }
 
     func switchGateway(to entry: GatewaySettingsStore.GatewayRegistryEntry) async {
@@ -94,7 +99,8 @@ extension SettingsProTab {
                 instanceId: self.instanceId.trimmingCharacters(in: .whitespacesAndNewlines),
                 allowManualOverride: false)
         case let .failed(message):
-            self.gatewayActionStatusText = message
+            self.gatewayActionStatusText = Self.gatewayActionFailure(
+                message, for: entry.stableID, appModel: self.appModel)
         case .superseded:
             self.gatewayActionStatusText = nil
         }
@@ -642,13 +648,7 @@ extension SettingsProTab {
         case .skills: String(localized: "Skills")
         case .plugins: String(localized: "Plugins")
         case .advanced: String(localized: "Advanced")
-        case .gateway:
-            self.gatewayRegistry.entries.first {
-                GatewayStableIdentifier.matches(
-                    $0.stableID,
-                    self.appModel.activeGatewayConnectConfig?.effectiveStableID ??
-                        self.appModel.connectedGatewayID ?? self.gatewayRegistry.activeStableID)
-            }.map(self.gatewayRegistry.compactName) ?? String(localized: "Connection")
+        case .gateway: String(localized: "Gateway")
         case .gatewayDetails: String(localized: "Connection details")
         case .appleWatch: String(localized: "Apple Watch")
         case .espSetup: String(localized: "ESP device setup")

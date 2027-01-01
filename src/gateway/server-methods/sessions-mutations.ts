@@ -179,6 +179,7 @@ function createSessionPatchHandler(
         });
         void preparingOperator.catch(() => {});
       }
+      let responseBaseline: string | undefined;
       const executed = await executeSessionPatchMutations({
         client,
         context,
@@ -190,6 +191,11 @@ function createSessionPatchHandler(
         operatorAuthority: preparingOperator,
         followSharingRegistration: sessionMutationAuthorization?.followRegistration,
         readSessionSharing: sessionMutationAuthorization?.readTargetSharing,
+        onResponseBaseline: request.many
+          ? undefined
+          : (json) => {
+              responseBaseline = json;
+            },
         onLabelCommitted: request.many ? undefined : options.onSessionLabelCommitted,
         onCreatedSessionCommitted: request.many
           ? undefined
@@ -300,6 +306,23 @@ function createSessionPatchHandler(
         modelCatalog: catalog?.entries,
         modelCatalogRouteVariants: catalog?.routeVariants,
       });
+      const baseline = responseBaseline;
+      if (baseline) {
+        Object.defineProperty(result.entry, "sessionDiffBaseline", {
+          configurable: true,
+          enumerable: true,
+          get() {
+            const value: unknown = JSON.parse(baseline);
+            Object.defineProperty(this, "sessionDiffBaseline", {
+              configurable: true,
+              enumerable: true,
+              writable: true,
+              value,
+            });
+            return value;
+          },
+        });
+      }
       filterSidebarParent(result.entry, agentId, { context, client });
       if (!usesLegacySessionPins(client)) {
         delete result.entry.pinnedAt;
