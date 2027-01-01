@@ -17,6 +17,9 @@ import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 
 function unknownStatus(container: SandboxContainerInfo) {
+  if (container.unknownReason === "docker-identity") {
+    return "unknown (Docker container identity unverified)";
+  }
   if (container.backendId === "ssh" || container.backendId === "openshell") {
     return container.backendId === "ssh"
       ? "unknown (check SSH ownership and connection)"

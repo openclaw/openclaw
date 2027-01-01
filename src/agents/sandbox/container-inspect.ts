@@ -18,6 +18,8 @@ import type { SandboxRegistryEntry, SandboxBrowserRegistryEntry } from "./regist
 
 type SharedDockerEntry = SandboxRegistryEntry | SandboxBrowserRegistryEntry;
 
+export class SharedDockerIdentityError extends Error {}
+
 export function assertSharedDockerIdentity(
   state: Awaited<ReturnType<typeof containerState>>,
   entry: Pick<SharedDockerEntry, "configHash" | "instanceId" | "sessionKey"> | undefined | null,
@@ -33,7 +35,7 @@ export function assertSharedDockerIdentity(
     entry.configHash !== state.configHash ||
     (entry.instanceId && state.id !== entry.instanceId)
   ) {
-    throw new Error(
+    throw new SharedDockerIdentityError(
       "Shared Docker sandbox identity changed. Restore the original container before retrying.",
     );
   }
@@ -53,7 +55,7 @@ export async function assertSharedDockerAbsent(
       })
     ).exists
   ) {
-    throw new Error(
+    throw new SharedDockerIdentityError(
       "The original shared Docker container still exists. Restore its name before retrying.",
     );
   }

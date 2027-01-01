@@ -82,10 +82,12 @@ it("keeps other runtimes manageable beside an unverifiable shared SSH registrati
 });
 
 it.each(["container", "browser"] as const)(
-  "binds a live original shared %s only on an exact offline confirmation",
+  "binds a shared %s on exact offline confirmation and keeps a later replacement unverified",
   async (kind) => {
     const { withOpenClawTestState } = await import("../test-utils/openclaw-test-state.js");
-    const { sandboxBindOriginalCommand } = await import("./sandbox.js");
+    const { sandboxBindOriginalCommand, sandboxListCommand, sandboxRecreateCommand } =
+      await import("./sandbox.js");
+    const { setRuntimeConfigSnapshot } = await import("../config/config.js");
     const { createThrowingTestRuntime } = await import("./test-runtime-config-helpers.js");
     const { readSharedSandboxMounts, updateRegistry, updateBrowserRegistry } =
       await import("../agents/sandbox/registry.js");
@@ -140,8 +142,22 @@ it.each(["container", "browser"] as const)(
         using engine = vi
           .spyOn(commands, "execContainer")
           .mockImplementation(async (_engine, args) => {
+            if (args[0] === "rm" && args.at(-1) === "neighbor") {
+              return { code: 0, stdout: "", stderr: "" };
+            }
             if (args[0] !== "info" && args[0] !== "inspect") {
               throw new Error("Unexpected Docker mutation");
+            }
+            if (args.at(-1) === "neighbor") {
+              const neighborState = {
+                Id: "c".repeat(64),
+                State: live.State,
+                Labels: {},
+                Mounts: [],
+              };
+              const stdout =
+                args[2] === "{{.Config.Image}}" ? entry.image : JSON.stringify(neighborState);
+              return { code: 0, stdout, stderr: "" };
             }
             return {
               code: 0,
@@ -179,7 +195,8 @@ it.each(["container", "browser"] as const)(
         expect((await stored())?.dockerDaemonId).toBeUndefined();
         acknowledge.mockResolvedValueOnce(phrase);
         await run();
-        expect(await stored()).toMatchObject({
+        const bound = await stored();
+        expect(bound).toMatchObject({
           ...entry,
           lastUsedAtMs: 789,
           dockerDaemonId: "original",
@@ -190,6 +207,39 @@ it.each(["container", "browser"] as const)(
         expect(engine.mock.calls.every(([, args]) => ["info", "inspect"].includes(args[0]!))).toBe(
           true,
         );
+        live.Id = "b".repeat(64);
+        setRuntimeConfigSnapshot({});
+        const runtime = createThrowingTestRuntime();
+        const list = () => sandboxListCommand({ browser, json: false }, runtime);
+        for (const error of [
+          new Error("engine unavailable"),
+          new DOMException("canceled", "AbortError"),
+        ]) {
+          engine.mockRejectedValueOnce(error);
+          await expect(list()).rejects.toBe(error);
+        }
+        const neighbor = { ...entry, containerName: "neighbor", sessionKey: "agent:main:main" };
+        if (browser) {
+          await updateBrowserRegistry({ ...neighbor, cdpPort: 9998 });
+        } else {
+          await updateRegistry(neighbor);
+        }
+        await list();
+        expect(runtime.log).toHaveBeenCalledWith(
+          expect.stringMatching(/unknown.*Docker.*identity/i),
+        );
+        expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("1 running, 1 unknown"));
+        await expect(
+          sandboxRecreateCommand({ browser, all: true, force: true }, runtime),
+        ).rejects.toThrow("exit");
+        expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("1 removed, 1 failed"));
+        expect(runtime.error).toHaveBeenCalledWith(
+          expect.stringMatching(/old-shared.*identity changed/i),
+        );
+        expect(
+          engine.mock.calls.filter(([, args]) => args[0] === "rm").map(([, args]) => args.at(-1)),
+        ).toEqual(["neighbor"]);
+        expect(await stored()).toEqual(bound);
       },
     );
   },

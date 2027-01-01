@@ -10,7 +10,7 @@ import {
   type CachedBrowserBridge,
 } from "./browser-bridges.js";
 import { SandboxContainerEngineNotFoundError } from "./container-engine.js";
-import { inspectSharedDockerRuntime } from "./container-inspect.js";
+import { inspectSharedDockerRuntime, SharedDockerIdentityError } from "./container-inspect.js";
 import { removeSandboxContainerRuntime } from "./container-lifecycle.js";
 import { dockerSandboxBackendManager, prepareSharedDockerRemoval } from "./docker-backend.js";
 import { verifyDockerDaemon } from "./docker-persistent-target.js";
@@ -33,7 +33,11 @@ import {
 } from "./registry.js";
 import { resolveSandboxAgentId } from "./shared.js";
 
-type ListedRuntime<T> = T & { running: boolean | null; imageMatch: boolean | null };
+type ListedRuntime<T> = T & {
+  running: boolean | null;
+  imageMatch: boolean | null;
+  unknownReason?: "docker-identity";
+};
 export type SandboxContainerInfo = ListedRuntime<SandboxRegistryEntry>;
 export type SandboxBrowserInfo = ListedRuntime<SandboxBrowserRegistryEntry>;
 
@@ -81,6 +85,15 @@ async function listSandboxRuntimes<T extends SandboxRegistryEntry>(
           })
         : { running: false, configLabelMatch: true };
     } catch (error) {
+      if (error instanceof SharedDockerIdentityError) {
+        results.push({
+          ...entry,
+          running: null,
+          imageMatch: null,
+          unknownReason: "docker-identity",
+        });
+        continue;
+      }
       const remote =
         entry.sessionKey === "shared" &&
         (entry.backendId === "ssh" || entry.backendId === "openshell");
