@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { IMAGE_OMISSION_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/image-omission.js";
 import { readSessionActorBoundedHistory } from "./session-actor-bounded-history.js";
 import type { SessionActorHotState } from "./session-actor-state.types.js";
 import { timedMessageEvent } from "./transcript-message.test-support.js";
@@ -445,4 +446,42 @@ it("keeps a summary-only checkpoint restored at the event limit", () => {
   ]);
   expect(snapshot.truncated).toBe(true);
   expect(snapshot.firstKeptRanges.get("summary")).not.toHaveProperty("truncated");
+});
+
+it("stops loading omitted images at four times the byte limit", () => {
+  const maxBytes = 4096;
+  const photo = (index: number) =>
+    timedMessageEvent(`photo-${index}`, index === 0 ? null : `photo-${index - 1}`, timestamp, {
+      role: "user",
+      content: [{ type: "image", data: "A".repeat(2000), mimeType: "image/jpeg" }],
+    });
+  const events = [
+    { type: "session", id: "session", version: 3 },
+    ...Array.from({ length: 12 }, (_, index) => photo(index)),
+    {
+      type: "custom",
+      id: "marker",
+      parentId: "photo-11",
+      timestamp,
+      customType: IMAGE_OMISSION_CUSTOM_TYPE,
+      data: {
+        omissions: Array.from({ length: 12 }, (_, index) => ({
+          id: `photo-${index}`,
+          savedBytes: 2000,
+        })),
+      },
+    },
+  ];
+  const bytes = (event: unknown) => Buffer.byteLength(JSON.stringify(event)) + 1;
+  const { snapshot } = readSessionActorBoundedHistory(
+    {
+      hot: hotState(events.length - 1),
+      events: events.map((event, rawSeq) => ({ event, rawSeq, serializedBytes: bytes(event) })),
+    },
+    { maxEvents: 100, maxBytes },
+  );
+  const loaded = snapshot.events.reduce<number>((sum, event) => sum + bytes(event), 0);
+  expect(loaded).toBeGreaterThan(maxBytes);
+  expect(loaded).toBeLessThanOrEqual(maxBytes * 4);
+  expect(snapshot.truncated).toBe(true);
 });

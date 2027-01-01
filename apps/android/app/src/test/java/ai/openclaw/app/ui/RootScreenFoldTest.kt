@@ -293,11 +293,11 @@ class RootScreenFoldTest {
       }
       for (width in listOf(840.dp, 839.dp, 1000.dp)) {
         resize(width)
-        composeRule.onNodeWithText("Trust this gateway?").assertIsDisplayed()
+        composeRule.onNodeWithText("Trust this Gateway?").assertIsDisplayed()
         composeRule.onNodeWithTag("sidebar-permanent").assertDoesNotExist()
       }
       composeRule.runOnIdle { pending.value = null }
-      composeRule.onNodeWithText("Trust this gateway?").assertDoesNotExist()
+      composeRule.onNodeWithText("Trust this Gateway?").assertDoesNotExist()
       composeRule.onNodeWithTag("sidebar-permanent").assertIsDisplayed()
       composeRule.onNodeWithContentDescription("Search settings").performTouchInput { click() }
       composeRule.onNodeWithContentDescription("Close search").assertIsDisplayed()
@@ -793,7 +793,7 @@ class RootScreenFoldTest {
         backDispatcher.onBackPressed()
       }
       composeRule.onNodeWithContentDescription("Search settings").assertIsDisplayed()
-      composeRule.onNodeWithText("Save Profile").assertDoesNotExist()
+      composeRule.onNodeWithText("Save").assertDoesNotExist()
     }
   }
 
@@ -1011,7 +1011,7 @@ class RootScreenFoldTest {
         assertTrue("The inactive sheet must retain real measured anchors", windowBounds(inactiveSheet).width() > 0)
         composeRule.onNodeWithContentDescription("Close navigation menu").assertDoesNotExist()
         composeRule.onNodeWithText("Device profile").performTouchInput { click() }
-        composeRule.onNodeWithText("Save Profile").assertIsDisplayed()
+        composeRule.onNodeWithText("Save").assertIsDisplayed()
         composeRule.runOnIdle { backDispatcher.onBackPressed() }
         composeRule.onNodeWithContentDescription("Search settings").assertIsDisplayed()
         setPermanentSidebar(expandedWindow, visible = false)

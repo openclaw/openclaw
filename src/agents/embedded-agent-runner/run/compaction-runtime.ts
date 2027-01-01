@@ -32,6 +32,7 @@ import { resolveProcessToolScopeKey } from "../../bash-process-scope.js";
 import { runBestEffortCallback } from "../../embedded-agent-subscribe.callback.js";
 import { resolveModelCallUrgency } from "../../run-trigger.js";
 import { SessionManager } from "../../sessions/session-manager.js";
+import { runPostCompactionSideEffects } from "../compaction-hooks.js";
 import { buildEmbeddedCompactionRuntimeContext } from "../compaction-runtime-context.js";
 import {
   compactContextEngineWithSafetyTimeout,
@@ -281,6 +282,7 @@ async function executeRecoveryCompaction(
               attachCompactionAccountingRecorder(backendParams.runtimeContext, {
                 operatorAuthority: readRunOperatorAuthority(runParams),
                 primaryFailure: input.attempt.boundarySummaryFailure,
+                hostOwnsCompactionLifecycle: input.contextEngine.info.ownsCompaction === true,
                 requestBudget: input.state.compactionRequestBudget,
                 readOverflowSystemPrompt: readOverflowPrompt
                   ? (model, profileId) => readOverflowPrompt?.(model, profileId)
@@ -657,7 +659,7 @@ export function createEmbeddedRunCompactionRuntime(input: {
     const hook = compactResult ? "after_compaction" : "before_compaction";
     if (
       contextEngine.info.ownsCompaction !== true ||
-      (compactResult && !compactResult.ok) ||
+      (compactResult && !compactResult.ok && !compactResult.compacted) ||
       !hookRunner?.hasHooks(hook)
     ) {
       return;
@@ -696,10 +698,30 @@ export function createEmbeddedRunCompactionRuntime(input: {
     adoptCompactionTranscript,
     onCompactionHookMessages,
     runOwnsCompactionBeforeHook: (reason: string) => runOwnsCompactionHook(reason),
-    runOwnsCompactionAfterHook: (
+    runOwnsCompactionAfterHook: async (
       reason: string,
       compactResult: CompactionResult,
       previousSessionId?: string,
-    ) => runOwnsCompactionHook(reason, compactResult, previousSessionId),
+    ) => {
+      await runOwnsCompactionHook(reason, compactResult, previousSessionId);
+      if (
+        !compactResult.compacted ||
+        contextEngine.info.ownsCompaction !== true ||
+        detached ||
+        memoryManager
+      ) {
+        return;
+      }
+      await runPostCompactionSideEffects({
+        config: params.config,
+        sessionKey: params.sessionKey,
+        sessionId: sessionPromptState.sessionId,
+        agentId: hookContext.agentId,
+        memoryAudience: hookContext.memoryAudience,
+        sandboxed: hookContext.sandboxed,
+        sessionFile: sessionPromptState.sessionFile,
+        assertActive: assertRecoveryActive,
+      });
+    },
   };
 }

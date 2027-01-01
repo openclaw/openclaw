@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { listConfiguredMessageChannels } from "../infra/outbound/channel-selection.js";
 import {
@@ -7,7 +8,13 @@ import {
 import { normalizeAccountId } from "../routing/account-id.js";
 import { resolveChannelAccountEntry } from "../routing/account-lookup.js";
 import { isDeliverableMessageChannel, normalizeMessageChannel } from "../utils/message-channel.js";
-import { resolveFailureAlert } from "./service/failure-alerts.js";
+import { resolveCronDeliveryDefaultsScope } from "./delivery-defaults.js";
+import {
+  hasCronFailureAlertRoute,
+  isFailureAlertEnabled,
+  resolveFailureAlertRoute,
+} from "./service/failure-alerts.js";
+import { resolveCronFailureAlertSessionRoute } from "./service/notification-intents.js";
 import { assertCanonicalCronDeliveryMode } from "./store/delivery-codec.js";
 import type { CronDelivery, CronFailureAlert, CronJobCreate, CronStoredJob } from "./types.js";
 import { normalizeHttpWebhookUrl } from "./webhook-url.js";
@@ -29,6 +36,7 @@ function hasExplicitChannelConfigEntry(cfg: OpenClawConfig): boolean {
 
 async function assertConfiguredAnnounceChannel(params: {
   cfg: OpenClawConfig;
+  configuredChannels?: readonly string[];
   channel?: string;
   field: "delivery.channel" | "delivery.failureDestination.channel" | "failureAlert.channel";
 }) {
@@ -39,7 +47,9 @@ async function assertConfiguredAnnounceChannel(params: {
   if (!normalizedChannel && params.field === "delivery.channel") {
     return;
   }
-  const configuredChannels = (await listConfiguredMessageChannels(params.cfg)).toSorted();
+  const configuredChannels = (
+    params.configuredChannels ?? (await listConfiguredMessageChannels(params.cfg))
+  ).toSorted();
   if (!normalizedChannel) {
     if (configuredChannels.length <= 1) {
       return;
@@ -111,10 +121,44 @@ function assertCompatibleAnnounceTarget(params: {
   }
 }
 
-export async function assertValidCronAnnounceDelivery(params: {
+type CronDeliveryValidation = {
   cfg: OpenClawConfig;
+  replayedFailureChannel?: string;
+  configuredChannels?: readonly string[];
   delivery?: CronDelivery;
-}) {
+  failureAlert?: CronFailureAlert | false;
+  owner?: Pick<CronJobCreate, "agentId" | "sessionKey" | "sessionTarget"> &
+    Partial<
+      Pick<CronStoredJob, "createdActor" | "sourceConversation" | "owner" | "payload" | "schedule">
+    >;
+  defaultAgentId?: string;
+};
+
+export function resolveCronFailureValidationRoute(params: CronDeliveryValidation) {
+  const route = resolveFailureAlertRoute(
+    { deps: { cronConfig: params.cfg.cron, defaultAgentId: params.defaultAgentId } },
+    { ...params.owner, delivery: params.delivery, failureAlert: params.failureAlert },
+  );
+  if (route?.mode !== "announce" || route.channel !== undefined) {
+    return route;
+  }
+  const agentId = resolveCronDeliveryDefaultsScope(
+    params.cfg.cron,
+    params.owner ?? {},
+    params.defaultAgentId,
+  ).agentId;
+  const saved =
+    params.owner && agentId
+      ? resolveCronFailureAlertSessionRoute(params.owner, agentId, { ...route, channel: "last" })
+      : undefined;
+  return { ...route, channel: route.target === "owner" || saved?.sessionKey ? "last" : undefined };
+}
+
+export async function assertValidCronAnnounceDelivery(
+  params: CronDeliveryValidation & {
+    failureDestinationUnchanged?: boolean;
+  },
+) {
   assertCanonicalCronDeliveryMode(params.delivery);
   if (params.delivery?.mode === "announce") {
     assertCompatibleAnnounceTarget({
@@ -124,6 +168,7 @@ export async function assertValidCronAnnounceDelivery(params: {
     });
     await assertConfiguredAnnounceChannel({
       cfg: params.cfg,
+      configuredChannels: params.configuredChannels,
       channel: resolveAnnounceValidationChannel(params.delivery),
       field: "delivery.channel",
     });
@@ -135,6 +180,9 @@ export async function assertValidCronAnnounceDelivery(params: {
     });
   }
 
+  if (params.failureDestinationUnchanged) {
+    return;
+  }
   const failureDestination = params.delivery?.failureDestination;
   if (failureDestination && (failureDestination.mode ?? "announce") === "announce") {
     if (
@@ -150,42 +198,47 @@ export async function assertValidCronAnnounceDelivery(params: {
       to: failureDestination.to,
       field: "delivery.failureDestination.channel",
     });
+    if (
+      params.replayedFailureChannel &&
+      params.replayedFailureChannel === failureDestination.channel
+    ) {
+      return;
+    }
+    let channel = resolveAnnounceValidationChannel(failureDestination);
+    if (
+      !channel &&
+      !failureDestination.to &&
+      (failureDestination.mode === "announce" || Object.hasOwn(failureDestination, "threadId"))
+    ) {
+      const inherited = resolveCronFailureValidationRoute(params);
+      if (
+        inherited &&
+        (inherited.mode === "webhook" || (!inherited.alternateRoute && !inherited.channel))
+      ) {
+        return;
+      }
+      channel = inherited?.channel;
+    }
     await assertConfiguredAnnounceChannel({
       cfg: params.cfg,
-      channel:
-        resolveAnnounceValidationChannel(failureDestination) ??
-        (params.delivery &&
-        params.delivery.mode !== "webhook" &&
-        !failureDestination.to &&
-        Object.hasOwn(failureDestination, "threadId")
-          ? resolveAnnounceValidationChannel(params.delivery)
-          : undefined),
+      configuredChannels: params.configuredChannels,
+      channel,
       field: "delivery.failureDestination.channel",
     });
   }
 }
 
-export async function assertValidCronFailureAlert(params: {
-  cfg: OpenClawConfig;
-  failureAlert?: CronFailureAlert | false;
-  previousWebhookTo?: string;
-  delivery?: CronDelivery;
-  owner?: Pick<CronJobCreate, "agentId" | "sessionKey" | "sessionTarget"> &
-    Partial<Pick<CronStoredJob, "createdActor">>;
-  defaultAgentId?: string;
-}) {
-  const failureAlert = resolveFailureAlert(
-    { deps: { cronConfig: params.cfg.cron, defaultAgentId: params.defaultAgentId } },
-    {
-      agentId: params.owner?.agentId,
-      sessionKey: params.owner?.sessionKey,
-      sessionTarget: params.owner?.sessionTarget,
-      createdActor: params.owner?.createdActor,
-      delivery: params.delivery,
-      failureAlert: params.failureAlert,
-    },
-  );
-  if (!failureAlert) {
+export async function assertValidCronFailureAlert(
+  params: CronDeliveryValidation & {
+    previousWebhookTo?: string;
+    retainedFrom?: CronStoredJob;
+  },
+) {
+  if (!isFailureAlertEnabled(params.cfg.cron, params.failureAlert)) {
+    return;
+  }
+  const failureAlert = resolveCronFailureValidationRoute(params);
+  if (!failureAlert || (!failureAlert.alternateRoute && !failureAlert.channel)) {
     return;
   }
   if (failureAlert.mode === "webhook") {
@@ -200,8 +253,30 @@ export async function assertValidCronFailureAlert(params: {
     to: failureAlert.to,
     field: "failureAlert.channel",
   });
+  const previous = params.retainedFrom;
+  if (
+    previous &&
+    ((previous.failureAlert &&
+      (resolveAnnounceValidationChannel(previous.failureAlert) ||
+        (previous.failureAlert.to && failureAlert.channel === undefined))) ||
+      (params.replayedFailureChannel && params.replayedFailureChannel === failureAlert.channel)) &&
+    isDeepStrictEqual(previous.failureAlert, params.failureAlert) &&
+    isDeepStrictEqual(
+      failureAlert,
+      resolveCronFailureValidationRoute({
+        cfg: params.cfg,
+        defaultAgentId: params.defaultAgentId,
+        owner: previous,
+        delivery: previous.delivery,
+        failureAlert: previous.failureAlert,
+      }),
+    )
+  ) {
+    return;
+  }
   await assertConfiguredAnnounceChannel({
     cfg: params.cfg,
+    configuredChannels: params.configuredChannels,
     channel: failureAlert.channel,
     field: "failureAlert.channel",
   });
@@ -209,15 +284,35 @@ export async function assertValidCronFailureAlert(params: {
 
 export async function assertValidCronCreateDelivery(
   cfg: OpenClawConfig,
-  job: CronJobCreate & Partial<Pick<CronStoredJob, "createdActor">>,
+  job: CronJobCreate & Partial<Pick<CronStoredJob, "createdActor" | "sourceConversation">>,
   defaultAgentId?: string,
+  configuredChannels?: readonly string[],
+  declaration?: {
+    retainedFrom?: CronStoredJob;
+    replayedFailureChannel?: string;
+    requestedFailureAlert?: CronJobCreate["failureAlert"];
+  },
 ) {
-  await assertValidCronAnnounceDelivery({ cfg, delivery: job.delivery });
-  await assertValidCronFailureAlert({
+  const { retainedFrom, replayedFailureChannel, requestedFailureAlert } = declaration ?? {};
+  const validation = {
     cfg,
-    failureAlert: job.failureAlert,
+    configuredChannels,
     delivery: job.delivery,
+    failureAlert: job.failureAlert,
     owner: job,
     defaultAgentId,
+  };
+  await assertValidCronAnnounceDelivery({ ...validation, replayedFailureChannel });
+  const saved = retainedFrom?.failureAlert;
+  const retainedBareAlert =
+    saved && saved.to && !resolveAnnounceValidationChannel(saved) ? saved : undefined;
+  const requestsRoute = hasCronFailureAlertRoute(requestedFailureAlert, retainedBareAlert);
+  if (requestsRoute && !isDeepStrictEqual(requestedFailureAlert, job.failureAlert)) {
+    await assertValidCronFailureAlert({ ...validation, failureAlert: requestedFailureAlert });
+  }
+  await assertValidCronFailureAlert({
+    ...validation,
+    replayedFailureChannel,
+    retainedFrom: requestsRoute ? undefined : retainedFrom,
   });
 }

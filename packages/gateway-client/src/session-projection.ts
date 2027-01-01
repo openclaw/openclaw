@@ -25,7 +25,10 @@ import {
   type SessionMessageIdentity,
   type SessionProjectionEntry,
 } from "./session-projection-message-identity.js";
-import { insertSessionProjectionEntry as insertEntry } from "./session-projection-order.js";
+import {
+  insertSessionProjectionEntry as insertEntry,
+  precedesSessionProjectionEntry,
+} from "./session-projection-order.js";
 import { retainSessionProjectionRuns } from "./session-projection-run-retention.js";
 export {
   hasSessionProjectionAcceptedFinal,
@@ -395,6 +398,96 @@ export function projectLiveSessionMessage(
     );
   }
   return withEntries(state, state.entries.toSpliced(existingIndex, 1, incoming));
+}
+
+function transcriptKey(identity: SessionMessageIdentity) {
+  return identity.isImported
+    ? (identity.externalSource ?? identity.sequence)
+    : (identity.id ?? identity.sequence);
+}
+
+export function createSessionProjectionBatch(initial: SessionProjectionState) {
+  let state = initial;
+  let draft: SessionProjectionEntry[] | undefined;
+  const positions = new Map<string | number, number>();
+  const provisional: SessionProjectionEntry[] = [];
+  let highestSequence = 0;
+
+  function index(entry: SessionProjectionEntry, position: number) {
+    const identity = entry.identity;
+    if (!identity) {
+      return;
+    }
+    highestSequence = Math.max(highestSequence, identity.sequence ?? 0);
+    if (entry.pending || identity.sequence === null) {
+      provisional.push(entry);
+    }
+    const key = transcriptKey(identity);
+    if (key !== null && !positions.has(key)) {
+      positions.set(key, position);
+    }
+  }
+
+  function finish() {
+    if (draft) {
+      state = withEntries(state, draft);
+      draft = undefined;
+    }
+    return state;
+  }
+
+  function apply(message: unknown, envelope?: SessionMessageEnvelope): boolean {
+    const incoming = createEntry(message, { envelope, live: true });
+    const identity = incoming.identity;
+    if (!identity) {
+      return false;
+    }
+    if (!draft) {
+      positions.clear();
+      provisional.length = 0;
+      highestSequence = 0;
+      state.entries.forEach(index);
+      draft = state.entries.slice();
+    }
+    const key = transcriptKey(identity);
+    const position = key === null ? undefined : positions.get(key);
+    if (identity.sequence !== null && position !== undefined) {
+      const previous = draft[position];
+      if (
+        previous &&
+        !previous.pending &&
+        previous.identity?.sequence != null &&
+        sameTranscriptIdentity(previous.identity, identity) &&
+        entryMatches(previous, incoming)
+      ) {
+        if (previous.identity.id && !identity.id) {
+          return false;
+        }
+        draft[position] = incoming;
+        highestSequence = Math.max(highestSequence, identity.sequence);
+        return true;
+      }
+    }
+    if (
+      position === undefined &&
+      identity.sequence !== null &&
+      identity.sequence >= highestSequence &&
+      !provisional.some(
+        (entry) =>
+          entryMatches(entry, incoming) ||
+          precedesSessionProjectionEntry(incoming, entry, state.runs),
+      )
+    ) {
+      index(incoming, draft.length);
+      draft.push(incoming);
+      return true;
+    }
+    const previous = finish();
+    state = projectLiveSessionMessage(previous, message, envelope);
+    return state !== previous || previous.messages.includes(message);
+  }
+
+  return { apply, finish };
 }
 
 export function reconcileSessionProjectionSnapshot(

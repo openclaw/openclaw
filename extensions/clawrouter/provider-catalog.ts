@@ -640,6 +640,7 @@ export async function buildClawRouterProviderConfig(params: {
   apiKey: string;
   discoveryApiKey?: string;
   baseUrl?: string;
+  signal?: AbortSignal;
   requestedModelId?: string;
   requestedModelApi?: ProviderRuntimeModel["api"];
 }): Promise<ModelProviderConfig & { api: "openai-responses"; baseUrl: string }> {
@@ -649,6 +650,7 @@ export async function buildClawRouterProviderConfig(params: {
     endpoint: `${rootUrl}/v1/catalog`,
     apiKey: params.apiKey,
     discoveryApiKey: params.discoveryApiKey,
+    signal: params.signal,
     readRows: (body) => readCatalogRows(body, `${rootUrl}/v1`),
     ttlMs: CATALOG_CACHE_TTL_MS,
     auditContext: "clawrouter-model-discovery",

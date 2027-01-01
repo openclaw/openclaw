@@ -436,7 +436,9 @@ suite.define(() => {
       }
       await input.waitFor({ state: "detached" });
       await expect.poll(() => row.locator("a[href]").count()).toBe(1);
-      expect(await row.textContent()).toContain("Original name");
+      await expect
+        .poll(() => row.locator("a[href] .sidebar-recent-session__name").allTextContents())
+        .toEqual(["Original name"]);
       expect(await gateway.getRequests("sessions.patch")).toEqual([]);
     }),
   );
