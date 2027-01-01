@@ -31,7 +31,8 @@ export const REQUEST_REASONS = [
 export type RequestFailureId =
   | (typeof REQUEST_REASONS)[number]
   | (typeof OVERRIDE_CODES)[number]
-  | "connection";
+  | "connection"
+  | "interrupted";
 
 export const FREE_TIER_INLINE_TITLE =
   "You can use this model’s free tier only in the model provider’s own app.";

@@ -263,6 +263,20 @@ describe("AgentSession small-context compaction", () => {
   it.each([
     { source: "recovery request", requestWindow: 8_000, limits: {}, servingWindow: 8_000 },
     {
+      source: "seed budget without a known model window",
+      requestWindow: 8_000,
+      replacementOnly: true as const,
+      limits: { contextWindow: 0 },
+      servingWindow: 8_000,
+    },
+    {
+      source: "active endpoint during seed compaction",
+      requestWindow: 128_000,
+      replacementOnly: true as const,
+      limits: { servingContextLimit },
+      servingWindow: 8_000,
+    },
+    {
       source: "fallback model",
       requestWindow: 128_000,
       limits: { contextWindow: 8_000 },
@@ -290,7 +304,7 @@ describe("AgentSession small-context compaction", () => {
     },
   ])(
     "fits checkpoint history to the active window with a limit from the $source",
-    async ({ requestWindow, limits, servingWindow }) => {
+    async ({ requestWindow, replacementOnly, limits, servingWindow }) => {
       const model = { ...testModel, contextWindow: 128_000, maxTokens: 1_024, ...limits };
       const settingsManager = smallSettings();
       const sessionManager = SessionManager.inMemory();
@@ -313,12 +327,15 @@ describe("AgentSession small-context compaction", () => {
       );
 
       await session[agentSessionAutomaticCompaction](undefined, "unresolved", {
-        requestBudget: createCompactionRequestBudget({
-          contextWindow: requestWindow,
-          reserveTokens: 1_024,
-          systemPrompt: session.agent.state.systemPrompt,
-          tools: session.agent.state.tools,
-        }),
+        requestBudget: {
+          ...createCompactionRequestBudget({
+            contextWindow: requestWindow,
+            reserveTokens: 1_024,
+            systemPrompt: session.agent.state.systemPrompt,
+            tools: session.agent.state.tools,
+          }),
+          replacementOnly,
+        },
       });
 
       expect(

@@ -16,6 +16,7 @@ import {
 } from "../infra/agent-run-registry.js";
 import { resolveRuntimeCliBackends } from "../plugins/cli-backends.runtime.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import { isAcpSessionKey } from "../sessions/session-key-utils.js";
 import { formatAgentRuntimeLabel } from "../shared/agent-runtime-display.js";
 import { normalizeSessionSearchLiteral } from "../shared/session-search-text.js";
 import { resolveActiveFallbackState } from "../status/fallback-notice-state.js";
@@ -106,7 +107,8 @@ function visitModelSearchRow(row: ModelSearchRow, fields: ModelSearchFields): bo
   const runtime = source.thinkingProjection.agentRuntime;
   return (
     fields.ref(source.selectedModel?.provider, source.selectedModel?.model) &&
-    fields.ref(source.rowModelIdentity.provider, source.rowModelIdentity.model) &&
+    (!source.selectedModel ||
+      fields.ref(source.rowModelIdentity.provider, source.rowModelIdentity.model)) &&
     fields.runtime(runtime.id) &&
     (!("fallback" in runtime) ||
       typeof runtime.fallback !== "string" ||
@@ -387,6 +389,7 @@ export function readSessionRowModelFacts(
     sessionKey: key,
     source,
     agentId,
+    acpOwned: isAcpSessionKey(key),
     rowContext,
     preparedRuntimeOwnership: params.preparedRuntimeOwnership,
     allowPluginNormalization: !lightweight,
@@ -400,9 +403,12 @@ export function readSessionRowModelFacts(
     preparedAcpMeta: params.preparedAcpMeta,
   };
   if (!selectedModel) {
+    const acpModel = isAcpSessionKey(key)
+      ? params.preparedAcpMeta?.runtimeOptions?.model?.trim()
+      : undefined;
     return {
       selectedModel,
-      rowModelIdentity: NO_ROW_MODEL_IDENTITY,
+      rowModelIdentity: acpModel ? { model: acpModel } : NO_ROW_MODEL_IDENTITY,
       thinkingProjection:
         purpose === "search"
           ? resolveGatewaySessionUnconfiguredRuntimeProjection(runtimeInput)

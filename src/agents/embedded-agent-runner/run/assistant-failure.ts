@@ -3,7 +3,7 @@ import { sanitizeForLog } from "../../../../packages/terminal-core/src/ansi.js";
 import type { ThinkLevel } from "../../../auto-reply/thinking.js";
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { classifyGatewayStorageFailure } from "../../../infra/sqlite-error-diagnostics.js";
-import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
+import { isDroppedProviderConnection, isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import {
   isModelInCredentialListing,
   type ProviderCatalogOutcome,
@@ -29,12 +29,12 @@ import { parseImageDimensionError } from "../../embedded-agent-helpers/image-err
 import { pickFallbackThinkingLevel } from "../../embedded-agent-helpers/thinking.js";
 import {
   FailoverError,
+  isTimeoutError,
   recordModelFallbackStop,
   resolveFailoverStatus,
 } from "../../failover-error.js";
 import { inferSignalStatus, isRefusedProviderRoute } from "../../failover/classification-rules.js";
 import { MODEL_CHAT_REJECTED_CODE, MODEL_CHAT_REJECTED_TEXT } from "../../failover/error.js";
-import { isTimeoutErrorMessage } from "../../failover/message-patterns.js";
 import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
 import {
   classifyRateLimitWindow,
@@ -299,11 +299,17 @@ export async function handleEmbeddedAssistantFailure(input: {
     assistantFailoverReason === null &&
     replaySafeSilentErrorFailure &&
     (historySummaryFailed || input.emptyErrorRetries >= MAX_EMPTY_ERROR_RETRIES);
+  const droppedConnectionHandoff =
+    continuation === "model_fallback" &&
+    assistantFailoverReason === null &&
+    isDroppedProviderConnection(failedAssistant);
   const effectiveFailoverReason = exhaustedUnclassifiedSilentError
     ? ("unknown" as const)
     : listedModelRejection
       ? ("format" as const)
-      : assistantFailoverReason;
+      : droppedConnectionHandoff
+        ? ("timeout" as const)
+        : assistantFailoverReason;
 
   let overloadProfileRotations = input.overloadProfileRotations;
   const profileRotationCount = () =>
@@ -384,7 +390,9 @@ export async function handleEmbeddedAssistantFailure(input: {
       ? ({ action: "fallback_model", reason: "rate_limit" } as const)
       : exhaustedUnclassifiedSilentError
         ? ({ action: "fallback_model", reason: "unknown" } as const)
-        : resolveDecision(false);
+        : droppedConnectionHandoff
+          ? ({ action: "fallback_model", reason: "timeout" } as const)
+          : resolveDecision(false);
   const authMode = runtime.lastProfileId
     ? preparedRuntime.attemptAuthProfileStore.profiles?.[runtime.lastProfileId]?.type
     : undefined;
@@ -585,8 +593,12 @@ export async function handleEmbeddedAssistantFailure(input: {
             : "unknown");
     const status =
       assistantStatus ??
-      resolveFailoverStatus(reason) ??
-      (isTimeoutErrorMessage(message) ? 408 : undefined);
+      resolveFailoverStatus(
+        reason,
+        failedAssistant?.errorCode,
+        terminalOutcome.status === "timeout" ? undefined : transcriptError,
+      ) ??
+      (isTimeoutError(transcriptError) ? 408 : undefined);
     if (continuation) {
       if (
         continuation === "same_model" ||

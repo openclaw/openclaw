@@ -146,9 +146,9 @@ struct ControlUIHubScreen: View {
                     accessResponseCheck: authorization?.checkResponse,
                     onAccessCookieBoundaryFailure: { self.failedAccessBoundaryIdentity = webContentIdentity })
                     // Unrelated SwiftUI updates must not reload a live desktop or shell.
-                        .id(webContentIdentity)
                         .ignoresSafeArea(.container, edges: .bottom)
-                self.documentRecovery
+                        .modifier(DashboardDocumentPresentation(state: self.documentState, page: self.page))
+                        .id(webContentIdentity)
             } else {
                 self.unavailableCard
             }
@@ -162,33 +162,6 @@ struct ControlUIHubScreen: View {
             if let headerSidebarAction {
                 OpenClawSidebarToolbarItem(action: headerSidebarAction, placement: .topBarLeading)
             }
-        }
-    }
-
-    @ViewBuilder
-    private var documentRecovery: some View {
-        switch self.documentState.phase {
-        case .ready:
-            EmptyView()
-        case .loading:
-            OpenClawUnavailableView(
-                systemImage: self.page.symbol,
-                title: String(localized: "Loading…"),
-                message: self.page.purpose,
-                isWorking: true)
-        case .failed:
-            OpenClawUnavailableView(
-                systemImage: self.page.symbol,
-                title: self.page.failedTitle,
-                message: String(localized: "Check your connection, then reload to reconnect."),
-                primary: .init(
-                    title: String(localized: "Reload"),
-                    accessibilityIdentifier: "ControlUIHub.Reload",
-                    perform: { self.documentState.reload() }),
-                secondary: self.recovery.openConnectionSettings.map {
-                    .init(title: String(localized: "Connection Settings"), perform: $0)
-                })
-                .background { OpenClawProBackground() }
         }
     }
 

@@ -44,3 +44,30 @@ export function normalizeCommandHeadLine(
     ? normalized.slice(0, targetRange.start) + normalized.slice(targetRange.end)
     : normalized;
 }
+
+const ARGUMENT_PRESERVING_COMMAND_KEYS = new Set([
+  "acp",
+  "btw",
+  "dashboard",
+  "followup",
+  "goal",
+  "loop",
+  "steer",
+]);
+
+const FOLLOWING_LINE_COMMAND_KEYS = new Set(["learn", "reset", "skill"]);
+
+export function preservesCommandArguments(commandKey: string): boolean {
+  return ARGUMENT_PRESERVING_COMMAND_KEYS.has(commandKey);
+}
+
+export function builtinCommandKeepsFollowingLines(commandKey: string, args: string): boolean {
+  return (
+    ARGUMENT_PRESERVING_COMMAND_KEYS.has(commandKey) ||
+    FOLLOWING_LINE_COMMAND_KEYS.has(commandKey) ||
+    (commandKey === "tts" && /^audio(?:\s|$)/i.test(args.trimStart()))
+  );
+}
+
+export const MODEL_STATUS_DIRECTIVE = "status";
+export const MODEL_LIST_DIRECTIVE = "list";

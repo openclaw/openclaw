@@ -52,11 +52,13 @@ import {
   readSessionMessageCut,
   SESSION_MESSAGE_CUT_MAX_BYTES,
 } from "./session-message-cut-read.js";
+import { forkSharedSessionAtMessage } from "./session-message-cut-shared.js";
 import type {
   SessionMessageCutIntent,
   SessionMessageCutPreconditions,
   SessionMessageCutResult,
 } from "./session-message-cut.types.js";
+import type { SharedMessageCutPath } from "./session-shared-fork-plan.js";
 import { loadSessionTranscriptEvents } from "./session-transcript-events.js";
 import { withSessionTranscriptHydrationCaller } from "./session-transcript-hydration-caller.js";
 import { collectSessionEntryLookupKeys, normalizeStoreSessionKey } from "./store-entry.js";
@@ -451,6 +453,7 @@ export function mutateSqliteSessionAtMessageInTransaction(
     scheduleProjectionReconcile?: boolean;
     onProjectionReconcileNeeded?: () => void;
     sourceRepositoryWorkspaceId?: string;
+    sharedPath?: SharedMessageCutPath;
   },
 ): SessionMessageCutResult {
   const currentEntry = readSessionEntryRow(database, params.sourceKey)?.entry;
@@ -462,6 +465,22 @@ export function mutateSqliteSessionAtMessageInTransaction(
       currentEntry,
       projection,
     );
+  }
+  const shared = currentEntry?.sessionId
+    ? forkSharedSessionAtMessage(
+        database,
+        resolved,
+        { ...params, mode: "fork" },
+        currentEntry,
+        projection?.sourceRepositoryWorkspaceId,
+        projection?.sharedPath,
+      )
+    : undefined;
+  if (shared) {
+    if (shared.status === "created") {
+      writeSessionEntry(database, params.targetKey, shared.entry);
+    }
+    return shared;
   }
   const source = currentEntry?.sessionId
     ? readSessionMessageCut(database, currentEntry.sessionId, params.entryId)

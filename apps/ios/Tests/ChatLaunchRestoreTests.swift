@@ -61,6 +61,13 @@ struct ChatLaunchRestoreTests {
             #expect(!chat.isLoading)
             #expect(app.chatPresentation.presentationAgentName == "Molty")
             #expect(app.agentAvatarImage(for: "main") != nil)
+            app.setScenePhase(.active)
+            app.apply(.attemptStarted, to: .operator, route: nil)
+            #expect(app.completionLaunchResult(for: .opening(chat.sessionKey)) == nil)
+            chat.reportChatLoadFailure(URLError(.timedOut), catchingUp: true)
+            #expect(app.completionLaunchResult(for: .opening(chat.sessionKey)) == .ready)
+            #expect(chat.catchUpRetry(for: chat.errorText) != nil)
+            app.setScenePhase(.background)
         }
     }
 

@@ -12,6 +12,7 @@ import {
   getDatabaseEngineInput,
   getDatabaseEngineSelection,
 } from "../infra/database-engine/context.js";
+import { remainingStateMaintenanceWaitMs } from "../infra/gateway-state-owner-cold-admission.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerEnv } from "../infra/runtime-worker-url.js";
 import { getOrLoadSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
@@ -162,7 +163,11 @@ export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema
   const startReader = (timeoutMs: number): ReaderProcess => {
     const entry = resolveRuntimeProcessEntrypointUrl("agentSchemaInspection");
     assertChildRuntimeAvailable();
-    const child = fork(entry, options?.preloadStateSchema ? ["--preload-state-schema"] : [], {
+    const args = [String(remainingStateMaintenanceWaitMs())];
+    if (options?.preloadStateSchema) {
+      args.push("--preload-state-schema");
+    }
+    const child = fork(entry, args, {
       env: resolveRuntimeWorkerEnv(entry, process.env),
       execArgv: resolveRuntimeWorkerArgv(entry).slice(0, -1),
       serialization: "advanced",

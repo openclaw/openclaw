@@ -470,6 +470,118 @@
             }
           },
           {
+            "id": "zai-glm-5",
+            "name": "Z.ai GLM 5.3 (GLM 5)",
+            "input": ["text"],
+            "reasoning": true,
+            "contextWindow": 1048576,
+            "maxTokens": 16384,
+            "thinkingLevelMap": {
+              "off": "low",
+              "minimal": "low",
+              "low": "low",
+              "medium": "high",
+              "high": "high",
+              "xhigh": "max",
+              "max": "max"
+            },
+            "compat": {
+              "defaultThinkingLevel": "high",
+              "thinkingRequired": true,
+              "thinkingLevels": ["low", "high", "max"]
+            },
+            "cost": {
+              "input": 1.4,
+              "output": 4.4,
+              "cacheRead": 0.14,
+              "cacheWrite": 0
+            }
+          },
+          {
+            "id": "zai-glm-latest",
+            "name": "Z.ai GLM 5.3 (latest)",
+            "input": ["text"],
+            "reasoning": true,
+            "contextWindow": 1048576,
+            "maxTokens": 16384,
+            "thinkingLevelMap": {
+              "off": "low",
+              "minimal": "low",
+              "low": "low",
+              "medium": "high",
+              "high": "high",
+              "xhigh": "max",
+              "max": "max"
+            },
+            "compat": {
+              "defaultThinkingLevel": "high",
+              "thinkingRequired": true,
+              "thinkingLevels": ["low", "high", "max"]
+            },
+            "cost": {
+              "input": 1.4,
+              "output": 4.4,
+              "cacheRead": 0.14,
+              "cacheWrite": 0
+            }
+          },
+          {
+            "id": "glm-5-latest",
+            "name": "Z.ai GLM 5.3 (GLM 5 latest)",
+            "input": ["text"],
+            "reasoning": true,
+            "contextWindow": 1048576,
+            "maxTokens": 16384,
+            "thinkingLevelMap": {
+              "off": "low",
+              "minimal": "low",
+              "low": "low",
+              "medium": "high",
+              "high": "high",
+              "xhigh": "max",
+              "max": "max"
+            },
+            "compat": {
+              "defaultThinkingLevel": "high",
+              "thinkingRequired": true,
+              "thinkingLevels": ["low", "high", "max"]
+            },
+            "cost": {
+              "input": 1.4,
+              "output": 4.4,
+              "cacheRead": 0.14,
+              "cacheWrite": 0
+            }
+          },
+          {
+            "id": "glm-5-latest-short",
+            "name": "Z.ai GLM 5.3 (GLM 5 latest short)",
+            "input": ["text"],
+            "reasoning": true,
+            "contextWindow": 1048576,
+            "maxTokens": 16384,
+            "thinkingLevelMap": {
+              "off": "low",
+              "minimal": "low",
+              "low": "low",
+              "medium": "high",
+              "high": "high",
+              "xhigh": "max",
+              "max": "max"
+            },
+            "compat": {
+              "defaultThinkingLevel": "high",
+              "thinkingRequired": true,
+              "thinkingLevels": ["low", "high", "max"]
+            },
+            "cost": {
+              "input": 1.4,
+              "output": 4.4,
+              "cacheRead": 0.14,
+              "cacheWrite": 0
+            }
+          },
+          {
             "id": "zai-glm-5-3-flash",
             "name": "Z.ai GLM 5.3 Flash",
             "input": ["text", "image"],

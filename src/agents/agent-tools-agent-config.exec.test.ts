@@ -83,9 +83,9 @@ describe("Agent-specific exec tool defaults", () => {
   });
 
   it.each([
-    { agentId: "main", runtimeTimeoutSec: undefined, expectedMs: 150_000, zeroMs: 130_000 },
-    { agentId: "helper", runtimeTimeoutSec: undefined, expectedMs: 75_000, zeroMs: 55_000 },
-    { agentId: "main", runtimeTimeoutSec: 180, expectedMs: 210_000, zeroMs: 190_000 },
+    { agentId: "main", runtimeTimeoutSec: undefined, expectedMs: 180_000, zeroMs: 160_000 },
+    { agentId: "helper", runtimeTimeoutSec: undefined, expectedMs: 105_000, zeroMs: 85_000 },
+    { agentId: "main", runtimeTimeoutSec: 180, expectedMs: 240_000, zeroMs: 220_000 },
   ])(
     "carries $agentId's effective exec timeout through assembled node projection",
     ({ agentId, runtimeTimeoutSec, expectedMs, zeroMs }) => {

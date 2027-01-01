@@ -147,6 +147,7 @@ export function scheduleSessionWebSocketExpiry(
       closeWebSocketSilently(entry.socket, 1000, "idle_timeout");
     }, SESSION_WEBSOCKET_CACHE_TTL_MS),
   );
+  entry.idleTimer.unref?.();
 }
 
 function closeRuntimeState(state: OpenAICodexWebSocketRuntimeState, sessionId?: string): void {

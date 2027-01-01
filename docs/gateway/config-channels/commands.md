@@ -85,5 +85,11 @@ commands and tools but no operator permissions.
 A sender who is linked to a user profile but not listed gets that profile's
 permissions.
 
+In Control UI chat, administrators using the shared **Owner** login see messages from
+`commands.ownerAllowFrom` senders on loaded channels as their own. Wildcards
+and entries without a channel do not count. Personal links take precedence.
+This only affects display, not permissions or saved messages. Use personal
+profiles to distinguish people who share a Gateway.
+
 - For Feishu, list the sender's Open ID (`ou_...`).
 - For FaceTime, use `facetime:<handle>`, with a lowercase email address or a phone number of only `+` and digits. A caller listed only in the plugin's `allowedCallers` can call but is not the owner. See [FaceTime](/plugins/facetime).

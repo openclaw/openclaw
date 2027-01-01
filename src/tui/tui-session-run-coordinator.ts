@@ -41,6 +41,7 @@ type SessionRunObservation = { seenAt: number };
 type TuiSessionRunCoordinatorContext = {
   state: TuiStateAccess;
   loadHistory: () => Promise<TuiHistoryLoadResult>;
+  hasDisplayedFailure?: (runId: string) => boolean;
   restoreTerminalError: (message: string) => void;
   requestRender: (force?: boolean) => void;
   finalizeHistoryOwnedRun: (run: HistoryOwnedRun) => void;
@@ -70,6 +71,7 @@ export class TuiSessionRunCoordinator {
   private historyReloadGeneration = 0;
 
   constructor(private readonly context: TuiSessionRunCoordinatorContext) {
+    context.state.liveTerminalErrors = this.liveTerminalErrorMessages;
     this.streamAssembler = new TuiStreamAssembler((runId) => {
       return (
         runId === this.context.state.activeChatRunId ||
@@ -298,7 +300,7 @@ export class TuiSessionRunCoordinator {
 
     let restored = false;
     for (const [runId, message] of this.liveTerminalErrorMessages) {
-      if (this.finalizedRunsWithDisplay.has(runId)) {
+      if (this.finalizedRunsWithDisplay.has(runId) && !this.context.hasDisplayedFailure?.(runId)) {
         this.context.restoreTerminalError(message);
         restored = true;
       }

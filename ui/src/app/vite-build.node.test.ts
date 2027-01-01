@@ -157,6 +157,7 @@ it("keeps inline recovery executable and its DOM intact after document compactio
       </linearGradient>
     </defs><g>
       <circle r="1" />
+      <path d="M 100 -200 L 300 400 L -10 -5 L 30 20 Z" />
       <text>one <tspan> two </tspan> three</text>
     </g></svg>
     <script data-cfasync="false">/* recovery */
@@ -178,6 +179,9 @@ it("keeps inline recovery executable and its DOM intact after document compactio
       .join(""),
   ).toBe("");
   expect(document.querySelector("h1")?.outerHTML).toBe("<h1>Still loading</h1>");
+  expect(document.querySelector("svg path")?.getAttribute("d")).toBe(
+    "M100-200L300 400-10-5 30 20Z",
+  );
   expect(dom.window.getComputedStyle(document.querySelector("h1")!).color).toBe("rgb(255, 0, 0)");
   document.querySelector("button")!.click();
   expect(document.querySelector("h1")?.textContent).toBe("Retrying");
@@ -547,7 +551,7 @@ it("keeps page styles separate from measured JavaScript boot groups", async () =
   }
 });
 
-it("loads transcript rendering together without pulling in live chat events", async () => {
+it("loads saved messages without the code for live replies", async () => {
   const thread = uiPath("pages/chat/components/chat-thread-view.tsx");
   const markdown = uiPath("components/markdown.ts");
   const streaming = uiPath("components/markdown-live.ts");
@@ -580,11 +584,14 @@ it("loads transcript rendering together without pulling in live chat events", as
   const chunkFor = (id: string) => {
     const chunk = output.find((item) => item.type === "chunk" && Object.hasOwn(item.modules, id));
     assert.ok(chunk?.type === "chunk", `Expected a chunk for ${id}`);
-    return chunk.fileName;
+    return chunk;
   };
+  const saved = chunkFor(thread);
+  expect(chunkFor(markdown)).toBe(saved);
   expect(chunkFor(streaming)).not.toBe(chunkFor(events));
-  expect(chunkFor(markdown)).toBe(chunkFor(thread));
-  expect(chunkFor(streaming)).toBe(chunkFor(thread));
+  for (const live of [chunkFor(streaming), chunkFor(events)]) {
+    expect([saved.fileName, ...saved.imports]).not.toContain(live.fileName);
+  }
 });
 
 it("compresses small route boot modules while leaving deferred modules lazy", async () => {

@@ -150,7 +150,15 @@ export function createControlUiPluginHost(
         i18n,
         ...(dock ? [dock] : []),
       ].map((source) => source.subscribe(notify));
-      return retain(() => stops.forEach((stop) => stop()));
+      owner.subscribers = (owner.subscribers ?? 0) + 1;
+      let subscribed = true;
+      return retain(() => {
+        if (subscribed) {
+          subscribed = false;
+          owner.subscribers! -= 1;
+        }
+        stops.forEach((stop) => stop());
+      });
     },
     sessions: {
       get rows() {
@@ -335,7 +343,12 @@ export function createControlUiPluginHost(
           signal: signal ? AbortSignal.any([owner.abort.signal, signal]) : owner.abort.signal,
         });
       },
-      invalidate: () => runtime.invalidate(owner),
+      invalidate: () => {
+        if (!runtime.isCurrent(owner)) {
+          throw new Error("This plugin UI activation has ended.");
+        }
+        runtime.publish();
+      },
       registerPage: (value) => registerContribution(runtime, owner, "pages", value),
       registerNavigation: (value) => registerContribution(runtime, owner, "navigation", value),
       pinNavigation(id) {

@@ -208,6 +208,7 @@ export async function readChatHistoryAnchorPage(
   const next = await readers.readSessionMessagesAroundIdWithStatsAsync(scope, {
     ...options,
     excludeAnchor: true,
+    historical: page.historical,
     expectedReadWindow: page.readWindow,
   });
   if (!next.found || next.windowReset || next.displaySource !== page.displaySource) {
@@ -225,6 +226,7 @@ export async function readChatHistoryAnchorPage(
 async function readAdjacentChatHistoryMessages(params: {
   direction: "older" | "newer";
   anchorId: string;
+  historical?: true;
   limit: number;
   readScope: SessionTranscriptReadScope;
   readers: SessionTranscriptPageReader;
@@ -234,6 +236,7 @@ async function readAdjacentChatHistoryMessages(params: {
 }): Promise<unknown[]> {
   const page = await readChatHistoryAnchorPage(params.readers, params.readScope, {
     messageId: params.anchorId,
+    historical: params.historical,
     maxMessages: params.limit + 1,
     direction: params.direction,
     expectedReadWindow: params.expectedReadWindow,
@@ -298,6 +301,7 @@ type ChatHistoryRecoveryContext = {
 };
 
 export async function readChatHistoryRecoveryContext(params: {
+  historical?: true;
   messages: unknown[];
   assistantErrorPending: boolean;
   hasOlder: boolean;
@@ -320,24 +324,9 @@ export async function readChatHistoryRecoveryContext(params: {
   const lastRuns = new Set<string>();
   let firstTurn = params.hasOlder;
   for (const message of params.messages) {
-    const newTurn = isNewHistoryTurn(message);
-    if (newTurn) {
+    if (isNewHistoryTurn(message)) {
       firstTurn = false;
       lastRuns.clear();
-    }
-    // The run that answers this input may end on a newer page or, if joined, start on an older one.
-    const sentRunId = readSessionSendInputRunId(
-      message,
-      params.readers.subagentCoordination?.isSubagentSession,
-    );
-    if (sentRunId) {
-      if (firstTurn) {
-        firstRuns.add(sentRunId);
-      }
-      lastRuns.add(sentRunId);
-      turns.restart(sentRunId);
-    }
-    if (newTurn) {
       continue;
     }
     const runId = chatTurnRunId(message);
@@ -584,10 +573,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
     if (
       newestPageSeq === undefined ||
       (offset === 0 &&
-        !result.projected.some((row) => {
-          const meta = asOptionalRecord(row["__openclaw"]);
-          return meta?.silentTurnActivity || meta?.silentTurnInput;
-        }))
+        !result.projected.some((row) => asOptionalRecord(row["__openclaw"])?.silentTurnActivity))
     ) {
       return result;
     }
