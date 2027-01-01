@@ -60,8 +60,12 @@ const integerRadices = {
   16: [/^(?:0x)?([0-9a-f]+)$/i, "0x"],
 };
 
+function numericText(value) {
+  return decimalDigits(value).replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+}
+
 function integerPart(value, radix) {
-  const text = decimalDigits(value).replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+  const text = numericText(value);
   const digits = text.replace(/^[+-]/, "");
   const [grammar, prefix] = integerRadices[radix];
   const match = grammar.exec(digits);
@@ -99,15 +103,15 @@ function explicitFloat(value) {
   return (
     sign *
     magnitude.split(":").reduce((sum, component) => {
-      const part = component.trim();
+      const part = numericText(component);
       if (/^[+-]?nan$/.test(part)) return NaN;
       if (/^[+-]?inf(?:inity)?$/.test(part)) {
         return sum * 60 + (part.startsWith("-") ? -Infinity : Infinity);
       }
-      if (!/^[+-]?(?:\p{Nd}+(?:\.\p{Nd}*)?|\.\p{Nd}+)(?:e[+-]?\p{Nd}+)?$/u.test(part)) {
+      if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/u.test(part)) {
         throw new Error("Invalid !!float value");
       }
-      return sum * 60 + Number(decimalDigits(part));
+      return sum * 60 + Number(part);
     }, 0)
   );
 }
@@ -535,28 +539,24 @@ async function lstatIfPresent(file) {
   }
 }
 
-async function outputTarget(file) {
-  try {
-    return await realpath(file);
-  } catch (error) {
-    if (error.code !== "ENOENT") {
-      throw error;
+async function outputTarget(file, base = process.cwd(), links = new Set()) {
+  const { root } = path.parse(file);
+  const parts = file.slice(root.length).split(process.platform === "win32" ? /[\\/]+/ : /\/+/);
+  let current = path.resolve(base, root);
+  for (const part of parts) {
+    if (!part) continue;
+    const next = path.join(current, part);
+    const info = await lstatIfPresent(next);
+    if (info?.isSymbolicLink()) {
+      if (links.has(next)) throw new Error("Symlink cycle: " + next);
+      links.add(next);
+      current = await outputTarget(await readlink(next), current, links);
+      links.delete(next);
+    } else {
+      current = next;
     }
   }
-  const info = await lstatIfPresent(file);
-  if (info?.isSymbolicLink()) {
-    const link = await readlink(file);
-    const { root } = path.parse(link);
-    const parts = link.slice(root.length).split(process.platform === "win32" ? /[\\/]+/ : /\/+/);
-    const name = parts.pop();
-    let parent = root || path.dirname(file);
-    for (const part of parts) {
-      parent = await realpath(path.join(parent, part));
-      if (!(await lstat(parent)).isDirectory()) throw new Error("Not a directory: " + parent);
-    }
-    return outputTarget(path.join(parent, name));
-  }
-  return path.join(await realpath(path.dirname(file)), path.basename(file));
+  return current;
 }
 
 async function listFiles(root, staging, target) {
@@ -652,9 +652,11 @@ async function packageSkill(directory, destination) {
     throw new Error("SKILL.md is a symlink; replace it with a regular file before packaging.");
   }
   await validate(root);
-  await mkdir(destination, { recursive: true });
-  const file = path.join(await realpath(destination), path.basename(root) + ".skill");
-  const target = await outputTarget(file);
+  const output = await outputTarget(destination);
+  if (!(await lstatIfPresent(output))) await mkdir(output, { recursive: true });
+  const name = path.basename(root) + ".skill";
+  const file = path.join(await realpath(output), name);
+  const target = await outputTarget(name, path.dirname(file));
   const staging = await mkdtemp(path.join(path.dirname(target), ".skill-"));
   try {
     const archive = path.join(staging, path.basename(file));

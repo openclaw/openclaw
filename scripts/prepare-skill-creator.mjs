@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -79,11 +80,16 @@ async function prepare() {
       "The bundled skill-creator CLI is missing or stale. Run pnpm skills:creator:gen.",
     );
   }
-  await mkdir(outputDir, { recursive: true });
-  const staging = await mkdtemp(path.join(outputDir, ".build-"));
+  const scratch = path.join(root, ".tmp");
+  await mkdir(scratch, { recursive: true });
+  const staging = await mkdtemp(path.join(scratch, "skill-creator-"));
   try {
     const staged = path.join(staging, "skill-creator.mjs");
     await writeFile(staged, next);
+    execFileSync(process.execPath, [staged, "validate", path.dirname(outputDir)], {
+      stdio: "pipe",
+    });
+    await mkdir(outputDir, { recursive: true });
     await rename(staged, output);
   } finally {
     await rm(staging, { recursive: true, force: true });

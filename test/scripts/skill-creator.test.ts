@@ -47,6 +47,27 @@ function fixture() {
 }
 
 describe("detached skill-creator CLI", () => {
+  it("preserves the installed helper when the bundled parser lacks the required method", () => {
+    const cwd = createTempDir("skill-creator-publish-");
+    writeSkillCreatorSourceFixture(cwd);
+    const skill = path.join(cwd, "skills/skill-creator");
+    const output = path.join(skill, "scripts/skill-creator.mjs");
+    fs.mkdirSync(path.dirname(output), { recursive: true });
+    const previous = fs.readFileSync(path.join(installed, "scripts/skill-creator.mjs"));
+    fs.writeFileSync(output, previous);
+    const source = path.join(cwd, "scripts/skill-creator.mjs");
+    fs.writeFileSync(
+      source,
+      fs.readFileSync(source, "utf8").replace("Parser.parsePyYaml(", "Parser.missingParser("),
+    );
+    const build = spawnSync(node, ["scripts/prepare-skill-creator.mjs"], { cwd, encoding: "utf8" });
+    expect(build.status).toBe(1);
+    expect(build.stderr).toContain("missingParser");
+    expect(fs.readFileSync(output)).toEqual(previous);
+    expect(fs.readdirSync(path.dirname(output))).toEqual(["skill-creator.mjs"]);
+    expect(fs.readdirSync(path.join(cwd, ".tmp"))).toEqual([]);
+  });
+
   it("preserves the bundled creator runtime declaration and helper when packaged", async () => {
     const { cwd, source, manifest, run } = fixture();
     fs.cpSync(installed, source, { recursive: true });
@@ -259,6 +280,8 @@ describe("detached skill-creator CLI", () => {
       "valid",
     ],
     ["name: valid\ndescription: useful\nmetadata: {scale: !!float 1e3oops}", false, "Invalid YAML"],
+    ['name: valid\ndescription: useful\nmetadata: !!float "\\x851.5\\x85"', true, "valid"],
+    ['name: valid\ndescription: useful\nmetadata: !!float "\\uFEFF1.5"', false, "Invalid YAML"],
     [
       "name: valid\ndescription: useful\nmetadata: [!!null ignored, !!bool yEs, !!bool OfF, !!int 0o12, !!int ' ١٢ ', !!int 1:-2, !!binary SG=k=, !!binary '!!!']",
       true,
@@ -519,6 +542,24 @@ describe("detached skill-creator CLI", () => {
     expect(fs.readFileSync(path.join(target, "sentinel"), "utf8")).toBe("existing");
     expect(fs.readdirSync(cwd).filter((name) => name.startsWith(".skill-"))).toEqual([]);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "creates the missing output directory behind a link and preserves the link on reuse",
+    async () => {
+      const { cwd, run } = fixture();
+      const link = path.join(cwd, "out");
+      fs.symlinkSync("releases/current", link, "dir");
+      for (const destination of [link, path.join(link, "nested")]) {
+        const result = run("package", destination);
+        expect(result.status, result.stderr).toBe(0);
+        const archive = fs.readFileSync(path.join(destination, "my-skill.skill"));
+        expect(
+          (await JSZip.loadAsync(archive, { checkCRC32: true })).file("my-skill/SKILL.md"),
+        ).not.toBeNull();
+        expect(fs.readlinkSync(link)).toBe("releases/current");
+      }
+    },
+  );
 
   it.skipIf(process.platform === "win32")(
     "publishes through a dangling link with a symlinked parent",
