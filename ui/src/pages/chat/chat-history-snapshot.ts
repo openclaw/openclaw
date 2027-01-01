@@ -193,7 +193,11 @@ export function commitCurrentChatHistorySnapshot(
         : retained?.sessionState,
       progressCard: retained?.progressCard,
       historyState:
-        historyState === undefined ? retained?.historyState : (historyState ?? undefined),
+        historyState === undefined
+          ? retained?.deltaCursor === cachedDeltaCursor
+            ? retained?.historyState
+            : undefined
+          : (historyState ?? undefined),
       messages: state.chatMessages,
       pagination: state.chatHistoryPagination,
       sessionId: state.currentSessionId ?? null,

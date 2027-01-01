@@ -484,11 +484,20 @@ export class SessionSnapshotStore implements ChatCacheObserver {
   }
 
   write(sessionKey: string, snapshot: ChatSessionSnapshot, weight: number): void {
-    if (
-      !isPersistableChatSnapshotKey(sessionKey) ||
-      weight > MAX_CACHED_CHAT_SNAPSHOT_WEIGHT ||
-      snapshot.messages.some(pendingTailEntry)
-    ) {
+    if (!isPersistableChatSnapshotKey(sessionKey) || weight > MAX_CACHED_CHAT_SNAPSHOT_WEIGHT) {
+      return;
+    }
+    if (snapshot.messages.some(pendingTailEntry)) {
+      const scope = this.captureReadScope(sessionKey);
+      void this.flush()
+        .then(() => this.read(sessionKey))
+        .then((previous) => {
+          if (scope.isCurrent() && previous && previous.sessionId !== snapshot.sessionId) {
+            return this.delete(sessionKey, "cache-eviction");
+          }
+          return undefined;
+        })
+        .then(scope.dispose, scope.dispose);
       return;
     }
     discardPrewarmedChatSnapshot(sessionKey);

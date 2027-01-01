@@ -7,6 +7,8 @@ import {
   readSessionMessageSequence,
   sameTranscriptIdentity,
 } from "../../../../packages/gateway-client/src/session-projection-message-identity.js";
+import { CHAT_MESSAGE_MAX_CHARS } from "../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
+import type { ChatMessageGetResult } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { TranscriptDisplayPosition } from "../../../../src/chat/transcript-display-position.ts";
 import { t } from "../../i18n/index.ts";
 import {
@@ -49,6 +51,7 @@ import {
 import {
   acquireHistoryRead,
   chatHistoryRequests,
+  getAcceptedChatHistorySession,
   matchesChatHistoryTarget,
   pendingHistoryGaps,
   pendingTailEntries,
@@ -542,13 +545,46 @@ export async function recoverTailEntries(
     }
     const query = { sessionId, messageId: entry.messageId, limit: 1, maxBytes: entryBudget };
     let page: ChatHistoryResult;
+    let method = "chat.history";
     if (!selected) {
       pendingTailEntries.set(signal, () => (current() && ownsLeaf() ? [row, ...queue] : undefined));
     }
     try {
       page = await requestOlderChatHistoryPage(client, key, agentId, query, ownsChat, signal);
+      if (page.messages?.some((part) => boundedHistoryRow(part) !== part)) {
+        const nextLeaf = page.sessionInfo?.activeLeafEntryId;
+        if (
+          !current() ||
+          !ownsLeaf() ||
+          page.windowReset ||
+          historySessionId(page) !== sessionId ||
+          (nextLeaf !== undefined && leaf !== undefined && nextLeaf !== leaf) ||
+          !page.messages.every((part) => savedEntry(part)?.key === entry.key)
+        ) {
+          return;
+        }
+        method = "chat.message.get";
+        const full = await client.request<ChatMessageGetResult>(
+          method,
+          {
+            sessionKey: key,
+            sessionId,
+            messageId: entry.messageId,
+            ...(agentId ? { agentId } : {}),
+            maxChars: CHAT_MESSAGE_MAX_CHARS,
+          },
+          { signal },
+        );
+        if (
+          !full.ok ||
+          asNullableRecord(asNullableRecord(full.message)?.["__openclaw"])?.truncated === true
+        ) {
+          continue;
+        }
+        page = { ...page, messages: [full.message] };
+      }
     } catch (error) {
-      if (!isRetryableChatReadError(error, "chat.history")) {
+      if (!isRetryableChatReadError(error, method)) {
         return;
       }
       const failed = { ...row };
@@ -604,7 +640,7 @@ export async function recoverTailEntries(
       return;
     }
     page.messages.forEach((part) => prunePersistedAssistantStreamSegments(state, part));
-    commitCurrentChatHistorySnapshot(state);
+    commitCurrentChatHistorySnapshot(state, undefined, getAcceptedChatHistorySession(state));
   }
   tailQueues.delete(current);
 }
@@ -727,7 +763,7 @@ function reconcileHistoryTail(options: {
         reconcileNativeToolPreambles(state, state.chatRunId);
       }
       state.chatHistoryPagination = joined.pagination;
-      commitCurrentChatHistorySnapshot(state);
+      commitCurrentChatHistorySnapshot(state, undefined, getAcceptedChatHistorySession(state));
       const marked = retained.filter(pendingTailEntry);
       const queue = tailQueues.get(current);
       if (queue) {

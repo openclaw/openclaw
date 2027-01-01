@@ -137,6 +137,18 @@ function selectChatHistoryResponsePage(
     responseHistoryBytes - (1 + (activity.size ? CHAT_HISTORY_ACTIVITY_FRAMING_BYTES : 0));
   const messageCost = (message: unknown) => byteCounter.messageBytes(message) + 1;
   const maxSingleMessageBytes = Math.min(CHAT_HISTORY_MAX_SINGLE_MESSAGE_BYTES, maxCost - 1);
+  const placeholder = (message: unknown) => {
+    const marker = buildOversizedHistoryPlaceholder(message);
+    if (boundedTail && marker.role === "assistant") {
+      const phase = asOptionalRecord(message)?.openclawStreamFallback
+        ? "commentary"
+        : resolveAssistantMessagePhase(message);
+      if (phase) {
+        marker.phase = phase;
+      }
+    }
+    return marker;
+  };
   const prepareGroup = (index: number) => {
     const group = resolveChatHistoryMessageGroup(
       normalized,
@@ -154,7 +166,7 @@ function selectChatHistoryResponsePage(
       messages:
         group.cost > maxCost
           ? [
-              buildOversizedHistoryPlaceholder(
+              placeholder(
                 original.find((message) => readChatHistoryMessageId(message) === messageId) ??
                   normalized[group.end - 1],
               ),
@@ -210,7 +222,11 @@ function selectChatHistoryResponsePage(
       return;
     }
     const reference = (row: unknown) => {
-      const marker = buildOversizedHistoryPlaceholder(row);
+      const role = asOptionalRecord(row)?.role;
+      if (role !== "user" && role !== "assistant") {
+        return undefined;
+      }
+      const marker = placeholder(row);
       return readChatHistoryMessageId(marker) &&
         readChatHistoryMessageSeq(marker) &&
         asOptionalRecord(marker["__openclaw"])?.transcriptPosition
@@ -223,7 +239,7 @@ function selectChatHistoryResponsePage(
     for (let group: typeof first | undefined = first; group; group = next()) {
       const row = group.messages[group.end - 1];
       const answer = readChatHistoryMessageId(row) === answerId;
-      const marker = (answer || asOptionalRecord(row)?.role === "user") && reference(row);
+      const marker = reference(row);
       if (marker && messageCost(marker) < group.cost) {
         candidate.push(marker);
         bytes += messageCost(marker);
@@ -235,7 +251,7 @@ function selectChatHistoryResponsePage(
       }
       while (bytes > maxCost && promptIndex > 0) {
         const message = candidate[--promptIndex];
-        const prompt = asOptionalRecord(message)?.role === "user" && reference(message);
+        const prompt = reference(message);
         if (prompt && messageCost(prompt) < messageCost(message)) {
           candidate[promptIndex] = prompt;
           bytes += messageCost(prompt) - messageCost(message);

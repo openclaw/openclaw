@@ -28,6 +28,7 @@ import type {
 import type { ChatHistoryCursor, ChatHistoryPagination } from "./chat-history-pagination.ts";
 import {
   chatHistoryTrimOrder,
+  pendingTailEntry,
   sameChatHistoryPagination,
   trimmedChatHistoryPagination,
 } from "./chat-history-pagination.ts";
@@ -381,7 +382,9 @@ export function readChatHistoryState(
   const snapshot = readChatSessionSnapshot(state.chatMessagesBySession, state, {
     sessionKey: state.sessionKey,
   });
-  return snapshot?.sessionId === state.currentSessionId ? snapshot.historyState : undefined;
+  return snapshot?.sessionId === state.currentSessionId && snapshot.deltaCursor === cursor
+    ? snapshot.historyState
+    : undefined;
 }
 
 export function setChatHistoryCursor(
@@ -526,6 +529,17 @@ export function cacheChatSessionSnapshot(
   const existing = getSessionCacheValue(cache, cacheKey);
   const retained =
     existing?.snapshot.sessionId === incoming.sessionId ? existing.snapshot : undefined;
+  if (incoming.messages.some(pendingTailEntry)) {
+    if (existing && !retained) {
+      deleteChatSnapshot(cache, cacheKey, "cache-eviction");
+    } else if (!existing) {
+      const pending = boundChatSessionSnapshot(incoming);
+      if (pending) {
+        chatCacheObservers.get(cache)?.write(cacheKey, pending.snapshot, pending.weight);
+      }
+    }
+    return;
+  }
   const snapshot = existing
     ? {
         ...incoming,
