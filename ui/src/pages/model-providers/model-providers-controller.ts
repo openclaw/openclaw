@@ -149,6 +149,7 @@ export function createModelProviders(
         resetConnectionState();
       } else if (change.connectionChanged && !change.identityChanged) {
         mutations.retire();
+        configActions.resetVerification();
         state.busy = {};
         installedAgents.reset({ preserveVisibleData: true });
       }
@@ -530,6 +531,7 @@ export function createModelProviders(
 
   function resetAgentScopeState() {
     mutations.retire();
+    configActions.resetVerification();
     pendingCredentialInvalidation = false;
     login.reset();
     state.busy = {};
@@ -813,6 +815,7 @@ export function createModelProviders(
     installedAgents,
     discovery,
     login,
+    keyWizard: configActions.keyWizard,
     mutations,
     logoutSaving: mutations.logoutSaving,
     retryCatalog,

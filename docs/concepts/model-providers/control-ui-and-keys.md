@@ -24,6 +24,8 @@ still require their existing review and consent steps.
 If this agent already has a model, **Save API key** checks the key without switching
 models. **Test & use** verifies a model and selects it for this agent. If the agent
 has no model yet, saving a new provider key also tries to select the first model.
+You can cancel a pending model check. If the key was already saved, cancelling
+the check does not remove it.
 After verification, **Back to Models** closes setup and returns to Settings.
 
 | To do this                       | Choose                                                                                                                               |

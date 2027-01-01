@@ -410,8 +410,13 @@ it.each([
     expect(row()!.querySelector(".model-provider-login__copy > span")?.textContent).toContain(
       "API key",
     );
-    expect(row()!.querySelector("button")?.textContent?.trim()).toBe("Test & use");
-    expect(row()!.querySelector("button")?.getAttribute("aria-label")).toBe("Test & use: OpenAI");
+    expect(row()!.querySelector("button")?.textContent?.trim()).toBe("Connect");
+    expect(row()!.querySelector("button")?.getAttribute("aria-label")).toBe("Connect: OpenAI");
+    row()!.querySelector("button")!.click();
+    await waitForSolid(() =>
+      expect(page.container.querySelector("[data-models-login-api-key]")).not.toBeNull(),
+    );
+    expect(page.container.querySelector("[data-models-key-dialog]")).toBeNull();
     if (!connected) {
       expect(page.container.querySelector('[data-provider-id="openai"]')?.textContent).toContain(
         "Test access",
@@ -534,117 +539,195 @@ it("allows read-only provider search without starting setup and closes it on acc
   expect(page.view.props.authStatus).toBeNull();
 });
 
-it.each([true, false])(
-  "distinguishes saving a key from choosing a model (configured: %s)",
-  async (configured) => {
-    onTestFinished(installDialogPolyfill());
-    const verification = Promise.withResolvers<unknown>();
-    onTestFinished(() => verification.resolve({ done: true, status: "cancelled" }));
-    const harness = createHarness("main");
-    harness.snapshot.hello!.features!.methods!.push(
-      "openclaw.setup.detect",
-      "openclaw.setup.activate.start",
-    );
-    const original = harness.request.getMockImplementation()!;
-    harness.request.mockImplementation(async (method, ...args) => {
-      if (method === "openclaw.setup.activate.start") {
-        return verification.promise;
-      }
-      if (method === "wizard.cancel") {
-        return { status: "cancelled" };
-      }
-      if (method === "config.get" && configured) {
-        return {
-          config: { agents: { defaults: { model: "example/existing" } } },
-          hash: "configured",
-          valid: true,
-        };
-      }
-      if (method === "models.authStatus") {
-        return {
-          ts: 1,
-          providers: [],
-          providerCapabilities: [
-            capability("ollama-cloud", {
-              groupId: "ollama",
-              quickApiKeyGroupLabel: "Ollama Cloud",
-              quickApiKeySetup: true,
-              apiKeySupported: true,
-            }),
-          ],
-        };
-      }
-      if (method === "openclaw.setup.detect" || method === "openclaw.setup.options") {
-        return {
-          ...detection,
-          manualProviders: [
-            { id: "ollama-cloud", brandId: "ollama-cloud", label: "Ollama Cloud" },
-            { id: "other", brandId: "ollama-cloud", label: "Another method" },
-          ],
-        };
-      }
-      return original(method, ...args);
+it.each([
+  "configured",
+  "discovered",
+  "open early",
+  "submit early",
+  "confirm early",
+  "disconnect early",
+] as const)("distinguishes saving a key from cancellable verification: %s", async (scenario) => {
+  const configured = scenario === "configured";
+  const early = scenario.endsWith("early");
+  const saved = early && scenario !== "open early";
+  let answers = 0;
+  const scan = Promise.withResolvers<void>();
+  onTestFinished(() => scan.resolve());
+  if (!early) {
+    scan.resolve();
+  }
+  onTestFinished(installDialogPolyfill());
+  const verification = Promise.withResolvers<unknown>();
+  onTestFinished(() => verification.resolve({ done: true, status: "cancelled" }));
+  const harness = createHarness("main");
+  harness.snapshot.hello!.features!.methods!.push(
+    "openclaw.setup.detect",
+    "openclaw.setup.activate.start",
+  );
+  const original = harness.request.getMockImplementation()!;
+  harness.request.mockImplementation(async (method, ...args) => {
+    if (method === "openclaw.setup.activate.start") {
+      return verification.promise;
+    }
+    if (method === "wizard.next" && scenario === "confirm early") {
+      return ++answers === 1
+        ? {
+            done: false,
+            status: "running",
+            step: {
+              id: "consent",
+              type: "confirm",
+              message: "Confirm this model",
+              initialValue: true,
+            },
+          }
+        : { done: true, status: "done", modelActivation: { modelRef: "ollama-cloud/test-model" } };
+    }
+    if (method === "models.authSetApiKey") {
+      return { provider: "ollama-cloud", profileId: "ollama-cloud:manual" };
+    }
+    if (method === "wizard.cancel") {
+      return { status: "cancelled" };
+    }
+    if (method === "config.get" && configured) {
+      return {
+        config: { agents: { defaults: { model: "example/existing" } } },
+        hash: "configured",
+        valid: true,
+      };
+    }
+    if (method === "models.authStatus") {
+      return {
+        ts: 1,
+        providers: [],
+        providerCapabilities: [
+          capability("ollama-cloud", {
+            groupId: "ollama",
+            quickApiKeyGroupLabel: "Ollama Cloud",
+            quickApiKeySetup: true,
+            apiKeySupported: true,
+          }),
+        ],
+      };
+    }
+    if (method === "openclaw.setup.detect" || method === "openclaw.setup.options") {
+      await scan.promise;
+      return {
+        ...detection,
+        manualProviders: [
+          { id: "ollama-cloud", brandId: "ollama-cloud", label: "Ollama Cloud" },
+          { id: "other", brandId: "ollama-cloud", label: "Another method" },
+        ],
+      };
+    }
+    return original(method, ...args);
+  });
+  const page = appendPage(harness.context);
+  const open = () => page.querySelector<HTMLButtonElement>("[data-models-add-provider]");
+  await waitForSolid(() => expect(open()?.disabled).toBe(false));
+  open()!.click();
+  const choice = (id: string) =>
+    page.querySelector<HTMLButtonElement>(`[data-models-catalog-provider="${id}"] button`);
+  await waitForSolid(() =>
+    expect(choice(early ? "account:ollama" : "manual:other")?.disabled).toBe(false),
+  );
+  expect(page.view.props.modelRequired).toBe(!configured);
+  const account = choice("account:ollama")!;
+  const manual = choice("manual:ollama-cloud");
+  if (!configured) {
+    expect(manual).toBeNull();
+    expect(account.getAttribute("aria-label")).toBe("Test & use: Ollama Cloud");
+    expect(account.disabled).toBe(false);
+    account.click();
+    const form = early ? "[data-models-key-dialog]" : ".model-setup__manual";
+    const input = () => page.querySelector<HTMLInputElement>(form + ' input[type="password"]');
+    await waitForSolid(() => expect(input()?.disabled).toBe(false));
+    input()!.value = "synthetic-test-value";
+    input()!.dispatchEvent(new Event("input", { bubbles: true }));
+    if (scenario === "open early") {
+      scan.resolve();
+      await waitForSolid(() => expect(choice("manual:other")).not.toBeNull());
+      expect(input()?.value).toBe("synthetic-test-value");
+    }
+    const submit = () => page.querySelector<HTMLButtonElement>(form + " .btn.primary");
+    await waitForSolid(() => expect(submit()?.disabled).toBe(false));
+    submit()!.click();
+    const calls = (name: string) =>
+      harness.request.mock.calls.filter(([method]) => method === name);
+    await waitForSolid(() => expect(calls("openclaw.setup.activate.start")).toHaveLength(1));
+    const params: unknown = calls("openclaw.setup.activate.start")[0]?.at(1);
+    expect(params).toMatchObject({
+      ...(saved
+        ? { kind: "saved-auth:ollama-cloud%3Amanual" }
+        : { kind: "api-key", authChoice: "ollama-cloud" }),
+      agentId: "main",
+      sessionId: expect.any(String),
     });
-    const page = appendPage(harness.context);
-    const open = () => page.querySelector<HTMLButtonElement>("[data-models-add-provider]");
-    await waitForSolid(() => expect(open()?.disabled).toBe(false));
-    open()!.click();
-    const choice = (id: string) =>
-      page.querySelector<HTMLButtonElement>(`[data-models-catalog-provider="${id}"] button`);
-    await waitForSolid(() => expect(choice("manual:other")?.disabled).toBe(false));
-    expect(page.view.props.modelRequired).toBe(!configured);
-    const account = choice("account:ollama")!;
-    const manual = choice("manual:ollama-cloud");
-    if (!configured) {
-      expect(manual).toBeNull();
-      expect(account.getAttribute("aria-label")).toBe("Test & use: Ollama Cloud");
-      expect(account.disabled).toBe(false);
-      account.click();
-      const input = () =>
-        page.querySelector<HTMLInputElement>('.model-setup__manual input[type="password"]');
-      await waitForSolid(() => expect(input()?.disabled).toBe(false));
-      input()!.value = "synthetic-test-value";
-      input()!.dispatchEvent(new Event("input", { bubbles: true }));
-      page.querySelector<HTMLButtonElement>(".model-setup__manual .btn.primary")!.click();
-      const calls = (name: string) =>
-        harness.request.mock.calls.filter(([method]) => method === name);
-      await waitForSolid(() => expect(calls("openclaw.setup.activate.start")).toHaveLength(1));
-      const params: unknown = calls("openclaw.setup.activate.start")[0]?.at(1);
-      expect(params).toMatchObject({
-        kind: "api-key",
-        authChoice: "ollama-cloud",
-        agentId: "main",
-        sessionId: expect.any(String),
-      });
-      const cancel = () =>
-        page.querySelector<HTMLButtonElement>('.model-provider-flow__close[aria-label="Cancel"]');
-      await waitForSolid(() => expect(cancel()?.disabled).toBe(false));
-      cancel()!.click();
-      await waitForSolid(() => expect(calls("wizard.cancel")).toHaveLength(1));
-      if (!params || typeof params !== "object" || !("sessionId" in params)) {
-        throw new Error("Verification did not start a wizard session");
-      }
-      expect(calls("wizard.cancel")[0]!.at(1)).toEqual({ sessionId: params.sessionId });
-      verification.resolve({ done: true, status: "cancelled" });
+    const cancel = () =>
+      page.querySelector<HTMLButtonElement>('.model-provider-flow__close[aria-label="Cancel"]');
+    await waitForSolid(() => expect(cancel()?.disabled).toBe(false));
+    if (scenario === "confirm early") {
+      verification.resolve({ done: false, status: "running" });
+      await waitForSolid(() => expect(page.renderRoot.textContent).toContain("Confirm this model"));
+      const confirm = () =>
+        Array.from(page.querySelectorAll<HTMLButtonElement>("openclaw-modal-dialog button")).find(
+          (b) => b.textContent?.trim() === "Yes",
+        );
+      await waitForSolid(() => expect(confirm()?.disabled).toBe(false));
+      confirm()!.click();
+      await waitForSolid(() => expect(calls("wizard.next")).toHaveLength(2));
       await waitForSolid(() =>
-        expect(page.querySelector<HTMLElement>("[data-models-catalog]")?.hidden).toBe(false),
+        expect(page.querySelector("[data-models-key-dialog] .btn.primary")?.textContent).toContain(
+          "Start a new chat",
+        ),
       );
-      expect(calls("models.authSetApiKey")).toHaveLength(0);
-      expect(calls("openclaw.setup.activate")).toHaveLength(0);
-      expect(page.querySelector(".model-setup-success")).toBeNull();
       return;
     }
-    expect(account.textContent).toBe("Save API key");
-    expect(manual?.textContent).toBe("Test & use");
-    expect(manual?.getAttribute("aria-label")).toBe("Test & use: Ollama Cloud");
-    manual!.click();
+    if (scenario === "disconnect early") {
+      harness.publishPhase("reconnecting");
+      await page.updateComplete;
+      harness.publishPhase("connected");
+      await page.updateComplete;
+      verification.resolve({
+        done: true,
+        status: "done",
+        modelActivation: { modelRef: "ollama-cloud/retired" },
+      });
+      await waitForSolid(() => expect(cancel()).toBeNull());
+      expect(page.view.props.addStartChat).toBeNull();
+      expect(calls("openclaw.setup.activate.start")).toHaveLength(1);
+      return;
+    }
+    cancel()!.click();
+    await waitForSolid(() => expect(calls("wizard.cancel")).toHaveLength(1));
+    if (!params || typeof params !== "object" || !("sessionId" in params)) {
+      throw new Error("Verification did not start a wizard session");
+    }
+    expect(calls("wizard.cancel")[0]!.at(1)).toEqual({ sessionId: params.sessionId });
+    verification.resolve({
+      done: true,
+      status: "done",
+      modelActivation: { modelRef: "ollama-cloud/late" },
+    });
     await waitForSolid(() =>
-      expect(page.querySelector(".model-setup__manual .btn.primary")?.textContent).toBe(
-        "Test & use for this agent",
-      ),
+      expect(page.querySelector<HTMLElement>("[data-models-catalog]")?.hidden).toBe(false),
     );
-  },
-);
+    expect(calls("models.authSetApiKey")).toHaveLength(saved ? 1 : 0);
+    expect(page.view.props.addStartChat).toBeNull();
+    expect(calls("openclaw.setup.activate")).toHaveLength(0);
+    expect(page.querySelector(".model-setup-success")).toBeNull();
+    return;
+  }
+  expect(account.textContent).toBe("Save API key");
+  expect(manual?.textContent).toBe("Test & use");
+  expect(manual?.getAttribute("aria-label")).toBe("Test & use: Ollama Cloud");
+  manual!.click();
+  await waitForSolid(() =>
+    expect(page.querySelector(".model-setup__manual .btn.primary")?.textContent).toBe(
+      "Test & use for this agent",
+    ),
+  );
+});
 
 const localModel = {
   kind: "provider-auto:ollama" as const,

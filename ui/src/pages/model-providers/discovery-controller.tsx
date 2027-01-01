@@ -21,12 +21,14 @@ type DiscoveryOptions = {
 
 export function createModelProviderDiscovery(options: DiscoveryOptions) {
   const [opened, setOpened] = createSignal<DiscoveryOwner | null>(null);
+  const [setup, setSetup] = createSignal<(() => ModelSetupViewProps) | undefined>();
   let owner: DiscoveryOwner | null = null;
   let loading = false;
 
   function reset() {
     owner = null;
     loading = false;
+    setSetup(undefined);
     setOpened(null);
   }
 
@@ -85,7 +87,6 @@ export function createModelProviderDiscovery(options: DiscoveryOptions) {
           if (openedForBrowsing) {
             loading = false;
           }
-          const [setup, setSetup] = createSignal<(() => ModelSetupViewProps) | undefined>();
           const [retrySetup, setRetrySetup] = createSignal<(() => void) | undefined>();
           const ModelSetup = lazy(
             async () => {
@@ -153,7 +154,11 @@ export function createModelProviderDiscovery(options: DiscoveryOptions) {
                         renderCatalog
                           ? (view) => {
                               setSetup(() => view);
-                              return () => setSetup(undefined);
+                              return () => {
+                                if (owner === target) {
+                                  setSetup(undefined);
+                                }
+                              };
                             }
                           : undefined
                       }
@@ -174,6 +179,9 @@ export function createModelProviderDiscovery(options: DiscoveryOptions) {
   return {
     get busy() {
       return opened() !== null;
+    },
+    get setup() {
+      return setup()?.();
     },
     close: () => {
       reset();

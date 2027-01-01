@@ -138,12 +138,9 @@ export function ProviderCatalog(props: {
     const detected = result();
     const combinedKeys = new Set<string>();
     const rows: CatalogEntry[] = matchingAccounts.map((provider) => {
-      const entry =
-        props.inventory.modelRequired && detected && provider.apiKeyProviders.length
-          ? directEntry(provider, props.inventory.authStatus, props.inventory.cards)
-          : null;
+      const entry = directEntry(provider, props.inventory.authStatus, props.inventory.cards);
       const manual =
-        entry && "apiKeyProvider" in entry
+        props.inventory.modelRequired && entry && "apiKeyProvider" in entry
           ? detected?.manualProviders.find(
               (option) =>
                 option.id === entry.apiKeyProvider &&
@@ -172,7 +169,7 @@ export function ProviderCatalog(props: {
           ...(provider.apiKeyProviders.length ? [t("modelProviders.status.apiKey")] : []),
         ].join(" · "),
         action: t(
-          !provider.choices.length && provider.apiKeyProviders.length === 1
+          entry && "apiKeyProvider" in entry
             ? props.inventory.modelRequired
               ? "modelSetup.candidates.testAndUse"
               : "modelProviders.catalog.saveKey"

@@ -1,6 +1,11 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import type { ModelAuthStatusProvider, ModelsProbeResult } from "../../api/types.ts";
+import type {
+  ModelAuthStatusProvider,
+  ModelsProbeResult,
+  SystemAgentSetupActivateResult,
+} from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { createWizardLogin } from "../../components/wizard-login-controller.tsx";
 import { t } from "../../i18n/index.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
@@ -47,6 +52,81 @@ export function createModelProviderConfigActions(deps: {
     setBusy,
     setMessage,
   } = deps;
+  let verification: PromiseWithResolvers<SystemAgentSetupActivateResult> | undefined;
+  const keyWizard = createWizardLogin({
+    getClient: () => gateway.client,
+    getAgentId: () => state.selectedAgentId,
+    requestFailedMessage: () => t("modelSetup.errors.requestFailed"),
+    sessionExpiredMessage: () => t("modelSetup.wizard.sessionExpired"),
+    onStart: () => {
+      const pending = verification;
+      return (result) => {
+        if (!pending || !result.done || result.status === "cancelled") {
+          return;
+        }
+        if (result.status === "done" && result.modelActivation) {
+          pending.resolve({ ok: true, ...result.modelActivation });
+        } else {
+          pending.resolve({
+            ok: false,
+            status:
+              "activationRejection" in result ? result.activationRejection?.status : undefined,
+            error: result.error,
+          });
+        }
+      };
+    },
+    onAnswer: (value, includeValue) => {
+      if (verification) {
+        watchVerification(verification, keyWizard.runner.answer(value, includeValue));
+      }
+    },
+    onClose: () => {
+      const pending = verification;
+      if (pending) {
+        state.addProvider = null;
+        state.addProviderKey = "";
+        pending.resolve({ ok: false, error: t("modelProviders.catalog.verificationCancelled") });
+      }
+    },
+  });
+  function resetVerification() {
+    if (!verification) {
+      return;
+    }
+    verification.resolve({ ok: false });
+    verification = undefined;
+    keyWizard.runner.close({ retireOwner: true });
+  }
+  function watchVerification(
+    pending: PromiseWithResolvers<SystemAgentSetupActivateResult>,
+    task: Promise<unknown>,
+  ) {
+    void task.then(() => {
+      if (verification !== pending) {
+        return;
+      }
+      const phase = keyWizard.runner.state;
+      if (phase.phase === "error" || phase.phase === "cancelled") {
+        pending.resolve({ ok: false, error: phase.message });
+      }
+    }, pending.reject);
+  }
+  async function verifySavedKey(profileId: string): Promise<SystemAgentSetupActivateResult> {
+    const pending = Promise.withResolvers<SystemAgentSetupActivateResult>();
+    verification = pending;
+    watchVerification(
+      pending,
+      keyWizard.runner.activate({ kind: `saved-auth:${encodeURIComponent(profileId)}` }, profileId),
+    );
+    try {
+      return await pending.promise;
+    } finally {
+      if (verification === pending) {
+        resetVerification();
+      }
+    }
+  }
   function closeKeyEditor() {
     state.keyEditorProvider = null;
     state.keyDraft = "";
@@ -90,7 +170,15 @@ export function createModelProviderConfigActions(deps: {
         agentId: params.agentId,
         profileId: params.profileId,
         provider: params.provider,
+        verify:
+          isGatewayMethodAdvertised(context.gateway.snapshot, "openclaw.setup.activate.start") ===
+          true
+            ? () => verifySavedKey(params.profileId)
+            : undefined,
       });
+      if (!params.ownsProbe()) {
+        return null;
+      }
       state.addStartChat = activated.model ?? null;
       if (activated.model) {
         void context.runtimeConfig.refresh({ background: true });
@@ -187,7 +275,7 @@ export function createModelProviderConfigActions(deps: {
     let refreshedProvider: ModelAuthStatusProvider | undefined;
     const result = await mutations.run(
       "apiKey",
-      () =>
+      (_, onPresented) =>
         runModelProviderApiKeyMutation(
           {
             runtimeConfig: context.runtimeConfig,
@@ -223,6 +311,9 @@ export function createModelProviderConfigActions(deps: {
                 };
               }
               setBusy(`check:${key}`, true);
+              if (activate) {
+                onPresented();
+              }
               try {
                 return await checkSavedKey({
                   client,
@@ -381,5 +472,12 @@ export function createModelProviderConfigActions(deps: {
     },
   };
 
-  return { closeKeyEditor, mutateApiKey, saveDefaults, addProviderActions };
+  return {
+    closeKeyEditor,
+    mutateApiKey,
+    saveDefaults,
+    addProviderActions,
+    keyWizard,
+    resetVerification,
+  };
 }

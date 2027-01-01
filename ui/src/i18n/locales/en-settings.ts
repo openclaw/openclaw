@@ -1315,6 +1315,8 @@ const enSettings = {
       browse: "Browse providers",
       saveKey: "Save API key",
       firstKey: "Saving this key will test and select a model for this agent.",
+      checkingSavedKey: "API key saved. Cancel stops verification without removing the key.",
+      verificationCancelled: "API key saved. Model verification was cancelled.",
       close: "Close provider setup",
       navigation: "Provider setup",
       localModels: "Local models",

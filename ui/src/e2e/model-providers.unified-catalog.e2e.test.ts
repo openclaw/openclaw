@@ -51,6 +51,77 @@ const detection = setup.makeDetection({
 });
 
 suite.define(() => {
+  it("cancels first-model verification while the local scan is held", async () => {
+    await suite.withPage(
+      { viewport: { width: 820, height: 900 }, reducedMotion: "reduce" },
+      async ({ page }) => {
+        const { detect, activate, cancel } = setup.setupRpc;
+        const gateway = await installSetupGateway(page, {
+          featureMethods: [detect, activate, cancel, "models.authSetApiKey"],
+          deferredMethods: [detect, activate],
+          methodResponses: {
+            "config.get": sourceConfigSnapshot({}, "first-key"),
+            "models.authStatus": {
+              ts: 1,
+              providers: [],
+              providerCapabilities: [
+                capability("ollama-cloud", {
+                  groupId: "ollama",
+                  quickApiKeySetup: true,
+                  apiKeySupported: true,
+                }),
+              ],
+            },
+            "models.authSetApiKey": { provider: "ollama-cloud", profileId: "ollama-cloud:manual" },
+            "openclaw.setup.options": setup.makeDetection({}),
+            [detect]: setup.makeDetection({}),
+            [activate]: { done: true, status: "cancelled" },
+            [cancel]: { status: "cancelled" },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "settings/model-providers");
+        await page.locator("[data-models-add-provider]").click();
+        await gateway.waitForRequest(detect);
+        const search = page.getByRole("searchbox");
+        await search.fill("ollama");
+        await page.getByRole("button", { name: "Test & use: Ollama Cloud", exact: true }).click();
+        await page
+          .locator('[data-models-key-dialog] input[type="password"]')
+          .fill("synthetic-test-value");
+        await page.getByRole("button", { name: "Save provider", exact: true }).click();
+        const started = await gateway.waitForRequest(activate);
+        const params = started.params;
+        if (!params || typeof params !== "object" || !("sessionId" in params)) {
+          throw new Error("First-model verification must have a session");
+        }
+        const dialog = page.getByRole("dialog");
+        await dialog
+          .getByText("API key saved. Cancel stops verification without removing the key.", {
+            exact: true,
+          })
+          .waitFor();
+        await writeFile(
+          path.join(suite.artifactDir, "cancel-check.png"),
+          await page.screenshot({ animations: "disabled", caret: "hide" }),
+        );
+        await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+        expect((await gateway.waitForRequest(cancel)).params).toEqual({
+          sessionId: params.sessionId,
+        });
+        await search.waitFor();
+        expect(await search.inputValue()).toBe("ollama");
+        await gateway.resolveDeferred(activate);
+        await gateway.resolveDeferred(detect);
+        await setup.expectRequestCounts(gateway, {
+          [activate]: 1,
+          [cancel]: 1,
+          "openclaw.setup.activate": 0,
+          "models.authSetApiKey": 1,
+        });
+      },
+    );
+  });
+
   it("lets a read-only operator search account capabilities without local discovery", async () => {
     await suite.withPage(
       { viewport: { width: 820, height: 900 }, reducedMotion: "reduce" },

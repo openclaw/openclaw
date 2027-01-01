@@ -13,6 +13,7 @@ import {
 } from "../model-setup/model-setup-owner.ts";
 import type { ModelSetupViewProps } from "../model-setup/view-types.ts";
 import { FirstRunSummary, ModelSetupView } from "../model-setup/view.tsx";
+import { ModelSetupWizard } from "../model-setup/wizard-view-solid.tsx";
 import { modelCatalogRef } from "./data.ts";
 import type { HowToStartAnswer } from "./how-to-start.tsx";
 import { buildLoginProviders, findFreeStart } from "./login-providers.ts";
@@ -69,6 +70,7 @@ export function ModelProvidersContent(props: {
     return initialLoadComplete || !snapshot.props.connected;
   });
   const Recovery = () => <ModelProviderAccountRecovery controller={props.controller.login} />;
+  const keyWizard = () => props.controller.keyWizard.viewProps({ mode: "activate" });
   const Login = () => (
     <ModelProviderLoginView
       controller={props.controller.login}
@@ -289,7 +291,47 @@ export function ModelProvidersContent(props: {
               </>
             )}
           </Show>
-          <AddProvider {...current().props} />
+          <Show
+            when={keyWizard().state.phase === "idle"}
+            fallback={
+              <ModelSetupWizard
+                {...keyWizard()}
+                onBack={keyWizard().onCancel}
+                cancellationNotice={t("modelProviders.catalog.checkingSavedKey")}
+              />
+            }
+          >
+            <AddProvider
+              {...current().props}
+              onAddProvider={(modelRequired, profileId) => {
+                const view = current().props;
+                const setup = page.setup?.() ?? props.controller.discovery.setup;
+                if (
+                  modelRequired &&
+                  !profileId &&
+                  !view.addProviderProfileId &&
+                  view.canMutate &&
+                  props.controller.discovery.busy &&
+                  setup?.page.phase === "ready" &&
+                  setup.page.result.manualProviders.some(
+                    (option) =>
+                      option.id === view.addProviderId &&
+                      option.modelTarget !== "utility" &&
+                      !setup.credentialChoices?.includes(option.id),
+                  )
+                ) {
+                  const provider = view.addProviderId;
+                  const key = view.addProviderKey;
+                  view.onAddProviderToggle();
+                  setup.onManualProviderChange(provider);
+                  setup.onManualApiKeyChange(key);
+                  setup.onManualConnect();
+                  return;
+                }
+                view.onAddProvider(modelRequired, profileId);
+              }}
+            />
+          </Show>
         </ModelDialogHost>
       }
     />
