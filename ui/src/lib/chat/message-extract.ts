@@ -9,7 +9,7 @@ import { stripEnvelope } from "../../../../src/shared/chat-envelope.js";
 import {
   extractProjectedAssistantPhaseText,
   isAssistantTextContentBlockType,
-} from "../../../../src/shared/chat-message-content.js";
+} from "../../../../src/shared/chat-message-projection.js";
 import { stripAssistantMessageText } from "./assistant-message-text.ts";
 
 export const isInlineImageSource = (source: string | undefined): source is string =>

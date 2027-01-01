@@ -3,7 +3,7 @@ import { isSessionProjectionToolContinuation } from "../../../../packages/gatewa
 import {
   extractProjectedAssistantTextForPhase,
   resolveProjectedAssistantMessagePhase,
-} from "../../../../src/shared/chat-message-content.js";
+} from "../../../../src/shared/chat-message-projection.js";
 import type { MessageGroup } from "../../lib/chat/chat-types.ts";
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import { isVisibleChatHistoryMessage } from "../../lib/chat/message-visibility.ts";

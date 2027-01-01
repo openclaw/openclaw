@@ -5,7 +5,7 @@ import {
   type AssistantPhase,
   isAssistantTextContentBlockType,
   parseAssistantTextSignature,
-} from "../../../../src/shared/chat-message-content.js";
+} from "../../../../src/shared/chat-message-projection.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
 import { registerSessionOrganizationSharedEnglish } from "../../i18n/locales/en-session-organization-shared.ts";

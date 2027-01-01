@@ -6,7 +6,7 @@ import {
 } from "@openclaw/gateway-client/browser";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { projectAssistantDisplayContent } from "../../../../src/shared/assistant-display-content.js";
-import { resolveProjectedAssistantMessagePhase } from "../../../../src/shared/chat-message-content.js";
+import { resolveProjectedAssistantMessagePhase } from "../../../../src/shared/chat-message-projection.js";
 import { readRunFailureCause } from "../../../../src/shared/run-failure-notice.js";
 import { t } from "../../i18n/index.ts";
 import { trimAccumulatedStreamPrefix } from "../../lib/chat/chat-types.ts";

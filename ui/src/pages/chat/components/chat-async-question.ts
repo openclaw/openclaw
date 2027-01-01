@@ -1,6 +1,6 @@
 import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { resolveProjectedAssistantMessagePhase } from "../../../../../src/shared/chat-message-content.js";
+import { resolveProjectedAssistantMessagePhase } from "../../../../../src/shared/chat-message-projection.js";
 import { t } from "../../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import type { ChatQueueItem } from "../../../lib/chat/chat-types.ts";

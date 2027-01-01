@@ -1,6 +1,6 @@
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionObserverDigest } from "../../../packages/gateway-protocol/src/schema/sessions.js";
-import { extractProjectedAssistantPhaseText } from "../../../src/shared/chat-message-content.js";
+import { extractProjectedAssistantPhaseText } from "../../../src/shared/chat-message-projection.js";
 import { createChangeListeners } from "../../../src/shared/listeners.js";
 import type { GatewayEventFrame } from "../api/gateway.ts";
 import { stripAssistantMessageText } from "../lib/chat/assistant-message-text.ts";
