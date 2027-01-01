@@ -213,16 +213,18 @@ describe("exact-run announcement results", () => {
     },
   );
 
-  it("recovers the complete multipart native answer beyond the terminal snapshot", async () => {
+  it.each(["ok", "error"] as const)("recovers the full multipart %s answer", async (status) => {
     const first = "long answer ".repeat(500).trim();
     const text = `${first}\nrequired-final-part`;
     const child = completedChild(text);
+    child.execution.outcome = { status };
     const event = assistant(child.runId, "");
     installTranscript([
       {
         ...event,
         message: {
           ...event.message,
+          stopReason: status === "ok" ? "stop" : "error",
           content: [
             { type: "text", text: `${first} ` },
             { type: "text", text: "required-final-part" },
