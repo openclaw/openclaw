@@ -232,10 +232,9 @@ export function createWebPushNotificationDestination(
                 return undefined;
               }
               const topic = createHash("sha256")
-                .update(intent.question ? JSON.stringify([gatewayId, path]) : intent.tag)
+                .update(intent.tag)
                 .digest("base64url")
                 .slice(0, 32);
-              const tag = intent.question ? `openclaw-question-${topic}` : intent.tag;
               return {
                 start: () => {
                   const ttlSeconds = intent.question
@@ -292,7 +291,7 @@ export function createWebPushNotificationDestination(
                           body: group.body,
                           ...(intent.question ? { ordinaryQuestion: true, gatewayId } : {}),
                           ...(group.icon ? { icon: group.icon } : {}),
-                          tag,
+                          tag: intent.tag,
                           renotify: false,
                           url: group.url,
                         },
