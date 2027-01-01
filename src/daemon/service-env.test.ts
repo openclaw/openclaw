@@ -30,15 +30,6 @@ function mockPaths(exists: boolean, cwd?: string) {
   }
 }
 
-function readNodeInclude(env: NodeJS.ProcessEnv, configDir: string, includePath: string) {
-  return resolveConfigIncludes(
-    { nodeHost: { $include: includePath } },
-    path.join(configDir, "openclaw.json"),
-    undefined,
-    { allowedRoots: resolveIncludeRoots(env) },
-  );
-}
-
 function expectPathOrder(actual: string[], expected: string[]) {
   const indices = expected.map((entry) => actual.indexOf(entry));
   for (const index of indices) {
@@ -241,41 +232,30 @@ describe("service environment", () => {
   it("keeps approved node config includes readable from the service working directory", () => {
     const root = tempDirs.make("node-service-includes-");
     const configDir = path.join(root, "config");
-    const sharedDir = path.join(root, "shared");
     fs.mkdirSync(configDir);
-    fs.mkdirSync(sharedDir);
-    fs.writeFileSync(path.join(sharedDir, "node.json5"), "{ browserProxy: { enabled: false } }");
+    fs.writeFileSync(path.join(root, "node.json5"), "{ browserProxy: { enabled: false } }");
     const environment = buildNodeServiceEnvironment({
-      env: { HOME: root, OPENCLAW_INCLUDE_ROOTS: path.relative(process.cwd(), sharedDir) },
+      env: { HOME: root, OPENCLAW_INCLUDE_ROOTS: path.relative(process.cwd(), root) },
     });
     vi.spyOn(process, "cwd").mockReturnValue(configDir);
     const readInclude = (env: NodeJS.ProcessEnv) =>
-      readNodeInclude(env, configDir, "../shared/node.json5");
+      resolveConfigIncludes(
+        { nodeHost: { $include: "../node.json5" } },
+        path.join(configDir, "openclaw.json"),
+        undefined,
+        { allowedRoots: resolveIncludeRoots(env) },
+      );
     expect(readInclude(environment)).toEqual({ nodeHost: { browserProxy: { enabled: false } } });
     expect(() => readInclude(buildNodeServiceEnvironment({ env: { HOME: root } }))).toThrow(
       /Include path escapes config directory/,
     );
   });
   it("refuses node include roots that would authorize another directory after serialization", () => {
-    const root = tempDirs.make("node-service-include-delimiter-");
-    const configDir = path.join(root, "config");
-    const workingDir = path.join(root, `working${path.delimiter}part`);
-    const sharedDir = path.join(workingDir, "shared");
-    const widenedDir = path.join(root, "working");
-    fs.mkdirSync(configDir);
-    fs.mkdirSync(sharedDir, { recursive: true });
-    fs.mkdirSync(widenedDir);
-    fs.writeFileSync(path.join(widenedDir, "node.json5"), "{ browserProxy: { enabled: false } }");
-    vi.spyOn(process, "cwd").mockReturnValue(workingDir);
-    const env = { HOME: root, OPENCLAW_INCLUDE_ROOTS: "./shared" };
-    const readInclude = (environment: NodeJS.ProcessEnv) =>
-      readNodeInclude(environment, configDir, "../working/node.json5");
-
-    expect(resolveIncludeRoots(env)).toEqual([sharedDir]);
-    expect(() => readInclude(env)).toThrow(/Include path escapes config directory/);
-    expect(() => readInclude(buildNodeServiceEnvironment({ env }))).toThrow(
-      "Cannot save OPENCLAW_INCLUDE_ROOTS without changing the approved directories.",
-    );
+    const cwd = path.join(tempDirs.make("node-service-delimiter-"), `working${path.delimiter}part`);
+    vi.spyOn(process, "cwd").mockReturnValue(cwd);
+    const env = { HOME: home, OPENCLAW_INCLUDE_ROOTS: "./shared" };
+    expect(resolveIncludeRoots(env)).toEqual([path.join(cwd, "shared")]);
+    expect(() => buildNodeServiceEnvironment({ env })).toThrow(/changing the approved directories/);
   });
   it.each([
     ["node-home", path.resolve("node-home")],

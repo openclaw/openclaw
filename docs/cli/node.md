@@ -202,10 +202,9 @@ to run. The check is skipped for a node that starts through a wrapper, and for a
 the unit doesn't settle its working directory; for those setups, check the path before you
 reinstall.
 
-Set `OPENCLAW_INCLUDE_ROOTS` when installing a node service; a direct-launch reinstall that can load
-the same config keeps the saved roots unless the shell overrides them.
-To clear the saved copy, reinstall with an empty value, or uninstall and reinstall with the
-variable unset to use file-only roots.
+Set `OPENCLAW_INCLUDE_ROOTS` in the shell before installing or reinstalling a node with config
+includes outside its config directory. To clear a saved shell selection, reinstall with an empty
+value; roots supplied by a file remain controlled by that file.
 
 To move the node to another config file, set the variables in the message again in this shell,
 such as `OPENCLAW_ALLOW_INSECURE_PRIVATE_WS=1`. If you use [Cloudflare Access](#cloudflare-access),
