@@ -64,6 +64,11 @@ vi.mock("../../plugins/plugin-registry.js", () => ({
   loadPluginRegistrySnapshot: hoisted.loadPluginRegistrySnapshot,
 }));
 
+vi.mock("../../plugins/plugin-registry-contributions.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/plugin-registry-contributions.js")>()),
+  loadPluginManifestRegistryForPluginRegistry: hoisted.loadPluginManifestRegistryForPluginRegistry,
+}));
+
 vi.mock("../../plugins/plugin-metadata-snapshot-required.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../plugins/plugin-metadata-snapshot-required.js")>()),
   resolvePluginMetadataSnapshotRequiredRuntime: hoisted.resolvePluginMetadataSnapshot,

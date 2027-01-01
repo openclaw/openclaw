@@ -293,9 +293,9 @@ function resolvePluginSkillRecords(record: PluginSkillManifest, config?: OpenCla
   const selected = new Set(selectPluginEntries(records).map((entry) => entry.skill.filePath));
   return [
     ...new Map(
-      records.flatMap((record) =>
-        "entry" in record && selected.has(record.filePath)
-          ? [[record.filePath, record.entry] as const]
+      records.flatMap((file) =>
+        "entry" in file && selected.has(file.filePath)
+          ? [[file.filePath, file.entry] as const]
           : [],
       ),
     ).values(),
