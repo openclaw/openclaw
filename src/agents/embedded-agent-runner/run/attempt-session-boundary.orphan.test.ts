@@ -148,7 +148,7 @@ async function withPersistedOrphanBoundary(
       },
     );
     const { activeSession } = createActiveSession(
-      (await manager[sessionManagerReadInitialContext]()).messages,
+      (await manager[sessionManagerReadInitialContext]({ modelToolMaxChars: 64_000 })).messages,
     );
     let active = true;
     const execute = () =>
@@ -384,16 +384,21 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
         });
         expect(boundary.orphanRepair).toBeUndefined();
         expect(JSON.stringify(input.activeSession.agent.state.messages)).toContain('"request 0"');
-        expect(manager.getHistoryGuardPressure({ maxBytes: 4096, maxEvents: 20 })).toEqual({
-          shouldCompact: true,
-          historyDropped: false,
-        });
+        expect(
+          input.activeSession.agent.state.messages
+            .filter((message) => message.role === "user")
+            .map((message) => message.content),
+        ).toEqual(
+          expect.arrayContaining(
+            history.filter((message) => message.role === "user").map((message) => message.content),
+          ),
+        );
       },
     );
   });
 
   it.each([true, false])(
-    "restores the turns a size-limited reload leaves out when it repairs a turn (guard: %s)",
+    "keeps every turn when orphan recovery reloads bounded navigation (guard: %s)",
     async (historyGuard) => {
       const history = Array.from({ length: 14 }, (_, turn) => [
         { role: "user" as const, content: `request ${turn}`, timestamp: turn },
@@ -413,7 +418,7 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
           const boundary = await prepareEmbeddedAttemptSessionBoundary({ ...input, historyGuard });
           expect(boundary.orphanRepair).toBeDefined();
           const sent = JSON.stringify(input.activeSession.agent.state.messages);
-          expect(sent.includes('"request 0"')).toBe(historyGuard);
+          expect(sent).toContain('"request 0"');
           expect(sent).toContain('"request 13"');
         },
       );

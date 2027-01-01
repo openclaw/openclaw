@@ -2,9 +2,11 @@ import {
   estimateStringCharsWithMinimumRawWeight as estimateToolResultTextChars,
   type StringCharBudgetOptions,
 } from "@openclaw/normalization-core/cjk-chars";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
+import { sha256Base64Url } from "../../infra/crypto-digest.js";
 import { memoizeFrozenPlainDataProjection } from "../../shared/immutable-data.js";
-import type { AgentMessage } from "../runtime/index.js";
 
 export { estimateToolResultTextChars };
 
@@ -185,3 +187,30 @@ export function sliceToolResultTextTailToBudget(
 ): string {
   return sliceToolResultTextBudget(text, maxChars, options, true);
 }
+
+export function getToolResultTextBlocks(message: AgentMessage): string[] {
+  if (message.role !== "toolResult") {
+    return [];
+  }
+  const content = message.content;
+  return Array.isArray(content)
+    ? content.flatMap((block) =>
+        isRecord(block) && block.type === "text"
+          ? [typeof block.text === "string" ? block.text : ""]
+          : [],
+      )
+    : [];
+}
+
+export const TOOL_RESULT_SOURCE_HASH = Symbol("toolResultSourceHash");
+
+export const hashToolResultText = memoizeFrozenPlainDataProjection(
+  (message: AgentMessage): string => {
+    const hash = sha256Base64Url(JSON.stringify(getToolResultTextBlocks(message)));
+    const source =
+      TOOL_RESULT_SOURCE_HASH in message ? message[TOOL_RESULT_SOURCE_HASH] : undefined;
+    return isRecord(source) && source.projected === hash && typeof source.original === "string"
+      ? source.original
+      : hash;
+  },
+);

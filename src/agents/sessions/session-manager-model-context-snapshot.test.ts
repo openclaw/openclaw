@@ -17,6 +17,7 @@ import { rewriteSqliteTranscriptEventRowsInTransaction } from "../../config/sess
 import type { SessionActor } from "../../config/sessions/session-actor-contract.js";
 import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
 import { readSessionActorTranscriptReplica } from "../../config/sessions/session-actor-replica.js";
+import { rewritePreparedTranscriptMessageAtAnchor } from "../../config/sessions/session-message-rewrite.js";
 import * as transcriptAnchors from "../../config/sessions/session-transcript-anchor-read.js";
 import type { SessionTranscriptAnchorFacts } from "../../config/sessions/session-transcript-anchor-read.types.js";
 import * as transcriptHydration from "../../config/sessions/session-transcript-hydration.js";
@@ -67,6 +68,7 @@ import {
 import {
   sessionManagerPrepareCurrentTurnReplay,
   sessionManagerReadInitialContext,
+  sessionManagerReadCompactionBranch,
 } from "./session-manager-current-turn.js";
 import {
   assistantText,
@@ -192,6 +194,48 @@ it.each([false, true])("fences detached rewrites when the SDK edits history: %s"
       expect(manager.getEntry(replacement)).toMatchObject({ type: "message" });
     }
   }),
+);
+
+it.each(["append", "rewrite", "branch", "reset"])(
+  "validates admitted compaction history after %s",
+  (change) =>
+    withSessionState("compaction-read-prefix", async ({ scope }) => {
+      const { entryId: priorId } = await seedUser(scope, "prior request");
+      const recorder = createUserTurnTranscriptRecorder({
+        target: { ...scope, sessionEntry: undefined },
+        input: { text: "admitted request", timestamp: 2, idempotencyKey: "admitted-prefix" },
+      });
+      await recorder.persistApproved();
+      const receipt = recorder.getAdmissionReceipt();
+      assert(receipt);
+      const writer = await SessionManager.openAsync(scope);
+      await writer.appendMessageAsync(assistantText("answer"));
+      for (let i = 0; i < 5; i++) {
+        await writer.appendCustomEntryAsync("metadata", { i });
+      }
+      const manager = await SessionManager.openBoundedAsync(scope, {
+        maxBytes: 4096,
+        maxEvents: 2,
+      });
+      if (change === "rewrite") {
+        await rewritePreparedTranscriptMessageAtAnchor(receipt, () =>
+          userMessage("edited request", 2),
+        );
+      } else if (change === "branch") {
+        await writer.branchAsync(priorId!);
+      } else if (change === "reset") {
+        await writer.resetLeafAsync();
+      }
+      await writer.appendMessageAsync(userMessage("later request", 3));
+      const read = runWithSessionTranscriptReadFence(receipt, () =>
+        manager[sessionManagerReadCompactionBranch](4000, new AbortController().signal),
+      );
+      if (change === "append") {
+        expect(await read).toMatchObject([{ message: { content: "prior request" } }]);
+      } else {
+        await expect(read).rejects.toThrow(/admission|admitted/);
+      }
+    }),
 );
 
 it("retains the indexed prefix across a foreign append and cohort publication", () =>

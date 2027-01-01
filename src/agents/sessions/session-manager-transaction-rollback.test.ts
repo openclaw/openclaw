@@ -121,12 +121,13 @@ it.each(["keyed replay", "same-target reload", "bounded branch", "lazy header"] 
           const selected = expectDefined(seed, "branch point");
           manager.appendLabelChange(selected, "temporary label");
           const reset = manager.appendResetBoundary("reset", selected);
+          expect(manager.getBoundaryCount()).toBe(before.boundaryCount + 1);
           manager.appendLeafControl({
             targetId: selected,
             appendParentId: reset,
             appendMode: "side",
           });
-          expect(manager.getBoundaryCount()).toBe(before.boundaryCount + 1);
+          expect(manager.getBoundaryCount()).toBe(before.boundaryCount);
           expect(manager.getLabel(selected)).toBe("temporary label");
         } else {
           const rejected = manager.appendMessage(message("rolled back first message"));
@@ -136,7 +137,9 @@ it.each(["keyed replay", "same-target reload", "bounded branch", "lazy header"] 
       expect(readEvents(target)).toEqual(durableBefore);
       expect(view(manager)).toEqual(before);
       if (bounded) {
-        expect(manager.getEntry(expectDefined(omitted, "omitted entry"))).toBeUndefined();
+        expect(manager.getEntry(expectDefined(omitted, "restored entry"))).toMatchObject({
+          message: { content: "older durable row" },
+        });
       } else if (lazy) {
         expect(manager.getHeader()).toEqual(header);
       }
