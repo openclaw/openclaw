@@ -17,6 +17,7 @@ type LiveCatalogCacheEntry<T> = {
   expiresAt: number;
   result: { state: "pending"; value: Promise<T> } | { state: "fulfilled"; value: T };
   retained: boolean;
+  superseded?: boolean;
   now?: () => number;
 };
 
@@ -110,13 +111,18 @@ export async function getCachedLiveCatalogValue<T>(params: {
     JSON.stringify([budget ? (budget.timeoutMs ?? "unscoped") : 5_000, budget?.providerTimeouts]);
   // SAFETY: Callers reuse key parts only for the same catalog loader and result type.
   const existing = liveCatalogCache.get(key) as LiveCatalogCacheEntry<T> | undefined;
-  if (existing?.result.state === "fulfilled" && !refresh && existing.expiresAt > rawNow) {
-    return await consumeLiveCatalog(existing, params.signal);
-  }
+  const warm = existing?.result.state === "fulfilled" && !refresh && existing.expiresAt > rawNow;
   // SAFETY: The pending alias has the same load identity and stable acquisition budget.
   const shared = liveCatalogCache.get(pendingKey) as LiveCatalogCacheEntry<T> | undefined;
-  if (shared?.result.state === "pending" && shared.expiresAt > rawNow) {
+  if (
+    shared?.result.state === "pending" &&
+    shared.expiresAt > rawNow &&
+    (!warm || !shared.superseded)
+  ) {
     return await consumeLiveCatalog(shared, params.signal);
+  }
+  if (warm) {
+    return await consumeLiveCatalog(existing, params.signal);
   }
   liveCatalogCache.delete(key);
   liveCatalogCache.delete(pendingKey);
@@ -135,15 +141,15 @@ export async function getCachedLiveCatalogValue<T>(params: {
       }
       entry.expiresAt = (params.now?.() ?? Date.now()) + ttlMs;
       entry.retained = true;
-      if (liveCatalogCache.get(pendingKey) !== entry) {
+      if (entry.superseded || liveCatalogCache.get(pendingKey) !== entry) {
         return resolved;
       }
       for (const [alias, previous] of liveCatalogCache) {
         if (alias === pendingKey) {
           break;
         }
-        if (previous.key === key) {
-          liveCatalogCache.delete(alias);
+        if (previous.key === key && previous.result.state === "pending") {
+          previous.superseded = true;
         }
       }
       entry.result = { state: "fulfilled", value: resolved };

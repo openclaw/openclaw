@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/core";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
@@ -209,6 +210,7 @@ const discoveryCache = new Map<string, MantleCacheEntry>();
 export async function discoverMantleModels(params: {
   region: string;
   bearerToken: string;
+  config?: Pick<OpenClawConfig, "timeouts">;
   discoveryMode?: "strict";
 }): Promise<ModelDefinitionConfig[]> {
   const { region, bearerToken } = params;
@@ -230,6 +232,7 @@ export async function discoverMantleModels(params: {
     const timeoutMs = resolveTimeoutMs(
       "plugin.amazon-bedrock-mantle.model-discovery",
       MANTLE_DISCOVERY_TIMEOUT_MS,
+      params.config,
     );
     const { response, release } = await fetchWithSsrFGuard({
       url: endpoint,
@@ -286,6 +289,7 @@ export async function discoverMantleModels(params: {
 export async function resolveImplicitMantleProvider(params: {
   env?: NodeJS.ProcessEnv;
   discoveryMode?: "strict";
+  config?: Pick<OpenClawConfig, "timeouts">;
   pluginConfig?: { discovery?: MantleDiscoveryConfig };
 }): Promise<ModelProviderConfig | null> {
   const env = params.env ?? process.env;
@@ -309,6 +313,7 @@ export async function resolveImplicitMantleProvider(params: {
   const models = await discoverMantleModels({
     region,
     bearerToken,
+    config: params.config,
     discoveryMode: params.discoveryMode,
   });
   if (models.length === 0 && params.discoveryMode !== "strict") {

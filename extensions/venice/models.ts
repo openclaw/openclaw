@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { floorPositiveFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import {
   buildManifestModelProviderConfig,
@@ -123,11 +124,13 @@ function projectVeniceModels(
   return models;
 }
 
-export const VENICE_MODEL_DISCOVERY_OPTIONS = {
-  get timeoutMs() {
-    return resolveTimeoutMs("plugin.venice.model-discovery", VENICE_DISCOVERY_TIMEOUT_MS);
-  },
-  ttlMs: VENICE_DISCOVERY_CACHE_TTL_MS,
-  authentication: "none",
-  projectRows: projectVeniceModels,
-} as const;
+export function buildVeniceModelDiscoveryOptions(config?: Pick<OpenClawConfig, "timeouts">) {
+  return {
+    get timeoutMs() {
+      return resolveTimeoutMs("plugin.venice.model-discovery", VENICE_DISCOVERY_TIMEOUT_MS, config);
+    },
+    ttlMs: VENICE_DISCOVERY_CACHE_TTL_MS,
+    authentication: "none",
+    projectRows: projectVeniceModels,
+  } as const;
+}

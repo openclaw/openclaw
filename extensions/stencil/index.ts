@@ -18,7 +18,7 @@ import {
   buildStencilProvider,
   STENCIL_BASE_URL,
   STENCIL_DEFAULT_MODEL_REF,
-  STENCIL_MODEL_DISCOVERY_OPTIONS,
+  buildStencilModelDiscoveryOptions,
 } from "./models.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
@@ -123,7 +123,7 @@ export default defineSingleProviderPluginEntry({
           profileId,
           signal: ctx.signal,
           discoveryMode: "strict",
-          modelDiscovery: STENCIL_MODEL_DISCOVERY_OPTIONS,
+          modelDiscovery: buildStencilModelDiscoveryOptions(ctx.config),
         });
       },
       staticRun: async () => ({ provider: buildStencilProvider() }),

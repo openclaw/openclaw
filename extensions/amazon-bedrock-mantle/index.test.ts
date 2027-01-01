@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
+import * as guard from "openclaw/plugin-sdk/ssrf-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import bedrockMantlePlugin from "./index.js";
 
@@ -65,6 +70,44 @@ describe("amazon-bedrock-mantle provider plugin", () => {
           env,
         }),
       ).toEqual({ apiKey: "synthetic-iam-token", expiresAt: 7201000 });
+    },
+  );
+
+  it.each([
+    { caller: 30_000, published: 1_000, expected: 30_000 },
+    { caller: 1_000, published: 30_000, expected: 1_000 },
+    { caller: undefined, published: 1_000, expected: 30_000 },
+    { caller: -1, published: 1_000, expected: 30_000 },
+  ])(
+    "uses the model listing deadline from the catalog call (caller=$caller, published=$published)",
+    async ({ caller, published, expected }) => {
+      const key = "plugin.amazon-bedrock-mantle.model-discovery";
+      vi.stubEnv("OPENCLAW_TIMEOUTS", undefined);
+      setRuntimeConfigSnapshot({ timeouts: { [key]: published } });
+      try {
+        const request = vi
+          .spyOn(guard, "fetchWithSsrFGuard")
+          .mockImplementation(async ({ url }) => ({
+            response: Response.json({ data: [{ id: "fixture-chat" }] }),
+            finalUrl: url,
+            release: async () => {},
+          }));
+        const result = await catalog(
+          { timeouts: caller === undefined ? {} : { [key]: caller } },
+          "fixture-" + String(caller),
+        );
+        expect(result).toMatchObject({
+          provider: {
+            models: expect.arrayContaining([expect.objectContaining({ id: "fixture-chat" })]),
+          },
+        });
+        expect(request).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ timeoutMs: expected }),
+        );
+      } finally {
+        clearRuntimeConfigSnapshot();
+        vi.unstubAllEnvs();
+      }
     },
   );
 

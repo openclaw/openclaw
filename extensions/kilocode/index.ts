@@ -1,6 +1,10 @@
 import { clampThinkingLevel, resolveOpenAIRequestReasoning } from "openclaw/plugin-sdk/llm";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
-import { readConfiguredProviderCatalogEntries } from "openclaw/plugin-sdk/provider-catalog-shared";
+import { runLiveProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import {
+  buildSingleProviderApiKeyCatalog,
+  readConfiguredProviderCatalogEntries,
+} from "openclaw/plugin-sdk/provider-catalog-shared";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
 import { resolveProviderRequestHeaders } from "openclaw/plugin-sdk/provider-http";
 import {
@@ -14,7 +18,8 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { applyKilocodeConfig, KILOCODE_DEFAULT_MODEL_REF } from "./onboard.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
-import { buildKilocodeProvider, buildKilocodeProviderWithDiscovery } from "./provider-catalog.js";
+import { buildKilocodeProvider } from "./provider-catalog.js";
+import { buildLiveKilocodeProvider } from "./provider-models.js";
 
 const PROVIDER_ID = "kilocode";
 
@@ -130,9 +135,22 @@ export default defineSingleProviderPluginEntry({
       applyConfig: applyKilocodeConfig,
     },
     catalog: {
-      discoveryMode: "strict",
-      buildProvider: () => buildKilocodeProviderWithDiscovery({ discoveryMode: "strict" }),
-      buildStaticProvider: buildKilocodeProvider,
+      run: async (ctx) => {
+        if (ctx.providerIds && !ctx.providerIds.includes(PROVIDER_ID)) {
+          return null;
+        }
+        return runLiveProviderCatalog({
+          providerId: PROVIDER_ID,
+          run: () =>
+            buildSingleProviderApiKeyCatalog({
+              ctx,
+              providerId: PROVIDER_ID,
+              buildProvider: () =>
+                buildLiveKilocodeProvider({ discoveryMode: "strict" }, ctx.config),
+            }),
+        });
+      },
+      staticRun: async () => ({ provider: buildKilocodeProvider() }),
     },
     augmentModelCatalog: ({ config }) =>
       readConfiguredProviderCatalogEntries({

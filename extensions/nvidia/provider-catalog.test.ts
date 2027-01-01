@@ -209,3 +209,35 @@ it("registers static and live nvidia provider catalogs", async () => {
     outcomes: [{ provider: "nvidia", status: "ready" }],
   });
 });
+
+it.each([31, 32])(
+  "preserves the cross-page featured limit after %i invalid rows",
+  async (invalidCount) => {
+    const a = "nvidia/fixture-a",
+      b = "nvidia/fixture-b";
+    const invalid = Array.from({ length: invalidCount }, () => ({}));
+    mockCatalog([a, b], []);
+    catalogResponses.set(NVIDIA_FEATURED_MODELS_URL, [
+      Response.json({ "featured-models": invalid, next: "?page=2" }),
+    ]);
+    catalogResponses.set(NVIDIA_FEATURED_MODELS_URL + "?page=2", [
+      Response.json({
+        "featured-models": [
+          featured(a, "Fixture A", 8192, 1024),
+          featured(b, "Fixture B", 8192, 1024),
+        ],
+      }),
+    ]);
+    if (invalidCount === 31) {
+      const result = await buildLiveNvidiaProvider();
+      expect(result.models.map((model) => model.id)).toEqual([a]);
+    } else {
+      await expect(buildLiveNvidiaProvider()).rejects.toThrow("no usable model metadata");
+      catalogResponses.set(NVIDIA_FEATURED_MODELS_URL, [
+        Response.json({ "featured-models": [featured(b, "Fixture B", 8192, 1024)] }),
+      ]);
+      const recovered = await buildLiveNvidiaProvider();
+      expect(recovered.models.map((model) => model.id)).toEqual([b]);
+    }
+  },
+);

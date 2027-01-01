@@ -1,5 +1,7 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
+import { runLiveProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import { buildSingleProviderApiKeyCatalog } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
 import { wrapProviderPayloadHook } from "openclaw/plugin-sdk/provider-stream-shared";
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -85,9 +87,21 @@ export default defineSingleProviderPluginEntry({
       applyConfig: applyNvidiaConnectionConfig,
     },
     catalog: {
-      discoveryMode: "strict",
-      buildProvider: buildLiveNvidiaProvider,
-      buildStaticProvider: buildNvidiaProvider,
+      run: async (ctx) => {
+        if (ctx.providerIds && !ctx.providerIds.includes(PROVIDER_ID)) {
+          return null;
+        }
+        return runLiveProviderCatalog({
+          providerId: PROVIDER_ID,
+          run: () =>
+            buildSingleProviderApiKeyCatalog({
+              ctx,
+              providerId: PROVIDER_ID,
+              buildProvider: () => buildLiveNvidiaProvider(ctx.config),
+            }),
+        });
+      },
+      staticRun: async () => ({ provider: buildNvidiaProvider() }),
     },
     wizard: {
       setup: {

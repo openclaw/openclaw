@@ -3,7 +3,11 @@ import {
   clearLiveCatalogCacheForTests,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { VENICE_BASE_URL, VENICE_MODEL_CATALOG, VENICE_MODEL_DISCOVERY_OPTIONS } from "./models.js";
+import {
+  VENICE_BASE_URL,
+  VENICE_MODEL_CATALOG,
+  buildVeniceModelDiscoveryOptions,
+} from "./models.js";
 
 type ModelSpecOverride = {
   id: string;
@@ -31,7 +35,7 @@ async function discoverVeniceModels(rows: ModelSpecOverride[]) {
       api: "openai-completions",
       models: structuredClone(VENICE_MODEL_CATALOG),
     },
-    modelDiscovery: VENICE_MODEL_DISCOVERY_OPTIONS,
+    modelDiscovery: buildVeniceModelDiscoveryOptions(),
   });
   return provider.models;
 }
