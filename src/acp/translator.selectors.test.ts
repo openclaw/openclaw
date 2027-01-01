@@ -20,7 +20,8 @@ import {
   createAcpGatewayAgent,
 } from "./translator.test-helpers.js";
 
-function fixture(denied?: string, automatic = false) {
+function fixture(denied?: string, automatic = false, catalog = "ready") {
+  let preparing = catalog === "recovering";
   let roster = ["main", "review"];
   const rows = new Map<string, { model: string; thinkingLevel: string }>();
   const request = vi.fn(async (method: string, params: Record<string, unknown> = {}) => {
@@ -54,7 +55,12 @@ function fixture(denied?: string, automatic = false) {
           })),
         };
       case "models.list":
+        if (preparing) {
+          preparing = false;
+          throw new Error("catalog preparing");
+        }
         return {
+          ...(catalog === "legacy" ? {} : { supportsSessionModelSelection: true }),
           models: [
             ...(String(params.sessionKey).startsWith("agent:review:")
               ? ["two", "three"]
@@ -84,6 +90,12 @@ function fixture(denied?: string, automatic = false) {
         return { ok: true };
       }
       case "chat.send":
+        if (String(params.message).includes("/model example/three")) {
+          const row = rows.get(String(params.sessionKey));
+          if (row) {
+            row.model = "three";
+          }
+        }
         return { status: "ok" };
       default:
         return { ok: true };
@@ -91,7 +103,6 @@ function fixture(denied?: string, automatic = false) {
   });
   return {
     request,
-    rows,
     gateway: createAcpGateway(request as GatewayClient["request"]),
     revoke: () => {
       roster = ["main"];
@@ -241,7 +252,7 @@ it("offers manual alternatives and drops stale effort after a model change", asy
 });
 
 it("publishes current effort choices after a prompt changes the model", async () => {
-  const { gateway, rows, request } = fixture(undefined, true);
+  const { gateway, request } = fixture(undefined, true);
   const connection = createAcpConnection();
   const bridge = createAcpGatewayAgent(connection, gateway);
   try {
@@ -250,9 +261,6 @@ it("publishes current effort choices after a prompt changes the model", async ()
       request.mock.calls.filter(([method]) => method === "models.list").length;
     await bridge.prompt(createPromptRequest(sessionId, "hello"));
     expect(catalogCalls()).toBe(1);
-    for (const row of rows.values()) {
-      row.model = "three";
-    }
     await bridge.prompt(createPromptRequest(sessionId, "/model example/three"));
     expect(catalogCalls()).toBe(2);
     expect(connection["__sessionUpdateMock"]).toHaveBeenCalledWith(
@@ -357,6 +365,132 @@ it.each(["thought_level", "agent"])(
     }
   },
 );
+
+it("accepts a prompt while the mode notification is pending", async () => {
+  const { gateway, request } = fixture();
+  const connection = createAcpConnection();
+  const bridge = createAcpGatewayAgent(connection, gateway);
+  const gate = createDeferred();
+  const entered = createDeferred();
+  try {
+    const { sessionId } = await bridge.newSession(createNewSessionRequest());
+    connection["__sessionUpdateMock"].mockImplementationOnce(() => {
+      entered.resolve();
+      return gate.promise;
+    });
+    const mode = bridge.setSessionMode({ sessionId, modeId: "off" });
+    await entered.promise;
+    const prompt = bridge.prompt(createPromptRequest(sessionId, "next"));
+    gate.resolve();
+    await mode;
+    await expect(prompt).resolves.toMatchObject({ stopReason: "end_turn" });
+    expect(request.mock.calls.some(([method]) => method === "chat.send")).toBe(true);
+  } finally {
+    gate.resolve();
+    await bridge.shutdown();
+  }
+});
+
+it.each(["legacy", "recovering"])("handles a %s model catalog", async (kind) => {
+  const { gateway, request } = fixture(undefined, false, kind);
+  const connection = createAcpConnection();
+  const bridge = createAcpGatewayAgent(connection, gateway);
+  try {
+    const { sessionId, configOptions } = await bridge.newSession(createNewSessionRequest());
+    expect(configOptions?.some((o) => o.id === "model")).toBe(false);
+    await bridge.prompt(createPromptRequest(sessionId, "hello"));
+    const select = () =>
+      bridge.setSessionConfigOption(
+        createSetSessionConfigOptionRequest(sessionId, "model", "example/one"),
+      );
+    if (kind === "legacy") {
+      await expect(select()).rejects.toThrow(/Unavailable/);
+      expect(request.mock.calls.some(([method]) => method === "sessions.patch")).toBe(false);
+      await expect(bridge.setSessionMode({ sessionId, modeId: "off" })).resolves.toEqual({});
+    } else {
+      expect(connection["__sessionUpdateMock"]).toHaveBeenCalledWith(
+        expect.objectContaining({
+          update: expect.objectContaining({
+            configOptions: expect.arrayContaining([expect.objectContaining({ id: "model" })]),
+          }),
+        }),
+      );
+      await select();
+    }
+  } finally {
+    await bridge.shutdown();
+  }
+});
+
+it("discards a delayed completion catalog after a newer selection", async () => {
+  const { gateway, request } = fixture(undefined, true);
+  const connection = createAcpConnection();
+  const bridge = createAcpGatewayAgent(connection, gateway);
+  const gate = createDeferred();
+  const entered = createDeferred();
+  try {
+    const { sessionId } = await bridge.newSession(createNewSessionRequest());
+    const original = request.getMockImplementation()!;
+    let delay = true;
+    request.mockImplementation(async (method, params) => {
+      if (method === "models.list" && delay) {
+        delay = false;
+        entered.resolve();
+        await gate.promise;
+      }
+      return original(method, params);
+    });
+    const turn = bridge.prompt(createPromptRequest(sessionId, "/model example/three"));
+    await entered.promise;
+    const selected = await bridge.setSessionConfigOption(
+      createSetSessionConfigOptionRequest(sessionId, "model", "example/one"),
+    );
+    expect(selected.configOptions.find((o) => o.id === "model")?.currentValue).toBe("example/one");
+    const updates = connection["__sessionUpdateMock"];
+    updates.mockClear();
+    gate.resolve();
+    await turn;
+    expect(updates).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        update: expect.objectContaining({ sessionUpdate: "config_option_update" }),
+      }),
+    );
+  } finally {
+    gate.resolve();
+    await bridge.shutdown();
+  }
+});
+
+it("stops a prompt waiting for an agent handoff without sending to either route", async () => {
+  const { gateway, request } = fixture();
+  const bridge = createAcpGatewayAgent(createAcpConnection(), gateway);
+  const gate = createDeferred();
+  const entered = createDeferred();
+  try {
+    const { sessionId } = await bridge.newSession(createNewSessionRequest());
+    const original = request.getMockImplementation()!;
+    request.mockImplementation(async (method, params) => {
+      if (method === "sessions.create") {
+        entered.resolve();
+        await gate.promise;
+      }
+      return original(method, params);
+    });
+    const change = bridge.setSessionConfigOption(
+      createSetSessionConfigOptionRequest(sessionId, "agent", "review"),
+    );
+    await entered.promise;
+    const pending = bridge.prompt(createPromptRequest(sessionId, "hello"));
+    await bridge.cancel({ sessionId });
+    await expect(pending).resolves.toEqual({ stopReason: "cancelled" });
+    gate.resolve();
+    await change;
+    expect(request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
+  } finally {
+    gate.resolve();
+    await bridge.shutdown();
+  }
+});
 
 it("checks the current roster and never retargets an explicit route", async () => {
   const { gateway, revoke, request } = fixture();

@@ -75,10 +75,19 @@ export class SessionSelectors {
     const result = await this.gateway.request<ModelsListResult>("models.list", {
       sessionKey: session.sessionKey,
     });
-    return availableModels(result);
+    return result.supportsSessionModelSelection === true ? availableModels(result) : [];
+  }
+
+  current(session: AcpSession) {
+    return this.published.get(session);
   }
 
   async refresh(session: AcpSession, snapshot: SessionSnapshot) {
+    await this.prepare(session, snapshot);
+    this.published.set(session, snapshot);
+  }
+
+  private async prepare(session: AcpSession, snapshot: SessionSnapshot) {
     const [agent, models] = await Promise.all([
       this.agents(session).catch(() => undefined),
       snapshot.modelRef ? this.models(session).catch(() => []) : [],
@@ -100,29 +109,29 @@ export class SessionSelectors {
     if (agent && this.drafts.has(session)) {
       snapshot.configOptions.unshift(agent);
     }
-    this.published.set(session, {
-      modelRef: snapshot.modelRef,
-      configOptions: snapshot.configOptions,
-    });
   }
 
-  async refreshAfterPrompt(session: AcpSession, snapshot: SessionSnapshot) {
-    const previous = this.published.get(session);
-    if (!previous || !snapshot.modelRef) {
+  async refreshAfterPrompt(
+    session: AcpSession,
+    snapshot: SessionSnapshot,
+    previous: ReturnType<SessionSelectors["current"]>,
+  ) {
+    if (!previous || !snapshot.modelRef || previous !== this.current(session)) {
       return false;
-    }
-    if (previous.modelRef !== snapshot.modelRef) {
-      await this.refresh(session, snapshot);
-      return true;
     }
     const model = previous.configOptions.find((option) => option.id === "model");
-    if (model) {
+    if (model && previous.modelRef === snapshot.modelRef) {
       snapshot.configOptions.unshift(model);
+    } else {
+      await this.prepare(session, snapshot);
     }
-    if (isDeepStrictEqual(previous.configOptions, snapshot.configOptions)) {
+    if (
+      previous !== this.current(session) ||
+      isDeepStrictEqual(previous.configOptions, snapshot.configOptions)
+    ) {
       return false;
     }
-    previous.configOptions = snapshot.configOptions;
+    this.published.set(session, snapshot);
     return true;
   }
 

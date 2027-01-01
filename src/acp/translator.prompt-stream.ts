@@ -415,7 +415,7 @@ export class AcpTranslatorPromptStream {
     }
   }
 
-  async prompt(params: PromptRequest): Promise<PromptResponse> {
+  async prompt(params: PromptRequest, handoff?: Promise<void>): Promise<PromptResponse> {
     const session = this.sessionStore.getSession(params.sessionId);
     if (!session) {
       throw new Error(`Session ${params.sessionId} not found`);
@@ -434,6 +434,9 @@ export class AcpTranslatorPromptStream {
     }
 
     try {
+      if (handoff) {
+        await Promise.race([handoff, admission.closure.promise]);
+      }
       if (!this.ownsPromptAdmission(admission)) {
         return { stopReason: "cancelled" };
       }
@@ -826,13 +829,18 @@ export class AcpTranslatorPromptStream {
     const promptKey = this.pendingPromptKey(sessionId, pending.idempotencyKey);
     this.settlingPromptKeys.add(promptKey);
     try {
+      const current = this.sessionStore.getSession(sessionId);
+      const previous = current && this.selectors.current(current);
       const sessionSnapshot = await this.sessionState.getSnapshot(pending.sessionKey);
       try {
-        const current = this.sessionStore.getSession(sessionId);
         const includeControls =
           current?.sessionKey === pending.sessionKey &&
           stopReason === "end_turn" &&
-          (await this.selectors.refreshAfterPrompt(current, sessionSnapshot));
+          this.sessionStore.getSession(sessionId) === current &&
+          (await this.selectors.refreshAfterPrompt(current, sessionSnapshot, previous)) &&
+          (() =>
+            this.selectors.current(current) === sessionSnapshot &&
+            this.sessionStore.getSession(sessionId) === current);
         await this.sessionState.sendSnapshotUpdate(
           {
             sessionId,

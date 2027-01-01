@@ -32,6 +32,7 @@ import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import { GatewayClientRequestError, type GatewayClient } from "../gateway/client.js";
 import type { SessionsListResult } from "../gateway/session-utils.js";
 import { createFixedWindowBudget } from "../infra/fixed-window-rate-limit.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import type { AcpEventLedger } from "./event-ledger.js";
 import { parseSessionMeta } from "./session-mapper.js";
@@ -112,6 +113,7 @@ const loadAcpSdkModule = createLazyRuntimeModule(() => import("@agentclientproto
 export class AcpGatewayAgent {
   private readonly selectors: SessionSelectors;
   private readonly closing = new WeakSet<AcpSession>();
+  private readonly handoffs = new WeakMap<AcpSession, Promise<void>>();
   private readonly configuring = new WeakSet<AcpSession>();
   private readonly sessionUpdates: AcpTranslatorSessionUpdates;
   private readonly promptStream: AcpTranslatorPromptStream;
@@ -174,8 +176,8 @@ export class AcpGatewayAgent {
       ),
     });
     this.prompt = async (params) => {
-      this.requireSession(params.sessionId);
-      return this.promptStream.prompt(params);
+      const session = this.requireSession(params.sessionId, true);
+      return this.promptStream.prompt(params, this.handoffs.get(session));
     };
     this.cancel = this.promptStream.cancel.bind(this.promptStream);
   }
@@ -493,6 +495,10 @@ export class AcpGatewayAgent {
   ): Promise<SetSessionConfigOptionResponse> => {
     const session = this.requireSession(params.sessionId);
     this.configuring.add(session);
+    const handoff = params.configId === "agent" ? createDeferredCore() : undefined;
+    if (handoff) {
+      this.handoffs.set(session, handoff.promise);
+    }
     try {
       const { configId, value } = params;
       const sessionPatch =
@@ -527,6 +533,7 @@ export class AcpGatewayAgent {
           await this.sessionUpdates.startLedgerSession(session, { complete: true, reset: true });
         }
       }
+      handoff?.resolve();
       if (sessionPatch.patch) {
         await this.gateway.request("sessions.patch", {
           key: session.sessionKey,
@@ -549,6 +556,8 @@ export class AcpGatewayAgent {
       this.log(`setSessionConfigOption error: ${String(err)}`);
       throw err instanceof Error ? err : new Error(String(err));
     } finally {
+      handoff?.resolve();
+      this.handoffs.delete(session);
       this.configuring.delete(session);
     }
   };
