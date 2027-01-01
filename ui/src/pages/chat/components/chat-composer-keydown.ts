@@ -57,7 +57,7 @@ export function createComposerKeyDownHandler({
   alternateFollowUpMode,
   goalComposer,
 }: ComposerKeyDownDeps): (event: KeyboardEvent) => void {
-  return (event) => {
+  return function handleKeydown(event) {
     const target = event.target;
     if (!(target instanceof HTMLTextAreaElement)) {
       return;
@@ -97,7 +97,7 @@ export function createComposerKeyDownHandler({
 
     if (
       props.connected &&
-      (state.skillMenu.handleKeydown(event, skillMenuHost) ||
+      (state.skillMenu.handleKeydown(event, skillMenuHost, handleKeydown) ||
         state.slashMenu.handleKeydown(event, slashMenuHost, sendShortcut))
     ) {
       return;

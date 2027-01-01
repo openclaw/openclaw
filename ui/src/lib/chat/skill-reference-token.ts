@@ -10,26 +10,23 @@ const markdown = createIdleImport(() => import("../../components/markdown-web-li
 export function hasSkillOutsideWebAddresses(
   value: string,
   candidates: readonly { start: number }[],
-  refresh?: () => void,
+  refresh?: (loaded: boolean) => void,
 ) {
   if (!candidates.length) {
     return false;
   }
-  if (
-    !/https?:\/\//iu.test(value) ||
-    candidates.some(({ start }) => start === 0 || /\s/u.test(value.charAt(start - 1)))
-  ) {
+  if (!/https?:\/\//iu.test(value)) {
     return true;
   }
   if (!matchLinks) {
-    void markdown
-      .load()
-      .then((module) => {
+    void markdown.load().then(
+      (module) => {
         matchLinks = module.matchMarkdownWebLinks;
-        refresh?.();
-      })
-      .catch(() => undefined);
-    return false;
+        refresh?.(true);
+      },
+      () => refresh?.(false),
+    );
+    return undefined;
   }
   const { matches: links } = matchLinks(value);
   let index = 0;

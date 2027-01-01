@@ -114,17 +114,62 @@ describe.each(["chat", "new-session"] as const)(
       return { f, input };
     }
 
-    it("completes a separate skill on Enter before the URL parser loads", async () => {
+    it("cancels pending skill Enter when the draft changes before classification", async () => {
       const { f, input } = withSkill("");
       focusComposerInput(input);
-      const prefix = "https://example.org/ use ";
-      f.edit(`${prefix}$cla`);
-      expect(readComposerEditor(input)).toBeUndefined();
+      f.edit("https://example.org/ use ($cla");
       f.key("Enter");
+      f.edit("replacement");
       await vi.dynamicImportSettled();
+      f.expectValue("replacement");
       expect(f.send).not.toHaveBeenCalled();
-      f.expectValue(`${prefix}$clawhub `);
     });
+
+    it.each(["native", "mounted"])(
+      "sends a literal skill inside an angled Markdown destination in the %s composer",
+      async (mode) => {
+        const initial = mode === "mounted" ? "https://example.net/ " : "";
+        const before = `${initial}[docs](<https://example.org/a `;
+        const draft = `${before}$cla>)`;
+        const { f, input } = withSkill(initial ? `${before}>)` : "");
+        if (initial) {
+          await expect.poll(() => readComposerEditor(input)).toBeDefined();
+        }
+        focusComposerInput(input);
+        if (initial) {
+          selectComposerInput(input, before.length, before.length);
+          await userEvent.keyboard("$cla");
+          await vi.dynamicImportSettled();
+          expect.soft(f.options().length).toBe(0);
+          await userEvent.keyboard("{Enter}");
+        } else {
+          f.edit(draft, { caret: before.length + 4 });
+          expect(readComposerEditor(input)).toBeUndefined();
+          f.key("Enter");
+          await vi.dynamicImportSettled();
+        }
+        expect.soft(f.value().draft).toBe(draft);
+        expect(f.send).toHaveBeenCalledWith({ draft, mentions: [] });
+      },
+    );
+
+    it.each([
+      "https://example.org/ use (",
+      "https://example.org/ use ",
+      "[docs](<https://example.org/a b>) ",
+    ])(
+      "completes a separate skill on Enter before the URL parser loads after %j",
+      async (prefix) => {
+        const { f, input } = withSkill("");
+        focusComposerInput(input);
+        f.edit(`${prefix}$cla`);
+        expect(readComposerEditor(input)).toBeUndefined();
+        f.key("Enter");
+        await vi.dynamicImportSettled();
+        expect(f.send).not.toHaveBeenCalled();
+        f.expectValue(`${prefix}$clawhub `);
+      },
+    );
 
     it("keeps a pasted URL undoable when the native skill probe is warm", async () => {
       const { f, input } = withSkill("");
@@ -217,6 +262,30 @@ describe.each(["chat", "new-session"] as const)(
         expect(readComposerEditor(input)?.isAtomicRange(at, at + 8)).toBe(false);
       },
     );
+
+    it("keeps both paste steps after a complete native undo and redo cycle", async () => {
+      const initial = "Review ";
+      const f = composerFixture(kind, initial, []);
+      vi.useRealTimers();
+      const input = f.query("textarea") as HTMLTextAreaElement;
+      focusComposerInput(input);
+      selectComposerInput(input, initial.length, initial.length);
+      const url = "https://example.org/notes";
+      const pasted = initial + url;
+      const final = `${pasted} today`;
+      f.edit(pasted, { inputType: "insertFromPaste", data: url });
+      f.edit(final, { inputType: "insertFromPaste", data: " today" });
+      f.edit(pasted, { inputType: "historyUndo" });
+      f.edit(initial, { inputType: "historyUndo" });
+      f.edit(pasted, { inputType: "historyRedo" });
+      f.edit(final, { inputType: "historyRedo" });
+      expect(readComposerEditor(input)).toBeUndefined();
+      await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
+      await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+      f.expectValue(pasted);
+      await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+      f.expectValue(initial);
+    });
 
     it("keeps Redo across an editor mount after a native Undo", async () => {
       const f = composerFixture(kind, "", []);

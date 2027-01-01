@@ -138,7 +138,7 @@ export function createReferenceComposerBinding(
         const value = node.value;
         const slashSkill = value.trimStart().startsWith("/s_");
         const hasWebLink = webScheme.test(value);
-        if (!hasWebLink) {
+        if (!hasWebLink && !pasteOrigin?.redo.length) {
           pasteOrigin = undefined;
         }
         if (

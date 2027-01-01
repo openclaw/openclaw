@@ -145,7 +145,7 @@ function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessio
     if (
       textarea.emojiMenu.handleKeydown(event, "new-session") ||
       textarea.mentionMenu.handleKeydown(event, mentionMenuHost) ||
-      skillMenu.handleKeydown(event, skillMenuHost) ||
+      skillMenu.handleKeydown(event, skillMenuHost, handleComposerKeydown) ||
       slashMenu.handleKeydown(event, slashMenuHost)
     ) {
       return;
