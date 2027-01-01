@@ -3,7 +3,6 @@ import { readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
-// Keep the documented "--limits 20 4 8" form with parseArgs' repeatable option.
 function parseOptions(args) {
   const limits = args.indexOf("--limits");
   if (limits >= 0) {
@@ -122,14 +121,11 @@ async function measure() {
     ];
   }
 
-  // Let in-flight creates return their IDs before cleanup. Do not admit new work.
   const stop = new AbortController();
   for (const signal of ["SIGINT", "SIGTERM"]) {
     process.on(signal, () => stop.abort(new Error(`Received ${signal}`)));
   }
 
-  // Like RUSAGE_CHILDREN, the high-water mark includes already waited setup,
-  // verification and cleanup commands. Only timed commands contribute sample CPU.
   let maxRssKiB = 0;
   async function run(argv, cpu) {
     const child = Bun.spawn([...engine, ...argv], {
@@ -157,7 +153,7 @@ async function measure() {
   async function verify(ids) {
     assert.equal(ids.length, sessions);
     const inspected = JSON.parse(await run(["inspect", ...ids]));
-    assert.deepEqual(inspected.map((item) => item.Id).sort(), ids.toSorted());
+    assert.deepEqual(inspected.map((item) => item.Id).toSorted(), ids.toSorted());
     assert(
       inspected.every(
         (item) => item.State.Running === true && item.HostConfig.ReadonlyRootfs === true,
@@ -182,9 +178,8 @@ async function measure() {
     }
   }
 
-  // Only complete IDs emitted by this run may reach a destructive command.
   const captured = new Set();
-  function capture(id) {
+  function captureCreatedId(id) {
     assert.match(id, /^[a-f0-9]{64}$/);
     assert(!captured.has(id), "Reused container ID");
     captured.add(id);
@@ -213,9 +208,7 @@ async function measure() {
     let active = 0;
     let peak = 0;
 
-    // Admission is per native command. A caller joining the start queue must
-    // wait behind callers still queued for create or inspect.
-    async function command(argv) {
+    async function runQueued(argv) {
       if (active === limit) {
         await new Promise((resolve) => {
           queue.push(resolve);
@@ -228,7 +221,7 @@ async function measure() {
       try {
         stop.signal.throwIfAborted();
         const result = await run(argv, cpu);
-        return argv[0] === "create" ? capture(result) : result;
+        return argv[0] === "create" ? captureCreatedId(result) : result;
       } catch (error) {
         stop.abort(error);
         throw error;
@@ -247,10 +240,10 @@ async function measure() {
     const start = performance.now();
     const callers = workspaces.map(async (workspace, index) => {
       const enter = performance.now();
-      const id = retained[index] ?? (await command(createArgs(workspace)));
+      const id = retained[index] ?? (await runQueued(createArgs(workspace)));
       const created = performance.now();
       if (mode === "inspect-start") {
-        const observed = await command([
+        const observed = await runQueued([
           "inspect",
           "-f",
           "{{.Id}} {{.State.Running}} {{.HostConfig.ReadonlyRootfs}}",
@@ -259,7 +252,7 @@ async function measure() {
         assert.equal(observed, `${id} false true`);
       }
       const inspected = performance.now();
-      await command(["start", id]);
+      await runQueued(["start", id]);
       const end = performance.now();
       return {
         index,
@@ -269,7 +262,6 @@ async function measure() {
         startWithQueueMs: end - inspected,
       };
     });
-    // Drain every in-flight create before removing IDs, including after a sibling fails.
     const results = await Promise.allSettled(callers);
     const wallMs = performance.now() - start;
     const driver = process.cpuUsage(own);
@@ -283,7 +275,7 @@ async function measure() {
     const nativeCumulativeMaxRssKiB = maxRssKiB;
     const ids = [...captured];
     await verify(ids);
-    const ready = rows.map((row) => row.readyMs).sort((a, b) => a - b);
+    const ready = rows.map((row) => row.readyMs).toSorted((a, b) => a - b);
     const middle = (ready.length - 1) / 2;
     stop.signal.throwIfAborted();
     console.log(
@@ -321,7 +313,7 @@ async function measure() {
     if (mode !== "provision") {
       for (const workspace of workspaces) {
         stop.signal.throwIfAborted();
-        retained.push(capture(await run(createArgs(workspace))));
+        retained.push(captureCreatedId(await run(createArgs(workspace))));
       }
     }
     await sample("AA-1", sessions);
@@ -336,8 +328,11 @@ async function measure() {
   }
   stop.signal.throwIfAborted();
 }
-await measure().catch((error) => {
-  console.error(`[sandbox-container-burst-measure] ${error.message}`);
+try {
+  await measure();
+} catch (error) {
+  const message = error instanceof Error ? error.message : String(error);
+  console.error(`[sandbox-container-burst-measure] ${message}`);
   console.error("[sandbox-container-burst-measure] FAILED (exit 1)");
   process.exitCode = 1;
-});
+}

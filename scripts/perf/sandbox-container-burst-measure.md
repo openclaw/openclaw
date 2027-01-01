@@ -65,10 +65,15 @@ launcher. Scope mode execs the command in the launcher process; child CPU includ
 that launcher and its waited command descendants. Detached conmon/runtime cleanup
 is excluded. Bun reports command CPU in microseconds and peak RSS in bytes.
 The driver writes CPU in milliseconds, separates its own CPU, and records the
-largest child RSS in KiB across the run up to each timed interval's end. This workload does not open an agent database
-or measure JavaScript allocation, template preparation, registry admission, setup
-commands, or full-Gateway contention. Queue admission affects command concurrency;
-the production code is unchanged by this driver.
+largest child RSS in KiB across the run up to each timed interval's end.
+That peak includes earlier setup, validation and cleanup processes. Each create,
+inspect or start waits separately in the same queue. The per-session times include
+that wait. The per-command times exclude it.
+
+This workload leaves out the agent database, JavaScript allocation, template
+preparation, registry admission, setup commands and full-Gateway contention.
+On interruption the driver stops admitting work and waits for in-flight creates
+to return their IDs before cleanup.
 
 After retaining the JSONL output, verify the private engine has no containers,
 remove its image, and verify its image inventory is empty using the same explicit

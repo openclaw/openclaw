@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
@@ -13,7 +14,6 @@ const bun = linuxUser
     }).stdout
   : undefined;
 
-// Never look up an installed engine. The child can only find the two fixture commands.
 const podman = `#!/bin/sh
 set -eu
 [ "$1 $2 $3 $4 $5" = "--remote=false --root $ROOT/storage --runroot $ROOT/runroot" ]
@@ -53,20 +53,26 @@ case "$verb" in
 esac
 `;
 
-type Sample = {
-  label: string;
-  rows: { index: number; readyMs: number }[];
-  p50ReadyMs: number;
-  p95ReadyMs: number;
-  maxNativeConcurrency: number;
-  limit: number;
-  nativeCpuMs: number;
-  nativeUserCpuMs: number;
-  nativeSystemCpuMs: number;
-  nativeCommandCount: number;
-  commandTimings: unknown[];
-  readOnlySkillsVerified: boolean;
-};
+const metric = z.number().nonnegative();
+const sampleSchema = z.object({
+  label: z.string(),
+  rows: z.array(z.object({ index: z.int(), readyMs: metric })),
+  p50ReadyMs: metric,
+  p90ReadyMs: metric,
+  p95ReadyMs: metric,
+  maxReadyMs: metric,
+  wallMs: metric,
+  maxNativeConcurrency: z.int(),
+  limit: z.int(),
+  nativeCpuMs: metric,
+  nativeUserCpuMs: metric,
+  nativeSystemCpuMs: metric,
+  driverCpuMs: metric,
+  nativeCumulativeMaxRssKiB: metric,
+  nativeCommandCount: z.int(),
+  commandTimings: z.array(z.object({ command: z.string(), nativeMs: metric })),
+  readOnlySkillsVerified: z.boolean(),
+});
 
 function run(args: string[], fail = "") {
   const root = realpathSync(dirs.make("sandbox-burst-"));
@@ -135,7 +141,7 @@ describe.runIf(Boolean(bun))("rootless Podman burst", () => {
       const samples = stdout
         .trim()
         .split("\n")
-        .map((line) => JSON.parse(line) as Sample);
+        .map((line) => sampleSchema.parse(JSON.parse(line)));
       expect(samples.map((sample) => sample.label)).toEqual([
         "AA-1",
         "AA-2",
@@ -149,6 +155,8 @@ describe.runIf(Boolean(bun))("rootless Podman burst", () => {
         expect(sample.rows.map((row) => row.index)).toEqual([0, 1]);
         expect(sample.p50ReadyMs).toBe((ready[0] + ready[1]) / 2);
         expect(sample.p95ReadyMs).toBe(Math.max(...ready));
+        expect(sample.p90ReadyMs).toBe(sample.maxReadyMs);
+        expect(sample.wallMs).toBeGreaterThanOrEqual(sample.maxReadyMs);
         expect(sample.maxNativeConcurrency).toBe(sample.limit);
         expect(sample.nativeCpuMs).toBeCloseTo(sample.nativeUserCpuMs + sample.nativeSystemCpuMs);
         expect(sample.nativeCommandCount).toBe(mode === "start" ? 2 : 4);
