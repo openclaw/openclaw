@@ -334,6 +334,7 @@ export async function runBridgeRequest(params: {
                 namespaceId: mcp.namespaceId,
                 path: mcp.path,
                 apiPath: mcp.apiPath,
+                closedWorld: mcp.closedWorld,
                 name: entry.mcp?.toolName ?? entry.name,
                 source: "mcp",
                 description: truncateUtf16Safe(entry.description, 512),

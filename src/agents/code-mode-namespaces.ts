@@ -94,6 +94,7 @@ type CodeModeMcpCatalogBinding = {
   namespaceId: "mcp";
   path: string[];
   apiPath: string;
+  closedWorld: boolean;
 };
 
 export type CodeModeNamespaceRuntime = {
@@ -353,6 +354,7 @@ function createMcpNamespaceModel(catalog: readonly CodeModeNamespaceCatalogEntry
       namespaceId: "mcp",
       path: [serverIdentifier, ...path],
       apiPath: `mcp/${serverIdentifier}.d.ts`,
+      closedWorld: mcp.closedWorld === true,
     });
     const catalogId = entry.id.trim();
     const toolName = entry.name.trim();
