@@ -1432,9 +1432,6 @@ async function applyCapacityAdmission({ github, checksGithub, context, core, pul
         final.status !== "restrict" ||
         !receiptVerified(final.candidate) ||
         final.episode !== decision.episode ||
-        final.open !== decision.open ||
-        final.active !== decision.active ||
-        final.protected !== decision.protected ||
         humanActivityAt(final.candidate) !== humanActivityAt(postNotice) ||
         securityProtection(final.candidate.comments, final.candidate.pr)
       ) {

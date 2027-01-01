@@ -2164,10 +2164,12 @@ describe("protected contributor capacity", () => {
     await h.run();
     assert.deepEqual(closed(h), [22]);
   });
-  for (const action of ["opened", "reopened"]) {
-    it(`settles ${action} admission when the final check finds a free slot and preserves it on replay`, async () => {
-      const h = harness(inventory(21), 21, action);
-      const target = h.state.get(21);
+  for (const [action, open] of ["opened", "reopened"].flatMap((event) =>
+    [21, 22].map((count) => [event, count]),
+  )) {
+    it(`settles ${action} admission when a competing PR closes leaving ${open - 1} open`, async () => {
+      const h = harness(inventory(open), open, action);
+      const target = h.state.get(open);
       if (action === "reopened") {
         target.pr.updated_at = new Date(NOW).toISOString();
         target.timeline.push({
@@ -2179,9 +2181,14 @@ describe("protected contributor capacity", () => {
         h.context.payload.pull_request = structuredClone(target.pr);
       }
       h.onComment = () => {
-        h.state.get(1).pr.state = "closed";
+        h.state.get(open - 1).pr.state = "closed";
       };
       await h.run();
+      if (open === 22) {
+        assert.deepEqual(closed(h), [22]);
+        assert.ok(!target.comments.some((comment) => comment.body.includes(" admitted -->")));
+        return;
+      }
       assert.deepEqual(closed(h), []);
       assert.ok(!target.pr.labels.some((label) => label.name === "r: too-many-prs"));
       const receipts = target.comments.filter((comment) => comment.body.includes(" admitted -->"));
@@ -2193,7 +2200,7 @@ describe("protected contributor capacity", () => {
       );
       assert.ok(receipts[0].body.includes("20/20 active, 0/10 protected"));
       h.onComment = null;
-      h.state.get(1).pr.state = "open";
+      h.state.get(open - 1).pr.state = "open";
       await h.run();
       assert.deepEqual(closed(h), []);
       assert.equal(target.comments.length, 2);
