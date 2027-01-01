@@ -414,7 +414,11 @@ it("bounds partial-opener recovery work after comparison prose", () => {
   const source = "x".repeat(100_000) + " <".repeat(5_000);
   const projection = createTextProjection([minimaxToolCallTextFilter(true)]);
   projection.append(source);
-  const originalSlice = String.prototype.slice;
+  const originalSlice = Object.getOwnPropertyDescriptor(String.prototype, "slice")!.value as (
+    this: string,
+    start?: number,
+    end?: number,
+  ) => string;
   let maxSliceLength = 0;
   const probe = vi.spyOn(String.prototype, "slice").mockImplementation(function (
     this: string,
