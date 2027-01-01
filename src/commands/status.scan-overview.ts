@@ -228,7 +228,7 @@ export async function collectStatusScanOverview(params: {
     configPath: snapshot.path,
     env,
     hasConfiguredChannels,
-    opts: params.opts,
+    opts: { ...params.opts, includeStartupAdvice: params.textOverview === true },
     fetchGitUpdate: params.fetchGitUpdate,
     includeRegistryUpdate: params.includeRegistryUpdate,
     includeLocalStatusRpcFallback: params.includeLocalStatusRpcFallback,

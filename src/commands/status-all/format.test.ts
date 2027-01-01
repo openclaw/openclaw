@@ -198,6 +198,120 @@ describe("status-all format", () => {
     expect(getStatusOverviewRowValue("Gateway", params)).not.toContain("unreachable");
   });
 
+  const refusedLocalGateway = {
+    ...offlineGateway,
+    cfg: { gateway: { mode: "local" as const, bind: "loopback" as const } },
+    gatewayConnection: { url: "ws://127.0.0.1:18789", urlSource: "local loopback" },
+    gatewayProbe: {
+      error: "connect ECONNREFUSED 127.0.0.1:18789",
+      startupCommand: "run" as const,
+    },
+  };
+
+  it("suggests starting the local gateway when the loopback probe is refused", () => {
+    row("Gateway", refusedLocalGateway).toContain("Start it with `openclaw gateway run`.");
+    row("Gateway", {
+      ...refusedLocalGateway,
+      gatewayProbe: { startupCommand: "start" as const },
+    }).toContain("Start it with `openclaw gateway start`.");
+  });
+
+  it("shows service recovery instead of startup on a refused connection", () => {
+    const params = {
+      ...refusedLocalGateway,
+      gatewayProbe: { startupRecovery: "Run the newer openclaw binary" },
+    };
+    row("Gateway", params).toContain("Run the newer openclaw binary");
+    row("Gateway", params).not.toContain("Start it with");
+  });
+
+  it("shows the maintenance refusal once alongside the socket error", () => {
+    const refusal = "Service openclaw-gateway.service has RefuseManualStart=yes.";
+    const params = {
+      ...refusedLocalGateway,
+      gatewayProbe: { error: "connect ECONNREFUSED 127.0.0.1:18789", startupRecovery: refusal },
+      gatewayService: {
+        label: "systemd",
+        installed: true,
+        loadedText: "enabled",
+        runtimeShort: `stopped (state inactive, ${refusal})`,
+      },
+    };
+    row("Gateway", params).toContain("connect ECONNREFUSED");
+    row("Gateway", params).not.toContain(refusal);
+    row("Gateway service", params).toContain(refusal);
+    row("Gateway", {
+      ...params,
+      gatewayService: { ...params.gatewayService, runtimeShort: "stopped" },
+    }).toContain(refusal);
+  });
+
+  it("uses the verified service bind even when the caller resolves a LAN bind", () => {
+    row("Gateway", {
+      ...refusedLocalGateway,
+      cfg: { gateway: { mode: "local" as const, bind: "lan" as const } },
+      gatewayProbe: { startupCommand: "start" as const },
+    }).toContain("Start it with `openclaw gateway start`.");
+  });
+
+  it.each([
+    { mode: "local" as const, bind: "lan" as const },
+    { mode: "local" as const, auth: { mode: "password" as const } },
+    {},
+  ])(
+    "renders the verified foreground decision independently of the overview config %j",
+    (gateway) => {
+      const params = { ...refusedLocalGateway, cfg: { gateway } };
+      row("Gateway", params).toContain("Start it with `openclaw gateway run`.");
+      row("Gateway", {
+        ...params,
+        gatewayProbe: { error: refusedLocalGateway.gatewayProbe.error },
+      }).not.toContain("Start it with");
+    },
+  );
+
+  it("uses the caller version for foreground runs and honors a verified service decision", () => {
+    const params = {
+      ...refusedLocalGateway,
+      cfg: { ...refusedLocalGateway.cfg, meta: { lastTouchedVersion: "2099.1.1" } },
+    };
+    row("Gateway", params).toContain("Run the newer openclaw binary");
+    row("Gateway", params).not.toContain("Start it with");
+    row("Gateway", { ...params, gatewayProbe: { startupCommand: "start" as const } }).toContain(
+      "Start it with `openclaw gateway start`.",
+    );
+  });
+
+  it.each([
+    {
+      name: "invalid local config",
+      overrides: { configDiagnostics: { path: "config.json", issues: [] } },
+    },
+    {
+      name: "remote target",
+      overrides: {
+        gatewayConnection: {
+          url: "wss://remote.example:18789",
+          urlSource: "config gateway.remote.url",
+        },
+      },
+    },
+    {
+      name: "close without socket code",
+      overrides: { gatewayProbe: { error: "close 1006 abnormal closure" } },
+    },
+    {
+      name: "gateway still starting",
+      overrides: {
+        gatewayProbe: { startupPhase: "plugins", error: null, startupCommand: "run" as const },
+      },
+    },
+    { name: "missing remote url", overrides: { remoteUrlMissing: true } },
+    { name: "successful probe", overrides: { gatewayReachable: true } },
+  ])("does not suggest a local start for $name", ({ overrides }) => {
+    row("Gateway", { ...refusedLocalGateway, ...overrides }).not.toContain("Start it with");
+  });
+
   it("prefers node-only gateway values", () => {
     row("Gateway", {
       ...offlineGateway,

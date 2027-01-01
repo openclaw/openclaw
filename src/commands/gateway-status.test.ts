@@ -1,7 +1,11 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { GatewayService } from "../daemon/service-types.js";
 import type { GatewayProbeResult } from "../gateway/probe.js";
 import type { GatewayBonjourBeacon } from "../infra/bonjour-discovery.js";
 import type { SshResolvedConfig } from "../infra/ssh-config.js";
@@ -57,6 +61,7 @@ const mocks = vi.hoisted(() => {
   };
   return {
     successfulProbe,
+    configDiagnostics: vi.fn<() => { path: string; issues: never[] } | null>(() => null),
     readBestEffortConfig: vi.fn<typeof import("../config/config.js").readBestEffortConfig>(
       async () => ({
         gateway: {
@@ -105,8 +110,31 @@ const defaultConfigReader = expectDefined(
   "default config reader",
 );
 
+const { readServiceCommand, readServiceRuntime } = vi.hoisted(() => ({
+  readServiceCommand: vi.fn<GatewayService["readCommand"]>(),
+  readServiceRuntime: vi.fn<GatewayService["readRuntime"]>(),
+}));
+vi.mock("../config/paths.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../config/paths.js")>()),
+  isDefaultInstallIdentity: () => true,
+}));
+vi.mock("../daemon/service.js", () => ({
+  resolveGatewayService: () => ({
+    readCommand: readServiceCommand,
+    readRuntime: readServiceRuntime,
+  }),
+}));
+const { readOwner, readLock } = vi.hoisted(() => ({ readOwner: vi.fn(), readLock: vi.fn() }));
+vi.mock("../infra/gateway-lock.js", () => ({ readActiveGatewayLockIdentity: readLock }));
+vi.mock("../infra/gateway-owner-lease.js", () => ({
+  readGatewayOwnerLease: readOwner,
+  readGatewayOwnerLeaseAsync: readOwner,
+}));
 vi.mock("../config/config.js", () => ({
-  readBestEffortConfig: mocks.readBestEffortConfig,
+  readBestEffortConfigSnapshot: async () => ({
+    config: await mocks.readBestEffortConfig(),
+    configDiagnostics: mocks.configDiagnostics(),
+  }),
   resolveGatewayPort: mocks.resolveGatewayPort,
 }));
 
@@ -128,7 +156,8 @@ vi.mock("../infra/ssh-config.js", () => ({
   resolveSshConfig: mocks.resolveSshConfig,
 }));
 
-vi.mock("../infra/tls/gateway.js", () => ({
+vi.mock("../infra/tls/gateway.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/tls/gateway.js")>()),
   inspectGatewayTlsCertificate: mocks.inspectGatewayTlsCertificate,
 }));
 
@@ -201,6 +230,7 @@ function mockLocalTokenEnvRefConfig(envTokenId = "MISSING_GATEWAY_TOKEN") {
 const localGatewayConfig = (token = "ltok", tls = false): OpenClawConfig => ({
   gateway: {
     mode: "local",
+    bind: "loopback",
     auth: { mode: "token", token },
     ...(tls ? { tls: { enabled: true } } : {}),
   },
@@ -216,6 +246,7 @@ const gatewaySelf = {
 const gatewayProcessSelf = { ...gatewaySelf, instanceId: "gateway-instance-1" };
 
 describe("gateway-status command", () => {
+  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
   let capture: ReturnType<typeof createRuntimeCapture>;
   const run = (opts: Parameters<typeof gatewayStatusCommand>[0] = {}) =>
     gatewayStatusCommand({ timeout: "1000", json: true, ...opts }, capture.runtime);
@@ -223,6 +254,8 @@ describe("gateway-status command", () => {
   beforeEach(() => {
     capture = createRuntimeCapture();
     vi.clearAllMocks();
+    readServiceCommand.mockReset().mockResolvedValue(null);
+    readServiceRuntime.mockReset().mockResolvedValue({ status: "stopped", missingUnit: true });
     readBestEffortConfig.mockReset().mockImplementation(defaultConfigReader);
     probeGateway.mockReset().mockImplementation(async ({ url }) => mocks.successfulProbe(url));
   });
@@ -403,6 +436,12 @@ describe("gateway-status command", () => {
       undefined,
       "18997",
     ],
+    [
+      "openclaw --profile default gateway status --deep --require-rpc --port 18997",
+      "default",
+      undefined,
+      "18997",
+    ],
     ["openclaw --profile dev gateway status --deep --require-rpc", "dev", undefined, undefined],
     ["openclaw --container demo gateway status --deep --require-rpc", undefined, "demo", undefined],
   ])("suggests `%s` when no gateway answers", async (command, profile, container, port) => {
@@ -460,6 +499,316 @@ describe("gateway-status command", () => {
       ]),
     });
   });
+
+  it.each([
+    ...(
+      [
+        ["missing password", { auth: { mode: "password" } }],
+        ["blank token", { auth: { mode: "token", token: " " } }],
+        ["ambiguous auth mode", { auth: { token: "local-token", password: "local-password" } }],
+        ["funnel without password auth", { tailscale: { mode: "funnel" } }],
+        [
+          "unresolved token",
+          {
+            auth: {
+              mode: "token",
+              token: { source: "env", provider: "default", id: "MISSING_GATEWAY_TOKEN" },
+            },
+          },
+        ],
+        [
+          "unresolved password without an explicit mode",
+          {
+            auth: {
+              password: { source: "env", provider: "default", id: "MISSING_GATEWAY_PASSWORD" },
+            },
+          },
+        ],
+      ] as const
+    ).map(([name, gateway]) => ({
+      name,
+      config: { gateway: { ...localGatewayConfig().gateway, ...gateway } },
+      opts: {},
+      expected: null,
+    })),
+    {
+      name: "automatic token generation",
+      config: {
+        gateway: {
+          mode: "local" as const,
+          bind: "loopback" as const,
+          auth: { mode: "token" as const },
+        },
+      },
+      opts: {},
+      expected: "gateway run",
+    },
+    {
+      name: "Fly with Tailscale Serve",
+      config: {
+        gateway: {
+          mode: "local" as const,
+          tailscale: { mode: "serve" as const },
+          auth: { mode: "token" as const, token: "fixture-token" },
+        },
+      },
+      opts: {},
+      expected: "gateway run",
+    },
+    {
+      name: "newer config",
+      config: { ...localGatewayConfig(), meta: { lastTouchedVersion: "2099.1.1" } },
+      opts: {},
+      expected: null,
+    },
+    { name: "live owner", config: localGatewayConfig(), opts: {}, expected: null },
+    { name: "unverified lock", config: localGatewayConfig(), opts: {}, expected: null },
+    { name: "active lock", config: localGatewayConfig(), opts: {}, expected: null },
+    { name: "invalid config", config: localGatewayConfig(), opts: {}, expected: null },
+    { name: "local", config: localGatewayConfig(), opts: {}, expected: "gateway run" },
+    {
+      name: "local port",
+      config: localGatewayConfig(),
+      opts: { port: "19080" },
+      expected: "gateway run --port 19080",
+    },
+    {
+      name: "explicit URL",
+      config: localGatewayConfig(),
+      opts: { url: "ws://gateway-host:28789", token: "explicit-token" },
+      expected: null,
+    },
+    {
+      name: "remote mode",
+      config: makeRemoteGatewayConfig("wss://remote.example:18789"),
+      opts: { port: "19080" },
+      expected: null,
+    },
+    { name: "unset mode", config: {}, opts: { port: "19080" }, expected: null },
+  ])("scopes startup guidance after refusal: $name", async ({ name, config, opts, expected }) => {
+    if (name === "live owner") {
+      readOwner.mockReturnValueOnce({ state: "live", mode: "foreground" });
+    }
+    if (name === "unverified lock") {
+      readLock.mockImplementationOnce(async ({ requireInspection }) => {
+        if (requireInspection) {
+          throw new Error("Gateway lock owner identity could not be verified");
+        }
+      });
+    }
+    if (name === "active lock") {
+      readLock.mockResolvedValueOnce({ pid: 123, port: 19483 });
+    }
+    if (name === "invalid config") {
+      mocks.configDiagnostics.mockReturnValueOnce({ path: "config.json", issues: [] });
+    }
+    readBestEffortConfig.mockResolvedValueOnce(config);
+    probeGateway.mockImplementation(async ({ url }) => ({
+      ...createUnreachableGatewayProbe(url, "connection refused"),
+      connectSocketCode: "ECONNREFUSED",
+    }));
+    await withEnvAsync(
+      {
+        OPENCLAW_GATEWAY_PASSWORD: undefined,
+        OPENCLAW_GATEWAY_TOKEN: undefined,
+        MISSING_GATEWAY_TOKEN: undefined,
+        MISSING_GATEWAY_PASSWORD: undefined,
+        FLY_MACHINE_ID: name === "Fly with Tailscale Serve" ? "instance" : undefined,
+        FLY_APP_NAME: name === "Fly with Tailscale Serve" ? "app" : undefined,
+        OPENCLAW_GATEWAY_URL: "port" in opts ? "ws://remote.example:18789" : undefined,
+      },
+      async () => {
+        await expect(run({ ...opts, json: false })).rejects.toThrow("__exit__:1");
+      },
+    );
+    const text = capture.runtimeLogs.join("\n");
+    if (name === "newer config") {
+      expect(text).toContain("Run the newer openclaw binary");
+      expect(text).not.toContain("OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS");
+    }
+    if (expected) {
+      expect(text).toContain(expected + "`.");
+    } else {
+      expect(text).not.toContain("Start it with");
+    }
+  });
+
+  it.each([
+    ["default", undefined, "--profile default"],
+    ["rescue", undefined, "--profile rescue"],
+    [undefined, "demo", "--container demo"],
+  ] as const)(
+    "preserves selected profile %s or container %s and port on startup",
+    async (profile, container, selected) => {
+      await withEnvAsync(
+        { OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container },
+        async () => {
+          readBestEffortConfig.mockResolvedValueOnce(localGatewayConfig());
+          probeGateway.mockImplementation(async ({ url }) => ({
+            ...createUnreachableGatewayProbe(url, "connection refused"),
+            connectSocketCode: "ECONNREFUSED",
+          }));
+          await expect(run({ json: false, port: "18997" })).rejects.toThrow("__exit__:1");
+          expect(capture.runtimeLogs.join("\n")).toContain(
+            "Start it with `openclaw " + selected + " gateway run --port 18997`.",
+          );
+        },
+      );
+    },
+  );
+
+  async function runRefusedLocalProbe(
+    cfg: OpenClawConfig,
+    options: Parameters<typeof run>[0] = {},
+  ) {
+    readBestEffortConfig.mockResolvedValueOnce(cfg);
+    probeGateway.mockImplementation(async ({ url }) => ({
+      ...createUnreachableGatewayProbe(url, "connect ECONNREFUSED"),
+      connectSocketCode: "ECONNREFUSED",
+    }));
+    await expect(run({ json: false, timeout: "15000", ...options })).rejects.toThrow("__exit__:1");
+    return capture.runtimeLogs.join("\n");
+  }
+
+  it("does not inspect service startup or change the probe JSON on refusal", async () => {
+    const text = await runRefusedLocalProbe(localGatewayConfig(), { json: true });
+    expect(readOwner).not.toHaveBeenCalled();
+    expect(readServiceRuntime).not.toHaveBeenCalled();
+    expect(text).not.toContain("startupAdvice");
+    expect(JSON.parse(text)).toMatchObject({ ok: false });
+  });
+
+  it.runIf(process.platform === "linux").each([
+    { port: "18789", different: "none", blocked: true },
+    { port: "18900", different: "port", blocked: false },
+    { port: "18789", different: "state", blocked: false },
+    { port: "18789", different: "config", blocked: false },
+  ])("honors maintenance only on the selected service %j", async ({ port, different, blocked }) => {
+    const state = tempDirs.make("gateway-probe-state-");
+    const env = {
+      OPENCLAW_STATE_DIR: state,
+      OPENCLAW_CONFIG_PATH: path.join(state, "openclaw.json"),
+    };
+    readServiceCommand.mockResolvedValue({
+      programArguments: ["gateway", "--port", port],
+      environment: {
+        OPENCLAW_STATE_DIR: different === "state" ? tempDirs.make("different-state-") : state,
+        OPENCLAW_CONFIG_PATH:
+          different === "config" ? path.join(state, "other.json") : env.OPENCLAW_CONFIG_PATH,
+      },
+    });
+    readServiceRuntime.mockResolvedValue({
+      status: "stopped",
+      systemd: {
+        startRefusal: { reason: "refuse-manual-start", message: "RefuseManualStart=yes" },
+      },
+    });
+    const text = await withEnvAsync(env, () => runRefusedLocalProbe(localGatewayConfig()));
+    expect(text).toContain("ECONNREFUSED");
+    expect(text.includes("RefuseManualStart=yes")).toBe(blocked);
+    expect(text.includes("Start it with `openclaw gateway run`.")).toBe(!blocked);
+  });
+
+  it.each([
+    { autoGenerate: false, existing: "none", start: false },
+    { autoGenerate: true, existing: "none", start: true },
+    { autoGenerate: true, existing: "key", start: false },
+    { autoGenerate: true, existing: "both", start: false },
+  ])(
+    "keeps certificate diagnostics and only suggests a viable TLS launch %j",
+    async ({ autoGenerate, existing, start }) => {
+      const dir = tempDirs.make("gateway-probe-tls-");
+      const certPath = path.join(dir, "test.pem");
+      const keyPath = path.join(dir, "test-key.pem");
+      if (existing !== "none") {
+        await fs.writeFile(keyPath, "placeholder");
+      }
+      if (existing === "both") {
+        await fs.writeFile(certPath, "invalid certificate");
+      }
+      const before = await fs.readdir(dir);
+      inspectGatewayTlsCertificate.mockResolvedValueOnce({
+        ok: false,
+        error: "gateway tls: failed to load cert",
+      });
+      const text = await runRefusedLocalProbe({
+        gateway: {
+          ...localGatewayConfig().gateway,
+          tls: { enabled: true, autoGenerate, certPath, keyPath },
+        },
+      });
+      expect(text).toContain("failed to load cert");
+      expect(text.includes("Start it with `openclaw gateway run`.")).toBe(start);
+      expect(inspectGatewayTlsCertificate).toHaveBeenCalledTimes(1);
+      expect(await fs.readdir(dir)).toEqual(before);
+    },
+  );
+
+  it("cancels lease inspection if the remaining probe budget expires", async () => {
+    vi.useFakeTimers();
+    const lease = Promise.withResolvers<undefined>();
+    const started = Promise.withResolvers<AbortSignal>();
+    readOwner.mockImplementationOnce(({ signal }) => {
+      started.resolve(signal);
+      return lease.promise;
+    });
+    readBestEffortConfig.mockResolvedValueOnce(localGatewayConfig());
+    probeGateway.mockImplementationOnce(async ({ url }) => {
+      vi.advanceTimersByTime(70);
+      return {
+        ...createUnreachableGatewayProbe(url, "connection refused"),
+        connectSocketCode: "ECONNREFUSED",
+      };
+    });
+    const done = expect(run({ json: false, timeout: "100" })).rejects.toThrow("__exit__:1");
+    try {
+      const signal = await started.promise;
+      await vi.advanceTimersByTimeAsync(30);
+      expect(signal?.aborted).toBe(true);
+      await done;
+      expect(readLock).not.toHaveBeenCalled();
+      expect(capture.runtimeLogs.join("\n")).not.toContain("Start it with");
+      expect(capture.runtimeLogs.join("\n")).toContain("connection refused");
+    } finally {
+      lease.resolve(undefined);
+      await done;
+    }
+  });
+
+  it.each([70, 100])(
+    "gives lock inspection only the remaining probe time after %d ms",
+    async (elapsed) => {
+      vi.useFakeTimers();
+      readBestEffortConfig.mockResolvedValueOnce(localGatewayConfig());
+      probeGateway.mockImplementation(async ({ url }) => {
+        vi.advanceTimersByTime(elapsed);
+        return {
+          ...createUnreachableGatewayProbe(url, "connection refused"),
+          connectSocketCode: "ECONNREFUSED",
+        };
+      });
+      readLock.mockImplementation(async () => {
+        vi.advanceTimersByTime(31);
+      });
+      try {
+        await expect(run({ json: false, timeout: "100" })).rejects.toThrow("__exit__:1");
+        if (elapsed === 100) {
+          expect(readLock).not.toHaveBeenCalled();
+        } else {
+          expect(readLock).toHaveBeenCalledWith(
+            expect.objectContaining({
+              timeoutMs: 30,
+              signal: expect.any(AbortSignal),
+            }),
+          );
+          expect(readLock.mock.calls[0]?.[0].signal.aborted).toBe(true);
+        }
+        expect(capture.runtimeLogs.join("\n")).not.toContain("Start it with");
+      } finally {
+        readLock.mockReset();
+      }
+    },
+  );
 
   it("does not replace an unresolved local token SecretRef with OPENCLAW_GATEWAY_TOKEN", async () => {
     await withEnvAsync(
@@ -561,6 +910,50 @@ describe("gateway-status command", () => {
       ]),
     });
   });
+
+  it.each(["configured", "discovered"])(
+    "probes a %s SSH tunnel before optional local ownership checks on the same port",
+    async (source) => {
+      vi.useFakeTimers();
+      const local = localGatewayConfig();
+      const auto = source === "discovered";
+      readBestEffortConfig.mockResolvedValueOnce({
+        gateway: {
+          ...local.gateway,
+          ...(auto ? {} : { remote: { sshTarget: "operator@studio" } }),
+        },
+      });
+      if (auto) {
+        discoverGatewayBeacons.mockResolvedValueOnce([
+          { host: "studio", port: 18789, instanceName: "Gateway" },
+        ]);
+      }
+      readOwner.mockImplementation(() => {
+        vi.advanceTimersByTime(100);
+      });
+      probeGateway.mockImplementation(async ({ url, sshTunnel }) =>
+        sshTunnel
+          ? mocks.successfulProbe(url)
+          : {
+              ...createUnreachableGatewayProbe(url, "connection refused"),
+              connectSocketCode: "ECONNREFUSED",
+            },
+      );
+      try {
+        await run({ json: false, timeout: "100", sshAuto: auto });
+        expect(startSshPortForward).toHaveBeenCalledOnce();
+        expect(readProbeCalls().some((call) => call.sshTunnel)).toBe(true);
+        expect(sshStop).toHaveBeenCalledOnce();
+        expect(readOwner).not.toHaveBeenCalled();
+        const text = capture.runtimeLogs.join("\n");
+        expect(text).toContain("Reachable: yes");
+        expect(text).toContain("Remote over SSH");
+        expect(text).not.toContain("Start it with");
+      } finally {
+        readOwner.mockReset();
+      }
+    },
+  );
 
   it("finishes same-port loopback checks before binding the SSH tunnel", async () => {
     readBestEffortConfig.mockResolvedValueOnce(localGatewayConfig());

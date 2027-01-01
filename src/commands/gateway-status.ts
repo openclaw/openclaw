@@ -3,12 +3,19 @@ import {
   normalizeOptionalString,
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { colorize, isRich, theme } from "../../packages/terminal-core/src/theme.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { parseGatewayClientPortOption } from "../cli/gateway-port-option.js";
+import {
+  checkGatewayStartup,
+  checkGatewayTlsStartup,
+  formatLocalGatewayStartHint,
+  isLoopbackGatewayStartupEligible,
+} from "../cli/gateway-start-hint.js";
 import { parseTimeoutMsWithFallback } from "../cli/parse-timeout.js";
 import { withProgress } from "../cli/progress.js";
-import { readBestEffortConfig, resolveGatewayPort } from "../config/config.js";
+import { readBestEffortConfigSnapshot, resolveGatewayPort } from "../config/config.js";
 import { ensureExplicitGatewayAuth, resolveExplicitGatewayAuth } from "../gateway/call.js";
 import {
   resolveGatewayDeviceAuthRoute,
@@ -51,6 +58,7 @@ type GatewayStatusProbedTarget = {
   configSummary: GatewayConfigSummary | null;
   self: ReturnType<typeof pickGatewaySelfPresence>;
   authDiagnostics: string[];
+  startupAdvice?: string;
 };
 
 function buildSshTarget(input: { user?: string; host?: string; port?: number }): string | null {
@@ -83,7 +91,7 @@ export async function gatewayStatusCommand(
     errorHint: "Fix: with --url, also pass --token or --password.",
   });
   const startedAt = monotonicNow();
-  const cfg = await readBestEffortConfig();
+  const { config: cfg, configDiagnostics } = await readBestEffortConfigSnapshot();
   const rich = isRich() && opts.json !== true;
   const defaultTimeoutMs = 3000;
   const overallTimeoutMs = parseTimeoutMsWithFallback(opts.timeout, defaultTimeoutMs, {
@@ -145,6 +153,23 @@ export async function gatewayStatusCommand(
   const controller = new AbortController();
   const deadlineMs = performance.now() + overallTimeoutMs;
   const remainingMs = () => Math.max(0, Math.ceil(deadlineMs - performance.now()));
+  const checkProbeLaunch = async (signal: AbortSignal) => {
+    if (process.platform === "linux") {
+      const { checkGatewayProbeService } = await import("../cli/daemon-cli/diagnostic-service.js");
+      const service = await checkGatewayProbeService({
+        config: cfg,
+        port,
+        remainingMs,
+        signal,
+      });
+      if (service !== true) {
+        return service;
+      }
+    }
+    const tls = await checkGatewayTlsStartup(cfg, signal, localCertificate?.ok);
+    // A failed fingerprint inspection already has a warning below.
+    return tls !== true && localCertificate?.ok === false ? false : tls;
+  };
   let timedOut = false;
   const cancelDeadline = scheduleAbsoluteDeadline(
     deadlineMs,
@@ -345,17 +370,44 @@ export async function gatewayStatusCommand(
               } catch {}
             }
           };
-          const [discovery, directResults, tunnelResult] = await Promise.all([
-            discoveryTask,
+          const [directResults, tunnelResult] = await Promise.all([
             Promise.all(directChecks.map(({ result }) => result)),
             probeTunnel(),
           ]);
+          const probed = [
+            ...(tunnelResult ? [tunnelResult] : []),
+            ...directResults.filter((entry) => entry.target.url !== tunnelResult?.target.url),
+          ];
+          // A same-port SSH forward must wait for the socket check alone.
+          const local = probed.find(({ target }) => target.kind === "localLoopback");
+          if (
+            !opts.json &&
+            !hasExplicitUrl &&
+            !opts.ssh &&
+            (portOverride !== undefined || !process.env.OPENCLAW_GATEWAY_URL?.trim()) &&
+            !configDiagnostics &&
+            local?.probe.connectSocketCode === "ECONNREFUSED" &&
+            !probed.some(({ probe }) => isProbeReachable(probe)) &&
+            isLoopbackGatewayStartupEligible(cfg)
+          ) {
+            const checked = await checkGatewayStartup({
+              deadlineMs,
+              signal: controller.signal,
+              checkLaunch: checkProbeLaunch,
+            });
+            if (checked) {
+              local.startupAdvice =
+                checked === true
+                  ? formatLocalGatewayStartHint({
+                      port: portOverride,
+                      lastTouchedVersion: cfg.meta?.lastTouchedVersion,
+                    })
+                  : checked.recovery;
+            }
+          }
           return {
-            discovery,
-            probed: [
-              ...(tunnelResult ? [tunnelResult] : []),
-              ...directResults.filter((entry) => entry.target.url !== tunnelResult?.target.url),
-            ],
+            discovery: await discoveryTask,
+            probed,
             sshTarget,
             sshTunnelStarted,
             sshTunnelError,
@@ -398,7 +450,7 @@ export async function gatewayStatusCommand(
   }
   if (reachable.length === 0 && probePass.discovery.length === 0) {
     const portFlag = portOverride === undefined ? "" : ` --port ${portOverride}`;
-    const statusCommand = formatCliCommand(
+    const statusCommand = formatRecoveryCommand(
       `openclaw gateway status --deep --require-rpc${portFlag}`,
     );
     const portNote = portOverride === undefined ? " for the configured port" : "";
@@ -569,6 +621,9 @@ export async function gatewayStatusCommand(
       `${colorize(rich, theme.heading, kindLabel)} ${colorize(rich, theme.muted, target.url)}`,
     );
     runtime.log(`  ${renderProbeSummaryLine(result.probe, rich)}`);
+    if (result.startupAdvice) {
+      runtime.log(colorize(rich, theme.info, terminalText`  ${result.startupAdvice}`));
+    }
     if (result.target.tunnel?.kind === "ssh") {
       runtime.log(
         `  ${colorize(rich, theme.muted, "ssh")}: ${colorize(rich, theme.command, result.target.tunnel.target)}`,

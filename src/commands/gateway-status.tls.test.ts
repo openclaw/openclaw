@@ -25,7 +25,10 @@ const boundary = vi.hoisted(() => ({
 // mock-isolation: Supply synthetic command input without reading operator configuration.
 vi.mock("../config/config.js", async (original) => ({
   ...(await original<typeof import("../config/config.js")>()),
-  readBestEffortConfig: boundary.config,
+  readBestEffortConfigSnapshot: async () => ({
+    config: await boundary.config(),
+    configDiagnostics: null,
+  }),
 }));
 // mock-isolation: Replace OpenSSH with a real TCP forwarder; TLS and Gateway clients stay real.
 vi.mock("../infra/ssh-tunnel.js", async (original) => ({

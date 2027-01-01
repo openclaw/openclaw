@@ -8,6 +8,7 @@ import { afterEach, assert, beforeEach, describe, expect, it, onTestFinished, vi
 import { WebSocketServer } from "ws";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../../test/helpers/tls-fixture.js";
+import { resolveConfigEnvVars } from "../../config/env-substitution.js";
 import { REDACTED_SENTINEL } from "../../config/redact-sentinel.js";
 import type { ExtraGatewayService } from "../../daemon/inspect.js";
 import type { ForeignLaunchdJob } from "../../daemon/launchd-foreign-jobs.js";
@@ -182,6 +183,7 @@ const loadConfigCalls = vi.fn((configPath: string) => configPath);
 let daemonConfigWarnings: Array<{ path: string; message: string }> = [];
 let cliConfigWarnings: Array<{ path: string; message: string }> = [];
 let configIssues: Array<{ path: string; message: string }> = [];
+let pluginIssues: typeof configIssues = [];
 let daemonLoadedConfig: Record<string, unknown>;
 let cliLoadedConfig: Record<string, unknown>;
 
@@ -205,26 +207,38 @@ vi.mock("../../config/paths.js", async (importOriginal) => ({
 
 vi.mock("../../config/io.runtime.js", () => ({
   createConfigIO: ({
+    env,
     configPath,
     observe,
     pluginValidation,
   }: {
+    env: NodeJS.ProcessEnv;
     configPath: string;
     observe?: boolean;
     pluginValidation?: "full" | "skip";
   }) => {
     const isDaemon = configPath.includes("/openclaw-daemon/");
-    const runtimeConfig = isDaemon ? daemonLoadedConfig : cliLoadedConfig;
+    const runtimeConfig = isDaemon
+      ? resolveConfigEnvVars(daemonLoadedConfig, env, { onMissing: () => {} })
+      : cliLoadedConfig;
     const warnings = isDaemon ? daemonConfigWarnings : cliConfigWarnings;
     createConfigIOCalls(configPath, pluginValidation, observe);
     return {
       readConfigFileSnapshot: async () => {
         readConfigFileSnapshotCalls(configPath);
+        const issues =
+          pluginValidation === "full" ? [...configIssues, ...pluginIssues] : [...configIssues];
+        if (env.GATEWAY_MODE === "invalid") {
+          issues.push({ path: "gateway.mode", message: "invalid mode" });
+        }
+        if (pluginValidation === "full" && env.TEST_TELEGRAM_POLICY === "not-a-policy") {
+          issues.push({ path: "channels.telegram.dmPolicy", message: "invalid value" });
+        }
         return {
           path: configPath,
           exists: true,
-          valid: configIssues.length === 0,
-          issues: configIssues,
+          valid: issues.length === 0,
+          issues,
           warnings: pluginValidation === "full" ? warnings : [],
           runtimeConfig,
           config: runtimeConfig,
@@ -356,7 +370,8 @@ vi.mock("../../infra/tailnet.js", () => ({
   pickPrimaryTailnetIPv4: () => pickPrimaryTailnetIPv4(),
 }));
 
-vi.mock("../../infra/tls/gateway.js", () => ({
+vi.mock("../../infra/tls/gateway.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/tls/gateway.js")>()),
   inspectGatewayTlsCertificate: (cfg: unknown) => inspectGatewayTlsCertificate(cfg),
 }));
 
@@ -439,6 +454,10 @@ describe("gatherDaemonStatus", () => {
       return await readFile(filePath, options);
     });
     envSnapshot = captureEnv([
+      "GATEWAY_MODE",
+      "TEST_TELEGRAM_POLICY",
+      "TEST_TOUCHED_VERSION",
+      "OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS",
       "OPENCLAW_STATE_DIR",
       "OPENCLAW_CONFIG_PATH",
       "OPENCLAW_GATEWAY_PORT",
@@ -458,6 +477,7 @@ describe("gatherDaemonStatus", () => {
     daemonConfigWarnings = [];
     cliConfigWarnings = [];
     configIssues = [];
+    pluginIssues = [];
     daemonLoadedConfig = {
       gateway: {
         bind: "lan",
@@ -578,6 +598,7 @@ describe("gatherDaemonStatus", () => {
         gatewayEdgeAuthValueForTarget({ config: input.config, targetUrl: input.url }),
       ).toBeUndefined();
       expect(input.config.gateway?.mode).toBe("local");
+      expect(await input.checkLocalStartup?.()).toBe(false);
       expect(input.config.gateway?.remote).toEqual({
         url: remoteUrl,
         edgeAuth,
@@ -589,6 +610,258 @@ describe("gatherDaemonStatus", () => {
       expect(daemonLoadedConfig).toEqual(originalConfig);
     },
   );
+
+  it.each([[], ["--bind", "lan"], ["--auth=password"]].map((args) => ({ args })))(
+    "checks service launch overrides $args",
+    async ({ args }) => {
+      setTestEnvValue("OPENCLAW_STATE_DIR", daemonEnvironment.OPENCLAW_STATE_DIR);
+      setTestEnvValue("OPENCLAW_CONFIG_PATH", daemonEnvironment.OPENCLAW_CONFIG_PATH);
+      serviceReadRuntime.mockResolvedValueOnce({ status: "stopped" });
+      daemonLoadedConfig = cliLoadedConfig = { gateway: { mode: "local", bind: "loopback" } };
+      serviceReadCommand.mockResolvedValueOnce({
+        programArguments: ["/bin/node", "cli", "gateway", "--port", "18789", ...args],
+        environment: daemonEnvironment,
+      });
+      await gatherStatus({ probe: true, deep: true });
+      expect(await probeInput().checkLocalStartup?.()).toBe(args.length === 0);
+    },
+  );
+  it.each([
+    ["shell only", undefined, false, false],
+    ["service environment", undefined, true, true],
+    ["saved password", "from-config", false, true],
+    [
+      "config environment",
+      { source: "env", provider: "default", id: "SERVICE_TEST_PASSWORD" },
+      false,
+      true,
+    ],
+    [
+      "shell-only reference",
+      { source: "env", provider: "default", id: "OPENCLAW_GATEWAY_PASSWORD" },
+      false,
+      false,
+    ],
+  ] as const)(
+    "checks the installed password independently of the shell: %s",
+    async (_source, password, installed, expected) => {
+      setTestEnvValue("OPENCLAW_STATE_DIR", daemonEnvironment.OPENCLAW_STATE_DIR);
+      setTestEnvValue("OPENCLAW_CONFIG_PATH", daemonEnvironment.OPENCLAW_CONFIG_PATH);
+      serviceReadRuntime.mockResolvedValueOnce({ status: "stopped" });
+      if (!installed) {
+        setTestEnvValue("OPENCLAW_GATEWAY_PASSWORD", "shell-only");
+      }
+      daemonLoadedConfig = {
+        env: { vars: { SERVICE_TEST_PASSWORD: "from-config" } },
+        gateway: { mode: "local", bind: "loopback", auth: { mode: "password", password } },
+      };
+      serviceReadCommand.mockResolvedValueOnce({
+        programArguments: ["gateway", "--port", "18789"],
+        environment: {
+          ...daemonEnvironment,
+          ...(installed ? { OPENCLAW_GATEWAY_PASSWORD: "from-service" } : {}),
+        },
+      });
+      await gatherStatus({ deep: true });
+      expect(await probeInput().checkLocalStartup?.()).toBe(expected);
+    },
+  );
+  it.each([false, true])("checks TLS on the selected launch config (deep=%s)", async (deep) => {
+    const dir = tempDirs.make("gateway-start-tls-");
+    setTestEnvValue("OPENCLAW_STATE_DIR", daemonEnvironment.OPENCLAW_STATE_DIR);
+    setTestEnvValue("OPENCLAW_CONFIG_PATH", daemonEnvironment.OPENCLAW_CONFIG_PATH);
+    daemonLoadedConfig = {
+      gateway: {
+        mode: "local",
+        bind: "loopback",
+        tls: {
+          enabled: true,
+          autoGenerate: false,
+          certPath: path.join(dir, "absent.pem"),
+          keyPath: path.join(dir, "absent.key"),
+        },
+      },
+    };
+    serviceReadRuntime.mockResolvedValueOnce({ status: "stopped" });
+    serviceReadCommand.mockResolvedValueOnce({
+      programArguments: ["gateway", "--port", "18789"],
+      environment: daemonEnvironment,
+    });
+    await gatherStatus({ deep });
+    expect(await probeInput().checkLocalStartup?.()).toEqual({
+      recovery: expect.stringContaining("gateway.tls.certPath"),
+    });
+  });
+
+  it.runIf(process.platform === "linux").each([false, true])(
+    "checks trusted service mode despite a stale inspection value (deep=%s)",
+    async (deep) => {
+      const state = path.join(tempDirs.make("gateway-managed-mode-"), "openclaw-daemon");
+      await fs.mkdir(state);
+      const configPath = path.join(state, "openclaw.json");
+      daemonLoadedConfig = { gateway: { mode: "${GATEWAY_MODE}", bind: "loopback" } };
+      await fs.writeFile(configPath, JSON.stringify(daemonLoadedConfig));
+      await fs.writeFile(path.join(state, ".env"), "GATEWAY_MODE=local\n");
+      setTestEnvValue("OPENCLAW_STATE_DIR", state);
+      setTestEnvValue("OPENCLAW_CONFIG_PATH", configPath);
+      setTestEnvValue("GATEWAY_MODE", "local");
+      serviceReadRuntime.mockResolvedValueOnce({ status: "stopped" });
+      serviceReadCommand.mockResolvedValueOnce({
+        programArguments: ["gateway", "--port", "18789"],
+        environment: {
+          OPENCLAW_CONFIG_PATH: configPath,
+          OPENCLAW_STATE_DIR: state,
+          OPENCLAW_SYSTEMD_UNIT: "openclaw-gateway.service",
+          OPENCLAW_SERVICE_MANAGED_ENV_KEYS: "GATEWAY_MODE",
+          GATEWAY_MODE: "invalid",
+        },
+      });
+      const status = await gatherStatus({ deep });
+      expect(status.config?.daemon?.valid).toBe(false);
+      expect(await probeInput().checkLocalStartup?.()).toBe(true);
+    },
+  );
+
+  it.each([undefined, "local", "remote"])(
+    "resolves the installed mode independently of the shell (unit value: %s)",
+    async (mode) => {
+      setTestEnvValue("OPENCLAW_STATE_DIR", daemonEnvironment.OPENCLAW_STATE_DIR);
+      setTestEnvValue("OPENCLAW_CONFIG_PATH", daemonEnvironment.OPENCLAW_CONFIG_PATH);
+      serviceReadRuntime.mockResolvedValueOnce({ status: "stopped" });
+      setTestEnvValue("GATEWAY_MODE", "local");
+      daemonLoadedConfig = { gateway: { mode: "${GATEWAY_MODE}", bind: "loopback" } };
+      serviceReadCommand.mockResolvedValueOnce({
+        programArguments: ["gateway", "--port", "18789"],
+        environment: { ...daemonEnvironment, ...(mode ? { GATEWAY_MODE: mode } : {}) },
+      });
+      await gatherStatus();
+      expect(await probeInput().checkLocalStartup?.()).toBe(mode === "local");
+    },
+  );
+  it.each([true, false])(
+    "checks channel schemas before startup (service=%s)",
+    async (installed) => {
+      setTestEnvValue("OPENCLAW_STATE_DIR", daemonEnvironment.OPENCLAW_STATE_DIR);
+      setTestEnvValue("OPENCLAW_CONFIG_PATH", daemonEnvironment.OPENCLAW_CONFIG_PATH);
+      daemonLoadedConfig = cliLoadedConfig = {
+        channels: { telegram: { allowFrom: "12345" } },
+        gateway: { mode: "local", bind: "loopback" },
+      };
+      pluginIssues = [{ path: "channels.telegram.allowFrom", message: "must be array" }];
+      serviceIsLoaded.mockResolvedValueOnce(installed);
+      serviceReadRuntime.mockResolvedValueOnce({ status: "stopped" });
+      serviceReadCommand.mockResolvedValueOnce(
+        installed
+          ? { programArguments: ["gateway", "--port", "18789"], environment: daemonEnvironment }
+          : null,
+      );
+      await gatherStatus();
+      expect(await probeInput().checkLocalStartup?.()).toEqual({
+        recovery: expect.stringContaining("channels.telegram.allowFrom"),
+      });
+    },
+  );
+
+  it("checks the caller channel settings before recommending an installed service", async () => {
+    setTestEnvValue("OPENCLAW_STATE_DIR", daemonEnvironment.OPENCLAW_STATE_DIR);
+    setTestEnvValue("OPENCLAW_CONFIG_PATH", daemonEnvironment.OPENCLAW_CONFIG_PATH);
+    setTestEnvValue("TEST_TELEGRAM_POLICY", "not-a-policy");
+    daemonLoadedConfig = {
+      gateway: { mode: "local", bind: "loopback" },
+      channels: { telegram: { dmPolicy: "${TEST_TELEGRAM_POLICY}" } },
+    };
+    serviceReadRuntime.mockResolvedValueOnce({ status: "stopped" });
+    serviceReadCommand.mockResolvedValueOnce({
+      programArguments: ["gateway", "--port", "18789"],
+      environment: { ...daemonEnvironment, TEST_TELEGRAM_POLICY: "pairing" },
+    });
+    await gatherStatus();
+    expect(await probeInput().checkLocalStartup?.()).toEqual({
+      recovery: expect.stringContaining("channels.telegram.dmPolicy"),
+    });
+  });
+
+  it.each([
+    { deep: false, callerVersion: "2099.1.1", serviceVersion: "2025.1.1" },
+    { deep: true, callerVersion: "2099.1.1", serviceVersion: "2025.1.1" },
+    { deep: false, callerVersion: "2025.1.1", serviceVersion: "2099.1.1" },
+  ])(
+    "checks caller $callerVersion and service $serviceVersion independently (deep=$deep)",
+    async ({ deep, callerVersion, serviceVersion }) => {
+      setTestEnvValue("OPENCLAW_STATE_DIR", daemonEnvironment.OPENCLAW_STATE_DIR);
+      setTestEnvValue("OPENCLAW_CONFIG_PATH", daemonEnvironment.OPENCLAW_CONFIG_PATH);
+      setTestEnvValue("TEST_TOUCHED_VERSION", callerVersion);
+      deleteTestEnvValue("OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS");
+      daemonLoadedConfig = {
+        gateway: { mode: "local", bind: "loopback" },
+        meta: { lastTouchedVersion: "${TEST_TOUCHED_VERSION}" },
+      };
+      serviceReadRuntime.mockResolvedValueOnce({ status: "stopped" });
+      serviceReadCommand.mockResolvedValueOnce({
+        programArguments: ["gateway", "--port", "18789"],
+        environment: { ...daemonEnvironment, TEST_TOUCHED_VERSION: serviceVersion },
+      });
+      await gatherStatus({ probe: true, deep });
+      expect(await probeInput().checkLocalStartup?.()).toEqual({
+        recovery: expect.stringContaining("2099.1.1"),
+      });
+    },
+  );
+
+  it("withholds startup for a different service state directory sharing the config", async () => {
+    setTestEnvValue("OPENCLAW_CONFIG_PATH", daemonEnvironment.OPENCLAW_CONFIG_PATH);
+    daemonLoadedConfig = cliLoadedConfig = { gateway: { mode: "local", bind: "loopback" } };
+    serviceReadCommand.mockResolvedValueOnce({
+      programArguments: ["gateway", "--port", "18789"],
+      environment: daemonEnvironment,
+    });
+    await gatherStatus({ probe: true, deep: true });
+    expect(await probeInput().checkLocalStartup?.()).toBe(false);
+  });
+  it.each([undefined, "serve"] as const)(
+    "uses the Fly service bind default for Tailscale %s",
+    async (mode) => {
+      setTestEnvValue("OPENCLAW_STATE_DIR", daemonEnvironment.OPENCLAW_STATE_DIR);
+      setTestEnvValue("OPENCLAW_CONFIG_PATH", daemonEnvironment.OPENCLAW_CONFIG_PATH);
+      serviceReadRuntime.mockResolvedValueOnce({ status: "stopped" });
+      daemonLoadedConfig = cliLoadedConfig = {
+        gateway: {
+          mode: "local",
+          auth: { mode: "token", token: "fixture-token" },
+          tailscale: { mode },
+        },
+      };
+      serviceReadCommand.mockResolvedValueOnce({
+        programArguments: ["/bin/node", "cli", "gateway", "--port", "18789"],
+        environment: { ...daemonEnvironment, FLY_MACHINE_ID: "test", FLY_APP_NAME: "test" },
+      });
+      await gatherStatus({ probe: true, deep: true });
+      expect(await probeInput().checkLocalStartup?.()).toBe(mode === "serve");
+    },
+  );
+  it("withholds foreground advice when the caller needs a wider bind", async () => {
+    daemonLoadedConfig = { gateway: { mode: "local", bind: "loopback" } };
+    cliLoadedConfig = { gateway: { mode: "local", bind: "lan" } };
+    await gatherStatus({ probe: true, deep: true });
+    expect(await probeInput().checkLocalStartup?.()).toBe(false);
+  });
+  it("does not offer a local start when only the service resolves local mode", async () => {
+    daemonLoadedConfig = { gateway: { mode: "local" } };
+    cliLoadedConfig = { gateway: { mode: "remote" } };
+    await gatherStatus({ probe: true, deep: true });
+    expect(await probeInput().checkLocalStartup?.()).toBe(false);
+  });
+  it.each([
+    {
+      name: "a remote profile with no remote.url",
+      config: { gateway: { mode: "remote" as const } },
+    },
+    { name: "an unset gateway mode", config: { gateway: {} } },
+  ])("keeps startup eligibility false for $name", async ({ config }) => {
+    daemonLoadedConfig = config;
+    await gatherStatus({ probe: true });
+    expect(await probeInput().checkLocalStartup?.()).toBe(false);
+  });
 
   it.each(
     [
@@ -863,6 +1136,7 @@ describe("gatherDaemonStatus", () => {
         tlsFingerprint: "sha256:11:22:33:44",
       }),
     );
+    expect(await probeInput().checkLocalStartup?.()).toBe(false);
   });
 
   it.each([

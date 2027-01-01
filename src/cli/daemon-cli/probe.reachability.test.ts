@@ -23,6 +23,11 @@ const { gatherStatus, confirm, startGateway, installGateway, target } = vi.hoist
   installGateway: vi.fn(),
   target: { url: "ws://127.0.0.1:18789" },
 }));
+const readOwner = vi.hoisted(() => vi.fn());
+vi.mock("../../infra/gateway-owner-lease.js", () => ({
+  readGatewayOwnerLease: readOwner,
+  readGatewayOwnerLeaseAsync: readOwner,
+}));
 vi.mock("./status.gather.js", () => ({ gatherDaemonStatus: gatherStatus }));
 vi.mock("../prompt.js", () => ({ promptYesNo: confirm }));
 vi.mock("./lifecycle.js", () => ({ runDaemonStart: startGateway }));
@@ -197,6 +202,121 @@ describe("Gateway reachability over real sockets", () => {
       expect(output).not.toContain("gateway start");
     },
   );
+
+  async function closedLoopbackUrl() {
+    const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await once(wss, "listening");
+    const address = wss.address();
+    assert(address && typeof address !== "string");
+    const url = `ws://127.0.0.1:${address.port}`;
+    await closeMinimalGatewayServer(wss);
+    return url;
+  }
+
+  it.each([false, true])(
+    "distinguishes explicit URLs on connection refusal (RPC=%s)",
+    async (requireRpc) => {
+      await createState();
+      const url = await closedLoopbackUrl();
+      const checkLocalStartup = vi.fn(async () => true);
+      for (const urlOverride of [undefined, url]) {
+        const rpc = await probeGatewayStatus({
+          url,
+          urlOverride,
+          checkLocalStartup,
+          token: "synthetic-token",
+          config: { gateway: { mode: "local" } },
+          timeoutMs: 2_000,
+          requireRpc,
+        });
+        expect(rpc).toMatchObject({
+          ok: false,
+          connectSocketCode: "ECONNREFUSED",
+          localTarget: !urlOverride,
+        });
+      }
+      await probeGatewayStatus({
+        url,
+        checkLocalStartup,
+        json: true,
+        timeoutMs: 2_000,
+        requireRpc,
+      });
+      expect(checkLocalStartup).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("does not check installed launch settings on a successful probe", async () => {
+    await createState();
+    const url = await createListener((ws) => serveStatus(ws, []));
+    const checkLocalStartup = vi.fn(async () => true);
+    const rpc = await probeGatewayStatus({
+      url,
+      checkLocalStartup,
+      config: { gateway: { mode: "local", auth: { mode: "none" } } },
+      timeoutMs: 2_000,
+    });
+    expect(rpc.ok).toBe(true);
+    expect(checkLocalStartup).not.toHaveBeenCalled();
+  });
+
+  it("keeps the refused socket result when launch config inspection consumes the remaining time", async () => {
+    await createState();
+    const url = await closedLoopbackUrl();
+    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+    const checkLocalStartup = vi.fn(async (signal?: AbortSignal) => {
+      clock.mockReturnValue(100);
+      if (signal && !signal.aborted) {
+        await once(signal, "abort");
+      }
+      return true;
+    });
+    try {
+      const result = await probeGatewayStatus({
+        url,
+        token: "synthetic-token",
+        config: { gateway: { mode: "local" } },
+        checkLocalStartup,
+        timeoutMs: 100,
+      });
+      expect(checkLocalStartup.mock.calls[0]?.[0]?.aborted).toBe(true);
+      expect(result).toMatchObject({
+        ok: false,
+        connectSocketCode: "ECONNREFUSED",
+        localTarget: false,
+      });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("skips startup inspection for reachability-only callers on a refused socket", async () => {
+    await createState();
+    const url = await closedLoopbackUrl();
+    readOwner.mockClear();
+    const rpc = await probeGatewayStatus({
+      url,
+      config: { gateway: { mode: "local" } },
+      timeoutMs: 2000,
+    });
+    expect(rpc).toMatchObject({ ok: false, connectSocketCode: "ECONNREFUSED", localTarget: false });
+    expect(readOwner).not.toHaveBeenCalled();
+  });
+
+  it("withholds startup advice while a foreground owner holds the refused port", async () => {
+    await createState();
+    const url = await closedLoopbackUrl();
+    readOwner.mockReturnValueOnce({ state: "live", mode: "foreground" });
+    const rpc = await probeGatewayStatus({
+      url,
+      checkLocalStartup: async () => true,
+      config: { gateway: { mode: "local" } },
+      timeoutMs: 2000,
+      token: "synthetic-token",
+    });
+    expect(readOwner).toHaveBeenCalledWith({ env: process.env, signal: expect.any(AbortSignal) });
+    expect(rpc).toMatchObject({ ok: false, connectSocketCode: "ECONNREFUSED", localTarget: false });
+  });
 
   it("preserves the accepted handshake when a subsequent status RPC fails", async () => {
     await createState();

@@ -36,6 +36,10 @@ import {
 import { defaultRuntime } from "../../runtime.js";
 import { displayPath } from "../../utils.js";
 import { formatCliCommand } from "../command-format.js";
+import {
+  formatLocalGatewayStartHint,
+  isStoppedGatewayServiceTarget,
+} from "../gateway-start-hint.js";
 import { formatServiceCommand, quoteCliArg } from "../quote-cli-arg.js";
 import {
   createCliStatusTextStyles,
@@ -58,8 +62,17 @@ import { printExtraGatewayServices } from "./status.print-extra-services.js";
 
 export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; deep?: boolean }) {
   if (opts.json) {
+    const {
+      localTarget: _local,
+      startupVersion: _startupVersion,
+      startupRecovery: _startupRecovery,
+      connectSocketCode: _code,
+      requestDispatched: _sent,
+      ...publicRpc
+    } = status.rpc ?? {};
     defaultRuntime.writeJson({
       ...maskStatusCommandLines(status),
+      ...(status.rpc ? { rpc: publicRpc } : {}),
       extraServices: status.extraServices.map(({ sourcePath: _sourcePath, ...service }) => service),
       service: projectDaemonServiceForJson(status.service, { includeDefinitionPaths: false }),
     });
@@ -87,7 +100,11 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
   const runtimeStatus = service.runtime?.status;
   const systemd = service.runtime?.systemd;
   const commandEnv = service.command?.environment ?? process.env;
-  const targetServiceRunning = serviceTargetsProbe && serviceLoaded && runtimeStatus === "running";
+  const startRefusal =
+    serviceTargetsProbe && runtimeStatus !== "running" && !rpc?.ok && !rpc?.gatewayReached
+      ? systemd?.startRefusal
+      : undefined;
+  const targetServiceRunning = serviceTargetsProbe && runtimeStatus === "running";
   const serviceText = serviceLoaded
     ? service.loadedText
     : service.loadState.status === "not-loaded"
@@ -314,7 +331,12 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
   }
 
   const runtimeLine = formatRuntimeStatus(
-    service.inspectionReason ? { ...service.runtime, detail: undefined } : service.runtime,
+    service.inspectionReason ||
+      ((serviceTargetsProbe || runtimeStatus === "running") &&
+        systemd?.startRefusal &&
+        service.runtime?.detail === systemd.startRefusal.message)
+      ? { ...service.runtime, detail: undefined }
+      : service.runtime,
   );
   if (runtimeLine) {
     const runtimeColor = resolveRuntimeStatusColor(runtimeStatus);
@@ -386,6 +408,38 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
       const lines = (rpc.error ?? "unknown").split(/\r?\n/).filter(Boolean);
       for (const line of lines.slice(0, 12)) {
         defaultRuntime.error(`  ${errorText(terminalText`${line}`)}`);
+      }
+      const stoppedService = isStoppedGatewayServiceTarget({
+        target: service.targetRole === "target",
+        loaded: serviceLoaded,
+        runtime: service.runtime,
+        portSource: status.gateway?.portSource,
+      });
+      if (
+        rpc.localTarget &&
+        rpc.connectSocketCode === "ECONNREFUSED" &&
+        !rpc.requestDispatched &&
+        !rpc.gatewayReached &&
+        !targetServiceRunning &&
+        !startRefusal &&
+        status.port?.status !== "busy" &&
+        status.gateway &&
+        (stoppedService || status.gateway.bindMode === "loopback") &&
+        !status.config?.mismatch &&
+        status.config?.cli.valid !== false &&
+        (stoppedService || status.config?.daemon?.valid !== false) &&
+        (!status.portCli || status.gateway.portSource === "cli")
+      ) {
+        const { port, portSource } = status.gateway;
+        const checkPort = portSource !== "env/config" ? port : undefined;
+        const hint =
+          rpc.startupRecovery ??
+          formatLocalGatewayStartHint({
+            port: checkPort,
+            stoppedService,
+            lastTouchedVersion: rpc.startupVersion,
+          });
+        defaultRuntime.error(`  ${infoText(hint)}`);
       }
     }
     if (rpc.authWarning) {
@@ -477,7 +531,9 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
 
   const disabledTask = process.platform === "win32" && service.runtime?.state === "Disabled";
   const missingGuiSession = service.runtime?.missingGuiSession;
-  if (service.runtime?.missingUnit) {
+  if (startRefusal) {
+    printError(terminalText`${startRefusal.message}`);
+  } else if (service.runtime?.missingUnit) {
     if (serviceTargetsProbe) {
       printError("Service unit not found.");
       const recovery = installBlock ?? `Run: ${installCommand}`;

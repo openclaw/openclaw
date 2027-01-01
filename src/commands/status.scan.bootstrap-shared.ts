@@ -82,7 +82,7 @@ type StatusScanCoreBootstrapParams<TAgentStatus> = {
   configPath: string;
   env: NodeJS.ProcessEnv;
   hasConfiguredChannels: boolean;
-  opts: StatusGatewayProbeBudget & { all?: boolean };
+  opts: StatusGatewayProbeBudget & { all?: boolean; includeStartupAdvice?: boolean };
   fetchGitUpdate?: boolean;
   includeRegistryUpdate?: boolean;
   includeLocalStatusRpcFallback?: boolean;

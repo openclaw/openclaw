@@ -14,6 +14,7 @@ import { isGatewayTransportError } from "../../gateway/transport-error.js";
 import { isAbortError } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import type { GatewayCrashRecord } from "../../infra/gateway-crash.js";
+import { checkGatewayStartup, type GatewayStartupCheck } from "../gateway-start-hint.js";
 import { withProgress } from "../progress.js";
 
 const CONNECT_ERROR_DETAIL_CODE_VALUES: ReadonlySet<string> = new Set(
@@ -112,6 +113,7 @@ export async function probeGatewayStatus(opts: {
   token?: string;
   password?: string;
   config?: OpenClawConfig;
+  checkLocalStartup?: (signal?: AbortSignal) => Promise<GatewayStartupCheck>;
   tlsFingerprint?: string;
   timeoutMs: number;
   signal?: AbortSignal;
@@ -123,6 +125,55 @@ export async function probeGatewayStatus(opts: {
   onRecentCrashes?: (crashes: readonly GatewayCrashRecord[]) => void;
 }) {
   const kind = opts.requireRpc ? "read" : "connect";
+  const localTarget =
+    !opts.urlOverride &&
+    (opts.localPortOverride !== undefined || opts.url !== process.env.OPENCLAW_GATEWAY_URL?.trim());
+  const deadlineMs = performance.now() + opts.timeoutMs;
+  const startupTarget = async (
+    code: string | undefined,
+    reached?: boolean,
+    dispatched?: boolean,
+  ): Promise<{
+    connectSocketCode?: string;
+    requestDispatched?: boolean;
+    localTarget?: boolean;
+    startupRecovery?: string;
+  }> => {
+    if (!code) {
+      return {};
+    }
+    const failure = {
+      connectSocketCode: code,
+      ...(dispatched !== undefined ? { requestDispatched: dispatched } : {}),
+      localTarget: false,
+    };
+    if (
+      !localTarget ||
+      !opts.checkLocalStartup ||
+      code !== "ECONNREFUSED" ||
+      reached ||
+      dispatched ||
+      opts.json ||
+      opts.signal?.aborted ||
+      performance.now() >= deadlineMs
+    ) {
+      return failure;
+    }
+    const checked = await checkGatewayStartup({
+      deadlineMs,
+      signal: opts.signal,
+      checkLaunch: opts.checkLocalStartup,
+    });
+    opts.signal?.throwIfAborted();
+    if (!checked) {
+      return failure;
+    }
+    return {
+      ...failure,
+      localTarget: true,
+      ...(checked === true ? {} : { startupRecovery: checked.recovery }),
+    };
+  };
   let auth: GatewayProbeAuthSummary | undefined;
   let server: GatewayProbeServerSummary | undefined;
   let eventLoop: HelloOk["snapshot"]["health"]["eventLoop"] | undefined;
@@ -237,6 +288,7 @@ export async function probeGatewayStatus(opts: {
       ok: false,
       kind,
       ...(result.gatewayReached ? { gatewayReached: true as const } : {}),
+      ...(await startupTarget(result.connectSocketCode, result.gatewayReached)),
       ...(result.error === "timeout" && !result.close ? { timedOut: true as const } : {}),
       capability: auth?.capability,
       auth,
@@ -262,6 +314,9 @@ export async function probeGatewayStatus(opts: {
         : {}),
       ...(isGatewayTransportError(err) && err.kind === "timeout"
         ? { timedOut: true as const }
+        : {}),
+      ...(isGatewayTransportError(err)
+        ? await startupTarget(err.socketCode, gatewayReached, err.requestDispatched)
         : {}),
       ...(auth ? { auth, capability: auth.capability } : {}),
       ...(server ? { server, ...(server.version != null ? { version: server.version } : {}) } : {}),

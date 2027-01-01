@@ -18,7 +18,7 @@ const resolveGatewayProbeSnapshot = (
 ) =>
   resolveGatewayProbeSnapshotOwner({
     cfg,
-    opts,
+    opts: { ...opts, includeStartupAdvice: true },
     configPath: "/tmp/openclaw.json",
     env: process.env,
   });
@@ -68,6 +68,17 @@ vi.mock("../gateway/probe-target.js", () => ({
   resolveGatewayProbeTarget: mocks.resolveGatewayProbeTarget,
 }));
 
+const { readOwner, readLock, readLaunchConfig } = vi.hoisted(() => ({
+  readOwner: vi.fn(),
+  readLock: vi.fn(),
+  readLaunchConfig: vi.fn(),
+}));
+vi.mock("../infra/gateway-lock.js", () => ({ readActiveGatewayLockIdentity: readLock }));
+vi.mock("../cli/daemon-cli/status.config.js", () => ({ readDaemonStatusConfig: readLaunchConfig }));
+vi.mock("../infra/gateway-owner-lease.js", () => ({
+  readGatewayOwnerLease: readOwner,
+  readGatewayOwnerLeaseAsync: readOwner,
+}));
 vi.mock("../gateway/probe.js", () => ({
   probeGateway: mocks.probeGateway,
 }));
@@ -94,6 +105,10 @@ describe("resolveGatewayProbeSnapshot", () => {
     vi.clearAllMocks();
     vi.spyOn(performance, "now").mockReturnValue(0);
     mocks.waitForGatewayDiagnosticReadiness.mockReset();
+    readLaunchConfig.mockReset().mockResolvedValue({
+      summary: { valid: true },
+      cfg: { gateway: { mode: "local", bind: "loopback" } },
+    });
     gatewayTarget();
     mocks.resolveGatewayProbeTarget.mockReturnValue({
       mode: "local",
@@ -156,6 +171,7 @@ describe("resolveGatewayProbeSnapshot", () => {
   });
 
   it.each([
+    { waitOutcome: "stopped-free", startupPhase: undefined, error: "stopped" },
     { waitOutcome: "still-starting", startupPhase: "plugins", error: null },
     { waitOutcome: "timeout", startupPhase: undefined, error: "connection refused" },
   ])(
@@ -166,18 +182,226 @@ describe("resolveGatewayProbeSnapshot", () => {
         healthy: false,
         elapsedMs: 60_000,
         waitOutcome,
+        canStartService: true,
+        runtime: { status: "stopped" },
+        portUsage: { status: "free" },
         startupPhase,
         probeError: error,
       });
-      const result = await resolveGatewayProbeSnapshot();
+      const result = await resolveGatewayProbeSnapshot({
+        gateway: { mode: "local", auth: { mode: "none" } },
+      });
 
       expect(result.gatewayProbe).toMatchObject({ ok: false, error });
       expect(result.gatewayProbe?.startupPhase).toBe(startupPhase);
+      expect(result.gatewayProbe?.startupCommand).toBe(
+        waitOutcome === "stopped-free" ? "start" : undefined,
+      );
       expect(result.localGatewayHealthy).toBe(false);
       expect(mocks.probeGateway).not.toHaveBeenCalled();
       expect(mocks.callGateway).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    [undefined, "run"],
+    ["dead", "run"],
+    ["live", undefined],
+    ["unknown", undefined],
+  ] as const)(
+    "checks state ownership on a refusal without readiness (owner=%s)",
+    async (state, expected) => {
+      mocks.resolveGatewayProbeAuthResolution.mockResolvedValue({ auth: {} });
+      readOwner.mockReturnValueOnce(state && { state, port: 33541 });
+      mocks.probeGateway.mockResolvedValueOnce({
+        ...unreachableProbe(),
+        connectSocketCode: "ECONNREFUSED",
+      });
+      const result = await resolveGatewayProbeSnapshot({ gateway: { mode: "local", port: 18789 } });
+      expect(result.gatewayProbe?.startupCommand).toBe(expected);
+    },
+  );
+
+  it.each([60, 100])(
+    "keeps overview lock inspection within the budget after %d ms",
+    async (elapsed) => {
+      const budget = createStatusGatewayProbeBudget(100);
+      mocks.probeGateway.mockImplementationOnce(async () => {
+        vi.spyOn(performance, "now").mockReturnValue(elapsed);
+        return { ...unreachableProbe(), connectSocketCode: "ECONNREFUSED" };
+      });
+      await resolveGatewayProbeSnapshot({ gateway: { mode: "local", bind: "loopback" } }, budget);
+      if (elapsed === 100) {
+        expect(readLock).not.toHaveBeenCalled();
+      } else {
+        expect(readLock).toHaveBeenCalledWith(
+          expect.objectContaining({ timeoutMs: 40, signal: expect.any(AbortSignal) }),
+        );
+      }
+    },
+  );
+
+  it.each([true, false])(
+    "keeps the unauthenticated socket result before service advice (enabled=%s)",
+    async (enabled) => {
+      const cfg = { gateway: { mode: "local", auth: { mode: "password" } } } as const;
+      const error = "connect ECONNREFUSED 127.0.0.1:18789";
+      mocks.resolveGatewayProbeAuthResolution.mockResolvedValueOnce({ auth: {} });
+      mocks.probeGateway.mockResolvedValueOnce({
+        ...unreachableProbe(),
+        connectSocketCode: "ECONNREFUSED",
+        error,
+      });
+      mocks.waitForGatewayDiagnosticReadiness.mockImplementationOnce(async () => {
+        expect(mocks.probeGateway).toHaveBeenCalledOnce();
+        return enabled
+          ? {
+              waitOutcome: "stopped-free",
+              runtime: { status: "stopped" },
+              portUsage: { status: "free" },
+              canStartService: true,
+            }
+          : undefined;
+      });
+      readLaunchConfig.mockResolvedValueOnce({ cfg, summary: { valid: true } });
+      const result = await resolveGatewayProbeSnapshot(cfg);
+      expect(mocks.waitForGatewayDiagnosticReadiness).toHaveBeenCalledOnce();
+      expect(result.gatewayProbe?.error).toBe(error);
+      expect(result.gatewayProbe?.startupCommand).toBe(enabled ? "start" : undefined);
+    },
+  );
+
+  it("keeps the socket error and maintenance refusal without a foreground fallback", async () => {
+    const error = "connect ECONNREFUSED 127.0.0.1:18789";
+    const startRefusal = { reason: "refuse-manual-start", message: "RefuseManualStart=yes" };
+    mocks.resolveGatewayProbeAuthResolution.mockResolvedValueOnce({ auth: {} });
+    mocks.probeGateway.mockResolvedValueOnce({
+      ...unreachableProbe(),
+      connectSocketCode: "ECONNREFUSED",
+      error,
+    });
+    mocks.waitForGatewayDiagnosticReadiness.mockResolvedValueOnce({
+      waitOutcome: "stopped-free",
+      runtime: { status: "stopped", systemd: { startRefusal } },
+      portUsage: { status: "free" },
+      startupRecovery: startRefusal.message,
+    });
+
+    const result = await resolveGatewayProbeSnapshot({
+      gateway: { mode: "local", auth: { mode: "token" } },
+    });
+
+    expect(result.gatewayProbe).toMatchObject({ error, startupRecovery: startRefusal.message });
+    expect(result.gatewayProbe?.startupCommand).toBeUndefined();
+    expect(readLaunchConfig).not.toHaveBeenCalled();
+    expect(readLock).not.toHaveBeenCalled();
+  });
+
+  it("skips extra service inspection when a credentialless probe reaches the Gateway", async () => {
+    mocks.resolveGatewayProbeAuthResolution.mockResolvedValueOnce({ auth: {} });
+    mocks.probeGateway.mockResolvedValueOnce({ ...unreachableProbe(), ok: true, error: null });
+    const result = await resolveGatewayProbeSnapshot({
+      gateway: { mode: "local", auth: { mode: "password" } },
+    });
+    expect(result.gatewayReachable).toBe(true);
+    expect(mocks.waitForGatewayDiagnosticReadiness).not.toHaveBeenCalled();
+    expect(readOwner).not.toHaveBeenCalled();
+  });
+
+  it("preserves the concrete socket failure without any text-only startup checks", async () => {
+    mocks.resolveGatewayProbeAuthResolution.mockResolvedValueOnce({ auth: {} });
+    mocks.waitForGatewayDiagnosticReadiness.mockImplementationOnce(async ({ checkServiceStart }) =>
+      checkServiceStart
+        ? {
+            waitOutcome: "stopped-free",
+            canStartService: true,
+            runtime: { status: "stopped" },
+            portUsage: { status: "free" },
+          }
+        : undefined,
+    );
+    const error = "connect ECONNREFUSED 127.0.0.1:18789";
+    mocks.probeGateway.mockResolvedValueOnce({
+      ...unreachableProbe(),
+      connectSocketCode: "ECONNREFUSED",
+      error,
+    });
+    const result = await resolveGatewayProbeSnapshotOwner({
+      cfg: { gateway: { mode: "local", auth: { mode: "password" } } },
+      configPath: "/tmp/openclaw.json",
+      env: process.env,
+      opts: createStatusGatewayProbeBudget(),
+    });
+    expect(result.gatewayProbe?.error).toBe(error);
+    expect(result.gatewayProbe?.startupCommand).toBeUndefined();
+    expect(readLaunchConfig).not.toHaveBeenCalled();
+    expect(readOwner).not.toHaveBeenCalled();
+    expect(readLock).not.toHaveBeenCalled();
+  });
+
+  it("bounds supplemental launch validation by the overview deadline", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const started = Promise.withResolvers<void>();
+    const config = Promise.withResolvers<unknown>();
+    readLaunchConfig.mockImplementationOnce(() => {
+      started.resolve();
+      return config.promise;
+    });
+    mocks.probeGateway.mockResolvedValueOnce({
+      ...unreachableProbe(),
+      connectSocketCode: "ECONNREFUSED",
+    });
+    const pending = resolveGatewayProbeSnapshot(
+      { gateway: { mode: "local", bind: "loopback" } },
+      createStatusGatewayProbeBudget(100),
+    );
+    try {
+      await started.promise;
+      vi.spyOn(performance, "now").mockReturnValue(100);
+      await vi.advanceTimersByTimeAsync(100);
+      const result = await Promise.race([pending, Promise.resolve(undefined)]);
+      expect(result?.gatewayProbe?.connectSocketCode).toBe("ECONNREFUSED");
+      expect(result?.gatewayProbe?.startupCommand).toBeUndefined();
+    } finally {
+      config.resolve({ summary: { valid: false } });
+      vi.useRealTimers();
+      await pending;
+    }
+  });
+
+  it("retains the installed binary recovery across the overview scan", async () => {
+    mocks.waitForGatewayDiagnosticReadiness.mockResolvedValueOnce({
+      waitOutcome: "stopped-free",
+      runtime: { status: "stopped" },
+      portUsage: { status: "free" },
+      startupRecovery: "Run the newer openclaw binary",
+    });
+    const result = await resolveGatewayProbeSnapshot({
+      gateway: { mode: "local", bind: "loopback" },
+    });
+    expect(result.gatewayProbe?.startupCommand).toBeUndefined();
+    expect(result.gatewayProbe?.startupRecovery).toContain("Run the newer openclaw binary");
+    expect(mocks.probeGateway).not.toHaveBeenCalled();
+  });
+
+  it("reports a channel validation failure instead of foreground startup", async () => {
+    readLaunchConfig.mockResolvedValueOnce({
+      summary: {
+        valid: false,
+        issues: [{ path: "channels.telegram.allowFrom", message: "must be array" }],
+      },
+    });
+    mocks.probeGateway.mockResolvedValueOnce({
+      ...unreachableProbe(),
+      connectSocketCode: "ECONNREFUSED",
+    });
+    const result = await resolveGatewayProbeSnapshot({
+      gateway: { mode: "local", bind: "loopback" },
+    });
+    expect(result.gatewayProbe?.startupCommand).toBeUndefined();
+    expect(result.gatewayProbe?.startupRecovery).toContain("channels.telegram.allowFrom");
+    expect(result.gatewayProbe?.startupRecovery).toContain("openclaw config validate");
+  });
 
   it("preserves a connected scope denial without another probe", async () => {
     const warning =

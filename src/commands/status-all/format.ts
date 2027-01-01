@@ -1,6 +1,8 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
+import { formatLocalGatewayStartHint } from "../../cli/gateway-start-hint.js";
 import { resolveGatewayPort } from "../../config/config.js";
+import type { BestEffortConfigSnapshot } from "../../config/io.js";
 import type { OpenClawConfig } from "../../config/types.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import type { GatewayServiceLoadState } from "../../daemon/service-types.js";
@@ -32,6 +34,8 @@ type StatusGatewayConnection = {
 type StatusGatewayProbe = {
   connectLatencyMs?: number | null;
   error?: string | null;
+  startupCommand?: "run" | "start";
+  startupRecovery?: string;
   startupPhase?: string;
 } | null;
 
@@ -126,8 +130,9 @@ function formatStatusServiceValue(params: StatusManagedService): string {
 }
 
 export function buildStatusOverviewSurfaceRows(params: {
+  configDiagnostics?: BestEffortConfigSnapshot["configDiagnostics"];
   differentGatewayFolders?: { cli: string; gateway: string };
-  cfg: Pick<OpenClawConfig, "update" | "gateway" | "telemetry" | "database">;
+  cfg: Pick<OpenClawConfig, "update" | "gateway" | "telemetry" | "database" | "meta">;
   update: UpdateCheckResult;
   tailscaleMode: string;
   tailscaleDns?: string | null;
@@ -185,8 +190,27 @@ export function buildStatusOverviewSurfaceRows(params: {
   const authText = params.gatewayReachable
     ? `auth ${formatGatewayAuthUsed(params.gatewayProbeAuth)}`
     : "";
+  const startupCommand = params.gatewayProbe?.startupCommand;
+  const canShowStartupAdvice =
+    !params.gatewayReachable &&
+    !params.remoteUrlMissing &&
+    !params.configDiagnostics &&
+    !params.gatewayProbe?.startupPhase &&
+    params.gatewayConnection.urlSource === "local loopback";
+  const startHint = canShowStartupAdvice
+    ? (params.gatewayProbe?.startupRecovery ??
+      (startupCommand
+        ? formatLocalGatewayStartHint({
+            stoppedService: startupCommand === "start",
+            lastTouchedVersion: params.cfg.meta?.lastTouchedVersion,
+          })
+        : null))
+    : null;
   const modeLabel = `${params.gatewayMode}${params.remoteUrlMissing ? " (remote.url missing)" : ""}`;
   const gatewaySelfValue = formatGatewaySelfSummary(params.gatewaySelf);
+  const gatewayServiceValue = formatStatusServiceValue(params.gatewayService);
+  const startupAdvice =
+    startHint && !gatewayServiceValue.includes(startHint) ? terminalText` · ${startHint}` : "";
   const gatewayValue =
     params.nodeOnlyGateway?.gatewayValue ??
     `${modeLabel} · ${targetTextWithSource} · ${
@@ -197,7 +221,7 @@ export function buildStatusOverviewSurfaceRows(params: {
           : decorateWarn(reachText)
     }${
       params.gatewayReachable && !params.remoteUrlMissing && authText ? ` · ${authText}` : ""
-    }${gatewaySelfValue ? ` · ${gatewaySelfValue}` : ""}`;
+    }${startupAdvice}${gatewaySelfValue ? ` · ${gatewaySelfValue}` : ""}`;
   const dashboardUrl =
     params.advertisedControlUiLinks?.httpUrl ??
     ((params.cfg.gateway?.controlUi?.enabled ?? true)
@@ -209,7 +233,6 @@ export function buildStatusOverviewSurfaceRows(params: {
           tlsEnabled: params.cfg.gateway?.tls?.enabled === true,
         }).httpUrl
       : null);
-  const gatewayServiceValue = formatStatusServiceValue(params.gatewayService);
   const nodeServiceValue = formatStatusServiceValue(params.nodeService);
   const decorateTailscaleOff = params.decorateTailscaleOff ?? ((value: string) => value);
   const decorateTailscaleWarn = params.decorateTailscaleWarn ?? ((value: string) => value);

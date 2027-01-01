@@ -4,6 +4,11 @@ import {
   GATEWAY_CLIENT_NAMES,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import { listAgentEntries } from "../agents/agent-scope-config.js";
+import {
+  checkGatewayStartup,
+  checkGatewayForegroundStartup,
+  hasGatewayReadinessAuth,
+} from "../cli/gateway-start-hint.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { buildGatewayConnectionDetailsWithResolvers } from "../gateway/connection-details.js";
 import { normalizeControlUiBasePath } from "../gateway/control-ui-shared.js";
@@ -81,6 +86,7 @@ export async function resolveGatewayProbeSnapshot(params: {
   opts: StatusGatewayProbeBudget & {
     all?: boolean;
     skipProbe?: boolean;
+    includeStartupAdvice?: boolean;
     detailLevel?: "none" | "presence" | "full";
     localStatusRpcFallback?: boolean;
     onProgress?: (phase: string) => void;
@@ -94,6 +100,8 @@ export async function resolveGatewayProbeSnapshot(params: {
   const originScopedDeviceAuth =
     mode === "remote" || Boolean(process.env.OPENCLAW_GATEWAY_URL?.trim());
   const shouldProbe = params.opts.skipProbe !== true && !remoteUrlMissing;
+  const includeStartupAdvice =
+    params.opts.includeStartupAdvice === true && params.cfg.gateway?.mode === "local";
   const signal = getAsyncWorkSignal();
   const gatewayProbeAuthResolution = shouldProbe
     ? await import("./status.gateway-probe.js").then(({ resolveGatewayProbeAuthResolution }) =>
@@ -102,7 +110,7 @@ export async function resolveGatewayProbeSnapshot(params: {
     : { auth: {}, warning: undefined };
   let gatewayProbeAuthWarning = gatewayProbeAuthResolution.warning;
   const remainingTimeoutMs = () => resolveStatusGatewayProbeTimeoutMs(params.opts);
-  const readiness =
+  const checkReadiness = async () =>
     shouldProbe && remainingTimeoutMs() > 0
       ? await import("../cli/daemon-cli/diagnostic-readiness.js").then(
           ({ waitForGatewayDiagnosticReadiness }) =>
@@ -110,12 +118,19 @@ export async function resolveGatewayProbeSnapshot(params: {
               config: params.cfg,
               timeoutMs: remainingTimeoutMs(),
               deadlineMs: params.opts.gatewayProbeDeadlineMs,
+              checkServiceStart: includeStartupAdvice,
               onProgress: params.opts.onProgress,
               signal,
               ...gatewayProbeAuthResolution.auth,
             }),
         )
       : undefined;
+  // Without caller credentials, the socket check takes priority over optional service advice.
+  const checkServiceAfterRefusal =
+    includeStartupAdvice &&
+    gatewayConnection.urlSource === "local loopback" &&
+    !hasGatewayReadinessAuth(params.cfg, gatewayProbeAuthResolution.auth);
+  const readiness = checkServiceAfterRefusal ? undefined : await checkReadiness();
   const canDiagnose = readiness?.healthy || readiness?.waitOutcome === "channel-errors";
   const unavailableProbe = (): GatewayProbeResult => ({
     ok: false,
@@ -230,6 +245,49 @@ export async function resolveGatewayProbeSnapshot(params: {
     gatewayProbeAuthWarning = undefined;
   }
   const gatewayReachable = gatewayProbe ? isProbeReachable(gatewayProbe) : false;
+  const serviceReadiness =
+    checkServiceAfterRefusal &&
+    !gatewayReachable &&
+    gatewayProbe?.connectSocketCode === "ECONNREFUSED"
+      ? await checkReadiness()
+      : readiness;
+  const stoppedService =
+    serviceReadiness?.waitOutcome === "stopped-free" &&
+    serviceReadiness.runtime.status === "stopped" &&
+    serviceReadiness.portUsage.status === "free"
+      ? serviceReadiness
+      : undefined;
+  const localFailure =
+    includeStartupAdvice && !gatewayReachable && gatewayConnection.urlSource === "local loopback";
+  if (localFailure && gatewayProbe && stoppedService?.startupRecovery) {
+    // A verified start restriction must survive even if there is no time left to inspect locks.
+    gatewayProbe = { ...gatewayProbe, startupRecovery: stoppedService.startupRecovery };
+  } else if (
+    localFailure &&
+    gatewayProbe &&
+    (stoppedService?.canStartService || gatewayProbe.connectSocketCode === "ECONNREFUSED")
+  ) {
+    const checked = await checkGatewayStartup({
+      env: params.env,
+      signal,
+      deadlineMs: params.opts.gatewayProbeDeadlineMs,
+      checkLaunch: stoppedService?.canStartService
+        ? undefined
+        : (launchSignal) =>
+            checkGatewayForegroundStartup({
+              configPath: params.configPath,
+              env: params.env,
+              signal: launchSignal,
+            }),
+    });
+    signal?.throwIfAborted();
+    if (checked) {
+      gatewayProbe =
+        checked === true
+          ? { ...gatewayProbe, startupCommand: stoppedService?.canStartService ? "start" : "run" }
+          : { ...gatewayProbe, startupRecovery: checked.recovery };
+    }
+  }
   const gatewaySelf = gatewayProbe?.presence
     ? pickGatewaySelfPresence(gatewayProbe.presence)
     : null;
