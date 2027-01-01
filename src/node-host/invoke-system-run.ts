@@ -424,6 +424,7 @@ async function evaluateSystemRunPolicyPhase(
       ? await prepareLoginOperation({
           host: "node",
           ...parsed,
+          inspectionSegments,
           pty: opts.params.pty,
           nodeId: opts.nodeId,
           overrides: parsed.envOverrides,
@@ -510,6 +511,7 @@ async function evaluateSystemRunPolicyPhase(
   let executableBinding: SystemRunMutableFileBinding | undefined = login?.binding;
   if (
     security !== "deny" &&
+    !login?.boundInspection &&
     (policy.approvedByAsk ||
       fallbackRequest ||
       security === "allowlist" ||

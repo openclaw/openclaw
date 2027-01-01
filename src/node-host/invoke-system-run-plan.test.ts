@@ -690,10 +690,40 @@ describe("hardenApprovedExecutionPaths", () => {
     },
   );
 
+  it.runIf(process.platform === "linux")(
+    "binds a login helper selected on PATH outside the working directory before review",
+    async () => {
+      const cwd = createFixtureDir("login-work-");
+      const bin = createFixtureDir("login-bin-");
+      const helper = path.join(bin, "report");
+      fs.writeFileSync(helper, "#!/bin/sh\necho one\n", { mode: 0o755 });
+      const rawCommand = "report ok";
+      const prepare = async () => {
+        const result = await buildSystemRunApprovalPlan(
+          { command: ["/bin/sh", "-lc", rawCommand], rawCommand, cwd, agentId: "main" },
+          true,
+          [],
+          "node-1",
+        );
+        requireSuccess(result);
+        return result.plan.loginOperation;
+      };
+      await withEnvAsync({ PATH: `${bin}:${process.env.PATH}` }, async () => {
+        const first = await prepare();
+        expect(first).toBeDefined();
+        expect(await prepare()).toBe(first);
+        fs.writeFileSync(helper, "#!/bin/sh\necho two\n");
+        expect(await prepare()).not.toBe(first);
+      });
+    },
+  );
+
   it.skipIf(process.platform === "win32")(
     "binds a literal script in the login operation without changing the outer argv",
     async () => {
       const { tmp } = makeScriptFixture("login-script-");
+      const prefix = "#".repeat(300_000) + "\n";
+      fs.writeFileSync(path.join(tmp, "run.sh"), prefix + "echo original\n");
       const text = "/bin/sh ./run.sh 'two words' ''";
       const command = ["/bin/sh", "-lc", text];
       const prepared = await buildSystemRunApprovalPlan(
@@ -706,7 +736,7 @@ describe("hardenApprovedExecutionPaths", () => {
       expect(prepared.plan.argv).toEqual(command);
       expect(prepared.plan.loginOperation).toMatch(/^[a-f0-9]{64}$/u);
       expect(prepared.plan.mutableFileOperand).toBeUndefined();
-      fs.writeFileSync(path.join(tmp, "run.sh"), "echo replaced\n");
+      fs.writeFileSync(path.join(tmp, "run.sh"), prefix + "echo replaced\n");
       const changed = await buildSystemRunApprovalPlan(
         { command, rawCommand: text, cwd: tmp, agentId: "main" },
         true,

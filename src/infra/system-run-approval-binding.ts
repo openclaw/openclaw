@@ -306,6 +306,7 @@ async function prepareLoginLauncher(argv: string[], cwd: string, env: NodeJS.Pro
 export async function prepareLoginOperation(params: {
   host: "gateway" | "node";
   payload?: SystemRunMutableFileBindingCommand;
+  inspectionSegments?: readonly ExecCommandSegment[];
   launcherEnv?: NodeJS.ProcessEnv;
   pty?: boolean;
   approvedCwdSnapshot?: ApprovedCwdSnapshot;
@@ -320,6 +321,7 @@ export async function prepareLoginOperation(params: {
   const { argv, env } = params;
   const cwd = params.cwd ?? process.cwd();
   let payload = params.payload;
+  let inspectionSegments: readonly ExecCommandSegment[] | undefined;
   if (params.host === "node" && !hasPosixLoginStartup(argv)) {
     const command = extractShellCommandFromArgv(argv);
     if (!command || !isPosixScriptShell(unwrapArgvForMutableOperand(argv).argv[0] ?? "")) {
@@ -346,6 +348,10 @@ export async function prepareLoginOperation(params: {
           segments: [{ argv: script, raw: inline, resolution }],
           shellCommand: false,
         };
+      } else if (process.platform === "linux") {
+        inspectionSegments =
+          params.inspectionSegments ??
+          segmentsForInspection(await inspectShellPayload(inline, argv, cwd, env));
       }
     }
   }
@@ -372,6 +378,17 @@ export async function prepareLoginOperation(params: {
     }
     prepared.binding.commands = command.binding.commands;
     prepared.binding.operands.push(...command.binding.operands);
+  } else if (inspectionSegments) {
+    const inspected = await prepareSystemRunExecutableIdentityBinding({
+      segments: inspectionSegments,
+      cwd,
+      env,
+      shellCommand: true,
+    });
+    if (!inspected.ok) {
+      return inspected;
+    }
+    prepared.binding.operands.push(...inspected.binding.operands);
   }
   const { dev, ino, birthtimeNs } = approvedCwdSnapshot.stat;
   const oneShotDirectory = !(birthtimeNs > 0n);
@@ -413,6 +430,7 @@ export async function prepareLoginOperation(params: {
       (payload?.kind !== "segments" || (await readsTerminalInput(payload.segments, cwd, env))),
     approvedCwdSnapshot,
     binding: prepared.binding,
+    boundInspection: inspectionSegments !== undefined,
     directOperand:
       payload?.kind === "argv" && payload.argv === argv
         ? prepared.binding.operands.find((operand) => !operand.executable)?.snapshot

@@ -1,6 +1,6 @@
 import type fs from "node:fs";
 import fsp from "node:fs/promises";
-import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { sha256File } from "./crypto-digest.js";
 import type { SystemRunApprovalFileOperand } from "./exec-approvals-core.js";
 import { realpathForExec } from "./exec-command-resolution.js";
 
@@ -27,7 +27,7 @@ export async function snapshotFileOperandAtPath(params: {
   }
   let sha256: string;
   try {
-    sha256 = sha256Hex(await fsp.readFile(realPath));
+    sha256 = await sha256File(realPath);
   } catch {
     return {
       ok: false,

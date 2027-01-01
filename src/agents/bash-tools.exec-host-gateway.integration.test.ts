@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { onAgentEvent } from "../infra/agent-events.js";
+import { registerCronRunExecSource } from "../infra/cron-run-exec-source.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
@@ -149,9 +150,25 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     },
   );
 
-  it.each([true, false])(
-    "discloses the registered job and duration for detached login review (scope=%s)",
-    async (available) => {
+  it.for([
+    { registered: true, available: true },
+    { registered: true, available: false },
+    { registered: false, available: false },
+    { registered: false, available: true },
+  ])(
+    "offers scheduled login decisions only with job authority and disclosure ($registered, $available)",
+    async ({ registered, available }, test) => {
+      const runId = "review-report";
+      if (registered) {
+        test.onTestFinished(
+          registerCronRunExecSource(runId, {
+            agentId: "main",
+            jobId: "nightly",
+            jobConfigRevision: "revision",
+            jobName: "Nightly report",
+          }),
+        );
+      }
       const scope = {
         kind: "standing-grant",
         automation: "Nightly report",
@@ -167,6 +184,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
         host: "gateway",
         agentId: "main",
         trigger: "cron",
+        runId,
         approvalFollowupMode: "agent",
         security: "allowlist",
         ask: "on-miss",
@@ -177,7 +195,17 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       expect(result.details.status).toBe("approval-pending");
       const content = result.content[0];
       const text = content?.type === "text" ? content.text : "";
-      if (available) {
+      if (!registered) {
+        expect(callGatewayTool).toHaveBeenCalledWith(
+          "exec.approval.request",
+          expect.anything(),
+          expect.objectContaining({
+            unavailableDecisions: expect.arrayContaining(["allow-always"]),
+          }),
+          { expectFinal: false },
+        );
+      }
+      if (registered && available) {
         expect(text).toContain('for "Nightly report" without asking, for 7 days');
         expect(text).toContain("allow-always");
       } else {

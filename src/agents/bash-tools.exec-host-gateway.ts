@@ -437,15 +437,22 @@ export async function processGatewayAllowlist(
   };
   const cronExecutionSource =
     params.runId && params.agentId ? lookupCronRunExecSource(params.runId) : undefined;
+  const scheduledLogin = Boolean(login && (cronExecutionSource || params.trigger === "cron"));
+  const verifiedJob =
+    cronExecutionSource !== undefined &&
+    cronExecutionSource.agentId === params.agentId &&
+    Boolean(cronExecutionSource.jobId.trim() && cronExecutionSource.jobConfigRevision.trim());
   const renewalHint = () =>
     login?.oneShotDirectory
       ? `\n${LOGIN_DIRECTORY_WARNING}`
       : login?.openLoginInput
         ? "\nThis terminal accepts additional commands. Review it for one run or specify the command to run with -c."
         : login
-          ? cronExecutionSource
-            ? "\nConnect a reviewer and rerun the same job revision. Review login startup and choose Always allow if policy permits."
-            : "\nReview this login operation interactively with the same agent, command, directory and environment. Choose Always allow if policy permits."
+          ? scheduledLogin && !verifiedJob
+            ? "\nConnect a reviewer for one run. To save permission, retry from the registered scheduled job."
+            : cronExecutionSource
+              ? "\nConnect a reviewer and rerun the same job revision. Review login startup and choose Always allow if policy permits."
+              : "\nReview this login operation interactively with the same agent, command, directory and environment. Choose Always allow if policy permits."
           : hasAllowlistMiss
             ? execApprovalRenewalHint(approvals.allowlist)
             : "";
@@ -525,8 +532,7 @@ export async function processGatewayAllowlist(
     policyRequiresAsk &&
     hostAsk !== "always" &&
     hostSecurity !== "deny" &&
-    cronExecutionSource !== undefined &&
-    cronExecutionSource.agentId === params.agentId &&
+    verifiedJob &&
     !requiresOneShot &&
     !requiresInlineEvalApproval &&
     !requiresHeredocApproval;
@@ -638,6 +644,7 @@ export async function processGatewayAllowlist(
         : dispatchEligibility;
   const approvalAllowAlwaysPersistence =
     params.approvalTransport ||
+    (scheduledLogin && !verifiedJob) ||
     requiresOneShot ||
     (requiresAllowlistPlanApproval && allowAlwaysPersistence.kind === "patterns")
       ? ONE_SHOT_ALLOW_ALWAYS
@@ -1018,7 +1025,7 @@ export async function processGatewayAllowlist(
         authorizationSource:
           decision === null ? ("ask-fallback" as const) : ("explicit-approval" as const),
         allowAlwaysDecision:
-          decision === "allow-always" && !cronExecutionSource
+          decision === "allow-always" && !cronExecutionSource && !scheduledLogin
             ? approvalAllowAlwaysPersistence
             : undefined,
         execCommandOverride:
@@ -1291,7 +1298,7 @@ export async function processGatewayAllowlist(
         unavailableReason,
         scope: approvalRoute.scope,
         allowedDecisions:
-          login && (cronExecutionSource || params.trigger === "cron") && !approvalRoute.scope
+          scheduledLogin && (!verifiedJob || !approvalRoute.scope)
             ? ["deny"]
             : approvalAllowedDecisions,
         processContinuationAvailable: params.processContinuationAvailable,
