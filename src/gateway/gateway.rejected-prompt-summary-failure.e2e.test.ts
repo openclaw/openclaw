@@ -268,12 +268,14 @@ it("reports a failed sign-in instead of a chat that no longer fits", async () =>
   const sessionKey = "agent:main:rejected-prompt-sign-in";
   await buildLongChat(sessionKey);
   signInFails = true;
+  rejection =
+    "This model's maximum context length is 128000 tokens. However, your messages resulted in 190000 tokens.";
 
   const error = await sendAndFail(sessionKey, "What changed since the first report?");
 
   expect(log).toContain("summary sign-in failed");
   expect(log.filter((entry) => entry !== "summary sign-in failed")).toEqual(["rejected"]);
-  expect(error).toMatch(/401|api key|auth/iu);
+  expect(error).toContain("Open Models in the OpenClaw app to sign in again");
   expect(error).not.toMatch(/\/reset|no longer fits|context/iu);
 }, 240_000);
 
@@ -325,6 +327,8 @@ it.each([
       "unavailable",
       "answer",
     ]);
+    expect(answered.at(-1)).toContain("Read the note, then sum up.");
+    expect(answered.at(-1)!.split("NOTE_END")).toHaveLength(steps + 1);
   },
   240_000,
 );
