@@ -22,7 +22,7 @@ import { ChatPaneHeader } from "./components/chat-pane-header.tsx";
 import type { ChatPaneHeaderProps } from "./components/chat-pane-header.types.ts";
 import { ChatPaneMobileHeader } from "./components/chat-pane-mobile-header.tsx";
 import { ChatWorkingIndicator } from "./components/chat-working-indicator.tsx";
-import { SideChatSwitcher } from "./components/side-chat-switcher.tsx";
+import { SideChatSwitcher } from "./components/side-chat-switcher-lazy.tsx";
 import { sideChatItems, switchableSideChats } from "./side-chats.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
 

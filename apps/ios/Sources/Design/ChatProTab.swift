@@ -200,7 +200,7 @@ struct ChatProTab: View {
                     Task { @MainActor in
                         guard self.sideChatOwner == owner, await model.restoreSession(chat) else { return }
                         if self.foundSideChats?.owner == owner { self.foundSideChats?.restore(chat) }
-                        guard self.sideChat == nil, self.sideChatRequest == nil, self.sideChatOwner == owner,
+                        guard self.canPresentOverChat, self.sideChatOwner == owner,
                               self.viewModel === model, model.currentSessionTarget == target else { return }
                         self.presentSideChat(
                             ChatSideChatVisit(key: chat.key, appModel: self.appModel, incognito: false))
@@ -495,7 +495,7 @@ struct ChatProTab: View {
         .onChange(of: self.appModel.pendingDesktopCommand) { _, intent in
             guard self.isCurrentRoute, let intent else { return }
             self.appModel.pendingDesktopCommand = nil
-            guard self.canPresentQuestionDesktop, let model = self.viewModel,
+            guard self.canPresentOverChat, let model = self.viewModel,
                   intent.matches(model),
                   intent.authorityGeneration == self.appModel.operatorAuthorityGeneration
             else { return }
@@ -563,7 +563,7 @@ struct ChatProTab: View {
         return self.desktopPresentations.automatic(in: model)
     }
 
-    private var canPresentQuestionDesktop: Bool {
+    private var canPresentOverChat: Bool {
         !self.isChatObscured && self.isReadyForQuestionDesktop
     }
 

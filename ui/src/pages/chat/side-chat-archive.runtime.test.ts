@@ -10,7 +10,7 @@ const main = "agent:main:main";
 const side = "agent:main:dashboard:side";
 type Visibility = "pending" | "archived" | undefined;
 
-async function archive() {
+async function archive(queued: boolean) {
   let layout: ChatSplitLayout | undefined = insertPane(
     singlePaneLayout("c1", "p1", main),
     "p1",
@@ -19,9 +19,11 @@ async function archive() {
   );
   let visibility: Visibility = "pending";
   let navigable = true;
+  const snapshot = { deferredIntentCount: queued ? 1 : 0 };
   const listeners = new Set<() => void>();
   let release = () => {};
   const page = {
+    context: () => ({ gateway: { snapshot } }),
     paneId: "p2",
     sourceSessionKey: side,
     sessionKey: main,
@@ -72,7 +74,7 @@ async function archive() {
 }
 
 it("brings the side chat back when a queued archive is refused after it showed as archived", async () => {
-  const chat = await archive();
+  const chat = await archive(true);
   expect(chat.panes()).toEqual([]);
   chat.commit();
   await chat.settle("archived");
@@ -82,8 +84,17 @@ it("brings the side chat back when a queued archive is refused after it showed a
   expect(chat.listeners.size).toBe(0);
 });
 
+it("leaves a finished archive alone when the side chat is restored later", async () => {
+  const chat = await archive(false);
+  chat.commit();
+  await chat.settle("archived");
+  expect(chat.listeners.size).toBe(0);
+  await chat.settle(undefined);
+  expect(chat.panes()).toEqual([]);
+});
+
 it("stops watching an archived side chat once the person has left", async () => {
-  const chat = await archive();
+  const chat = await archive(true);
   chat.commit();
   chat.leave();
   await chat.settle("archived");
