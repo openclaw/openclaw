@@ -174,7 +174,7 @@ OpenClaw runs Claude Code, which manages login and subscriptions. Agent turns ne
 
 - **Version.** Requires Claude Code 2.1.299 or newer. Run `claude --version` and `claude update` on the execution host, then restart the Gateway.
 - **Capacity.** `agents.defaults.cliLiveSessionMax` (positive integer) overrides automatic sizing (16–64; 2/CPU, 1 per 2 GiB). Above 16, one slot is user-only.
-- **When busy.** User messages queue and start automatically first. Internal turns wait [10s](/gateway/configuration-reference#operation-timeouts) by default. **Stop** cancels. `agent` RPCs reserve half for fallbacks.
+- **When busy.** Users queue first. [`agent.cli-session-slot-user`](/gateway/configuration-reference#operation-timeouts) defaults to unlimited; internal turns to 10s. **Stop** cancels. `agent` RPCs reserve half the wait for fallback.
 - **Memory.** Idle sessions close below `agents.defaults.cliLiveSessionMinFreeMiB` (default 1024). Lowering or disabling (`0`) risks exhaustion. Above 16, processes need 2 GiB beyond the floor.
 - **Linux only.** `agents.defaults.cliLiveSessionSwapWeight` (0–1, default `0`) credits available swap toward this floor. Swapping can slow turns.
 - **Tool names.** Claude Code sees OpenClaw tools as `mcp__openclaw__<name>` and can load a deferred one with `select:mcp__openclaw__<name>`.

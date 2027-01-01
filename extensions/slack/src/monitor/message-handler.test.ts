@@ -93,9 +93,12 @@ async function prepareTextBatch(params: Parameters<typeof prepareMock>[0]) {
   return {
     ...content,
     message: params.message,
+    replyToMode: "all" as const,
+    isDirectMessage: true,
     ctxPayload: {
       BodyForAgent: content.rawBody,
       MessageSid: params.message.ts,
+      MessageThreadId: params.message.ts,
       ...(content.effectiveDirectMedia ? { media: content.effectiveDirectMedia } : {}),
     },
     route: { sessionKey: "shared" },
@@ -457,9 +460,19 @@ describe("createSlackMessageHandler", () => {
               await turnLifecycle.onAbandoned?.();
               continue;
             }
-            const body =
-              (await turnLifecycle.queuedMessage?.read(new AbortController().signal)) ??
-              turn.ctxPayload.BodyForAgent!;
+            const legacyRead = async (): Promise<string | undefined> =>
+              turnLifecycle.queuedMessage?.read(new AbortController().signal);
+            const body = (await legacyRead()) ?? turn.ctxPayload.BodyForAgent!;
+            if (turn === queued[0]) {
+              const latest = timestamps.findLast((_, index) => index !== deleted);
+              expect(turnLifecycle.readQueuedReplyTarget?.()).toEqual({
+                messageId: latest,
+                threadId: latest,
+                replyToId: undefined,
+                promptThreadId: latest,
+                timestamp: Math.round(Number(latest) * 1000),
+              });
+            }
             await turnLifecycle.onAdopted();
             delivered.push(body);
           }
