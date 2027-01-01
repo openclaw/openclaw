@@ -1773,6 +1773,7 @@ async function prepareCliRunContextWithinReadFence(
     const historyInput = shouldPrepareOpenClawHistoryPrompt
       ? await prepareCliSessionHistoryInput({
           messages: sessionPromptContext?.reseedMessages ?? [],
+          forkRequesterImageUrls: sessionPromptContext?.forkRequesterImageUrls,
           prompt: historyPromptCurrentTurn,
           maxHistoryChars:
             backendResolved.id === "google-gemini-cli"

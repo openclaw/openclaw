@@ -106,7 +106,11 @@ import {
   retireOutboxPayload,
 } from "./outbox-payloads.ts";
 import { foldPastedTextAttachments, isPastedTextAttachment } from "./pasted-text-card.ts";
-import { activeQueuedMessageEdit, retireEditedQueuedMessageSource } from "./queued-message-edit.ts";
+import {
+  activeQueuedMessageEdit,
+  QUEUED_MESSAGE_EDIT_COMMAND_ERROR,
+  retireEditedQueuedMessageSource,
+} from "./queued-message-edit.ts";
 import {
   chatFailureRunId,
   handleAbortChat,
@@ -319,10 +323,7 @@ async function submitChat(
     return undefined;
   }
   if (inlineEdit && (rawParsedCommand || isChatStopCommand(userMessage))) {
-    setChatError(
-      host,
-      "Queued-row edits cannot run commands. Cancel this edit and send the command from the composer.",
-    );
+    setChatError(host, QUEUED_MESSAGE_EDIT_COMMAND_ERROR);
     return undefined;
   }
 
@@ -752,13 +753,20 @@ async function submitChat(
       !connectionBound && !recoveryRunId && !applyRunPolicy
         ? getChatRefreshSendTarget(host)
         : undefined;
-    const followUpMode = host.hasPendingInitialTurn?.(submittedSessionKey)
+    const requestedFollowUpMode = host.hasPendingInitialTurn?.(submittedSessionKey)
       ? "queue"
       : inlineEdit
         ? (inlineEdit.source.queueMode ?? "queue")
         : (opts.followUpMode ??
           host.chatFollowUpMode ??
           normalizeChatFollowUpModeOverride(host.settings?.chatFollowUpMode));
+    const followUpMode =
+      requestedFollowUpMode === "queue" &&
+      host.connected &&
+      inlineEdit?.source.offlineTarget !== "captured" &&
+      !host.hasPendingInitialTurn?.(submittedSessionKey)
+        ? "followup"
+        : requestedFollowUpMode;
     const allowFollowUpDuringRun =
       !intent &&
       followUpMode !== "queue" &&
