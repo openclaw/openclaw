@@ -14,6 +14,7 @@ import {
 import { disposeContextEngineSources } from "../../context-engine/registry.resources.js";
 import type { ContextEngine, ContextEngineOperation } from "../../context-engine/types.js";
 import { recordAgentCleanupFailure, runAgentCleanupStep } from "../run-cleanup-timeout.js";
+import { ContextEngineHostIncompatibilityError } from "./errors.js";
 
 type LogicalTurnSelectionState = "unselected" | "selected" | "started" | "handed-over" | "disposed";
 
@@ -209,7 +210,7 @@ export async function createContextEngineLogicalTurnLease(params: {
       const issue = resolveSelectionIssue(selection);
       if (issue) {
         if (state === "started") {
-          throw new Error(
+          throw new ContextEngineHostIncompatibilityError(
             `context-engine logical turn cannot change to incompatible ${selection.host.label}: ${issue}`,
           );
         }

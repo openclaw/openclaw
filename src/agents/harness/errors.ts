@@ -24,6 +24,10 @@ export class AgentHarnessRuntimeUpdateRequiredError extends Error {
   }
 }
 
+export class ContextEngineHostIncompatibilityError extends Error {
+  readonly code = "CONTEXT_ENGINE_HOST_INCOMPATIBLE";
+}
+
 export class MissingAgentHarnessError extends Error {
   constructor(harnessId: string) {
     super(`Requested agent harness "${harnessId}" is not registered.`);

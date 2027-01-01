@@ -332,6 +332,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     }
     const harness = selectAgentHarness({
       ...harnessContext(target.provider, target.model),
+      agentHarnessId: params.selection.pinnedHarnessId,
       agentHarnessRuntimeOverride,
     });
     return {

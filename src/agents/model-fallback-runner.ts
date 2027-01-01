@@ -21,7 +21,11 @@ import {
   isFallbackCandidateSkipped,
   markFallbackCandidateSkipped,
 } from "./fallback-skip-cache.js";
-import { isAgentHarnessPreflightError, isMissingAgentHarnessError } from "./harness/errors.js";
+import {
+  ContextEngineHostIncompatibilityError,
+  isAgentHarnessPreflightError,
+  isMissingAgentHarnessError,
+} from "./harness/errors.js";
 import { LiveSessionModelSwitchError } from "./live-model-switch-error.js";
 import {
   appendFailedCandidateAttempt,
@@ -523,9 +527,14 @@ async function runWithModelFallbackInternal<T>(
       exhaustionResult = attemptRun.exhaustionResult;
     }
     const failoverContext = { ...candidateRef, ...runAttribution };
-    if (err instanceof TranscriptContinuationUnsupportedError) {
-      err.cause ??= lastError;
-      transcriptRejection ??= { ...candidateRef, error: err };
+    if (
+      err instanceof TranscriptContinuationUnsupportedError ||
+      err instanceof ContextEngineHostIncompatibilityError
+    ) {
+      if (err instanceof TranscriptContinuationUnsupportedError) {
+        err.cause ??= lastError;
+        transcriptRejection ??= { ...candidateRef, error: err };
+      }
       pushSkippedAttempt("route_unavailable", { error: err.message });
       await observeCandidateDecision("skip_candidate", {
         reason: "route_unavailable",

@@ -8,7 +8,10 @@ import {
   shouldUseTransientCooldownProbeSlot,
 } from "./failover-policy.js";
 import type { FailoverReason } from "./failover/signal.js";
-import { isAgentHarnessPreflightError } from "./harness/errors.js";
+import {
+  ContextEngineHostIncompatibilityError,
+  isAgentHarnessPreflightError,
+} from "./harness/errors.js";
 import type {
   ModelFallbackAuthRuntime,
   ModelFallbackProbeOptions,
@@ -49,7 +52,10 @@ export function releaseProbeAttempt(reservation: ProbeAttemptReservation): void 
 }
 
 export function isKnownPreDispatchProbeFailure(error: unknown): boolean {
-  if (isAgentHarnessPreflightError(error)) {
+  if (
+    isAgentHarnessPreflightError(error) ||
+    error instanceof ContextEngineHostIncompatibilityError
+  ) {
     return true;
   }
   return (
