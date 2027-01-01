@@ -15,14 +15,14 @@ suite.define(() => {
         sessionKey,
         featureMethods: [method, "plugins.list.status", "plugins.install"],
         historyMessages: [
-          ...Array.from({ length: 80 }, (_, index) => ({
+          ...Array.from({ length: 200 }, (_, index) => ({
             role: index % 2 ? "assistant" : "user",
             content: `Trip plan section ${index}`,
             timestamp: 1_780_000_000_000 + index * 1000,
           })),
           {
             role: "assistant",
-            timestamp: 1_780_000_080_000,
+            timestamp: 1_780_000_200_000,
             content: [
               {
                 type: "clawhub",
@@ -34,6 +34,11 @@ suite.define(() => {
               },
             ],
           },
+          ...Array.from({ length: 60 }, (_, index) => ({
+            role: index % 2 ? "assistant" : "user",
+            content: `Packing note ${index}`,
+            timestamp: 1_780_000_300_000 + index * 1000,
+          })),
         ],
         methodResponses: {
           [method]: {
@@ -46,29 +51,33 @@ suite.define(() => {
         },
       });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
-      const card = page.locator(".chat-thread .chat-clawhub-card");
+      const thread = page.locator(".chat-thread").first();
+      const card = thread.locator(".chat-clawhub-card");
+      await page.getByText("Packing note 59", { exact: true }).waitFor();
+      await waitForChatScrollIdle(page);
+      await thread.hover();
+      while ((await card.count()) === 0) {
+        await page.mouse.wheel(0, -600);
+        await waitForChatScrollIdle(page);
+      }
+      await card.evaluate((element) => element.scrollIntoView({ block: "center" }));
       await card.getByText("Installed", { exact: true }).waitFor();
       await waitForChatScrollIdle(page);
+      const cardPosition = await thread.evaluate((element) => element.scrollTop);
       const old = (await card.elementHandle())!;
       await gateway.deferNext(method);
       await scrollChatThreadToTop(page);
       await page.waitForFunction((node) => !node.isConnected, old);
       await waitForChatScrollIdle(page);
-      await page.mouse.wheel(
-        0,
-        await page
-          .locator(".chat-thread")
-          .first()
-          .evaluate((el) => el.scrollHeight),
-      );
+      await page.mouse.wheel(0, cardPosition);
       const first = await page.waitForFunction(() => {
-        const thread = document.querySelector(".chat-thread");
-        const row = thread?.querySelector(".chat-clawhub-card");
-        if (!thread || !row || row.closest("[inert]") || !row.checkVisibility()) {
+        const scroller = document.querySelector(".chat-thread");
+        const row = scroller?.querySelector(".chat-clawhub-card");
+        if (!scroller || !row || row.closest("[inert]") || !row.checkVisibility()) {
           return null;
         }
         const cardBounds = row.getBoundingClientRect();
-        const viewport = thread.getBoundingClientRect();
+        const viewport = scroller.getBoundingClientRect();
         return cardBounds.top < viewport.bottom && cardBounds.bottom > viewport.top
           ? [
               row.querySelector(".chat-clawhub-card__name")?.textContent?.trim(),

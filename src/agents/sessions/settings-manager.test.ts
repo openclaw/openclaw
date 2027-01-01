@@ -34,16 +34,25 @@ describe("SettingsManager runtime overrides", () => {
     expect(next.getCompactionEnabled()).toBe(true);
   });
 
+  it.each([0, -1, 1.5, Infinity, Number.NaN, 2_147_000_001])(
+    "ignores an invalid retry window of %s ms",
+    (maxRetryWindowMs) => {
+      const settings = SettingsManager.inMemory({ retry: { provider: { maxRetryWindowMs } } });
+      expect(settings.getProviderRetrySettings().maxRetryWindowMs).toBeUndefined();
+    },
+  );
+
   it("recursively merges provider retry overrides", () => {
     const settingsManager = SettingsManager.inMemory({
       retry: {
-        provider: { timeoutMs: 30_000, maxRetryDelayMs: 60_000 },
+        provider: { timeoutMs: 30_000, maxRetryDelayMs: 60_000, maxRetryWindowMs: 180_000 },
       },
     });
     settingsManager.applyOverrides({ retry: { provider: { timeoutMs: 45_000 } } });
     expect(settingsManager.getProviderRetrySettings()).toEqual({
       timeoutMs: 45_000,
       maxRetryDelayMs: 60_000,
+      maxRetryWindowMs: 180_000,
     });
   });
 });

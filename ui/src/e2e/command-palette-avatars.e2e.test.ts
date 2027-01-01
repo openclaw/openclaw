@@ -164,8 +164,7 @@ suite.define(() => {
           .toBe(4);
         await waitForControlUiProofSurface(page.locator(".cmd-palette"), [results]);
         const transcriptRequests = await gateway.getRequests("sessions.search");
-        expect(transcriptRequests).toHaveLength(1);
-        expect(transcriptRequests[0]?.params).toEqual({
+        const request = {
           query: "missing errors",
           limit: 25,
           scope: {
@@ -177,7 +176,12 @@ suite.define(() => {
             excludeSystem: true,
             excludeDock: true,
           },
-        });
+        };
+        const expectedRequests = [
+          request,
+          { ...request, scope: { ...request.scope, archived: true } },
+        ];
+        expect(transcriptRequests.map(({ params }) => params)).toEqual(expectedRequests);
         expect(await results.locator(".cmd-palette__avatar").count()).toBe(3);
         expect(await results.locator(".cmd-palette__owner").count()).toBe(2);
         expect(await results.locator("mark").count()).toBeGreaterThan(0);
@@ -213,8 +217,10 @@ suite.define(() => {
         });
         await input.fill("missing errors ");
         await expect
-          .poll(async () => (await gateway.getRequests("sessions.search")).length)
-          .toBe(2);
+          .poll(async () =>
+            (await gateway.getRequests("sessions.search")).map(({ params }) => params),
+          )
+          .toEqual([...expectedRequests, ...expectedRequests]);
         await expect.poll(() => results.getAttribute("aria-busy")).toBe("false");
         await expect.poll(() => results.getByRole("option").count()).toBe(3);
         expect(

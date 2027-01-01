@@ -18,7 +18,9 @@ import { listKnownProviderAuthEnvVarNamesCore } from "../secrets/provider-env-va
 import { extractAssistantPhaseText } from "../shared/chat-message-content.js";
 import { acquireTestPortBlock } from "../test-utils/port-claims.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
+import { sleep } from "../utils/sleep.js";
 import type { GatewayClient } from "./client.js";
+import { coldMarker, expectColdRecovery } from "./cold-restart-history.test-support.js";
 import type { OperatorScope } from "./operator-scopes.js";
 import { connectGatewayClient } from "./test-helpers.e2e.js";
 
@@ -36,6 +38,8 @@ const WRITER: OperatorScope[] = ["operator.read", "operator.write"];
 type History = {
   messages: Record<string, unknown>[];
   pendingInputs?: {
+    total: number;
+    queuedCount: number;
     items: Array<{ id: string; runId?: string; message: unknown; state: string; queued?: true }>;
   };
   inputReceipts?: Array<{ runId: string; state: string; queued?: true; cancelled?: true }>;
@@ -859,7 +863,7 @@ describeLive("quiet steering with real caller authority", () => {
         const gate = relay.arm();
         const root = await send(high, key, "Do not use tools. Reply COLD_ROOT.");
         await withinTest(gate.entered.promise, signal);
-        const queued = await send(third, key, "Do not use tools. Reply COLD_QUEUED_RECOVERED.");
+        const queued = await send(third, key, `Do not use tools. Reply ${coldMarker}.`);
         await waitQueued(queued.runId);
         const before = await history(key, [queued.runId]);
         expect(before.inputReceipts).toContainEqual(
@@ -872,34 +876,29 @@ describeLive("quiet steering with real caller authority", () => {
         }
         gate.release.resolve();
         await instance.stopGateway();
+        const replayGate = relay.arm();
         await instance.startGateway();
         expect(instance.child?.pid).not.toBe(oldPid);
         high = await connect(0);
         low = await connect(1);
         third = await connect(2);
-        const recovered = await history(key, [queued.runId]);
-        console.error(
-          "[quiet-live] cold-boundary " +
-            JSON.stringify({
-              oldPid,
-              newPid: instance.child?.pid,
-              receipts: recovered.inputReceipts,
-              pending: recovered.pendingInputs,
-            }),
-        );
+        replayGate.release.resolve();
         await waitRun(queued.runId);
         const after = await history(key, [queued.runId]);
-        expect(
-          after.pendingInputs?.items.filter(
-            (input) => input.runId === queued.runId && input.state === "queued",
-          ),
-        ).toEqual([]);
-        expect(
-          after.messages
-            .filter((message) => message.role === "assistant")
-            .map(safeAssistantText)
-            .join("\n"),
-        ).toContain("COLD_QUEUED_RECOVERED");
+        expectColdRecovery(after, queued.runId);
+        await sleep(1000, signal);
+        expectColdRecovery(await history(key, [queued.runId]), queued.runId);
+        const completions = events.filter(
+          ({ event, payload }) =>
+            event === "chat" &&
+            payload &&
+            typeof payload === "object" &&
+            "runId" in payload &&
+            payload.runId === queued.runId &&
+            "state" in payload &&
+            payload.state === "final",
+        );
+        expect(completions.length).toBe(1);
         return {
           root: root.runId,
           oldPid,

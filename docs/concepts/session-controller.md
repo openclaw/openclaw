@@ -30,20 +30,22 @@ A heartbeat is skipped while other work is active in the session.
 
 ## Stop semantics
 
-| What you use                                    | Active run                            | Waiting messages                               | Subagents                                |
-| ----------------------------------------------- | ------------------------------------- | ---------------------------------------------- | ---------------------------------------- |
-| `/stop` in a channel                            | Stops                                 | All canceled                                   | Stopped                                  |
-| `chat.abort` without a run ID, or `/acp cancel` | Stops                                 | All canceled                                   | Children of the stopped runs are stopped |
-| `sessions.abort` with only a session key        | Stops                                 | Kept, unless you pass `clearQueued: true`      | All stopped                              |
-| Abort with one run ID                           | Stops only if that run is active      | Only that message is canceled, if it is queued | That turn's subagents are stopped        |
-| Canceling a Talk voice session                  | Stops                                 | Kept                                           | That turn's subagents are stopped        |
-| `/queue interrupt`                              | Stops                                 | Kept                                           | Kept                                     |
-| Gateway restart                                 | Stops, then resumes after the restart | Kept                                           | Stopped; they resume on their own        |
-| Losing operator access                          | Stops                                 | That operator's waiting messages are canceled  | Kept                                     |
+| What you use                                    | Active run                            | Waiting messages                                                                | Subagents                                |
+| ----------------------------------------------- | ------------------------------------- | ------------------------------------------------------------------------------- | ---------------------------------------- |
+| `/stop` in a channel                            | Stops                                 | All canceled                                                                    | Stopped                                  |
+| `chat.abort` without a run ID, or `/acp cancel` | Stops                                 | All canceled                                                                    | Children of the stopped runs are stopped |
+| `sessions.abort` with only a session key        | Stops                                 | Kept, unless you pass `clearQueued: true`. Held if you pass `pauseQueued: true` | All stopped                              |
+| Abort with one run ID                           | Stops only if that run is active      | Only that message is canceled, if it is queued                                  | That turn's subagents are stopped        |
+| Canceling a Talk voice session                  | Stops                                 | Kept                                                                            | That turn's subagents are stopped        |
+| `/queue interrupt`                              | Stops                                 | Kept                                                                            | Kept                                     |
+| Gateway restart                                 | Stops, then resumes after the restart | Kept                                                                            | Stopped; they resume on their own        |
+| Losing operator access                          | Stops                                 | That operator's waiting messages are canceled                                   | Kept                                     |
 
 - The first five actions run the `command:stop` hook once.
 - Stopping subagents affects background subagents only. A child session that you opened as its own chat keeps running until you stop it there.
 - Messages that you send after a stop are kept and run later.
+- `pauseQueued: true` holds the messages that were waiting at the time of the stop, also after a restart. Newer messages still run. The response has `queuePaused: false` when nothing was held, for example because another person's message is waiting too. Stopping a subagent that hasn't started yet still cancels its waiting messages. The session row shows the time as `queuePausedAt`. To run the held messages in order, call `sessions.patch` with `queuePausedAt: null`.
+- After a restart, while the Gateway is still waiting to check access for an interrupted turn, a session-wide stop ends that turn but not the messages queued before the restart. They run afterwards, in order. See [Restart recovery](/gateway/restart-recovery).
 - A stopped reply keeps the text it had already streamed. If the Gateway is killed within about two seconds of the stop, that text can be lost.
 - A run that is already finishing can no longer be canceled. A session-wide stop still clears the queue and stops subagents.
 
@@ -76,6 +78,11 @@ answer from you, or a tool with its own deadline does not count as being stuck.
 If a stopped turn does not finish cleanup, the session reports that it is blocked and
 accepts no new turn. Continue in a separate session, or ask the operator to restart
 the Gateway.
+
+If Stop takes too long or the session keeps running anyway, an operator with admin
+access can tell all of its work to stop without waiting for it with
+[`openclaw sessions force-kill`](/cli/sessions#force-kill). The session takes new
+messages once its turns let go. If it stays blocked, restart the Gateway.
 
 After a restart, the Gateway resumes interrupted turns and then runs saved messages
 in order. See [Restart recovery](/gateway/restart-recovery) and

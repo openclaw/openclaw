@@ -23,6 +23,13 @@ public enum OpenClawChatTypography {
     static let composerPrimaryGlyph = Font.system(size: 17, weight: .semibold)
 
     #if os(iOS)
+    static var codeReaderFont: UIFont {
+        let font = UIFont(name: self.monoPostScriptName, size: 13) ?? .monospacedSystemFont(
+            ofSize: 13,
+            weight: .regular)
+        return UIFontMetrics(forTextStyle: .body).scaledFont(for: font)
+    }
+
     static let phoneSlashCommand = mono(size: 14, weight: .medium, relativeTo: .subheadline)
     #endif
 
@@ -68,6 +75,10 @@ public enum OpenClawChatTypography {
 
     static var transcriptBody: Font {
         body(size: self.transcriptBodySize, weight: .regular, relativeTo: .body)
+    }
+
+    static var transcriptWork: Font {
+        self.transcriptBody
     }
 
     #if os(iOS)

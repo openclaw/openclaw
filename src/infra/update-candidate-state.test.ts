@@ -43,7 +43,6 @@ let root: string;
 const rehearsals: Awaited<ReturnType<typeof prepareUpdateCandidateRehearsal>>[] = [];
 beforeEach(async () => {
   root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "candidate-state-")));
-  await materializeUpdateCandidateStateWorker(root);
 });
 afterEach(async () => {
   try {
@@ -85,7 +84,7 @@ async function createDatabase(file: string, sql = ""): Promise<void> {
 
 async function writePackage(directory: string, code: string, manifest: object = {}) {
   await writeText(directory, "package.json", JSON.stringify({ type: "module", ...manifest }));
-  await writeText(directory, "index.js", code);
+  await fs.writeFile(path.join(directory, "index.js"), code);
 }
 
 async function link(target: string, alias: string, type: "junction" | "file" | "dir" = "junction") {
@@ -140,6 +139,7 @@ async function rehearse(
   stateDir = path.join(root, "source-state"),
   candidateRoot = root,
 ) {
+  await materializeUpdateCandidateStateWorker(candidateRoot);
   const rehearsal = await prepareUpdateCandidateRehearsal({ config, stateDir, candidateRoot });
   rehearsals.push(rehearsal);
   const copied: OpenClawConfig = JSON.parse(await fs.readFile(rehearsal.configPath, "utf8"));
@@ -584,7 +584,7 @@ it.each([
     };
     const rehearsal = await rehearse(config, source);
     const copied = rehearsal.copied;
-    const copiedEntry = copied.plugins!.load!.paths![0]!;
+    const copiedEntry = privateEntry(rehearsal);
     expect(path.basename(copiedEntry)).toBe(path.basename(entry));
     expect(copiedEntry.startsWith(rehearsal.stateDir + path.sep)).toBe(true);
     expect(await readDefault(copiedEntry)).toBe("adjacent survived:dependency survived");
@@ -800,14 +800,12 @@ it.each([
       : sharedOrder === "owner-first"
         ? [sharedOwner, locator]
         : [locator, sharedOwner];
-    await materializeUpdateCandidateStateWorker(candidateHost);
     const rehearsal = await rehearse(pluginConfig(paths), undefined, candidateHost);
-    const config = rehearsal.copied;
-    const copied = config.plugins!.load!.paths![paths.indexOf(locator)]!;
+    const copied = privateEntry(rehearsal, paths.indexOf(locator));
     if (shared) {
-      expect(
-        (await readPlugin(config.plugins!.load!.paths![paths.indexOf(sharedOwner)]!)).value,
-      ).toBe("owner");
+      expect((await readPlugin(privateEntry(rehearsal, paths.indexOf(sharedOwner)))).value).toBe(
+        "owner",
+      );
     }
     expect(path.basename(copied)).toBe(path.basename(locator));
     const result = await readPlugin(copied);

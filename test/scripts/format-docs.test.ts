@@ -44,23 +44,26 @@ function mockFormatter(files = ["README.md", "docs/guide.mdx"], run = () => comm
 }
 
 describe("format-docs", () => {
-  it("wraps the Windows oxfmt.cmd shim through cmd.exe", () => {
+  it("keeps Windows oxfmt.cmd batches within the cmd.exe command line limit", () => {
     const shim = path.join(root, "node_modules", ".bin", "oxfmt.cmd");
     fs.mkdirSync(path.dirname(shim), { recursive: true });
     fs.writeFileSync(shim, "@echo off\n");
     vi.stubGlobal("process", { ...process, platform: "win32" });
     vi.stubEnv("SystemRoot", "C:\\Windows");
-    const calls = mockFormatter();
+    const files = Array.from({ length: 100 }, (_, index) => `docs/${index}-${"a".repeat(90)}.md`);
+    const calls = mockFormatter(files);
 
     formatDocs({ root });
 
-    expect(calls).toEqual([
-      {
-        command: "C:\\Windows\\System32\\cmd.exe",
-        args: ["/d", "/s", "/c", expect.stringMatching(/oxfmt\.cmd.*--write.*docs\/guide\.mdx/u)],
-        options: expect.objectContaining({ shell: false, windowsVerbatimArguments: true }),
-      },
-    ]);
+    for (const call of calls) {
+      expect(call.command).toBe("C:\\Windows\\System32\\cmd.exe");
+      expect(call.args).toEqual(["/d", "/s", "/c", expect.stringMatching(/oxfmt\.cmd.*--write/u)]);
+      expect(call.options).toMatchObject({ shell: false, windowsVerbatimArguments: true });
+      expect([call.command, ...call.args].join(" ").length).toBeLessThanOrEqual(8191);
+    }
+    expect(calls.flatMap((call) => call.args.join(" ").match(/docs\/\d+-a+\.md/gu) ?? [])).toEqual(
+      files,
+    );
   });
 
   it("batches oxfmt invocations without losing docs that exceed the command line budget", () => {

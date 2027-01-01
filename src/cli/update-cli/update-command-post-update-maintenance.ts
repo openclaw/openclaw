@@ -204,7 +204,7 @@ export function reportCurrentCoreServiceSkip(
 ): void {
   const service = params.preManagedServiceStop;
   if (service?.serviceUpdateVerdict?.kind === "absent" && service.serviceMutationSkipMessage) {
-    defaultRuntime.error(service.serviceMutationSkipMessage);
+    console.warn(service.serviceMutationSkipMessage);
   } else if (service?.serviceMutationSkipMessage) {
     recordServiceReconciliationWarning(
       result,

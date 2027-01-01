@@ -223,6 +223,7 @@ export function loadSkillRootRecords(
       skillDir: candidate.skillDir,
       fileName: candidate.fileName,
       rootRealPath: candidate.skillDirRealPath,
+      readDir: candidate.skillDirRealPath,
       nameQuery: accept ? { stat: candidate.skillFileStat, accept } : undefined,
       source: params.source,
       maxBytes: limits.maxSkillFileBytes,

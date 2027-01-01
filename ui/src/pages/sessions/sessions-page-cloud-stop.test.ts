@@ -77,4 +77,69 @@ describe("sessions page cloud stop", () => {
       expect(page.result?.sessions[0]?.label).toBe("Updated while stopping");
     },
   );
+
+  it.each([
+    { change: "unchanged", sendsStop: true },
+    { change: "moved to another device", sendsStop: false },
+  ])(
+    "stops a paired device only if it is still the confirmed one ($change)",
+    async ({ change, sendsStop }) => {
+      const request = vi.fn(async () => ({ ok: true }));
+      const managed = createManagedSessions();
+      const context = createContext(
+        createGateway({ request } as unknown as GatewayBrowserClient).gateway,
+        managed.sessions,
+      );
+      const placement = {
+        ...createActiveSessionPlacement({ environmentId: "device-1" }),
+        runner: { kind: "device", status: "available" },
+      } as const;
+      const target = sessionRow("device", { displayName: "Device task", placement });
+      const page = await createRenderedPage(context, sessionsResult([target], 1));
+      const [query] = managed.subscribeList.mock.calls[0]!;
+      const confirmed = createDeferred<boolean>();
+      vi.spyOn(confirmDialog, "showConfirmDialog").mockReturnValue(confirmed.promise);
+
+      const stopping = page.stopCloudWorker(target);
+      if (change !== "unchanged") {
+        const moved = {
+          ...target,
+          placement: {
+            ...placement,
+            environmentId: "device-2",
+            generation: placement.generation + 1,
+          },
+        };
+        managed.publish(query, {
+          result: sessionsResult([moved], 2),
+          agentId: "main",
+          loading: false,
+          error: null,
+        });
+      }
+      confirmed.resolve(true);
+      await stopping;
+
+      if (sendsStop) {
+        expect(request).toHaveBeenCalledWith(
+          "sessions.reclaim",
+          {
+            key: target.key,
+            agentId: "main",
+            discardUnsaved: { expectedGeneration: placement.generation },
+          },
+          { timeoutMs: null },
+        );
+      } else {
+        expect(request).not.toHaveBeenCalledWith(
+          "sessions.reclaim",
+          expect.anything(),
+          expect.anything(),
+        );
+        expect(page.error).toBe(
+          "The connection changed, so OpenClaw didn’t send the stop request for “Device task”. Try again if the stop option is still available.",
+        );
+      }
+    },
+  );
 });

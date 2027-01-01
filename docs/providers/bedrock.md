@@ -18,6 +18,17 @@ Custom provider IDs (for example, `amazon-bedrock-east1`) can use
 `bedrock-runtime.<region>.amazonaws.com` base URL; they do not inherit the stock
 provider's region.
 
+## Install plugin
+
+If the plugin isn't installed yet, install it on the Gateway host:
+
+```bash
+openclaw plugins install @openclaw/amazon-bedrock-provider
+```
+
+Installation applies to a running Gateway automatically; otherwise it takes effect
+on the next startup. See [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
+
 ## Getting started
 
 Enable **model access** for the models in your AWS account and region first.
@@ -142,7 +153,8 @@ Pass `discoveryMode: "strict"` to get failures instead.
 
 ## Quick setup (AWS path)
 
-Create an IAM role, attach it to your EC2 instance, and enable discovery:
+[Install the plugin](#install-plugin) first. Then create an IAM role, attach it to your
+EC2 instance, and enable discovery:
 
 ```bash
 # 1. Create IAM role and instance profile
@@ -256,6 +268,21 @@ openclaw models list
     [Bedrock data retention](https://docs.aws.amazon.com/bedrock/latest/userguide/data-retention.html)
     before enabling the model.
     </Warning>
+
+  </Accordion>
+
+  <Accordion title="OpenAI GPT on Bedrock Converse">
+    For GPT-5.6 Sol, GPT-6 Sol, GPT-6 Luna, GPT-6.1 Sol, and GPT-6.2 Sol, add
+    an explicit Bedrock model entry with `reasoning: true`. If you use an opaque application inference profile,
+    set the model entry's `params.canonicalModelId` to its backing model ID,
+    such as `openai.gpt-6.2-sol`.
+
+    `/think low`, `medium`, `high`, `xhigh`, and `max` request the matching
+    Bedrock effort. `/think minimal` requests `low`. `/think off` requests `none`
+    on GPT-5.6 Sol, GPT-6 Sol, and GPT-6 Luna. It requests `low` on GPT-6.1 Sol
+    and GPT-6.2 Sol, which require reasoning. With no thinking level set for
+    `us.openai.gpt-6.2-sol`, Gateway runs use OpenClaw's `medium` default. This
+    does not change `gpt-oss` or automatic model discovery.
 
   </Accordion>
 

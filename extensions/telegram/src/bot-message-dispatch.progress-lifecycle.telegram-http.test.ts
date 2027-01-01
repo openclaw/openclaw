@@ -376,6 +376,40 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
     },
   );
 
+  it("leaves a failed wait readable without a Stop button", async () => {
+    const { draft, progressMessageId } = await retainProgress();
+    draft.fail?.("The result could not be delivered");
+    await eventually(() => texts()[0]).toContain("The result could not be delivered");
+    await vi.advanceTimersByTimeAsync(4_100);
+    expect([...visibleMessages.keys()]).toEqual([progressMessageId]);
+    expect(deletedIds()).toEqual([]);
+    expect(JSON.stringify(visibleMarkup.get(progressMessageId!) ?? {})).not.toContain("Stop");
+  });
+
+  it("keeps a queued turn's card live while that turn waits", async () => {
+    const { draft: first, parentCallbacks } = await retainProgress();
+    const [firstId] = [...visibleMessages.keys()];
+    await parentCallbacks?.onQueuedFollowupAdmitted?.();
+    await tool(parentCallbacks, "queued", "web_search");
+    await eventually(() => visibleMessages.size).toBe(2);
+    const queuedId = [...visibleMessages.keys()].find((id) => id !== firstId);
+    let queued: ProgressDraft | undefined;
+    expect(
+      await parentCallbacks?.adoptQueuedFollowupProgressDraft?.({ text: waitingText }, (draft) => {
+        queued = draft;
+        return true;
+      }),
+    ).toBe(true);
+    await parentCallbacks?.onQueuedFollowupSettled?.();
+    first.retire();
+    await eventually(() => [...visibleMessages.keys()]).toEqual([queuedId]);
+    queued?.push(childEvent("Run the test suite"));
+    await eventually(() => texts()[0]).toContain("Run the test suite");
+    expect(calls.some((call) => call.fields.text === waitingText)).toBe(false);
+    queued?.retire();
+    await eventually(texts).toEqual([]);
+  });
+
   it("gives a queued turn its own progress card while the adopted card stays retained", async () => {
     const { draft, parentCallbacks } = await retainProgress();
     const [retained] = [...visibleMessages.entries()];

@@ -11,7 +11,7 @@ export type RunFailureCause = {
   provider: string;
   model?: string;
   failoverReason?: string;
-  providerRuntimeFailureKind?: "connection" | "dns";
+  providerRuntimeFailureKind?: "connection" | "dns" | "interrupted";
   httpStatus?: number;
   /** Absolute provider retry deadline in Unix milliseconds. */
   rateLimitResetAt?: number;
@@ -148,7 +148,8 @@ export function readRunFailureCause(value: unknown): RunFailureCause | undefined
       : undefined;
   const providerRuntimeFailureKind =
     source?.providerRuntimeFailureKind === "connection" ||
-    source?.providerRuntimeFailureKind === "dns"
+    source?.providerRuntimeFailureKind === "dns" ||
+    source?.providerRuntimeFailureKind === "interrupted"
       ? source.providerRuntimeFailureKind
       : undefined;
   const code =

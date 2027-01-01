@@ -129,8 +129,8 @@ export async function withLocalWorkspaceCheckpointStore<T>(
     { ...owner, worktreeId: owner.worktree.id, signal },
     async (store) => ({ result: await run(store), omissions: store.omissions }),
   );
-  if (omissions?.length && owner.reportNote) {
-    void reportOmissions(owner.env ?? process.env, owner.reportNote, omissions).catch(() => {
+  if (omissions?.length) {
+    void reportOmissions(owner, omissions).catch(() => {
       log.warn("Workspace changes were saved, but the skipped file notice could not be recorded.");
     });
   }
@@ -138,23 +138,30 @@ export async function withLocalWorkspaceCheckpointStore<T>(
 }
 
 async function reportOmissions(
-  env: NodeJS.ProcessEnv,
-  reportNote: NonNullable<LocalWorkspaceOwner["reportNote"]>,
+  owner: LocalWorkspaceOwner,
   omissions: NonNullable<LocalWorkspaceStore["omissions"]>,
 ) {
-  await withWorktreeRunEnd(
-    env,
-    () => {
-      const files = omissions.toSorted(([a], [b]) => a.localeCompare(b));
-      return reportNote(
-        `These files exceed the 64 MiB limit and stayed in the sandbox. Other changes were saved. ` +
-          `Earlier copies are unchanged. To save a copy, open Files, select each file, and choose Download.\n\n` +
-          files.map(([entryPath]) => `- ${JSON.stringify(entryPath)}`).join("\n"),
-        createHash("sha256").update(JSON.stringify(files)).digest("hex"),
-      );
-    },
-    { independent: true },
+  const files = omissions.toSorted(([a], [b]) => a.localeCompare(b));
+  await reportLocalWorkspaceNote(
+    owner,
+    `These files exceed the 64 MiB limit and stayed in the sandbox. Other changes were saved. ` +
+      `Earlier copies are unchanged. To save a copy, open Files, select each file, and choose Download.\n\n` +
+      files.map(([entryPath]) => `- ${JSON.stringify(entryPath)}`).join("\n"),
+    createHash("sha256").update(JSON.stringify(files)).digest("hex"),
   );
+}
+
+export async function reportLocalWorkspaceNote(
+  owner: LocalWorkspaceOwner,
+  message: string,
+  noteId: string,
+) {
+  const { reportNote } = owner;
+  if (reportNote) {
+    await withWorktreeRunEnd(owner.env ?? process.env, () => reportNote(message, noteId), {
+      independent: true,
+    });
+  }
 }
 
 export type LocalWorkspaceSyncOptions = {

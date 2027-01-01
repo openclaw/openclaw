@@ -638,7 +638,7 @@ export const ApprovalPage = defineSolidBridge<ApprovalPageProps>(
             {kind === "unavailable" ? (
               <GatewayMascot pose="error" />
             ) : kind === "loading" ? (
-              <div class="approval-page__spinner" aria-hidden="true" />
+              <div class="spinner-art approval-page__spinner" aria-hidden="true" />
             ) : (
               <div class="approval-page__state-mark" aria-hidden="true">
                 !
