@@ -1,4 +1,3 @@
-// Fast-path argv parser for `openclaw gateway ...` without full Commander registration.
 import {
   GATEWAY_RUN_BOOLEAN_FLAGS,
   GATEWAY_RUN_VALUE_FLAGS,
@@ -9,6 +8,7 @@ import {
   WINDOWS_TASK_SUPERVISOR_FLAG,
 } from "../daemon/windows-task-supervisor-contract.js";
 import {
+  FLAG_TERMINATOR,
   consumeKnownOptionToken,
   consumeRootCommandOptionToken,
   getCommandArgsWithRootOptions,
@@ -18,14 +18,12 @@ import {
 
 export { isForegroundGatewayRunArgv };
 
-// Linux rewrites /proc cmdline when setting process.title. Keep the actual
-// entrypoint for foreground update ownership, but never retain inline credentials.
 export function shouldPreserveGatewayProcessArgv(
   argv: string[],
   platform: NodeJS.Platform = process.platform,
 ): boolean {
   return (
-    platform === "linux" &&
+    (platform === "linux" || platform === "darwin") &&
     isForegroundGatewayRunArgv(argv) &&
     !argv.slice(2).some((arg) => /^--(?:token|password)(?:=|$)/u.test(arg))
   );
@@ -33,6 +31,33 @@ export function shouldPreserveGatewayProcessArgv(
 
 export function consumeGatewayRunOptionToken(args: ReadonlyArray<string>, index: number): number {
   return consumeKnownOptionToken(args, index, GATEWAY_RUN_BOOLEAN_FLAGS, GATEWAY_RUN_VALUE_FLAGS);
+}
+
+export function withoutGatewayRunReset(args: ReadonlyArray<string>): string[] {
+  const kept: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === FLAG_TERMINATOR) {
+      kept.push(...args.slice(index));
+      break;
+    }
+    if (arg === "--reset") {
+      continue;
+    }
+    const consumed =
+      consumeRootCommandOptionToken(args, index) ||
+      consumeKnownOptionToken(
+        args,
+        index,
+        GATEWAY_RUN_BOOLEAN_FLAGS,
+        GATEWAY_RUN_VALUE_FLAGS,
+        "command-path",
+      ) ||
+      1;
+    kept.push(...args.slice(index, index + consumed));
+    index += consumed - 1;
+  }
+  return kept;
 }
 
 export function consumeGatewayFastPathRootOptionToken(
@@ -58,7 +83,6 @@ export function consumeGatewayFastPathRootOptionToken(
 export function resolveGatewayCommandPath(argv: string[], depth = 2): string[] | null {
   const positionals = getCommandPositionalsWithRootOptions(argv, {
     commandPath: ["gateway"],
-    // Internal supervisor flags still participate in Gateway invocation parsing.
     booleanFlags: [...GATEWAY_RUN_BOOLEAN_FLAGS, WINDOWS_TASK_SUPERVISOR_FLAG],
     valueFlags: [...GATEWAY_RUN_VALUE_FLAGS, WINDOWS_TASK_SUPERVISOR_CHILD_FLAG],
     maxPositionals: depth - 1,
@@ -102,7 +126,6 @@ export function resolveGatewayRunPreBootstrapOptions(
     const consumed =
       consumeRootCommandOptionToken(args, index) ||
       consumeGatewayRunOptionToken(args, index) ||
-      // Required values can look like flags; consume them before considering destructive options.
       (arg && GATEWAY_RUN_VALUE_FLAGS.has(arg) && args[index + 1] !== undefined ? 2 : 0);
     if (consumed > 0) {
       if (arg === "--force") {

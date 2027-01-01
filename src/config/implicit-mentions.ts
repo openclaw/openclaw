@@ -16,7 +16,6 @@ const SHIPPED_IMPLICIT_MENTION_DEFAULTS: ResolvedChannelImplicitMentions = {
   threadParticipation: true,
 };
 
-/** Resolves each implicit-mention kind using account, channel, defaults, then shipped behavior. */
 export function resolveChannelImplicitMentions(params: {
   cfg: OpenClawConfig;
   channel: string;

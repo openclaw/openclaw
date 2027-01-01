@@ -1,7 +1,11 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { createAssistantMessageEventStream, type Model } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it } from "vitest";
-import { streamWithPayloadPatch, wrapProviderPayloadHook } from "./stream-payload-utils.js";
+import {
+  streamWithPayloadPatch,
+  streamWithPayloadPolicy,
+  wrapProviderPayloadHook,
+} from "./stream-payload-utils.js";
 
 const model = {
   api: "openai-responses",
@@ -19,6 +23,80 @@ function invokePatch(underlying: StreamFn, options: Parameters<StreamFn>[2] = {}
 }
 
 describe("streamWithPayloadPatch", () => {
+  it("skips copy tracking when no provider reconciles replacements", async () => {
+    const body = { messages: [], reasoning_effort: null };
+    let result: unknown;
+    await streamWithPayloadPolicy(
+      (wireModel, _context, options) => {
+        result = options?.onPayload?.(body, wireModel);
+        return createAssistantMessageEventStream();
+      },
+      model,
+      { messages: [] },
+      { onPayload: () => ({ ...body, tool_choice: "required" }) },
+      (payload) => {
+        delete payload.tool_choice;
+      },
+      undefined,
+      {
+        observe: () => {
+          throw new Error("unexpected history snapshot");
+        },
+      },
+    );
+    expect(await result).toEqual(body);
+  });
+
+  it.each(["undefined", "null", "same"] as const)(
+    "respects payload replacement when a hook edits in place and returns %s",
+    async (kind) => {
+      for (const asynchronous of [false, true]) {
+        for (const edit of ["valid", "invalid", "unrestricted"]) {
+          const body = { field: "raw", extra: false };
+          let result: unknown;
+          await streamWithPayloadPatch(
+            (wireModel, _context, options) => {
+              result = options?.onPayload?.(body, wireModel);
+              return createAssistantMessageEventStream();
+            },
+            model,
+            { messages: [] },
+            {
+              onPayload: () => {
+                expect(body.field).toBe("default");
+                body.field = edit;
+                body.extra = true;
+                const value = { undefined, null: null, same: body }[kind];
+                return asynchronous ? Promise.resolve(value) : value;
+              },
+            },
+            (payload) => {
+              payload.field = "default";
+            },
+            edit === "unrestricted"
+              ? undefined
+              : (payload, restore) => {
+                  if (payload.field !== "valid") {
+                    restore();
+                  }
+                },
+          );
+          expect(result instanceof Promise).toBe(asynchronous);
+          const replacement = await result;
+          const transmitted = replacement === undefined ? body : replacement;
+          expect(transmitted).toEqual(
+            kind === "null"
+              ? null
+              : {
+                  field: edit === "invalid" ? "default" : edit,
+                  extra: true,
+                },
+          );
+        }
+      }
+    },
+  );
+
   it.each(["in-place", "replacement", "async replacement"])("patches %s payloads", async (kind) => {
     const payload = { ...SENSITIVE_PAYLOAD, extra: false };
     let result: unknown;
@@ -41,7 +119,11 @@ describe("streamWithPayloadPatch", () => {
         },
       },
     );
-    expect((await result) ?? payload).toEqual({ messages: [], extra: true });
+    const replacement = await result;
+    expect(replacement === undefined ? payload : replacement).toEqual({
+      messages: [],
+      extra: true,
+    });
   });
 });
 

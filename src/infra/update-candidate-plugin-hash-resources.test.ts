@@ -99,6 +99,5 @@ it.each([
     );
     expect(resources.close).toHaveBeenCalledOnce();
   }
-  // One admission snapshot, not a new process-memory probe for every file.
   expect(readMemory).toHaveBeenCalledTimes(bun ? 0 : 1);
 });

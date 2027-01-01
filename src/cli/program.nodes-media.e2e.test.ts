@@ -100,7 +100,6 @@ describe("cli program (nodes media)", () => {
   });
 
   it.each([false, true])("lists legacy Windows cameras (JSON: %s)", async (json) => {
-    // Response captured in #181348, with a shortened device ID.
     mockNodeGateway("camera.list", {
       cameras: [{ DeviceId: "windows-camera", Name: "EasyCamera", IsDefault: true }],
     });
@@ -130,6 +129,20 @@ describe("cli program (nodes media)", () => {
     expect(output).not.toContain("\u0007");
     expect(output).toMatch(/frontcam\s.*back\s.*dev-1/u);
   });
+
+  it.each(["snap", "clip"])(
+    "rejects a blank %s camera device before node lookup",
+    async (command) => {
+      mockNodeGateway();
+      await expect(runNodesCommand(cameraArgs(command, "--device-id", "  "))).rejects.toThrow(
+        /exit/i,
+      );
+      expect(runtime.error).toHaveBeenCalledWith(
+        `nodes camera ${command} failed: --device-id must not be blank`,
+      );
+      expect(gatewayRequests()).toEqual([]);
+    },
+  );
 
   it.each([
     ["--facing", "   ", "invalid facing:     (expected front|back|both)"],

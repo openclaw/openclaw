@@ -7,7 +7,6 @@ import {
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import type { KnowledgeSchema } from "./storage-schema.js";
 
-/** Kysely shapes of the store registry tables. */
 export type RegistryTables = {
   stores: {
     vault_id: string;
@@ -34,7 +33,6 @@ export type RegistryTables = {
 
 const REGISTRY_TABLES = ["stores", "bindings", "meta", "operations"];
 
-/** Store registry schema. */
 export const registrySchema: KnowledgeSchema = {
   store: "registry",
   steps: [
@@ -64,7 +62,6 @@ export const registrySchema: KnowledgeSchema = {
       },
     },
   ],
-  // A registry written before stamping has all four tables; one without tables is new.
   detect: (db) => {
     const present = REGISTRY_TABLES.filter((name) => tableExists(db, name)).length;
     return present === REGISTRY_TABLES.length ? 1 : present === 0 ? 0 : undefined;

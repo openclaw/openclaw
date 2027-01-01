@@ -4,6 +4,7 @@ import { listen } from "../lib/reactive/listener.ts";
 import { inferControlUiPublicAssetPath } from "./public-assets.ts";
 import type { ThemeName } from "./theme.ts";
 
+export { normalizeTypefaceOverride } from "./settings-contract.ts";
 export type TypefaceId = (typeof UI_APPEARANCE_TYPEFACE_VALUES)[number];
 type TypefacePair = { ui: TypefaceId; chat: TypefaceId };
 
@@ -59,12 +60,6 @@ const THEME_TYPEFACES = {
   custom: { ui: "system", chat: "system" },
 } satisfies Record<ThemeName, TypefacePair>;
 
-// The wire contract owns storable overrides; browser and profile inputs must
-// reject the same unknown values rather than turning them into CSS families.
-export function normalizeTypefaceOverride(value: unknown): TypefaceId | undefined {
-  return UI_APPEARANCE_TYPEFACE_VALUES.find((face) => face === value);
-}
-
 export function resolveTypefaces(
   theme: ThemeName,
   ui?: TypefaceId,
@@ -74,8 +69,6 @@ export function resolveTypefaces(
   return { ui: ui ?? defaults.ui, chat: chat ?? defaults.chat };
 }
 
-// Load faces only when selected or previewed; retain them so switching slots
-// or reopening specimens never replaces an already loaded stylesheet.
 export function loadTypefaceStylesheet(face: TypefaceId): HTMLLinkElement | undefined {
   const id = `openclaw-typeface-${face}`;
   const asset = TYPEFACES[face].asset;
@@ -115,9 +108,6 @@ export function syncTypefaceStylesheets(faces: TypefacePair): void {
   }
   loadTypefaceStylesheet(faces.ui);
   loadTypefaceStylesheet(faces.chat);
-  // base.css --mono names JetBrains Mono for every theme's code spans, but only
-  // the @font-face declaration here makes that true; the woff2 itself downloads
-  // lazily on the first rendered code glyph, so this costs one small stylesheet.
   loadTypefaceStylesheet("jetbrains-mono");
 }
 

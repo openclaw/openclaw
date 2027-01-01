@@ -41,6 +41,7 @@ export async function prepareSubagentSessionContext(params: {
   targetAgentId: string;
   requesterInternalKey: string;
   childSessionKey: string;
+  signal?: AbortSignal;
 }): Promise<PreparedSpawnContext> {
   if (params.contextMode === "isolated") {
     return { status: "ok", mode: "isolated" };
@@ -72,13 +73,14 @@ export async function prepareSubagentSessionContext(params: {
     );
     const forkedResult = await forkSessionEntryFromParent({
       commitGuard: params.assertActive,
+      config: params.cfg,
       storePath: childTarget.readSource?.path ?? childTarget.storePath,
       parentSessionKey: parentTarget.canonicalKey,
       parentStoreKeys: parentTarget.storeKeys,
       sessionKey: childTarget.canonicalKey,
       sessionStoreKeys: childTarget.storeKeys,
+      signal: params.signal,
       agentId: params.requesterAgentId,
-      // This child already owns its audience; the fork only installs its initial context.
       entryPatch: {
         preserveVisibility: true,
         forked: {
@@ -152,8 +154,6 @@ export async function prepareContextEngineSubagentSpawn(params: {
     engine = await resolveContextEngine(params.cfg, {
       initialize: ensureContextEnginesInitialized,
     });
-    // Resolution may outlive the caller. Returned preparation must still reach
-    // the pipeline rollback owner before its next authority check.
     params.assertActive?.();
     const preparation = await engine.prepareSubagentSpawn?.({
       parentSessionKey: params.requesterInternalKey,
@@ -179,7 +179,6 @@ export async function prepareContextEngineSubagentSpawn(params: {
           }
         })()),
       async dispose() {
-        // Cancellation may already be rolling back while its caller unwinds.
         await rollback?.catch(() => {});
         await dispose();
       },
@@ -199,7 +198,6 @@ export async function rollbackPreparedContextEngine(
     await preparation?.rollback();
     return true;
   } catch {
-    // Best-effort cleanup only.
     return false;
   }
 }

@@ -1,25 +1,14 @@
-/**
- * Session snapshot owner: rich synthetic rows, one snapshot per event (not per client).
- * node --import ./scripts/tsx.mjs scripts/perf/session-snapshot-measure.ts --iterations 5000
- * --owner <saved-session-event-payload.ts> loads the pinned base with original imports.
- * Alternate base/candidate for five pairs. --max-bytes <bytes/snapshot> is an exact
- * V8 allocation regression budget, set from the base before measuring a candidate.
- * Warmup/imports and byte-parity checks are outside the measured owner loop.
- * JSON SHA-256 covers full event frames with 65 divergent recipient sequence stamps;
- * this is synthetic wire parity, not socket throughput or authorization evidence.
- * Acceptance: identical wire hashes, fewer allocated bytes, no material CPU regression.
- * No forced GC or tracing. GC/heap/load are context; no whole-Gateway claims.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { registerHooks, stripTypeScriptTypes } from "node:module";
+import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { getHeapStatistics } from "node:v8";
 import type { buildGatewaySessionSnapshot as BuildSnapshot } from "../../src/gateway/session-event-payload.js";
 import { startGatewayBenchDiagnostics } from "../lib/gateway-bench-diagnostics.ts";
+import { createPerfSourceLoader } from "../lib/perf-source-loader.ts";
 
 const { values } = parseArgs({
   options: {
@@ -34,19 +23,13 @@ const maxBytes = values["max-bytes"] === undefined ? undefined : Number(values["
 assert(maxBytes === undefined || (Number.isFinite(maxBytes) && maxBytes > 0));
 const ownerUrl = new URL("../../src/gateway/session-event-payload.ts", import.meta.url);
 const source = readFileSync(values.owner ?? ownerUrl, "utf8");
-let loaded = false;
+const sourceLoader = createPerfSourceLoader(ownerUrl, source);
 const hooks = registerHooks({
-  load(url, context, next) {
-    if (url !== ownerUrl.href) {
-      return next(url, context);
-    }
-    loaded = true;
-    return { format: "module", source: stripTypeScriptTypes(source), shortCircuit: true };
-  },
+  load: sourceLoader.load,
 });
 const { buildGatewaySessionSnapshot } = await import("../../src/gateway/session-event-payload.js");
 hooks.deregister();
-assert(loaded);
+assert(sourceLoader.loaded);
 const fixtures: Parameters<typeof BuildSnapshot>[0][] = Array.from({ length: 64 }, (_, index) => ({
   agentId: "main",
   sessionRow: Object.freeze({

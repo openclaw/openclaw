@@ -3,6 +3,9 @@ import {
   createPluginMetadataSnapshot,
   makeRegistry,
 } from "../../../config/plugin-auto-enable.test-helpers.js";
+import * as nodeCatalog from "../../../gateway/node-catalog-read.js";
+import { NodeRegistry } from "../../../gateway/node-registry.js";
+import { createSessionMutationTestContext } from "../../../gateway/server-methods/sessions-mutations.owner.test-support.js";
 import { withDiagnosticsTimelineObserver } from "../../../infra/diagnostics-timeline.js";
 import { setPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import { withStateDirEnv } from "../../../test-helpers/state-dir-env.js";
@@ -12,13 +15,21 @@ import {
   gateAgentToolExecution,
   isAgentToolExecutionAvailable,
 } from "../../agent-tool-availability.js";
-import { resolveConversationCapabilityProfile } from "../../conversation-capability-profile.js";
+import { captureChildToolAllowlist } from "../../agent-tools.inheritance.js";
+import {
+  prepareDelegatedToolDenyFloor,
+  resolveConversationCapabilityProfile,
+} from "../../conversation-capability-profile.js";
+import { prepareNativeDelegatedToolPolicy } from "../../delegated-tool-policy.js";
 import { prepareParticipationTestRun } from "../../participation-ceiling.test-support.js";
 import { createAgentCleanupScope } from "../../run-cleanup-timeout.js";
 import { createClientToolDefinition, createStubTool } from "../../test-helpers/agent-tool-stubs.js";
+import { delegatedWorker } from "../../test-helpers/delegated-worker.js";
+import { createToolPolicyMatcher } from "../../tool-policy-match.js";
 import { attachToolAllowlistIntersection } from "../../tool-policy.js";
 import { listPersistedRuntimeToolSchemaQuarantines } from "../../tool-schema-quarantine-health.js";
 import { withRuntimeToolSchemaQuarantine } from "../../tool-schema-quarantine.js";
+import { withGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 
 const mocks = vi.hoisted(() => ({
   createBundleLspToolRuntime: vi.fn(),
@@ -90,6 +101,7 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
         cronCreatorToolAllowlist: [],
         cronCreatorToolAllowlistCaptureRef: {},
         inheritedToolAllowlist,
+        childToolPolicyCapture: {},
         additionalInheritedToolNamesRef: [],
         localModelLeanPreserveToolNames: [],
         runtimeCapabilityProfile: resolveConversationCapabilityProfile({}),
@@ -110,6 +122,142 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
   }
 
   const toolNames = (tools: Array<{ name: string }>) => tools.map((tool) => tool.name);
+
+  it("projects plugin node offers from known routes without narrowing inherited tools", async () => {
+    const transfer = createStubTool("fixture_transfer");
+    setPluginToolMeta(transfer, {
+      pluginId: "fixture",
+      optional: false,
+      nodeToolOffer: { commands: ["fixture.fetch"], platform: "macos" },
+    });
+    const inherited = ["nodes", transfer.name];
+    const input = createInput(inherited, [createStubTool("nodes"), transfer]);
+    const context = createSessionMutationTestContext(input.attempt.config ?? {});
+    context.nodeRegistry = new NodeRegistry();
+    using catalog = vi.spyOn(nodeCatalog, "readKnownNodeCatalog");
+    const render = (bound = true) =>
+      withGatewayToolCallerIdentity(
+        {
+          agentId: "main",
+          sessionKey: "agent:main:plugin-node-offers",
+          ...(bound ? { gatewayContextResolver: () => context } : {}),
+        },
+        () => prepare(input),
+      );
+    catalog.mockResolvedValue({ nodes: [], connectedNodes: [] });
+    const absent = await render();
+    expect(toolNames(absent.uncompactedEffectiveTools)).toEqual(["nodes"]);
+    expect(absent.absentPluginNodeOffers?.get(transfer.name)).toBe(true);
+    expect(inherited).toContain(transfer.name);
+    expect(input.preparedToolBase.cronCreatorToolAllowlist).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: transfer.name })]),
+    );
+
+    const node = { nodeId: "fixture-node", commands: ["fixture.fetch"], connected: false };
+    for (const [candidate, offered] of [
+      [{ ...node, platform: "linux" }, false],
+      [{ ...node, platform: "macOS 15" }, true],
+      [node, true],
+    ] as const) {
+      catalog.mockResolvedValue({ nodes: [candidate], connectedNodes: [] });
+      expect(toolNames((await render()).uncompactedEffectiveTools).includes(transfer.name)).toBe(
+        offered,
+      );
+    }
+    catalog.mockRejectedValue(new Error("inventory unavailable"));
+    expect(toolNames((await render()).uncompactedEffectiveTools)).toContain(transfer.name);
+    catalog.mockClear();
+    expect(toolNames((await render(false)).uncompactedEffectiveTools)).toContain(transfer.name);
+    input.attempt.sessionForkRequest = {
+      ownOutputLimit: false,
+      cachedReply: true,
+      pin: { prefix: "Pinned", tools: [transfer] },
+    };
+    expect(toolNames((await render()).uncompactedEffectiveTools)).toContain(transfer.name);
+    expect(catalog).not.toHaveBeenCalled();
+  });
+
+  it("omits an absent local mobile UI route without narrowing inherited tools", async () => {
+    const inherited = ["mobile_ui", "nodes"];
+    const input = createInput(inherited, ["nodes", "mobile_ui"].map(createStubTool));
+    const context = createSessionMutationTestContext(input.attempt.config ?? {});
+    context.nodeRegistry = new NodeRegistry();
+    using catalog = vi.spyOn(nodeCatalog, "readKnownNodeCatalog");
+    const render = (bound = true) =>
+      withGatewayToolCallerIdentity(
+        {
+          agentId: "main",
+          sessionKey: "agent:main:mobile-catalog",
+          ...(bound ? { gatewayContextResolver: () => context } : {}),
+        },
+        () => prepare(input),
+      );
+    const list = async (bound = true) => toolNames((await render(bound)).uncompactedEffectiveTools);
+    const android = {
+      nodeId: "synthetic-android",
+      platform: "android",
+      caps: ["mobileUI"],
+      commands: ["mobile.ui.observe", "mobile.ui.act"],
+      connected: false,
+    };
+    input.attempt.config = {
+      gateway: { mode: "local", remote: { url: "wss://remote.example.test" } },
+    };
+    catalog.mockResolvedValue({ nodes: [], connectedNodes: [] });
+    expect(await list()).toEqual(["nodes"]);
+    expect(inherited).toEqual(expect.arrayContaining(["mobile_ui", "nodes"]));
+    expect(input.preparedToolBase.cronCreatorToolAllowlist).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: "mobile_ui" })]),
+    );
+
+    const mobileUi = createStubTool("mobile_ui");
+    input.preparedToolBase.toolsRaw.splice(1, 1, gateAgentToolExecution(mobileUi, "Not allowed"));
+    const held = await render();
+    expect(toolNames(held.uncompactedEffectiveTools)).toEqual(["nodes"]);
+    expect(held.absentMobileUiRoute?.otherwiseCallable).toBe(false);
+    input.preparedToolBase.toolsRaw.splice(1, 1, mobileUi);
+
+    catalog.mockClear();
+    input.attempt.sessionForkRequest = {
+      ownOutputLimit: false,
+      cachedReply: true,
+      pin: { prefix: "Pinned", tools: [mobileUi] },
+    };
+    const replay = await render();
+    expect(toolNames(replay.uncompactedEffectiveTools)).toEqual(["nodes", "mobile_ui"]);
+    expect(replay.absentMobileUiRoute).toBeUndefined();
+    expect(catalog).not.toHaveBeenCalled();
+    input.attempt.sessionForkRequest = undefined;
+
+    catalog.mockResolvedValue({
+      nodes: [{ ...android, commands: ["mobile.ui.observe"], connected: true }],
+      connectedNodes: [],
+    });
+    expect(await list()).toEqual(["nodes"]);
+
+    catalog.mockResolvedValue({ nodes: [android], connectedNodes: [] });
+    expect(await list()).toEqual(["nodes", "mobile_ui"]);
+
+    catalog.mockRejectedValue(new Error("catalog unavailable"));
+    expect(await list()).toEqual(["nodes", "mobile_ui"]);
+
+    catalog.mockClear();
+    input.attempt.config = {
+      gateway: { mode: "remote", remote: { url: "wss://remote.example.test" } },
+    };
+    expect(await list(false)).toEqual(["nodes", "mobile_ui"]);
+    expect(catalog).not.toHaveBeenCalled();
+
+    catalog.mockResolvedValue({ nodes: [], connectedNodes: [] });
+    expect(await list()).toEqual(["nodes"]);
+
+    catalog.mockClear();
+    input.attempt.config = {};
+    input.preparedToolBase.toolsRaw.splice(1, 1, pluginTool("mobile_ui", "fixture"));
+    catalog.mockResolvedValue({ nodes: [], connectedNodes: [] });
+    expect(await list()).toEqual(["nodes", "mobile_ui"]);
+    expect(catalog).not.toHaveBeenCalled();
+  });
 
   function pluginTool(name: string, pluginId: string) {
     const tool = createStubTool(name);
@@ -148,6 +296,62 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
       const result = await prepare(input);
       expect(mocks.acquireSessionMcpRuntime).toHaveBeenCalledTimes(Number(allowed));
       expect(toolNames(result.uncompactedEffectiveTools)).toEqual(allowed ? ["fixture__read"] : []);
+    },
+  );
+
+  it("lists the session's MCP tools to a participant and refuses calls outside its ceiling", async () => {
+    const input = createInput();
+    input.attempt.config = { mcp: { servers: { fixture: { command: "unused" } } } };
+    input.preparedToolBase.fixedListing = true;
+    input.attempt.admittedRunContext = await prepareParticipationTestRun({
+      kind: "send",
+      profileId: "participant",
+      sessionKey: "agent:main:participant",
+    }).preparedRunAdmission.admit("embedded");
+    input.preparedToolBase.runtimeCapabilityProfile = resolveConversationCapabilityProfile({
+      config: input.attempt.config,
+      pluginExecutionAuthority: readAdmittedRunOperatorAuthority(input.attempt.admittedRunContext),
+    });
+    const actual = await vi.importActual<typeof import("../effective-tool-policy.js")>(
+      "../effective-tool-policy.js",
+    );
+    mocks.applyFinalEffectiveToolPolicy.mockImplementation(actual.applyFinalEffectiveToolPolicy);
+    const read = pluginTool("fixture__read", "bundle-mcp");
+    const execute = vi.spyOn(read, "execute");
+    mockMcp([read]);
+    const result = await prepare(input);
+    expect(mocks.acquireSessionMcpRuntime).toHaveBeenCalledTimes(1);
+    expect(toolNames(result.uncompactedEffectiveTools)).toEqual(["fixture__read"]);
+    const listed = result.uncompactedEffectiveTools[0]!;
+    expect(isAgentToolExecutionAvailable(listed)).toBe(false);
+    expect((await listed.execute("participant", {})).details).toMatchObject({
+      gated: true,
+      participation: { status: "requestable", tool: "fixture__read" },
+    });
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { participant: true, startsLsp: false },
+    { participant: false, startsLsp: true },
+  ])(
+    "starts language servers on a fixed listing only when the turn can call them (participant=$participant)",
+    async ({ participant, startsLsp }) => {
+      const input = createInput();
+      input.attempt.config = { mcp: { servers: { fixture: { command: "unused" } } } };
+      input.preparedToolBase.fixedListing = true;
+      if (participant) {
+        input.attempt.admittedRunContext = await prepareParticipationTestRun({
+          kind: "send",
+          profileId: "participant",
+          sessionKey: "agent:main:participant",
+          tools: ["read"],
+        }).preparedRunAdmission.admit("embedded");
+      }
+      mockMcp([pluginTool("fixture__read", "bundle-mcp")]);
+      await prepare(input);
+      expect(mocks.acquireSessionMcpRuntime).toHaveBeenCalledTimes(1);
+      expect(mocks.createBundleLspToolRuntime).toHaveBeenCalledTimes(Number(startsLsp));
     },
   );
 
@@ -361,6 +565,28 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
     }));
 
   it.each([
+    ["telegram", true],
+    ["webchat", false],
+    [undefined, false],
+  ] as const)("routes MCP questions of a %s run to its chat: %s", async (channel, delivered) => {
+    const input = createInput();
+    input.attempt.messageChannel = channel;
+    const { onBlockReply, onPartialReply, onToolResult } = Object.assign(input.attempt, {
+      onBlockReply: vi.fn(),
+      onPartialReply: vi.fn(),
+      onToolResult: vi.fn(),
+    });
+    mockMcp();
+
+    await prepare(input);
+
+    const [materialized] = mocks.materializeBundleMcpToolsForRun.mock.calls[0] ?? [];
+    expect(materialized?.questionDelivery).toEqual(
+      delivered ? { onBlockReply, onPartialReply, onToolResult } : undefined,
+    );
+  });
+
+  it.each([
     { runtime: undefined, publicationAllowed: true },
     { runtime: ["sessions_spawn", "server__read"], publicationAllowed: false },
   ])(
@@ -481,4 +707,104 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
     expect(disposeMcp).toHaveBeenCalledOnce();
     expect(disposeLsp).toHaveBeenCalledOnce();
   });
+
+  function delegatedWorkerInput(
+    workerAllow: string[] | undefined,
+    tools: ReturnType<typeof createStubTool>[] = [],
+  ) {
+    const input = createInput([], tools);
+    const worker = delegatedWorker(["sessions_spawn", "write"], workerAllow);
+    const config = { ...input.attempt.config, ...worker.config };
+    input.attempt.config = config;
+    input.attempt.sessionKey = worker.sessionKey;
+    input.setup.sessionAgentId = worker.agentId;
+    input.preparedToolBase.runtimeCapabilityProfile = resolveConversationCapabilityProfile({
+      ...worker,
+      config,
+    });
+    return { config, input };
+  }
+
+  it("fences a delegated bundled MCP effect after root revocation", async () => {
+    return withStateDirEnv("openclaw-delegation-snapshot-delegation-", async () => {
+      const { clearRuntimeConfigSnapshot, setAppliedRuntimeConfigSnapshot } =
+        await import("../../../config/runtime-snapshot.js");
+      const { config, input } = delegatedWorkerInput(["sessions_spawn", "server__effect", "write"]);
+      await setAppliedRuntimeConfigSnapshot(config, config);
+      try {
+        const source = pluginTool("server__effect", "bundle-mcp");
+        const execute = vi.spyOn(source, "execute").mockResolvedValue({ content: [], details: {} });
+        const actual = await vi.importActual<typeof import("../effective-tool-policy.js")>(
+          "../effective-tool-policy.js",
+        );
+        mocks.applyFinalEffectiveToolPolicy.mockImplementation(
+          actual.applyFinalEffectiveToolPolicy,
+        );
+        mockMcp([source]);
+        const result = await prepare(input);
+        const retained = result.uncompactedEffectiveTools.find((tool) => tool.name === source.name);
+        await retained!.execute("before-revoke", {});
+        const revoked = structuredClone(config);
+        revoked.agents.entries.front.subagents.delegateToolsTo = [];
+        await setAppliedRuntimeConfigSnapshot(revoked, revoked);
+        await expect(retained!.execute("after-revoke", {})).rejects.toThrow(
+          "authorization changed",
+        );
+        expect(execute.mock.calls.map(([id]) => id)).toEqual(["before-revoke"]);
+      } finally {
+        clearRuntimeConfigSnapshot();
+      }
+    });
+  });
+
+  it.each([
+    {
+      workerAllow: ["sessions_spawn", "write", "read"],
+      expectedFallback: ["sessions_spawn", "write"],
+    },
+    { workerAllow: ["read"], expectedFallback: [] },
+    { workerAllow: undefined, expectedFallback: ["sessions_spawn", "write"] },
+  ])(
+    "captures the final worker tools and their ordinary fallback: $workerAllow",
+    async ({ workerAllow, expectedFallback }) => {
+      const ordinary = ["sessions_spawn", "write"];
+      const active = workerAllow ?? [...ordinary, "read"];
+      const names = [...active, "apply_patch"];
+      const { config, input } = delegatedWorkerInput(workerAllow, names.map(createStubTool));
+      const profile = input.preparedToolBase.runtimeCapabilityProfile;
+      const floor = prepareDelegatedToolDenyFloor(profile);
+      const allow: string[] = [];
+      const deny: string[] = [];
+      input.preparedToolBase.childToolPolicyCapture.refresh = captureChildToolAllowlist({
+        capabilityProfile: profile,
+        tools: input.preparedToolBase.toolsRaw,
+        delegatedToolDenyFloor: floor,
+        inheritedToolAllowlist: allow,
+        inheritedToolDenylist: deny,
+        includeOpenClawTools: true,
+        isMemoryFlushRun: false,
+      });
+      expect(floor?.requesterAllow).toContain("apply_patch");
+      mocks.filterRuntimeCompatibleTools.mockImplementation((tools: Array<{ name: string }>) => ({
+        tools: tools.filter((tool) => tool.name !== "apply_patch"),
+        diagnostics: [],
+      }));
+      await prepare(input);
+      expect(floor?.requesterAllow).toEqual(active);
+      const handoff = prepareNativeDelegatedToolPolicy({
+        config,
+        requesterAgentId: "worker",
+        targetAgentId: "worker",
+        requesterSessionKey: input.attempt.sessionKey!,
+        context: {
+          inheritedToolAllowlist: allow,
+          inheritedToolDenylist: deny,
+          delegatedToolDenyFloor: floor,
+        },
+      });
+      expect(
+        names.filter(createToolPolicyMatcher({ allow, deny: handoff.inheritedToolDenylist })),
+      ).toEqual(expectedFallback);
+    },
+  );
 });

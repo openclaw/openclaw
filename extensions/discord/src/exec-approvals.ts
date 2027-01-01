@@ -39,7 +39,6 @@ export function getDiscordExecApprovalApprovers(params: {
     explicit:
       params.configOverride?.approvers ??
       resolveDiscordAccount(params).config.execApprovals?.approvers ??
-      // Global owners need the shipped nested pass for targets such as discord:<@123>.
       resolveApprovalApprovers({
         explicit: resolveDiscordCommandOwnerEntries(params.cfg, params.accountId),
         normalizeApprover: normalizeDiscordApproverId,

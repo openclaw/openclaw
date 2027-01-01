@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA } from "../../config/bundled-channel-config-metadata.generated.js";
 import { validateJsonSchemaValue } from "../schema-validator.js";
 
-// Exercise config admission, including Twitch's single/multi-account union.
 const account = { username: "testbot", accessToken: "test-token", channel: "testroom" };
 const configs = [
   { channelId: "buzz", config: { groupPolicy: "allowlist" }, accounts: false },

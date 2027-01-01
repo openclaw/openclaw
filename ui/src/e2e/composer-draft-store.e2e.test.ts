@@ -8,6 +8,7 @@ import {
   startControlUiE2eServer,
   waitForControlUiRoute,
 } from "../test-helpers/control-ui-e2e.ts";
+import { createControlUiSessionRow as sessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import {
   captureUiProof,
   chatSessionListResponse,
@@ -65,6 +66,107 @@ async function rawDraftRecords(page: Page, scopes: readonly TestDraftScope[], ex
 const withStore = composerStorePage(suite);
 
 suite.define(() => {
+  it("hides the draft pencil when only a saved model selection remains", async () => {
+    const mainKey = "agent:main:main";
+    const draftKey = "agent:main:saved-selection";
+    const contentKey = "agent:main:saved-content";
+    await suite.withPage(
+      { colorScheme: "dark", locale: "en-US", serviceWorkers: "block" },
+      async ({ page }) => {
+        await installMockGateway(page, {
+          methodResponses: {
+            "sessions.list": chatSessionListResponse([
+              sessionRow(mainKey, "Main", 2),
+              sessionRow(draftKey, "Saved selection", 1),
+              sessionRow(contentKey, "Saved content", 0),
+            ]),
+          },
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, mainKey));
+        const row = page.locator(`[data-session-key="${draftKey}"]`);
+        await row.waitFor({ state: "visible" });
+        const store = await page.evaluateHandle<
+          typeof import("../lib/chat/composer-draft-store.runtime.ts")
+        >('import("/src/lib/chat/composer-draft-store.runtime.ts")');
+        const draftScope = await page
+          .locator('openclaw-chat-pane[aria-hidden="false"]')
+          .evaluate((element, key) => {
+            const { state } = element as HTMLElement & { state: ChatPageHost };
+            return {
+              gatewayOwner: state.settings.gatewayUrl,
+              recoveryScope: state.client!.recoveryScope,
+              scopeKey: `chat:v3:${key}\u0000agent:main`,
+            };
+          }, draftKey);
+        expect(
+          await store.evaluate(
+            (drafts, scope) =>
+              drafts.writeDurableComposerDraft(
+                scope,
+                { text: "Retained message", attachments: [], revision: 1 },
+                { expectedRevision: 0, writeId: "retained-content" },
+              ),
+            { ...draftScope, scopeKey: `chat:v3:${contentKey}\u0000agent:main` },
+          ),
+        ).toMatchObject({ status: "persisted" });
+        const savedSelection = { agentId: "main", model: "openai/gpt-5", thinkingLevel: "high" };
+        expect(
+          await store.evaluate(
+            (drafts, { scope, selection }) =>
+              drafts.writeDurableComposerDraft(
+                scope,
+                {
+                  text: "Unsent message",
+                  attachments: [],
+                  revision: 10,
+                  modelSelection: selection,
+                },
+                { expectedRevision: 0, writeId: "with-content" },
+              ),
+            { scope: draftScope, selection: savedSelection },
+          ),
+        ).toMatchObject({ status: "persisted" });
+        const badge = row.getByRole("img", { name: "Unsent draft" });
+        await badge.waitFor();
+        await expect
+          .poll(() =>
+            badge
+              .locator(".session-css-icon")
+              .evaluate((element) => decodeURIComponent(getComputedStyle(element).maskImage)),
+          )
+          .toContain('d="m15 5 4 4"');
+        await captureUiProof(suite, page, "saved-selection", "with-draft.png");
+        expect(
+          await store.evaluate(
+            (drafts, { scope, selection }) =>
+              drafts.writeDurableComposerDraft(
+                scope,
+                { text: "", attachments: [], revision: 11, modelSelection: selection },
+                { expectedRevision: 10, writeId: "selection-only" },
+              ),
+            { scope: draftScope, selection: savedSelection },
+          ),
+        ).toMatchObject({ status: "persisted" });
+        await expect.poll(() => badge.count()).toBe(0);
+        expect(
+          await store.evaluate(
+            (drafts, scope) => drafts.readDurableComposerDraft(scope),
+            draftScope,
+          ),
+        ).toMatchObject({ status: "found", draft: { modelSelection: savedSelection, text: "" } });
+        await captureUiProof(suite, page, "saved-selection", "no-draft.png");
+        await store.dispose();
+        await page.reload();
+        await page
+          .locator(`[data-session-key="${contentKey}"]`)
+          .getByRole("img", { name: "Unsent draft" })
+          .waitFor();
+        await row.waitFor({ state: "visible" });
+        await expect.poll(() => badge.count()).toBe(0);
+      },
+    );
+  });
+
   it("does not replace a newer saved split draft when an older pane returns after eviction", async () => {
     await suite.withPage(
       { locale: "en-US", serviceWorkers: "block", viewport: { width: 1440, height: 900 } },
@@ -135,6 +237,8 @@ suite.define(() => {
       const reopened = await context.newPage();
       await reopened.addInitScript(() => {
         const blockedTransactions = new WeakSet<IDBTransaction>();
+        const probe = { blockedCompletions: 0 };
+        Object.defineProperty(globalThis, "openclawDraftExpiryProbe", { value: probe });
         const originalOpenCursor = Object.getOwnPropertyDescriptor(
           IDBObjectStore.prototype,
           "openCursor",
@@ -151,8 +255,21 @@ suite.define(() => {
           listener: EventListenerOrEventListenerObject,
           options?: boolean | AddEventListenerOptions,
         ) {
-          if (type === "complete" && blockedTransactions.has(this)) {
-            return;
+          if (type === "complete") {
+            // Registration can precede cursor creation; decide at delivery so the
+            // fixture still blocks maintenance after listener-order refactors.
+            const guarded: EventListener = (event) => {
+              if (blockedTransactions.has(this)) {
+                probe.blockedCompletions += 1;
+                return;
+              }
+              if (typeof listener === "function") {
+                listener.call(this, event);
+              } else {
+                listener.handleEvent(event);
+              }
+            };
+            return EventTarget.prototype.addEventListener.call(this, type, guarded, options);
           }
           return EventTarget.prototype.addEventListener.call(this, type, listener, options);
         } as IDBTransaction["addEventListener"];
@@ -175,6 +292,18 @@ suite.define(() => {
         status: "found",
         draft: { text: "restore before maintenance" },
       });
+      await expect
+        .poll(() =>
+          reopened.evaluate(
+            () =>
+              (
+                globalThis as typeof globalThis & {
+                  openclawDraftExpiryProbe?: { blockedCompletions: number };
+                }
+              ).openclawDraftExpiryProbe?.blockedCompletions ?? 0,
+          ),
+        )
+        .toBe(1);
     });
   });
 
@@ -270,7 +399,6 @@ suite.define(() => {
             }),
           )
           .toBe(true);
-        // A submitted, held message has a separate reload contract from unsent input.
         const admission = await page.evaluate(
           ({ queuePersistence, outbox, sessionKey }) => {
             const pane = document.querySelector<HTMLElement & { state: ChatPageHost }>(

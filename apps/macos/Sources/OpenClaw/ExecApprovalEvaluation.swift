@@ -26,7 +26,8 @@ struct ExecApprovalEvaluation {
     }
 
     var canPersistAllowAlways: Bool {
-        self.security == .allowlist && self.boundCommand != nil && !self.allowAlwaysPatterns.isEmpty
+        self.policySnapshot.allowAlways && self.security == .allowlist
+            && self.boundCommand != nil && !self.allowAlwaysPatterns.isEmpty
     }
 
     var authorizationBasis: ExecApprovalAuthorization.Basis? {
@@ -55,6 +56,7 @@ struct ExecApprovalPolicySnapshot: Sendable, Equatable {
     let ask: ExecAsk
     let askFallback: ExecSecurity
     let autoAllowSkills: Bool
+    let allowAlways: Bool
     let allowlistRules: Set<AllowlistRule>
 
     init(
@@ -62,12 +64,14 @@ struct ExecApprovalPolicySnapshot: Sendable, Equatable {
         ask: ExecAsk,
         askFallback: ExecSecurity,
         autoAllowSkills: Bool,
+        allowAlways: Bool = true,
         allowlist: [ExecAllowlistEntry])
     {
         self.security = security
         self.ask = ask
         self.askFallback = askFallback
         self.autoAllowSkills = autoAllowSkills
+        self.allowAlways = allowAlways
         self.allowlistRules = Set(allowlist.map { entry in
             AllowlistRule(
                 match: ExecApprovalsStore.allowlistEntryMatchKey(entry),
@@ -81,6 +85,7 @@ struct ExecApprovalPolicySnapshot: Sendable, Equatable {
             ask: approvals.agent.ask,
             askFallback: approvals.agent.askFallback,
             autoAllowSkills: approvals.agent.autoAllowSkills,
+            allowAlways: approvals.agent.allowAlways ?? true,
             allowlist: approvals.allowlist)
     }
 
@@ -90,6 +95,7 @@ struct ExecApprovalPolicySnapshot: Sendable, Equatable {
             ask: portable.ask,
             askFallback: portable.askFallback,
             autoAllowSkills: portable.autoAllowSkills,
+            allowAlways: portable.allowAlways ?? true,
             allowlist: portable.allowlistRules.map { rule in
                 ExecAllowlistEntry(
                     pattern: rule.pattern,
@@ -191,8 +197,6 @@ struct ExecApprovalExecutionCommit: Sendable {
 
     private static func allowAlwaysGrants(context: ExecApprovalEvaluation) -> [ExecAllowlistUse] {
         guard context.canPersistAllowAlways else { return [] }
-        let resolvedPath = context.allowlistResolutions.first?.resolvedRealPath ??
-            context.allowlistResolutions.first?.resolvedPath
         var seenPatterns = Set<ExecAllowAlwaysPattern>()
         return context.allowAlwaysPatterns.compactMap { candidate in
             guard seenPatterns.insert(candidate).inserted else { return nil }
@@ -201,7 +205,7 @@ struct ExecApprovalExecutionCommit: Sendable {
                     pattern: candidate.pattern,
                     source: "allow-always",
                     argPattern: candidate.argPattern),
-                resolvedPath: resolvedPath)
+                resolvedPath: candidate.pattern)
         }
     }
 }
@@ -217,6 +221,7 @@ enum ExecApprovalEvaluator {
         cwd: String?,
         envOverrides: [String: String]?,
         agentId: String?,
+        approvedRequest: Bool = false,
         skillBinsCache: SkillBinsCache = .shared) async -> ExecApprovalEvaluation
     {
         let searchPaths = await self.searchPaths.value
@@ -240,16 +245,18 @@ enum ExecApprovalEvaluator {
             command: command,
             rawCommand: allowlistRawCommand,
             cwd: effectiveCwd,
-            env: env)
-        let allowAlwaysPatterns = ExecCommandResolution.resolveAllowAlwaysPatterns(
-            command: command,
-            cwd: effectiveCwd,
             env: env,
-            rawCommand: allowlistRawCommand)
+            bindProfiles: security == .allowlist || ask != .off || approvedRequest)
         let boundCommand = ExecCommandResolution.bindForAllowlistExecution(
             command: command,
             rawCommand: allowlistRawCommand,
             resolutions: allowlistResolutions)
+        let allowAlwaysPatterns = ExecCommandResolution.resolveAllowAlwaysPatterns(
+            command: command,
+            cwd: effectiveCwd,
+            env: env,
+            rawCommand: allowlistRawCommand,
+            selection: (allowlistResolutions, boundCommand))
         let allowlistMatches = ExecAllowlistMatcher.matchAll(
             entries: approvals.allowlist,
             resolutions: allowlistResolutions)

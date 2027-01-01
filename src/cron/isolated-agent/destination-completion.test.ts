@@ -5,6 +5,8 @@ import { makeZeroUsageSnapshot } from "../../agents/usage.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { finalizeInboundContext } from "../../auto-reply/reply/inbound-context.js";
 import { initSessionState } from "../../auto-reply/reply/session.js";
+import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
+import type { ChannelOutboundAdapter } from "../../channels/plugins/types.public.js";
 import {
   deleteSessionEntryLifecycle,
   loadSessionEntryReadOnly,
@@ -17,11 +19,17 @@ import {
   OutboundDeliveryError,
   PlatformMessageNotDispatchedError,
 } from "../../infra/outbound/deliver-types.js";
+import * as deliveryQueueStorage from "../../infra/outbound/delivery-queue-storage.js";
 import type { ChannelOutboundSessionRouteParams } from "../../plugin-sdk/core.js";
 import {
   buildChannelOutboundSessionRoute,
   buildThreadAwareOutboundSessionRoute,
 } from "../../plugin-sdk/core.js";
+import * as globalHooks from "../../plugins/hook-runner-global.js";
+import type { PluginHookHandlerMap } from "../../plugins/hook-types.js";
+import { createHookRunner } from "../../plugins/hooks.js";
+import { addTestHook } from "../../plugins/hooks.test-helpers.js";
+import { getActivePluginRegistry } from "../../plugins/runtime.js";
 import * as backgroundResults from "../../sessions/background-session-result.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { resolveCronDeliveryPlan } from "../delivery-plan.js";
@@ -118,7 +126,6 @@ it("keeps the destination session for a reply to a delivered cron question", () 
     const entry = latest(destination);
     expect(entry).toMatchObject(generation);
     expect(entry?.lastInteractionAt).toBeGreaterThanOrEqual(deliveryStartedAt);
-    // The delivered result is visible content, so it marks the destination unread.
     expect(entry?.lastActivityAt).toBe(entry?.lastInteractionAt);
 
     expect(await dispatchCronDelivery(params)).toMatchObject({ delivered: true });
@@ -177,7 +184,6 @@ it("sends a native-only Discord embed without inventing conversation text", () =
     expect(sendPayload).toHaveBeenCalledOnce();
     expect(sendText).not.toHaveBeenCalled();
     expect(await fixture.messages()).toEqual([]);
-    // Outbound skips native-only output before it creates the destination conversation.
     expect(
       loadSessionEntryReadOnly({
         ...fixture.scope,
@@ -225,6 +231,89 @@ it("inherits required sandbox policy from the exact execution source for a new d
     expect(await readConversationMessages(destination)).toHaveLength(1);
     expect(await fixture.messages()).toEqual([]);
   }, "isolated"));
+
+it.each(["complete", "best-effort", "incomplete aggregate", "post-send marker"] as const)(
+  "preserves only confirmed provider delivery after bookkeeping failure: %s",
+  (kind) =>
+    withCompletionFixture(async (fixture) => {
+      const { params } = fixture;
+      const sendText = vi.fn<NonNullable<ChannelOutboundAdapter["sendText"]>>(
+        async ({ onPlatformSendDispatch }) => {
+          await onPlatformSendDispatch?.();
+          const result = { channel: "telegram" as const, messageId: "confirmed-report" };
+          return {
+            ...result,
+            target: { kind: "chat", id: "12345" },
+            receipt:
+              kind === "incomplete aggregate"
+                ? createMessageReceiptFromOutboundResults({
+                    results: [result, { channel: "telegram", messageId: "" }],
+                  })
+                : undefined,
+          };
+        },
+      );
+      installCompletionChannel("telegram", { deliveryMode: "direct", sendText });
+      params.deliveryBestEffort = kind === "best-effort";
+      usePerPeerSessions(params);
+      await prepareDelivery(fixture, { mode: "announce", channel: "telegram", to: "12345" });
+      setReport(fixture, "ACK report");
+      const route = params.resolvedDelivery.ok && params.resolvedDelivery.sessionRoute;
+      assert(route);
+      const execution = { ...fixture.scope, sessionKey: route.sessionKey };
+      await replaceSessionEntry(execution, {
+        sessionId: params.sessionId,
+        lifecycleRevision: params.lifecycleRevision,
+        updatedAt: 1,
+      });
+      params.agentSessionKey = route.sessionKey;
+      params.runSessionKey = route.sessionKey;
+      fixture.job.sessionTarget = `session:${route.sessionKey}`;
+      params.deliveryPayloads.unshift({ text: "Hidden canceled payload" });
+      const registry = getActivePluginRegistry();
+      assert(registry);
+      const cancelHidden: PluginHookHandlerMap["message_sending"] = (event) =>
+        event.content.includes("Hidden canceled payload") ? { cancel: true } : undefined;
+      addTestHook({
+        registry,
+        pluginId: "telegram",
+        hookName: "message_sending",
+        handler: cancelHidden,
+      });
+      const hooks = vi
+        .spyOn(globalHooks, "getGlobalHookRunner")
+        .mockReturnValue(createHookRunner(registry));
+      const warning =
+        kind === "post-send marker"
+          ? "queue post-send marker unavailable"
+          : "queue acknowledgment unavailable";
+      const ack = vi
+        .spyOn(
+          deliveryQueueStorage,
+          kind === "post-send marker" ? "markDeliveryPlatformOutcomeUnknown" : "ackDelivery",
+        )
+        .mockRejectedValueOnce(new Error(warning));
+      try {
+        const result = await dispatchCronDelivery(params);
+        expect(sendText).toHaveBeenCalledOnce();
+        if (kind !== "incomplete aggregate") {
+          expect(ack).toHaveBeenCalledOnce();
+          expectDeliveryWarning(result, expect.stringContaining(warning));
+          expect(result.deliveryState.status).toBe("delivered");
+          const [report] = await readConversationMessages(execution);
+          expect(readTranscriptEventMessage(report)?.content).toEqual([
+            { type: "text", text: "ACK report" },
+          ]);
+        } else {
+          expect(result.delivered).not.toBe(true);
+          expect(result.deliveryState.status).toBe("unknown");
+        }
+      } finally {
+        ack.mockRestore();
+        hooks.mockRestore();
+      }
+    }, "isolated"),
+);
 
 it.each(["rejected", "uncertain"] as const)(
   "does not rebind remembered main coordinates when the recipient is %s",
@@ -299,7 +388,6 @@ it.each(["persistent", "threaded", "stable", "tool-delivered", "cross-agent"] as
           ? "agent:main:telegram:direct:12345:thread:12345:42"
           : "agent:main:telegram:direct:12345";
 
-      // A message-tool send records its own history; cron must not write the result again.
       const commitSpy =
         mode === "tool-delivered"
           ? vi.spyOn(backgroundResults, "commitBackgroundResultToSession")
@@ -341,7 +429,6 @@ it.each(["persistent", "threaded", "stable", "tool-delivered", "cross-agent"] as
         },
       );
       if (mode === "persistent") {
-        // The persistent run executes in the destination conversation's own generation.
         await replaceSessionEntry(destination, {
           sessionId: destination.sessionId,
           lifecycleRevision: params.lifecycleRevision,
@@ -349,7 +436,6 @@ it.each(["persistent", "threaded", "stable", "tool-delivered", "cross-agent"] as
         });
       }
       if (mode === "stable") {
-        // v2026.9.9 stored sessionKey, but did not store sourceConversation.
         delete fixture.job.sourceConversation;
         const storePath = state.path("cron", "jobs.json");
         await saveCronStore(storePath, { version: 1, jobs: [fixture.job] });
@@ -415,7 +501,6 @@ it.each(["persistent", "threaded", "stable", "tool-delivered", "cross-agent"] as
               to: `telegram:${chatId}`,
               recipientSessionExact: true,
             });
-            // Models Telegram's current-session thread recovery (extensions/telegram/src/channel.ts:459-466).
             const threaded = buildThreadAwareOutboundSessionRoute({
               route,
               threadId:
@@ -489,7 +574,6 @@ it.each(["persistent", "threaded", "stable", "tool-delivered", "cross-agent"] as
         } else {
           const messages = await readConversationMessages(destination);
           const transcriptMessages = messages.map(readTranscriptEventMessage);
-          // Keep scheduled execution in audit history, with one settled visible result.
           expect(transcriptMessages).toHaveLength(mode === "persistent" ? 2 : 1);
           if (mode === "persistent") {
             expect(transcriptMessages[0]).toMatchObject({
@@ -645,7 +729,6 @@ it("delivers implicit current delivery to the creator's chat after a reset", () 
     "agent:main:telegram:direct:12345",
   ));
 
-// An edit or branch switch rotates the session id; a daily or manual reset rotates the revision.
 it.each(["edited", "reset"] as const)(
   "delivers into the creating conversation's current transcript after it is %s",
   (change) =>
@@ -691,4 +774,40 @@ it("records a visible delivery failure when the creating conversation is deleted
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("delivery failed: session deleted"));
     expect(await fixture.messages()).toEqual([]);
     expect(fixture.updates()).toBe(0);
+  }, "isolated"));
+
+it.each([false, true])(
+  "labels a result committed to the creating conversation only when enabled (%s)",
+  (labelResults) =>
+    withCompletionFixture(async (fixture) => {
+      setReport(fixture, "tick");
+      fixture.params.job.name = "nightly";
+      fixture.params.cfgWithAgentDefaults.cron = {
+        ...fixture.params.cfgWithAgentDefaults.cron,
+        ...(labelResults ? { labelResults } : {}),
+      };
+
+      await expect(dispatchCronDelivery(fixture.params)).resolves.toMatchObject({
+        delivered: true,
+      });
+      await expectReport(fixture.scope, labelResults ? "[nightly]\ntick" : "tick");
+    }, "isolated"),
+);
+
+it("does not mark a conversation report delivered when only the job label would arrive", () =>
+  withCompletionFixture(async (fixture) => {
+    fixture.params.job.name = "nightly";
+    fixture.params.cfgWithAgentDefaults.cron = { labelResults: true };
+    fixture.params.deliveryPayloads = [
+      { channelData: { discord: { embeds: [{ title: "Report ready" }] } } },
+    ];
+    fixture.params.summary = undefined;
+    fixture.params.outputText = undefined;
+    fixture.params.synthesizedText = undefined;
+
+    await expect(dispatchCronDelivery(fixture.params)).resolves.toMatchObject({
+      delivered: false,
+      deliveryState: { status: "not-delivered" },
+    });
+    expect(await readConversationMessages(fixture.scope)).toEqual([]);
   }, "isolated"));

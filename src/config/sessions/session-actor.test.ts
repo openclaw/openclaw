@@ -148,7 +148,6 @@ it.each([false, true])(
         sessionId: "competitor",
         skillsSnapshot: undefined,
       });
-      // Equal route observations leave node activity as the winner's tie-breaker.
       await patchSessionEntryCore(competitor, () => ({ updatedAt: 100 }), {
         skipMaintenance: true,
         preserveActivity: true,
@@ -295,13 +294,12 @@ it.each([false, true])(
           { skipMaintenance: true, preserveActivity: true },
         );
         if (oversized) {
-          // Optional actor postimages exceeding the entry-publication envelope invalidate the replica.
           expect(actor.snapshot(authority)).toBeUndefined();
         }
         const after = oversized ? await actor.read(authority) : actor.snapshot(authority);
         expect(after?.entry).toMatchObject({ label: "published patch", updatedAt: 543 });
         expect(after?.transcript).toEqual(before.transcript);
-        expect(after?.pendingInputs).toEqual(before.pendingInputs);
+        expect(after?.hasUnconsumedInputs).toBe(before.hasUnconsumedInputs);
         expect(after?.version).toEqual({
           ...before.version,
           sequence: before.version.sequence + 1,
@@ -347,7 +345,6 @@ it("does not publish a candidate when its outcome transfer is incomplete", async
     const result = await actor.patch(
       {
         ...activity("incomplete-transfer", 601, { phaseId: "activity" }),
-        // An unchanged oversized preimage is now referenced, so change a large field.
         reducers: [
           {
             kind: "fallback-notice",
@@ -552,7 +549,6 @@ it("releases the writer queue across phase awaits and flushes reducers on an exc
       await continuePhase.promise;
       throw new Error("Provider failed");
     });
-    // This read must finish while the phase is suspended outside the writer queue.
     await actor.read(authority);
     continuePhase.resolve();
     await expect(operation).rejects.toThrow("Provider failed");
@@ -696,7 +692,14 @@ it("admits tool appends once per transaction boundary without transferring repli
       {
         assertCurrent() {},
         authorize(stage, _facts, publication) {
-          if (isRecord(publication) && publication.check === "fresh") {
+          if (
+            isRecord(publication) &&
+            (publication.check === "fresh" ||
+              (Array.isArray(publication.deferredChecks) &&
+                publication.deferredChecks.some(
+                  (deferred) => isRecord(deferred) && deferred.check === "fresh",
+                )))
+          ) {
             throw new Error("Fresh-message authority revoked");
           }
           if (stage === "commit") {

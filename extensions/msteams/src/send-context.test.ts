@@ -214,6 +214,17 @@ describe("resolveMSTeamsSendContext", () => {
     },
   );
 
+  it("rejects unresolved password sends as disabled only when the account is disabled", async () => {
+    const appPassword = { source: "env", provider: "default", id: "TEAMS_PASSWORD" } as const;
+    await expect(resolveContext(createConfig({ enabled: false, appPassword }))).rejects.toThrow(
+      "msteams provider is not enabled",
+    );
+    await expect(resolveContext(createConfig({ appPassword }))).rejects.toMatchObject({
+      name: "UnresolvedSecretInputError",
+      path: "channels.msteams.appPassword",
+    });
+  });
+
   it("rejects an unavailable selected certificate before reading conversation state", async () => {
     const certificatePath = "/private/openclaw-msteams-unavailable-send.pem";
     const cfg = createMSTeamsTestConfig({

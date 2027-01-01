@@ -3,7 +3,6 @@ import {
   gitMaintenanceEnvironmentExpression,
 } from "../infra/git-maintenance-env.js";
 
-/** Shared by portable worker programs that must not execute repository configuration. */
 export const WORKER_STANDALONE_GIT_VIEW_JS = String.raw`
 function createWorkerGitView(workspaceRoot, admittedBase, viewParent, origin) {
   const gitFs = require("node:fs");
@@ -48,8 +47,61 @@ function createWorkerGitView(workspaceRoot, admittedBase, viewParent, origin) {
 }
 `;
 
-/** Refreshing an active checkout must never lend its mutable config the GitHub credential. */
-export const AUTHENTICATED_REF_REFRESH_JS = String.raw`const fs = require("node:fs");
+const WORKER_GIT_INSPECTION_JS = String.raw`const os = require("node:os");
+const { spawnSync } = require("node:child_process");
+const [root, baseCommit, operation] = process.argv.slice(1);
+${WORKER_STANDALONE_GIT_VIEW_JS}
+const args = operation === "head" ? ["rev-parse", "--verify", "HEAD^{commit}"] :
+  operation === "staged" ? ["diff", "--cached", "--quiet", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "HEAD", "--"] : undefined;
+if (!args) throw new Error("Invalid worker Git inspection");
+const view = createWorkerGitView(root, baseCommit, os.tmpdir());
+if (!view) throw new Error("Worker Git inspection requires a standalone checkout");
+try {
+  const result = spawnSync("git", args, {cwd:view.env.GIT_COMMON_DIR, env:view.env, stdio:["ignore","inherit","inherit"]});
+  if (result.error) throw result.error;
+  process.exitCode = result.status ?? 1;
+} finally { view.close(); }`;
+
+export const NODE_WORKSPACE_GIT_INSPECTION_COMMAND = "openclaw-internal-workspace-git-inspect";
+
+export function parseNodeWorkerGitInspectionCommand(
+  argv: readonly string[],
+): { root: string; baseCommit: string; operation: "head" | "staged" } | undefined {
+  if (argv[0] !== NODE_WORKSPACE_GIT_INSPECTION_COMMAND) {
+    return undefined;
+  }
+  const [, root, baseCommit, operation] = argv;
+  if (
+    argv.length !== 4 ||
+    !root ||
+    !baseCommit ||
+    !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(baseCommit) ||
+    (operation !== "head" && operation !== "staged")
+  ) {
+    throw new Error("INVALID_REQUEST: invalid workspace Git inspection");
+  }
+  return { root, baseCommit, operation };
+}
+
+export function workerGitInspectionArgv(
+  root: string,
+  baseCommit: string,
+  operation: "head" | "staged",
+): string[] {
+  return ["node", "-e", WORKER_GIT_INSPECTION_JS, root, baseCommit, operation];
+}
+
+export function isWorkerGitInspectionCommand(argv: readonly string[]): boolean {
+  return (
+    argv.length === 6 &&
+    (argv[0] === "node" || argv[0] === process.execPath) &&
+    argv[1] === "-e" &&
+    argv[2] === WORKER_GIT_INSPECTION_JS
+  );
+}
+
+function authenticatedRefRefreshScript(privateGitDirectory: boolean): string {
+  return String.raw`const fs = require("node:fs");
 const os = require("node:os");
 const { spawnSync } = require("node:child_process");
 const { origin, token, baseCommit } = JSON.parse(fs.readFileSync(0, "utf8"));
@@ -70,7 +122,11 @@ try {
   ])} : ${JSON.stringify(gitMaintenanceEnvironment())});
   const result = spawnSync("git", ["fetch", "--no-tags", "--no-auto-maintenance", "--no-write-fetch-head",
     "--no-recurse-submodules", "--", origin, "+refs/heads/main:refs/remotes/origin/main"],
-    { env, stdio: ["ignore", "inherit", "inherit"] });
+    { ${privateGitDirectory ? "cwd: env.GIT_COMMON_DIR, " : ""}env, stdio: ["ignore", "inherit", "inherit"] });
   if (result.error) console.error((result.error.code ? result.error.code + ": " : "") + result.error.message);
   process.exitCode = result.status ?? 1;
 } finally { view.close(); }`;
+}
+
+export const AUTHENTICATED_REF_REFRESH_JS = authenticatedRefRefreshScript(false);
+export const AUTHENTICATED_REF_REFRESH_IMPLEMENTATION_JS = authenticatedRefRefreshScript(true);

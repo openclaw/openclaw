@@ -152,7 +152,6 @@ export async function dispatchDiscordComponentEvent(params: {
     parentId: channelCtx.isThread ? channelCtx.parentId : undefined,
     threadId: channelCtx.isThread ? channelId : undefined,
   } as const;
-  // The click was admitted above; the turn takes the sender's message decision bound to it.
   const ingressParams = {
     accountId,
     cfg: ctx.cfg,
@@ -228,10 +227,10 @@ export async function dispatchDiscordComponentEvent(params: {
       body: eventText,
     }),
     extra: {
-      // The interaction identifies the click, not a message Discord can reply to.
       ReplyThreading: { implicitCurrentMessage: "deny" },
       GroupSubject: groupChannel,
       GroupChannel: groupChannel,
+      GroupPolicyChannel: channelCtx.isThread ? (channelCtx.parentName ?? "") : undefined,
       GroupSystemPrompt: isDirectMessage ? undefined : groupSystemPrompt,
       OwnerAllowFrom: ownerAllowFrom,
       CommandSource: params.commandSource ?? "text",
@@ -279,7 +278,6 @@ export async function dispatchDiscordComponentEvent(params: {
         accountId,
         route: { agentId, sessionKey },
         ctxPayload,
-        // Forward the owning runtime's bound dispatcher into the turn plan; never invoked here.
         dispatchReplyFromConfig: ctx.channelRuntime?.reply?.dispatchReplyFromConfig,
         record: {
           updateLastRoute: interactionCtx.isDirectMessage
@@ -311,6 +309,7 @@ export async function dispatchDiscordComponentEvent(params: {
             const replyToId = replyReference.use();
             const result = await deliverDiscordReply({
               cfg: ctx.cfg,
+              sessionKey,
               replies: [payload],
               target: deliverTarget,
               token,

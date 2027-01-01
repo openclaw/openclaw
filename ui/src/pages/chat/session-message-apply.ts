@@ -12,10 +12,13 @@ import { resolveChatAgentId } from "./chat-agent-id.ts";
 import { hasNestedAutomationCreationCall } from "./chat-automation-projection-loader.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 import {
+  type ChatHistoryDelta,
+  createChatHistoryDelta,
   getChatRunProjection,
   getChatSessionProjection,
   readChatSessionProjectionScope,
   reduceChatSessionProjection,
+  setActiveChatRun,
 } from "./history-merge.ts";
 import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import { prunePersistedAssistantStreamSegments } from "./stream-segment-pruning.ts";
@@ -23,16 +26,33 @@ import { buildToolStreamIdentity, extractToolMessageRefs } from "./tool-stream-i
 import { resetToolStreamRun } from "./tool-stream-state.ts";
 
 type SessionMessageApplySource =
-  | { kind: "history-delta" }
+  | { kind: "history-delta"; delta?: ChatHistoryDelta }
   | { kind: "live"; activeRunId: string | null };
 
-/** Apply one durable session.message payload through the pane-owned transcript reducer. */
+export function applyHistoryDeltaMessages(
+  state: ChatState,
+  payloads: readonly unknown[],
+  runActive: boolean | undefined,
+) {
+  if (!payloads.length) {
+    return getChatSessionProjection(state);
+  }
+  const scope = readChatSessionProjectionScope(state, { agentId: resolveChatAgentId(state) });
+  const delta = createChatHistoryDelta(state, scope);
+  const source = { kind: "history-delta", delta } as const;
+  for (const payload of payloads) {
+    applySessionMessagePayload(state, payload, runActive, source);
+  }
+  return delta.finish();
+}
+
 export function applySessionMessagePayload(
   state: ChatState,
   payload: unknown,
   runActive: boolean | undefined,
   source: SessionMessageApplySource,
 ): void {
+  const delta = source.kind === "history-delta" ? source.delta : undefined;
   const event = asNonArrayRecord(payload);
   const sourceMessage = event.message;
   const sourceRecord = asNonArrayRecord(sourceMessage);
@@ -42,16 +62,18 @@ export function applySessionMessagePayload(
     return;
   }
   const isAssistant = incoming.role === "assistant";
-  const scope = readChatSessionProjectionScope(state, { agentId: resolveChatAgentId(state) });
-  // Producer ownership cannot come from a client correlation key or override a conflict.
+  const scope =
+    delta?.scope ?? readChatSessionProjectionScope(state, { agentId: resolveChatAgentId(state) });
   const producerRunId =
     incoming.runId === normalizeSessionProjectionRunId(event.runId ?? sourceMetadata.runId)
       ? incoming.runId
       : null;
   let assistantOwnerRunId: string | null = null;
-  // A plugin notice is an independent transcript row, never the active turn's reply.
-  const isLiveNotice = incoming.id && !incoming.isImported && readPluginNoticeView(sourceRecord);
-  if (source.kind === "live" && incoming.role !== "user" && !isLiveNotice) {
+  if (
+    source.kind === "live" &&
+    incoming.role !== "user" &&
+    !(incoming.id && !incoming.isImported && readPluginNoticeView(sourceRecord))
+  ) {
     const isPreviousRunAssistant =
       isAssistant &&
       incoming.sequence !== null &&
@@ -61,8 +83,6 @@ export function applySessionMessagePayload(
     if (!isPreviousRunAssistant) {
       const ownedMessage = incoming.id && !incoming.isImported;
       const ownedProducer = ownedMessage && incoming.sequence !== null && producerRunId;
-      // Code Mode commits each creation result before emitting optional tool progress.
-      // Apply that receipt now instead of waiting for the terminal history refresh.
       const nestedAutomationCreation =
         ownedProducer &&
         incoming.role === "custom" &&
@@ -73,20 +93,8 @@ export function applySessionMessagePayload(
         (isAssistant
           ? producerRunId || (!incoming.runId && runActive !== true)
           : nestedAutomationCreation ||
-            (ownedProducer &&
-              normalizeRoleForGrouping(incoming.role) === "tool" &&
-              Array.isArray(sourceRecord.content) &&
-              sourceRecord.content.some((part) => {
-                const block = asNonArrayRecord(part);
-                return (
-                  block.type === "image" &&
-                  typeof block.artifactId === "string" &&
-                  block.artifactId.trim()
-                );
-              })))
+            (ownedProducer && normalizeRoleForGrouping(incoming.role) === "tool"))
       ) {
-        // Persisted replies can follow terminal delivery. Only an exact producer
-        // or the matching legacy reply may reuse the pane's terminal tombstone.
         const recent = state.lastLocalTerminalReconcile;
         ownerRunId =
           source.activeRunId || (recent?.sessionKey === state.sessionKey ? recent.runId : null);
@@ -106,7 +114,6 @@ export function applySessionMessagePayload(
       assistantOwnerRunId = isAssistant ? ownerRunId : null;
       if (!ownerRunId) {
         const deliveryMirror = asNonArrayRecord(sourceRecord.openclawDeliveryMirror);
-        // Unadopted setup replies own display, never an unrelated assistant stream.
         if (
           !isAssistant ||
           source.activeRunId ||
@@ -119,8 +126,6 @@ export function applySessionMessagePayload(
       }
     }
   }
-  // Partial import provenance cannot turn an envelope position into durable
-  // transcript identity; only the persisted row can prove its source order.
   if (
     incoming.isImported &&
     !incoming.externalSource &&
@@ -141,20 +146,20 @@ export function applySessionMessagePayload(
       ...(producerRunId ? { runId: producerRunId } : {}),
     },
   };
-  const projection = reduceChatSessionProjection(
-    state,
-    {
-      type: "messagePersisted",
-      message,
-      envelope: assistantOwnerRunId ? { ...event, runId: assistantOwnerRunId } : event,
-    },
-    { scope, runActive },
-  );
-  if (isAssistant && projection.messages.includes(message)) {
+  const envelope = assistantOwnerRunId ? { ...event, runId: assistantOwnerRunId } : event;
+  let accepted: boolean;
+  if (delta) {
+    accepted = delta.apply(message, envelope);
+  } else {
+    const projection = reduceChatSessionProjection(
+      state,
+      { type: "messagePersisted", message, envelope },
+      { scope, runActive },
+    );
+    accepted = isAssistant && projection.messages.includes(message);
+  }
+  if (isAssistant && accepted) {
     prunePersistedAssistantStreamSegments(state, message);
-    // A native assistant tool-use row carries its own preamble before the Gateway
-    // sends the empty replacement delta. A replay or another call must not take
-    // a later tail just because it contains the same words.
     const committedPreamble =
       assistantOwnerRunId &&
       state.chatStream &&
@@ -182,7 +187,6 @@ export function applySessionMessagePayload(
         }
         return bound >= 0 || !call.resultReceived;
       });
-    // Terminal rows replace the live tail; keyed commentary replaces only its segment.
     if (
       assistantOwnerRunId &&
       (runActive === false ||
@@ -207,6 +211,6 @@ export function applySessionMessagePayload(
     steerTargetRunId &&
     (!currentRunId || currentRunId === steerTargetRunId || currentRunId === incoming.runId)
   ) {
-    state.chatRunId = steerTargetRunId;
+    setActiveChatRun(state, steerTargetRunId);
   }
 }

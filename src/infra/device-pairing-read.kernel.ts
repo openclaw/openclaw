@@ -13,7 +13,6 @@ import {
 } from "./device-pairing-store.js";
 import type { EngineConnection } from "./sql-connection.js";
 
-// The borrowed store snapshot owns invalidation; obsolete projections are collectable with it.
 const bindingsBySnapshot = new WeakMap<DevicePairingStoreState, DevicePairingBindingFact[]>();
 
 export function executeDevicePairingRead(

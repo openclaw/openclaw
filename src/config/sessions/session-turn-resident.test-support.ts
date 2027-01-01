@@ -34,7 +34,6 @@ function countReads(f: Fixture) {
   if (isPostgresSqlConnection(database)) {
     const counts = { read: 0 };
     const query = database.query.bind(database);
-    // Preserve driver-specific query arguments, including readBigInts.
     const spy = vi.spyOn(database, "query").mockImplementation(
       new Proxy(query, {
         apply(target, receiver, args) {
@@ -147,7 +146,6 @@ export function runSessionTurnResidentTests(
           version: { rawSeq: null },
         });
         expect(reads.read).toBe(0);
-        // Resident pending rows are facts, never permission to consume another input.
         expect(() => f.prepareTurn({ ...plan, custody: undefined })).toThrow(
           "Pending input cannot be appended outside its admitted turn",
         );
@@ -233,7 +231,6 @@ export function runSessionTurnResidentTests(
         expect(f.prepareTurn(turn(f))).toMatchObject({
           version: { rawSeq: 1 },
         });
-        // Active residency cannot prove that a key has no retained source receipt.
         expect(reads.read).toBe(1);
         const retry = turn(f, "committed-input", "different retry bytes");
         expect(f.prepareTurn(retry).messages?.[0]?.existing).toMatchObject({
@@ -261,7 +258,6 @@ export function runSessionTurnResidentTests(
       }
       withReads(f, (reads) => {
         expect(f.prepareTurn(turn(f)).messages?.[0]?.existing).toBeUndefined();
-        // One indexed source-receipt lookup and one transcript identity lookup.
         expect(reads.read).toBe(2);
       });
     }));

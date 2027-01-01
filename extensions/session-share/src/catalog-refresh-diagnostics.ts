@@ -48,9 +48,7 @@ export async function observeCatalogRefresh<T>(operation: () => Promise<T>, warn
           ? { nodeCommandDispatched: details.nodeCommandDispatched }
           : {}),
       });
-    } catch {
-      // A diagnostic sink must not replace the catalog result or error.
-    }
+    } catch {}
   };
   try {
     const value = await operation();

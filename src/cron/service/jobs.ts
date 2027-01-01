@@ -1,11 +1,13 @@
-/** Cron job scheduling, validation, creation, and patch helpers. */
 import crypto from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
 import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
 import type { CronConfig } from "../../config/types.cron.js";
 import { normalizeOptionalAccountId } from "../../routing/account-id.js";
 import { resolveCronDeliveryDefaultsScope, resolveCronDeliveryMode } from "../delivery-defaults.js";
 import { resolveScheduledPrincipal } from "../execution-context.js";
+import { clearNoticeRefusal } from "../notice-refusal.js";
 import { assertCronJobStateTimestamps } from "../persisted-shape.js";
 import type { CronScheduledToolPolicy } from "../scheduled-tool-policy.js";
 import { buildCronScriptSwitchPayload, normalizeCronScriptPayload } from "../script-payload.js";
@@ -27,7 +29,7 @@ import type {
 } from "../types.js";
 import { mergeCronDelivery, mergeCronFailureAlert } from "./delivery-merge.js";
 import { resolveInitialCronDelivery } from "./initial-delivery.js";
-import { normalizeDeclarativeLabel } from "./jobs-declarative.js";
+import { normalizeDeclarativeLabel, replaysFailureDelivery } from "./jobs-declarative.js";
 import { cloneCronJobForMutation } from "./jobs-mutation.js";
 import {
   computeJobNextRunAtMs,
@@ -63,6 +65,12 @@ function resetJobFailureState(job: CronStoredJob): void {
     job.state.streamConsecutiveFailures = 0;
     job.state.streamError = undefined;
   }
+}
+
+function enablingResetsFailureState(job: CronStoredJob, wasEnabled = job.enabled): boolean {
+  return (
+    !wasEnabled || Boolean(job.state.autoDisabled) || job.state.streamRestartExhausted === true
+  );
 }
 
 type ScheduleNormalizationContext =
@@ -104,18 +112,17 @@ function normalizeJobSchedule(
     if (explicitStaggerMs !== undefined) {
       return { ...schedule, staggerMs: explicitStaggerMs };
     }
-    if (
+    const staggerMs =
       context.kind !== "create" &&
       context.previous.kind === "cron" &&
       context.previous.expr === schedule.expr
-    ) {
-      return { ...schedule, staggerMs: context.previous.staggerMs };
+        ? context.previous.staggerMs
+        : resolveDefaultCronStaggerMs(schedule.expr);
+    if (staggerMs !== undefined) {
+      return { ...schedule, staggerMs };
     }
-    const defaultStaggerMs = resolveDefaultCronStaggerMs(schedule.expr);
-    if (defaultStaggerMs !== undefined) {
-      return { ...schedule, staggerMs: defaultStaggerMs };
-    }
-    return context.kind === "declarative" ? { ...schedule } : schedule;
+    const { staggerMs: _staggerMs, ...withoutStagger } = schedule;
+    return withoutStagger;
   }
   const input = context.kind === "declarative" ? structuredClone(schedule) : schedule;
   return normalizeStreamScheduleBounds(input);
@@ -157,7 +164,10 @@ function validateFullJob(
     assertTriggerSupport(job, {
       cronConfig,
       validateAuthoredTrigger: triggerTouched,
-      lint: context.kind !== "declarative",
+      lint:
+        context.kind !== "declarative" &&
+        (triggerTouched ||
+          (context.kind === "patch" && context.patch.payload?.toolsAllow !== undefined)),
     });
     assertScriptPayloadSupport(job, {
       cronConfig,
@@ -198,7 +208,44 @@ function validateFullJob(
     assertTimeScheduleSatisfiable(job, context.nowMs);
   }
 }
-/** Creates a normalized cron job row from public add input and computes its initial schedule. */
+
+function assertLifetime(lifetime: CronJobCreate["lifetime"], deleteAfterRun: boolean | undefined) {
+  if (lifetime === undefined) {
+    return;
+  }
+  if (lifetime !== "temporary" && lifetime !== "lasting") {
+    throw new TypeError("Choose temporary or lasting for the automation lifetime.");
+  }
+  if (deleteAfterRun === true) {
+    throw new TypeError(
+      "Remove deleteAfterRun: true when setting a lifetime. Explicit lifetimes keep completed jobs recoverable.",
+    );
+  }
+}
+
+function applyLifetime(
+  job: CronStoredJob,
+  input: Pick<CronJobPatch, "lifetime" | "deleteAfterRun" | "enabled">,
+  nowMs: number | undefined,
+) {
+  assertLifetime(input.lifetime ?? job.lifetime, input.deleteAfterRun);
+  if (input.enabled === true) {
+    delete job.state?.retiredAtMs;
+  } else if (
+    job.state?.retiredAtMs !== undefined &&
+    job.lifetime === "lasting" &&
+    input.lifetime === "temporary"
+  ) {
+    job.state.retiredAtMs = nowMs ?? Date.now();
+  }
+  if (input.lifetime !== undefined) {
+    job.lifetime = input.lifetime;
+    if (job.deleteAfterRun) {
+      job.deleteAfterRun = false;
+    }
+  }
+}
+
 export function createJob(
   state: { deps: { nowMs: () => number; cronConfig?: CronConfig; defaultAgentId?: string } },
   input: CronJobCreate,
@@ -214,12 +261,9 @@ export function createJob(
   const now = state.deps.nowMs();
   const id = normalizeOptionalString(input.id) ?? crypto.randomUUID();
   const schedule = normalizeJobSchedule(input.schedule, { kind: "create", nowMs: now });
+  assertLifetime(input.lifetime, input.deleteAfterRun);
   const deleteAfterRun =
-    typeof input.deleteAfterRun === "boolean"
-      ? input.deleteAfterRun
-      : schedule.kind === "at"
-        ? true
-        : undefined;
+    input.deleteAfterRun ?? (schedule.kind === "at" ? input.lifetime === undefined : undefined);
   const enabled = typeof input.enabled === "boolean" ? input.enabled : true;
   if (input.activationPending && (input.payload.kind !== "script" || enabled || input.owner)) {
     throw new TypeError(
@@ -232,21 +276,22 @@ export function createJob(
   const ownerSessionKey = normalizeOptionalString(input.owner?.sessionKey);
   const ownerAccountId = normalizeOptionalAccountId(input.owner?.accountId);
   const initialState = { ...input.state } as Partial<CronJobState>;
-  // Schedule activation is stamped only by committed scheduling mutations.
-  // Accepting caller state here would let imports spoof restart catch-up ownership.
   delete initialState.scheduleActivatedAtMs;
+  delete initialState.retiredAtMs;
   delete initialState.oneShotEnded;
+  delete initialState.unreadNoticeThroughMs;
+  delete initialState.exposedNoticeThroughMs;
   delete initialState.runningScheduleChangeId;
+  clearNoticeRefusal(initialState);
   delete initialState.autoDisabled;
   delete initialState.admissionDeferred;
   delete initialState.lastMeaningfulResult;
-  delete initialState.scriptOffer;
+  delete initialState.review;
   delete initialState.sourceIdentity;
   delete initialState.streamSourceIdentity;
   assertCronJobStateTimestamps(initialState);
   const job: CronStoredJob = {
     id,
-    ...(input.activationPending ? { requiresOperatorSource: true } : {}),
     ...(declarationKey ? { declarationKey } : {}),
     ...(displayName ? { displayName } : {}),
     ...(ownerAgentId || ownerSessionKey || ownerAccountId
@@ -263,6 +308,7 @@ export function createJob(
     name: normalizeRequiredName(input.name),
     description: normalizeOptionalString(input.description),
     enabled,
+    ...(input.lifetime ? { lifetime: input.lifetime } : {}),
     deleteAfterRun,
     createdAtMs: opts?.createdAtMs ?? now,
     updatedAtMs: now,
@@ -294,11 +340,7 @@ export function createJob(
           : {}),
     },
   };
-  // New trusted jobs are explicit by construction. Agent-runtime callers are
-  // required to arrive with a creator cap before the service can apply this default.
-  if (!job.requiresOperatorSource) {
-    applyDefaultCronToolsAllow(job);
-  }
+  applyDefaultCronToolsAllow(job);
   reconcileToolsAllowAuthority({
     job,
     previouslyUsedToolRuntime: false,
@@ -323,7 +365,10 @@ export function createJob(
   return job;
 }
 
-/** Applies a public cron patch in-place, preserving omitted nested fields and validating the result. */
+function isOneShotSchedule(kind: CronSchedule["kind"]) {
+  return kind === "at" || kind === "on-exit";
+}
+
 export function applyJobPatch(
   job: CronStoredJob,
   patch: CronJobPatch,
@@ -336,9 +381,25 @@ export function applyJobPatch(
     toolsAllowExecTarget?: CronToolsAllowExecTarget;
   } & DeliveryValidationOptions,
 ) {
+  const wasEnabled = job.enabled;
+  applyLifetime(job, patch, opts?.scheduleValidationNowMs);
   if (!hasCanonicalCronDeliveryMode(job.delivery)) {
     assertCanonicalCronDeliveryMode(patch.delivery ?? job.delivery);
   }
+  const keepEventDelivery =
+    job.sessionTarget === "main" &&
+    job.payload.kind === "systemEvent" &&
+    job.delivery?.mode === "none" &&
+    !job.streamSandbox &&
+    !patch.delivery &&
+    Object.entries(patch).every(
+      ([key, value]) =>
+        key === "displayName" ||
+        key === "description" ||
+        key === "ownerProfileId" ||
+        key === "enabled" ||
+        isDeepStrictEqual(value, Reflect.get(job, key)),
+    );
   const previouslyUsedToolRuntime = cronJobUsesToolRuntime(job);
   const explicitlyClearsToolsAllow = patch.payload?.toolsAllow === null;
   const previousScheduleKind = job.schedule.kind;
@@ -362,20 +423,12 @@ export function applyJobPatch(
   if (typeof patch.enabled === "boolean") {
     job.enabled = patch.enabled;
   }
-  const hasDeleteAfterRunPatch = typeof patch.deleteAfterRun === "boolean";
-  if (hasDeleteAfterRunPatch) {
+  const wasOneShot = isOneShotSchedule(previousScheduleKind);
+  if (typeof patch.deleteAfterRun === "boolean") {
     job.deleteAfterRun = patch.deleteAfterRun;
-  } else if (
-    patch.schedule?.kind === "at" &&
-    (previousScheduleKind === "every" || previousScheduleKind === "cron")
-  ) {
-    // A schedule-kind transition starts a new retention contract. Do not let a
-    // recurring job's ignored/stale flag defeat the one-shot cleanup default.
-    job.deleteAfterRun = true;
-  } else if (
-    (previousScheduleKind === "at" || previousScheduleKind === "on-exit") &&
-    (patch.schedule?.kind === "every" || patch.schedule?.kind === "cron")
-  ) {
+  } else if (patch.schedule?.kind === "at" && !wasOneShot) {
+    job.deleteAfterRun = job.lifetime === undefined;
+  } else if (wasOneShot && patch.schedule && !isOneShotSchedule(patch.schedule.kind)) {
     delete job.deleteAfterRun;
   }
   if (patch.schedule) {
@@ -424,18 +477,11 @@ export function applyJobPatch(
   }
   if (patch.payload) {
     job.payload = mergeCronPayload(job.payload, patch.payload);
-    if (job.requiresOperatorSource && job.payload.kind !== "script") {
-      throw new TypeError(
-        "Create a new automation to change a script copy to another payload kind.",
-      );
-    }
     if (job.payload.kind === "script") {
       job.payload = normalizeCronScriptPayload(job.payload);
     }
   }
   if (cronJobUsesToolRuntime(job) && (!previouslyUsedToolRuntime || explicitlyClearsToolsAllow)) {
-    // `null` means unrestricted, not a return to ambiguous legacy semantics.
-    // Ordinary edits to an existing capless job intentionally remain legacy.
     applyDefaultCronToolsAllow(job);
   }
   reconcileToolsAllowAuthority({
@@ -460,8 +506,6 @@ export function applyJobPatch(
     job.delivery?.mode !== "webhook"
   ) {
     assertFailureDestinationSupport(job);
-    // Retargeting may discard inherited announce routes, but must not silently
-    // accept a newly authored delivery request before cleanup.
     const authoredDelivery =
       patch.delivery && mergeCronDelivery(undefined, patch.delivery, "announce");
     if (
@@ -481,32 +525,33 @@ export function applyJobPatch(
         delivery: authoredDelivery,
       });
     }
-    // Clear-only failure destinations retain their global-default opt-outs.
-    const failureDestination = job.delivery?.failureDestination;
-    job.delivery = failureDestination ? { mode: "none", failureDestination } : undefined;
+    if (!keepEventDelivery) {
+      const failureDestination = job.delivery?.failureDestination;
+      job.delivery = failureDestination ? { mode: "none", failureDestination } : undefined;
+    }
   }
   if (patch.state) {
-    if (job.requiresOperatorSource && Object.hasOwn(patch.state, "triggerState")) {
-      throw new TypeError(
-        "This script manages its own state; an automation update cannot replace it.",
-      );
-    }
     const statePatch = { ...patch.state } as Partial<CronJobState>;
-    // Runtime state patches may report execution progress, but the scheduler
-    // alone owns the boundary that decides whether restart catch-up can run.
     delete statePatch.scheduleActivatedAtMs;
+    delete statePatch.retiredAtMs;
     delete statePatch.oneShotEnded;
+    delete statePatch.unreadNoticeThroughMs;
+    delete statePatch.exposedNoticeThroughMs;
     delete statePatch.runningScheduleChangeId;
+    clearNoticeRefusal(statePatch);
     delete statePatch.autoDisabled;
     delete statePatch.admissionDeferred;
     delete statePatch.lastMeaningfulResult;
-    delete statePatch.scriptOffer;
+    delete statePatch.review;
     delete statePatch.sourceIdentity;
     delete statePatch.streamSourceIdentity;
     assertCronJobStateTimestamps(statePatch);
+    if (Object.hasOwn(statePatch, "nextRunAtMs")) {
+      statePatch.forcePreservedNextRunAtMs = statePatch.nextRunAtMs;
+    }
     job.state = { ...job.state, ...statePatch };
   }
-  if (patch.enabled === true) {
+  if (patch.enabled === true && enablingResetsFailureState(job, wasEnabled)) {
     resetJobFailureState(job);
   }
   if ("agentId" in patch) {
@@ -539,16 +584,17 @@ export function applyJobPatch(
   );
 }
 
-/** Whether an offered `script` would save and run as the job's payload: the patch and checks cron.update applies, on a copy. */
 export function acceptsCronScriptPayload(
   job: CronStoredJob,
   script: string,
   opts: { cronConfig?: CronConfig; defaultAgentId?: string; hostExecutionDisabled?: boolean },
 ): boolean {
-  // The headless script executor cannot inherit a child's workspace, sandbox or lifetime.
-  // This limits equivalence offers, not scripts an operator explicitly authors.
   const principal = resolveScheduledPrincipal(job, { trigger: "cron", agentId: job.agentId ?? "" });
-  if ("error" in principal || principal.kind === "parent") {
+  if (
+    "error" in principal ||
+    principal.kind === "parent" ||
+    !isRuntimeToolAllowed("exec", job.payload.toolsAllow)
+  ) {
     return false;
   }
   const candidate = cloneCronJobForMutation(job);
@@ -564,7 +610,6 @@ export function acceptsCronScriptPayload(
   return !describeCronHostExecutionRestriction(candidate, opts.hostExecutionDisabled);
 }
 
-/** Converges the declared schedule, payload, delivery, and display label only. */
 export function applyDeclarativeJobSpec(
   job: CronStoredJob,
   input: CronJobCreate,
@@ -582,11 +627,18 @@ export function applyDeclarativeJobSpec(
     assertCanonicalCronDeliveryMode(input.delivery ?? job.delivery);
   }
   const previouslyUsedToolRuntime = cronJobUsesToolRuntime(job);
+  applyLifetime(
+    job,
+    {
+      lifetime: input.lifetime,
+      deleteAfterRun: input.deleteAfterRun,
+      enabled: opts.enabledExplicit && input.enabled,
+    },
+    opts.nowMs,
+  );
   const explicitlyDeclaresToolsAllow = input.payload.toolsAllow !== undefined;
   const previousToolsAllow = job.payload.toolsAllow;
   const previousToolsAllowIsDefault = job.payload.toolsAllowIsDefault;
-  // Name, session routing, owner, and retention remain outside declaration
-  // convergence; changing those uses cron.update and cannot retarget an identity.
   const displayName = normalizeDeclarativeLabel(input.displayName, "displayName");
   if (displayName) {
     job.displayName = displayName;
@@ -631,14 +683,11 @@ export function applyDeclarativeJobSpec(
   }
   if (cronJobUsesToolRuntime(job) && job.payload.toolsAllow === undefined) {
     if (previousToolsAllow !== undefined) {
-      // Omitted declaration fields preserve explicit authority already stored
-      // on the job, including the server-managed creator-default marker.
       job.payload.toolsAllow = [...previousToolsAllow];
       if (previousToolsAllowIsDefault === true) {
         job.payload.toolsAllowIsDefault = true;
       }
     } else if (!previouslyUsedToolRuntime) {
-      // A declaration that newly becomes tool-bearing adopts current explicit semantics.
       applyDefaultCronToolsAllow(job);
     }
   }
@@ -651,18 +700,18 @@ export function applyDeclarativeJobSpec(
     toolsAllowExecTarget: opts.toolsAllowExecTarget,
   });
   const delivery = resolveInitialCronDelivery(input);
-  if (delivery) {
-    job.delivery = structuredClone(delivery);
-  } else {
-    delete job.delivery;
+  const replay = replaysFailureDelivery(job, delivery);
+  if (!replay) {
+    delete job.failureDeliveryIntent;
+    if (delivery) {
+      job.delivery = structuredClone(delivery);
+    } else {
+      delete job.delivery;
+    }
   }
+  const reenable = opts.enabledExplicit && input.enabled && enablingResetsFailureState(job);
   if (opts.enabledExplicit) {
-    // Reconciliation preserves an enabled job's failure streak; explicit recovery
-    // of a stopped job uses the same reset as the enable command.
-    if (
-      input.enabled &&
-      (!job.enabled || job.state.autoDisabled || job.state.streamRestartExhausted)
-    ) {
+    if (reenable) {
       resetJobFailureState(job);
     }
     job.enabled = input.enabled;
@@ -679,4 +728,8 @@ export function applyDeclarativeJobSpec(
     },
     opts.configuredChannels,
   );
+  return {
+    reenabled: reenable,
+    replayedFailureChannel: replay ? job.delivery?.failureDestination?.channel : undefined,
+  };
 }

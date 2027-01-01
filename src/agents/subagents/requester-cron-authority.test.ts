@@ -425,7 +425,6 @@ it.each([
 
 it("continues the cohort authority on its last partition after an earlier one settles", async () => {
   const batch = await capture("original", 2);
-  // The earlier partition is an ordinary settle turn: it neither borrows nor consumes the owner.
   const early = requesterCron.captureRequesterContinuationCaller({
     ...requester,
     requesterSessionId: "requester-session",

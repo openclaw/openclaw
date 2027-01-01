@@ -12,11 +12,9 @@ import { mapPluginReturnPromise, resolvePluginReturnPromise } from "./plugin-ret
 import type { PluginRegistry } from "./registry-types.js";
 import { getPluginRuntimeGatewayRequestScope } from "./runtime/gateway-request-scope.js";
 
-// Native await ignores a native Promise's own then override; keep that boundary here.
 // oxlint-disable-next-line typescript/unbound-method -- Calls below supply the normalized Promise as receiver.
 const promiseThen = Promise.prototype.then;
 
-/** An iterator keeps the admission that owns its pending protocol operations. */
 type PluginIteratorAdmission = {
   readonly origin: PluginInstanceInvocation;
   reenter: <T>(run: () => T) => T;
@@ -35,7 +33,6 @@ export type PluginIteratorBindingOwner = {
   isConsumerToken: (token: object) => boolean;
 };
 
-/** One binding owns its iterators' captured scopes, admission, and protocol settlement. */
 export function createPluginIteratorBindings(
   bindings: PluginIteratorBindingOwner,
   factory: object,
@@ -45,10 +42,8 @@ export function createPluginIteratorBindings(
   const prepareInvocation = (token: object, parent?: PluginInstanceInvocation) => {
     const context = pluginInvocationContext.getStore();
     const consumer = bindings.isConsumerToken(token);
-    // Iterator creation runs inside its admitting call; renewals keep that original parent.
     const origin = parent ?? pluginInstanceInvocation.getStore()!;
     const held: { registry?: PluginRegistry } = {};
-    // Capture once: replaying AsyncLocalStorage.run copies Node's context map per event.
     const resource = bindings.enter(token, () => {
       held.registry = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
       return new AsyncResource("OpenClawPluginStream");
@@ -76,7 +71,6 @@ export function createPluginIteratorBindings(
     };
   };
   const admitIterator = (value: object): PluginIteratorAdmission => {
-    // Only this binding's views share a lease; other consumers retain their own fencing.
     const iterator = PluginFactoryBinding.belongsTo(value, factory)
       ? getPluginOriginalValue(value, bindings.instance)!
       : value;
@@ -184,7 +178,6 @@ export function createPluginIteratorBindings(
       } catch (error) {
         return onError(error);
       }
-      // Cleanup failures override the result without releasing the operation twice.
       return finishOperation(next);
     };
     const onReturn = (next: unknown) => onResult(next, true);
@@ -236,12 +229,10 @@ export function createPluginIteratorBindings(
         void settle();
       },
       call: (key, method, args) => {
-        // Completed return is protocol cleanup and executes no plugin code.
         if (state === "done" && key === "return") {
           return Promise.resolve(args[0]).then((value) => ({ done: true, value }));
         }
         if (state === "done") {
-          // Preserve terminal results without reentering source methods or getters.
           return Promise.resolve().then(() =>
             admit(() => {
               if (key === "throw") {

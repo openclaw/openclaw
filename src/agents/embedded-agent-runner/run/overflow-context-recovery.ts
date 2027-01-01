@@ -23,6 +23,11 @@ import {
   extractObservedOverflowContextWindow,
   isCompactionFailureError,
 } from "../../embedded-agent-helpers/context-overflow-observation.js";
+import {
+  getFailoverHttpStatus,
+  resolveFailoverClassificationFromError,
+} from "../../failover-error.js";
+import { isRequestBodyTooLarge } from "../../failover/context-overflow-tables.js";
 import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
 import { readProviderRequestSizeCeiling } from "../../failover/message-patterns.js";
 import type { FailoverClassification } from "../../failover/signal.js";
@@ -31,7 +36,7 @@ import {
   readRecordedModelServingContextLimit,
 } from "../../model-serving-context.js";
 import { compactionEstimateLimit } from "../../sessions/context-token-pressure.js";
-import { runPostCompactionSideEffects } from "../compaction-hooks.js";
+import { sessionManagerReadToolResultProjectionEntries } from "../../sessions/session-manager-view-types.js";
 import { classifyCompactionReason, isBenignCompactionSkipResult } from "../compact-reasons.js";
 import { runContextEngineMaintenance } from "../context-engine-maintenance.js";
 import { log } from "../logger.js";
@@ -39,12 +44,21 @@ import {
   getProviderPromptState,
   markLastProviderPromptContextRejected,
 } from "../provider-prompt-state.js";
+import {
+  persistToolResultProjections,
+  retainEmbeddedSessionPromptState,
+} from "../session-prompt-state.js";
+import {
+  projectToolResultMessages,
+  restoreCacheTtlToolResultProjections,
+} from "../tool-result-truncation.js";
 import { isCurrentAttemptReplaySafe } from "./attempt-terminal-evidence.js";
 import {
   compactEmbeddedRunForRecovery,
   type EmbeddedRunCompactionRecoveryInput,
 } from "./compaction-runtime.js";
 import { createRunRecoveryDiagId } from "./helpers.js";
+import type { CompactedTurnRetry } from "./internal-params.js";
 
 function renderRecoverySideEffectCaution(
   attempt: EmbeddedRunCompactionRecoveryInput["attempt"],
@@ -53,41 +67,6 @@ function renderRecoverySideEffectCaution(
   return replayMetadata.hadPotentialSideEffects
     ? " Completed tool actions were not replayed; verify their effects before retrying."
     : "";
-}
-
-/**
- * Publishes the post-compaction effects the delegated runtime would have produced for
- * recovery compactions. The runtime suppresses its own refresh once the recorder marks this
- * host as the lifecycle owner, so the host must still publish the transcript update and
- * memory sync here.
- *
- * A committed compaction keeps its side effects even when the engine reports failure
- * afterwards: the transcript was already rewritten, so skipping the refresh would leave
- * observers and memory indexing on the pre-compaction state.
- */
-async function runOwnedRecoverySideEffects(
-  input: EmbeddedRunCompactionRecoveryInput,
-  result: { ok: boolean; compacted: boolean },
-): Promise<void> {
-  if (
-    !result.compacted ||
-    input.contextEngine.info.ownsCompaction !== true ||
-    input.runParams.sessionPersistence === "detached"
-  ) {
-    return;
-  }
-  const activeSession = input.getActiveSession();
-  await runPostCompactionSideEffects({
-    config: input.runParams.config,
-    sessionKey: input.runParams.sessionKey,
-    sessionId: activeSession.id,
-    agentId: input.sessionAgentId,
-    memoryAudience: input.runInput?.hookContext.memoryAudience,
-    sandboxed: input.runInput?.hookContext.sandboxed,
-    sessionFile: activeSession.file,
-    assertActive: input.assertRecoveryActive,
-  });
-  input.assertRecoveryActive();
 }
 
 type EmbeddedRunOverflowRecoveryOutcome =
@@ -101,8 +80,7 @@ type EmbeddedRunOverflowRecoveryOutcome =
     };
 
 type EmbeddedRunOverflowRecoveryInput = EmbeddedRunCompactionRecoveryInput & {
-  /** The rejected request's actual transport route, not a separately selected summarizer. */
-  requestModel?: Pick<Model, "id" | "provider" | "api" | "baseUrl">;
+  requestModel?: Pick<Model, "id" | "provider" | "api" | "baseUrl" | "input">;
   aborted: boolean;
   signalOwnedInterruption: boolean;
   promptError: unknown;
@@ -113,18 +91,12 @@ type EmbeddedRunOverflowRecoveryInput = EmbeddedRunCompactionRecoveryInput & {
   };
   attemptCompactionCount: number;
   prepareCurrentTranscriptRetry: () => void;
-  markOwnedTranscriptRetry: () => void;
+  markOwnedTranscriptRetry: (retry?: CompactedTurnRetry) => void;
 };
 
 const REJECTED_HISTORY_NOTICE =
   "⚠️ The model provider rejected an earlier message in this conversation, so the whole conversation so far was summarized, including the recent turns, to continue. Resend any details the reply still needs.";
 
-/**
- * The provider rejected an item carried from earlier history (a transport-owned fact), so
- * resending the same history fails on every turn. Compact once down to the minimum tail, which
- * moves the rejected row into the summary, and retry; a second rejection, or a session that
- * compaction cannot shrink, stays terminal.
- */
 async function recoverRejectedEarlierHistory(
   input: EmbeddedRunOverflowRecoveryInput,
 ): Promise<{ action: "none" } | { action: "retry" }> {
@@ -152,7 +124,6 @@ async function recoverRejectedEarlierHistory(
   const compaction = await compactEmbeddedRunForRecovery(input, {
     tokenBudget: input.contextTokenBudget,
     diagId: createRunRecoveryDiagId(),
-    // The rejected row is usually the previous turn, inside the normal kept tail.
     minimumTail: true,
   });
   const { result, previousSessionId } = compaction;
@@ -160,7 +131,6 @@ async function recoverRejectedEarlierHistory(
   await maintainAfterRecoveryCompaction(input, compaction);
   await input.runOwnsCompactionAfterHook("rejected history recovery", result, previousSessionId);
   input.assertRecoveryActive();
-  await runOwnedRecoverySideEffects(input, result);
   if (!result.ok || !result.compacted) {
     log.warn(
       `[rejected-history-recovery] compaction did not run for ${provider}/${model}: ${formatErrorMessage(result.reason ?? "nothing to compact")}`,
@@ -174,7 +144,6 @@ async function recoverRejectedEarlierHistory(
   return { action: "retry" };
 }
 
-/** An engine with `maintain()` sees the compacted session before the run continues. */
 async function maintainAfterRecoveryCompaction(
   input: EmbeddedRunCompactionRecoveryInput,
   compaction: {
@@ -205,19 +174,14 @@ async function maintainAfterRecoveryCompaction(
   input.assertRecoveryActive();
 }
 
-/**
- * The context engine asked for a compaction and the request boundary stopped at a settled
- * tool batch. Run the engine's `compact()` once; a compaction that compacts nothing declines
- * later requests for the rest of the run. The caller continues the turn either way.
- */
 export async function compactForEngineRequest(
   input: EmbeddedRunCompactionRecoveryInput,
-): Promise<void> {
+): Promise<boolean> {
   const { provider, model } = input.modelSelection;
   if (!input.genericCompactionRecoveryAllowed || input.contextTokenBudget === undefined) {
     declineEngineCompaction(input.runParams.runId);
     log.warn(`[context-engine] requested compaction is not available for ${provider}/${model}`);
-    return;
+    return false;
   }
   input.assertRecoveryActive();
   const compaction = await compactEmbeddedRunForRecovery(input, {
@@ -230,30 +194,33 @@ export async function compactForEngineRequest(
   const { result, previousSessionId } = compaction;
   await input.runOwnsCompactionAfterHook("engine-requested compaction", result, previousSessionId);
   input.assertRecoveryActive();
-  await runOwnedRecoverySideEffects(input, result);
   if (result.compacted) {
     input.runParams.onAutoCompactionSucceeded?.(input.state.autoCompactionCount);
-    return;
+    return true;
+  }
+  if (input.attempt.boundarySummaryFailure) {
+    log.warn(`Summary fallback for ${provider}/${model} wrote no checkpoint`);
+    return false;
   }
   declineEngineCompaction(input.runParams.runId);
   log.warn(
     `[context-engine] requested compaction compacted nothing for ${provider}/${model}; ` +
       `ignoring further requests this run: ${formatErrorMessage(result.reason ?? "nothing to compact")}`,
   );
+  return false;
 }
 
-/**
- * The provider rejected the request as too large. Compact once through the session's
- * compaction owner and retry once; anything else surfaces a clear error. A rejected item
- * from earlier history gets its own single compaction first.
- */
 export async function recoverEmbeddedRunOverflow(
   input: EmbeddedRunOverflowRecoveryInput,
 ): Promise<EmbeddedRunOverflowRecoveryOutcome> {
   if ((await recoverRejectedEarlierHistory(input)).action === "retry") {
     return { action: "retry" };
   }
-  const errorText = readProviderOverflowError(input);
+  const requestTooLarge = await recoverRequestTooLarge(input);
+  if (typeof requestTooLarge === "boolean") {
+    return requestTooLarge ? await retryFromTranscript(input) : { action: "none" };
+  }
+  const errorText = requestTooLarge ?? readProviderOverflowError(input);
   if (
     errorText === undefined ||
     !input.genericCompactionRecoveryAllowed ||
@@ -283,7 +250,6 @@ export async function recoverEmbeddedRunOverflow(
         requestModel.provider,
       );
     }
-    // Foreground facts still describe this request, but its old window and reserve do not.
     const budget = input.state.compactionRequestBudget;
     if (budget && budget.contextWindow > contextTokenBudget) {
       input.state.compactionRequestBudget = {
@@ -345,7 +311,6 @@ export async function recoverEmbeddedRunOverflow(
     );
   }
   const requiresTranscriptContinuation = !isCurrentAttemptReplaySafe(input.attempt);
-  // Compaction cannot shrink pending input; rewriting history cannot make this retry fit.
   if (
     !requiresTranscriptContinuation &&
     (input.state.compactionRequestBudget?.pendingTokens ?? 0) >= hardLimit
@@ -356,8 +321,6 @@ export async function recoverEmbeddedRunOverflow(
     );
   }
   const isCompactionFailure = isCompactionFailureError(errorText);
-  // Compaction budgets against the model's window, so it cannot fit the provider's own
-  // request ceiling; retrying would re-send a payload already rejected.
   const ceiling = readProviderRequestSizeCeiling(errorText);
   if (ceiling) {
     const messages = input.attempt.messagesSnapshot;
@@ -388,22 +351,12 @@ export async function recoverEmbeddedRunOverflow(
   const overflowText = limitGuidance
     ? "Context overflow: prompt too large for the model."
     : CONTEXT_OVERFLOW_ERROR_MESSAGE;
-  // One compaction and one retry; a second rejection is the user's clear error.
   if (isCompactionFailure || input.state.overflowRecoveryAttempted) {
     return surface(isCompactionFailure ? "compaction_failure" : "context_overflow", overflowText);
   }
   input.state.overflowRecoveryAttempted = true;
-  const retry = async (): Promise<EmbeddedRunOverflowRecoveryOutcome> => {
-    input.markOwnedTranscriptRetry();
-    if (requiresTranscriptContinuation) {
-      input.prepareCurrentTranscriptRetry();
-    } else {
-      await input.prepareCompactedTranscriptRetry(input.assertRecoveryActive);
-      input.assertRecoveryActive();
-    }
-    return { action: "retry" };
-  };
-  // A compaction already ran in this attempt; the retry is the recovery.
+  const retry = () =>
+    retryFromTranscript(input, { contextTokenBudget, toolMetas: input.attempt.toolMetas });
   if (input.attemptCompactionCount > 0) {
     log.warn(
       `context overflow persisted after in-attempt compaction for ${provider}/${model}; retrying once without another compaction`,
@@ -418,7 +371,6 @@ export async function recoverEmbeddedRunOverflow(
   });
   const { result, previousSessionId } = compaction;
   input.assertRecoveryActive();
-  // A parked Code Mode run is bound to its session and cannot follow a rotated successor.
   const parkedWorkBlocksContinuation =
     result.ok &&
     result.compacted &&
@@ -428,7 +380,6 @@ export async function recoverEmbeddedRunOverflow(
   await maintainAfterRecoveryCompaction(input, compaction);
   await input.runOwnsCompactionAfterHook("overflow recovery", result, previousSessionId);
   input.assertRecoveryActive();
-  await runOwnedRecoverySideEffects(input, result);
   if (result.compacted) {
     input.runParams.onAutoCompactionSucceeded?.(input.state.autoCompactionCount);
     input.assertRecoveryActive();
@@ -444,7 +395,6 @@ export async function recoverEmbeddedRunOverflow(
   }
   const failedReason = formatErrorMessage(result.reason ?? "nothing to compact");
   log.warn(`auto-compaction failed for ${provider}/${model}: ${failedReason}`);
-  // A benign skip leaves the provider overflow as the accurate cause.
   if (isBenignCompactionSkipResult(result)) {
     return surface("context_overflow", overflowText);
   }
@@ -460,19 +410,115 @@ export async function recoverEmbeddedRunOverflow(
   );
 }
 
-/** Only a provider's own overflow rejection triggers recovery; local pressure never does. */
+async function retryFromTranscript(
+  input: EmbeddedRunOverflowRecoveryInput,
+  retry?: CompactedTurnRetry,
+): Promise<EmbeddedRunOverflowRecoveryOutcome> {
+  if (!isCurrentAttemptReplaySafe(input.attempt)) {
+    input.prepareCurrentTranscriptRetry();
+  } else {
+    await input.prepareCompactedTranscriptRetry(input.assertRecoveryActive);
+    input.assertRecoveryActive();
+  }
+  input.markOwnedTranscriptRetry(retry);
+  return { action: "retry" };
+}
+
+async function recoverRequestTooLarge(
+  input: EmbeddedRunOverflowRecoveryInput,
+): Promise<boolean | string | undefined> {
+  const errorText = input.promptError
+    ? formatErrorMessage(input.promptError)
+    : (input.assistantOverflowCandidate?.message.errorMessage ?? input.assistantErrorText);
+  if (
+    input.aborted ||
+    input.signalOwnedInterruption ||
+    !errorText ||
+    !isRequestBodyTooLarge(
+      errorText,
+      input.promptError ? getFailoverHttpStatus(input.promptError) : undefined,
+    ) ||
+    readProviderOverflowError(input) !== undefined ||
+    (input.promptError
+      ? resolveFailoverClassificationFromError(input.promptError, input.modelSelection.provider)
+      : input.assistantOverflowCandidate?.classification)
+  ) {
+    return undefined;
+  }
+  if (input.state.requestTooLargeRecoveryAttempted) {
+    return false;
+  }
+  if (!input.requestModel?.input.includes("image")) {
+    return errorText;
+  }
+  input.assertRecoveryActive();
+  const { sessionManager } = await input.prepareRecoverySession();
+  if (!sessionManager) {
+    return errorText;
+  }
+  const messages = sessionManager
+    .getBranch()
+    .flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
+  const turnStart = messages.findLastIndex(
+    (message) =>
+      message.role === "user" || (message.role === "assistant" && message.stopReason !== "error"),
+  );
+  using lease = retainEmbeddedSessionPromptState(input.getActiveSession().id);
+  const projection = lease.state.toolResults;
+  restoreCacheTtlToolResultProjections(
+    projection,
+    sessionManager[sessionManagerReadToolResultProjectionEntries](),
+  );
+  const effective = projectToolResultMessages({ messages, projectionState: projection });
+  const batch = effective.messages.flatMap((message, index) => {
+    const key = effective.keys[index];
+    if (index <= turnStart || !key || message.role !== "toolResult") {
+      return [];
+    }
+    const images = message.content.filter((block) => block.type === "image").length;
+    return images > 0 ? [{ key, message, images }] : [];
+  });
+  const images = batch.reduce((sum, item) => sum + item.images, 0);
+  if (turnStart < 0 || images === 0) {
+    return errorText;
+  }
+  input.state.requestTooLargeRecoveryAttempted = true;
+  for (const { key, message, images: count } of batch) {
+    const note =
+      `[${count} image${count === 1 ? "" : "s"} not sent: the provider rejected the request as too large ` +
+      `(HTTP 413). View fewer images per call or smaller crops.]`;
+    projection.replacements.set(key, {
+      cacheTtl: "hard",
+      content: [
+        ...message.content.filter((block) => block.type === "text"),
+        { type: "text", text: note },
+      ],
+    });
+    projection.frozen.add(key);
+  }
+  await persistToolResultProjections(projection, (customType, data) =>
+    sessionManager.appendCustomEntryAsync(customType, data),
+  );
+  input.assertRecoveryActive();
+  const { provider, model } = input.modelSelection;
+  log.warn(
+    `[request-too-large] ${provider}/${model} rejected the request body (HTTP 413); omitted ${images} tool-result image(s)`,
+  );
+  return true;
+}
+
 function readProviderOverflowError(input: EmbeddedRunOverflowRecoveryInput): string | undefined {
   if (input.aborted || input.signalOwnedInterruption) {
     return undefined;
   }
   if (input.promptError) {
     const text = formatErrorMessage(input.promptError);
-    // A non-overflow prompt failure must not inherit a stale assistant error.
-    return isLikelyContextOverflowError(text) ? text : undefined;
+    return isLikelyContextOverflowError(text, getFailoverHttpStatus(input.promptError))
+      ? text
+      : undefined;
   }
   const assistant = input.assistantOverflowCandidate?.message;
   const classification = input.assistantOverflowCandidate?.classification;
-  // Preserve the structured terminal outcome before the text-only fallback below.
   if (isProviderRefusalAssistantError(assistant)) {
     return undefined;
   }

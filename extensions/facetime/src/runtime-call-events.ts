@@ -221,8 +221,6 @@ export function createFaceTimeCallEventHandler(params: {
     if (peer) {
       call.carrierPeers.set(peer.processId, peer);
     }
-    // Apple can replace the ringing call object when it becomes active. Keep
-    // lifecycle identity stable, but direct subsequent commands to this owner event's UUID.
     call.promoteCarrierCallUUID(callUUID);
     updateCallStatus(call, event);
     try {
@@ -376,7 +374,6 @@ export function createFaceTimeCallEventHandler(params: {
           await clearing;
           return;
         }
-        // Native terminal evidence revokes media immediately, even while SQLite settles.
         endedCall.markCarrierClosed();
         await Promise.all([clearing, params.callControl.closeCall(endedCall, "native-ended")]);
       } else {

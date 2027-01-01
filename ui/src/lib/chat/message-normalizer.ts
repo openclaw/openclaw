@@ -12,14 +12,13 @@ import {
   extractCanvasShortcodes,
   isCanvasBoardWidgetName,
 } from "../../../../src/chat/canvas-render.js";
+import { readExternalReplyReference } from "../../../../src/chat/external-reply.js";
 import { readMessageClientSources } from "../../../../src/chat/message-client-source.js";
-import { projectImportedMessageForDisplay } from "../../../../src/chat/session-catalog-display.js";
 import {
   isToolCallContentType,
   isToolResultContentType,
   resolveToolBlockArgs,
 } from "../../../../src/chat/tool-content.js";
-import { projectChatWorkContextForDisplay } from "../../../../src/chat/work-context.js";
 import { splitMediaOutput } from "../../../../src/media/parse-output.js";
 import { readClawHubRecommendation } from "../../../../src/shared/clawhub-recommendations.js";
 import { readPluginInlineViewBlock } from "../../../../src/shared/plugin-inline-view.js";
@@ -29,6 +28,7 @@ import { getMediaFileExtension, labelForMediaPath } from "../media-file-extensio
 import { AutomationCreationCardBlock } from "./automation-creation-card.ts";
 import type { NormalizedMessage, MessageContentItem, MessageImageSource } from "./chat-types.ts";
 import { getMessageDerivations, readMessageDerivations } from "./message-derivations.ts";
+import { projectChatMessageForDisplay } from "./message-extract.ts";
 import { normalizeAttachmentContentBlock } from "./message-normalizer-attachments.ts";
 import {
   normalizeSenderIdentity,
@@ -140,10 +140,7 @@ function readMessageDelivery(value: unknown): MessageDelivery | undefined {
   };
 }
 
-// Session creation records its agent-written opening as inter-session
-// provenance; the transcript sender stays an opaque id without an identity.
-/** Identifies the agent that wrote a session's opening message. */
-function resolveAgentOpeningSender(message: Record<string, unknown>): SenderIdentity | null {
+export function resolveAgentOpeningSender(message: Record<string, unknown>): SenderIdentity | null {
   const provenance = asOptionalRecord(message.provenance);
   const sourceTool = provenance?.sourceTool;
   if (
@@ -212,12 +209,25 @@ export function resolveMessageRole(message: unknown): string {
     : (readStringField(m, "role") ?? "unknown");
 }
 
+export function isRealUserInput(value: unknown): boolean {
+  const message = asOptionalRecord(value);
+  const role = message?.role;
+  if (message?.display === false || typeof role !== "string" || role.toLowerCase() !== "user") {
+    return false;
+  }
+  const kind = asOptionalRecord(message?.provenance)?.kind;
+  return (
+    kind !== "inter_session" &&
+    kind !== "internal_system" &&
+    normalizeRoleForGrouping(resolveMessageRole(message)) === "user"
+  );
+}
+
 export function isToolResultMessage(message: unknown): boolean {
   return isToolResultContentType(asOptionalRecord(message)?.role);
 }
 
 export function isStandaloneToolMessageForDisplay(message: unknown): boolean {
-  // Tool classification needs envelope fields, not parsed content or media.
   const m = asOptionalRecord(message);
   const role = typeof m?.role === "string" ? normalizeRoleForGrouping(m.role) : "unknown";
   return role === "tool" || hasToolMessageEnvelope(m);
@@ -423,9 +433,7 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
   if (cached) {
     return cached;
   }
-  const m =
-    asOptionalRecord(projectChatWorkContextForDisplay(projectImportedMessageForDisplay(message))) ??
-    {};
+  const m = asOptionalRecord(projectChatMessageForDisplay(message)) ?? {};
   const role = resolveMessageRole(m);
   const contentRaw =
     typeof m.content === "string" || Array.isArray(m.content)
@@ -436,8 +444,6 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
   const contentItems = Array.isArray(contentRaw) ? contentRaw : null;
   const isAssistantMessage = role === "assistant";
   const delivery = isAssistantMessage ? readMessageDelivery(m.openclawDelivery) : undefined;
-  // History's structured blocks retain sandbox and dashboard metadata that
-  // an assistant shortcode cannot carry. Keep that representation when both exist.
   const projectedCanvasPreviews = (contentItems ?? []).flatMap((value) => {
     const preview = readCanvasContentPreview(value);
     return preview ? [preview] : [];
@@ -452,7 +458,6 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
     }
     audioAsVoice = delivery?.audioAsVoice === true;
     const extracted = extractCanvasShortcodes(text);
-    // Leave Markdown images to the renderer; only lift explicit MEDIA directives here.
     const parsed = splitMediaOutput(extracted.text, { extractAudioDirectives: false });
     const parts: MessageContentItem[] = [];
     const segments = parsed.segments ?? [{ type: "text" as const, text: parsed.text }];
@@ -461,7 +466,7 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
       if (segment.type === "media") {
         const url = segment.url;
         const ext = getMediaFileExtension(url);
-        const mimeType = ext ? MIME_BY_EXT[ext] : undefined;
+        const mimeType = ext && Object.hasOwn(MIME_BY_EXT, ext) ? MIME_BY_EXT[ext] : undefined;
         const inferredKind = mediaKindFromMime(mimeType);
         const kind =
           !inferredKind || inferredKind === "sticker" || inferredKind === "unknown"
@@ -588,9 +593,7 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
           (type === "input_text" && (role === "user" || isAssistantMessage)) ||
           (type === "output_text" && isAssistantMessage))
       ) {
-        return isAssistantMessage && item.openclawFallback === true
-          ? []
-          : normalizeText(text, true);
+        return normalizeText(text, true);
       }
       return [
         {
@@ -610,6 +613,8 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
   const timestamp = asFiniteNumber(m.timestamp) ?? Date.now();
   const id = readStringField(m, "id");
   const openClawMeta = asOptionalRecord(m["__openclaw"]);
+  const externalReply =
+    role === "user" ? readExternalReplyReference(openClawMeta?.externalReply) : undefined;
   const structuredReplyToId = readStringField(openClawMeta, "replyToId")?.trim() ?? "";
   if (structuredReplyToId) {
     replyTarget = { kind: "id", id: structuredReplyToId };
@@ -646,10 +651,9 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
           },
         }
       : {}),
+    ...(externalReply ? { externalReply } : {}),
     ...(replyTarget ? { replyTarget } : {}),
   };
-  // Retained and live messages are immutable snapshots. Missing timestamps
-  // still resolve against the current clock on each call.
   if (original && asFiniteNumber(m.timestamp) !== undefined) {
     getMessageDerivations(original).normalized = normalized;
   }

@@ -1,4 +1,3 @@
-// Bundled plugin install failures must never be reported as successful commands.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   findBundledPluginSourceMock,

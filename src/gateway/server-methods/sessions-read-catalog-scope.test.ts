@@ -227,7 +227,6 @@ it.each([
         entries,
         thinkingRegistry("openai", resolveProviderPolicySurface("openai")!.resolveThinkingProfile!),
       );
-      // The Gateway startup registry need not contain the model-selected provider.
       setActivePluginRegistry(createEmptyPluginRegistry());
       const context = publishedCatalogContext(config, new Map([["main", owner]]));
       const prepared = await context.readPreparedGatewayModelCatalog?.({ agentId: "main" });
@@ -311,7 +310,6 @@ it("keeps identical catalogs owner-scoped across registry replacement and full c
       "ultra",
     ]);
 
-    // An empty replacement restores the generic native ladder without disabling harness Ultra.
     owners.set("main", { ...mainOwner, pluginRegistry: createEmptyPluginRegistry() });
     notifyPreparedModelRuntimePublication({ phase: "published" });
     const replaced = await listSessions(request);

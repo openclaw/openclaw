@@ -1,4 +1,3 @@
-// Prove subagent Stop settlement through public Gateway admission and HTTP control.
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
@@ -58,7 +57,6 @@ it("bounds public child Stop when the accepted agent source never settles", asyn
         ]),
       ).resolves.toBe("cancelled");
       await vi.advanceTimersByTimeAsync(SESSION_CONTROLLER_DRAIN_TIMEOUT_MS * 2 + 1);
-      // Keep the clock frozen at the drain deadline while HTTPS delivery finishes.
       const response = await stopResponse;
       expect(response.status).toBe(503);
       expect(response.body).toMatchObject({

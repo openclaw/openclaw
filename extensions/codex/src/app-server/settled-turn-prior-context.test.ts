@@ -5,7 +5,6 @@ import { projectVerifiedSettledCodexMessages } from "./settled-turn-evidence.js"
 import { attachCodexMirrorIdentity } from "./upstream-prompt-provenance.js";
 
 function message(value: unknown, identity: string): AgentMessage {
-  // Malformed persisted records are intentional inputs to this validation boundary.
   return attachCodexMirrorIdentity(value as AgentMessage, identity);
 }
 

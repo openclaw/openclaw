@@ -39,6 +39,11 @@ async function importUpdateFixtureModules() {
   ({ getUpdateAvailable, getUpdateSchedule } = await import("./update-status-state.js"));
 }
 
+vi.mock("../version.js", async (original) => ({
+  ...(await original<typeof import("../version.js")>()),
+  VERSION: "2026.1.16",
+}));
+
 vi.mock("./openclaw-root.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./openclaw-root.js")>()),
   resolveOpenClawPackageRoot: vi.fn(async () => "/opt/openclaw"),
@@ -51,7 +56,6 @@ vi.mock("./update-check.js", async (importOriginal) => ({
 }));
 
 vi.mock("./telemetry.js", () => ({ checkTelemetryUpdate: vi.fn(async () => null) }));
-// These cases clear the runner markers and settle real runs; keep outcome reports offline.
 vi.mock("./update-result-telemetry.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./update-result-telemetry.js")>()),
   sendUpdateResultTelemetry: vi.fn(async () => {}),

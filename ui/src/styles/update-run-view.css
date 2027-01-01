@@ -88,6 +88,7 @@
 }
 
 .update-run-view__step--failed,
+.update-run-view__report--rollback > h4 .update-run-view__headline-mark,
 .update-run-view__oracle--fail > span:first-child {
   color: var(--danger);
 }
@@ -121,7 +122,6 @@
   margin-left: 8px;
 }
 
-/* Keep the disclosure reachable while its independently scrolling body follows new work. */
 .update-run-view__step-scroll {
   max-height: 160px;
   overflow: auto;
@@ -183,9 +183,26 @@
   line-height: 1.5;
 }
 
+.update-run-view:is([data-run-status="failed"], [data-run-status="rolled-back"])
+  .update-run-view__report-body {
+  height: auto;
+  min-height: 9em;
+  max-height: 15em;
+}
+
 .update-run-view__report p {
   margin: 0 0 0.5em;
   white-space: pre-wrap;
+}
+
+.update-run-view__advisory {
+  border-top: 1px solid var(--border);
+  padding-top: 0.75em;
+  margin-top: 0.75em;
+}
+
+.update-run-view__advisory h4 {
+  margin-bottom: 0.5em;
 }
 
 @media (max-width: 560px) {

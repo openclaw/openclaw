@@ -25,7 +25,6 @@ import { resolveAttendedSessionPermissionDefault } from "./session-create-permis
 import type { CreateGatewaySessionParams } from "./session-create-service.types.js";
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
 
-/** Project requested settings without turning omitted fields into clearing mutations. */
 export function buildSessionCreateSettingsPatch(
   params: Pick<
     CreateGatewaySessionParams,
@@ -45,8 +44,6 @@ export function buildSessionCreateSettingsPatch(
     fastMode?: FastMode;
   },
 ) {
-  // Patch appliers read key presence as caller intent (present = change, null = clear).
-  // Omitted model/context/effort fields must stay absent to retain selection state.
   return {
     key: selected.key,
     label: selected.label,
@@ -65,7 +62,6 @@ export function buildSessionCreateSettingsPatch(
   };
 }
 
-/** Creation can adopt a key, but only an explicit settings mutation can replace its policy. */
 export function sessionCreatePolicyAdoptionError(
   existing: SessionEntry | undefined,
   projected: SessionEntry,
@@ -101,9 +97,6 @@ async function existingSessionSelectionWouldChange(params: {
   subagentModelHint?: string;
 }): Promise<boolean> {
   if (params.catalogModel) {
-    // Public catalog creates cannot include a key, and the service rejects
-    // catalog targets for existing rows. If a trusted caller reaches this,
-    // keep catalog-owned model/runtime adoption fail-closed.
     return true;
   }
   if (
@@ -143,9 +136,6 @@ async function existingSessionSelectionWouldChange(params: {
     return false;
   }
   if (!params.loadGatewayModelCatalogSnapshot) {
-    // Public/TUI model selection paths provide the catalog loader used by the
-    // patch resolver. Without it, an existing-row model request cannot prove
-    // it is a no-op, so non-admin callers must not reach the mutation path.
     return true;
   }
   const catalog = await params.loadGatewayModelCatalogSnapshot();
@@ -162,8 +152,6 @@ async function existingSessionSelectionWouldChange(params: {
     subagentModelHint: params.subagentModelHint,
   });
   if (!resolved.ok) {
-    // Admin callers still receive the precise model error from sessions.patch.
-    // Non-admin existing-row creates fail closed before that mutation path.
     return true;
   }
   let existingProvider =
@@ -210,7 +198,6 @@ async function existingSessionSelectionWouldChange(params: {
   );
 }
 
-/** Select only new attended defaults; retain a guard independent of model selection. */
 export function prepareSessionCreatePermissionSelection(
   request: CreateGatewaySessionParams,
   target: {
@@ -265,7 +252,6 @@ export function prepareSessionCreatePermissionSelection(
   return { ok: true, mode, assertCurrent };
 }
 
-/** Existing-key adoption preserves selection unless the caller can change settings. */
 export async function validateExistingSessionCreateSelection(
   request: CreateGatewaySessionParams,
   target: { agentId: string; sessionKey: string; existingEntry: SessionEntry },

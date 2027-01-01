@@ -27,6 +27,7 @@ const ACTION_KEYS = {
     "type",
     "atMs",
     "method",
+    "family",
     "skip",
     "bodyIncludes",
     "times",
@@ -42,13 +43,20 @@ const ACTION_KEYS = {
 };
 
 function resetMode(action, label) {
-  if (!["before-forward", "after-forward", "hang"].includes(action.reset)) {
-    throw new Error(`${label}.reset must be "before-forward", "after-forward", or "hang".`);
+  if (!["before-forward", "after-forward", "mid-body", "hang"].includes(action.reset)) {
+    throw new Error(
+      `${label}.reset must be "before-forward", "after-forward", "mid-body", or "hang".`,
+    );
   }
   if (action.retryAfter !== undefined) {
     throw new Error(`${label} cannot combine reset and retryAfter.`);
   }
   return action.reset;
+}
+
+function ipFamily(value, label) {
+  if (value !== "ipv4" && value !== "ipv6") throw new Error(`${label} must be "ipv4" or "ipv6".`);
+  return value;
 }
 
 function assertObject(value, label) {
@@ -256,6 +264,9 @@ export function parseScenario(value) {
           : {}),
         ...(action.type === "telegramApiReject" && action.description !== undefined
           ? { description: nonEmptyString(action.description, `${label}.description`) }
+          : {}),
+        ...(action.type === "telegramApiReject" && action.family !== undefined
+          ? { family: ipFamily(action.family, `${label}.family`) }
           : {}),
         ...(action.type === "telegramApiReject"
           ? {

@@ -1,4 +1,3 @@
-// Gateway auth bypass tests cover channel plugin paths allowed to skip gateway auth.
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 
@@ -16,7 +15,6 @@ const { tryLoadActivatedBundledPluginPublicSurfaceModuleMock } = vi.hoisted(() =
         };
       }
       if (dirName === "disabledchannel") {
-        // Activation-gated loads return null for disabled/denied plugins.
         return null;
       }
       if (dirName === "broken" && artifactBasename === "gateway-auth-api.js") {

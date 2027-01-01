@@ -62,6 +62,16 @@ const RESPONSES = [
     'Example\n\nRead the guide, !important, \\, and .\n\n# comment\n- literal\n1. literal\n[label](https://example.com)\n![alt](image.png)\n`value`\nfence = "```"\n    if enabled:\n        print("two  spaces")\n\n\n\treturn True',
   ),
   markdown("/markdown-unclosed", `\`\`\`text\n${UNCLOSED_CODE}`, UNCLOSED_CODE),
+  markdown(
+    "/markdown-indented",
+    'Read [docs](guide.md).\n\n    def label(online):\n        if online:\n            return "[docs](guide.md)"\n        return "offline"\n\nDone.',
+    'Read docs.\n\ndef label(online):\n    if online:\n        return "[docs](guide.md)"\n    return "offline"\n\nDone.',
+  ),
+  markdown(
+    "/markdown-quoted-code",
+    'Before.\n\n>     if True:\n>         print("ok")\n\nAfter.',
+    'Before.\n\nif True:\n    print("ok")\n\nAfter.',
+  ),
   markdown("/markdown-inline-fence-prose", INLINE_FENCE),
   ...(["markdown", "text"] as const).map((mode) =>
     response(
@@ -109,15 +119,13 @@ describe("web_fetch content fidelity through the real tool execute path", () => 
   it.each(RESPONSES)(
     "preserves source literals from $path",
     async ({ path, body, extractor, patterns, extractMode, excludes }) => {
-      const { envelope, text } = await extract(path, extractMode, 1_200);
-      expect(envelope).toMatchObject({
+      const { details, text } = await extract(path, extractMode, 1_200);
+      expect(details).toMatchObject({
         status: 200,
         extractor,
         truncated: path === "/oversized",
       });
       for (const pattern of patterns) {
-        // This JSON fixture has no whitespace inside strings; compare its source
-        // tokens without parsing (which would round the expected numeric values).
         expect(
           extractor === "json" && typeof pattern === "string" ? text.replace(/\s+/gu, "") : text,
         ).toEqual(
@@ -130,7 +138,7 @@ describe("web_fetch content fidelity through the real tool execute path", () => 
         expect(text).not.toContain(hidden);
       }
       if (path === "/ordinary" || path === "/oversized") {
-        expect(envelope.rawLength).toBe(JSON.stringify(JSON.parse(body), null, 2).length);
+        expect(details.rawLength).toBe(JSON.stringify(JSON.parse(body), null, 2).length);
       }
     },
   );
@@ -141,7 +149,6 @@ describe("web_fetch content fidelity through the real tool execute path", () => 
     maxChars?: number,
   ) {
     const fetch = { cacheTtlMinutes: 0, ssrfPolicy: { allowedHostnames: ["127.0.0.1"] } };
-    // Force basic extraction through the real tool, without plugin extractors.
     const tool = expectDefined(
       createWebFetchTool({
         config: { plugins: { enabled: false }, tools: { web: { fetch } } },
@@ -153,12 +160,13 @@ describe("web_fetch content fidelity through the real tool execute path", () => 
       result.content.find((block) => block.type === "text"),
       "text result",
     );
-    // Decode only the envelope; parsing its source document would round the oracle too.
     const envelope: unknown = JSON.parse(textBlock.text);
     assert(isRecord(envelope) && typeof envelope.text === "string", "wrapped source document");
     if (isRecord(envelope.spill) && typeof envelope.spill.path === "string") {
       spillPaths.add(envelope.spill.path);
     }
-    return { envelope, text: envelope.text };
+    assert(isRecord(result.details), "structured details");
+    expect(envelope).not.toHaveProperty("rawLength");
+    return { details: result.details, text: envelope.text };
   }
 });

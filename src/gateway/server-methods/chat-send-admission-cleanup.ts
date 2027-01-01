@@ -1,3 +1,4 @@
+import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import { retainGatewayRootWorkAdmissionContinuation } from "../../process/gateway-work-admission.js";
 import { retireProviderReviewAcknowledgment } from "../../sessions/provider-review.js";
@@ -17,7 +18,6 @@ import type { PreparedChatSendSession } from "./chat-send-session.js";
 import { observeChatSendWork } from "./chat-send-work-admission.js";
 import type { GatewayRequestContext, RespondFn } from "./types.js";
 
-/** Join started preparation before releasing its existing controller and caller custody. */
 export async function prepareAdmittedChatSendDispatch({
   params,
   runAbort,
@@ -54,7 +54,6 @@ export async function prepareAdmittedChatSendDispatch({
     }
     const pending = await consumeChatSendCurrent(params, () => {
       runAbort.controller.signal.throwIfAborted();
-      // Detached dispatch keeps the live request root through terminal persistence.
       releaseGatewayRootContinuation = retainGatewayRootWorkAdmissionContinuation() ?? (() => {});
       const ownedWork = params.onAdmissionOwned
         ? observeChatSendWork(admission.run(params.onAdmissionOwned))
@@ -82,7 +81,6 @@ export async function prepareAdmittedChatSendDispatch({
   return { releaseCallerAuthority, releaseGatewayRootContinuation };
 }
 
-/** Own cleanup after chat admission transfers work beyond the request frame. */
 export function createAdmittedChatSendCleanup(params: {
   cleanupAbort: () => void;
   releaseRetainedWork: () => void;
@@ -101,8 +99,8 @@ export function createAdmittedChatSendCleanup(params: {
   };
 }
 
-/** Publish Stop from the captured source identity before releasing its admitted custody. */
 export function finishAbortedChatSend(params: {
+  unsubmittedRecording?: boolean;
   context: Pick<GatewayRequestContext, "dedupe">;
   respond: RespondFn;
   runId: string;
@@ -112,11 +110,19 @@ export function finishAbortedChatSend(params: {
   cleanup: () => void;
 }) {
   const endedAt = Date.now();
-  const payload = buildAbortedChatSendPayload({
-    runId: params.runId,
-    stopReason: params.stopReason ?? "rpc",
-    endedAt,
-  });
+  const error =
+    params.unsubmittedRecording && params.stopReason === "rpc"
+      ? errorShape(ErrorCodes.INVALID_REQUEST, "Recording stopped before submission.", {
+          details: { reason: "chat-input-cancelled", endCause: "user-stop" },
+        })
+      : undefined;
+  const payload = error
+    ? undefined
+    : buildAbortedChatSendPayload({
+        runId: params.runId,
+        stopReason: params.stopReason ?? "rpc",
+        endedAt,
+      });
   setGatewayDedupeEntry({
     dedupe: params.context.dedupe,
     key: `chat:${params.runId}`,
@@ -124,14 +130,13 @@ export function finishAbortedChatSend(params: {
       ...getRpcSourceIdentity(params.sourceRef),
       lifecycleGeneration: params.lifecycleGeneration,
     }),
-    entry: { ts: endedAt, ok: true, payload },
+    entry: { ts: endedAt, ok: !error, payload, error },
   });
   params.cleanup();
   clearAgentRunContext(params.runId, params.lifecycleGeneration);
-  params.respond(true, payload, undefined, { runId: params.runId });
+  params.respond(!error, payload, error, { runId: params.runId });
 }
 
-/** Release caller and storage custody when admitted work settles. */
 export function releaseChatSendCaller(params: {
   operator: { release?: () => void };
   request: Pick<NormalizedChatSendRequest, "providerReviewAcknowledgment">;

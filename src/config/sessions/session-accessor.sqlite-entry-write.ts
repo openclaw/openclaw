@@ -119,9 +119,6 @@ function prepareSessionEntryWrite(
   if (!hasValidSessionEntryIdentity(normalizedEntry)) {
     throw new Error("Refusing invalid SQLite session entry identity");
   }
-  // Doctor validated the raw rejected row before entering the transaction and passes its
-  // hydrated snapshot explicitly; re-reading it through the runtime parser must stay fail-closed.
-  // The commit owner can supply its revalidated canonical row instead of decoding it again.
   const canonicalRead =
     options.canonicalPreviousEntry !== undefined ||
     (options.allowStoredAliases && options.previousEntry !== undefined)
@@ -167,8 +164,6 @@ function prepareSessionEntryWrite(
   normalizedEntry = normalized.entry;
   const shell = normalizedEntry.pendingShellCalls;
   if (options.shellCallMutation && shell) {
-    // Only a committed result bearing the host's private receipt key settles a call.
-    // Reconcile inside this transaction so a crash between result append and cleanup is harmless.
     const settled = readCommittedShellReceipts(
       database,
       normalizedEntry.sessionId,
@@ -196,22 +191,30 @@ function prepareSessionEntryWrite(
   if (archiveUndo === "requires-transaction") {
     return undefined;
   }
-  // Public/plugin projections omit this server-owned field. Same-session replacements
-  // retain publication; only an explicit field clear or a new session id revokes it.
-  // Manual reset commits clear the field while retaining the transcript id.
   if (
     !Object.hasOwn(normalizedEntry, "publicShare") &&
     canonicalPreviousEntry?.sessionId === normalizedEntry.sessionId
   ) {
     normalizedEntry.publicShare = resolveSessionPublicShare(canonicalPreviousEntry);
   }
-  // A copied or reset entry must never publish its replacement generation.
-  // Checking the embedded binding also covers forks into previously absent nodes.
   if (
     normalizedEntry.incognito === true ||
     normalizedEntry.publicShare?.sessionId !== normalizedEntry.sessionId
   ) {
     delete normalizedEntry.publicShare;
+  }
+  if (
+    !Object.hasOwn(normalizedEntry, "participantToolGrants") &&
+    canonicalPreviousEntry?.sessionId === normalizedEntry.sessionId &&
+    canonicalPreviousEntry.participantToolGrants
+  ) {
+    normalizedEntry.participantToolGrants = canonicalPreviousEntry.participantToolGrants;
+  }
+  if (
+    normalizedEntry.incognito === true ||
+    normalizedEntry.participantToolGrants?.sessionId !== normalizedEntry.sessionId
+  ) {
+    delete normalizedEntry.participantToolGrants;
   }
   const previousEntry = normalized.previousEntry;
   const updatedAt = normalizedEntry.updatedAt;
@@ -249,21 +252,23 @@ function prepareSessionEntryWrite(
     }),
     ...legacySources,
   };
-  // Usage sources keep the session facts they are reported under; new sources take them
-  // from the entry when the usage writer adds them.
   const usageFacts = bindSessionUsageSourceFacts(sessionKey, canonicalEntry);
   const usageFactsChanged =
     canonicalPreviousEntry !== undefined &&
     JSON.stringify(usageFacts) !==
       JSON.stringify(bindSessionUsageSourceFacts(sessionKey, canonicalPreviousEntry));
-  const previousColumns = new Map(Object.entries(canonicalPreviousRow ?? {}));
+  const previousColumns: Record<string, unknown> | undefined = canonicalPreviousRow;
   const nodeChanged =
     options.allowStoredAliases === true ||
-    canonicalPreviousRow === undefined ||
-    Object.entries(sessionNode).some(([key, value]) => previousColumns.get(key) !== value);
+    previousColumns === undefined ||
+    (options.metadataOnly
+      ? sessionNode.entry_json !== previousColumns.entry_json ||
+        sessionNode.updated_at !== previousColumns.updated_at ||
+        sessionNode.last_read_at !== previousColumns.last_read_at ||
+        sessionNode.pinned_at !== previousColumns.pinned_at ||
+        sessionNode.icon !== previousColumns.icon
+      : Object.entries(sessionNode).some(([key, value]) => previousColumns[key] !== value));
   if (!options.allowStoredAliases) {
-    // SQLite binds TEXT as UTF-8. Validate that exact projection before any write,
-    // including serialization hooks and replacement of unpaired UTF-16 surrogates.
     validateCanonicalSessionRow({
       ...sessionNode,
       session_key: sessionNode.session_key.toWellFormed(),
@@ -275,7 +280,6 @@ function prepareSessionEntryWrite(
       retained_window_id: null,
     });
   } else {
-    // Offline import/repair can stage aliases; readiness must validate them before use.
     markCanonicalSessionValidationPending(database, [sessionKey]);
   }
   return withSqliteDatabaseWriteScope(
@@ -294,33 +298,45 @@ function prepareSessionEntryWrite(
         ...(options.routeContext !== undefined ? { routeContext: options.routeContext } : {}),
         sessionScope: boundSessionRoot.session_scope,
       };
-      const retainedConversation = actorPreparation
-        ? prepareRetainedSessionConversationForWrite(conversationInput)
-        : undefined;
+      const retainedWindow =
+        options.metadataOnly &&
+        canonicalPreviousEntry?.updatedAt === updatedAt &&
+        preparedWindow?.row?.session_key === sessionKey &&
+        preparedWindow.row.session_id === normalizedEntry.sessionId
+          ? preparedWindow.row
+          : undefined;
+      const retainedConversation = retainedWindow
+        ? { conversation: null, primaryConversationId: retainedWindow.primary_conversation_id }
+        : actorPreparation
+          ? prepareRetainedSessionConversationForWrite(conversationInput)
+          : undefined;
       if (actorPreparation && !retainedConversation) {
         return undefined;
       }
       const { conversation, primaryConversationId } =
         retainedConversation ?? prepareSessionConversationForWrite(conversationInput);
       const retainWindowOwner = canonicalPreviousEntry?.sessionId === normalizedEntry.sessionId;
-      const window = prepareSessionEntryWindowRow({
-        boundSessionRow: { ...boundSessionRoot, primary_conversation_id: primaryConversationId },
-        database,
-        entry: normalizedEntry,
-        previousEntry,
-        retainOwner: retainWindowOwner,
-        prepared: preparedWindow,
-        stagedTranscriptUpdatedAt: actor
-          ? undefined
-          : readStagedSessionTranscriptUpdatedAt(database, normalizedEntry.sessionId),
-      });
+      const window = retainedWindow
+        ? { changed: false as const, postimage: retainedWindow, row: undefined }
+        : prepareSessionEntryWindowRow({
+            boundSessionRow: {
+              ...boundSessionRoot,
+              primary_conversation_id: primaryConversationId,
+            },
+            database,
+            entry: normalizedEntry,
+            previousEntry,
+            retainOwner: retainWindowOwner,
+            prepared: preparedWindow,
+            stagedTranscriptUpdatedAt: actor
+              ? undefined
+              : readStagedSessionTranscriptUpdatedAt(database, normalizedEntry.sessionId),
+          });
       if (actorPreparation && window.changed) {
         return undefined;
       }
       const queries = getSessionEntryWriteQueries(database.db);
       const withLegacySources = "legacy_acp_migration_json" in legacySources;
-      // The child key consumes the node's RETURNING row, including on first creation.
-      // Snapshot removals retain the ordered delete/upsert path.
       const writeNodeWithSnapshots =
         nodeChanged &&
         persisted.snapshotsChanged &&
@@ -339,14 +355,10 @@ function prepareSessionEntryWrite(
           database.db,
           [sessionKey, sqliteSessionIdWriteScope(normalizedEntry.sessionId)],
           () => {
-            // Collaboration rows belong to the exact canonical node being overwritten,
-            // which can differ from the selected alias during canonicalization.
             if (
               canonicalPreviousEntry &&
               canonicalPreviousEntry.sessionId !== normalizedEntry.sessionId
             ) {
-              // Doctor merges duplicate logical nodes; suggestions are owned by session_key,
-              // not by the transcript generation being replaced. Membership remains winner-only.
               clearSessionCollaborationForKey(database, sessionKey, {
                 clearSuggestions: options.preserveNodeSuggestions !== true,
               });
@@ -365,12 +377,14 @@ function prepareSessionEntryWrite(
                       { node: sessionNode, snapshots: persisted.snapshotUpserts },
                       withLegacySources,
                     );
-                  } else if (writeNodeWithWindow) {
+                  } else if (writeNodeWithWindow && window.changed) {
                     writeNodeWithWindow(
                       { node: sessionNode, window: window.row },
                       withLegacySources,
                       retainWindowOwner,
                     );
+                  } else if (nodeChanged && options.metadataOnly) {
+                    queries.metadata(sessionNode);
                   } else if (nodeChanged) {
                     const writeNode = withLegacySources
                       ? queries.nodeWithLegacySources
@@ -400,7 +414,7 @@ function prepareSessionEntryWrite(
                       ...(previousEntry?.sessionId
                         ? { previousSessionId: previousEntry.sessionId }
                         : {}),
-                      sessionId: window.row.session_id,
+                      sessionId: window.postimage.session_id,
                       conversation,
                       updatedAt,
                     });
@@ -411,7 +425,7 @@ function prepareSessionEntryWrite(
           },
         );
       const publish = (writeGeneration: ReturnType<typeof trackSessionEntryCacheWrite>) => {
-        if (changed || options.publishConversationBinding) {
+        if ((changed && !retainedWindow) || options.publishConversationBinding) {
           conversationPublication.stageRows(database, {
             nodes: [
               {
@@ -461,7 +475,7 @@ function prepareSessionEntryWrite(
                   owner: canonicalPreviousEntry?.owner,
                 }),
               entryJson: persisted.entryJson,
-              snapshotEntry: canonicalEntry,
+              snapshotEntry: options.metadataOnly ? undefined : canonicalEntry,
               snapshots,
               sideMetadata,
               previousEntry: canonicalPreviousEntry,
@@ -492,7 +506,7 @@ function prepareSessionEntryWrite(
             ? projectSessionEntryCacheUpdate(
                 persisted.entryJson,
                 sideMetadata,
-                canonicalEntry,
+                options.metadataOnly ? undefined : canonicalEntry,
                 snapshots,
               )
             : (actor || options.postimages) && publishedEntry;
@@ -576,7 +590,6 @@ function prepareSessionEntryWrite(
   );
 }
 
-/** Certify a resident actor's one native effect using the ordinary entry writer's policy. */
 export function prepareSessionActorEntryWrite(
   database: OpenClawAgentDatabase,
   state: SessionActorStoredState,
@@ -634,7 +647,6 @@ export function writeSessionEntry(
   return prepared.publish(prepared.write());
 }
 
-/** Archive bookkeeping shares the entry writer's policy and committed publication. */
 export function writeArchivedSessionEntries(
   database: OpenClawAgentDatabase,
   inputs: readonly {
@@ -671,7 +683,6 @@ export function writeArchivedSessionEntries(
         sqliteSessionIdWriteScope(prepared.windowPostimage.session_id),
       ]),
       () => {
-        // Each conflict key occurs once, including shared physical transcript windows.
         const generation =
           nodes.size > 0 || windows.size > 0
             ? trackSessionEntryCacheWrite(database, () => {
@@ -730,7 +741,6 @@ export function writeArchivedSessionEntries(
       continue;
     }
     batch.push(prepared);
-    // Shared windows retain exclusion provenance gained by an earlier logical node.
     pendingWindows.set(input.entry.sessionId, prepared.windowPostimage);
     if (batch.length === 64) {
       flush();

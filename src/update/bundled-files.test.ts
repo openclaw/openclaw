@@ -1,97 +1,114 @@
-import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import * as tar from "tar/raw";
+import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import {
+  PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH,
+  PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH,
+} from "../../scripts/lib/package-dist-inventory-contract.mts";
+import { writePackageDistInventory } from "../../scripts/lib/package-dist-inventory.ts";
 import { restoreBundledFiles } from "./bundled-files.js";
 
-const FILES = {
-  "node_modules/dep/index.js": "export * from './lib/native.js';\n",
-  "node_modules/dep/lib/native.js": "export const patched = true;\n",
-};
-
-let dir: string;
+const INDEX = "node_modules/dep/index.js";
+const NATIVE = "node_modules/dep/lib/native.js";
+const INDEX_BYTES = "export * from './lib/native.js';\n";
+const NATIVE_BYTES = "export const patched = true;\n";
 let root: string;
-let env: NodeJS.ProcessEnv;
-
-async function writeTree(base: string, files: Record<string, string>) {
-  for (const [file, text] of Object.entries(files)) {
-    await fs.mkdir(path.dirname(path.join(base, file)), { recursive: true });
-    await fs.writeFile(path.join(base, file), text);
-  }
-}
-
-async function packArchive(files: Record<string, string>): Promise<string> {
-  const source = path.join(dir, "archive");
-  await writeTree(path.join(source, "package"), {
-    "package.json": JSON.stringify({ name: "openclaw-fixture", version: "1.0.0" }),
-    ...files,
-  });
-  const archive = path.join(dir, "openclaw-fixture-1.0.0.tgz");
-  await tar.c({ cwd: source, file: archive, gzip: true }, ["package"]);
-  return archive;
-}
 
 beforeEach(async () => {
-  dir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-bundled-files-"));
-  root = path.join(dir, "staging", "openclaw");
-  await writeTree(root, {
-    "package.json": JSON.stringify({ name: "openclaw-fixture", version: "1.0.0" }),
-    "dist/bundled-content-inventory.json": JSON.stringify(
-      Object.entries(FILES).map(([file, text]) => ({
-        path: file,
-        sha256: createHash("sha256").update(text).digest("hex"),
-      })),
-    ),
-    ...FILES,
-  });
-  // npm reads the archive through its cache; keep the developer's cache untouched.
-  env = { ...process.env, npm_config_cache: path.join(dir, "npm-cache") };
+  root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-bundled-files-"));
+  await fs.writeFile(
+    path.join(root, "package.json"),
+    JSON.stringify({ bundleDependencies: ["dep"] }),
+  );
+  await fs.mkdir(path.dirname(path.join(root, NATIVE)), { recursive: true });
+  await fs.writeFile(path.join(root, INDEX), INDEX_BYTES);
+  await fs.writeFile(path.join(root, NATIVE), NATIVE_BYTES, { mode: 0o755 });
+  await writePackageDistInventory(root);
 });
 afterEach(async () => {
-  await fs.rm(dir, { recursive: true, force: true });
+  await fs.rm(root, { recursive: true, force: true });
 });
 
-it("leaves a matching release alone without fetching its archive", async () => {
-  env.OPENCLAW_UPDATE_PACKAGE_SPEC = path.join(dir, "missing.tgz");
-  await expect(restoreBundledFiles({ root, env, timeoutMs: 60_000 })).resolves.toBe(0);
+it("leaves unpackaged and intact releases alone without reading a repair payload", async () => {
+  await fs.rm(path.join(root, PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH));
+  await expect(restoreBundledFiles(root)).resolves.toBe(0);
+  await fs.rm(path.join(root, PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH));
+  await expect(restoreBundledFiles(root)).resolves.toBe(0);
 });
 
-it("restores files an npm project install dropped or replaced", async () => {
-  env.OPENCLAW_UPDATE_PACKAGE_SPEC = await packArchive(FILES);
-  await fs.rm(path.join(root, "node_modules/dep/lib"), { recursive: true });
-  await fs.writeFile(path.join(root, "node_modules/dep/index.js"), "export {};\n");
+it("restores bundled bytes and executable permissions without the original archive", async () => {
+  await fs.rm(path.join(root, NATIVE));
+  await fs.writeFile(path.join(root, INDEX), "export {};\n");
 
-  await expect(restoreBundledFiles({ root, env, timeoutMs: 60_000 })).resolves.toBe(2);
-  for (const [file, text] of Object.entries(FILES)) {
-    expect(await fs.readFile(path.join(root, file), "utf8")).toBe(text);
+  await expect(restoreBundledFiles(root)).resolves.toBe(2);
+  expect(await fs.readFile(path.join(root, INDEX), "utf8")).toBe(INDEX_BYTES);
+  expect(await fs.readFile(path.join(root, NATIVE), "utf8")).toBe(NATIVE_BYTES);
+  if (process.platform !== "win32") {
+    expect((await fs.stat(path.join(root, NATIVE))).mode & 0o111).toBe(0o111);
   }
   expect((await fs.readdir(root)).toSorted()).toEqual(["dist", "node_modules", "package.json"]);
 });
 
-it("refuses an archive that is not this release and changes nothing", async () => {
-  env.OPENCLAW_UPDATE_PACKAGE_SPEC = await packArchive({
-    ...FILES,
-    "node_modules/dep/lib/native.js": "export const patched = false;\n",
-  });
-  await fs.rm(path.join(root, "node_modules/dep/lib"), { recursive: true });
-  await fs.writeFile(path.join(root, "node_modules/dep/index.js"), "export {};\n");
+it.each(["bytes", "mode", "truncated", "trailing", "checksum", "missing"])(
+  "rejects %s damage before applying any replacement",
+  async (invalid) => {
+    const payload = path.join(root, PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH);
+    const packed = await fs.readFile(payload);
+    let data = zstdDecompressSync(packed);
+    if (invalid === "mode") {
+      data.writeUInt16LE(0o1777, 6 + INDEX_BYTES.length + 4);
+    } else if (invalid === "truncated") {
+      data = data.subarray(0, -1);
+    } else if (invalid === "trailing") {
+      data = Buffer.concat([data, Buffer.alloc(1)]);
+    } else if (invalid === "checksum") {
+      packed.writeUInt32LE(0, packed.length - 4);
+    } else {
+      data.writeUInt8(0, data.length - 1);
+    }
+    if (invalid === "missing") {
+      await fs.rm(payload);
+    } else {
+      await fs.writeFile(payload, invalid === "checksum" ? packed : zstdCompressSync(data));
+    }
+    await fs.rm(path.join(root, NATIVE));
+    await fs.writeFile(path.join(root, INDEX), "damaged");
+    await expect(restoreBundledFiles(root)).rejects.toThrow();
+    expect(await fs.readFile(path.join(root, INDEX), "utf8")).toBe("damaged");
+    await expect(fs.stat(path.join(root, NATIVE))).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);
 
-  await expect(restoreBundledFiles({ root, env, timeoutMs: 60_000 })).rejects.toThrow(
-    "does not contain this release's node_modules/dep/lib/native.js",
-  );
-  expect(await fs.readFile(path.join(root, "node_modules/dep/index.js"), "utf8")).toBe(
-    "export {};\n",
-  );
-  expect((await fs.readdir(root)).toSorted()).toEqual(["dist", "node_modules", "package.json"]);
+it("skips intact records and recreates a missing dependency directory", async () => {
+  await fs.rm(path.dirname(path.join(root, NATIVE)), { recursive: true });
+  await expect(restoreBundledFiles(root)).resolves.toBe(1);
+  expect(await fs.readFile(path.join(root, NATIVE), "utf8")).toBe(NATIVE_BYTES);
+  await expect(restoreBundledFiles(root)).resolves.toBe(0);
 });
 
-it("reports why the archive could not be fetched", async () => {
-  env.OPENCLAW_UPDATE_PACKAGE_SPEC = path.join(dir, "missing.tgz");
-  await fs.rm(path.join(root, "node_modules/dep/lib"), { recursive: true });
+it.each([
+  "node_modules/../package.json",
+  "node_modules/dep/./index.js",
+  "node_modules//dep/index.js",
+  "node_modules/dep/",
+  "node_modules/dep\\index.js",
+  "node_modules/dep/index.js:stream",
+  INDEX,
+])("refuses invalid or duplicate inventory path %s", async (name) => {
+  const inventory = path.join(root, PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH);
+  await fs.writeFile(inventory, JSON.stringify([{ path: INDEX }, { path: name }]));
+  await expect(restoreBundledFiles(root)).rejects.toThrow("Invalid bundled file path");
+});
 
-  await expect(restoreBundledFiles({ root, env, timeoutMs: 60_000 })).rejects.toThrow(
-    /^npm pack .*missing\.tgz failed: /,
-  );
+it("refuses redirected repair parents before replacing other files", async () => {
+  const redirected = path.join(root, "redirected");
+  const parent = path.dirname(path.join(root, NATIVE));
+  await fs.rename(parent, redirected);
+  await fs.symlink(redirected, parent, "junction");
+  await fs.rm(path.join(root, NATIVE));
+  await fs.writeFile(path.join(root, INDEX), "damaged");
+  await expect(restoreBundledFiles(root)).rejects.toThrow("Bundled repair destination");
+  expect(await fs.readFile(path.join(root, INDEX), "utf8")).toBe("damaged");
 });

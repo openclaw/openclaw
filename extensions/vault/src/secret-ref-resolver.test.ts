@@ -60,7 +60,6 @@ async function runResolver(
   const clearWatchdog = () => clearTimeout(timeout);
   child.once("error", clearWatchdog);
   child.once("exit", clearWatchdog);
-  // Process exit ends the watchdog; pipe closure owns the complete JSON response.
   const closed = new Promise<number | null>((resolve, reject) => {
     child.once("error", reject);
     child.once("close", resolve);
@@ -151,7 +150,6 @@ async function startVaultServer(handler: RequestListener): Promise<string> {
     close: () =>
       new Promise<void>((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()));
-        // A failed assertion must also release stalled response sockets.
         server.closeAllConnections();
       }),
   });

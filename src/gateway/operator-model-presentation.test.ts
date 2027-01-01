@@ -180,8 +180,6 @@ const configWithPrimary = (primary: string): OpenClawConfig => ({
   },
 });
 
-// Config reload holds the plugin lifecycle lease, whose operation cache cannot see the
-// Gateway's published inventory; a metadata load there rescans plugin files.
 const inLifecycleOperation = <T>(run: () => T): T => withPluginCache(createPluginCache(), run);
 
 describe("post-commit readers use the published plugin inventory", () => {

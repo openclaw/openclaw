@@ -29,8 +29,6 @@ function typescriptSibling(source: string, specifier: string, options: JitiOptio
     }
     const require = createRequire(source);
     const nativeExtensions = Object.keys(require.extensions);
-    // Jiti tries appended extensions and native resolution before its TypeScript sibling.
-    // An existing directory also needs Jiti's package-main and index selection.
     if (
       [
         ...extensions,
@@ -42,12 +40,10 @@ function typescriptSibling(source: string, specifier: string, options: JitiOptio
     }
     return require.resolve(candidate);
   } catch {
-    // Failed probes and native hooks still follow Jiti's try-resolution contract.
     return undefined;
   }
 }
 
-/** Resolution state belongs to one capture, never to evaluated plugin modules. */
 export function createPluginCaptureResolver(options?: JitiOptions) {
   let shared: ReturnType<typeof createJiti> | undefined;
   const scoped = new Map<string, ReturnType<typeof createJiti>>();
@@ -64,7 +60,6 @@ export function createPluginCaptureResolver(options?: JitiOptions) {
     if (!shared.options.tsconfigPaths && !parentSensitive) {
       return shared;
     }
-    // First demand still selects each source's tsconfig; bare fallback uses its package scope.
     const key = shared.options.tsconfigPaths ? source : path.dirname(source);
     let resolver = scoped.get(key);
     if (!resolver) {

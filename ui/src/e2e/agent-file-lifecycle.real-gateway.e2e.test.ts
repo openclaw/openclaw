@@ -15,6 +15,7 @@ import {
   startBuiltControlUiE2eServer,
   startControlUiE2eServer,
 } from "../test-helpers/control-ui-e2e.ts";
+import { ControlUiWebSocketFrames } from "../test-helpers/control-ui-websocket-frames.ts";
 import { openPicker, pickerValue } from "../test-helpers/select-picker-e2e.ts";
 import { selectAgentFileWorkspace } from "./agent-file-lifecycle.test-support.ts";
 import { connectChatGateway } from "./chat-real-gateway.test-support.ts";
@@ -45,7 +46,6 @@ async function refreshInventory() {
   );
   const inventory = () =>
     catalog.models.filter((model) => model.provider === "ollama").map((model) => model.id);
-  // Publication can precede acquisition settlement; a refresh may still join the old acquisition.
   await expect
     .poll(async () => {
       if (catalog.pendingProviders?.length || !inventory().includes(expectedInventory)) {
@@ -141,7 +141,6 @@ catalogSuite.define(() => {
   it("refreshes an open Agents editor after catalog publication without losing drafts", async () => {
     const owner = catalogInstance;
     const requireRecord = createRequireRecord("record", "expected-object-value");
-    // Gateway RPC can be ready before its dashboard document is available for pairing.
     const document = await waitForControlUiDocument({
       url: catalogSuite.server.baseUrl,
       timeoutMs: 60_000,
@@ -204,7 +203,9 @@ catalogSuite.define(() => {
         async ({ page }) => {
           await page.routeWebSocket(`ws://127.0.0.1:${owner.port}/**`, (socket) => {
             const server = socket.connectToServer();
+            const observedFrames = new ControlUiWebSocketFrames();
             socket.onMessage((message) => {
+              observedFrames.sent(message);
               const frame = requireRecord(JSON.parse(message.toString()));
               if (frame.type === "req" && frame.method !== "connect") {
                 frames.push({ direction: "sent", frame });
@@ -218,7 +219,12 @@ catalogSuite.define(() => {
               server.send(message);
             });
             server.onMessage((message) => {
-              const frame = requireRecord(JSON.parse(message.toString()));
+              const observed = observedFrames.received(message);
+              if (!observed?.complete) {
+                socket.send(message);
+                return;
+              }
+              const frame = requireRecord(JSON.parse(observed.text));
               const catalogReply = typeof frame.id === "string" && catalogRequests.has(frame.id);
               const transportFailure = catalogReply && rejectCatalog;
               if (catalogReply || publicationEvents.has(String(frame.event))) {
@@ -249,11 +255,9 @@ catalogSuite.define(() => {
           const identity = editor.locator(".agent-identity-editor");
           const identityName = identity.getByRole("textbox", { name: "Display name", exact: true });
           const draftName = "Keep this identity draft";
-          // Identity hydration can replace the selection between fill's browser and keyboard steps.
           await expect.poll(() => identityName.inputValue()).toBe("Assistant");
           await identityName.fill(draftName);
           expect(await identityName.inputValue()).toBe(draftName);
-          // Identity autosave refreshes config and temporarily disables the model picker.
           await identityName.blur();
           await expect.poll(() => readConfig("agents.entries.main.name")).toBe(draftName);
           await identity.getByRole("status").waitFor({ state: "hidden" });
@@ -277,7 +281,6 @@ catalogSuite.define(() => {
           const selectedModel = { primary: "fixture/selected", fallbacks: ["fixture/anchor"] };
           await expect.poll(() => readConfig("agents.entries.main.model")).toEqual(selectedModel);
           const writesBeforePublication = [...mutations];
-          // Opening refreshes the catalog; verify publication updates closed choices first.
           const choices = () =>
             picker.evaluate((element) =>
               element
@@ -308,7 +311,6 @@ catalogSuite.define(() => {
           expect(await option("ollama/inventory-held").count()).toBe(0);
 
           rejectCatalog = true;
-          // Refresh the same catalog owner; a config write retires its display facts.
           await publishInventory("inventory-read-failure");
           const error = editor.getByRole("alert").filter({ hasText: catalogError.message });
           await error.waitFor({ state: "visible" });
@@ -382,7 +384,6 @@ suite.define(() => {
         });
         fixture = owner;
         const { port } = owner;
-        // Keep setup writes joined before the owner's cleanup can remove state.
         for (const agentId of ["main", "writer"]) {
           signal.throwIfAborted();
           await owner.state.writeText(

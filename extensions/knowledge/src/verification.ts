@@ -7,7 +7,6 @@ import { eligible } from "./retrieval.js";
 import type { SampleVault } from "./vault.js";
 import { digest } from "./vault.js";
 
-/** One authorized scan; compact exception codes never echo hidden references or source text. */
 export function verifyRecords(
   data: Awaited<ReturnType<SampleVault["scan"]>>,
   input: VerifyInput,

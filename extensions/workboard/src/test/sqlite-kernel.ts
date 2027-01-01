@@ -8,7 +8,6 @@ import {
   workboardTestDatabaseInput,
 } from "./database-config.js";
 
-// Native statement counts and error ordering stay with the synchronous worker kernel.
 function asyncKeyedStore<T>(store: {
   register(key: string, value: T): void;
   lookup(key: string): T | undefined;
@@ -44,6 +43,10 @@ export function createKernelStores(
       registerIfUpdatedAt: async (...args) => kernel.cards.registerIfUpdatedAt(...args),
       claimIfOwnerAvailable: async (...args) => kernel.cards.claimIfOwnerAvailable(...args),
       deleteIfUpdatedAt: async (...args) => kernel.cards.deleteIfUpdatedAt(...args),
+      maxPosition: async (boardId, status) => kernel.cards.maxPosition(boardId, status),
+      dependsOn: async (cardId, targetParentId) => kernel.cards.dependsOn(cardId, targetParentId),
+      countActiveByOwner: async (now) => kernel.cards.countActiveByOwner(now),
+      listReferencingCardIds: async (id) => kernel.cards.listReferencingCardIds(id),
       findCardIdsByPrefix: async (prefix) => kernel.cards.findCardIdsByPrefix(prefix),
       listCardStatuses: async (ids) => kernel.cards.listCardStatuses(ids),
       listBoardAggregates: async () => kernel.cards.listBoardAggregates(),

@@ -1,13 +1,14 @@
 import { getRenderedMarkdownMathSource } from "../../../components/markdown-math-element.ts";
+import { mathSearchLabel } from "../../../components/markdown-visible-text.ts";
+import { createHighlightPane } from "./chat-search-highlight-pane.ts";
+import type {
+  BlockText,
+  HighlightBlockMatches,
+  HighlightViewport,
+  NodeMatches,
+  SearchTarget,
+} from "./chat-search-highlight.types.ts";
 
-type SearchTarget = Text | HTMLElement;
-type BlockText = { text: string; nodes: SearchTarget[]; starts: number[]; ends: number[] };
-export type HighlightViewport = Pick<DOMRect, "top" | "right" | "bottom" | "left">;
-type Match = { from: number; to: number; range?: Range };
-type NodeMatches = { node: SearchTarget; matches: Match[]; clip: Element | null };
-export type HighlightBlockMatches = { content: BlockText; nodes: NodeMatches[] };
-
-// Adjacent block elements need the same phrase separator as the Markdown projection.
 const BLOCK_SELECTOR =
   "address, blockquote, dd, details, div, dl, dt, h1, h2, h3, h4, h5, h6, li, ol, p, pre, summary, table, td, th, tr, ul";
 const IMAGE_SELECTOR = "img.markdown-inline-image, .markdown-inline-image-button";
@@ -33,7 +34,7 @@ function readableNode(node: Node): number {
     : NodeFilter.FILTER_SKIP;
 }
 
-function readBlock(container: HTMLElement, acceptNode = readableNode): BlockText {
+function readBlock(container: HTMLElement, pattern: RegExp, acceptNode = readableNode): BlockText {
   const walker = container.ownerDocument.createTreeWalker(
     container,
     NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
@@ -44,6 +45,7 @@ function readBlock(container: HTMLElement, acceptNode = readableNode): BlockText
   const ends: number[] = [];
   const parts: string[] = [];
   let length = 0;
+  let hasMathLabel = false;
   let block: Element | null | undefined;
   const append = (text: string) => {
     parts.push(text);
@@ -59,7 +61,9 @@ function readBlock(container: HTMLElement, acceptNode = readableNode): BlockText
       text = node.data;
     } else if (math && node instanceof HTMLElement) {
       target = node;
-      text = math.source;
+      const label = mathSearchLabel(math.source);
+      hasMathLabel ||= label !== undefined;
+      text = label && label.search(pattern) >= 0 ? label : math.source;
     } else {
       append(node instanceof Element && node.localName === "br" ? "\n" : IMAGE_BARRIER);
       continue;
@@ -74,7 +78,7 @@ function readBlock(container: HTMLElement, acceptNode = readableNode): BlockText
     append(text);
     ends.push(length);
   }
-  return { text: parts.join(""), nodes, starts, ends };
+  return { text: parts.join(""), nodes, starts, ends, hasMathLabel };
 }
 
 function textViewportBounds(
@@ -138,8 +142,6 @@ function textViewportBounds(
 function matchText(content: BlockText, pattern: RegExp, reveal?: Range): NodeMatches[] {
   const { text, nodes, starts, ends } = content;
   const normalized = text.normalize("NFC");
-  // Normalize across inline nodes, then translate only matched boundaries back
-  // to their original graphemes. Scrolling reuses the resulting node offsets.
   const segments =
     normalized === text
       ? null
@@ -187,7 +189,7 @@ function matchText(content: BlockText, pattern: RegExp, reveal?: Range): NodeMat
           matches: [],
           clip:
             node.parentElement?.closest(
-              ".code-block-viewport, .code-block-json-tree, .markdown-table__viewport",
+              ".code-block-viewport, .code-block-json-tree, .markdown-table__viewport, .markdown-math-inline-group",
             ) ?? (node instanceof HTMLElement && node.dataset.display === "true" ? node : null),
         };
         matched.set(node, entry);
@@ -217,17 +219,15 @@ export type SearchHighlightMatcher = ReturnType<typeof createSearchHighlightMatc
 
 function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMatches[] {
   const matches = matchText(content, pattern, reveal);
-  // A phrase spanning math and prose already has its outer endpoints.
   if (reveal && matches.length !== 1) {
     return matches;
   }
   return matches.flatMap((entry) => {
     const { node } = entry;
-    if (!(node instanceof HTMLElement) || node.dataset.display !== "true") {
+    if (!(node instanceof HTMLElement)) {
       return entry;
     }
-    // Match visible text, not the duplicate accessibility MathML.
-    const glyphs = readBlock(node, (child) => {
+    const glyphs = readBlock(node, pattern, (child) => {
       if (child instanceof Text) {
         return NodeFilter.FILTER_ACCEPT;
       }
@@ -236,11 +236,10 @@ function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMa
     const rendered = matchText(glyphs, pattern, reveal);
     if (rendered.length) {
       for (const part of rendered) {
-        part.clip = entry.clip;
+        part.clip = part.clip ?? entry.clip;
       }
       return rendered;
     }
-    // TeX commands need not have a literal counterpart on screen.
     reveal?.selectNodeContents(node);
     return entry;
   });
@@ -249,17 +248,20 @@ function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMa
 export function createSearchHighlightMatcher(pattern: RegExp) {
   let pendingMatch: (() => void) | undefined;
   return {
+    createPane(root: HTMLElement, blocks: ReadonlySet<HTMLElement>) {
+      return createHighlightPane(root, blocks, this);
+    },
     onNextMatch(callback: () => void) {
       pendingMatch = callback;
     },
     firstMatch(element: HTMLElement) {
       const range = element.ownerDocument.createRange();
-      const [first] = matchesFor(readBlock(element), pattern, range);
-      // Keep an unmeasurable match for the transcript's layout retry.
+      const [first] = matchesFor(readBlock(element, pattern), pattern, range);
       return range.collapsed ? null : { range, clip: first?.clip ?? null };
     },
     matchBlock(element: HTMLElement, previous?: HighlightBlockMatches): HighlightBlockMatches {
-      const content = previous?.content ?? readBlock(element);
+      const cached = previous?.content;
+      const content = cached && !cached.hasMathLabel ? cached : readBlock(element, pattern);
       const nodes = matchesFor(content, pattern);
       if (nodes.length && pendingMatch) {
         const notify = pendingMatch;

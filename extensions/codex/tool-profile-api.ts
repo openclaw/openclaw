@@ -6,7 +6,6 @@ import {
   normalizeCodexDynamicToolName,
 } from "./src/app-server/dynamic-tool-profile.js";
 
-/** Projects supplied dynamic tools through the same policy used by Codex turns. */
 export function filterDynamicToolNames(names: readonly string[], config: OpenClawConfig): string[] {
   const excludes = codexDynamicToolExclusions(
     readCodexPluginConfig(resolvePluginConfigObject(config, "codex")),

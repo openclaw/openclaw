@@ -36,7 +36,7 @@ const identity = (pid: number, parentPid: number, startedAt: number) => ({
   startTimeResolutionMicros: 1,
   exited: false,
 });
-const driver = (pid: number, startedAt = repairStart) => ({
+const driver = (pid: number, startedAt: number) => ({
   host: hostname(),
   pid,
   startIdentity: String(startedAt),
@@ -153,7 +153,6 @@ it("keeps a verified continuation when a later ancestry read fails", () => {
   expect(admit(updateRun(retainedPid)).kind).toBe("continuation");
   expect(admit(updateRun(retainedPid)).kind).toBe("continuation");
 
-  // Retained proof is bound to the verified identity, never to a reused PID.
   const reusedStart = doctorStart + 1000;
   readProcessIdentity.mockImplementation((pid) => identity(pid, 0, reusedStart));
   expect(admit(updateRun(retainedPid, reusedStart))).toMatchObject({

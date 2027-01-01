@@ -81,7 +81,6 @@ it("preserves the sample count around exact PCM durations across chunk boundarie
         }
         streamedBytes += stream.flush().length;
 
-        // Use exact integer arithmetic as the oracle for the declared PCM duration.
         const expectedSamples = Number(
           (BigInt(inputSamples) * BigInt(outputRate)) / BigInt(inputRate),
         );

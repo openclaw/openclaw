@@ -97,7 +97,9 @@ it(${JSON.stringify(synthetic)}, async () => {
   expect(active[0].cases).toEqual([{ id: expect.any(String), location: { line: 4, column: 1 } }]);
   expect(report).not.toContain(${JSON.stringify(synthetic)});
 });
-it("synthetic failed case", () => expect(false).toBe(true));`,
+it("synthetic failed case", { tags: ["postgres-backup"] }, () => expect(false).toBe(true));
+it.skip("unavailable backend", { tags: ["postgres-backup"] }, () => {});
+it.skip("unrelated skip", () => {});`,
   );
   const child = spawnSync(
     resolveTestNodeExecPath(),
@@ -117,9 +119,10 @@ it("synthetic failed case", () => expect(false).toBe(true));`,
   );
   expect(child.error).toBeUndefined();
   expect(child, child.stdout + child.stderr).toMatchObject({ signal: null, status: 1 });
+  expect(child.stderr).toContain("PostgreSQL backup: 0 passed, 1 failed, 1 skipped, 0 pending");
   expect(JSON.parse(fs.readFileSync(proof, "utf8"))).toEqual({
-    deferredStarts: 2,
-    deferredResults: 1,
+    deferredStarts: 4,
+    deferredResults: 3,
     immediateFailures: 1,
   });
   const finalReport = JSON.parse(

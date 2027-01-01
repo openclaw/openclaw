@@ -287,6 +287,71 @@ describe("minimax video generation provider", () => {
     });
   });
 
+  it.each(["minimax", "minimax-portal"])(
+    "exposes per-model catalogByModel capabilities for V1 and H3 models (%s)",
+    (providerId) => {
+      const provider = buildMinimaxVideoGenerationProvider(providerId);
+      expect(Object.keys(provider.catalogByModel ?? {})).toEqual(provider.models);
+      expect(provider.catalogByModel?.["MiniMax-Hailuo-2.3"]?.capabilities).toEqual({
+        generate: {
+          maxVideos: 1,
+          maxDurationSeconds: 10,
+          supportedDurationSeconds: [6, 10],
+          resolutions: ["768P", "1080P"],
+          aspectRatios: undefined,
+          supportsResolution: true,
+          supportsAspectRatio: false,
+          supportsWatermark: false,
+          maxInputAudios: 0,
+        },
+        imageToVideo: {
+          enabled: true,
+          maxVideos: 1,
+          maxInputImages: 1,
+          supportedImageRoles: ["first_frame"],
+          maxDurationSeconds: 10,
+          supportedDurationSeconds: [6, 10],
+          resolutions: ["768P", "1080P"],
+          aspectRatios: undefined,
+          supportsResolution: true,
+          supportsAspectRatio: false,
+          supportsWatermark: false,
+          maxInputAudios: 0,
+        },
+        videoToVideo: { enabled: false },
+      });
+      expect(provider.catalogByModel?.["MiniMax-Hailuo-2.3-Fast"]?.capabilities).toMatchObject({
+        generate: {
+          maxDurationSeconds: 10,
+          resolutions: ["768P", "1080P"],
+          supportsAspectRatio: false,
+        },
+        videoToVideo: { enabled: false },
+      });
+      expect(
+        provider.catalogByModel?.["MiniMax-Hailuo-2.3-Fast"]?.capabilities?.generate
+          ?.supportedDurationSeconds,
+      ).toBeUndefined();
+      expect(provider.catalogByModel?.["MiniMax-H3"]?.capabilities).toMatchObject({
+        generate: {
+          maxVideos: 1,
+          maxDurationSeconds: 15,
+          supportedDurationSeconds: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+          resolutions: ["768P", "2K"],
+          supportsResolution: true,
+          supportsAspectRatio: true,
+          maxInputAudios: 3,
+        },
+        imageToVideo: { enabled: true, maxInputImages: 9, maxInputAudios: 3 },
+        videoToVideo: { enabled: true, maxInputImages: 9, maxInputVideos: 3, maxInputAudios: 3 },
+      });
+      expect(provider.catalogByModel?.["MiniMax-H3-Max"]?.capabilities?.generate).toMatchObject({
+        resolutions: ["480P", "768P"],
+        supportedDurationSeconds: [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+      });
+    },
+  );
+
   it("runs MiniMax-H3 text-to-video via V2 create, poll, and direct download", async () => {
     mockV2VideoTask("task-h3-t2v", {
       model: "MiniMax-H3",
@@ -611,6 +676,45 @@ function expectDownloadFetchTimeout(url: string, totalTimeoutMs: number): void {
 }
 
 describe("minimax music generation provider", () => {
+  it("keeps complete music events separated by a single newline", async () => {
+    mockResponse(
+      [
+        streamFrame({ status: 1, audio: "66" }),
+        streamFrame({ status: 1, audio: "6f" }),
+        ' data: {"data":\n data: {"status":2}}',
+        "data: [DONE]",
+      ]
+        .map((frame) => frame.trimEnd())
+        .join("\n"),
+    );
+    expect((await generateMusic()).tracks[0]?.buffer?.toString()).toBe("fo");
+  });
+
+  it.each([
+    ["LF", "\n"],
+    ["CRLF", "\r\n"],
+    ["CR", "\r"],
+  ])("joins the data lines of one streamed event with %s endings", async (_name, eol) => {
+    const event = (data: Record<string, unknown>) =>
+      JSON.stringify({ data, base_resp: { status_code: 0 } }, null, 2)
+        .split("\n")
+        .map((line) => `data: ${line}`)
+        .join(eol);
+    mockResponse(
+      [
+        ": keep-alive",
+        event({ status: 1, audio: Buffer.from("fo").toString("hex") }),
+        event({ status: 2, audio: "" }),
+        "data: [DONE]",
+        "",
+      ].join(eol + eol),
+    );
+
+    const { tracks } = await generateMusic();
+
+    expect(tracks[0]?.buffer?.toString()).toBe("fo");
+  });
+
   it.each(["minimax", "minimax-portal"])(
     "advertises music-3.0 and music-3.0-free alongside music-2.6 on %s",
     (providerId) => {
@@ -813,6 +917,34 @@ describe("minimax music generation provider", () => {
       generateMusic({ cfg: { agents: { defaults: { mediaMaxMb: 0.000001 } } } }),
     ).rejects.toThrow("MiniMax generated music download exceeds 1 bytes");
   });
+
+  it.each([
+    ["minimax", undefined, "audio/wav", "track-1.wav"],
+    ["minimax-portal", "application/octet-stream", "audio/wav", "track-1.wav"],
+    ["minimax", "binary/octet-stream", "audio/wav", "track-1.wav"],
+    ["minimax-portal", "audio/mpeg", "audio/mpeg", "track-1.mp3"],
+  ] as const)(
+    "uses the downloaded track type for %s with header %s",
+    async (provider, header, mimeType, fileName) => {
+      const audio = Buffer.from(
+        "UklGRjQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YRAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "base64",
+      );
+      const url = "https://example.com/track";
+      mockJson({ data: { audio_url: url } });
+      const release = vi.fn(async () => {});
+      guarded.mockResolvedValueOnce({
+        response: new Response(new Uint8Array(audio), {
+          headers: header ? { "content-type": header } : {},
+        }),
+        finalUrl: url,
+        release,
+      });
+      const { tracks } = await generateMusic({ provider });
+      expect(tracks).toEqual([{ buffer: audio, mimeType, fileName }]);
+      expect(release).toHaveBeenCalledOnce();
+    },
+  );
 
   it("downloads tracks when url output is returned in data.audio", async () => {
     mockJson({

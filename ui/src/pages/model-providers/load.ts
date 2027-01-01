@@ -1,7 +1,4 @@
 import type { UsageSummary } from "../../../../src/infra/provider-usage.types.js";
-// Fetches the gateway signals behind the Models settings page.
-// Each source degrades independently: unavailable usage data must not blank
-// the provider list.
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type {
   ModelAuthStatusResult,
@@ -21,7 +18,6 @@ registerSettingsEnglish();
 
 export type ModelProvidersData = {
   authStatus: ModelAuthStatusResult | null;
-  /** Operation diagnostics; picker facts are owned by the shared catalog store. */
   providerOutcomes: ModelCatalogProviderOutcome[];
   pendingProviders: readonly string[];
   catalogRequestFailed: boolean;
@@ -73,7 +69,6 @@ export function startModelProvidersData(
       }),
     );
   const authStatusLoad = settleRequest(loadModelAuthStatus(client, opts));
-  // Auth refresh publishes the runtime owner that the catalog must read.
   const catalogRefresh = opts.refresh
     ? authStatusLoad.then(() => loadConfiguredCatalog(true))
     : undefined;
@@ -85,7 +80,6 @@ export function startModelProvidersData(
   const auth = authStatusLoad.then((authStatus) => ({
     authStatus: authStatus.ok ? authStatus.result : null,
     updatedAt: Date.now(),
-    // Auth status is the primary provider list; catalog failure is sectional.
     error: authStatus.ok
       ? (authStatus.result.unavailable?.message ?? null)
       : errorMessage(authStatus.error),
@@ -111,7 +105,6 @@ export type ModelProvidersCatalogData = Pick<
   "providerOutcomes" | "pendingProviders" | "catalogRequestFailed" | "catalogError"
 >;
 
-/** Names the providers whose listing failed, so the warning points at its cause. */
 export function catalogDiscoveryError(result: ModelCatalogResult): string | null {
   if (!result.refreshFailed) {
     return null;

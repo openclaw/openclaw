@@ -1,6 +1,7 @@
 import { expect, onTestFinished, vi } from "vitest";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
 import { agentSessionSetContextReplacementHook } from "../../sessions/agent-session-compaction.js";
+import { SettingsManager } from "../../sessions/settings-manager.js";
 import type { runEmbeddedAttemptExecutionPhase } from "./attempt-execution-phase.js";
 import { createAttemptNestedToolActivityState } from "./attempt-nested-tool-activity.js";
 
@@ -74,7 +75,6 @@ export async function createFixture(
   };
   const timeoutResult = {
     getRunAbortDeadlineAtMs: vi.fn(() => 123),
-    onRunAbortDeadlineChanged: () => () => {},
     clearTimers: vi.fn(),
   };
   const setContextReplacementHook = vi.fn();
@@ -118,12 +118,17 @@ export async function createFixture(
       replaySafeTools: new Set([replaySafeTool]),
       trustedLocalMediaToolNames: new Set(["read"]),
       setActiveSessionSystemPrompt: vi.fn(),
-      settingsManager: {},
     },
     anthropicPayloadLogger: {},
     boundary: { orphanRepair: { removeLeaf: true } },
     cacheTrace: {},
-    contextGuards: { observeRequestPressure: vi.fn(async () => 0), recordCacheTouch: vi.fn() },
+    contextGuards: {
+      observeRequestPressure: vi.fn(async () => ({
+        estimatedPromptTokens: 0,
+        source: "transcript_estimate",
+      })),
+      recordCacheTouch: vi.fn(),
+    },
     isOpenAIResponsesApi: true,
     sessionManager,
     settleTracker: { abortActiveSession, trackPromptSettlePromise },
@@ -153,6 +158,7 @@ export async function createFixture(
     prepared: {
       bootstrap: {},
       bundleTools: {},
+      providerRetry: SettingsManager.inMemory().getProviderRetrySettings(),
       sessionRuntime,
       systemPrompt: { runtimeChannel: "telegram" },
       toolBase: {
@@ -176,6 +182,7 @@ export async function createFixture(
       withOwnedTranscriptWrite: vi.fn(),
     },
     setup: {
+      effectiveCwd: "/workspace",
       effectiveFsWorkspaceOnly: false,
       effectiveWorkspace: "/workspace",
       emitPrepStageSummary,

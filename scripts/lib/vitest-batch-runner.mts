@@ -1,4 +1,3 @@
-// Runs grouped batches through the repository's installed Vitest entrypoint.
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertTestHomeSelection, type TestHomeSelection } from "../../test/test-home-policy.mts";
@@ -22,7 +21,6 @@ export type VitestBatchRunParams = {
   args: string[];
   config: string;
   env?: NodeJS.ProcessEnv;
-  // Owner-generated report configs retain their validated original selection.
   homeMode?: TestHomeSelection;
   targets: string[];
   workerRun?: VitestWorkerRun;
@@ -34,9 +32,6 @@ const scriptFile = fileURLToPath(import.meta.url);
 const scriptDir = path.dirname(scriptFile);
 const repoRoot = path.resolve(scriptDir, "../..");
 
-/**
- * Runs one Vitest batch and forwards process-group cleanup signals.
- */
 export async function runVitestBatch(params: VitestBatchRunParams): Promise<number> {
   const env = params.env ?? process.env;
   const homeMode =
@@ -78,13 +73,10 @@ export async function runVitestBatch(params: VitestBatchRunParams): Promise<numb
   const onSignal = (signal: NodeJS.Signals) => {
     interrupted ??= signal;
   };
-  // Artifact verification can outlive the child's signal handlers.
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
   let outcome: VitestReportOutcome = { code: VITEST_INFRASTRUCTURE_EXIT_CODE, signal: null };
   try {
-    // Match project runs: native workers borrow this invocation's prepared source,
-    // rather than compiling the application independently inside every worker.
     const { child, completion } = spawnOwnedVitestProcess({
       homeMode,
       ...testCommand,

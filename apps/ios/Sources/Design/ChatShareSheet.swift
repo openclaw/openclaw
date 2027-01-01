@@ -65,14 +65,11 @@ struct ChatShareSheet: View {
                         Spacer()
                         // Liquid Glass, like the app's other floating buttons (New automation).
                         Button { self.isSearching = true } label: {
-                            Label("Invite", systemImage: "person.badge.plus")
-                                .font(OpenClawType.headline)
+                            OpenClawFloatingActionLabel("Invite", systemImage: "person.badge.plus")
                                 .padding(.horizontal, 8)
                                 .fixedSize()
                         }
-                        .buttonStyle(.glass)
-                        .buttonBorderShape(.capsule)
-                        .controlSize(.large)
+                        .openClawFloatingAction()
                         .accessibilityIdentifier("chat-share-invite")
                     }
                     .padding(.horizontal, 16)

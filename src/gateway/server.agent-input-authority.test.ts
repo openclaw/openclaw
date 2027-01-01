@@ -134,7 +134,6 @@ describe("spawn input ownership transfer", () => {
       async close(pending?: Promise<unknown>) {
         this.release();
         await Promise.allSettled([writer, pending, execution.resume()]);
-        // A pending dispatch can enter execution after resume; drain it before restoring the spy.
         await execution.cleanup().catch(() => {});
         stageSpy.mockRestore();
       },
@@ -397,11 +396,10 @@ describe("spawn input ownership transfer", () => {
             idempotencyKey: runId,
           },
           [
-            "denied-watched-followup",
+            "denied-followup",
             {
               sessionKey: childKey,
               mode: "followup",
-              watch: true,
               timeoutSeconds: 0,
               message: "This child input must never be admitted",
             },
@@ -471,7 +469,6 @@ describe("spawn input ownership transfer", () => {
         },
       };
       const runId = randomUUID();
-      // A subagent sender has no peer reply loop; the unrelated target still needs its send edge.
       const requesterKey = `agent:main:subagent:send-policy-${runId}`;
       const targetKey = `agent:worker:dashboard:send-policy-${runId}`;
       const sessionId = `send-policy-target-${runId}`;
@@ -538,7 +535,6 @@ describe("spawn input ownership transfer", () => {
           expect((await listSessionPendingInputs(scope)).total).toBe(1);
         }
         withdraw();
-        // Only the destination permission changed; the admitting caller is still live.
         expect(getAdmittedRunDelegatedAuthority(admitted)).toBeDefined();
         held.releaseWriter.resolve();
         if (boundary === "before staging") {

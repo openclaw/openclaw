@@ -2,7 +2,10 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { hasAcpAgentAllowlist, resolveAcpAgentPolicyError } from "../../../acp/policy.js";
 import { getAcpRuntimeBackend } from "../../../acp/runtime/registry.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import { normalizeAgentIdStrict, normalizeOptionalAgentId } from "../../../routing/session-key.js";
+import {
+  normalizeAgentIdSelectorStrict,
+  normalizeOptionalAgentId,
+} from "../../../routing/session-key.js";
 import {
   resolveConfiguredAcpHarnessIds,
   resolveConfiguredAcpSubagentTargetIds,
@@ -44,7 +47,9 @@ export function resolveTargetAcpAgentId(params: {
   cfg: OpenClawConfig;
 }): ResolvedAcpAgentTarget | { ok: false; error: string } {
   const normalizedRequest =
-    params.requestedAgentId === undefined ? null : normalizeAgentIdStrict(params.requestedAgentId);
+    params.requestedAgentId === undefined
+      ? null
+      : normalizeAgentIdSelectorStrict(params.requestedAgentId);
   if (normalizedRequest && !normalizedRequest.ok) {
     return { ok: false, error: `agentId "${params.requestedAgentId}" was not found` };
   }
@@ -89,25 +94,17 @@ function isExplicitlyAllowedAcpAgent(cfg: OpenClawConfig, agentId: string): bool
   );
 }
 
-/**
- * Describe the sessions_spawn `agentId` parameter for `runtime="acp"`.
- * Pass `subagentRequesterId` when the requester is a subagent or sender-restricted:
- * ACP spawns then also go through its requireAgentId and allowAgents policy. Pass
- * `sender` to apply the inherited sender restrictions ACP admission enforces.
- */
 export function describeAcpSpawnTargetParameter(
   cfg: OpenClawConfig,
   subagentRequesterId?: string,
   sender?: Omit<Parameters<typeof resolveAcpSenderSpawnError>[0], "targetAgentId" | "cwd">,
 ): string {
   const senderRestricted = sender?.inheritedToolPolicySource === "sender";
-  // Ask the real admission path so the text never advertises a rejected id.
   const isAccepted = (requestedAgentId?: string) => {
     const target = resolveTargetAcpAgentId({ requestedAgentId, cfg });
     if (!target.ok) {
       return false;
     }
-    // The tool checks the requested id before ACP resolves it to a harness.
     const senderTargetIds = requestedAgentId
       ? [requestedAgentId, target.agentId]
       : [target.agentId];

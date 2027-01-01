@@ -1,5 +1,5 @@
-import { applyPatch } from "diff";
 import { describe, expect, it } from "vitest";
+import { expectText } from "../../../test-utils/text-assertions.js";
 import { prepareFileEdit, type Edit } from "./edit-diff.js";
 import { prepareFileDiff } from "./file-diff.js";
 
@@ -32,8 +32,7 @@ describe("applyEditsToNormalizedContent", () => {
     );
 
     expect(message).toMatch(/near line 4 \(\d+% match\)/);
-    expect(message).toContain('expected: "const value = 99;"');
-    expect(message).toContain('found:    "const value = 42;"');
+    expectText(message, ['expected: "const value = 99;"', 'found:    "const value = 42;"']);
     expect(message).toMatch(/\^{1,12}/);
   });
 
@@ -71,8 +70,7 @@ describe("applyEditsToNormalizedContent", () => {
       "x\nconst actualValue = 99;\n",
     );
 
-    expect(message).toContain("near line 2");
-    expect(message).toContain('expected: "const actualValue = 99;"');
+    expectText(message, ["near line 2", 'expected: "const actualValue = 99;"']);
   });
 
   it.each([
@@ -93,8 +91,7 @@ describe("applyEditsToNormalizedContent", () => {
   it("omits candidates below the similarity threshold", () => {
     const message = getMismatchMessage("abc\nxyz\n123\n", "completely different text here");
 
-    expect(message).toContain("Could not find the exact text");
-    expect(message).not.toContain("Closest matching lines");
+    expectText(message, ["Could not find the exact text"], ["Closest matching lines"]);
   });
 
   it("bounds candidate scanning and displayed line length", () => {
@@ -113,8 +110,32 @@ describe("applyEditsToNormalizedContent", () => {
       `${"x".repeat(119)}🙂expected`,
     );
 
-    expect(message).toContain("Closest matching lines");
-    expect(message).not.toContain("\\ud83d");
+    expectText(
+      message,
+      ["Closest matching lines", "near line 1", "prefix", `found:    "${"x".repeat(119)}"`],
+      ["\\ud83d", "100% match", "this line matches"],
+    );
+  });
+
+  it("keeps indentation guidance when only the trimmed previews match", () => {
+    const prefix = "x".repeat(119);
+    const message = getMismatchMessage(`header\n ${prefix}found\n`, `${prefix} expected`);
+
+    expectText(
+      message,
+      ["prefix", "indentation differs", "near line 2", `found:    " ${prefix}"`],
+      ["100% match", "this line matches"],
+    );
+  });
+
+  it("does not infer a difference beyond the scan boundary", () => {
+    const message = getMismatchMessage(`${"a".repeat(131068)}\nfoo bar\n`, "foo \nx");
+
+    expectText(
+      message,
+      ["matching prefix", "near line 2", 'found:    "foo"'],
+      ["first difference", "100% match"],
+    );
   });
 
   it("includes candidate hints for multi-edit failures", () => {
@@ -151,14 +172,10 @@ describe("prepareFileDiff", () => {
     const newContent = oldContent.replace(/^2$/m, "TWO").replace(/^9$/m, "NINE");
 
     const result = prepareFileDiff("example.txt", oldContent, newContent, { context: 1 });
-    expect(result).toMatchObject({
+    expect(result).toEqual({
       diff: "  1 1\n- 2 2\n+ 2 TWO\n  3 3\n    ...\n  8 8\n- 9 9\n+ 9 NINE\n 10 10",
       firstChangedLine: 2,
     });
-    if (!result) {
-      throw new Error("Expected an unbounded diff receipt");
-    }
-    expect(applyPatch(oldContent, result.patch)).toBe(newContent);
   });
 });
 

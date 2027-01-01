@@ -49,8 +49,6 @@ import {
 import { withTestAdmission } from "./run-orchestrator.test-support.js";
 import type { EmbeddedRunAttemptParams, EmbeddedRunAttemptResult } from "./run/types.js";
 
-// The run carries the full core tool set (~48k tokens of schemas); the 16k fixture window
-// leaves the cold checkpoint request no room for history, so the summary never runs.
 const TEST_CONTEXT_WINDOW = 200_000;
 const tempRoots = createTempDirTracker();
 const runAttempt = vi.fn<(params: EmbeddedRunAttemptParams) => Promise<EmbeddedRunAttemptResult>>();
@@ -111,8 +109,6 @@ beforeEach(async () => {
     throw new Error("Unexpected network request in recovery-owned compaction proof");
   });
 
-  // The runner reads plugin hooks through the mocked process-global runner; install a real
-  // registry so host and delegated native compaction emit into the same observable sink.
   beforeHook = vi.fn<(...args: unknown[]) => Promise<void>>(async () => {});
   afterHook = vi.fn<(...args: unknown[]) => Promise<void>>(async () => {});
   const { createHookRunnerWithRegistry } = await import("../../plugins/hooks.test-fixtures.js");
@@ -148,7 +144,6 @@ afterEach(async () => {
     internalHooks.unregisterInternalHook("session", internalListener);
     internalListener = undefined;
   }
-  // Worker lease release still needs the fixture's shared-state database.
   await closeAgentDatabases();
   for (const root of tempRoots.dirs) {
     await closeOpenClawStateDatabaseByPathAsync(
@@ -173,7 +168,8 @@ afterAll(async () => {
 
 let runSequence = 0;
 
-async function createRun(agentId = "research") {
+async function createRun() {
+  const agentId = "research";
   const sequence = ++runSequence;
   const root = tempRoots.make("openclaw-recovery-owned-compaction-");
   const stateDir = path.join(root, "final");
@@ -195,8 +191,6 @@ async function createRun(agentId = "research") {
     },
   };
   setRuntimeConfigSnapshot(config);
-  // Each test owns a distinct identity: lane capacity, session controller
-  // operations, and run contexts are process-global and outlive a resolved run.
   const sessionId = `recovery-owned-compaction-${sequence}`;
   const sessionKey = `agent:${agentId}:recovery:owned-compaction:${sequence}`;
   const scope = {
@@ -205,7 +199,8 @@ async function createRun(agentId = "research") {
     storePath: resolveSessionStorePathCore(config.session?.store, { agentId }),
   };
   await upsertSessionEntryCore(scope, { sessionId, updatedAt: 1 });
-  const sessionManager = SessionManager.inMemory(workspaceDir);
+  const sessionTarget = { ...scope, sessionId };
+  const sessionManager = await SessionManager.openAsync(sessionTarget, workspaceDir);
   await sessionManager.appendMessageAsync(makeUserMessage("Remember the memory-only project.", 1));
   await sessionManager.appendMessageAsync(assistant("The project is called Blue Heron."));
   await sessionManager.appendMessageAsync(makeUserMessage("What is the project called?", 3));
@@ -217,7 +212,7 @@ async function createRun(agentId = "research") {
     sessionId,
     sessionKey,
     sessionPersistence: "durable" as const,
-    sessionManager,
+    sessionTarget,
     prompt: "Reply briefly.",
     provider: "openai",
     model: "mock-1",
@@ -225,7 +220,7 @@ async function createRun(agentId = "research") {
     runId: `recovery-owned-compaction-${sequence}`,
     enqueue: immediateEnqueue,
   };
-  return { params, scope };
+  return params;
 }
 
 function workingSummaryStream() {
@@ -235,7 +230,6 @@ function workingSummaryStream() {
     stream.push({
       type: "done",
       reason: "stop",
-      // A checkpoint is accepted only with every required section.
       message: assistant(
         CHECKPOINT_SECTIONS.map(
           (section) =>
@@ -248,127 +242,67 @@ function workingSummaryStream() {
   });
 }
 
-async function installOwningEngine(config: Parameters<ProductionRun>[0]["config"]) {
-  const registry = await import("../../context-engine/registry.js");
-  const { delegateCompactionToRuntime } = await import("../../context-engine/delegate.js");
-  const engines = await registry.resolveLogicalTurnContextEngines(config);
-  const compact = vi.fn(delegateCompactionToRuntime);
-  engines.configured.engine.info.ownsCompaction = true;
-  engines.configured.engine.compact = compact;
-  vi.mocked(registry.resolveLogicalTurnContextEngines).mockResolvedValueOnce(engines);
-  return compact;
-}
-
-async function installOwningEngineThatFailsAfterCommit(
-  config: Parameters<ProductionRun>[0]["config"],
-) {
-  const registry = await import("../../context-engine/registry.js");
-  const { delegateCompactionToRuntime } = await import("../../context-engine/delegate.js");
-  const engines = await registry.resolveLogicalTurnContextEngines(config);
-  const compact = vi.fn(async (params: Parameters<typeof delegateCompactionToRuntime>[0]) => {
-    await delegateCompactionToRuntime(params);
-    throw new Error("engine failed after committing compaction");
-  });
-  engines.configured.engine.info.ownsCompaction = true;
-  engines.configured.engine.compact = compact;
-  vi.mocked(registry.resolveLogicalTurnContextEngines).mockResolvedValueOnce(engines);
-  return compact;
-}
-
-function successfulRetry(params: EmbeddedRunAttemptParams) {
-  return makeEmbeddedRunnerAttempt({
-    sessionIdUsed: params.sessionId,
-    assistantTexts: ["Blue Heron."],
-    lastAssistant: assistant("Blue Heron."),
-  });
-}
-
-function expectExactlyOnceEvidence(compact: ReturnType<typeof vi.fn>) {
-  console.info(
-    "[recovery-owned-compaction]",
-    JSON.stringify({
-      compact: compact.mock.calls.length,
-      summaryStream: summaryStream.mock.calls.length,
-      runAttempt: runAttempt.mock.calls.length,
-      beforeHook: beforeHook.mock.calls.length,
-      afterHook: afterHook.mock.calls.length,
-      postEffects: postEffects.mock.calls.length,
-      internalActions,
-    }),
-  );
-  expect(compact).toHaveBeenCalledOnce();
-  expect(summaryStream).toHaveBeenCalledOnce();
-  expect(runAttempt).toHaveBeenCalledTimes(2);
-  expect(beforeHook).toHaveBeenCalledTimes(1);
-  expect(afterHook).toHaveBeenCalledTimes(1);
-  expect(postEffects).toHaveBeenCalledTimes(1);
-  expect(internalActions).toEqual(["compact:before", "compact:after"]);
-}
-
 describe("owning context engine recovery compaction", () => {
-  it("compacts an overflow recovery once with one refresh and preserved internal events", async () => {
-    const { params } = await createRun();
-    workingSummaryStream();
-    const compact = await installOwningEngine(params.config);
-    runAttempt
-      .mockImplementationOnce(async (attempt) =>
-        makeEmbeddedRunnerAttempt({
-          sessionIdUsed: attempt.sessionId,
-          terminal: { kind: "failed", source: "prompt", error: new Error("context overflow") },
-          attemptUsage: { input: 150_000, total: 150_000 },
-          lastAssistant: buildEmbeddedRunnerAssistant({ usage: createMockUsage(150_000, 0) }),
-        }),
-      )
-      .mockImplementationOnce(async (attempt) => successfulRetry(attempt));
-
-    await expect(runEmbeddedAgent(params)).resolves.toMatchObject(verified);
-
-    expectExactlyOnceEvidence(compact);
-  }, 240_000);
-
-  it("compacts a rejected earlier history once with one refresh and preserved internal events", async () => {
-    const { params } = await createRun();
-    workingSummaryStream();
-    const compact = await installOwningEngine(params.config);
-    runAttempt
-      .mockImplementationOnce(async (attempt) =>
-        makeEmbeddedRunnerAttempt({
-          sessionIdUsed: attempt.sessionId,
-          lastAssistant: buildEmbeddedRunnerAssistant({
-            stopReason: "error",
-            errorMessage:
-              "400 messages.1.content.0.tool_result: all content must be type `text` if `is_error` is true",
-            rejectedEarlierItem: "messages.1",
+  it.each(["overflow", "rejected history", "failure after commit"] as const)(
+    "emits one hook pair, internal events and one refresh for %s",
+    async (outcome) => {
+      const params = await createRun();
+      workingSummaryStream();
+      const registry = await import("../../context-engine/registry.js");
+      const { delegateCompactionToRuntime } = await import("../../context-engine/delegate.js");
+      const engines = await registry.resolveLogicalTurnContextEngines(params.config);
+      const compact = vi.fn(async (input: Parameters<typeof delegateCompactionToRuntime>[0]) => {
+        const result = await delegateCompactionToRuntime(input);
+        if (outcome === "failure after commit") {
+          throw new Error("engine failed after committing compaction");
+        }
+        return result;
+      });
+      engines.configured.engine.info.ownsCompaction = true;
+      engines.configured.engine.compact = compact;
+      vi.mocked(registry.resolveLogicalTurnContextEngines).mockResolvedValueOnce(engines);
+      runAttempt
+        .mockImplementationOnce(async (attempt) =>
+          makeEmbeddedRunnerAttempt({
+            sessionIdUsed: attempt.sessionId,
+            ...(outcome === "rejected history"
+              ? {
+                  lastAssistant: buildEmbeddedRunnerAssistant({
+                    stopReason: "error",
+                    errorMessage:
+                      "400 messages.1.content.0.tool_result: all content must be type `text` if `is_error` is true",
+                    rejectedEarlierItem: "messages.1",
+                  }),
+                }
+              : {
+                  terminal: {
+                    kind: "failed" as const,
+                    source: "prompt" as const,
+                    error: new Error("context overflow"),
+                  },
+                  attemptUsage: { input: 150_000, total: 150_000 },
+                  lastAssistant: buildEmbeddedRunnerAssistant({
+                    usage: createMockUsage(150_000, 0),
+                  }),
+                }),
           }),
-        }),
-      )
-      .mockImplementationOnce(async (attempt) => successfulRetry(attempt));
-
-    await expect(runEmbeddedAgent(params)).resolves.toMatchObject(verified);
-
-    expectExactlyOnceEvidence(compact);
-  }, 240_000);
-
-  it("refreshes a committed recovery compaction the engine reports failed afterwards", async () => {
-    const { params } = await createRun();
-    workingSummaryStream();
-    const compact = await installOwningEngineThatFailsAfterCommit(params.config);
-    runAttempt
-      .mockImplementationOnce(async (attempt) =>
-        makeEmbeddedRunnerAttempt({
-          sessionIdUsed: attempt.sessionId,
-          terminal: { kind: "failed", source: "prompt", error: new Error("context overflow") },
-          attemptUsage: { input: 150_000, total: 150_000 },
-          lastAssistant: buildEmbeddedRunnerAssistant({ usage: createMockUsage(150_000, 0) }),
-        }),
-      )
-      .mockImplementationOnce(async (attempt) => successfulRetry(attempt));
-
-    await expect(runEmbeddedAgent(params)).resolves.toMatchObject(verified);
-
-    // The engine committed the transcript before throwing, so the host still owns its refresh
-    // and must close the hook pair it opened. Neither the engine's failure report nor the
-    // suppressed runtime should leave the after hook unpaired.
-    expectExactlyOnceEvidence(compact);
-  }, 240_000);
+        )
+        .mockImplementationOnce(async (attempt) =>
+          makeEmbeddedRunnerAttempt({
+            sessionIdUsed: attempt.sessionId,
+            assistantTexts: ["Blue Heron."],
+            lastAssistant: assistant("Blue Heron."),
+          }),
+        );
+      await expect(runEmbeddedAgent(params)).resolves.toMatchObject(verified);
+      expect(compact).toHaveBeenCalledOnce();
+      expect(summaryStream).toHaveBeenCalledOnce();
+      expect(runAttempt).toHaveBeenCalledTimes(2);
+      expect(beforeHook).toHaveBeenCalledOnce();
+      expect(afterHook).toHaveBeenCalledOnce();
+      expect(postEffects).toHaveBeenCalledOnce();
+      expect(internalActions).toEqual(["compact:before", "compact:after"]);
+    },
+    240_000,
+  );
 });

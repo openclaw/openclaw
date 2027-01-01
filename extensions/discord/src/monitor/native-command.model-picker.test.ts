@@ -573,7 +573,6 @@ it("keeps full long model identity through pick selection and rendered Submit", 
   expect(submitButton?.disabled).not.toBe(true);
   const submitData = parseCustomId(submitButton?.custom_id ?? "").data;
   expect(submitData.m).toBe(modelPickerModule.createDiscordModelPickerModelToken("ollama", model));
-  // A positional index would now target a different model.
   mockPickerData(createModelsProviderData({ ollama: ["0-new", sibling, model] }));
   await submit(submitData);
   expect(dispatchSpy.mock.calls[0]?.[0].prompt).toBe(`/model ${JSON.stringify(`ollama/${model}`)}`);
@@ -680,7 +679,6 @@ it("clicking recents model button applies model through /model pipeline", async 
   const { dispatchSpy, submit } = prepareModelPicker();
   mockRecents();
 
-  // rs=2 -> first deduped recent (default is anthropic/claude-sonnet-4-5, so openai/gpt-4o remains)
   const submitInteraction = await submit(
     pickerComponentData({ act: "submit", view: "recents", rs: "2" }),
   );

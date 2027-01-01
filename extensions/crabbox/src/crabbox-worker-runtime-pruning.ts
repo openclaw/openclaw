@@ -1,4 +1,3 @@
-// Only the first preparation of a dedicated Linux checkpoint fork supplies the retained set.
 export const CRABBOX_RUNTIME_PRUNING_SOURCE = String.raw`
     const removableBundles = async () => {
       const uid = process.getuid();

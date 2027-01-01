@@ -14,9 +14,10 @@ import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-run
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPresenceStore as cooldownStore } from "../../../test-support/presence-store.js";
+import { discordPlugin } from "../../channel-plugin-api.js";
 import { Client } from "../internal/discord.js";
 import { DiscordPresenceGuildDeleteListener, DiscordPresenceListener } from "./listeners.js";
-import { createDiscordLivePolicyReader, type DiscordLivePolicy } from "./live-policy.js";
+import { createDiscordLivePolicyReader, type DiscordLivePolicyReader } from "./live-policy.js";
 import { clearPresences, getPresence } from "./presence-cache.js";
 import { DiscordPresenceBaselineCache } from "./presence-transition-cache.js";
 import { registerDiscordMonitorListeners } from "./provider.startup.js";
@@ -222,7 +223,10 @@ function pausePresenceWork(
   return blocked;
 }
 
-function livePresencePolicy(users?: string[], channelId = "channel-1"): DiscordLivePolicy {
+function livePresencePolicy(
+  users?: string[],
+  channelId = "channel-1",
+): Awaited<ReturnType<DiscordLivePolicyReader>> {
   const guildEntries = {
     "guild-1": { presenceEvents: { channelId, users } },
   };
@@ -729,6 +733,84 @@ describe("DiscordPresenceListener", () => {
     expect(fetchMember).toHaveBeenCalledTimes("roles" in access ? 2 : 0);
   });
 
+  it.each<{
+    name: string;
+    channels: Record<string, { tools: { deny: string[] } }> | undefined;
+    facts: {
+      groupSpace: string;
+      groupParentId: string | undefined;
+      groupChannel: string | undefined;
+    };
+    policy: { deny: string[] };
+  }>([
+    {
+      name: "a guild without channel entries",
+      channels: undefined,
+      facts: { groupSpace: "guild-1", groupParentId: undefined, groupChannel: undefined },
+      policy: { deny: ["write"] },
+    },
+    {
+      name: "a thread under a parent id entry",
+      channels: { "presence-parent": { tools: { deny: ["exec"] } } },
+      facts: { groupSpace: "guild-1", groupParentId: "presence-parent", groupChannel: "#lobby" },
+      policy: { deny: ["exec"] },
+    },
+    {
+      name: "a thread under an unresolved parent name entry",
+      channels: { lobby: { tools: { deny: ["exec"] } } },
+      facts: { groupSpace: "guild-1", groupParentId: "presence-parent", groupChannel: "#lobby" },
+      policy: { deny: ["exec"] },
+    },
+  ])(
+    "runs the wake under the conversation policy for $name",
+    async ({ channels, facts, policy }) => {
+      const client = Object.assign(presenceClient(), {
+        fetchChannel: async (id: string) =>
+          id === "presence-thread"
+            ? {
+                id,
+                name: "welcome-thread",
+                type: ChannelType.PublicThread,
+                parent_id: "presence-parent",
+              }
+            : { id, name: "lobby", type: ChannelType.GuildText },
+      });
+      const guilds = {
+        "guild-1": {
+          tools: { deny: ["write"] },
+          channels,
+          presenceEvents: { channelId: "presence-thread" },
+        },
+      };
+      const listener = createPresenceListener({
+        guildEntries: {
+          "guild-1": {
+            channels: channels && Object.fromEntries(Object.keys(channels).map((key) => [key, {}])),
+            presenceEvents: guilds["guild-1"].presenceEvents,
+          },
+        },
+      });
+      await listener.transition("user-1", client);
+      expectWake("user-1");
+      const options = mocks.enqueueSessionEvent.mock.lastCall?.[1];
+      expect({
+        groupSpace: options?.groupSpace,
+        groupParentId: options?.groupParentId,
+        groupChannel: options?.groupChannel,
+      }).toEqual(facts);
+      expect(
+        discordPlugin.groups?.resolveToolPolicy?.({
+          cfg: { channels: { discord: { guilds } } },
+          accountId: "molty",
+          groupId: "presence-thread",
+          groupSpace: options?.groupSpace,
+          groupParentId: options?.groupParentId,
+          groupChannel: options?.groupChannel,
+        }),
+      ).toEqual(policy);
+    },
+  );
+
   it("skips the wake when the greeting channel lookup fails", async () => {
     const client = Object.assign(presenceClient(), {
       fetchChannel: async () => {
@@ -764,7 +846,7 @@ describe("DiscordPresenceListener", () => {
     "preserves snapshot/update dispatch order across a policy read (READY: %s)",
     async (reset) => {
       const policy = livePresencePolicy(["user-1", "already-online"]);
-      const ready = createDeferred<DiscordLivePolicy>();
+      const ready = createDeferred<Awaited<ReturnType<DiscordLivePolicyReader>>>();
       const readPolicy = vi.fn().mockReturnValueOnce(ready.promise).mockResolvedValue(policy);
       const listener = createPresenceListener({ readPolicy });
       const seed = listener.seedGuildSnapshot(
@@ -781,7 +863,6 @@ describe("DiscordPresenceListener", () => {
       expectWake();
       ready.resolve(policy);
       if (reset) {
-        // READY runs after policy resolution, before pending updates can resume.
         await ready.promise;
         listener.resetGatewaySession();
       }
@@ -879,7 +960,6 @@ describe("DiscordPresenceListener", () => {
       expectWake();
       expect(info).toHaveBeenCalledTimes(1);
 
-      // Post-window: replayed members stay marked online; a fresh transition emits.
       nowMs += 5 * 60 * 1000;
       await listener.online("replayed-1");
       expect(mocks.enqueueSessionEvent).not.toHaveBeenCalled();

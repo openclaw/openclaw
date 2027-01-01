@@ -20,6 +20,7 @@ const timestamp = Date.parse("2026-07-12T14:30:00.000Z");
 const searchScope = {
   agentId: "main",
   excludeDock: true,
+  excludeSubagents: true,
   includeGlobal: true,
   includeUnknown: false,
   configuredAgentsOnly: true,
@@ -112,7 +113,6 @@ suite.define(() => {
   it("searches once on submit, shows provenance, and opens the matching chat", async () => {
     page = await newPage(900, 1440, true, true);
     const gateway = await installMockGateway(page, {
-      // Core search remains usable even when omitted from the feature catalog.
       featureMethods: ["chat.metadata", "chat.startup"],
       historyMessages: [
         {
@@ -204,6 +204,65 @@ suite.define(() => {
     await captureUiProof("04-matching-chat.png");
   });
 
+  it.each([
+    { name: "desktop", width: 1280 },
+    { name: "phone", width: 390 },
+  ])("lists the other forks that share a match and opens one ($name)", async ({ name, width }) => {
+    page = await newPage(844, width);
+    const sessions = [
+      { ...sessionRow("launch", "Launch planning"), sessionId: "session-launch" },
+      { ...sessionRow("budget", "Launch budget"), sessionId: "session-budget" },
+      {
+        ...sessionRow("regional", "Launch readiness for the regional release and its partners"),
+        sessionId: "session-regional",
+      },
+    ];
+    await installMockGateway(page, {
+      sessions,
+      methodResponses: {
+        "sessions.search": {
+          sessions,
+          results: [
+            {
+              ...searchHit("launch", "The nebula launch checklist is ready for final review."),
+              otherForks: ["budget", "regional"].map((fork) => ({
+                sessionKey: "agent:main:" + fork,
+                sessionId: "session-" + fork,
+              })),
+            },
+            searchHit("budget", "Nebula launch costs are only in this fork.", "assistant", 0.5),
+          ],
+        },
+      },
+    });
+    const { input } = await openSearch(page);
+    await input.fill("nebula launch");
+    await input.press("Enter");
+    const list = page.locator(".sessions-transcript-search__list");
+    const summary = list.getByText("Also in other forks: 2", { exact: true });
+    await summary.waitFor();
+    expect(await list.locator("details").count()).toBe(1);
+    await captureUiProof("forks-closed-" + name + ".png");
+    await summary.click();
+    const fork = list.getByRole("link", { name: "Launch budget", exact: true });
+    await fork.waitFor({ state: "visible" });
+    expect(await list.locator("details a").allTextContents()).toEqual([
+      "Launch budget",
+      "Launch readiness for the regional release and its partners",
+    ]);
+    await captureUiProof("forks-open-" + name + ".png");
+    expect(await list.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await fork.click();
+    await expect
+      .poll(() => (page ? new URL(page.url()).pathname : ""))
+      .toBe(controlUiSessionPath("agent:main:budget"));
+    const opened = new URL(page.url()).searchParams;
+    expect([opened.get("message"), opened.get("transcript")]).toEqual([
+      "message-launch",
+      "session-budget",
+    ]);
+  });
+
   it("keeps a long match and its sender visible without sideways scrolling on a phone", async () => {
     page = await newPage(844, 390);
     const session = sessionRow(
@@ -254,18 +313,15 @@ suite.define(() => {
       },
     });
 
-    await page.getByRole("button", { name: "Filters", exact: true }).click();
     await page
-      .locator(
-        '.sessions-filter-popover:popover-open .sessions-view-segment input[value="archived"]',
-      )
+      .getByRole("group", { name: "Session state" })
+      .getByRole("button", { name: "Archived", exact: true })
       .click();
     await expect.poll(() => new URL(page!.url()).searchParams.get("status")).toBe("archived");
-    await waitText(page.locator(".session-data-row"), "Archived task");
+    await waitText(page.locator(".session-row"), "Archived task");
     await captureUiProof("filter-scope.png");
     expect(await page.locator(".sessions-transcript-search__result").count()).toBe(0);
     expect(await input.inputValue()).toBe("Release notes");
-    // Keep the active hit in the fixture: the Gateway must exclude it from the archived scope.
     await input.press("Enter");
     await expect.poll(async () => gateway.getRequests("sessions.search")).toHaveLength(2);
     expect((await gateway.getRequests("sessions.search"))[1]?.params).toMatchObject({
@@ -298,13 +354,9 @@ suite.define(() => {
 
     const { input } = await openSearch(page);
     await input.waitFor({ state: "visible", timeout: 10_000 });
-    await page
-      .getByRole("checkbox", { name: "Select session: Recent planning", exact: true })
-      .waitFor();
+    await page.locator(".session-row").filter({ hasText: "Recent planning" }).waitFor();
     expect(
-      await page
-        .getByRole("checkbox", { name: "Select session: Earlier launch planning", exact: true })
-        .count(),
+      await page.locator(".session-row").filter({ hasText: "Earlier launch planning" }).count(),
     ).toBe(0);
     const listRequests = await gateway.getRequests("sessions.list");
     await input.fill("launch code");

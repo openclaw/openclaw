@@ -108,7 +108,6 @@ async function streamAssistantReply(
   for (const event of buildAssistantEvents(text)) {
     response.write(`data: ${JSON.stringify(event)}\n\n`);
     if (event.type === "response.created") {
-      // Keep successful requests alive; only the silent parent should hit its idle deadline.
       const heartbeat = setInterval(() => {
         response.write(`data: ${JSON.stringify({ ...event, type: "response.in_progress" })}\n\n`);
       }, 500);
@@ -151,7 +150,6 @@ async function startProofProvider() {
         response.writeHead(404).end();
         return;
       }
-      // Model identity distinguishes the child from its task in the parent's history.
       if (body.model === CHILD_MODEL.split("/")[1]) {
         if (!childRequestSeen) {
           childRequestSeen = true;
@@ -159,15 +157,11 @@ async function startProofProvider() {
             proof.childReleasedAt = performance.now();
           }
         } else {
-          // Preserve the original worker's completion time for the overlap proof.
           writeSse(response, buildAssistantEvents(CHILD_MARKER));
         }
         return;
       }
       if (parentContinuationSeen) {
-        // Retried history must neither respawn the child nor fabricate its completion.
-        // The "awaiting delivery" roster is status, not delivery; only the completion event counts.
-        // Prompt updates are appended after a turn's input, so read everything since the last reply.
         const input = body.input as Array<{ role?: string }>;
         const currentInput = JSON.stringify(
           input.slice(input.findLastIndex((item) => item.role === "assistant") + 1),
@@ -244,12 +238,11 @@ function withTimeoutConfig(config: OpenClawConfig): OpenClawConfig {
   if (!provider) {
     throw new Error("mock-openai provider missing from QA config");
   }
-  // Exercise model silence, not a terminal run deadline or deferred tool discovery.
   provider.timeoutSeconds = 4;
   config.tools = { ...config.tools, codeMode: false, toolSearch: false };
   const agents = (config.agents ??= {});
   const defaults = (agents.defaults ??= {});
-  defaults.model = { primary: MODEL }; // The alternate model identifies the child, not a fallback.
+  defaults.model = { primary: MODEL };
   agents.entries = { ...agents.entries, qa: { ...agents.entries?.qa, model: { primary: MODEL } } };
   return config;
 }
@@ -287,7 +280,6 @@ it("delivers a child completion once while parent timeout recovery is active", a
     readQaSubagentRuns(gateway.runtimeEnv).filter(
       (entry) => entry.label === "qa-timeout-recovery-child",
     );
-  // The completion stays owed on its controller reservation while recovery holds the requester.
   const readChildHandoff = () =>
     readChildRuns().map((run) => ({
       execution: run.execution.status,
@@ -307,7 +299,6 @@ it("delivers a child completion once while parent timeout recovery is active", a
   const sinceIndex = outbound().length;
   await sendInbound(PROMPT);
   await waitOutbound(sinceIndex, PARENT_READY);
-  // Recover the next turn; the committed spawn cannot be replayed.
   await sendInbound(RECOVERY_PROMPT);
   const completionDeadline = performance.now() + 90_000;
   const remainingMs = () => Math.max(1, completionDeadline - performance.now());
@@ -316,7 +307,6 @@ it("delivers a child completion once while parent timeout recovery is active", a
     (async () => {
       await provider.recoveryStarted;
       phase = "child completion handoff";
-      // Hold the recovery response until the child is terminal with delivery still owed.
       await expect
         .poll(readChildHandoff, { timeout: remainingMs() })
         .toEqual([{ execution: "terminal", outcome: "ok", delivery: "pending" }]);
@@ -327,7 +317,6 @@ it("delivers a child completion once while parent timeout recovery is active", a
     remainingMs(),
     "Timed out waiting for child completion during parent timeout recovery",
   ).catch((error: unknown) => {
-    // All barriers share one budget; name the stalled one with its evidence.
     const evidence = JSON.stringify({
       phase,
       provider: provider.proof,
@@ -349,7 +338,6 @@ it("delivers a child completion once while parent timeout recovery is active", a
   );
   expect(provider.proof.recoveryStartedAt!).toBeLessThan(provider.proof.childReleasedAt!);
   expect(provider.proof.childReleasedAt!).toBeLessThan(provider.proof.recoveryReleasedAt!);
-  // Prompt assembly no longer drains owed results; the reservation's own turn delivers it once.
   expect(provider.proof.recoveredParentReplies).toEqual([
     "QA-TIMEOUT-RECOVERY-PARENT-OK",
     CHILD_MARKER,
@@ -358,7 +346,6 @@ it("delivers a child completion once while parent timeout recovery is active", a
   expect(runs).toHaveLength(1);
   const run = runs[0]!;
   expect(run.runId).toBeTypeOf("string");
-  // The terminal reply may precede the native outbox delivery commit.
   await expect.poll(readChildRuns, { timeout: 10_000 }).toEqual([
     expect.objectContaining({
       execution: expect.objectContaining({

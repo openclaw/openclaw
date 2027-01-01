@@ -24,8 +24,6 @@ vi.mock("../../config/config.js", async (importOriginal) => ({
 support.setupWorkerEnvironmentServiceSuite();
 afterEach(() => vi.restoreAllMocks());
 
-// Fixed source/provider I/O measures Gateway dispatch overhead and work counts;
-// real GitHub, node filesystem scans and checkpoint transfer remain live-proof gaps.
 it.each([1, 2, 3, 4, 5])("admits an exact repository reserve once (sample %s)", async () => {
   const timings: Record<string, { calls: number; ms: number }> = {};
   const measure = async <T>(phase: string, run: () => Promise<T>) => {
@@ -120,8 +118,6 @@ it.each([1, 2, 3, 4, 5])("admits an exact repository reserve once (sample %s)", 
   vi.mocked(f.harness.environments.getPreparedCandidates).mockImplementation(
     f.workerService.getPreparedCandidates,
   );
-  // Model a reserve already observed by this Gateway's lifecycle owner.
-  // The restart case, without this observation, must still inspect its lease.
   await f.workerService.reconcileEnvironment(f.ready.environmentId);
   expect(inspect).toHaveBeenCalledOnce();
   inspect.mockClear();

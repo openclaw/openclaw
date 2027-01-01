@@ -1,4 +1,3 @@
-/** Typed errors for SecretRef provider and ref-level resolution failures. */
 import type { SecretRef, SecretRefSource } from "../config/types.secrets.js";
 
 const SECRET_REF_FAILURE_REASONS = {
@@ -24,7 +23,6 @@ type SecretResolutionFailureReason = NonNullable<
   | (typeof SECRET_PROVIDER_FAILURE_REASONS)[SecretProviderResolutionCode]
 >;
 
-/** Error for failures that affect an entire configured secret provider. */
 class SecretProviderResolutionError extends Error {
   readonly scope = "provider" as const;
   readonly code: SecretProviderResolutionCode;
@@ -46,7 +44,6 @@ class SecretProviderResolutionError extends Error {
   }
 }
 
-/** Error for failures limited to one SecretRef id under a provider. */
 class SecretRefResolutionError extends Error {
   readonly scope = "ref" as const;
   readonly code: SecretRefResolutionCode;
@@ -71,7 +68,6 @@ class SecretRefResolutionError extends Error {
   }
 }
 
-/** Type guard for provider-scoped secret resolution failures. */
 export function isProviderScopedSecretResolutionError(
   value: unknown,
 ): value is SecretProviderResolutionError {
@@ -86,7 +82,6 @@ export function isSecretResolutionError(
   );
 }
 
-/** Redacted reason suitable for warnings and status output. */
 export function describeSecretResolutionError(
   value: unknown,
 ): SecretResolutionFailureReason | undefined {
@@ -98,7 +93,6 @@ export function describeSecretResolutionError(
     : undefined;
 }
 
-/** Sanitized provider detail suitable for operator-facing diagnostics. */
 export function describeSecretResolutionOperatorDiagnostic(value: unknown): string | undefined {
   if (value instanceof SecretRefResolutionError && value.code === "SECRET_REF_REDACTED_VALUE") {
     return `Secret reference "${value.source}:${value.provider}:${value.refId}" resolves to a redaction placeholder`;
@@ -112,7 +106,6 @@ export function describeSecretResolutionOperatorDiagnostic(value: unknown): stri
   return undefined;
 }
 
-/** Sanitized recovery action suitable for operator-facing diagnostics. */
 export function describeSecretResolutionOperatorRecovery(value: unknown): string | undefined {
   if (value instanceof SecretRefResolutionError && value.code === "SECRET_REF_REDACTED_VALUE") {
     return "Run openclaw doctor --fix to repair a store-backed Gateway token; supply a real credential for other secrets, then restart the Gateway and reconnect or re-pair clients";
@@ -145,14 +138,11 @@ export function refResolutionError(
   return new SecretRefResolutionError(params);
 }
 
-/** Returns whether one SecretRef failed because its configured value is absent. */
 export function isMissingSecretRefResolutionError(params: {
   ref: SecretRef;
   error: unknown;
 }): boolean {
   const refId = params.ref.id.trim();
-  // Canonical refs already own their provider identity. Config defaults only fill an omitted
-  // provider during coercion; resolution never rewrites an explicit provider such as "default".
   return (
     params.error instanceof SecretRefResolutionError &&
     params.error.code === "SECRET_REF_NOT_FOUND" &&

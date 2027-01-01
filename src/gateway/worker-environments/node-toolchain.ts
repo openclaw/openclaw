@@ -1,13 +1,9 @@
 import { PROCESS_NODE_VERSION_CHECK } from "../../../node-version.mjs";
+import {
+  LINUX_NODE_RUNTIME_TARGETS,
+  NODE_RUNTIME_VERSION,
+} from "../../shared/node-runtime-release.js";
 
-// Development/CI pin; digests: https://nodejs.org/dist/v24.22.1/SHASUMS256.txt
-const DEFAULT_NODE_VERSION = "24.22.1";
-const DEFAULT_NODE_SHA256 = {
-  x64: "eb6728e77c576a35162c122c45ccadf224d89ff00abc8dae46cc2897c6002d7c",
-  arm64: "33c37be234ba8bee041961047b19160f4d7d0f164e8e246f78bdd10feff148b3",
-};
-
-/** Shared installer body for bootstrap and repository releases; stdout is the bin path. */
 export const NODE_TOOLCHAIN_INSTALL_SH = `set -eu
 openclaw_install_node() (
   umask 077
@@ -49,17 +45,16 @@ openclaw_install_node() (
 )
 `;
 
-/** Linux bootstrap only. Other platforms retain their image-provided Node contract. */
 function createNodeToolchainSetup(requirePackageManagers: boolean) {
   return `${NODE_TOOLCHAIN_INSTALL_SH}
 if [ "$(uname -s)" = Linux ]; then
   if ! command -v node >/dev/null 2>&1 || ! node -e 'process.exit(${PROCESS_NODE_VERSION_CHECK} ? 0 : 1)'${requirePackageManagers ? " || ! command -v npm >/dev/null 2>&1 || ! command -v npx >/dev/null 2>&1 || ! command -v corepack >/dev/null 2>&1" : ""}; then
     case "$(uname -m)" in
-      x86_64) node_digest=${DEFAULT_NODE_SHA256.x64};;
-      aarch64|arm64) node_digest=${DEFAULT_NODE_SHA256.arm64};;
+      x86_64) node_digest=${LINUX_NODE_RUNTIME_TARGETS.x64.archiveSha256};;
+      aarch64|arm64) node_digest=${LINUX_NODE_RUNTIME_TARGETS.arm64.archiveSha256};;
       *) echo 'Cloud worker Node toolchain: unsupported Linux architecture; supply Node in the image or profile setup' >&2; exit 1;;
     esac
-    node_bin="$(openclaw_install_node ${DEFAULT_NODE_VERSION} "$node_digest")"
+    node_bin="$(openclaw_install_node ${NODE_RUNTIME_VERSION} "$node_digest")"
     PATH="$node_bin:$PATH"
     export PATH
   fi
@@ -67,6 +62,5 @@ fi
 `;
 }
 
-// Repository preparation resolves Node versions through npm and creates Corepack shims.
 export const DEFAULT_NODE_TOOLCHAIN_SETUP_SH = createNodeToolchainSetup(true);
 export const BUNDLE_NODE_TOOLCHAIN_SETUP_SH = createNodeToolchainSetup(false);

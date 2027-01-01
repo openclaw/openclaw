@@ -1,22 +1,3 @@
-/**
- * Synthetic transport-owner proof; no Gateway, credentials, or live state.
- * Prepare: node --import ./scripts/tsx.mjs scripts/perf/codex-stdio-spawn-measure.ts
- *   --root <task-owned-directory> --prepare
- * Measure (serial): same command --root <directory> --output <results.json>
- * Defaults: 62k actual workspace files / 1.1 GB, 6k session metadata rows,
- * an INERT sparse 35 GiB file, five A/A pairs and five A/B pairs per delay/mode.
- * The fixture is cwd context, not scanned by the transport. The sparse file is
- * not an agent database or a claim to reproduce btrfs reservation stalls.
- *
- * Acceptance, fixed before running: one real child per request; identical bytes,
- * natural exit and drained stderr; with a 350 ms injected synchronous exec wait,
- * candidate main-loop gap <150 ms. Expose cold startup, warm throughput, main and
- * total CPU, sampled allocation, and worker heap cost. Report >20% adverse changes
- * against A/A spread; no automatic acceptance of the worker's resource overhead.
- * Timing and allocation passes are separate. Cold = new transport/process,
- * not eviction of filesystem caches. The injection blocks at the spawn boundary
- * then invokes native spawn; it does not reproduce a stalled kernel exec itself.
- */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -59,7 +40,7 @@ const integer = (raw: string, minimum = 1) => {
 
 if (values.prepare) {
   await mkdir(root, { recursive: true });
-  await mkdir(fixture); // Never replace an existing fixture or unknown files.
+  await mkdir(fixture);
   for (const directory of ["workspace", "home", "tmp"]) {
     await mkdir(path.join(fixture, directory));
   }
@@ -213,7 +194,7 @@ async function measureSample() {
       ? spawnCodexStdio(process.execPath, ["-e", command], options)
       : spawn(process.execPath, ["-e", command], { ...options, stdio: "pipe" });
   const closed = once(child, "close");
-  void closed.catch(() => {}); // Startup errors are first observed by ready below.
+  void closed.catch(() => {});
   const digest = createHash("sha256");
   let received = 0;
   let stderr = "";
@@ -238,7 +219,7 @@ async function measureSample() {
     await ready;
     const coldMs = performance.now() - started;
     const coldCpu = used(initialCpu);
-    await delay(20); // Let the first delayed heartbeat observe a main-thread stall.
+    await delay(20);
     const coldGapMs = maxGapMs;
     maxGapMs = 0;
     last = performance.now();
