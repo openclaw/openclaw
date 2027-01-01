@@ -10,8 +10,9 @@ export function createProcessSessionId(): string {
 
 export function missingProcessMessage(id: string): string {
   const previousBoot = /:([a-f0-9]{12})$/.exec(id)?.[1];
-  if (previousBoot && previousBoot !== bootId) {
-    return `Process ${id} was started before the Gateway restarted and is no longer tracked; rerun it if still needed. Check saved output and side effects before repeating work.`;
-  }
-  return `Process ${id} is no longer tracked or is outside this session's scope. Handles are lost when the Gateway restarts; rerun it if still needed after checking saved output and side effects.`;
+  const reason =
+    previousBoot && previousBoot !== bootId
+      ? `Process ${id} was started before the Gateway restarted and is no longer tracked.`
+      : `Process ${id} is no longer tracked or is outside this session's scope.`;
+  return `${reason} A missing handle does not prove the command stopped or had no side effects. Use process list to find the original command. If you can identify it, use its full ID with poll or log. Check saved output and external state before retrying. Repeat only when safe.`;
 }

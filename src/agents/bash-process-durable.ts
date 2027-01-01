@@ -58,6 +58,7 @@ import {
   hasExitWake,
 } from "./bash-tools.exec-output.js";
 import { settleExecProcessExit } from "./bash-tools.exec-settlement.js";
+import { resolvePendingMaxOutputChars } from "./bash-tools.shared.js";
 import { ensureDurableLogDir, type SpillOwner } from "./sessions/tools/private-temp-file.js";
 import { createStreamingBinaryOutputSanitizer } from "./shell-utils.js";
 
@@ -385,6 +386,7 @@ async function restoreDurableProcesses(
       : undefined;
     const session = createProcessSession({
       ...record,
+      pendingMaxOutputChars: resolvePendingMaxOutputChars(),
       startedByTaskRunId: restoreTask && !finishedOnRestore ? task : undefined,
       taskOwnershipChecked: Boolean(task),
       totalOutputChars: 0,

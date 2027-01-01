@@ -451,6 +451,15 @@ export function createNormalizedSecretRedactor(
   };
 }
 
+export function collectPrefixedSecretValues(values: readonly string[]): string[] {
+  return values.flatMap((value) => {
+    const credential = /^\s*(?:Basic|Bearer|Bot|Key|Token)\s+(.+?)\s*$/iu.exec(value)?.[1]?.trim();
+    return credential
+      ? [value, ...(credential.length >= MIN_EMBEDDED_MATCH_LENGTH ? [credential] : [])]
+      : [];
+  });
+}
+
 export function collectRequestHeaderSecretValues(
   headers: HeadersInit,
   options?: { includeCookieComponents?: boolean },
