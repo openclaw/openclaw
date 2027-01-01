@@ -334,44 +334,52 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       other.release();
       await other.done;
       using held = busy ? await reserve(b, writer) : undefined;
-      const { sessionKey, agentId } = a.scope;
-      const selection = { kind: "entry" as const, sessionKey, exact: true };
-      const label = randomUUID();
-      let committed: number | undefined;
-      const result = await inTime(
-        patchSessionEntryInWorker({
-          database: dbFor(a),
-          agentId,
-          selection,
-          chatKeys: [sessionKey],
-          assertCurrent: checkCurrent,
-          reduction: {
-            selection,
-            sessionKey,
-            operationLabel: "session-entry.patch",
-            validateCanonicalKeys: true,
-            operation: { kind: "fields", patch: { label } },
-          },
-          prepare: async () => undefined,
-          onCommitted: () => {
-            committed = state.writer.getStore()?.index;
-          },
-        }),
-      );
-      expect(result).toMatchObject({ entry: { label } });
-      expect(committed).toBe(held ? other.index : writer);
+      expect(await patchWriter(a)).toBe(held ? other.index : writer);
     },
   );
-  it("keeps sequential chats on the most recently released writer", async () => {
-    const indices: number[] = [];
-    for (let i = 0; i < 6; i++) {
-      const held = await reserve();
-      indices.push(held.index);
-      held.release();
-      await held.done;
-    }
-    expect(new Set(indices).size).toBe(1);
-  });
+  async function patchWriter(a: Chat) {
+    const { sessionKey, agentId } = a.scope;
+    const selection = { kind: "entry" as const, sessionKey, exact: true };
+    const label = randomUUID();
+    let committed: number | undefined;
+    const result = await inTime(
+      patchSessionEntryInWorker({
+        database: dbFor(a),
+        agentId,
+        selection,
+        chatKeys: [sessionKey],
+        assertCurrent: checkCurrent,
+        reduction: {
+          selection,
+          sessionKey,
+          operationLabel: "session-entry.patch",
+          validateCanonicalKeys: true,
+          operation: { kind: "fields", patch: { label } },
+        },
+        prepare: async () => undefined,
+        onCommitted: () => {
+          committed = state.writer.getStore()?.index;
+        },
+      }),
+    );
+    expect(result).toMatchObject({ entry: { label } });
+    return committed;
+  }
+  it.each([false, true])(
+    "selects a writer after the queue drains (dedicated: %s)",
+    async (dedicated) => {
+      using _ = vi.spyOn(sqlite, "captureSqliteWorkerClosePolicy").mockReturnValue(!dedicated);
+      const [a, b] = pair();
+      using last = await reserve(a, 2);
+      expect(last.index).toBe(2);
+      const drained = state.queues.get(b.scope.storePath)?.drainPromise;
+      assert(drained);
+      last.release();
+      await Promise.all([last.done, drained]);
+      expect(state.queues.has(b.scope.storePath)).toBe(false);
+      expect(await patchWriter(b)).toBe(dedicated ? 0 : 2);
+    },
+  );
   it("hands off twice after releasing the original borrower", async () => {
     const { entry: previous, databaseClaim: first } = await admit(chat().scope);
     const current = { sessionId: randomUUID() };
