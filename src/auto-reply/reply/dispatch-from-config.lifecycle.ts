@@ -129,7 +129,7 @@ export function createDispatchReplyOperationCoordinator(
     await Promise.allSettled(Array.from(dispatchLifecycleWork.owner));
     await Promise.allSettled(Array.from(dispatchLifecycleWork.delivery));
     await (params.dispatcher.waitForDelivery?.() ?? waitForReplyDispatcherIdle(params.dispatcher));
-    await execution?.onDelivered?.();
+    await execution?.onDeliverySubmitted?.();
   };
   const waitForDispatchSettlement = async (): Promise<void> => {
     await Promise.allSettled(Array.from(dispatchLifecycleWork.delivery));
@@ -685,7 +685,9 @@ export function createDispatchReplyOperationCoordinator(
             waitForReplyDispatcherSettlement(params.dispatcher),
             timeoutPolicy,
           );
-        void flushDispatchDelivery().then(settle, settle);
+        void Promise.allSettled([flushDispatchDelivery()])
+          .then(() => execution.onDelivered?.())
+          .then(settle, settle);
       } else {
         operation.completeWithAfterClearBarrier(waitForDispatchSettlement(), timeoutPolicy);
       }
