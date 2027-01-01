@@ -19,6 +19,7 @@ import {
   restoreFinalizedStartupRun,
 } from "../service/startup-run-repair.js";
 import type { CronJobPolicyContext, DeferredCronNotifications } from "../service/state.js";
+import { resolveDeliveryState } from "../service/timer-trigger.js";
 import type { CronJob } from "../types.js";
 import { deleteCronJobRowInDatabase, updateCronRuntimeRow } from "./row-codec.js";
 import {
@@ -65,8 +66,11 @@ function recordInterruptedRun(params: {
         completionStatus: "failed",
         error: STARTUP_INTERRUPTED_ERROR,
         delivered: false,
-        deliveryStatus: "unknown",
-        deliveryError: STARTUP_INTERRUPTED_ERROR,
+        deliveryStatus: interrupted.deliveryStatus ?? "unknown",
+        deliveryError:
+          (interrupted.deliveryStatus ?? "unknown") === "unknown"
+            ? STARTUP_INTERRUPTED_ERROR
+            : undefined,
         failureNotificationDelivery: job ? failureNotificationDeliveryFromJobState(job) : undefined,
         runId: interrupted.runId,
         runAtMs: interrupted.runAtMs,
@@ -243,11 +247,24 @@ export function recoverCronJobInDatabase(
     : undefined;
   let interrupted: InterruptedStartupRun | undefined;
   if (!restored) {
+    const unsent =
+      !primaryDelivery &&
+      receipt?.receiptId === receiptId &&
+      receipt?.deliveryNotStarted === true &&
+      receipt.configRevision === resolveCronJobConfigRevision(job) &&
+      (job.payload.kind === "agentTurn" || job.payload.kind === "systemEvent")
+        ? resolveDeliveryState({
+            job,
+            runStatus: "error",
+            deliveryAttempted: true,
+            deliveryNotStarted: true,
+          })
+        : undefined;
     interrupted = markInterruptedStartupRun({
       state,
       job,
       runningAtMs,
-      primaryDelivery,
+      primaryDelivery: primaryDelivery ?? (unsent?.status === "unknown" ? undefined : unsent),
       preservedOccurrenceAtMs,
       nowMs,
       restartRetryAtMs:
@@ -268,7 +285,7 @@ export function recoverCronJobInDatabase(
       job,
       receipt,
       taskRunId: task.taskRunId,
-      interrupted,
+      interrupted: { ...interrupted, deliveryStatus: unsent?.status },
       nowMs,
     });
   }

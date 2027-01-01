@@ -95,11 +95,21 @@ function coerceResponseBody(raw: string): unknown {
   }
 }
 
+export function resolveDiscordWaitSignal({
+  signal,
+  callerSignal,
+}: Pick<RequestClientOptions, "signal" | "callerSignal">) {
+  return signal && callerSignal
+    ? AbortSignal.any([signal, callerSignal])
+    : (callerSignal ?? signal);
+}
+
 export class RequestClient {
   readonly options: NormalizedRequestClientOptions;
   protected token: string;
   protected customFetch: DiscordEndpointRuntime["fetch"] | undefined;
   private readonly guardedEndpoint: boolean;
+  private readonly waitSignal?: AbortSignal;
   private scheduler: RestScheduler<RequestDispatchData>;
 
   constructor(token: string, options?: RequestClientOptions) {
@@ -115,6 +125,7 @@ export class RequestClient {
     this.customFetch = resolvedOptions?.fetch;
     this.guardedEndpoint = endpoint !== undefined;
     this.options = normalizeRequestClientOptions(resolvedOptions);
+    this.waitSignal = resolveDiscordWaitSignal(this.options);
     this.scheduler = new RestScheduler<RequestDispatchData>(
       async (request) =>
         await this.executeRequest(
@@ -163,8 +174,7 @@ export class RequestClient {
           assertReadAuthority?.();
         }
       : assertReadAuthority;
-    const callerSignal = this.options.callerSignal;
-    callerSignal?.throwIfAborted();
+    this.waitSignal?.throwIfAborted();
     assertCurrent?.();
     if (!this.options.queueRequests) {
       return await this.executeRequest(method, path, params, routeKey, assertCurrent, effect);
@@ -175,7 +185,7 @@ export class RequestClient {
       priority: getRequestPriority(method, path),
       query: params.query,
       data: { data: params.data, assertCurrent, effect },
-      ...(callerSignal ? { signal: callerSignal } : {}),
+      ...(this.waitSignal ? { signal: this.waitSignal } : {}),
     });
   }
 

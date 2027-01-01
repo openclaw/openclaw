@@ -150,9 +150,11 @@ export function startBrowserAuthRecovery(
       return pending;
     }
     lastProbeAt = Date.now();
-    const authCandidates = resolveControlUiAuthCandidates(getAuth());
-    const isCurrent = () => {
-      const current = resolveControlUiAuthCandidates(getAuth());
+    const auth = getAuth();
+    const checkingOffline = explicit && !auth.hello;
+    const authCandidates = resolveControlUiAuthCandidates(auth);
+    const isCurrent = (source = getAuth()) => {
+      const current = resolveControlUiAuthCandidates(source);
       return (
         !lifetime.signal.aborted &&
         current.length === authCandidates.length &&
@@ -226,11 +228,17 @@ export function startBrowserAuthRecovery(
         if (isCurrent()) {
           probeResult = "unavailable";
         }
+      } finally {
+        pending = undefined;
+        if (checkingOffline && signInRequired && !dismissed && !lifetime.signal.aborted) {
+          const current = getAuth();
+          if (current.hello && !isCurrent(current)) {
+            await check(true);
+          }
+        }
+        dialog?.update();
       }
-    })().finally(() => {
-      pending = undefined;
-      dialog?.update();
-    });
+    })();
     dialog?.update();
     return pending;
   }

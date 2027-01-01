@@ -7,6 +7,7 @@ import type { GroupedMessageOptions } from "./chat-message-bubble-options.ts";
 import type { MessageReplyTarget } from "./chat-message-markdown.types.ts";
 import type { MessageReactionOptions } from "./chat-message-reaction-model.ts";
 import type { ChatSendStatusActions } from "./chat-message-send-status-view.tsx";
+import type { ChatViewer } from "./chat-message-sender.ts";
 import type { StreamGroupOptions, StreamGroupPart } from "./chat-message-stream-view.tsx";
 import type { ReplyLine } from "./chat-reply-attribution.ts";
 import type { ReplyPreviewLookup } from "./chat-reply-preview.types.ts";
@@ -16,6 +17,7 @@ export type RenderMessageGroupOptions = Omit<
   GroupedMessageOptions,
   "isStreaming" | "assistantMessageDisclosure" | "messageActions" | "entryId" | "replyLine"
 > &
+  ChatViewer &
   ChatSendStatusActions &
   ForwardedAvatarOptions & {
     frameReplyLine?: ReplyLine;
@@ -27,10 +29,8 @@ export type RenderMessageGroupOptions = Omit<
       messageId: string,
     ) => AssistantMessageExpansionState | undefined;
     onToggleAssistantMessageExpanded?: (messageId: string) => void;
-    userName?: string | null;
     showOwnSenderName?: boolean;
     personActivity?: PersonActivityRouting;
-    userAvatar?: string | null;
     channelAvatar?: import("../../../lib/chat/channel-sender-avatar.ts").ChannelSenderAvatarSource;
     avatarPlacement?: "gutter" | "footer" | "none";
     showAssistantAvatar?: boolean;

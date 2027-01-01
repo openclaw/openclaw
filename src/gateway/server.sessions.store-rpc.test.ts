@@ -588,7 +588,9 @@ test.each([false, true])(
     expect(update.mock.calls.map(([id]) => id)).toEqual(["bound", "second"]);
     expect((await patch(false)).ok).toBe(true);
     update.mockClear();
-    cron.list.mockRejectedValueOnce(new Error("scheduler unavailable"));
+    cron.list
+      .mockRejectedValueOnce(new Error("scheduler unavailable"))
+      .mockRejectedValueOnce(new Error("scheduler unavailable"));
     const unavailable = await patch(true);
     expect(unavailable).toMatchObject({
       ok: true,

@@ -8,8 +8,12 @@ import { formatCliCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import type { HealthFinding, HealthRepairEffect } from "../flows/health-checks.js";
+import { isMissingPathError } from "../infra/errno.js";
 import { writeJsonTarget } from "../infra/json-file.js";
-import { tryReadJsonObjectSync as readJsonObject } from "../infra/json-files.js";
+import {
+  tryReadJson5ObjectSync,
+  tryReadJsonObjectSync as readJsonObject,
+} from "../infra/json-files.js";
 import { normalizeWindowsPathForComparison } from "../infra/path-guards.js";
 import type { BundledPluginSource } from "../plugins/bundled-sources.js";
 import { listRecoveredManagedNpmInstallCandidates } from "../plugins/installed-plugin-index-record-reader.js";
@@ -50,7 +54,7 @@ import {
   type StaleLocalBundledPluginInstallRecord,
 } from "../plugins/stale-local-bundled-plugin-install-records.js";
 import { normalizeOptionalTrimmedStringRecord } from "../shared/collection-input.js";
-import { shortenHomePath } from "../utils.js";
+import { resolveUserPath, shortenHomePath } from "../utils.js";
 import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import {
   resolveDoctorPluginNpmRoots,
@@ -253,7 +257,7 @@ function listStaleManagedNpmBundledPlugins(
         continue;
       }
       const pluginId = normalizeOptionalString(
-        readJsonObject(path.join(packageDir, "openclaw.plugin.json"))?.id,
+        tryReadJson5ObjectSync(path.join(packageDir, "openclaw.plugin.json"))?.id,
       );
       if (!pluginId || pluginId !== bundled.pluginId) {
         continue;
@@ -371,6 +375,23 @@ function removeManagedNpmPackageLockDependency(params: {
   }
 }
 
+function isInstallRecordPathMissing(
+  record: PluginInstallRecord,
+  env: NodeJS.ProcessEnv | undefined,
+): boolean {
+  const recordPath =
+    normalizeOptionalString(record.installPath) ?? normalizeOptionalString(record.sourcePath);
+  if (!recordPath) {
+    return true;
+  }
+  try {
+    fs.statSync(resolveUserPath(recordPath, env));
+    return false;
+  } catch (error) {
+    return isMissingPathError(error);
+  }
+}
+
 export function maybeRepairStaleManagedNpmBundledPlugins(
   params: PluginRegistryDoctorRepairParams & {
     installRecords?: Record<string, PluginInstallRecord>;
@@ -407,11 +428,17 @@ export function maybeRepairStaleManagedNpmBundledPlugins(
   const removedPluginIds = [...new Set(stale.map((plugin) => plugin.pluginId))].toSorted(
     (left, right) => left.localeCompare(right),
   );
-  for (const pluginId of removedPluginIds) {
-    installRecords = removePluginInstallRecordFromRecords(installRecords, pluginId);
-  }
+  const recordsToCheck = Object.entries(installRecords).filter(
+    ([pluginId, record]) =>
+      removedPluginIds.includes(pluginId) || !isInstallRecordPathMissing(record, params.env),
+  );
   for (const plugin of stale) {
     removeManagedNpmDependency(plugin);
+  }
+  for (const [pluginId, record] of recordsToCheck) {
+    if (isInstallRecordPathMissing(record, params.env)) {
+      installRecords = removePluginInstallRecordFromRecords(installRecords, pluginId);
+    }
   }
   note(
     [
@@ -685,12 +712,6 @@ async function inspectOrRepairPluginRegistryState(
     await maybeRepairStaleLocalBundledPluginInstallRecords(params);
   await maybeRepairStaleManagedNpmInstallGenerations(params);
   const repairedPluginOpenClawHostLinks = await maybeRepairPluginOpenClawHostLinks(params);
-  const stalePluginIdsToRemove = [
-    ...new Set([
-      ...(staleManagedNpmBundledPluginRepair?.removedPluginIds ?? []),
-      ...removedStaleLocalBundledPluginIds,
-    ]),
-  ];
   if (!params.prompter.shouldRepair) {
     if (preflight.action === "migrate") {
       note(
@@ -706,7 +727,7 @@ async function inspectOrRepairPluginRegistryState(
 
   const installRecords = await loadRepairedPluginInstallRecords(
     params,
-    stalePluginIdsToRemove,
+    removedStaleLocalBundledPluginIds,
     staleManagedNpmBundledPluginRepair?.installRecords,
   );
   let index: InstalledPluginIndex;
