@@ -417,16 +417,23 @@ function runPrek(config: string, selected: string[]) {
         env,
         pnpmArgs: ["dlx", `@j178/prek@${PREK_VERSION}`, ...args],
       });
-  const result = spawnSync(spec.command, spec.args, {
-    ...spec.options,
-    stdio: ["pipe", "inherit", "inherit"],
-    input: selected.length ? selected.join("\0") + "\0" : "",
-  });
-  if (result.error || result.status !== 0) {
-    throw new WorkflowFailure({
-      status: result.status ?? 1,
-      message: `[check-workflows] pinned prek Go hook failed: ${result.error?.message ?? result.status}`,
+  const mask = process.platform === "win32" ? undefined : process.umask(0o077);
+  try {
+    const result = spawnSync(spec.command, spec.args, {
+      ...spec.options,
+      stdio: ["pipe", "inherit", "inherit"],
+      input: selected.length ? selected.join("\0") + "\0" : "",
     });
+    if (result.error || result.status !== 0) {
+      throw new WorkflowFailure({
+        status: result.status ?? 1,
+        message: `[check-workflows] pinned prek Go hook failed: ${result.error?.message ?? result.status}`,
+      });
+    }
+  } finally {
+    if (mask !== undefined) {
+      process.umask(mask);
+    }
   }
 }
 

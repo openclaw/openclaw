@@ -841,11 +841,7 @@ function protectedPrekHome(dir: string) {
     const entry = lstatSync(file, { throwIfNoEntry: false });
     return !entry || cacheEntryAllowed(file, entry, "execute");
   };
-  if (
-    !["tools", "cache", "config-tracking.json", ".lock", ".write.lock"].every((name) =>
-      safe(join(home, name)),
-    )
-  ) {
+  if (!readdirSync(home).every((name) => safe(join(home, name)))) {
     return undefined;
   }
   for (const tree of [join(home, "repos"), join(home, "tools", "go"), join(home, "cache", "go")]) {
@@ -854,9 +850,6 @@ function protectedPrekHome(dir: string) {
     }
   }
   const hooks = join(home, "hooks");
-  if (!safe(hooks)) {
-    return undefined;
-  }
   if (existsSync(hooks)) {
     const scanner = process.platform === "win32" ? "actionlint.exe" : "actionlint";
     const files = [".prek-hook.json", "bin", join("bin", scanner)];

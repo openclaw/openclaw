@@ -163,10 +163,12 @@ describe("check-workflows", () => {
     chmodSync(shared, 0o770);
     const checkEnv = 'test -z "$SKIP$PREK_SKIP$PREK_BINARY" || exit 24';
     const recordStore = 'echo "$PREK_HOME" > "$MARKER.home"';
+    const initStore = '/bin/mkdir -p "$PREK_HOME/scratch" || exit 25';
     writeCommand(bin, "prek", [
       checkEnv,
       recordStore,
       `if [ "$1" = --version ]; then echo "prek ${scenario.wrongPrek ? "0.6.1" : "0.6.2"}"; exit 0; fi`,
+      initStore,
       'echo "prek $*" >> "$MARKER"',
       '/bin/cat "$3" > "$MARKER.config"',
       'echo "$3" > "$MARKER.stage"',
@@ -176,6 +178,7 @@ describe("check-workflows", () => {
     writeCommand(bin, "pnpm", [
       checkEnv,
       recordStore,
+      initStore,
       'echo "pnpm $*" >> "$MARKER"',
       '/bin/cat "$5" > "$MARKER.config"',
       'echo "$5" > "$MARKER.stage"',
@@ -186,10 +189,10 @@ describe("check-workflows", () => {
       'printf "zizmor arg: %s\\n" "$@" >> "$MARKER"',
       `exit ${scenario.zizmorStatus ?? 0}`,
     ]);
-    writeCommand(bin, "node", ['echo "node $*" >> "$MARKER"']);
+    writeCommand(bin, "node", ['umask > "$MARKER.mask"', 'echo "node $*" >> "$MARKER"']);
     const privateHome = tempDirs.make("workflow-home-");
     const run = (skip = "", userHome = privateHome) =>
-      spawnSync(testNodeExecPath, [scriptPath], {
+      spawnSync("/bin/sh", ["-c", 'umask 0002; exec "$@"', "sh", testNodeExecPath, scriptPath], {
         cwd: temp,
         encoding: "utf8",
         env: {
@@ -221,6 +224,10 @@ describe("check-workflows", () => {
       const home = readFileSync(`${marker}.home`, "utf8").trimEnd();
       expect(home).toBe(path.join(realpathSync(temp), "openclaw", "check-workflows", "prek"));
       expect(readdirSync(shared)).toEqual([]);
+      expect(statSync(path.join(home, "scratch")).mode & 0o022).toBe(0);
+      if (!scenario.status) {
+        expect(Number.parseInt(readFileSync(marker + ".mask", "utf8"), 8)).toBe(0o002);
+      }
       expect(path.dirname(path.dirname(file))).toBe(home);
       expect(readFileSync(file, "utf8")).toBe(readFileSync(`${marker}.config`, "utf8"));
       expect(readFileSync(configPath, "utf8")).toBe(config);
@@ -1209,12 +1216,14 @@ describe("check-workflows", () => {
           "lib@v1.0.0",
           "lib.go",
         );
+        const scratch = path.join(requested, "scratch");
+        mkdirSync(scratch);
         const inputs = [source, buildTool, dependency];
         for (const file of inputs) {
           mkdirSync(path.dirname(file), { recursive: true });
           writeFileSync(file, "fixture");
         }
-        for (const file of [repo, manifest, go, version, goBin, compiler, ...inputs]) {
+        for (const file of [repo, manifest, scratch, go, version, goBin, compiler, ...inputs]) {
           chmodSync(file, 0o770);
           expect(preparePrekConfig("one")).toEqual(other);
           chmodSync(file, 0o700);
