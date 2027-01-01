@@ -223,7 +223,9 @@ it.each([
     if (ordinary) {
       expect(ttl).toBeGreaterThan(14 * 60);
       expect(ttl).toBeLessThanOrEqual(15 * 60);
-      if (identityFails) expect(payload.gatewayId).toBeUndefined();
+      if (identityFails) {
+        expect(payload.gatewayId).toBeUndefined();
+      }
     } else {
       expect(ttl).toBe(300);
       expect(payload).not.toHaveProperty("gatewayId");
