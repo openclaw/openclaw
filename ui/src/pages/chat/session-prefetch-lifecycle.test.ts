@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, onTestFinished } from "vitest";
+import { createDeferred } from "../../../../test/helpers/promise.js";
 import { registerChatPane } from "./chat-pane-elements.ts";
 import {
   createSessionPrefetchFixture,
@@ -14,11 +15,14 @@ import {
 let fixture: ReturnType<typeof createSessionPrefetchFixture>;
 let shell: HTMLElement;
 let request: ReturnType<typeof historyRequest>;
+let requested: Promise<void>;
 let updatePrefetch: ReturnType<typeof createSessionPrefetchFixture>["updatePrefetch"];
 beforeEach(() => {
   fixture = createSessionPrefetchFixture();
   ({ shell, updatePrefetch } = fixture);
-  request = historyRequest();
+  const started = createDeferred();
+  requested = started.promise;
+  request = historyRequest(() => started.resolve());
 });
 afterEach(async () => fixture.dispose());
 
@@ -49,6 +53,7 @@ it("refreshes after a detached host joins the shell", async () => {
   shell.append(fixture.host);
   updatePrefetch(prefetchState(request, [row(recent, NOW - 1)]));
   await advance();
+  await requested;
   expect(request.mock.calls.map(sessionKeyFromCall)).toEqual([recent]);
   expect(request.mock.calls.map(([method]) => method)).toEqual(["chat.history"]);
 });
@@ -60,6 +65,7 @@ it("excludes the Home pane beside the page without borrowing another app's panes
   document.body.append(otherShell);
   onTestFinished(() => otherShell.remove());
   await advance();
+  await requested;
   expect(request.mock.calls.map(sessionKeyFromCall)).toEqual(["agent:main:recent"]);
 });
 
@@ -80,5 +86,6 @@ it.each([
     shell.dispatchEvent(new Event("openclaw-chat-pane-lifecycle-changed"));
   }
   await advance();
+  await requested;
   expect(request.mock.calls.map(sessionKeyFromCall)).toEqual([refreshed]);
 });

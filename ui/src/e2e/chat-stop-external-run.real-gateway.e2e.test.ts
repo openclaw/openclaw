@@ -140,11 +140,11 @@ let instance: OpenClawTestInstance;
 let provider: Awaited<ReturnType<typeof startProvider>>;
 const { resources, getClient } = createChatGatewayFixture(() => instance);
 
-async function waitingInputCount(runId: unknown) {
+async function pendingInputs(runId: unknown) {
   const history = record(
     await getClient().request("chat.history", { sessionKey, inputRunIds: [runId] }),
   );
-  return record(history?.pendingInputs)?.total ?? 0;
+  return record(history?.pendingInputs);
 }
 
 const suite = createControlUiE2eSuite({
@@ -164,7 +164,7 @@ const suite = createControlUiE2eSuite({
 
 suite.define(() => {
   it(
-    "stops the active announce run and keeps the queued message to run next",
+    "stops the active announce run and holds the queued message until Resume",
     (test) =>
       suite.runScenario(test, {
         retainedState: () => instance.stateDir,
@@ -203,7 +203,7 @@ suite.define(() => {
             const sent = wire.requests("chat.send")[0]!;
             const queuedRunId = sent.type === "req" ? record(sent.params)?.idempotencyKey : null;
             await expect.poll(() => wire.response(sent.id)).toMatchObject({ ok: true });
-            await expect.poll(() => waitingInputCount(queuedRunId)).toBe(1);
+            await expect.poll(() => pendingInputs(queuedRunId)).toMatchObject({ total: 1 });
             await page.reload();
             await waitForControlUiGatewayReady(page);
             await stop.waitFor();
@@ -216,15 +216,28 @@ suite.define(() => {
             await expect.poll(() => aborts().length).toBe(1);
             const abort = aborts()[0]!;
             expect(abort.method).toBe("sessions.abort");
-            expect(abort.params).toEqual({ key: sessionKey, userInitiated: true });
+            expect(abort.params).toEqual({
+              key: sessionKey,
+              userInitiated: true,
+              pauseQueued: true,
+            });
             await expect
               .poll(() => wire.response(abort.id))
               .toMatchObject({
                 ok: true,
-                payload: { status: "aborted", abortedRunId: announceRunId },
+                payload: { status: "aborted", abortedRunId: announceRunId, queuePaused: true },
               });
 
             await expect.poll(() => wire.chatStates(announceRunId)).toContain("aborted");
+            const queue = pane.locator(".chat-queue");
+            await queue.getByText("Queue paused", { exact: true }).waitFor();
+            expect(await pendingInputs(queuedRunId)).toMatchObject({
+              total: 1,
+              queuedCount: 1,
+              items: [{ runId: queuedRunId, queued: true, paused: true }],
+            });
+            expect(provider.bodies).toHaveLength(1);
+            await queue.getByRole("button", { name: "Resume", exact: true }).click();
             await pane.getByRole("paragraph").filter({ hasText: queuedReply }).first().waitFor();
             expect(provider.bodies).toHaveLength(2);
             expect(provider.bodies[1]).toContain(queuedText);

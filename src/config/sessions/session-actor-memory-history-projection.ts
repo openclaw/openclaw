@@ -2,8 +2,8 @@ import { resolveIntegerOption } from "@openclaw/normalization-core/number-coerci
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { projectTranscriptEntryMessage } from "../../gateway/session-transcript-entry-message.js";
 import type {
+  ReadSessionMessageByIdResult,
   SessionTranscriptProjectionSelection,
-  SessionTranscriptProjectionSelectionResults,
   SessionTranscriptSourceCursor,
 } from "../../gateway/session-transcript-read.types.js";
 import {
@@ -23,13 +23,22 @@ import {
   createTranscriptDisplayPositionFromActivity,
   createTranscriptDisplaySource,
 } from "../../sessions/transcript-display-position.js";
+import {
+  readSessionTranscriptFailureRunId,
+  readSessionTranscriptRunId,
+} from "../../sessions/transcript-events.js";
 import type { TranscriptReadWindow } from "../../sessions/transcript-read-window.js";
 import { isVisibleTranscriptRecord } from "../../sessions/transcript-record-visibility.js";
 import type {
   SessionTranscriptRawDeltaLimits,
   SessionTranscriptRawDeltaResult,
 } from "./session-accessor.types.js";
-import { readSessionActorMemoryBoundedTail } from "./session-actor-memory-history-facts.js";
+import { MemoryHistoryBatch } from "./session-actor-memory-history-batch.js";
+import type { SessionActorMemoryHistoryReads } from "./session-actor-memory-history-contract.js";
+import {
+  readMemoryVisibilityInputs,
+  readSessionActorMemoryBoundedTail,
+} from "./session-actor-memory-history-facts.js";
 import {
   createSessionActorMemoryHistoryNavigation,
   memoryHistoryDisplayEvent,
@@ -124,11 +133,13 @@ export function readSessionActorMemoryRawDelta(
   };
 }
 
+type MemoryProjectionKey = `session.history.${SessionTranscriptProjectionSelection["kind"]}`;
+
 export function readSessionActorMemoryProjection(
   window: SessionActorMemoryWindow,
   scope: SessionActorMemoryHistoryScope,
   selection: SessionTranscriptProjectionSelection,
-): SessionTranscriptProjectionSelectionResults[SessionTranscriptProjectionSelection["kind"]] {
+): SessionActorMemoryHistoryReads[MemoryProjectionKey]["output"] {
   const navigation = createSessionActorMemoryHistoryNavigation(window);
   const { visibleHistory: history, active, tree } = navigation;
   const sessionId = window.hot.entry?.sessionId ?? "";
@@ -363,50 +374,84 @@ export function readSessionActorMemoryProjection(
       return recent(selection.options);
     case "page":
       return readPage(selection.options);
-    case "by-id": {
-      const row = find(selection.messageId);
-      if (!row) {
-        return { found: false, oversized: false };
+    case "by-id":
+    case "by-ids": {
+      const { messageIds, options } =
+        selection.kind === "by-id"
+          ? { messageIds: [selection.messageId], options: selection.options }
+          : selection.batch;
+      const remaining = new Set(messageIds);
+      const matches = new Map<string, ReadSessionMessageByIdResult>();
+      let currentIndex = 0;
+      let closedSeq = 0;
+      let preceding: SessionActorMemoryHistoryRow | undefined;
+      for (const row of active) {
+        const current = history[currentIndex] === row;
+        const previous = current ? history[currentIndex - 1] : preceding;
+        if (current) {
+          currentIndex++;
+        }
+        if (!isVisibleTranscriptRecord(row.event)) {
+          continue;
+        }
+        const seq = current ? currentIndex : closedSeq + 1;
+        const closed = row.activePosition <= (navigation.boundaryActivePosition ?? -1);
+        if (closed) {
+          const reset = row.event.type === "reset";
+          closedSeq = reset ? 0 : closedSeq + 1;
+          preceding = reset ? undefined : row;
+        }
+        const id = row.event.id;
+        if (typeof id !== "string" || !remaining.delete(id)) {
+          continue;
+        }
+        if (current || (closed && !options?.currentOnly)) {
+          const serializedBytes = row.serializedBytes - 1;
+          matches.set(
+            id,
+            options?.maxBytes !== undefined && serializedBytes > options.maxBytes
+              ? { found: true, oversized: true, seq, serializedBytes }
+              : {
+                  found: true,
+                  oversized: false,
+                  message: message(row, seq),
+                  seq,
+                  ...(options?.maxBytes !== undefined ? { serializedBytes } : {}),
+                  ...(options?.historyVisibility
+                    ? {
+                        historyContext: {
+                          displaySource,
+                          ...(previous ? { precedingMessage: message(previous, seq - 1) } : {}),
+                        },
+                      }
+                    : {}),
+                },
+          );
+        }
+        if (!remaining.size) {
+          break;
+        }
       }
-      const currentIndex = history.indexOf(row);
-      const rows =
-        currentIndex < 0
-          ? selection.options?.currentOnly
-            ? undefined
-            : closedHistory(row)
-          : history;
-      const index = rows?.indexOf(row) ?? -1;
-      if (index < 0 || !rows) {
-        return { found: false, oversized: false };
+      const lookup = (id: string) => matches.get(id) ?? { found: false, oversized: false };
+      if (selection.kind === "by-id") {
+        return lookup(selection.messageId);
       }
-      if (
-        selection.options?.maxBytes !== undefined &&
-        row.serializedBytes - 1 > selection.options.maxBytes
-      ) {
-        return {
-          found: true,
-          oversized: true,
-          seq: index + 1,
-          serializedBytes: row.serializedBytes - 1,
-        };
+      const runIds = new Set<string>();
+      for (const result of matches.values()) {
+        for (const value of [result.message, result.historyContext?.precedingMessage]) {
+          const runId =
+            readSessionTranscriptFailureRunId(value) ??
+            readNestedToolActivity(value)?.details.runId ??
+            readSessionTranscriptRunId(value);
+          if (runId) {
+            runIds.add(runId);
+          }
+        }
       }
-      return {
-        found: true,
-        oversized: false,
-        message: message(row, index + 1),
-        seq: index + 1,
-        ...(selection.options?.maxBytes !== undefined
-          ? { serializedBytes: row.serializedBytes - 1 }
-          : {}),
-        ...(selection.options?.historyVisibility
-          ? {
-              historyContext: {
-                displaySource,
-                ...(index > 0 ? { precedingMessage: message(rows[index - 1]!, index) } : {}),
-              },
-            }
-          : {}),
-      };
+      return new MemoryHistoryBatch(
+        messageIds.map(lookup),
+        readMemoryVisibilityInputs(navigation, runIds),
+      );
     }
     case "lookup":
       return {

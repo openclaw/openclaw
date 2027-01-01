@@ -16,7 +16,7 @@ import {
 import { captureWorktreeRunEndContext } from "../worktrees/run-end-lifecycle.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { prepareLocalSandboxWorkspace } from "./local-workspace.js";
-import { withSandboxRuntimePrune } from "./registry-lifecycle.js";
+import { acquireSandboxRuntimeUse, withSandboxRuntimePrune } from "./registry-lifecycle.js";
 import { useSandboxRegistryState } from "./registry.test-support.js";
 
 type Projection = Pick<
@@ -121,6 +121,49 @@ it("protects managed preparation and retained cleanup from pruning", async () =>
     release();
   }
   await prune();
+  expect(remove).toHaveBeenCalledOnce();
+});
+
+it("retires through the normal managed workspace and scope leases without self-deadlock", async () => {
+  fixture.reuse.mockResolvedValue("/projection/fixture");
+  using workspace = await prepareLocalSandboxWorkspace({
+    cfg: {},
+    agentId: fixture.owner.agentId,
+    sessionKey: fixture.owner.sessionKey,
+    sandbox: resolveSandboxConfigForAgent({}, fixture.owner.agentId),
+  });
+  await workspace!.protectRuntimeScope("synthetic-scope");
+  const remove = vi.fn(async (assertCurrent: () => void) => assertCurrent());
+  await workspace!.retireUnusedRuntime(remove);
+  expect(remove).toHaveBeenCalledOnce();
+  using competing = await acquireSandboxRuntimeUse({ scopeKey: "synthetic-scope" });
+  await workspace!.retireUnusedRuntime(remove);
+  expect(await competing.retireUnused(remove)).toBe(false);
+  expect(remove).toHaveBeenCalledOnce();
+});
+
+it("keeps a canceled workspace's retained execution lease until its owner releases", async () => {
+  fixture.reuse.mockResolvedValue("/projection/fixture");
+  const workspace = await prepareLocalSandboxWorkspace({
+    cfg: {},
+    agentId: fixture.owner.agentId,
+    sessionKey: fixture.owner.sessionKey,
+    sandbox: resolveSandboxConfigForAgent({}, fixture.owner.agentId),
+  });
+  await workspace!.protectRuntimeScope("synthetic-scope");
+  const release = workspace!.retain();
+  workspace![Symbol.dispose]();
+  using next = await acquireSandboxRuntimeUse({
+    scopeKey: "synthetic-scope",
+    workspaceDir: "/projection/fixture",
+  });
+  const remove = vi.fn(async () => {});
+  try {
+    expect(await next.retireUnused(remove)).toBe(false);
+  } finally {
+    release();
+  }
+  expect(await next.retireUnused(remove)).toBe(true);
   expect(remove).toHaveBeenCalledOnce();
 });
 

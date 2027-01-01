@@ -277,7 +277,7 @@ class ChatRealtimeTalkTest {
     ReflectionHelpers.getField<MutableStateFlow<GatewayTalkSetupReadiness>>(runtime, "_talkSetupReadiness").value =
       GatewayTalkSetupReadiness.unverified()
     try {
-      composeRule.onNodeWithContentDescription("Start Talk").performClick()
+      composeRule.onNodeWithContentDescription("Start voice conversation").performClick()
       composeRule.waitUntil(timeoutMillis = 5_000) { entered.isCompleted }
       action()
       composeRule.onAllNodes(isDialog()).assertCountEquals(0)
@@ -342,7 +342,7 @@ class ChatRealtimeTalkTest {
   }
 
   @Test
-  @Config(sdk = [31])
+  @Config(sdk = [31], qualifiers = "w400dp-h900dp-mdpi")
   fun dismissedDesktopReopensAfterTalkStartupOnExplicitTap() {
     showTalkChat()
     requestDesktopStep()
@@ -369,7 +369,7 @@ class ChatRealtimeTalkTest {
   @Config(sdk = [31])
   fun pendingDesktopWaitsForLiveCameraDismissal() {
     showTalkChat()
-    composeRule.onNodeWithContentDescription("Start Talk").performClick()
+    composeRule.onNodeWithContentDescription("Start voice conversation").performClick()
     composeRule.onNodeWithText("Open chat").assertExists()
     requestDesktopStep()
     composeRule.onAllNodes(isDialog()).assertCountEquals(1)

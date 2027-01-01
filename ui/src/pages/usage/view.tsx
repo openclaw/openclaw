@@ -283,18 +283,24 @@ function UsageView(props: UsageControlsProps & { loading: boolean; read: UsageRe
             </div>
           )}
         </Show>
+        <Show when={keepAnalytics() || props.data.creatorModelScope}>
+          <UsageCreators
+            analyticsVisible={showAnalytics()}
+            groups={activeAggregates().byCreator ?? []}
+            models={activeAggregates().byModel}
+            modelScope={props.data.creatorModelScope}
+            onModelChange={props.callbacks.display.onCreatorModelChange}
+            selectedKey={props.filters.creatorKey}
+            mode={props.display.chartMode}
+            onSelect={(creatorKey) => props.callbacks.filters.onScopeChange({ creatorKey })}
+          />
+        </Show>
         <Show when={keepAnalytics()}>
           <div
             hidden={!showAnalytics()}
             inert={!showAnalytics()}
             style={{ display: showAnalytics() ? "contents" : "none" }}
           >
-            <UsageCreators
-              groups={activeAggregates().byCreator ?? []}
-              selectedKey={props.filters.creatorKey}
-              mode={props.display.chartMode}
-              onSelect={(creatorKey) => props.callbacks.filters.onScopeChange({ creatorKey })}
-            />
             <UsageInsights
               totals={analyticsTotals()}
               aggregates={activeAggregates()}

@@ -116,6 +116,7 @@ function commitParentFork(
       cliSessionBindings: forkCliSessionBindings(
         parentEntry,
         (provider) => callbacks?.supportsCliFork?.(provider) ?? false,
+        sessionId,
       ),
       cliSessionIds: undefined,
       claudeCliSessionId: undefined,
