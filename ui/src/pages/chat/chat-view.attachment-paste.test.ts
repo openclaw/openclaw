@@ -211,16 +211,20 @@ describe("chat attachment paste", () => {
   const replacement = "The replacement. ".repeat(70).trim();
   it.each([
     [draft, replacement, 0],
-    ["[TEXT] into French", "Translate ", 1],
+    ["[TEXT] into French", `Translate ${replacement}`, 0],
     ["[TEXT]", `Translate ${replacement} into French`, 0],
-  ] as const)("replaces %s with a long paste", async (selection, expected, cards) => {
+    [0, `${replacement}${draft}`, 0],
+    [10, `Translate ${replacement}[TEXT] into French`, 0],
+    [draft.length, draft, 1],
+  ] as const)("pastes long text over %s in a draft", async (selection, expected, cards) => {
     const onAttachmentsChange = vi.fn<(attachments: ChatAttachment[]) => void>();
     const textarea = getComposerTextarea(
       renderChatView({ draft, getDraft: () => draft, onAttachmentsChange }),
     );
     textarea.focus();
-    const start = draft.indexOf(selection);
-    textarea.setSelectionRange(start, start + selection.length);
+    const start = typeof selection === "number" ? selection : draft.indexOf(selection);
+    const end = typeof selection === "number" ? start : start + selection.length;
+    textarea.setSelectionRange(start, end);
     textarea.dispatchEvent(createPasteEvent(replacement));
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 0);

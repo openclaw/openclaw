@@ -91,7 +91,9 @@ export async function forwardToReleaseLauncher(rootUrl, beforeProfileLaunch) {
     process.platform === "linux" &&
     path.basename(path.dirname(root)) === "node_modules" &&
     (process.env.OPENCLAW_PROFILE?.trim() ||
-      process.argv.some((arg) => arg === "--profile" || arg.startsWith("--profile=")))
+      process.argv.some(
+        (arg) => arg === "--dev" || arg === "--profile" || arg.startsWith("--profile="),
+      ))
   ) {
     const candidate = await import(new URL("dist/cli/profile-launcher.js", rootUrl).href)
       .then(({ resolveProfileLauncher }) => resolveProfileLauncher(root, marker))

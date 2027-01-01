@@ -24,6 +24,7 @@ import {
   enqueueSystemEvent,
   peekSystemEventEntries,
 } from "../infra/system-events.js";
+import { flushLogger, setLoggerOverride } from "../logging/logger.js";
 import {
   resetGatewayWorkAdmission,
   tryBeginGatewaySuspendAdmission,
@@ -77,6 +78,7 @@ import {
   readBackgroundProcesses,
   stopBackgroundProcess,
 } from "./bash-process-observation.js";
+import { listActiveProcessSessionReferences } from "./bash-process-references.js";
 import {
   getSession,
   getFinishedSession,
@@ -379,6 +381,54 @@ void it("observes durable completion outside the initiating request context", as
   });
 });
 
+for (const stopping of [true, false]) {
+  void it(`${stopping ? "doesn't report" : "reports"} a status check that fails ${stopping ? "because the Gateway stops" : "while the Gateway runs"}`, async (t) => {
+    await scenario(async (state) => {
+      const connection = new GatewayConnectionWork();
+      const log = state.path("exec-warnings.log");
+      setLoggerOverride({ level: "warn", consoleLevel: "silent", file: log });
+      let now = Math.floor(performance.now());
+      t.mock.method(performance, "now", () => now);
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      try {
+        await initializeDurableProcesses({ observationSignal: connection.signal });
+        const { id } = await launch(state, false);
+        const checked = createDeferredCore();
+        const held = createDeferredCore<{ state: "missing" }>();
+        t.mock.method(systemdDurableSupervisor, "read", async () => {
+          checked.resolve();
+          if (stopping) {
+            return await held.promise;
+          }
+          throw new Error("status check failed");
+        });
+        now += 1000;
+        t.mock.timers.tick(1000);
+        await checked.promise;
+        if (stopping) {
+          connection.beginClose(createAgentRunRestartAbortError());
+        }
+        await assert.rejects(getSession(id)!.durable!.drain(), {
+          name: stopping ? "AbortError" : "Error",
+        });
+        held.resolve({ state: "missing" });
+        await nextTurn();
+        await flushLogger();
+        const warnings = await fs.readFile(log, "utf8").catch(() => "");
+        assert.equal(
+          warnings.includes("durable process observation or persistence failed"),
+          !stopping,
+        );
+        assert.equal(getSession(id)?.exited, false);
+      } finally {
+        t.mock.timers.reset();
+        t.mock.restoreAll();
+        setLoggerOverride(null);
+      }
+    });
+  });
+}
+
 void it("retires a chat admission with a durable service and a pending status check", async (t) => {
   await scenario(async (state) => {
     const connection = new GatewayConnectionWork();
@@ -532,7 +582,18 @@ for (const variant of ["titled", "untitled", "sensitive", "indirect", "legacy"] 
         await store.upsert(record);
       }
       await initializeDurableProcesses();
-      assert.equal(name(), variant === "legacy" ? "Durable background" : expected);
+      const restoredName = variant === "legacy" ? "Durable background" : expected;
+      assert.equal(name(), restoredName);
+      const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
+      const listed = await tool.execute("list", { action: "list" });
+      assert.partialDeepStrictEqual(listed.details, {
+        sessions: [{ sessionId: id, name: restoredName }],
+      });
+      assert.ok(JSON.stringify(listed.content).includes(restoredName));
+      assert.equal(
+        listActiveProcessSessionReferences({ scopeKey: sessionKey })[0]?.name,
+        restoredName,
+      );
     });
   });
 }
@@ -1137,13 +1198,20 @@ void it("returns only output no acknowledged poll returned on the first poll aft
     acknowledgeInternalToolResult(acknowledged);
     await disposeDurableProcesses();
     resetProcessRegistryForTests();
-    await fs.appendFile(record!.logPath, "while down\n");
-    await initializeDurableProcesses();
+    await fs.appendFile(record!.logPath, "x".repeat(19_000) + "y".repeat(988) + "\nwhile down\n");
+    await withEnvAsync({ OPENCLAW_BASH_PENDING_MAX_OUTPUT_CHARS: "1000" }, () =>
+      initializeDurableProcesses(),
+    );
     const restored = await poll("restored");
-    assert.match(JSON.stringify(restored.content), /while down/);
+    assert.doesNotMatch(
+      JSON.stringify(restored.content),
+      /x{2}/,
+      "restored poll must retain only the configured pending tail",
+    );
+    assert.match(JSON.stringify(restored.content), /y{988}\\nwhile down/);
     assert.doesNotMatch(JSON.stringify(restored.content), /worker ready/);
     const log = await tool.execute("log", { action: "log", sessionId: id });
-    assert.match(JSON.stringify(log.content), /worker ready\\nwhile down/);
+    assert.match(JSON.stringify(log.content), /worker ready\\nx{19000}y{988}\\nwhile down/);
     acknowledgeInternalToolResult(restored);
     await fs.appendFile(record!.logPath, "direct only\n");
     const direct = await tool.execute("direct", { action: "poll", sessionId: id });

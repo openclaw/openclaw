@@ -378,6 +378,29 @@ describe("origin warnings", () => {
     expectContains(warnings[0], fragments);
   });
 
+  it.each([
+    [{ work: { appId: "2" } }, 1],
+    [{}, 0],
+    [{ work: { appId: "2", enabled: false } }, 0],
+  ])("names cron settings that send to QQ without a bot for %j", async (accounts, count) => {
+    const to = "qqbot:c2c:M9";
+    const warnings = await collectWarnings({
+      channels: { qqbot: { appId: "1", accounts } },
+      cron: {
+        delivery: { to },
+        failureAlert: { channel: "qqbot", to, accountId: "default" },
+        agents: { main: { failureAlert: { channel: "qqbot", to } } },
+      },
+    });
+    expect(warnings).toHaveLength(count);
+    if (count > 0) {
+      expectContains(warnings[0], [
+        "naming a bot: cron.delivery, cron.agents.main.failureAlert.",
+        "one of: default, work.",
+      ]);
+    }
+  });
+
   it("names QQBot groups whose restricted policy leaves their tools available", async () => {
     const restricted = { toolPolicy: "restricted" };
     const none = { toolPolicy: "none" };

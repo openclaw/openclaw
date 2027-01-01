@@ -107,6 +107,7 @@ export function applyJobResult(
     triggeredCronRetryAfterMs?: number;
     scheduleOwnership?: CronScheduleOwnership;
     scheduleOwnershipAtMs?: number;
+    releasedRetryAtMs?: number;
     replacedOneShot?: boolean;
     replay?: boolean;
     replaySchedule?: { nextRunAtMs?: number };
@@ -180,7 +181,7 @@ export function applyJobResult(
       delivery: result.delivery,
       delivered: result.delivered,
       deliveryAttempted: result.deliveryAttempted,
-      error: result.deliveryError ?? result.error,
+      error: result.deliveryError,
       deliverySuppressionReason: result.deliverySuppressionReason,
     });
   const primaryDelivery = opts.primaryDelivery ?? deliveryState;
@@ -614,7 +615,11 @@ export function applyJobResult(
       } else {
         job.state.nextRunAtMs = nextRunAtMs;
         job.state.pacedNextRunAtMs = previousScheduleState.pacedNextRunAtMs;
-        job.state.forcePreservedNextRunAtMs = nextRunAtMs;
+        job.state.forcePreservedNextRunAtMs =
+          nextRunAtMs ??
+          (runFailed && permanentFailure?.recovery === "enable"
+            ? opts.releasedRetryAtMs
+            : undefined);
       }
     } else if (result.status === "error" && isJobEnabled(job)) {
       const retryDecision = resolveTransientCronRetryDecision({
@@ -866,6 +871,7 @@ export function applyOutcomeToAuthoritativeJob(
     request?: {
       preserveCadence: boolean;
       scheduleOwnershipAtMs: number;
+      releasedRetryAtMs?: number;
       onExitWatcherCompletion?: boolean;
     };
   },
@@ -954,6 +960,7 @@ export function applyOutcomeToAuthoritativeJob(
     triggeredCronRetryAfterMs:
       triggerOwnership === "current" ? opts.triggeredCronRetryAfterMs : undefined,
     scheduleOwnershipAtMs: opts.request?.scheduleOwnershipAtMs,
+    releasedRetryAtMs: opts.request?.releasedRetryAtMs,
     replacedOneShot: result.activeJobMarker?.oneShotMoved === true && job.schedule.kind === "at",
     onExitWatcherCompletion: opts.request?.onExitWatcherCompletion,
     oneShotFailedAttempts: opts.oneShotFailedAttempts,
