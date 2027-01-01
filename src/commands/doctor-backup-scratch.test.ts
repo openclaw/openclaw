@@ -105,7 +105,7 @@ it.runIf(process.platform === "darwin")(
     const preload = path.join(root, "stall.cjs");
     await fs.writeFile(
       preload,
-      `if (process.argv.at(-1) === ${JSON.stringify(blocked)}) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);`,
+      `if (process.argv.at(-1) === ${JSON.stringify(blocked)}) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000);`,
     );
     vi.stubEnv("NODE_OPTIONS", `--require=${JSON.stringify(preload)}`);
     await noteBackupScratchHealth({ OPENCLAW_TIMEOUTS: '{"doctor.backup-folder":1500}' }, true);

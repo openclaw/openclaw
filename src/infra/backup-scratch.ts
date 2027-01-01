@@ -6,6 +6,7 @@ import path from "node:path";
 import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { getChildLogger } from "../logging/logger.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { backupScratchName, listBackupScratch } from "./backup-scratch-listing.js";
 import { listDirectoryTreeStrict } from "./directory-walk.js";
 import { ignoreMissingPath, isMissingPathError } from "./errno.js";
 import { formatErrorMessage } from "./errors.js";
@@ -31,8 +32,6 @@ import {
   type SqliteStagingToken,
 } from "./sqlite-staging-token.js";
 
-const scratchName =
-  /^openclaw-backup-(?:owned-|retired-)?(?:[A-Za-z0-9]{6}|[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})$/u;
 const ownedPrefix = "openclaw-backup-owned-";
 const retiredPrefix = "openclaw-backup-retired-";
 
@@ -390,8 +389,7 @@ export async function finishBackupScratch(
 
 async function readScratchRoot(folder: string, timeoutMs?: number) {
   if (timeoutMs === undefined || folder === os.tmpdir()) {
-    const root = await fs.realpath(folder).catch(ignoreMissingPath);
-    return root ? { root, names: await fs.readdir(root) } : undefined;
+    return listBackupScratch(folder);
   }
   const worker = resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.backupScratchProbe);
   const result = await runCommandWithTimeout(
@@ -401,14 +399,26 @@ async function readScratchRoot(folder: string, timeoutMs?: number) {
   if (result.termination === "timeout") {
     throw new Error("The folder took too long to open. Check that OpenClaw can read it.");
   }
-  if (result.code !== 0 || result.outputLimitExceeded) {
-    throw new Error("Couldn’t read the backup folder. Check its permissions.");
+  if (result.stdoutTruncatedBytes || result.outputLimitExceeded || result.outputErrorStream) {
+    throw new Error("The folder listing was incomplete. Doctor skipped this folder.");
+  }
+  if (result.code !== 0) {
+    if (result.stdout === "ENOTDIR") {
+      throw new Error("This path no longer points to a folder.");
+    }
+    if (result.stdout === "EACCES" || result.stdout === "EPERM") {
+      throw new Error("Access denied. Check that OpenClaw can read this folder.");
+    }
+    throw new Error("Couldn’t read the backup folder.");
+  }
+  if (!result.stdout) {
+    return undefined;
   }
   const [root, ...names] = result.stdout.split("\0");
-  if (root && !path.isAbsolute(root)) {
-    throw new Error("Couldn’t identify the backup folder.");
+  if (!root || !path.isAbsolute(root) || names.some((name) => !backupScratchName.test(name))) {
+    throw new Error("Couldn’t verify the backup folder listing.");
   }
-  return root ? { root, names } : undefined;
+  return { root, names };
 }
 
 export async function maintainBackupScratch(params: {
@@ -434,9 +444,6 @@ export async function maintainBackupScratch(params: {
       const { root, names } = listing;
       roots.add(root);
       for (const name of names) {
-        if (!scratchName.test(name)) {
-          continue;
-        }
         const directory = path.join(root, name);
         let release: SqliteStagingToken | undefined;
         try {

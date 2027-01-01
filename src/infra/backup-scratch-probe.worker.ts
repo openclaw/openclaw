@@ -1,9 +1,14 @@
-import fs from "node:fs/promises";
-import { ignoreMissingPath } from "./errno.js";
+import { listBackupScratch } from "./backup-scratch-listing.js";
+import { isErrno } from "./errno.js";
 
-const root = await fs.realpath(process.argv[2]!).catch(ignoreMissingPath);
-if (root) {
-  const names = await fs.readdir(root);
-  const candidates = names.filter((name) => name.startsWith("openclaw-backup-"));
-  process.stdout.write([root, ...candidates].join("\0"));
+try {
+  const listing = await listBackupScratch(process.argv[2]!);
+  if (listing) {
+    process.stdout.write([listing.root, ...listing.names].join("\0"));
+  }
+} catch (error) {
+  if (isErrno(error) && error.code) {
+    process.stdout.write(error.code);
+  }
+  process.exitCode = 1;
 }
