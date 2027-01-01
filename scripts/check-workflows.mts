@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, type Dirent, readFileSync, readdirSync } from "node:fs";
+import { hash } from "node:crypto";
+import { accessSync, constants, type Dirent, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { createPCRE2, EXTRA_FLAGS, FLAGS, type PCRE2 } from "pcre2-wasm";
@@ -322,6 +323,13 @@ function selectPinnedHooks(
 
 type SelectedHook = ReturnType<typeof selectPinnedHooks>[number];
 
+function workflowDigest(file: string) {
+  if (statSync(file, { throwIfNoEntry: false })?.isFile()) {
+    return hash("sha256", readFileSync(file));
+  }
+  return null;
+}
+
 async function runHooks(
   hooks: SelectedHook[],
   runHook: (hook: SelectedHook) => void | Promise<void>,
@@ -334,7 +342,14 @@ async function runHooks(
         hook.cache.tool === "zizmor" &&
         hook.cache.args?.some((arg) => arg === "--fix" || arg.startsWith("--fix="));
       if (customized || mutating) {
+        const before = hook.selected.map(workflowDigest);
         runManagedHook(hook, "configured");
+        if (hook.selected.some((file, index) => workflowDigest(file) !== before[index])) {
+          console.error(
+            `[check-workflows] ${hook.cache.tool} changed workflow files. Inspect the changes and rerun.`,
+          );
+          throw new WorkflowFailure({ message: null, status: 1 });
+        }
       } else {
         await runHook(hook);
       }

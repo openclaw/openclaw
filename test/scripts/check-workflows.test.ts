@@ -478,6 +478,37 @@ describe("check-workflows", () => {
     expect(readFileSync(path.join(temp, "home"), "utf8")).toContain("openclaw-");
   });
 
+  it.skipIf(process.platform === "win32").each(["pre-commit", "prek"])(
+    "detects untracked workflow changes even when %s reports success",
+    (runner) => {
+      const { temp, configPath, config } = workflowFixture();
+      writeFileSync(
+        configPath,
+        config.replace("- id: zizmor", "- id: zizmor\n        entry: zizmor --offline --fix"),
+      );
+      writeCommand(temp, "node", ["echo unexpected > post"]);
+      writeCommand(temp, runner, [
+        'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
+        'test "$4" = zizmor || exit 9',
+        '/bin/cp "$3" selected',
+        "echo fixed >> .github/workflows/a.yaml",
+      ]);
+      const result = spawnSync(testNodeExecPath, [scriptPath], {
+        cwd: temp,
+        encoding: "utf8",
+        env: { HOME: temp, PATH: temp, SKIP: "actionlint" },
+      });
+      expect(result.status, result.stderr).toBe(1);
+      expectContains(
+        result.stderr,
+        "zizmor changed workflow files",
+        "[check-workflows] FAILED (exit 1)",
+      );
+      expect(readFileSync(path.join(temp, "selected"), "utf8")).toContain("zizmor --offline");
+      expect(existsSync(path.join(temp, "post"))).toBe(false);
+    },
+  );
+
   it.skipIf(process.platform === "win32")(
     "keeps customized workflow stores distinct for comma-colliding dependencies",
     () => {
