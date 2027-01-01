@@ -4,7 +4,13 @@ import { createAssistantOutput } from "./assistant-output.js";
 import { processResponsesStream as processTransportStream } from "./openai-responses-stream-internal.js";
 
 type ProcessResult = {
-  events: { type: string; contentIndex?: number; delta?: string; content?: string }[];
+  events: {
+    type: string;
+    contentIndex?: number;
+    delta?: string;
+    content?: string;
+    buffered?: true;
+  }[];
   content: ReturnType<typeof projectBlock>[];
   responseId: string | null;
   responseAccessProgram?: AssistantMessage["responseAccessProgram"];
@@ -35,6 +41,7 @@ function projectEvent(event: AssistantMessageEvent): ProcessResult["events"][num
     type: event.type,
     contentIndex: event.contentIndex,
     ...("delta" in event ? { delta: event.delta } : {}),
+    ...("buffered" in event && event.buffered === true ? { buffered: true } : {}),
     ...("content" in event ? { content: event.content } : {}),
   };
 }

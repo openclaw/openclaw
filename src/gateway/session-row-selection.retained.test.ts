@@ -400,7 +400,8 @@ it("streams owner counts through archive partitions and trusts admitted agent id
   });
   let filtered = 0;
   const filter = listFilters.filterSessionEntries;
-  using normalized = vi.spyOn(sessionKeys, "normalizeAgentId");
+  using normalized = vi.spyOn(sessionKeys, "normalizeAgentIdSelectorStrict");
+  using lenient = vi.spyOn(sessionKeys, "normalizeAgentId");
   using _ = vi.spyOn(listFilters, "filterSessionEntries").mockImplementation((params) => {
     expect(read).toBe(filtered);
     const result = filter(params);
@@ -419,6 +420,8 @@ it("streams owner counts through archive partitions and trusts admitted agent id
       expect(result.totalCount).toBe(archived === "all" ? 1024 : 512);
       expect(read).toBe(result.totalCount + Number(archived !== true));
       expect(new Set(normalized.mock.calls.map(([id]) => id))).toEqual(new Set([" MAIN "]));
+      expect(lenient.mock.calls.map(([id]) => id)).not.toContain("main");
+      expect(lenient.mock.calls.map(([id]) => id)).not.toContain("ops");
       expect(result.entries.map(([, entry]) => entry.sessionId)).toEqual(
         Array.from({ length: 10 }, (_value, index) =>
           String(1023 - Number(archived === false) - index * (archived === "all" ? 1 : 2)),

@@ -62,6 +62,7 @@ export function mutateCronExternalStateInWorker(
                     value: resolveFailureAlert({ deps: { cronConfig, defaultAgentId } }, job),
                   },
                 };
+                const { queuedAtMs, runningAtMs, runningReceiptId } = job.state;
                 job.state.consecutiveErrors = Math.max(job.state.consecutiveErrors ?? 0, 4);
                 applyJobResult(
                   state,
@@ -69,6 +70,7 @@ export function mutateCronExternalStateInWorker(
                   {
                     status: "error",
                     error: change.error,
+                    failureNotificationDetail: change.detail,
                     errorReason: undefined,
                     executionStarted: false,
                     startedAt: nowMs,
@@ -77,6 +79,7 @@ export function mutateCronExternalStateInWorker(
                   { deferredNotifications: outcome.notifications },
                 );
                 job.state.nextRunAtMs = undefined;
+                Object.assign(job.state, { queuedAtMs, runningAtMs, runningReceiptId });
               }
               break;
             }
