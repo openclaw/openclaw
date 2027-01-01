@@ -39,7 +39,8 @@ export function prepareRestartCompletionCustody(
       (child) =>
         child.requesterAgentId === agentId &&
         subagentRuns.isCompletionAuthorityRetired(child) &&
-        child.delivery?.status === "pending",
+        (child.delivery?.status === "pending" ||
+          (child.delivery?.status === "delivered" && child.cleanupCompletedAt === undefined)),
     );
     for (const child of retired) {
       bindGatewayContextResolver(child, context.resolveGatewayContext);

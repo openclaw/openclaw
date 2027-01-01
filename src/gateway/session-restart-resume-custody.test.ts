@@ -98,6 +98,20 @@ describe("which results go on after a restart", () => {
   );
 
   it.each([
+    { cleanupCompletedAt: undefined, finishes: true },
+    { cleanupCompletedAt: 2, finishes: false },
+  ])("a result the cut-off turn had read finishes its cleanup: $finishes", (row) =>
+    withParent({ lifecycleRunId: "cut-off" }, async () => {
+      storedHelper("helper", {
+        delivery: { status: "delivered", readByRunId: "cut-off" },
+        cleanupCompletedAt: row.cleanupCompletedAt,
+      });
+      (await afterRestart()).custody.resume();
+      expect(resumedRuns()).toEqual(row.finishes ? ["helper"] : []);
+    }),
+  );
+
+  it.each([
     { stored: "token-a", marker: undefined, startup: "token-a", goesOn: true },
     { stored: "token-a", marker: undefined, startup: "token-b", goesOn: false },
     { stored: undefined, marker: undefined, startup: "token-b", goesOn: false },
