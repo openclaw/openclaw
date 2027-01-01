@@ -127,8 +127,8 @@ export async function buildDiscordMessageProcessContext(params: {
   const senderLabel = sender.label;
   const isForumParent =
     threadParentType === ChannelType.GuildForum || threadParentType === ChannelType.GuildMedia;
-  const forumParentSlug =
-    isForumParent && threadParentName ? normalizeDiscordSlug(threadParentName) : "";
+  const threadParentSlug = threadParentName ? normalizeDiscordSlug(threadParentName) : "";
+  const forumParentSlug = isForumParent ? threadParentSlug : "";
   const threadChannelId = threadChannel?.id;
   const threadParentInheritanceEnabled = discordConfig?.thread?.inheritParent ?? false;
   const isForumStarter =
@@ -569,6 +569,11 @@ export async function buildDiscordMessageProcessContext(params: {
       ...(preflightAudioTranscript !== undefined ? { Transcript: preflightAudioTranscript } : {}),
       GroupSubject: isDirectMessage ? undefined : groupChannel,
       GroupChannel: groupChannel,
+      GroupPolicyChannel: threadChannel
+        ? channelConfig?.matchSource === "parent"
+          ? channelConfig.matchKey
+          : threadParentSlug && `#${threadParentSlug}`
+        : undefined,
       ...(isGuildMessage ? { GroupRequireMention: ctx.groupRequireMention } : {}),
       ChannelStructuredContext: channelStructuredContext,
       OwnerAllowFrom: ownerAllowFrom,

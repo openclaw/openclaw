@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { on } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
@@ -12,11 +11,7 @@ import {
   installDatabaseEngineSelection,
   type DatabaseEngineSelection,
 } from "../../infra/database-engine/context.js";
-import {
-  executeSqliteQuerySync,
-  getNodeSqliteKysely,
-  iterateSqliteQuerySync,
-} from "../../infra/kysely-sync.js";
+import { executeSqliteQuerySync, iterateSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { withSqliteDatabaseAdmissionExchange } from "../../infra/sqlite-database-admission.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import {
@@ -40,6 +35,7 @@ import {
   MAX_MATERIALIZED_ARCHIVE_BATCH_BYTES,
   publishEncodedSessionTranscriptArchive,
   resolveSqliteTranscriptArchivePath,
+  sqliteArchiveTemporaryPath,
 } from "./session-accessor.sqlite-archive-artifact.js";
 import type {
   SessionColdBatchInput,
@@ -79,6 +75,8 @@ import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import type { SqliteArchiveMutationRequest } from "./session-cold-storage-worker.js";
 import type { SessionColdSource } from "./session-cold-storage.types.js";
 import { transcriptEventJsonSql } from "./transcript-payload-read.js";
+import { assertTranscriptV2Coverage } from "./transcript-v2-read.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 type ArchiveWorkerData = (
   | SqliteArchiveOneShotWorkerData
@@ -108,7 +106,8 @@ function* readTranscriptArchiveRows(
     }
     return;
   }
-  const db = getNodeSqliteKysely<TranscriptArchiveDatabase>(database.db);
+  assertTranscriptV2Coverage(database.db, sessionId);
+  const db = getTranscriptKysely<TranscriptArchiveDatabase>(database.db);
   yield* iterateSqliteQuerySync(
     database.db,
     db
@@ -206,7 +205,7 @@ async function encodeStagedTranscriptArchive(params: {
     sessionId: params.sessionId,
     nowMs: createdAt,
   })}${compressed ? ".zst" : ""}`;
-  const encodedPath = `${archivePath}.${randomUUID()}.stage`;
+  const encodedPath = sqliteArchiveTemporaryPath(archivePath, "stage");
   trackSqliteArchiveTemporaryFile(encodedPath, true);
   try {
     await pipeline([
@@ -240,13 +239,16 @@ export async function materializeTranscriptArchiveInWorker(
     }
   };
   assertSource();
-  const stagedPath = `${resolveSqliteTranscriptArchivePath({
-    archiveDirectory: input.archiveDirectory,
-    generation: "snapshot" in input ? (input.snapshot.generation ?? undefined) : undefined,
-    identityOwner: "registry",
-    reason: input.reason,
-    sessionId: input.sessionId,
-  })}.${randomUUID()}.jsonl-stage`;
+  const stagedPath = sqliteArchiveTemporaryPath(
+    resolveSqliteTranscriptArchivePath({
+      archiveDirectory: input.archiveDirectory,
+      generation: "snapshot" in input ? (input.snapshot.generation ?? undefined) : undefined,
+      identityOwner: "registry",
+      reason: input.reason,
+      sessionId: input.sessionId,
+    }),
+    "jsonl-stage",
+  );
   trackSqliteArchiveTemporaryFile(stagedPath, true);
   try {
     const opened = withFreshOpenClawAgentDatabaseReadOnly(
@@ -364,7 +366,7 @@ export function publishTranscriptArchiveInWorker(
         ) {
           throw new Error("SQLite archive publication database was replaced");
         }
-        const db = getNodeSqliteKysely<TranscriptArchiveDatabase>(database.db);
+        const db = getTranscriptKysely<TranscriptArchiveDatabase>(database.db);
         return executeSqliteQuerySync(
           database.db,
           db

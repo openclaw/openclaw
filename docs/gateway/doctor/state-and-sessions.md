@@ -146,7 +146,7 @@ Run `openclaw doctor --fix` before you move SQLite stores to PostgreSQL. The mov
 
     **Cleanup.** `--fix` removes broken plugin links and old npm copies that hide a bundled plugin, and repairs the link that npm plugins use to find OpenClaw.
 
-    **Reinstall.** Doctor can reinstall downloadable plugins that your config uses, and update official plugins that must match your OpenClaw version. The Gateway never installs plugins at startup. If a plugin still needs repair after an update, run `openclaw doctor --fix` again, or use the command it prints, for example `openclaw plugins install clawhub:demo@1.2.3 --force`.
+    **Reinstall.** Doctor can reinstall downloadable plugins that your config uses, and update official plugins that must match your OpenClaw version. After it starts, the Gateway can install missing plugins that your config uses. If a new channel plugin only has to be turned on or added to `plugins.allow`, the Gateway log says so. If a plugin still needs repair after an update, run `openclaw doctor --fix` again, or use the command it prints, for example `openclaw plugins install clawhub:demo@1.2.3 --force`.
 
   </Accordion>
 </AccordionGroup>

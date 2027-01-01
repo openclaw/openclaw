@@ -46,14 +46,16 @@ function isMissingReference(
   const boundaries = owner
     ? [owner]
     : [path.dirname(baseDir), path.dirname(dir), collection, ...projectRoots];
-  const candidates = new Set([path.resolve(owner ?? baseDir, name)]);
+  const headingPath = ref.kind === "path" ? /^([^#]+\.md)#[\w-]+$/iu.exec(name)?.[1] : undefined;
+  const relativePaths = headingPath ? [name, headingPath] : [name];
+  const candidateRoots = new Set([owner ?? baseDir]);
   if (name.startsWith("../")) {
-    candidates.add(path.resolve(dir, name));
+    candidateRoots.add(dir);
   }
   if (ref.kind === "path" && !anchored && !owner) {
     if (ref.checkout || SOURCE_PATH.test(name)) {
       for (const root of projectRoots) {
-        candidates.add(path.resolve(root, name));
+        candidateRoots.add(root);
       }
     } else if (!name.startsWith("./")) {
       const resourceDir = path.join(dir, name.slice(0, name.indexOf("/")));
@@ -64,8 +66,11 @@ function isMissingReference(
   }
 
   const checkType = ref.kind === "link" && name.endsWith("/") ? "isDirectory" : "isFile";
-  return [...candidates].every(
-    (candidate) => isInScope(candidate, boundaries) && !safeStatSync(candidate)?.[checkType](),
+  return [...candidateRoots].every((root) =>
+    relativePaths.every((relativePath) => {
+      const candidate = path.resolve(root, relativePath);
+      return isInScope(candidate, boundaries) && !safeStatSync(candidate)?.[checkType]();
+    }),
   );
 }
 

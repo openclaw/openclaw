@@ -17,6 +17,7 @@ interface ProviderRetrySettings {
   timeoutMs?: number;
   maxRetries?: number;
   maxRetryDelayMs?: number;
+  maxRetryWindowMs?: number;
 }
 
 interface RetrySettings {

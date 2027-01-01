@@ -175,10 +175,10 @@ export async function runConfigOperations(params: {
       ].join("\n"),
     );
   }
-  const mutationStart = await loadValidConfigForWrite(
-    runtime,
-    params.databaseOnly ? { databaseOnly: true } : undefined,
-  );
+  const mutationStart = await loadValidConfigForWrite(runtime, {
+    ...(params.databaseOnly ? { databaseOnly: true } : {}),
+    ...(options.dryRun && options.json ? { dryRunJson: true } : {}),
+  });
   const { snapshot } = mutationStart;
   const currentExpectation = params.currentExpectation;
   let assertCurrentExpectation: (() => void) | undefined;
@@ -361,7 +361,9 @@ export async function runConfigOperations(params: {
       setAtPath(next, operation.setPath, operation.value, pathOptions);
       suppliedPaths = [operation.setPath];
     }
-    suppliedValuePaths.push(...suppliedPaths.map((path) => roster.writePath(path)));
+    for (const path of suppliedPaths) {
+      suppliedValuePaths.push(roster.writePath(path));
+    }
     explicitSetPaths.push(recordOperation(operation));
   }
   roster.finish();

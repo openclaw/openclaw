@@ -19,6 +19,7 @@ import {
   analyzeArgvCommand,
   commitExecAuthorizationLocked,
   createExecApprovalPolicySnapshot,
+  execApprovalRenewalHint,
   hasDurableExecApproval,
   isExecApprovalPolicySnapshotCurrent,
   maxAsk,
@@ -39,12 +40,13 @@ import {
 } from "../infra/exec-auto-review.js";
 import {
   requestExecHostViaSocket,
+  supportsExecHostApprovalFormat,
+  type ExecHostDeadline,
   type ExecHostRequest,
   type ExecHostRunResult,
 } from "../infra/exec-host.js";
 import { resolveExecSafeBinRuntimePolicy } from "../infra/exec-safe-bin-runtime-policy.js";
 import {
-  extractEnvAssignmentKeysFromDispatchWrappers,
   hasPosixShellStartupBeforeInlineCommand,
   isBlockedShellWrapperCommand,
   isShellWrapperInvocation,
@@ -57,9 +59,11 @@ import {
   withHostExecInheritedEnvOmitted,
 } from "../infra/host-env-security.js";
 import { buildExecRoutingEnv, SUBAGENT_EXEC_ENV_VAR } from "../infra/openclaw-exec-env.js";
+import { resolvePowerShellFileOperand } from "../infra/shell-inline-command.js";
 import {
   prepareSystemRunExecutableIdentityBinding,
-  resolveMutableFileOperandSnapshot,
+  prepareSystemRunMutableFileBinding,
+  resolvePreparedFileOperandSnapshot,
   type SystemRunMutableFileBinding,
 } from "../infra/system-run-approval-binding.js";
 import { normalizeSystemRunApprovalPlan } from "../infra/system-run-approval-plan.js";
@@ -89,6 +93,7 @@ import {
 } from "./invoke-system-run-denied.js";
 import {
   buildEnvOverrideRejectionMessage,
+  getEnvAssignmentError,
   hardenApprovedExecutionPaths,
   revalidateApprovedExecutionPaths,
 } from "./invoke-system-run-plan.js";
@@ -143,6 +148,7 @@ export async function resolveEffectiveSystemRunExecPolicy(params: {
 type HandleSystemRunInvokeOptions = {
   params: SystemRunParams;
   skillBins: SkillBinsProvider;
+  deadline?: ExecHostDeadline;
   signal?: AbortSignal;
   runCommand: typeof runCommand;
   sendNodeEvent?: (event: string, payload: ExecEventPayload) => Promise<void>;
@@ -260,19 +266,9 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
   if (forwardedDelayedApproval && !delayedApprovalPolicySnapshot) {
     return invalid("delayed approval requires a prepared policy snapshot");
   }
-  const envAssignmentKeys = extractEnvAssignmentKeysFromDispatchWrappers(command.argv);
-  const envAssignmentOverrides =
-    envAssignmentKeys.length > 0
-      ? Object.fromEntries(envAssignmentKeys.map((key) => [key, "1"]))
-      : undefined;
-  const envAssignmentDiagnostics = inspectHostExecEnvOverrides({
-    overrides: envAssignmentOverrides,
-    blockPathOverrides: true,
-  });
-  if (envAssignmentDiagnostics.rejectedOverrideBlockedKeys.length > 0) {
-    return invalid(
-      `SYSTEM_RUN_DENIED: command env assignment rejected (blocked env assignment keys: ${envAssignmentDiagnostics.rejectedOverrideBlockedKeys.join(", ")})`,
-    );
+  const assignmentError = getEnvAssignmentError(command.argv);
+  if (assignmentError) {
+    return invalid(assignmentError);
   }
   const envOverrideDiagnostics = inspectHostExecEnvOverrides({
     overrides: opts.params.env ?? undefined,
@@ -296,7 +292,11 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
   }
   const env = withHostExecInheritedEnvOmitted(
     opts.params.executionContext ? ["OPENCLAW_CHANNEL_CONTEXT", SUBAGENT_EXEC_ENV_VAR] : [],
-    () => sanitizeHostExecEnv({ overrides: envOverrides, blockPathOverrides: true }),
+    () =>
+      sanitizeHostExecEnv({
+        overrides: envOverrides,
+        blockPathOverrides: true,
+      }),
   );
   const validatedApprovalSource: ExecHostRequest["approvalSource"] = approvalSource ?? undefined;
   const execution = { sessionKey, runId, commandText, suppressNotifyOnExit };
@@ -453,12 +453,23 @@ async function evaluateSystemRunPolicyPhase(
       security === "allowlist" ||
       effectivePolicy.autoReview)
   ) {
-    const prepared = await prepareSystemRunExecutableIdentityBinding({
-      segments: inspectionSegments,
-      cwd: parsed.cwd,
-      env: parsed.env,
-      shellCommand: parsed.shellPayload !== null,
-    });
+    const directFile =
+      security === "allowlist" &&
+      !parsed.approvalPlan &&
+      parsed.shellPayload === null &&
+      resolvePowerShellFileOperand(segments[0]?.resolution?.effectiveArgv ?? parsed.argv);
+    const prepared = directFile
+      ? await prepareSystemRunMutableFileBinding({
+          command: { kind: "segments", segments, shellCommand: false },
+          cwd: parsed.cwd,
+          env: parsed.env,
+        })
+      : await prepareSystemRunExecutableIdentityBinding({
+          segments: inspectionSegments,
+          cwd: parsed.cwd,
+          env: parsed.env,
+          shellCommand: parsed.shellPayload !== null,
+        });
     if (!prepared.ok) {
       return parsed.deny(prepared.message);
     }
@@ -566,7 +577,12 @@ async function evaluateSystemRunPolicyPhase(
   }
 
   if (!policy.allowed) {
-    const message = autoReviewDeferredMessage ?? policy.errorMessage;
+    let message = autoReviewDeferredMessage ?? policy.errorMessage;
+    if (security === "allowlist" && !allowlistSatisfied && !durableApprovalSatisfied) {
+      message += allowlistEvaluation.powerShellRenewal
+        ? '\nA saved PowerShell -File rule may omit arguments. Check the job definition. Do not test by dropping arguments. Review the exact command on the same node with the same agent and working directory. Choose "Always allow here" when offered to restore unattended runs.'
+        : execApprovalRenewalHint(approvals.allowlist);
+    }
     if (
       policy.eventReason === "allowlist-miss" &&
       segments.some((segment) => segment.resolution?.shellLaunch?.loginTransport)
@@ -686,7 +702,7 @@ async function executeSystemRunPhase(
     (phase.policy.approvedByAsk ||
       phase.approvalSource !== undefined ||
       phase.security === "allowlist")
-      ? await resolveMutableFileOperandSnapshot({
+      ? await resolvePreparedFileOperandSnapshot({
           argv: phase.argv,
           cwd: phase.cwd,
           shellCommand: phase.shellPayload,
@@ -728,9 +744,36 @@ async function executeSystemRunPhase(
       : phase.approvalGrantSource === "explicit-approval" && phase.approvalDecision === null
         ? "allow-once"
         : phase.approvalDecision;
+    if (
+      macApprovalDecision === "allow-always" &&
+      !(await supportsExecHostApprovalFormat(
+        phase.approvals,
+        opts.signal,
+        opts.deadline,
+        opts.params,
+      ))
+    ) {
+      await phase.deny(
+        "SYSTEM_RUN_DENIED: could not verify permanent approval support. Update the macOS companion app or retry with Allow once.",
+        "approval-required",
+      );
+      return;
+    }
+    const dispatch = phase.plannedAllowlistArgv && phase.segments[0]?.resolution?.dispatch;
+    const requestedExecutables: Record<number, string> = {};
+    dispatch?.[0]?.argv.forEach((arg, index) => {
+      if (arg !== execArgv[index]) {
+        requestedExecutables[index] = arg;
+      }
+    });
     const execRequest: ExecHostRequest = {
       command: execArgv,
-      rawCommand: execArgv === phase.argv ? phase.commandText || null : formatExecCommand(execArgv),
+      ...(Object.keys(requestedExecutables).length
+        ? { requestedExecutables }
+        : {
+            rawCommand:
+              execArgv === phase.argv ? phase.commandText || null : formatExecCommand(execArgv),
+          }),
       cwd: phase.cwd ?? null,
       env: phase.envOverrides ?? null,
       timeoutMs: phase.timeoutMs ?? null,
@@ -759,8 +802,16 @@ async function executeSystemRunPhase(
       return;
     }
     if (!response.ok) {
+      const wrapperMiss =
+        response.error.code === "UNAVAILABLE" &&
+        response.error.reason === "allowlist-miss" &&
+        dispatch?.some((launcher) =>
+          phase.allowlistMatches.some((rule) => rule.resolvedPath === launcher.resolvedRealPath),
+        );
       await phase.deny(
-        response.error.message,
+        wrapperMiss
+          ? `${response.error.message}. If you upgraded the node first, update the macOS companion app and verify the wrapper’s effect before resuming unattended runs.`
+          : response.error.message,
         normalizeDeniedReason(response.error.reason),
         response.error.code === "PERMISSION_MISSING" ? response.error.details : undefined,
       );
@@ -793,7 +844,9 @@ async function executeSystemRunPhase(
   const allowAlwaysDecision =
     phase.policy.approvalDecision === "allow-always"
       ? await resolveAllowAlwaysPersistenceDecision({
+          directNodeAllowlist: phase.shellPayload ? undefined : phase.approvals.allowlist,
           segments: phase.segments,
+          transportArgv: phase.argv,
           cwd: phase.cwd,
           env: phase.env,
           platform: process.platform,

@@ -1,19 +1,27 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestWebInboundMessage } from "../../inbound/test-message.test-helper.js";
 import { maybeSendAckReaction } from "./ack-reaction.js";
+import { createMonitorContext } from "./monitor.test-support.js";
+import { createWebOnMessageHandler } from "./on-message.js";
 import { createWhatsAppStatusReactionController } from "./status-reaction.js";
 
 const hoisted = vi.hoisted(() => ({
-  sendReactionWhatsApp: vi.fn(async () => undefined),
+  sendReactionWhatsApp: vi.fn(
+    async (_chat: string, _id: string, _emoji: string, _options: object): Promise<void> => {},
+  ),
   resolveGroupActivationFor: vi.fn(async (): Promise<"always" | "mention"> => "always"),
 }));
 
-vi.mock("../../send.js", () => ({
+vi.mock("../../send.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../send.js")>()),
   sendReactionWhatsApp: hoisted.sendReactionWhatsApp,
 }));
 
-vi.mock("./group-activation.js", () => ({
+vi.mock("./group-activation.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./group-activation.js")>()),
   resolveGroupActivationFor: hoisted.resolveGroupActivationFor,
 }));
 
@@ -148,4 +156,134 @@ describe("maybeSendAckReaction", () => {
       expect(hoisted.sendReactionWhatsApp).toHaveBeenLastCalledWith(...groupReactionCall(cfg, ""));
     },
   );
+});
+
+describe("joined run reaction", () => {
+  type DispatchResult = Awaited<
+    ReturnType<
+      NonNullable<Parameters<typeof createWebOnMessageHandler>[0]["dispatchReplyFromConfig"]>
+    >
+  >;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    hoisted.sendReactionWhatsApp.mockReset().mockResolvedValue(undefined);
+    hoisted.resolveGroupActivationFor.mockReset().mockResolvedValue("always");
+  });
+
+  async function receive(
+    options: {
+      cfg?: OpenClawConfig;
+      group?: boolean;
+      result?: Partial<DispatchResult>;
+    } = {},
+  ) {
+    const { cfg = {}, group = false, result } = options;
+    const dispatch = vi.fn(async (): Promise<DispatchResult> => ({
+      queuedFinal: false,
+      counts: { tool: 0, block: 0, final: 0 },
+      deferredToActiveRun: "steer",
+      ...result,
+    }));
+    await withTempHome(async (home) => {
+      const context = createMonitorContext();
+      const handler = createWebOnMessageHandler({
+        ...context,
+        buildContext: buildChannelInboundEventContext,
+        dispatchReplyFromConfig: dispatch,
+        groupHistoryLimit: 20,
+        cfg: {
+          session: { store: `${home}/sessions.json` },
+          channels: { whatsapp: { groups: { "*": {} } } },
+          ...cfg,
+          messages: { ackReaction: "👀", ...cfg.messages },
+        },
+      });
+      await handler(
+        group
+          ? createGroupMessage()
+          : createTestWebInboundMessage({ platform: { chatJid: "15551234567@s.whatsapp.net" } }),
+      );
+      await Promise.all(context.backgroundTasks);
+    });
+    expect(dispatch).toHaveBeenCalled();
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
+    return hoisted.sendReactionWhatsApp.mock.calls.map((call) => call[2]);
+  }
+
+  it.each([undefined, "group-mentions"] as const)(
+    "marks a joined direct message with scope %s",
+    async (ackReactionScope) => {
+      expect(await receive({ cfg: { messages: { ackReactionScope } } })).toEqual(["👍"]);
+      expect(hoisted.sendReactionWhatsApp).toHaveBeenCalledWith(
+        "15551234567@s.whatsapp.net",
+        "msg-1",
+        "👍",
+        expect.objectContaining({ fromMe: false, accountId: "default" }),
+      );
+    },
+  );
+
+  it("keeps the acknowledgement on a joined group message", async () => {
+    expect(await receive({ group: true })).toEqual(["👀"]);
+  });
+
+  it("marks a joined group message when the acknowledgement was refused", async () => {
+    hoisted.sendReactionWhatsApp.mockRejectedValueOnce(new Error("session down"));
+    expect(await receive({ group: true })).toEqual(["👀", "👍"]);
+    expect(hoisted.sendReactionWhatsApp).toHaveBeenLastCalledWith(
+      groupJid,
+      "msg-1",
+      "👍",
+      expect.objectContaining({ participant: senderLid }),
+    );
+  });
+
+  it("keeps the status reaction on a joined group message", async () => {
+    const reactions = await receive({
+      group: true,
+      cfg: { messages: { statusReactions: { enabled: true } } },
+    });
+    expect(reactions[0]).toBe("👀");
+    expect(reactions).not.toContain("👍");
+    expect(reactions).not.toContain("❌");
+    expect(reactions).not.toContain("");
+  });
+
+  it("finishes the turn when the joined reaction fails", async () => {
+    hoisted.sendReactionWhatsApp.mockRejectedValueOnce(new Error("session down"));
+    expect(await receive()).toEqual(["👍"]);
+  });
+
+  it.each<[string, NonNullable<Parameters<typeof receive>[0]>]>([
+    ["waits for its own turn", { result: { deferredToActiveRun: "followup" } }],
+    ["starts its own run", { result: { deferredToActiveRun: undefined } }],
+    ["is denied by send policy", { result: { sendPolicyDenied: true } }],
+    [
+      "gets replies only through the message tool",
+      { result: { sourceReplyDeliveryMode: "message_tool_only" } },
+    ],
+    ["has no ack emoji", { cfg: { messages: { ackReaction: "" } } }],
+    ["has an unset ack emoji", { cfg: { messages: { ackReaction: undefined } } }],
+    ["uses scope off", { cfg: { messages: { ackReactionScope: "off" } } }],
+    ["uses scope group-all", { cfg: { messages: { ackReactionScope: "group-all" } } }],
+    [
+      "has account reactions turned off",
+      { cfg: { channels: { whatsapp: { accounts: { default: { reactionLevel: "off" } } } } } },
+    ],
+    [
+      "goes to a broadcast",
+      {
+        cfg: {
+          broadcast: { "+15551234567": ["main", "backup"] },
+          agents: { entries: { main: {}, backup: {} } },
+          bindings: [{ agentId: "main", match: { channel: "whatsapp", accountId: "default" } }],
+        },
+      },
+    ],
+  ])("adds no reaction when a direct message %s", async (_case, options) => {
+    expect(await receive(options)).toEqual([]);
+  });
 });

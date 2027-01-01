@@ -6,6 +6,7 @@ import {
   generateModelProfileModules,
   type ProfileSource,
 } from "../../scripts/generate-model-profile-base.mjs";
+import { intersectProfileScopes } from "../../scripts/lib/model-profile-scope.mjs";
 
 const files = vi.hoisted(() => new Map<string, string>());
 vi.mock("node:fs", async (importOriginal) => {
@@ -46,6 +47,11 @@ function resource(name: string) {
     kind: "AgentProfile",
     metadata: { namespace: "openclaw", name },
   };
+}
+
+function runtimeJson(profile: ReturnType<typeof parseAgentProfileV2Yaml>) {
+  const { sources: _sources, ...metadata } = profile.metadata;
+  return JSON.stringify({ ...profile, metadata });
 }
 
 function common(defaults: Record<string, unknown>) {
@@ -157,6 +163,84 @@ it("generates one exact fallback for a shared profile only when every provider a
   await expect(generate(providers)).rejects.toThrow("Invalid plugin profile fallback owner");
 });
 
+it("validates selector-only chat routes against their complete ancestry scope", async () => {
+  const parent = "extensions/synthetic/model-profiles/parent.yml";
+  const wireModelId = "wire/first";
+  const appliesTo = {
+    providers: [provider, "other"],
+    runtimes: ["embedded"],
+    tasks: ["chat"],
+    modelIds: [{ exact: wireModelId }],
+  };
+  const parentProfile = {
+    ...resource("synthetic-parent"),
+    extends: "openclaw/base",
+    appliesTo,
+    spec: {},
+  };
+  const childProfile = {
+    ...thinkingLeaf,
+    extends: "openclaw/synthetic-parent",
+    appliesTo: undefined,
+  };
+  put(parent, parentProfile);
+  put(thinkingSource, childProfile);
+  const selector = { canonicalModelId: "logical/first" };
+  const route = { provider: [provider, "other"], wireModelId };
+  const generate = (selectedRoute: { provider: string | string[]; wireModelId: string }) =>
+    generateModelProfileModules([
+      ["PARENT", parent],
+      ["DEEP", thinkingSource, { selector, route: selectedRoute }],
+    ]);
+  const untyped = (registration: unknown) =>
+    Reflect.apply(generateModelProfileModules, undefined, [
+      [
+        ["PARENT", parent],
+        ["DEEP", thinkingSource, registration],
+      ],
+    ]);
+
+  await expect(generate(route)).resolves.toBeInstanceOf(Map);
+  await expect(untyped({ selector })).rejects.toThrow("Invalid exact profile selector route");
+  for (const invalidSelector of [
+    { model: selector.canonicalModelId },
+    { ...selector, model: "unvalidated" },
+  ]) {
+    await expect(untyped({ selector: invalidSelector, route })).rejects.toThrow(
+      "Invalid plugin profile binding",
+    );
+  }
+  await expect(generate({ ...route, provider })).rejects.toThrow(
+    "Incomplete exact profile selector route scope",
+  );
+  await expect(generate({ ...route, wireModelId: " " })).rejects.toThrow(
+    "Invalid exact profile selector route",
+  );
+  await expect(
+    generate({ ...route, wireModelId: selector.canonicalModelId }),
+  ).rejects.toMatchObject({
+    issues: ["openclaw/synthetic-parent:mismatch:wireModelId"],
+  });
+
+  put(parent, { ...parentProfile, appliesTo: { ...appliesTo, runtimes: ["embedded", "muse"] } });
+  await expect(generate(route)).rejects.toThrow("Incomplete exact profile selector route scope");
+  put(thinkingSource, { ...childProfile, appliesTo: { runtimes: ["embedded"] } });
+  await expect(generate(route)).resolves.toBeInstanceOf(Map);
+
+  put(parent, { ...parentProfile, appliesTo: { ...appliesTo, tasks: ["chat", "realtime"] } });
+  await expect(generate(route)).rejects.toThrow("Incomplete exact profile selector route scope");
+  put(thinkingSource, { ...childProfile, appliesTo: { tasks: ["chat"] } });
+  await expect(generate(route)).resolves.toBeInstanceOf(Map);
+
+  for (const invalidManifest of [
+    { ...manifest, providers: [provider] },
+    { ...manifest, id: " " },
+  ]) {
+    put(manifestSource, invalidManifest);
+    await expect(generate(route)).rejects.toThrow("Invalid plugin profile selector owner");
+  }
+});
+
 it("generates config-only cache policy without adding a selectable model profile", async () => {
   put(cacheSource, leaf("synthetic-cache", cacheClass, { cache: { retention: "none" } }));
   const outputs = await generateModelProfileModules([
@@ -168,6 +252,31 @@ it("generates config-only cache policy without adding a selectable model profile
   expect(outputs.has("src/agents/model-profiles/synthetic-cache.generated.ts")).toBe(false);
   expect(outputs.get("src/plugins/provider-manifest-defaults.generated.ts")).toContain(
     "export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [] as const;",
+  );
+});
+
+it("generates a catalog-only model output limit without publishing a chat binding", async () => {
+  const path = "extensions/synthetic/model-profiles/output-limit.yml";
+  const classId = "openclaw:synthetic-output-limit";
+  const source = [
+    "OUTPUT",
+    path,
+    { provider, classId, fallback: "defaultMaxOutputTokens", pluginOnly: true },
+  ] as const satisfies ProfileSource;
+  put(path, leaf("synthetic-output-limit", classId, { generation: { maxOutputTokens: 32_000 } }));
+  const outputs = await generateModelProfileModules([source]);
+  expect(outputs.get("extensions/synthetic/model-profiles/output-limit.generated.ts")).toContain(
+    "export const OUTPUT_MAX_OUTPUT_TOKENS = 32000 as const;",
+  );
+  expect(outputs.has("src/agents/model-profiles/synthetic-output-limit.generated.ts")).toBe(false);
+
+  put(path, {
+    ...leaf("synthetic-output-limit", classId, {
+      generation: { maxOutputTokens: 32_000, temperature: 1 },
+    }),
+  });
+  await expect(generateModelProfileModules([source])).rejects.toThrow(
+    "Unsupported profile fallback or non-leaf origin",
   );
 });
 
@@ -241,6 +350,16 @@ it.each([
   },
 );
 
+it("omits source citations from the compiled profile inventory", async () => {
+  files.clear();
+  const outputs = await generateModelProfileModules();
+  for (const [file, text] of outputs) {
+    if (file.endsWith(".generated.ts")) {
+      expect(text, file).not.toMatch(/"sources":|github\.com\/openclaw\/openclaw\/blob\//);
+    }
+  }
+});
+
 it("requires compact Tool Search defaults on the built-in base", async () => {
   files.clear();
   const base = parseAgentProfileV2Yaml(readFileSync(new URL(baseSource, root), "utf8"));
@@ -280,7 +399,7 @@ it("preserves authored false and an alternate verbosity on the OpenAI child", as
   put(source, updated);
   const outputs = await generateModelProfileModules();
   expect(outputs.get("src/agents/model-profiles/plugin-bindings.generated.ts")).toContain(
-    JSON.stringify(updated),
+    runtimeJson(parseAgentProfileV2Yaml(JSON.stringify(updated))),
   );
 });
 
@@ -329,9 +448,9 @@ it("keeps alternate supported levels and defaults normalized by the provider", a
   const flash = setBuiltinLevel("qwen", "qwen-3-8-flash", "high");
   const outputs = await generateModelProfileModules();
   const hostProfiles = outputs.get("src/agents/model-profiles/plugin-bindings.generated.ts");
-  expect(hostProfiles).toContain(JSON.stringify(binary));
-  expect(hostProfiles).toContain(JSON.stringify(muse));
-  expect(hostProfiles).toContain(JSON.stringify(flash));
+  expect(hostProfiles).toContain(runtimeJson(binary));
+  expect(hostProfiles).toContain(runtimeJson(muse));
+  expect(hostProfiles).toContain(runtimeJson(flash));
 });
 
 it.each([
@@ -378,6 +497,11 @@ it.each([
   { providerId: "qwen", slug: "token-plan-qwen-3-8-flash", ids: ["qwen3.8-flash"] },
   { providerId: "qwen", slug: "qwen-4-max", ids: ["qwen4-max"] },
   { providerId: "qwen", slug: "token-plan-qwen-4-max", ids: ["qwen4-max"] },
+  { providerId: "xiaomi", slug: "mimo-2-6-pro", ids: ["mimo-v2.6-pro"] },
+  { providerId: "xiaomi", slug: "mimo-2-6-pro-ultraspeed", ids: ["mimo-v2.6-pro-ultraspeed"] },
+  { providerId: "xiaomi", slug: "mimo-2-6-flash", ids: ["mimo-v2.6-flash"] },
+  { providerId: "xiaomi", slug: "mimo-2-5", ids: ["mimo-v2.5"] },
+  { providerId: "xiaomi", slug: "mimo-2-5-pro", ids: ["mimo-v2.5-pro"] },
   { providerId: "zai", slug: "glm-binary", ids: ["glm-5-turbo", "glm-5v-turbo", "glm-5.1"] },
   { providerId: "zai", slug: "glm-5-2", ids: ["glm-5.2"] },
   {
@@ -397,7 +521,7 @@ it.each([
     expect(
       [...outputs.keys()].filter((path) => outputs.get(path) !== original.get(path)).toSorted(),
     ).toEqual([plugin, host]);
-    expect(outputs.get(host)).toContain(JSON.stringify(updated));
+    expect(outputs.get(host)).toContain(runtimeJson(updated));
     const fallback = expectDefined(outputs.get(plugin), "plugin fallback");
     for (const model of ids) {
       expect(fallback).toContain(`["${model}", "low"]`);
@@ -558,4 +682,17 @@ export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [
 ] as const;
 `,
   );
+});
+
+it.each([
+  [[], undefined],
+  [[undefined, undefined], undefined],
+  [
+    [["realtime", "chat"], undefined, ["chat", "realtime"]],
+    ["realtime", "chat"],
+  ],
+  [[["chat"], ["realtime"]], []],
+  [[undefined, [], ["chat"]], []],
+] as const)("intersects profile scopes %j", (layers, expected) => {
+  expect(intersectProfileScopes(layers)).toEqual(expected);
 });

@@ -68,7 +68,7 @@ vi.mock("../plugins/provider-runtime.runtime.js", () => mocks);
 vi.mock("../model-catalog/index.js", { spy: true });
 vi.mock("@openclaw/model-catalog-core/model-catalog-normalize", { spy: true });
 
-const metadataSnapshot = createPluginMetadataSnapshotFixture();
+let metadataSnapshot: PluginMetadataSnapshot;
 
 function createManifestSnapshot(provider: string, modelCatalog: ModelCatalog) {
   return createPluginMetadataSnapshotFixture({
@@ -142,6 +142,7 @@ const customRoute = {
 } as const;
 
 beforeEach(() => {
+  metadataSnapshot = createPluginMetadataSnapshotFixture();
   mocks.augmentModelCatalogWithProviderPlugins.mockReset();
   mocks.augmentModelCatalogWithProviderPlugins.mockResolvedValue([]);
   clearLiveCatalogCacheForTests();

@@ -2,6 +2,8 @@ import { render } from "@solidjs/web";
 import { createSignal, flush } from "solid-js";
 import { vi } from "vitest";
 import { formatEd25519PublicKey } from "../../../../packages/openclaw-id-protocol/src/index.ts";
+import { mountSolid } from "../../test-helpers/mount-solid.ts";
+import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import type { AccessHost } from "./access-host.ts";
 import type { AccessParams } from "./access-location.ts";
 import { PeoplePage } from "./people-page.tsx";
@@ -71,6 +73,25 @@ export function linked(overrides: Partial<StatusResult["link"]> = {}): StatusRes
 
 export const button = (container: HTMLElement, label: string) =>
   [...container.querySelectorAll("button")].find((node) => node.textContent?.trim() === label);
+
+export const link = (container: HTMLElement, name: string) =>
+  [...container.querySelectorAll("a")].find((node) => node.textContent?.includes(name));
+
+export function mountRouted(host: AccessHost, params: AccessParams = {}) {
+  const [current, setCurrent] = createSignal(params);
+  Object.assign(host, { navigate: (next: AccessParams) => setCurrent(next) });
+  const { container } = mountSolid(() => <PeoplePage host={host} params={current()} />);
+  const open = async (name: string) => {
+    await waitForSolid(() => {
+      if (!link(container, name)) {
+        throw new Error(`No link named ${name}`);
+      }
+    });
+    link(container, name)!.click();
+    flush();
+  };
+  return { container, open, params: current };
+}
 
 export function hostFor(statuses: StatusResult[], submitResult: unknown = {}) {
   let last: StatusResult | undefined;

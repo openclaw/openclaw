@@ -10,6 +10,7 @@ import {
   parseThreadSessionSuffix,
   type ParsedThreadSessionSuffix,
 } from "../../sessions/session-key-utils.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import { normalizeChatChannelId } from "../registry.js";
 import { getLoadedChannelPlugin, normalizeChannelId as normalizeAnyChannelId } from "./registry.js";
 import type { ChannelMessagingAdapter } from "./types.core.js";
@@ -147,7 +148,8 @@ export function resolveSessionConversation(params: {
     return null;
   }
 
-  const channelPlugin = getLoadedChannelPlugin(normalizeResolvedChannel(params.channel));
+  const channel = normalizeResolvedChannel(params.channel);
+  const channelPlugin = getLoadedChannelPlugin(channel);
   const messaging = channelPlugin?.messaging;
   const pluginResolved = normalizeSessionConversationResolution(
     messaging?.resolveSessionConversation?.({
@@ -156,7 +158,10 @@ export function resolveSessionConversation(params: {
     }),
   );
   const shouldTryBundledFallback =
-    params.bundledFallback !== false && !channelPlugin && rawId.includes(":");
+    params.bundledFallback !== false &&
+    channel !== INTERNAL_MESSAGE_CHANNEL &&
+    !channelPlugin &&
+    rawId.includes(":");
   const resolved =
     pluginResolved ??
     (shouldTryBundledFallback

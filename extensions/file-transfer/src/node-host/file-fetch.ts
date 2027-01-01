@@ -195,9 +195,6 @@ export async function handleFileFetch(
         };
       }
       const frames = io.frames;
-      if (!frames) {
-        throw new Error("binary file.fetch requires framed duplex IO");
-      }
       io.signal.throwIfAborted();
       let expected: "start" | "ack" | undefined = "start";
       let receipt = createDeferred<void>();
