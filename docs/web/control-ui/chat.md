@@ -535,19 +535,20 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 
 ## Stop and abort
 
-- **Stop** and `/stop` end the current turn and its sub-agents. Your draft and queued messages are kept. Plain text `stop` is a normal message.
-- You can stop your own work from any browser or device. Owning or joining a conversation does not let you stop another person's work.
-- **Queue paused** covers this pane’s unsent queue (**Resume** or **Clear paused**). Messages the Gateway accepted can run next.
-- If Stop could not end every sub-agent, check `/subagents list`. See [Sub-agent stopping](/tools/subagents#stopping).
+- **Stop** and `/stop` end the turn and subagents, keeping drafts and queues. Plain `stop` sends a message.
+- Admins: choose **Stop all work…** in the busy chat’s header menu to interrupt submitted work, including Talk agent requests, and discard Gateway-queued messages. Browser outbox, unsubmitted Talk requests and pending playback remain. [Commands may lose work; cleanup takes time](/cli/sessions#force-kill).
+- Stop your work from any device; conversation ownership or membership grants no control over others’ work.
+- **Queue paused** covers unsent browser messages: **Resume** or **Clear paused**. Gateway-accepted messages can still run.
+- For remaining subagents, use [`/subagents list`](/tools/subagents#stopping).
 
 ### Follow-ups while the agent is working
 
-- **Queue** waits for the agent's final message, sub-agent and command results included. With Queue, a message you type while a [question](/tools/ask-user) from the current reply is open is sent as **Steer** instead.
-- **Steer** gives the agent your message after its current step. Until then, it waits above the composer as **Steering…**.
+- **Queue** waits for the final message, including subagent and command results. While the current reply’s [question](/tools/ask-user) is open, queued input becomes **Steer**.
+- **Steer** delivers your message after the current step, showing **Steering…** above the composer until then.
 
-Choose the default in **Settings → Appearance → Chat → Follow-ups while the agent is
-working**. You can steer, edit, or reorder queued messages above the composer. With a **Can
-send** invitation, your messages always wait their turn.
+Set the default in **Settings → Appearance → Chat → Follow-ups while the agent is
+working**. Steer, edit, or reorder queued messages above the composer. **Can send**
+invitees’ messages always wait their turn.
 
 <a id="send-and-history-semantics" />
 
