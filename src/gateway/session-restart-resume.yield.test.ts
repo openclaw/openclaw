@@ -247,7 +247,15 @@ it.for([
   }),
 );
 
-it.for(["pending-lost-exec", "owed-exec", "clear at commit", "writer changed at commit"] as const)(
+const rootWakeCases = [
+  "pending-lost-exec",
+  "owed-exec",
+  "clear at commit",
+  "writer changed at commit",
+  "clear after parking",
+] as const;
+
+it.for(rootWakeCases)(
   "settles a yielded root when a background exec wake survives restart (%s)",
   (wakeKind, test) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -310,7 +318,10 @@ it.for(["pending-lost-exec", "owed-exec", "clear at commit", "writer changed at 
       const warn = vi.fn();
       const completedKey = "agent:main:completed-before-startup";
       const legacyKey = "agent:main:ineligible-legacy-recovery";
-      const clearing = wakeKind === "clear at commit" || wakeKind === "writer changed at commit";
+      const clearing =
+        wakeKind === "clear at commit" ||
+        wakeKind === "writer changed at commit" ||
+        wakeKind === "clear after parking";
       if (wakeKind !== "pending-lost-exec") {
         const completed = { agentId: "main", sessionKey: completedKey };
         replaceSessionEntrySync(completed, {
@@ -344,21 +355,30 @@ it.for(["pending-lost-exec", "owed-exec", "clear at commit", "writer changed at 
       const write = entries.applySessionEntryReplacements;
       using writes = vi.spyOn(entries, "applySessionEntryReplacements");
       let stopping: Promise<void> | undefined;
-      if (clearing) {
+      const clear = () => {
+        const entry = loadExactSessionEntry(target)!.entry;
+        expect(entry.resumeAfterRestart).toBeUndefined();
+        const stop = captureWaitingRestartTurns(
+          { sessionKeys: [target.sessionKey], sessionId: target.sessionId },
+          context.resolveGatewayContext,
+        );
+        if (wakeKind === "writer changed at commit") {
+          replaceSessionEntrySync(target, { ...entry, activeWriterRunId: "new-writer" });
+        }
+        expect(stop.stop("clear")).toBe(true);
+        stopping = stop.settle();
+      };
+      if (wakeKind === "clear after parking") {
+        warn.mockImplementation((message: string) => {
+          if (message.includes("(yield-waiting)") && message.includes(target.sessionKey)) {
+            clear();
+          }
+        });
+      } else if (clearing) {
         writes.mockImplementation(async (params) => {
           const result = await write(params);
           if (!stopping && params.sessionKeys?.includes(target.sessionKey)) {
-            const entry = loadExactSessionEntry(target)!.entry;
-            expect(entry.resumeAfterRestart).toBeUndefined();
-            const stop = captureWaitingRestartTurns(
-              { sessionKeys: [target.sessionKey], sessionId: target.sessionId },
-              context.resolveGatewayContext,
-            );
-            if (wakeKind === "writer changed at commit") {
-              replaceSessionEntrySync(target, { ...entry, activeWriterRunId: "new-writer" });
-            }
-            expect(stop.stop("clear")).toBe(true);
-            stopping = stop.settle();
+            clear();
           }
           return result;
         });
@@ -379,7 +399,11 @@ it.for(["pending-lost-exec", "owed-exec", "clear at commit", "writer changed at 
             expect(restored?.activeWriterRunId).toBe("new-writer");
             expect(replay.mock.calls[0]?.[2]?.endCause).not.toBe("user-stop");
           } else {
-            expect(restored?.status).toBe("killed");
+            if (wakeKind === "clear after parking") {
+              expect(replay.mock.calls[0]?.[2]?.endCause).toBe("user-stop");
+            } else {
+              expect(restored?.status).toBe("killed");
+            }
             expect(
               await readSessionSubmittedInput(
                 { ...target, storePath: resolvePhysicalSessionStorePath(target, cfg) },

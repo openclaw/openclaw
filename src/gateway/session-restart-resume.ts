@@ -1236,8 +1236,8 @@ async function resumeRestartStore(
               return undefined;
             }
           }
-          return { queueSessionId: entry.sessionId };
         }
+        return { queueSessionId: entry.sessionId };
       } catch (error) {
         signal.throwIfAborted();
         if (stop?.aborted) {
