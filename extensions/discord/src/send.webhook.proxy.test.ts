@@ -56,6 +56,17 @@ describe("Discord webhook transport", () => {
     );
   });
 
+  it("suppresses notifications for silent messages", async () => {
+    await sendWebhook("hello", {
+      ...opts,
+      cfg: { channels: { discord: { suppressEmbeds: false } } },
+      silent: true,
+    });
+    expect(fetchMock.mock.calls[0]?.[1]?.body).toBe(
+      JSON.stringify({ content: "hello", flags: 4096 }),
+    );
+  });
+
   it("uses the configured proxy fetch", async () => {
     const proxiedFetch = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ id: "proxied" }));
     makeProxyFetchMock.mockReturnValue(proxiedFetch);

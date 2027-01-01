@@ -396,7 +396,7 @@ const createDiscordOutbound = (
   ...createAttachedChannelResultAdapter({
     channel: "discord",
     sendText: async (ctx) => {
-      if (!ctx.silent && !resolveDiscordReplyReference(ctx)) {
+      if (!resolveDiscordReplyReference(ctx)) {
         try {
           const threadId = normalizeOptionalStringifiedId(ctx.threadId) ?? "";
           if (threadId) {
@@ -420,6 +420,7 @@ const createDiscordOutbound = (
                 signal: ctx.signal,
                 username: truncateUtf16Safe(username, 80) || undefined,
                 avatarUrl: normalizeOptionalString(ctx.identity?.avatarUrl),
+                silent: ctx.silent ?? undefined,
                 tableMode: ctx.formatting?.tableMode,
                 chunking: {
                   maxChars: ctx.formatting?.textLimit,

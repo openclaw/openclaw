@@ -639,6 +639,7 @@ const ToolsMediaAudioSchema = ToolsMediaCapabilitySchema.unwrap()
   .extend({
     echoTranscript: z.boolean().optional(),
     echoFormat: z.string().optional(),
+    echoSilent: z.boolean().optional(),
   })
   .optional();
 
