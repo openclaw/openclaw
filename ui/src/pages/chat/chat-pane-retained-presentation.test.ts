@@ -17,6 +17,7 @@ import { flush } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
 import { renderComposerFixture } from "./chat-composer.test-support.ts";
+import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
 import {
   displayedChatSessionBranches,
   getChatBranchesQueryState,
@@ -819,8 +820,10 @@ describe("chat pane retained presentation lifecycle", () => {
     "reconnect",
     "hide and return",
     "history failure",
+    "submitted hide and return",
+    "submitted admission failure",
   ] as const)(
-    "retains catalog continuation intent through initial history: %s",
+    "retains submitted messages and catalog continuations through initial history: %s",
     async (outcome) => {
       vi.stubGlobal("localStorage", createStorageMock());
       const history = createDeferred<ChatHistoryResult>();
@@ -836,20 +839,56 @@ describe("chat pane retained presentation lifecycle", () => {
       state.handleChatDraftChange = vi.fn((draft) => {
         state.chatMessage = draft;
       });
-      state.handleSendChat = vi.fn().mockResolvedValue(undefined);
+      const captured = outcome.startsWith("submitted");
+      const draft = captured ? "Keep my newer draft" : "continue from the catalog";
+      const newerFile = { ...createStagedAttachment("later-file"), fileName: "later.pdf" };
+      state.handleSendChat = vi.fn().mockResolvedValue(outcome !== "submitted admission failure");
       const loaded = loadChatHistory(state, { startup: true, deferBranches: true });
       expect(getChatHistoryLoadState(state).phase).toBe("in-flight");
       preparePaneSessionHandoff(pane.context, pane.paneId, pane.sessionKey, {
-        attachments: [],
-        draft: "continue from the catalog",
-        send: true,
+        attachments: captured ? [newerFile] : [],
+        draft,
+        send: captured
+          ? {
+              text: "Submitted first message",
+              attachments: [createStagedAttachment("original-file")],
+            }
+          : true,
       });
       pane.presented = false;
       pane.presented = true;
       Object.defineProperty(pane, "active", { configurable: true, value: true });
-      await Promise.resolve();
-      expect(state.handleSendChat).not.toHaveBeenCalled();
-      expect(state.chatMessage).toBe("continue from the catalog");
+      if (outcome === "submitted hide and return") {
+        pane.presented = false;
+        Object.defineProperty(pane, "active", { configurable: true, value: false });
+      }
+      if (captured) {
+        await vi.waitFor(() =>
+          expect(state.handleSendChat).toHaveBeenCalledExactlyOnceWith(
+            "Submitted first message",
+            expect.objectContaining({
+              attachmentsOverride: [expect.objectContaining({ fileName: "brief.pdf" })],
+            }),
+          ),
+        );
+        if (outcome === "submitted admission failure") {
+          await vi.waitFor(() =>
+            expect(state.chatQueue).toContainEqual(
+              expect.objectContaining({
+                text: "Submitted first message",
+                attachments: [expect.objectContaining({ fileName: "brief.pdf" })],
+                sendState: "failed",
+              }),
+            ),
+          );
+        }
+        expect(state.chatMessage).toBe(draft);
+        expect(state.chatAttachments).toEqual([newerFile]);
+      } else {
+        await Promise.resolve();
+        expect(state.handleSendChat).not.toHaveBeenCalled();
+        expect(state.chatMessage).toBe(draft);
+      }
 
       let composingInput: HTMLTextAreaElement | null = null;
       if (outcome === "composition" || outcome === "canceled composition") {
@@ -904,6 +943,15 @@ describe("chat pane retained presentation lifecycle", () => {
       }
       await Promise.resolve();
 
+      if (captured) {
+        Object.defineProperty(pane, "active", { configurable: true, value: true });
+        pane.presented = true;
+        await Promise.resolve();
+        expect(state.handleSendChat).toHaveBeenCalledOnce();
+        expect(state.chatMessage).toBe(draft);
+        expect(state.chatAttachments).toEqual([newerFile]);
+        return;
+      }
       if (outcome === "ready") {
         expect(getChatHistoryLoadState(state).phase).toBe("committed");
         expect(state.currentSessionId).toBe("continued-session");

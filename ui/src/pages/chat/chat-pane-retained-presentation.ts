@@ -767,11 +767,11 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
           state.sessionKey === sessionKey &&
           connectionIsCurrent() &&
           state.sessions === sessions &&
-          this.isConnected &&
-          this.active &&
-          this.ownsHeaderOutcome(presentationOwner) &&
           (submission !== undefined ||
-            (composer.editRevision === editRevision &&
+            (this.isConnected &&
+              this.active &&
+              this.ownsHeaderOutcome(presentationOwner) &&
+              composer.editRevision === editRevision &&
               state.chatMessage === handoff.draft &&
               state.chatAttachments === attachments &&
               state.chatMentions === mentions &&
@@ -781,8 +781,9 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
           return;
         }
         const load = getChatHistoryLoadState(state);
-        const ready =
-          load.phase === "in-flight"
+        const ready = submission
+          ? Promise.resolve()
+          : load.phase === "in-flight"
             ? load.promise
             : load.phase === "idle" && isInitialChatHistoryUnavailable(state)
               ? loadChatHistory(state, { startup: true, deferBranches: true })
@@ -801,7 +802,6 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
                   state,
                   text: submission.text,
                   submittedAttachments: submission.attachments,
-                  send: !isInitialChatHistoryUnavailable(state),
                   isCurrent,
                 });
               }
