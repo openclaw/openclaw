@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { prepareSkillBundle } from "../../skills/library/bundle.js";
+import { projectSandboxSkillFiles } from "../../skills/loading/workspace-skill-runtime-generation.js";
 import { retainSandboxContainerUsage } from "./container-usage.js";
 import * as persistent from "./persistent-exec.js";
 import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
@@ -21,20 +22,33 @@ it.each(
     const workspaceDir = path.join(state.root, "workspace");
     const targetWorkspaceDir = path.join(state.root, "skill-workspace");
     const directory = path.join(targetWorkspaceDir, "skills");
+    const runtime = { kind: "installed", family: "node", executable: "/usr/bin/node" } as const;
+    const current = projectSandboxSkillFiles(
+      [{ path: "SKILL.md", encoding: "utf8", content: "current" }],
+      runtime,
+    )[0]!.content;
     const generation = (destination: string) => ({
       contextKey: "a".repeat(64),
       identity: '["demo","demo"]',
       destination,
       origin: "skills/demo",
-      revision: prepareSkillBundle([{ path: "SKILL.md", encoding: "utf8", content: destination }])
-        .revision,
+      revision: prepareSkillBundle([
+        {
+          path: "SKILL.md",
+          encoding: "utf8",
+          content: destination === "current" ? current : destination,
+        },
+      ]).revision,
       sourceRevision: "c".repeat(64),
       skillName: "demo",
-      runtime: { kind: "installed", family: "node", executable: "/usr/bin/node" },
+      runtime,
     });
     for (const child of ["old", "current"]) {
       await fs.mkdir(path.join(directory, child), { recursive: true });
-      await fs.writeFile(path.join(directory, child, "SKILL.md"), child);
+      await fs.writeFile(
+        path.join(directory, child, "SKILL.md"),
+        child === "current" ? current : child,
+      );
     }
     await fs.writeFile(
       path.join(directory, ".openclaw-sync.json"),
@@ -80,9 +94,13 @@ it.each(
       kind === "lease"
         ? await acquireSandboxRuntimeUse({ workspaceDir, scopeKey: "scope" })
         : undefined;
+    using lifetime = new DisposableStack();
+    const setupUse = lifetime.adopt(retainSandboxContainerUsage("scope"), (release) => release());
     const release = kind === "background" ? retainSandboxContainerUsage("scope") : () => {};
     const retire = () =>
       retireUnusedSandboxSkillGenerations({
+        setupUse,
+        qualified: [generation("current")],
         workspaceDir,
         targetWorkspaceDir,
         assertCurrent: () => {},
@@ -102,9 +120,9 @@ it.each(
     await fs.writeFile(document, "damaged");
     await retire();
     expect(await fs.readFile(path.join(directory, "old", "SKILL.md"), "utf8")).toBe("old");
-    await fs.writeFile(document, "current");
+    await fs.writeFile(document, current);
     await retire();
     await expect(fs.access(path.join(directory, "old"))).rejects.toMatchObject({ code: "ENOENT" });
-    expect(await fs.readFile(document, "utf8")).toBe("current");
+    expect(await fs.readFile(document, "utf8")).toBe(current);
   },
 );

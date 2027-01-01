@@ -1,8 +1,10 @@
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { LinuxNodeRuntimeArch } from "../../shared/node-runtime-release.js";
 import {
   SANDBOX_BUN_FLAGS,
+  SANDBOX_JS_EXEC,
   sandboxNodeExecutable,
   type SandboxSkillRuntimeInvocation,
 } from "../../shared/sandbox-node-runtime.js";
@@ -109,12 +111,17 @@ export function skillRetirementCandidates(runtime: SyncedSkillRuntime) {
 export async function planSkillRetirement(
   directory: string,
   runtime: SyncedSkillRuntime,
+  qualified: readonly SyncedSkillGeneration[],
   verifyNode: (arch: LinuxNodeRuntimeArch) => Promise<boolean>,
 ) {
+  const live = new Map(qualified.map((row) => [generationSlot(row), row]));
   const verified = skillRetirementCandidates(runtime);
   const interpreters = new Map<LinuxNodeRuntimeArch, boolean>();
   for (const [key, replacement] of verified) {
-    if (!(await isIntactGeneration(directory, replacement))) {
+    if (
+      !isDeepStrictEqual(live.get(key), replacement) ||
+      !(await isIntactGeneration(directory, replacement))
+    ) {
       verified.delete(key);
       continue;
     }
@@ -152,12 +159,10 @@ async function isIntactGeneration(directory: string, bundle: SyncedSkillGenerati
     if (verified.revision !== bundle.revision) {
       return false;
     }
-    if (bundle.runtime.family === "bun") {
-      const document = verified.files.find((file) => file.path === "SKILL.md")!;
-      const instructions = Buffer.from(sandboxRuntimeInstructions(bundle.runtime));
-      if (!document.bytes.subarray(-instructions.length).equals(instructions)) {
-        return false;
-      }
+    const document = verified.files.find((file) => file.path === "SKILL.md");
+    const instructions = Buffer.from(sandboxRuntimeInstructions(bundle.runtime));
+    if (!document?.bytes.subarray(-instructions.length).equals(instructions)) {
+      return false;
     }
   } catch {
     return false;
@@ -186,7 +191,7 @@ export async function readSyncedSkillGeneration(
 }
 
 function sandboxRuntimeInstructions(runtime: SandboxSkillRuntimeInvocation) {
-  const invocation = `${shellEscape(runtime.executable)}${runtime.family === "bun" ? " " + SANDBOX_BUN_FLAGS : ""}`;
+  const invocation = `${SANDBOX_JS_EXEC} ${shellEscape(runtime.executable)}${runtime.family === "bun" ? " " + SANDBOX_BUN_FLAGS : ""}`;
   return `\n\n## Sandbox JavaScript runtime\n\nFor this sandbox copy, run JavaScript helpers with \`${invocation}\` directly before the helper path and script arguments. Replace the entire host runtime prefix (Node, Bun, or compiled OpenClaw), including runtime-only flags and environment switches. Keep the helper path and script arguments unchanged. This verified runtime is scoped to the selected bundled skills; do not change PATH.\n`;
 }
 

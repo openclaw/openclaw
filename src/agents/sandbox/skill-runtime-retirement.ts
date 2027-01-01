@@ -1,37 +1,18 @@
-import path from "node:path";
-import { root } from "@openclaw/fs-safe/root";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { SyncedSkillGeneration } from "../../skills/loading/workspace-skill-runtime-generation.js";
 import type { SandboxStateOwnerPath } from "./state-owner-path.js";
 
 export async function retireUnusedSandboxSkillGenerations(params: {
   workspaceDir: string;
+  setupUse: () => void;
+  qualified: SyncedSkillGeneration[];
   targetWorkspaceDir: string;
   stateOwnerPath?: SandboxStateOwnerPath;
+  signal?: AbortSignal;
   assertCurrent: () => void;
   retire: (run: (assertCurrent: () => void) => Promise<void>) => Promise<void>;
 }): Promise<void> {
   params.assertCurrent();
-  let manifest: unknown;
-  try {
-    const directory = await root(path.join(params.targetWorkspaceDir, "skills"));
-    const { buffer } = await directory.read(".openclaw-sync.json", {
-      maxBytes: 1024 * 1024,
-      symlinks: "reject",
-      hardlinks: "reject",
-    });
-    manifest = JSON.parse(buffer.toString("utf8"));
-  } catch {
-    params.assertCurrent();
-    return;
-  }
-  params.assertCurrent();
-  if (!isRecord(manifest) || !isRecord(manifest.runtime)) {
-    return;
-  }
-  const { parseSyncedSkillRuntime, skillRetirementCandidates } =
-    await import("../../skills/loading/workspace-skill-runtime-generation.js");
-  const runtime = parseSyncedSkillRuntime(manifest.runtime);
-  if (!runtime || !skillRetirementCandidates(runtime).size) {
+  if (!params.qualified.length) {
     return;
   }
   const {
@@ -59,7 +40,7 @@ export async function retireUnusedSandboxSkillGenerations(params: {
     params.assertCurrent();
     for (const entry of held) {
       assertSandboxRegistryRetirementCurrent("container", entry);
-      if (hasActiveContainerUsage(entry)) {
+      if (hasActiveContainerUsage(entry, params.setupUse)) {
         throw new Error("Sandbox generation still has an active command.");
       }
     }
@@ -71,7 +52,9 @@ export async function retireUnusedSandboxSkillGenerations(params: {
       const { retireWorkspaceSkillGenerations } =
         await import("../../skills/loading/workspace-skill-sync.runtime.js");
       await retireWorkspaceSkillGenerations({
+        qualified: params.qualified,
         targetWorkspaceDir: params.targetWorkspaceDir,
+        signal: params.signal,
         stateOwnerPath: params.stateOwnerPath,
         assertCurrent: assertRetirement,
         retire: async (run) => {
@@ -99,7 +82,7 @@ export async function retireUnusedSandboxSkillGenerations(params: {
         if (
           !current ||
           current.workspaceDir !== params.workspaceDir ||
-          hasActiveContainerUsage(current)
+          hasActiveContainerUsage(current, params.setupUse)
         ) {
           return;
         }

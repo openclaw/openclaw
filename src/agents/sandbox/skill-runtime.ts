@@ -10,6 +10,7 @@ import {
 } from "../../shared/node-runtime-release.js";
 import {
   SANDBOX_BUN_FLAGS,
+  SANDBOX_JS_EXEC,
   sandboxNodeExecutable,
   type SandboxSkillRuntimeInvocation,
   type VerifiedSandboxNode,
@@ -79,6 +80,7 @@ export async function admitSandboxSkillRuntime(params: {
   guestSkillsDir: string;
   rootIdentity: string;
   signal?: AbortSignal;
+  requireFresh?: boolean;
   requiredRuntime?: SandboxSkillRuntimeInvocation;
   stage?: (arch: LinuxNodeRuntimeArch, budget: SkillRuntimeBudget) => Promise<VerifiedSandboxNode>;
   verifyExisting?: (
@@ -104,7 +106,7 @@ export async function admitSandboxSkillRuntime(params: {
     params.rootIdentity,
     params.guestSkillsDir,
   ]);
-  const cached = admittedRuntimes.get(admissionKey);
+  const cached = params.requireFresh ? undefined : admittedRuntimes.get(admissionKey);
   if (
     cached &&
     params.verifyExisting &&
@@ -168,20 +170,19 @@ export async function admitSandboxSkillRuntime(params: {
       'const supported=family===expectedFamily&&isolated&&fatal&&typeof TextDecoder==="function"&&typeof Buffer==="function"&&typeof require("node:util").parseArgs==="function"&&typeof Object.hasOwn==="function"&&typeof [].at==="function"&&typeof [].toSorted==="function";',
       "process.stdout.write(JSON.stringify({platform:process.platform,supported,family,executable}));if(!supported)process.exitCode=3;",
     ].join(";");
-    const probeInstalled = `unset NODE_OPTIONS NODE_PATH
-probe() {
+    const probeInstalled = `probe() {
   runtime=$1
   required=$2
   set -- ${SANDBOX_BUN_FLAGS}
-  if help=$("$runtime" "$@" --help 2>/dev/null); then
+  if help=$(${SANDBOX_JS_EXEC} "$runtime" "$@" --help 2>/dev/null); then
     case "$help" in *--no-env-file*) ;; *) return 3 ;; esac
     family=bun
   else
-    version=$("$runtime" --version 2>/dev/null) || return 3
+    version=$(${SANDBOX_JS_EXEC} "$runtime" --version 2>/dev/null) || return 3
     case "$version" in v[0-9]*) family=node; set -- ;; *) return 3 ;; esac
   fi
   [ -z "$required" ] || [ "$required" = "$family" ] || return 3
-  "$runtime" "$@" -e '${installedProbe}' openclaw-skill-probe "$runtime" "$family"
+  ${SANDBOX_JS_EXEC} "$runtime" "$@" -e '${installedProbe}' openclaw-skill-probe "$runtime" "$family"
 }`;
     const installed = await owner.runInstalledProbe({
       script: `${probeInstalled}\n${
@@ -292,7 +293,8 @@ exit 3`
   }
   const probe = await backend.runShellCommand({
     script:
-      'unset NODE_OPTIONS NODE_PATH; exec "$1" --no-addons -e \'const fs=require("node:fs"),crypto=require("node:crypto");process.stdout.write(JSON.stringify({platform:process.platform,arch:process.arch,version:process.versions.node,sha256:crypto.createHash("sha256").update(fs.readFileSync(process.execPath)).digest("hex")}))\'',
+      `exec ${SANDBOX_JS_EXEC} ` +
+      '"$1" --no-addons -e \'const fs=require("node:fs"),crypto=require("node:crypto");process.stdout.write(JSON.stringify({platform:process.platform,arch:process.arch,version:process.versions.node,sha256:crypto.createHash("sha256").update(fs.readFileSync(process.execPath)).digest("hex")}))\'',
     args: [executable],
     allowFailure: true,
     signal,

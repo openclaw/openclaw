@@ -13,6 +13,7 @@ import {
 } from "../../shared/sandbox-node-runtime.js";
 import { prepareSkillBundle } from "../library/bundle.js";
 import { createSkillsFilesystemOperations } from "../runtime/discovery-filesystem.js";
+import { projectSandboxSkillFiles } from "./workspace-skill-runtime-generation.js";
 import { runSkillsSyncFilesystem } from "./workspace-skill-sync-files.js";
 
 vi.mock("@openclaw/fs-safe/durability", async (importOriginal) => ({
@@ -194,7 +195,21 @@ it("retires older helpers only after the replacement runtime and its license ver
   const license = path.join(path.dirname(binary), "..", "LICENSE");
   await fs.mkdir(path.dirname(binary), { recursive: true });
   await fs.writeFile(binary, "runtime", { mode: 0o555 });
-  const document = "---\nname: demo\ndescription: Replacement\n---\n";
+  const runtime = {
+    kind: "bundled",
+    executable: `/workspace/skills/${executable}`,
+    family: "node",
+  } as const;
+  const document = projectSandboxSkillFiles(
+    [
+      {
+        path: "SKILL.md",
+        encoding: "utf8",
+        content: "---\nname: demo\ndescription: Replacement\n---\n",
+      },
+    ],
+    runtime,
+  )[0]!.content;
   const revision = prepareSkillBundle([
     { path: "SKILL.md", content: document, encoding: "utf8" },
   ]).revision;
@@ -205,7 +220,7 @@ it("retires older helpers only after the replacement runtime and its license ver
     destination: "current",
     revision,
     sourceRevision: revision,
-    runtime: { kind: "bundled", executable: `/workspace/skills/${executable}`, family: "node" },
+    runtime,
   };
   const old = ["previous", "legacy"];
   for (const name of [...old, current.destination]) {
@@ -221,12 +236,15 @@ it("retires older helpers only after the replacement runtime and its license ver
     },
   });
   await fs.writeFile(manifest, saved);
-  const retire = () =>
+  const retire = (qualified = [current]) =>
     runSkillsSyncFilesystem(
-      { operation: "retire-generations", target },
+      { operation: "retire-generations", target, qualified },
       () => {},
       () => {},
     );
+  await retire([]);
+  await retire([{ ...current, sourceRevision: "e".repeat(64) }]);
+  expect(await fs.readFile(manifest, "utf8")).toBe(saved);
   for (const state of ["missing", "damaged"]) {
     if (state === "damaged") {
       await fs.writeFile(license, "damaged");

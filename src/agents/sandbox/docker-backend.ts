@@ -168,7 +168,7 @@ async function createContainerSandboxBackend(
         assertCommandCurrent?: () => void,
       ) => {
         if (boundEngine.id === "docker") {
-          await validateSandboxContainerEngineTarget(boundEngine, engineTarget);
+          await validateSandboxContainerEngineTarget(boundEngine, engineTarget, command.signal);
         }
         assertCommandCurrent?.();
         return execContainerRaw(

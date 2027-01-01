@@ -118,7 +118,14 @@ it.skipIf(process.platform !== "linux").each(["profile", "image", "shadowed imag
           'echo "profile greeting"; PATH="$TEST_LOGIN_PATH"; ' + argv[7],
           ...argv.slice(8),
         ],
-        { env: { PATH: image, TEST_LOGIN_PATH: profile } },
+        {
+          env: {
+            PATH: image,
+            TEST_LOGIN_PATH: profile,
+            NODE_OPTIONS: "--require=/missing-preload.cjs",
+            NODE_PATH: "/missing",
+          },
+        },
       );
       return { code: result.status, stdout: result.stdout, stderr: result.stderr };
     });
@@ -137,6 +144,14 @@ it.skipIf(process.platform !== "linux").each(["profile", "image", "shadowed imag
       requiredRuntime,
     );
     expect(mocks.execContainerRaw).toHaveBeenCalledTimes(2);
+    for (const [, , options] of mocks.execContainerRaw.mock.calls) {
+      expect(options.signal).toBeInstanceOf(AbortSignal);
+      expect(mocks.validateSandboxContainerEngineTarget).toHaveBeenCalledWith(
+        expect.anything(),
+        undefined,
+        options.signal,
+      );
+    }
   },
 );
 

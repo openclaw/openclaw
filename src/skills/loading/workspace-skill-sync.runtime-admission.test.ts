@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { configureFsSafeNative, getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { afterEach, expect, it, vi } from "vitest";
+import { createDeferred, nextEventLoopTurn } from "../../../test/helpers/promise.js";
 import {
   remapExplicitSkillSelectionPath,
   resolveSandboxSkillRuntimeInputs,
@@ -33,6 +34,7 @@ import {
 import { useLoadingFixture, writeSkillFixture } from "./loading.test-support.js";
 import { prepareWorkspaceSkills } from "./workspace-skill-loader.js";
 import { buildSkillSnapshot } from "./workspace-skill-prompt.js";
+import type { SyncedSkillGeneration } from "./workspace-skill-runtime-generation.js";
 import {
   retireWorkspaceSkillGenerations,
   syncWorkspaceSkills,
@@ -94,6 +96,29 @@ async function createFixture(skillDirectory = "demo") {
       onSelection: bound,
     },
   });
+  const qualify = async (skillFilter?: string[]) => {
+    let qualified: SyncedSkillGeneration[] = [];
+    const params = syncOptions();
+    await syncWorkspaceSkills({
+      ...params,
+      skillFilter,
+      sandboxRuntime: {
+        ...params.sandboxRuntime,
+        backend: {
+          id: "docker",
+          runtimeId: "resumed",
+          runtimeLabel: "fixture",
+          workdir: "/workspace",
+          buildExecSpec: vi.fn(),
+          runShellCommand: vi.fn(),
+        },
+        onQualified: (rows) => {
+          qualified = rows;
+        },
+      },
+    });
+    return qualified;
+  };
   const sync = (skillFilter?: string[], eligibility?: SkillEligibilityContext) =>
     syncWorkspaceSkills({ ...syncOptions(), skillFilter, eligibility });
   return {
@@ -109,9 +134,54 @@ async function createFixture(skillDirectory = "demo") {
     bound,
     selection,
     syncOptions,
+    qualify,
     sync,
   };
 }
+
+it("cancels a waiting sync immediately without letting retirement pass its publisher", async () => {
+  const f = await createFixture();
+  const entered = createDeferred();
+  const release = createDeferred();
+  f.admission.mockImplementationOnce(async () => {
+    entered.resolve();
+    await release.promise;
+    return { kind: "pending", reason: "Guest unavailable." };
+  });
+  const publisher = f.sync();
+  await Promise.race([entered.promise, publisher]);
+  const controller = new AbortController();
+  const params = f.syncOptions();
+  const waiter = syncWorkspaceSkills({
+    ...params,
+    sandboxRuntime: { ...params.sandboxRuntime, signal: controller.signal },
+  });
+  const retired = vi.fn();
+  const last = retireWorkspaceSkillGenerations({
+    targetWorkspaceDir: f.target,
+    qualified: [],
+    assertCurrent: () => {},
+    retire: async () => {
+      retired();
+    },
+  });
+  const reason = new Error("Canceled a waiting turn");
+  try {
+    const result = waiter.catch((error: unknown) => error);
+    controller.abort(reason);
+    await expect(Promise.race([result, nextEventLoopTurn()])).resolves.toMatchObject({
+      name: "AbortError",
+      cause: reason,
+    });
+    expect(retired).not.toHaveBeenCalled();
+    expect(f.admission).toHaveBeenCalledTimes(1);
+  } finally {
+    release.resolve();
+    await Promise.all([publisher, last]);
+  }
+  expect(retired).toHaveBeenCalledTimes(1);
+  expect(f.admission).toHaveBeenCalledTimes(1);
+});
 
 it("reuses an ordinary copy while admitting and rechecking a packaged sibling", async () => {
   const f = await createFixture();
@@ -423,6 +493,7 @@ it("keeps an unbound legacy helper untouched and publishes only after guest admi
   expect(await fs.readFile(path.join(legacy, "helper.py"), "utf8")).toContain("working legacy");
   await retireWorkspaceSkillGenerations({
     targetWorkspaceDir: f.target,
+    qualified: [],
     assertCurrent: () => {},
     retire: async (run) => run(() => {}),
   });
@@ -449,7 +520,7 @@ it.each(["node", "bun"] as const)(
     });
     const [usage] = await f.sync();
     expect(await fs.readFile(usage!.readPath, "utf8")).toContain(
-      `run JavaScript helpers with \`'/opt/custom runtime/bin/${family}'${family === "bun" ? " --no-env-file --no-install" : ""}\``,
+      `run JavaScript helpers with \`/bin/sh -c 'unset NODE_OPTIONS NODE_PATH && exec "$@"' openclaw-skill '/opt/custom runtime/bin/${family}'${family === "bun" ? " --no-env-file --no-install" : ""}\``,
     );
     expect(usage!.sourceRevision).toBe(sourceRevision);
   },
@@ -662,9 +733,12 @@ it("keeps the last committed selection of each stopped context through idle reti
   await fs.writeFile(path.join(f.skill, "helper.mjs"), 'console.log("context B update");\n');
   await f.publish();
   const [latestB] = await f.sync();
+  const qualified = await f.qualify();
+  expect(qualified.map((row) => row.contextKey)).toEqual([f.selection.contextKey]);
   const retire = () =>
     retireWorkspaceSkillGenerations({
       targetWorkspaceDir: f.target,
+      qualified: qualified,
       assertCurrent: () => {},
       retire: async (run) => run(() => {}),
     });
@@ -984,6 +1058,7 @@ it.each(["cold", "document", "directory"] as const)(
     expect(await fs.readFile(second!.readPath, "utf8")).toContain("Packaged helper");
     await retireWorkspaceSkillGenerations({
       targetWorkspaceDir: f.target,
+      qualified: [],
       assertCurrent: () => {},
       retire: async (run) => run(() => {}),
     });
@@ -1252,6 +1327,7 @@ it.each([false, true])(
     expect(await f.sync()).toEqual([]);
     await retireWorkspaceSkillGenerations({
       targetWorkspaceDir: f.target,
+      qualified: [],
       assertCurrent: () => {},
       retire: async (run) => run(() => {}),
     });
@@ -1279,6 +1355,7 @@ it.each([false, true])(
     expect(await fs.readFile(legacyHelper, "utf8")).toBe("print('legacy')\n");
     await retireWorkspaceSkillGenerations({
       targetWorkspaceDir: f.target,
+      qualified: await f.qualify(),
       assertCurrent: () => {},
       retire: async (run) => run(() => {}),
     });
@@ -1346,6 +1423,7 @@ it.each([
     expect(await fs.readFile(legacyHelper, "utf8")).toBe("print('legacy')\n");
     await retireWorkspaceSkillGenerations({
       targetWorkspaceDir: f.target,
+      qualified: [],
       assertCurrent: () => {},
       retire: async (run) => run(() => {}),
     });
@@ -1391,6 +1469,7 @@ it.each([
     }
     await retireWorkspaceSkillGenerations({
       targetWorkspaceDir: f.target,
+      qualified: await f.qualify(),
       assertCurrent: () => {},
       retire: async (run) => run(() => {}),
     });
@@ -1451,6 +1530,7 @@ it.each([
     expect(await fs.readFile(ordinaryPath, "utf8")).toBe(ordinaryDocument);
     await retireWorkspaceSkillGenerations({
       targetWorkspaceDir: f.target,
+      qualified: [],
       assertCurrent: () => {},
       retire: async (run) => run(() => {}),
     });
@@ -1471,6 +1551,7 @@ it.each([
     expect(await fs.readFile(legacyHelper, "utf8")).toBe("print('legacy')\n");
     await retireWorkspaceSkillGenerations({
       targetWorkspaceDir: f.target,
+      qualified: await f.qualify(selected),
       assertCurrent: () => {},
       retire: async (run) => run(() => {}),
     });
@@ -1575,6 +1656,7 @@ it("repairs a damaged helper beside the active copy without moving its healthy s
   expect(await f.sync()).toEqual(repaired);
   await retireWorkspaceSkillGenerations({
     targetWorkspaceDir: f.target,
+    qualified: await f.qualify(),
     assertCurrent: () => {},
     retire: async (run) => run(() => {}),
   });

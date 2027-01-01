@@ -17,7 +17,7 @@ import { hasErrnoCode } from "../../infra/errno.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { retainMutationAuthority } from "../../infra/mutation-authority.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
+import { enqueueKeyedTask } from "../../plugin-sdk/keyed-async-queue.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import type { LinuxNodeRuntimeArch } from "../../shared/node-runtime-release.js";
 import {
@@ -65,6 +65,7 @@ import {
   parseSyncedSkillRuntime,
   projectSandboxSkillFiles,
   readSyncedSkillGeneration,
+  skillRetirementCandidates,
   type SyncedSkillGeneration,
   type SyncedSkillRuntime,
 } from "./workspace-skill-runtime-generation.js";
@@ -72,7 +73,7 @@ import { resolveCustodianSkillAgentId } from "./workspace-skill-sources.js";
 import { SKILLS_SYNC_BATCH_SIZE } from "./workspace-skill-sync-files.js";
 
 const skillsLogger = createSubsystemLogger("skills");
-const skillsSyncQueue = new KeyedAsyncQueue();
+const skillsSyncTails = new Map<string, Promise<void>>();
 
 type SyncedSkillsManifest = {
   runtime?: SyncedSkillRuntime;
@@ -116,17 +117,22 @@ function readSyncedSkillKey(selection: {
 }
 
 export async function retireWorkspaceSkillGenerations(params: {
+  qualified: SyncedSkillGeneration[];
   targetWorkspaceDir: string;
+  signal?: AbortSignal;
   stateOwnerPath?: SandboxStateOwnerPath;
   assertCurrent: () => void;
   retire: (run: (assertCurrent: () => void) => Promise<void>) => Promise<void>;
 }): Promise<void> {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.skills_retirement");
   const phase = (name: string) => phases.mark(name);
-  const directory = path.join(resolveUserPath(params.targetWorkspaceDir), "skills");
-  await skillsSyncQueue.enqueue(
-    `syncSkills:${resolveUserPath(params.targetWorkspaceDir)}`,
-    async () => {
+  const key = resolveUserPath(params.targetWorkspaceDir);
+  const directory = path.join(key, "skills");
+  await enqueueKeyedTask({
+    tails: skillsSyncTails,
+    key,
+    signal: params.signal,
+    task: async () => {
       params.assertCurrent();
       const prepared = await syncSkillsFilesystem(
         { operation: "prepare", directory },
@@ -141,7 +147,7 @@ export async function retireWorkspaceSkillGenerations(params: {
       await params.retire(async (assertCurrent) => {
         assertCurrent();
         await syncSkillsFilesystem(
-          { operation: "retire-generations", target: prepared.target },
+          { operation: "retire-generations", target: prepared.target, qualified: params.qualified },
           assertCurrent,
           phase,
           params.stateOwnerPath,
@@ -150,7 +156,7 @@ export async function retireWorkspaceSkillGenerations(params: {
         syncedSkillsUsageCache.delete(directory);
       });
     },
-  );
+  });
 }
 
 function parseSyncedSkillsManifest(value: unknown): SyncedSkillsManifest | null {
@@ -305,11 +311,12 @@ export async function syncWorkspaceSkills(params: {
   stateOwnerPath?: SandboxStateOwnerPath;
   sandboxRuntime?: Omit<
     Parameters<typeof admitSandboxSkillRuntime>[0],
-    "stage" | "rootIdentity"
+    "stage" | "rootIdentity" | "requireFresh"
   > & {
     contextKey: string;
     onPending: (reason: string, skillName: string) => void;
     onSelection: () => void;
+    onQualified?: (qualified: SyncedSkillGeneration[]) => void;
   };
 }): Promise<SkillUsagePath[]> {
   const assertCurrent = params.assertCurrent
@@ -325,7 +332,7 @@ export async function syncWorkspaceSkills(params: {
   using phases = observeDiagnosticsTimelinePhases(
     "attempt.setup.sandbox.layout.skills_sync.queue_wait",
   );
-  const synced = await skillsSyncQueue.enqueue(`syncSkills:${targetDir}`, async () => {
+  const task = async () => {
     phases.mark("attempt.setup.sandbox.layout.skills_sync.identity");
     assertCurrent?.();
     const targetSkillsDir = path.join(targetDir, "skills");
@@ -666,10 +673,17 @@ export async function syncWorkspaceSkills(params: {
             : "Sandbox skill runtime admission failed. Resume the sandbox after repairing its runtime or preserving its data and recreating it.",
       };
     };
+    const replacements =
+      sandboxRuntime?.backend && sandboxRuntime.onQualified && manifest?.runtime
+        ? [...skillRetirementCandidates(manifest.runtime).values()].filter(
+            (row) => row.contextKey === sandboxRuntime.contextKey,
+          )
+        : [];
     const admit = (requiredRuntime?: SandboxSkillRuntimeInvocation) =>
       sandboxRuntime &&
       admitSandboxSkillRuntime({
         ...sandboxRuntime,
+        requireFresh: replacements.length > 0,
         rootIdentity: sha256Hex(
           JSON.stringify([
             target.directory,
@@ -1399,6 +1413,16 @@ export async function syncWorkspaceSkills(params: {
         durable: Boolean(params.sandboxRuntime),
       });
       assertCurrent?.();
+      if (replacements.length) {
+        sandboxRuntime?.onQualified?.(
+          replacements.filter(
+            (row) =>
+              !pendingRuntimePlans.has(row.identity) &&
+              !retainedUsage.has(row.identity) &&
+              selectedRuntime.get(row.identity)?.destination === row.destination,
+          ),
+        );
+      }
       const canCacheUsage = params.readOnlyTarget
         ? ordinaryPlans.every((plan) => trees[plan.identity]) &&
           skillsVersion === getSkillsSnapshotVersion(sourceWorkspace) &&
@@ -1428,6 +1452,12 @@ export async function syncWorkspaceSkills(params: {
       params.sandboxRuntime?.onPending(reason, skillName);
     }
     return skillUsagePaths;
+  };
+  const synced = await enqueueKeyedTask({
+    tails: skillsSyncTails,
+    key: targetDir,
+    signal: params.sandboxRuntime?.signal,
+    task,
   });
   assertCurrent?.();
   return synced;

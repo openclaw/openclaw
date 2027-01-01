@@ -403,7 +403,8 @@ it.skipIf(process.platform !== "linux").for([
     );
     const execute = promisify(execFile);
     let shadowCommand = false;
-    const env: NodeJS.ProcessEnv = { PATH: path.relative(root, bin) };
+    const imageEnv = { NODE_OPTIONS: "--require=./missing-preload.cjs", NODE_PATH: "/missing" };
+    const env: NodeJS.ProcessEnv = { PATH: path.relative(root, bin), ...imageEnv };
     f.run.mockReset().mockImplementation(async (request) => {
       const result = spawnSync(
         "/bin/sh",
@@ -471,13 +472,17 @@ it.skipIf(process.platform !== "linux").for([
     );
     const invocation = /run JavaScript helpers with `([^`]+)`/.exec(document!.content)![1];
     const helper =
-      'if(process.env.OPENCLAW_WRAPPER_CONTROL!=="qualified")process.exit(9);console.log(process.env.OPENCLAW_TEST_PROFILE??"absent")';
+      'if(process.env.OPENCLAW_WRAPPER_CONTROL!=="qualified"||process.env.NODE_OPTIONS!==undefined||process.env.NODE_PATH!==undefined||process.argv[2]!=="quoted argument")process.exit(9);console.log(process.env.OPENCLAW_TEST_PROFILE??"absent")';
     await fs.writeFile(path.join(root, "helper.mjs"), helper);
     for (const profile of [undefined, "caller"]) {
-      const { stdout } = await execute("/bin/sh", ["-c", `${invocation} ./helper.mjs`], {
-        cwd: root,
-        env: { PATH: bin, OPENCLAW_TEST_PROFILE: profile },
-      });
+      const { stdout } = await execute(
+        "/bin/sh",
+        ["-c", `${invocation} ./helper.mjs "quoted argument"`],
+        {
+          cwd: root,
+          env: { PATH: bin, ...imageEnv, OPENCLAW_TEST_PROFILE: profile },
+        },
+      );
       expect(stdout.trim()).toBe(profile ?? "absent");
     }
     await expect(

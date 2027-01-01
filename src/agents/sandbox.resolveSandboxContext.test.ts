@@ -226,6 +226,40 @@ describe("resolveSandboxContext", () => {
     },
   );
 
+  it.each(["docker", "podman"])(
+    "qualifies %s helpers on the protected mount for read-only /agent",
+    async (backend) => {
+      syncSkillsToWorkspaceMock.mockClear();
+      const workspaceDir = await createSandboxFixtureDir("protected-skills");
+      const config = sandboxConfig(backend, {
+        workspaceRoot: path.join(workspaceDir, "sandboxes"),
+        workspaceAccess: "ro",
+        docker: { workdir: "/agent" },
+      });
+      using _ = backendFixture(backend, async () =>
+        createBackend({
+          id: backend,
+          runtimeId: "protected-skills",
+          runtimeLabel: "Protected skills",
+        }),
+      );
+      const context = await resolveSandboxContext({
+        config,
+        sessionKey: "agent:main:protected-skills",
+        workspaceDir,
+      });
+      try {
+        expect(context?.backendId).toBe(backend);
+        expect(syncSkillsToWorkspaceMock).toHaveBeenCalled();
+        for (const [options] of syncSkillsToWorkspaceMock.mock.calls) {
+          expect(options.sandboxRuntime?.guestSkillsDir).toBe("/openclaw/skills");
+        }
+      } finally {
+        context?.[Symbol.dispose]?.();
+      }
+    },
+  );
+
   it("bypasses the selected main session in global scope", async () => {
     const cfg: OpenClawConfig = {
       session: { scope: "global" },
