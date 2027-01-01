@@ -166,6 +166,21 @@ describe("remote shell command cancellation", () => {
   );
 });
 
+it.each(["reclaimed", "full"])("ignores %s from unsuccessful skills cleanup", async (output) => {
+  const { backend, session } = await createCommandCancellationFixture();
+  const error = new Error("upload interrupted");
+  session.uploadDirectory.mockRejectedValueOnce(error);
+  session.runCommand.mockResolvedValueOnce(emptyResult());
+  session.runCommand.mockResolvedValueOnce({
+    ...emptyResult(),
+    code: 1,
+    stdout: Buffer.from(output),
+  });
+  await expect(run(backend)).rejects.toBe(error);
+  expect(session.uploadDirectory).toHaveBeenCalledOnce();
+  await run(backend);
+});
+
 it("releases a cancelled skills refresh when remote cleanup stalls", async () => {
   const { backend, session } = await createCommandCancellationFixture();
   const upload = createEnteredGate();
@@ -425,7 +440,7 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")(
         };
         const operation = backend.runShellCommand({ script: "true", signal: controller.signal });
         if (mode === "collision") {
-          await expect(operation).rejects.toThrow("Could not confirm remote workspace creation");
+          await expect(operation).rejects.toThrow("File exists");
           expect(await fs.readdir(staged)).toEqual([]);
         } else {
           await expect(operation).rejects.toBe(interrupted);
@@ -438,6 +453,130 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")(
         expect(await fs.readdir(path.dirname(backend.workdir))).toEqual(["workspace"]);
       },
     );
+
+    it.each([
+      ["No space left on device", "No space left on device"],
+      ["Disk quota exceeded", "Disk quota exceeded"],
+      ["Permission denied", "Permission denied"],
+      ["unrecognized diagnostic", "Check the sandbox host"],
+    ])(
+      "reports a refused workspace mkdir without replay or private stderr (%s)",
+      async (reason, expected) => {
+        const root = await fs.realpath(tempDirs.make("remote-refusal-"));
+        const bin = path.join(root, "bin");
+        const mkdir = path.join(bin, "mkdir");
+        await writeFile(
+          mkdir,
+          `#!/bin/sh
+echo "private detail: ${reason}" >&2
+exit 1
+`,
+        );
+        await fs.chmod(mkdir, 0o700);
+        const session = sessionFor(root, undefined, {
+          ...process.env,
+          PATH: bin + ":" + process.env.PATH,
+        });
+        const command = vi.spyOn(session, "runCommand");
+        const upload = vi.spyOn(session, "uploadDirectory");
+        const dispose = vi.spyOn(session, "dispose");
+        const backend = await createBackend(path.join(root, "source"), async () => session, {
+          cfg: sandboxConfig(path.join(root, "remote")),
+          skillsWorkspaceDir: undefined,
+        });
+        await writeFile(path.join(root, "source", "seed"), "seeded");
+        const operation = run(backend);
+        await expect(operation).rejects.toThrow(expected);
+        await expect(operation).rejects.not.toThrow(/private detail|Inspect .*bootstrap-/u);
+        expect(command).toHaveBeenCalledTimes(2);
+        expect(upload).not.toHaveBeenCalled();
+        expect(dispose).toHaveBeenCalledOnce();
+        await fs.unlink(mkdir);
+        await run(backend);
+        await expectText(path.join(backend.workdir, "seed"), "seeded");
+      },
+    );
+
+    it.each(["nonzero", "deadline", "rejected"] as const)(
+      "reports the unconfirmed path when an interrupted upload cannot be cleaned up (%s)",
+      async (failure) => {
+        const root = await fs.realpath(tempDirs.make("remote-pending-"));
+        const workspace = path.join(root, "source");
+        await writeFile(path.join(workspace, "seed"), "seeded");
+        const session = sessionFor(root);
+        const command = session.runCommand.bind(session);
+        const upload = session.uploadDirectory.bind(session);
+        const dispose = vi.spyOn(session, "dispose");
+        const controller = new AbortController();
+        const interrupted = new Error("copy stopped");
+        let stage = "";
+        session.uploadDirectory = async (input) => {
+          await upload(input);
+          if (!stage) {
+            stage = path.dirname(input.remoteDir);
+            controller.abort(interrupted);
+          }
+        };
+        const cleanup = vi.fn();
+        session.runCommand = async (input) => {
+          if (!input.remoteCommand.includes(shellEscape(CLEANUP_REMOTE_WORKSPACE_STAGE))) {
+            return command(input);
+          }
+          cleanup(input.signal);
+          if (failure === "nonzero") {
+            return { ...emptyResult(), code: 1 };
+          }
+          if (failure === "deadline") {
+            throw new DOMException("Timed out", "TimeoutError");
+          }
+          throw new Error("lost connection");
+        };
+        const backend = await createBackend(workspace, async () => session, {
+          cfg: sandboxConfig(path.join(root, "remote")),
+          skillsWorkspaceDir: undefined,
+        });
+        const result = backend.runShellCommand({ script: "true", signal: controller.signal });
+        await expect(result).rejects.toMatchObject({
+          cause: interrupted,
+          message: expect.stringContaining("Inspect "),
+        });
+        expect(stage).toContain(".bootstrap-");
+        await expect(result).rejects.toThrow(stage);
+        expect(cleanup).toHaveBeenCalledOnce();
+        expect(cleanup.mock.calls[0]?.[0]).toMatchObject({ aborted: false });
+        expect(dispose).toHaveBeenCalledOnce();
+        await expect(fs.stat(backend.workdir)).rejects.toMatchObject({ code: "ENOENT" });
+        await run(backend);
+        await expectText(path.join(backend.workdir, "seed"), "seeded");
+        await expectText(path.join(stage, "workspace", "seed"), "seeded");
+      },
+    );
+
+    it("adopts the published workspace when the publication reply is lost", async () => {
+      const root = await fs.realpath(tempDirs.make("remote-published-"));
+      const workspace = path.join(root, "source");
+      await writeFile(path.join(workspace, "seed"), "initial");
+      const session = sessionFor(root);
+      const command = session.runCommand.bind(session);
+      const upload = vi.spyOn(session, "uploadDirectory");
+      const lost = new Error("lost publication reply");
+      session.runCommand = async (input) => {
+        const result = await command(input);
+        if (input.remoteCommand.includes(shellEscape(PUBLISH_REMOTE_WORKSPACE))) {
+          throw lost;
+        }
+        return result;
+      };
+      const backend = await createBackend(workspace, async () => session, {
+        cfg: sandboxConfig(path.join(root, "remote")),
+        skillsWorkspaceDir: undefined,
+      });
+      await expect(run(backend)).rejects.toBe(lost);
+      await writeFile(path.join(workspace, "seed"), "changed");
+      await run(backend);
+      expect(upload).toHaveBeenCalledOnce();
+      await expectText(path.join(backend.workdir, "seed"), "initial");
+    });
 
     it.each(["workspace", "agent"])(
       "retries incomplete %s uploads without publishing a partial workspace",
