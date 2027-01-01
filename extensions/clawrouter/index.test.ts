@@ -1,6 +1,10 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { createAssistantMessageEventStream, streamSimple } from "openclaw/plugin-sdk/llm";
-import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  createQueuedWizardPrompter,
+  createRuntimeEnv,
+  registerSingleProviderPlugin,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import { clearLiveCatalogCacheForTests } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import type { ProviderCatalogContext } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { omitNullRequestHeaders } from "openclaw/plugin-sdk/provider-request-headers";
@@ -486,6 +490,36 @@ describe("ClawRouter plugin", () => {
       "X-ClawRouter-Client": "openclaw",
       Authorization: "Bearer runtime-proxy-key",
     });
+  });
+
+  it("returns the granted chat model to Quick start after key confirmation", async () => {
+    const fetchMock = mockCatalogAuth();
+    const { prompter, progress } = createQueuedWizardPrompter();
+    const ctx = {
+      config: {},
+      env: {},
+      opts: { clawrouterApiKey: "test-proxy-key" },
+      prompter,
+      runtime: createRuntimeEnv(),
+      isRemote: false,
+      openUrl: vi.fn(),
+      oauth: { createVpsAwareHandlers: vi.fn() },
+    };
+    const method = provider.auth[0]!;
+    for (const login of [ctx, { ...ctx, credentialOnly: true }]) {
+      expect((await method.run(login)).profiles).toHaveLength(1);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    fetchMock.mockRejectedValueOnce(new Error("offline"));
+    expect(await method.run({ ...ctx, selectSetupModel: true })).toMatchObject({
+      profiles: [],
+      setupError: expect.stringContaining("retry"),
+    });
+    expect(progress).toHaveBeenCalledBefore(fetchMock);
+    expect(progress.mock.results[0]?.value.stop).toHaveBeenCalledOnce();
+    const result = await method.run({ ...ctx, selectSetupModel: true });
+    expect(progress.mock.results[1]?.value.stop).toHaveBeenCalledOnce();
+    expect(result.defaultModel).toBe("clawrouter/openai/gpt-5.5");
   });
 
   it("resolves managed secret refs before scoped discovery", async () => {

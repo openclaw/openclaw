@@ -643,6 +643,7 @@ async function notifyOnExit(
         to: chatRef({ agentId, storePath: target.storePath, sessionKey: eventSessionKey }),
         kind: "exec",
         text: eventText,
+        restartTraceparent: session.restartTraceparent,
         originFacts: {
           operatorSource,
           sourcePolicy: session.sourcePolicy ?? captured.sourcePolicy,

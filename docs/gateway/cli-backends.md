@@ -166,16 +166,18 @@ openclaw config set agents.defaults.timeoutSeconds 43200
 
 Background work started inside a CLI stops with its subprocess when the turn hits its limit. For durable long work, use a detached [sub-agent](/tools/subagents), which has no run timeout by default, or an [ACP agent](/tools/acp-agents).
 
-Managed Claude CLI turns use OpenClaw's `exec` and `process` for shell work; native `Bash` is disabled. A command still running after the default 10-second yield window returns a process handle, and its completion wakes the conversation when notifications are enabled. Otherwise, use `process poll`.
+Managed Claude CLI turns use OpenClaw's `exec` and `process` for shell work; native `Bash` is disabled. After the default 10-second yield window, a running command returns a process handle; its completion wakes the conversation when notifications are enabled. Otherwise, use `process poll`.
 
 ### Claude CLI specifics
 
-OpenClaw talks directly to the installed Claude Code executable. Claude Code owns its login and subscription. Agent turns never read or forward its tokens. Usage polling is separate; see [Usage tracking](/concepts/usage-tracking).
+OpenClaw runs Claude Code, which manages login and subscriptions. Agent turns never read or forward tokens. [Usage tracking](/concepts/usage-tracking) polls separately.
 
-- **Version.** OpenClaw-managed Claude runs require Claude Code 2.1.299 or newer. Run `claude --version` and `claude update` on the execution host, then restart the Gateway.
-- **Memory.** Before starting another warm process, OpenClaw needs 1024 MiB of available host memory and closes idle processes if needed. On a small VPS, set `agents.defaults.cliLiveSessionMinFreeMiB` to a lower whole number such as `512`, or `0` to skip the check. Lower values increase out-of-memory risk. At most 16 sessions stay warm.
+- **Version.** Requires Claude Code 2.1.299 or newer. Run `claude --version` and `claude update` on the execution host, then restart the Gateway.
+- **Capacity.** 16–64 sessions: the lower of two per CPU or one per 2 GiB. Above 16, users get one reserved slot.
+- **When busy.** User messages wait and start before internal turns, which wait [10 seconds](/gateway/configuration-reference#operation-timeouts) by default. **Stop** cancels. `agent` RPCs keep half the queue time for a configured fallback.
+- **Memory.** OpenClaw closes idle sessions to keep 1024 MiB free, plus 2 GiB per process starting above 16. Lowering `agents.defaults.cliLiveSessionMinFreeMiB` (`0` skips the check) risks running out.
 - **Tool names.** Claude Code sees OpenClaw tools as `mcp__openclaw__<name>` and can load a deferred one with `select:mcp__openclaw__<name>`.
-- **Permissions.** OpenClaw always uses Claude Code's default permission mode and checks that each native tool is available to the run, even when Claude settings would preapprove it. OpenClaw's exec policy does not gate Claude's own tools or third-party MCP tools Claude calls.
+- **Permissions.** OpenClaw uses Claude Code's default permission mode and checks each native tool's availability, even when Claude settings preapprove it. Its exec policy does not gate Claude's own or third-party MCP tools.
 
 `/think` levels map to Claude Code's `--effort` flag and, for models that allow fixed thinking budgets, to `MAX_THINKING_TOKENS`:
 

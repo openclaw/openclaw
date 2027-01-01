@@ -30,7 +30,7 @@ This section is for contributors. A change can stay at the same version only whe
 - **Tables checked exactly:** some shipped readers reject any extra column in an optional table, even a nullable one. Check the shipped validator first.
 - **Reader floor:** publish floors with `agentReaderFloor(previous, targetVersion)`. A lower floor must be safe for every reader at or above it. `AGENT_STRICT_READER_FLOOR` is 43 and `AGENT_SCHEMA_READER_FLOOR` is 45.
 
-An additive agent bump edits the SQL, the version constant, a step in `src/state/openclaw-agent-postgres-migrations.ts` and in `src/state/openclaw-agent-db-session-migrations.ts`, a branch in `src/state/openclaw-agent-schema-history.ts`, and the port descriptor's version pin. `scripts/check-schema-reader-floor.mts` reports incompatible changes. It has no bypass; maintainers land an intended floor raise by hand.
+An additive agent bump edits the SQL, the version constant, a step in `src/state/openclaw-agent-postgres-migrations.ts` and in `src/state/openclaw-agent-db-session-migrations.ts`, a branch in `src/state/openclaw-agent-schema-history.ts`, and the port descriptor's version pin. `scripts/check-schema-reader-floor.mts` reports incompatible changes. Do not raise a floor: people must be able to go back to an older release. Make the change additive instead. A PR that the check reports stays blocked until a maintainer who did not work on it reviews it and comments `/allow-schema-floor-change`.
 
 ### Same-version additions
 
