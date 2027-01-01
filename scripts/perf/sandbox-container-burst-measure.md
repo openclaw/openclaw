@@ -59,7 +59,8 @@ nice -n 10 ionice -c3 bun --no-install /path/to/scripts/perf/sandbox-container-b
 The default `--mode provision` times create and start. `--mode inspect-start`
 checks the identity, stopped state and read-only root before each restart.
 `--skills-source DIR` mounts a synthetic directory and verifies a read-only
-`SKILL.md` after timing. For a nested fixture without a user manager, omit
+`SKILL.md` after timing. An empty `DIR` stops the run before Podman starts.
+For a nested fixture without a user manager, omit
 `--scope` and use `--cgroup-manager cgroupfs`. This skips systemd qualification.
 
 `--scope` wraps each command with the Gateway's `systemd-run --user --scope`
@@ -76,9 +77,13 @@ This workload leaves out the agent database, JavaScript allocation, template
 preparation, registry admission, setup commands and full-Gateway contention.
 The last `--limits` list replaces earlier lists. Each sample is written before
 the next sample starts. A failed write stops the run with a nonzero exit code.
-Ctrl-C stops admission even when a pipe or terminal stops reading output. Running
-commands use separate process groups so the driver can collect in-flight container
-IDs before cleanup. Discard an incomplete final line if the run is interrupted.
+Ctrl-C stops new work even when a pipe or terminal stops reading output.
+Each command runs in its own process group. On interruption the driver allows
+one second for commands to return container IDs and five seconds per removal.
+It then sends SIGTERM to the remaining command, escalates to SIGKILL after
+500 ms and stops waiting for inherited pipes after another 500 ms. If stderr
+stalls, the driver still exits with status 1. Discard an incomplete final line.
+Check the private store even if a stopped create never returned its ID.
 
 After retaining the JSONL output, verify the private engine has no containers,
 remove its image, and verify its image inventory is empty using the same explicit

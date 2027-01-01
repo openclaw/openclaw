@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync, realpathSync, statSync, writeFile, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, statSync, writeFile } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
@@ -57,6 +57,8 @@ function parseOptions(args) {
     return n;
   }
   assert(values.image && !values.image.startsWith("-"), "Invalid --image");
+  const source = values["skills-source"];
+  assert(source !== "", "Invalid --skills-source");
   return {
     root: realpathSync(positionals[0]),
     mode: values.mode,
@@ -66,7 +68,7 @@ function parseOptions(args) {
     limits,
     scope: values.scope,
     manager,
-    skills: values["skills-source"] && realpathSync(values["skills-source"]),
+    skills: source === undefined ? undefined : realpathSync(source),
   };
 }
 
@@ -155,20 +157,62 @@ async function measure() {
     stop.signal.throwIfAborted();
   }
 
+  async function drain(child, cleanup) {
+    const deadline = Promise.withResolvers();
+    const timers = [];
+    function interrupt() {
+      const grace = cleanup ? 5000 : 1000;
+      const send = (signal) => {
+        try {
+          child.kill(signal);
+        } catch (error) {
+          deadline.reject(error);
+        }
+      };
+      timers.push(
+        setTimeout(() => send("SIGTERM"), grace),
+        setTimeout(() => send("SIGKILL"), grace + 500),
+        setTimeout(
+          () => deadline.reject(new Error("Podman did not drain after interruption")),
+          grace + 1000,
+        ),
+      );
+    }
+    if (stop.signal.aborted) {
+      interrupt();
+    } else {
+      stop.signal.addEventListener("abort", interrupt, { once: true });
+    }
+    try {
+      return await Promise.race([
+        Promise.all([child.exited, child.stdout.text(), child.stderr.text()]),
+        deadline.promise,
+      ]);
+    } finally {
+      stop.signal.removeEventListener("abort", interrupt);
+      for (const timer of timers) {
+        clearTimeout(timer);
+      }
+    }
+  }
+
   let maxRssKiB = 0;
   async function run(argv, cpu) {
+    const cleanup = argv[0] === "rm";
+    if (!cleanup) {
+      stop.signal.throwIfAborted();
+    }
     const child = Bun.spawn([...engine, ...argv], {
       detached: true,
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
     });
-    const [status, stdout, stderr] = await Promise.all([
-      child.exited,
-      child.stdout.text(),
-      child.stderr.text(),
-    ]);
+    const [status, stdout, stderr] = await drain(child, cleanup);
     if (status !== 0) {
+      if (!cleanup) {
+        stop.signal.throwIfAborted();
+      }
       throw new Error(`${argv[0]} failed (${status}): ${stderr.trim()}`);
     }
     const usage = child.resourceUsage();
@@ -361,9 +405,11 @@ try {
   await measure();
 } catch (error) {
   const message = error instanceof Error ? error.message : String(error);
-  writeFileSync(
+  const exit = () => process.exit(1);
+  setTimeout(exit, 500);
+  writeFile(
     2,
     `[sandbox-container-burst-measure] ${message}\n[sandbox-container-burst-measure] FAILED (exit 1)\n`,
+    exit,
   );
-  process.exit(1);
 }

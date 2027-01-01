@@ -8,7 +8,7 @@ const terminal = spawn(
   "/bin/sh",
   [
     "-c",
-    'set -eu; exec 2>"$ROOT/err"; /usr/bin/stty ixon -ixany -echo; echo ready; read answer; exec "$@"',
+    'set -eu; if [ "$FAIL" != blocked-stderr ]; then exec 2>"$ROOT/err"; fi; /usr/bin/stty ixon -ixany -echo; echo ready; read answer; exec "$@"',
     "sh",
     ...process.argv.slice(2),
   ],
