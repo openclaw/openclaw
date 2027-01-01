@@ -74,6 +74,9 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     | (Pick<UserModelAccount, "authProfileId" | "provider"> & { model: string })
     | undefined;
   private pendingPreference: NewSessionPreference | null | undefined;
+  private reconciledPreference:
+    | { source: NewSessionPreference; applied: NewSessionPreference }
+    | undefined;
   private pendingAgent: GatewayAgentRow | undefined;
   private pendingContext: ApplicationContext | undefined;
   private pendingSelectionGeneration = 0;
@@ -163,15 +166,16 @@ export class NewSessionModelControl extends NewSessionModelSelection {
               !this.draftAccount &&
               this.pendingSelectionGeneration === this.selectionGeneration
             ) {
+              const preference = this.draftPreference;
               if (this.initialModelPending) {
                 this.resetSelection(this.initialModel);
                 this.initialModelPending = false;
-              } else if (this.pendingPreference) {
-                this.selected = this.pendingPreference.model ?? "";
-                this.agentRuntime = this.pendingPreference.agentRuntime;
-                this.thinkingLevel = this.pendingPreference.thinkingLevel ?? "";
-                this.fastMode = this.pendingPreference.fastMode;
-                this.cyberAccessProgram = this.pendingPreference.cyberAccessProgram;
+              } else if (preference) {
+                this.selected = preference.model ?? "";
+                this.agentRuntime = preference.agentRuntime;
+                this.thinkingLevel = preference.thinkingLevel ?? "";
+                this.fastMode = preference.fastMode;
+                this.cyberAccessProgram = preference.cyberAccessProgram;
               }
             }
             this.restoringPreference = false;
@@ -528,6 +532,13 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     return isDraftAccountModelAvailable(this.draftAccount, this.catalog, this.agentRuntime);
   }
 
+  private get draftPreference() {
+    const { pendingPreference, reconciledPreference } = this;
+    return reconciledPreference && reconciledPreference.source === pendingPreference
+      ? reconciledPreference.applied
+      : pendingPreference;
+  }
+
   private restorePreference() {
     const policy = this.metadataState.modelSelectionPolicy;
     const linkedModel =
@@ -542,7 +553,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     const persistRepair =
       confirmed && this.modelDefaultsPolicy !== "configured" && this.modelDefaultsPolicy !== null;
     const changed = this.restoreModelPreference(
-      this.pendingPreference,
+      persistRepair ? this.pendingPreference : this.draftPreference,
       {
         agent: this.pendingAgent,
         defaults: this.pendingContext?.sessions.state.result?.defaults,
@@ -553,12 +564,15 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       persistRepair,
     );
     if (confirmed && this.pendingPreference) {
-      this.pendingPreference = {
-        ...this.pendingPreference,
-        model: this.selected || undefined,
-        agentRuntime: this.agentRuntime,
-        thinkingLevel: this.thinkingLevel || undefined,
-        fastMode: this.fastMode,
+      this.reconciledPreference = {
+        source: this.pendingPreference,
+        applied: {
+          ...this.pendingPreference,
+          model: this.selected || undefined,
+          agentRuntime: this.agentRuntime,
+          thinkingLevel: this.thinkingLevel || undefined,
+          fastMode: this.fastMode,
+        },
       };
     }
     if (changed) {
@@ -569,7 +583,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   protected override holdsSavedModel(): boolean {
     return Boolean(
       !this.selected &&
-      this.pendingPreference?.model &&
+      this.draftPreference?.model &&
       (this.metadataState.refreshFailed || this.metadataState.pendingProviders?.length),
     );
   }

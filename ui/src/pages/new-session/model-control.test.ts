@@ -1607,3 +1607,24 @@ it.each([
   expect(control.thinkingLevel).toBe("");
   expect(changed).not.toHaveBeenCalled();
 });
+
+it("retries a failed preference repair on the next complete catalog", async () => {
+  const models = [{ provider: "example", id: "default", name: "Default" }];
+  const state = contextWith(models);
+  state.context.config.current.newSessionModelDefaults = "last-used";
+  const stored: Record<string, unknown> = { model: "remembered/model", thinkingLevel: "high" };
+  const save = vi.fn<ModelSelectionChange>((patch) => void Object.assign(stored, patch));
+  save.mockImplementationOnce(() => undefined);
+  const control = managed.make(() => undefined, save);
+  const agent = { id: "main", model: { primary: "example/default" } };
+  control.load(state.context, "main", true, { agent, preference: { ...stored } });
+  await control.metadataRead;
+  expect(save).toHaveBeenCalledOnce();
+  expect(stored).toMatchObject({ model: "remembered/model", thinkingLevel: "high" });
+  expect(control.modelForSubmission()).toBe("");
+  state.emitCatalogChanged();
+  await waitForFast(() => expect(state.request).toHaveBeenCalledTimes(2));
+  await control.metadataRead;
+  expect(stored).toMatchObject({ model: "", thinkingLevel: "" });
+  expect(control.modelForSubmission()).toBe("");
+});
