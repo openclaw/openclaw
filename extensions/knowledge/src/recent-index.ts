@@ -31,16 +31,15 @@ const MAX_JOB_BYTES = 16 * 1024 * 1024;
 const MAX_JOBS = 200;
 
 class ScanRequired extends Error {}
-class MissingObservation extends ScanRequired {}
 
 type Entry = { record: LoadedRecord; label: LoadedRecord };
 
 class RecentRecords {
   private readonly loaded = new Map<string, LoadedRecord | undefined>();
-  private readonly unproven = new Set<LoadedRecord>();
+  private readonly leftOut = new Set<LoadedRecord>();
   private readonly stored = new Map<
     string,
-    { path: string; raw: string | null; record?: LoadedRecord } | undefined
+    { path: string; raw: string; record?: LoadedRecord } | undefined
   >();
   private readonly present = new Map<string, LoadedRecord | undefined>();
   private readonly sizes = new Map<string, number>();
@@ -57,7 +56,6 @@ class RecentRecords {
     private readonly indexedAt: string,
     private readonly upper: number,
     private readonly at: string,
-    private readonly omittedHistoricalIds: Set<string>,
   ) {
     this.scopedRoot = path.join(files.root, scopeKey(scope));
     this.evidence = new EvidenceInspector(this.scopedRoot);
@@ -125,17 +123,12 @@ class RecentRecords {
         this.db,
         getNodeSqliteKysely<StorageTables>(this.db)
           .selectFrom("observations")
-          .select("path")
-          .select((eb) =>
-            eb.case().when("hash", "=", "").then(null).else(eb.ref("raw")).end().as("raw"),
-          )
+          .select(["path", "raw"])
           .where("scope", "=", scopeKey(this.scope))
-          .where("id", "=", id),
+          .where("id", "=", id)
+          .where("hash", "!=", ""),
       );
-      this.stored.set(
-        id,
-        row?.raw == null ? row : { ...row, record: this.parse(row.path, row.raw) },
-      );
+      this.stored.set(id, row && { ...row, record: this.parse(row.path, row.raw) });
     }
     return this.stored.get(id);
   }
@@ -154,14 +147,11 @@ class RecentRecords {
       throw new ScanRequired();
     }
     const row = this.read(id);
-    if (!row || row.raw === null) {
-      throw new MissingObservation();
-    }
-    if (!this.isUnchanged(`${scopeKey(this.scope)}/${row.path}`, row.raw)) {
+    if (row && !this.isUnchanged(`${scopeKey(this.scope)}/${row.path}`, row.raw)) {
       throw new ScanRequired();
     }
-    this.present.set(id, row.record);
-    return row.record;
+    this.present.set(id, row?.record);
+    return row?.record;
   }
   private load(id: string): LoadedRecord | undefined {
     if (!this.loaded.has(id)) {
@@ -183,43 +173,72 @@ class RecentRecords {
       return undefined;
     }
     if (!row.proven && record.lifecycle !== "merged") {
-      this.unproven.add(record);
+      this.leftOut.add(record);
     }
     return record;
   }
-  resolve(id: string): LoadedRecord | undefined {
-    let record = this.load(id);
+  resolve(id: string, onMissing?: (id: string) => void): LoadedRecord | undefined {
+    let target = id;
+    let record = this.load(target);
     for (let hops = 0; record?.lifecycle === "merged" && hops < MAX_MERGE_HOPS; hops++) {
-      record = this.load(record.metadata.merged_into!);
+      target = record.metadata.merged_into!;
+      record = this.load(target);
+    }
+    if (!record) {
+      onMissing?.(target);
     }
     return record && usable(record) ? record : undefined;
   }
+  private hasReturned(id: string): boolean {
+    const key = scopeKey(this.scope);
+    const row = executeSqliteQueryTakeFirstSync(
+      this.db,
+      getNodeSqliteKysely<StorageTables>(this.db)
+        .selectFrom("observations")
+        .select("path")
+        .where("scope", "=", key)
+        .where("id", "=", id)
+        .where("hash", "=", ""),
+    );
+    if (!row) {
+      return false;
+    }
+    let raw: string | null;
+    try {
+      raw = this.files.read(`${key}/${row.path}`);
+    } catch {
+      return false;
+    }
+    return raw !== null && this.parse(row.path, raw)?.id === id;
+  }
   private supported(record: LoadedRecord): boolean {
     const reachable = new Set([record]);
-    let needsScan = false;
-    for (const current of reachable) {
-      const unproven = this.unproven.has(current);
-      needsScan ||= unproven;
-      const { metadata } = current;
+    const wasLeftOut = () => [...reachable].some((entry) => this.leftOut.has(entry));
+    const scanIfReturned = (id: string) => {
+      if (wasLeftOut() && this.hasReturned(id)) {
+        throw new ScanRequired();
+      }
+    };
+    for (const { metadata } of reachable) {
       const problems = annotationProblems(metadata, (id) => {
-        if (!unproven && !this.read(id)) {
-          return [];
-        }
         const target = this.find(id);
+        if (!target) {
+          scanIfReturned(id);
+        }
         return target ? [target] : [];
       });
       if (problems.length) {
         return false;
       }
       for (const reference of referenceIds(metadata)) {
-        const target = this.resolve(reference);
+        const target = this.resolve(reference, scanIfReturned);
         if (!target) {
           return false;
         }
         reachable.add(target);
       }
     }
-    if (needsScan) {
+    if (wasLeftOut()) {
       throw new ScanRequired();
     }
     return true;
@@ -245,24 +264,14 @@ class RecentRecords {
       return row && { record, label: record };
     }
     const label = this.parse(row.path, row.raw);
-    try {
-      if (
-        label &&
-        label.kind === record.kind &&
-        listable(label) &&
-        this.isInTime(label) &&
-        this.hasEvidence(label) &&
-        this.supported(label)
-      ) {
-        return { record, label };
-      }
-    } catch (error) {
-      if (!(error instanceof MissingObservation)) {
-        throw error;
-      }
-    }
-    this.omittedHistoricalIds.add(id);
-    return undefined;
+    return label &&
+      label.kind === record.kind &&
+      listable(label) &&
+      this.isInTime(label) &&
+      this.hasEvidence(label) &&
+      this.supported(label)
+      ? { record, label }
+      : undefined;
   }
 }
 
@@ -324,7 +333,6 @@ export function readRecentIndex(
   scope: Scope,
   binding: string,
   asOf: number,
-  omittedHistoricalIds = new Set<string>(),
 ): string {
   const key = scopeKey(scope),
     at = new Date(asOf).toISOString();
@@ -369,7 +377,6 @@ export function readRecentIndex(
     state.indexed_at,
     rows[0]!.sequence,
     at,
-    omittedHistoricalIds,
   );
   const linked = new Set<string>();
   const add = (id: string) => {
@@ -389,11 +396,7 @@ export function readRecentIndex(
     if (records.full || (claimsDone && pagesDone)) {
       break;
     }
-    const observed = records.read(id);
-    if (!observed || observed.raw === null) {
-      continue;
-    }
-    const { record } = observed;
+    const record = records.read(id)?.record;
     if (record?.kind === "claim") {
       if (claimsDone || !isRecent(record.metadata.recorded_at, asOf)) {
         continue;

@@ -239,8 +239,7 @@ export class KnowledgeStorage extends StorageConversations {
       throw new Error("Invalid memory index cutoff.");
     }
     access.assertCurrent();
-    const omittedHistoricalIds = new Set<string>();
-    const recent = this.recentIndex(input.asOf, access, omittedHistoricalIds);
+    const recent = this.recentIndex(input.asOf, access);
     if (recent !== undefined) {
       access.assertCurrent();
       return { text: recent };
@@ -251,17 +250,10 @@ export class KnowledgeStorage extends StorageConversations {
         eligible(data, withdrawnIds(db, this.retrievalBinding(access)), false),
       );
       access.assertCurrent();
-      const visible = omittedHistoricalIds.size
-        ? records.filter((record) => !omittedHistoricalIds.has(record.id))
-        : records;
-      return { text: buildMemoryIndex(visible, input.asOf) };
+      return { text: buildMemoryIndex(records, input.asOf) };
     });
   }
-  private recentIndex(
-    asOf: number,
-    access: VaultAccess,
-    omittedHistoricalIds: Set<string>,
-  ): string | undefined {
+  private recentIndex(asOf: number, access: VaultAccess): string | undefined {
     if (!this.config.writesEnabled) {
       return undefined;
     }
@@ -272,14 +264,7 @@ export class KnowledgeStorage extends StorageConversations {
           this.identity(db, files);
           return this.assertPublishedReadable(db)
             ? undefined
-            : readRecentIndex(
-                db,
-                files,
-                access.scope,
-                this.retrievalBinding(access),
-                asOf,
-                omittedHistoricalIds,
-              );
+            : readRecentIndex(db, files, access.scope, this.retrievalBinding(access), asOf);
         }),
       );
     } catch {

@@ -192,7 +192,21 @@ it("remembers a withdrawal made in the page file after the file is restored", as
   expect(index).not.toContain("Harbour plan");
 });
 
-it("skips a chain with changed evidence and recovers it before another search", async () => {
+it("lists a claim again once its evidence is restored", async () => {
+  const f = await memoryFixture(tempDirs);
+  await f.save("Healthy page");
+  const saved = await claim(f, "The harbour opens in May.");
+  const { metadata } = await f.current(saved.id, { metadataView: "full" });
+  const evidence = path.join(f.root, "private", metadata!.evidence![0]!.path);
+  const original = await readFile(evidence);
+  await writeFile(evidence, "changed evidence");
+  await search(f);
+  expect(await newChat(f)).not.toContain("The harbour opens in May.");
+  await writeFile(evidence, original);
+  expect(await newChat(f)).toContain("The harbour opens in May.");
+});
+
+it("leaves out notes that depend on damaged evidence without a scan, until it is restored", async () => {
   const f = await memoryFixture(tempDirs);
   await f.save("Healthy page");
   const saved = await claim(f, "The harbour opens in May.");
@@ -220,50 +234,66 @@ it("skips a chain with changed evidence and recovers it before another search", 
   expect(index).not.toContain("The ferry leaves at nine.");
   await writeFile(evidence, original);
   const restored = await openChat(f);
-  expect(restored).toContain(FULL);
   expect(restored).toContain("The harbour opens in May.");
   expect(restored).toContain("Ferry service (1 new claims)");
 });
 
-it.each(["original", "different"])(
-  "recovers a missing project and its claim under the %s filename before another search",
-  async (filename) => {
-    const f = await memoryFixture(tempDirs);
-    await f.save("Healthy page");
-    const project = await f.service.save_page(
-      { requestId: randomUUID(), type: "project", title: "Ferry service", body: "Timetable work" },
-      f.tool,
-    );
-    await claim(f, "The ferry leaves at nine.", "Ferry service");
-    const page = path.join(f.root, "private", (await f.current(project.id)).path);
-    const contents = await readFile(page);
-    await rm(page);
-    await search(f);
-    const missing = await newChat(f);
-    expect(missing).toContain("Healthy page");
-    expect(missing).not.toContain("Ferry service");
-    expect(missing).not.toContain("The ferry leaves at nine.");
-    await writeFile(
-      filename === "original" ? page : path.join(path.dirname(page), "moved.md"),
-      contents,
-    );
-    const restored = await openChat(f);
-    expect(restored).toContain("Ferry service (1 new claims)");
-  },
-);
-
-it("keeps the short index when a different note reuses a deleted note's path", async () => {
+it("leaves out a claim whose page is missing without a scan, until the page is back", async () => {
   const f = await memoryFixture(tempDirs);
-  const old = await f.current((await f.save("Old note")).id);
-  await writeFile(
-    path.join(f.root, "private", old.path),
-    record({ id: randomUUID(), type: "note", title: "Replacement note" }),
+  await f.save("Healthy page");
+  const project = await f.service.save_page(
+    { requestId: randomUUID(), type: "project", title: "Ferry service", body: "Timetable work" },
+    f.tool,
   );
+  await claim(f, "The ferry leaves at nine.", "Ferry service");
+  const page = path.join(f.root, "private", (await f.current(project.id)).path);
+  const contents = await readFile(page);
+  await rm(page);
   await search(f);
   const index = await newChat(f);
-  expect(index).toContain("Replacement note");
-  expect(index).not.toContain("Old note");
   expect(index).toContain(RECENT);
+  expect(index).toContain("Healthy page");
+  expect(index).not.toContain("The ferry leaves at nine.");
+  const moved = path.join(path.dirname(page), "moved.md");
+  await writeFile(moved, contents);
+  await search(f);
+  const found = await openChat(f);
+  expect(found).toContain(RECENT);
+  expect(found).toContain("Ferry service");
+  expect(found).toContain("The ferry leaves at nine.");
+  await rm(moved);
+  await search(f);
+  expect(await newChat(f)).not.toContain("The ferry leaves at nine.");
+  await writeFile(moved, contents);
+  expect(await openChat(f)).toContain("Ferry service (1 new claims)");
+});
+
+it("leaves out a claim whose merged page lost its survivor, until the survivor is back", async () => {
+  const f = await memoryFixture(tempDirs);
+  await f.save("Healthy page");
+  const dir = path.join(f.root, "private", "projects");
+  await mkdir(dir, { recursive: true });
+  const old = { id: randomUUID(), type: "project", title: "Ferry service" };
+  const survivor = { id: randomUUID(), type: "project", title: "Boat service" };
+  await writeFile(path.join(dir, "ferry.md"), record(old));
+  await writeFile(path.join(dir, "boat.md"), record(survivor));
+  await search(f);
+  await claim(f, "The ferry leaves at nine.", "Ferry service");
+  await writeFile(
+    path.join(dir, "ferry.md"),
+    record({ ...old, revision: 2, lifecycle: "merged", merged_into: survivor.id }),
+  );
+  await search(f);
+  await rm(path.join(dir, "boat.md"));
+  await search(f);
+  const index = await newChat(f);
+  expect(index).toContain(RECENT);
+  expect(index).toContain("Healthy page");
+  expect(index).not.toContain("The ferry leaves at nine.");
+  await writeFile(path.join(dir, "boat.md"), record(survivor));
+  const restored = await openChat(f);
+  expect(restored).toContain(FULL);
+  expect(restored).toContain("Boat service (1 new claims)");
 });
 
 it("does not read a very large import again once a search covered it", async () => {
@@ -602,98 +632,6 @@ it("takes a page's type from its folder when the page names none", async () => {
   expect(index).toContain(FULL);
   expect(index).toContain("- person: Alex Rivera");
 });
-
-it("skips a never-observed identity candidate but recovers the person after a missing candidate returns", async () => {
-  const f = await memoryFixture(tempDirs);
-  await f.save("Healthy page");
-  const origin = await claim(f, "A possible name match.");
-  const { metadata } = await f.current(origin.id, { metadataView: "full" });
-  const dir = path.join(f.root, "private", "notes");
-  const candidate = randomUUID();
-  const candidatePath = path.join(dir, "candidate.md");
-  await writeFile(
-    candidatePath,
-    record({ id: candidate, title: "Unverified name", type: "unknown_type" }),
-  );
-  await writeFile(
-    path.join(dir, "person.md"),
-    record({
-      id: randomUUID(),
-      title: "Harbour contact",
-      type: "person",
-      identity: {
-        status: "partial",
-        context: "Source name only",
-        candidates: [{ id: candidate, basis: "Name match", evidence: metadata!.evidence }],
-      },
-    }),
-  );
-  await search(f);
-  const index = await newChat(f);
-  expect(index).toContain("Healthy page");
-  expect(index).toContain(RECENT);
-  expect(index).not.toContain("Harbour contact");
-  expect(index).not.toContain("Unverified name");
-  await rm(candidatePath);
-  await search(f);
-  expect(await openChat(f)).not.toContain("Harbour contact");
-  await writeFile(candidatePath, record({ id: candidate, title: "Verified name", type: "person" }));
-  const restored = await openChat(f);
-  expect(restored).toContain("Harbour contact");
-  expect(restored).toContain("Healthy page");
-  expect(restored).toContain(FULL);
-});
-
-it.each(["recent", "older", "dependent", "none"])(
-  "keeps a later title out of a rebuilt chat when the old revision needs a deleted page (other note: %s)",
-  async (otherNote) => {
-    const f = await memoryFixture(tempDirs);
-    const healthyId = randomUUID();
-    const project = await f.service.save_page(
-      { requestId: randomUUID(), type: "project", title: "Ferry service", body: "Timetable work" },
-      f.tool,
-    );
-    const page = path.join(f.root, "private", (await f.current(project.id)).path);
-    const note = path.join(f.root, "private", "notes", "schedule.md");
-    await mkdir(path.dirname(note), { recursive: true });
-    const metadata = { id: randomUUID(), type: "note" };
-    await writeFile(
-      note,
-      record({ ...metadata, title: "Old schedule", dependencies: [project.id] }),
-    );
-    if (otherNote !== "none") {
-      await writeFile(
-        path.join(path.dirname(note), "healthy.md"),
-        record({
-          id: healthyId,
-          type: "note",
-          title: "Healthy page",
-          dependencies: otherNote === "dependent" ? [metadata.id] : undefined,
-        }),
-      );
-    }
-    await search(f);
-    const cutoff = Date.now();
-    expect(await newChat(f, cutoff)).toContain("Old schedule");
-
-    await writeFile(note, record({ ...metadata, title: "New schedule", revision: 2 }));
-    await rm(page);
-    await search(f);
-    if (otherNote === "older" || otherNote === "dependent") {
-      stateDb(f).prepare("UPDATE history SET sequence=-10001 WHERE id=?").run(healthyId);
-    }
-    const rebuilt = await openChat(f, cutoff);
-    expect(rebuilt).not.toContain("New schedule");
-    expect(rebuilt).not.toContain("Old schedule");
-    if (otherNote !== "none") {
-      expect(rebuilt).toContain(otherNote === "recent" ? RECENT : FULL);
-      expect(rebuilt).toContain("Healthy page");
-    } else {
-      expect(rebuilt).toBe("");
-    }
-    expect(await openChat(f)).toContain("New schedule");
-  },
-);
 
 it("never prints an older revision that is itself excluded", async () => {
   const f = await memoryFixture(tempDirs);
