@@ -600,6 +600,9 @@ async function runRealtimeVoiceAgentConsult(
         }
         throw new Error("realtime voice agent consult session could not be initialized");
       })();
+      const bootstrap = params.bootstrapContextMode
+        ? { bootstrapContextMode: params.bootstrapContextMode }
+        : {};
       const consultDeliveryContext =
         params.bootstrapContextMode === "none"
           ? undefined
@@ -644,7 +647,7 @@ async function runRealtimeVoiceAgentConsult(
           runPromise = params.agentRuntime.runCommandFromIngress(
             {
               message: buildRealtimeVoiceAgentConsultPrompt(params),
-              bootstrapContextMode: params.bootstrapContextMode,
+              ...bootstrap,
               agentId,
               sessionKey: params.sessionKey,
               ...(target ? { sessionId: target.requiredSessionId } : {}),
@@ -708,7 +711,7 @@ async function runRealtimeVoiceAgentConsult(
             cwd,
             config: params.cfg,
             prompt: buildRealtimeVoiceAgentConsultPrompt(params),
-            bootstrapContextMode: params.bootstrapContextMode,
+            ...bootstrap,
             provider: params.provider,
             model: params.model,
             thinkLevel: params.thinkLevel ?? "high",
