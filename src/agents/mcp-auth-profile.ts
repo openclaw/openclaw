@@ -44,7 +44,7 @@ async function resolveMcpBearerToken(params: {
   cfg?: OpenClawConfig;
   agentDir?: string;
   signal?: AbortSignal;
-}): Promise<string | { url: string; token: string } | undefined> {
+}): Promise<string | { url: string; token: string; originalToken: string } | undefined> {
   const authProfileId = resolveMcpAuthProfileId(params.server);
   if (authProfileId) {
     return await resolveMcpAuthProfileBearerToken({
@@ -126,8 +126,13 @@ export async function resolveMcpBearerBundleConfig(
     onServerUnavailable?: (serverName: string, error: unknown) => void;
     signal?: AbortSignal;
   } & McpAuthProfileOptions,
-): Promise<{ config: BundleMcpConfig; env?: Record<string, string> }> {
+): Promise<{
+  config: BundleMcpConfig;
+  originalConfig?: BundleMcpConfig;
+  env?: Record<string, string>;
+}> {
   let nextServers: Record<string, BundleMcpServerConfig> | undefined;
+  const originalServers: Record<string, BundleMcpServerConfig> = {};
   let nextEnv = params.env;
   const tokenProjection = params.tokenProjection ?? "env";
 
@@ -171,7 +176,8 @@ export async function resolveMcpBearerBundleConfig(
       nextEnv[envVar] = token;
       authorization = `Bearer \${${envVar}}`;
     }
-    const headers = withoutMcpAuthorizationHeader(filterStringRecord(server.headers));
+    const originalHeaders = withoutMcpAuthorizationHeader(filterStringRecord(server.headers));
+    const headers = originalHeaders ? { ...originalHeaders } : undefined;
     if (typeof resolved !== "string" && headers) {
       for (const [name, value] of Object.entries(headers)) {
         const key = name.toLowerCase();
@@ -185,6 +191,15 @@ export async function resolveMcpBearerBundleConfig(
     }
     nextServers ??= { ...params.config.mcpServers };
     const { auth: _auth, oauth: _oauth, ...externalServer } = server;
+    if (typeof resolved !== "string") {
+      Object.defineProperty(originalServers, serverName, {
+        value: {
+          ...externalServer,
+          headers: { ...originalHeaders, Authorization: "Bearer " + resolved.originalToken },
+        },
+        enumerable: true,
+      });
+    }
     Object.defineProperty(nextServers, serverName, {
       value: {
         ...externalServer,
@@ -199,6 +214,9 @@ export async function resolveMcpBearerBundleConfig(
 
   return {
     config: nextServers ? { mcpServers: nextServers } : params.config,
+    ...(Object.keys(originalServers).length
+      ? { originalConfig: { mcpServers: { ...nextServers, ...originalServers } } }
+      : {}),
     env: nextEnv,
   };
 }

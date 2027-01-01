@@ -31,6 +31,8 @@ type Authorization = false | { path: string; requestTimeoutMs?: number };
 type HttpRequest = {
   requestId: string;
   path: string;
+  url: string;
+  redirectPolicy: "follow" | "stop";
   method: string;
   headers: Headers;
   body: Buffer | undefined;
@@ -143,6 +145,8 @@ function readRequest(
   return {
     requestId: value.requestId,
     path: authorization.path,
+    url: url.href,
+    redirectPolicy: value.redirectPolicy === "stop" ? "stop" : "follow",
     method: value.method,
     headers,
     body,
@@ -224,7 +228,9 @@ export function createCodexMcpOAuthConnector(params: {
 
   const connectorId = randomUUID();
   sockets.on("connection", (socket) => {
-    const active = new Map<string, http.ClientRequest>();
+    const connectionId = randomUUID();
+    const active = new Map<RpcId, http.ClientRequest>();
+    const streaming = new Set<string>();
     let initialized = false;
     const send = async (message: object) => {
       const encoded = JSON.stringify(message);
@@ -275,6 +281,9 @@ export function createCodexMcpOAuthConnector(params: {
       }
       headers.host = host;
       headers.connection = "close";
+      headers["x-openclaw-mcp-url"] = input.url;
+      headers["x-openclaw-mcp-redirect"] = input.redirectPolicy;
+      headers["x-openclaw-mcp-connection"] = connectionId;
       if (input.body !== undefined) {
         headers["content-length"] = String(input.body.length);
       }
@@ -286,7 +295,10 @@ export function createCodexMcpOAuthConnector(params: {
         headers,
         agent,
       });
-      active.set(input.requestId, request);
+      active.set(id, request);
+      if (input.streamResponse) {
+        streaming.add(input.requestId);
+      }
       const requestClosed = new Promise<void>((resolve) => {
         request.once("close", resolve);
       });
@@ -364,7 +376,10 @@ export function createCodexMcpOAuthConnector(params: {
         response?.destroy();
         request.destroy();
         await requestClosed;
-        active.delete(input.requestId);
+        active.delete(id);
+        if (input.streamResponse) {
+          streaming.delete(input.requestId);
+        }
       }
     };
 
@@ -425,7 +440,7 @@ export function createCodexMcpOAuthConnector(params: {
           let input: HttpRequest;
           try {
             input = readRequest(message.params, authBearerToken, authorize);
-            if (active.has(input.requestId)) {
+            if (active.has(id) || (input.streamResponse && streaming.has(input.requestId))) {
               throw new ConnectorError(-32602, "The HTTP request identifier is already active.");
             }
           } catch (error) {

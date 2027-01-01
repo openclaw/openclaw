@@ -442,6 +442,7 @@ export function buildCodexThreadBindingPolicy(
     | "dynamicToolsContainDeferred"
     | "nativeSkillIsolationFingerprint"
     | "userMcpServersFingerprint"
+    | "mcpOAuthFingerprint"
     | "networkProxyConfigFingerprint"
     | "contextEngineBinding"
     | "environmentSelectionFingerprint"
@@ -453,6 +454,7 @@ export function buildCodexThreadBindingPolicy(
     nativeSkillIsolationFingerprint: preflight.nativeSkillIsolationFingerprint,
     userMcpServersFingerprint: preflight.userMcpServersFingerprint,
     mcpOAuthIdentityVersion: params.mcpOAuthProjection?.hasRoutes ? 1 : undefined,
+    mcpOAuthFingerprint: preflight.mcpOAuthFingerprint,
     configuredMcpOwnershipVersion: params.configuredMcpOwnershipVersion,
     networkProxyProfileName: params.appServer.networkProxy?.profileName,
     networkProxyConfigFingerprint: preflight.networkProxyConfigFingerprint,
@@ -554,6 +556,7 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
   const contextEngineBinding = lifecycleTiming.measureSync("context-engine-binding", () =>
     buildContextEngineBinding(params.params, params.contextEngineProjection),
   );
+  let originalConfig: JsonObject | undefined;
   const userMcpServersConfigPatch =
     params.userMcpServersEnabled === false
       ? undefined
@@ -566,6 +569,9 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
             params.appServer.connectionClass === "local-loopback"
               ? params.mcpOAuthProjection?.connection
               : undefined,
+          onOriginalConfig: (config) => {
+            originalConfig = config;
+          },
           warn: (message) => embeddedAgentLog.warn(message),
           onServerUnavailable: (serverName, error) =>
             embeddedAgentLog.warn("skipping unavailable MCP OAuth server", {
@@ -597,12 +603,18 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
         disabledUserSkillPaths: nativeSkillIsolation.disabledUserSkillPaths,
       })
     : undefined;
-  const legacyUserMcpServersFingerprint =
-    legacyFingerprintUserMcpServersConfigPatch(userMcpServersConfigPatch);
+  const legacyUserMcpServersFingerprint = legacyFingerprintUserMcpServersConfigPatch(
+    originalConfig ?? userMcpServersConfigPatch,
+  );
   const identityPatch = params.mcpOAuthProjection?.identity(userMcpServersConfigPatch);
   const userMcpServersFingerprint = fingerprintUserMcpServersConfigPatch(
-    isJsonObject(identityPatch) ? identityPatch : userMcpServersConfigPatch,
+    originalConfig ?? userMcpServersConfigPatch,
   );
+  const mcpOAuthFingerprint = params.mcpOAuthProjection?.hasRoutes
+    ? fingerprintUserMcpServersConfigPatch(
+        isJsonObject(identityPatch) ? identityPatch : userMcpServersConfigPatch,
+      )
+    : undefined;
   const environmentSelectionFingerprint = fingerprintEnvironmentSelection(
     params.environmentSelection,
   );
@@ -753,6 +765,7 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
     restrictedToolSurfaceInheritedMcpServerNames,
     userMcpServersConfigPatch,
     userMcpServersFingerprint,
+    mcpOAuthFingerprint,
     webSearchThreadConfigFingerprint,
   };
 }

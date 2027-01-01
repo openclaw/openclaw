@@ -155,6 +155,7 @@ const threadBindingSchema = z
     nativeSkillIsolationFingerprint: optionalStringSchema,
     userMcpServersFingerprint: optionalStringSchema,
     mcpOAuthIdentityVersion: z.literal(1).optional().catch(undefined),
+    mcpOAuthFingerprint: optionalStringSchema,
     mcpServersFingerprint: optionalStringSchema,
     configuredMcpOwnershipVersion: z.literal(1).optional().catch(undefined),
     ringZeroConfigFingerprint: optionalStringSchema,

@@ -243,6 +243,13 @@ for that server and sign-in only. Codex 0.180.0 or newer uses a direct,
 authenticated local connection even when outbound proxies are configured. Older
 custom app-servers keep their previous connection behavior.
 
+An existing saved thread adopts the adapter only when its server, account and
+tool policy still match and Codex confirms that the old configuration unloaded.
+If another native client keeps the thread loaded, close that subscription and
+retry; OpenClaw preserves the saved thread. Changed server or tool policy keeps
+the normal new-thread or approval behavior. Existing incognito threads retain
+their previous connection until they are replaced.
+
 For same-origin startup or event-stream redirects, use HTTPS unless the server
 URL uses `localhost` or an IP address. Redirects apply only to that request. If
 the server redirects tool calls, configure the final MCP URL directly. OpenClaw

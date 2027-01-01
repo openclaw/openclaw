@@ -18,7 +18,10 @@ import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { resolveMcpOAuthAccessToken } from "./mcp-oauth.js";
 import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
 
+const MAX_REDIRECTS = 10;
+
 type Binding = {
+  redirects: Map<string, { url: string; hops: number }>;
   expiredSession?: string;
   calls: Map<string, { controller: AbortController; dispatched: boolean }>;
   streams: Set<{ session: string; controller: AbortController }>;
@@ -132,7 +135,8 @@ export function createCodexMcpOAuthProjection(
           authorize(url, headers, method) {
             const route = [...routes.values()].find(
               (candidate) =>
-                new URL(candidate.config.url).href === url &&
+                (new URL(candidate.config.url).href === url ||
+                  [...candidate.redirects.values()].some((redirect) => redirect.url === url)) &&
                 safeEqualSecret(headers.get("authorization"), "Bearer " + candidate.token),
             );
             return route
@@ -294,6 +298,25 @@ function allowsMcpRedirects(resource: string, headers: Headers) {
   return url.protocol === "https:" || isLocalhostOrIpLiteral(url);
 }
 
+function redirectKey(
+  url: string,
+  method: string | undefined,
+  body: string | undefined,
+  req: http.IncomingMessage,
+) {
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        url,
+        method,
+        body,
+        req.headers["mcp-session-id"],
+        req.headers["x-openclaw-mcp-connection"],
+      ]),
+    )
+    .digest("hex");
+}
+
 async function forward(
   req: http.IncomingMessage,
   res: http.ServerResponse,
@@ -412,6 +435,22 @@ async function forward(
       headers.set(name, resolved);
     }
   }
+  const canRedirect =
+    allowRedirect &&
+    req.headers["x-openai-agent-assertion"] === undefined &&
+    allowsMcpRedirects(config.url, headers);
+  const target =
+    typeof req.headers["x-openclaw-mcp-url"] === "string"
+      ? new URL(req.headers["x-openclaw-mcp-url"]).href
+      : new URL(config.url).href;
+  const key = redirectKey(target, req.method, body, req);
+  const continuation = binding.redirects.get(key);
+  if (target !== new URL(config.url).href && (!continuation || !canRedirect)) {
+    res.writeHead(403).end();
+    return;
+  }
+  binding.redirects.delete(key);
+  const manualRedirect = req.headers["x-openclaw-mcp-redirect"] === "stop";
   const token = await resolveMcpOAuthAccessToken({
     identity,
     config: config.oauth,
@@ -427,12 +466,7 @@ async function forward(
     clientCert: config.clientCert,
     clientKey: config.clientKey,
     requestTimeoutMs: config.requestTimeoutMs,
-    maxRedirects:
-      allowRedirect &&
-      req.headers["x-openai-agent-assertion"] === undefined &&
-      allowsMcpRedirects(config.url, headers)
-        ? 10
-        : 0,
+    maxRedirects: canRedirect ? MAX_REDIRECTS : 0,
     preserveHostHeader: true,
     beforeRequest: () => {
       admission.throwIfAborted();
@@ -442,13 +476,55 @@ async function forward(
       }
     },
   });
-  const response = await send(config.url, {
+  const response = await send(target, {
     method: req.method,
     body,
     headers,
     signal,
     mode: "same-origin",
+    ...(manualRedirect ? { redirect: "manual" as const } : {}),
   });
+  if (manualRedirect && [301, 302, 303, 307, 308].includes(response.status)) {
+    if (!allowRedirect) {
+      await response.body?.cancel();
+      res.writeHead(502).end();
+      return;
+    }
+    const location = response.headers.get("location");
+    const hops = (continuation?.hops ?? 0) + 1;
+    if (canRedirect && location && hops <= MAX_REDIRECTS) {
+      let next: URL | undefined;
+      try {
+        next = new URL(location, target);
+      } catch {}
+      if (
+        next &&
+        next.origin === new URL(config.url).origin &&
+        !next.username &&
+        !next.password &&
+        !next.hash &&
+        !location.includes("#")
+      ) {
+        const dropBody =
+          response.status === 303 ||
+          ([301, 302].includes(response.status) && req.method === "POST");
+        const nextKey = redirectKey(
+          next.href,
+          dropBody ? "GET" : req.method,
+          dropBody ? undefined : body,
+          req,
+        );
+        binding.redirects.delete(nextKey);
+        if (binding.redirects.size >= MAX_REDIRECTS) {
+          const oldest = binding.redirects.keys().next().value;
+          if (oldest !== undefined) {
+            binding.redirects.delete(oldest);
+          }
+        }
+        binding.redirects.set(nextKey, { url: next.href, hops });
+      }
+    }
+  }
   if (
     initializing &&
     response.ok &&
@@ -472,6 +548,7 @@ async function forward(
     "mcp-protocol-version",
     "retry-after",
     "www-authenticate",
+    ...(manualRedirect ? ["location"] : []),
   ]) {
     const value = response.headers.get(name);
     if (value) {
@@ -570,7 +647,7 @@ export async function bindCodexMcpOAuth(
   });
   let retained = false;
   try {
-    await resolveMcpOAuthAccessToken({
+    const originalToken = await resolveMcpOAuthAccessToken({
       identity,
       config: config.oauth,
       expectedAuthorizationId: grant.authorizationId,
@@ -600,13 +677,14 @@ export async function bindCodexMcpOAuth(
         scope.bindings.add(previous);
         previous.preparing.add(scope);
       }
-      return { url: origin + previous.path, token: previous.token };
+      return { url: origin + previous.path, token: previous.token, originalToken };
     }
     const path = "/mcp/" + randomUUID();
     const token = randomBytes(32).toString("base64url");
     registerSecretValueForRedaction(token);
     const binding: Binding = {
       path,
+      redirects: new Map(),
       calls: new Map(),
       streams: new Set(),
       url: origin + path,
@@ -628,7 +706,7 @@ export async function bindCodexMcpOAuth(
       scope.created.add(binding);
     }
     retained = true;
-    return { url: origin + path, token };
+    return { url: origin + path, token, originalToken };
   } finally {
     if (!retained) {
       grant.dispose();

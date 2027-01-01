@@ -44,6 +44,7 @@ type CodexUserMcpServersProjectionOptions = {
   agentDir?: string;
   allowLiteralOAuthProjection?: boolean;
   localCodex?: LocalCodexMcpConnection;
+  onOriginalConfig?: (config: { mcp_servers: CodexThreadConfigObject }) => void;
   onServerUnavailable?: (serverName: string, error: unknown) => void;
   toolOverrides?: Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDeny">;
   preparedNativeMcpPolicy?: PreparedNativeMcpPolicy;
@@ -142,16 +143,23 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRuntime(
     onServerUnavailable: options?.onServerUnavailable,
     signal: options?.signal,
   });
-  const mcp_servers: CodexThreadConfigObject = Object.fromEntries(
-    Object.entries(resolvedConfig.config.mcpServers).map(([name, server]) => [
-      name,
-      normalizeCodexMcpServerConfig(
+  const normalize = (config: BundleMcpConfig): CodexThreadConfigObject =>
+    Object.fromEntries(
+      Object.entries(config.mcpServers).map(([name, server]) => [
         name,
-        applyCodexSessionMcpToolDenials(name, server, options?.toolOverrides),
-        grants,
-      ) as CodexThreadConfigObject,
-    ]),
-  );
+        normalizeCodexMcpServerConfig(
+          name,
+          applyCodexSessionMcpToolDenials(name, server, options?.toolOverrides),
+          grants,
+        ) as CodexThreadConfigObject,
+      ]),
+    );
+  const mcp_servers = normalize(resolvedConfig.config);
+  options?.onOriginalConfig?.({
+    mcp_servers: resolvedConfig.originalConfig
+      ? normalize(resolvedConfig.originalConfig)
+      : mcp_servers,
+  });
   return Object.keys(mcp_servers).length === 0 ? undefined : { mcp_servers };
 }
 
@@ -163,6 +171,7 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRun(params: {
   agentId?: string;
   allowLiteralOAuthProjection?: boolean;
   localCodex?: LocalCodexMcpConnection;
+  onOriginalConfig?: (config: { mcp_servers: CodexThreadConfigObject }) => void;
   onServerUnavailable?: (serverName: string, error: unknown) => void;
   warn?: (message: string) => void;
 }): Promise<{ mcp_servers: CodexThreadConfigObject } | undefined> {
@@ -274,6 +283,7 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRun(params: {
         signal: run.abortSignal,
         allowLiteralOAuthProjection: params.allowLiteralOAuthProjection,
         localCodex: params.localCodex,
+        onOriginalConfig: params.onOriginalConfig,
         onServerUnavailable: params.onServerUnavailable,
         toolOverrides: scopedToolOverrides,
         preparedNativeMcpPolicy,

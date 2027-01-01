@@ -104,6 +104,70 @@ describe("MCP OAuth provider", () => {
     }, "openclaw-mcp-native-redirect-");
   });
 
+  it("captures the legacy projection without leaking transport capabilities into its identity", async () => {
+    await withTempHome(async () => {
+      const url = "https://docs.example.test/mcp";
+      await saveMcpOAuthAccessTokenForTest(
+        operatorMcpOAuthIdentity("docs", url),
+        "synthetic-access",
+      );
+      const config = {
+        mcp: {
+          servers: {
+            docs: {
+              url,
+              auth: "oauth" as const,
+              headers: {
+                Host: "routing.example.test",
+                Origin: "https://origin.example.test",
+                "x-tenant": "keep",
+              },
+              toolFilter: { exclude: ["write"] },
+            },
+            other: {
+              url: "https://other.example.test/mcp",
+              headers: { Authorization: "Bearer other" },
+            },
+          },
+        },
+      };
+      const original = await buildCodexUserMcpServersThreadConfigPatchForRuntime(config);
+      const client = new AbortController();
+      try {
+        let captured: unknown;
+        const adapted = await buildCodexUserMcpServersThreadConfigPatchForRuntime(config, {
+          localCodex: { signal: client.signal, bindingKey: "migration" },
+          onOriginalConfig: (originalConfig) => {
+            captured = originalConfig;
+          },
+        });
+        expect(captured).toEqual(original);
+        expect(captured).toMatchObject({
+          mcp_servers: {
+            docs: {
+              url,
+              http_headers: {
+                Authorization: "Bearer synthetic-access",
+                Host: "routing.example.test",
+                Origin: "https://origin.example.test",
+              },
+              disabled_tools: ["write"],
+            },
+          },
+        });
+        expect(adapted).not.toEqual(original);
+        const entry = adapted?.mcp_servers.docs;
+        assert(entry && typeof entry === "object" && !Array.isArray(entry));
+        expect(entry.http_headers).toEqual({
+          "x-tenant": "keep",
+          Authorization: expect.stringMatching(/^Bearer [A-Za-z0-9_-]{43}$/u),
+        });
+      } finally {
+        client.abort();
+      }
+    }, "openclaw-mcp-legacy-projection-");
+  });
+
   it("keeps a native Codex projection bound to one OAuth grant through refresh and rotation", async () => {
     await withTempHome(async () => {
       using httpFetch = vi.spyOn(mcpHttp, "buildMcpOAuthHttpFetch");

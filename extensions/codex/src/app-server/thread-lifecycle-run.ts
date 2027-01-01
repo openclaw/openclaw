@@ -151,6 +151,7 @@ export async function startOrResumeThread(
       restrictedToolSurface,
       restrictedToolSurfaceInheritedMcpServerNames,
       userMcpServersFingerprint,
+      mcpOAuthFingerprint,
       webSearchThreadConfigFingerprint,
     } = preflight;
     let retainBackgroundPredecessor = false;
@@ -566,11 +567,15 @@ export async function startOrResumeThread(
           binding.connectionScope === "supervision" &&
           binding.userMcpServersFingerprint === undefined
         ) &&
-        !migratingMcpOAuth &&
         !areUserMcpServersFingerprintsCompatible({
-          previous: binding.userMcpServersFingerprint,
-          next: userMcpServersFingerprint,
-          nextLegacy: legacyUserMcpServersFingerprint,
+          previous:
+            binding.mcpOAuthIdentityVersion === 1
+              ? (binding.mcpOAuthFingerprint ?? binding.userMcpServersFingerprint)
+              : binding.userMcpServersFingerprint,
+          next:
+            binding.mcpOAuthIdentityVersion === 1 ? mcpOAuthFingerprint : userMcpServersFingerprint,
+          nextLegacy:
+            binding.mcpOAuthIdentityVersion === 1 ? undefined : legacyUserMcpServersFingerprint,
         })
       ) {
         rotateStaleBinding(binding, "user MCP config", "tools");

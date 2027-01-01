@@ -143,7 +143,8 @@ export async function resumeExistingCodexThread(
       resumeBinding.ringZeroConfigFingerprint !== undefined ||
       context.ringZeroActive;
     const managedThreadUnloading = usesManagedCodexThreadUnloading(params.appServer.start);
-    const threadUnloaded = managedThreadUnloading && (await configuration.waitForUnload());
+    const requireUnloaded = managedThreadUnloading || params.mcpOAuthProjection?.hasRoutes === true;
+    const threadUnloaded = requireUnloaded && (await configuration.waitForUnload());
     const sharedEntry = getCurrentSharedClientEntry(params.client);
     if (
       configuration.settledSystemError &&
@@ -157,7 +158,7 @@ export async function resumeExistingCodexThread(
       await abandonClient();
       throw new CodexThreadClientReplacementError();
     }
-    if (managedThreadUnloading) {
+    if (requireUnloaded) {
       configuration.assertConfigured();
     }
     const authProfileId =

@@ -27,6 +27,7 @@ async function fixture(
     response,
   ) => response.end("adapter"),
   requestTimeoutMs?: number,
+  routes: Record<string, string> = { "/mcp": ROUTE_TOKEN },
 ) {
   let calls = 0;
   const reservation = await reserveTestPortListener({
@@ -44,10 +45,13 @@ async function fixture(
     server,
     origin,
     signal: signal.signal,
-    authorize: (url, headers) =>
-      url === origin + "/mcp" && headers.get("authorization") === "Bearer " + ROUTE_TOKEN
-        ? { path: "/mcp", requestTimeoutMs }
-        : false,
+    authorize: (url, headers) => {
+      const route = Object.entries(routes).find(
+        ([path, token]) =>
+          url === origin + path && headers.get("authorization") === "Bearer " + token,
+      );
+      return route ? { path: route[0], requestTimeoutMs } : false;
+    },
   });
   const sockets: WebSocket[] = [];
   const agent = new http.Agent({ keepAlive: false });
@@ -322,6 +326,9 @@ it("uses the same listener directly and forwards bytes and response headers with
       host: new URL(local.origin).host,
       authorization: "Bearer " + ROUTE_TOKEN,
       connection: "close",
+      "x-openclaw-mcp-url": local.origin + "/mcp",
+      "x-openclaw-mcp-redirect": "follow",
+      "x-openclaw-mcp-connection": expect.any(String),
       "content-type": "application/json",
       "content-length": "4",
     },
@@ -442,6 +449,46 @@ it("resumes the connector session without replaying HTTP requests after a discon
   expect(resumed.result).toEqual(result);
   expect(await second.rpc("environment/status")).toMatchObject({ result: { status: "ready" } });
   expect(local.calls()).toBe(1);
+});
+
+it("allows concurrent buffered cleanup with the native placeholder on distinct authenticated routes", async () => {
+  const firstReady = createDeferredCore<http.ServerResponse>();
+  const secondReady = createDeferredCore<http.ServerResponse>();
+  const local = await fixture(
+    (request, response) => {
+      expect(request.method).toBe("DELETE");
+      if (request.url === "/mcp") {
+        expect(request.headers.authorization).toBe("Bearer " + ROUTE_TOKEN);
+        firstReady.resolve(response);
+      } else {
+        expect(request.url).toBe("/mcp/other");
+        expect(request.headers.authorization).toBe("Bearer other-route-token");
+        secondReady.resolve(response);
+      }
+    },
+    undefined,
+    { "/mcp": ROUTE_TOKEN, "/mcp/other": "other-route-token" },
+  );
+  const { request } = await local.connect();
+  const first = request({ requestId: "buffered-request", method: "DELETE" });
+  const firstResponse = await firstReady.promise;
+  const second = request({
+    requestId: "buffered-request",
+    method: "DELETE",
+    url: local.origin + "/mcp/other",
+    headers: [{ name: "authorization", value: "Bearer other-route-token" }],
+  });
+  const secondResponse = await Promise.race([
+    secondReady.promise,
+    second.then((result) => {
+      throw new Error(JSON.stringify(result));
+    }),
+  ]);
+  secondResponse.writeHead(204).end();
+  expect(await second).toMatchObject({ result: { status: 204 } });
+  firstResponse.writeHead(204).end();
+  expect(await first).toMatchObject({ result: { status: 204 } });
+  expect(local.calls()).toBe(2);
 });
 
 it("refuses duplicate active stream identifiers without duplicating the HTTP request", async () => {

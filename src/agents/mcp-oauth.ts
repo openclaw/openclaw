@@ -8,6 +8,7 @@ import {
 } from "../state/openclaw-state-lease.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
+import { McpConnectionAuthorityError } from "./mcp-connection-authority-error.js";
 import { buildMcpOAuthAuthorizationFetch, buildMcpOAuthHttpFetch } from "./mcp-http-fetch.js";
 import { hasStoredMcpOAuthCallbackRelay } from "./mcp-oauth-callback-relay.js";
 import {
@@ -118,7 +119,7 @@ export async function resolveMcpOAuthAccessToken(
       params.expectedAuthorizationId !== undefined &&
       store.authorizationId !== params.expectedAuthorizationId
     ) {
-      throw new McpOAuthDiagnosticError(params.identity, "OAuth authorization changed.");
+      throw new McpConnectionAuthorityError("retired");
     }
   };
   caller?.throwIfAborted();

@@ -680,7 +680,7 @@ async function fetchWithSsrFGuardInternal(
       params.onResponse?.(response.status);
       void captureAdmission.capture?.({ ...captureParams, response });
 
-      if (isRedirectStatus(response.status)) {
+      if (isRedirectStatus(response.status) && currentInit?.redirect !== "manual") {
         redirectCount += 1;
         if (redirectCount > maxRedirects) {
           throw new GuardedFetchRedirectError({ status: response.status, maxRedirects });
