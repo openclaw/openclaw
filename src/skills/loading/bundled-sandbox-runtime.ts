@@ -31,6 +31,7 @@ const packagedTreeOptions = {
 
 type BundledSandboxSkill = {
   name: string;
+  predecessors?: string[];
   revision: string;
 };
 
@@ -48,6 +49,7 @@ export type BundledSandboxSkillSource = {
 } & (
   | {
       kind: "ready";
+      predecessors?: string[];
       revision: string;
       files: Awaited<ReturnType<typeof readSkillBundleTree>>;
     }
@@ -111,7 +113,12 @@ export function parseBundledSandboxSkillsManifest(value: unknown): BundledSandbo
         typeof skill.name !== "string" ||
         !skill.name ||
         typeof skill.revision !== "string" ||
-        !/^[a-f0-9]{64}$/u.test(skill.revision),
+        !/^[a-f0-9]{64}$/u.test(skill.revision) ||
+        (skill.predecessors !== undefined &&
+          (!Array.isArray(skill.predecessors) ||
+            skill.predecessors.some(
+              (revision) => typeof revision !== "string" || !/^[a-f0-9]{64}$/u.test(revision),
+            ))),
     )
   ) {
     throw new Error(
@@ -309,7 +316,14 @@ export async function prepareBundledSandboxSkillSources(
         const files = await readSkillBundleTree(source, shouldSyncSkillPath, packagedTreeOptions);
         const revision = prepareSkillBundle(files).revision;
         if (recorded?.name === entry.skill.name && revision === recorded.revision) {
-          prepared.set(entry, { kind: "ready", packageRoot, relativePath, revision, files });
+          prepared.set(entry, {
+            kind: "ready",
+            packageRoot,
+            relativePath,
+            revision,
+            files,
+            predecessors: recorded.predecessors,
+          });
           continue;
         }
         missing = !files.some((file) => file.path === "SKILL.md");

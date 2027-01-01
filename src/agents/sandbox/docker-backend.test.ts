@@ -144,7 +144,8 @@ it.skipIf(process.platform !== "linux").each(["profile", "image", "shadowed imag
       requiredRuntime,
     );
     expect(mocks.execContainerRaw).toHaveBeenCalledTimes(2);
-    for (const [, , options] of mocks.execContainerRaw.mock.calls) {
+    for (const call of mocks.execContainerRaw.mock.calls) {
+      const options = call[2];
       expect(options.signal).toBeInstanceOf(AbortSignal);
       expect(mocks.validateSandboxContainerEngineTarget).toHaveBeenCalledWith(
         expect.anything(),

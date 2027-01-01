@@ -28,7 +28,7 @@ import {
 } from "../../shared/sandbox-node-runtime.js";
 import { resolveUserPath } from "../../utils.js";
 import { isSessionSkillEnabled } from "../discovery/agent-filter.js";
-import { prepareSkillBundle } from "../library/bundle.js";
+import { prepareSkillBundle, readSkillBundleTree } from "../library/bundle.js";
 import {
   prepareSkillLibrarySelection,
   readSelectedSkillLibraryFiles,
@@ -714,6 +714,58 @@ export async function syncWorkspaceSkills(params: {
             : undefined,
       }).catch(admissionFailure);
     const verifiedOffline = new Set<LinuxNodeRuntimeArch>();
+    const retainPredecessor = async (
+      plan: (typeof plans)[number],
+      source: BundledSandboxSkillSource,
+    ) => {
+      if (
+        !sandboxRuntime ||
+        source.kind !== "ready" ||
+        !source.predecessors?.length ||
+        !globallyAllowed({ identity: plan.identity, skillName: plan.entry.skill.name })
+      ) {
+        return false;
+      }
+      const destination =
+        preservedLegacyDestinations.get(plan.identity) ??
+        legacyRetirements.findLast(
+          (row) =>
+            row.contextKey === sandboxRuntime.contextKey &&
+            row.identity === plan.identity &&
+            row.skillName === plan.entry.skill.name,
+        )?.destination;
+      if (!destination) {
+        return false;
+      }
+      const folder = path.join(targetSkillsDir, destination);
+      let revision: string;
+      try {
+        if (!(await fsp.lstat(folder)).isDirectory()) {
+          return false;
+        }
+        revision = prepareSkillBundle(await readSkillBundleTree(folder)).revision;
+      } catch {
+        return false;
+      } finally {
+        assertCurrent?.();
+        sandboxRuntime.signal?.throwIfAborted();
+      }
+      if (!source.predecessors.includes(revision)) {
+        return false;
+      }
+      plan.destinationPath = folder;
+      selectedRuntime.delete(plan.identity);
+      retainedUsage.set(plan.identity, {
+        skillName: plan.entry.skill.name,
+        skillFile: plan.entry.skill.filePath,
+        sourceFilePath: plan.entry.skill.filePath,
+        readPath: path.join(folder, "SKILL.md"),
+        skillSource: "bundled",
+        sourceArtifact: source.relativePath,
+        sourceRevision: revision,
+      });
+      return true;
+    };
     const retainGeneration = async (
       plan: (typeof plans)[number],
       source: BundledSandboxSkillSource,
@@ -773,6 +825,10 @@ export async function syncWorkspaceSkills(params: {
       selectedRuntime.set(plan.identity, previous);
       return true;
     };
+    const retainAvailable = async (
+      plan: (typeof plans)[number],
+      source: BundledSandboxSkillSource,
+    ) => (await retainGeneration(plan, source)) || retainPredecessor(plan, source);
     if (sandboxRuntime && runtimeSources.size > 0) {
       const admission = packagedSource ? await admit() : undefined;
       assertCurrent?.();
@@ -783,7 +839,7 @@ export async function syncWorkspaceSkills(params: {
         }
         if (!admission || admission.kind === "pending" || source.kind === "pending") {
           pendingRuntimePlans.add(plan.identity);
-          if (!(await retainGeneration(plan, source))) {
+          if (!(await retainAvailable(plan, source))) {
             plan.destinationPath = undefined;
             const previousDestination = manifest?.destinations[plan.identity];
             if (
@@ -1215,7 +1271,7 @@ export async function syncWorkspaceSkills(params: {
           if (!publication.generation.ok) {
             if (
               publication.generation.error !== "content-mismatch" &&
-              (await retainGeneration(plan, runtimeSource))
+              (await retainAvailable(plan, runtimeSource))
             ) {
               skillsLogger.warn("Keeping the verified sandbox skill after publication failed", {
                 skill: entry.skill.name,

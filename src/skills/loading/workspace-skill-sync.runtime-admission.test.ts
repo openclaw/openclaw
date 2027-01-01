@@ -43,6 +43,17 @@ import {
 const fixture = useLoadingFixture("sandbox-skill-runtime-", "state");
 afterEach(() => vi.restoreAllMocks());
 
+function guest(runtimeId = "resumed"): SandboxBackendHandle {
+  return {
+    id: "docker",
+    runtimeId,
+    runtimeLabel: "fixture",
+    workdir: "/workspace",
+    buildExecSpec: vi.fn(),
+    runShellCommand: vi.fn(),
+  };
+}
+
 async function createFixture(skillDirectory = "demo") {
   const packageRoot = await fixture.createDir("package");
   const workspace = await fixture.createDir("workspace");
@@ -104,14 +115,7 @@ async function createFixture(skillDirectory = "demo") {
       skillFilter,
       sandboxRuntime: {
         ...params.sandboxRuntime,
-        backend: {
-          id: "docker",
-          runtimeId: "resumed",
-          runtimeLabel: "fixture",
-          workdir: "/workspace",
-          buildExecSpec: vi.fn(),
-          runShellCommand: vi.fn(),
-        },
+        backend: guest(),
         onQualified: (rows) => {
           qualified = rows;
         },
@@ -453,8 +457,7 @@ it.each(["runtime", "embedded"] as const)(
   },
 );
 
-it("keeps an unbound legacy helper untouched and publishes only after guest admission", async () => {
-  const f = await createFixture();
+async function seedLegacy(f: Awaited<ReturnType<typeof createFixture>>) {
   const legacy = path.join(f.target, "skills", "demo");
   await fs.mkdir(legacy, { recursive: true });
   await fs.writeFile(path.join(legacy, "helper.py"), 'print("working legacy")\n');
@@ -467,6 +470,63 @@ it("keeps an unbound legacy helper untouched and publishes only after guest admi
       sourceVersion: 0,
     }),
   );
+  return legacy;
+}
+
+it("selects only a matching released helper until the guest can run its replacement", async () => {
+  const f = await createFixture();
+  const legacy = await seedLegacy(f);
+  const readPath = path.join(legacy, "SKILL.md");
+  const helper = path.join(legacy, "helper.py");
+  await fs.writeFile(
+    readPath,
+    "---\nname: demo\ndescription: Released helper\n---\nRun python3 helper.py.\n",
+  );
+  const revision = prepareSkillBundle(await readSkillBundleTree(legacy)).revision;
+  const manifestPath = path.join(f.packageRoot, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST);
+  const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+  manifest.skills["skills/demo"].predecessors = [revision];
+  await fs.writeFile(manifestPath, JSON.stringify(manifest));
+
+  const [original] = await f.sync();
+  expect(original).toMatchObject({
+    skillName: "demo",
+    readPath,
+    sourceArtifact: "skills/demo",
+    sourceRevision: revision,
+  });
+  expect(f.pending).not.toHaveBeenCalled();
+  expect(await f.sync([])).toEqual([]);
+  expect(await f.sync()).toEqual([original]);
+  const released = await fs.readFile(helper);
+  await fs.writeFile(helper, "changed");
+  expect(await f.sync()).toEqual([]);
+  expect(f.pending).toHaveBeenCalledWith("Guest is stopped.", "demo");
+  await fs.writeFile(helper, released);
+  f.pending.mockClear();
+  f.selection.backend = guest();
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    image: "image",
+    container: "container",
+    family: "node",
+    executable: "/usr/bin/node",
+  });
+  const [updated] = await f.sync();
+  expect(updated?.sourceRevision).toBe(f.revision);
+  expect(await fs.readFile(updated!.readPath, "utf8")).toContain("'/usr/bin/node'");
+  f.admission.mockResolvedValue({ kind: "pending", reason: "Runtime unavailable." });
+  expect(await f.sync()).toEqual([original]);
+  expect(f.pending).not.toHaveBeenCalled();
+  await fs.access(updated!.readPath);
+  f.config.skills!.allowBundled = [];
+  expect(await f.sync()).toEqual([]);
+  await expect(fs.access(helper)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("keeps an unbound legacy helper untouched and publishes only after guest admission", async () => {
+  const f = await createFixture();
+  const legacy = await seedLegacy(f);
   expect(await f.sync()).toEqual([]);
   expect(f.pending).toHaveBeenCalledWith("Guest is stopped.", "demo");
   expect(await fs.readFile(path.join(legacy, "helper.py"), "utf8")).toContain("working legacy");
@@ -558,14 +618,7 @@ it("defers an older Bun projection until it can publish the corrected invocation
   await fs.rm(path.join(f.packageRoot, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST));
   expect(await f.sync()).toEqual([]);
   expect(f.pending).toHaveBeenCalled();
-  f.selection.backend = {
-    id: "docker",
-    runtimeId: "resumed",
-    runtimeLabel: "fixture",
-    workdir: "/workspace",
-    buildExecSpec: vi.fn(),
-    runShellCommand: vi.fn(),
-  };
+  f.selection.backend = guest();
   f.admission.mockClear();
   expect(await f.sync()).toEqual([]);
   expect(f.admission).not.toHaveBeenCalled();
@@ -618,14 +671,7 @@ it.each(["node", "bun", "bundled"] as const)(
           };
     f.admission.mockResolvedValue(admitted);
     const [original] = await f.sync();
-    f.selection.backend = {
-      id: "docker",
-      runtimeId: "new-container",
-      runtimeLabel: "fixture",
-      workdir: "/workspace",
-      buildExecSpec: vi.fn(),
-      runShellCommand: vi.fn(),
-    };
+    f.selection.backend = guest("new-container");
     await fs.rm(path.join(f.packageRoot, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST));
     f.admission
       .mockClear()
@@ -744,7 +790,7 @@ it("keeps the last committed selection of each stopped context through idle reti
   const retire = () =>
     retireWorkspaceSkillGenerations({
       targetWorkspaceDir: f.target,
-      qualified: qualified,
+      qualified,
       assertCurrent: () => {},
       retire: async (run) => run(() => {}),
     });
