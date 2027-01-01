@@ -1,3 +1,4 @@
+import { defaultLlmRuntime } from "@openclaw/ai/internal/runtime";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, vi } from "vitest";
 import { resolveAgentReasoningOption } from "../../../../packages/agent-core/src/reasoning.js";
@@ -5,6 +6,7 @@ import { createAiTransportHost, runWithAiTransportHost } from "../../../../packa
 import { streamSimpleAnthropic } from "../../../../packages/ai/src/providers/anthropic.js";
 import { createAnthropicMessagesTransportStreamFn } from "../../../../packages/ai/src/transports/anthropic-transport-stream.js";
 import {
+  modelRequestBodyState,
   recordModelResponseRequestBodyContinuity,
   withModelRequestBodyBytes,
 } from "../../../../packages/ai/src/transports/model-request-body.js";
@@ -24,6 +26,7 @@ import {
   readSessionForkContext,
   wrapStreamFnWithProviderPromptState,
 } from "../provider-prompt-state.js";
+import { selectEmbeddedAgentStream } from "../stream-resolution.js";
 import { mapThinkingLevel } from "../utils.js";
 import type { handleEmbeddedAssistantFailure } from "./assistant-failure.js";
 import { resolveEmbeddedRunAttemptTerminalState } from "./terminal-outcome.js";
@@ -296,32 +299,61 @@ export function createForegroundMessagesRetryFixture(params: {
   adapter: "managed" | "sdk";
   runId: string;
   route: Set<ThinkLevel>;
+  offered?: readonly string[];
+  pingOnHigh?: boolean;
 }) {
   const { model, fetch, requests } = makeMessagesFixture({
     sentEffort: "low",
-    offered: ["minimal", "high"],
-    allowed: ["minimal", "high"],
+    offered: params.offered ?? ["minimal", "high"],
+    allowed: ["minimal", "low", "high"],
   });
-  const host = createAiTransportHost({ buildModelFetch: () => fetch });
+  const host = createAiTransportHost({
+    buildModelFetch: () => async (input, init) => {
+      const response = await fetch(input, init);
+      const body = params.pingOnHigh && (await requests.at(-1)?.clone().json());
+      return body && body.output_config?.effort === "high"
+        ? new Response(
+            'event: ping\ndata: {"type":"ping"}\n\n' +
+              'event: error\ndata: {"type":"error","error":{"type":"overloaded_error","message":"Fixture terminal"}}\n\n',
+            { headers: { "content-type": "text/event-stream" } },
+          )
+        : response;
+    },
+  });
   const send =
     params.adapter === "managed"
       ? createAnthropicMessagesTransportStreamFn()
       : streamSimpleAnthropic;
-  const stream = wrapStreamFnWithProviderPromptState({
-    streamFn: (active, context, options) => {
+  const runSignal = new AbortController().signal;
+  const sharedOptions = {};
+  const sharedState = modelRequestBodyState(sharedOptions);
+  const sharedKeys = Reflect.ownKeys(sharedOptions);
+  const selected = selectEmbeddedAgentStream({
+    currentStreamFn: undefined,
+    llmRuntime: defaultLlmRuntime,
+    model,
+    sessionId: params.runId,
+    signal: runSignal,
+    resolvedApiKey: "fixture-key",
+    providerStreamFn: (active, context, options) => {
       expect(active).toBe(model);
       return send(model, context, {
         ...options,
         onPayload: (payload, requestModel) => options?.onPayload?.(payload, requestModel),
       });
     },
-    state: getProviderPromptState(params.runId),
-    effectiveContextTokenBudget: 1_000,
   });
+  const stream = selected.wrapApiKey(
+    wrapStreamFnWithProviderPromptState({
+      streamFn: selected.streamFn,
+      state: getProviderPromptState(params.runId),
+      effectiveContextTokenBudget: 1_000,
+    }),
+  );
   return {
     model,
     async dispatch(
-      level: "off" | "minimal" | "high",
+      level: "off" | "minimal" | "low" | "high",
       options?: { wireModel?: string; signal?: AbortSignal },
     ) {
       beginThinkingAttempt(params.runId, params.route, level);
@@ -331,16 +363,21 @@ export function createForegroundMessagesRetryFixture(params: {
           model,
           { messages: [{ role: "user", content: "fixture", timestamp: 1 }] },
           {
+            ...sharedOptions,
             apiKey: "fixture-key",
             reasoning: resolveAgentReasoningOption(model, mapThinkingLevel(level)),
-            signal: options?.signal,
+            signal: options?.signal ?? new AbortController().signal,
             onPayload: (payload) =>
               options?.wireModel
                 ? { ...asOptionalRecord(payload), model: options.wireModel }
                 : payload,
           },
         );
-        return await result.result();
+        const output = await result.result();
+        expect(sharedState).not.toHaveProperty("checkMessagesRetry");
+        expect(sharedState.reportsBytes).toBe(true);
+        expect(Reflect.ownKeys(sharedOptions)).toEqual(sharedKeys);
+        return output;
       });
     },
     forkContext() {

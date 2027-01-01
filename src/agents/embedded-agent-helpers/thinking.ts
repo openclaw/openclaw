@@ -36,7 +36,7 @@ type ThinkingRetryInput = Partial<ApiRejection> & {
   canRetry?: (level: ThinkLevel) => boolean;
 };
 
-type RejectedMessagesAttempts = Map<AnthropicEffort, Map<string, Error>>;
+type RejectedMessagesAttempts = Map<string, Map<AnthropicEffort, Error>>;
 
 const rejectedMessagesAttempts = new WeakMap<ReadonlySet<ThinkLevel>, RejectedMessagesAttempts>();
 
@@ -46,16 +46,17 @@ export function getRejectedMessagesAttempts(route: ReadonlySet<ThinkLevel>) {
 
 export function recordRejectedMessagesAttempt(
   route: ReadonlySet<ThinkLevel>,
+  dispatchKey: string,
   effort: AnthropicEffort,
-  replay?: { dispatchKey: string; error: Error },
+  error: Error,
 ) {
   const attempts =
-    rejectedMessagesAttempts.get(route) ?? new Map<AnthropicEffort, Map<string, Error>>();
-  const replays = attempts.get(effort) ?? new Map<string, Error>();
-  if (replay && !replays.has(replay.dispatchKey)) {
-    replays.set(replay.dispatchKey, replay.error);
+    rejectedMessagesAttempts.get(route) ?? new Map<string, Map<AnthropicEffort, Error>>();
+  const replays = attempts.get(dispatchKey) ?? new Map<AnthropicEffort, Error>();
+  if (!replays.has(effort)) {
+    replays.set(effort, error);
   }
-  attempts.set(effort, replays);
+  attempts.set(dispatchKey, replays);
   rejectedMessagesAttempts.set(route, attempts);
   return attempts;
 }
@@ -90,13 +91,14 @@ function resolveThinkingRetryDecision(params: ThinkingRetryInput, foreground: bo
   const messages =
     foreground && responseApi && resolveAnthropicWireApi(responseApi) === "anthropic-messages";
   const receipt = messages ? readRejectedMessagesRequest(params) : undefined;
-  const observed = messages ? rejectedMessagesAttempts.get(params.attempted) : undefined;
+  const history = messages ? rejectedMessagesAttempts.get(params.attempted) : undefined;
+  const observed = receipt?.dispatchKey ? history?.get(receipt.dispatchKey) : undefined;
   const level = selectAllowedLevel(
     params,
     supported,
     requiresReasoning,
     templateLevels !== undefined,
-    receipt || observed
+    receipt || history
       ? {
           attempted: observed?.keys(),
           effort: receipt?.effort,
@@ -175,11 +177,13 @@ function selectAllowedLevel(
   const attempted = new Set<string | undefined>(
     messagesModel ? undefined : Array.from(params.attempted, wireEffort),
   );
-  for (const effort of messagesRoute?.attempted ?? []) {
-    attempted.add(effort);
-  }
-  if (messagesRoute?.effort) {
-    attempted.add(messagesRoute.effort);
+  if (messagesModel) {
+    for (const effort of messagesRoute?.attempted ?? []) {
+      attempted.add(effort);
+    }
+    if (messagesRoute?.effort) {
+      attempted.add(messagesRoute.effort);
+    }
   }
   const tried = ({ level, effort }: { level: ThinkLevel; effort: string | undefined }) =>
     attempted.has(effort) || Boolean(messagesModel && params.attempted.has(level));

@@ -1,5 +1,6 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import { onLlmRequestActivity } from "@openclaw/ai/internal/runtime";
 import { createOpenClawTransportStreamFnForModel } from "@openclaw/ai/transports";
 import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Context } from "../../../../packages/ai/src/types.js";
@@ -841,6 +842,50 @@ describe("handleEmbeddedAssistantFailure", () => {
     },
   );
 
+  it.each(["managed", "sdk"] as const)(
+    "forwards actual %s retry activity to the original caller signal",
+    async (adapter) => {
+      const route = new Set<ThinkLevel>();
+      const runId = "foreground-messages-activity-" + adapter;
+      const fixture = createForegroundMessagesRetryFixture({
+        adapter,
+        runId,
+        route,
+        offered: ["high"],
+        pingOnHigh: true,
+      });
+      const first = await fixture.dispatch("off");
+      const input = makeAssistantFailureInput(first);
+      setAttempt(input, first);
+      input.preparedRuntime.model = fixture.model;
+      input.runtime.effectiveModel = fixture.model;
+      input.runtime.thinkLevel = "off";
+      input.runtime.attemptedThinking = route;
+      input.runtime.canRetryThinkingLevel = (level) => level === "high";
+      input.runInput.runParams.runId = runId;
+      input.runInput.runParams.thinkLevel = "off";
+      await expect(handleEmbeddedAssistantFailure(input)).resolves.toMatchObject({
+        action: "retry",
+        thinkLevel: "high",
+      });
+
+      const caller = new AbortController();
+      const activity = vi.fn();
+      const unsubscribe = onLlmRequestActivity(caller.signal, activity);
+      try {
+        const result = await fixture.dispatch("high", { signal: caller.signal });
+        expect(result.errorMessage).toContain("Fixture terminal");
+        expect(activity).toHaveBeenCalledWith(true, undefined);
+        expect(await fixture.requests()).toEqual([
+          { model: fixture.model.id, effort: "low" },
+          { model: fixture.model.id, effort: "high" },
+        ]);
+      } finally {
+        unsubscribe();
+      }
+    },
+  );
+
   it("keeps cancellation ahead of a pending foreground Messages replay", async () => {
     const route = new Set<ThinkLevel>();
     const runId = "foreground-messages-abort";
@@ -859,18 +904,24 @@ describe("handleEmbeddedAssistantFailure", () => {
       action: "retry",
       thinkLevel: "minimal",
     });
-    const output = await fixture.dispatch("minimal", {
-      signal: AbortSignal.abort(new Error("Cancelled foreground Messages fixture")),
-    });
-    expect(output.stopReason).toBe("aborted");
-    expect(output.retryAfterMs).toBeUndefined();
+    const cancellation = new Error("Cancelled foreground Messages fixture");
+    await expect(
+      fixture.dispatch("minimal", {
+        signal: AbortSignal.abort(cancellation),
+      }),
+    ).rejects.toBe(cancellation);
     expect(await fixture.requests()).toEqual([{ model: fixture.model.id, effort: "low" }]);
   });
 
   it("does not replay a Messages rejection for a different wire model at the same endpoint", async () => {
     const route = new Set<ThinkLevel>();
     const runId = "foreground-messages-different-wire-model";
-    const fixture = createForegroundMessagesRetryFixture({ adapter: "managed", runId, route });
+    const fixture = createForegroundMessagesRetryFixture({
+      adapter: "managed",
+      runId,
+      route,
+      offered: ["low"],
+    });
     const first = await fixture.dispatch("off");
     const input = makeAssistantFailureInput(first);
     setAttempt(input, first);
@@ -878,17 +929,19 @@ describe("handleEmbeddedAssistantFailure", () => {
     input.runtime.effectiveModel = fixture.model;
     input.runtime.thinkLevel = "off";
     input.runtime.attemptedThinking = route;
-    input.runtime.canRetryThinkingLevel = (level) => level === "minimal";
+    input.runtime.canRetryThinkingLevel = (level) => level === "low";
     input.runInput.runParams.runId = runId;
     input.runInput.runParams.thinkLevel = "off";
     await expect(handleEmbeddedAssistantFailure(input)).resolves.toMatchObject({
       action: "retry",
-      thinkLevel: "minimal",
+      thinkLevel: "low",
     });
-    await fixture.dispatch("minimal", { wireModel: "second-wire-model" });
+    await fixture.dispatch("low", { wireModel: "second-wire-model" });
+    await fixture.dispatch("off");
     expect(await fixture.requests()).toEqual([
       { model: fixture.model.id, effort: "low" },
       { model: "second-wire-model", effort: "low" },
+      { model: fixture.model.id, effort: "low" },
     ]);
   });
 

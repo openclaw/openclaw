@@ -11,6 +11,7 @@ import {
 import { runAnthropicStreamLifecycle } from "../transports/anthropic-stream-lifecycle.js";
 import { applyAnthropicThinkingOptions } from "../transports/anthropic-transport-options.js";
 import {
+  inheritModelRequestMessagesRetryGuard,
   preservesCanonicalMessagesPayload,
   withModelRequestBodyBytes,
 } from "../transports/model-request-body.js";
@@ -316,5 +317,6 @@ export const streamSimpleAnthropic: StreamFunction<
     thinkingDisplay: options?.thinkingDisplay,
   };
   applyAnthropicThinkingOptions(model, base, options, "provider");
+  inheritModelRequestMessagesRetryGuard(base, options);
   return streamAnthropicRequest(model, context, base, true);
 };

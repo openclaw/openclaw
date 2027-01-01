@@ -1,10 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isProxy } from "node:util/types";
 import {
-  bindForegroundMessagesRetrySignal,
   markModelPayloadObserver,
   modelRequestBodyState,
   rejectedModelRequestError,
+  setModelRequestMessagesRetryGuard,
 } from "@openclaw/ai/internal/model-request-body";
 import {
   isEmptyFailedReply,
@@ -452,20 +452,17 @@ export function markRejectedThinkingRequest(
   const activeMessages =
     !params.responseApi || resolveAnthropicWireApi(params.responseApi) === "anthropic-messages";
   const receipt = activeMessages ? readRejectedMessagesRequest(params) : undefined;
-  const rejectedMessages = receipt?.effort
-    ? recordRejectedMessagesAttempt(
-        params.route,
-        receipt.effort,
-        receipt.dispatchKey
-          ? {
-              dispatchKey: receipt.dispatchKey,
-              error: rejectedModelRequestError(params.message, params, true),
-            }
-          : undefined,
-      )
-    : activeMessages
-      ? getRejectedMessagesAttempts(params.route)
-      : undefined;
+  const rejectedMessages =
+    receipt?.effort && receipt.dispatchKey
+      ? recordRejectedMessagesAttempt(
+          params.route,
+          receipt.dispatchKey,
+          receipt.effort,
+          rejectedModelRequestError(params.message, params, true),
+        )
+      : activeMessages
+        ? getRejectedMessagesAttempts(params.route)
+        : undefined;
   const current = attempt.current;
   if (!current && !rejectedMessages) {
     return;
@@ -619,27 +616,26 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
       () => !params.transformPayload,
     );
     const rejectedMessages = retry?.rejectedMessages;
-    if (rejectedMessages) {
-      observedOptions.signal = bindForegroundMessagesRetrySignal(
-        options?.signal,
-        (dispatchKey, effort) => {
-          for (const [prior, endpoints] of rejectedMessages) {
-            if (effort === prior) {
-              const replay = endpoints.get(dispatchKey);
-              if (replay && preparedRequest && preparedRequests.get(state) === preparedRequest) {
-                preparedRequests.delete(state);
-                state.lastAttempt = undefined;
-                if (thinking && state[thinkingAttempt] === thinking) {
-                  thinking.current = undefined;
+    setModelRequestMessagesRetryGuard(
+      observedOptions,
+      rejectedMessages
+        ? (dispatchKey, effort) => {
+            for (const [prior, replay] of rejectedMessages.get(dispatchKey) ?? []) {
+              if (effort === prior) {
+                if (preparedRequest && preparedRequests.get(state) === preparedRequest) {
+                  preparedRequests.delete(state);
+                  state.lastAttempt = undefined;
+                  if (thinking && state[thinkingAttempt] === thinking) {
+                    thinking.current = undefined;
+                  }
                 }
+                return replay;
               }
-              return replay;
             }
+            return undefined;
           }
-          return undefined;
-        },
-      );
-    }
+        : undefined,
+    );
     const bodyState = modelRequestBodyState(observedOptions);
     bodyState.hasFinalPolicy = Boolean(params.transformPayload);
     bodyState.onReplayOverride = (fields) => {

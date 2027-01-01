@@ -12,22 +12,38 @@ const payloadObservers = new WeakMap<object, { wrapped?: object; isObserver?: ()
 const messagesRetryGuard = Symbol.for("openclaw.ai.messagesRetryGuard");
 type MessagesRetryGuard = (dispatchKey: string, effort: unknown) => Error | undefined;
 
-export function bindForegroundMessagesRetrySignal(
-  signal: AbortSignal | undefined,
-  guard: MessagesRetryGuard,
-): AbortSignal {
-  const derived = AbortSignal.any(signal ? [signal] : []);
-  Object.defineProperty(derived, messagesRetryGuard, { value: guard });
-  return derived;
+export function setModelRequestMessagesRetryGuard(
+  options: object,
+  check: MessagesRetryGuard | undefined,
+): void {
+  if (check) {
+    Object.defineProperty(options, messagesRetryGuard, {
+      value: check,
+      enumerable: true,
+      configurable: true,
+    });
+  } else {
+    Reflect.deleteProperty(options, messagesRetryGuard);
+  }
 }
 
-function readMessagesRetryGuard(signal: unknown): MessagesRetryGuard | undefined {
-  if (signal instanceof AbortSignal) {
-    const guard: unknown = Object.getOwnPropertyDescriptor(signal, messagesRetryGuard)?.value;
-    // SAFETY: bindForegroundMessagesRetrySignal owns the guard on its derived signal.
-    return typeof guard === "function" ? (guard as MessagesRetryGuard) : undefined;
+function readModelRequestMessagesRetryGuard(
+  options: object | undefined,
+): MessagesRetryGuard | undefined {
+  const check: unknown =
+    options && Object.getOwnPropertyDescriptor(options, messagesRetryGuard)?.value;
+  // SAFETY: setModelRequestMessagesRetryGuard installs the checks for this invocation.
+  return typeof check === "function" ? (check as MessagesRetryGuard) : undefined;
+}
+
+export function inheritModelRequestMessagesRetryGuard(
+  options: object,
+  source: object | undefined,
+): void {
+  const check = readModelRequestMessagesRetryGuard(source);
+  if (check) {
+    setModelRequestMessagesRetryGuard(options, check);
   }
-  return undefined;
 }
 
 export function markModelPayloadObserver<T extends object>(
@@ -310,9 +326,11 @@ export function withModelRequestBodyBytes(
   const state = modelRequestBodyState(options ?? {});
   state.reportsBytes = true;
   const usesNativeFetch = observeMessages && fetch === globalThis.fetch;
+  const checkMessagesRetry = observeMessages
+    ? readModelRequestMessagesRetryGuard(options)
+    : undefined;
   const attemptSignal: unknown =
-    observeMessages && options ? Reflect.get(options, "signal") : undefined;
-  const checkMessagesRetry = readMessagesRetryGuard(attemptSignal);
+    checkMessagesRetry && options ? Reflect.get(options, "signal") : undefined;
   return (input, init) => {
     if (typeof init?.body === "string") {
       state.onBytes?.(Buffer.byteLength(init.body, "utf8"));
