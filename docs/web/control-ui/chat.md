@@ -41,7 +41,7 @@ and continue**, then retry each held message. See
 
 ### Send shortcuts
 
-Choose **Settings → Appearance → Chat → Send shortcut** to control desktop submission (Windows, macOS, Linux):
+Desktop: **Settings → Appearance → Chat → Send shortcut**.
 
 | Send shortcut      | Submit a message                                | Add a line break     |
 | ------------------ | ----------------------------------------------- | -------------------- |
@@ -49,9 +49,9 @@ Choose **Settings → Appearance → Chat → Send shortcut** to control desktop
 | **Cmd/Ctrl+Enter** | Cmd+Enter on macOS; Ctrl+Enter on Windows/Linux | Enter or Shift+Enter |
 
 - While the agent works, **Cmd/Ctrl+Enter** with **Enter** selected does the opposite follow-up action for that message. See [Follow-ups while the agent is working](#follow-ups-while-the-agent-is-working).
-- With a Chinese, Japanese, or Korean input method, the Enter that confirms your text does not send.
-- On phones and tablets, Return adds a line break. Use the **Send** button.
-- With the caret at the start, ArrowUp recalls earlier prompts and ArrowDown returns to your draft.
+- Enter confirms Chinese, Japanese, or Korean composition without sending.
+- On phones and tablets, Return inserts a newline. Tap **Send**.
+- At the start, ArrowUp recalls prompts; ArrowDown restores your draft.
 
 ### Slash commands
 
@@ -71,11 +71,11 @@ Type `/` to open the command menu. `/help` lists **Available commands**.
 
 ### Attachments and media
 
-Select **+** beside the composer to attach images, videos, and other files.
+Select **+** to attach images, videos, or files.
 
-- **Camera** takes a photo, directly on Android or with a preview on desktop.
+- **Camera** captures directly on Android and previews on desktop.
 - Pastes over 1,000 characters stay inline over selections or before trailing text. Otherwise, non-empty drafts get cards. **Send** appends their text; **Show in text field** expands it; **X** discards it.
-- Paste a URL or type one followed by a space. Select the globe chip to edit. Copy and send preserve the full URL.
+- Paste a URL or type one followed by a space. Select the globe to edit. Copy and send preserve the full URL.
 - Drag a sidebar [session link](#session-links-in-messages) into your draft. Existing session tool permissions still apply.
 
 #### Compress to fit
@@ -532,7 +532,11 @@ Widgets from the [`show_widget`](/tools/show-widget) tool follow the same settin
 
 The Control UI shows a thumbnail and **Play** button; the player loads only after you press **Play**. **Open on YouTube** stays available. Supported links include `youtube.com/watch?v=...`, `youtu.be/...`, `shorts`, `live`, and `embed` URLs, and `youtube-nocookie.com/embed/...`.
 
-YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. With `embedSandbox: "strict"`, the card offers only the watch link. Thumbnails load from `i.ytimg.com` and the player from `www.youtube-nocookie.com`, which receives only the Control UI origin as referrer. [Public conversation links](/web/urls#public-session-transcripts) show a plain link.
+YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. With `embedSandbox: "strict"`, the card offers only the watch link. Thumbnails load from `i.ytimg.com` and the player from `www.youtube-nocookie.com`, which receives only the Control UI origin as referrer.
+
+The Android app shows the same card. If the video cannot load, **Retry** tries again without reloading the chat, and a long press on **Open on YouTube** copies the link.
+
+[Public conversation links](/web/urls#public-session-transcripts) show a plain link.
 
 ## Stop and abort
 
@@ -554,7 +558,7 @@ send** invitation, your messages always wait their turn.
 
 ## Delivery and Gateway API
 
-- Messages above the composer have not reached the agent. **Waiting for reconnect** means you’re offline. For **Failed** or **Not sent**, retry or discard. See [Offline and reconnect](/web/control-ui/offline-and-reconnect).
+- Messages above the composer haven’t reached the agent. **Waiting for reconnect** means you’re [offline](/web/control-ui/offline-and-reconnect). **Failed** or **Not sent**: choose **Retry** or **Discard**. **Not sent** may offer **Edit**.
 - `chat.send` is non-blocking: it returns `{ runId, status: "started" }` and streams through `chat` events. Re-sending with the same `idempotencyKey` returns the cached acknowledgment, `{ runId, status: "in_flight" }`, or `{ runId, status: "ok" }`; reusing it with different content returns `chat-request-conflict`.
 - `chat.history` strips directive tags (such as `[[reply_to_*]]`), plain-text tool-call XML, model control tokens, and `NO_REPLY`-only answers. See [WebChat](/web/webchat).
 - `chat.message.get` fetches a full transcript entry by `sessionKey`, `agentId`, and `messageId`.

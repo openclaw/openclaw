@@ -202,9 +202,11 @@ const catalog = {
         "Chat couldn’t verify this recording’s destination. Choose Play to listen or Retry to send it here.",
       savedRecording: "Saved on this device",
       sendRecording: "Send",
+      notPaused: "Stopped. The waiting messages couldn’t be paused and will still run.",
       recordingStorageFull: "This recording is only in this tab. Download it before leaving.",
       editSourceChanged:
         "The queued message changed. Your edit is still here. Copy it, cancel editing, then review the queue and try again.",
+      editStatusChanged: "The message status changed. Use the actions now shown for this message.",
       editStorageFailed:
         "Couldn’t save your edit. Keep this tab open. Copy your edit, free browser storage, then try again.",
       full: "The message queue is full. Remove a queued message to make room.",
@@ -212,16 +214,14 @@ const catalog = {
       notSent: "Not sent",
       retry: "Retry",
       retryQueuedMessage: "Retry queued message",
+      retryQueuedMessageAt: "{action} {position} of {count}",
+      edit: "Edit",
+      editUnsentMessage: "Edit unsent message",
       discard: "Discard",
       discardPendingMessage:
         "Discard this local copy. This does not cancel a message already received by the Gateway.",
       steer: "Steer",
       steerQueuedMessage: "Steer queued message",
-      resume: "Resume",
-      resumePaused: "Resume paused",
-      clearPaused: "Clear paused",
-      clearPausedQueue: "Clear paused messages",
-      notPaused: "Stopped. The waiting messages couldn’t be paused and will still run.",
       states: {
         waitingToSend: "Waiting to send",
         waitingForReconnect: "Waiting for reconnect",
