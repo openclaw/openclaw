@@ -215,7 +215,7 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
       }
       if (
         committed &&
-        !/[\p{Sentence_Terminal}…:：]["'_*~`\p{Pe}\p{Pf}\s\p{Extended_Pictographic}\uFE0F]*$/u.test(
+        !/[\p{Sentence_Terminal}…:：]["'_*~`\p{Pe}\p{Pf}\s\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\uFE0F\u200D]*$/u.test(
           committed,
         )
       ) {

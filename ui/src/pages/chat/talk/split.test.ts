@@ -1039,22 +1039,32 @@ it("keeps split Talk listening after a successfully completed empty utterance", 
   expect(h.called("chat.send")).toBe(false);
 });
 
-it.each(["Let me check:", "**Checking.**", "Checking now! 🔍"])(
-  "keeps streaming the answer after clearing %s",
-  async (progress) => {
-    const h = harness();
-    await startStream(h, progress);
-    streamDelta(h, "");
-    streamDelta(h, "Step one. Step two. Step three.");
-    await vi.advanceTimersByTimeAsync(0);
-    expect(audios[0]?.played.length).toBeGreaterThan(0);
-    const audio = await finishPlayback(2);
-    expect(audio.played).toContain("Step one.");
-    h.answer("Step one. Step two. Step three.");
-    await finishPlayback();
-    await h.nextCapture.promise;
-  },
-);
+it.each<[string, boolean]>([
+  ["Let me check:", true],
+  ["**Checking.**", true],
+  ["Checking now! 🔍", true],
+  ["Done! 👍🏽", true],
+  ["Done! 👩‍💻", true],
+  ["Done! 🇺🇸", true],
+  ["Let me check", false],
+  ["Step 1", false],
+  ["Hi 🇺🇸", false],
+  ["Done! 👍🏽 and", false],
+  ["Done! 1️⃣", false],
+])("after clearing %s, streams step one before the final: %s", async (progress, streams) => {
+  const h = harness();
+  await startStream(h, progress);
+  streamDelta(h, "");
+  streamDelta(h, "Step one. Step two. Step three.");
+  await vi.advanceTimersByTimeAsync(0);
+  if (audios[0]) {
+    await finishPlayback(2);
+  }
+  expect(audios[0]?.played.includes("Step one.") ?? false).toBe(streams);
+  h.answer("Step one. Step two. Step three.");
+  await finishPlayback(4);
+  await h.nextCapture.promise;
+});
 
 it("keeps two matching openings and withdraws just the third", async () => {
   const h = harness();
@@ -1065,5 +1075,17 @@ it("keeps two matching openings and withdraws just the third", async () => {
   h.answer("Try again. Try again. Done. Tail.");
   await finishPlayback(5);
   expect(audio.played).toEqual(["Try again.", "Try again.", "Done.", "Tail."]);
+  await h.nextCapture.promise;
+});
+
+it("does not count a sentence inside progress as the opening of the answer", async () => {
+  const h = harness();
+  await startStream(h, "Checking. Ready. Still checking.\n\nReady. Go.");
+  await speechStarted.promise;
+  const audio = await finishPlayback(2);
+  expect(audio.played).toEqual(["Checking.", "Ready.", "Still checking."]);
+  h.answer("Ready. Go.");
+  await finishPlayback();
+  expect(audio.played).toEqual(["Checking.", "Ready.", "Still checking.", "Ready.", "Go."]);
   await h.nextCapture.promise;
 });
