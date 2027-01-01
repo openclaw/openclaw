@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { parseAgentProfileV2Yaml } from "agentprofiles";
+import { transform } from "esbuild";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   generateModelProfileModules,
@@ -718,6 +719,195 @@ describe("the emitted Astra binding", () => {
 
   beforeEach(() => {
     files.delete(new URL(baseSource, root).href);
+  });
+
+  const astraId = "openclaw/openai-gpt-6-astra";
+  const astraPath = inventory[1][1];
+  const layerPath = "extensions/openai/model-profiles/astra-test-layer.yml";
+  const layerId = "openclaw/astra-test-layer";
+  const layer = {
+    ...resource("astra-test-layer"),
+    extends: "openclaw/openai",
+    spec: { common: common({ generation: { verbosity: "medium" } }) },
+  };
+  const authored = parseAgentProfileV2Yaml(readFileSync(new URL(astraPath, root), "utf8"));
+
+  function putAstraLayer() {
+    put(astraPath, {
+      ...authored,
+      extends: layerId,
+      appliesTo: {
+        ...authored.appliesTo,
+        modelIds: ["gpt-6-astra", "gpt-6.2-astra", "gpt-6.3-astra"].map((exact) => ({ exact })),
+      },
+    });
+    put(layerPath, layer);
+  }
+
+  it("loads inherited Astra verbosity from the emitted private profile through the built-in registry", async () => {
+    const baselineIds = await generateModelProfileModules(inventory, host);
+    putAstraLayer();
+    const outputs = await generateModelProfileModules(
+      [...inventory, ["ASTRA_TEST_LAYER", layerPath]],
+      host,
+    );
+    const idsTarget = "src/agents/model-profiles/public-ids.generated.ts";
+    expect(outputs.get(idsTarget)).toBe(expectDefined(baselineIds.get(idsTarget), "public IDs"));
+
+    const generated = expectDefined(
+      outputs.get("src/agents/model-profiles/plugin-bindings.generated.ts"),
+      "compiled Astra bindings",
+    );
+    const { code } = await transform(generated, { loader: "ts", format: "esm" });
+    const specifier = "data:text/javascript;base64," + Buffer.from(code).toString("base64");
+    const bindings: typeof import("../../src/agents/model-profiles/plugin-bindings.generated.js") =
+      await import(specifier);
+    vi.doMock(
+      "../../src/agents/model-profiles/plugin-bindings.generated.js",
+      async (importOriginal) => {
+        const actual =
+          await importOriginal<
+            typeof import("../../src/agents/model-profiles/plugin-bindings.generated.js")
+          >();
+        return {
+          ...actual,
+          PLUGIN_MODEL_PROFILE_ANCESTORS: bindings.PLUGIN_MODEL_PROFILE_ANCESTORS,
+          PLUGIN_MODEL_PROFILE_BINDINGS: bindings.PLUGIN_MODEL_PROFILE_BINDINGS,
+        };
+      },
+    );
+    try {
+      const { resolvePreparedBuiltInProfile: resolve } =
+        await import("../../src/agents/model-profiles/built-in-registry.js");
+      const { buildModelProfileReport } =
+        await import("../../src/agents/system-prompt-profile-report.js");
+      for (const runtime of ["embedded", "codex"] as const) {
+        const context = {
+          task: "chat" as const,
+          runtime,
+          providerId: "openai",
+          canonicalModelId: "gpt-6.2-astra",
+          wireModelId: "gpt-6.2-astra",
+          classes: [astraClass],
+        };
+        for (const [selection, source] of [
+          [{ defaults: astraId }, "defaults-explicit"],
+          [{ agent: astraId, defaults: layerId }, "agent-explicit"],
+          [{ agent: "auto", defaults: layerId }, "class"],
+        ] as const) {
+          expect(resolve(context, selection).resolved).toMatchObject({
+            profileId: astraId,
+            selection: { source },
+            common: {
+              behavior: {
+                chat: {
+                  defaults: {
+                    generation: { verbosity: "medium" },
+                    tools: { parallelCalls: true },
+                  },
+                },
+              },
+            },
+          });
+        }
+        const report = buildModelProfileReport(resolve(context, { agent: astraId }));
+        expect(report.profileId).toBe(astraId);
+        expect(JSON.stringify(report)).not.toContain(layerId);
+        for (const selection of [{ agent: layerId }, { defaults: layerId }]) {
+          expect(() => resolve(context, selection)).toThrow("Unknown profile: " + layerId);
+        }
+        expect(() =>
+          resolve({ ...context, wireModelId: "other-wire" }, { agent: astraId }),
+        ).toThrow("Explicit profile does not apply");
+        expect(
+          resolve({
+            ...context,
+            wireModelId: "gpt-6.2-sol",
+            canonicalModelId: "gpt-6.2-sol",
+            classes: ["openclaw:openai-gpt-6-sol"],
+          }).resolved.common?.behavior?.chat?.defaults,
+        ).toMatchObject({
+          generation: { verbosity: "low" },
+          tools: { parallelCalls: true },
+        });
+      }
+    } finally {
+      vi.doUnmock("../../src/agents/model-profiles/plugin-bindings.generated.js");
+      vi.resetModules();
+    }
+  });
+
+  it.each([
+    {
+      description: "route scope",
+      override: { appliesTo: { runtimes: ["embedded"] } },
+      message: "private, unscoped ancestry",
+    },
+    {
+      description: "no defaults",
+      override: { spec: {} },
+      message: "Astra ancestor must override verbosity",
+    },
+    {
+      description: "unsupported tools",
+      override: { spec: { common: common({ tools: { parallelCalls: false } }) } },
+      message: "Astra ancestor must override verbosity",
+    },
+  ])("rejects an Astra ancestor with $description", async ({ override, message }) => {
+    putAstraLayer();
+    put(layerPath, { ...layer, ...override });
+    await expect(
+      generateModelProfileModules([...inventory, ["ASTRA_TEST_LAYER", layerPath]], host),
+    ).rejects.toThrow(message);
+  });
+
+  it("rejects an Astra ancestor bound as a separate profile", async () => {
+    putAstraLayer();
+    await expect(
+      generateModelProfileModules(
+        [
+          ...inventory,
+          ["ASTRA_TEST_LAYER", layerPath, { selector: { classId: "openclaw:astra-test-layer" } }],
+        ],
+        host,
+      ),
+    ).rejects.toThrow("private, unscoped ancestry");
+  });
+
+  it.each([
+    ["GPT5", "private, unscoped ancestry"],
+    ["SMALL", "private, unscoped ancestry"],
+    ["OPENAI", "Duplicate built-in model profile export stem"],
+  ])(
+    "rejects an Astra ancestor using occupied host export stem %s",
+    async (exportStem, message) => {
+      putAstraLayer();
+      await expect(
+        generateModelProfileModules([...inventory, [exportStem, layerPath]], host),
+      ).rejects.toThrow(message);
+    },
+  );
+
+  it("rejects an authored exact Astra wire filter missing a catalog model", async () => {
+    putAstraLayer();
+    put(astraPath, {
+      ...authored,
+      extends: layerId,
+      appliesTo: { ...authored.appliesTo, modelIds: [{ exact: "gpt-6.2-astra" }] },
+    });
+    await expect(
+      generateModelProfileModules([...inventory, ["ASTRA_TEST_LAYER", layerPath]], host),
+    ).rejects.toThrow("Astra wire predicates must cover the exact catalog models");
+  });
+
+  it("rejects a private ancestor shared by Sol", async () => {
+    putAstraLayer();
+    const solPath = inventory[2][1];
+    const sol = parseAgentProfileV2Yaml(readFileSync(new URL(solPath, root), "utf8"));
+    put(solPath, { ...sol, extends: layerId });
+    await expect(
+      generateModelProfileModules([...inventory, ["ASTRA_TEST_LAYER", layerPath]], host),
+    ).rejects.toThrow("private, unscoped ancestry");
   });
 
   it("keeps the Astra and Sol class routes with the same shared provider set in either order", async () => {
