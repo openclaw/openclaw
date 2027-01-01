@@ -60,6 +60,7 @@ internal fun HostedPage(
   isReconnecting: Boolean = false,
   unavailable: Boolean = false,
   unavailableDetail: String? = null,
+  unavailableMessage: (@Composable () -> Unit)? = null,
   web: @Composable (page: GatewayControlPage, onAuthRefused: () -> Unit) -> Unit,
 ) {
   val exits = LocalHostedPageExits.current
@@ -90,6 +91,10 @@ internal fun HostedPage(
         exits?.let { ClawTextButton(nativeString("Open Files"), it.openFiles) }
         PinnedCertificateReason(name, gateway)
       }
+    }
+
+    unavailable && unavailableMessage != null -> {
+      unavailableMessage()
     }
 
     unavailable -> {

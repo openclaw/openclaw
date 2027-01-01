@@ -37,9 +37,10 @@ internal fun WorkspaceMessage(
   detail: String? = null,
   iconSize: Dp = 36.dp,
   iconTint: Color = ClawTheme.colors.textMuted,
+  verticalAlignment: Alignment.Vertical = Alignment.CenterVertically,
   actions: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
-  WorkspaceBlank(modifier) {
+  WorkspaceBlank(modifier, verticalAlignment) {
     Icon(icon, contentDescription = null, modifier = Modifier.size(iconSize), tint = iconTint)
     Text(
       text = title,
@@ -77,6 +78,7 @@ internal fun WorkspacePending(
 @Composable
 private fun WorkspaceBlank(
   modifier: Modifier,
+  verticalAlignment: Alignment.Vertical = Alignment.CenterVertically,
   content: @Composable ColumnScope.() -> Unit,
 ) {
   Column(
@@ -87,7 +89,7 @@ private fun WorkspaceBlank(
         .padding(24.dp)
         .semantics { liveRegion = LiveRegionMode.Polite },
     horizontalAlignment = Alignment.CenterHorizontally,
-    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+    verticalArrangement = Arrangement.spacedBy(12.dp, verticalAlignment),
     content = content,
   )
 }

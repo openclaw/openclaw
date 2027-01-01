@@ -5,6 +5,7 @@ import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawRow
 import ai.openclaw.app.ui.design.ClawScaffold
+import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawSectionLabel
 import ai.openclaw.app.ui.design.ClawTopBar
 import androidx.activity.compose.BackHandler
@@ -44,6 +45,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
+private const val WORKSHOP_PATH = "/skills/workshop"
+
 /** A Gateway page below the Control UI base path, with the localized name the title bar shows. */
 internal data class DashboardPage(
   val path: String,
@@ -79,6 +82,7 @@ internal fun DashboardPagesScreen(
         PageRow(nativeString("Activity"), R.drawable.ic_symbol_notifications, "/activity")
         PageRow(nativeString("Systems"), R.drawable.ic_symbol_desktop_windows, "/systems")
         PageRow(nativeString("Workboard"), R.drawable.ic_symbol_view_kanban, "/workboard")
+        PageRow(nativeString("Skill Workshop"), R.drawable.ic_symbol_construction, WORKSHOP_PATH)
         PageRow(nativeString("Devices"), R.drawable.ic_symbol_devices, "/settings/devices")
         ClawSectionLabel(nativeString("Settings and reports"), Modifier.padding(start = 12.dp, top = 20.dp, end = 12.dp, bottom = 6.dp))
         PageRow(nativeString("Dashboard settings"), R.drawable.ic_symbol_settings, "/settings")
@@ -107,6 +111,7 @@ internal fun DashboardPageScreen(
   val controlPage by viewModel.gatewayControlPage.collectAsState()
   val methods by viewModel.gatewayMethods.collectAsState()
   val webBack = remember(page) { ControlUiBack() }
+  val workshop = page.path == WORKSHOP_PATH
   var desktopSource by rememberSaveable(page) { mutableStateOf<String?>(null) }
   var route by remember(page, controlPage) { mutableStateOf(page.path) }
   var documentTitle by remember(page, controlPage) { mutableStateOf<String?>(null) }
@@ -136,6 +141,7 @@ internal fun DashboardPageScreen(
         isReconnecting = connection.isConnecting,
         unavailable = !gatewayOffersDashboardPage(methods, page.path),
         unavailableDetail = nativeString("\$name doesn’t offer \$page.", gatewayName ?: nativeString("Gateway"), page.title),
+        unavailableMessage = if (workshop) ({ WorkshopOff(onBack) }) else null,
       ) { hosted, onAuthRefused ->
         DisposableEffect(webBack) { onDispose { webBack.handler = null } }
         key(hosted, page) {
@@ -204,7 +210,13 @@ internal fun DashboardPageScreen(
 internal fun gatewayOffersDashboardPage(
   methods: Set<String>?,
   path: String,
-): Boolean = methods == null || path.substringBefore('?') != "/workboard" || methods.any { it.startsWith("workboard.") }
+): Boolean =
+  when {
+    methods == null -> true
+    path.substringBefore('?') == "/workboard" -> methods.any { it.startsWith("workboard.") }
+    path.substringBefore('?') == WORKSHOP_PATH -> "skills.workshop.list" in methods
+    else -> true
+  }
 
 private val unreadCount = Regex("^\\(\\d+\\) ")
 
@@ -276,4 +288,17 @@ private fun desktopSourceFromRoute(route: String): String? {
   val segments = "https://gateway$route".toUri().pathSegments
   val selector = segments.indexOf("source")
   return segments.getOrNull(selector + 1)?.takeIf { segments.take(2) == listOf("focus", "desktop") && selector > 0 }
+}
+
+@Composable
+private fun WorkshopOff(onBack: () -> Unit) {
+  WorkspaceMessage(
+    title = nativeString("Skill Workshop is off"),
+    icon = ImageVector.vectorResource(R.drawable.ic_symbol_construction),
+    modifier = Modifier.padding(top = 12.dp),
+    detail = nativeString("An admin can turn it on in Plugins."),
+    verticalAlignment = Alignment.Top,
+  ) {
+    ClawSecondaryButton(nativeString("Go back"), onBack)
+  }
 }
