@@ -395,6 +395,27 @@ describe("deferred workspace sync", () => {
     expect(checkpoint).toHaveBeenCalledTimes(2);
   });
 
+  it.each(["settle", "finish"] as const)(
+    "saves a running command's changes on %s",
+    async (boundary) => {
+      let contents = "initial";
+      let saved = contents;
+      const { backend, sync, released } = setup(async () => {
+        saved = contents;
+      });
+      const spec = await backend.buildExecSpec(execParams);
+      contents = "updated while running";
+      await sync[boundary]();
+      expect(saved).toBe("updated while running");
+      expect(released).not.toHaveBeenCalled();
+      contents = "updated before exit";
+      await backend.finalizeExec!(finalization("completed", spec.finalizeToken));
+      await sync.finish();
+      expect(saved).toBe("updated before exit");
+      expect(released).toHaveBeenCalledOnce();
+    },
+  );
+
   it("does not copy during a short command", async () => {
     const checkpoint = vi.fn(async () => {});
     const { backend, exec, sync } = setup(checkpoint);
