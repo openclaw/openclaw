@@ -13,11 +13,7 @@ import { resolveHomeRelativePath } from "../infra/home-dir.js";
 import { splitBrowserPairCodeProfile } from "../shared/browser-pair.js";
 import { getCommandPathWithRootOptions, getPrimaryCommand } from "./argv.js";
 import { parseCliContainerArgs } from "./container-target.js";
-import {
-  isValidProfileName,
-  resolveProfileGatewayPort,
-  resolveProfileStateDir,
-} from "./profile-utils.js";
+import { isValidProfileName, resolveProfileStateDir } from "./profile-utils.js";
 import { scanCliRootOptions } from "./root-option-scan.js";
 import { takeCliRootOptionValue } from "./root-option-value.js";
 
@@ -197,9 +193,5 @@ export function applyCliProfileEnv(params: {
         delete env[key];
       }
     }
-  }
-
-  if (profile === "dev" && !env.OPENCLAW_GATEWAY_PORT?.trim()) {
-    env.OPENCLAW_GATEWAY_PORT = String(resolveProfileGatewayPort(profile));
   }
 }
