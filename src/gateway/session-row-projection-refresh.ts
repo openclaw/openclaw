@@ -564,14 +564,15 @@ export function createSessionRowRefresh(
           owner.prepare();
         }
       } finally {
-        if (!candidateIds) {
-          selectionPreparations.delete(preparationKey);
-        }
         release();
       }
     });
     if (!candidateIds) {
-      selectionPreparations.set(preparationKey, preparation);
+      const sharedPreparation = preparation.finally(() => {
+        selectionPreparations.delete(preparationKey);
+      });
+      selectionPreparations.set(preparationKey, sharedPreparation);
+      return sharedPreparation;
     }
     return preparation;
   }
