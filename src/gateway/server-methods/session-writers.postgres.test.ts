@@ -507,8 +507,8 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       }
     },
   );
-  it("orders standalone tool usage with transcript updates to the same score", async () => {
-    const [a, b] = pair();
+  it("orders updates to the same tool score without blocking another tool", async () => {
+    const [a, b, c] = [...pair(), chat()] as const;
     const now = Date.now();
     const toolId = "openclaw:synthetic:shared";
     const rows = [{ toolId, score: 1, updatedAt: now }];
@@ -528,7 +528,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     let second: Promise<boolean>;
     try {
       await poll(blocked).toBe(1);
-      const hash = createHash("sha256").update(`${a.key}:resource:tool-usage`).digest();
+      const hash = createHash("sha256").update(`${a.key}:resource:tool-score:${toolId}`).digest();
       const locks = await gate!.query(
         `select mode from pg_locks where locktype = 'advisory' and granted and objsubid = 2
          and classid = $1 and objid = $2 and pg_backend_pid() = any(pg_blocking_pids(pid))`,
@@ -537,12 +537,67 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       expect(locks.rows).toEqual([{ mode: "ExclusiveLock" }]);
       second = track(flush());
       await poll(pending(a.scope.storePath)).toBe(1);
+      const other = { toolId: "openclaw:synthetic:independent", score: 1, updatedAt: now };
+      const independent = flushAgentToolUsage({
+        ...c.scope,
+        ...usage,
+        runId: randomUUID(),
+        startedAt: now,
+        rows: [other],
+      });
+      expect(await inTime(independent)).toBe(true);
+      expect((await client.query(sql, [other.toolId])).rows).toEqual([{ score: 1 }]);
+      expect(await blocked()).toBe(1);
     } finally {
       await gate!.query("ROLLBACK");
     }
     expect(await first).toMatchObject({ kind: "committed" });
     expect(await second).toBe(true);
     expect((await client.query(sql, [toolId])).rows).toEqual([{ score: 3 }]);
+  });
+  it("keeps the first live usage boundary when another chat starts concurrently", async () => {
+    const a = chat(undefined, "usage-start");
+    const now = Date.now();
+    const blocked = await hold();
+    const initial = { generation: 0, liveSince: now, importedWindows: [], lastImportAt: null };
+    const table = `${a.schema}.cache_entries`;
+    const key = ["agent-tool-usage", "import-state-v1"];
+    await gate!.query(
+      `insert into ${table} (scope,key,value_json,updated_at) values ($1,$2,$3,$4)`,
+      [...key, JSON.stringify(initial), now],
+    );
+    const input = { ...a.scope, generation: 0, startedAt: now + 1, now: now + 1, rows: [] };
+    const later = track(flushAgentToolUsage(input));
+    await poll(blocked).toBe(1);
+    await gate!.query("COMMIT");
+    expect(await later).toBe(true);
+    const sql = `select value_json::jsonb as state from ${table} where scope=$1 and key=$2`;
+    expect((await client.query(sql, key)).rows).toEqual([{ state: initial }]);
+  });
+  it("does not wait for a locked expired score while saving a different tool", async () => {
+    const a = chat(undefined, "usage-expiry");
+    const now = Date.now();
+    const old = now - 91 * 86_400_000;
+    const write = (toolId: string, at: number) =>
+      flushAgentToolUsage({
+        ...a.scope,
+        generation: 0,
+        now: at,
+        startedAt: at,
+        rows: [{ toolId, score: 1, updatedAt: at }],
+      });
+    expect(await write("old", old)).toBe(true);
+    expect(await write("reused", old)).toBe(true);
+    await hold();
+    const sql = `select tool_id, score from ${a.schema}.agent_tool_usage order by tool_id`;
+    expect((await gate!.query(sql + " for update")).rowCount).toBe(2);
+    expect(await inTime(write("new", now))).toBe(true);
+    await gate!.query("ROLLBACK");
+    expect(await write("reused", now)).toBe(true);
+    expect((await client.query(sql)).rows).toEqual([
+      { tool_id: "new", score: 1 },
+      { tool_id: "reused", score: 1 },
+    ]);
   });
   it.each(["main", "secondary", "prepare", "SDK", "compaction"])("beside A: %s", async (mode) => {
     const [a, b] = pair(mode === "secondary" ? mode : "main");

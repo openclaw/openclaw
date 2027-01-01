@@ -7,7 +7,14 @@ import type {
 import type { SessionTurnPlan } from "./session-turn.types.js";
 
 export const transcriptOrderKey = (sessionId: string) => `turn-id:${sessionId}`;
-export const toolUsageOrderKey = "resource:tool-usage";
+
+export function toolUsageOrderKeys(runId?: string, rows: readonly { toolId: string }[] = []) {
+  const keys = rows.map(({ toolId }) => `resource:tool-score:${toolId}`);
+  if (runId) {
+    keys.push(`resource:tool-run:${runId}`);
+  }
+  return keys;
+}
 
 export function transcriptWriteKeys(sessionKey: string, sessionId: string) {
   return [sessionKey, transcriptOrderKey(sessionId)];
@@ -30,10 +37,10 @@ export function sessionActorCommandKeys(
         ? input.sessionId
         : undefined;
   const keys = sessionId ? transcriptWriteKeys(sessionKey, sessionId) : [sessionKey];
-  if ("append" in input && input.append?.toolUsage) {
-    keys.push(toolUsageOrderKey);
-  }
-  return keys;
+  const usage = "append" in input ? input.append?.toolUsage : undefined;
+  return usage
+    ? [...keys, ...toolUsageOrderKeys(usage.runId, usage.kind === "flush" ? usage.rows : undefined)]
+    : keys;
 }
 
 export function sessionActorWriteKeys(sessionKey: string, turn?: SessionTurnPlan) {

@@ -16,7 +16,7 @@ import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-ad
 import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
 import { resolveStateDir } from "../state-dir.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
-import { toolUsageOrderKey } from "./session-actor-command.js";
+import { toolUsageOrderKeys } from "./session-actor-command.js";
 import { prepareSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
 import { resolveSessionStorePathForScope } from "./session-store-path.js";
 import { sessionStoreLane } from "./session-transcript-worker-resources.js";
@@ -39,8 +39,8 @@ export type {
 
 type UsageOperation = Extract<keyof AgentDatabaseOperations, `toolUsage.${string}`>;
 
-function usageKeys(sessionKey: string | undefined, resource: string) {
-  return sessionKey?.trim() ? [sessionKey, resource] : undefined;
+function usageKeys(sessionKey: string | undefined, resources: readonly string[]) {
+  return sessionKey?.trim() ? [sessionKey, ...resources] : undefined;
 }
 
 function withDatabase<T>(
@@ -147,7 +147,7 @@ export async function readAgentToolUsageForRanking(
     write(options, current, "toolUsage.firstSeen", {
       sightings,
       now,
-      postgresSessionKey: usageKeys(input.sessionKey, "resource:tool-first-seen"),
+      postgresSessionKey: usageKeys(input.sessionKey, ["resource:tool-first-seen"]),
     }),
   );
   return { rows: status.rows, firstSeen };
@@ -166,7 +166,7 @@ export function flushAgentToolUsage(
   const rows = input.rows.map((row) => ({ ...row }));
   return withDatabase(input, (options, current) =>
     write(options, current, "toolUsage.flush", {
-      postgresSessionKey: usageKeys(input.sessionKey, toolUsageOrderKey),
+      postgresSessionKey: usageKeys(input.sessionKey, toolUsageOrderKeys(input.runId, rows)),
       rows,
       generation: input.generation,
       runId: input.runId,
