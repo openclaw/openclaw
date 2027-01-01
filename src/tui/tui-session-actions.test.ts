@@ -1992,9 +1992,17 @@ describe("tui session actions", () => {
       const setActivityStatus = (text: string) => {
         state.activityStatus = text;
       };
+      const commands = h.commands({ setActivityStatus });
       const histories: Array<Promise<TuiHistoryLoadResult>> = [];
       const events = h.events({
         setActivityStatus,
+        confirmSessionReset: (source) => {
+          if (source !== "drain") {
+            return false;
+          }
+          commands.showSessionReset();
+          return true;
+        },
         updateFooter: vi.fn(),
         loadHistory: () => {
           const history = h.loadHistory();
@@ -2003,7 +2011,6 @@ describe("tui session actions", () => {
         },
         refreshSessionInfo: h.refreshSessionInfo,
       });
-      const commands = h.commands({ setActivityStatus });
       const notify = () =>
         events.handleSessionsChangedEvent({
           sessionKey: result.key,

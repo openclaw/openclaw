@@ -2382,6 +2382,83 @@ describe("runTui progressive non-blocking startup", () => {
     },
   );
 
+  it.each(["ready", "retry", "unavailable"] as const)(
+    "confirms an event-first reset with the settled replacement history (%s)",
+    async (outcome) => {
+      const key = "agent:main:main";
+      const notice = `session ${key} reset`;
+      const entry = { key, sessionId: "replacement", lifecycleRevision: "next", updatedAt: 2 };
+      const replacement = {
+        sessionInfo: entry,
+        messages: [{ role: "assistant", content: "replacement transcript" }],
+      };
+      const ctrl = createControlledBackend();
+      const read = vi.mocked(ctrl.backend.loadHistory).mockResolvedValueOnce({
+        sessionInfo: { key, sessionId: "original", lifecycleRevision: "prior", updatedAt: 1 },
+        messages: [{ role: "assistant", content: "previous transcript" }],
+      });
+      const { term, close } = await startGatewayTui(ctrl, { session: key });
+      try {
+        ctrl.backend.onConnected?.();
+        ctrl.resolveAgents();
+        await vi.waitFor(() => expect(term.renderedText()).toContain("previous transcript"));
+        ctrl.backend.onEvent?.({
+          event: "sessions.changed",
+          payload: { sessionKey: key, sessionId: entry.sessionId, reason: "reset", session: entry },
+        });
+        await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+        let beforeRecovery = "";
+        if (outcome === "retry") {
+          read.mockResolvedValueOnce(replacement);
+          vi.useFakeTimers();
+          ctrl.historyGate.reject(
+            new GatewayClientRequestError({
+              code: "UNAVAILABLE",
+              message: "history unavailable",
+              retryable: true,
+              retryAfterMs: 6_000,
+            }),
+          );
+          await vi.advanceTimersByTimeAsync(5_999);
+          expect(read).toHaveBeenCalledTimes(2);
+          beforeRecovery = term.renderedText();
+          await vi.advanceTimersByTimeAsync(1);
+          expect(read.mock.calls[2]?.[0]).toMatchObject({ sessionKey: key, recovery: true });
+          await vi.advanceTimersByTimeAsync(500);
+          vi.useRealTimers();
+        } else if (outcome === "unavailable") {
+          ctrl.historyGate.reject(new Error("replacement unavailable"));
+        } else {
+          ctrl.historyGate.resolve(replacement);
+        }
+
+        const marker =
+          outcome === "unavailable"
+            ? "history failed: replacement unavailable"
+            : "replacement transcript";
+        await vi.waitFor(() => expect(term.renderedText()).toContain(marker));
+        const after = term.writes.length;
+        term.emitResize(term.columns - 1);
+        await vi.waitFor(() => {
+          const frame = stripVTControlCharacters(term.writes.slice(after).join(""));
+          expect(frame).toContain(marker);
+          expect(frame.split(notice)).toHaveLength(2);
+          expect(frame).not.toContain("previous transcript");
+          expect(frame).not.toContain("retrying automatically");
+        });
+        if (outcome === "retry") {
+          expect(beforeRecovery).toContain("retrying automatically");
+          expect(beforeRecovery).not.toContain(notice);
+        }
+        expect(read).toHaveBeenCalledTimes(outcome === "retry" ? 3 : 2);
+        expect(ctrl.sendChat).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+        await close();
+      }
+    },
+  );
+
   it.each([true, false])(
     "handles a late reset after Ctrl+T renders the replacement (revision included: %s)",
     async (versioned) => {

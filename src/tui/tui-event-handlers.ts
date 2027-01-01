@@ -65,7 +65,7 @@ type EventHandlerContext = Omit<
   pendingHistoryRecovery?: () => TuiHistoryRecovery | undefined;
   invalidateOpeningHistory?: () => void;
   onSessionSnapshot?: (sessionId: string, row: TuiSessionRow) => void;
-  confirmSnapshotReset?: () => boolean;
+  confirmSessionReset?: (source: "snapshot" | "drain") => boolean;
   applySessionEventRow?: (row: TuiSessionRow) => boolean;
   noteLocalRunId?: (runId: string) => void;
   isLocalBtwRunId?: (runId: string) => boolean;
@@ -437,7 +437,7 @@ export function createEventHandlers(context: EventHandlerContext) {
     const preserveRuns = evt.reason === "new" && !replacesKnownSession && runIds.size > 0;
     if (!preserveRuns) {
       if (sameOccurrence) {
-        if (evt.reason === "reset" && context.confirmSnapshotReset?.()) {
+        if (evt.reason === "reset" && context.confirmSessionReset?.("snapshot")) {
           return;
         }
         if (!context.hasPendingHistory?.()) {
@@ -497,8 +497,7 @@ export function createEventHandlers(context: EventHandlerContext) {
         matchesSelectedTuiSession(state, selection) &&
         selection.agentId === state.currentAgentId
       ) {
-        chatLog.addSystem(`session ${state.currentSessionKey} reset`);
-        tui.requestRender();
+        context.confirmSessionReset?.("drain");
       }
     });
     tui.requestRender();

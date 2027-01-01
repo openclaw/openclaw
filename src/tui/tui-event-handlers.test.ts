@@ -616,12 +616,10 @@ describe("tui-event-handlers: handleAgentEvent", () => {
     expect(h.loadHistory).toHaveBeenCalledTimes(1);
     first.resolve({ loaded: true, runOutcome: { state: "completed" } });
     await vi.waitFor(() => expect(h.loadHistory).toHaveBeenCalledTimes(2));
-    expect(h.log.addSystem).not.toHaveBeenCalled();
+    expect(h.confirmSessionReset).not.toHaveBeenCalled();
     h.state.activeChatRunId = "newly-adopted-run";
     second.resolve({ loaded: true, runOutcome: { state: "active", runId: "newly-adopted-run" } });
-    await vi.waitFor(() =>
-      expect(h.log.addSystem).toHaveBeenCalledExactlyOnceWith("session agent:main:main reset"),
-    );
+    await vi.waitFor(() => expect(h.confirmSessionReset).toHaveBeenCalledExactlyOnceWith("drain"));
     expect(h.state.activeChatRunId).toBe("newly-adopted-run");
   });
 
@@ -644,7 +642,7 @@ describe("tui-event-handlers: handleAgentEvent", () => {
       }
       history.resolve({ loaded: true, runOutcome: { state: "completed" } });
       await nextEventLoopTurn();
-      expect(h.log.addSystem).not.toHaveBeenCalled();
+      expect(h.confirmSessionReset).not.toHaveBeenCalled();
     },
   );
 
@@ -663,9 +661,7 @@ describe("tui-event-handlers: handleAgentEvent", () => {
     const h = createHarness({ activeChatRunId: null });
     h.loadHistory.mockRejectedValueOnce(new Error("history unavailable"));
     h.handleSessionsChangedEvent({ reason: "reset", sessionId: "session-1" });
-    await vi.waitFor(() =>
-      expect(h.log.addSystem).toHaveBeenCalledExactlyOnceWith("session agent:main:main reset"),
-    );
+    await vi.waitFor(() => expect(h.confirmSessionReset).toHaveBeenCalledExactlyOnceWith("drain"));
   });
 
   it.each([

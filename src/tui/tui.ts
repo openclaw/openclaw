@@ -1830,17 +1830,18 @@ async function runConfiguredTui(
     pendingHistoryRecovery: sessionActions.pendingHistoryRecovery,
     invalidateOpeningHistory: sessionActions.invalidateOpeningHistory,
     onSessionSnapshot: observeSession,
-    confirmSnapshotReset: () => {
+    confirmSessionReset: (source) => {
       const current = generationForSession();
-      if (!current.replacement) {
+      if (source === "snapshot" && !current.replacement) {
         return false;
       }
       if (current.replacement === "reported" || current.replacement === "reset") {
         return true;
       }
-      const needsTranscript = current.replacement === "applied";
+      const needsTranscript =
+        current.replacement === "applied" || (source === "snapshot" && !state.historyLoaded);
       current.replacement = "reset";
-      if (needsTranscript || !state.historyLoaded || sessionActions.hasPendingHistory()) {
+      if (needsTranscript || sessionActions.hasPendingHistory()) {
         return false;
       }
       reportSnapshotReset();
