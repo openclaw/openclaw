@@ -296,11 +296,10 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   if (snapshot.changeRequestedAt) {
     return no("changes-requested");
   }
-  const baseChanges = snapshot.timeline.filter((event) => event.event === "base_ref_changed");
-  if (baseChanges.some((event) => !time(event.created_at))) {
+  const { baseChangedAt } = snapshot;
+  if (!Number.isFinite(baseChangedAt)) {
     return { state: "unknown", reason: "unknown-base-change" };
   }
-  const baseChangedAt = Math.max(0, ...baseChanges.map((event) => time(event.created_at)));
   if (marker.at < baseChangedAt) {
     return no("review-before-base-change");
   }
@@ -360,12 +359,7 @@ export function quotaReadiness(snapshot, now = Date.now()) {
 
 export function quotaCiRun(snapshot) {
   const { pr } = snapshot;
-  const baseChangedAt = Math.max(
-    0,
-    ...snapshot.timeline
-      .filter((event) => event.event === "base_ref_changed")
-      .map((event) => time(event.created_at)),
-  );
+  const { baseChangedAt } = snapshot;
   const selected = snapshot.workflowRuns
     .filter(
       (run) =>
@@ -427,9 +421,17 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt) {
   if (combined.state !== "success") {
     return pending("ci-security-not-passing");
   }
+  const merge = snapshot.mergeResults;
+  if (merge?.sha !== snapshot.pr.merge_commit_sha || !merge?.runs || !merge?.statuses) {
+    return unknown("unverified-test-merge-results");
+  }
+  const useMerge = merge.runs.length > 0 || merge.statuses.length > 0;
   for (const requirement of snapshot.requiredChecks) {
-    const checks =
-      requirement.context === gate.name
+    const checks = useMerge
+      ? merge.runs.filter(
+          (check) => check.name === requirement.context && check.head_sha === merge.sha,
+        )
+      : requirement.context === gate.name
         ? [gate]
         : snapshot.runs.filter(
             (check) =>
@@ -440,7 +442,8 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt) {
         (candidate) =>
           (requirement.integration_id == null ||
             candidate.app?.id === requirement.integration_id) &&
-          (candidate.check_suite?.id === gate.check_suite.id ||
+          (useMerge ||
+            candidate.check_suite?.id === gate.check_suite.id ||
             (time(candidate.started_at) >= Math.max(baseChangedAt, time(snapshot.pr.created_at)) &&
               candidate.pull_requests?.some(
                 (item) =>
@@ -451,12 +454,39 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt) {
               ))),
       )
       .toSorted((a, b) => b.id - a.id)[0];
-    const status = latestStatus(requirement.context);
-    if (status && requirement.context !== gate.name) {
+    const status = useMerge
+      ? merge.statuses
+          .filter((result) => result.context === requirement.context)
+          .toSorted((a, b) => b.id - a.id)[0]
+      : latestStatus(requirement.context);
+    if (
+      status &&
+      ((!useMerge && requirement.context !== gate.name) ||
+        (useMerge &&
+          requirement.integration_id != null &&
+          !(
+            requirement.integration_id === gate.app?.id && status.creator?.id === GITHUB_ACTIONS_BOT
+          )))
+    ) {
       return unknown(`unverified-required-status:${requirement.context}`);
     }
-    if (!check) {
+    if (useMerge && status) {
+      if (
+        !Number.isSafeInteger(status.id) ||
+        !time(status.created_at) ||
+        !["success", "pending", "failure", "error"].includes(status.state)
+      ) {
+        return unknown(`incomplete-required-status:${requirement.context}`);
+      }
+      if (status.state !== "success") {
+        return pending(`required-status-not-passing:${requirement.context}`);
+      }
+    }
+    if (!check && !(useMerge && status)) {
       return unknown(`missing-required-check:${requirement.context}`);
+    }
+    if (!check) {
+      continue;
     }
     if (!check.status || (check.status === "completed" && !check.conclusion)) {
       return unknown(`incomplete-required-check:${requirement.context}`);

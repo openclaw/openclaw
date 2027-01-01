@@ -361,6 +361,73 @@ async function lastCommentDeletion(io, number) {
   throw new Error("Incomplete comment-deletion pagination");
 }
 
+async function capacityBaseChangedAt(io, github, pr, now) {
+  const events = (
+    await io.pages(github.rest.issues.listEvents, { issue_number: pr.number })
+  ).filter((event) => event.event === "base_ref_changed");
+  if (
+    new Set(events.map((event) => event.id)).size !== events.length ||
+    events.some(
+      (event) =>
+        !Number.isSafeInteger(event.id) ||
+        event.id <= 0 ||
+        !time(event.created_at) ||
+        time(event.created_at) < time(pr.created_at) ||
+        time(event.created_at) > now,
+    )
+  ) {
+    throw new Error("Incomplete base-retarget history");
+  }
+  return Math.max(0, ...events.map((event) => time(event.created_at)));
+}
+
+async function capacityMergeResults(snapshot, io, github, checksGithub) {
+  const { pr } = snapshot;
+  const sha = pr.merge_commit_sha;
+  if (typeof sha !== "string" || !/^[a-f0-9]{40}$/.test(sha)) {
+    throw new Error("Current test merge commit is unavailable");
+  }
+  let count;
+  const runs = await io.pages(
+    async (params) => {
+      const response = await checksGithub.rest.checks.listForRef(params);
+      const total = response.data.total_count;
+      if (!Number.isSafeInteger(total) || total < 0 || (count != null && count !== total)) {
+        throw new Error("Incomplete test merge checks");
+      }
+      count = total;
+      return response;
+    },
+    { ref: sha, filter: "latest" },
+    "check_runs",
+    "checks",
+  );
+  if (
+    runs.length !== count ||
+    new Set(runs.map((run) => run.id)).size !== runs.length ||
+    runs.some((run) => !Number.isSafeInteger(run.id) || run.id <= 0 || run.head_sha !== sha)
+  ) {
+    throw new Error("Incomplete test merge checks");
+  }
+  const statuses = await io.pages(
+    checksGithub.rest.repos.listCommitStatusesForRef,
+    { ref: sha },
+    undefined,
+    "checks",
+  );
+  const { data: current } = await io.call(github.rest.pulls.get, { pull_number: pr.number });
+  if (
+    current.merge_commit_sha !== sha ||
+    admissionKey(current) !== admissionKey(pr) ||
+    current.base?.ref !== pr.base.ref ||
+    current.base?.repo?.id !== pr.base.repo.id ||
+    current.updated_at !== pr.updated_at
+  ) {
+    throw new Error("PR changed while reading test merge checks");
+  }
+  return { sha, runs, statuses };
+}
+
 async function completeCapacityGates(snapshot, io, checksGithub) {
   if (quotaReadiness(snapshot).reason !== "missing-ci-gate-evidence") {
     return;
@@ -465,6 +532,8 @@ export async function readContributorCapacity({
         }
         snapshot.requiredChecks = requirements.get(branch);
         snapshot.lastCommentDeletedAt = await lastCommentDeletion(io, item.number);
+        snapshot.baseChangedAt = await capacityBaseChangedAt(io, github, snapshot.pr, now);
+        snapshot.mergeResults = await capacityMergeResults(snapshot, io, github, checksGithub);
       }
       if (PROTECTED_PR_LIMIT > 0) {
         await completeCapacityGates(snapshot, io, checksGithub);

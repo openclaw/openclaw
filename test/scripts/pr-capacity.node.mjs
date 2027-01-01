@@ -34,6 +34,7 @@ function entry(number, ready = false) {
       merged: false,
       locked: false,
       draft: false,
+      merge_commit_sha: number.toString(16).padStart(40, "e"),
       user: author,
       author_association: "CONTRIBUTOR",
       assignees: [],
@@ -49,6 +50,9 @@ function entry(number, ready = false) {
       pull_request: {},
     },
     timeline: [],
+    issueEvents: [],
+    baseChangedAt: 0,
+    mergeResults: { sha: number.toString(16).padStart(40, "e"), runs: [], statuses: [] },
     comments: [],
     reviewComments: [],
     reviews: [],
@@ -158,6 +162,7 @@ function harness(entries, number = entries.at(-1).pr.number, action = "opened") 
         get: async (params) => data(pick(params).pr),
         listComments: pages((item) => item.comments),
         listEventsForTimeline: pages((item) => item.timeline),
+        listEvents: pages((item) => item.issueEvents),
         getComment: async ({ comment_id }) =>
           data(
             [...state.values()]
@@ -225,12 +230,19 @@ function harness(entries, number = entries.at(-1).pr.number, action = "opened") 
             );
           return data({ check_runs, total_count: check_runs.length });
         },
-        listForRef: async ({ ref }) =>
-          data({
-            check_runs: [...state.values()]
-              .filter((item) => item.pr.head.sha === ref)
-              .flatMap((item) => item.runs),
-          }),
+        listForRef: async ({ ref, page = 1 }) => {
+          const checks = [...state.values()].flatMap((item) =>
+            item.pr.head.sha === ref
+              ? item.runs
+              : item.mergeResults.sha === ref
+                ? item.mergeResults.runs
+                : [],
+          );
+          return data({
+            check_runs: checks.slice((page - 1) * 100, page * 100),
+            total_count: checks.length,
+          });
+        },
       },
       actions: {
         listJobsForWorkflowRunAttempt: async ({ run_id, attempt_number }) => {
@@ -271,9 +283,13 @@ function harness(entries, number = entries.at(-1).pr.number, action = "opened") 
           data({ permission: "read", role_name: "read", user: author }),
         listCommitStatusesForRef: async ({ ref }) =>
           data(
-            [...state.values()]
-              .filter((item) => item.pr.head.sha === ref)
-              .flatMap((item) => item.statuses),
+            [...state.values()].flatMap((item) =>
+              item.pr.head.sha === ref
+                ? item.statuses
+                : item.mergeResults.sha === ref
+                  ? item.mergeResults.statuses
+                  : [],
+            ),
           ),
       },
       teams: {
@@ -728,7 +744,6 @@ describe("protected contributor capacity", () => {
     const items = inventory(20);
     items.push(entry(21, true));
     const h = harness(items);
-    h.github.rest.checks.listForRef = async () => ({ data: { check_runs: items[20].runs } });
     await h.run();
     assert.deepEqual(closed(h), []);
     assert.ok(h.writes.some((write) => write.body?.includes("20/20 active, 1/10 protected")));
@@ -1168,11 +1183,129 @@ describe("protected contributor capacity", () => {
       created_at: "2026-12-22T00:00:00Z",
       actor: author,
     });
+    s.baseChangedAt = Date.parse("2026-12-22T00:00:00Z");
     assert.equal(quotaReadiness(s, NOW).state, "not-ready");
     s.comments[0].updated_at = "2026-12-23T00:00:00Z";
     s.comments[0].body = s.comments[0].body.replaceAll("2026-12-20", "2026-12-23");
     assert.equal(quotaReadiness(s, NOW).state, "unknown");
   });
+
+  it("reads paginated retarget history from issue events, not the timeline", async () => {
+    const h = harness(inventory(21, 1));
+    const s = h.state.get(1);
+    s.workflowRuns[0].pull_requests = [];
+    s.issueEvents = Array.from({ length: 100 }, (_, index) => ({
+      id: index + 1000,
+      event: "mentioned",
+      created_at: "2026-12-21T00:00:00Z",
+    }));
+    s.issueEvents.push({
+      id: 1100,
+      event: "base_ref_changed",
+      created_at: "2026-12-22T00:00:00Z",
+    });
+    assert.equal((await h.read()).status, "restrict");
+    const events = h.github.rest.issues.listEvents;
+    h.github.rest.issues.listEvents = async (params) => {
+      if (params.page === 2) {
+        throw new Error("Retarget history unavailable");
+      }
+      return events(params);
+    };
+    assert.equal((await h.read()).status, "reconcile");
+    await h.run();
+    assert.deepEqual(closed(h), []);
+    h.github.rest.issues.listEvents = events;
+    s.comments[0].updated_at = "2026-12-23T00:00:00Z";
+    s.comments[0].body = s.comments[0].body.replaceAll("2026-12-20", "2026-12-23");
+    s.workflowRuns[0].created_at = s.workflowRuns[0].updated_at = "2026-12-23T00:00:00Z";
+    s.statuses[0].created_at = "2026-12-23T00:00:00Z";
+    assert.equal((await h.read()).status, "admit");
+  });
+
+  for (const state of ["failure", "pending"]) {
+    it(`uses required test-merge checks rather than a passing head: ${state}`, async () => {
+      const h = harness(inventory(21, 1));
+      const s = h.state.get(1);
+      s.mergeResults.runs.push({
+        ...structuredClone(s.runs[0]),
+        id: 900,
+        head_sha: s.pr.merge_commit_sha,
+        status: state === "pending" ? "in_progress" : "completed",
+        conclusion: state === "pending" ? null : state,
+      });
+      assert.equal((await h.read()).status, "restrict");
+      s.mergeResults.runs[0].status = "completed";
+      s.mergeResults.runs[0].conclusion = "success";
+      assert.equal((await h.read()).status, "admit");
+      s.runs[0].conclusion = "failure";
+      assert.equal((await h.read()).status, "restrict");
+    });
+  }
+
+  it("requires merge statuses as well as checks, and ignores unrelated merge failures", async () => {
+    const h = harness(inventory(21, 1));
+    const s = h.state.get(1);
+    s.mergeResults.runs.push(
+      { ...structuredClone(s.runs[0]), id: 900, head_sha: s.pr.merge_commit_sha },
+      {
+        ...structuredClone(s.runs[0]),
+        id: 901,
+        head_sha: s.pr.merge_commit_sha,
+        name: "optional",
+        conclusion: "failure",
+      },
+    );
+    s.mergeResults.statuses.push({ ...structuredClone(s.statuses[0]), id: 902, state: "pending" });
+    assert.equal((await h.read()).status, "restrict");
+    s.mergeResults.statuses[0].state = "success";
+    assert.equal((await h.read()).status, "admit");
+    s.mergeResults.runs.splice(0, 1);
+    assert.equal((await h.read()).status, "admit");
+  });
+
+  it("reads required merge checks beyond the first page", async () => {
+    const h = harness(inventory(21, 1));
+    const s = h.state.get(1);
+    s.mergeResults.runs = Array.from({ length: 101 }, (_, index) => ({
+      ...structuredClone(s.runs[0]),
+      id: 1000 + index,
+      head_sha: s.pr.merge_commit_sha,
+      name: index === 100 ? "openclaw/ci-gate" : `optional-${index}`,
+      conclusion: "failure",
+    }));
+    assert.equal((await h.read()).status, "restrict");
+    s.mergeResults.runs.at(-1).conclusion = "success";
+    assert.equal((await h.read()).status, "admit");
+  });
+
+  for (const fault of ["unavailable", "partial", "missing-ref", "changed-ref"]) {
+    it(`reconciles unverifiable test-merge evidence: ${fault}`, async () => {
+      const h = harness(inventory(21, 1));
+      const s = h.state.get(1);
+      const read = h.github.rest.checks.listForRef;
+      h.github.rest.checks.listForRef = async (params) => {
+        if (params.ref === s.pr.merge_commit_sha) {
+          if (fault === "unavailable") {
+            throw new Error("Merge checks unavailable");
+          }
+          if (fault === "partial") {
+            return { data: { total_count: 1, check_runs: [] } };
+          }
+          if (fault === "changed-ref") {
+            s.pr.merge_commit_sha = "f".repeat(40);
+          }
+        }
+        return read(params);
+      };
+      if (fault === "missing-ref") {
+        s.pr.merge_commit_sha = null;
+      }
+      assert.equal((await h.read()).status, "reconcile");
+      await h.run();
+      assert.deepEqual(closed(h), []);
+    });
+  }
 
   it("binds fork CI with an empty PR array through the existing unique-source reader", async () => {
     const h = harness(inventory(21, 1));
@@ -1273,14 +1406,14 @@ describe("protected contributor capacity", () => {
 
   it("recovers a gate omitted by commit-level latest checks from its selected check suite", async () => {
     const h = harness(inventory(21, 1));
-    h.github.rest.checks.listForRef = async () => ({ data: { check_runs: [] } });
+    h.github.rest.checks.listForRef = async () => ({ data: { check_runs: [], total_count: 0 } });
     const result = await h.read();
     assert.equal(result.status, "admit");
     assert.equal(result.protected, 1);
   });
   it("does not close when a successful CI run's gate remains missing", async () => {
     const h = harness(inventory(21, 1));
-    h.github.rest.checks.listForRef = async () => ({ data: { check_runs: [] } });
+    h.github.rest.checks.listForRef = async () => ({ data: { check_runs: [], total_count: 0 } });
     h.github.rest.checks.listForSuite = async () => ({ data: { check_runs: [], total_count: 0 } });
     await h.run();
     assert.deepEqual(closed(h), []);
@@ -1288,7 +1421,7 @@ describe("protected contributor capacity", () => {
   });
   it("reconciles an incomplete check-suite gate response", async () => {
     const h = harness(inventory(21, 1));
-    h.github.rest.checks.listForRef = async () => ({ data: { check_runs: [] } });
+    h.github.rest.checks.listForRef = async () => ({ data: { check_runs: [], total_count: 0 } });
     h.github.rest.checks.listForSuite = async () => ({ data: { check_runs: [], total_count: 1 } });
     const result = await h.read();
     assert.equal(result.status, "reconcile");
@@ -1348,7 +1481,7 @@ describe("protected contributor capacity", () => {
           },
         ],
       });
-      s.timeline.push({
+      s.issueEvents.push({
         id: 901,
         event: "base_ref_changed",
         created_at: "2026-12-19T00:00:00Z",
@@ -1640,6 +1773,8 @@ describe("protected contributor capacity", () => {
       actor: author,
       created_at: "2026-12-22T00:00:00Z",
     });
+    s.baseChangedAt = Date.parse("2026-12-22T00:00:00Z");
+    s.issueEvents = s.timeline.filter((event) => event.event === "base_ref_changed");
     assert.equal(quotaReadiness(s, NOW).state, "unknown");
     s.statuses[0].created_at = "2026-12-23T00:00:00Z";
     assert.equal(quotaReadiness(s, NOW).since, Date.parse("2026-12-23T00:00:00Z"));
