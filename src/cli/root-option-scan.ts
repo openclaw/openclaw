@@ -1,4 +1,8 @@
-import { consumeRootOptionToken, FLAG_TERMINATOR } from "../infra/cli-root-options.js";
+import {
+  consumeRootOptionToken,
+  FLAG_TERMINATOR,
+  getRootOptionAwareCommandPath,
+} from "../infra/cli-root-options.js";
 
 export function scanCliRootOptions(
   argv: string[],
@@ -28,6 +32,15 @@ export function scanCliRootOptions(
       break;
     }
 
+    const next = args[i + 1];
+    if ((arg === "--surface" || arg === "--repo-root") && next?.startsWith("-")) {
+      const [primary, secondary] = getRootOptionAwareCommandPath(out, 2);
+      if (primary === "qa" && secondary === "discover") {
+        out.push(`${arg}=${next}`);
+        i += 1;
+        continue;
+      }
+    }
     const visited = visit({ arg, args, index: i, out });
     if (visited.kind === "error") {
       return { ok: false, error: visited.error };

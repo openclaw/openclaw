@@ -1,6 +1,7 @@
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { formatCliCommand } from "./command-format.js";
+import { parseCliContainerArgs } from "./container-target.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "./profile.js";
 
 function inheritedEnv(profile = "main", overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
@@ -35,6 +36,36 @@ function serviceEnv(selectors: string[], kind?: string, port?: string) {
 
 describe("parseCliProfileArgs", () => {
   const argv = (args: string) => ["node", "openclaw", ...args.split(" ")];
+  it.each(["--dev", "--profile", "--container=qa-target", "--no-color", "gateway"])(
+    "preserves QA discovery operands across the built CLI parsers: %s",
+    (value) => {
+      const input = argv(`qa discover --e2e --surface ${value} --repo-root ${value} --json`);
+      const container = parseCliContainerArgs(input);
+      expect(container).toMatchObject({ ok: true, container: null });
+      if (!container.ok) {
+        throw new Error(container.error);
+      }
+      const options = value.startsWith("-")
+        ? `--surface=${value} --repo-root=${value}`
+        : `--surface ${value} --repo-root ${value}`;
+      expect(parseCliProfileArgs(container.argv, container.container)).toEqual({
+        ok: true,
+        profile: null,
+        argv: argv(`qa discover --e2e ${options} --json`),
+      });
+    },
+  );
+  it("keeps a real container target alongside a container-shaped discovery value", () => {
+    expect(
+      parseCliContainerArgs(
+        argv("--container actual qa discover --surface --container=filter --json"),
+      ),
+    ).toEqual({
+      ok: true,
+      container: "actual",
+      argv: argv("qa discover --surface=--container=filter --json"),
+    });
+  });
   it.each<[string, string | null, string?]>([
     ["--no-color gateway --dev --allow-unconfigured", null],
     ["qa matrix --profile fast --fail-fast", null],

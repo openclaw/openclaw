@@ -167,31 +167,36 @@ describe("run-node live Gateway dist fence", () => {
     expect(spawnCalls).toEqual([]);
   });
 
-  it("binds flag-shaped discovery values before consuming global flags", async ({ tmp }) => {
-    await setupStaleQaDist(tmp);
-    const { spawnCalls, spawn, spawnSync } = createCurrentGitSpawnRecorder({ gitHead: "def456\n" });
-    const exitCode = await runNodeCommand(tmp, {
-      args: [
-        "qa",
-        "discover",
+  it.for(["--dev", "--profile", "--container=qa-target", "--no-color", "--profile=ops"])(
+    "binds %s before consuming global flags",
+    async (value, { tmp }) => {
+      await setupStaleQaDist(tmp);
+      const { spawnCalls, spawn, spawnSync } = createCurrentGitSpawnRecorder({
+        gitHead: "def456\n",
+      });
+      const exitCode = await runNodeCommand(tmp, {
+        args: [
+          "qa",
+          "discover",
+          "--e2e",
+          "--surface",
+          value,
+          "--repo-root",
+          "--log-level=info",
+          "--json",
+        ],
+        spawn,
+        spawnSync,
+      });
+      expect(exitCode).toBe(0);
+      expect(spawnCalls[0]?.slice(4)).toEqual([
         "--e2e",
-        "--surface",
-        "--no-color",
-        "--repo-root",
-        "--log-level=info",
+        `--surface=${value}`,
+        "--repo-root=--log-level=info",
         "--json",
-      ],
-      spawn,
-      spawnSync,
-    });
-    expect(exitCode).toBe(0);
-    expect(spawnCalls[0]?.slice(4)).toEqual([
-      "--e2e",
-      "--surface=--no-color",
-      "--repo-root=--log-level=info",
-      "--json",
-    ]);
-  });
+      ]);
+    },
+  );
 
   it.for([
     ["qa", "discover"],

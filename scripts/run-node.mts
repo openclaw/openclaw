@@ -1596,12 +1596,7 @@ const resolveLocalQaDiscoveryArgs = (deps: RunNodeDeps) => {
   if (primary !== "qa" || secondary !== "discover" || resolveCliContainerTarget(argv, deps.env)) {
     return null;
   }
-  const scanned = scanCliRootOptions(argv, ({ arg, args, index, out }) => {
-    const next = args[index + 1];
-    if ((arg === "--surface" || arg === "--repo-root") && next?.startsWith("-")) {
-      out.push(`${arg}=${next}`);
-      return { kind: "handled", consumedNext: true };
-    }
+  const scanned = scanCliRootOptions(argv, ({ arg, args, index }) => {
     if (arg === "--no-color") {
       return { kind: "handled" };
     }
