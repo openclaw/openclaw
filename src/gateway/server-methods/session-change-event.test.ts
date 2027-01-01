@@ -74,6 +74,13 @@ function createContext(
 ) {
   setRuntimeConfigSnapshot(config);
   rpcSourceTesting.reset(sources);
+  const describeRow = ({ key, agentId }: { key: string; agentId: string }) => ({
+    key,
+    agentId,
+    storeTarget: {
+      storePath: resolveSessionStorePathCore(config.session?.store, { agentId }),
+    },
+  });
   const projection = {
     get state() {
       return { rowContext: { projectedAgentRuns: buildProjectedAgentRunIndex() } };
@@ -81,12 +88,8 @@ function createContext(
     ensureMaterialized: async () => {},
     withPreparedExactRows: async (_queries: unknown, consume: (read: unknown) => unknown) =>
       consume(projection),
-    describe: ({ key, agentId }: { key: string; agentId: string }) => ({
-      key,
-      storeTarget: {
-        storePath: resolveSessionStorePathCore(config.session?.store, { agentId }),
-      },
-    }),
+    describe: describeRow,
+    capture: describeRow,
     present: ({ key }: { key: string }) => mocks.loadRow(key),
   };
   return {
@@ -881,6 +884,51 @@ describe("sessions.changed settlement notices", () => {
     expect(beforeNotice).toContain("patch");
     expect(reasons()).not.toContain("agent.input.settled");
     expect(reasons()).toContain("reset");
+  });
+
+  it("publishes one settlement per row update while a kept settlement is prepared", async () => {
+    const context = createContext(new Set(["conn-1"]), { agents: { entries: { main: {} } } });
+    const held = createDeferred();
+    const prepare = holdExactPreparation(
+      getSessionRowProjection(context)!,
+      Promise.resolve(),
+      held.promise,
+    );
+    const target = { sessionKey, agentId: "main" };
+    await emitAndSettleLeading(context, { ...target, reason: "send" });
+    emitSessionsChanged(context, { ...target, reason: "agent.input.settled" });
+    emitSessionsChanged(context, { ...target, reason: "patch" });
+    await vi.advanceTimersByTimeAsync(100);
+    emitSessionsChanged(context, { ...target, reason: "agent.input.settled" });
+    emitSessionsChanged(context, { ...target, reason: "patch" });
+    held.resolve();
+    await flushPendingSessionsChangedEvents(context);
+
+    expect(
+      broadcasts(context)
+        .filter(([event]) => event === "sessions.changed")
+        .map(([, payload]) => (payload as { reason?: string }).reason),
+    ).toEqual(["send", "agent.input.settled", "patch", "agent.input.settled", "patch"]);
+    expect(prepare).toHaveBeenCalledTimes(3);
+  });
+
+  it("drops a kept settlement when the session store now selects another row", async () => {
+    const config: OpenClawConfig = { agents: { entries: { main: {} } } };
+    const context = createContext(new Set(["conn-1"]), config);
+    const target = { sessionKey, agentId: "main" };
+    await emitAndSettleLeading(context, { ...target, reason: "send" });
+    emitSessionsChanged(context, { ...target, reason: "agent.input.settled" });
+    config.session = { store: "/stores/replacement.sqlite" };
+    mocks.rowLabel = "patched";
+    emitSessionsChanged(context, { ...target, reason: "patch" });
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPendingSessionsChangedEvents(context);
+
+    const published = broadcasts(context)
+      .filter(([event]) => event === "sessions.changed")
+      .map(([, payload]) => payload as { reason?: string; label?: string });
+    expect(published.map(({ reason }) => reason)).toEqual(["send", "patch"]);
+    expect(published.at(-1)).toMatchObject({ label: "patched" });
   });
 
   it("lets a newer row update replace a waiting row update as before", async () => {
