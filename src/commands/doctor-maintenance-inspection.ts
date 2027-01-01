@@ -1,4 +1,4 @@
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import type { PreManagedServiceStop } from "../cli/update-cli/update-command-service-maintenance.js";
 import { ConfigWritePostCommitError } from "../config/io.write-errors.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -246,11 +246,11 @@ export function assertDoctorMaintenanceInspection(
   const detail =
     inspection.blockMessage ??
     inspection.serviceMutationSkipMessage ??
-    `Gateway service ownership or shutdown could not be verified. Run ${formatCliCommand("openclaw gateway status --deep", env)} and stop it through its service owner before retrying.`;
+    `Gateway service ownership or shutdown could not be verified. Run ${formatRecoveryCommand("openclaw gateway status --deep", env)} and stop it through its service owner before retrying.`;
   const guidance =
     kind === "foreign"
-      ? `Run ${formatCliCommand("openclaw gateway status --deep", env)} to find the Gateway installation. If an operator-owned launcher override points there, update or remove that override; reinstalling alone will not fix it. Inspect systemd overrides with systemctl cat (--user for user services). The service was left unchanged.`
-      : `Stop the Gateway service and other OpenClaw processes using this state, then run ${formatCliCommand("openclaw doctor --fix", env)} from an independent shell.`;
+      ? `Run ${formatRecoveryCommand("openclaw gateway status --deep", env)} to find the Gateway installation. If an operator-owned launcher override points there, update or remove that override; reinstalling alone will not fix it. Inspect systemd overrides with systemctl cat (--user for user services). The service was left unchanged.`
+      : `Stop the Gateway service and other OpenClaw processes using this state, then run ${formatRecoveryCommand("openclaw doctor --fix", env)} from an independent shell.`;
   throw new DoctorMaintenanceRefusalError(
     `Doctor could not enter maintenance. Error: ${detail} ${guidance}`,
     { kind: "data-at-risk", reason: "gateway-state-unverified" },
