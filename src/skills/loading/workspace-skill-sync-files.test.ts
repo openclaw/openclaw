@@ -140,9 +140,13 @@ it.for(["permission", "mismatch", "authority"])(
   },
 );
 
-it.each(["hardlink", "symlink", "not-file"] as const)(
+it.for(["hardlink", "symlink", "not-file", "permission"] as const)(
   "rejects a retained license with a %s refusal on warm and cold verification",
-  async (problem) => {
+  async (problem, context) => {
+    if (problem === "permission" && (process.platform === "win32" || process.getuid?.() === 0)) {
+      context.skip("File mode denial requires a non-root POSIX process.");
+      return;
+    }
     const { directory, license, target, arch } = await retirementFixture();
     await fs.writeFile(license, "notice");
     using digest = vi.spyOn(nodeFiles, "verifySandboxNodePayload").mockImplementation(() => {});
@@ -156,24 +160,41 @@ it.each(["hardlink", "symlink", "not-file"] as const)(
     if (!ready || !("executable" in ready)) {
       throw new Error("Expected the initial runtime to verify");
     }
-    const saved = path.join(directory, "saved-license");
-    await fs.rename(license, saved);
-    if (problem === "not-file") {
-      await fs.mkdir(license);
-    } else if (problem === "hardlink") {
-      await fs.link(saved, license);
+    const saved = problem === "permission" ? license : path.join(directory, "saved-license");
+    if (problem === "permission") {
+      await fs.chmod(license, 0);
     } else {
-      const folder = path.join(directory, "other");
-      await fs.mkdir(folder);
-      await fs.symlink(folder, license, process.platform === "win32" ? "junction" : "dir");
+      await fs.rename(license, saved);
+      if (problem === "not-file") {
+        await fs.mkdir(license);
+      } else if (problem === "hardlink") {
+        await fs.link(saved, license);
+      } else {
+        const folder = path.join(directory, "other");
+        await fs.mkdir(folder);
+        await fs.symlink(folder, license, process.platform === "win32" ? "junction" : "dir");
+      }
     }
-    for (const stamp of [ready.stamp, undefined]) {
-      await expect(verify(stamp)).rejects.toMatchObject({
-        code: "SANDBOX_NODE_REPAIR_REQUIRED",
-        cause: { code: problem },
-      });
+    try {
+      const code =
+        problem === "permission"
+          ? expect.stringMatching(/^(?:EACCES|EPERM|permission-denied)$/u)
+          : problem;
+      for (const stamp of [ready.stamp, undefined]) {
+        await expect(verify(stamp)).rejects.toMatchObject({
+          code: "SANDBOX_NODE_REPAIR_REQUIRED",
+          message: expect.stringContaining(
+            problem === "permission" ? "Node unreadable" : "Node changed",
+          ),
+          cause: { code },
+        });
+      }
+      expect(digest).toHaveBeenCalledOnce();
+    } finally {
+      if (problem === "permission") {
+        await fs.chmod(license, 0o600);
+      }
     }
-    expect(digest).toHaveBeenCalledOnce();
     expect(await fs.readFile(saved, "utf8")).toBe("notice");
   },
 );
