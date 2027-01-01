@@ -666,6 +666,7 @@ struct ChatProTab: View {
         return OpenClawForwardedSessionAccess(
             generation: self.appModel.operatorAuthorityGeneration,
             missing: self.$unavailableSessionLinks,
+            readSend: { await self.appModel.readSentMessage(sessionKey: $0, runID: $1) },
             read: { try await self.appModel.readLinkedSession($0, model: model) })
     }
 

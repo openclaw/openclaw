@@ -10,7 +10,7 @@ import { SettingsSection } from "../../components/solid/settings-ui.tsx";
 import { presenceViewerLabel } from "../../lib/presence-users.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import type { CreatorModel } from "./creator-model.ts";
-import { formatPartialCost, formatUsageTokens } from "./metrics.ts";
+import { formatPartialCost, formatRate, formatUsageTokens } from "./metrics.ts";
 import type { UsageProps } from "./types.ts";
 import { UsageValuePicker, type UsageValueOption } from "./view-value-picker.tsx";
 
@@ -195,6 +195,16 @@ function CreatorModelPicker(
   );
 }
 
+function formatProviderShare(share: number) {
+  if (share < 0.001) {
+    return `<${formatRate(0.001, 1)}`;
+  }
+  if (share > 0.999) {
+    return `>${formatRate(0.999, 1)}`;
+  }
+  return formatRate(share, share < 0.1 || share >= 0.995 ? 1 : 0);
+}
+
 export function UsageCreators(props: UsageCreatorsProps) {
   const scopedTokens = createMemo(() =>
     props.modelScope ? new Map(props.modelScope.rows?.map((row) => [row.key, row.tokens])) : null,
@@ -348,6 +358,23 @@ export function UsageCreators(props: UsageCreatorsProps) {
             { "usage-creators--scoped": Boolean(props.modelScope) },
           ]}
         >
+          <Show when={props.modelScope?.providers?.length}>
+            <ul
+              class="daily-chart-legend usage-creator-providers"
+              aria-label={t("usage.daily.byProvider")}
+            >
+              <For each={props.modelScope?.providers}>
+                {(entry) => (
+                  <li>
+                    {entry.provider}{" "}
+                    <b>
+                      {formatUsageTokens(entry.tokens)} · {formatProviderShare(entry.share)}
+                    </b>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </Show>
           <Show when={ranking().length}>
             <CreatorTable rows={ranking().slice(0, 8)} />
           </Show>

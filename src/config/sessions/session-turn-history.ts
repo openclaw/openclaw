@@ -32,7 +32,10 @@ export type SessionTurnHistory = {
       | { onlyUnsaved?: undefined; prepare: (message: T) => T | undefined }
     ),
   ) => Promise<TranscriptMessageAppendResult<AgentMessage>[]>;
-  /** Runs a user message's own save after everything queued before it. */
+  /**
+   * Runs a user message's own save after everything queued before it.
+   * While the save waits, `persist` runs again, so it must be safe to repeat.
+   */
   user: (persist: () => Promise<unknown>) => Promise<void>;
 };
 
@@ -64,17 +67,23 @@ export function createSessionTurnHistory(
           throw failure.error;
         }
         const prepare = options?.prepare;
-        const prepared = new Map<number, SessionTurnHistoryMessage | undefined>();
+        const dropped = new Error("The message was dropped before it was saved");
+        const prepared = new Map<number, SessionTurnHistoryMessage>();
         const prepareOnce = (index: number) => {
-          if (!prepared.has(index)) {
-            const message = prepare?.(messages[index]!);
-            prepared.set(
-              index,
-              message &&
-                attachSessionTranscriptRunId(sanitizeTranscriptMessageForStorage(message), runId),
-            );
+          const known = prepared.get(index);
+          if (known) {
+            return known;
           }
-          return prepared.get(index);
+          const message = prepare?.(messages[index]!);
+          if (!message) {
+            throw dropped;
+          }
+          const ready = attachSessionTranscriptRunId(
+            sanitizeTranscriptMessageForStorage(message),
+            runId,
+          );
+          prepared.set(index, ready);
+          return ready;
         };
         try {
           const turn = await saveWhenStorageAllows(
@@ -83,6 +92,8 @@ export function createSessionTurnHistory(
                 config,
                 runId,
                 expectedSessionId: scope.sessionId,
+                expectedLifecycleRevision: scope.expectedLifecycleRevision,
+                expectedWriterRunId: scope.expectedWriterRunId,
                 atomicGroup: !options?.onlyUnsaved,
                 updateMode: "inline",
                 assistantItemIds: options?.itemIds,
@@ -116,12 +127,14 @@ export function createSessionTurnHistory(
             turn.rejectedReason ||
             (!options?.onlyUnsaved && turn.messages.length !== messages.length)
           ) {
-            throw new Error("Session changed before the turn was saved");
+            throw new Error("Session changed before the turn was saved", {
+              cause: turn.rejectedReason,
+            });
           }
           // SAFETY: Each result carries the message this call supplied.
           return turn.messages as TranscriptMessageAppendResult<AgentMessage>[];
         } catch (error) {
-          if (prepared.size === messages.length && [...prepared.values()].includes(undefined)) {
+          if (error === dropped) {
             return [];
           }
           source?.();
@@ -131,7 +144,7 @@ export function createSessionTurnHistory(
       }),
     user: (persist) =>
       enqueue(async () => {
-        await persist();
+        await saveWhenStorageAllows(persist, signal);
       }),
   };
 }

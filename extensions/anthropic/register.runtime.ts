@@ -54,7 +54,7 @@ import {
 } from "./fast-mode-policy.js";
 import { createFastModeUnsupportedModels } from "./fast-mode-unsupported.js";
 import { resolveModelProfileClasses } from "./model-profile-policy.js";
-import { ANTHROPIC_MODERN_MAX_OUTPUT_TOKENS } from "./model-profiles/modern-output-limit.generated.js";
+import { ANTHROPIC_MODERN_PROFILE_DEFAULTS } from "./model-profiles/modern-output-limit.generated.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { createAnthropicAuthMethods, createAnthropicProvider } from "./provider-contract-api.js";
 import { resolveThinkingProfile } from "./provider-policy-api.js";
@@ -238,7 +238,7 @@ function buildAnthropicForwardCompatModel(
     },
     contextWindow: resolveAnthropicFixedContextWindow(provider, trimmedModelId) ?? 200_000,
     maxTokens: isAnthropic128kOutputModel(trimmedModelId)
-      ? ANTHROPIC_MODERN_MAX_OUTPUT_TOKENS
+      ? ANTHROPIC_MODERN_PROFILE_DEFAULTS.generation.maxOutputTokens
       : 64_000,
     ...(unreleasedGeneration
       ? { params: { canonicalModelId: resolveAnthropicUnreleasedCanonicalModelId(lower) } }
@@ -346,12 +346,13 @@ function normalizeAnthropicResolvedModel(
       },
     };
   }
+  const { maxOutputTokens } = ANTHROPIC_MODERN_PROFILE_DEFAULTS.generation;
   if (
     model.maxTokensSource !== "configured" &&
     isAnthropic128kOutputModel(contractModelId) &&
-    !(model.maxTokens >= ANTHROPIC_MODERN_MAX_OUTPUT_TOKENS)
+    !(model.maxTokens >= maxOutputTokens)
   ) {
-    patch.maxTokens = ANTHROPIC_MODERN_MAX_OUTPUT_TOKENS;
+    patch.maxTokens = maxOutputTokens;
   }
   if (supportsAnthropicNativeMaxEffort(contractModelId)) {
     const current = model.thinkingLevelMap;
