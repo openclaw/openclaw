@@ -1180,6 +1180,32 @@ describe("sessions page lifecycle", () => {
     expect(context.navigate).not.toHaveBeenCalled();
   });
 
+  it.each(["main", "work"])("forks the single visible global row for %s", async (agentId) => {
+    const sessions = createSessions({
+      createResult: vi.fn<SessionCapability["createResult"]>(async () => ({
+        key: `agent:${agentId}:dashboard:forked`,
+        entry: { sessionId: "forked-id" },
+        initialRun: { status: "idle" },
+      })),
+    });
+    const connection = createGateway();
+    const context = createContext(connection.gateway, sessions);
+    context.agentSelection.state.scopeId = null;
+    const row = sessionRow("global", {
+      key: "global",
+      agentId,
+      kind: "global",
+      sharingRole: "owner",
+    });
+    const page = await createRenderedPage(context, sessionsResult([row], 1), "all");
+    await chooseAdvanced(page, row, "fork");
+    await waitForFast(() => expect(sessions.createResult).toHaveBeenCalledOnce());
+    expect(sessions.createResult).toHaveBeenCalledWith(
+      { parentSessionKey: "global", fork: true, agentId },
+      { signal: expect.any(AbortSignal) },
+    );
+  });
+
   it.each(["operator.write", "operator.sessions.write"])(
     "forks an active owned session with %s",
     async (scope) => {

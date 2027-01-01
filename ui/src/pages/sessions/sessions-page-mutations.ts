@@ -553,12 +553,13 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
   async function forkSession(
     key: string,
     fromLastCompleted = false,
+    explicitAgentId?: string,
   ): Promise<SessionsPageMutationResult | void> {
     const scope = captureRequestScope();
     if (!scope) {
       return;
     }
-    const agentId = sessionAgentId(key, scope.context);
+    const agentId = explicitAgentId ?? sessionAgentId(key, scope.context);
     const createParams = {
       parentSessionKey: key,
       fork: true,
