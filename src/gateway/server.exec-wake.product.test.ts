@@ -16,7 +16,7 @@ import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 
-type Reply = "answer" | "fail" | "hold" | "yield";
+type Reply = "answer" | "fail" | "hold" | "refuse" | "yield";
 
 const beforeTurnStart = vi.hoisted(() => ({ run: undefined as (() => Promise<void>) | undefined }));
 vi.mock("../auto-reply/reply/session-event-target.js", async (load) => {
@@ -91,6 +91,8 @@ async function withBackgroundCommands(
     /** Lets a command finish. Its output names it, so each result can be counted. */
     finish: (...commands: number[]) => void;
     provider: (reply: Reply) => void;
+    letGo: () => void;
+    started: () => number;
     /** Model requests of this chat that carry at least one finished result. */
     wakes: () => string[];
     /** How often each result appears in one model request. */
@@ -104,6 +106,7 @@ async function withBackgroundCommands(
     stop: () => Promise<unknown>;
     restart: () => Promise<void>;
     waiting: () => Promise<number>;
+    waitingResults: () => Promise<number>;
     results: () => Promise<Array<{ state: string; endCause?: string }>>;
     blockTurns: (blocked: boolean) => void;
     startOver: () => Promise<unknown>;
@@ -115,6 +118,7 @@ async function withBackgroundCommands(
     pause: () => Promise<() => Promise<unknown>>;
   }) => Promise<void>,
   session?: SessionConfig,
+  commandsPerTurn = commandCount,
 ) {
   await withOpenClawTestState(kernelGatewayTestStateOptions(name), async (state) => {
     const nonce = randomUUID().slice(0, 8);
@@ -125,6 +129,10 @@ async function withBackgroundCommands(
     const requests: string[] = [];
     let reply: Reply = "answer";
     let started = false;
+    let begun = 0;
+    let begunInTurn = 0;
+    let begunByFinishedTurns = 0;
+    let letGo = () => {};
     let workspace = "";
     let blocked = false;
     const blockTurns = (next: boolean) => {
@@ -163,24 +171,39 @@ async function withBackgroundCommands(
           response.end(JSON.stringify({ error: { message: "provider is down" } }));
           return undefined;
         }
-        if (reply === "hold") {
+        if (reply === "refuse") {
+          reply = "answer";
+          response.writeHead(400, { "content-type": "application/json" });
+          response.end(
+            JSON.stringify({
+              error: { type: "invalid_request_error", message: "Model refused this once." },
+            }),
+          );
           return undefined;
+        }
+        if (reply === "hold") {
+          return await new Promise<string>((resolve) => {
+            letGo = () => resolve("Noted.");
+          });
         }
         if (reply === "yield") {
           reply = "answer";
           writeToolCall(response, "sessions_yield", {});
           return undefined;
         }
-        const next = (body.match(/"function_call_output"/g) ?? []).length + 1;
-        if (!started && next <= commandCount) {
+        if (begun < commandCount && begunInTurn < commandsPerTurn) {
+          const next = ++begun;
+          begunInTurn++;
           writeToolCall(response, "exec", {
             command: `until [ -e ${JSON.stringify(release(next))} ]; do sleep 0.05; done; echo C${next}_'DONE'_${nonce}`,
-            background: true,
+            ...(commandsPerTurn < commandCount ? { yieldMs: 10 } : { background: true }),
             timeoutSeconds: 280,
           });
           return undefined;
         }
         started = true;
+        begunInTurn = 0;
+        begunByFinishedTurns = begun;
         return "Noted.";
       },
     });
@@ -224,6 +247,8 @@ async function withBackgroundCommands(
           provider: (next) => {
             reply = next;
           },
+          letGo: () => letGo(),
+          started: () => begunByFinishedTurns,
           wakes: () => requests.filter((body) => seen(body).some((count) => count > 0)),
           seen,
           ask,
@@ -251,6 +276,16 @@ async function withBackgroundCommands(
           restart: () => fixture.restart(),
           results,
           waiting: async () => (await results()).filter((row) => row.state === "queued").length,
+          waitingResults: async () => {
+            let saved = "";
+            let before: number | undefined;
+            do {
+              const page = await listSessionPendingInputs({ ...scope, sessionId }, { before });
+              saved += JSON.stringify(page.items.filter((item) => item.state === "queued"));
+              before = page.nextBefore;
+            } while (before !== undefined);
+            return seen(saved).filter((count) => count > 0).length;
+          },
           blockTurns,
           startOver: () =>
             fixture.client.request("sessions.reset", { key: sessionKey, reason: "new" }),
@@ -346,6 +381,79 @@ it.skipIf(process.platform === "win32")(
       expect(chat.seen(await chat.ask("Did the command finish?"))).toEqual([1]);
       expect(await chat.waiting()).toBe(0);
     }),
+);
+
+it
+  .skipIf(process.platform === "win32")
+  .each(["answer", "restart", "stop", "failed turn", "failed turn and restart"] as const)(
+  "hands over the results that ten runs left waiting behind a busy turn, %s",
+  { timeout: 300_000 },
+  (ending) =>
+    withBackgroundCommands(
+      `exec-wake-line-${ending.replaceAll(" ", "-")}`,
+      39,
+      async (chat) => {
+        for (let first = 1; first < 37; first += 4) {
+          chat.finish(first);
+          const begun = Math.min(first + 7, 39);
+          await eventually(() => expect(chat.started()).toBe(begun));
+          await eventually(async () => expect(await chat.waitingResults()).toBe(0));
+        }
+        await chat.keepBusy("Work on something long.");
+        const before = chat.wakes().length;
+        const line = Array.from({ length: 39 }, (_, index) => index + 1).filter(
+          (command) => command % 4 !== 1 || command === 37,
+        );
+        for (const command of line) {
+          chat.finish(command);
+        }
+        await eventually(async () => expect(await chat.waitingResults()).toBe(30));
+        const fails = ending === "failed turn" || ending === "failed turn and restart";
+        chat.provider(fails ? "refuse" : "answer");
+        if (ending === "answer" || fails) {
+          chat.letGo();
+          if (ending === "failed turn and restart") {
+            await vi.waitFor(() => expect(chat.wakes()).toHaveLength(before + 1), {
+              timeout: 60_000,
+              interval: 10,
+            });
+            chat.blockTurns(true);
+            await eventually(async () => expect(await chat.waitingResults()).toBe(30));
+            await chat.restart();
+            chat.blockTurns(false);
+          }
+        } else {
+          await chat[ending]();
+        }
+        if (fails) {
+          await eventually(() => expect(chat.wakes()).toHaveLength(before + 2));
+          await quiet(3_000);
+          expect(chat.wakes()).toHaveLength(before + 2);
+        }
+        await eventually(async () => expect(await chat.waitingResults()).toBe(0));
+        const turnsUntilAllRead = () =>
+          chat
+            .wakes()
+            .slice(before)
+            .findIndex((body) => {
+              const counts = chat.seen(body);
+              return line.every((command) => counts[command - 1] === 1);
+            }) + 1;
+        if (ending !== "stop") {
+          await eventually(() => expect(turnsUntilAllRead()).toBeGreaterThan(0));
+        }
+        const turns = turnsUntilAllRead();
+        const told = chat.seen(await chat.ask("What finished?"));
+        expect(line.map((command) => told[command - 1])).toEqual(
+          line.map(() => (ending === "stop" ? 0 : fails ? 2 : 1)),
+        );
+        if (ending === "answer" || fails) {
+          expect(turns).toBe(1);
+        }
+      },
+      undefined,
+      4,
+    ),
 );
 
 it.skipIf(process.platform === "win32")(
