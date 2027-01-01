@@ -844,10 +844,10 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     toolEffects.finish("continuation", rawAttempt.runtimeContinuationStarted);
     toolEffects.finish("attempt", rawAttempt.replayMetadata?.hadPotentialSideEffects ?? true);
   } finally {
+    attemptControls.close();
     if (toolEffects.mayHaveChanged()) {
       params.onPotentialSideEffects?.();
     }
-    attemptControls.close();
     try {
       if (trajectoryRecorder) {
         await flushEmbeddedAttemptTrajectoryRecorder({

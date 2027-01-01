@@ -102,7 +102,8 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   };
   const mayHaveEffect = ({ toolName, args }: McpLoopbackToolCallStart) =>
     !isReplaySafeToolCall(normalizeCliToolName(stripOpenClawMcpToolPrefix(toolName)), args);
-  const possibleEffects = new Set<Record<string, unknown>>();
+  const reportEffect = context.params.onPotentialSideEffects;
+  const pendingEffects = new Set<Record<string, unknown>>();
   let inFlightUnclassifiedMcpRequests = 0;
   let inFlightMessagingToolCalls = 0;
   const inFlightPreparedMessagingCalls = new Set<McpLoopbackToolCallStart>();
@@ -362,8 +363,8 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         return matched?.[0];
       },
       onToolCallUpdate: ({ previous, current }) => {
-        if (!isToolCallDispatcherName(current.toolName) && mayHaveEffect(current)) {
-          possibleEffects.add(current.args);
+        if (reportEffect && !isToolCallDispatcherName(current.toolName) && mayHaveEffect(current)) {
+          pendingEffects.add(current.args);
         }
         const candidates = cliLoopbackCalls.filter((candidate) =>
           matchesCliLoopbackCall(previous.toolName, previous.args, candidate.current),
@@ -399,8 +400,10 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         inFlightPreparedMessagingCalls.delete(call);
       },
       onToolCallResult: (call) => {
-        if (call.outcome === "blocked" || readToolEffectReceipt(call.result)) {
-          possibleEffects.delete(call.args);
+        const hadNoEffect =
+          call.outcome === "blocked" ? !call.selfReported : readToolEffectReceipt(call.result);
+        if (pendingEffects.delete(call.args) && !hadNoEffect) {
+          reportEffect?.();
         }
         const terminalOutcome: Deadline.CliToolTerminalOutcome =
           call.outcome === "blocked"
@@ -497,7 +500,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   const noteToolFrame = (event: CliToolUseStartDelta) => {
     const managed = gatewayCaptureKey && stripOpenClawMcpToolPrefix(event.name) !== event.name;
     if (!managed && mayHaveEffect({ toolName: event.name, args: event.args })) {
-      context.params.onPotentialSideEffects?.();
+      reportEffect?.();
     }
   };
   const handleCliToolUseStart = (event: CliToolUseStartDelta) => {
@@ -659,8 +662,8 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     try {
       finalizeParsedTools();
     } finally {
-      if (possibleEffects.size > 0) {
-        context.params.onPotentialSideEffects?.();
+      if (pendingEffects.size > 0) {
+        reportEffect?.();
       }
       if (gatewayCaptureKey) {
         try {

@@ -313,7 +313,11 @@ export async function executeMcpLoopbackToolCall<T>(params: {
     const failureKind = refusal ? "blocked" : resolveToolResultFailureKind(result);
     reportToolCallResult(
       failureKind === "blocked"
-        ? { outcome: "blocked", deniedReason: "tool_result_blocked" }
+        ? {
+            outcome: "blocked",
+            deniedReason: "tool_result_blocked",
+            ...(refusal ? {} : { selfReported: true }),
+          }
         : { outcome: failureKind ?? "completed", result },
       result,
       refusal?.reason ??

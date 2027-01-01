@@ -17,7 +17,10 @@ import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { isProgressSend } from "../embedded-agent-helpers/messaging-dedupe.js";
 import type { RunModelWorkState } from "../embedded-agent-runner/run/retry-budget.js";
 import { resolveOpenClawPluginToolInputs } from "../openclaw-tools.plugin-context.js";
-import { markToolExecutionRefused } from "../tool-effect-receipt.js";
+import {
+  markToolCompletedWithoutEffect,
+  markToolExecutionRefused,
+} from "../tool-effect-receipt.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { createCliToolTracking } from "./execute-tool-tracking.js";
 
@@ -453,10 +456,12 @@ describe("CLI user message excerpt capture", () => {
 describe("possible side effects", () => {
   afterEach(resetGlobalHookRunner);
 
-  function createEffectTracking(capture: boolean) {
+  function createEffectTracking(capture: boolean, reporting = true) {
     const context = buildPreparedCliRunContext();
     const report = vi.fn();
-    context.params.onPotentialSideEffects = report;
+    if (reporting) {
+      context.params.onPotentialSideEffects = report;
+    }
     const tracking = createCliToolTracking(context);
     if (capture) {
       tracking.beginGatewayCapture("effect-test", () => {});
@@ -499,6 +504,13 @@ describe("possible side effects", () => {
   }>([
     { state: "a finished read", args: { action: "read" }, reports: 0 },
     { state: "a finished send", args: send, reports: 1 },
+    {
+      state: "a previewed send",
+      args: { ...send, dryRun: true },
+      execute: async () => markToolCompletedWithoutEffect({ content: [], details: {} }),
+      reports: 0,
+    },
+    { state: "a send that only asked for a preview", args: { ...send, dryRun: true }, reports: 1 },
     { state: "a failed read", args: { action: "read" }, execute: fails, reports: 0 },
     { state: "a failed send", args: send, execute: fails, reports: 1 },
     { state: "an open read", args: { action: "read" }, open: true, reports: 0 },
@@ -539,6 +551,12 @@ describe("possible side effects", () => {
       reports: 0,
     },
     { state: "a send aborted before it started", args: send, signal: expired.signal, reports: 0 },
+    {
+      state: "a send whose tool says it was denied",
+      args: send,
+      execute: async () => ({ content: [], details: { status: "denied" } }),
+      reports: 1,
+    },
     {
       state: "a send its own tool refused",
       args: send,
@@ -605,4 +623,32 @@ describe("possible side effects", () => {
       expect(report).toHaveBeenCalledTimes(reports);
     },
   );
+
+  it.each([true, false])("holds no arguments of settled calls (reporting: %s)", (reporting) => {
+    const { tracking, report } = createEffectTracking(true, reporting);
+    const add = vi.spyOn(Set.prototype, "add");
+    const payloads = Array.from({ length: 100 }, (_, index) => ({ ...send, message: `${index}` }));
+    try {
+      for (const args of payloads) {
+        const captureHandle = markMcpLoopbackToolCallStarted({
+          captureKey: "effect-test",
+          toolName: "message",
+          args,
+        })!;
+        const call = { toolName: "message", args };
+        updateMcpLoopbackToolCallCapture(captureHandle, call);
+        recordMcpLoopbackToolCallResult({ captureHandle, ...call, outcome: "completed" });
+        markMcpLoopbackToolCallFinished(captureHandle);
+      }
+      const holders = add.mock.contexts.filter((_, index) =>
+        payloads.some((args) => args === add.mock.calls[index]?.[0]),
+      ) as Array<Set<unknown>>;
+      expect(holders).toHaveLength(reporting ? payloads.length : 0);
+      expect(holders.some((holder) => payloads.some((args) => holder.has(args)))).toBe(false);
+    } finally {
+      add.mockRestore();
+    }
+    tracking.finalizeCapture(() => {});
+    expect(report.mock.calls.length > 0).toBe(reporting);
+  });
 });

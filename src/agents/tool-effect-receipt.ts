@@ -11,6 +11,7 @@ export type ToolEffectReceipt = Readonly<{
 }>;
 
 const NO_START_RECEIPT: ToolEffectReceipt = Object.freeze({ state: "not_started" });
+const NO_EFFECT_RECEIPT: ToolEffectReceipt = Object.freeze({ state: "read_completed" });
 const MISSING_CATALOG_TARGET = Object.freeze({});
 
 export function markMissingCatalogTarget<T extends Error>(error: T): T {
@@ -106,10 +107,19 @@ export function consumeToolReadReceipt(value: unknown, call: ToolReadCall): bool
   );
 }
 
+export function markToolCompletedWithoutEffect<T extends object>(result: T): T {
+  return attachInternalToolResultProvenance(result, NO_EFFECT_RECEIPT);
+}
+
 export function readToolEffectReceipt(value: unknown): ToolEffectReceipt | undefined {
-  return typeof value === "object" &&
-    value !== null &&
-    (getInternalToolResultProvenance(value) === NO_START_RECEIPT || readToolExecutionRefusal(value))
+  const provenance =
+    typeof value === "object" && value !== null
+      ? getInternalToolResultProvenance(value)
+      : undefined;
+  if (provenance === NO_EFFECT_RECEIPT) {
+    return NO_EFFECT_RECEIPT;
+  }
+  return provenance === NO_START_RECEIPT || readToolExecutionRefusal(value)
     ? NO_START_RECEIPT
     : undefined;
 }

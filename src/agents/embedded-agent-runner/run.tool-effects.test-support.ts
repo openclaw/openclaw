@@ -13,7 +13,7 @@ type Call = {
   tool: string;
   args?: Record<string, unknown>;
   native?: true;
-  finished?: "success" | "failure" | "refused";
+  finished?: "success" | "failure" | "refused" | "preview";
 };
 
 const calls: Array<{ state: string; call?: Call; reports: number }> = [
@@ -39,6 +39,16 @@ const calls: Array<{ state: string; call?: Call; reports: number }> = [
     reports: 1,
   },
   {
+    state: "a previewed send",
+    call: { tool: "message", args: { action: "send", dryRun: true }, finished: "preview" },
+    reports: 0,
+  },
+  {
+    state: "a send that only asked for a preview",
+    call: { tool: "message", args: { action: "send", dryRun: true }, finished: "success" },
+    reports: 1,
+  },
+  {
     state: "a failed read",
     call: { tool: "message", args: { action: "read" }, finished: "failure" },
     reports: 0,
@@ -55,11 +65,13 @@ describe("possible effects when an attempt ends", () => {
   let runEmbeddedAgent: Awaited<ReturnType<typeof loadSharedRunIntegrationHarness>>;
   let registerAgentHarness: typeof import("../harness/registry.js").registerAgentHarness;
   let toolCallState: typeof import("../agent-tools.before-tool-call.state.js");
+  let receipts: typeof import("../tool-effect-receipt.js");
   let session: Awaited<ReturnType<typeof createSharedRunIntegrationSession>>;
 
   beforeAll(async () => {
     runEmbeddedAgent = await loadSharedRunIntegrationHarness();
     ({ registerAgentHarness } = await import("../harness/registry.js"));
+    receipts = await import("../tool-effect-receipt.js");
     toolCallState = await import("../agent-tools.before-tool-call.state.js");
   });
   beforeEach(async () => {
@@ -88,7 +100,10 @@ describe("possible effects when an attempt ends", () => {
         toolName: call.tool,
         arguments: call.args,
         executionStarted: call.finished !== "refused",
-        outcome: call.finished === "success" ? "success" : "failure",
+        ...(call.finished === "preview"
+          ? { result: receipts.markToolCompletedWithoutEffect({ content: [], details: {} }) }
+          : {}),
+        outcome: call.finished === "success" || call.finished === "preview" ? "success" : "failure",
       });
     }
   }

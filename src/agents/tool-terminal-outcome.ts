@@ -127,7 +127,10 @@ export function createToolTerminalObserver(
       executionStarted &&
       observation.outcome === "success" &&
       !mutation.mutatingAction;
-    const replaySafe = readCompleted || (observation.replaySafe ?? mutation.replaySafe);
+    const replaySafe =
+      readCompleted ||
+      effectReceipt?.state === "read_completed" ||
+      (observation.replaySafe ?? mutation.replaySafe);
     const details = readToolResultDetails(observation.result);
     const preservesFailure =
       (!executionStarted && details?.status === "skipped" && details.deniedReason === "steering") ||
