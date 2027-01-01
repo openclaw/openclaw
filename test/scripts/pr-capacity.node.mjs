@@ -1485,38 +1485,42 @@ describe("protected contributor capacity", () => {
     assert.equal(quotaReadiness(s, NOW).state, "unknown");
   });
 
-  it("reads paginated retarget history from issue events, not the timeline", async () => {
-    const h = harness(inventory(21, 1));
-    const s = h.state.get(1);
-    s.workflowRuns[0].pull_requests = [];
-    s.issueEvents = Array.from({ length: 100 }, (_, index) => ({
-      id: index + 1000,
-      event: "mentioned",
-      created_at: "2026-12-21T00:00:00Z",
-    }));
-    s.issueEvents.push({
-      id: 1100,
-      event: "base_ref_changed",
-      created_at: "2026-12-22T00:00:00Z",
+  for (const event of ["base_ref_changed", "automatic_base_change_succeeded"]) {
+    it(`reads paginated retarget issue events: ${event}`, async () => {
+      const h = harness(inventory(21, 1));
+      const s = h.state.get(1);
+      s.workflowRuns[0].pull_requests = [];
+      s.issueEvents = Array.from({ length: 100 }, (_, index) => ({
+        id: index + 1000,
+        event: "mentioned",
+        created_at: "2026-12-21T00:00:00Z",
+      }));
+      s.issueEvents.push({
+        id: 1100,
+        event: "automatic_base_change_failed",
+        created_at: "2026-12-22T00:00:00Z",
+      });
+      assert.equal((await h.read()).status, "admit");
+      s.issueEvents[100].event = event;
+      assert.equal((await h.read()).status, "restrict");
+      const events = h.github.rest.issues.listEvents;
+      h.github.rest.issues.listEvents = async (params) => {
+        if (params.page === 2) {
+          throw new Error("Retarget history unavailable");
+        }
+        return events(params);
+      };
+      assert.equal((await h.read()).status, "reconcile");
+      await h.run();
+      assert.deepEqual(closed(h), []);
+      h.github.rest.issues.listEvents = events;
+      s.comments[0].updated_at = "2026-12-23T00:00:00Z";
+      s.comments[0].body = s.comments[0].body.replaceAll("2026-12-20", "2026-12-23");
+      s.workflowRuns[0].created_at = s.workflowRuns[0].updated_at = "2026-12-23T00:00:00Z";
+      s.statuses[0].created_at = "2026-12-23T00:00:00Z";
+      assert.equal((await h.read()).status, "admit");
     });
-    assert.equal((await h.read()).status, "restrict");
-    const events = h.github.rest.issues.listEvents;
-    h.github.rest.issues.listEvents = async (params) => {
-      if (params.page === 2) {
-        throw new Error("Retarget history unavailable");
-      }
-      return events(params);
-    };
-    assert.equal((await h.read()).status, "reconcile");
-    await h.run();
-    assert.deepEqual(closed(h), []);
-    h.github.rest.issues.listEvents = events;
-    s.comments[0].updated_at = "2026-12-23T00:00:00Z";
-    s.comments[0].body = s.comments[0].body.replaceAll("2026-12-20", "2026-12-23");
-    s.workflowRuns[0].created_at = s.workflowRuns[0].updated_at = "2026-12-23T00:00:00Z";
-    s.statuses[0].created_at = "2026-12-23T00:00:00Z";
-    assert.equal((await h.read()).status, "admit");
-  });
+  }
 
   for (const state of ["failure", "pending"]) {
     it(`uses required test-merge checks rather than a passing head: ${state}`, async () => {

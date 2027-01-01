@@ -421,7 +421,9 @@ async function lastCommentDeletion(io, number) {
 async function capacityBaseChangedAt(io, github, pr, now) {
   const events = (
     await io.pages(github.rest.issues.listEvents, { issue_number: pr.number })
-  ).filter((event) => event.event === "base_ref_changed");
+  ).filter((event) =>
+    ["base_ref_changed", "automatic_base_change_succeeded"].includes(event.event),
+  );
   if (
     new Set(events.map((event) => event.id)).size !== events.length ||
     events.some(
