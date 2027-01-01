@@ -2,7 +2,7 @@ import { isConfigReadFailure } from "../config/io.invalid-config.js";
 import { findJsonRootSuffix } from "../config/io.recovery.js";
 import { isPluginPackagingRuntimeOutputInvalidConfigSnapshot } from "../config/recovery-policy.js";
 import type { ConfigFileSnapshot } from "../config/types.js";
-import { formatCliCommand, formatRecoveryCommand } from "./command-format.js";
+import { formatRecoveryCommand } from "./command-format.js";
 
 export function formatConfigSourceRepairHint(
   snapshot: ConfigFileSnapshot,
@@ -27,7 +27,7 @@ export function formatUnparseableConfigNextSteps(
 ): string {
   const manual = `Edit the config file or check the backups ${configPath}.last-good and ${configPath}.bak. If one has the settings you want, save the broken file separately, then copy the backup over it.`;
   return recoveryFailed
-    ? `${manual} Run \`${formatCliCommand("openclaw config validate")}\` to check the result. To start over, move the config file aside and run ${formatCliCommand("openclaw onboard")}.`
+    ? `${manual} Run \`${formatRecoveryCommand("openclaw config validate")}\` to check the result. To start over, move the config file aside and run ${formatRecoveryCommand("openclaw onboard")}.`
     : manual;
 }
 
@@ -49,7 +49,7 @@ export function formatInvalidConfigRepairHint(
 
 export function formatInvalidConfigRecoveryHint(): string {
   return [
-    `Run "${formatCliCommand("openclaw doctor --fix")}" to repair, then retry.`,
+    `Run "${formatRecoveryCommand("openclaw doctor --fix")}" to repair, then retry.`,
     "If startup is still blocked, inspect the adjacent .bak backup before restoring it manually.",
   ].join("\n");
 }
