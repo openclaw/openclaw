@@ -59,8 +59,22 @@ case "$1" in
     if [[ "$1" == signal ]]; then kill -TERM "$OWNER_PID"; fi
     exec sleep 12 ;;
   linger)
-    sleep 12 </dev/null >/dev/null 2>&1 &
-    printf '%s\n' "$!" > "$ROOT/pid" ;;
+    # Keep both output pipes open after Git returns. Only TERM starts the
+    # helper's final write; it finishes after the leader's deadline.
+    "$FIXTURE_NODE" -e '
+      const fs = require("node:fs");
+      process.once("SIGTERM", () => setTimeout(() => {
+        fs.writeFileSync(process.env.ROOT + "/drained", "settled");
+        process.exit(0);
+      }, 2500));
+      fs.writeFileSync(process.env.ROOT + "/pid", process.pid + "\n");
+      setTimeout(() => process.exit(1), 12000);
+    ' </dev/null &
+    for ((i=0; i<200; i++)); do
+      [[ ! -s "$ROOT/pid" ]] || exit 0
+      sleep 0.02
+    done
+    exit 1 ;;
 esac
 HELPER
 chmod 700 "$root/bin/git" "$root/bin/git-fixture"
@@ -106,11 +120,15 @@ assert_settled() {
   ps -p "$$,$pid" -o pid=,stat= | awk -v pid="$pid" '$1 == pid && $2 !~ /^Z/ { exit 1 }'
 }
 
+staged_git() {
+  /bin/bash -c 'export OWNER_PID=$$; exec "$FIXTURE_NODE" "$ENTRY" --git "$@"' fixture "$@"
+}
+
 run_case() {
   local expected="$1" seconds="$2" operation="$3" status=0
   rm -f "$root/pid" "$root/draining-pid"
-  /bin/bash -c 'export OWNER_PID=$$; exec "$FIXTURE_NODE" "$ENTRY" --git "$@"' fixture \
-    "$seconds" -c 'alias.fixture=!exec "$ROOT/bin/git-fixture"' fixture "$operation" \
+  # shellcheck disable=SC2016 # Git expands the alias after the fixture enters its own environment.
+  staged_git "$seconds" -c 'alias.fixture=!exec "$ROOT/bin/git-fixture"' fixture "$operation" \
     <<< "stdin must not reach Git" || status=$?
   case "$operation" in
     timeout|signal|linger|cancel-during-drain) assert_settled "$root/pid" ;;
@@ -120,6 +138,7 @@ run_case() {
     echo "$operation returned $status, expected $expected" >&2
     return 1
   fi
+  if [[ "$operation" == linger ]]; then [[ "$(cat "$root/drained")" == settled ]]; fi
   printf '%s: %s\n' "$operation" "$status"
 }
 
@@ -128,5 +147,34 @@ NODE_OPTIONS="--require \"$root/pinned-action/scripts/pr-lib/dependency-lifetime
 run_case 42 0 error
 run_case 124 2 timeout
 run_case 143 0 signal
-run_case 125 0 linger
+run_case 0 2 linger
 run_case 143 2 cancel-during-drain
+
+# Real upload-pack and cat-file need no credentials. The repeated byte range
+# includes NUL and invalid UTF-8 and crosses pipe buffers on either stream.
+"$FIXTURE_NODE" -e '
+  const bytes = Buffer.alloc(1024 * 1024 + 503);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = i % 256;
+  process.stdout.write(bytes);
+' > transport.bin
+"$FIXTURE_GIT" add transport.bin
+"$FIXTURE_GIT" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm transport
+oid="$("$FIXTURE_GIT" rev-parse HEAD)"
+"$FIXTURE_GIT" init -q --bare --template= "$root/origin.git"
+"$FIXTURE_GIT" push -q "$root/origin.git" HEAD:refs/heads/fixture
+remote="$("$FIXTURE_NODE" -e 'console.log(require("node:url").pathToFileURL(process.argv[1]).href)' "$root/origin.git")"
+fetch=(-c protocol.version=2 fetch --no-tags --depth=1 "$remote" +refs/heads/fixture:refs/remotes/origin/fixture)
+for dir in direct staged; do "$FIXTURE_GIT" init -q --template= "$root/$dir"; done
+"$FIXTURE_GIT" -C "$root/direct" "${fetch[@]}" > "$root/direct.out" 2> "$root/direct.err"
+cd "$root/staged"
+staged_git 10 "${fetch[@]}" > "$root/staged.out" 2> "$root/staged.err"
+cmp "$root/direct.out" "$root/staged.out"
+cmp "$root/direct.err" "$root/staged.err"
+[[ "$("$FIXTURE_GIT" rev-parse refs/remotes/origin/fixture)" == "$oid" ]]
+[[ "$("$FIXTURE_GIT" rev-parse --is-shallow-repository)" == true ]]
+staged_git 10 cat-file blob FETCH_HEAD:transport.bin > "$root/staged.out" 2> "$root/staged.err"
+cmp "$target/transport.bin" "$root/staged.out"
+[[ ! -s "$root/staged.err" ]]
+staged_git 10 -c 'alias.side=!git cat-file blob FETCH_HEAD:transport.bin >&2' side > "$root/staged.out" 2> "$root/staged.err"
+cmp "$target/transport.bin" "$root/staged.err"
+[[ ! -s "$root/staged.out" ]]

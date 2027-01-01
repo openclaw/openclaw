@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
-import { appendFileSync, mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import type { Worker } from "node:worker_threads";
-import OpenAI from "openai";
+import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
 import { createAssistantMessageEventStream, type Model } from "openclaw/plugin-sdk/llm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { createResponsesStreamWithRecovery } from "../../packages/ai/src/transports/openai-responses-replay-internal.js";
 import { messageFingerprints } from "../agents/embedded-agent-runner/prompt-cache-history.js";
 import { createPromptCacheRequestObserver } from "../agents/embedded-agent-runner/prompt-cache-request-observer.js";
 import {
@@ -94,6 +94,57 @@ vi.mock("../agents/embedded-agent-runner/provider-prompt-state.js", async (impor
       typeof import("../agents/embedded-agent-runner/provider-prompt-state.js")
     >();
   return { ...actual, preparePromptCacheHistory: vi.fn(actual.preparePromptCacheHistory) };
+});
+
+// Pass-through instrumentation for capacity-wait budgets derived by the
+// provider preparation owner and history preparation callers.
+const capacityWaitProbes = vi.hoisted(() => ({
+  calls: [] as Array<{
+    atMs: number;
+    waitMs: number;
+    kind: "provider" | "history" | "other";
+    jobRemainingMs?: number;
+  }>,
+}));
+
+vi.mock("../infra/worker-task-capacity-wait.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../infra/worker-task-capacity-wait.js")>();
+  const { readJobRemainingBudgetMs: readBudgetMs } =
+    await import("../shared/abort-deadline-budget.js");
+  return {
+    ...actual,
+    runSessionReadWithCapacityWait: ((
+      run: Parameters<typeof actual.runSessionReadWithCapacityWait>[0],
+      waitMs?: number,
+      signal?: AbortSignal,
+      onRecoveryStart?: () => void,
+    ) => {
+      const previousLimit = Error.stackTraceLimit;
+      Error.stackTraceLimit = 50;
+      const stack = new Error().stack ?? "";
+      Error.stackTraceLimit = previousLimit;
+      const kind: "provider" | "history" | "other" = stack.includes("recordProviderPrompt")
+        ? "provider"
+        : stack.includes("preparePromptCacheHistory")
+          ? "history"
+          : "other";
+      if (kind !== "other") {
+        const call = {
+          atMs: performance.now(),
+          waitMs: waitMs ?? actual.SESSION_READ_CAPACITY_WAIT_MS,
+          kind,
+          jobRemainingMs: readBudgetMs(),
+        };
+        capacityWaitProbes.calls.push(call);
+        traceEvent("capacity_wait_call", {
+          kind,
+          waitMs: call.waitMs,
+          jobRemainingMs: call.jobRemainingMs,
+        });
+      }
+      return actual.runSessionReadWithCapacityWait(run, waitMs, signal, onRecoveryStart);
+    }) as typeof actual.runSessionReadWithCapacityWait,
+  };
 });
 
 // Pass-through instrumentation for the actual compaction watchdog and attempt
@@ -287,6 +338,13 @@ type WorkerTaskDiagnostic = {
   runMs?: number;
 };
 
+const serviceTierRequests: Array<{
+  requestIndex?: number;
+  tier?: string;
+  stream?: boolean;
+  model?: string;
+}> = [];
+
 const counters = {
   workerSuccess: 0,
   workerFailed: 0,
@@ -334,6 +392,15 @@ const NEAR_MODEL_REF = `${NEAR_PROVIDER_ID}/${NEAR_MODEL_ID}`;
 const NEAR_REPLY_DELAY_MS = 26_500;
 const CRON_REPLY_DELAY_MS = 59_000;
 const CRON_RECOVERY_RELEASE_MS = 1_300;
+const S_AGENT_ID = "eligible-schedule";
+const T_AGENT_ID = "eligible-disabled";
+const TIER_PROVIDER_ID = "openai";
+const TIER_MODEL_ID = "gpt-5.4";
+const TIER_AGENT_ID = "responsetier";
+const TIER_MODEL_REF = `${TIER_PROVIDER_ID}/${TIER_MODEL_ID}`;
+const SCHEDULER_CAP_JOB_TIMEOUT_SECONDS = 24;
+const SERVICE_TIER_RECOVERY_WAIT_MS = 1_000;
+const TIER_PLUGIN_ID = "openai-tier-proof";
 
 function selectOuterSummaryWatchdog() {
   const matching = ownerProbes.summaryWatchdogStarts.filter((start) => start.summaryRequest);
@@ -342,6 +409,7 @@ function selectOuterSummaryWatchdog() {
 
 const traceFile = process.env.OPENCLAW_E2E_TRACE_FILE;
 let fixture: ReturnType<typeof createChatFixture>;
+let tierPluginDir = "";
 let healthClient: Awaited<ReturnType<typeof connectGatewayClient>> | undefined;
 let workerTaskEvents: WorkerTaskDiagnostic[] = [];
 const recentTaskEvents: WorkerTaskDiagnostic[] = [];
@@ -399,6 +467,40 @@ const checkpointCompletionDurationsMs: number[] = [];
 
 function roundedMs(value: number): number {
   return Math.round(value * 10) / 10;
+}
+
+function readResponsesHttpSse(raw: string) {
+  let outputText = "";
+  let completed = false;
+  for (const line of raw.split(/\r?\n/)) {
+    if (!line.startsWith("data:")) {
+      continue;
+    }
+    const payload = line.slice(5).trim();
+    if (!payload || payload === "[DONE]") {
+      continue;
+    }
+    const event = JSON.parse(payload) as {
+      type?: unknown;
+      text?: unknown;
+      response?: {
+        output?: Array<{ content?: Array<{ text?: unknown }> }>;
+      };
+    };
+    if (event.type === "response.output_text.done" && typeof event.text === "string") {
+      outputText = event.text;
+    }
+    if (event.type === "response.completed") {
+      completed = true;
+      if (!outputText) {
+        outputText = (event.response?.output ?? [])
+          .flatMap((item) => item.content ?? [])
+          .map((block) => (typeof block.text === "string" ? block.text : ""))
+          .join("");
+      }
+    }
+  }
+  return { outputText, completed };
 }
 
 function traceSubmissions() {
@@ -472,6 +574,8 @@ function resetCounters() {
   ownerProbes.watchdogStreams.length = 0;
   workerTaskEvents = [];
   promptSubmissions.length = 0;
+  capacityWaitProbes.calls.length = 0;
+  serviceTierRequests.length = 0;
 }
 
 function waitForWorkerTask(
@@ -1024,6 +1128,24 @@ describe("gateway prompt worker capacity behavior", () => {
       },
       configure: (cfg, model) => ({
         ...cfg,
+        gateway: {
+          ...cfg.gateway,
+          http: {
+            ...cfg.gateway?.http,
+            endpoints: {
+              ...cfg.gateway?.http?.endpoints,
+              responses: { enabled: true },
+            },
+          },
+        },
+        plugins: {
+          ...cfg.plugins,
+          allow: [...new Set([...(cfg.plugins?.allow ?? []), TIER_PLUGIN_ID])],
+          load: {
+            ...cfg.plugins?.load,
+            paths: [...(cfg.plugins?.load?.paths ?? []), tierPluginDir],
+          },
+        },
         agents: {
           ...cfg.agents,
           ownership: "explicit" as const,
@@ -1031,8 +1153,20 @@ describe("gateway prompt worker capacity behavior", () => {
             ...cfg.agents?.defaults,
             timeoutSeconds: 30,
             model: { primary: model.modelRef, fallbacks: [] },
+            models: {
+              ...cfg.agents?.defaults?.models,
+              [TIER_MODEL_REF]: {
+                params: { transport: "sse", openaiWsWarmup: false, serviceTier: "priority" },
+              },
+            },
             modelPolicy: {
-              allow: [model.modelRef, K_MODEL_REF, ELIGIBLE_MODEL_REF, NEAR_MODEL_REF],
+              allow: [
+                model.modelRef,
+                K_MODEL_REF,
+                ELIGIBLE_MODEL_REF,
+                NEAR_MODEL_REF,
+                TIER_MODEL_REF,
+              ],
             },
           },
           entries: {
@@ -1040,6 +1174,9 @@ describe("gateway prompt worker capacity behavior", () => {
             main: {},
             [K_AGENT_ID]: { model: { primary: K_MODEL_REF, fallbacks: [] } },
             [ELIGIBLE_AGENT_ID]: { model: { primary: ELIGIBLE_MODEL_REF, fallbacks: [] } },
+            [S_AGENT_ID]: { model: { primary: ELIGIBLE_MODEL_REF, fallbacks: [] } },
+            [T_AGENT_ID]: { model: { primary: ELIGIBLE_MODEL_REF, fallbacks: [] } },
+            [TIER_AGENT_ID]: { model: { primary: TIER_MODEL_REF, fallbacks: [] } },
             [NEAR_AGENT_ID]: { model: { primary: NEAR_MODEL_REF, fallbacks: [] } },
           },
         },
@@ -1074,22 +1211,42 @@ describe("gateway prompt worker capacity behavior", () => {
               })),
               timeoutSeconds: 30,
             },
+            [TIER_PROVIDER_ID]: {
+              baseUrl: "https://api.openai.com/v1",
+              apiKey: "test-openai-key",
+              api: "openai-responses",
+              timeoutSeconds: 20,
+              models: [buildOpenAiResponsesTestModel(TIER_MODEL_ID)],
+            },
           },
         },
       }),
       respond: async (body, _sessionId, response) => {
         counters.providerRequests++;
         if (body.includes("service-tier-retry")) {
-          const requestedTier = (() => {
+          const parsed = (() => {
             try {
-              const parsed = JSON.parse(body) as { service_tier?: unknown };
-              return typeof parsed.service_tier === "string" ? parsed.service_tier : undefined;
+              return JSON.parse(body) as {
+                service_tier?: unknown;
+                stream?: unknown;
+                model?: unknown;
+              };
             } catch {
-              return undefined;
+              return {};
             }
           })();
+          const requestedTier =
+            typeof parsed.service_tier === "string" ? parsed.service_tier : undefined;
+          serviceTierRequests.push({
+            requestIndex: counters.providerRequests,
+            tier: requestedTier,
+            stream: parsed.stream === true,
+            model: typeof parsed.model === "string" ? parsed.model : undefined,
+          });
           traceEvent("service_tier_observed", {
             tier: requestedTier,
+            stream: parsed.stream === true,
+            model: typeof parsed.model === "string" ? parsed.model : undefined,
             requestIndex: counters.providerRequests,
           });
           if (counters.providerRequests === 1) {
@@ -1099,7 +1256,12 @@ describe("gateway prompt worker capacity behavior", () => {
             });
             response.writeHead(400, { "content-type": "application/json" }).end(
               JSON.stringify({
-                error: { code: "service_tier_not_allowed", message: "Invalid service_tier" },
+                error: {
+                  type: "invalid_request_error",
+                  code: "service_tier_not_allowed",
+                  param: "service_tier",
+                  message: "Invalid service_tier argument",
+                },
               }),
             );
             return undefined;
@@ -1273,6 +1435,60 @@ describe("gateway prompt worker capacity behavior", () => {
         return "Gateway worker capacity reply.";
       },
     });
+    tierPluginDir = mkdtempSync(join(tmpdir(), "openclaw-tier-proof-plugin-"));
+    writeFileSync(
+      join(tierPluginDir, "package.json"),
+      JSON.stringify({
+        name: TIER_PLUGIN_ID,
+        version: "1.0.0",
+        main: "index.js",
+        openclaw: { extensions: ["./index.js"] },
+      }),
+    );
+    writeFileSync(
+      join(tierPluginDir, "openclaw.plugin.json"),
+      JSON.stringify({
+        id: TIER_PLUGIN_ID,
+        providers: ["openai"],
+        activation: { onStartup: true },
+        configSchema: { type: "object", additionalProperties: false, properties: {} },
+      }),
+    );
+    writeFileSync(
+      join(tierPluginDir, "index.js"),
+      `module.exports = {
+  id: ${JSON.stringify(TIER_PLUGIN_ID)},
+  register(api) {
+    api.registerProvider({
+      id: "openai",
+      label: "OpenAI",
+      auth: [],
+      wrapStreamFn: (ctx) => {
+        const underlying = ctx.streamFn;
+        const configured = ctx.extraParams && ctx.extraParams.serviceTier;
+        const tier = typeof configured === "string" ? configured : "priority";
+        if (!underlying) return underlying;
+        return (model, context, options) =>
+          underlying(model, context, {
+            ...options,
+            onPayload: async (payload, targetModel) => {
+              const transformed =
+                options && typeof options.onPayload === "function"
+                  ? await options.onPayload(payload, targetModel)
+                  : undefined;
+              const next = transformed || payload;
+              if (next && typeof next === "object" && next.service_tier === undefined) {
+                return { ...next, service_tier: tier };
+              }
+              return next;
+            },
+          });
+      },
+    });
+  },
+};
+`,
+    );
     await fixture.start();
     healthClient = await connectGatewayClient({
       url: fixture.connection.url,
@@ -1302,6 +1518,10 @@ describe("gateway prompt worker capacity behavior", () => {
       try {
         await fixture?.close();
       } finally {
+        if (tierPluginDir) {
+          rmSync(tierPluginDir, { recursive: true, force: true });
+          tierPluginDir = "";
+        }
         vi.restoreAllMocks();
       }
     }
@@ -2006,7 +2226,8 @@ describe("gateway prompt worker capacity behavior", () => {
         // same fresh warmup state the fixture has at start, so the warm
         // request-boundary path and its summary history observer are stable.
         promptCacheKeepWarmState.held.clear();
-        promptCacheKeepWarmState.early.clear();
+        promptCacheKeepWarmState.candidates.clear();
+        promptCacheKeepWarmState.earlyPausedUntil.clear();
         await sendChatAndWait(
           fixture.client,
           `agent:main:capacity-warmup-${randomUUID()}`,
@@ -3022,185 +3243,470 @@ describe("gateway prompt worker capacity behavior", () => {
         }
       }, 60_000);
 
-      it("Q: a Responses transport retry after a service-tier rejection shares one recovery allowance", async () => {
-        const config = await fixture.client.request<{
-          config: { models?: { providers?: Record<string, { baseUrl?: string }> } };
-        }>("config.get", {});
-        const baseUrl = config.config?.models?.providers?.["mock-openai"]?.baseUrl;
-        if (!baseUrl) {
-          throw new Error("Expected loopback provider baseUrl in the Gateway fixture");
-        }
-        const model = {
-          ...buildOpenAiResponsesTestModel("prompt-worker-capacity-fixture"),
-          provider: "mock-openai",
-          api: "openai-responses",
-          baseUrl,
-          apiKey: "test",
-          compat: { retryOnServiceTierNotAllowed: true },
-        } as unknown as Model;
-        const buildRequest = () => ({
-          model: model.id,
-          input: "service-tier-retry",
-          stream: true,
-          service_tier: "priority",
-        });
-        let observedOptions: Parameters<
-          typeof wrapStreamFnWithProviderPromptState
-        >[0]["streamFn"] extends (...args: infer A) => unknown
-          ? A[2]
-          : never;
-        const wrapped = wrapStreamFnWithProviderPromptState({
-          state: getProviderPromptState(`tier-retry-${randomUUID()}`),
-          effectiveContextTokenBudget: 128_000,
-          getRunAbortRemainingMs: () => Math.max(0, 30_000 - (performance.now() - startedAt)),
-          streamFn: async (_m, _c, options) => {
-            observedOptions = options;
-            const { stream } = await createResponsesStreamWithRecovery({
-              client: new OpenAI({
-                apiKey: "test",
-                baseURL: baseUrl,
-                maxRetries: 0,
-                fetch: (url, init) => fetch(url, init as RequestInit),
-              }) as never,
-              request: buildRequest() as never,
-              requestOptions: { signal: options?.signal },
-              model,
-              encodeBody: async (attemptRequest) => {
-                const body = await observedOptions?.onPayload?.(
-                  {
-                    input: "service-tier-retry",
-                    model: model.id,
-                    ...(attemptRequest && typeof attemptRequest === "object"
-                      ? {
-                          service_tier: (attemptRequest as { service_tier?: unknown }).service_tier,
-                        }
-                      : {}),
-                  },
-                  model,
-                );
-                return {
-                  body: new TextEncoder().encode(JSON.stringify(body)),
-                  headers: { "content-type": "application/json" },
-                };
-              },
-              buildFullHistoryRequest: () => buildRequest() as never,
-            });
-            return stream;
+      it("S: a scheduled eligible provider call under full worker pressure is capped by the live scheduler deadline while the attempt clock has more time", async () => {
+        const job = await fixture.client.request<{ id: string }>("cron.add", {
+          name: `Capacity scheduler cap proof ${randomUUID()}`,
+          agentId: S_AGENT_ID,
+          schedule: { kind: "every", everyMs: 86_400_000 },
+          // Isolated transcript so earlier main-session jobs cannot spend the
+          // 24 s job budget on optional history recovery before provider preparation.
+          sessionTarget: "isolated",
+          wakeMode: "now",
+          delivery: { mode: "none" },
+          payload: {
+            kind: "agentTurn",
+            message: "near-deadline-eligible scheduled provider reply please",
+            timeoutSeconds: SCHEDULER_CAP_JOB_TIMEOUT_SECONDS,
+            toolsAllow: [],
           },
         });
-        const onTierTimeout = vi.fn();
-        const guarded = streamWithIdleTimeout(
-          (m, c, o) => {
-            const response = createAssistantMessageEventStream();
-            void wrapped(m, c, o).then(
-              async (productionStream) => {
-                let replyText = "";
-                for await (const event of productionStream as AsyncIterable<{
-                  type?: unknown;
-                  response?: {
-                    output?: Array<{ content?: Array<{ text?: unknown }> }>;
-                  };
-                }>) {
-                  if (event?.type === "response.completed") {
-                    replyText = (event.response?.output ?? [])
-                      .flatMap((item) => item.content ?? [])
-                      .map((block) => (typeof block.text === "string" ? block.text : ""))
-                      .join("");
-                  }
-                }
-                if (!replyText) {
-                  throw new Error("Retried Responses stream delivered no assistant text");
-                }
-                traceEvent("tier_reply_delivered", { replyChars: replyText.length });
-                response.push({ type: "text_delta", contentIndex: 0, delta: replyText });
-                response.end({
-                  role: "assistant",
-                  content: [{ type: "text", text: replyText }],
-                  api: model.api,
-                  provider: model.provider,
-                  model: model.id,
-                  usage: createZeroUsageFixture(),
-                  stopReason: "stop",
-                  timestamp: Date.now(),
-                });
-              },
-              (error: unknown) => {
-                traceEvent("tier_stream_error", { message: String(error) });
-                response.end({
-                  role: "assistant",
-                  content: [],
-                  api: model.api,
-                  provider: model.provider,
-                  model: model.id,
-                  usage: createZeroUsageFixture(),
-                  stopReason: "error",
-                  errorMessage: String(error),
-                  timestamp: Date.now(),
-                });
-              },
-            );
-            return response;
-          },
-          20_000,
-          onTierTimeout,
-        );
-        resetCounters();
-        beginScenario("Q", { providerWatchdogMs: 20_000, replyDelayMs: 19_000 });
+        const attemptDeadlinesBefore = new Set(ownerProbes.attemptDeadlines.keys());
+        // Give this scenario an explicit 4 s operation-timeout allowance so the
+        // scheduler's live deadline budget (not the default 2 s constant) is
+        // provably the tighter cap regardless of warm-up speed.
+        const schedulerCapWaitLimitMs = 4_000;
+        const previousTimeoutsEnv = process.env.OPENCLAW_TIMEOUTS;
+        process.env.OPENCLAW_TIMEOUTS = JSON.stringify({
+          "agent.prompt-worker-capacity-wait": schedulerCapWaitLimitMs,
+        });
+        beginScenario("S", {
+          jobTimeoutMs: SCHEDULER_CAP_JOB_TIMEOUT_SECONDS * 1_000,
+          providerWatchdogMs: 20_000,
+          replyDelayMs: ELIGIBLE_REPLY_DELAY_MS,
+          capacityWaitLimitMs: schedulerCapWaitLimitMs,
+        });
         const blocker = await startBudgetBlocker();
-        const startedAt = performance.now();
         try {
-          const stream = guarded(
-            model,
-            { messages: [] } as Parameters<typeof guarded>[1],
-            {
-              firstEventTimeoutMs: 20_000,
-            } as unknown as Parameters<typeof guarded>[2],
-          ) as ReturnType<typeof createAssistantMessageEventStream>;
-          const iterator = stream[Symbol.asyncIterator]();
-          const next = iterator.next();
+          const startedAt = performance.now();
+          expect(
+            await fixture.client.request("cron.run", { id: job.id, mode: "force" }),
+          ).toMatchObject({ enqueued: true });
           await vi.waitFor(
             () => {
-              expect(counters.inlineProvider).toBeGreaterThanOrEqual(2);
+              expect(capacityWaitProbes.calls.some((call) => call.kind === "provider")).toBe(true);
             },
-            { timeout: 10_000, interval: 10 },
+            { timeout: 15_000, interval: 10 },
           );
+          const providerPreparation = capacityWaitProbes.calls.find(
+            (call) => call.kind === "provider",
+          )!;
+          traceEvent("scheduler_provider_preparation", {
+            waitMs: providerPreparation.waitMs,
+            capacityWaitLimitMs: schedulerCapWaitLimitMs,
+            jobRemainingMs: providerPreparation.jobRemainingMs,
+            inlineProvider: counters.inlineProvider,
+            submissions: traceSubmissions(),
+          });
+          expect(providerPreparation.waitMs).toBeGreaterThanOrEqual(0);
+          expect(providerPreparation.waitMs).toBeLessThan(schedulerCapWaitLimitMs);
+          expect(providerPreparation.jobRemainingMs).toBeDefined();
+          expect(providerPreparation.jobRemainingMs).toBeLessThan(
+            SCHEDULER_CAP_JOB_TIMEOUT_SECONDS * 1_000,
+          );
+          const schedulerDerivedBudget = Math.max(
+            0,
+            Math.min(schedulerCapWaitLimitMs, providerPreparation.jobRemainingMs! - 20_000 - 250),
+          );
+          expect(Math.abs(providerPreparation.waitMs - schedulerDerivedBudget)).toBeLessThanOrEqual(
+            400,
+          );
+          await vi.waitFor(
+            () => {
+              expect(counters.providerRequests).toBeGreaterThanOrEqual(1);
+            },
+            { timeout: 15_000, interval: 10 },
+          );
+          traceEvent("provider_request_under_pressure", {
+            elapsedMs: roundedMs(performance.now() - startedAt),
+            inlineProvider: counters.inlineProvider,
+            workerFailed: counters.workerFailed,
+          });
           blocker.release();
-          let result = await next;
-          while (!result.done) {
-            result = await iterator.next();
-          }
-          const finalMessage = await stream.result();
-          expect(finalMessage.stopReason).toBe("stop");
-          expect(finalMessage.content).toEqual([
-            { type: "text", text: "Service-tier recovery loopback reply." },
-          ]);
-          const elapsed = performance.now() - startedAt;
+          await vi.waitFor(
+            () => {
+              expect(lastEligibleProviderReplyAt).toBeGreaterThan(0);
+            },
+            { timeout: 30_000, interval: 100 },
+          );
+          const replyAt = performance.now();
+          const replyWallMs = Date.now();
+          let cronRun:
+            | { status?: string; error?: string; runAtMs?: number; endedAtMs?: number }
+            | undefined;
+          await vi.waitFor(
+            async () => {
+              try {
+                const runs = await fixture.client.request<{
+                  entries: Array<{
+                    status?: string;
+                    error?: string;
+                    runAtMs?: number;
+                    endedAtMs?: number;
+                  }>;
+                }>("cron.runs", { id: job.id, limit: 1 });
+                cronRun = runs.entries[0];
+              } catch (error) {
+                if (String(error).includes("busy")) {
+                  return;
+                }
+                throw error;
+              }
+              expect(cronRun).toBeDefined();
+              expect(cronRun?.error).toBeUndefined();
+            },
+            { timeout: 20_000, interval: 100 },
+          );
+          const attemptDeadline = [...ownerProbes.attemptDeadlines.entries()].findLast(
+            ([runId]) => !attemptDeadlinesBefore.has(runId),
+          )?.[1];
+          expect(attemptDeadline).toBeDefined();
+          const attemptDeadlineOffsetMs = attemptDeadline!.deadlineAtMs - scenarioStartedWallMs;
+          const replyElapsedMs = replyAt - startedAt;
           traceEvent("chat_settled", {
-            elapsedMs: roundedMs(elapsed),
+            elapsedMs: roundedMs(replyElapsedMs),
+            jobTimeoutMs: SCHEDULER_CAP_JOB_TIMEOUT_SECONDS * 1_000,
             providerWatchdogMs: 20_000,
-            tierTimeouts: onTierTimeout.mock.calls.length,
-            replyChars:
-              finalMessage.content.length === 1 && "text" in finalMessage.content[0]!
-                ? finalMessage.content[0]!.text.length
-                : 0,
-            stopReason: finalMessage.stopReason,
+            attemptTimeoutMs: attemptDeadline!.timeoutMs,
+            attemptDeadlineOffsetMs: roundedMs(attemptDeadlineOffsetMs),
+            cronRunStatus: cronRun?.status,
+            cronRunDurationMs:
+              cronRun?.runAtMs !== undefined && cronRun?.endedAtMs !== undefined
+                ? roundedMs(cronRun.endedAtMs - cronRun.runAtMs)
+                : undefined,
+            providerPreparationWaitMs: providerPreparation.waitMs,
+            providerPreparationLimitMs: schedulerCapWaitLimitMs,
+            providerPreparationJobRemainingMs: providerPreparation.jobRemainingMs,
             providerRequests: counters.providerRequests,
             inlineProvider: counters.inlineProvider,
             workerFailed: counters.workerFailed,
             submissions: traceSubmissions(),
           });
-          expect(onTierTimeout).not.toHaveBeenCalled();
-          expect(elapsed).toBeLessThan(22_000);
-          expect(counters.inlineProvider).toBeGreaterThanOrEqual(2);
-          expect(counters.providerRequests).toBe(2);
-          const tierProviderSubmissions = promptSubmissions.filter(
-            (entry) => entry.kind === "provider",
+          expect(attemptDeadlineOffsetMs).toBeGreaterThan(
+            SCHEDULER_CAP_JOB_TIMEOUT_SECONDS * 1_000,
           );
-          expect(tierProviderSubmissions).toHaveLength(2);
-          expect(tierProviderSubmissions[0]!.timeoutMs).toBeUndefined();
-          expect(tierProviderSubmissions[1]!.timeoutMs).toBeUndefined();
+          expect(providerPreparation.jobRemainingMs).toBeLessThan(
+            attemptDeadline!.timeoutMs ?? SCHEDULER_CAP_JOB_TIMEOUT_SECONDS * 1_000,
+          );
+          expect(replyWallMs).toBeLessThan(attemptDeadline!.deadlineAtMs);
+          expect(replyElapsedMs).toBeLessThan(SCHEDULER_CAP_JOB_TIMEOUT_SECONDS * 1_000);
+          expect(counters.providerRequests).toBe(1);
+          expect(counters.inlineProvider).toBeGreaterThanOrEqual(1);
+          expect(
+            promptSubmissions.some(
+              (entry) => entry.kind === "provider" && entry.outcome === "failed",
+            ),
+          ).toBe(true);
+          expect(cronRun?.error).toBeUndefined();
         } finally {
           blocker.release();
+          await fixture.client.request("cron.remove", { id: job.id });
+          if (previousTimeoutsEnv === undefined) {
+            delete process.env.OPENCLAW_TIMEOUTS;
+          } else {
+            process.env.OPENCLAW_TIMEOUTS = previousTimeoutsEnv;
+          }
+        }
+      }, 60_000);
+
+      it("T: an unlimited embedded attempt still bounds eligible provider recovery by the operation timeout and completes the near-deadline reply", async () => {
+        await patchAgentTimeoutSeconds(0);
+        const job = await fixture.client.request<{ id: string }>("cron.add", {
+          name: `Capacity unlimited attempt proof ${randomUUID()}`,
+          agentId: T_AGENT_ID,
+          schedule: { kind: "every", everyMs: 86_400_000 },
+          sessionTarget: "main",
+          wakeMode: "now",
+          delivery: { mode: "none" },
+          payload: {
+            kind: "agentTurn",
+            message: "near-deadline-eligible unlimited attempt reply please",
+            toolsAllow: [],
+          },
+        });
+        const attemptDeadlinesBefore = new Set(ownerProbes.attemptDeadlines.keys());
+        beginScenario("T", {
+          attemptDeadline: "disabled",
+          jobSafetyTimeoutMs: 3_600_000,
+          providerWatchdogMs: 20_000,
+          replyDelayMs: ELIGIBLE_REPLY_DELAY_MS,
+        });
+        const blocker = await startBudgetBlocker();
+        try {
+          const startedAt = performance.now();
+          expect(
+            await fixture.client.request("cron.run", { id: job.id, mode: "force" }),
+          ).toMatchObject({ enqueued: true });
+          await vi.waitFor(
+            () => {
+              expect(capacityWaitProbes.calls.some((call) => call.kind === "provider")).toBe(true);
+            },
+            { timeout: 15_000, interval: 10 },
+          );
+          const providerPreparation = capacityWaitProbes.calls.find(
+            (call) => call.kind === "provider",
+          )!;
+          traceEvent("unlimited_attempt_provider_preparation", {
+            waitMs: providerPreparation.waitMs,
+            jobRemainingMs: providerPreparation.jobRemainingMs,
+            submissions: traceSubmissions(),
+          });
+          expect(providerPreparation.waitMs).toBe(2_000);
+          await vi.waitFor(
+            () => {
+              expect(counters.providerRequests).toBeGreaterThanOrEqual(1);
+            },
+            { timeout: 15_000, interval: 10 },
+          );
+          blocker.release();
+          await vi.waitFor(
+            () => {
+              expect(lastEligibleProviderReplyAt).toBeGreaterThan(0);
+            },
+            { timeout: 30_000, interval: 100 },
+          );
+          const replyElapsedMs = performance.now() - startedAt;
+          let cronRun:
+            | { status?: string; error?: string; runAtMs?: number; endedAtMs?: number }
+            | undefined;
+          await vi.waitFor(
+            async () => {
+              try {
+                const runs = await fixture.client.request<{
+                  entries: Array<{
+                    status?: string;
+                    error?: string;
+                    runAtMs?: number;
+                    endedAtMs?: number;
+                  }>;
+                }>("cron.runs", { id: job.id, limit: 1 });
+                cronRun = runs.entries[0];
+              } catch (error) {
+                if (String(error).includes("busy")) {
+                  return;
+                }
+                throw error;
+              }
+              expect(cronRun).toBeDefined();
+              expect(cronRun?.error).toBeUndefined();
+            },
+            { timeout: 20_000, interval: 100 },
+          );
+          const newAttemptDeadlines = [...ownerProbes.attemptDeadlines.keys()].filter(
+            (runId) => !attemptDeadlinesBefore.has(runId),
+          );
+          traceEvent("chat_settled", {
+            elapsedMs: roundedMs(replyElapsedMs),
+            attemptDeadline: "disabled",
+            providerWatchdogMs: 20_000,
+            providerPreparationWaitMs: providerPreparation.waitMs,
+            providerPreparationJobRemainingMs: providerPreparation.jobRemainingMs,
+            cronRunStatus: cronRun?.status,
+            cronRunDurationMs:
+              cronRun?.runAtMs !== undefined && cronRun?.endedAtMs !== undefined
+                ? roundedMs(cronRun.endedAtMs - cronRun.runAtMs)
+                : undefined,
+            providerRequests: counters.providerRequests,
+            inlineProvider: counters.inlineProvider,
+            workerFailed: counters.workerFailed,
+            submissions: traceSubmissions(),
+          });
+          expect(newAttemptDeadlines).toHaveLength(0);
+          expect(counters.providerRequests).toBe(1);
+          expect(counters.inlineProvider).toBeGreaterThanOrEqual(1);
+          expect(
+            promptSubmissions.some(
+              (entry) => entry.kind === "provider" && entry.outcome === "failed",
+            ),
+          ).toBe(true);
+          expect(replyElapsedMs).toBeLessThan(30_000);
+          expect(cronRun?.error).toBeUndefined();
+        } finally {
+          blocker.release();
+          await fixture.client.request("cron.remove", { id: job.id });
+          await patchAgentTimeoutSeconds(30);
+        }
+      }, 60_000);
+
+      it("Q: the shipped Gateway Responses route shares one prompt-worker recovery allowance across both production encodings of a service-tier retry", async () => {
+        const config = await fixture.client.request<{
+          config: { models?: { providers?: Record<string, { baseUrl?: string }> } };
+        }>("config.get", {});
+        const loopbackBaseUrl = config.config?.models?.providers?.["mock-openai"]?.baseUrl;
+        if (!loopbackBaseUrl) {
+          throw new Error("Expected loopback provider baseUrl in the Gateway fixture");
+        }
+        const host = getAiTransportHost();
+        const loopbackOrigin = new URL(loopbackBaseUrl).origin;
+        const tierModelFetch: NonNullable<
+          ReturnType<typeof getAiTransportHost>["buildModelFetch"]
+        > = (model, timeoutMs, options) => {
+          const baseFetch = host.buildModelFetch(model, timeoutMs, options) ?? globalThis.fetch;
+          return ((input: RequestInfo | URL, init?: RequestInit) => {
+            const raw =
+              typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            if (raw.startsWith("https://api.openai.com/")) {
+              const target = new URL(raw);
+              const rewritten = `${loopbackOrigin}${target.pathname}${target.search}`;
+              traceEvent("tier_model_fetch_rewrite", {
+                provider: model.provider,
+                path: target.pathname,
+              });
+              try {
+                const body =
+                  init?.body !== undefined
+                    ? init.body
+                    : input instanceof Request
+                      ? input.body
+                      : undefined;
+                const forwardInit = {
+                  method: init?.method ?? (input instanceof Request ? input.method : undefined),
+                  headers: init?.headers ?? (input instanceof Request ? input.headers : undefined),
+                  body: body ?? undefined,
+                  signal: init?.signal ?? (input instanceof Request ? input.signal : undefined),
+                  ...(body != null ? { duplex: "half" } : {}),
+                } as RequestInit;
+                return globalThis.fetch(rewritten, forwardInit).then(
+                  (response) => {
+                    traceEvent("tier_model_fetch_response", {
+                      status: response.status,
+                      ok: response.ok,
+                    });
+                    return response;
+                  },
+                  (error: unknown) => {
+                    traceEvent("tier_model_fetch_error", {
+                      message: error instanceof Error ? error.message : String(error),
+                    });
+                    throw error;
+                  },
+                );
+              } catch (error) {
+                traceEvent("tier_model_fetch_error", {
+                  message: error instanceof Error ? error.message : String(error),
+                });
+                throw error;
+              }
+            }
+            return baseFetch(input, init);
+          }) as typeof fetch;
+        };
+        configureAiTransportHost({
+          ...host,
+          buildModelFetch: tierModelFetch,
+        });
+        const previousTimeoutsEnv = process.env.OPENCLAW_TIMEOUTS;
+        try {
+          process.env.OPENCLAW_TIMEOUTS = JSON.stringify({
+            "agent.prompt-worker-capacity-wait": SERVICE_TIER_RECOVERY_WAIT_MS,
+          });
+          resetCounters();
+          beginScenario("Q", {
+            route: "gateway-http-responses",
+            providerWatchdogMs: 20_000,
+            replyDelayMs: 19_000,
+            capacityWaitLimitMs: SERVICE_TIER_RECOVERY_WAIT_MS,
+          });
+          const blocker = await startBudgetBlocker();
+          try {
+            const startedAt = performance.now();
+            const gatewayHttpOrigin = fixture.connection.url.replace(/^ws:/, "http:");
+            const responsePromise = fetch(`${gatewayHttpOrigin}/v1/responses`, {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                authorization: `Bearer ${fixture.connection.token}`,
+                "x-openclaw-session-key": `agent:${TIER_AGENT_ID}:service-tier-${randomUUID()}`,
+              },
+              body: JSON.stringify({
+                model: `openclaw/${TIER_AGENT_ID}`,
+                stream: true,
+                input: "service-tier-retry",
+              }),
+            }).then(async (res) => ({ status: res.status, text: await res.text() }));
+            const settled = await Promise.race([
+              responsePromise.then((result) => ({ early: true as const, result })),
+              (async () => {
+                await vi.waitFor(
+                  () => {
+                    expect(serviceTierRequests.length).toBeGreaterThanOrEqual(2);
+                  },
+                  { timeout: 15_000, interval: 10 },
+                );
+                return { early: false as const };
+              })(),
+            ]);
+            if (settled.early) {
+              traceEvent("tier_http_early_exit", {
+                status: settled.result.status,
+                bodyPreview: settled.result.text.slice(0, 300),
+              });
+              throw new Error(
+                `Responses HTTP request finished early: ${settled.result.status} ${settled.result.text.slice(0, 300)}`,
+              );
+            }
+            const providerPreparationCalls = capacityWaitProbes.calls.filter(
+              (call) => call.kind === "provider",
+            );
+            traceEvent("tier_provider_preparation", {
+              calls: providerPreparationCalls.map((call) => ({
+                waitMs: call.waitMs,
+                jobRemainingMs: call.jobRemainingMs,
+              })),
+              serviceTierRequests,
+              submissions: traceSubmissions(),
+            });
+            expect(providerPreparationCalls).toHaveLength(2);
+            expect(providerPreparationCalls[0]!.waitMs).toBeGreaterThan(0);
+            expect(providerPreparationCalls[0]!.waitMs).toBeLessThanOrEqual(
+              SERVICE_TIER_RECOVERY_WAIT_MS,
+            );
+            expect(providerPreparationCalls[1]!.waitMs).toBeLessThan(
+              providerPreparationCalls[0]!.waitMs,
+            );
+            blocker.release();
+            const response = await responsePromise;
+            const parsed = readResponsesHttpSse(response.text);
+            const elapsed = performance.now() - startedAt;
+            traceEvent("chat_settled", {
+              elapsedMs: roundedMs(elapsed),
+              providerWatchdogMs: 20_000,
+              replyDelayMs: 19_000,
+              status: response.status,
+              completed: parsed.completed,
+              replyChars: parsed.outputText.length,
+              serviceTierRequests,
+              serviceTierProviderRequests: serviceTierRequests.length,
+              inlineProvider: counters.inlineProvider,
+              workerFailed: counters.workerFailed,
+              submissions: traceSubmissions(),
+            });
+            expect(response.status).toBe(200);
+            expect(parsed.completed).toBe(true);
+            expect(parsed.outputText).toBe("Service-tier recovery loopback reply.");
+            expect(serviceTierRequests.map((entry) => entry.tier)).toEqual(["priority", "default"]);
+            expect(
+              serviceTierRequests.every(
+                (entry) => entry.stream === true && entry.model === TIER_MODEL_ID,
+              ),
+            ).toBe(true);
+            const tierProviderSubmissions = promptSubmissions.filter(
+              (entry) => entry.kind === "provider",
+            );
+            expect(tierProviderSubmissions).toHaveLength(2);
+            expect(tierProviderSubmissions.every((entry) => entry.outcome === "failed")).toBe(true);
+            expect(serviceTierRequests).toHaveLength(2);
+            expect(counters.inlineProvider).toBeGreaterThanOrEqual(2);
+            expect(elapsed).toBeLessThan(28_000);
+          } finally {
+            blocker.release();
+          }
+        } finally {
+          configureAiTransportHost(host);
+          if (previousTimeoutsEnv === undefined) {
+            delete process.env.OPENCLAW_TIMEOUTS;
+          } else {
+            process.env.OPENCLAW_TIMEOUTS = previousTimeoutsEnv;
+          }
         }
       }, 60_000);
     });

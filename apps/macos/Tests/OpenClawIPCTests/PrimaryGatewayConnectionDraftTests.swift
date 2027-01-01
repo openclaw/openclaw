@@ -12,17 +12,30 @@ struct PrimaryGatewayConnectionDraftTests {
     private func withSavedConnection(
         remote: [String: Any]? = nil,
         localPort: Int? = nil,
+        appPort: String? = nil,
+        mode: String = "remote",
         hostsLocalGateway: Bool = false,
         _ body: @MainActor (AppState, [String: Any]) async throws -> Void) async throws
     {
         let directory = try makeTempDirForTests()
         defer { try? FileManager.default.removeItem(at: directory) }
         try await TestIsolation.withIsolatedState(
-            env: ["OPENCLAW_CONFIG_PATH": directory.appendingPathComponent("openclaw.json").path],
-            defaults: ["gatewayPort": nil, hostsLocalGatewayWithRemotePrimaryKey: hostsLocalGateway])
+            launchAgentHomeDirectory: directory,
+            env: [
+                "OPENCLAW_CONFIG_PATH": directory.appendingPathComponent("openclaw.json").path,
+                "OPENCLAW_GATEWAY_PORT": appPort,
+            ],
+            defaults: [
+                "gatewayPort": nil,
+                pauseDefaultsKey: nil,
+                GatewayLaunchAgentManager.resumeCommandKey: nil,
+                hostsLocalGatewayWithRemotePrimaryKey: hostsLocalGateway,
+                "openclaw.remotePrimaryFingerprint": nil,
+                primaryGatewayDeferredFingerprintKey: nil,
+            ])
         {
             var gateway: [String: Any] = [
-                "mode": "remote",
+                "mode": mode,
                 "remote": remote ?? [
                     "transport": "direct", "url": self.savedURL,
                     "token": "saved-test-token", "password": "saved-test-password",
@@ -36,6 +49,126 @@ struct PrimaryGatewayConnectionDraftTests {
             state._testEnableGatewayConfigSync()
             try await body(state, root)
             await state._testAwaitGatewayConfigSync()
+        }
+    }
+
+    private func installService(executable: String, port: Int) throws {
+        let plist = GatewayLaunchAgentManager.plistURL(
+            homeDirectory: LaunchAgentPlist.homeDirectoryURL, profile: .current)
+        try FileManager.default.createDirectory(
+            at: plist.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try PropertyListSerialization.data(
+            fromPropertyList: ["ProgramArguments": [executable, "gateway", "--port", String(port)]],
+            format: .xml, options: 0).write(to: plist)
+    }
+
+    @Test(arguments: [false, true])
+    func managedGatewaySwitchesCLIToRemote(paused: Bool) async throws {
+        try await self.withSavedConnection(remote: [:], localPort: 18789, mode: "local") { state, _ in
+            if paused {
+                let root = CLIInstaller.installPrefix()
+                let prefix = ["\(root)/tools/node/bin/node", "\(root)/lib/node_modules/openclaw/openclaw.mjs"]
+                let command = try GatewayLaunchAgentManager.resumeData(for: .init(prefix: prefix, sqliteLibrary: nil))
+                AppDefaults.standard.set(command, forKey: GatewayLaunchAgentManager.resumeCommandKey)
+                AppDefaults.standard.set(true, forKey: pauseDefaultsKey)
+            } else {
+                try self.installService(executable: CLIInstaller.managedExecutableLocation(), port: 18789)
+            }
+            let draft = PrimaryGatewayConnectionDraft(state: state)
+            draft.transport = .direct
+            draft.input = self.savedURL
+            try draft.save()
+
+            let gateway = OpenClawConfigFile.loadDict()["gateway"] as? [String: Any]
+            #expect(gateway?["mode"] as? String == "remote")
+        }
+    }
+
+    @Test(arguments: [AppState.RemoteTransport.direct, .ssh])
+    func remotePrimaryPreservesLocalGateway(transport: AppState.RemoteTransport) async throws {
+        try await self.withSavedConnection(remote: [:], localPort: 18789, mode: "local") { state, _ in
+            let draft = PrimaryGatewayConnectionDraft(state: state)
+            draft.transport = transport
+            draft.input = self.savedURL
+            draft.sshTarget = "user@saved.example.test"
+            if transport == .ssh {
+                try self.installService(executable: "openclaw", port: 18791)
+            }
+            try draft.save()
+
+            var root = OpenClawConfigFile.loadDict()
+            #expect((root["gateway"] as? [String: Any])?["mode"] as? String == "local")
+            if transport == .ssh {
+                let port = RemotePortTunnel.localPort(root: root)
+                #expect(port == 18793)
+                let reserved = try RemotePortTunnel.configuration().reservedLocalPorts
+                #expect(!reserved.contains(18790))
+                let edit = PrimaryGatewayConnectionDraft(state: state)
+                edit.remotePort = String(port - 1)
+                try edit.save()
+                root = OpenClawConfigFile.loadDict()
+                #expect(RemotePortTunnel.localPort(root: root) != port)
+            }
+            var gateway = try #require(root["gateway"] as? [String: Any])
+            if transport == .ssh {
+                gateway["port"] = RemotePortTunnel.localPort(root: root)
+            } else {
+                var remote = try #require(gateway["remote"] as? [String: Any])
+                remote["token"] = "rotated-test-token"
+                gateway["remote"] = remote
+            }
+            root["gateway"] = gateway
+            try #require(OpenClawConfigFile.saveDict(root))
+            state.applyConfigOverrides(root)
+            #expect(state.connectionMode == .remote)
+            let reopened = AppState(preview: true)
+            let source = try await GatewayEndpointStore._testLiveSourceSnapshot(state: reopened) {}
+            #expect(source.mode == .remote)
+            if transport == .ssh {
+                let tunnel = try RemotePortTunnel.configuration()
+                let port = RemotePortTunnel.localPort(root: root)
+                #expect(tunnel.reservedLocalPorts == [port, 18791, 18792])
+                let preferred = try #require(tunnel.preferredLocalPort)
+                #expect(!tunnel.reservedLocalPorts.contains(Int(preferred)))
+                try state.setPrimaryGateway(.clear)
+                try state.setPrimaryGateway(.clear)
+                #expect(state.connectionMode == .unconfigured)
+                #expect((OpenClawConfigFile.loadDict()["gateway"] as? [String: Any])?["mode"] as? String == "local")
+            } else {
+                #expect(source.directRemoteURL?.host == "saved.example.test")
+                #expect(reopened.remoteToken == "rotated-test-token")
+                state.connectionMode = .local
+                await state._testAwaitGatewayConfigSync()
+                #expect(AppState(preview: true).connectionMode == .local)
+            }
+        }
+    }
+
+    @Test func explicitClearAfterOnboardingDeferralRemovesMode() async throws {
+        try await self.withSavedConnection(remote: [:], localPort: 18789, mode: "local") { _, root in
+            let deferred = ConnectionModeResolver.gatewayRoutingFingerprint(root)
+            AppDefaults.standard.set(deferred, forKey: primaryGatewayDeferredFingerprintKey)
+            let state = AppState(preview: true)
+            state._testEnableGatewayConfigSync()
+            #expect(state.connectionMode == .unconfigured)
+            try state.setPrimaryGateway(.clear)
+            #expect((OpenClawConfigFile.loadDict()["gateway"] as? [String: Any])?["mode"] == nil)
+        }
+    }
+
+    @Test func explicitSSHListenerSurvivesReopenAndRejectedPortChange() async throws {
+        try await self.withSavedConnection(remote: [:], localPort: 18789, appPort: "18793", mode: "local") { state, _ in
+            func selection(_ port: Int) -> PrimaryGatewayControlConfiguration {
+                .ssh(
+                    target: "user@saved.example.test", remotePort: 18792, localPort: port,
+                    identity: nil, hostKeyPolicy: nil, token: nil, password: nil)
+            }
+            try state.setPrimaryGateway(selection(18793))
+            let tunnel = try RemotePortTunnel.configuration()
+            #expect(tunnel.preferredLocalPort == 18793)
+            #expect(tunnel.reservedLocalPorts.contains(18789))
+            #expect(throws: PrimaryGatewayControlError.self) { try state.setPrimaryGateway(selection(18789)) }
+            #expect(RemotePortTunnel.localPort(root: OpenClawConfigFile.loadDict()) == 18793)
         }
     }
 
@@ -170,6 +303,8 @@ struct PrimaryGatewayConnectionDraftTests {
             let root = OpenClawConfigFile.loadDict()
             #expect(OpenClawConfigFile.gatewayPort(root: root) == localGatewayPort)
             #expect(GatewayRemoteConfig.resolveUrlString(root: root) == "ws://127.0.0.1:29876")
+            let tunnel = try RemotePortTunnel.configuration()
+            #expect(tunnel.preferredLocalPort == 29876)
             #expect(GatewayRemoteConfig.resolveRemotePort(root: root) == 18789)
             #expect(GatewayRemoteConfig.resolveTokenString(root: root) == "replacement-test-token")
             #expect(GatewayDiscoveryPreferences.deviceAuthGatewayID(root: root) ==

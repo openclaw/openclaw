@@ -2,7 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { withOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
 import { waitForSessionParticipantRecording } from "../../../sessions/session-participant-recording.js";
-import { readEnclosingJobBudgetMs } from "../../../shared/abort-deadline-budget.js";
+import { readJobRemainingBudgetMs } from "../../../shared/abort-deadline-budget.js";
 import { settleCurrentReadPreparations } from "../../../shared/current-read-authority.js";
 import { buildTrajectoryRunMetadata } from "../../../trajectory/metadata.js";
 import { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
@@ -471,6 +471,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
         const pinned = prepareSessionToolSurface({
           ...toolScope(),
           tools,
+          mobileUiUnavailable: input.bundleTools.absentMobileUiRoute !== undefined,
+          absentPluginNodeOffers: input.bundleTools.absentPluginNodeOffers,
           sessionToolDenylist: toolBase.runtimeCapabilityProfile.policy.sessionToolDenylist,
           legacyRefusalAliases: input.toolCatalog.legacyRefusalAliases,
           clientTools,
@@ -509,6 +511,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
               codeModeControlsEnabledForRun,
               deferredDirectoryToolsCallable: input.toolCatalog.deferredDirectoryToolsCallable,
               effectiveTools,
+              mobileUiUnavailable: input.bundleTools.absentMobileUiRoute !== undefined,
+              absentPluginNodeOffers: input.bundleTools.absentPluginNodeOffers,
               pinTools,
               readReservedMcpNames: usesSystemPromptSeries
                 ? () => readReservedMcpNames(forkPin ?? toolScope())
@@ -789,7 +793,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
         ),
       ),
       getRunAbortRemainingMs: () => attempt.getRunAbortRemainingMs?.(),
-      getEnclosingRemainingMs: () => readEnclosingJobBudgetMs(attempt.runId, attempt.abortSignal),
+      getEnclosingRemainingMs: () => readJobRemainingBudgetMs(),
       ...(trajectoryRecorder ? { recordEvent: trajectoryRecorder.recordEvent } : {}),
     },
   });

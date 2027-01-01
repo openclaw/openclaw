@@ -265,6 +265,10 @@ export async function prepareToolCallExecution(
       },
     };
   };
+  const runInExecutionContext = <T>(run: () => T): T =>
+    runWithAgentToolExecutionContext(scopedExecutionContext, () =>
+      interruption ? interruption.run(run) : run(),
+    );
   const preparer = getInternalToolExecutionPreparer(prepared.tool);
 
   if (!preparer) {
@@ -272,7 +276,7 @@ export async function prepareToolCallExecution(
       if (signal?.aborted) {
         throw signal.reason ?? new Error("Operation aborted");
       }
-      return await runWithAgentToolExecutionContext(scopedExecutionContext, () => {
+      return await runInExecutionContext(() => {
         onImplementationStart();
         return prepared.tool.execute(
           prepared.toolCall.id,
@@ -287,7 +291,7 @@ export async function prepareToolCallExecution(
 
   let internalPreparation: InternalToolExecutionPreparation;
   try {
-    internalPreparation = await runWithAgentToolExecutionContext(scopedExecutionContext, () =>
+    internalPreparation = await runInExecutionContext(() =>
       preparer({
         toolCallId: prepared.toolCall.id,
         args: prepared.args,
@@ -355,9 +359,7 @@ export async function prepareToolCallExecution(
   return readyExecution(
     readyPreparation.args,
     (onImplementationStart) =>
-      runWithAgentToolExecutionContext(scopedExecutionContext, () =>
-        readyPreparation.execute(onImplementationStart),
-      ),
+      runInExecutionContext(() => readyPreparation.execute(onImplementationStart)),
     readyPreparation.dispose,
   );
 }

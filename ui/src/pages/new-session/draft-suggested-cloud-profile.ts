@@ -14,6 +14,8 @@ export type SuggestedProfileAdoption = {
   reportError: (error: unknown) => void;
 };
 
+export type SuggestedProfileSelection = { os?: string; machine?: string };
+
 export class DraftSuggestedCloudProfile {
   private adoption: PromiseWithResolvers<void> | null = null;
 
@@ -45,7 +47,12 @@ export class DraftSuggestedCloudProfile {
     );
   }
 
-  async adopt(onStarted?: (request: SuggestedProfileAdoption) => void) {
+  async adopt(
+    id: string,
+    selection: SuggestedProfileSelection,
+    afterSelect?: (profileId: string) => void,
+    onStarted?: (request: SuggestedProfileAdoption) => void,
+  ) {
     const snapshot = this.read();
     if (
       this.pending ||
@@ -53,7 +60,9 @@ export class DraftSuggestedCloudProfile {
       snapshot.pendingPlacementSessionKey ||
       this.place.requiredPlacement ||
       !this.place.isAdmin() ||
-      !this.gateway.suggestedProfile ||
+      !this.gateway.suggestedProfiles.some(
+        (suggestion) => suggestion.id === id && !suggestion.unavailableReason,
+      ) ||
       environmentCloudDisabledReason(this.place.modelControl)
     ) {
       return;
@@ -62,7 +71,7 @@ export class DraftSuggestedCloudProfile {
     this.adoption = adoption;
     this.callbacks.onError(null);
     this.callbacks.changed();
-    const completion = this.settle(adoption);
+    const completion = this.settle(adoption, id, selection, afterSelect);
     onStarted?.({
       completion,
       retired: adoption.promise,
@@ -77,11 +86,17 @@ export class DraftSuggestedCloudProfile {
     return completion;
   }
 
-  private async settle(adoption: PromiseWithResolvers<void>) {
+  private async settle(
+    adoption: PromiseWithResolvers<void>,
+    id: string,
+    selection: SuggestedProfileSelection,
+    afterSelect?: (profileId: string) => void,
+  ) {
     try {
-      const profileId = await this.gateway.adoptSuggestedProfile();
+      const profileId = await this.gateway.adoptSuggestedProfile(id, selection);
       if (this.adoption === adoption && profileId) {
         this.place.selectCloudProfile(profileId);
+        afterSelect?.(profileId);
       }
     } catch (error) {
       if (this.adoption === adoption) {

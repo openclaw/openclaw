@@ -6,6 +6,7 @@ import {
   rejectedModelRequestError,
 } from "@openclaw/ai/internal/model-request-body";
 import {
+  isEmptyFailedReply,
   PersistentResponsesTurn,
   responsesPromptObserver,
   type ResponsesPromptObservation,
@@ -15,6 +16,8 @@ import { stableStringify } from "@openclaw/normalization-core";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { Model } from "openclaw/plugin-sdk/llm";
+import { isPlaceholderToolResult } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
+import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import type { ThinkLevel } from "../../auto-reply/thinking.js";
 import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
@@ -145,7 +148,7 @@ export function readSettledTurnRequest(attempt: {
   const state = providerPromptStates.get(attempt.runId);
   const prepared = state && preparedRequests.get(state);
   return prepared &&
-    isToolChoiceCacheNeutral(attempt.model.api) &&
+    isToolChoiceCacheNeutral(prepared.model.api) &&
     prepared.model.provider === attempt.model.provider &&
     (prepared.model.wireModelId ?? prepared.model.id) ===
       (attempt.model.wireModelId ?? attempt.model.id)
@@ -195,6 +198,24 @@ function readYieldBeforeWake(previous: () => SessionEntry | undefined) {
     : undefined;
 }
 
+function isOpenClawRow(entry: SessionEntry) {
+  if (entry.type === "message") {
+    const message = entry.message;
+    return message.role === "custom"
+      ? message.customType === NESTED_TOOL_ACTIVITY_CUSTOM_TYPE ||
+          message.customType === "openclaw:shell-approval-outcome"
+      : message.role === "assistant" && isTranscriptArtifactProvider(message.provider);
+  }
+  return (
+    entry.type === "custom" ||
+    entry.type === "label" ||
+    entry.type === "session_info" ||
+    (entry.type === "custom_message" &&
+      (entry.customType === OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE ||
+        entry.customType === SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE))
+  );
+}
+
 function readCompactedToolHistory(branch: readonly SessionEntry[], responseId: string) {
   const boundary = branch.findLast(
     (entry) => entry.type === "compaction" || entry.type === "reset",
@@ -208,8 +229,15 @@ function readCompactedToolHistory(branch: readonly SessionEntry[], responseId: s
   }
   const first = branch
     .slice(start, branch.indexOf(boundary))
-    .find((entry) => entry.type === "message");
-  if (first?.message.role !== "assistant" || first.message.responseId !== responseId) {
+    .find(
+      (entry) =>
+        entry.type === "message" && !isOpenClawRow(entry) && !isEmptyFailedReply(entry.message),
+    );
+  if (
+    first?.type !== "message" ||
+    first.message.role !== "assistant" ||
+    first.message.responseId !== responseId
+  ) {
     return undefined;
   }
   const history = [];
@@ -217,20 +245,9 @@ function readCompactedToolHistory(branch: readonly SessionEntry[], responseId: s
   const previous = () => {
     while (cursor > 0) {
       const entry = branch[--cursor];
-      if (
-        entry?.type === "custom" ||
-        entry?.type === "label" ||
-        entry?.type === "session_info" ||
-        (entry?.type === "message" &&
-          entry.message.role === "custom" &&
-          entry.message.customType === NESTED_TOOL_ACTIVITY_CUSTOM_TYPE) ||
-        (entry?.type === "custom_message" &&
-          (entry.customType === OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE ||
-            entry.customType === SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE))
-      ) {
-        continue;
+      if (entry && !isOpenClawRow(entry)) {
+        return entry;
       }
-      return entry;
     }
     return undefined;
   };
@@ -241,7 +258,7 @@ function readCompactedToolHistory(branch: readonly SessionEntry[], responseId: s
     if (entry.type !== "message") {
       break;
     }
-    if (entry.message.role === "toolResult") {
+    if (entry.message.role === "toolResult" || isEmptyFailedReply(entry.message)) {
       continue;
     }
     if (entry.message.role === "user") {
@@ -372,17 +389,19 @@ async function recordProviderPrompt(params: {
       return 0;
     }
     const attemptRemainingMs = params.getRunAbortRemainingMs?.();
-    if (attemptRemainingMs === undefined) {
-      return allowance;
-    }
+    const enclosingRemainingMs = params.getEnclosingRemainingMs?.();
     // The earliest enclosing deadline (attempt timer or scheduler job timer)
     // must cover the recovery wait plus the provider's effective response
     // window; only spend capacity time that deadline can spare.
-    const enclosingRemainingMs = params.getEnclosingRemainingMs?.();
     const budgetMs =
-      enclosingRemainingMs === undefined
-        ? attemptRemainingMs
-        : Math.min(attemptRemainingMs, enclosingRemainingMs);
+      attemptRemainingMs === undefined
+        ? enclosingRemainingMs
+        : enclosingRemainingMs === undefined
+          ? attemptRemainingMs
+          : Math.min(attemptRemainingMs, enclosingRemainingMs);
+    if (budgetMs === undefined) {
+      return allowance;
+    }
     const effectiveResponseWindowMs = Math.min(remainingMs, budgetMs);
     const spendableMs = budgetMs - effectiveResponseWindowMs - PROVIDER_DISPATCH_RESERVE_MS;
     return Math.min(allowance, Math.max(0, spendableMs));
@@ -556,7 +575,7 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
     context: Parameters<StreamFn>[1],
     options: Parameters<StreamFn>[2],
   ) => Promise<unknown>;
-  finalizePayload?: (payload: Record<string, unknown>) => void;
+  finalizePayload?: (payload: Record<string, unknown>, model: Model) => void;
   getRunAbortRemainingMs?: () => number | undefined;
   getEnclosingRemainingMs?: () => number | undefined;
 }): (...args: Parameters<StreamFn>) => Promise<T> {
@@ -599,7 +618,7 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
           !Array.isArray(preparedPayload)
         ) {
           // SAFETY: the guard admits a non-array request object. Replay before final policy.
-          params.finalizePayload?.(preparedPayload as Record<string, unknown>);
+          params.finalizePayload?.(preparedPayload as Record<string, unknown>, payloadModel);
           preparedRequest = { model: payloadModel, body: { ...preparedPayload } };
         }
         // Socket recovery can encode this same payload over HTTP. Only a
@@ -718,7 +737,11 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
             model,
             context,
             options.sessionId,
-            (id) => readCompactedToolHistory(readBranch(), id),
+            {
+              readHistory: (id) => readCompactedToolHistory(readBranch(), id),
+              isPlaceholderResult: isPlaceholderToolResult,
+              isArtifactReply: (message) => isTranscriptArtifactProvider(message.provider),
+            },
             observedOptions,
           )
         : undefined;

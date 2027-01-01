@@ -1113,6 +1113,10 @@ textarea,
 }
 
 @keyframes text-shimmer {
+  from {
+    transform: translateX(0);
+  }
+
   to {
     transform: translateX(var(--shimmer-travel));
   }

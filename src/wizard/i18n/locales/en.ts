@@ -338,6 +338,11 @@ export const en = {
       laneCustomLabel: "Custom setup",
       laneCustomHint: "Walk through every setup option.",
       quickstartKeepRunningQuestion: "Keep OpenClaw running in the background?",
+      quickstartKeepRunningTitle: "Background service",
+      quickstartKeepRunningDetailsForeground:
+        "Yes: Installs and starts the Gateway as a background service so your apps and browser stay connected.\nNo: Keeps the Gateway in this terminal until you press Ctrl+C. You can install the background service later.",
+      quickstartKeepRunningDetails:
+        "Yes: Installs and starts the Gateway as a background service so your apps and browser stay connected.\nNo: Skips installing the background service. Install it later with the command below.",
       quickstartDashboard: "Dashboard: {url}",
       quickstartForeground: "Gateway is running in the foreground. Press Ctrl+C to stop.",
       quickstartBackground: "To keep the Gateway running in the background later: {command}",
@@ -1164,7 +1169,7 @@ export const en = {
       helpCopyToken: "3. Copy the token (starts with 'oauth:') and Client ID",
       helpCreateApp: "1. Create a Twitch application at https://dev.twitch.tv/console",
       helpEnvVars: "Env vars supported: OPENCLAW_TWITCH_ACCESS_TOKEN",
-      helpGenerateToken: "2. Generate a token with scopes: chat:read and chat:write",
+      helpGenerateToken: "2. Generate a token with scopes: chat:read and chat:edit",
       helpRequiresBot: "Twitch requires a bot account with OAuth token.",
       helpTokenTools: "   Use https://twitchtokengenerator.com/ or https://twitchapps.com/tmi/",
       oauthTokenPrompt: "Twitch OAuth token (oauth:...)",

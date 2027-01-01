@@ -64,12 +64,14 @@ export async function callGatewayFromCliRuntime<T = Record<string, unknown>>(
     defaultTimeoutMs?: number;
     timeoutMs?: number | null;
     label?: string;
+    boundTo?: Parameters<typeof callGateway>[0]["boundTo"];
     useStoredDeviceAuth?: boolean;
     requiredStoredDeviceAuthScopes?: Parameters<
       typeof callGateway
     >[0]["requiredStoredDeviceAuthScopes"];
     requireLocalBackendSharedAuth?: boolean;
     onResponse?: Parameters<typeof callGateway>[0]["onResponse"];
+    onHelloOk?: Parameters<typeof callGateway>[0]["onHelloOk"];
   },
 ) {
   assertGatewayCliMessageContext(method);
@@ -101,11 +103,13 @@ export async function callGatewayFromCliRuntime<T = Record<string, unknown>>(
         password: opts.password,
         method,
         onResponse: extra?.onResponse,
+        onHelloOk: extra?.onHelloOk,
         params,
         deviceIdentity: extra?.deviceIdentity,
         beforeDeviceIdentityLoad: prepareCliGatewayStateAccess,
         expectFinal: extra?.expectFinal ?? Boolean(opts.expectFinal),
         scopes: extra?.scopes,
+        boundTo: extra?.boundTo,
         useStoredDeviceAuth: extra?.useStoredDeviceAuth,
         requiredStoredDeviceAuthScopes: extra?.requiredStoredDeviceAuthScopes,
         requireLocalBackendSharedAuth: extra?.requireLocalBackendSharedAuth,

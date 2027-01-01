@@ -140,12 +140,14 @@ export function registerAgentRunContext(
     existing.verboseLevel = context.verboseLevel;
   }
   existing.completionSource ??= context.completionSource;
+  existing.subagentCompletionRunIds ??= context.subagentCompletionRunIds;
   existing.execSourceRunId ??= context.execSourceRunId;
   existing.resumesRunId ??= context.resumesRunId;
   existing.wakeSource ??= context.wakeSource;
   existing.replyOrigin ??= context.replyOrigin;
   existing.iosCompletion ??= context.iosCompletion;
   existing.onRestartResumeSaved ??= context.onRestartResumeSaved;
+  existing.restartTraceparent ??= context.restartTraceparent;
   if (context.sessionEventDelivery === false) {
     existing.sessionEventDelivery = false;
   }
@@ -166,6 +168,7 @@ export function registerAgentRunContext(
     "projectSessionMessages",
     "projectNodePermissionNotices",
     "replyOwnedByPeerSession",
+    "hiddenHelper",
   ] as const) {
     if (context[key] !== undefined) {
       existing[key] = context[key];

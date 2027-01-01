@@ -3,6 +3,7 @@ import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "@openclaw/ai/internal/shared";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { Type } from "typebox";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { runWithJobBudget } from "../../../shared/abort-deadline-budget.js";
 import {
   createAssistant,
   createAssistantResultStream,
@@ -104,4 +105,60 @@ it("observes canonical request prefixes before managed cache consumption and ski
   });
 
   expect(observeRequest.mock.calls[0]?.[1]).toMatchObject({ systemPrompt, tools: [tool] });
+});
+
+it("caps optional history recovery by the operation timeout and enclosing job budget", async () => {
+  const budgets: Array<number | undefined> = [];
+  const runCase = (options: {
+    limitMs?: number;
+    jobRemainingMs?: number;
+    attemptRemainingMs?: number;
+  }) =>
+    runWithJobBudget(
+      () => options.jobRemainingMs,
+      async () => {
+        const { activeSession } = createSession();
+        activeSession.agent.streamFn = (model) =>
+          createAssistantResultStream(createAssistant(model, "Done."));
+        const base = createBaseInput();
+        await submitEmbeddedAttemptPrompt({
+          ...base,
+          attempt: {
+            ...base.attempt,
+            trigger: "cron",
+            config:
+              options.limitMs !== undefined
+                ? { timeouts: { "agent.prompt-worker-capacity-wait": options.limitMs } }
+                : {},
+          },
+          activeSession,
+          getRunAbortRemainingMs: () => options.attemptRemainingMs,
+          effectiveResponseWindowMs: 20_000,
+          onModelRequest: (
+            _model,
+            _context,
+            _signal,
+            _pressure,
+            _extends,
+            capacityWaitBudgetMs,
+          ) => {
+            budgets.push(capacityWaitBudgetMs);
+            return undefined;
+          },
+          promptActiveSession: async (_prompt, promptOptions) => {
+            promptOptions?.preflightResult?.(true);
+            await activeSession.agent.streamFn(testModel, { messages: [] });
+          },
+        });
+      },
+    );
+
+  // Operation timeout policy overrides the 2s default when enclosing clocks allow it.
+  await runCase({ limitMs: 600, jobRemainingMs: 23_000, attemptRemainingMs: 25_000 });
+  // The earlier scheduler job clock further reduces the spendable budget below the policy limit.
+  await runCase({ limitMs: 600, jobRemainingMs: 20_600, attemptRemainingMs: 25_000 });
+  // An unlimited embedded attempt still derives the budget from the scheduler job clock.
+  await runCase({ jobRemainingMs: 21_000, attemptRemainingMs: undefined });
+
+  expect(budgets).toEqual([600, 350, 750]);
 });

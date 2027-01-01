@@ -33,10 +33,10 @@ import {
 } from "../../../shared/tool-activity-heartbeat.js";
 import { createAgentRunRestartAbortError } from "../../run-termination.js";
 import type { StreamFn } from "../../runtime/index.js";
-import { activeFirstEventWatchdog } from "../provider-prompt-state.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
+import { activeFirstEventWatchdog } from "../provider-prompt-state.js";
 import { wrapStreamFnRepairMalformedToolCallArguments } from "./attempt.tool-call-argument-repair.js";
-import { streamWithIdleTimeout } from "./llm-idle-timeout.js";
+import { resolveLlmCapacityWaitMs, streamWithIdleTimeout } from "./llm-idle-timeout.js";
 import { withEmbeddedAttemptToolActivity } from "./tool-activity-heartbeat.js";
 
 function openStream(
@@ -280,6 +280,42 @@ describe("streamWithIdleTimeout", () => {
     },
   );
 
+  it("resolves the prompt-worker capacity wait from configured operation timeouts", async () => {
+    const cfg = {
+      timeouts: { "agent.prompt-worker-capacity-wait": 3_500 },
+    } as unknown as NonNullable<Parameters<typeof resolveLlmCapacityWaitMs>[0]>["cfg"];
+    const waitMs = resolveLlmCapacityWaitMs({ cfg });
+    expect(waitMs).toBe(3_500);
+    expect(resolveLlmCapacityWaitMs()).toBe(2_000);
+    const source = createAssistantMessageEventStream();
+    let watchdog: ReturnType<typeof activeFirstEventWatchdog.getStore>;
+    const guarded = streamWithIdleTimeout(
+      () => {
+        watchdog = activeFirstEventWatchdog.getStore();
+        return source;
+      },
+      20_000,
+      vi.fn(),
+      { capacityWaitMs: waitMs },
+    )(
+      {} as Parameters<StreamFn>[0],
+      {} as Parameters<StreamFn>[1],
+      {
+        firstEventTimeoutMs: 20_000,
+      } as NonNullable<Parameters<StreamFn>[2]> & FirstStreamEventInternalOptions,
+    );
+    const iterator = (await guarded)[Symbol.asyncIterator]();
+    const next = iterator.next();
+    try {
+      expect(watchdog?.capacityWaitMs).toBe(3_500);
+      source.push(textDelta("configured capacity reply"));
+      await next;
+    } finally {
+      source.end(makeAgentAssistantMessage({ content: [], stopReason: "aborted" }));
+      await iterator.return?.();
+    }
+  });
+
   it("returns granted capacity wait time to the pending first-event deadline", async () => {
     const created = createDeferred<AssistantMessageEventStream>();
     const source = createAssistantMessageEventStream();
@@ -292,9 +328,13 @@ describe("streamWithIdleTimeout", () => {
       },
       20_000,
       onIdleTimeout,
-    )({} as Parameters<StreamFn>[0], {} as Parameters<StreamFn>[1], {
-      firstEventTimeoutMs: 20_000,
-    } as NonNullable<Parameters<StreamFn>[2]> & FirstStreamEventInternalOptions);
+    )(
+      {} as Parameters<StreamFn>[0],
+      {} as Parameters<StreamFn>[1],
+      {
+        firstEventTimeoutMs: 20_000,
+      } as NonNullable<Parameters<StreamFn>[2]> & FirstStreamEventInternalOptions,
+    );
     const outcome = Promise.resolve(opening).then(
       () => "resolved",
       (error: unknown) => error,
@@ -352,9 +392,13 @@ describe("streamWithIdleTimeout", () => {
       },
       60_000,
       vi.fn(),
-    )({} as Parameters<StreamFn>[0], {} as Parameters<StreamFn>[1], {
-      firstEventTimeoutMs: 120_000,
-    } as NonNullable<Parameters<StreamFn>[2]> & FirstStreamEventInternalOptions);
+    )(
+      {} as Parameters<StreamFn>[0],
+      {} as Parameters<StreamFn>[1],
+      {
+        firstEventTimeoutMs: 120_000,
+      } as NonNullable<Parameters<StreamFn>[2]> & FirstStreamEventInternalOptions,
+    );
     const beforeReadCapacityWaitMs = watchdog?.capacityWaitMs;
     const iterator = (await guarded)[Symbol.asyncIterator]();
     const next = iterator.next().catch((error: unknown) => error);
@@ -380,9 +424,13 @@ describe("streamWithIdleTimeout", () => {
       300_000,
       vi.fn(),
       { scope: "creation-only" },
-    )({} as Parameters<StreamFn>[0], {} as Parameters<StreamFn>[1], {
-      firstEventTimeoutMs: 300_000,
-    } as NonNullable<Parameters<StreamFn>[2]> & FirstStreamEventInternalOptions);
+    )(
+      {} as Parameters<StreamFn>[0],
+      {} as Parameters<StreamFn>[1],
+      {
+        firstEventTimeoutMs: 300_000,
+      } as NonNullable<Parameters<StreamFn>[2]> & FirstStreamEventInternalOptions,
+    );
     const iterator = (await guarded)[Symbol.asyncIterator]();
     const next = iterator.next().catch((error: unknown) => error);
     try {
@@ -414,9 +462,13 @@ describe("streamWithIdleTimeout", () => {
         },
         20_000,
         onIdleTimeout,
-      )({} as Parameters<StreamFn>[0], {} as Parameters<StreamFn>[1], {
-        firstEventTimeoutMs: 20_000,
-      } as NonNullable<Parameters<StreamFn>[2]> & FirstStreamEventInternalOptions);
+      )(
+        {} as Parameters<StreamFn>[0],
+        {} as Parameters<StreamFn>[1],
+        {
+          firstEventTimeoutMs: 20_000,
+        } as NonNullable<Parameters<StreamFn>[2]> & FirstStreamEventInternalOptions,
+      );
       const outcome = Promise.resolve(opening).then(
         () => "resolved",
         (error: unknown) => error,

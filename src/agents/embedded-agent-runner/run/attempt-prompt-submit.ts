@@ -5,12 +5,13 @@ import {
   runWithSessionSourceScope,
   type SessionSourceAssertion,
 } from "../../../config/sessions/session-source-authority.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import { SESSION_READ_CAPACITY_WAIT_MS } from "../../../infra/worker-task-capacity-wait.js";
 import type { ImageContent, UserMessage } from "../../../llm/types.js";
 import { isRecordedAudioFact, readPersistedMediaFacts } from "../../../media/media-facts.js";
 import { readUnsentTurnRecordings } from "../../../sessions/reply-operation-steered-input.js";
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
-import { readEnclosingJobBudgetMs } from "../../../shared/abort-deadline-budget.js";
+import { readJobRemainingBudgetMs } from "../../../shared/abort-deadline-budget.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { isTextContentBlock } from "../../content-blocks.js";
 import {
@@ -90,13 +91,12 @@ export function optionalHistoryCapacityWaitMs(input: {
   attemptRemainingMs: number | undefined;
   responseWindowMs: number | undefined;
   trigger?: EmbeddedRunTrigger;
-  runId?: string;
-  signal?: AbortSignal;
+  capacityWaitLimitMs?: number;
 }): number {
   if (checkpointSummaryRequest.getStore() === true || input.responseWindowMs === undefined) {
     return 0;
   }
-  const externalRemainingMs = readEnclosingJobBudgetMs(input.runId, input.signal);
+  const externalRemainingMs = readJobRemainingBudgetMs();
   // A cron job's watchdog starts outside the embedded attempt. If that
   // enclosing budget is unavailable for a cron run, skip optional recovery.
   if (input.trigger === "cron" && externalRemainingMs === undefined) {
@@ -114,7 +114,10 @@ export function optionalHistoryCapacityWaitMs(input: {
   // the earliest enclosing budget (job watchdog or attempt timer).
   const effectiveResponseWindowMs = Math.min(budgetMs, input.responseWindowMs);
   const spendableMs = budgetMs - effectiveResponseWindowMs - HISTORY_DISPATCH_RESERVE_MS;
-  return Math.min(SESSION_READ_CAPACITY_WAIT_MS, Math.max(0, spendableMs));
+  return Math.min(
+    input.capacityWaitLimitMs ?? SESSION_READ_CAPACITY_WAIT_MS,
+    Math.max(0, spendableMs),
+  );
 }
 
 export async function submitEmbeddedAttemptPrompt(input: {
@@ -131,10 +134,12 @@ export async function submitEmbeddedAttemptPrompt(input: {
     | "userTurnTranscriptRecorder"
     | "inputAlreadyDelivered"
     | "abortSignal"
+    | "config"
     | "trigger"
   > &
     Partial<Pick<EmbeddedRunAttemptParams, "runId">>;
   beforePrompt?: () => Promise<void>;
+  onForegroundRequest?: () => void;
   registration?: ActiveEmbeddedRunAttachment;
   activeSession: PromptSubmissionSession;
   appendContext?: string;
@@ -180,6 +185,11 @@ export async function submitEmbeddedAttemptPrompt(input: {
   transcriptPrompt: string;
 }): Promise<void> {
   const { activeSession, attempt } = input;
+  const capacityWaitLimitMs = resolveTimeoutMs(
+    "agent.prompt-worker-capacity-wait",
+    SESSION_READ_CAPACITY_WAIT_MS,
+    attempt.config,
+  );
   if (attempt.inputAlreadyDelivered) {
     attempt.abortSignal?.throwIfAborted();
     input.assertHostActive?.();
@@ -239,6 +249,46 @@ export async function submitEmbeddedAttemptPrompt(input: {
         activeSession.sessionManager
           ? captureSessionModelContextView(activeSession.sessionManager)
           : undefined;
+      const assertActiveBeforeScope =
+        input.assertHostActive?.assertScopeCurrent ??
+        (input.assertHostActive?.prepareSessionSourceScope ? undefined : input.assertHostActive);
+      const assertBeforeScope = () => {
+        options?.signal?.throwIfAborted();
+        assertActiveBeforeScope?.();
+      };
+      assertBeforeScope();
+      const persistenceStartedAt = !attemptDispatched && recordPrepWait ? Date.now() : undefined;
+      await userTurnRecorder?.waitForRuntimePersistence();
+      assertBeforeScope();
+      await input.persistToolResultProjections();
+      if (persistenceStartedAt !== undefined) {
+        recordPrepWait?.("model-dispatch.transcript-persistence", persistenceStartedAt);
+      }
+      assertBeforeScope();
+      const foregroundRequest = captureCurrentPromptForModel && !activeSession.isCompacting;
+      const tokenPressureStartedAt = measure && foregroundRequest ? Date.now() : undefined;
+      const fixedTokenPressure = foregroundRequest
+        ? input.prepareRequestTokenPressure?.(context, model)
+        : undefined;
+      if (tokenPressureStartedAt !== undefined) {
+        recordPrepWait?.("model-dispatch.token-pressure", tokenPressureStartedAt);
+      }
+      const observation = foregroundRequest
+        ? await input.onModelRequest?.(
+            model,
+            context,
+            options?.signal,
+            fixedTokenPressure,
+            undefined,
+            optionalHistoryCapacityWaitMs({
+              attemptRemainingMs: input.getRunAbortRemainingMs?.(),
+              responseWindowMs: input.effectiveResponseWindowMs,
+              trigger: input.attempt.trigger,
+              capacityWaitLimitMs,
+            }),
+          )
+        : undefined;
+      assertBeforeScope();
       return runWithSessionSourceScope(
         input.assertHostActive,
         async () => {
@@ -246,40 +296,6 @@ export async function submitEmbeddedAttemptPrompt(input: {
             options?.signal?.throwIfAborted();
             (input.assertHostActive?.assertScopeCurrent ?? input.assertHostActive)?.();
           };
-          const persistenceStartedAt =
-            !attemptDispatched && recordPrepWait ? Date.now() : undefined;
-          await userTurnRecorder?.waitForRuntimePersistence();
-          assertRequestCurrent();
-          await input.persistToolResultProjections();
-          if (persistenceStartedAt !== undefined) {
-            recordPrepWait?.("model-dispatch.transcript-persistence", persistenceStartedAt);
-          }
-          assertRequestCurrent();
-          const foregroundRequest = captureCurrentPromptForModel && !activeSession.isCompacting;
-          const tokenPressureStartedAt = measure && foregroundRequest ? Date.now() : undefined;
-          const fixedTokenPressure = foregroundRequest
-            ? input.prepareRequestTokenPressure?.(context, model)
-            : undefined;
-          if (tokenPressureStartedAt !== undefined) {
-            recordPrepWait?.("model-dispatch.token-pressure", tokenPressureStartedAt);
-          }
-          const observation = foregroundRequest
-            ? await input.onModelRequest?.(
-                model,
-                context,
-                options?.signal,
-                fixedTokenPressure,
-                undefined,
-                optionalHistoryCapacityWaitMs({
-                  attemptRemainingMs: input.getRunAbortRemainingMs?.(),
-                  responseWindowMs: input.effectiveResponseWindowMs,
-                  trigger: input.attempt.trigger,
-                  runId: input.attempt.runId,
-                  signal: input.attempt.abortSignal,
-                }),
-              )
-            : undefined;
-          assertRequestCurrent();
           const { compactBeforeRequest, measureRequestBoundaryCompaction } = input;
           let requestContext = context;
           if (foregroundRequest && compactBeforeRequest) {
@@ -320,8 +336,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
                     attemptRemainingMs: input.getRunAbortRemainingMs?.(),
                     responseWindowMs: input.effectiveResponseWindowMs,
                     trigger: input.attempt.trigger,
-                    runId: input.attempt.runId,
-                    signal: input.attempt.abortSignal,
+                    capacityWaitLimitMs,
                   }),
                 );
                 declarePromptHistoryRewrite({ ...attempt, reason: "pruning" });
@@ -400,6 +415,9 @@ export async function submitEmbeddedAttemptPrompt(input: {
             }
           }
           input.startProviderRequestPreparation?.();
+          if (foregroundRequest) {
+            input.onForegroundRequest?.();
+          }
           const stream = await baseStreamFn(model, requestContext, requestOptions);
           const handoff = foregroundRequest ? input.contextHandoff?.record : undefined;
           if (handoff) {

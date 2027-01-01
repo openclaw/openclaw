@@ -20,10 +20,7 @@ import {
 } from "../../infra/worker-task-capacity.js";
 import { WorkerTaskError, WorkerTaskPool } from "../../infra/worker-task-pool.js";
 import type { Message } from "../../llm/types.js";
-import {
-  attachAbortRemainingBudgetMs,
-  runWithJobBudget,
-} from "../../shared/abort-deadline-budget.js";
+import { runWithJobBudget } from "../../shared/abort-deadline-budget.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
@@ -797,6 +794,97 @@ describe("final model request gate", () => {
     await expect(wrapped(model, context, { signal: controller.signal })).rejects.toThrow();
     expect(gate).toHaveBeenCalledTimes(3);
   });
+
+  it("passes the wire-adapted model to finalizePayload and settled-turn checks", async ({
+    onTestFinished,
+  }) => {
+    const runId = "adapted-wire-api";
+    onTestFinished(() => clearProviderPromptState(runId));
+    const observed = getProviderPromptState(runId);
+    const catalogModel = {
+      ...model,
+      provider: "lmstudio",
+      api: "openai-completions" as const,
+    };
+    const wireModel = {
+      ...catalogModel,
+      api: "anthropic-messages" as const,
+    };
+    const parentBody = {
+      model: catalogModel.id,
+      messages: [{ role: "user", content: "Question" }],
+      tools: [{ name: "exec", input_schema: { type: "object" } }],
+    };
+    let finalizedBody: Record<string, unknown> | undefined;
+    const parentWrapped = wrapStreamFnWithProviderPromptState({
+      state: observed,
+      effectiveContextTokenBudget: 128000,
+      streamFn: async (_model, _context, options) => {
+        await options?.onPayload?.(structuredClone(parentBody), wireModel);
+        return createResultStream("stop");
+      },
+    });
+    await parentWrapped(catalogModel, context, {});
+    expect(readSettledTurnRequest({ model: catalogModel, runId })).toEqual(parentBody);
+
+    const saved = readSessionForkContext({
+      modelId: catalogModel.id,
+      model: catalogModel,
+      runId,
+    }).preparedRequest;
+    expect(saved?.model.api).toBe("anthropic-messages");
+
+    const forkWrapped = wrapStreamFnWithProviderPromptState({
+      state: {},
+      effectiveContextTokenBudget: 128000,
+      finalizePayload: (payload, payloadModel) =>
+        applySessionForkRequest(
+          payload,
+          {
+            preparedRequest: saved?.body,
+            preparedRequestApi: saved?.model.api,
+            ownOutputLimit: false,
+          },
+          { api: payloadModel.api, allowedTools: [] },
+        ),
+      streamFn: async (_model, _context, options) => {
+        const payload = {
+          model: catalogModel.id,
+          messages: [
+            { role: "user", content: "Question" },
+            { role: "user", content: "Review" },
+          ],
+          tools: [{ name: "exec", input_schema: { type: "object" } }],
+        };
+        finalizedBody = (await options?.onPayload?.(payload, wireModel)) as
+          | Record<string, unknown>
+          | undefined;
+        return createResultStream("stop");
+      },
+    });
+    await forkWrapped(catalogModel, context, {});
+    expect(finalizedBody?.tool_choice).toEqual({ type: "none" });
+
+    const reversedRunId = "adapted-wire-api-reversed";
+    onTestFinished(() => clearProviderPromptState(reversedRunId));
+    const reversedCatalog = { ...model, provider: "lmstudio", api: "anthropic-messages" as const };
+    const reversedWire = { ...reversedCatalog, api: "openai-completions" as const };
+    const reversedWrapped = wrapStreamFnWithProviderPromptState({
+      state: getProviderPromptState(reversedRunId),
+      effectiveContextTokenBudget: 128000,
+      streamFn: async (_model, _context, options) => {
+        await options?.onPayload?.(
+          { messages: [{ role: "user", content: "Structured" }] },
+          reversedWire,
+        );
+        return createResultStream("stop");
+      },
+    });
+    await reversedWrapped(reversedCatalog, context, {});
+    expect(
+      readSettledTurnRequest({ model: reversedCatalog, runId: reversedRunId }),
+    ).toBeUndefined();
+  });
 });
 
 describe("provider prompt worker capacity handling", () => {
@@ -1469,7 +1557,6 @@ describe("provider prompt worker capacity handling", () => {
       attemptRemainingMs: 61_900,
       responseWindowMs: 60_000,
       trigger: "cron" as const,
-      signal: AbortSignal.any([new AbortController().signal, new AbortController().signal]),
     };
     expect(optionalHistoryCapacityWaitMs(input)).toBe(0);
     runWithJobBudget(
@@ -1520,31 +1607,63 @@ describe("provider prompt worker capacity handling", () => {
     }
   });
 
+  it("honors the enclosing job deadline when the attempt has no timer", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
+    const payload = { input: "unlimited attempt job budget", model: model.id };
+    vi.mocked(prepareProviderPrompt).mockClear();
+    const capacity = createDeferred();
+    const worker = vi
+      .spyOn(promptPool(), "run")
+      .mockRejectedValueOnce(overloadedError(capacity.promise))
+      .mockResolvedValue({
+        kind: "provider",
+        prompt: prepareProviderPrompt({ payload, encode: false }),
+      });
+    vi.mocked(prepareProviderPrompt).mockClear();
+    setTimeout(() => capacity.resolve(), 1_000);
+    try {
+      const startedAt = performance.now();
+      let completedAt: number | undefined;
+      const pending = submitProviderPrompt(payload, {
+        firstEventTimeoutMs: 20_000,
+        getEnclosingRemainingMs: () => 20_500,
+      }).then((result) => {
+        completedAt = performance.now() - startedAt;
+        return result;
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await pending;
+
+      // 20.5 s job - 20 s provider window - 250 ms dispatch reserve = 250 ms.
+      expect(completedAt).toBe(250);
+      expect(worker).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(prepareProviderPrompt)).toHaveBeenCalledTimes(1);
+    } finally {
+      capacity.resolve();
+      worker.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("bounds history recovery by the earlier cron job remaining time", () => {
-    const controller = new AbortController();
-    attachAbortRemainingBudgetMs(controller.signal, () => 60_400);
-    expect(
-      optionalHistoryCapacityWaitMs({
-        attemptRemainingMs: 61_900,
-        responseWindowMs: 60_000,
-        trigger: "cron",
-        signal: controller.signal,
-      }),
-    ).toBe(150);
-    expect(
-      optionalHistoryCapacityWaitMs({
-        attemptRemainingMs: 61_900,
-        responseWindowMs: 60_000,
-        trigger: "cron",
-        signal: new AbortController().signal,
-      }),
-    ).toBe(0);
+    const cronInput = {
+      attemptRemainingMs: 61_900,
+      responseWindowMs: 60_000,
+      trigger: "cron" as const,
+    };
+    expect(optionalHistoryCapacityWaitMs(cronInput)).toBe(0);
+    runWithJobBudget(
+      () => 60_400,
+      () => {
+        expect(optionalHistoryCapacityWaitMs(cronInput)).toBe(150);
+        expect(optionalHistoryCapacityWaitMs({ ...cronInput, capacityWaitLimitMs: 100 })).toBe(100);
+      },
+    );
     expect(
       optionalHistoryCapacityWaitMs({
         attemptRemainingMs: 30_000,
         responseWindowMs: 20_000,
         trigger: "user",
-        signal: new AbortController().signal,
       }),
     ).toBe(SESSION_READ_CAPACITY_WAIT_MS);
   });

@@ -423,7 +423,7 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
               </openclaw-modal-actions>
             </Show>
             <Show when={displayPhase() === "done"}>
-              <openclaw-modal-actions class="oc-dialog__footer model-setup-wizard__footer">
+              <openclaw-modal-actions class="oc-dialog__footer modal-actions--wide model-setup-wizard__footer">
                 <button
                   ref={autofocusRef}
                   type="button"

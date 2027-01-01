@@ -368,6 +368,8 @@ it("reads the base catalog from the base SQL, not the head's generated catalogs"
 it("fails any classifier edit", () => {
   const [message] = evaluate("agent", {}, ["src/infra/sqlite-schema-contract.ts"]);
   expect(message).toContain("cannot be decided cheaply");
+  expect(message).toContain("not about a raised floor");
+  expect(message).toContain("/allow-schema-floor-change");
 });
 
 it.each(["strict", "fresh"] as const)(

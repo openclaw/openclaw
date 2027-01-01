@@ -12,6 +12,7 @@ import {
   clampTimerTimeoutMs,
   MAX_TIMER_TIMEOUT_MS,
 } from "@openclaw/normalization-core/number-coercion";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { areDiagnosticsEnabledForProcess } from "../../../infra/diagnostic-events.js";
 import { toErrorObject } from "../../../infra/errors.js";
@@ -152,6 +153,14 @@ export function resolveLlmFirstEventTimeoutMs(params?: LlmTimeoutParams): number
   return resolveLlmTimeoutMs("first-event", params);
 }
 
+export function resolveLlmCapacityWaitMs(params?: LlmTimeoutParams): number {
+  return resolveTimeoutMs(
+    "agent.prompt-worker-capacity-wait",
+    SESSION_READ_CAPACITY_WAIT_MS,
+    params?.cfg,
+  );
+}
+
 export function streamWithIdleTimeout(
   baseFn: StreamFn,
   timeoutMs: number,
@@ -160,6 +169,7 @@ export function streamWithIdleTimeout(
     runId?: string;
     scope?: "creation-and-gaps" | "creation-only";
     watchdogAttempt?: Pick<SessionControllerWatchdogAttempt, "beginRequest">;
+    capacityWaitMs?: number;
   },
 ): StreamFn {
   const guardIterationGaps = opts?.scope !== "creation-only";
@@ -171,7 +181,7 @@ export function streamWithIdleTimeout(
     const firstEventTimeoutMs = clampTimeoutMs(getFirstStreamEventTimeoutMs(options) ?? timeoutMs);
     const firstEventCapacityWaitMs =
       firstEventTimeoutMs >= 20_000 && timeoutMs >= firstEventTimeoutMs
-        ? SESSION_READ_CAPACITY_WAIT_MS
+        ? clampTimeoutMs(opts?.capacityWaitMs ?? SESSION_READ_CAPACITY_WAIT_MS)
         : 0;
     let watchdogDeadlineAtMs: number | undefined = Date.now() + firstEventTimeoutMs;
     let firstEventDeadlineMonotonicMs: number | undefined = performance.now() + firstEventTimeoutMs;

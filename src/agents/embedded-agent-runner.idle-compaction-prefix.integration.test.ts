@@ -156,7 +156,7 @@ it.for(["valid", "malformed", "restored-cold", "restored-warm", "code-mode", "re
           }
         };
         try {
-          warm.recovered = true;
+          warm.recoverAtMs = Infinity;
           warm.candidates = new Map();
           warm.notedSkips = new Map();
           warm.providerBackoffUntil = new Map();
@@ -248,6 +248,7 @@ it.for(["valid", "malformed", "restored-cold", "restored-warm", "code-mode", "re
           notePromptCacheKeepWarmChange({ ...target, scope: "transcript" }, lastPingAt);
           clock.mockReturnValue(lastPingAt + 4 * minute);
           await runPromptCacheKeepWarm(signal);
+          await Promise.all([...warm.summaries.values()].map(({ done }) => done));
           await waitForSessionMaintenance(sessionKey);
           const forks = requests.slice(1);
           expect(forks).toHaveLength(reply === "malformed" ? 2 : 1);
@@ -381,6 +382,7 @@ it.for(["silent", "interrupted", "unusable-summary"] as const)(
         const key = promptCacheKeepWarmCandidateKey(target.agentId, sessionKey);
         const host = getAiTransportHost();
         const requests: unknown[] = [];
+        const utilityModels: string[] = [];
         const run = async (runId: string, prompt: string) => {
           const admission = prepareSystemAgentRunAdmission(config, runId, "main", "cold-return");
           try {
@@ -484,10 +486,15 @@ it.for(["silent", "interrupted", "unusable-summary"] as const)(
           configureAiTransportHost({
             ...host,
             buildModelFetch: () => async (input, init) => {
-              requests.push(await new Request(input, init).json());
+              const body = (await new Request(input, init).json()) as { model: string };
+              if (body.model === model) {
+                requests.push(body);
+              } else {
+                utilityModels.push(body.model);
+              }
               return providerResponse({
                 api,
-                model,
+                model: body.model,
                 id: `msg_cold_${requests.length}`,
                 messageId: `cold_${requests.length}`,
                 text: "Acknowledged.",
@@ -497,6 +504,7 @@ it.for(["silent", "interrupted", "unusable-summary"] as const)(
           });
           await run(`${sessionId}-back`, "I am back.");
           expect(requests).toHaveLength(1);
+          expect(utilityModels).toHaveLength(2);
           const first = snapshotProviderPrefix(api, requests[0]);
           const sent = first.history.join("");
           expect(sent).toContain("I am back.");
@@ -507,6 +515,7 @@ it.for(["silent", "interrupted", "unusable-summary"] as const)(
 
           await run(`${sessionId}-next`, "And the next one?");
           expect(requests).toHaveLength(2);
+          expect(utilityModels).toHaveLength(2);
           assertStableProviderPrefix(first, snapshotProviderPrefix(api, requests[1]), {
             label: "warm turn after the return",
           });
