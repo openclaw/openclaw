@@ -263,6 +263,23 @@ describe("chat pane read markers", () => {
     );
   });
 
+  it.each([
+    { name: "without any read time", times: {}, patches: 1 },
+    { name: "without any activity", times: { lastActivityAt: undefined }, patches: 0 },
+    { name: "with a creation time", times: { createdAt: 1 }, patches: 0 },
+    { name: "with a read time", times: { lastReadAt: 1 }, patches: 0 },
+  ])("saves the first read of a chat $name $patches times", async ({ times, patches }) => {
+    const { pane, patch } = createReadMarkerPane({});
+    const row = unreadRow({ unread: false, lastActivityAt: 20, ...times });
+
+    pane.markSessionRead(row);
+    await Promise.resolve();
+    pane.markSessionRead(row);
+    pane.markSessionRead({ ...row, lastReadAt: 30 });
+
+    expect(patch).toHaveBeenCalledTimes(patches);
+  });
+
   it("retries the read patch after a null (unsent) resolution", async () => {
     const { pane, patch } = createReadMarkerPane();
     const row = unreadRow({ label: "Unread" });

@@ -185,6 +185,10 @@ type Deadline = (phase?: "start" | "first" | "part" | "config", gapMs?: number) 
 type Pending = WatchTime & {
   chat?: WatchTime;
   kind?: "send" | "read" | null;
+  send?: { sessionKey: unknown; agentId: unknown; runId: unknown };
+  replyStarted?: boolean;
+  subscriptionGuard?: number | "first-reply";
+  expire?: (timeoutMs: number) => void;
   window?: Deadline;
   historyMs?: number;
   waitMs?: number;
@@ -209,13 +213,40 @@ export class GatewayBrowserClient {
   #pendingOwner: ReturnType<typeof Promise.withResolvers<void>> | undefined;
   #connectDispatch = Promise.withResolvers<boolean>();
   readonly #initialConnectDispatch = this.#connectDispatch.promise.then(() => undefined);
-  readonly #chatEvents = new GatewayChatEvents((reason) => this.forceReconnect(reason));
+  readonly #chatEvents = new GatewayChatEvents(
+    (reason) => this.forceReconnect(reason),
+    () => {
+      this.#lastInboundActivityAt.textAdvanced = true;
+    },
+  );
+  readonly #deliverEvent: GatewayEventListener = (event) => {
+    const at = this.#lastInboundActivityAt;
+    if (this.#replyParts && at.textAdvanced && isRecord(event.payload)) {
+      const { sessionKey, agentId, runId } = event.payload;
+      for (const request of this.#awaitingReply.values()) {
+        const send = request.send;
+        if (
+          send &&
+          send.sessionKey === sessionKey &&
+          send.runId === runId &&
+          (send.agentId === undefined || send.agentId === agentId)
+        ) {
+          request.replyStarted = true;
+        }
+      }
+    }
+    this.#opts.onEvent?.(event);
+  };
   #scopeUpgradeRuntime: Promise<GatewayScopeUpgrade> | null = null;
   #helloFeatureCatalog?: GatewayHelloFeatureCatalog | false;
   #pendingFeatures?: GatewayHelloOk["features"];
   #connectionHello: GatewayHelloOk | null = null;
   #replyParts?: SessionReplyParts;
-  #lastInboundActivityAt: WatchTime & { pipeline?: Pending; lag?: boolean } = watchTime();
+  #lastInboundActivityAt: WatchTime & {
+    pipeline?: Pending;
+    lag?: boolean;
+    textAdvanced?: boolean;
+  } = watchTime();
   #shownAt: WatchTime | undefined = this.#lastInboundActivityAt;
   #lastPart = this.#lastInboundActivityAt;
   #silenceCheckedAt = watchTime();
@@ -275,12 +306,19 @@ export class GatewayBrowserClient {
         if (!this.#controlUiHandshake || !webchat || isNativeMobileHost()) {
           return createBrowserGatewaySocket(this.#opts.url, handlers, timeoutMs);
         }
-        const parts = new SessionReplyParts();
+        const parts = new SessionReplyParts(() => {
+          this.#lastInboundActivityAt = watchTime();
+          this.#clearInboundSilenceProbe();
+          this.#silentSendAt &&= this.#client.hasPendingRequests
+            ? this.#lastInboundActivityAt
+            : null;
+        });
         this.#replyParts = parts;
         const message = (raw: string) => {
           if (parts !== this.#replyParts) {
             return;
           }
+          this.#expireDirectHistory(parts.receivingId());
           const frame = parts.receive(raw);
           if (frame === false) {
             this.#lastInboundActivityAt = this.#silentSendAt = watchTime();
@@ -443,7 +481,7 @@ export class GatewayBrowserClient {
           this.#handlePairingResolution(event);
           return;
         }
-        this.#chatEvents.dispatch(event, this.#opts.onEvent);
+        this.#chatEvents.dispatch(event, this.#deliverEvent);
       },
       onGap: (info) => this.#opts.onGap?.(info),
       onActivity: (responseId) => {
@@ -451,6 +489,7 @@ export class GatewayBrowserClient {
         this.#silentSendAt = null;
         this.#clearInboundSilenceProbe(responseId);
         if (responseId !== undefined) {
+          this.#replyParts?.retire(responseId);
           this.#retireReplyDeadline(responseId);
         }
       },
@@ -489,7 +528,8 @@ export class GatewayBrowserClient {
             }
           });
         }
-        this.#replyParts?.retire(id);
+        const expired = errorCode === "CLIENT_TIMEOUT" || errorCode === "CLIENT_ABORTED";
+        this.#replyParts?.retire(id, expired && method === "sessions.messages.subscribe");
         this.#opts.onRequestTiming?.(timing);
       },
       traceRequest: traceGatewayRequest,
@@ -834,10 +874,21 @@ export class GatewayBrowserClient {
     }
     return slept;
   }
+
+  #expireDirectHistory(id: string | undefined) {
+    const request = id ? this.#awaitingReply.get(id) : undefined;
+    const budget = request?.subscriptionGuard;
+    if (id && typeof budget === "number" && elapsedMs(this.#lastPart) >= budget) {
+      this.#retireReplyDeadline(id);
+      request?.expire?.(budget);
+    }
+  }
+
   checkInboundSilence(wake?: boolean): void {
     if (!this.connected || this.#maxInboundSilenceMs === null) {
       return;
     }
+    this.#expireDirectHistory(this.#replyParts?.receivingId());
     if (typeof document !== "undefined" && document.visibilityState !== "visible") {
       this.#shownAt = undefined;
       this.#clearInboundSilenceProbe();
@@ -862,8 +913,10 @@ export class GatewayBrowserClient {
     if (!this.#firstReplyTimer) {
       for (const [id, sent] of this.#awaitingReply) {
         if (
+          (!sent.replyStarted || sent.done) &&
           (id !== this.#replyParts?.receivingId() ||
-            (elapsedMs(this.#lastPart, now) >= 5_000 && !sent.window)) &&
+            (sent.subscriptionGuard === "first-reply" &&
+              elapsedMs(this.#lastPart, now) >= UNANSWERED_REQUEST_SILENCE_MS)) &&
           elapsedMs(sent, now) >= Math.max(FIRST_REPLY_TIMEOUT_MS, (sent.historyMs ?? 0) * 2)
         ) {
           return this.forceReconnect("gateway first reply timeout");
@@ -1294,6 +1347,7 @@ export class GatewayBrowserClient {
     const query = subscribe && body?.initialHistory;
     const subscription = subscribe || method === "sessions.messages.unsubscribe";
     let retiring: Set<Pending> | undefined;
+    let expire: ((timeoutMs: number) => void) | undefined;
     let sent: Pending;
     let arm: Deadline | undefined, timer: ReturnType<typeof setTimeout> | undefined;
     const requestOptions: GatewayPendingRequestOptions = {
@@ -1325,6 +1379,12 @@ export class GatewayBrowserClient {
         }
         this.#silentSendAt ??= now;
         if (subscribe) {
+          if (!arm && !Number.isFinite(requestOptions.timeoutMs)) {
+            now.subscriptionGuard =
+              (isRecord(query) ? chatTimeout(this.#opts.chatTimeouts?.historyMs) : undefined) ??
+              "first-reply";
+            now.expire = (budget) => expire?.(budget);
+          }
           this.#replyParts?.track(requestId);
         } else if (method === "health.ping") {
           this.#trackPing(requestId);
@@ -1340,6 +1400,13 @@ export class GatewayBrowserClient {
           void (this.#inboundSilenceProbe?.idle && this.#clearInboundSilenceProbe());
           const probe = this.#inboundSilenceProbe;
           if (this.#replyParts && chat) {
+            if (method === "chat.send" && Number.isFinite(timeoutMs)) {
+              now.send = {
+                sessionKey: body?.sessionKey,
+                agentId: body?.agentId,
+                runId: body?.idempotencyKey,
+              };
+            }
             const kind = arm || page || !this.hello ? "read" : body?.sessionKey ? "send" : null;
             const granted = (this.#slow || kind) && (first === true ? now : first);
             const last = this.#lastInboundActivityAt;
@@ -1396,7 +1463,6 @@ export class GatewayBrowserClient {
       (timeoutMs === undefined || (timeoutMs && timeoutMs > 0 && Number.isFinite(timeoutMs))) &&
       isRecord(query)
     ) {
-      let expire: ((timeoutMs: number) => void) | undefined;
       let setLimit: (ms: number) => void;
       if (timeoutMs === undefined) {
         requestOptions.onHistoryWindow = (timeout, limit) => {
@@ -1464,6 +1530,10 @@ export class GatewayBrowserClient {
             );
           }
         }
+      };
+    } else if (this.#replyParts && isRecord(query) && !Number.isFinite(requestOptions.timeoutMs)) {
+      requestOptions.onHistoryWindow = (timeout) => {
+        expire = timeout;
       };
     }
     const request =

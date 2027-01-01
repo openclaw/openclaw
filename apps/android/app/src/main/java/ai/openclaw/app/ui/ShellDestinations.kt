@@ -50,8 +50,9 @@ internal fun ShellDestination(
           showSidebarButton = showSidebarButton,
           onOpenSidebar = onOpenSidebar,
           onOpenDashboard = nav::openSessionDashboard,
-          onOpenGatewaySettings = { nav.openSettingsRoute(SettingsRoute.Gateway) },
+          onOpenGatewaySettings = { nav.openSettingsRoute(SettingsRoute.GatewayConnection) },
           onOpenProvidersModels = { nav.openDetailTab(Tab.ProvidersModels) },
+          onOpenSessions = { nav.openDetailTab(Tab.Sessions) },
           chatUnobscured = chatUnobscured(),
         )
       }
@@ -88,13 +89,32 @@ internal fun ShellDestination(
         )
       }
 
+      Tab.DashboardPages -> {
+        val hosted = nav.dashboardPage
+        if (hosted == null) {
+          DashboardPagesScreen(
+            onBack = nav::back,
+            onOpenPage = nav::openDashboardPage,
+            onOpenAutomations = { nav.openSettingsRoute(SettingsRoute.CronJobs) },
+          )
+        } else {
+          DashboardPageScreen(
+            viewModel = viewModel,
+            page = hosted,
+            onBack = nav::back,
+            onOpenChat = { nav.openDetailTab(Tab.Chat) },
+          )
+        }
+      }
+
       Tab.Settings -> {
         SettingsShellScreen(
           viewModel = viewModel,
           route = nav.settingsRoute,
           showSidebarButton = showSidebarButton,
           onOpenSidebar = onOpenSidebar,
-          onRouteChange = nav::openSettingsRouteFromHome,
+          onRouteChange = nav::openNestedSettingsRoute,
+          onOpenTab = { tab -> if (tab == Tab.Dashboard) nav.openDashboardPages() else nav.openDetailTab(tab) },
           onBack = nav::back,
           onOpenCommand = onOpenCommand,
         )

@@ -189,7 +189,7 @@ internal fun commandItems(
     add(CommandAction.Sessions)
     add(CommandAction.Settings(SettingsRoute.ProvidersModels))
     add(CommandAction.Settings(SettingsRoute.Home))
-    if (query.isNotEmpty()) addAll(SettingsRoute.entries.map { CommandAction.Settings(it) })
+    if (query.isNotEmpty()) addAll(SettingsRoute.entries.filter { it != SettingsRoute.SignOut }.map { CommandAction.Settings(it) })
   }.distinct()
     .filter { it !is CommandAction.Settings || it.route.isAvailable(desktopObserveAvailable) }
     .map { action ->

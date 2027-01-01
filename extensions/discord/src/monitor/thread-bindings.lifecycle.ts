@@ -66,7 +66,7 @@ export function listThreadBindingsForAccount(accountId?: string): ThreadBindingR
   return getThreadBindingManager(accountId)?.listBindings() ?? [];
 }
 
-/** @deprecated Use listThreadBindingsBySessionKeyAsync; compatible through 2026-12-31, removed in the first January 2027 stable. */
+/** @deprecated Use listThreadBindingsBySessionKeyAsync; removal is pending until published plugins have migrated. */
 export function listThreadBindingsBySessionKey(params: {
   targetSessionKey: string;
   accountId?: string;
@@ -172,7 +172,7 @@ export async function autoBindSpawnedDiscordSubagent(params: {
   });
 }
 
-/** @deprecated Use unbindThreadBindingsBySessionKeyAsync; compatible through 2026-12-31, removed in the first January 2027 stable. */
+/** @deprecated Use unbindThreadBindingsBySessionKeyAsync; removal is pending until published plugins have migrated. */
 export function unbindThreadBindingsBySessionKey(params: {
   targetSessionKey: string;
   accountId?: string;

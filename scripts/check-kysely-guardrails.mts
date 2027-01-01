@@ -53,6 +53,7 @@ const rawSqliteAllowPathGroups = {
   ],
   "sqlite-vec native extension probe, candidate queries, and index writes": [
     "src/infra/database-engine/sqlite-vec.ts",
+    "src/infra/database-engine/sqlite-vector-query.ts",
     "src/infra/database-engine/sqlite-vector.ts",
   ],
   "isolated vector reader owns connection-local query-only and busy-timeout pragmas": [
@@ -196,6 +197,7 @@ const storedTranscriptTables = [
 
 const storedTranscriptAllowPathGroups: Record<string, string[]> = {
   "shared fork storage owns range resolution and physical row transfer": [
+    "src/config/sessions/transcript-v2-convert.worker.ts",
     "src/config/sessions/transcript-v2-ranges.ts",
     "src/config/sessions/transcript-v2-read.ts",
     "src/state/openclaw-agent-transcript-v2-schema.ts",

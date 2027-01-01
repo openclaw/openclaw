@@ -6,6 +6,8 @@ import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawScaffold
 import ai.openclaw.app.ui.design.ClawSecondaryButton
+import ai.openclaw.app.ui.design.ClawStatus
+import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.ClawTopBar
@@ -15,15 +17,18 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.net.Uri
 import android.net.http.SslError
 import android.util.Log
 import android.view.ContextThemeWrapper
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
 import android.webkit.MimeTypeMap
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebMessage
 import android.webkit.WebMessagePort
@@ -45,6 +50,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -53,10 +59,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.vectorResource
@@ -83,7 +92,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import java.io.ByteArrayInputStream
+import java.io.FileOutputStream
 
 /** Names the hosted page above the web content. */
 @Composable
@@ -93,6 +102,7 @@ internal fun ControlUiScreenFrame(
   modifier: Modifier = Modifier,
   headerActions: @Composable RowScope.() -> Unit = {},
   compact: Boolean = false,
+  headerVisible: Boolean = true,
   fullWidthContent: Boolean = false,
   content: @Composable BoxScope.() -> Unit,
 ) {
@@ -101,15 +111,17 @@ internal fun ControlUiScreenFrame(
     Layout(
       modifier = Modifier.fillMaxSize().then(modifier),
       content = {
-        if (compact) {
-          ClawPlainIconButton(
-            icon = ImageVector.vectorResource(R.drawable.ic_symbol_arrow_back),
-            contentDescription = nativeString("Back"),
-            onClick = onBack,
-            modifier = Modifier.padding(4.dp),
-          )
-        } else {
-          ClawTopBar(title = title, onNavigate = onBack, titleMaxLines = Int.MAX_VALUE, actions = headerActions)
+        Box {
+          if (headerVisible && compact) {
+            ClawPlainIconButton(
+              icon = ImageVector.vectorResource(R.drawable.ic_symbol_arrow_back),
+              contentDescription = nativeString("Back"),
+              onClick = onBack,
+              modifier = Modifier.padding(4.dp),
+            )
+          } else if (headerVisible) {
+            ClawTopBar(title = title, onNavigate = onBack, titleMaxLines = Int.MAX_VALUE, actions = headerActions)
+          }
         }
         Box(modifier = Modifier.padding(horizontal = if (fullWidthContent) 0.dp else ClawTheme.spacing.lg).background(ClawTheme.colors.surfaceRaised), content = content)
       },
@@ -138,46 +150,77 @@ internal fun ControlUiWebView(
   url: String,
   modifier: Modifier = Modifier,
   interactive: Boolean = true,
+  embedded: Boolean = false,
+  back: ControlUiBack? = null,
   onUnhandledBack: (() -> Unit)? = null,
-  onLeaveRoute: (() -> Unit)? = null,
+  onLeaveRoute: ((route: String) -> Boolean)? = null,
   onExternalLink: ((String) -> Unit)? = null,
   onDocumentTitle: ((String?) -> Unit)? = null,
   pageName: String? = null,
   onAuthRefused: (() -> Unit)? = null,
+  terminalToolbar: TerminalToolbarBridge? = null,
 ) {
   val context = LocalContext.current
   val focusManager = LocalFocusManager.current
   val darkAppearance = LocalResolvedAppearanceIsDark.current
+  val embeddedFormFactor =
+    when {
+      !embedded -> null
+      LocalConfiguration.current.smallestScreenWidthDp >= 600 -> "pad"
+      else -> "phone"
+    }
   var rendererGeneration by remember { mutableIntStateOf(0) }
   val currentExternalLink by rememberUpdatedState(onExternalLink)
   val currentLeaveRoute by rememberUpdatedState(onLeaveRoute)
   val currentDocumentTitle by rememberUpdatedState(onDocumentTitle)
   val currentAuthRefused by rememberUpdatedState(onAuthRefused)
   var currentUrl by remember(page, url) { mutableStateOf(url) }
-  val download = if (currentUrl.startsWith("${page.baseUrl.trimEnd('/')}/dashboard/")) rememberDashboardDownload() else null
+  val download =
+    if (currentUrl.startsWith("${page.baseUrl.trimEnd('/')}/dashboard/")) {
+      key(page, currentUrl) { rememberDashboardDownload() }
+    } else {
+      null
+    }
 
   // A WebView reads prefers-color-scheme from the Context it was built with, so an appearance
   // flip has to rebuild it; keying on the resolved boolean keeps that to real dark/light changes.
   // The reload is safe because both Control UI surfaces reattach to server-side state: the shell
   // outlives the page, and the desktop session lingers on the Gateway long enough to re-observe.
-  key(page, currentUrl, darkAppearance, rendererGeneration) {
+  key(page, currentUrl, darkAppearance, embeddedFormFactor, rendererGeneration) {
     var activeView by remember { mutableStateOf<WebView?>(null) }
     var load by remember { mutableStateOf(ControlUiLoad.Opening) }
     val covered = pageName != null && load != ControlUiLoad.Shown
     if (onUnhandledBack != null) {
-      BackHandler {
-        val view = activeView ?: return@BackHandler onUnhandledBack()
-        view.evaluateJavascript("window.dispatchEvent(new Event('openclaw:native-file-back', { cancelable: true }))") { result ->
-          if (result != "false" && view.isAttachedToWindow) onUnhandledBack()
+      val goBack = {
+        val view = activeView
+        if (view == null) {
+          onUnhandledBack()
+        } else {
+          view.evaluateJavascript("window.dispatchEvent(new Event('openclaw:native-file-back', { cancelable: true }))") { result ->
+            when {
+              result == "false" || !view.isAttachedToWindow -> Unit
+              embedded && view.canGoBack() -> view.goBack()
+              else -> onUnhandledBack()
+            }
+          }
         }
       }
+      SideEffect { back?.handler = goBack }
+      BackHandler(enabled = interactive) { goBack() }
     }
     Box(modifier) {
       AndroidView(
-        modifier = Modifier.fillMaxSize(),
+        // Until its first frame, a WebView paints its background past its own bounds.
+        modifier = Modifier.fillMaxSize().clipToBounds(),
         factory = {
           val webView =
             object : WebView(controlUiWebViewContext(context, darkAppearance)) {
+              override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                // The terminal cancels its own taps, so the page never asks Android for focus and the keyboard stays closed.
+                if (terminalToolbar != null && event.actionMasked == MotionEvent.ACTION_DOWN && !hasFocus()) requestFocus()
+                return super.dispatchTouchEvent(event)
+              }
+
               override fun onDetachedFromWindow() {
                 releaseControlUiInputFocus(this, focusManager)
                 super.onDetachedFromWindow()
@@ -209,20 +252,21 @@ internal fun ControlUiWebView(
               navigationUrl = url.takeIf { onExternalLink != null },
               onExternalLink = { currentExternalLink?.invoke(it) },
               onNavigate = { nextUrl ->
-                val leaveRoute = currentLeaveRoute
-                if (leaveRoute != null && controlUiPath(nextUrl) != controlUiPath(url)) {
-                  leaveRoute()
-                } else {
-                  currentUrl = nextUrl
-                  rendererGeneration += 1
-                }
+                currentUrl = nextUrl
+                rendererGeneration += 1
               },
+              onLeaveRoute = { nextUrl ->
+                val route = controlUiRoute(page.baseUrl, nextUrl)
+                route != null && (embedded || controlUiPath(nextUrl) != controlUiPath(url)) && currentLeaveRoute?.invoke(route) == true
+              },
+              embedded = embeddedFormFactor,
               onRendererGone = { rendererGeneration += 1 },
               onLoad = { load = it },
               onAuthRefused = { currentAuthRefused?.invoke() },
+              terminalToolbar = terminalToolbar,
             )
           webView.webViewClient = client
-          if (onDocumentTitle != null) {
+          if (onDocumentTitle != null || terminalToolbar != null) {
             webView.webChromeClient =
               object : WebChromeClient() {
                 override fun onReceivedTitle(
@@ -231,9 +275,19 @@ internal fun ControlUiWebView(
                 ) {
                   currentDocumentTitle?.invoke(title.takeIf { client.isGatewayPage(view.url) })
                 }
+
+                override fun onShowFileChooser(
+                  view: WebView,
+                  callback: ValueCallback<Array<Uri>>,
+                  params: FileChooserParams,
+                ): Boolean {
+                  val chooser = terminalToolbar?.fileChooser?.takeIf { client.isGatewayPage(view.url) } ?: return false
+                  chooser.open(callback)
+                  return true
+                }
               }
           }
-          if (client.installAuth(webView, download) && client.isGatewayPage(currentUrl)) {
+          if (client.installAuth(webView, download?.receive) && client.isGatewayPage(currentUrl)) {
             if (onUnhandledBack != null) activeView = webView
             webView.loadUrl(client.authenticatedUrl(currentUrl))
           } else if (pageName != null) {
@@ -262,6 +316,18 @@ internal fun ControlUiWebView(
         },
       )
       if (pageName != null && covered) ControlUiLoadCover(pageName, load, onReload = { rendererGeneration += 1 })
+      download?.failedName?.let { name ->
+        Box(modifier = Modifier.matchParentSize(), contentAlignment = Alignment.BottomCenter) {
+          ClawStatusStrip(
+            text = nativeString("Couldn’t save \$name", name),
+            icon = ImageVector.vectorResource(R.drawable.ic_symbol_error),
+            status = ClawStatus.Danger,
+            actionLabel = nativeString("Try again"),
+            onAction = download.retry,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+          )
+        }
+      }
     }
   }
 }
@@ -329,47 +395,82 @@ private fun controlUiWebViewContext(
 private const val NATIVE_GATEWAY_AUTH_BRIDGE = "OpenClawNativeGatewayAuth"
 private const val DOWNLOAD_BRIDGE = "OpenClawDownload"
 
+private class DashboardFile(
+  val name: String,
+  val data: ByteArray,
+  val offset: Int,
+)
+
+private class DashboardDownload(
+  val receive: (ByteArray) -> Unit,
+  val failedName: String?,
+  val retry: () -> Unit,
+)
+
 @Composable
-private fun rememberDashboardDownload(): (ByteArray) -> Unit {
+private fun rememberDashboardDownload(): DashboardDownload {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
-  var pending by remember { mutableStateOf<ByteArrayInputStream?>(null) }
+  var file by remember { mutableStateOf<DashboardFile?>(null) }
+  var failed by remember { mutableStateOf(false) }
+  var retrying by remember { mutableStateOf(false) }
   val picker =
     rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-      val data = pending ?: return@rememberLauncherForActivityResult
-      pending = null
-      val uri = result.data?.data?.takeIf { result.resultCode == Activity.RESULT_OK } ?: return@rememberLauncherForActivityResult
+      val pending = file ?: return@rememberLauncherForActivityResult
+      val uri = result.data?.data?.takeIf { result.resultCode == Activity.RESULT_OK }
+      if (uri == null) {
+        if (retrying) failed = true else file = null
+        return@rememberLauncherForActivityResult
+      }
+      file = null
       scope.launch {
         try {
           withContext(Dispatchers.IO) {
-            checkNotNull(context.contentResolver.openOutputStream(uri)).use { data.copyTo(it) }
+            checkNotNull(context.contentResolver.openFileDescriptor(uri, "w")).use { target ->
+              val output = FileOutputStream(target.fileDescriptor)
+              output.write(pending.data, pending.offset, pending.data.size - pending.offset)
+              if (target.statSize >= 0) output.fd.sync()
+            }
           }
         } catch (cancelled: CancellationException) {
           throw cancelled
         } catch (_: Exception) {
           Log.w("OpenClaw", "Could not write the Dashboard download")
+          if (file == null) {
+            file = pending
+            failed = true
+          }
         }
       }
     }
-  return { data ->
-    val end = data.indexOf(0)
-    if (pending == null && end > 0) {
-      val name =
-        data
-          .decodeToString(0, end)
-          .substringAfterLast('/')
-          .substringAfterLast('\\')
-          .ifBlank { "download" }
-      val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.').lowercase())
-      pending = ByteArrayInputStream(data, end + 1, data.size - end - 1)
-      picker.launch(
-        Intent(Intent.ACTION_CREATE_DOCUMENT)
-          .addCategory(Intent.CATEGORY_OPENABLE)
-          .setType(mime ?: "application/octet-stream")
-          .putExtra(Intent.EXTRA_TITLE, name),
-      )
-    }
+  val choose = { pending: DashboardFile, again: Boolean ->
+    file = pending
+    failed = false
+    retrying = again
+    val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(pending.name.substringAfterLast('.').lowercase())
+    picker.launch(
+      Intent(Intent.ACTION_CREATE_DOCUMENT)
+        .addCategory(Intent.CATEGORY_OPENABLE)
+        .setType(mime ?: "application/octet-stream")
+        .putExtra(Intent.EXTRA_TITLE, pending.name),
+    )
   }
+  return DashboardDownload(
+    receive = { data ->
+      val end = data.indexOf(0)
+      if ((file == null || failed) && end > 0) {
+        val name =
+          data
+            .decodeToString(0, end)
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .ifBlank { "download" }
+        choose(DashboardFile(name, data, end + 1), false)
+      }
+    },
+    failedName = file?.name?.takeIf { failed },
+    retry = { file?.takeIf { failed }?.let { choose(it, true) } },
+  )
 }
 
 internal fun controlUiFocusUrlBuilder(
@@ -394,6 +495,30 @@ private fun controlUiPath(url: String): String? =
     .toHttpUrlOrNull()
     ?.encodedPath
     ?.takeUnless(controlUiDotSegmentPattern::containsMatchIn)
+
+/** The path and query below the Control UI base path, as the web app names its own pages. */
+internal fun controlUiRoute(
+  baseUrl: String,
+  url: String,
+): String? {
+  val base = controlUiPath(baseUrl)?.trimEnd('/') ?: return null
+  val path = controlUiPath(url)?.takeIf { it.startsWith("$base/") }?.removePrefix(base) ?: return null
+  return path +
+    url
+      .toHttpUrlOrNull()
+      ?.encodedQuery
+      ?.let { "?$it" }
+      .orEmpty()
+}
+
+/** Lets the title bar's Back unwind a hosted page before leaving it. */
+internal class ControlUiBack {
+  var handler: (() -> Unit)? = null
+
+  fun request(leave: () -> Unit) {
+    handler?.invoke() ?: leave()
+  }
+}
 
 /** scheme://host[:port] origin for WebView script rules; brackets IPv6 hosts. */
 internal fun controlUiOriginRule(baseUrl: String): String? {
@@ -432,9 +557,12 @@ private class ControlUiWebViewClient(
   private val navigationUrl: String? = null,
   private val onExternalLink: (String) -> Unit = {},
   private val onNavigate: (String) -> Unit,
+  private val onLeaveRoute: (String) -> Boolean,
+  private val embedded: String?,
   private val onRendererGone: () -> Unit,
   private val onLoad: (ControlUiLoad) -> Unit = {},
   private val onAuthRefused: () -> Unit = {},
+  private val terminalToolbar: TerminalToolbarBridge? = null,
 ) : WebViewClient() {
   private var documentFailed = false
   private var released = false
@@ -510,6 +638,11 @@ private class ControlUiWebViewClient(
             download(message.arrayBuffer)
           }
         }
+        terminalToolbar?.install(view, origin) { source, sourceOrigin, isMainFrame ->
+          source === view && isMainFrame && isActiveDocument(view) &&
+            controlUiPath(view.url.orEmpty()) == "$root/focus/terminal" &&
+            sameControlUiOrigin(sourceOrigin, page.baseUrl)
+        }
         authInstalled = true
         val payload = controlUiStartupAuth(page)
         authScript =
@@ -525,6 +658,7 @@ private class ControlUiWebViewClient(
                 value: $payload,
                 configurable: true,
               });
+              ${embedded?.let { "window.__OPENCLAW_NATIVE_EMBED__ = { platform: 'android', formFactor: '$it' };" }.orEmpty()}
               if (window.$DOWNLOAD_BRIDGE) window.navigation?.addEventListener("navigate", async event => {
                 const url = event.destination.url;
                 if (event.downloadRequest == null || !url.startsWith("blob:")) return;
@@ -651,6 +785,7 @@ private class ControlUiWebViewClient(
     if (authInstalled && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
       WebViewCompat.removeWebMessageListener(view, NATIVE_GATEWAY_AUTH_BRIDGE)
       WebViewCompat.removeWebMessageListener(view, DOWNLOAD_BRIDGE)
+      terminalToolbar?.retire(view)
     }
     authInstalled = false
   }
@@ -671,9 +806,20 @@ private class ControlUiWebViewClient(
       return true
     }
     if (!isGatewayPage(nextUrl)) return true
+    // The app may show this destination itself, over a page that stays loaded.
+    if (onLeaveRoute(nextUrl)) return true
     retireAuth(view)
     onNavigate(nextUrl)
     return true
+  }
+
+  override fun doUpdateVisitedHistory(
+    view: WebView,
+    url: String?,
+    isReload: Boolean,
+  ) {
+    // Links inside the single-page app change history without asking shouldOverrideUrlLoading.
+    if (embedded != null && !isReload && url != null && isActiveDocument(view) && onLeaveRoute(url) && view.canGoBack()) view.goBack()
   }
 
   override fun onPageStarted(

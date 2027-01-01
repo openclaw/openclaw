@@ -5,7 +5,7 @@ import OpenClawKit
 /// Owns the one canonical interpretation of projected chat rows shared by Watch
 /// previews and run-correlated voice replies.
 public enum OpenClawChatHistoryPresentation {
-    private static let previewItemLimit = 5
+    public static let previewItemLimit = 5
 
     private struct MessageEntry {
         let message: OpenClawChatMessage

@@ -13,7 +13,9 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createAccountCronScheduledToolPolicy } from "../cron/scheduled-tool-policy.js";
 import { loadCronStore, saveCronStore } from "../cron/store.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
+import { GATEWAY_SHUTDOWN_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { markGatewayRestartDraining } from "../process/gateway-work-admission.js";
+import { runWithProcessCleanupBudget } from "../process/supervisor/cleanup-budget.js";
 import { setDisplayName, setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -356,10 +358,14 @@ async function startInvitedGuestGateway(
       await disconnectGatewayClient(sender);
       await disconnectGatewayClient(gateway.client);
       markGatewayRestartDraining();
-      await gateway.server.close({
-        reason: "participation restart proof",
-        restartExpectedMs: 1_500,
-      });
+      await runWithProcessCleanupBudget(
+        { deadline: performance.now() + GATEWAY_SHUTDOWN_TIMEOUT_MS, warn: console.warn },
+        () =>
+          gateway.server.close({
+            reason: "participation restart proof",
+            restartExpectedMs: 1_500,
+          }),
+      );
       stopped = true;
       await whileStopped?.();
       await prepareGatewayRestartIteration(lifecycleRuntime, { warn: console.warn }, () => true);

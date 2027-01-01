@@ -38,7 +38,10 @@ const settle = <T>(pending: Promise<T>) =>
     (error: unknown) => ({ kind: "rejected" as const, error }),
   );
 
-async function streamFixture(storePath: string) {
+async function streamFixture(
+  storePath: string,
+  runIsolatedAgentJob: CronServiceDeps["runIsolatedAgentJob"],
+) {
   let defaultAgentId: string | undefined = "alpha";
   const enqueueSystemEvent = vi.fn<CronServiceDeps["enqueueSystemEvent"]>();
   const onEvent = vi.fn<NonNullable<CronServiceDeps["onEvent"]>>();
@@ -55,7 +58,7 @@ async function streamFixture(storePath: string) {
     },
     log: createNoopLogger(),
     enqueueSystemEvent,
-    runIsolatedAgentJob: async () => ({ status: "ok" }),
+    runIsolatedAgentJob,
     onEvent,
   });
   try {
@@ -108,9 +111,13 @@ async function streamFixture(storePath: string) {
 
 async function withStreamService(
   run: (fixture: Awaited<ReturnType<typeof streamFixture>>) => Promise<void>,
+  runIsolatedAgentJob: CronServiceDeps["runIsolatedAgentJob"] = async () => ({ status: "ok" }),
 ) {
   await withOpenClawTestState({ label: "cron-stream-worker" }, async (fixture) => {
-    const context = await streamFixture(fixture.statePath("cron", "jobs.json"));
+    const context = await streamFixture(
+      fixture.statePath("cron", "jobs.json"),
+      runIsolatedAgentJob,
+    );
     try {
       await run(context);
     } finally {
@@ -120,6 +127,41 @@ async function withStreamService(
 }
 
 describe("cron stream worker service", () => {
+  it("keeps a running batch when its source fails", async () => {
+    const started = createDeferred();
+    const release = createDeferred();
+    await withStreamService(
+      async ({ service, job, source, readState, fail, setDefaultAgent }) => {
+        setDefaultAgent("alpha");
+        const running = service.run(job.id, "force", {
+          streamBatch: "line",
+          streamScheduleKey: source.scheduleKey,
+          streamSourceIdentity: source.identity,
+        });
+        await started.promise;
+        const before = await readState();
+        await fail();
+        const during = await readState();
+        expect(during).toMatchObject({
+          runningAtMs: before?.runningAtMs,
+          runningReceiptId: before?.runningReceiptId,
+        });
+        expect(before?.runningReceiptId).toEqual(expect.any(String));
+        release.resolve();
+        expect(await running).toEqual({ ok: true, ran: true });
+        const after = await readState();
+        expect(after).toMatchObject({ lastRunStatus: "ok", streamStatus: "error" });
+        expect(after?.runningAtMs).toBeUndefined();
+        expect(after?.runningReceiptId).toBeUndefined();
+      },
+      async () => {
+        started.resolve();
+        await release.promise;
+        return { status: "ok", summary: "batch handled" };
+      },
+    );
+  });
+
   it("commits all four external operations without caller-thread SQL", () =>
     withStreamService(async ({ service, job, source, readState, update, retire, fail }) => {
       const sql = observeMainThreadSql();

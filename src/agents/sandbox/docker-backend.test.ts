@@ -8,6 +8,7 @@ import { createAbortError } from "../../infra/abort-signal.js";
 import { installAgentGitShim } from "../../infra/agent-git-shim-install.js";
 import { resolveGatewayServiceCgroupDirectory } from "../../process/linux-exec-cgroup.js";
 import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
+import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { managedGitHubIdentityEnvironment } from "../github-tool-identity-env.js";
 import type { CreateSandboxBackendParams, SandboxBackendHandle } from "./backend.types.js";
@@ -15,6 +16,7 @@ import { resolveSandboxConfigForAgent } from "./config.js";
 import type { SandboxContainerEngineTarget } from "./container-engine.js";
 import { writeFakeSystemdScope } from "./container-engine.scope.test-support.js";
 import { containerState } from "./container-inspect.js";
+import { admitSandboxSkillRuntime, canRunReleasedSkill } from "./skill-runtime.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(restoreMocksAndEnvs);
@@ -93,6 +95,131 @@ async function createDockerExecBackend() {
   provision();
   return createDockerSandboxBackend(backendParams({ scopeKey, readOnlyResourceMounts }));
 }
+
+it.skipIf(process.platform !== "linux").each([
+  ["docker", "profile"],
+  ["docker", "configured prefix"],
+  ["docker", "image"],
+  ["docker", "shadowed image"],
+  ["podman", "profile"],
+  ["podman", "configured prefix"],
+  ["podman", "image"],
+] as const)(
+  "qualifies %s Node in the exec workdir using the %s and no profile chatter",
+  async (engine, origin) => {
+    const cfg = resolveSandboxConfigForAgent(createConfig(engine, false));
+    const workdir = fs.realpathSync(tempDirs.make("sandbox-node-workdir-"));
+    const prefix = tempDirs.make("sandbox-node-prefix-");
+    fs.symlinkSync("/bin/mkdir", path.join(prefix, "mkdir"));
+    cfg.docker.workdir = workdir;
+    cfg.docker.env = { PATH: prefix, PROBE_ENV: "configured" };
+    provision("sandbox-probe", engine === "podman" ? localTarget : undefined);
+    const create = engine === "docker" ? createDockerSandboxBackend : createPodmanSandboxBackend;
+    const backend = await create(backendParams({ cfg }));
+    mocks.execContainer.mockResolvedValue(engineResult(`${"a".repeat(64)} true false`));
+    const directory = tempDirs.make("sandbox-node-bin-");
+    const node = path.join(directory, "node");
+    fs.symlinkSync(resolveTestNodeExecPath(), path.join(directory, "runtime"));
+    fs.writeFileSync(
+      node,
+      [
+        "#!/bin/sh",
+        '[ "$HOME" = "$PWD" ] && [ "$PROBE_ENV" = configured ] || exit 7',
+        '[ "$TMPDIR" = "$PWD/.openclaw/tmp" ] && [ -d "$TMPDIR" ] || exit 8',
+        'exec "${0%/*}/runtime" "$@"',
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    const profile = origin === "profile" ? directory : tempDirs.make("sandbox-login-bin-");
+    if (origin === "shadowed image") {
+      fs.writeFileSync(path.join(profile, "node"), "#!/bin/sh\nexit 3\n", { mode: 0o755 });
+    }
+    const configured = origin === "configured prefix";
+    const image = origin === "profile" || configured ? "/unavailable" : directory;
+    let reject = false;
+    const staged: string[] = [];
+    mocks.execContainerRaw.mockImplementation(async (_engine, argv: string[]) => {
+      expect(argv.slice(0, 5)).toEqual(["exec", "-i", "-w", workdir, "--env-file"]);
+      const file = argv[5]!;
+      staged.push(file);
+      const env = Object.fromEntries(
+        fs
+          .readFileSync(file, "utf8")
+          .trimEnd()
+          .split("\n")
+          .map((line) => line.split("=")),
+      );
+      const shell = argv.slice(7);
+      expect(shell.slice(0, 2)).toEqual(["sh", "-c"]);
+      expect(shell[2]).toContain('exec /bin/sh -lc "$probe"');
+      const result = spawnSync(
+        "/bin/sh",
+        [
+          "-c",
+          shell[2]!.replace("/bin/sh -lc", "/bin/sh -c"),
+          shell[3]!,
+          (reject ? "exit 5; " : 'echo "profile greeting"; PATH="$TEST_LOGIN_PATH"; ') + shell[4],
+          ...shell.slice(5),
+        ],
+        {
+          cwd: argv[3],
+          env: {
+            ...env,
+            PATH: image,
+            TEST_LOGIN_PATH: profile,
+            NODE_OPTIONS: "--require=/missing-preload.cjs",
+            NODE_PATH: "/missing",
+          },
+        },
+      );
+      return { code: result.status, stdout: result.stdout, stderr: result.stderr };
+    });
+    const input = {
+      backend,
+      guestSkillsDir: "/workspace/skills",
+      rootIdentity: "fixture",
+      pathPrepend: configured ? [directory] : undefined,
+    };
+    if (configured) {
+      fs.writeFileSync(
+        path.join(directory, "python3"),
+        '#!/bin/sh\n[ "$1 $2 $3" = "-I -B -c" ] && printf 1\n',
+        { mode: 0o755 },
+      );
+      expect(await canRunReleasedSkill(backend, undefined, input.pathPrepend)).toBe(true);
+      expect(await canRunReleasedSkill(backend)).toBe(false);
+      expect(cfg.docker.env.PATH).toBe(prefix);
+    }
+    const requiredRuntime = {
+      kind: "installed",
+      family: "node",
+      executable: node,
+    } as const;
+    expect(await admitSandboxSkillRuntime(input)).toMatchObject(requiredRuntime);
+    expect(await admitSandboxSkillRuntime({ ...input, requiredRuntime })).toMatchObject(
+      requiredRuntime,
+    );
+    reject = true;
+    expect(await admitSandboxSkillRuntime({ ...input, requiredRuntime })).toMatchObject({
+      kind: "pending",
+    });
+    expect(staged).toHaveLength(configured ? 5 : 3);
+    for (const file of staged) {
+      expect(fs.existsSync(file)).toBe(false);
+    }
+    for (const call of mocks.execContainerRaw.mock.calls) {
+      const options = call[2];
+      expect(options.signal).toBeInstanceOf(AbortSignal);
+      if (engine === "docker") {
+        expect(mocks.validateSandboxContainerEngineTarget).toHaveBeenCalledWith(
+          expect.anything(),
+          undefined,
+          options.signal,
+        );
+      }
+    }
+  },
+);
 
 const finalize = (backend: SandboxBackendHandle, token: unknown) =>
   backend.finalizeExec?.({ ...completed, token });
@@ -458,7 +585,7 @@ it("binds Podman provisioning and later execs to the resolved target", async () 
   expect(execSpec.stdinMode).toBe("pipe-closed");
   expect(execSpec.argv.slice(-2)).toEqual([
     "-lc",
-    'eval "unset OPENCLAW_EXEC_SCRIPT; ${OPENCLAW_EXEC_SCRIPT}"',
+    'eval "unset OPENCLAW_EXEC_SCRIPT;\n$OPENCLAW_EXEC_SCRIPT"',
   ]);
   expect(execSpec.env?.OPENCLAW_EXEC_SCRIPT).toMatch(/mkdir -p -- "\$TMPDIR" \|\| exit; true$/u);
   expect(fs.readFileSync(envFile(execSpec), "utf8")).not.toContain("OPENCLAW_PREPEND_PATH=");
@@ -709,7 +836,7 @@ process.stdout.write(JSON.stringify({
       expect(delivered.args).toEqual(expect.arrayContaining(["-t", "-w", "/workspace/project"]));
       expect(delivered.args.slice(-4, -1)).toEqual([containerId, "/bin/sh", "-lc"]);
       expect(delivered.args.at(-1)).toBe(
-        'eval "unset OPENCLAW_EXEC_SCRIPT; ${OPENCLAW_EXEC_SCRIPT}"',
+        'eval "unset OPENCLAW_EXEC_SCRIPT;\n$OPENCLAW_EXEC_SCRIPT"',
       );
       expect(delivered.script).toMatch(
         /^export PATH="\$\{OPENCLAW_PREPEND_PATH\}:\$PATH"; unset OPENCLAW_PREPEND_PATH; /u,

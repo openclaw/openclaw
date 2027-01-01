@@ -79,14 +79,14 @@ class LiveCameraInstrumentedTest {
         ),
       )
       qualify()
-      if (!ui.device.hasObject(By.desc("Start Talk"))) clickText(ui, "Chat")
-      ui.requireObject(By.desc("Start Talk"), "Open the prequalified test conversation")
+      if (!ui.device.hasObject(By.desc("Start voice conversation"))) clickText(ui, "Chat")
+      ui.requireObject(By.desc("Start voice conversation"), "Open the prequalified test conversation")
       qualify()
       qualified = true
       stage = "open-call"
       assertTrue("Camera action must stay inside the call", !ui.device.hasObject(By.desc("Start live camera")))
       capture("android-talk-idle-chat")
-      ui.requireObject(By.desc("Start Talk"), "Talk action is unavailable").click()
+      ui.requireObject(By.desc("Start voice conversation"), "Talk action is unavailable").click()
       allowPermission(ui.device)
       ui.requireObject(By.text("Connected · Camera off"), "Live camera did not connect with accepted video", 60_000)
       ui.requireObject(By.text("Voice conversation"), "Talk did not open a voice conversation")
