@@ -1055,7 +1055,14 @@ describe("gateway send conversation ownership", () => {
     using download = vi.spyOn(store, "saveRemoteMediaForStore").mockImplementationOnce(
       ({ abortSignal }) =>
         new Promise<never>((_, reject) => {
-          abortSignal?.addEventListener("abort", () => reject(abortSignal.reason), { once: true });
+          abortSignal?.addEventListener(
+            "abort",
+            () => {
+              const reason: unknown = abortSignal.reason;
+              reject(reason instanceof Error ? reason : new Error("Download aborted"));
+            },
+            { once: true },
+          );
         }),
     );
     registerMessageActionPlugin();
