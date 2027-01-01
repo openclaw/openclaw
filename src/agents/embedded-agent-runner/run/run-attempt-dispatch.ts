@@ -732,6 +732,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     sessionPersistence: params.sessionPersistence,
     providerStateScope: params.providerStateScope,
     compactionCountOwner: "caller",
+    toolRepeatRecovery: runInput.toolRepeatRecovery,
     onContextAccountingEvent: params.onContextAccountingEvent,
     onCompactionRequestBudget: params.onCompactionRequestBudget,
     ...(params.beforeRecoveryCompaction

@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { captureAgent, makeCall, makeLabeledTool, makeTool } from "./agent-loop.test-support.js";
+import {
+  captureAgent,
+  createTurnSequenceStream,
+  makeAssistantMessage,
+  makeCall,
+  makeLabeledTool,
+  makeTool,
+  reply,
+  user,
+} from "./agent-loop.test-support.js";
 import {
   internalToolRepeatArguments,
   setInternalToolRepeatPolicy,
@@ -426,5 +435,182 @@ describe("repeated identical failures", () => {
       stopReason: "stop",
       content: answer,
     });
+  });
+});
+
+describe("opt-in tool repeat recovery", () => {
+  const reads = (count: number) => turns(count, (index) => makeCall("read", `read-${index + 1}`));
+  const blocked = "Not executed: read was called with the same arguments 20 times in a row.";
+  const guidance =
+    "This call stays blocked. Answer from the results you already have, or say what is missing.";
+
+  it.each([
+    { recoveryAttempts: 0, calls: 20, expectedRequests: 20 },
+    { recoveryAttempts: 1, calls: 20, expectedRequests: 21 },
+    { recoveryAttempts: 2, calls: 20, expectedRequests: 21 },
+    { recoveryAttempts: 2, calls: 21, expectedRequests: 22 },
+  ])(
+    "makes $expectedRequests requests for $calls reads with budget $recoveryAttempts",
+    async ({ recoveryAttempts, calls, expectedRequests }) => {
+      const executed: string[] = [];
+      const snapshots: string[] = [];
+      const { agent, requests } = captureAgent([makeTool("read", executed)], {
+        streamFn: createTurnSequenceStream([...reads(calls), answer], [], ({ messages }) => {
+          const firstBlock = messages.find(
+            (message) => message.role === "toolResult" && message.toolCallId === "read-20",
+          );
+          if (firstBlock?.role === "toolResult") {
+            snapshots.push(JSON.stringify(firstBlock.content));
+          }
+        }),
+      });
+      setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts });
+      await agent.prompt("start");
+      expect(executed).toHaveLength(19);
+      expect(requests).toHaveLength(expectedRequests);
+      expect(snapshots).toEqual(
+        Array(expectedRequests - 20).fill(
+          JSON.stringify([{ type: "text", text: `${blocked} ${guidance}` }]),
+        ),
+      );
+      expect(agent.state.messages.at(-1)).toMatchObject(
+        recoveryAttempts === 0
+          ? { stopReason: "error", errorCode: "tool_repeat_limit" }
+          : { stopReason: "stop", content: answer },
+      );
+    },
+  );
+
+  it("uses the ordinary stop after the last recovery request", async () => {
+    const { agent, requests } = captureAgent([makeTool("read")], {}, [...reads(22), answer]);
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 2 });
+    await agent.prompt("start");
+    expect(requests).toHaveLength(22);
+    expect(agent.state.messages.at(-1)).toMatchObject({
+      stopReason: "error",
+      errorCode: "tool_repeat_limit",
+      errorMessage:
+        "OpenClaw stopped this turn: the model called read with the same arguments 22 times in a row. Send a new message to continue.",
+    });
+  });
+
+  it("charges once for two streamed batches and still requests an answer beside text", async () => {
+    const executed: string[] = [];
+    const calls = ["first", "second"].map((id) => ({ ...makeCall("read", id), async: true }));
+    const message = makeAssistantMessage([...calls, { type: "text", text: "not the answer" }]);
+    const stream = createTurnSequenceStream(reads(19));
+    let request = 0;
+    const { agent, requests } = captureAgent([makeTool("read", executed)], {
+      streamFn: (...args) => {
+        request++;
+        if (request <= 19) {
+          return stream(...args);
+        }
+        if (request === 20) {
+          return reply(
+            message,
+            calls.map((toolCall, contentIndex) => ({
+              type: "toolcall_end",
+              toolCall,
+              contentIndex,
+              partial: makeAssistantMessage(calls.slice(0, contentIndex + 1)),
+            })),
+          );
+        }
+        return reply(makeAssistantMessage(answer));
+      },
+    });
+    const terminal: string[] = [];
+    setInternalToolTurnCompletion(agent, ({ terminalToolCallIds }) => {
+      terminal.push(...terminalToolCallIds);
+      return false;
+    });
+    const recoveryBudget = { recoveriesUsed: 0 };
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1, recoveryBudget });
+    await agent.prompt("start");
+    expect(executed).toHaveLength(19);
+    expect(terminal).toEqual([]);
+    expect(requests).toHaveLength(21);
+    expect(requests.at(-1)?.filter((m) => m.role === "toolResult" && m.isError)).toMatchObject(
+      calls.map(({ id }) => ({
+        toolCallId: id,
+        details: { status: "blocked", deniedReason: "tool_repeat_limit" },
+      })),
+    );
+    expect(recoveryBudget.recoveriesUsed).toBe(1);
+    expect(agent.state.messages.at(-1)).toMatchObject({ content: answer });
+  });
+
+  it("shares only the spent budget on retry and resets it for the next user", async () => {
+    const policy = { enabled: true, recoveryAttempts: 1, recoveryBudget: { recoveriesUsed: 0 } };
+    const first = captureAgent([makeTool("read")], {}, [...reads(20), answer]);
+    setInternalToolRepeatPolicy(first.agent, policy);
+    await first.agent.prompt("start");
+    expect(first.requests).toHaveLength(21);
+    const executed: string[] = [];
+    const retry = captureAgent([makeTool("read", executed)], {}, [
+      ...reads(20),
+      ...reads(20),
+      answer,
+    ]);
+    setInternalToolRepeatPolicy(retry.agent, policy);
+    await retry.agent.prompt("start");
+    expect(executed).toHaveLength(19);
+    expect(retry.agent.state.messages.at(-1)).toMatchObject({ errorCode: "tool_repeat_limit" });
+    await retry.agent.prompt("new input");
+    expect(executed).toHaveLength(38);
+    expect(retry.agent.state.messages.at(-1)).toMatchObject({ content: answer });
+  });
+
+  it("resets the streak but not the recovery budget on a repeatable call", async () => {
+    const { agent, requests } = captureAgent(
+      [makeTool("read"), { ...makeTool("wait"), repeatable: true }],
+      {},
+      [...reads(20), [makeCall("wait")], ...reads(20), answer],
+    );
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+    await agent.prompt("start");
+    expect(requests).toHaveLength(41);
+    expect(agent.state.messages.at(-1)).toMatchObject({ errorCode: "tool_repeat_limit" });
+  });
+
+  it("honors an abort during the recovery request", async () => {
+    const { agent, requests } = captureAgent([makeTool("read")], {
+      streamFn: createTurnSequenceStream([...reads(20), answer], [], (_, request) => {
+        if (request === 21) {
+          agent.abort();
+        }
+      }),
+    });
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+    await agent.prompt("start");
+    expect(requests).toHaveLength(21);
+    expect(agent.state.messages.findLast((message) => message.role === "assistant")).toMatchObject({
+      stopReason: "aborted",
+    });
+  });
+
+  it("continues from a v2026.12.25 blocked result without rewriting it", async () => {
+    const saved = {
+      role: "toolResult" as const,
+      toolName: "read",
+      toolCallId: "blocked",
+      timestamp: 2,
+      content: [{ type: "text" as const, text: blocked }],
+      details: { status: "blocked", deniedReason: "tool_repeat_limit", count: 20 },
+      isError: true,
+    };
+    const messages = [
+      user(),
+      makeAssistantMessage([makeCall("read", "blocked")]),
+      structuredClone(saved),
+    ];
+    const { agent, requests } = captureAgent([makeTool("read")], { initialState: { messages } }, [
+      answer,
+    ]);
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+    await agent.continue();
+    expect(requests[0]?.at(-1)).toEqual(saved);
+    expect(agent.state.messages.at(-1)).toMatchObject({ stopReason: "stop", content: answer });
   });
 });

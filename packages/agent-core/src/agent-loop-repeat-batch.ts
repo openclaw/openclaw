@@ -78,7 +78,15 @@ export async function guardToolRepeatBatch(
     }
   }
   if (blocks.size === calls.length) {
-    return completeToolRepeatStopBatch(batch, blocks);
+    const limit = batch.config.toolRepeatRecovery?.attempts ?? 0;
+    const recovering =
+      !batch.signal?.aborted &&
+      (batch.toolPlan.recoveringRepeat || state.recovery.recoveriesUsed < limit);
+    if (recovering && !batch.toolPlan.recoveringRepeat) {
+      batch.toolPlan.recoveringRepeat = true;
+      state.recovery.recoveriesUsed++;
+    }
+    return completeToolRepeatStopBatch(batch, blocks, recovering);
   }
   batch.repeatBlocks = blocks;
   return undefined;
@@ -87,8 +95,11 @@ export async function guardToolRepeatBatch(
 async function completeToolRepeatStopBatch(
   batch: ToolBatchContext,
   blocks: ReadonlyMap<AgentToolCall, ToolRepeatVerdict>,
+  recovering: boolean,
 ): Promise<ExecutedToolCallBatch> {
-  batch.onTerminalLoop?.();
+  if (!recovering) {
+    batch.onTerminalLoop?.();
+  }
   await batch.waitForPrevious?.();
   const messages: ToolResultMessage[] = [];
   for (const [toolCall, verdict] of blocks) {
@@ -98,7 +109,7 @@ async function completeToolRepeatStopBatch(
       batch,
       {
         toolCall,
-        result: createToolRepeatStopResult(verdict),
+        result: createToolRepeatStopResult(verdict, recovering),
         isError: true,
         executionStarted: false,
         ...(hideFromChannelProgress ? { hideFromChannelProgress: true } : {}),
@@ -107,6 +118,9 @@ async function completeToolRepeatStopBatch(
     );
     await emitToolExecutionEnd(finalized, batch);
     messages.push(await emitToolResultMessage(finalized, batch.emit));
+  }
+  if (recovering) {
+    return { messages, steeringMessages: [], terminalToolCallIds: [], terminate: false };
   }
   return {
     messages,
