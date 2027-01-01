@@ -3,6 +3,7 @@ package ai.openclaw.app.chat
 import ai.openclaw.app.asJsonStringOrNull
 import ai.openclaw.app.gateway.SessionObserverDigest
 import ai.openclaw.app.gateway.isInboundMediaSource
+import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -546,6 +547,16 @@ data class ChatSessionEntry(
   val localSnoozeWakeMs: Long? get() = snoozedUntil?.let { it + snoozeClockOffsetMs }
 
   fun isSnoozed(nowMs: Long): Boolean = localSnoozeWakeMs?.let { it > nowMs } == true
+}
+
+/** Same rule as isPinnableSessionEntry in the Gateway, which refuses to pin child sessions. */
+internal fun ChatSessionEntry.isPinnable(): Boolean {
+  val agentId = resolveAgentIdFromMainSessionKey(key)
+  if (key.removePrefix("agent:$agentId:").startsWith("subagent:") || sidebarParentHidden == true) return false
+  if (sidebarRoot == true) return true
+  if (sidebarParentKey != null || !spawnedBy.isNullOrBlank()) return false
+  val parentKey = parentSessionKey?.trim().orEmpty()
+  return parentKey.isEmpty() || parentKey == "agent:$agentId:main"
 }
 
 // Match Gateway precedence: terminal status wins; only missing live flags use historical status.

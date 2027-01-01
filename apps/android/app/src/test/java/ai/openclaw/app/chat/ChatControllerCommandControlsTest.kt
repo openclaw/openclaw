@@ -1174,7 +1174,6 @@ class ChatControllerCommandControlsTest {
         advanceUntilIdle()
         assertEquals(true, chat().pinned)
 
-        // A move that keeps the chat at the top level keeps its pin.
         changed(tiles("""$root,"category":"Work"""", 150))
         runCurrent()
         assertEquals(true, chat().pinned)
@@ -1186,7 +1185,6 @@ class ChatControllerCommandControlsTest {
         runCurrent()
         assertEquals(false, chat().pinned)
 
-        // The held answer still has the old pin; the reads behind it stay open.
         roster = tiles("""$filed,"pinned":false""", 300)
         release.complete(Unit)
         release = CompletableDeferred()
@@ -1197,13 +1195,79 @@ class ChatControllerCommandControlsTest {
         release.complete(Unit)
         advanceUntilIdle()
         assertEquals(false, chat().pinned)
+      }
+    }
 
-        // Back at the top level, the saved pin returns with the next roster.
-        roster = tiles("""$root,"pinned":true""", 400)
-        changed(tiles(root, 400))
-        controller.refreshSessions(limit = 50)
-        advanceUntilIdle()
-        assertEquals(true, chat().pinned)
+  @Test
+  fun aSavedPinReturnsWithTheMoveBackToTheTopLevel() =
+    runTest {
+      val tiles = "agent:main:tiles"
+
+      fun row(
+        placement: String,
+        at: Int,
+      ) = """{"key":"$tiles","agentId":"main","sessionId":"session-tiles","snapshotAt":$at,"updatedAt":$at,$placement}"""
+      val now = System.currentTimeMillis()
+      val root = """"sidebarRoot":true,"sidebarParentKey":null"""
+      val cases =
+        listOf(
+          Triple(setOf(tiles), root, true) to true,
+          Triple(emptySet<String>(), root, false) to false,
+          Triple(setOf(tiles), """$root,"snoozedUntil":${now + 3_600_000}""", false) to false,
+          Triple(null, root, false) to true,
+          // Unpinned elsewhere, but the app still has the old preferences.
+          Triple(setOf(tiles), root, true) to false,
+        )
+      for (filed in listOf(""""sidebarRoot":false,"sidebarParentKey":"agent:main:kitchen"""", """"sidebarRoot":false,"sidebarParentHidden":true""")) {
+        for ((case, pinnedInRoster) in cases) {
+          val (saved, top, pinnedAtOnce) = case
+          var release = CompletableDeferred(Unit)
+          var roster = row("""$filed,"pinned":false""", 100)
+          val (controller, _) =
+            chatControllerTestSetup {
+              gatewayAdvertisesCapability = { it == PERSONAL_SESSION_PINS_CAPABILITY }
+              savedSessionPins = { saved }
+              respond("sessions.list") {
+                val response = """{"sessions":[$roster]}"""
+                release.await()
+                response
+              }
+              respond("health", "{}")
+              respond("chat.history", """{"sessionId":"session-main","messages":[]}""")
+            }
+
+          fun chat() = controller.sessions.value.single { it.key == tiles }
+
+          controller.handleGatewayEvent("health", null)
+          controller.load("main")
+          controller.refreshSessions(limit = 50)
+          advanceUntilIdle()
+          assertEquals(false, chat().pinned)
+
+          val held = CompletableDeferred<Unit>()
+          release = held
+          controller.refreshSessions(limit = 50)
+          runCurrent()
+          roster = """{"key":"agent:main:garden","agentId":"main","updatedAt":1,"pinned":true},""" + row("""$top,"pinned":$pinnedInRoster""", 300)
+          controller.handleGatewayEvent("sessions.changed", """{"reason":"patch","sessionKey":"$tiles","agentId":"main","session":${row(top, 200)}}""")
+          runCurrent()
+          assertEquals(null, chat().sidebarParentKey)
+          assertEquals(pinnedAtOnce, chat().pinned)
+
+          release = CompletableDeferred()
+          held.complete(Unit)
+          runCurrent()
+          assertEquals(null, chat().sidebarParentKey)
+          assertEquals(pinnedAtOnce, chat().pinned)
+
+          // Only a possible pin makes the move itself ask for the next roster, which has the saved order.
+          val asksAgain = saved == null || pinnedAtOnce
+          release.complete(Unit)
+          advanceUntilIdle()
+          assertEquals(pinnedInRoster, chat().pinned)
+          val pins = controller.sessions.value.filter { it.pinned == true }
+          assertEquals(listOfNotNull("agent:main:garden".takeIf { asksAgain }, tiles.takeIf { pinnedInRoster }), pins.map { it.key })
+        }
       }
     }
 

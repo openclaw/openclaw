@@ -5,9 +5,9 @@ import ai.openclaw.app.PersonalSessionPinAccess
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatSessionPatch
 import ai.openclaw.app.chat.SessionSnooze
+import ai.openclaw.app.chat.isPinnable
 import ai.openclaw.app.chat.isSessionRunActive
 import ai.openclaw.app.i18n.nativeString
-import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.sessionColor
 import ai.openclaw.app.ui.design.sessionColorNames
@@ -320,7 +320,7 @@ internal fun SessionRow(
             SessionMenuItem(nativeString("Remove from group")) {
               dismissMenu()
               coroutineScope.launch {
-                viewModel.patchChatSession(ChatSessionPatch(key = session.key, ownerAgentId = session.ownerAgentId, clearCategory = true))
+                viewModel.patchChatSession(session.toActionTarget(null).groupPatch(null))
               }
             }
           }
@@ -485,16 +485,6 @@ internal fun PersonalSessionPinAccess.nextSessionPin(
     session.key in savedKeys -> false
     else -> null
   }
-
-/** Same rule as isPinnableSessionEntry in the Gateway, which refuses to pin child sessions. */
-internal fun ChatSessionEntry.isPinnable(): Boolean {
-  val agentId = resolveAgentIdFromMainSessionKey(key)
-  if (key.removePrefix("agent:$agentId:").startsWith("subagent:") || sidebarParentHidden == true) return false
-  if (sidebarRoot == true) return true
-  if (sidebarParentKey != null || !spawnedBy.isNullOrBlank()) return false
-  val parentKey = parentSessionKey?.trim().orEmpty()
-  return parentKey.isEmpty() || parentKey == "agent:$agentId:main"
-}
 
 internal fun canSnoozeSession(session: ChatSessionEntry): Boolean {
   val key = session.key.trim().lowercase()

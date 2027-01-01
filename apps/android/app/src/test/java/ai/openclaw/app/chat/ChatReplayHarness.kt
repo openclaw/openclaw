@@ -42,6 +42,7 @@ internal fun CoroutineScope.createChatController(
   loadGatewayInboundImage: suspend (String?, String, String?, String) -> GatewayLoadedImage? = { _, _, _, _ -> null },
   gatewayAdvertisesMethod: (method: String) -> Boolean? = { null },
   gatewayAdvertisesCapability: (capability: String) -> Boolean? = { it == "session-scoped-model-catalog" },
+  savedSessionPins: () -> Set<String>? = { null },
   recordModelRecent: (String) -> Unit = {},
   onSessionDeleted: (ChatSessionDeletion) -> Unit = {},
   onOfflineDefaultAgentRestored: (String) -> Unit = {},
@@ -76,6 +77,7 @@ internal fun CoroutineScope.createChatController(
     loadGatewayInboundImage = loadGatewayInboundImage,
     gatewayAdvertisesMethod = gatewayAdvertisesMethod,
     gatewayAdvertisesCapability = gatewayAdvertisesCapability,
+    savedSessionPins = savedSessionPins,
     recordModelRecent = recordModelRecent,
     onSessionDeleted = onSessionDeleted,
     onOfflineDefaultAgentRestored = onOfflineDefaultAgentRestored,
@@ -90,6 +92,7 @@ internal class ChatControllerTestSetup(
   var cacheScope: () -> ChatCacheScope? = { ChatCacheScope("gateway-test", 1L) }
   var gatewayAdvertisesMethod: (method: String) -> Boolean? = { null }
   var gatewayAdvertisesCapability: (capability: String) -> Boolean? = { it == "session-scoped-model-catalog" }
+  var savedSessionPins: () -> Set<String>? = { null }
   var recordModelRecent: (String) -> Unit = {}
 
   private val handlers = mutableMapOf<String, suspend (String?) -> String>()
@@ -113,6 +116,7 @@ internal class ChatControllerTestSetup(
       cacheScope = cacheScope,
       gatewayAdvertisesMethod = gatewayAdvertisesMethod,
       gatewayAdvertisesCapability = gatewayAdvertisesCapability,
+      savedSessionPins = savedSessionPins,
       recordModelRecent = recordModelRecent,
       requestGateway = { method, paramsJson ->
         requests += method to paramsJson
