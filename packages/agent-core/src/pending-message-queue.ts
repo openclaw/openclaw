@@ -15,6 +15,7 @@ export class PendingMessageQueue {
   private readonly submitted = new Map<AgentMessage, boolean>();
   private inFlight: AgentMessage[] = [];
   private cancelled = new WeakSet<AgentMessage>();
+  private canJoinLastBatch = true;
   public mode: QueueMode;
 
   constructor(mode: QueueMode) {
@@ -135,7 +136,12 @@ export class PendingMessageQueue {
     if (boundary > 0) {
       count = Math.min(count, boundary);
     }
+    this.canJoinLastBatch = separate < 0 && count >= input.length;
     return this.drainMatching(count, (message) => !isOpenClawSystemUpdateMessage(message));
+  }
+
+  drainLate(): AgentMessage[] {
+    return this.mode === "all" && this.canJoinLastBatch ? this.drain({ joiningPrompt: true }) : [];
   }
 
   drainContext(): AgentMessage[] {

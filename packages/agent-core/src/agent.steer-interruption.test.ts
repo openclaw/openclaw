@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import * as fc from "fast-check";
 import { expect, it, vi } from "vitest";
 import {
@@ -11,8 +12,13 @@ import {
 import type { Agent } from "./agent.js";
 import { playSteerPlan, steerPlans } from "./agent.steer-plan.test-support.js";
 import { convertToLlm } from "./harness/messages.js";
-import { setInternalBackgroundResults, setInternalToolTurnCompletion } from "./internal-hooks.js";
+import {
+  separateRequestInputs,
+  setInternalBackgroundResults,
+  setInternalToolTurnCompletion,
+} from "./internal-hooks.js";
 import { buildExecResultUpdate } from "./operator-messages.js";
+import { PendingMessageQueue } from "./pending-message-queue.js";
 import { TOOL_REPEAT_LIMIT_CODE, TOOL_REPEAT_STOP_AT } from "./tool-repeat-guard.js";
 import type { AgentMessage } from "./types.js";
 
@@ -353,6 +359,211 @@ it("puts a correction sent while a result is saved into the request that carries
   expect(requests).toHaveLength(2);
   expect(carriesExit(requests[1])).toBe(true);
   expect(JSON.stringify(requests[1])).toContain("Use the other file");
+});
+
+type LateSteer = {
+  mode: "all" | "one-at-a-time";
+  earlier: number;
+  from: "tool" | "continue";
+  sentAt: "before" | "start" | "end" | "both";
+  stop?: "abort" | "yield" | "refusal";
+};
+const lateSteers = (["all", "one-at-a-time"] as const).flatMap((mode) =>
+  [0, 1, 2].flatMap((earlier) =>
+    (["tool", "continue"] as const).flatMap((from) =>
+      (["before", "start", "end", "both"] as const).flatMap((sentAt) =>
+        ([undefined, "abort", "yield", "refusal"] as const).map((stop): LateSteer => ({
+          mode,
+          earlier,
+          from,
+          sentAt,
+          stop,
+        })),
+      ),
+    ),
+  ),
+);
+
+async function playLateSteer({ mode, earlier, from, sentAt, stop }: LateSteer) {
+  const tool = makeTool("exec");
+  const answers = [
+    makeAssistantMessage([makeCall("exec")]),
+    stop === "refusal"
+      ? {
+          ...makeAssistantMessage(text("No.")),
+          diagnostics: [{ type: "provider_refusal", timestamp: 0 }],
+        }
+      : makeAssistantMessage(text("done")),
+  ];
+  const { agent, requests } = captureAgent([tool], {
+    steeringMode: mode,
+    streamFn: async () => reply(answers[requests.length - 1] ?? makeAssistantMessage(text("ok"))),
+  });
+  const accepted = vi.fn();
+  const finish = finishResults(agent, accepted);
+  const sent: string[] = [];
+  const steer = (name: string) => {
+    sent.push(name);
+    agent.steer({ role: "user", content: name, timestamp: 1 });
+  };
+  const queueEarlier = () => {
+    for (let index = 1; index <= earlier; index++) {
+      steer(`early-${index}`);
+    }
+    finish(execResult);
+  };
+  tool.execute = async () => {
+    if (from === "tool") {
+      queueEarlier();
+    }
+    return { content: text("result"), details: {} };
+  };
+  agent.subscribe(async (event) => {
+    const isToolEnd = event.type === "message_end" && event.message.role === "toolResult";
+    if (sentAt === "before" && isToolEnd && from === "tool") {
+      steer("late-before");
+    }
+    if (!("message" in event) || !carriesExit(event.message)) {
+      return;
+    }
+    if (event.type === "message_start" && (sentAt === "start" || sentAt === "both")) {
+      steer("late-start");
+    }
+    if (event.type === "message_end") {
+      await setImmediate();
+      if (sentAt === "end" || sentAt === "both") {
+        steer("late-end");
+      }
+      if (stop === "abort" || stop === "yield") {
+        agent.abort(stop === "yield" ? handoff : new Error("stopped"));
+      }
+    }
+  });
+  if (from === "tool") {
+    await agent.prompt("Verify");
+  } else {
+    agent.state.messages = [
+      { role: "user", content: "Verify", timestamp: 0 },
+      makeAssistantMessage(text("partial")),
+    ];
+    answers.shift();
+    queueEarlier();
+    if (sentAt === "before") {
+      steer("late-before");
+    }
+    await (sent.length > 0 ? agent.continue() : agent.prompt("Go on"));
+  }
+  const steersIn = (request: unknown) =>
+    [...JSON.stringify(request).matchAll(/"content":"((?:early|late)-[a-z0-9]+)"/gu)].map(
+      ([, name = ""]) => name,
+    );
+  const carrying = requests.findIndex(carriesExit);
+  return { agent, requests, sent, accepted, carrying, steers: requests.map(steersIn) };
+}
+
+it.each(lateSteers)(
+  "$mode, $earlier earlier steers, from a $from, sent $sentAt the save, then $stop",
+  async (play) => {
+    const { agent, requests, sent, accepted, carrying, steers } = await playLateSteer(play);
+    if (play.stop === "abort" || play.stop === "yield") {
+      expect(carrying).toBe(-1);
+      expect(accepted).toHaveBeenCalledTimes(play.from === "tool" ? 1 : 0);
+      const saved = JSON.stringify(agent.state.messages);
+      const wasSaved = sent.filter((name) => saved.includes(name));
+      expect(wasSaved).toEqual(sent.slice(0, wasSaved.length));
+      expect(agent.hasQueuedMessages()).toBe(wasSaved.length < sent.length);
+      return;
+    }
+    expect(steers.at(-1)).toEqual(sent);
+    expect(agent.hasQueuedMessages()).toBe(false);
+    if (play.mode === "all") {
+      expect(steers[carrying]).toEqual(sent);
+      expect(requests).toHaveLength(carrying + 1);
+      return;
+    }
+    const counts = steers.map(({ length }) => length);
+    counts.forEach((count, index) => expect(count - (counts[index - 1] ?? 0)).toBeLessThan(2));
+  },
+);
+
+const person = (content: string): AgentMessage => ({ role: "user", content, timestamp: 1 });
+
+it("takes a correction along that arrives while another one or a system update is saved", async () => {
+  const tool = makeTool("exec");
+  const { agent, requests } = captureAgent([tool], { steeringMode: "all" }, [
+    [makeCall("exec")],
+    text("done"),
+  ]);
+  tool.execute = async () => {
+    agent.steer(person("first"));
+    agent.steer({ ...execResult, details: undefined });
+    return { content: text("result"), details: {} };
+  };
+  const next: Record<string, string> = { first: "second", abc12345: "third", third: "fourth" };
+  agent.subscribe((event) => {
+    const saved = event.type === "message_end" ? JSON.stringify(event.message) : "";
+    for (const [name, correction] of Object.entries(next)) {
+      if (saved.includes(name)) {
+        agent.steer(person(correction));
+      }
+    }
+  });
+  await agent.prompt("Verify");
+  expect(requests).toHaveLength(2);
+  for (const correction of ["first", "second", "third", "fourth"]) {
+    expect(JSON.stringify(requests[1])).toContain(`"${correction}"`);
+  }
+});
+
+it.each(["earlier", "late"])(
+  "keeps an %s input that needs its own request alone",
+  async (alone) => {
+    const tool = makeTool("exec");
+    const { agent, requests } = captureAgent([tool], { steeringMode: "all" }, [
+      [makeCall("exec")],
+      text("done"),
+      text("done"),
+    ]);
+    const finish = finishResults(agent);
+    const steer = (name: string) => {
+      const message = person(name);
+      if (name === alone) {
+        separateRequestInputs.add(message);
+      }
+      agent.steer(message);
+    };
+    tool.execute = async () => {
+      steer("earlier");
+      finish(execResult);
+      return { content: text("result"), details: {} };
+    };
+    agent.subscribe((event) => {
+      if (event.type === "message_end" && carriesExit(event.message)) {
+        steer("late");
+      }
+    });
+    await agent.prompt("Verify");
+    const holds = (name: string) =>
+      requests.map((request) => JSON.stringify(request).includes(name));
+    expect(holds("earlier")).toEqual([false, true, true]);
+    expect(holds("late")).toEqual([false, false, true]);
+  },
+);
+
+it("adds nothing to a batch that the live response already took", () => {
+  const queue = new PendingMessageQueue("all");
+  const sent = person("sent");
+  const waiting = person("waiting");
+  const late = person("late");
+  queue.enqueue(sent);
+  queue.reserve([sent], true);
+  queue.enqueue(waiting);
+  expect(queue.drain()).toEqual([sent]);
+  queue.enqueue(late);
+  expect(queue.drainLate()).toEqual([]);
+  expect(queue.drain()).toEqual([waiting, late]);
+  queue.enqueue(person("later"));
+  expect(queue.drainLate()).toHaveLength(1);
 });
 
 it("asks for results with the model of the coming request", async () => {

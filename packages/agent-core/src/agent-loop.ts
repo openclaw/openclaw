@@ -267,11 +267,18 @@ async function runLoop(
         }
       }
 
-      const queuedContext =
-        getInternalSteeringQueueObserver(config.getSteeringMessages)?.drainContext?.() ?? [];
+      const queue = getInternalSteeringQueueObserver(config.getSteeringMessages);
+      const queuedContext = queue?.drainContext?.() ?? [];
       if (promptContext.length > 0 || queuedContext.length > 0) {
         pendingMessages = [...promptContext, ...queuedContext];
         promptContext = [];
+        await commitPendingMessages();
+        if (await stopIfAborted()) {
+          return newMessages;
+        }
+      }
+
+      while ((pendingMessages = queue?.drainLate?.() ?? []).length > 0) {
         await commitPendingMessages();
         if (await stopIfAborted()) {
           return newMessages;
