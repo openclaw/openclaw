@@ -79,6 +79,7 @@ export function createInitialCronState<Row = CronJob>(
     cronNotice: null,
     cronForm: { ...DEFAULT_CRON_FORM },
     cronFormEdited: false,
+    cronDraftConflict: null,
     cronCreateOpen: false,
     cronFieldErrors: {},
     cronCloningJob: null,
