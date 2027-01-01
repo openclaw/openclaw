@@ -631,8 +631,6 @@ async function runConfiguredTui(
     value: number;
     lifetime: AbortController;
     identity?: { sessionId: string; lifecycleRevision?: string; fromSnapshot: boolean };
-    // A command reply, snapshot and reset event can arrive in any order.
-    // The first replacement owns the view. A late event must not erase its confirmation.
     replacement?: "observed" | "applied" | "reset" | "reported";
   };
   const sessionGenerations = new Map<string, SessionGeneration>();
