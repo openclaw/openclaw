@@ -101,7 +101,12 @@ export const vitestDeclaredInputs = [
   ].map((input) => ["test/scripts/bounded-git-bootstrap.test.ts", input] as const),
   ["test/scripts/check-deadcode-exports.test.ts", "src/agents/agent-bundle-mcp-runtime-modules.ts"],
   ["test/scripts/check-deadcode-exports.test.ts", "src/agents/agent-bundle-mcp-runtime.ts"],
-  ["test/scripts/check-workflows.test.ts", ".github/actions/install-security-scanners.sh"],
+  ...[
+    ".github/actions/install-security-scanners.sh",
+    ".github/workflows/windows-testbox-probe.yml",
+    ".pre-commit-config.yaml",
+    "scripts/check-workflows.mts",
+  ].map((input) => ["test/scripts/check-workflows.test.ts", input] as const),
   ["test/scripts/ci-git-owner-auth.test.ts", "test/scripts/fixtures/ci-checkout-auth.py"],
   ["test/scripts/ci-git-prerequisites.test.ts", "test/scripts/fixtures/ci-checkout-auth.py"],
   [
@@ -110,7 +115,12 @@ export const vitestDeclaredInputs = [
   ],
   ["test/scripts/ci-ratchet-base.test.ts", "scripts/ci-collect-checks.sh"],
   ["test/scripts/ci-ratchet-base.test.ts", "scripts/lib/shrink-ratchet.mts"],
-  ["test/scripts/ci-security-fast-workflow.test.ts", "scripts/detect-private-keys.mts"],
+  ...[
+    ".github/actions/install-security-scanners.sh",
+    ".pre-commit-config.yaml",
+    "scripts/detect-private-keys.mts",
+  ].map((input) => ["test/scripts/ci-security-fast-workflow.test.ts", input] as const),
+  ["test/scripts/ci-workflow-guards.test.ts", ".pre-commit-config.yaml"],
   ["test/scripts/docker-e2e-observability.test.ts", "scripts/e2e/codex-npm-plugin-live-docker.sh"],
   ["test/scripts/docker-stats-resource-ceiling.test.ts", "scripts/e2e/kitchen-sink-rpc-docker.sh"],
   [

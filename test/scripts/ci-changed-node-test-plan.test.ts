@@ -1546,6 +1546,21 @@ describe("CI changed Node test plan", () => {
     },
   );
 
+  it("retains workflow checks when only the hook pins change", () => {
+    const shards = createChangedNodeTestShardsWithSmoke([".pre-commit-config.yaml"], {
+      selectionMode: "aggressive",
+      includeReleaseOnlyRuntimeTests: false,
+      includePrExemptRuntimeTests: false,
+    });
+    expect(selectedFiles(shards)).toEqual(
+      expect.arrayContaining([
+        "test/scripts/check-workflows.test.ts",
+        "test/scripts/ci-security-fast-workflow.test.ts",
+        "test/scripts/ci-workflow-guards.test.ts",
+      ]),
+    );
+  });
+
   it("retains every checkout fixture consumer in aggressive plans", () => {
     const shards = createChangedNodeTestShardsWithSmoke(
       ["test/scripts/fixtures/ci-checkout-auth.py"],

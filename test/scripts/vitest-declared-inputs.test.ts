@@ -31,6 +31,14 @@ it.each([
   ...singleOwnerCases.map(([owner, input]) => ({ owners: [owner], input })),
   {
     owners: [
+      "test/scripts/check-workflows.test.ts",
+      "test/scripts/ci-security-fast-workflow.test.ts",
+      "test/scripts/ci-workflow-guards.test.ts",
+    ],
+    input: ".pre-commit-config.yaml",
+  },
+  {
+    owners: [
       "test/scripts/ci-git-owner-auth.test.ts",
       "test/scripts/ci-git-prerequisites.test.ts",
       "test/scripts/full-release-validation-nightly.test.ts",
