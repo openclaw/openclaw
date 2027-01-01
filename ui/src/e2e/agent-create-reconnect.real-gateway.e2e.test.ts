@@ -48,7 +48,7 @@ const suite = createControlUiE2eSuite({
 });
 
 suite.define(() => {
-  it.each(["request", "answer", "answer and check"] as const)(
+  it.each(["request", "request, then check", "answer", "answer and check"] as const)(
     "never leaves a new agent unexplained after losing the %s",
     async (lost) => {
       await suite.withPage(
@@ -59,11 +59,14 @@ suite.define(() => {
         },
         async ({ page }) => {
           const name = `Scout ${lost}`;
-          const older = `older-${lost.replaceAll(" ", "-")}`;
+          const older = `older-${lost.replaceAll(/\W+/gu, "-")}`;
+          const requestLost = lost.startsWith("request");
           await callGateway(instance, "agents.create", { agentId: older, name });
           const creates: string[] = [];
           let failing = true;
           let connections = 0;
+          let dropCheck = lost === "request, then check";
+          let checkDropped = false;
           await page.routeWebSocket(`ws://127.0.0.1:${instance.port}/**`, (socket) => {
             connections++;
             const server = socket.connectToServer();
@@ -91,11 +94,27 @@ suite.define(() => {
                 creates.push((frame.params as { agentId: string }).agentId);
                 if (failing) {
                   createId = frame.id;
-                  if (lost === "request") {
+                  if (requestLost) {
                     void drop();
                     return;
                   }
                 }
+              }
+              if (
+                frame.type === "req" &&
+                frame.method === "config.get" &&
+                creates.length === 1 &&
+                !failing &&
+                dropCheck
+              ) {
+                if (!checkDropped) {
+                  checkDropped = true;
+                  setTimeout(() => {
+                    dropCheck = false;
+                    void drop();
+                  }, 3_000);
+                }
+                return;
               }
               if (frame.type === "req" && frame.method === "config.get" && createId && failing) {
                 refuse(socket, frame.id, "Configuration is not readable.");
@@ -148,7 +167,9 @@ suite.define(() => {
             failing = false;
             await dialog.locator('button[type="submit"]').click();
           } else {
-            await expect.poll(() => connections, { timeout: 60_000 }).toBeGreaterThan(1);
+            await expect
+              .poll(() => connections, { timeout: 60_000 })
+              .toBeGreaterThan(lost === "request, then check" ? 2 : 1);
             await waitForControlUiGatewayReady(page);
           }
           const opened = expect
@@ -175,7 +196,7 @@ suite.define(() => {
           const named = agents.filter((agent) => agent.name === name).map((agent) => agent.id);
           expect(new Set(named)).toEqual(new Set([older, creates[0]]));
           expect(named).toHaveLength(2);
-          expect(creates).toHaveLength(lost === "request" ? 2 : 1);
+          expect(creates).toHaveLength(requestLost ? 2 : 1);
           expect(new Set(creates).size).toBe(1);
           expect(
             await page

@@ -59,6 +59,25 @@ describe("agent creation outcome recovery", () => {
     expect(result!.agentId).toBe(unsentId);
   });
 
+  it("waits for the next connection when the check is cut off", async () => {
+    const { create, request, harness, roster } = await fixture();
+    const check = createDeferred<unknown>();
+    request.mockRejectedValueOnce(new Error("Request lost"));
+    request.mockResolvedValueOnce(absentAgent);
+    await expect(create()).rejects.toThrow("Request lost");
+    request.mockReturnValueOnce(check.promise);
+    const recovery = create();
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(4));
+    harness.publish(false);
+    check.reject(new Error("Connection closed"));
+    await expect(recovery).resolves.toBeNull();
+    request.mockResolvedValueOnce(roster);
+    harness.publish(true);
+    request.mockResolvedValueOnce(absentAgent);
+    request.mockImplementationOnce(createResponse);
+    await expect(create()).resolves.toHaveProperty("name", "New agent");
+  });
+
   it("does not let an old receipt finish a newer recovery of the same agent", async () => {
     const { agents, request, harness } = await fixture();
     const oldResponse = createDeferred<unknown>();
