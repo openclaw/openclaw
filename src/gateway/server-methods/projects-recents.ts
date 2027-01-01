@@ -18,7 +18,6 @@ function indexPathProjects(projects: readonly ProjectRegistryRecord[]) {
   const byPath = new Map<string, ProjectRegistryRecord>();
   const byAgent = new Map<string | undefined, ProjectRegistryRecord>();
   for (const project of projects) {
-    // The registry emits one workspace per unique configured agent.
     if (project.source === "workspace") {
       byAgent.set(project.agentId, project);
     }
@@ -43,7 +42,6 @@ export async function listProjectRecents(
   const seen = new Set<string>();
   const recents: ProjectRecent[] = [];
   let pathProjects: ReturnType<typeof indexPathProjects> | undefined;
-  // Stop fetching once the picker is full, while bounding worker round trips for long histories.
   const iterator = candidates[Symbol.iterator]();
   while (recents.length < 8) {
     const batch: Array<{ key: string; entry: SessionEntry; agentId: string }> = [];
@@ -58,7 +56,7 @@ export async function listProjectRecents(
       break;
     }
     const repositoryCandidates = batch.flatMap(({ key: sessionKey, entry, agentId }) => {
-      return entry.repositoryWorkspaceId ? [{ agentId, sessionKey }] : [];
+      return entry.repositoryWorkspaceId && !entry.spawnedBy ? [{ agentId, sessionKey }] : [];
     });
     const repositories = new Map(
       (repositoryCandidates.length
@@ -69,6 +67,9 @@ export async function listProjectRecents(
       ).map((repository) => [repository.workspaceId, repository]),
     );
     for (const { key: sessionKey, entry } of batch) {
+      if (entry.spawnedBy) {
+        continue;
+      }
       if (entry.repositoryWorkspaceId) {
         const repository = repositories.get(entry.repositoryWorkspaceId);
         const sessionAgentId = parseAgentSessionKey(sessionKey)?.agentId;
@@ -94,7 +95,9 @@ export async function listProjectRecents(
       }
       const projectId = normalizeOptionalString(entry.projectId);
       const explicitProject = projectId ? projectsById.get(projectId) : undefined;
-      const worktreeRoot = normalizeOptionalString(entry.worktree?.repoRoot);
+      const worktreeRoot =
+        normalizeOptionalString(entry.worktree?.canonicalWorkspaceDir) ??
+        normalizeOptionalString(entry.worktree?.repoRoot);
       const spawnedCwd = normalizeOptionalString(entry.spawnedCwd);
       const execCwd = normalizeOptionalString(entry.execCwd);
       const folder = worktreeRoot ?? spawnedCwd ?? execCwd;

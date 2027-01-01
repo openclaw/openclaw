@@ -2,26 +2,38 @@ import { isProxy } from "node:util/types";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isOwnedTranscriptPayload, retainOwnedTranscriptPayload } from "./transcript-json.js";
 
-/** Preserve ordinary transcript objects while admitting their JSON storage shape. */
+const MIN_DETACH_STRING_LENGTH = process.versions.bun ? 0 : 13;
+
+function needsStringDetachment(value: unknown): value is string {
+  return typeof value === "string" && value.length >= MIN_DETACH_STRING_LENGTH;
+}
+
+type TranscriptJsonAdmission = {
+  objects: Map<object, object>;
+  sourceText: string;
+  detachedText: string;
+};
+
 export function normalizeTranscriptJsonValue(value: unknown, key: string): unknown {
-  const visited = new Set<object>();
-  if (requiresNativeJson(value, visited)) {
-    // SDK v2026.9.8 accepts arbitrary custom data. Finish its observable serialization
-    // before changing any sibling that a getter or toJSON could inspect.
+  if (value && typeof value === "object" && isOwnedTranscriptPayload(value)) {
+    return value;
+  }
+  const objects = new Map<object, object>();
+  const admission = { objects, sourceText: "", detachedText: "" };
+  if (requiresNativeJson(value, objects)) {
     // oxlint-disable-next-line unicorn/prefer-structured-clone -- Preserve native JSON/toJSON semantics.
     const projected: unknown = JSON.parse(JSON.stringify({ __proto__: null, [key]: value }));
     const normalized =
       isRecord(projected) && Object.hasOwn(projected, key) ? projected[key] : undefined;
-    return normalizePlainJson(normalized, visited, false);
+    return normalizePlainJson(normalized, admission, false);
   }
-  return normalizePlainJson(value, visited);
+  return normalizePlainJson(value, admission);
 }
 
-function requiresNativeJson(value: unknown, ancestors: Set<object>): boolean {
+function requiresNativeJson(value: unknown, ancestors: Map<object, object>): boolean {
   if (value === null || typeof value !== "object") {
     return typeof value === "bigint" || typeof value === "function";
   }
-  // Admission already checked and sealed the entire payload, including its descendants.
   if (isOwnedTranscriptPayload(value)) {
     return false;
   }
@@ -37,7 +49,7 @@ function requiresNativeJson(value: unknown, ancestors: Set<object>): boolean {
   ) {
     return true;
   }
-  ancestors.add(value);
+  ancestors.set(value, value);
   try {
     for (const member of Reflect.ownKeys(value)) {
       if (array && member === "length") {
@@ -69,14 +81,17 @@ function requiresNativeJson(value: unknown, ancestors: Set<object>): boolean {
 
 function normalizePlainJson(
   value: unknown,
-  admitted: Set<object>,
+  admitted: TranscriptJsonAdmission,
   copyStrings = true,
   retainRoots = true,
 ): unknown {
   if (value === null || typeof value !== "object") {
-    if (copyStrings && typeof value === "string") {
-      // A small slice can otherwise pin an entire tool output. Preserve lone surrogates.
-      return Buffer.from(value, "utf16le").toString("utf16le");
+    if (copyStrings && needsStringDetachment(value)) {
+      if (value !== admitted.sourceText) {
+        admitted.sourceText = value;
+        admitted.detachedText = Buffer.from(value, "utf16le").toString("utf16le");
+      }
+      return admitted.detachedText;
     }
     return typeof value === "number"
       ? Number.isFinite(value)
@@ -86,8 +101,12 @@ function normalizePlainJson(
         ? undefined
         : value;
   }
-  if (isOwnedTranscriptPayload(value) || admitted.has(value)) {
+  if (isOwnedTranscriptPayload(value)) {
     return value;
+  }
+  const previous = admitted.objects.get(value);
+  if (previous !== undefined) {
+    return previous;
   }
   const array = Array.isArray(value);
   const keys = array ? undefined : Object.keys(value);
@@ -102,14 +121,12 @@ function normalizePlainJson(
     const retained = array && next === undefined ? null : next;
     if (retained && typeof retained === "object") {
       Object.freeze(retained);
-      admitted.add(retained);
       if (retainRoots) {
         retainOwnedTranscriptPayload(retained);
       }
     }
-    // Equal string contents do not imply equal backing-store ownership.
     if (
-      !(copyStrings && typeof current === "string") &&
+      !(copyStrings && needsStringDetachment(current)) &&
       Object.is(current, retained) &&
       (retained !== undefined || !descriptor)
     ) {
@@ -132,5 +149,6 @@ function normalizePlainJson(
       });
     }
   }
+  admitted.objects.set(value, normalized);
   return normalized;
 }

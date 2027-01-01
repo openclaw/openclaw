@@ -14,7 +14,6 @@ let createRepository: typeof import("./node-worker-repository-preparation.js").c
 let createSetupScript: typeof import("./project-setup-script.js").createProjectSetupScript;
 
 beforeAll(async () => {
-  // AOT functions have opaque source even though calling them still works.
   const originalSource = Object.getOwnPropertyDescriptor(appendGitConfig, "toString");
   Object.defineProperty(appendGitConfig, "toString", {
     configurable: true,

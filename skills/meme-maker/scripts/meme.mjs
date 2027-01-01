@@ -58,7 +58,9 @@ function parseArgs(argv) {
     }
     const value = inline ?? argv[i + 1];
     if (inline === undefined) i += 1;
-    if (value === undefined) throw new Error(`Missing value for --${key}`);
+    if (value === undefined || (inline === undefined && value.startsWith("--"))) {
+      throw new Error(`Missing value for --${key}`);
+    }
     if (key === "text") {
       flags.text = [...(flags.text ?? []), value];
     } else {
@@ -193,8 +195,19 @@ function escapeXml(value) {
     .replaceAll('"', "&quot;");
 }
 
+// oxlint-disable-next-line eslint/no-control-regex -- OSC strings end with BEL or ST.
+const OSC = /(?:\u001b\]|\u009d)[^\u0007\u001b\u009c\u009d]*(?:\u0007|\u001b\\|\u009c)/u;
+// oxlint-disable-next-line eslint/no-control-regex -- ECMA-48 CSI sequences start with ESC [ or CSI.
+const CSI = /(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]/u;
+// oxlint-disable-next-line eslint/no-control-regex -- ECMA-48 escape sequences and C1 controls.
+const ESCAPE = /\u001b[ -/]*[0-~]|[\u0080-\u009f]/u;
+const TERMINAL_CONTROL = new RegExp([OSC.source, CSI.source, ESCAPE.source].join("|"), "gu");
+// oxlint-disable-next-line eslint/no-control-regex -- XML 1.0 excludes these control characters.
+const INVALID_XML = /[\u0000-\u0008\u000e-\u001f\ud800-\udfff\ufffe\uffff]/gu;
+
 function wrapText(text, maxChars) {
-  const words = String(text).trim().split(/\s+/).filter(Boolean);
+  const caption = text.replace(TERMINAL_CONTROL, "").replace(INVALID_XML, "");
+  const words = caption.trim().split(/\s+/).filter(Boolean);
   const lines = [];
   let current = "";
   for (const word of words) {
@@ -218,18 +231,16 @@ function textSvg(text, box, width, height, index) {
   const centerX = x + w / 2;
   const centerY = y + h / 2;
   const maxChars = Math.max(8, Math.floor(w / Math.max(12, width * 0.032)));
-  let lines = wrapText(text, maxChars).slice(0, 5);
-  const fontSize = Math.max(
-    18,
-    Math.min(
-      h / (lines.length * 1.15),
-      (w / Math.max(...lines.map((line) => line.length), 1)) * 1.65,
-      width * 0.07,
-    ),
+  let lines = wrapText(text, maxChars);
+  const fontSize = Math.min(
+    h / (lines.length * 1.15),
+    (w / Math.max(...lines.map((line) => line.length), 1)) * 1.65,
+    width * 0.07,
   );
+  const strokeWidth = Math.min(Math.max(3, Math.round(width / 250)), fontSize / 10);
   const lineHeight = fontSize * 1.08;
   const totalHeight = lineHeight * lines.length;
-  const rotate = box.rotate ? ` rotate(${box.rotate} ${centerX} ${centerY})` : "";
+  const rotate = box.rotate ? ` rotate(${box.rotate} ${centerX} 0)` : "";
   lines = lines.map(escapeXml);
   const tspans = lines
     .map((line, lineIndex) => {
@@ -237,7 +248,7 @@ function textSvg(text, box, width, height, index) {
       return `<tspan x="${centerX.toFixed(1)}" dy="${dy.toFixed(1)}">${line}</tspan>`;
     })
     .join("");
-  return `<text class="meme-text" data-box="${index}" transform="translate(0 ${centerY.toFixed(1)})${rotate}" font-size="${fontSize.toFixed(1)}">${tspans}</text>`;
+  return `<text class="meme-text" data-box="${index}" transform="translate(0 ${centerY.toFixed(1)})${rotate}" font-size="${fontSize.toFixed(1)}" stroke-width="${strokeWidth.toFixed(1)}">${tspans}</text>`;
 }
 
 function defaultBoxes(count) {
@@ -277,7 +288,6 @@ async function renderLocal(template, texts, flags) {
       font-weight: 900;
       fill: #fff;
       stroke: #000;
-      stroke-width: ${Math.max(3, Math.round(width / 250))};
       paint-order: stroke;
       text-anchor: middle;
       dominant-baseline: middle;
@@ -301,7 +311,7 @@ async function renderLocal(template, texts, flags) {
       });
     } catch {
       // Keep this message free of package-install advice: agents follow it
-      // literally and can corrupt pnpm-managed OpenClaw installs (see #109405).
+      // literally and can corrupt pnpm-managed OpenClaw installs.
       throw new Error("PNG output needs Chromium or Chrome. Use --out meme.svg instead.");
     }
     try {

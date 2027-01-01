@@ -27,7 +27,6 @@ describe("QA server command shutdown", () => {
     });
     const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
     const command = runQaLabUiCommand({});
-    // Observe rejection immediately; cleanup errors belong to the returned command.
     const outcome = command.then(
       () => undefined,
       (error: unknown) => error,

@@ -1,14 +1,20 @@
 import fs from "node:fs";
 import path from "node:path";
+import { tryResolveConfiguredAgentWorkspaceDir } from "../agents/agent-scope-config.js";
+import { resolveDefaultAgentWorkspaceDir } from "../agents/workspace-default.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { listDatabaseEngineStores } from "../infra/database-engine/registry.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { isPathInside } from "../infra/path-guards.js";
+import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { normalizePluginsConfig } from "./config-state.js";
 import { resolveDefaultPluginExtensionsDir } from "./install-paths.js";
+import { loadInstalledPluginIndexInstallRecordsSync } from "./installed-plugin-index-record-reader.js";
 import { isManifestPluginAvailableForControlPlane } from "./manifest-contract-eligibility.js";
 import { isActivatedManifestOwner } from "./manifest-owner-policy.js";
-import type { PluginManifestBackupResource } from "./manifest-types.js";
+import type { PluginDiagnostic, PluginManifestBackupResource } from "./manifest-types.js";
+import { createPluginCache, withPluginCache } from "./plugin-cache.js";
 import { resolvePluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
 
 const postgresFamilies = new Set<string>(
@@ -39,13 +45,67 @@ function listPluginInstallRoots(env: NodeJS.ProcessEnv | undefined): string[] {
   }
 }
 
-/** Resolves effective plugin-owned backup policy without importing or activating plugin runtime. */
-export function resolveActivatedPluginBackupInventory(params: {
+type PluginResourceInventoryParams = {
   config: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
   stateDir?: string;
   workspaceDirs?: readonly string[];
-}): ActivatedPluginBackupInventory {
+};
+
+export function resolveActivatedPluginBackupInventory(
+  params: PluginResourceInventoryParams,
+): ActivatedPluginBackupInventory {
+  const inventory = resolvePluginResourceInventory(params, false);
+  return { pluginRoots: inventory.pluginRoots, resources: inventory.resources };
+}
+
+export function resolveRetainedPluginResources(params: PluginResourceInventoryParams): {
+  resources: ResolvedPluginBackupResource[];
+  diagnostics: PluginDiagnostic[];
+} {
+  // Destructive planning needs today's declarations, not an activation snapshot.
+  // Keep tracked installs while discarding cached discovery, without touching state.
+  return withPluginCache(createPluginCache({ discoveryPermissionPolicy: "preserve" }), () =>
+    withArtifactPreservingStateReads(() => {
+      const installRecords = loadInstalledPluginIndexInstallRecordsSync({
+        env: params.env,
+        stateDir: params.stateDir,
+        artifactPreservingReadOnly: true,
+      });
+      // Supplied scopes are complete; [] deliberately skips workspace discovery.
+      const workspaceDirs = params.workspaceDirs ?? [
+        tryResolveConfiguredAgentWorkspaceDir(params.config, params.env) ??
+          resolveDefaultAgentWorkspaceDir(params.env),
+      ];
+      const { resources, diagnostics } = resolvePluginResourceInventory(
+        { ...params, workspaceDirs },
+        true,
+        installRecords,
+      );
+      const incomplete = diagnostics.find(
+        (diagnostic) =>
+          diagnostic.code === "plugin-manifest-inspection-failed" ||
+          diagnostic.code === "plugin-discovery-inspection-failed" ||
+          diagnostic.code === "configured-plugin-path-inspection-failed",
+      );
+      if (incomplete) {
+        throw new Error(
+          `Cannot verify retained plugin resources: ${incomplete.message}. Restore access to plugin metadata and retry.`,
+        );
+      }
+      return {
+        resources: resources.filter((resource) => resource.disposition === "include"),
+        diagnostics,
+      };
+    }),
+  );
+}
+
+function resolvePluginResourceInventory(
+  params: PluginResourceInventoryParams,
+  retainInactive: boolean,
+  installRecords?: Record<string, PluginInstallRecord>,
+): ActivatedPluginBackupInventory & { diagnostics: PluginDiagnostic[] } {
   const normalizedConfig = normalizePluginsConfig(params.config.plugins);
   const workspaceScopes = params.workspaceDirs?.length
     ? [...new Set(params.workspaceDirs)]
@@ -64,19 +124,34 @@ export function resolveActivatedPluginBackupInventory(params: {
       pluginRoots.add(resolvedRoot);
     }
   };
-  for (const pluginRoot of listPluginInstallRoots(params.env)) {
-    addPluginRoot(pluginRoot);
+  if (!retainInactive) {
+    for (const pluginRoot of listPluginInstallRoots(params.env)) {
+      addPluginRoot(pluginRoot);
+    }
   }
   const resources = new Map<string, ResolvedPluginBackupResource>();
+  const addResource = (pluginId: string, resource: PluginManifestBackupResource): void => {
+    const key = `${pluginId}\0${resource.scope}\0${resource.relativePath}\0${resource.disposition}\0${resource.databaseFamily ?? ""}\0${resource.profile ?? ""}`;
+    if (!resources.has(key)) {
+      resources.set(key, { pluginId, ...resource });
+    }
+  };
+  const diagnostics = new Map<string, PluginDiagnostic>();
   for (const workspaceDir of workspaceScopes) {
     const snapshot = resolvePluginMetadataSnapshot({
       config: params.config,
       env: params.env,
       ...(params.stateDir ? { stateDir: params.stateDir } : {}),
       ...(workspaceDir ? { workspaceDir } : {}),
+      ...(retainInactive ? { allowCurrent: false, preferPersisted: false, installRecords } : {}),
     });
-    for (const candidate of snapshot.discovery?.candidates ?? []) {
-      addPluginRoot(candidate.rootDir);
+    if (!retainInactive) {
+      for (const candidate of snapshot.discovery?.candidates ?? []) {
+        addPluginRoot(candidate.rootDir);
+      }
+    }
+    for (const diagnostic of snapshot.diagnostics) {
+      diagnostics.set(`${diagnostic.source}\0${diagnostic.message}`, diagnostic);
     }
     const invalidDeclaration = normalizedConfig.enabled
       ? snapshot.diagnostics.find((diagnostic) => {
@@ -109,26 +184,32 @@ export function resolveActivatedPluginBackupInventory(params: {
           );
         })
       : undefined;
-    if (invalidDeclaration) {
+    if (invalidDeclaration && !retainInactive) {
       throw new Error(invalidDeclaration.message);
     }
     for (const plugin of snapshot.plugins) {
       const activated =
-        normalizedConfig.enabled &&
-        isActivatedManifestOwner({ plugin, normalizedConfig, rootConfig: params.config }) &&
-        isManifestPluginAvailableForControlPlane({
-          snapshot,
-          plugin,
-          config: params.config,
-        });
+        retainInactive ||
+        (normalizedConfig.enabled &&
+          isActivatedManifestOwner({ plugin, normalizedConfig, rootConfig: params.config }) &&
+          isManifestPluginAvailableForControlPlane({
+            snapshot,
+            plugin,
+            config: params.config,
+          }));
       for (const resource of plugin.backupResources ?? []) {
-        // Retained databases still need matched capture when their plugin is disabled.
         if (!activated && !postgresFamilies.has(resource.databaseFamily ?? plugin.id)) {
           continue;
         }
-        const key = `${plugin.id}\0${resource.scope}\0${resource.relativePath}\0${resource.disposition}\0${resource.databaseFamily ?? ""}`;
-        if (!resources.has(key)) {
-          resources.set(key, { pluginId: plugin.id, ...resource });
+        addResource(plugin.id, resource);
+      }
+    }
+    if (retainInactive) {
+      // Runtime/index winners do not own retention: disabled or incomplete
+      // installations and same-id roots can still declare persistent data.
+      for (const declaration of snapshot.discovery?.resourceDeclarations ?? []) {
+        for (const resource of declaration.resources) {
+          addResource(declaration.pluginId, resource);
         }
       }
     }
@@ -138,5 +219,6 @@ export function resolveActivatedPluginBackupInventory(params: {
     resources: [...resources.entries()]
       .toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
       .map(([, resource]) => resource),
+    diagnostics: [...diagnostics.values()],
   };
 }

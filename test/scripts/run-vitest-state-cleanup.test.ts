@@ -17,6 +17,7 @@ import { captureOutput, repoRoot, scriptFiles } from "./run-vitest.test-support.
 import { createPreparedWorkerCompiler } from "./vitest-worker-artifacts.prepared.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const shortTempRoot = process.platform === "win32" ? undefined : fs.realpathSync.native("/tmp");
 const cacheDirs = useAutoCleanupTempDirTracker(afterAll);
 let compileCache: string;
 beforeAll(() => {
@@ -44,7 +45,6 @@ function prepareVitestFixture(root: string, homeName = "home") {
     "package.json",
     JSON.stringify({ private: true, type: "module", packageManager: packageJson.packageManager }),
   );
-  // Keep pnpm's pinned toolchain record without sharing lockfile writes.
   fs.copyFileSync(path.join(repoRoot, "pnpm-lock.yaml"), path.join(root, "pnpm-lock.yaml"));
   files.linkModules();
   return { tmp, home };
@@ -163,7 +163,7 @@ posixIt.each([
 ])(
   "$route cleans its namespace after $pool completion ($homePolicy, failed run: $failRun, paused after acknowledgement: $pauseAfterAck, first-file failure: $failFirstFile)",
   async ({ route, pool, failRun, pauseAfterAck, failFirstFile, homePolicy }) => {
-    const root = tempDirs.make("oc-vt-state-");
+    const root = tempDirs.make("oc-vt-state-", shortTempRoot);
     const files = scriptFiles(root);
     const profileOnly = homePolicy === "profile-only" || homePolicy === "profile-only-parent-shell";
     const { tmp, home } = prepareVitestFixture(root, profileOnly ? "home-$source" : "home");
@@ -181,8 +181,6 @@ posixIt.each([
       'export VITEST_HOME_SOURCE_MARKER=$(cat "$HOME/profile-marker")\n',
     );
 
-    // These namespaces belong to callers, not the child invocation. Keep an open
-    // SQLite reader in a sibling PID namespace throughout the real Vitest run.
     const siblingRoot = path.join(tmp, "openclaw-test-state", `${process.pid}-7`);
     fs.mkdirSync(siblingRoot, { recursive: true });
     const sibling = new DatabaseSync(path.join(siblingRoot, "sentinel.sqlite"));
@@ -367,8 +365,6 @@ export default {
       pnpm_config_verify_deps_before_run: "false",
     };
     if (profileOnly) {
-      // Node's piped stdin selects .bashrc in level-zero macOS Bash; a parent shell
-      // reaches BASH_ENV instead. Neither may run before the selected profile.
       env.SHLVL = homePolicy === "profile-only-parent-shell" ? "1" : "0";
       env.BASH_ENV = path.join(root, "ambient-profile.sh");
       fs.writeFileSync(env.BASH_ENV, "export VITEST_UNREQUESTED_PROFILE=bash-env\n");
@@ -488,7 +484,6 @@ process.exitCode = (await completion).code ?? 1;`,
       main: [script("run-vitest.mjs"), "run", "--config", configPath, ...vitestArgs],
       batch: [batchEntry],
       live: [script("test-live.mts"), "--", ...vitestArgs],
-      // The watcher supplies --reporter=dot, overriding config reporters.
       pty: [
         script("dev/tui-pty-test-watch.ts"),
         "--mode",
@@ -510,7 +505,6 @@ process.exitCode = (await completion).code ?? 1;`,
       "--",
       ...vitestArgs,
     ];
-    // Keep each real runner's generation and cleanup independent; reuse only compiled bytes.
     const childEnv =
       preparedCompiler && (route === "main" || route === "batch" || route === "live")
         ? preparedCompiler.env(env, "node")
@@ -601,11 +595,8 @@ process.exitCode = (await completion).code ?? 1;`,
       } finally {
         explicit.close();
       }
-      // Receipts can be written before Vitest marks a callback failed. Require its verdict,
-      // independently of the paused-worker control's separately asserted forced teardown.
       const report: JsonTestResults = files.json("report.json");
       if (failFirstFile) {
-        // Both failures must be exact before testing rejection by the normal matrix validator.
         expectFixtureResults(report, testRoot, failRun, true);
         expect(() => expectFixtureResults(report, testRoot, failRun)).toThrowError(
           expect.objectContaining({
@@ -679,7 +670,6 @@ it.each([
     fs.mkdirSync(home);
     fs.mkdirSync(tmp);
     const marker = path.join(root, "child-started");
-    // Resolving a config must never evaluate its contents in the caller process.
     fs.writeFileSync(
       path.join(root, "custom.config.ts"),
       `throw new Error("config evaluated before admission");`,
@@ -743,7 +733,7 @@ console.log(JSON.stringify({ namespace: os.tmpdir(), homes: [os.homedir(), homed
 );
 
 it("retains native home after child and pipes close when descendants cannot be verified", async () => {
-  const root = tempDirs.make("oc-vt-home-retained-");
+  const root = tempDirs.make("oc-vt-home-retained-", shortTempRoot);
   const parent = createVitestResourceOwner(root);
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
   const { child, completion } = spawnOwnedVitestProcess({
@@ -787,9 +777,7 @@ posixIt.for([
   { timeout: 80_000 },
   async ({ pool, mode }, { signal }) =>
     nestedLifetime.run(async () => {
-      const evidence = path.join(repoRoot, ".artifacts/nested-retention");
-      fs.mkdirSync(evidence, { recursive: true });
-      const root = fs.mkdtempSync(path.join(evidence, `${pool}-${mode}-`));
+      const root = fs.mkdtempSync(path.join(shortTempRoot!, "vt-retain-"));
       prepareVitestFixture(root);
       await proveNestedRetention(root, pool, signal, mode);
       expect(fs.existsSync(root), "successful joined fixture must be removed").toBe(false);
@@ -823,7 +811,7 @@ posixIt.each([
   "missing registry",
   "missing parent registry",
 ])("requires positive nested release evidence: %s", async (mode) => {
-  const root = tempDirs.make("oc-vt-receipt-");
+  const root = tempDirs.make("oc-vt-receipt-", shortTempRoot);
   const parent = createVitestResourceOwner(root);
   const receipt = path.join(root, "namespace");
   const { completion } = spawnOwnedVitestProcess({
@@ -902,7 +890,7 @@ posixIt("rejects resource registration before allocating inputs or launching wor
 posixIt(
   "retains the exact namespace with recovery guidance when group verification fails",
   async () => {
-    const root = tempDirs.make("oc-vt-unverified-");
+    const root = tempDirs.make("oc-vt-unverified-", shortTempRoot);
     createVitestResourceOwner(root);
     const receipt = path.join(root, "namespace");
     const { child, completion } = spawnOwnedVitestProcess({

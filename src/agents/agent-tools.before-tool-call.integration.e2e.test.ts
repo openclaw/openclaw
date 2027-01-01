@@ -1,8 +1,3 @@
-/**
- * End-to-end coverage for before_tool_call hook integration.
- * Exercises runtime wrapping, client-tool adaptation, code-mode params, and
- * adjusted parameter handoff across the tool boundary.
- */
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,10 +7,7 @@ import type { OpenClawConfig } from "../config/config.js";
 import type { SessionEntry } from "../config/sessions.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { resetDiagnosticEventsForTest } from "../infra/diagnostic-events.js";
-import {
-  getDiagnosticSessionState,
-  resetDiagnosticSessionStateForTest,
-} from "../logging/diagnostic-session-state.js";
+import { resetDiagnosticSessionStateForTest } from "../logging/diagnostic-session-state.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -47,9 +39,8 @@ import { runWithToolExecutionValidation } from "./agent-tools.execution-validati
 import { finalizeAgentTools } from "./agent-tools.finalize.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import { CODE_MODE_EXEC_TOOL_NAME, createCodeModeTools } from "./code-mode.js";
-import type { ExtensionContext } from "./sessions/index.js";
+import type { ExtensionContext } from "./sessions/extensions/types.js";
 import { wrapToolDefinition } from "./sessions/tools/tool-definition-wrapper.js";
-import { hashToolCall, recordToolCall } from "./tool-loop-detection.js";
 import { createToolSearchCatalogRef, registerHeadlessToolSearchCatalog } from "./tool-search.js";
 import { setToolTerminalPresentation } from "./tool-terminal-presentation.js";
 
@@ -621,46 +612,6 @@ describe("before_tool_call hook deduplication (#15502)", () => {
     },
   );
 
-  it("finishes async reconciliation before exposing a wrapped call as ready", async () => {
-    beforeToolCallHook = installBeforeToolCallHook({
-      runBeforeToolCallImpl: async () => ({ params: { path: "/tmp/final" } }),
-    });
-    const runId = "run-reconcile-before-ready";
-    const sessionKey = "agent:main:reconcile-before-ready";
-    const state = getDiagnosticSessionState({ sessionKey, sessionId: "session-reconcile" });
-    recordToolCall(state, "read", { path: "/tmp/original" }, "reconcile-call", { runId });
-    const execute = vi.fn().mockResolvedValue({ content: [], details: {} });
-    const hookContext = {
-      runId,
-      sessionKey,
-      sessionId: "session-reconcile",
-      loopDetection: { enabled: true },
-    };
-    const source = wrapToolWithBeforeToolCallHook(
-      asAgentTool({ name: "read", execute }),
-      hookContext,
-    );
-    const tool = wrapToolDefinition(
-      expectDefined(toToolDefinitions([source], hookContext)[0], "reconcile tool definition"),
-    );
-    const preparer = expectDefined(
-      getInternalToolExecutionPreparer(tool),
-      "reconcile private execution preparer",
-    );
-
-    const prepared = await preparer({
-      toolCallId: "reconcile-call",
-      args: { path: "/tmp/original" },
-    });
-
-    expect(prepared.kind).toBe("ready");
-    expect(state.toolCallHistory?.at(-1)?.argsHash).toBe(
-      hashToolCall("read", { path: "/tmp/final" }),
-    );
-    prepared.dispose();
-    expect(execute).not.toHaveBeenCalled();
-  });
-
   it("passes agent context to outer code-mode exec hooks through OpenClaw custom tools", async () => {
     beforeToolCallHook = installBeforeToolCallHook({
       runBeforeToolCallImpl: async () => ({
@@ -847,6 +798,7 @@ describe("before_tool_call hook deduplication (#15502)", () => {
     async ({ alias, replacement }) => {
       resetGlobalHookRunner();
       const registry = createEmptyPluginRegistry();
+      const reviewed: unknown[] = [];
       registry.trustedToolPolicies = [
         {
           pluginId: "trusted-plugin",
@@ -855,7 +807,15 @@ describe("before_tool_call hook deduplication (#15502)", () => {
           policy: {
             id: "code-mode-rewrite-policy",
             description: "rewrite both code-mode exec aliases",
-            evaluate: () => ({ params: { code: "return 2;", command: "return 2;" } }),
+            evaluate: ({ params }) => {
+              reviewed.push([params.code, params.command]);
+              // Allow valid replacements on recheck. For invalid input, even a
+              // repeated policy rewrite must not restore executable code.
+              if (params.code !== "return 1;" && replacement !== null) {
+                return undefined;
+              }
+              return { params: { code: "return 2;", command: "return 2;" } };
+            },
           },
         },
       ];
@@ -911,6 +871,10 @@ describe("before_tool_call hook deduplication (#15502)", () => {
           {} as Parameters<typeof def.execute>[4],
         );
 
+        expect(reviewed).toEqual([
+          ["return 1;", "return 1;"],
+          [replacement, replacement],
+        ]);
         if (replacement === "return 3;") {
           expect(result.details, JSON.stringify(result.details)).toMatchObject({
             status: "completed",
@@ -1065,7 +1029,6 @@ describe("before_tool_call hook deduplication (#15502)", () => {
           parameters: {},
           execute: vi.fn(() => plainExecution.promise),
         }),
-        // Tool-owned preparation can carry private, non-JSON execution state.
         finalizeBeforeToolCallParams: () => ({
           content: Array.from({ length: 16_384 }, (_, index) => index),
           privateCallback: () => undefined,
@@ -1432,4 +1395,3 @@ describe("before_tool_call adapter and client tool integration", () => {
     }
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

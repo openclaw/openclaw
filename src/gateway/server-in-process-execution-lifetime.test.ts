@@ -23,7 +23,6 @@ describe("in-process Gateway original execution ownership", () => {
       let dispatch: Promise<unknown> | undefined;
       try {
         await scope.track(() => {
-          // A callback retained by local work keeps its original async owner after drain.
           dispatch = releaseCallback.promise.then(() =>
             withLocalGatewayRequestScope({ deps: {}, getRuntimeConfig: () => cfg }, () => {
               const context = getPluginRuntimeGatewayRequestScope()?.context;
@@ -54,7 +53,7 @@ describe("in-process Gateway original execution ownership", () => {
     },
   );
 
-  it.for(["raw", "typed"] as const)(
+  it.for(["raw", "typed", "observation"] as const)(
     "keeps %s execution alive after acceptance until its Gateway can release dependencies",
     async (surface, { signal }) => {
       const fixture = await createKernelFixture(`gateway-${surface}-execution`);
@@ -73,14 +72,16 @@ describe("in-process Gateway original execution ownership", () => {
         await fixture.configure();
         kernel = await fixture.open({ sidecarStartup: undefined });
         kernel.kernel.setDispatchReady(true);
-        kernel.kernel.unlockStartupMethods();
+        await kernel.kernel.unlockStartupMethods();
         kernel.kernel.markSidecarsReady();
         const client = createSyntheticPluginRuntimeClient({ scopes: ["operator.admin"] });
+        client.connectionSignal = surface === "observation" ? AbortSignal.abort() : undefined;
         const methodRegistry = createGatewayMethodRegistry([
           {
             name: "lifetime.rawTail",
             owner: { kind: "aux", area: "gateway-lifetime-proof" },
             scope: "operator.admin",
+            ...(surface === "observation" ? { lifetime: "observation" as const } : {}),
             handler: async ({ respond }: Parameters<GatewayRequestHandler>[0]) => {
               respond(true, accepted);
               await originalCompletion;
@@ -99,11 +100,10 @@ describe("in-process Gateway original execution ownership", () => {
             return service;
           });
         }
-        // These public in-process entry points must acquire their owner without ambient WS work.
         expect(getAsyncWorkSignal()).toBeUndefined();
         const options = { client, context: kernel.gatewayRequestContext, methodRegistry };
         request =
-          surface === "raw"
+          surface !== "typed"
             ? dispatchGatewayRequestInProcessRaw("lifetime.rawTail", {}, options)
             : createInternalAgentTurnFacade({
                 client,

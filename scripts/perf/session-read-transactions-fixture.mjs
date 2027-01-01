@@ -1,7 +1,3 @@
-/**
- * Synthetic schema-39 fixture; run with node --import ./scripts/tsx.mjs.
- * --database-only omits the unrelated 62,000-file workspace for SQL owner measurements.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -81,8 +77,10 @@ const started = performance.now();
 let inserted = 0;
 let payloadBytes = 0;
 try {
-  assert.equal(db.prepare("PRAGMA user_version").get().user_version, 39);
-  // Raw insertion is limited to this newly created offline synthetic fixture.
+  assert.equal(
+    db.prepare("PRAGMA user_version").get().user_version,
+    owner.OPENCLAW_AGENT_SCHEMA_VERSION,
+  );
   const node = db.prepare(`INSERT INTO session_nodes
     (session_key,current_session_id,entry_json,updated_at,entry_valid,display_name)
     VALUES(?,?,?,?,1,?)`);
@@ -127,7 +125,6 @@ try {
     }
   }, options);
   console.log(JSON.stringify({ phase: "metadata-ready", root, path: database.path, sessionCount }));
-  // Inline text models supported legacy rows; no sparse padding, fake tables, or Team data.
   const padding = Array.from({ length: 64 }, (_, index) =>
     createHash("sha256").update(`synthetic-padding-${index}`).digest("hex"),
   ).join("");
@@ -216,7 +213,7 @@ try {
     format: "openclaw-session-read-transactions-v1",
     root,
     databasePath: database.path,
-    schemaVersion: 39,
+    schemaVersion: owner.OPENCLAW_AGENT_SCHEMA_VERSION,
     sessionCount,
     eventCount,
     populatedSessions: sessionCount,

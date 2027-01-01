@@ -17,14 +17,20 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { seedUnindexedTranscriptForTest } from "../config/sessions/session-accessor.sqlite-import.test-support.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { assignSessionOwnerInWorker } from "../config/sessions/session-metadata-write.async.js";
 import { isSessionTranscriptIndexReconcileRunning } from "../config/sessions/session-transcript-reconcile.js";
 import * as transcriptWatermark from "../config/sessions/session-transcript-watermark.js";
+import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
+import { resetLogger, setLoggerOverride } from "../logging/logger.js";
+import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
+import { PluginStateStoreError } from "../plugin-state/plugin-state-error.js";
 import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 import { AsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
+import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
@@ -33,7 +39,9 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { publishOperatorRoleConfigChange } from "./operator-role-policy.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
+import { sessionSharingTestContext } from "./server-methods/sessions-sharing.test-support.js";
 import {
   createSessionActivitySummaries,
   type SessionActivitySummaryService,
@@ -131,6 +139,7 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
     createSessionActivitySummaries({
       scheduler,
       getConfig: () => cfg,
+      resolveGatewayContext: () => sessionSharingTestContext(vi.fn(), cfg),
       onChanged: changed,
     });
 
@@ -180,6 +189,102 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
     vi.restoreAllMocks();
     await testState.cleanup();
   });
+
+  it.each([
+    "profile gone",
+    "role cannot access this agent",
+    "read-only role",
+    "main model only",
+  ] as const)(
+    "holds the owner's refusal (%s) without retries until config changes",
+    async (refusal) => {
+      const profile = await ensureCanonicalUserProfileForEmail("recap-owner@example.test");
+      const member: GatewayOperatorRoleDefinition = {
+        agents: refusal === "role cannot access this agent" ? ["other"] : "*",
+        scopes:
+          refusal === "read-only role" ? ["operator.read"] : ["operator.read", "operator.write"],
+        modelPolicy: refusal === "main model only" ? { allow: ["test/main"] } : undefined,
+        sessions: { others: "none" },
+      };
+      cfg = {
+        agents: { defaults: { model: "test/main", utilityModel: "test/utility" } },
+        gateway: { roles: { default: "member", definitions: { member } } },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      const target = { agentId: "main", key: "agent:main:recap-1" };
+      await seedRecapConversation(
+        scope(target),
+        "Request 1",
+        { createdActor: { type: "human", source: "profile", id: profile.id } },
+        "message-1",
+      );
+      await assignSessionOwnerInWorker(scope(target), {
+        expectedSessionId: scope(target).sessionId,
+        owner: {
+          type: "human",
+          id: refusal === "profile gone" ? "missing-recap-owner" : profile.id,
+        },
+        assignedBy: { type: "system", id: "gateway" },
+      });
+      let armed = 0;
+      const time = await restartWithClock(() => (armed += 1));
+      const deferrals = createDiagnosticLogRecordCapture();
+      setLoggerOverride({ level: "info", consoleLevel: "silent" });
+      const refresh = async () => {
+        const work = new AsyncWorkScope();
+        await work.track(() => ensureRecap(target));
+        await work.drain();
+      };
+      const round = async (index: number) => {
+        await appendMessage(
+          target,
+          `work-${index}`,
+          index ? `work-${index - 1}` : "message-1",
+          "More.",
+        );
+        await refresh();
+      };
+      try {
+        for (let index = 0; index < 4; index += 1) {
+          await round(index);
+          expect(view(target)).toMatchObject({ state: "unavailable" });
+          await time.advanceBy(130_000);
+        }
+        await deferrals.flush();
+        expect({
+          attempts: complete.mock.calls.length,
+          retries: armed,
+          deferred: deferrals.records.filter((record) =>
+            record.message.includes("Activity recap deferred"),
+          ).length,
+        }).toEqual({ attempts: 0, retries: 0, deferred: 0 });
+      } finally {
+        deferrals.cleanup();
+        setLoggerOverride(null);
+        resetLogger();
+      }
+      if (refusal === "role cannot access this agent" || refusal === "main model only") {
+        member.agents = "*";
+        member.modelPolicy = undefined;
+        setRuntimeConfigSnapshot(cfg);
+        publishOperatorRoleConfigChange({});
+        await round(4);
+        expect(complete).toHaveBeenCalledTimes(1);
+      }
+      if (refusal === "main model only") {
+        await patchSummary(target, { formatRevision: 2 });
+        await service.dispose();
+        member.modelPolicy = { allow: ["test/main"] };
+        setRuntimeConfigSnapshot(cfg);
+        service = createService();
+        await refresh();
+        expect(complete).toHaveBeenCalledTimes(1);
+        expect(loadSessionEntryReadOnly(scope(target))?.activitySummary?.formatRevision).toBe(
+          ACTIVITY_SUMMARY_FORMAT_REVISION,
+        );
+      }
+    },
+  );
 
   it("refreshes a recap after an in-process append without a post-write watermark read", async ({
     signal,
@@ -665,6 +770,116 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
     }
   });
 
+  const holdRecap = (settled: Promise<typeof result>) => {
+    const started = createDeferred();
+    complete.mockImplementationOnce(() => {
+      started.resolve();
+      return settled;
+    });
+    return started.promise;
+  };
+
+  it.for([
+    ["finished", undefined],
+    ["was cancelled", new Error("client disconnected")],
+  ] as const)(
+    "runs queued recaps after the request that held the slot %s",
+    async (row, { signal }) => {
+      const reason = row[1];
+      const targets = [await addSession(1), await addSession(2), await addSession(3)];
+      const held = createDeferred<typeof result>();
+      const slotsOccupied = Promise.all([holdRecap(held.promise), holdRecap(held.promise)]);
+      const closed: Promise<void>[] = [];
+      try {
+        for (const target of targets) {
+          const request = new AsyncWorkScope();
+          await request.track(() => ensureRecap(target));
+          request.beginClose(reason);
+          closed.push(request.drain());
+        }
+        await withinTest(slotsOccupied, signal);
+        expect(complete).toHaveBeenCalledTimes(2);
+        held.resolve(result);
+        await withinTest(Promise.all(closed), signal);
+        await vi.waitFor(() =>
+          expect(targets.map((target) => view(target)?.state)).toEqual([
+            "current",
+            "current",
+            "current",
+          ]),
+        );
+        expect(complete).toHaveBeenCalledTimes(3);
+      } finally {
+        held.resolve(result);
+      }
+    },
+  );
+
+  it("keeps a queued recap in the connection work that is still open", async ({ signal }) => {
+    const targets = [await addSession(1), await addSession(2), await addSession(3)];
+    const held = createDeferred<typeof result>();
+    const queued = createDeferred<typeof result>();
+    const slotsOccupied = Promise.all([holdRecap(held.promise), holdRecap(held.promise)]);
+    const queuedStarted = holdRecap(queued.promise);
+    const connection = new AsyncWorkScope();
+    let drained = false;
+    try {
+      for (const target of targets) {
+        await connection.track(() => ensureRecap(target));
+      }
+      await withinTest(slotsOccupied, signal);
+      held.resolve(result);
+      await withinTest(queuedStarted, signal);
+      const draining = connection.drain().then(() => {
+        drained = true;
+      });
+      await nextTurn();
+      expect(drained).toBe(false);
+      queued.resolve(result);
+      await withinTest(draining, signal);
+      expect(view(targets[2]!)?.state).toBe("current");
+    } finally {
+      held.resolve(result);
+      queued.resolve(result);
+    }
+  });
+
+  const busyRegistration = () =>
+    new PluginStateStoreError("Failed to register plugin state entry.", {
+      code: "PLUGIN_STATE_WRITE_FAILED",
+      operation: "register",
+      cause: Object.assign(new Error("database is locked"), {
+        code: "ERR_SQLITE_ERROR",
+        errcode: 5,
+      }),
+    });
+
+  it("retries a busy plugin registration before the recap call without pausing other sessions", async () => {
+    const time = await restartWithClock(() => {});
+    const target = await addSession(1);
+    const other = await addSession(2);
+    fakeTime();
+    prepare.mockRejectedValueOnce(busyRegistration());
+    const refresh = async (session: ActivitySummaryTarget) => {
+      const work = new AsyncWorkScope();
+      await work.track(() => ensureRecap(session));
+      await work.drain();
+    };
+    await refresh(target);
+    expect(view(target)?.state).toBe("updating");
+    expect(complete).not.toHaveBeenCalled();
+    await refresh(other);
+    expect(view(other)?.state).toBe("current");
+    await time.advanceBy(119_999);
+    expect(prepare).toHaveBeenCalledTimes(2);
+    await time.advanceBy(1);
+    expect(view(target)?.state).toBe("current");
+    expect(complete.mock.calls.map(([request]) => request.sessionKey)).toEqual([
+      other.key,
+      target.key,
+    ]);
+  });
+
   it.for([
     {
       name: "overload",
@@ -724,6 +939,8 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
   it("pauses the overloaded model while serving another model, then retries at the queue tail", async ({
     signal,
   }) => {
+    const retryArmed = createDeferred();
+    const time = await restartWithClock(() => retryArmed.resolve());
     const first = await addSession(1);
     const next = await addSession(2);
     const blocker = await addSession(3, "healthy");
@@ -732,7 +949,6 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
     const failure = createDeferred<typeof result>();
     const release = createDeferred<typeof result>();
     const started = createDeferred();
-    // Initial parallel reads can reach the model callbacks in either order.
     const initialCalls = new Map([
       ["utility", failure],
       ["other", release],
@@ -777,9 +993,11 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
       expect(complete).toHaveBeenCalledTimes(3);
       expect(view(first)?.state).toBe("updating");
       expect(view(next)?.state).toBe("updating");
-      release.resolve(result);
-      await vi.advanceTimersByTimeAsync(30_000);
+      await withinTest(retryArmed.promise, signal);
+      const retry = time.advanceBy(30_000);
       await withinTest(retried.promise, signal);
+      release.resolve(result);
+      await retry;
       expect(view(first)?.state).toBe("current");
       expect(view(next)?.state).toBe("current");
       const requests = complete.mock.calls.map(
@@ -809,7 +1027,6 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
     await withinTest(retryArmed.promise, signal);
     for (let attempt = 1; attempt <= 4; attempt += 1) {
       expect(complete).toHaveBeenCalledTimes(attempt);
-      // Join each scheduled attempt through retry admission before moving the clock.
       await time.advanceBy(attempt < 4 ? 30_000 * 2 ** (attempt - 1) : 0);
     }
     expect(view(target)?.state).toBe("unavailable");
@@ -829,6 +1046,7 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
   });
 
   it.each([
+    busyRegistration(),
     Object.assign(new Error("Invalid API key"), { status: 401 }),
     Object.assign(new Error("Insufficient quota; check your billing plan"), { status: 429 }),
     new Error("Isolated completion failed with stop reason error.", {

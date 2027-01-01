@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import * as cliParent from "../../../cli-parent-lifetime.mjs";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { resolveGlobalMap } from "../../shared/global-singleton.js";
 import {
@@ -61,8 +62,22 @@ export function registerExternalHandoffShutdownTests(f: UpdateRespawnFixtures): 
         f.respawnGatewayProcessForUpdate,
         f.writeGatewayRestartHandoff,
       );
-      expect(f.cancelShutdownHardExitWatchdog).toHaveBeenCalledTimes(fails ? 0 : 1);
+      expect(f.cancelShutdownHardExitWatchdog).toHaveBeenCalledOnce();
     }, true);
+  });
+
+  it("identifies the MSIX launcher in the restart handoff after a CLI respawn", async () => {
+    f.setPlatform("win32");
+    vi.stubEnv("OPENCLAW_SUPERVISOR_MODE", "external");
+    vi.stubEnv("CLAWCTL_GATEWAY_ISOLATION", "enabled");
+    using _ = vi.spyOn(cliParent, "getCliParentPid").mockReturnValue(12_345);
+    f.restartGatewayProcessWithFreshPid.mockReturnValueOnce({ mode: "supervised" });
+
+    await f.withRunningGateway(async ({ captureSignal, exited }) => {
+      captureSignal("SIGUSR2")();
+      await expect(exited).resolves.toBe(0);
+      expect(f.writeGatewayRestartHandoff.mock.calls[0]?.[0].pid).toBe(12_345);
+    });
   });
 
   it.each([

@@ -89,7 +89,9 @@ export function validateSchemaKeywordShapes(
         value !== undefined &&
         (expected === "non-negative integer"
           ? !Number.isInteger(value) || (typeof value === "number" && value < 0)
-          : typeof value !== expected)
+          : expected === "number"
+            ? typeof value !== "number" || !Number.isFinite(value)
+            : typeof value !== expected)
       ) {
         return `${path}.${key}: expected ${expected}`;
       }

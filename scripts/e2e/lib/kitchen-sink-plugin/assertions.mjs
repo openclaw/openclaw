@@ -346,10 +346,6 @@ function assertExpectedDiagnostics(surfaceMode, errorMessages) {
   const allowedErrorMessages = new Set([
     ...expectedErrorMessages,
     "agent event subscription registration requires id and handle",
-    // @openclaw/kitchen-sink 0.4.1 adds generic no-op probes for these registrars;
-    // older published packages do not emit them, so they stay optional here.
-    // Its registerAgentExecutorController probe emits no registry diagnostic because
-    // that registrar was retired from the API.
     "Gateway access policy requires an authorize handler",
     "invalid versioned decision provider contract",
     "storage provider registration missing label",
@@ -367,8 +363,6 @@ function assertExpectedDiagnostics(surfaceMode, errorMessages) {
     }
   }
   if (surfaceMode === "full") {
-    // Default Docker scenarios install the published package, which can lag this repo.
-    // Exhaustive matching is reserved for synchronized/current package fixtures.
     const requiredMessages =
       process.env.KITCHEN_SINK_REQUIRE_ALL_DIAGNOSTICS === "1"
         ? expectedErrorMessages
@@ -412,7 +406,6 @@ function assertCutoverPreinstalled() {
   }
 }
 
-// The sweep deletes captured inspection JSON on exit; retain only the failed plugin's cause.
 async function describeInspectionFailure(report) {
   try {
     const redactorPath =
@@ -423,7 +416,6 @@ async function describeInspectionFailure(report) {
       if (typeof value !== "string") {
         return undefined;
       }
-      // Redact the complete field before shortening it, including credentials spanning the limit.
       const redacted = redactSensitiveText(value, { mode: "tools" });
       return redacted.length > limit ? `${redacted.slice(0, limit)}…` : redacted;
     };
@@ -442,7 +434,6 @@ async function describeInspectionFailure(report) {
       omittedDiagnostics: Math.max(0, diagnostics.length - 10),
     })}`;
   } catch {
-    // A missing or broken redactor must not expose raw inspection data or change the failure.
     return "\n[inspection details omitted: canonical redaction unavailable]";
   }
 }

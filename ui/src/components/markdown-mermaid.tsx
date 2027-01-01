@@ -108,7 +108,6 @@ function MermaidContent(props: MermaidProps, host: MermaidElement) {
       revoke();
       setValue(undefined);
     }
-    // Source replacement retires its URL even while the next layout is pending.
     onCleanup(revoke);
     return {
       value,
@@ -117,8 +116,6 @@ function MermaidContent(props: MermaidProps, host: MermaidElement) {
         revoke();
         key = result.key;
         allocatedUrl = URL.createObjectURL(new Blob([result.svg], { type: "image/svg+xml" }));
-        // Mermaid owns accTitle/accDescr parsing. Read only its sanitized SVG's
-        // root metadata as text; never mount the SVG or interpret source as HTML.
         const root = new DOMParser().parseFromString(result.svg, "image/svg+xml").documentElement;
         const metadata = (name: string) =>
           [...root.children].find((child) => child.localName === name)?.textContent?.trim() ?? "";
@@ -221,7 +218,6 @@ function MermaidContent(props: MermaidProps, host: MermaidElement) {
                 }
                 aria-describedby={imageDescription() ? descriptionId : undefined}
                 aria-haspopup="dialog"
-                title={t("chat.mermaid.expand")}
                 onClick={() => setExpanded(true)}
               >
                 <img
@@ -357,7 +353,6 @@ export function mountMermaidBlocks(root: Element): boolean {
     ? [root]
     : root.querySelectorAll(".markdown-mermaid");
   for (const block of blocks) {
-    // The mounted light-DOM component can itself show source or an error.
     if (block.querySelector("openclaw-mermaid")) {
       continue;
     }

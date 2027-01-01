@@ -2,7 +2,6 @@ import { PRESENTATION_CHANGED_EVENT, type PresentationValue } from "../presentat
 import { listen } from "./listener.ts";
 import { projectSource, type SourceProjection } from "./projection.ts";
 
-/** Read through the presentation owner while observing its visibility changes. */
 export function projectPresentation(
   source: PresentationValue,
 ): SourceProjection<PresentationValue, boolean> {

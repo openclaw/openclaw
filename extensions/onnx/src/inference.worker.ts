@@ -18,8 +18,6 @@ function stop(code: number): void {
   }
   stopping = true;
   process.off("message", onMessage);
-  // Native inference is synchronous inside its async API. Let admitted work
-  // settle before releasing its sessions; the parent owns forced cancellation.
   void Promise.resolve(activeTask)
     .catch(() => undefined)
     .then(() => cache?.close())
@@ -54,7 +52,6 @@ function onMessage(request: WorkerRequest): void {
     return;
   }
   if (request.kind === "init") {
-    // The private parent sends initialization before operations on the same FIFO IPC channel.
     config = request.config;
     return;
   }

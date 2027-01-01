@@ -3,6 +3,8 @@ import type { SessionTranscriptContextVersion } from "../../config/sessions/sess
 import type { readSessionTranscriptModelContext } from "../../config/sessions/session-accessor.sqlite-model-context.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.types.js";
 import type {
+  SessionContextSeedRequest,
+  SessionModelContextForkRead,
   SessionModelContextLimits,
   SessionTranscriptContextSelection,
   SessionTranscriptContextSnapshot,
@@ -22,6 +24,7 @@ import { withSessionTranscriptReadSource } from "../../config/sessions/session-t
 import { readSessionTranscriptContextMessagesInWorker } from "../../config/sessions/session-transcript-read-worker-runtime.js";
 import type { SessionHistoryWorkerLane } from "../../config/sessions/session-transcript-worker-resources.js";
 import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-entry-anchor.js";
+import { freezeTranscriptEvents } from "../../config/sessions/transcript-snapshot.js";
 import { captureSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import {
   captureOwnedTranscriptWriteAssertion,
@@ -35,12 +38,10 @@ import {
   prepareSessionManagerMemoryRead,
 } from "./session-manager-memory-read.js";
 
-/** Exact owner postimages can validate metadata, never replace bounded payload reads. */
 export function readSessionManagerActorTranscript(
   target: SessionTranscriptRuntimeTarget,
   version: SessionTranscriptContextVersion | undefined,
 ) {
-  // Anchors do not carry roles; an admitted user boundary keeps its full validator.
   if (!version || resolveSessionTranscriptReadFence(target)) {
     return undefined;
   }
@@ -68,7 +69,6 @@ export function readSessionManagerActorTranscript(
   return state.transcript;
 }
 
-/** SessionManager planning uses the same actor as its subsequent metadata command. */
 export function prepareSessionManagerHydration(
   source: SessionTranscriptRuntimeTarget,
   options: {
@@ -86,8 +86,16 @@ export function prepareSessionManagerHydration(
   if (!incognitoBinding) {
     const prepare = () => prepareSessionTranscriptHydration(target, limits, signal, lane);
     const caller = limits && "compaction" in limits ? "compaction" : options.caller;
+    const hydration = caller ? withSessionTranscriptHydrationCaller(caller, prepare) : prepare();
     return {
-      ...(caller ? withSessionTranscriptHydrationCaller(caller, prepare) : prepare()),
+      ...hydration,
+      read: async (...args: Parameters<typeof hydration.read>) => {
+        const prepared = await hydration.read(...args);
+        if (prepared.kind === "full") {
+          freezeTranscriptEvents(prepared.snapshot.events);
+        }
+        return prepared;
+      },
       incognitoBinding,
     };
   }
@@ -104,6 +112,7 @@ export async function readSessionManagerModelContextAsync<T>(
     signal?: AbortSignal;
     through?: TranscriptEntryAnchor;
     limits?: SessionModelContextLimits;
+    forkRead?: SessionModelContextForkRead;
   },
   consume: (context: ReturnType<typeof readSessionTranscriptModelContext>) => T,
   manager?: object,
@@ -137,6 +146,7 @@ export async function readSessionManagerModelContextAsync<T>(
       through,
       limits,
       true,
+      options.forkRead,
     ),
   );
   options.signal?.throwIfAborted();
@@ -145,9 +155,18 @@ export async function readSessionManagerModelContextAsync<T>(
 
 export async function readSessionManagerContextAsync<T>(
   target: SessionTranscriptRuntimeTarget,
-  read: (messages: Iterable<AgentMessage>, header: unknown) => T | Promise<T>,
-  options: { admission?: UserTurnTranscriptAdmissionReceipt; signal?: AbortSignal },
+  read: (
+    messages: Iterable<AgentMessage>,
+    header: unknown,
+    seed?: SessionTranscriptContextSnapshot["seed"],
+  ) => T | Promise<T>,
+  options: {
+    admission?: UserTurnTranscriptAdmissionReceipt;
+    signal?: AbortSignal;
+    seed?: SessionContextSeedRequest;
+  },
 ): Promise<T> {
+  const seed = options.seed ? { ...options.seed } : undefined;
   const captured = captureSessionTranscriptTargetBinding(target);
   const receipt = options.admission ?? resolveSessionTranscriptReadFence(captured);
   const admission = receipt ? { ...receipt } : undefined;
@@ -161,6 +180,7 @@ export async function readSessionManagerContextAsync<T>(
     const snapshot = await reader.read("session.history.context-messages", {
       sessionId: captured.sessionId,
       admission,
+      seed,
     });
     const messages = (function* () {
       for (const message of snapshot.messages) {
@@ -170,7 +190,7 @@ export async function readSessionManagerContextAsync<T>(
     })();
     try {
       reader.assertCurrent();
-      const value = await read(messages, snapshot.header);
+      const value = await read(messages, snapshot.header, snapshot.seed);
       reader.assertCurrent();
       return value;
     } finally {
@@ -194,7 +214,7 @@ export async function readSessionManagerContextAsync<T>(
         }
       })();
       try {
-        return await read(messages, snapshot.header);
+        return await read(messages, snapshot.header, snapshot.seed);
       } finally {
         messages.return(undefined);
       }
@@ -223,6 +243,7 @@ export async function readSessionManagerContextAsync<T>(
           admission,
           signal,
           expectedIdentity,
+          seed,
         );
         assertDurable();
         const result = await consumeSnapshot(snapshot, () => owner.assertCurrent());

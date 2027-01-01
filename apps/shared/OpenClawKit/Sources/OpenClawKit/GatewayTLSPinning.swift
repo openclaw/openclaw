@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Network
 import Security
 import Synchronization
 
@@ -8,12 +9,29 @@ public struct GatewayTLSParams: Equatable, Sendable {
     public let expectedFingerprint: String?
     public let allowTOFU: Bool
     public let storeKey: String?
+    public let requiresSystemTrust: Bool
 
-    public init(required: Bool, expectedFingerprint: String?, allowTOFU: Bool, storeKey: String?) {
+    public init(
+        required: Bool,
+        expectedFingerprint: String?,
+        allowTOFU: Bool,
+        storeKey: String?,
+        requiresSystemTrust: Bool = false)
+    {
         self.required = required
         self.expectedFingerprint = expectedFingerprint
         self.allowTOFU = allowTOFU
         self.storeKey = storeKey
+        self.requiresSystemTrust = requiresSystemTrust
+    }
+
+    public func requiringSystemTrust() -> Self {
+        Self(
+            required: true,
+            expectedFingerprint: self.expectedFingerprint,
+            allowTOFU: false,
+            storeKey: self.storeKey,
+            requiresSystemTrust: true)
     }
 }
 
@@ -94,8 +112,6 @@ public protocol GatewayTLSFailureProviding: AnyObject {
 
 extension GatewayTLSFailureProviding {
     func consumeHTTPFailure(_ error: Error) -> Error {
-        // The delegate's diagnostic belongs to this attempt, including cancellation.
-        // Consume it once so a later request cannot inherit an earlier trust failure.
         let failure = self.consumeLastTLSFailure()
         guard !Task.isCancelled, error is URLError, let failure else { return error }
         return GatewayTLSValidationError(failure: failure, context: "gateway request")
@@ -119,8 +135,12 @@ enum GatewayTLSValidationPolicy {
         observedFingerprint: String?,
         allowTOFU: Bool,
         required: Bool,
-        systemTrustOk: Bool) -> GatewayTLSChallengeDecision
+        systemTrustOk: Bool,
+        requiresSystemTrust: Bool = false) -> GatewayTLSChallengeDecision
     {
+        if requiresSystemTrust, !systemTrustOk {
+            return .reject(observedFingerprint == nil ? .certificateUnavailable : .untrustedCertificate)
+        }
         if let expectedFingerprint {
             guard let observedFingerprint else {
                 return .reject(.certificateUnavailable)
@@ -156,7 +176,6 @@ enum GatewayTLSServerTrustEvaluation {
 }
 
 public enum GatewayTLSServerTrust {
-    /// Fingerprinting identifies the leaf certificate; callers evaluate its trust separately.
     public static func certificateFingerprint(_ trust: SecTrust) -> String? {
         guard let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
               let cert = chain.first
@@ -221,7 +240,8 @@ public enum GatewayTLSServerTrust {
             observedFingerprint: fingerprint,
             allowTOFU: params.allowTOFU,
             required: params.required,
-            systemTrustOk: systemTrustOk)
+            systemTrustOk: systemTrustOk,
+            requiresSystemTrust: params.requiresSystemTrust)
         {
         case let .accept(acceptedFingerprint, enforcePin, saveFirstUse):
             guard saveFirstUse else {
@@ -296,8 +316,6 @@ public enum GatewayTLSStore {
     private static let legacyCanonicalAccountPrefix = "fingerprint.v2."
     private static let firstUseClaims = Mutex<[String: String]>([:])
 
-    /// The macOS app profile is immutable for the process lifetime. Configure its
-    /// Keychain namespace before constructing any Gateway connection.
     @discardableResult
     public static func configureKeychainServiceSuffix(_ suffix: String) -> Bool {
         self.keychainNamespace.withLock { $0.configure(suffix: suffix) }
@@ -375,10 +393,10 @@ public enum GatewayTLSStore {
 
     @discardableResult
     public static func clearFingerprint(stableID: String) -> Bool {
-        guard let account = self.keychainAccount(stableID: stableID) else { return false }
-        let removedCanonical = self.deleteFingerprint(account: account)
-        let removedLegacy = self.clearSafeLegacyFingerprint(stableID: stableID)
-        let removed = removedCanonical && removedLegacy
+        guard let account = self.keychainAccount(stableID: stableID),
+              self.clearSafeLegacyFingerprint(stableID: stableID)
+        else { return false }
+        let removed = self.deleteFingerprint(account: account)
         if removed {
             self.firstUseClaims.withLock { $0[stableID] = nil }
         }
@@ -400,14 +418,10 @@ public enum GatewayTLSStore {
 
     // MARK: - Migration
 
-    /// v3 stores the canonical fingerprint in both value data and a searchable
-    /// comparison attribute. Older records migrate by atomically creating v3;
-    /// concurrent writers always keep the first complete v3 record.
     private static func loadFingerprintResult(stableID: String) -> FingerprintRead {
         guard let account = self.keychainAccount(stableID: stableID) else { return .unavailable }
         switch self.readCanonicalFingerprint(account: account) {
         case let .value(fingerprint):
-            _ = self.clearSafeLegacyFingerprint(stableID: stableID)
             return .value(fingerprint)
         case .unavailable:
             return .unavailable
@@ -589,8 +603,6 @@ public struct GatewayTLSAuthority: Equatable, Sendable {
     }
 
     public func matches(host: String, port: Int) -> Bool {
-        // URLProtectionSpace uses 0 for the protocol's default port. Normalize it here so
-        // every pinned Apple transport reaches the same authority decision.
         let challengePort = port == 0 ? self.defaultPort : port
         return Self.normalizedHost(host) == self.host && challengePort == self.port
     }
@@ -654,8 +666,6 @@ public final class GatewayTLSPinningSession: NSObject, WebSocketSessioning, URLS
     private lazy var session: URLSession = {
         let config = self.allowsStoredCredentials ? URLSessionConfiguration.default : .ephemeral
         if !self.allowsStoredCredentials {
-            // Explicit per-request authority cannot inherit or persist another
-            // account's cookies, HTTP credentials, or authenticated cache entries.
             config.httpShouldSetCookies = false
             config.httpCookieStorage = nil
             config.urlCredentialStorage = nil
@@ -692,30 +702,51 @@ public final class GatewayTLSPinningSession: NSObject, WebSocketSessioning, URLS
         }
     }
 
-    // periphery:ignore - External TLS transports delegate trust ownership to this session.
-    /// Approve the certificate from an externally hosted TLS stream before it sends HTTP headers.
-    /// The existing pin owner also supplies typed repair evidence and first-use persistence.
-    public func validateServerTrust(_ trust: SecTrust, for url: URL) -> Bool {
-        guard let authority = GatewayTLSAuthority(url: url), authority.scheme == "wss" else { return false }
-        return self.evaluateServerTrust(
-            trust,
-            host: authority.host,
-            port: authority.port,
-            expectedFingerprint: self.currentEnforcedFingerprint())
+    private var usesPinnedTransport: Bool {
+        self.params.expectedFingerprint != nil && !self.params.requiresSystemTrust
     }
 
-    private func evaluateServerTrust(
-        _ trust: SecTrust,
-        host: String,
-        port: Int,
-        expectedFingerprint: String?) -> Bool
-    {
+    private func pinnedParameters(for url: URL) -> NWParameters {
+        let tls = NWProtocolTLS.Options()
+        sec_protocol_options_set_min_tls_protocol_version(tls.securityProtocolOptions, .TLSv12)
+        sec_protocol_options_set_verify_block(
+            tls.securityProtocolOptions,
+            { _, trust, complete in
+                complete(self.validateServerTrust(sec_trust_copy_ref(trust).takeRetainedValue(), for: url))
+            },
+            .global(qos: .userInitiated))
+        return NWParameters(tls: tls)
+    }
+
+    public func validateServerTrust(_ trust: SecTrust, for url: URL) -> Bool {
+        guard let authority = GatewayTLSAuthority(url: url), ["wss", "https"].contains(authority.scheme) else {
+            return false
+        }
+        self.registerExpectedAuthority(url: url)
+        return self.evaluateServerTrust(trust, host: authority.host, port: authority.port)
+    }
+
+    private func evaluateServerTrust(_ trust: SecTrust, host: String, port: Int) -> Bool {
+        let expected = self.currentEnforcedFingerprint()
+        guard let expectedAuthority = self.failureLock.withLock({ self.expectedAuthority }),
+              expectedAuthority.matches(host: host, port: port)
+        else {
+            self.recordTLSFailure(GatewayTLSValidationFailure(
+                kind: .authorityMismatch,
+                host: host,
+                storeKey: self.params.storeKey,
+                expectedFingerprint: expected,
+                observedFingerprint: nil,
+                systemTrustOk: false,
+                port: port))
+            return false
+        }
         switch GatewayTLSServerTrust.evaluate(
             trust: trust,
             host: host,
             port: port,
             params: self.params,
-            expectedFingerprint: expectedFingerprint)
+            expectedFingerprint: expected)
         {
         case let .accept(fingerprint, enforcePin):
             self.failureLock.withLock {
@@ -755,19 +786,63 @@ public final class GatewayTLSPinningSession: NSObject, WebSocketSessioning, URLS
 
     public func makeWebSocketTask(request: URLRequest) -> WebSocketTaskBox {
         self.registerExpectedAuthority(url: request.url)
+        if self.params.expectedFingerprint != nil,
+           !self.params.requiresSystemTrust || request.url?.scheme?.lowercased() != "wss"
+        {
+            return WebSocketTaskBox(task: GatewayPinnedWebSocket(request: request, parameters: self.pinnedParameters))
+        }
         let task = self.session.webSocketTask(with: request)
         task.maximumMessageSize = 16 * 1024 * 1024
         return WebSocketTaskBox(task: task)
     }
 
+    private func pinnedRequest(
+        _ request: URLRequest,
+        file: URL? = nil,
+        maximumBytes: Int? = nil) async throws -> (Data, URLResponse)?
+    {
+        guard self.params.expectedFingerprint != nil else { return nil }
+        guard let url = request.url, url.scheme?.lowercased() == "https" else {
+            throw URLError(.appTransportSecurityRequiresSecureConnection)
+        }
+        #if canImport(CFNetwork)
+        guard self.usesPinnedTransport else { return nil }
+        do {
+            var current = request
+            var target = url
+            for _ in 0...20 {
+                switch try await GatewayPinnedHTTP.load(
+                    current,
+                    url: target,
+                    parameters: self.pinnedParameters(for: target),
+                    file: file,
+                    maximumBytes: maximumBytes,
+                    allowsRedirects: self.allowsRedirects)
+                {
+                case let .response(data, response):
+                    return (data, response)
+                case let .redirect(next):
+                    target = next
+                    current.url = next
+                }
+            }
+            throw URLError(.httpTooManyRedirects)
+        } catch {
+            throw self.consumeHTTPFailure(error)
+        }
+        #else
+        return nil
+        #endif
+    }
+
     // periphery:ignore - Public response-only probe for app-owned ingress authorization.
-    /// Read headers without buffering a response body, while retaining the route's TLS policy.
-    public func response(for request: URLRequest) async throws -> URLResponse {
+    public func response(for request: URLRequest, uploading file: URL? = nil) async throws -> URLResponse {
         self.registerExpectedAuthority(url: request.url)
         try Task.checkCancellation()
+        if let (_, response) = try await self.pinnedRequest(request, file: file) { return response }
         let delegate = GatewayHTTPResponseDelegate(owner: self)
-        let task = self.session.dataTask(with: request)
-        // Task delegates forward unimplemented authentication callbacks to the session owner.
+        let task = file.map { self.session.uploadTask(with: request, fromFile: $0) } ?? self.session
+            .dataTask(with: request)
         task.delegate = delegate
         defer { task.cancel() }
         do {
@@ -799,6 +874,7 @@ public final class GatewayTLSPinningSession: NSObject, WebSocketSessioning, URLS
         try Task.checkCancellation()
         guard isCurrent() else { throw CancellationError() }
         try Task.checkCancellation()
+        if let result = try await self.pinnedRequest(request, maximumBytes: maximumBytes) { return result }
         let (bytes, response) = try await self.bytes(for: request)
         let expectedLength = response.expectedContentLength
         guard expectedLength < 0 || expectedLength <= Int64(maximumBytes) else {
@@ -825,15 +901,12 @@ public final class GatewayTLSPinningSession: NSObject, WebSocketSessioning, URLS
             }
             return (data, response)
         } onCancel: {
-            // Cancellation after headers must also interrupt a stalled body.
             bytes.task.cancel()
         }
     }
 
     private func bytes(for request: URLRequest) async throws -> (URLSession.AsyncBytes, URLResponse) {
         do {
-            // AsyncBytes owns a task delegate; without ours, its authentication
-            // handling bypasses the session-level certificate policy.
             return try await self.session.bytes(for: request, delegate: self)
         } catch {
             throw self.consumeHTTPFailure(error)
@@ -841,6 +914,9 @@ public final class GatewayTLSPinningSession: NSObject, WebSocketSessioning, URLS
     }
 
     public func finishTasksAndInvalidate() {
+        #if canImport(CFNetwork)
+        if self.usesPinnedTransport { return }
+        #endif
         self.session.finishTasksAndInvalidate()
     }
 
@@ -851,8 +927,6 @@ public final class GatewayTLSPinningSession: NSObject, WebSocketSessioning, URLS
         newRequest request: URLRequest,
         completionHandler: @escaping @Sendable (URLRequest?) -> Void)
     {
-        // Browser-session headers are origin-bound credentials. Their callers
-        // disable redirects so URLSession cannot forward them to a sign-in or HTTP endpoint.
         completionHandler(self.allowsRedirects ? request : nil)
     }
 
@@ -879,22 +953,7 @@ public final class GatewayTLSPinningSession: NSObject, WebSocketSessioning, URLS
 
         let host = challenge.protectionSpace.host
         let port = challenge.protectionSpace.port
-        let expected = self.currentEnforcedFingerprint()
-        guard let expectedAuthority = self.failureLock.withLock({ self.expectedAuthority }),
-              expectedAuthority.matches(host: host, port: port)
-        else {
-            self.recordTLSFailure(GatewayTLSValidationFailure(
-                kind: .authorityMismatch,
-                host: host,
-                storeKey: self.params.storeKey,
-                expectedFingerprint: expected,
-                observedFingerprint: nil,
-                systemTrustOk: false,
-                port: port))
-            completionHandler(.cancelAuthenticationChallenge, nil)
-            return
-        }
-        if self.evaluateServerTrust(trust, host: host, port: port, expectedFingerprint: expected) {
+        if self.evaluateServerTrust(trust, host: host, port: port) {
             completionHandler(.useCredential, URLCredential(trust: trust))
         } else {
             completionHandler(.cancelAuthenticationChallenge, nil)
@@ -939,8 +998,6 @@ private final class GatewayHTTPResponseDelegate: NSObject, URLSessionDataDelegat
             newRequest: request)
         { nextRequest in
             if nextRequest == nil {
-                // Declining a redirect normally drains its body. Complete from the headers
-                // before cancellation so a stalled sign-in page cannot stall this probe.
                 self.finish(with: response)
                 task.cancel()
             }

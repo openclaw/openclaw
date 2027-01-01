@@ -1,6 +1,8 @@
 import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
+import { isErrno } from "../infra/errno.js";
+import { isMemoryPressureHigh } from "../infra/host-memory.js";
 import type { PageCacheProgress } from "../infra/sqlite-page-cache.worker.js";
 import {
   runSqliteReadOnlyOperation,
@@ -15,18 +17,16 @@ import type { GatewayStartupTrace } from "./server-startup-trace.js";
 const BYTES_PER_SECOND = 16 * 1024 * 1024;
 const MAX_PASS_BYTES = 2 * 1024 * 1024 * 1024;
 
-/** Each pass owns one cancellable reader; no page map or SQLite snapshot survives it. */
 export async function warmGatewayDatabasePageCache(params: {
-  databases: readonly PreparedStartupSessionDatabase[];
+  databases: readonly Pick<PreparedStartupSessionDatabase, "database" | "assertCurrent">[];
   signal: AbortSignal;
   startupTrace?: GatewayStartupTrace;
   log: { info: (message: string) => void; warn: (message: string) => void };
 }): Promise<void> {
-  if (process.platform !== "linux") {
+  if (process.platform !== "linux" || isMemoryPressureHigh()) {
     return;
   }
   const statePath = resolveOpenClawStateSqlitePath();
-  // PostgreSQL paths are identity anchors, not local application data.
   const state = getDatabaseEngineInput("state")
     ? undefined
     : captureOpenClawStateReadContext(statePath);
@@ -51,12 +51,12 @@ export async function warmGatewayDatabasePageCache(params: {
         }))),
   ];
   let remaining = MAX_PASS_BYTES;
-  for (const target of targets) {
-    if (params.signal.aborted || remaining <= 0) {
+  for (const [index, target] of targets.entries()) {
+    if (params.signal.aborted || remaining <= 0 || isMemoryPressureHigh()) {
       return;
     }
-    // Best-effort maintenance never retains a worker beyond its bounded warm window.
     const signal = AbortSignal.any([params.signal, AbortSignal.timeout(3 * 60 * 1000)]);
+    let workerStarted = false;
     try {
       target.assertCurrent();
       const identity = await readDatabasePathIdentity(target.path);
@@ -67,6 +67,7 @@ export async function warmGatewayDatabasePageCache(params: {
         signal,
         env: target.env,
       };
+      workerStarted = true;
       await withSqliteReadOnlyWorkerScope(
         async () => {
           const started = performance.now();
@@ -74,7 +75,11 @@ export async function warmGatewayDatabasePageCache(params: {
             target.path,
             {
               type: "pageCache.begin",
-              input: { kind: target.kind, maxBytes: remaining, now: Date.now() },
+              input: {
+                kind: target.kind,
+                maxBytes: Math.floor(remaining / (targets.length - index)),
+                now: Date.now(),
+              },
             },
             options,
           );
@@ -100,7 +105,9 @@ export async function warmGatewayDatabasePageCache(params: {
           let previousBytes = 0;
           let chunkStarted = performance.now();
           while (!progress.complete) {
-            // Idle/startup time must not accumulate credit for an unpaced burst of disk reads.
+            if (isMemoryPressureHigh()) {
+              return;
+            }
             await delay(
               Math.max(
                 1,
@@ -112,6 +119,9 @@ export async function warmGatewayDatabasePageCache(params: {
               undefined,
               { signal },
             );
+            if (isMemoryPressureHigh()) {
+              return;
+            }
             target.assertCurrent();
             previousBytes = Math.max(progress.readBytes, progress.diskBytes);
             chunkStarted = performance.now();
@@ -135,10 +145,19 @@ export async function warmGatewayDatabasePageCache(params: {
         { signal, deadlineOwnedByCaller: true },
       );
     } catch (error) {
+      if (
+        !workerStarted &&
+        target.kind === "agent" &&
+        isErrno(error) &&
+        error.code === "ENOENT" &&
+        error.syscall === "stat" &&
+        error.path === target.path
+      ) {
+        continue;
+      }
       if (!params.signal.aborted) {
         params.log.warn(`database page-cache warm failed (${target.kind}): ${String(error)}`);
       }
-      // A failed worker has no trustworthy final I/O count; don't spend the budget again.
       return;
     }
   }

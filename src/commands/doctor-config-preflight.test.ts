@@ -1,4 +1,3 @@
-// Doctor config preflight tests cover last-known-good snapshots and config snapshot promotion.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -16,13 +15,15 @@ import {
   readDeferredPluginMigrations,
   recordDeferredPluginMigrations,
 } from "../infra/deferred-plugin-migrations.js";
+import { writeExecApprovalsConfigRow } from "../infra/exec-approvals-sqlite.js";
 import {
   clearNodeSqliteKyselyCacheForDatabase,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "../infra/kysely-sync.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
-import { hasActiveStartupMigrationLease } from "../infra/startup-migration-checkpoint.js";
+import * as sqliteReadWorkers from "../infra/sqlite-readonly-worker.js";
+import { hasActiveStartupMigrationLeaseForTest } from "../infra/startup-migration-checkpoint.test-support.js";
 import { createUpdateRun, getUpdateRun } from "../infra/update-run-ledger.js";
 import { ABANDONED_UPDATE_RUN_MS } from "../infra/update-run-timeouts.js";
 import { resetLogger, setLoggerOverride } from "../logging/logger.js";
@@ -32,7 +33,10 @@ import { seedInstalledPluginIndex } from "../plugins/test-helpers/installed-plug
 import { readConfigMachineState } from "../state/config-machine-state.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../state/openclaw-agent-db.generated.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import {
+  closeOpenClawStateDatabaseForTest,
+  openOpenClawStateDatabase,
+} from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import { prepareDoctorContext } from "./doctor-config-flow.test-support.js";
@@ -55,7 +59,6 @@ async function withDoctorConfigPreflightHome<T>(
   bundledPlugins: readonly string[] = [],
 ): Promise<T> {
   return withScopedDoctorConfigPreflightHome(async (home) => {
-    // Run only the real plugin contracts owned by this fixture, using prepared artifacts.
     const bundledRoot = path.join(home, "bundled");
     await fs.mkdir(bundledRoot);
     for (const pluginId of bundledPlugins) {
@@ -71,7 +74,6 @@ async function withDoctorConfigPreflightHome<T>(
 function runDoctorConfigPreflight(
   options: Parameters<typeof runUnobservedDoctorConfigPreflight>[0] = {},
 ) {
-  // Admission/history and recovery include awaits outside the measured preflight stages.
   const measure = options.measure;
   return observeDoctorConfigStep("preflight-outer-unmeasured", () =>
     runUnobservedDoctorConfigPreflight({
@@ -132,12 +134,69 @@ const doctorRepairOptions = {
 } as const;
 
 describe("runDoctorConfigPreflight", () => {
+  it("prepares canonical exec policy asynchronously when invalid config cannot drive migrations", async () => {
+    await withDoctorConfigPreflightHome(async (home) => {
+      const configPath = await writeOpenClawConfig(home, { plugins: { enabled: false } });
+      const invalidConfig = '{"gateway":{"port":"invalid"},"plugins":{"enabled":false}}';
+      await fs.writeFile(configPath, invalidConfig);
+      const source = openOpenClawStateDatabase();
+      const pathname = source.path;
+      const raw = JSON.stringify({
+        version: 1,
+        agents: { main: { allowlist: ["/usr/bin/git"] } },
+      });
+      writeExecApprovalsConfigRow({ db: source.db, file: { version: 1 }, raw, now: 73 });
+      closeOpenClawStateDatabaseForTest();
+      let inspected = false;
+      const result = await runDoctorConfigPreflight({
+        ...doctorRepairOptions,
+        repairPrefixedConfig: false,
+        measure: async (name, run) => {
+          if (name !== "doctor.config-preflight.exec-approvals-migration") {
+            return run();
+          }
+          inspected = true;
+          const synchronousChild = vi.spyOn(sqliteReadWorkers, "runSqliteReadOnlyWorkerSync");
+          try {
+            return await run();
+          } finally {
+            const sourceCopies = synchronousChild.mock.calls.filter(
+              ([sourcePath]) => sourcePath === pathname,
+            );
+            synchronousChild.mockRestore();
+            expect(sourceCopies).toEqual([]);
+          }
+        },
+      });
+      expect(inspected).toBe(true);
+      expect(result.snapshot.valid).toBe(false);
+      expect(result.stateMigrationUnsettled).toBe(false);
+      expect(await fs.readFile(configPath, "utf8")).toBe(invalidConfig);
+      const database = openOpenClawStateDatabase();
+      const row = database.db
+        .prepare(
+          "SELECT raw_json, updated_at_ms FROM exec_approvals_config WHERE config_key='current'",
+        )
+        .get();
+      expect(row?.updated_at_ms).toBe(73);
+      expect(JSON.parse(String(row?.raw_json))).toMatchObject({
+        agents: { main: { allowlist: [{ pattern: "/usr/bin/git" }] } },
+      });
+      expect(
+        (await fs.readdir(path.dirname(pathname))).filter((name) =>
+          name.includes(".pre-exec-approvals-migration-"),
+        ),
+      ).toHaveLength(1);
+    });
+  });
+
   it.each([
-    [undefined, true],
-    ["recoverable", false],
+    [undefined, undefined, true],
+    ["recoverable", undefined, false],
+    ["recoverable", "deferred", true],
   ] as const)(
-    "retains unresolved migration outcomes for retirement admission (%s)",
-    async (warningDisposition, expected) => {
+    "retains unresolved migration outcomes for retirement admission (%s, %s)",
+    async (warningDisposition, outcome, expected) => {
       await withDoctorConfigPreflightHome(async (home) => {
         await writeOpenClawConfig(home, { plugins: { enabled: false } });
         const retiredState = await import("./doctor-retired-state-repair.js");
@@ -145,6 +204,7 @@ describe("runDoctorConfigPreflight", () => {
           changes: [],
           warnings: ["Manual state repair remains"],
           warningDisposition,
+          outcome,
         });
 
         const preflight = await runDoctorConfigPreflight(doctorRepairOptions);
@@ -359,54 +419,24 @@ describe("runDoctorConfigPreflight", () => {
     });
   });
 
-  it("logs config warnings as structured records when stdout is non-interactive", async () => {
-    await withStdoutIsTTY(false, async () => {
-      setLoggerOverride({ level: "silent", consoleLevel: "warn", consoleStyle: "json" });
+  it.each([false, true])("reports config warnings for stdout (TTY: %s)", async (isTTY) => {
+    await withStdoutIsTTY(isTTY, async () => {
+      if (!isTTY) {
+        setLoggerOverride({ level: "silent", consoleLevel: "warn", consoleStyle: "json" });
+      }
       const consoleSink = loggingState.rawConsole ?? console;
       const warnSpy = vi.spyOn(consoleSink, "warn").mockImplementation(() => undefined);
-
       await withDoctorConfigPreflightHome(async (home) => {
         await writeOpenClawConfig(home, {
           plugins: { deny: ["missing-doctor-warning-plugin"] },
         });
-
         const preflight = await runDoctorConfigPreflight({
           ...configOnlyOptions,
           invalidConfigNote: false,
         });
         expect(preflight.snapshot.valid).toBe(true);
       });
-
-      const records = warnSpy.mock.calls
-        .map(([value]) => String(value).trim())
-        .filter(Boolean)
-        .map((line) => JSON.parse(line) as Record<string, unknown>);
-      expect(records).toContainEqual(
-        expect.objectContaining({
-          level: "warn",
-          subsystem: "config",
-          message: expect.stringContaining(
-            "plugins.deny: plugin not found: missing-doctor-warning-plugin",
-          ),
-        }),
-      );
-      expect(noteMock).not.toHaveBeenCalledWith(expect.anything(), "Config warnings");
-    });
-  });
-
-  it("renders current config warnings with their config paths", async () => {
-    await withStdoutIsTTY(true, async () => {
-      await withDoctorConfigPreflightHome(async (home) => {
-        await writeOpenClawConfig(home, {
-          plugins: { deny: ["missing-doctor-warning-plugin"] },
-        });
-
-        const preflight = await runDoctorConfigPreflight({
-          ...configOnlyOptions,
-          invalidConfigNote: false,
-        });
-        expect(preflight.snapshot.valid).toBe(true);
-
+      if (isTTY) {
         const output = noteMock.mock.calls.map(([message]) => message).join("\n");
         expect(noteMock).toHaveBeenCalledWith(
           expect.stringContaining(
@@ -415,7 +445,22 @@ describe("runDoctorConfigPreflight", () => {
           "Config warnings",
         );
         expect(output).not.toContain("- : ");
-      });
+      } else {
+        const records = warnSpy.mock.calls
+          .map(([value]) => String(value).trim())
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as Record<string, unknown>);
+        expect(records).toContainEqual(
+          expect.objectContaining({
+            level: "warn",
+            subsystem: "config",
+            message: expect.stringContaining(
+              "plugins.deny: plugin not found: missing-doctor-warning-plugin",
+            ),
+          }),
+        );
+        expect(noteMock).not.toHaveBeenCalledWith(expect.anything(), "Config warnings");
+      }
     });
   });
 
@@ -548,8 +593,8 @@ describe("runDoctorConfigPreflight", () => {
           expect((failure as Error).message).toContain(
             "openclaw --container repair-test config validate",
           );
-          expect((failure as Error).message).toContain("hand-edit the file");
-          expect((failure as Error).message).toContain("move it aside");
+          expect((failure as Error).message).toContain("Edit the config file");
+          expect((failure as Error).message).toContain("move the config file aside");
           expect((failure as Error).message).toContain("openclaw --container repair-test onboard");
         }
       });
@@ -606,7 +651,7 @@ describe("runDoctorConfigPreflight", () => {
       ).toEqual(clobbered);
     });
   });
-  it("repairs session keys with a legacy roster through Doctor and preserves the authored backup", async () => {
+  it("migrates session keys and a legacy roster at startup and preserves the authored backup", async () => {
     await withUnscopedDoctorConfigPreflightHome(async (home) => {
       const configPath = await writeOpenClawConfig(home, {
         gateway: { mode: "local" },
@@ -616,9 +661,14 @@ describe("runDoctorConfigPreflight", () => {
       const original = await fs.readFile(configPath, "utf-8");
 
       const startup = await runStartupConfigPreflight({ gateway: true });
-      expect(startup.snapshot.valid).toBe(false);
-      expect(await fs.readFile(configPath, "utf-8")).toBe(original);
-      await expect(fs.access(`${configPath}.bak`)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(startup.snapshot.valid).toBe(true);
+      expect(startup.snapshot.sourceConfig.session).toEqual({
+        reset: { mode: "idle", idleMinutes: 45 },
+      });
+      expect(startup.snapshot.sourceConfig.agents?.entries).toHaveProperty("work");
+      expect(await fs.readFile(`${configPath}.bak`, "utf-8")).toBe(original);
+      const migrated = await fs.readFile(configPath, "utf-8");
+      expect(JSON.parse(migrated).agents).not.toHaveProperty("list");
 
       const preflight = await runUnobservedDoctorConfigPreflight(doctorRepairOptions);
 
@@ -628,11 +678,8 @@ describe("runDoctorConfigPreflight", () => {
       });
       expect((await readConfigFileSnapshot()).valid).toBe(true);
       expect(await fs.readFile(`${configPath}.bak`, "utf-8")).toBe(original);
-      expect(hasActiveStartupMigrationLease()).toBe(false);
-      expect(noteMock).toHaveBeenCalledWith(
-        expect.stringContaining("Moved session.idleMinutes"),
-        "Doctor changes",
-      );
+      expect(await fs.readFile(configPath, "utf-8")).toBe(migrated);
+      expect(hasActiveStartupMigrationLeaseForTest()).toBe(false);
     });
   });
 
@@ -733,12 +780,12 @@ describe("runDoctorConfigPreflight", () => {
             await runStartupConfigPreflight({ gateway: true });
 
             expect(readEventJson()).toBe(originalJson);
-            // Preserve the same process: readiness must not suppress plain Doctor.
             await using doctor = await prepareDoctorContext(configPath, {
               options: { nonInteractive: true },
             });
 
             expect(doctor.prompter.shouldRepair).toBe(false);
+
             expect(JSON.parse(String(readEventJson()))).toEqual({
               ...historicalEvent,
               message: {

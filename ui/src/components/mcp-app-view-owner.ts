@@ -8,6 +8,7 @@ import { navigateMcpAppLink } from "../app/mcp-app-routing.ts";
 import { hasOperatorReadAccess } from "../app/operator-access.ts";
 import { i18n, t as translate } from "../i18n/index.ts";
 import { registerMcpAppEnglish } from "../i18n/locales/en-mcp-app.ts";
+import { summarizeMcpMessage } from "../lib/mcp-app-message-content.ts";
 import { parseMcpAppLink } from "../lib/mcp-app-route.ts";
 import { openExternalUrlSafe } from "../lib/open-external-url.ts";
 import { listen } from "../lib/reactive/listener.ts";
@@ -17,7 +18,7 @@ import { createMcpAppConfirm } from "./mcp-app-confirm.ts";
 import {
   buildMcpAppFrameHostContext,
   loadMcpAppSandbox,
-  waitForMcpAppHandlerRegistration,
+  waitForMcpAppPaint,
   waitForMcpAppInitialization,
 } from "./mcp-app-frame.ts";
 import {
@@ -30,6 +31,7 @@ import {
   type McpAppContextEventDetail,
   MCP_APP_VIEW_EXPIRED_EVENT,
 } from "./mcp-app-security.ts";
+import { requestMcpAppDisplayMode } from "./mcp-app-sidebar.ts";
 import type {
   McpAppBinding,
   McpAppResources,
@@ -44,7 +46,6 @@ registerMcpAppEnglish();
 
 const MCP_APP_TEARDOWN_TIMEOUT_MS = 250;
 
-/** Owns synchronous frame/protocol admission; the view observes its publications. */
 export function createMcpAppView(
   host: McpAppViewElement,
   context: ApplicationContext,
@@ -72,6 +73,8 @@ export function createMcpAppView(
     | undefined;
   let titleInput: string | undefined;
   let surfaceInput: McpAppViewProps["surface"] | undefined;
+  let presentedMode: McpAppViewProps["displayMode"] | undefined;
+  let appIdentity: McpAppViewPayload["appIdentity"];
 
   function inputChanged() {
     if (!started || disposed || inputFlushPending) {
@@ -135,16 +138,13 @@ export function createMcpAppView(
   function start() {
     started = true;
     let { client, phase, hello } = context.gateway.snapshot;
-    // Connection receipts retire frame requests before a replacement binding is admitted.
     stopConnection = context.gateway.subscribe((snapshot) => {
       if (snapshot.client !== client || snapshot.phase !== phase || snapshot.hello !== hello) {
         connectionChanged();
       }
       ({ client, phase, hello } = snapshot);
-      // Scope, generation, and access can change without replacing the snapshot's objects.
       inputChanged();
     });
-    // The protocol owner updates the iframe's native title outside Solid rendering.
     stopLocale = i18n.subscribe(updateTitle);
     inputChanged();
   }
@@ -244,6 +244,10 @@ export function createMcpAppView(
 
   function updatePresentation() {
     confirmation.update();
+    if (presentedMode !== host.displayMode) {
+      presentedMode = host.displayMode;
+      requestMcpAppDisplayMode(host, appIdentity);
+    }
     if (host.displayMode === "fullscreen") {
       promoteToPopoverTopLayer(host, () => [host]);
     } else {
@@ -325,6 +329,7 @@ export function createMcpAppView(
       return;
     }
     resources.disposed = true;
+    resources.iframe.style.visibility = "hidden";
     if (activeResources === resources) {
       activeResources = null;
     }
@@ -354,7 +359,6 @@ export function createMcpAppView(
     }
   }
 
-  /** Parent render owners await this before removing the connected view. */
   async function teardown() {
     retired = true;
     bindingInputs = readBindingInputs();
@@ -363,7 +367,6 @@ export function createMcpAppView(
     await teardownResources(activeResources);
   }
 
-  /** Restarts a torn-down view only when its parent kept the element connected. */
   function restartAfterTeardown() {
     if (!retired || !host.isConnected || activeResources || teardownPromise) {
       return;
@@ -414,6 +417,7 @@ export function createMcpAppView(
     let resources: McpAppResources | null = null;
     try {
       const payload = await requestOwner<McpAppViewPayload>(binding, "mcp.app.view", {}, signal);
+      appIdentity = payload.appIdentity;
       const mount = mountElement;
       signal.throwIfAborted();
       setInactive(payload.messageSupported === false ? "reconstructed" : null);
@@ -422,12 +426,8 @@ export function createMcpAppView(
       }
       const iframe = document.createElement("iframe");
       iframe.title = host.title || translate("mcpApp.title");
-      // The isolated proxy binds its parent before accepting messages. Only the
-      // Control UI origin is disclosed; path/query data remains suppressed.
       iframe.referrerPolicy = "origin";
       iframe.style.height = host.fillContainer ? "100%" : `${host.height}px`;
-      // The proxy listener is a dedicated origin that never serves host data,
-      // so Apps retain their required origin capabilities without reaching Control UI.
       iframe.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
       mount.appendChild(iframe);
       const createdResources: McpAppResources = {
@@ -459,6 +459,24 @@ export function createMcpAppView(
           translate("mcpApp.errors.invalidSandboxUrl"),
         ),
         addCleanup,
+        () => void setup(currentBinding()),
+        (message) => {
+          if (activeResources !== createdResources || createdResources.disposed) {
+            return;
+          }
+          // The relay is closed and cannot answer teardownResource. Clear the
+          // handshake target before teardown synchronously fires the abort listener.
+          createdResources.bridge = null;
+          void teardown().then(() => {
+            if (disposed || activeResources) {
+              return;
+            }
+            errorState = new Error(message);
+            updateReservedHeight();
+            publishState();
+          });
+        },
+        payload.sandboxShellHtml,
       );
       signal.throwIfAborted();
       if (!iframe.contentWindow) {
@@ -466,6 +484,8 @@ export function createMcpAppView(
       }
 
       let appReady = false;
+      let resultSent = false;
+      let pendingHeight: number | undefined;
       let modes = negotiateMcpAppDisplayModes(payload.displayModes);
       const initialDisplayMode = () =>
         payload.displayMode && modes.available.includes(payload.displayMode)
@@ -522,16 +542,20 @@ export function createMcpAppView(
         { hostContext: buildHostContext() },
       );
       createdResources.bridge = bridge;
-      // Keep saves live through graceful teardown, then retire all frame RPCs.
       const request = <T = unknown>(method: string, params: Record<string, unknown>) =>
         requestOwner<T>(binding, method, params, createdResources.requestAbort.signal);
       const isCurrent = () => isCurrentBinding(binding, createdResources, signal);
-      const confirm = (text: string, kind: "message" | "file") =>
+      const confirm = (
+        text: string,
+        kind: "message" | "file",
+        messageSummary?: ReturnType<typeof summarizeMcpMessage>,
+      ) =>
         confirmation.request({
           frame: iframe,
           title: host.title || translate("mcpApp.title"),
           text,
           kind,
+          messageSummary,
           isCurrent,
         });
       const refreshModelContext = (clearedUpdateId?: string) => {
@@ -576,7 +600,7 @@ export function createMcpAppView(
             iframe,
             { sessionKey, viewId },
             params,
-            (prompt) => confirm(prompt, "message"),
+            (prompt) => confirm(prompt, "message", summarizeMcpMessage(params.content)),
             isCurrent,
           );
           return accepted ? {} : { isError: true };
@@ -630,7 +654,6 @@ export function createMcpAppView(
         return Promise.resolve({ mode });
       };
       bridge.onopenlink = ({ url }) => {
-        // Both external and plugin navigation require the current, focused App.
         if (
           !isCurrentBinding(binding, createdResources, signal) ||
           !isWidgetFrameInteractable(createdResources.iframe)
@@ -642,7 +665,7 @@ export function createMcpAppView(
         }
         return Promise.resolve(navigateMcpAppLink(context, url) ? {} : { isError: true });
       };
-      bridge.onsizechange = ({ height }) => {
+      const resize = (height: number | undefined) => {
         if (
           height !== undefined &&
           Number.isFinite(height) &&
@@ -651,6 +674,11 @@ export function createMcpAppView(
           host.displayMode !== "fullscreen"
         ) {
           const measured = Math.min(1200, Math.max(160, Math.round(height)));
+          if (!resultSent && measured < createdResources.frameHeight) {
+            pendingHeight = measured;
+            return;
+          }
+          pendingHeight = undefined;
           const nextHeight = host.onHeightChange?.(measured, appReady) ?? measured;
           createdResources.frameHeight = nextHeight;
           iframe.style.height = `${nextHeight}px`;
@@ -658,6 +686,7 @@ export function createMcpAppView(
           bridge.setHostContext(buildHostContext());
         }
       };
+      bridge.onsizechange = ({ height }) => resize(height);
       const initialized = new Promise<void>((resolve) => {
         bridge.oninitialized = () => {
           appReady = true;
@@ -690,18 +719,22 @@ export function createMcpAppView(
           await refreshModelContext();
         }
       };
-      // Theme receipts update the remote app's host context through its live bridge.
       addResourceCleanup(createdResources, context.theme.subscribe(updateHostContext));
       if (typeof ResizeObserver !== "undefined") {
         addResourceCleanup(createdResources, observeResize([mount], updateHostContext));
       }
-      await waitForMcpAppHandlerRegistration();
+      await waitForMcpAppPaint();
       signal.throwIfAborted();
       await bridge.sendToolInput({
         arguments: asOptionalRecord(payload.toolInput) ?? {},
       });
       await bridge.sendToolResult(payload.toolResult);
       signal.throwIfAborted();
+      resultSent = true;
+      if (pendingHeight !== undefined) {
+        await waitForMcpAppPaint();
+        resize(pendingHeight);
+      }
     } catch (error) {
       await teardownResources(resources);
       throw error;

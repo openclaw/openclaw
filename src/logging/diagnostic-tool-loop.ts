@@ -1,4 +1,4 @@
-/** Tool-loop diagnostic logging and trusted tool.loop event emission. */
+import type { AgentLoopConfig } from "../../packages/agent-core/src/types.js";
 import {
   areDiagnosticsEnabledForProcess,
   emitInternalDiagnosticEvent as emitDiagnosticEvent,
@@ -14,7 +14,7 @@ import {
   type SessionRef,
 } from "./diagnostic-session-state.js";
 
-export function logToolLoopAction(
+function logToolLoopAction(
   params: SessionRef & Omit<DiagnosticToolLoopEvent, "type" | "seq" | "ts" | "trace">,
 ) {
   if (!areDiagnosticsEnabledForProcess()) {
@@ -46,4 +46,29 @@ export function logToolLoopAction(
     pairedToolName: params.pairedToolName,
   });
   markActivity();
+}
+
+export function toolRepeatDiagnostics({
+  sessionKey,
+  sessionId,
+  agentId,
+}: SessionRef & { agentId?: string }): NonNullable<AgentLoopConfig["onToolRepeat"]> {
+  return ({ kind, toolName, count }, turnEnded) => {
+    const stop = kind === "stop";
+    logToolLoopAction({
+      sessionKey,
+      sessionId,
+      ...(agentId ? { agentId } : {}),
+      toolName,
+      count,
+      level: stop ? "critical" : "warning",
+      action: stop ? "block" : "warn",
+      detector: "tool_repeat",
+      message: !stop
+        ? "redirect note added"
+        : turnEnded
+          ? "repeat limit reached; turn ended"
+          : "repeat limit reached; call blocked",
+    });
+  };
 }

@@ -11,6 +11,8 @@ import {
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
+import { formatSessionWorkStartChange } from "../../config/sessions/work-start-error.js";
+import { parseAgentSessionKey } from "../../routing/session-key.js";
 
 type PersistReplySessionEntryParams = {
   allowCreate?: boolean;
@@ -18,14 +20,13 @@ type PersistReplySessionEntryParams = {
   initialEntry: SessionEntry;
   reassertLiveModelSwitchPending?: boolean;
   requireModelSelectionUnlocked?: boolean;
+  agentId?: string;
   sessionKey: string;
   skipMaintenance?: boolean;
   storePath: string;
   touchedFields?: ReadonlyArray<keyof SessionEntry>;
   commitGuard?: SessionSourceAssertion;
-  /** Released SDK validators retain their synchronous native transaction contract. */
   nativeCommitValidation?: true;
-  /** Prepared model/account checks only; session source checks travel in commitGuard. */
   validateCommit?: () => string | undefined;
 };
 
@@ -37,7 +38,6 @@ type PersistReplySessionEntryResult =
 
 class SessionCommitRejectedError extends Error {}
 
-/** Persists reply-owned state without reverting concurrent session management. */
 export async function persistReplySessionEntry(
   params: PersistReplySessionEntryParams,
 ): Promise<PersistReplySessionEntryResult> {
@@ -60,7 +60,11 @@ export async function persistReplySessionEntry(
   });
   try {
     persisted = await patchSessionEntryCore(
-      { sessionKey: params.sessionKey, storePath: params.storePath },
+      {
+        agentId: parseAgentSessionKey(params.sessionKey)?.agentId ?? params.agentId,
+        sessionKey: params.sessionKey,
+        storePath: params.storePath,
+      },
       (_entry, { existingEntry }) => {
         commitEntry = existingEntry ?? params.initialEntry;
         if (!existingEntry && params.allowCreate === true) {
@@ -98,8 +102,6 @@ export async function persistReplySessionEntry(
         if (sessionSnapshotTouchedFieldsConflict(changes)) {
           return null;
         }
-        // Reply flows persist broad snapshots. Project only reply-owned changes
-        // so concurrent lifecycle, policy, and privacy updates remain authoritative.
         return mergeSessionSnapshotChanges(changes);
       },
       {
@@ -123,7 +125,7 @@ export async function persistReplySessionEntry(
   if (!persisted) {
     return {
       status: "lifecycle-invalidated",
-      error: `Session "${params.sessionKey}" changed while starting work. Retry.`,
+      error: formatSessionWorkStartChange(params.sessionKey, "entry not saved"),
     };
   }
   return { status: "current", entry: persisted };

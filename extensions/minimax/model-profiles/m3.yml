@@ -1,0 +1,20 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: minimax-m3
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/5f191cd91b4090b3be535a5941b11ae69f34035b/extensions/minimax/thinking.ts
+      revision: 5f191cd91b4090b3be535a5941b11ae69f34035b
+extends: openclaw/base
+appliesTo:
+  providers: [minimax]
+  runtimes: [embedded]
+  tasks: [chat]
+spec:
+  common:
+    behavior:
+      chat:
+        defaults:
+          reasoning:
+            level: adaptive

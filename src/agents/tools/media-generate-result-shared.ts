@@ -9,7 +9,6 @@ import {
   stagedInputDirectory,
 } from "../../media/staged-inputs.js";
 import { extractOriginalFilename, type SavedMedia } from "../../media/store.js";
-import { captureAgentToolSourceExecutionGuard } from "../agent-tool-source-execution-guard.js";
 import {
   formatGeneratedAttachmentLines,
   sanitizeGeneratedMediaDisplayText,
@@ -46,7 +45,6 @@ export function buildSavedMediaAttachment<T extends "image" | "audio" | "video">
   };
 }
 
-/** Projects generated attachments into the common foreground and completion result contract. */
 export async function buildMediaGenerateToolExecutionResult(params: {
   kind: "image" | "music" | "video";
   result: {
@@ -68,9 +66,7 @@ export async function buildMediaGenerateToolExecutionResult(params: {
   const { result, attachments, mediaUrls } = params;
   const sandboxPaths: string[] = [];
   const stagingMessages: string[] = [];
-  const assertSourceCurrent = captureAgentToolSourceExecutionGuard();
   const assertCurrent = () => {
-    assertSourceCurrent();
     if (params.taskHandle && !isMediaGenerationOperationCurrent(params.taskHandle.runId)) {
       throw new Error("Media generation task is no longer active");
     }
@@ -209,11 +205,11 @@ export function buildMediaGenerationDurationDetails(
   const applied =
     result.normalization?.durationSeconds?.applied ??
     asFiniteNumber(result.metadata?.normalizedDurationSeconds) ??
-    (kind === "video"
-      ? requested
-      : !ignoredOverrides.has("durationSeconds")
-        ? requestedDuration
-        : undefined);
+    (!ignoredOverrides.has("durationSeconds")
+      ? kind === "video"
+        ? requested
+        : requestedDuration
+      : undefined);
   const changed =
     typeof requested === "number" && typeof applied === "number" && requested !== applied;
   return {

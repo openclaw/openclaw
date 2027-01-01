@@ -1,14 +1,3 @@
-/**
- * Cron binding owner benchmark: 1,000 jobs, 200 session-scoped scans, with the
- * matching jobs rechecked before publication. Two routing contexts interleave;
- * each tenth scan edits/rebinds one job. This measures owner work, not RPC latency.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/cron-session-bindings-measure.ts \
- *   --owner /path/to/built-owner.mjs --mode timing --output .local/bindings.json
- * Run five counterbalanced base/candidate pairs, separately for timing and
- * allocation. Allocation sampling includes collected objects. Accept unchanged
- * match counts and lower CPU/allocation; report cold preparation and retention.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
@@ -20,7 +9,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import type { CronStoredJob } from "../../src/cron/types.js";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -78,12 +67,7 @@ for (let i = 0; i < 20; i++) {
 }
 const inspector = new Session();
 if (values.mode === "allocation") {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 4096,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 4096);
 }
 let gcMs = 0;
 let gcCount = 0;

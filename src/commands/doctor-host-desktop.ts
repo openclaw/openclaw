@@ -3,6 +3,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import { inspectHostDesktop } from "../gateway/desktop/host-source.js";
 import { runCommandWithTimeout } from "../process/exec-runner.js";
+import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import type { DoctorPrompter } from "./doctor-prompter.js";
 
 const SCREEN_SHARING_PORT = 5900;
@@ -10,7 +11,6 @@ const SCREEN_SHARING_COMMAND =
   "sudo launchctl enable system/com.apple.screensharing && sudo launchctl kickstart -k system/com.apple.screensharing";
 const SCREEN_SHARING_SETTINGS = "System Settings → General → Sharing → Screen Sharing";
 
-/** Collects the non-mutating host desktop diagnostic shared by doctor modes. */
 export async function collectHostDesktopHealthFindings(
   cfg: OpenClawConfig,
 ): Promise<readonly HealthFinding[]> {
@@ -29,7 +29,38 @@ export async function collectHostDesktopHealthFindings(
   ];
 }
 
-/** Renders host desktop health and offers an explicitly confirmed macOS service repair. */
+type HostDesktopInspection = Awaited<ReturnType<typeof inspectHostDesktop>>;
+
+function canEnableScreenSharing(
+  cfg: OpenClawConfig,
+  platform: NodeJS.Platform,
+  inspection?: HostDesktopInspection,
+): boolean {
+  return (
+    platform === "darwin" &&
+    cfg.desktop?.host?.enabled === true &&
+    (inspection === undefined ||
+      (inspection.status.port === SCREEN_SHARING_PORT &&
+        inspection.unavailableReason === "not-listening"))
+  );
+}
+
+export async function checkHostDesktopRepairPending(
+  cfg: OpenClawConfig,
+  prompter: Pick<DoctorPrompter, "shouldRepair" | "repairMode">,
+): Promise<DoctorMaintenancePending> {
+  const platform = process.platform;
+  if (
+    !prompter.shouldRepair ||
+    !prompter.repairMode.canPrompt ||
+    !canEnableScreenSharing(cfg, platform)
+  ) {
+    return "none";
+  }
+  const inspection = await inspectHostDesktop({ config: cfg.desktop?.host, platform });
+  return canEnableScreenSharing(cfg, platform, inspection) ? "work" : "none";
+}
+
 export async function noteHostDesktopHealth(
   cfg: OpenClawConfig,
   deps: {
@@ -39,12 +70,7 @@ export async function noteHostDesktopHealth(
   const platform = process.platform;
   const inspection = await inspectHostDesktop({ config: cfg.desktop?.host, platform });
   note(inspection.detail, "Host desktop");
-  if (
-    platform !== "darwin" ||
-    cfg.desktop?.host?.enabled !== true ||
-    inspection.status.port !== SCREEN_SHARING_PORT ||
-    inspection.unavailableReason !== "not-listening"
-  ) {
+  if (!canEnableScreenSharing(cfg, platform, inspection)) {
     return;
   }
 
@@ -55,8 +81,6 @@ export async function noteHostDesktopHealth(
   if (!deps.prompter?.shouldRepair) {
     return;
   }
-  // Screen Sharing is a macOS system service and may listen beyond loopback.
-  // Keep activation explicit; the Gateway itself only connects to 127.0.0.1.
   const approved = await deps.prompter.confirmRuntimeRepair({
     message:
       "Enable macOS Screen Sharing now using sudo launchctl? This system service may accept connections from other network interfaces according to macOS Sharing settings.",
@@ -81,6 +105,6 @@ export async function noteHostDesktopHealth(
       return;
     }
   }
-  const repaired = await inspectHostDesktop({ config: cfg.desktop.host, platform });
+  const repaired = await inspectHostDesktop({ config: cfg.desktop?.host, platform });
   note(repaired.detail, "Host desktop");
 }

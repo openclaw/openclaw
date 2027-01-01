@@ -18,8 +18,6 @@ import { createGatewaySuiteHarness, installGatewayTestHooks, testState } from ".
 const ssh = vi.hoisted(() => ({ port: 0 }));
 vi.mock("../infra/ssh-tunnel.js", async (original) => ({
   ...(await original<typeof import("../infra/ssh-tunnel.js")>()),
-  // Only process/forwarding setup is substituted; pairing, storage and all
-  // connect/auth/read RPCs still cross the suite's real Gateway socket.
   startSshPortForward: async () => {
     const closed = createDeferred();
     let active = true;
@@ -142,14 +140,11 @@ describe("probeGateway auth integration", () => {
       });
       expectRecord(enrolled, "SSH enrollment status");
 
-      // Lookup/persistence must use the SSH route, not this different local port.
       const moved = { ...remote, url: "ws://127.0.0.1:18999" };
       const result = await snapshot({ gateway: { ...config.gateway, remote: moved } });
       expectStatus(result, "SSH route paired read without shared credentials");
       expect(result?.auth.capability).toBe("read_only");
 
-      // The fixture server would accept A's token even on this second route;
-      // rejecting anonymously proves B did not inherit A's valid bearer.
       const foreign = await snapshot({
         gateway: { ...config.gateway, remote: { ...remote, sshTarget: "fixture@gateway-b" } },
       });
@@ -158,7 +153,6 @@ describe("probeGateway auth integration", () => {
         code: ConnectErrorDetailCodes.DEVICE_IDENTITY_REQUIRED,
       });
     } finally {
-      // Restore shared state before the first-time diagnostic case.
       await removePairedDevice(localAuth.deviceId);
       await deviceAuthStore.clearDeviceAuthToken(localAuth);
       await deviceAuthStore.clearOriginDeviceToken({ ...localAuth, gatewayScope: url });
@@ -207,7 +201,6 @@ describe("probeGateway auth integration", () => {
     expect(remote?.ok).toBe(false);
     expectRead(await snapshot({ gateway: { mode: "remote", remote: { url, token } } }));
 
-    // A retired SSH tunnel can leave another Gateway's token at the local URL.
     await seedOrigin(localAuth, "retired-tunnel-device-token");
     const unbound = await probe();
     expect(unbound.ok).toBe(false);

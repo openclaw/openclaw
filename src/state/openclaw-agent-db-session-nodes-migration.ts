@@ -50,7 +50,6 @@ function createSessionNodes(db: DatabaseSync): void {
   `);
 }
 
-/** Live entries take precedence over routes, then retained generations. */
 function backfillSessionNodes(db: DatabaseSync): void {
   const entryColumns = readSqliteTableColumns(db, "session_entries");
   const routeColumns = readSqliteTableColumns(db, "session_routes");
@@ -106,14 +105,11 @@ function backfillSessionNodes(db: DatabaseSync): void {
       (session_key, current_session_id, entry_json, updated_at)
       SELECT session_key, session_id, '{}', updated_at FROM session_routes;`);
   }
-  // Legacy history can contain a generation whose key has neither a live entry
-  // nor a route. It still needs one node owner so the flipped FK can retain it.
   db.exec(`INSERT OR IGNORE INTO session_nodes
     (session_key, current_session_id, entry_json, updated_at)
     SELECT session_key, session_id, '{}', updated_at FROM sessions;`);
 }
 
-/** Project the legacy window owner with the migration's entry/route precedence. */
 function createLegacySessionWindowSelect(db: DatabaseSync) {
   const columns = readSqliteTableColumns(db, "sessions");
   if (!columns) {
@@ -121,8 +117,6 @@ function createLegacySessionWindowSelect(db: DatabaseSync) {
   }
   const entryColumns = readSqliteTableColumns(db, "session_entries");
   const routeColumns = readSqliteTableColumns(db, "session_routes");
-  // Keep owner preference local to each scalar query: supported SQLite 3.51
-  // cannot resolve an outer column reference from a correlated ORDER BY.
   const ownerValue = (
     table: "session_entries" | "session_routes",
     column: "session_key" | "entry_json",
@@ -185,8 +179,6 @@ function migrateSessionWindows(db: DatabaseSync): void {
   if (!projection) {
     return;
   }
-  // SQLite rewrites child FK targets on RENAME even while enforcement is off.
-  // Rebuilding under the renamed owner keeps every transcript child attached.
   db.exec("ALTER TABLE sessions RENAME TO session_windows;");
   db.exec(`
     DROP TABLE IF EXISTS session_windows_new;
@@ -383,7 +375,6 @@ function rebuildTranscriptIndexState(db: DatabaseSync): void {
   `);
 }
 
-/** Replace split entry/route roots with logical nodes and generation windows. */
 export function migrateSessionNodesAndWindows(db: DatabaseSync, previousVersion: number): void {
   if (previousVersion >= SESSION_NODE_SCHEMA_VERSION || !readSqliteTableColumns(db, "sessions")) {
     return;

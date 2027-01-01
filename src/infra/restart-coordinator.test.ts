@@ -7,8 +7,13 @@ import * as cronJobs from "../cron/active-jobs.js";
 import * as cronTasks from "../cron/service/active-run-cancellation.js";
 import * as queue from "../process/command-queue.js";
 import * as gatewayWork from "../process/gateway-work-admission.js";
+import {
+  beginSessionEffect,
+  runSessionMutation,
+} from "../sessions/session-controller.lifecycle.js";
 import * as sessionRuns from "../sessions/session-controller.queries.js";
 import * as agentRuns from "./agent-run-registry.js";
+import { beginLifecycleWriteCustody } from "./lifecycle-write-custody.js";
 import {
   createSafeGatewayRestartPreflight,
   scheduleSafeGatewayRestart,
@@ -19,7 +24,6 @@ const scheduleGatewayRestart = vi.hoisted(() => vi.fn());
 // mock-isolation: Observe restart scheduling without signaling the test process.
 vi.mock("./restart.js", () => ({ scheduleGatewayRestart }));
 
-// The snapshot captures these counter functions when its module loads.
 vi.mock("../acp/control-plane/active-turns.js", { spy: true });
 vi.mock("../agents/bash-process-registry.js", { spy: true });
 vi.mock("../agents/media-generation-activity.js", { spy: true });
@@ -68,7 +72,7 @@ it("counts an admitted spawn handoff while excluding the preflight request", asy
       const preflight = createSafeGatewayRestartPreflight();
       expect(preflight.safe).toBe(false);
       expect(preflight.counts).toMatchObject({ rootRequests: 1, totalActive: 1 });
-      expect(preflight.summary).toContain("restart deferred");
+      expect(preflight.summary).toBe("1 active gateway request(s): subagents:spawn-handoff");
       expect(preflight.blockers).toEqual([
         {
           kind: "root-request",
@@ -83,11 +87,74 @@ it("counts an admitted spawn handoff while excluding the preflight request", asy
   }
 });
 
+it.each(["backup", "migration"] as const)("defers for a %s write until release", (phase) => {
+  const release = beginLifecycleWriteCustody(phase);
+  try {
+    expect(scheduleSafeGatewayRestart()).toMatchObject({
+      status: "deferred",
+      preflight: {
+        safe: false,
+        counts: { lifecycleWrites: 1, totalActive: 1 },
+        blockers: [],
+        summary: `1 active ${phase} write(s)`,
+      },
+    });
+    vi.mocked(queue.getTotalQueueSize).mockReturnValue(1);
+    const mixed = createSafeGatewayRestartPreflight();
+    expect(mixed.counts.totalActive).toBe(2);
+    expect(mixed.summary).toContain(`1 queued or active operation(s); 1 active ${phase} write(s)`);
+  } finally {
+    release();
+  }
+  vi.mocked(queue.getTotalQueueSize).mockReturnValue(0);
+  expect(createSafeGatewayRestartPreflight().safe).toBe(true);
+});
+
+it.each(["admission", "mutation"] as const)(
+  "reports session-only %s work until release",
+  async (kind) => {
+    const target = { scope: "restart-preflight.sqlite", identities: [kind] };
+    const check = async () => {
+      const result = scheduleSafeGatewayRestart();
+      expect(result.status).toBe("deferred");
+      expect(result.preflight).toMatchObject({
+        safe: false,
+        counts: {
+          sessionAdmissions: kind === "admission" ? 1 : 0,
+          sessionMutations: kind === "mutation" ? 1 : 0,
+          totalActive: 1,
+        },
+        blockers: [
+          { kind: kind === "admission" ? "session-admission" : "session-mutation", count: 1 },
+        ],
+      });
+      expect(result.preflight.summary).toBe(result.preflight.blockers[0]?.message);
+    };
+    if (kind === "admission") {
+      const admission = await beginSessionEffect(target);
+      try {
+        await check();
+      } finally {
+        admission.release();
+      }
+    } else {
+      await runSessionMutation({ ...target, policy: "wait", run: check });
+    }
+    expect(createSafeGatewayRestartPreflight()).toMatchObject({
+      safe: true,
+      counts: { sessionAdmissions: 0, sessionMutations: 0, totalActive: 0 },
+      blockers: [],
+      summary: "safe to restart now",
+    });
+  },
+);
+
 it.each([
   { status: "deferred", active: 1, skipDeferral: false, coalesced: false },
   { status: "coalesced", active: 0, skipDeferral: false, coalesced: true },
+  { status: "coalesced", active: 1, skipDeferral: false, coalesced: true },
   { status: "scheduled", active: 1, skipDeferral: true, coalesced: false },
-])("reports $status for safe restart requests", ({ status, active, skipDeferral, coalesced }) => {
+])("reports $status with $active queued", ({ status, active, skipDeferral, coalesced }) => {
   scheduleGatewayRestart.mockReturnValueOnce({
     ...restart,
     coalesced,
@@ -99,7 +166,9 @@ it.each([
     skipDeferral,
   });
   expect(result).toMatchObject({ status, preflight: { safe: active === 0 } });
-  if (!active) {
+  if (active) {
+    expect(result.preflight.summary).toBe("1 queued or active operation(s)");
+  } else {
     expect(result.preflight).toMatchObject({
       counts: { totalActive: 0 },
       blockers: [],

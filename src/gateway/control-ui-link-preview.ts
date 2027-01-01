@@ -10,13 +10,12 @@ import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { fetchWithSsrFGuard, withStrictGuardedFetchMode } from "../infra/net/fetch-guard.js";
 import { normalizeHostname } from "../infra/net/hostname.js";
 import { isBlockedHostnameOrIp } from "../infra/net/ssrf.js";
-import { createImageProcessor, readImageMetadataFromHeader } from "../media/image-ops.js";
+import { readImageMetadataFromHeader } from "../media/image-header-metadata.js";
+import { createImageProcessor } from "../media/image-ops.js";
+import { monotonicNow } from "../shared/monotonic-time.js";
 import type { ControlUiLinkPreview } from "./control-ui-contract.js";
 
 const HTML_MAX_BYTES = 64 * 1024;
-// How many leading bytes to scan for a charset declaration (BOM, <meta
-// charset>, XML encoding, or Content-Type). Mirrors web-shared's scan width so
-// a decoder is chosen from a bounded, cross-chunk prefix while streaming.
 const CHARSET_SNIFF_SCAN_BYTES = 4096;
 const IMAGE_MAX_BYTES = 2 * 1024 * 1024;
 const ICON_MAX_BYTES = 64 * 1024;
@@ -34,7 +33,6 @@ const principals = new WeakMap<object, number>();
 let nextPrincipal = 0;
 const cache = new Map<string, CacheEntry>();
 
-/** Public presentation only: never reuse browser credentials or private-network policy. */
 export function parseControlUiLinkPreviewUrl(value: unknown, base?: string): URL | null {
   if (typeof value !== "string" || !value.trim() || value.length > 2_048) {
     return null;
@@ -54,7 +52,6 @@ export function parseControlUiLinkPreviewUrl(value: unknown, base?: string): URL
   return url;
 }
 
-// A partial BOM must not let a contradictory HTTP charset pin the decoder.
 function isPartialBomPrefix(bytes: Uint8Array): boolean {
   if (bytes.byteLength === 1) {
     return bytes[0] === 0xef || bytes[0] === 0xff || bytes[0] === 0xfe;
@@ -82,9 +79,7 @@ interface PreviewExtractionState {
   parser: Parser;
 }
 
-// Recreate extraction when a declared charset requires replaying the sniff prefix.
 function createPreviewExtraction(): PreviewExtractionState {
-  // Parser callbacks run only after construction, once state is initialized.
   const state: PreviewExtractionState = {
     metadata: new Map<string, string>(),
     links: [],
@@ -130,7 +125,12 @@ function createPreviewExtraction(): PreviewExtractionState {
   return state;
 }
 
-async function readPageMetadata(response: Response, finalUrl: string, signal: AbortSignal) {
+async function readPageMetadata(
+  response: Response,
+  finalUrl: string,
+  signal: AbortSignal,
+  allowSvgIcons: boolean,
+) {
   let state = createPreviewExtraction();
   const reader = response.body?.getReader();
   if (reader) {
@@ -141,9 +141,6 @@ async function readPageMetadata(response: Response, finalUrl: string, signal: Ab
         onTimeout: undefined,
         cancel: (error) => reader.cancel(error),
         read: async (refreshTimeout) => {
-          // Parse immediately for early head completion, retaining a bounded prefix
-          // to replay if a charset declaration arrives after non-ASCII content.
-          // Keep fallback decoder state across chunks for split UTF-8 sequences.
           const sniffParts: Uint8Array[] = [];
           let sniffLen = 0;
           let decoder: TextDecoder | undefined;
@@ -168,14 +165,12 @@ async function readPageMetadata(response: Response, finalUrl: string, signal: Ab
               sniffLen += take;
               const prefix = concatBytes(sniffParts, sniffLen);
               const charset = sniffCharset(response.headers.get("content-type"), prefix);
-              // A split BOM takes precedence over a contradictory HTTP header.
               if (charset && !isPartialBomPrefix(prefix)) {
                 try {
                   decoder = new TextDecoder(charset);
                 } catch {
                   decoder = new TextDecoder("utf-8");
                 }
-                // Discard metadata decoded under the earlier UTF-8 guess.
                 state = createPreviewExtraction();
                 state.parser.write(decoder.decode(prefix, { stream: true }));
                 feed = bounded.subarray(take, bounded.byteLength);
@@ -190,12 +185,10 @@ async function readPageMetadata(response: Response, finalUrl: string, signal: Ab
         },
       });
     } finally {
-      // Do not await cancellation: a response-capture tee may still own its other branch.
       void reader.cancel().catch(() => undefined);
       reader.releaseLock();
     }
   }
-  // Resolve after parsing: the first base can follow the metadata it governs.
   const baseUrl = URL.parse(state.baseHref ?? "", finalUrl)?.href ?? finalUrl;
   const title =
     state.metadata.get("og:title") ?? state.metadata.get("twitter:title") ?? state.titleText;
@@ -219,8 +212,7 @@ async function readPageMetadata(response: Response, finalUrl: string, signal: Ab
       continue;
     }
     const url = parseControlUiLinkPreviewUrl(attrs.href, baseUrl)?.href;
-    // The presentation contract carries raster/ICO only; unsupported vectors fall back to /favicon.ico.
-    if (url && attrs.type !== "image/svg+xml" && !icons.includes(url)) {
+    if (url && (allowSvgIcons || attrs.type !== "image/svg+xml") && !icons.includes(url)) {
       icons.push(url);
       if (icons.length === 2) {
         break;
@@ -243,6 +235,7 @@ async function fetchPreviewResource<T>(
   signal: AbortSignal,
   isEnabled: () => boolean,
   read: (response: Response, finalUrl: string) => Promise<T>,
+  requireHttps = false,
 ): Promise<T | undefined> {
   try {
     const { response, finalUrl, release } = await fetchWithSsrFGuard(
@@ -252,16 +245,17 @@ async function fetchPreviewResource<T>(
         timeoutMs: REQUEST_TIMEOUT_MS,
         signal,
         init: { headers: { Accept: accept }, credentials: "omit" },
-        // This callback runs after DNS/transport preparation, immediately before every hop.
         beforeRequest: () => {
           signal.throwIfAborted();
           if (!isEnabled()) {
             throw new Error("Link previews disabled");
           }
         },
-        // Preserve the anonymous public URL contract on redirects as well as initial requests.
         resolveDispatcherPolicy: (target) => {
-          if (!parseControlUiLinkPreviewUrl(target.href)) {
+          if (
+            !parseControlUiLinkPreviewUrl(target.href) ||
+            (requireHttps && target.protocol !== "https:")
+          ) {
             throw new Error("Not a public preview URL");
           }
           return undefined;
@@ -274,7 +268,6 @@ async function fetchPreviewResource<T>(
       await release();
     }
   } catch {
-    // Presentation failure never turns a usable browser-tab link into a failed tool result.
     return undefined;
   }
 }
@@ -314,15 +307,13 @@ async function loadImage(bytes: Buffer | undefined, icon: boolean, signal: Abort
   }
 }
 
-async function loadPreview(
+export function loadControlUiLinkMetadata(
   url: URL,
   isEnabled: () => boolean,
   signal: AbortSignal,
-): Promise<ControlUiLinkPreview> {
-  if (signal.aborted || !isEnabled()) {
-    return {};
-  }
-  const page = await fetchPreviewResource(
+  options: { requireHttps?: boolean; allowSvgIcons?: boolean } = {},
+) {
+  return fetchPreviewResource(
     url.href,
     "text/html,application/xhtml+xml",
     signal,
@@ -332,14 +323,28 @@ async function loadPreview(
       if (type !== "text/html" && type !== "application/xhtml+xml") {
         return undefined;
       }
-      return { ...(await readPageMetadata(response, finalUrl, signal)), finalUrl };
+      return {
+        ...(await readPageMetadata(response, finalUrl, signal, options.allowSvgIcons === true)),
+        finalUrl,
+      };
     },
+    options.requireHttps,
   );
+}
+
+async function loadPreview(
+  url: URL,
+  isEnabled: () => boolean,
+  signal: AbortSignal,
+): Promise<ControlUiLinkPreview> {
+  if (signal.aborted || !isEnabled()) {
+    return {};
+  }
+  const page = await loadControlUiLinkMetadata(url, isEnabled, signal);
   const iconUrls = new Set([
     ...(page?.icons ?? []),
     new URL("/favicon.ico", page?.finalUrl ?? url.href).href,
   ]);
-  // A page may advertise the same resource as its social image and favicon.
   const images = new Map<string, Promise<Buffer | undefined>>();
   const imageBytes = (target: string) => {
     let pending = images.get(target);
@@ -378,7 +383,6 @@ async function loadPreview(
     : {};
 }
 
-/** Anonymous requests, isolated to the requesting principal and owner revision. */
 export async function loadControlUiLinkPreview(
   url: URL,
   isEnabled: () => boolean,
@@ -393,7 +397,7 @@ export async function loadControlUiLinkPreview(
     principals.set(scope.principal, principal);
   }
   const key = JSON.stringify([principal, scope.revision, url.href]);
-  const now = Date.now();
+  const now = monotonicNow();
   const existing = cache.get(key);
   if (existing && existing.expiresAt > now) {
     const result = await existing.promise;
@@ -402,7 +406,6 @@ export async function loadControlUiLinkPreview(
   if (loads.activeCount + loads.pendingCount >= 32) {
     return {};
   }
-  // Queue time belongs to the same deadline as network and image work.
   const signal = AbortSignal.timeout(PREVIEW_TIMEOUT_MS);
   const entry = {
     expiresAt: Number.POSITIVE_INFINITY,
@@ -415,6 +418,6 @@ export async function loadControlUiLinkPreview(
   cache.set(key, entry);
   pruneMapToMaxSize(cache, CACHE_MAX_ENTRIES);
   const result = await entry.promise;
-  entry.expiresAt = Date.now() + (Object.keys(result).length ? SUCCESS_TTL_MS : FAILURE_TTL_MS);
+  entry.expiresAt = monotonicNow() + (Object.keys(result).length ? SUCCESS_TTL_MS : FAILURE_TTL_MS);
   return isEnabled() ? result : {};
 }

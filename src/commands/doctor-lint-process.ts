@@ -18,7 +18,6 @@ import type { DoctorLintCliOptions, DoctorLintWorkerInput } from "./doctor-lint-
 
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 
-/** The copied rehearsal may stop its private inspector after its checks have reported. */
 export async function runUpdateDoctorLintProcess(
   opts: DoctorLintCliOptions,
   budget?: Pick<DoctorUpdateBudget, "disposalDeadlineMs" | "commandStartedAtMs">,
@@ -113,7 +112,6 @@ export async function runUpdateDoctorLintProcess(
       },
     });
     const result = await worker;
-    // Fixed labels keep every observed refusal inside the update fact's 200-character cap.
     const reasons = [
       ...callerRefusalReasons(),
       result.outputErrorStream && "worker-output",
@@ -133,11 +131,8 @@ export async function runUpdateDoctorLintProcess(
     if (!report || reportedAt === undefined) {
       throw new Error("Doctor lint worker exited before reporting completed checks.");
     }
-    // Recheck the complete stream so trailing data cannot turn an early result into success.
     parseUpdateDoctorLintReport(result.stdout);
     const exitCode = report.ok ? 0 : 1;
-    // The runner records our abort separately from the OS signal, which can be null.
-    // Independent exits or signals can also require forced descendant cleanup.
     const stoppedDisposal =
       disposalTerminationRequested && result.killIssuedByAbort && result.cleanup === "forced";
     if (stoppedDisposal) {
@@ -162,7 +157,6 @@ export async function runUpdateDoctorLintProcess(
     if (!report) {
       throw error;
     }
-    // The readiness envelope has already been published; failures must not append another JSON.
     process.stderr.write(`[openclaw] Reason: ${scrubDoctorErrorMessage(error)}\n`);
     return 2;
   } finally {

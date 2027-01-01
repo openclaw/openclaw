@@ -1,6 +1,7 @@
 import { hasErrnoCode } from "../infra/errno.js";
-import { readGatewayOwnerLease } from "../infra/gateway-owner-lease.js";
+import { readGatewayOwnerLeaseAsync } from "../infra/gateway-owner-lease.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
+import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { getFileLockProcessStartTime, isPidAlive } from "../shared/pid-alive.js";
 import { sleep } from "../utils/sleep.js";
@@ -14,7 +15,6 @@ import {
 } from "./systemd-scope.js";
 import { resolveSystemdServiceName } from "./systemd-service-files.js";
 
-/** Recovery hands this installation's foreground state owner back to systemd. */
 export async function recoverForegroundGatewayForService(
   service: GatewayService,
   args: GatewayServiceControlArgs,
@@ -23,7 +23,12 @@ export async function recoverForegroundGatewayForService(
     return;
   }
   const env = args.env ?? process.env;
-  const signal = args.deadline?.signal ?? getAsyncWorkSignal();
+  const callerSignal = getAsyncWorkSignal();
+  const signal = resolveSqliteInspectionSignal(
+    args.deadline?.signal && callerSignal
+      ? AbortSignal.any([args.deadline.signal, callerSignal])
+      : (args.deadline?.signal ?? callerSignal),
+  );
   await withGatewayServiceOperationLock(env, async (assertNative) => {
     const assertCurrent = () => {
       assertNative();
@@ -36,7 +41,8 @@ export async function recoverForegroundGatewayForService(
       return;
     }
     const ownerEnv = mergeGatewayServiceEnv(env, command);
-    const owner = readGatewayOwnerLease({ env: ownerEnv, current: true });
+    const owner = await readGatewayOwnerLeaseAsync({ env: ownerEnv, signal });
+    assertCurrent();
     if (
       !owner ||
       owner.state !== "live" ||
@@ -48,7 +54,6 @@ export async function recoverForegroundGatewayForService(
     }
     const target = args.systemdIdentity ?? (await findInstalledSystemdGatewayScope(env));
     assertCurrent();
-    // Preserve a serving foreground owner when this caller cannot start its replacement.
     assertSystemdServiceActionAllowed(target, "restart");
     if (target?.scope !== "system") {
       await assertNoSystemGatewayOwnershipForActivation({
@@ -57,7 +62,6 @@ export async function recoverForegroundGatewayForService(
       });
       assertCurrent();
     }
-    // A current lease identifies our state owner; a fresh start time excludes PID reuse.
     if (
       owner.startedAt === null ||
       getFileLockProcessStartTime(owner.pid, ownerEnv) !== owner.startedAt

@@ -1,8 +1,3 @@
-/**
- * Direct SDK/HTTP calls for providers that support native PDF document input.
- * This bypasses shared model runtime's content type system which does not have a "document" type.
- */
-
 import {
   buildAnthropicClaudeCodeIdentity,
   buildAnthropicSystemBlocks,
@@ -11,11 +6,13 @@ import {
 import { resolveAnthropicMessagesUrl } from "@openclaw/ai/transports";
 import "../../llm/ai-transport-host.js";
 import { readResponseBodySnippet } from "../../infra/http-error-body.js";
+import type { Model } from "../../llm/types.js";
 import {
   postJsonRequest,
   readProviderJsonResponse,
   resolveProviderHttpRequestConfigWithOriginTrust,
 } from "../../media-understanding/shared.js";
+import { assertProviderAuthAuthority } from "../../plugins/provider-auth-authority.js";
 import { normalizeProviderTransportWithPlugin } from "../../plugins/provider-runtime.js";
 import { isRecord } from "../../utils.js";
 import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
@@ -27,6 +24,8 @@ import { unwrapSecretSentinelsForProviderEgress } from "../provider-secret-egres
 const NATIVE_PDF_PROVIDER_FETCH_TIMEOUT_MS = 120_000;
 const NATIVE_PDF_ERROR_BODY_MAX_BYTES = 8 * 1024;
 const NATIVE_PDF_ERROR_BODY_MAX_CHARS = 400;
+const OUTPUT_LIMIT_NOTICE =
+  "[Partial answer: the model reached its output limit. Put the next page range in `prompt` and omit `pages`.]";
 
 type NativePdfProviderRequestConfig = {
   headers?: Record<string, string>;
@@ -34,6 +33,7 @@ type NativePdfProviderRequestConfig = {
 };
 
 type NativePdfAnalysisParams = {
+  model?: Model;
   apiKey: string;
   modelId: string;
   prompt: string;
@@ -44,6 +44,7 @@ type NativePdfAnalysisParams = {
 };
 
 type NativePdfJsonRequest = {
+  model?: Model;
   provider: string;
   api: string;
   label: string;
@@ -90,6 +91,7 @@ async function postNativePdfJson(params: NativePdfJsonRequest): Promise<Record<s
     timeoutMs: NATIVE_PDF_PROVIDER_FETCH_TIMEOUT_MS,
     ...(params.signal ? { signal: params.signal } : {}),
     fetchFn: fetch,
+    beforeRequest: () => assertProviderAuthAuthority(params.model),
     allowPrivateNetwork,
     ssrfPolicy: resolveProviderTransportSsrFPolicy({
       baseUrl,
@@ -166,6 +168,7 @@ export async function anthropicAnalyzePdf(
   const requestHeaders = identity?.headers ?? Object.fromEntries(headers);
 
   const json = await postNativePdfJson({
+    model: params.model,
     provider: "anthropic",
     api: "anthropic-messages",
     label: "Anthropic",
@@ -212,7 +215,7 @@ export async function anthropicAnalyzePdf(
     throw new Error("Anthropic PDF returned no text.");
   }
 
-  return text.trim();
+  return json.stop_reason === "max_tokens" ? `${OUTPUT_LIMIT_NOTICE}\n${text.trim()}` : text.trim();
 }
 
 export async function geminiAnalyzePdf(params: NativePdfAnalysisParams): Promise<string> {
@@ -230,6 +233,7 @@ export async function geminiAnalyzePdf(params: NativePdfAnalysisParams): Promise
     },
   }) ?? { baseUrl: params.baseUrl };
   const json = await postNativePdfJson({
+    model: params.model,
     provider: "google",
     api: "google-generative-ai",
     label: "Gemini",
@@ -271,5 +275,7 @@ export async function geminiAnalyzePdf(params: NativePdfAnalysisParams): Promise
     throw new Error("Gemini PDF returned no text.");
   }
 
-  return text.trim();
+  return isRecord(candidate) && candidate.finishReason === "MAX_TOKENS"
+    ? `${OUTPUT_LIMIT_NOTICE}\n${text.trim()}`
+    : text.trim();
 }

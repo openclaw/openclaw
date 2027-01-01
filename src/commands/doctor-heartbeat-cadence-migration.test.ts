@@ -22,10 +22,8 @@ import {
   readCronRunRecordsInDatabase,
   recordCronRunInDatabase,
 } from "../cron/store/run-history.kernel.js";
-import {
-  loadCronRuntimeAuthorities,
-  replaceCronRuntimeAuthorityRows,
-} from "../cron/store/runtime-authority-store.js";
+import { loadCronRuntimeAuthorities } from "../cron/store/runtime-authority-store.js";
+import { replaceCronRuntimeAuthorityRows } from "../cron/store/save.kernel.js";
 import { getCronStoreKysely } from "../cron/store/schema.js";
 import type { CronStoredJob } from "../cron/types.js";
 import {
@@ -62,6 +60,12 @@ import {
 } from "./doctor-heartbeat-schedule.js";
 
 const NOW = Date.parse("2026-10-02T12:00:00Z");
+const cliProfile = vi.hoisted((): { selected?: string } => ({}));
+vi.mock("../cli/profile.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cli/profile.js")>()),
+  getSelectedCliProfile: () => cliProfile.selected,
+}));
+
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
     closeOpenClawAgentDatabasesForTest();
@@ -74,6 +78,7 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
 );
 
 beforeEach(() => {
+  cliProfile.selected = undefined;
   vi.spyOn(Date, "now").mockReturnValue(NOW);
 });
 
@@ -162,8 +167,6 @@ function seedLegacyMonitor(f: Fixture, overrides: Partial<Omit<DoctorCronJob, "p
     ...overrides,
     payload: { kind: "heartbeat", toolsAllow: ["read"], toolsAllowIsDefault: false },
   };
-  // The retired discriminator cannot enter through the ordinary job writer.
-  // A system-event placeholder also reproduces the shipped authority fingerprint.
   const placeholder: CronStoredJob = {
     ...legacy,
     payload: {
@@ -271,9 +274,26 @@ describe("heartbeat cadence Doctor cutover", () => {
   it("previews without creating state, identity, or changing the input config", async () => {
     const f = fixture();
     const input = structuredClone(f.cfg);
-    expect(await collectHeartbeatCadenceMigrationFindings(f.cfg, f.env)).toEqual([
-      expect.objectContaining({ requirement: "heartbeat-retirement" }),
-    ]);
+    for (const [selected, inherited, command] of [
+      [undefined, undefined, "openclaw doctor --fix"],
+      [undefined, "work", "openclaw doctor --fix"],
+      ["work", "work", "openclaw --profile work doctor --fix"],
+      ["default", "default", "openclaw --profile default doctor --fix"],
+      ["dev", "dev", "openclaw --profile dev doctor --fix"],
+    ]) {
+      cliProfile.selected = selected;
+      expect(
+        await collectHeartbeatCadenceMigrationFindings(f.cfg, {
+          ...f.env,
+          OPENCLAW_PROFILE: inherited,
+        }),
+      ).toEqual([
+        expect.objectContaining({
+          requirement: "heartbeat-retirement",
+          fixHint: `Run ${command} before starting the Gateway.`,
+        }),
+      ]);
+    }
     expect(
       await maybeMigrateHeartbeatCadenceToCron({ cfg: f.cfg, env: f.env, shouldRepair: false }),
     ).toMatchObject({ changes: [] });
@@ -308,6 +328,7 @@ describe("heartbeat cadence Doctor cutover", () => {
       state: snapshot(),
     };
 
+    cliProfile.selected = "work";
     expect(await collectHeartbeatCadenceMigrationFindings(f.cfg, f.env)).toEqual([
       expect.objectContaining({
         severity: "warning",
@@ -316,7 +337,7 @@ describe("heartbeat cadence Doctor cutover", () => {
           "Default cron partition selection is unresolved; cron is paused.",
         ),
         fixHint:
-          "Run openclaw doctor --fix in an interactive terminal and complete Select the default cron partition. --yes does not choose a partition.",
+          "Run openclaw --profile work doctor --fix in an interactive terminal and complete Select the default cron partition. --yes does not choose a partition.",
       }),
     ]);
     expect(f.cfg).toEqual(before.config);
@@ -365,10 +386,12 @@ describe("heartbeat cadence Doctor cutover", () => {
       const admission = prepareAutomaticHeartbeatRepair({ nonInteractive: true }, env);
       if (storedState === "invalid-legacy-row") {
         await expect(admission).rejects.toThrow("invalid stored JSON");
+        cliProfile.selected = "work";
         expect(await collectHeartbeatCadenceMigrationFindings(config, env)).toEqual([
           expect.objectContaining({
             severity: "error",
             requirement: "heartbeat-retirement-inspection",
+            fixHint: "Resolve the state error and rerun openclaw --profile work doctor --fix.",
           }),
         ]);
       } else {

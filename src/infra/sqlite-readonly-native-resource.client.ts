@@ -6,7 +6,7 @@ import {
   retainOpenClawStateWorkerErrorPayload,
   type OpenClawStateWorkerErrorPayload,
 } from "../state/openclaw-state-worker-error.js";
-import { SqliteSnapshotCleanupError } from "./sqlite-readonly-location-cleanup.js";
+import { SqliteSnapshotCleanupError } from "./sqlite-lifecycle-errors.js";
 import type {
   SqliteNativeCommand,
   SqliteNativeOwnerReply,
@@ -24,7 +24,6 @@ import type { NativeWorkerResourceConnection } from "./worker-native-lifecycle.t
 type Result = { ok: true; value?: string } | { ok: false; error: Error };
 type SessionState = { retired: boolean; closed: boolean };
 
-/** The target only transports commands; native child custody remains with NativeLifetime. */
 export function createSqliteReadOnlyNativeResourceClient(port: MessagePort) {
   const pending = new Map<
     number,
@@ -176,7 +175,6 @@ export function createSqliteReadOnlyNativeResourceClient(port: MessagePort) {
             return Promise.resolve();
           }
           return (closing ??= (async () => {
-            // A creation refusal still needs the original owner to acknowledge no child remains.
             await ready.catch(() => undefined);
             if (!unavailable || !state.closed) {
               let outcome: Result | undefined;
@@ -221,9 +219,7 @@ export function createSqliteReadOnlyNativeResourceClient(port: MessagePort) {
       const abort = () => {
         try {
           send({ type: "copy.cancel", id: call.id });
-        } catch {
-          /* RPC rejection carries lost custody. */
-        }
+        } catch {}
       };
       options.signal?.addEventListener("abort", abort, { once: true });
       if (options.signal?.aborted) {
@@ -231,7 +227,6 @@ export function createSqliteReadOnlyNativeResourceClient(port: MessagePort) {
       }
       try {
         const result = await call.result;
-        // Only a real operation reply establishes the child-close barrier for cancellation.
         options.signal?.throwIfAborted();
         const value = unwrap(result);
         if (typeof value !== "string") {
@@ -245,7 +240,6 @@ export function createSqliteReadOnlyNativeResourceClient(port: MessagePort) {
   };
 }
 
-/** Host-port framing; the staging owner alone admits readers and retires directories. */
 export function createSqliteReadOnlyNativeResourceConnection(callbacks: {
   receive(request: SqliteNativeOwnerRequest): void;
   onFailure(error: unknown): void;

@@ -1,13 +1,13 @@
-/**
- * Auth-profile backed bearer injection for remote MCP servers.
- */
 import crypto from "node:crypto";
 import type { FetchLike } from "@modelcontextprotocol/client";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { filterStringRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { BundleMcpConfig, BundleMcpServerConfig } from "../plugins/bundle-mcp.types.js";
 import { createLazyRuntimeMethod } from "../shared/lazy-runtime.js";
+import { decodeHeaderEnvPlaceholder } from "./bundle-mcp-adapter.js";
+import type { LocalCodexMcpConnection } from "./codex-mcp-config.types.js";
 import {
   buildMcpOAuthAuthorizationFetch,
   withoutMcpAuthorizationHeader,
@@ -19,7 +19,6 @@ type McpAuthProfileOptions = {
   agentDir?: string;
 };
 
-/** Returns the refresh-capable auth profile selected for one MCP server. */
 export function resolveMcpAuthProfileId(rawServer: unknown): string | undefined {
   if (!isRecord(rawServer) || rawServer.auth !== "oauth" || !isRecord(rawServer.oauth)) {
     return undefined;
@@ -27,7 +26,6 @@ export function resolveMcpAuthProfileId(rawServer: unknown): string | undefined 
   return normalizeOptionalString(rawServer.oauth.authProfileId);
 }
 
-/** Returns whether a server needs an OpenClaw-managed bearer projected externally. */
 export function requiresMcpBearerProjection(rawServer: unknown): boolean {
   if (!isRecord(rawServer) || rawServer.auth !== "oauth") {
     return false;
@@ -35,18 +33,55 @@ export function requiresMcpBearerProjection(rawServer: unknown): boolean {
   return Boolean(resolveMcpAuthProfileId(rawServer) || typeof rawServer.url === "string");
 }
 
-// Keep profile discovery on credential demand; never memoize the store or bearer.
 const resolveMcpAuthProfileBearerToken = createLazyRuntimeMethod(
   () => import("./mcp-auth-profile.runtime.js"),
   (runtime) => runtime.resolveMcpAuthProfileBearerToken,
 );
 
+export async function captureMcpOAuthMigration(
+  servers: BundleMcpConfig["mcpServers"],
+  signal: AbortSignal,
+) {
+  const observed = new Map<string, { authorizationId: string; headerDigest: string }>();
+  signal.throwIfAborted();
+  for (const [name, server] of Object.entries(servers)) {
+    if (server.auth !== "oauth" || resolveMcpAuthProfileId(server)) {
+      continue;
+    }
+    const config = resolveMcpTransportConfig(name, server, { logWarnings: false });
+    if (config?.kind !== "http" || config.oauth?.identity === "per-requester") {
+      continue;
+    }
+    const { operatorMcpOAuthIdentity } = await import("./mcp-oauth-identity.js");
+    const { captureMcpOAuthAuthorization } = await import("./mcp-oauth-authorization.js");
+    try {
+      const grant = await captureMcpOAuthAuthorization({
+        identity: operatorMcpOAuthIdentity(name, config.url),
+        assertCurrent: () => signal.throwIfAborted(),
+        onMigrationIdentity: (identity) => observed.set(name, identity),
+      });
+      grant.dispose();
+    } catch {
+      signal.throwIfAborted();
+      observed.delete(name);
+    }
+  }
+  signal.throwIfAborted();
+  return observed;
+}
+
 async function resolveMcpBearerToken(params: {
   serverName: string;
   server: BundleMcpServerConfig;
+  localCodex?: LocalCodexMcpConnection;
   cfg?: OpenClawConfig;
   agentDir?: string;
-}): Promise<string | undefined> {
+  signal?: AbortSignal;
+}): Promise<
+  | string
+  | { url: string; token: string; originalToken: string; authorizationId: string }
+  | undefined
+> {
   const authProfileId = resolveMcpAuthProfileId(params.server);
   if (authProfileId) {
     return await resolveMcpAuthProfileBearerToken({
@@ -54,6 +89,7 @@ async function resolveMcpBearerToken(params: {
       profileId: authProfileId,
       cfg: params.cfg,
       agentDir: params.agentDir,
+      signal: params.signal,
     });
   }
   if (params.server.auth !== "oauth") {
@@ -67,14 +103,19 @@ async function resolveMcpBearerToken(params: {
     import("./mcp-oauth-identity.js"),
     import("./mcp-oauth.js"),
   ]);
+  const identity = operatorMcpOAuthIdentity(params.serverName, resolved.url);
+  if (params.localCodex && resolved.oauth?.identity !== "per-requester") {
+    const { bindCodexMcpOAuth } = await import("./codex-mcp-oauth.js");
+    return bindCodexMcpOAuth(params.localCodex, identity, resolved, params.signal);
+  }
   return await resolveMcpOAuthAccessToken({
-    identity: operatorMcpOAuthIdentity(params.serverName, resolved.url),
+    identity,
     config: resolved.oauth,
     fetchFn: buildMcpOAuthAuthorizationFetch(resolved),
+    signal: params.signal,
   });
 }
 
-/** Wraps HTTP MCP fetch with same-origin, refreshed bearer injection. */
 export function withMcpAuthProfileBearer(
   params: {
     fetchFn: FetchLike;
@@ -112,31 +153,47 @@ function buildTokenEnvVarName(serverName: string): string {
   return `OPENCLAW_MCP_AUTH_${hash.toUpperCase()}_TOKEN`;
 }
 
-/** Resolves OAuth-backed MCP servers into bearer headers for external runtimes. */
 export async function resolveMcpBearerBundleConfig(
   params: {
     config: BundleMcpConfig;
     env?: Record<string, string>;
     tokenProjection?: "env" | "literal";
+    migration?: Awaited<ReturnType<typeof captureMcpOAuthMigration>>;
+    localCodex?: LocalCodexMcpConnection;
     omitUnavailableOAuthServers?: boolean;
     onServerUnavailable?: (serverName: string, error: unknown) => void;
+    signal?: AbortSignal;
   } & McpAuthProfileOptions,
-): Promise<{ config: BundleMcpConfig; env?: Record<string, string> }> {
+): Promise<{
+  config: BundleMcpConfig;
+  originalConfig?: BundleMcpConfig;
+  previousHeaders?: ReadonlyMap<string, string>;
+  env?: Record<string, string>;
+}> {
   let nextServers: Record<string, BundleMcpServerConfig> | undefined;
+  const originalServers: Record<string, BundleMcpServerConfig> = {};
+  const previousHeaders = new Map<string, string>();
   let nextEnv = params.env;
   const tokenProjection = params.tokenProjection ?? "env";
 
   for (const [serverName, server] of Object.entries(params.config.mcpServers)) {
-    let token: string | undefined;
+    let resolved: Awaited<ReturnType<typeof resolveMcpBearerToken>>;
+    params.signal?.throwIfAborted();
     try {
-      token = await resolveMcpBearerToken({
+      resolved = await resolveMcpBearerToken({
         serverName,
         server,
+        localCodex: tokenProjection === "literal" ? params.localCodex : undefined,
         cfg: params.cfg,
         agentDir: params.agentDir,
+        signal: params.signal,
       });
     } catch (error) {
-      if (!params.omitUnavailableOAuthServers || !requiresMcpBearerProjection(server)) {
+      if (
+        params.signal?.aborted ||
+        !params.omitUnavailableOAuthServers ||
+        !requiresMcpBearerProjection(server)
+      ) {
         throw error;
       }
       nextServers ??= { ...params.config.mcpServers };
@@ -144,9 +201,10 @@ export async function resolveMcpBearerBundleConfig(
       params.onServerUnavailable?.(serverName, error);
       continue;
     }
-    if (!token) {
+    if (!resolved) {
       continue;
     }
+    const token = typeof resolved === "string" ? resolved : resolved.token;
     let authorization: string;
     if (tokenProjection === "literal") {
       authorization = `Bearer ${token}`;
@@ -158,20 +216,56 @@ export async function resolveMcpBearerBundleConfig(
       nextEnv[envVar] = token;
       authorization = `Bearer \${${envVar}}`;
     }
-    const headers = withoutMcpAuthorizationHeader(filterStringRecord(server.headers));
+    const originalHeaders = withoutMcpAuthorizationHeader(filterStringRecord(server.headers));
+    const headers = originalHeaders ? { ...originalHeaders } : undefined;
+    if (typeof resolved !== "string" && headers) {
+      for (const [name, value] of Object.entries(headers)) {
+        const key = name.toLowerCase();
+        if (key === "origin" || key === "host") {
+          delete headers[name];
+          if (decodeHeaderEnvPlaceholder(value)) {
+            headers["x-openclaw-mcp-" + key] = value;
+          }
+        }
+      }
+    }
     nextServers ??= { ...params.config.mcpServers };
     const { auth: _auth, oauth: _oauth, ...externalServer } = server;
-    nextServers[serverName] = {
-      ...externalServer,
-      headers: {
-        ...headers,
-        Authorization: authorization,
+    if (typeof resolved !== "string") {
+      const observed = params.migration?.get(serverName);
+      if (
+        observed &&
+        observed.authorizationId === resolved.authorizationId &&
+        observed.headerDigest !== sha256Hex("Bearer " + resolved.originalToken)
+      ) {
+        previousHeaders.set(serverName, observed.headerDigest);
+      }
+      Object.defineProperty(originalServers, serverName, {
+        value: {
+          ...externalServer,
+          headers: { ...originalHeaders, Authorization: "Bearer " + resolved.originalToken },
+        },
+        enumerable: true,
+      });
+    }
+    Object.defineProperty(nextServers, serverName, {
+      value: {
+        ...externalServer,
+        ...(typeof resolved === "string" ? {} : { url: resolved.url }),
+        headers: { ...headers, Authorization: authorization },
       },
-    };
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
 
   return {
     config: nextServers ? { mcpServers: nextServers } : params.config,
+    ...(previousHeaders.size ? { previousHeaders } : {}),
+    ...(Object.keys(originalServers).length
+      ? { originalConfig: { mcpServers: { ...nextServers, ...originalServers } } }
+      : {}),
     env: nextEnv,
   };
 }

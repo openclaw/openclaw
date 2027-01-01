@@ -1,6 +1,5 @@
 import path from "node:path";
 import { isMainThread } from "node:worker_threads";
-import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import {
   readAmbientTranscriptWatermarkFromEntry,
   resolveAmbientTranscriptWatermarkKey,
@@ -36,6 +35,7 @@ import {
   updateSessionLastRoute,
   updateSessionLastRouteInScope,
 } from "../config/sessions/session-accessor.sqlite-entry.js";
+import type { SessionEntryKeySelection } from "../config/sessions/session-entry-key-selection.js";
 import {
   assertSessionEntryPatchAuthority,
   type SessionEntryPatchAuthority,
@@ -44,7 +44,6 @@ import { preserveGenerationPrivateFields } from "../config/sessions/session-entr
 import {
   readSessionEntrySummariesInWorker,
   readSessionUpdatedAtInWorker,
-  withSessionEntriesFromStoresInWorker,
 } from "../config/sessions/session-entry-read-runtime.js";
 import {
   captureExternalSessionCommitGuard,
@@ -53,19 +52,27 @@ import {
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
 import { readTranscriptStatsAsync as readAccessorTranscriptStatsAsync } from "../config/sessions/session-transcript-stats.js";
-import { normalizeResolvedMaintenanceConfigInput } from "../config/sessions/store-maintenance.js";
+import {
+  normalizeResolvedMaintenanceConfigInput,
+  resolveMaintenanceConfigFromInput,
+} from "../config/sessions/store-maintenance.js";
 import type { ResolvedSessionMaintenanceConfigInput } from "../config/sessions/store-maintenance.js";
+import { assertTranscriptSyncAccess } from "../config/sessions/transcript-host-access.js";
 import type { AmbientTranscriptWatermark, SessionEntry } from "../config/sessions/types.js";
-import { filterSessionEntriesByProfile } from "../gateway/session-identity-projection.js";
 import { hasErrnoCode } from "../infra/errno.js";
+import { isPluginRegistryRetired } from "../plugins/registry-lifecycle.js";
+import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import { runOutsidePluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
+import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-state.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
-import { prepareCurrentUserProfileIdentity } from "../state/user-profile-reads.js";
 import {
   copyMutableSessionEntry,
   getSessionEntryAsync,
   projectPluginSessionEntry,
+  projectPluginSessionEntryInsert,
   projectPluginSessionEntryPatch,
+  type SessionEntryWrite,
   type SessionStoreEntrySummary,
   type SessionStoreReadParams,
   toSessionAccessScope,
@@ -76,6 +83,7 @@ export {
   getSessionEntryByIdAsync,
 } from "./session-store-runtime-internal.js";
 export { SessionStoreAgentIdRequiredError } from "../config/sessions/paths.js";
+export { resolveMaintenanceConfigFromInput as resolveSessionMaintenanceConfig };
 export { rethrowIncognitoSessionError } from "../state/incognito-session-error.js";
 
 export {
@@ -96,17 +104,16 @@ export type SessionStoreTranscriptEvent = SessionTranscriptEvent;
 
 type SessionStoreEntryUpdate = (
   entry: SessionEntry,
-) => Promise<Partial<SessionEntry> | null> | Partial<SessionEntry> | null;
+) => Promise<Partial<SessionEntryWrite> | null> | Partial<SessionEntryWrite> | null;
 
 type SessionStoreEntryPatch = (
   entry: SessionEntry,
   context: { existingEntry?: SessionEntry },
-) => Promise<Partial<SessionEntry> | null> | Partial<SessionEntry> | null;
+) => Promise<Partial<SessionEntryWrite> | null> | Partial<SessionEntryWrite> | null;
 
 type PatchSessionEntryParams = SessionStoreReadParams & {
-  /** Synchronous final ownership check executed inside the commit transaction. */
   assertCommitAllowed?: () => void;
-  fallbackEntry?: SessionEntry;
+  fallbackEntry?: SessionEntryWrite;
   maintenanceConfig?: ResolvedSessionMaintenanceConfigInput;
   preserveActivity?: boolean;
   requireWriteSuccess?: boolean;
@@ -127,8 +134,7 @@ export type PrepareSessionEntryPatchParams = Omit<
 };
 
 export type ApplySessionEntryPatchParams = Omit<PrepareSessionEntryPatchParams, "prepare"> & {
-  patch: Partial<SessionEntry>;
-  /** null requires absence; an identity requires that exact live session generation. */
+  patch: Partial<SessionEntryWrite>;
   expected?:
     | (Pick<SessionEntry, "sessionId"> & Partial<Pick<SessionEntry, "lifecycleRevision">>)
     | null;
@@ -143,7 +149,7 @@ type UpdateSessionStoreEntryParams = {
   requireWriteSuccess?: boolean;
 };
 
-type UpsertSessionEntryParams = SessionStoreReadParams & { entry: SessionEntry };
+type UpsertSessionEntryParams = SessionStoreReadParams & { entry: SessionEntryWrite };
 
 type ReadAmbientTranscriptWatermarkParams = SessionStoreReadParams & {
   key: string;
@@ -151,7 +157,6 @@ type ReadAmbientTranscriptWatermarkParams = SessionStoreReadParams & {
 
 type DeleteSessionEntryParams = SessionStoreReadParams & {
   archiveTranscript?: boolean;
-  /** Doctor-only recovery snapshot in a fresh directory, completed before deletion. */
   backupDir?: string;
   expectedSessionId?: string | null;
   expectedUpdatedAt?: number;
@@ -174,10 +179,9 @@ type SessionLifecycleArtifactsCleanupResult = Awaited<
   ReturnType<typeof cleanupAccessorSessionLifecycleArtifacts>
 >;
 
-/** Resolves the configured session store path without selecting a row-operation agent. */
 export { resolveSessionStorePathCore as resolveStorePath } from "../config/sessions/paths.js";
 
-/** @deprecated Use getSessionEntryAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use getSessionEntryAsync. Removal is pending until published plugins have migrated. */
 export function getSessionEntry(params: SessionStoreReadParams): SessionEntry | undefined {
   warnPluginSdkDeprecation({
     family: "session-store",
@@ -188,7 +192,7 @@ export function getSessionEntry(params: SessionStoreReadParams): SessionEntry | 
   return entry ? projectPluginSessionEntry(entry) : undefined;
 }
 
-/** @deprecated Use getConversationSessionAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use getConversationSessionAsync. Removal is pending until published plugins have migrated. */
 export function getConversationSession(params: {
   agentId: string;
   env?: NodeJS.ProcessEnv;
@@ -208,7 +212,6 @@ export function getConversationSession(params: {
   return identity ? resolveCurrentConversationSession(params, identity.conversationRef) : undefined;
 }
 
-/** Reads the current binding of one canonical transport address off the Gateway thread. */
 export async function getConversationSessionAsync(
   params: Parameters<typeof getConversationSession>[0],
 ): Promise<{ sessionKey: string; sessionId: string } | undefined> {
@@ -222,7 +225,7 @@ export async function getConversationSessionAsync(
  * Lists session entries for one agent. `readOnly` reads without joining the
  * agent database writable lifecycle (no create/register/migrate) — required
  * for detection/introspection paths that may run across the whole fleet.
- * @deprecated Use listSessionEntriesAsync for metadata reads. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release.
+ * @deprecated Use listSessionEntriesAsync for metadata reads. Removal is pending until published plugins have migrated.
  */
 export function listSessionEntries(
   params: SessionStoreListParams & { readOnly?: boolean } = {},
@@ -246,14 +249,28 @@ export function listSessionEntries(
   }));
 }
 
-/** Lists public session metadata without hydrating saved prompts or opening a writable database. */
-export async function listSessionEntriesAsync(params: {
+type SessionEntryListParams = {
   agentId: string;
   env?: NodeJS.ProcessEnv;
   storePath?: string;
-  /** External readers cannot reuse the Gateway process's writer receipts. */
   readConsistency?: "latest";
-}): Promise<SessionStoreEntrySummary[]> {
+};
+
+export function listSessionEntriesAsync(
+  params: SessionEntryListParams,
+): Promise<SessionStoreEntrySummary[]> {
+  return readPublicSessionEntrySummaries(params);
+}
+
+export function listSessionEntriesByKeyAsync(
+  params: SessionEntryListParams & { keySelection: SessionEntryKeySelection },
+): Promise<SessionStoreEntrySummary[]> {
+  return readPublicSessionEntrySummaries(params);
+}
+
+async function readPublicSessionEntrySummaries(
+  params: SessionEntryListParams & { keySelection?: SessionEntryKeySelection },
+): Promise<SessionStoreEntrySummary[]> {
   const entries = await readSessionEntrySummariesInWorker({
     ...params,
     storePath: params.storePath ?? resolveSessionStorePathCore(undefined, params),
@@ -264,80 +281,11 @@ export async function listSessionEntriesAsync(params: {
   }));
 }
 
-export type SessionStoreSelectedEntries = {
-  agentId: string;
-  storePath: string;
-  sessionKeys: readonly string[];
-};
-
-export type SessionStoreSelectedEntry = SessionStoreEntrySummary & {
-  agentId: string;
-  storePath: string;
-};
-
-/**
- * Prepare selected stores and a fresh profile snapshot off-thread, then consume synchronously.
- * Final native session guards observe cross-process commits; stores are not one atomic snapshot.
- * Profile matching uses current canonical owners/direct participants, never display references.
- * Returned data carries no authority after the callback; caller policy must be checked inside it.
- */
-export async function withSessionEntriesAsync<T>(
-  params: {
-    stores: readonly SessionStoreSelectedEntries[];
-    env?: NodeJS.ProcessEnv;
-    involvingProfileId?: string;
-  },
-  consume: (entries: SessionStoreSelectedEntry[]) => T,
-): Promise<T> {
-  const env = cloneEnvWithPlatformSemantics(params.env ?? process.env);
-  const profileId = params.involvingProfileId;
-  const stores = params.stores.map((store) => ({
-    ...store,
-    sessionKeys: [...store.sessionKeys],
-  }));
-  let identity: Awaited<ReturnType<typeof prepareCurrentUserProfileIdentity>> | undefined;
-  return await withSessionEntriesFromStoresInWorker(
-    stores.map((store) => ({ ...store, env, projection: "list" as const })),
-    (reads) => {
-      identity?.assertCurrent();
-      // Writer queues cover this process only. Keep the selected-key native guard
-      // after all awaits so a separate Gateway's committed revocation is visible.
-      const entries = stores.flatMap((store) =>
-        listAccessorSessionEntriesReadOnly({
-          ...store,
-          env,
-          projection: "list",
-          includeParticipants: profileId !== undefined,
-        }).map(({ sessionKey, entry }) => ({
-          agentId: store.agentId,
-          storePath: store.storePath,
-          sessionKey,
-          entry: projectPluginSessionEntry(entry),
-        })),
-      );
-      const selected =
-        profileId !== undefined
-          ? filterSessionEntriesByProfile({
-              entries,
-              profile: identity?.profile,
-            })
-          : entries;
-      reads.forEach((read) => read.assertCurrent());
-      identity?.assertCurrent();
-      return consume(selected);
-    },
-    {
-      ordered: true,
-      ...(profileId !== undefined
-        ? {
-            prepareConsume: async () => {
-              identity = await prepareCurrentUserProfileIdentity(profileId, { env });
-            },
-          }
-        : {}),
-    },
-  );
-}
+export {
+  withSessionEntriesAsync,
+  type SessionStoreSelectedEntries,
+  type SessionStoreSelectedEntry,
+} from "./session-store-selection.js";
 
 type SessionStoreTranscriptReadParams = {
   agentId?: string;
@@ -347,7 +295,7 @@ type SessionStoreTranscriptReadParams = {
   storePath?: string;
 };
 
-/** @deprecated Use loadTranscriptEvents. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use loadTranscriptEvents. Removal is pending until published plugins have migrated. */
 function loadTranscriptEventsSyncLegacy(
   params: SessionStoreTranscriptReadParams,
 ): SessionStoreTranscriptEvent[] {
@@ -356,10 +304,10 @@ function loadTranscriptEventsSyncLegacy(
     method: "loadTranscriptEventsSync",
     replacement: "loadTranscriptEvents",
   });
+  assertTranscriptSyncAccess(params, "loadTranscriptEventsSync", "loadTranscriptEvents");
   return loadAccessorTranscriptEventsSync(params);
 }
 
-/** Reads ordered transcript events through the session owner's worker. */
 export function loadTranscriptEvents(
   params: SessionStoreTranscriptReadParams,
 ): Promise<SessionStoreTranscriptEvent[]> {
@@ -368,7 +316,7 @@ export function loadTranscriptEvents(
 
 export { loadTranscriptEventsSyncLegacy as loadTranscriptEventsSync };
 
-/** @deprecated Use readTranscriptStatsAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use readTranscriptStatsAsync. Removal is pending until published plugins have migrated. */
 function readSessionStoreTranscriptStatsSync(params: {
   agentId?: string;
   env?: NodeJS.ProcessEnv;
@@ -383,10 +331,10 @@ function readSessionStoreTranscriptStatsSync(params: {
       replacement: "readTranscriptStatsAsync",
     });
   }
+  assertTranscriptSyncAccess(params, "readTranscriptStatsSync", "readTranscriptStatsAsync");
   return readAccessorTranscriptStatsSync(params);
 }
 
-/** Reads transcript statistics through the existing session worker. */
 export const readTranscriptStatsAsync: (
   params: Parameters<typeof readSessionStoreTranscriptStatsSync>[0],
 ) => Promise<ReturnType<typeof readSessionStoreTranscriptStatsSync>> =
@@ -394,7 +342,7 @@ export const readTranscriptStatsAsync: (
 
 export { readSessionStoreTranscriptStatsSync as readTranscriptStatsSync };
 
-/** @deprecated Await resolveTranscriptSessionKeyBySessionIdAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Await resolveTranscriptSessionKeyBySessionIdAsync. Removal is pending until published plugins have migrated. */
 export function resolveTranscriptSessionKeyBySessionId(
   params: Parameters<typeof resolveAccessorTranscriptSessionKeyBySessionId>[0],
 ): string | undefined {
@@ -408,10 +356,9 @@ export function resolveTranscriptSessionKeyBySessionId(
   return resolveAccessorTranscriptSessionKeyBySessionId(params);
 }
 
-/** Resolves the exact persisted transcript window, including historical session identities. */
 export { resolveTranscriptSessionKeyBySessionIdAsync } from "../config/sessions/session-accessor.js";
 
-/** @deprecated Use prepareSessionEntryPatch or applySessionEntryPatch. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use prepareSessionEntryPatch or applySessionEntryPatch. Removal is pending until published plugins have migrated. */
 export async function patchSessionEntry(
   params: PatchSessionEntryParams,
 ): Promise<SessionEntry | null> {
@@ -441,11 +388,9 @@ export async function patchSessionEntry(
       ...sessionEntryPatchFields(params),
     },
   );
-  // Public results stay mutable; internal patches share frozen nested facts.
   return entry ? copyMutableSessionEntry(projectPluginSessionEntry(entry)) : null;
 }
 
-/** Prepare outside SQLite, then compare the exact snapshot and commit once in its worker. */
 export async function prepareSessionEntryPatch(
   params: PrepareSessionEntryPatchParams,
 ): Promise<SessionEntry | null> {
@@ -472,7 +417,6 @@ export async function prepareSessionEntryPatch(
   return entry ? copyMutableSessionEntry(projectPluginSessionEntry(entry)) : null;
 }
 
-/** Reduce a data-only patch against the authoritative entry in one worker command. */
 export async function applySessionEntryPatch(
   params: ApplySessionEntryPatchParams,
 ): Promise<SessionEntry | null> {
@@ -491,7 +435,7 @@ export async function applySessionEntryPatch(
 function sessionEntryPatchFields(params: Omit<PatchSessionEntryParams, "update">) {
   return {
     fallbackEntry: params.fallbackEntry
-      ? projectPluginSessionEntry(params.fallbackEntry)
+      ? projectPluginSessionEntryInsert(params.fallbackEntry)
       : undefined,
     maintenanceConfig:
       params.maintenanceConfig !== undefined
@@ -516,7 +460,7 @@ function sessionEntryPatchOptions(params: Omit<PrepareSessionEntryPatchParams, "
   };
 }
 
-/** @deprecated Use readSessionUpdatedAtAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use readSessionUpdatedAtAsync. Removal is pending until published plugins have migrated. */
 export function readSessionUpdatedAt(params: SessionStoreReadParams): number | undefined {
   warnPluginSdkDeprecation({
     family: "session-store",
@@ -526,7 +470,6 @@ export function readSessionUpdatedAt(params: SessionStoreReadParams): number | u
   return readAccessorSessionUpdatedAt(toSessionAccessScope(params));
 }
 
-/** Reads the last activity timestamp without creating a missing session store. */
 export function readSessionUpdatedAtAsync(
   params: SessionStoreReadParams,
 ): Promise<number | undefined> {
@@ -544,7 +487,7 @@ export {
 };
 export type { AmbientTranscriptWatermarkScope };
 
-/** @deprecated Use readAmbientTranscriptWatermarkAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use readAmbientTranscriptWatermarkAsync. Removal is pending until published plugins have migrated. */
 export function readAmbientTranscriptWatermark(
   params: ReadAmbientTranscriptWatermarkParams,
 ): AmbientTranscriptWatermark | undefined {
@@ -556,14 +499,13 @@ export function readAmbientTranscriptWatermark(
   return readAmbientTranscriptWatermarkFromEntry(getSessionEntry(params), params.key);
 }
 
-/** Reads the transcript watermark through the session owner's worker. */
 export async function readAmbientTranscriptWatermarkAsync(
   params: ReadAmbientTranscriptWatermarkParams,
 ): Promise<AmbientTranscriptWatermark | undefined> {
   return readAmbientTranscriptWatermarkFromEntry(await getSessionEntryAsync(params), params.key);
 }
 
-/** @deprecated Use prepareSessionEntryPatch. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use prepareSessionEntryPatch. Removal is pending until published plugins have migrated. */
 export async function updateSessionStoreEntry(
   params: UpdateSessionStoreEntryParams,
 ): Promise<SessionEntry | null> {
@@ -591,9 +533,8 @@ export async function updateSessionStoreEntry(
   return entry ? copyMutableSessionEntry(projectPluginSessionEntry(entry)) : null;
 }
 
-/** Replaces or creates one session entry by agent/session identity. */
 export async function upsertSessionEntry(params: UpsertSessionEntryParams): Promise<void> {
-  const publicEntry = projectPluginSessionEntry(params.entry);
+  const publicEntry = projectPluginSessionEntryInsert(params.entry);
   await applySessionEntryOperation(
     toSessionAccessScope(params),
     { kind: "public-fields", patch: publicEntry },
@@ -601,7 +542,6 @@ export async function upsertSessionEntry(params: UpsertSessionEntryParams): Prom
   );
 }
 
-/** Deletes one session entry by agent/session identity. */
 export async function deleteSessionEntry(params: DeleteSessionEntryParams): Promise<boolean> {
   const agentId = params.agentId ?? resolveAgentIdFromSessionKey(params.sessionKey);
   const storePath =
@@ -632,10 +572,6 @@ export async function deleteSessionEntry(params: DeleteSessionEntryParams): Prom
   return result.deleted;
 }
 
-/**
- * Inventories session-store artifacts; this is not a safe live-file copy protocol.
- * Use deleteSessionEntry's backupDir option for a verified pre-repair snapshot.
- */
 export function resolveSessionStoreBackupPaths(params: {
   agentId?: string;
   storePath: string;
@@ -655,7 +591,6 @@ export function resolveSessionStoreBackupPaths(params: {
   return [...backupPaths];
 }
 
-/** Create a verified, standalone SQLite backup and preserve any legacy session index. */
 async function createSessionStoreBackup(params: {
   agentId?: string;
   storePath: string;
@@ -665,8 +600,9 @@ async function createSessionStoreBackup(params: {
   const { createVerifiedSqliteSnapshot } = await import("../infra/sqlite-snapshot.js");
   const { captureBackupSqliteSourceGroup, planBackupSqliteSourceGroups } =
     await import("../infra/backup-sqlite-source-groups.js");
-  const { embedSessionColdArchivesInSnapshot } =
+  const { prepareSessionArchiveSnapshot } =
     await import("../config/sessions/session-cold-storage-backup.js");
+  const { withSessionColdBackupCustody } = await import("../infra/session-cold-backup-custody.js");
   const storePath = path.resolve(params.storePath);
   const sqlitePath = resolveSqliteTargetFromSessionStorePath(storePath, {
     agentId: params.agentId,
@@ -690,26 +626,44 @@ async function createSessionStoreBackup(params: {
     }
     const physicalPath = await fs.realpath(sourcePath);
     const groups = await planBackupSqliteSourceGroups([{ path: physicalPath, identity }]);
+    await using embed = await prepareSessionArchiveSnapshot(sqlitePath, params.backupDir);
     await captureBackupSqliteSourceGroup(groups.get(physicalPath)!, () =>
-      createVerifiedSqliteSnapshot({
-        sourcePath: physicalPath,
-        targetPath,
-        preserveRowIds: true,
-        transform: (database) =>
-          embedSessionColdArchivesInSnapshot({ database, sourceStorePath: storePath }),
-      }),
+      withSessionColdBackupCustody(async () =>
+        createVerifiedSqliteSnapshot({
+          sourcePath: physicalPath,
+          targetPath,
+          preserveRowIds: true,
+          captureSource: embed,
+          transform: embed.embed,
+        }),
+      ),
     );
   }
 }
 
-/**
- * Cleans stale lifecycle-owned session entries and orphan transcripts for one agent store.
- * Joins pending startup preparation before capturing the database identity; failed preparation
- * still surfaces through normal admission checks. Prepared agents do not wait.
- */
 export async function cleanupSessionLifecycleArtifacts(
-  params: SessionLifecycleArtifactsCleanupParams,
+  params:
+    | SessionLifecycleArtifactsCleanupParams
+    | { agentId: string; sessionKey: string; storePath: string; env?: NodeJS.ProcessEnv },
 ): Promise<SessionLifecycleArtifactsCleanupResult> {
+  if (!("sessionKeySegmentPrefix" in params)) {
+    const { agentId, sessionKey, env } = params;
+    const registry =
+      getPluginRuntimeGenerationRegistry() ?? getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
+    const remove = () =>
+      deleteAccessorSessionEntryLifecycle({
+        agentId,
+        env,
+        storePath: resolveExplicitSessionStorePathForScope(params) ?? params.storePath,
+        target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+        archiveTranscript: false,
+        deleteTranscriptWithoutArchive: true,
+      });
+    const { deleted } = await (registry && isPluginRegistryRetired(registry)
+      ? runOutsidePluginRuntimeGenerationScope(remove)
+      : remove());
+    return { removedEntries: deleted ? 1 : 0, archivedTranscriptArtifacts: 0 };
+  }
   const storePath =
     params.storePath ??
     resolveSessionStorePathCore(params.sessionStore, {
@@ -752,8 +706,6 @@ export { resolveGroupSessionKey } from "../config/sessions/group.js";
 export { canonicalizeMainSessionAlias } from "../config/sessions/main-session.js";
 export { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
 export { isValidAgentHarnessSessionStoreEntry } from "../sessions/agent-harness-session-key.js";
-// SDK-facing names are a shipped plugin contract; internals route through the
-// session accessor so the storage backend can change beneath them.
 export async function recordSessionMetaFromInbound(
   params: Parameters<typeof recordInboundSessionMeta>[0],
 ): ReturnType<typeof recordInboundSessionMeta> {
@@ -762,7 +714,7 @@ export async function recordSessionMetaFromInbound(
 
 export function updateLastRoute(
   params: UpdateSessionLastRouteParams & {
-    /** @deprecated Use updateLastRouteWithAuthority. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+    /** @deprecated Use updateLastRouteWithAuthority. Removal is pending until published plugins have migrated. */
     assertCommitAllowed?: () => void;
   },
 ): Promise<SessionEntry | null> {
@@ -776,7 +728,6 @@ export function updateLastRoute(
   return updateSessionLastRoute(params).then(copyMutableSessionEntry);
 }
 
-/** Route preparation runs before the worker's conditional commit. */
 export function updateLastRouteWithAuthority(
   params: UpdateSessionLastRouteParams & {
     authority: SessionEntryPatchAuthority;

@@ -1,18 +1,3 @@
-/**
- * Synthetic long-session replay through the real AgentSession loop, attempt prompt
- * submission, stream observer, context guards, and foreground compaction budget.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/token-pressure-attempt-measure.ts \
- *   --mode timing --requests 32 --output /path/to/result.json
- * --base-dir loads pinned snapshots of the ownerPaths listed below. Run A/A, then alternating A/B
- * in separate processes, at least five samples each. Repeat --mode allocation
- * and --mode counts; counting hooks are absent from timing/allocation runs.
- * Acceptance: identical pressure/budget vectors, fewer scanned characters per
- * request, lower CPU/allocation, no >20% latency regression. Setup is excluded.
- * This measures the real in-memory attempt request path, not Gateway I/O,
- * startup, provider network latency, or durable SQLite/workspace scale.
- * Tools use the production finalizer; --mutable-tools covers raw SDK declarations.
- * --mode profile writes a warm main-thread CPU profile alongside --output.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -20,9 +5,11 @@ import { Session } from "node:inspector/promises";
 import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { loadavg } from "node:os";
 import { basename, resolve } from "node:path";
+import { PerformanceObserver, type PerformanceEntry } from "node:perf_hooks";
+import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import type { AssistantMessage, Model } from "@openclaw/llm-core";
+import type { AssistantMessage, Message, Model } from "@openclaw/llm-core";
 import type { EmbeddedAttemptExecutionPhaseInput } from "../../src/agents/embedded-agent-runner/run/attempt-execution-types.js";
 import type { AgentMessage } from "../../src/agents/runtime/index.js";
 import { sumSampledHeapBytes } from "../lib/heap-sampling.js";
@@ -34,6 +21,8 @@ const { values } = parseArgs({
     "base-dir": { type: "string" },
     output: { type: "string" },
     "mutable-tools": { type: "boolean", default: false },
+    "large-results": { type: "boolean", default: false },
+    "projected-history": { type: "boolean", default: false },
   },
 });
 const requestCount = Number(values.requests);
@@ -55,6 +44,15 @@ Reflect.set(globalThis, scanKey, (chars: number) => {
   scanOwners.set(owner, value);
 });
 const ownerPaths = [
+  ...(values["projected-history"]
+    ? [
+        "src/agents/embedded-agent-runner/run/attempt-history.ts",
+        "src/agents/embedded-agent-runner/run/attempt-llm-boundary.ts",
+        "src/agents/embedded-agent-runner/run/attempt-session-prepare.ts",
+        "src/agents/replay-provenance.ts",
+      ]
+    : []),
+  "src/agents/embedded-agent-runner/tool-result-truncation.ts",
   "src/agents/sessions/context-token-pressure.ts",
   "src/agents/embedded-agent-runner/run/preemptive-compaction.ts",
   "src/agents/sessions/compaction/request-budget.ts",
@@ -63,7 +61,7 @@ const ownerPaths = [
   "src/agents/embedded-agent-runner/run/attempt-prompt-submit.ts",
   "src/agents/embedded-agent-runner/run/attempt-prompt-phase.ts",
   "src/agents/embedded-agent-runner/run/attempt-prompt-preflight.ts",
-  "src/agents/embedded-agent-runner/run/chatgpt-v2-compaction.ts",
+  "src/agents/embedded-agent-runner/run/request-boundary-compaction.ts",
 ];
 const root = new URL("../../", import.meta.url);
 const owners = new Set(ownerPaths.map((path) => new URL(path, root).href));
@@ -79,9 +77,9 @@ const loader = registerHooks({
         : fileURLToPath(url),
       "utf8",
     );
-    if (url === cjkUrl) {
+    if (values.mode === "counts" && url === cjkUrl) {
       source = source.replace(
-        /export function estimateStringTokenPressure\([\s\S]*?\) \{/,
+        /export function estimateStringCharsWithMinimumRawWeight\([\s\S]*?\): number \{/,
         (signature) =>
           `${signature}\n globalThis[Symbol.for("openclaw.perf.token-pressure.scan")](text.length);`,
       );
@@ -126,10 +124,10 @@ const [
   import("../../src/shared/stage-timing.js"),
   import("../../src/agents/embedded-agent-subscribe.model-state.js"),
 ]);
-loader.deregister();
 const { getPublishedRuntimeToolInputSchema } = await import("@openclaw/ai/internal/tool-schema");
 const noop = () => {};
-const contextTokenBudget = 1_000_000;
+const contextTokenBudget =
+  values["large-results"] || values["projected-history"] ? 10_000_000 : 1_000_000;
 const model: Model = {
   id: "synthetic-pressure",
   name: "Synthetic pressure",
@@ -145,8 +143,12 @@ const model: Model = {
 const systemPrompt = "Inspect source evidence. 保持上下文。 Report exact identifiers.\n".repeat(
   700,
 );
-const sourceText = "const value = inspect(input); // 中文证据 한국어 カタカナ\n".repeat(90);
-const pendingText = "New source evidence 中文工具结果. value = 12345;\n".repeat(120);
+const sourceText = "const value = inspect(input); // 中文证据 한국어 カタカナ\n".repeat(
+  values["large-results"] ? 24_000 : 90,
+);
+const pendingText = "New source evidence 中文工具结果. value = 12345;\n".repeat(
+  values["large-results"] ? 24_000 : 120,
+);
 function assistant(round: number, tool: boolean): AssistantMessage {
   return {
     role: "assistant",
@@ -178,7 +180,10 @@ function assistant(round: number, tool: boolean): AssistantMessage {
   };
 }
 const sessionManager = SessionManager.inMemory();
-for (let round = 0; round < 120; round++) {
+const historyTurns = values["projected-history"] ? 500 : 120;
+const capturedText =
+  "请检查源代码并解释证据。 Inspect the source and explain the evidence. ".repeat(14);
+for (let round = 0; round < historyTurns; round++) {
   const content: Extract<AgentMessage, { role: "user" }>["content"] =
     round % 20 === 0
       ? [
@@ -190,7 +195,21 @@ for (let round = 0; round < 120; round++) {
           },
         ]
       : `Inspect source ${round}.`;
-  await sessionManager.appendMessageAsync({ role: "user", content, timestamp: round });
+  await sessionManager.appendMessageAsync({
+    role: "user",
+    content,
+    timestamp: round,
+    ...(values["projected-history"]
+      ? {
+          __openclaw: {
+            ...(round % 3 === 0 ? { senderName: "Synthetic participant" } : {}),
+            ...(round % 3 !== 1
+              ? { modelPromptProjection: { version: 1, text: `${capturedText} File ${round}.` } }
+              : {}),
+          },
+        }
+      : {}),
+  });
   await sessionManager.appendMessageAsync(assistant(round, true));
   await sessionManager.appendMessageAsync({
     role: "toolResult",
@@ -201,7 +220,7 @@ for (let round = 0; round < 120; round++) {
     timestamp: round,
   });
 }
-let initialMessages = 360;
+let initialMessages = historyTurns * 3;
 const settingsManager = SettingsManager.inMemory({
   compaction: { enabled: false, reserveTokens: 20_000 },
   retry: { enabled: false },
@@ -246,12 +265,15 @@ const { session } = await createAgentSession({
   resourceLoader,
   tools: customTools.map(({ name }) => name),
   customTools,
-  contextOverflowRecoveryOwner: "caller",
-  cleanupProviderSessionResourcesOnDispose: false,
 });
 const attempt = {
   config: {
-    agents: { defaults: { compaction: { enabled: false, midTurnPrecheck: { enabled: true } } } },
+    agents: {
+      defaults: {
+        userTimezone: "UTC",
+        compaction: { enabled: false },
+      },
+    },
   },
   model,
   modelId: model.id,
@@ -262,13 +284,28 @@ const attempt = {
   sessionKey: "agent:synthetic:pressure",
   timeoutMs: 120_000,
   workspaceDir: "/synthetic-pressure",
-  prompt: "Inspect the next files.",
+  prompt: values["projected-history"]
+    ? "Current time: Wed 2024-06-05 15:00 UTC\nInspect the next files."
+    : "Inspect the next files.",
 };
+if (values["projected-history"]) {
+  const { prepareEmbeddedAttemptSessionBoundary } =
+    await import("../../src/agents/embedded-agent-runner/run/attempt-session-prepare.js");
+  await prepareEmbeddedAttemptSessionBoundary({
+    activeSession: session,
+    attempt,
+    getUserTranscriptContexts: () => undefined,
+    isRawModelRun: false,
+    preparedUserTurnMessage: undefined,
+    sessionManager,
+    setActiveSessionSystemPrompt: (prompt) => session.setBaseSystemPrompt(prompt.trim()),
+  });
+}
+loader.deregister();
 const projectionState = createToolResultPromptProjectionState();
 const contextGuards = installEmbeddedAttemptContextGuards({
   activeSession: session,
   agentDir: "/synthetic-pressure/agent",
-  // Prepared auth/admission resources are unused by this in-memory boundary replay.
   attempt: attempt as Parameters<typeof installEmbeddedAttemptContextGuards>[0]["attempt"],
   computerContextEpoch: { value: 0 },
   dropThinkingBlocksForEstimate: false,
@@ -278,8 +315,7 @@ const contextGuards = installEmbeddedAttemptContextGuards({
   getPrePromptMessageCount: () => initialMessages,
   getPromptCache: () => undefined,
   getPromptCacheRetention: () => "none",
-  getCompactionReplayEnabled: () => false,
-  getServerToolClearingEnabled: () => false,
+  getSkipsClientPruning: () => false,
   toolResultPromptProjectionState: projectionState,
   getSystemPrompt: () => systemPrompt,
   isOpenAIResponsesApi: true,
@@ -290,13 +326,15 @@ const contextGuards = installEmbeddedAttemptContextGuards({
 });
 let requestIndex = 0;
 let warming = true;
+const requestHistories: Message[][] = [];
 const pressures: number[] = [];
 const budgets: number[] = [];
 const requestScans: Array<{ calls: number; chars: number; lengths: number[] }> = [];
 const requestMs: number[] = [];
 let requestStarted = 0;
 let previousScans = { calls: 0, chars: 0 };
-session.agent.streamFn = () => {
+session.agent.streamFn = (_model, context) => {
+  requestHistories.push(context.messages);
   requestMs.push(performance.now() - requestStarted);
   requestScans.push({
     calls: scans.calls - previousScans.calls,
@@ -314,7 +352,6 @@ session.agent.streamFn = () => {
   stream.end(message);
   return stream;
 };
-// The guard installers consume prepared attempt facts; real session/tool state remains owned by AgentSession.
 const input = {
   attempt,
   runAbortController: new AbortController(),
@@ -331,7 +368,6 @@ const input = {
       transport: {
         effectiveAgentTransport: "sse",
         effectivePromptCacheRetention: "none",
-        compactionReplayEnabled: false,
       },
     },
     toolCatalog: {
@@ -349,10 +385,17 @@ const input = {
   diagnostics: { runTrace: createDiagnosticTraceContext() },
   lifecycle: { readYieldState: () => ({ yieldDetected: false }) },
 } as unknown as EmbeddedAttemptExecutionPhaseInput;
-const guardedCheck = contextGuards.checkMidTurnPrecheck;
-contextGuards.checkMidTurnPrecheck = async (request) => {
+const precheckMs: number[] = [];
+let precheckCpuUs = 0;
+const guardedCheck = contextGuards.observeRequestPressure;
+contextGuards.observeRequestPressure = async (request) => {
+  const cpuStart = process.threadCpuUsage();
+  const started = performance.now();
   const pressure = await guardedCheck(request);
-  pressures.push(pressure);
+  const cpu = process.threadCpuUsage(cpuStart);
+  precheckCpuUs += cpu.user + cpu.system;
+  precheckMs.push(performance.now() - started);
+  pressures.push(typeof pressure === "number" ? pressure : pressure.estimatedPromptTokens);
   return pressure;
 };
 const streamGuards = installEmbeddedAttemptStreamGuards(input, {
@@ -375,7 +418,6 @@ const unsubscribe = session.subscribe((event) => {
     modelState.captureModelEvent(event);
   }
 });
-// Match each revision's foreground preparation composition; all estimates come from production owners.
 const tokenPressure = await import("../../src/agents/sessions/context-token-pressure.js");
 const estimateFixed =
   typeof tokenPressure.createFixedRequestTokenEstimator === "function"
@@ -428,19 +470,10 @@ if (!prepareRequestTokenPressure) {
   };
 }
 async function replay() {
-  const compactionRequestBudget = createCompactionRequestBudget({
-    contextWindow: contextTokenBudget,
-    reserveTokens: 20_000,
-    systemPrompt,
-    tools: session.agent.state.tools,
-    pendingPrompt: attempt.prompt,
-    fixedTokenPressure: estimateFixed?.({ systemPrompt, tools: session.agent.state.tools }),
-  });
   await submitEmbeddedAttemptPrompt({
     attempt,
     activeSession: session,
     contextTokenBudget,
-    compactionRequestBudget,
     images: [],
     modelPrompt: attempt.prompt,
     transcriptPrompt: attempt.prompt,
@@ -450,7 +483,6 @@ async function replay() {
     toolResultAggregateMaxChars: 4_000_000,
     toolResultPromptProjectionState: projectionState,
     trajectoryRecorder: null,
-    transcriptLeafId: null,
     onFinalPromptText: noop,
     persistToolResultProjections: async () => {},
     prepareRequestTokenPressure,
@@ -469,10 +501,13 @@ const coldScans = { ...scans };
 initialMessages = session.messages.length;
 warming = false;
 requestIndex = 0;
+requestHistories.length = 0;
 pressures.length = 0;
 budgets.length = 0;
 requestScans.length = 0;
 requestMs.length = 0;
+precheckMs.length = 0;
+precheckCpuUs = 0;
 previousScans = { calls: 0, chars: 0 };
 global.gc();
 const inspector = ["allocation", "profile"].includes(values.mode) ? new Session() : undefined;
@@ -494,6 +529,9 @@ scans.calls = 0;
 scans.chars = 0;
 scanLengths.length = 0;
 scanOwners.clear();
+const gcEvents: PerformanceEntry[] = [];
+const gcObserver = new PerformanceObserver((list) => gcEvents.push(...list.getEntries()));
+gcObserver.observe({ entryTypes: ["gc"] });
 const cpuStart = process.cpuUsage();
 const mainStart = process.threadCpuUsage();
 const started = performance.now();
@@ -503,25 +541,21 @@ try {
   assert.equal(requestIndex, requestCount);
   assert.equal(pressures.length, requestCount);
   assert(pressures[0]! >= 100_000, "fixture must exceed 100k estimated tokens");
-  assert.equal(contextGuards.takePendingMidTurnPrecheckRequest(), null);
-  if (values.mode === "counts" && estimateFixed && !values["mutable-tools"]) {
-    const tail = requestScans.slice(1);
+  if (values.mode === "counts" && !values["base-dir"] && !values["mutable-tools"]) {
+    const tail = requestScans.slice(2);
     assert(
-      tail.every(({ chars }) => chars < 10_000),
-      "steady requests must scan only appended text",
+      tail.every(({ chars }) => chars < pendingText.length * 4 + 10_000),
+      "steady requests must scan only appended text and its truncation slices",
     );
-    assert.equal(
-      new Set(tail.map(({ chars }) => chars)).size,
-      1,
-      "scan work must stay constant as history grows",
-    );
+    assert(new Set(tail.map(({ chars }) => chars)).size <= 1, "scan work must stay constant");
   }
 } finally {
   unsubscribe();
   contextGuards.remove();
   session.dispose();
 }
-const elapsedMs = performance.now() - started;
+const end = performance.now();
+const elapsedMs = end - started;
 const cpu = process.cpuUsage(cpuStart);
 const mainCpu = process.threadCpuUsage(mainStart);
 let sampledBytes: number | undefined;
@@ -540,16 +574,31 @@ if (inspector) {
   }
   inspector.disconnect();
 }
+await setImmediate();
+await setImmediate();
+gcEvents.push(...gcObserver.takeRecords());
+gcObserver.disconnect();
+const measuredGc = gcEvents.filter(({ startTime }) => startTime >= started && startTime < end);
+const sortedPrecheckMs = precheckMs.toSorted((a, b) => a - b);
 const sortedMs = requestMs.toSorted((a, b) => a - b);
 const result = {
   mode: values.mode,
-  arm: estimateFixed ? "candidate" : "base",
+  arm: values["base-dir"] ? "base" : "candidate",
   requestCount,
   initialMessages,
   tools: 100,
   mutableTools: values["mutable-tools"],
   initialPressure: pressures[0],
   finalPressure: pressures.at(-1),
+  projectionHash: createHash("sha256")
+    .update(
+      JSON.stringify(
+        requestHistories.map((messages) =>
+          messages.map(({ role, content }) => ({ role, content })),
+        ),
+      ),
+    )
+    .digest("hex"),
   estimateHash: createHash("sha256").update(JSON.stringify({ pressures, budgets })).digest("hex"),
   pressures,
   budgets,
@@ -559,6 +608,11 @@ const result = {
   cpuMsPerRequest: (mainCpu.user + mainCpu.system) / 1000 / requestCount,
   boundaryP50Ms: sortedMs[Math.floor(sortedMs.length * 0.5)],
   boundaryP95Ms: sortedMs[Math.floor(sortedMs.length * 0.95)],
+  precheckCpuMsPerRequest: precheckCpuUs / 1_000 / requestCount,
+  precheckP95Ms: sortedPrecheckMs[Math.ceil(sortedPrecheckMs.length * 0.95) - 1],
+  precheckMs,
+  gcEvents: measuredGc.length,
+  gcPauseMs: measuredGc.reduce((sum, { duration }) => sum + duration, 0),
   sampledBytes,
   bytesPerRequest: sampledBytes === undefined ? undefined : sampledBytes / requestCount,
   coldScans: values.mode === "counts" ? coldScans : undefined,

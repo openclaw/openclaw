@@ -16,7 +16,6 @@ export function transitionState(call: CallRecord, newState: CallState): void {
     return;
   }
 
-  // Calls advance monotonically except for speaking/listening conversation turns.
   if (
     TerminalStates.has(newState) ||
     (ConversationStates.has(call.state) && ConversationStates.has(newState)) ||
@@ -26,16 +25,21 @@ export function transitionState(call: CallRecord, newState: CallState): void {
   }
 }
 
-export function addTranscriptEntry(call: CallRecord, speaker: "bot" | "user", text: string): void {
+export function addTranscriptEntry(
+  call: CallRecord,
+  speaker: "bot" | "user",
+  text: string,
+  timestamp = Date.now(),
+): void {
   call.transcript.push({
-    timestamp: Date.now(),
+    timestamp,
     speaker,
     text,
     isFinal: true,
   });
+  call.transcript.sort((a, b) => a.timestamp - b.timestamp);
 }
 
-/** Stage persisted changes without exposing uncommitted state through active-call getters. */
 export function copyCallRecord(call: CallRecord): CallRecord {
   return {
     ...call,
