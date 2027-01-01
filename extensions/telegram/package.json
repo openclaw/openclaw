@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/telegram",
-  "version": "2026.12.25",
+  "version": "2026.12.26",
   "private": true,
   "description": "OpenClaw Telegram channel plugin",
   "type": "module",
@@ -18,7 +18,7 @@
     "openclaw": "workspace:*"
   },
   "peerDependencies": {
-    "openclaw": ">=2026.12.25"
+    "openclaw": ">=2026.12.26"
   },
   "peerDependenciesMeta": {
     "openclaw": {
@@ -27,7 +27,7 @@
   },
   "openclaw": {
     "compat": {
-      "pluginApi": ">=2026.12.25"
+      "pluginApi": ">=2026.12.26"
     },
     "extensions": [
       "./index.ts"

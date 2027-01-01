@@ -539,10 +539,47 @@ export async function configureOllamaNonInteractive(params: {
     modelNames,
   );
 
-  const requestedDefaultModelId =
-    explicitModel ??
-    selectAppGuidedOllamaModelFromDiscovery(discoveredModelsByName.values()) ??
-    expectDefined(OLLAMA_SUGGESTED_MODELS_LOCAL[0], "default suggested Ollama model");
+  let requestedDefaultModelId =
+    explicitModel ?? selectAppGuidedOllamaModelFromDiscovery(discoveredModelsByName.values());
+  const guidedModel = requestedDefaultModelId
+    ? discoveredModelsByName.get(requestedDefaultModelId)
+    : undefined;
+  if (
+    !explicitModel &&
+    !params.opts.reset &&
+    guidedModel &&
+    !isUsableOllamaChatModel(params.nextConfig, baseUrl, guidedModel)
+  ) {
+    requestedDefaultModelId = selectAppGuidedOllamaModelFromDiscovery(
+      [...discoveredModelsByName.values()].filter((model) =>
+        isUsableOllamaChatModel(params.nextConfig, baseUrl, model),
+      ),
+    );
+    if (!requestedDefaultModelId) {
+      const provider = params.nextConfig.models?.providers?.ollama;
+      const primary =
+        provider && resolveOllamaApiBase(readProviderBaseUrl(provider)) === baseUrl
+          ? (await import("openclaw/plugin-sdk/agent-runtime")).resolveDefaultModelForAgent({
+              cfg: params.nextConfig,
+            })
+          : undefined;
+      const availablePrimaryName =
+        primary?.provider === "ollama"
+          ? findAvailableOllamaModelName(primary.model, modelNames)
+          : undefined;
+      const currentModel = availablePrimaryName
+        ? (discoveredModelsByName.get(availablePrimaryName) ??
+          models.find((model) => model.name === availablePrimaryName))
+        : undefined;
+      if (currentModel && isUsableOllamaChatModel(params.nextConfig, baseUrl, currentModel)) {
+        requestedDefaultModelId = currentModel.name;
+      }
+    }
+  }
+  requestedDefaultModelId ??= expectDefined(
+    OLLAMA_SUGGESTED_MODELS_LOCAL[0],
+    "default suggested Ollama model",
+  );
   const availableModelNames = new Set(modelNames);
   const availableDefaultModelId = findAvailableOllamaModelName(
     requestedDefaultModelId,

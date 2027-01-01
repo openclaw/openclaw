@@ -92,6 +92,44 @@ function answer() {
     complete("completed");
   }
 }
+function requestApproval(toolName, denyOnly = false) {
+  const { turnId } = active;
+  event("approval/requested", {
+    approvalId: `approval-${turnId}`,
+    currentRequirementId: { approvalId: `approval-${turnId}`, sourceIndex: 0 },
+    availableChoices: [
+      ...(denyOnly ? [] : [choice("server-allow-id", "approved", "Allow")]),
+      choice(denyOnly ? "server-only" : "server-deny-id", "denied", "Deny"),
+    ],
+    itemId: `tool-${turnId}`,
+    toolCallId: `call-${turnId}`,
+    toolName,
+    rawArgs: '{"command":"pwd"}',
+    subject: { kind: "command", command: "pwd" },
+    judgeEscalated: false,
+    protectedWrite: false,
+    taskId: "task-1",
+    sourceRange,
+  });
+}
+let script;
+function playScript() {
+  let count = 0;
+  script = createConnection(process.env.MUSE_FIXTURE_SCRIPT);
+  createInterface({ input: script }).on("line", (line) => {
+    const { say, tool, approve } = JSON.parse(line);
+    const itemId = `${active.turnId}-${++count}`;
+    if (say) {
+      item("agentMessage", "completed", { itemId, text: say });
+    } else if (tool) {
+      item("toolCall", "completed", { itemId, tool: "read_file", callId: tool, args: "{}" });
+    } else if (approve) {
+      requestApproval(approve);
+    } else {
+      complete("completed");
+    }
+  });
+}
 createInterface({ input: process.stdin }).on("line", (line) => {
   log(line);
   const { id, method, params = {} } = JSON.parse(line);
@@ -143,9 +181,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     };
     accept(id, params, { disposition: "started", startedNewTurn: true, turnId: active.turnId });
     setImmediate(() => {
-      const { prompt, turnId } = active;
+      const { prompt } = active;
       event("turn/started", { commandId: params.commandId, sourceRange });
-      if (prompt === "crash") {
+      if (process.env.MUSE_FIXTURE_SCRIPT) {
+        playScript();
+      } else if (prompt === "crash") {
         process.stderr.write("fixture: provider process crashed\n");
         process.exit(7);
       } else if (prompt === "fail") {
@@ -163,23 +203,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         const denyOnly = prompt === "approval-deny-only";
         // Tool name sized so the 80-UTF-16-unit title bound lands inside an astral pair.
         const toolName = prompt === "approval-settle" ? `shell${"😀".repeat(40)}` : "shell";
-        event("approval/requested", {
-          approvalId: `approval-${turnId}`,
-          currentRequirementId: { approvalId: `approval-${turnId}`, sourceIndex: 0 },
-          availableChoices: [
-            ...(denyOnly ? [] : [choice("server-allow-id", "approved", "Allow")]),
-            choice(denyOnly ? "server-only" : "server-deny-id", "denied", "Deny"),
-          ],
-          itemId: `tool-${turnId}`,
-          toolCallId: `call-${turnId}`,
-          toolName,
-          rawArgs: '{"command":"pwd"}',
-          subject: { kind: "command", command: "pwd" },
-          judgeEscalated: false,
-          protectedWrite: false,
-          taskId: "task-1",
-          sourceRange,
-        });
+        requestApproval(toolName, denyOnly);
       } else if (prompt !== "wait" && prompt !== "stuck") {
         answer();
       }
@@ -202,6 +226,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       setTimeout(() => complete("cancelled"), 80);
     } else {
       complete("cancelled");
+      script?.write("cancelled\n");
     }
   } else if (method !== "initialized") {
     send({ id, error: { code: -32601, message: `Unsupported fixture method ${method}` } });

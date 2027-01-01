@@ -254,6 +254,24 @@ it.each(["npm", "pnpm"] as const)(
       for (const args of [["--version"], ["gateway", "restart"], ["gateway", "start"]]) {
         await expect(select(...args)).resolves.toBe(launcher);
       }
+      const devUid =
+        typeof process.geteuid === "function"
+          ? vi.spyOn(process, "geteuid").mockReturnValue(1000)
+          : undefined;
+      vi.stubEnv("OPENCLAW_PROFILE", undefined);
+      const devForwarding: boolean[] = [];
+      for (const args of [
+        ["doctor", "--fix"],
+        ["gateway", "start"],
+      ]) {
+        argv.mockReturnValue(["node", "openclaw", "--dev", ...args]);
+        devForwarding.push(await forwardToReleaseLauncher(rootUrl, async () => true));
+      }
+      expect(devForwarding).toEqual([true, true]);
+      argv.mockReturnValue(["node", "openclaw", "gateway", "--dev"]);
+      await expect(forwardToReleaseLauncher(rootUrl, async () => true)).resolves.toBe(false);
+      vi.stubEnv("OPENCLAW_PROFILE", "x");
+      devUid?.mockRestore();
       for (const args of [
         ["gateway"],
         ["gateway", "run"],
