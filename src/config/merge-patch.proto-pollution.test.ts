@@ -1,4 +1,3 @@
-// Verifies config merge patches reject prototype pollution inputs.
 import { describe, it, expect } from "vitest";
 import { applyMergePatch } from "./merge-patch.js";
 import { collectBaseArrayPaths } from "./patch-replace-paths.js";

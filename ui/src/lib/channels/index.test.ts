@@ -109,7 +109,6 @@ describe("channels controller WhatsApp wait", () => {
     staleWait.resolve(loginResult("stale", true));
     await stale;
 
-    // A fresh code replaces the Gateway's words; the stale link never applies.
     expect(channels.state.whatsappLoginMessage).toBeNull();
     expect(channels.state.whatsappLoginQrDataUrl).toBe("data:image/png;base64,fresh-qr");
     expect(channels.state.whatsappLoginConnected).toBe(false);
@@ -237,7 +236,6 @@ describe("channels controller WhatsApp linking", () => {
     ]);
     expect(shown).toContain("data:image/png;base64,second");
     expect(channels.state).toMatchObject({ whatsappLoginQrDataUrl: null, whatsappBusy: false });
-    // Status is probed once for the shown code and once for the link.
     await vi.waitFor(() =>
       expect(request.mock.calls.filter(([method]) => method === "channels.status")).toHaveLength(2),
     );
@@ -264,35 +262,42 @@ describe("channels controller WhatsApp linking", () => {
     pending.resolve(loginResult("ignored", false));
   });
 
-  it.each(["qr-expired", "wait-timeout"])(
-    "offers a new QR when the wait ends: %s",
-    async (code) => {
-      registerSettingsEnglish();
-      const request = vi.fn(async (method: string) =>
-        method === "web.login.start"
-          ? { message: "Scan", qrDataUrl: "data:image/png;base64,first" }
-          : method === "web.login.wait"
-            ? {
-                connected: false,
-                code,
-                message: "The login QR expired. Ask me to generate a new one.",
-              }
-            : createChannelsSnapshot("status"),
-      );
-      const channels = createStaticChannelCapability(request);
-
-      await channels.startWhatsApp(false);
-      await vi.waitFor(() => expect(channels.state.whatsappLoginQrDataUrl).toBeNull());
-
-      expect(waitParams(request)).toHaveLength(1);
-      expect(channels.state).toMatchObject({
-        whatsappLoginConnected: false,
-        whatsappLoginExpired: true,
-        whatsappLoginMessage: "This QR code expired. Show a new one to keep linking.",
-        whatsappBusy: false,
-      });
+  it.each([
+    {
+      code: "qr-expired",
+      message: "The WhatsApp QR code expired. Start a new login to get another code.",
     },
-  );
+    {
+      code: "wait-timeout",
+      message:
+        "OpenClaw couldn’t confirm the WhatsApp connection yet. Check again, or get a new QR code if it expired.",
+    },
+  ])("offers a new QR when the wait ends: $code", async ({ code, message }) => {
+    registerSettingsEnglish();
+    const request = vi.fn(async (method: string) =>
+      method === "web.login.start"
+        ? { message: "Scan", qrDataUrl: "data:image/png;base64,first" }
+        : method === "web.login.wait"
+          ? {
+              connected: false,
+              code,
+              message,
+            }
+          : createChannelsSnapshot("status"),
+    );
+    const channels = createStaticChannelCapability(request);
+
+    await channels.startWhatsApp(false);
+    await vi.waitFor(() => expect(channels.state.whatsappLoginQrDataUrl).toBeNull());
+
+    expect(waitParams(request)).toHaveLength(1);
+    expect(channels.state).toMatchObject({
+      whatsappLoginConnected: false,
+      whatsappLoginExpired: true,
+      whatsappLoginMessage: "This QR code expired. Show a new one to keep linking.",
+      whatsappBusy: false,
+    });
+  });
 
   it("forgets a watched code when setup closes", async () => {
     const pending = createDeferred<LoginResult>();
@@ -409,7 +414,6 @@ describe("channels controller WhatsApp mutation failures", () => {
       ).toHaveLength(0);
       expect(request.mock.calls.filter(([name]) => name === method)).toHaveLength(1);
       expect(updates.at(-1)).toEqual({ busy: false, message: "WhatsApp request rejected" });
-      // Nothing watches the code after a failed request, so it is not left on screen.
       expect(channels.state.whatsappLoginQrDataUrl).toBeNull();
       expect(channels.state.whatsappLoginConnected).toBeNull();
     },
@@ -455,6 +459,68 @@ describe("channels controller DM pairing", () => {
       },
     ],
   };
+
+  it("keeps reviews and friend requests visible when either refresh fails", async () => {
+    const review = { id: "held", peer: "mira", direction: "outbound", reason: "Private details" };
+    let unavailable = "channels.pairing.list";
+    const { channels, update } = createHarness(async (method) => {
+      if (method === unavailable) {
+        throw new Error("offline");
+      }
+      return method === "reef.reviews.list" ? [review] : pendingPairing;
+    });
+    update({
+      hello: {
+        auth: { role: "operator", scopes: ["operator.admin"] },
+        features: { methods: ["reef.reviews.list"] },
+      },
+    });
+    await channels.refreshPairing({ background: true });
+    expect(channels.state.reefReviews).toEqual([review]);
+    unavailable = "reef.reviews.list";
+    await channels.refreshPairing({ background: true });
+    expect(channels.state.pairingSnapshot).toEqual(pendingPairing);
+    expect(channels.state.reefReviews).toEqual([review]);
+  });
+
+  it("does not bring back a handled Reef review from an older list or a different account", async () => {
+    const review = { id: "held", peer: "mira", direction: "outbound", reason: "Private details" };
+    const late = Promise.withResolvers<(typeof review)[]>();
+    const pairingRead = Promise.withResolvers<typeof pendingPairing>();
+    let reads = 0;
+    const { channels, update, setScopes } = createHarness(async (method) => {
+      if (method === "reef.reviews.list") {
+        return ++reads === 2 ? late.promise : [review];
+      }
+      if (method === "reef.reviews.decide") {
+        return reads === 1 ? { decided: false, error: "Retry approval" } : { decided: true };
+      }
+      return reads === 2 ? pairingRead.promise : emptyPairing;
+    });
+    update({
+      hello: {
+        auth: { role: "operator", scopes: ["operator.admin"] },
+        features: { methods: ["reef.reviews.list"] },
+      },
+    });
+    await channels.refreshPairing();
+    expect(channels.state.reefReviews).toEqual([review]);
+    await expect(channels.decideReefReview(review.id, true)).resolves.toMatchObject({
+      error: "Retry approval",
+    });
+    expect(channels.state.reefReviews).toEqual([review]);
+    const refresh = channels.refreshPairing();
+    await channels.decideReefReview(review.id, false);
+    pairingRead.resolve(pendingPairing);
+    await refresh;
+    expect(channels.state.pairingSnapshot?.requests).toHaveLength(1);
+    late.resolve([review]);
+    await late.promise;
+    expect(channels.state.reefReviews).toEqual([]);
+    await channels.refreshPairing();
+    setScopes(["operator.pairing"]);
+    expect(channels.state.reefReviews).toBeUndefined();
+  });
 
   it("loads pending requests and refreshes after dismissal", async () => {
     let listCount = 0;
@@ -607,7 +673,6 @@ describe("channel refresh sequencing", () => {
           params.probe ? slowProbe.promise : Promise.resolve(configured),
         )
         .mockReturnValueOnce(pending.promise);
-      // Keep the raw transport promise: the settling case depends on its microtask order.
       const { channels, emitEvent } = createHarness(request, undefined, { request });
       const refresh = channels.refresh();
       const initialRead = channels.state.channelsRead!;

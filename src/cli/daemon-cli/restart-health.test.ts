@@ -1,4 +1,3 @@
-// Managed gateway restart inspection tests.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayService } from "../../daemon/service.js";
 import { gatewayHealthResponse } from "../../gateway/health-response.test-support.js";
@@ -24,7 +23,6 @@ describe("restart health", () => {
   afterEach(restoreRestartHealthMocks);
 
   it("preserves the recorded owner through the reporter's ordered task restart samples", async () => {
-    // #140162's task CSV: the service child outlives its intermediate launcher.
     const samples = [
       { at: "03:39:39.953", runtimePid: 6496, ownerPid: 6464, listenerPid: 6464, ready: true },
       {
@@ -204,10 +202,8 @@ describe("restart health", () => {
   it.each([
     ["linux", [{ address: "127.0.0.1:18789" }], true],
     ["darwin", [{ address: "127.0.0.1:18789" }], true],
-    // A listener attributed to another process is still not the runtime's.
     ["linux", [{ pid: 9100, address: "127.0.0.1:18789" }], false],
     ["linux", [{ address: "127.0.0.1:18789" }, { pid: 9100, address: "[::1]:18789" }], false],
-    // Windows keeps its own rule for listeners without a visible command line.
     ["win32", [{ address: "127.0.0.1:18789" }], false],
   ] as const)(
     "on %s probes an owned-listener readiness check when listeners are %j",
@@ -218,8 +214,6 @@ describe("restart health", () => {
       inspectPortUsage.mockResolvedValue(portUsage([...listeners]));
       const { inspectGatewayRestart } = await import("./restart-health.js");
 
-      // `ss -ltnp` reports the socket without users:(...) when it cannot read the
-      // gateway's /proc/<pid>/fd, as in a sandbox that hides other processes' descriptors.
       const snapshot = await inspectGatewayRestart({
         service: makeGatewayService({ status: "running", pid: 8000 }),
         port: 18789,

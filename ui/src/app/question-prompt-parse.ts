@@ -12,12 +12,7 @@ export function parseQuestion(value: Question): Question | null {
   if (!questionId || !question) {
     return null;
   }
-  // Clamp instead of reject: the gateway enforces the 12-cap with grapheme
-  // semantics, and any re-count here (UTF-16, code points, or a second grapheme
-  // impl) can disagree at the boundary and silently drop the whole prompt.
   const clampedHeader = takeGraphemes(value.header, MAX_HEADER_GRAPHEMES);
-  // The Gateway validates media and store bindings before publishing; the UI
-  // only normalizes their visible text.
   const options = value.options.map((option) => ({ ...option, label: option.label.trim() }));
   if (options.some((option) => !option.label)) {
     return null;
@@ -32,7 +27,6 @@ export function parseQuestion(value: Question): Question | null {
       return null;
     }
   }
-  // Replacement metadata comes from stored entries, outside request validation.
   const existing = value.secretStoreExisting;
   const updatedBy = readNonEmptyString(existing?.updatedBy);
   if (

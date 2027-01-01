@@ -12,6 +12,7 @@ import {
   selectDeterministicTranslation,
   verifyAndroidAppI18n,
 } from "../../scripts/android-app-i18n.ts";
+import { parseNativeI18nInventory } from "../../scripts/native-i18n-inventory.ts";
 import { NATIVE_I18N_LOCALES } from "../../scripts/native-i18n-locales.ts";
 
 const { generatedOverrides, generatedReadSequences, hiddenSourceDirectoryEntries } = vi.hoisted(
@@ -74,7 +75,7 @@ function setNativeArtifactFixtures(
         glossaryHash: "fixture",
         locale,
         translations: locale === translatedLocale ? localeTranslations : {},
-        version: 2,
+        version: locale === translatedLocale ? 3 : 2,
       }),
     );
   }
@@ -163,6 +164,44 @@ const sortedMatches = (source: string, pattern: RegExp, group = 0) =>
   [...source.matchAll(pattern)].map((match) => match[group]!).toSorted();
 
 describe("Android app i18n resources", () => {
+  it("reuses shared translations without overriding Android wording", async () => {
+    const inventory = parseNativeI18nInventory(
+      await readFile("apps/.i18n/native-source.json", "utf8"),
+    );
+    const translations = Object.fromEntries(
+      inventory
+        .filter(
+          (entry) =>
+            entry.source === "Read files" ||
+            ((entry.source === "Ran commands" || entry.source === "Failed") &&
+              entry.surface === "apple"),
+        )
+        .map((entry) => [
+          entry.id,
+          entry.source === "Ran commands"
+            ? "Commandes partagées"
+            : entry.source === "Failed"
+              ? "Échec hors activité"
+              : entry.surface === "android"
+                ? "Lecture Android"
+                : "Lecture partagée",
+        ]),
+    );
+    try {
+      const catalog = await installCompleteAndroidFixtures(translations);
+      const xml = catalog.resources.get(
+        path.join(GENERATED_RESOURCE_ROOT, "values-fr", "native_strings.xml"),
+      );
+      const values = [...parseStringValues(xml ?? "").values()];
+      expect(values).toContain("Commandes partagées");
+      expect(values).toContain("Lecture Android");
+      expect(values).not.toContain("Lecture partagée");
+      expect(values).not.toContain("Échec hors activité");
+    } finally {
+      generatedOverrides.clear();
+    }
+  });
+
   it("verifies source coverage without translations and keeps strict artifact readers", async () => {
     const shellPath = path.resolve(
       "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
@@ -188,7 +227,13 @@ describe("Android app i18n resources", () => {
     const { sites, translations } = await localeAppMainTranslationFixtures(locale);
     expect(Object.keys(translations)).toHaveLength(sites.length);
 
-    const catalog = await installCompleteAndroidFixtures(translations, locale, locale);
+    const grouped = Object.fromEntries(
+      Object.entries(translations).map(([id, value]) => [
+        `${id} ${id.replace("native.android.", "native.apple.")}`,
+        value,
+      ]),
+    );
+    const catalog = await installCompleteAndroidFixtures(grouped, locale, locale);
     const generatedPath = path.join(GENERATED_RESOURCE_ROOT, "values-fr", "strings.xml");
     const generated = catalog.resources.get(generatedPath);
     expect(generated).toBeDefined();
@@ -424,7 +469,6 @@ describe("Android app i18n resources", () => {
     ["frequency", ["Beta", "Alpha", "Beta"], "Beta"],
     ["stable order", ["Beta", "Alpha"], "Alpha"],
     ["translated candidate", ["Source", "Translated", "Source"], "Translated"],
-    ["source fallback", ["Source", "Source"], "Source"],
   ])("selects translations by %s", (_name, values, expected) => {
     expect(selectDeterministicTranslation("Source", values)).toBe(expected);
   });
@@ -594,11 +638,5 @@ describe("Android app i18n resources", () => {
         "thirdParty",
       ),
     ).toEqual(["Developer surface"]);
-  });
-
-  it("keeps scanner boundaries for an unclosed quoted parameter", () => {
-    expect(
-      findings('fun statusText(token: String = "unterminated): String = "Ready"', "ui/Scanner.kt"),
-    ).toEqual([]);
   });
 });

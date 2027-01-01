@@ -34,10 +34,6 @@ export function shouldOmitOllamaCompatResponseFormat(params: {
   return URL.parse(params.baseUrl)?.origin === OLLAMA_CLOUD_ORIGIN;
 }
 
-/**
- * Maps the shared JSON Schema option to Chat Completions while preserving the
- * older provider-shaped json_object/json_schema inputs accepted by model params.
- */
 export function resolveOpenAICompletionsResponseFormat(
   responseFormat: Record<string, unknown> | undefined,
   supportsJsonSchemaResponseFormat: boolean,
@@ -64,7 +60,6 @@ export function resolveOpenAICompletionsResponseFormat(
   };
 }
 
-/** Maps shared or provider-shaped structured-output options to the Responses API text format. */
 export function resolveOpenAIResponsesTextFormat(
   responseFormat: Record<string, unknown>,
 ): ResponseFormatTextConfig {

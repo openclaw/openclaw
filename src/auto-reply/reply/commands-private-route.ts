@@ -26,7 +26,6 @@ export type PrivateCommandRouteTarget = ChannelOutboundTargetRef;
 const PRIVATE_COMMAND_APPROVAL_ROUTE_TTL_MS = 5 * 60_000;
 const EXPIRED_PRIVATE_COMMAND_APPROVAL_ROUTE_EXPIRES_AT_MS = 0;
 
-/** Finds private owner DM routes that can receive sensitive command replies. */
 export async function resolvePrivateCommandRouteTargets(params: {
   commandParams: HandleCommandsParams;
   id: string;
@@ -83,8 +82,6 @@ export async function resolvePrivateCommandRouteTargets(params: {
         continue;
       }
       const resolvedTargets = [...(await native.resolveApproverDmTargets(approvalContext()))];
-      // A command owner's explicit destination is independent of whether this account
-      // may receive the originating approval. Preserve that approval's source binding.
       for (const owner of commandParams.cfg.commands?.ownerAllowFrom ?? []) {
         const selector = parseAccountQualifiedCommandOwner(String(owner));
         if (selector?.channelId !== candidate.channel || selector.accountId !== accountId) {
@@ -143,7 +140,6 @@ export async function resolvePrivateCommandRouteTargets(params: {
     .map((entry) => entry.target);
 }
 
-/** Tries private targets in priority order until delivery stops or owns further recovery. */
 export async function deliverPrivateCommandReply(params: {
   commandParams: HandleCommandsParams;
   targets: PrivateCommandRouteTarget[];
@@ -164,7 +160,6 @@ export async function deliverPrivateCommandReply(params: {
       isGroup: false,
       replyKind: "final",
     }).catch(() => undefined);
-    // Transport failures resolve with custody; rejection is a pre-send preparation failure.
     if (!result) {
       continue;
     }
@@ -193,12 +188,6 @@ function readCommandDeliveryTarget(params: HandleCommandsParams): string | undef
   );
 }
 
-/**
- * Resolves where an exec approval prompt for a command should be delivered:
- * the private owner-DM target when one was resolved, else the originating
- * command surface. The originating reviewer device stays separate from a
- * private delivery target so command handlers cannot drop approval custody.
- */
 export function buildCommandExecApprovalDefaults(
   commandParams: HandleCommandsParams,
   privateApprovalTarget?: PrivateCommandRouteTarget,
@@ -247,7 +236,6 @@ function buildPrivateCommandRouteOwnerKeys(target: PrivateCommandRouteTarget): S
   const channel = normalizeLowercaseStringOrEmpty(target.channel);
   const to = normalizeLowercaseStringOrEmpty(target.to);
   const keys = new Set<string>();
-  // Direct-message targets carry a `user:` kind; owner entries usually name the bare id.
   for (const id of to.startsWith("user:") ? [to, to.slice("user:".length)] : [to]) {
     if (!id) {
       continue;

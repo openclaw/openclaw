@@ -152,7 +152,6 @@ describe("final delivery custody end to end", () => {
         await freshTurn();
         expectNoExtraMessage();
 
-        // A refused duplicate admission cannot release the original send's custody.
         const duplicate = vi.fn(visible);
         await runTurn(duplicate);
         expect(duplicate).not.toHaveBeenCalled();
@@ -239,6 +238,25 @@ describe("final delivery custody end to end", () => {
     expectNoExtraMessage();
   });
 
+  it("can claim a final again after the platform refused the first send", async () => {
+    const states: unknown[] = [];
+    const recordState = () =>
+      states.push(entry()?.pendingFinalDelivery?.deliveries?.map(({ state }) => state));
+    queueFinal(false);
+    await dispatch({
+      deliverWithProviderMessageSending: async (_payload, info) => {
+        await info.onPlatformSendDispatch();
+        recordState();
+        await info.onPlatformSendRejected?.();
+        recordState();
+        await info.onPlatformSendDispatch();
+        recordState();
+        return visible();
+      },
+    });
+    expect(states).toEqual([["unknown"], ["prepared"], ["unknown"]]);
+  });
+
   it("keeps an ambiguous final unknown without a warning on later turns", async () => {
     const ambiguous = new Error("socket closed before response");
     await expect(runTurn(() => Promise.reject(ambiguous))).rejects.toBe(ambiguous);
@@ -252,7 +270,6 @@ describe("final delivery custody end to end", () => {
 
     await closeOpenClawAgentDatabasesAsync(path.dirname(storePath));
     closeOpenClawAgentDatabasesForTest(path.dirname(storePath));
-    // A queue restart can repeat owner settlement after its first write committed.
     await settleDurableDelivery(completion, { platformSendStarted: true });
     await freshTurn();
     expect(entry()?.pendingFinalDelivery).toEqual(recorded);

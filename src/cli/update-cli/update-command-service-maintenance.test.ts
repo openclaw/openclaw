@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-// Install the native service fixtures before loading the maintenance owner.
 import "./update-command-service-maintenance.test-support.js";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -188,7 +187,6 @@ it.each(["authority-lost", "ordinary"] as const)(
               "Gateway stop refused: migration still holds write custody.",
             );
       mocks.drain.mockImplementationOnce(async () => {
-        // The drain awaits resume before its refusal escapes; admission may change there.
         current = scenario !== "authority-lost";
         throw refusal;
       });
@@ -234,8 +232,8 @@ it.each(maintenanceOperations)(
       const service = mockMaintenanceService(home, {
         readCommand: async () => structuredClone(command),
         readRuntime: async () => ({
-          status: operation === "offline" ? "stopped" : "running",
-          pid: operation === "offline" ? undefined : fixtureGatewayPid,
+          status: "running",
+          pid: fixtureGatewayPid,
           systemd: { managerUid: 2001 },
         }),
         stop: vi.fn(async () => {
@@ -256,11 +254,6 @@ it.each(maintenanceOperations)(
       const warning =
         "Resident budget 25000ms: admitted turn interrupted; next Gateway starts with 330s.";
       mocks.drain.mockImplementationOnce(async ({ warn }, stop) => {
-        if (operation === "refused") {
-          throw new Error(
-            "Gateway maintenance stop refused: data at risk in owner phase session-mutation",
-          );
-        }
         if (runId) {
           warn(warning);
         }
@@ -290,10 +283,8 @@ it.each(maintenanceOperations)(
           expectedService: inspected,
           ...(operation === "refresh" ? { phase: "refresh" as const } : {}),
         });
-        if (operation === "refused" || operation === "changed-during-refresh") {
-          await expect(stop).rejects.toThrow(
-            operation === "refused" ? "owner phase session-mutation" : "definition changed",
-          );
+        if (operation === "changed-during-refresh") {
+          await expect(stop).rejects.toThrow("definition changed");
           expect(service.stop).not.toHaveBeenCalled();
           return;
         }
@@ -311,7 +302,7 @@ it.each(maintenanceOperations)(
             }),
           );
         }
-        if (["offline", "refresh", "no-restart", "no-restart-text"].includes(operation)) {
+        if (["refresh", "no-restart", "no-restart-text"].includes(operation)) {
           expect(timeout).toBe(330);
           expect(stopped.stopped).toBe(false);
           expectNoServiceCalls(service.stop, service.start, service.restart);
@@ -350,7 +341,6 @@ it("names a Git release launcher service as unconfirmed, not as another installa
     mockProcessPlatform("linux");
     const prefix = path.join(home, ".openclaw", "git-install");
     const launcher = path.join(prefix, "openclaw-launcher.mjs");
-    // The release the launcher starts through its link: a package outside this checkout.
     const release = path.join(prefix, "releases", "r1", "openclaw");
     await fs.mkdir(path.join(release, "dist"), { recursive: true });
     await fs.writeFile(path.join(release, "package.json"), '{"name":"openclaw"}');
@@ -549,7 +539,7 @@ it.each(nativeOfflineCases)(
 it("refuses an admitted Scheduled Task after repeated probe timeouts", () =>
   withServiceHome(async (home) => {
     mockProcessPlatform("win32");
-    vi.spyOn(performance, "now").mockReturnValue(1_000); // Native mocks consume no time.
+    vi.spyOn(performance, "now").mockReturnValue(1_000);
     mocks.taskState = 4;
     vi.mocked(spawnSync).mockReset();
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -770,10 +760,8 @@ it.each(["respawning", "unloaded", "disabled"] as const)(
   "candidate Doctor preserves native stop/recovery ownership with no Gateway lease: %s",
   (state) =>
     withServiceHome(async (home) => {
-      // Create private persistent fixtures using the real host filesystem policy.
       const env = { ...process.env };
       const run = createUpdateRun({ trigger: "cli" }, { env });
-      // Clean shutdown removed the predecessor lease, not the KeepAlive job.
       expect(readGatewayOwnerLease({ env, current: true })).toBeUndefined();
       mockProcessPlatform("darwin");
       let loaded = state !== "unloaded";

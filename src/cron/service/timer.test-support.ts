@@ -49,7 +49,6 @@ async function publish(state: CronServiceState, result: CronSchedulerResult): Pr
   await runPostPersistCronNotifications(state, result.notifications);
 }
 
-/** Exercise one worker command and join its real launcher without a background timer. */
 async function runScheduler(state: CronServiceState, startup?: StartupOptions): Promise<void> {
   if (state.stopped || state.schedulingPaused) {
     return;
@@ -72,7 +71,7 @@ async function runScheduler(state: CronServiceState, startup?: StartupOptions): 
     },
   );
   try {
-    const snapshot = await captureCronSchedulerSnapshot(state);
+    const snapshot = captureCronSchedulerSnapshot(state);
     const result = await lease.execute({
       type: "cron.schedulerStart",
       input: {
@@ -95,7 +94,7 @@ async function runScheduler(state: CronServiceState, startup?: StartupOptions): 
           input: {
             storeKey,
             requests: getCronRunQueueRequests(state),
-            snapshot: await captureCronSchedulerSnapshot(state),
+            snapshot: captureCronSchedulerSnapshot(state),
             nowMs: state.deps.nowMs(),
             monotonicMs: performance.now(),
           },

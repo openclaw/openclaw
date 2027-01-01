@@ -3,6 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { createDeferred, withTestTimeout } from "../../../test/helpers/promise.js";
+import { withGroupThreadTurn } from "../../auto-reply/group-thread-context.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import * as commandSecretGateway from "../../cli/command-secret-gateway.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -15,6 +16,8 @@ import { closeMinimalGatewayServer } from "../../gateway/minimal-gateway.test-he
 import { resolveTrustedMessageActionToolContext } from "../../gateway/server-methods/message-action-context.js";
 import type { GatewayRequestHandler } from "../../gateway/server-methods/types.js";
 import * as runs from "../../infra/agent-run-registry.js";
+import { createHookRunner } from "../../plugins/hooks.js";
+import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 import { createTestPluginRegistry } from "../../plugins/registry-runtime.test-helpers.js";
 import * as plugins from "../../plugins/runtime.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
@@ -82,8 +85,6 @@ function gatewayPlugin(
   };
 }
 
-// Real routing proves hosted actions do not connect to either configured endpoint.
-// Provider receipt and pre-I/O authority checks remain in server-methods/send.test.ts.
 it("dispatches a hosted message action without connecting to either Gateway endpoint", async () => {
   const listeners: WebSocketServer[] = [];
   const operationalRunInstance = createOperationalRunInstanceRef("hosted-transport-run");
@@ -96,7 +97,6 @@ it("dispatches a hosted message action without connecting to either Gateway endp
     ...run,
     sessionKey,
     assertDashboardReadCurrent,
-    expiresWithRun: true,
   });
   try {
     const openListener = async () => {
@@ -196,6 +196,92 @@ it("dispatches a hosted message action without connecting to either Gateway endp
   }
 }, 30_000);
 
+it.each([
+  { name: "rewritten", decision: { content: "Published answer" }, recorded: "Published answer" },
+  { name: "unchanged", decision: {}, recorded: "Draft answer" },
+])(
+  "gives the next agent in a group the $name message from the Gateway",
+  async ({ decision, recorded }) => {
+    const plugin = gatewayPlugin("react", () => {
+      throw new Error("The send must cross the Gateway");
+    });
+    registerMessageChannel({
+      ...plugin,
+      messaging: { targetResolver: { looksLikeId: (raw) => raw === "123" } },
+      outbound: {
+        deliveryMode: "gateway",
+        sendText: async () => {
+          throw new Error("The Gateway owns this send");
+        },
+      },
+    });
+    const config = hostedConfig();
+    setRuntimeConfigSnapshot(config, config);
+    const hooks = createHookRunner(
+      createMockPluginRegistry([{ hookName: "message_sending", handler: () => decision }]),
+    );
+    const context = gatewayContext(
+      () => config,
+      async ({ params, respond }) => {
+        const { message } = params.params as { message: string };
+        await hooks.runMessageSending(
+          { to: "123", content: message },
+          { channelId: "gatewaychat" },
+        );
+        respond(true, {
+          channel: "gatewaychat",
+          to: "123",
+          via: "gateway",
+          mediaUrl: null,
+          deliveryStatus: "sent",
+          result: { messageId: "message-1" },
+        });
+      },
+    );
+    const sessionKey = "agent:ops:gatewaychat:group:123";
+    const operationalRunInstance = createOperationalRunInstanceRef("group-reply-run");
+    const authority = runs.claimAgentRunDelegatedAuthority(operationalRunInstance);
+    const source = {
+      currentChannelProvider: "gatewaychat",
+      currentChannelId: "123",
+      currentMessagingTarget: "123",
+    };
+    const run = { agentId: "ops", runId: operationalRunInstance.runId };
+    const capability = turns.mintMessageActionTurnCapability({
+      ...run,
+      sessionKey,
+      toolContext: source,
+    });
+    const recordReply = vi.fn();
+    const participant = { agentId: "ops", name: "Reviewer" };
+    try {
+      const tool = createMessageTool({
+        ...run,
+        ...source,
+        agentSessionKey: sessionKey,
+        messageActionTurnCapability: capability,
+      });
+      await withGroupThreadTurn(
+        { turn: { ...participant, round: 1, messageId: "inbound-1" }, participant, recordReply },
+        () =>
+          callers.withGatewayToolCallerIdentity(
+            {
+              agentId: "ops",
+              sessionKey,
+              operationalRunInstance,
+              gatewayContextResolver: () => context,
+            },
+            () => tool.execute("group-reply", { action: "send", message: "Draft answer" }),
+          ),
+      );
+    } finally {
+      turns.revokeMessageActionTurnCapability(capability);
+      runs.releaseAgentRunDelegatedAuthority(authority);
+    }
+    expect(recordReply.mock.calls).toEqual([[{ text: recorded }]]);
+  },
+);
+
 it("retains scheduled invocation config through bound Gateway dispatch after preparation waits", async () => {
   const source = new AbortController();
   const jobId = "scheduled-config-handoff";
@@ -204,7 +290,6 @@ it("retains scheduled invocation config through bound Gateway dispatch after pre
   const sessionKey = `agent:ops:cron:${jobId}:run:${runId}`;
   const run = { agentId: "ops", runId, sessionId };
   const policy = { version: 1, mode: "trusted" } as const;
-  // Only runtime config changes here; canonical job revocation has its own owner tests.
   const marker = cron.markCronJobActive(jobId);
   const entered = createDeferred<OpenClawConfig>();
   const release = createDeferred();

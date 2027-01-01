@@ -1,10 +1,3 @@
-/**
- * Synthetic event-boundary proof, not a live Gateway/provider benchmark.
- * Run in an isolated HOME/state/tmp with:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/terminal-assistant-snapshot-measure.ts
- * Pass --counts for an untimed diagnostic, --short for the short-answer control,
- * --text-only for a long reply without reasoning, or --cpu for separate thread-CPU diagnostics.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import os from "node:os";

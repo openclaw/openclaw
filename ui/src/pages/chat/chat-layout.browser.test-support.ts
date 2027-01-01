@@ -49,8 +49,6 @@ export function createChatLayoutBrowser() {
           viewport: { width, height },
         });
       } else {
-        // Static setContent fixtures do not mutate context-owned storage or routes,
-        // so they can share one context while their pages remain concurrent.
         page = await sharedLayoutContext.newPage();
         await page.setViewportSize({ width, height });
       }
@@ -111,7 +109,7 @@ export function readUiCss(): string {
     chat/composer chat/composer-queue chat/composer-queue-content chat/progress-card chat/composer-progress
     chat/composer-context-strip chat/text chat/grouped chat/tool-cards
     chat/working-indicator chat/question-card rail-header
-    chat/sidebar chat/sidebar-panels chat/session-rail chat/side-panel chat/mobile-host`;
+    chat/sidebar chat/sidebar-panels chat/side-panel chat/mobile-host`;
   return (cachedUiCss ??= styles
     .split(/\s+/)
     .map((name) => readStyleSheet(`ui/src/styles/${name}.css`))
@@ -119,7 +117,6 @@ export function readUiCss(): string {
 }
 
 export async function waitForLayoutSettled(page: Page, selector: string): Promise<void> {
-  // Container queries/content-visibility need a quiet window, not just matching frames.
   await page.evaluate(async (targetSelector) => {
     let previousGeometry: string | undefined;
     let stableFrames = 0;

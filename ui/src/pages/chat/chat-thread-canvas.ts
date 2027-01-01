@@ -80,8 +80,6 @@ export function collectCanvasTurns(
     previews: [],
     lastMatchingAssistantIndex: -1,
   };
-  // Rows in one turn share these facts so a tool result can see the assistant
-  // projection that follows it, without consuming a view from another turn.
   return historyItems.map((item, index) => {
     const message = normalizedHistory[index];
     const role = message && normalizeRoleForGrouping(message.role);
@@ -90,8 +88,6 @@ export function collectCanvasTurns(
     }
     if (role === "assistant" && message && matchesSearch(item.message)) {
       canvasTurn.lastMatchingAssistantIndex = index;
-      // A chat.final display copy is not a second placement instruction for a
-      // widget already owned by its recorded tool result.
       if (readLiveTerminalRunId(item.message)) {
         return canvasTurn;
       }
@@ -112,8 +108,6 @@ function collectMessageCanvasPreviews(messages: readonly unknown[]) {
     }
     const runId = transcriptRunId(source);
     const message = runId ? safeNormalizeMessage(source) : null;
-    // Assistant rows can carry tools; normalization classifies those as tool results.
-    // Canvas rendering still follows their source role.
     const sourceRole = asRecord(source)?.role;
     if (
       !message ||
@@ -213,7 +207,6 @@ export function omitOwnedCanvasPreviews(
   return projection;
 }
 
-/** Apply the same display projection before a snapshot loses the live run identity. */
 export function reconcileTerminalCanvasMessages(messages: unknown[]): unknown[] {
   const ownedCanvas = collectMessageCanvasPreviews(messages);
   let changed = false;
@@ -228,7 +221,6 @@ export function reconcileTerminalCanvasMessages(messages: unknown[]): unknown[] 
   return changed ? projected : messages;
 }
 
-/** Reconcile live copies after the owned previews and stream rows have been placed. */
 export function reconcileLiveCanvasPreviews(
   items: ChatItem[],
   hiddenKeys: ReadonlySet<string>,

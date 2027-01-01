@@ -252,6 +252,51 @@ struct GatewayProtocolGeneratedModelsTests {
     }
 
     @Test
+    func `gateway hello preserves millisecond timestamps and long uptimes on 32-bit watches`() throws {
+        let json = """
+        {
+          "type": "hello-ok", "protocol": 4,
+          "server": {"version": "test", "connId": "watch"},
+          "features": {"methods": [], "events": []},
+          "snapshot": {
+            "presence": [{
+              "ts": 1797800000000, "onlineSince": 1797700000000,
+              "lastActivityAt": 1797799999000, "connectionLastActivityAt": 1797799998000
+            }],
+            "health": {}, "stateVersion": {"presence": 1, "health": 1}, "uptimeMs": 3000000000
+          },
+          "auth": {"role": "operator", "scopes": ["operator.read"]}, "policy": {}
+        }
+        """
+        let hello = try JSONDecoder().decode(HelloOk.self, from: Data(json.utf8))
+        let entry = try #require(hello.snapshot.presence.first)
+        func expectMilliseconds(_ value: Int64?, _ expected: Int64, at location: SourceLocation = #_sourceLocation) {
+            #expect(value == expected, sourceLocation: location)
+        }
+        expectMilliseconds(entry.ts, 1_797_800_000_000)
+        expectMilliseconds(entry.onlinesince, 1_797_700_000_000)
+        expectMilliseconds(entry.lastactivityat, 1_797_799_999_000)
+        expectMilliseconds(entry.connectionlastactivityat, 1_797_799_998_000)
+        expectMilliseconds(hello.snapshot.uptimems, 3_000_000_000)
+    }
+
+    @Test
+    func `Watch agent selection decodes agents with and without millisecond creation times`() throws {
+        let json = """
+        {
+          "defaultId": "one", "mainKey": "main", "scope": "per-sender",
+          "agents": [{"id": "one"}, {"id": "two", "createdAt": 1797800000123}]
+        }
+        """
+        let result = try JSONDecoder().decode(AgentsListResult.self, from: Data(json.utf8))
+        #expect(result.agents.count == 2)
+        #expect(result.agents.first?.createdat == nil)
+        let second = try #require(result.agents.last)
+        let createdAt: Int64? = second.createdat
+        #expect(createdAt == 1_797_800_000_123)
+    }
+
+    @Test
     func `projects list result decodes a legacy projects-only payload`() throws {
         let result = try JSONDecoder().decode(
             ProjectsListResult.self,

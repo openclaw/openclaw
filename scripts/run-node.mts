@@ -67,7 +67,6 @@ type RunNodeMainParams = {
   cwd?: string;
   args?: string[];
   env?: NodeJS.ProcessEnv;
-  // Publication must join an asynchronous writer before releasing build ownership.
   runRuntimePostBuild?: (
     params?: Parameters<typeof runRuntimePostBuild>[0],
   ) => void | Promise<void>;
@@ -158,7 +157,6 @@ const resolvePrivateQaRequiredDistEntries = (distRoot: string) => [
 ];
 const isExcludedSource = (filePath: string, sourceRoot: string, sourceRootName: string) => {
   const relativePath = normalizePath(path.relative(sourceRoot, filePath));
-  // A basename starting with ".." still belongs to the source root.
   if (relativePath === ".." || relativePath.startsWith("../")) {
     return false;
   }
@@ -246,8 +244,6 @@ const isImmutableGitDeployment = (deps: RunNodeRequirementDeps) => {
     const deployment = JSON.parse(
       deps.fs.readFileSync(path.join(deps.cwd, "deployment.json"), "utf8"),
     );
-    // Deployment ownership outranks source-checkout freshness. A mismatched
-    // checkout must fail closed instead of repairing manager-owned artifacts.
     return (
       deployment?.kind === "git" &&
       typeof deployment.sourceHead === "string" &&
@@ -470,7 +466,6 @@ const listRequiredCoreRuntimePostBuildOutputs = (deps: RunNodeRequirementDeps) =
 
 const hasMissingRequiredRuntimePostBuildOutput = (deps: RunNodeRequirementDeps) => {
   const builtPluginEntries = listBuiltBundledPluginEntries(deps);
-  // Keep discovery failures ahead of missing-output checks.
   const requiredOutputGroups = [
     listRequiredCoreRuntimePostBuildOutputs(deps),
     listRequiredOpenClawExtensionAliasOutputs(deps),
@@ -524,8 +519,6 @@ export const resolveBuildRequirement = (
   }
   if (currentHead) {
     const dirty = hasDirtySourceTree(deps);
-    // Preserve the portable clean-artifact contract; fingerprints are needed
-    // for dirty inputs and test capsules whose private carrier HEAD changed.
     if (
       !headChanged &&
       dirty === false &&
@@ -538,9 +531,6 @@ export const resolveBuildRequirement = (
         ? { shouldBuild: true, reason: "missing_bundled_plugin_dist_entry" }
         : { shouldBuild: false, reason: "clean" };
     }
-    // Dirty inputs whose bytes match the stamp reuse dist: a co-located launcher
-    // must not republish outputs a running source Gateway executes. Without
-    // allowEquivalentInputs, a changed HEAD already returned above.
     if (stamp.inputSignature !== null && !immutable) {
       if (stamp.inputSignature !== resolveRunNodeInputSignature(deps, "build")) {
         return { shouldBuild: true, reason: "build_inputs_changed" };
@@ -975,9 +965,7 @@ const pruneRunNodeCpuProfiles = (deps: RunNodeDeps, absoluteProfileDir: string) 
   for (const profile of profiles.slice(0, deleteCount)) {
     try {
       deps.fs.rmSync(profile.filePath, { force: true });
-    } catch {
-      // Best-effort artifact rotation; profiling should not fail the command.
-    }
+    } catch {}
   }
 };
 
@@ -996,8 +984,6 @@ const resolveRunNodeCpuProfileArgs = (deps: RunNodeDeps) => {
   pruneRunNodeCpuProfiles(deps, commandProfileDir);
   const relativeProfileDir = path.relative(deps.cwd, commandProfileDir) || commandProfileDir;
   logRunner(`Writing Node CPU profiles to ${relativeProfileDir}.`, deps);
-  // Respawns and workers inherit these flags. Node's default names include the
-  // actual PID and thread ID; a fixed name lets the last launcher overwrite them.
   return ["--cpu-prof", `--cpu-prof-dir=${commandProfileDir}`];
 };
 
@@ -1031,9 +1017,7 @@ const signalSpawnedProcess = (
   }
   try {
     childProcess.kill?.(signal);
-  } catch {
-    // Best-effort only. Exit handling still happens via the child "exit" event.
-  }
+  } catch {}
 };
 
 const waitForSpawnedProcess = async (
@@ -1049,8 +1033,6 @@ const waitForSpawnedProcess = async (
   const useProcessGroup = shouldUseRunNodeChildProcessGroup(deps);
 
   const onMessage = (message: unknown) => {
-    // The child declares lifecycle needs before interruption; freezing this at
-    // the first signal prevents late messages from extending shutdown forever.
     if (forwardedSignal) {
       return;
     }
@@ -1119,8 +1101,6 @@ const getInterruptedSpawnOutcome = (
   platform: NodeJS.Platform,
 ): RunNodeExit | null => {
   if (res.exitSignal) {
-    // The child did not acknowledge completion. A numeric exit could let the
-    // watch parent retry after the owner of detached workers has disappeared.
     return platform === "win32" ? getSignalExitCode(res.exitSignal) : res.exitSignal;
   }
   if (res.forwardedSignal) {
@@ -1132,13 +1112,9 @@ const getInterruptedSpawnOutcome = (
 const runNodeChild = async (deps: RunNodeDeps, args: string[], execPath = deps.execPath) => {
   deps.cancellation.signal.throwIfAborted();
   const useProcessGroup = shouldUseRunNodeChildProcessGroup(deps);
-  // The source launcher must leave the Gateway time to drain and close under
-  // the same stop policy as an installed service. Other commands keep 5s.
   const shutdownGraceMs = isForegroundGatewayRunArgv([deps.execPath, "openclaw.mjs", ...deps.args])
     ? GATEWAY_SERVICE_STOP_TIMEOUT_MS
     : RUN_NODE_DEFAULT_SHUTDOWN_GRACE_MS;
-  // The parent route grants lifecycle IPC; generic children must not extend
-  // the launcher's five-second force-kill boundary with a shaped message.
   const acceptShutdownGrace =
     getCommandArgsWithRootOptions([deps.execPath, "openclaw.mjs", ...deps.args], {
       commandPath: ["qa", "mantis", "run"],
@@ -1357,9 +1333,7 @@ export const acquireRunNodeBuildLock = async (
           )}\n`,
           "utf8",
         );
-      } catch {
-        // Owner metadata is diagnostic only; the directory itself is the lock.
-      }
+      } catch {}
       let released = false;
       const removeLockDir = () => {
         if (released) {
@@ -1368,10 +1342,7 @@ export const acquireRunNodeBuildLock = async (
         released = true;
         try {
           deps.fs.rmSync(lockDir, { recursive: true, force: true });
-        } catch {
-          // Best-effort cleanup; a follow-up waiter will fall back to staleness
-          // detection if the directory is still present.
-        }
+        } catch {}
       };
       deps.process.on("exit", removeLockDir);
       return () => {
@@ -1399,7 +1370,6 @@ export const acquireRunNodeBuildLock = async (
       if (consumeWaitLog()) {
         logRunner("Waiting for TypeScript/runtime artifact lock.", deps);
       }
-      // Cancellation must wake a contended wait, not only the next poll.
       await delay(pollMs, undefined, signal ? { signal } : undefined);
     }
   }
@@ -1446,8 +1416,6 @@ const withRunNodeRuntimePublication = async <T,>(deps: RunNodeDeps, publish: () 
 };
 
 const syncRuntimeArtifacts = async (deps: RunNodeDeps) => {
-  // Metadata sync prunes plugins outside its selection, and this refresh cannot
-  // recompile them. Keep the private QA plugins a private QA build compiled.
   const privateQaBuild = deps.privateQaRequiredDistEntries.every(
     (entry) => statMtime(entry, deps.fs) != null,
   );
@@ -1586,8 +1554,6 @@ const canUseStampedGatewayClientDist = (deps: RunNodeDeps) => {
   ) {
     return false;
   }
-  // Remote clients intentionally use existing dist. Retain metadata/output checks
-  // without treating producer source cleanliness as a client rebuild requirement.
   return !resolveRuntimePostBuildRequirement(deps, {
     requireCleanInputs: false,
     allowEquivalentInputs: true,
@@ -1626,7 +1592,6 @@ function createRunNodeDeps(params: RunNodeMainParams) {
   const args = params.args ?? process.argv.slice(2);
   const execPath = process.execPath;
   const env = params.env ? { ...params.env } : { ...process.env };
-  // Select this checkout's plugins over tracked installs without changing source/dist loading.
   env.OPENCLAW_DEV_SOURCE_ROOT ??= cwd;
   applyRunNodeCliProfile(args, env, execPath);
   const mutableState: RunNodeMutableState = {
@@ -1658,7 +1623,6 @@ function createRunNodeDeps(params: RunNodeMainParams) {
   };
 }
 
-/** Read-only build admission shared by explicit test preparation and the source runner. */
 export function resolveRunNodePreparation(
   cwd: string,
   env: NodeJS.ProcessEnv,
@@ -1667,8 +1631,6 @@ export function resolveRunNodePreparation(
   const deps = createRunNodeDeps({ cwd, env, args: [] });
   let build = resolveBuildRequirement(deps, options).shouldBuild;
   let runtime = !build && resolveRuntimePostBuildRequirement(deps, options).shouldSync;
-  // A partial refresh must not relabel an older compiled generation while CLI
-  // and UI metadata still retain its identity. Reuse only a coherent generation.
   if (
     !build &&
     runtime &&
@@ -1696,8 +1658,6 @@ export async function runNodeMain(params: RunNodeMainParams = {}): Promise<RunNo
     );
   }
   deps.outputTee = createRunNodeOutputTee(deps);
-  // Children own signal forwarding; retain cancellation across in-process steps
-  // and join active work before releasing its locks.
   let interruptedSignal: NodeJS.Signals | undefined;
   const signalHandlers = FORWARDED_SIGNALS.map(
     (signal) =>
@@ -1716,7 +1676,6 @@ export async function runNodeMain(params: RunNodeMainParams = {}): Promise<RunNo
   let cleanupJoined = true;
   const finishRun = async (exitCode: RunNodeExit): Promise<RunNodeExit> => {
     const outcome = await closeRunNodeOutputTee(deps, exitCode);
-    // Keep cancellation live until custody is relinquished, then choose the status.
     const release = releaseCleanup;
     releaseCleanup = undefined;
     await release?.(cleanupJoined, true);
@@ -1726,7 +1685,6 @@ export async function runNodeMain(params: RunNodeMainParams = {}): Promise<RunNo
   };
 
   try {
-    // This owner can detach children; its shim must wait for our signal cleanup.
     releaseCleanup = await acquireManagedCleanup(deps.cancellation.signal);
     let exitCode: RunNodeExit = 1;
     if (shouldFastPathExistingDist(deps)) {
@@ -1852,7 +1810,6 @@ export async function runNodeMain(params: RunNodeMainParams = {}): Promise<RunNo
     }
     throw error;
   } finally {
-    // Relinquish custody before callers may relay an uncatchable native signal.
     try {
       await releaseCleanup?.(cleanupJoined, true);
     } finally {

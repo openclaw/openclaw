@@ -8,7 +8,6 @@ import type { SessionPendingInput } from "./session-pending-input.types.js";
 
 export type PendingInputAudience = { profileId: string; revokedOnly?: true };
 
-/** Marks an input cancelled by an access reduction, unlike a revoked operator credential. */
 export function markParticipationRevokedMessageJson(messageJson: string): string {
   const message = parseSessionPendingInputMessage(messageJson);
   return JSON.stringify({
@@ -17,7 +16,6 @@ export function markParticipationRevokedMessageJson(messageJson: string): string
   });
 }
 
-/** Participation-revoked prompts belong to their author, not the shared conversation. */
 export function pendingInputAudienceEligibility(
   database: Pick<OpenClawAgentDatabase, "db">,
   audience: PendingInputAudience,
@@ -42,7 +40,6 @@ export function pendingInputAudienceEligibility(
     : eb.or([eb("end_cause", "is", null), eb("end_cause", "!=", "revoked"), shared, own]);
 }
 
-/** Apply the audience rule to one projected input read by exact ID. */
 export function isPendingInputVisibleToProfile(
   input: Pick<SessionPendingInput, "endCause" | "message">,
   profileId: string | undefined,

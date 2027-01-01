@@ -13,8 +13,6 @@ type ModuleBytes = { module: string; rawBytes: number; standaloneGzipBytes: numb
 
 const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-// Only the first VLQ field is needed to locate a generated range. Node owns
-// decoding the source identity and the remaining source-map fields.
 function generatedColumns(mappings: string): Array<{ column: number; mapped: boolean }> {
   let column = 0;
   return mappings
@@ -37,7 +35,6 @@ function generatedColumns(mappings: string): Array<{ column: number; mapped: boo
         shift += 5;
       }
       column += (value & 1) === 1 ? -Math.floor(value / 2) : Math.floor(value / 2);
-      // A one-field segment explicitly ends the previous source's range.
       return { column, mapped: digits < segment.length };
     });
 }
@@ -62,7 +59,6 @@ function moduleKey(sourceRoot: string, source: string): string {
 
 type ModuleSpan = { start: number; end: number; module?: string };
 
-/** Generated columns and coverage offsets both use UTF-16, not UTF-8 bytes. */
 function readAssetSpans(distDir: string, file: string) {
   const assetPath = path.join(distDir, file);
   const code = fs.readFileSync(assetPath, "utf8");
@@ -107,7 +103,6 @@ function readAssetSpans(distDir: string, file: string) {
       lastMappingColumn = column;
     }
     append(line.length);
-    // A source-map range ends at its generated line; it does not own line breaks.
     if (lineIndex < lines.length - 1) {
       spans.push({ start: lineOffset + line.length, end: lineOffset + line.length + 1 });
     }
@@ -133,7 +128,6 @@ function readAssetAttribution(distDir: string, file: string) {
   return { modules, unmapped, missingSourceMap };
 }
 
-/** Attribute emitted JS ranges, never unbundled source or source-map contents. */
 export function collectControlUiModuleAttribution(distDir: string, graphs: BootGraphs) {
   const cache = new Map<string, ReturnType<typeof readAssetAttribution>>();
   return Object.fromEntries(
@@ -234,7 +228,6 @@ function coverageAssetFile(url: string): string | undefined {
   return pathname?.match(/(?:^|\/)(assets\/[^/]+\.m?js)$/u)?.[1];
 }
 
-/** Attribute exact emitted text; source-map sourcesContent is never measured. */
 export function collectControlUiCoverageAttribution(
   distDir: string,
   coverage: readonly ControlUiScriptCoverage[],

@@ -26,7 +26,6 @@ vi.mock("../browser/control-auth.js", () => ({
   shouldAutoGenerateBrowserAuth: vi.fn(() => false),
 }));
 
-// This suite tests shared state; server auth/bind suites cover real HTTP listeners.
 vi.mock("../browser/http-listen.js", () => ({
   listenBrowserHttpServer: vi.fn(async () => createServer()),
 }));

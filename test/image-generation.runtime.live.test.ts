@@ -1,4 +1,3 @@
-// Live image generation runtime tests cover image provider runtime behavior.
 import {
   registerProviderPlugin,
   requireRegisteredProvider,
@@ -31,7 +30,6 @@ const describeLive = LIVE ? describe : describe.skip;
 const providerFilter = parseLiveCsvFilter(process.env.OPENCLAW_LIVE_IMAGE_GENERATION_PROVIDERS, {
   lowercase: false,
 });
-// Case labels are lowercased; provider ids retain their original casing.
 const caseFilter = parseLiveCsvFilter(process.env.OPENCLAW_LIVE_IMAGE_GENERATION_CASES);
 const envModelMap = parseProviderModelMap(process.env.OPENCLAW_LIVE_IMAGE_GENERATION_MODELS);
 const DEFAULT_LIVE_IMAGE_GENERATION_TIMEOUT_MS = 120_000;

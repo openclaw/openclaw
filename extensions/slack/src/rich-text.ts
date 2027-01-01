@@ -36,8 +36,6 @@ export function renderSlackRichText(
         return "";
       }
 
-      // Legacy tables traverse any element container; message fallback accepts only
-      // Slack's named containers. Keep that historical trust boundary mode-owned.
       if (
         Array.isArray(element.elements) &&
         (table || RICH_TEXT_CONTAINER_TYPES.has(element.type))
@@ -52,7 +50,6 @@ export function renderSlackRichText(
       if (element.type === "text" && typeof element.text === "string") {
         return literal(element.text);
       }
-      // Table cells also preserve display text on unknown leaf shapes.
       if (table) {
         const text = readNonBlankString(element.text);
         if (text) {
@@ -84,7 +81,6 @@ export function renderSlackRichText(
             return "";
           }
           const date = new Date(element.timestamp * 1000);
-          // Slack's display format depends on the viewer; keep this fallback in UTC.
           return Number.isNaN(date.getTime()) ? "" : date.toISOString();
         }
         default:

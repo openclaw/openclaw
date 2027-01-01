@@ -22,18 +22,15 @@ export type ChatSessionSharingMobileAdapter = {
   options: ChatSessionSharingOptionsProps;
   sharing: ChatSessionSharingMobileProps;
   access: ChatSessionAccessMobileProps;
-  /** Call on native destination entry/re-entry, not on every render. */
   prepare: () => void;
 };
 
-/** Create once under the retained session owner; read must expose live native Sharing props. */
 export function createChatSessionSharingMobileAdapter(
   read: () => PreparedChatSessionSharing | null | undefined,
   navigation: {
     onOpenSharing: () => void;
     onOpenAccess: () => void;
     onApplied: () => void;
-    /** Host-owned destination instance; undefined while Session access is not presented. */
     accessTarget: () => object | undefined;
   },
 ): ChatSessionSharingMobileAdapter {
@@ -147,6 +144,21 @@ export function createChatSessionSharingMobileAdapter(
     },
     get personActivity() {
       return source()?.personActivity;
+    },
+    get onToolGrantsClear() {
+      return source()?.onToolGrantsClear;
+    },
+    get toolGrantRevokeDisabledReason() {
+      return unavailable() ?? source()?.toolGrantRevokeDisabledReason;
+    },
+    get onToolGrantRevoke() {
+      return source()?.onToolGrantRevoke
+        ? (identityId: string, tool: string) => {
+            if (!permissions.toolGrantRevokeDisabledReason && !pending()) {
+              void presentation.select(`tool-grant:${identityId}\0${tool}`);
+            }
+          }
+        : undefined;
     },
     onPermissionChange: (identityId, level) => {
       const current = source();

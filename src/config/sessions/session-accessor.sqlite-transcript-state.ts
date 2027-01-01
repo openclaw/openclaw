@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { engineGreatest } from "../../infra/database-engine/scalar.js";
 import {
-  createSqliteQueryCache,
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   prepareSqliteQueryTakeFirstSync,
@@ -57,8 +56,10 @@ import {
   type TranscriptMutationOptions,
 } from "./session-transcript-mutation-projection.js";
 import { resolveDeliveryProvenCanonicalSessionKey } from "./store-entry.js";
+import { releaseTranscriptRows } from "./transcript-v2-ranges.js";
+import { createTranscriptQueryCache } from "./transcript-v2-reads.js";
 
-const transcriptContextVersionQuery = createSqliteQueryCache((database: EngineConnection) => {
+const transcriptContextVersionQuery = createTranscriptQueryCache((database: EngineConnection) => {
   const db = getSessionKysely(database);
   return prepareSqliteQueryTakeFirstSync<
     string,
@@ -140,7 +141,6 @@ export function readTranscriptContextVersionInTransaction(
   };
 }
 
-/** Preparation consumes cold presence and the matching version from one read phase. */
 export function readTranscriptContextStateInTransaction(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
@@ -164,7 +164,6 @@ function createTranscriptGeneration(): string {
   return randomUUID().replaceAll("-", "");
 }
 
-/** Read the current raw transcript generation inside the caller's transaction. */
 export function readTranscriptGenerationInTransaction(
   database: OpenClawAgentDatabase,
   sessionId: string,
@@ -183,7 +182,6 @@ export function readTranscriptGenerationInTransaction(
   )?.generation;
 }
 
-/** Materialize a generation once; pure appends must preserve an existing token. */
 export function ensureTranscriptGenerationInTransaction(
   database: OpenClawAgentDatabase,
   sessionId: string,
@@ -199,7 +197,6 @@ export function ensureTranscriptGenerationInTransaction(
   }
 }
 
-/** Rotate the watermark in the same transaction as destructive transcript replacement. */
 export function rotateTranscriptGenerationInTransaction(
   database: OpenClawAgentDatabase,
   sessionId: string,
@@ -207,7 +204,6 @@ export function rotateTranscriptGenerationInTransaction(
   const generation = writeTranscriptGeneration(database, sessionId, true);
   const actor = readSessionActorTransactionState(database, { sessionId });
   if (actor) {
-    // Later publication in this transaction must carry the rotated token.
     actor.hot.transcript.version.generation = generation;
     actor.hot.transcript.watermark.generation = generation;
   }
@@ -237,7 +233,6 @@ function writeTranscriptGeneration(
   });
 }
 
-/** These facts live only for the synchronous append, never across transactions. */
 export function readTranscriptAppendStateInTransaction(
   database: OpenClawAgentDatabase,
   scope: ResolvedTranscriptScope,
@@ -454,7 +449,6 @@ export function readNextTranscriptSeq(database: OpenClawAgentDatabase, sessionId
   return maxSeq + 1;
 }
 
-// Only compilation is retained; writer transactions must see their latest mutation fences.
 export function readTranscriptMutationStateInTransaction(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
@@ -618,6 +612,7 @@ export function deleteTranscriptEventsInTransaction(
 ): boolean {
   return withSqliteDatabaseWriteScope(database.db, [sqliteSessionIdWriteScope(sessionId)], () => {
     assertSessionTranscriptHot(database.db, sessionId);
+    releaseTranscriptRows(database.db, sessionId);
     const db = getSessionKysely(database.db);
     const result = executeSqliteQuerySync(
       database.db,
@@ -656,7 +651,6 @@ export function pruneTranscriptReactionsInTransaction(
         executeSqliteQuerySync(database.db, query);
         return;
       }
-      // A suffix rewrite must not prune a retained, legacy unindexed prefix.
       for (let start = 0; start < removedEventIds.length; start += 500) {
         executeSqliteQuerySync(
           database.db,
@@ -699,8 +693,6 @@ export function recordTranscriptReplacementMutation(
     touchTranscriptMutationInTransaction(database, sessionId, options);
     return;
   }
-  // Maintenance rewrites must invalidate in-flight projections without making an old session
-  // look newly active. A one-tick advance preserves ordering while changing the snapshot key.
   advanceTranscriptMutationAtInTransaction(database, sessionId, preservedUpdatedAt, {
     strictly: true,
     ...options,

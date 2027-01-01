@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { normalizeModifiers, parseKeyChord, scalePoint } from "./actions.js";
 
-// normalizeKey is internal; exercise it through parseKeyChord's final segment.
 const normalizeKey = (input: string) => parseKeyChord(input, "linux").key;
 
 describe("cua-computer key normalization", () => {
@@ -28,9 +27,6 @@ describe("cua-computer key normalization", () => {
     expect(parseKeyChord("cmd+c", "linux")).toEqual({ key: "c", modifiers: ["meta"] });
   });
 
-  // Digits and punctuation are shifted on some keyboard layouts, and cua-driver
-  // drops that shift state, so they must be rejected toward the type action
-  // rather than silently degraded.
   it.each(["1", "+", "?", "é"])("rejects layout-shifted key %s toward the type action", (input) => {
     expect(() => normalizeKey(input)).toThrow("COMPUTER_UNSUPPORTED_KEY");
   });

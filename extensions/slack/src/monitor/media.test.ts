@@ -16,6 +16,7 @@ import {
 } from "openclaw/plugin-sdk/ssrf-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SlackFile } from "../types.js";
+import type { SlackMediaPreparation } from "./media-types.js";
 import {
   resolveSlackAttachmentContent,
   resolveSlackMedia,
@@ -399,13 +400,19 @@ describe("resolveSlackMedia", () => {
       fileName: "test.jpg",
     });
     const file = privateFile("test.jpg");
+    const preparedMedia: SlackMediaPreparation = new Map();
     try {
-      const result = await resolveAttachments({ files: [file] });
+      const result = await resolveAttachments({ files: [file], preparedMedia });
 
       await expect(fs.stat(savedPath)).rejects.toMatchObject({ code: "ENOENT" });
       expect(result?.media).toEqual([]);
       expect(result?.files).toEqual([{ ...file, reason: "blocked: unexpected HTML content" }]);
       expect(result).toMatchObject({ unavailableMediaCount: 1 });
+      expect(await resolveAttachments({ files: [file], preparedMedia })).toMatchObject({
+        media: [],
+        files: [{ ...file, reason: "blocked: unexpected HTML content" }],
+        unavailableMediaCount: 1,
+      });
       expect(mediaWarnMock).toHaveBeenCalledExactlyOnceWith("slack: file unavailable", {
         fileId: undefined,
         reason: "download-failed",
@@ -416,7 +423,6 @@ describe("resolveSlackMedia", () => {
   });
 
   it("overrides video/* MIME to audio/* for slack_audio voice messages", async () => {
-    // MP4 sniffing must not undo the voice-message MIME override.
     saveRemoteMediaMock.mockResolvedValueOnce({
       ...createSavedMedia("/tmp/voice.mp4", "video/mp4"),
       fileName: "voice.mp4",
@@ -453,13 +459,26 @@ describe("resolveSlackMedia", () => {
     );
 
     const unavailableFiles = new Map<SlackFile, string>();
-    const result = await resolveMedia({ files, unavailableFiles });
+    const preparedMedia: SlackMediaPreparation = new Map();
+    const result = await resolveMedia({ files, unavailableFiles, preparedMedia });
 
     const media = expectSlackMediaResult(result);
     expect(media).toHaveLength(8);
     expect(saveMediaBufferMock).toHaveBeenCalledTimes(8);
     expect(mockFetch).toHaveBeenCalledTimes(8);
     expect([...unavailableFiles]).toEqual([[files[8], "omitted: 8-file limit"]]);
+    unavailableFiles.clear();
+    const survivors = await resolveMedia({
+      files: files.slice(1),
+      unavailableFiles,
+      preparedMedia,
+    });
+    expect(survivors).toHaveLength(8);
+    expect(survivors?.slice(0, 7)).toEqual(media.slice(1));
+    expect(survivors?.at(-1)?.placeholder).toContain("file-8.jpg");
+    expect([...unavailableFiles]).toEqual([]);
+    expect(mockFetch).toHaveBeenCalledTimes(9);
+    expect(saveMediaBufferMock).toHaveBeenCalledTimes(9);
   });
 
   it("uses global fetch without a dispatcher even when fetch is mocked", async () => {
@@ -609,6 +628,26 @@ describe("Slack message file intake", () => {
     expect(saveRemoteMediaMock).toHaveBeenCalledOnce();
     expect(result?.rawBody).toContain(
       "FZIP.png (image/png, fileId: FZIP) unavailable (larger than the 20MB limit; send a smaller file or share it another way, or an operator can raise channels.slack.mediaMaxMb)",
+    );
+  });
+
+  it("names the limit when a forwarded image body exceeds the media cap", async () => {
+    mockFetch.mockResolvedValueOnce(mediaResponse("x".repeat(1025), "image/png"));
+    saveRemoteMediaMock.mockImplementationOnce(async (params) => {
+      const fetched = await readRemoteMediaBufferMock(params);
+      if (fetched.buffer.byteLength > params.maxBytes!) {
+        throw new MediaFetchError("max_bytes", "payload exceeds maxBytes");
+      }
+      return saveFetchedMedia(fetched, params);
+    });
+
+    const result = await resolveMessageFiles({
+      attachments: [{ is_share: true, image_url: "https://files.slack.com/forwarded.png" }],
+    });
+
+    expect(result?.effectiveDirectMedia).toBeNull();
+    expect(result?.rawBody).toContain(
+      "Forwarded image unavailable (larger than the 1KB limit; send a smaller file or share it another way, or an operator can raise channels.slack.mediaMaxMb)",
     );
   });
 
@@ -785,12 +824,11 @@ describe("resolveSlackAttachmentContent", () => {
   });
 
   it("extracts text from forwarded shared attachments", async () => {
-    const result = await resolveAttachments({
-      attachments: [{ is_share: true, author_name: "Bob", text: "Please review this" }],
-    });
+    const forward = { is_share: true, author_name: "Bob", text: "Please review this" };
+    const result = await resolveAttachments({ attachments: [forward] });
 
     expect(result).toEqual({
-      text: "[Forwarded message from Bob]\nPlease review this",
+      textByAttachment: new Map([[forward, "[Forwarded message from Bob]\nPlease review this"]]),
       media: [],
       unavailableMediaCount: 0,
     });

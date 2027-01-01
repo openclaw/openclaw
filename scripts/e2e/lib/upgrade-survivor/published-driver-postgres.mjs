@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Published npm updater, populated PostgreSQL stores, and a foreground Gateway.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -11,6 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { isCommandCancellation, runCancelableCommand } from "../../../lib/cancelable-command.mts";
 import { toErrorObject } from "../../../lib/error-format.mts";
 import { runManagedCommand } from "../../../lib/managed-child-process.mts";
+import { writtenSchemas } from "./written-schemas.mjs";
 
 const baseline = "2026.11.5";
 const [candidateArg, artifactsArg] = process.argv.slice(2);
@@ -22,7 +22,6 @@ assert(
 const candidate = fs.realpathSync(candidateArg);
 const artifacts = path.resolve(artifactsArg);
 fs.mkdirSync(artifacts, { recursive: true });
-// The updater requires owner-only write access along its snapshot paths.
 process.umask(0o077);
 
 process.exitCode = await runCancelableCommand(async (signal) => {
@@ -226,7 +225,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         message: marker,
       });
       assert(injected.ok && injected.messageId);
-      // A real credential and an existing agent anchor exercise pre-plugin Doctor's auth.order scan.
       const saved = await call("save-profile", "models.authSetApiKey", {
         agentId: "main",
         provider: "fixture",
@@ -286,11 +284,13 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     );
     assert.equal(update.status, "ok");
     assert.deepEqual(installedBuild(), targetBuild);
-    // The installed updater must migrate both stores before a candidate Doctor or Gateway can hide a missed migration.
     const after = await inspectStores("after");
     for (const role of ["state", "agent"]) {
       assert.equal(after[role].storeId, before[role].storeId);
-      assert.equal(after[role].version, targetManifest.openclaw.schemaVersions[role]);
+      assert.equal(
+        after[role].version,
+        writtenSchemas(targetManifest.openclaw.schemaVersions)[role],
+      );
     }
     await withGateway("after", targetBuild, assertPublishedData);
     console.log(

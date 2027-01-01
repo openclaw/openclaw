@@ -13,7 +13,6 @@ import {
   type SkillsSourcePlanInput,
 } from "./discovery-worker-contract.js";
 
-/** Capture policy once; selecting and reading filesystem roots stays on the worker. */
 export function captureSkillsSourcePlanInput(
   workspaceDir: string,
   options: WorkspaceSkillSourcePlanOptions,

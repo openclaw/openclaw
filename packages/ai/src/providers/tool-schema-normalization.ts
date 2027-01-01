@@ -41,9 +41,6 @@ function isNullSchemaLike(schema: unknown): boolean {
   return Array.isArray(schema.enum) && schema.enum.includes(null);
 }
 
-// Annotation-only keywords whose null values can be dropped without changing
-// what the schema accepts; null constraint keywords must stay so projection
-// quarantines the tool instead of widening it.
 const OPENAI_NULLABLE_ANNOTATION_KEYS = new Set([
   "default",
   "description",
@@ -70,14 +67,12 @@ function inferUnionBranchType(schema: Record<string, unknown>): string | undefin
       types.add(type);
     }
   }
-  // Conflicting hints and unconstrained branches do not have one safe inferred type.
   return types.size === 1 ? types.values().next().value : undefined;
 }
 
 type SchemaProfile = "compat" | "openapi" | "moonshot";
 const publishedNormalizations = createToolSchemaNormalizationCache<unknown>();
 
-// Profiles retain their schema-slot scope, map-name handling and root promotion.
 function normalizeToolSchemaRecursive(
   schema: unknown,
   profile: SchemaProfile | `${SchemaProfile}-map`,
@@ -114,8 +109,6 @@ function normalizeToolSchemaRecursive(
   const nullable = profile === "openapi" && record.nullable === true;
   const entries: Array<[string, unknown]> = [];
   for (const [key, value] of Object.entries(record)) {
-    // Repair only null-valued entries that carry no constraint semantics.
-    // Null constraints stay invalid so projection quarantines the tool.
     if (
       profile === "compat" &&
       value === null &&
@@ -141,7 +134,6 @@ function normalizeToolSchemaRecursive(
         next = normalizeToolSchemaRecursive(value, profile, 1);
       } else if (OPENAPI_ARRAY_KEYS.has(key) && Array.isArray(value)) {
         const nextEntries = value.map((entry) => normalizeToolSchemaRecursive(entry, profile, 1));
-        // A changed sibling exposes copies even when this array's entries are unchanged.
         changed ||= nextEntries.some((entry, index) => entry !== value[index]);
         entries.push([key, nextEntries]);
         continue;
@@ -170,7 +162,6 @@ function normalizeToolSchemaRecursive(
     changed ||= next !== value;
     entries.push([key, next]);
   }
-  // Schema names are literal data; indexed writes would invoke __proto__'s setter.
   const normalized = Object.fromEntries<unknown>(entries);
 
   if (mapProfile) {
@@ -232,8 +223,6 @@ function normalizeToolSchemaRecursive(
       normalized.type = hasObjectShapeHints ? "object" : "array";
       changed = true;
     } else if (hadNullType && !("type" in normalized)) {
-      // Without an unambiguous shape, retain the invalid type so projection
-      // rejects the tool instead of widening it to an unconstrained schema.
       normalized.type = null;
     }
     if (normalized.type === "object" && !("properties" in normalized)) {
@@ -289,7 +278,6 @@ export function normalizeToolSchema(
       return cached;
     }
   }
-  // Publication already bounded and detached the schema; mutable inputs still need admission.
   const bounded = source ?? truncateToolSchemaDepth(schema, toolName);
   const normalized = inheritToolSchemaTruncation(
     bounded,

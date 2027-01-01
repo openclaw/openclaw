@@ -26,6 +26,7 @@ import {
   getBeforeToolCallHookContext,
   getBeforeToolCallSourceTool,
 } from "./before-tool-call-metadata.js";
+import { createCoreCodingTools } from "./core-coding-tools.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 import { createZeroUsageFixture } from "./test-helpers/usage-fixtures.js";
 
@@ -83,7 +84,46 @@ async function runToolCall(
   return { messages, events, streamCalls };
 }
 
-describe("direct process tool schema", () => {
+describe("process tool schema", () => {
+  it("corrects a misplaced action before the registered lazy process tool executes", async () => {
+    const tool = createCoreCodingTools({
+      codingRoot: process.cwd(),
+      containmentRoot: process.cwd(),
+      includeBaseCodingTools: false,
+      shellTools: "full",
+      workspaceOnly: false,
+      readOnly: false,
+      applyPatchEnabled: false,
+      applyPatchWorkspaceOnly: true,
+      execDefaults: {},
+      processDefaults: {},
+    }).find((candidate) => candidate.name === "process");
+    assert.isDefined(tool);
+    const { events, messages } = await runToolCall(tool, { command: "log" }, "call-lazy-process");
+    expect(messages.find((message) => message.role === "toolResult")?.content).toMatchObject([
+      { type: "text", text: expect.stringContaining('Use action: "log" instead of command') },
+    ]);
+    expect(events.find((event) => event.type === "tool_execution_end")).toMatchObject({
+      executionStarted: false,
+      errorKind: "argument-validation",
+    });
+  });
+
+  it.each([
+    [{ command: "log", sessionId: "example-id" }, 'Use action: "log" instead of command'],
+    [{ command: "echo example-id" }, "To start a shell command, use exec if available"],
+    [
+      { action: "poll", session: "example-id", timeout: 300000 },
+      "Use sessionId instead of session",
+    ],
+  ] as const)("corrects misnamed process fields for %o without acting", async (args, hint) => {
+    const tool = createProcessTool();
+    const { messages } = await runToolCall(tool, args, "call-misnamed-process-field");
+    const result = messages.find((message) => message.role === "toolResult");
+    expect(result?.content).toMatchObject([{ type: "text", text: expect.stringContaining(hint) }]);
+    expect(JSON.stringify(result?.content)).not.toContain("example-id");
+  });
+
   it("rejects unknown process actions without starting execution", async () => {
     const processTool = createProcessTool();
     const execute = vi.spyOn(processTool, "execute");

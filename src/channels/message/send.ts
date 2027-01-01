@@ -97,7 +97,6 @@ export type DurableMessageBatchSendResult =
       payloadOutcomes?: DurableMessagePayloadDeliveryOutcome[];
     };
 
-/** Whether platform delivery completed or advanced far enough that retry could duplicate it. */
 export function durableMessageBatchMayHaveReachedRecipient(
   result: DurableMessageBatchSendResult,
 ): boolean {
@@ -130,7 +129,6 @@ export type SerializedDurableMessagePayloadOutcome =
 export function serializeDurableMessagePayloadOutcomes(
   outcomes: DurableMessageBatchSendResult["payloadOutcomes"],
   options?: {
-    /** Internal diagnostics may retain hook metadata; model-facing JSON results must omit it. */
     includeHookEffect?: boolean;
   },
 ): SerializedDurableMessagePayloadOutcome[] | undefined {
@@ -165,7 +163,6 @@ const neverAbortedSignal = new AbortController().signal;
 
 export type DurableMessageSendContextParams = DurableMessageBatchSendParams & {
   durability?: Exclude<MessageDurabilityPolicy, "disabled">;
-  /** Runs after the durable queue intent exists and before platform delivery starts. */
   onDeliveryIntent?: (intent: DurableMessageSendIntent) => void;
   preview?: LiveMessageState<ReplyPayload>;
   onPreviewUpdate?: (
@@ -272,7 +269,6 @@ async function withMessageSendContext<T>(
       try {
         const results = await deliver({
           ...deliveryParams,
-          // Public SDK callers cannot select a private conversation storage target.
           conversationDeliveryTarget,
           onDeliveryBatch: undefined,
           sessionGeneration: undefined,

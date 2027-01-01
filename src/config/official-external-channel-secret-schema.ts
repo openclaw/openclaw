@@ -1,4 +1,3 @@
-/** Widens official external channel schemas for host-resolved SecretRef fields. */
 import {
   getOfficialExternalChannelHostSchemaAllOf,
   getOfficialExternalChannelSecretContract,
@@ -30,7 +29,6 @@ function widenProperties(
   }
 }
 
-/** Keeps external plugin schemas honest while allowing host-resolved secret inputs. */
 export function widenOfficialExternalChannelSecretSchema(params: {
   channelId: string;
   schema: Record<string, unknown> | undefined;

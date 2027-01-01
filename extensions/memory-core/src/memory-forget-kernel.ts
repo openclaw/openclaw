@@ -32,7 +32,6 @@ function checkLineage(db: EngineConnection, input: MemoryForgetLineage): MemoryF
     : { current: false, origins };
 }
 
-/** The binding owns this transaction and its commit grant. */
 export function markMemoryForgotten(
   db: EngineConnection,
   input: MemoryForgetLineage,
@@ -48,7 +47,6 @@ export function markMemoryForgotten(
   return lineage;
 }
 
-/** The earlier tombstone commit survives any failure of this separate purge. */
 export function purgeForgottenMemory(
   db: EngineConnection,
   input: MemoryEntryOriginOperations["forget.purge"]["input"],
@@ -59,23 +57,17 @@ export function purgeForgottenMemory(
   }
   const kysely = getNodeSqliteKysely<ForgetDatabase>(db);
   if (input.chunkIds.length > 0) {
-    // PostgreSQL owns generated text and vector FK projections; deleting the
-    // source below removes both within this same owner transaction.
     if (input.hasVectorTable && !isPostgresSqlConnection(db)) {
       executeSqliteQuerySync(
         db,
-        kysely.deleteFrom("memory_index_chunks_vec").where("id", "in", input.chunkIds),
+        kysely
+          .deleteFrom("memory_index_chunks_vec")
+          .where("id", "in", sqliteStringSet(input.chunkIds)),
       );
     }
     executeSqliteQuerySync(
       db,
-      kysely
-        .deleteFrom("memory_index_chunks")
-        .where(
-          "id",
-          "in",
-          isPostgresSqlConnection(db) ? sqliteStringSet(input.chunkIds) : input.chunkIds,
-        ),
+      kysely.deleteFrom("memory_index_chunks").where("id", "in", sqliteStringSet(input.chunkIds)),
     );
   }
   deleteMemoryIndexSources(db, input.sources);
@@ -90,7 +82,6 @@ export function purgeForgottenMemory(
 
 type MemoryIndexSource = { path: string; source: string };
 
-// The forget owner supplies its selected rows and retains the purge transaction.
 function deleteMemoryIndexSources(
   database: EngineConnection,
   sources: readonly MemoryIndexSource[],

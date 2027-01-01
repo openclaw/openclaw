@@ -63,7 +63,6 @@ export type SessionWorkerDatabaseBinding = {
   ): void;
 };
 
-/** Private write domains borrow one canonical connection and its admission lifecycle. */
 export function bindSessionWorkerBackend<Operations extends SqliteWorkerOperations>(
   input: { agentId: string },
   bound: SessionWorkerDatabaseBinding,
@@ -89,7 +88,6 @@ export function bindSessionWorkerBackend<Operations extends SqliteWorkerOperatio
   });
 }
 
-/** Connection-bound domains share the executor's transaction and publication grants. */
 function createSessionWorkerOperationContext(
   database: OpenClawAgentDatabase,
   options: AgentWorkerOperationContext["options"],
@@ -113,12 +111,12 @@ function createSessionWorkerOperationContext(
       );
     },
     writeTransaction(operationLabel, owner, write, diagnosticContext) {
+      context.admit("transaction");
       return runOpenClawAgentWriteTransaction(
         (current) => {
           if (current.db !== native) {
             throw new Error(`${owner} lost its canonical database owner`);
           }
-          context.admit("transaction");
           return write(current);
         },
         options,
@@ -186,7 +184,6 @@ export function commitSessionEntryPatch(
       ? actorPatch.readPredicate(input.shouldCommitIf)
       : readSessionEntryPatchPredicate(database, input.sessionKey, input.shouldCommitIf);
     if (!predicate.matches) {
-      // A false predicate precedes CAS and the throwing guard, including for a null patch.
       result = { kind: "session-entry-patch", entry: null, applied: false };
     } else {
       const options = {
@@ -354,7 +351,6 @@ export function transferSessionEntryWorkerCandidate<Receipt extends object>(
   result: { kind: string; publication?: SessionEntryReplacementPublication },
   wrapReceipt?: (receipt: SessionEntryPatchReceipt) => Receipt,
 ): SessionEntryPatchReceipt | Receipt {
-  // Deliver the exact candidate before COMMIT; the small native receipt certifies it afterward.
   const transfer = createSqliteWorkerTransferOwner();
   const transcriptPublication = readStagedSessionTranscriptAuthority(database);
   const candidate = transcriptPublication ? { ...result, transcriptPublication } : result;
@@ -391,7 +387,6 @@ export function transferSessionEntryWorkerCandidate<Receipt extends object>(
     };
     const publication = wrapReceipt ? wrapReceipt(receipt) : receipt;
     deferSqliteWorkerCommitReceipt(database.db, publication);
-    // The last data frame and end marker share the final live-authority grant.
     admit("commit", { ...publication, transfer: { handle, frames: finalFrames } });
     return publication;
   } finally {

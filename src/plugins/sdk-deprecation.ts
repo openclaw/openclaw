@@ -3,13 +3,11 @@ import { getPluginExecutionFrame } from "./plugin-instance-invocation.js";
 import { getPluginRegistryState } from "./runtime-state.js";
 import { recordPluginSdkDeprecationUsage } from "./sdk-deprecation-usage.js";
 
-// Source imports and SDK bundles share the budget, including across plugin reloads.
 const warned = resolveGlobalSingleton(
   Symbol.for("openclaw.pluginSdkDeprecations"),
   () => new Set<string>(),
 );
 
-// Only these SQLite compatibility families have an approved final compatibility day.
 const sqliteRemovalFamilies = new Set([
   "acp-session",
   "agent-end-side-effects",
@@ -73,7 +71,11 @@ const sqliteRemovalFamilies = new Set([
   "web-search-providers",
 ]);
 
-/** Call only at a legacy operation, with static capability and migration descriptions. */
+export function isPluginSdkRemovalPending(apiId: string): boolean {
+  const separator = apiId.indexOf(":");
+  return separator > 0 && sqliteRemovalFamilies.has(apiId.slice(0, separator));
+}
+
 export function warnPluginSdkDeprecation(params: {
   family: string;
   method: string;
@@ -88,7 +90,6 @@ export function warnPluginSdkDeprecation(params: {
     frame?.invocation?.instance.pluginId ??
     getPluginRegistryState()?.registrationContext?.pluginId ??
     frame?.runtimePluginId;
-  // An unscoped consumer must not turn a path or arbitrary label into a diagnostic.
   const pluginId =
     candidate &&
     candidate.length <= 128 &&
@@ -115,7 +116,7 @@ export function warnPluginSdkDeprecation(params: {
   }
   warned.add(key);
   const removal = removeAfter
-    ? "Final compatibility day: 2026-12-31. Removal ships in the first January 2027 stable release; no SDK major is required."
+    ? "Please migrate; removal is pending until published plugins have migrated."
     : "Removal requires an announced ordinary stable release window.";
   process.emitWarning(
     `${pluginId ? `Plugin ${pluginId}` : "Plugin SDK"}: ${params.method} is deprecated; use ${params.replacement} instead. ${params.compatibility ?? "The legacy contract remains supported during its deprecation period."} ${removal}`,

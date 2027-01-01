@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   clearRuntimeConfigSnapshot,
@@ -31,6 +32,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   setOpenClawIdClawOriginResolver(undefined);
   closeSession?.();
   clearOrigin();
@@ -111,7 +113,6 @@ it("keeps the sign-in open after a provider denial so the user can go back and a
   const login = await startLogin(60_000, (failure) => refusals.push(failure));
   const response = callback("state=login-state&error=denied&error_description=%3Cscript%3Esecret");
   expect(response.res.statusCode).toBe(400);
-  // The open sign-in learns why it has not finished; the provider's description stays out.
   expect(refusals).toMatchObject([{ reason: "consent_denied" }]);
   expect(response.getBody()).toMatch(/Go back to the sign-in page and allow access/);
   expect(response.getBody()).not.toMatch(/script|secret/);
@@ -121,7 +122,6 @@ it("keeps the sign-in open after a provider denial so the user can go back and a
 
 it.each(["restart", "origin", "timer", "deadline"])("rejects %s callbacks", async (event) => {
   const login = await startLogin(event === "timer" ? 20 : 60_000);
-  // A restart drains with the Gateway's own reason; every other end is a typed timeout.
   const rejected =
     event === "restart"
       ? expect(login.result).rejects.toThrow()
@@ -175,6 +175,34 @@ it.each<[string | undefined, string, boolean, boolean]>([
     await expect(session.authorize(authorization)).rejects.toThrow("HTTPS address");
     expect(openUrl).not.toHaveBeenCalled();
   }
+});
+
+it("keeps Docker HTTP callbacks local to the publishing host", async () => {
+  vi.stubEnv("OPENCLAW_CONTAINER_PUBLISHED_GATEWAY_PORT", "127.0.0.1:29683");
+  vi.spyOn(fs, "accessSync").mockReturnValue(undefined);
+  vi.spyOn(fs, "readFileSync").mockReturnValue("eth0 00000000 010012AC 0003 0 0 0 00000000");
+  const browserOrigin = {
+    origin: "http://127.0.0.1:29683",
+    requestHost: "127.0.0.1:29683",
+    isLocalClient: false,
+    directOperatorIp: "172.18.0.1",
+  };
+  const openUrl = async (url: string) => {
+    expect(new URL(url).searchParams.get("callback_url")).toBe(
+      `${browserOrigin.origin}${PROVIDER_OAUTH_CALLBACK_PATH}?state=login-state`,
+    );
+    expect(callback("state=login-state&code=valid").res.statusCode).toBe(200);
+  };
+  const session = createSession({ browserOrigin, openUrl });
+  await expect(session.authorize(authorization)).resolves.toMatchObject({ code: "valid" });
+  expect(browserOrigin.isLocalClient).toBe(false);
+  session.close();
+  const sibling = { ...browserOrigin, directOperatorIp: "172.18.0.3" };
+  const denied = createSession({ browserOrigin: sibling, openUrl });
+  expect(denied.available).toBe(false);
+  denied.close();
+  vi.stubEnv("OPENCLAW_CONTAINER_PUBLISHED_GATEWAY_PORT", "29683");
+  expect(createSession({ browserOrigin, openUrl }).available).toBe(false);
 });
 
 it("requires the initiating browser cookie without consuming another browser's callback", async () => {

@@ -1,4 +1,3 @@
-// IRC durable ingress tests cover append ordering, local ids, recovery, and tombstones.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -8,6 +7,7 @@ import {
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createIrcIngressMonitor } from "./irc-ingress.js";
 import { setIrcRuntime } from "./runtime.js";
@@ -41,6 +41,7 @@ async function withQueue<T>(
     for (const ingress of monitors.toReversed()) {
       await ingress.stop();
     }
+    await closeOpenClawStateDatabaseAsync();
     closeOpenClawStateDatabaseForTest();
     await fs.rm(stateDir, { recursive: true, force: true });
   }
@@ -76,7 +77,6 @@ describe("IRC durable ingress", () => {
         ...queue,
         enqueue: vi.fn().mockRejectedValue(appendError),
       } satisfies IrcIngressQueue;
-      // Exercise a supplied queue without the optional fused admission capability.
       delete failingQueue.enqueueAndClaim;
       const dispatch = vi.fn();
       const ingress = start(failingQueue, dispatch);

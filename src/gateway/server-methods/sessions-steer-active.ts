@@ -25,7 +25,6 @@ function requireSteeringPerson(
   options: GatewayRequestHandlerOptions,
 ): { profileId: string } | undefined {
   const { client, context, sessionAccessAuthority, respond } = options;
-  // Check once per request, including retries. Work admitted just before off may still deliver.
   if (readRuntimeConfig().gateway?.sessionControl?.steeringEnabled !== true) {
     respond(
       false,
@@ -71,8 +70,6 @@ export const sessionSteerActiveHandlers: GatewayRequestHandlers = {
       return;
     }
     const { target } = sessionAccessAuthority;
-    // Pin the controller's logical store scope to the same physical row the
-    // session authority admitted, using the existing shared read owner.
     const projection = requireSessionRowProjection(context);
     const read = await prepareSessionSharingRead({
       cfg: context.getRuntimeConfig(),

@@ -3,6 +3,11 @@ import OpenClawKit
 import OpenClawProtocol
 
 struct AutomationFormDraft: Equatable {
+    enum Key: Hashable {
+        case create(agentID: String?, exampleID: String?)
+        case edit(jobID: String, revision: String?)
+    }
+
     enum Frequency: CaseIterable { case once, hourly, daily, weekdays, weekly, existing
         var title: String {
             switch self {

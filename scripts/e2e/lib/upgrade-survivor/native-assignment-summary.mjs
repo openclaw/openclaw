@@ -1,4 +1,3 @@
-// Publish only the native-upgrade witness bound to this package and completed cell.
 export function publishedNativeAssignments(snapshot) {
   const eligibility = snapshot.nativeAssignmentEligibility;
   const proof = snapshot.nativeAssignments;

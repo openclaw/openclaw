@@ -13,7 +13,6 @@ export type PendingFinalDeliverySettlementInput = {
   deliveryId: string;
   state: PendingFinalDeliveryState;
   expectedStates?: readonly ("prepared" | "queued" | "unknown")[];
-  /** Only the settled delivery owner may clear custody; pre-ACK receipts omit this. */
   cleanup?: {
     sessionKey: string;
     now: number;
@@ -21,7 +20,6 @@ export type PendingFinalDeliverySettlementInput = {
   };
 };
 
-/** Harness claims are host-validated; ordinary sources belong to the persisted final intent. */
 export function projectPendingFinalDeliverySettlement(
   entry: InternalSessionEntry,
   input: PendingFinalDeliverySettlementInput,

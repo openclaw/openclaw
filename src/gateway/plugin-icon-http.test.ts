@@ -1,5 +1,3 @@
-// Gateway plugin icon HTTP tests cover authenticated identity lookup, bounded
-// package loading, SVG normalization, caching, and failure fallback behavior.
 import { execFileSync } from "node:child_process";
 import fs, { mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -459,7 +457,6 @@ describe("Control UI plugin and catalog icon routes", () => {
         cachedReceived.promise,
         overflowReceived.promise,
       ]);
-      // A later fetch-free HTTP turn drains admission without awaiting a wrongly queued probe.
       expect(await requestIcon("/__openclaw__/link-favicon/localhost")).toBe(404);
 
       expect(activeFetches).toBe(4);
@@ -642,7 +639,6 @@ describe("Control UI plugin and catalog icon routes", () => {
     const opened = vi.spyOn(boundaryFileRead, "openRootFile").mockImplementation(async (params) => {
       const receipt = await openRootFile(params);
       if (receipt.ok) {
-        // Earlier closes of this fd number belong to a different open.
         tracked = { fd: receipt.fd, closed: false };
       }
       return receipt;
@@ -655,7 +651,6 @@ describe("Control UI plugin and catalog icon routes", () => {
       }
     });
     try {
-      // Observe release before the fd number can be reused.
       const response = await request("/__openclaw__/plugin-icon/empty-package");
       expect(response.status).toBe(404);
       expect(tracked?.closed).toBe(true);

@@ -142,14 +142,15 @@ describe("ChannelWizard", () => {
     expect(view.onAnswer).toHaveBeenCalledWith("separate");
   });
 
+  const whatsappDone = {
+    phase: "done",
+    channel: "whatsapp",
+    channels: ["whatsapp"],
+    accounts: [],
+  } as const;
+
   it("links WhatsApp from the shown code without a separate wait action", () => {
-    const done = {
-      phase: "done",
-      channel: "whatsapp",
-      channels: ["whatsapp"],
-      accounts: [],
-    } as const;
-    const view = renderWizard(done, { whatsappBusy: true });
+    const view = renderWizard(whatsappDone, { whatsappBusy: true });
     const status = view.container.querySelector('[role="status"]');
     expect(status?.textContent).toBe("Getting a QR code");
     expect(status?.getAttribute("aria-live")).toBe("polite");
@@ -181,13 +182,7 @@ describe("ChannelWizard", () => {
   });
 
   it("waits on a personal phone for the first message, then opens its chat", () => {
-    const done = {
-      phase: "done",
-      channel: "whatsapp",
-      channels: ["whatsapp"],
-      accounts: [],
-    } as const;
-    const view = renderWizard(done, {
+    const view = renderWizard(whatsappDone, {
       whatsappConnected: true,
       whatsappStatus: { linked: true, self: { e164: "+15555550123" }, lastMessageAt: null },
       whatsappConfig: { channels: { whatsapp: { selfChatMode: true } } },
@@ -209,13 +204,7 @@ describe("ChannelWizard", () => {
   });
 
   it("finishes linking without asking for a message disabled by the account", () => {
-    const done = {
-      phase: "done",
-      channel: "whatsapp",
-      channels: ["whatsapp"],
-      accounts: [],
-    } as const;
-    const view = renderWizard(done, {
+    const view = renderWizard(whatsappDone, {
       whatsappAccountId: "work",
       whatsappConnected: true,
       whatsappConfig: {
@@ -235,9 +224,7 @@ describe("ChannelWizard", () => {
 
   it("waits for the agent to handle a message on the selected account, not inbound activity", () => {
     const done = {
-      phase: "done",
-      channel: "whatsapp",
-      channels: ["whatsapp"],
+      ...whatsappDone,
       accounts: [{ channel: "whatsapp", accountId: "work" }],
     } as const;
     const view = renderWizard(done, {
@@ -252,7 +239,6 @@ describe("ChannelWizard", () => {
     expect(view.container.textContent).toContain("send a WhatsApp message to");
     expect(view.container.textContent).not.toContain("Your agent got your message");
     expect(buttonLabels(view.container)).not.toContain("Open chat");
-    // A group message or a failed dispatch still moves the transport timestamp.
     view.update({
       whatsappAccounts: [
         {
@@ -271,13 +257,7 @@ describe("ChannelWizard", () => {
   });
 
   it("keeps the conversation in WhatsApp when a sender-specific route can change the agent", () => {
-    const done = {
-      phase: "done",
-      channel: "whatsapp",
-      channels: ["whatsapp"],
-      accounts: [],
-    } as const;
-    const view = renderWizard(done, {
+    const view = renderWizard(whatsappDone, {
       whatsappConnected: true,
       whatsappStatus: { lastConnectedAt: 100, lastDirectDispatchAt: 200 },
       whatsappConfig: {
@@ -293,54 +273,7 @@ describe("ChannelWizard", () => {
     expect(buttonLabels(view.container)).not.toContain("Open chat");
   });
 
-  it("lets the owner allow the first person who texts a separate number", async () => {
-    const done = {
-      phase: "done",
-      channel: "whatsapp",
-      channels: ["whatsapp"],
-      accounts: [],
-    } as const;
-    const request = {
-      requestId: "request-1",
-      channel: "whatsapp",
-      channelLabel: "WhatsApp",
-      accountId: "default",
-      senderId: "+15555550199",
-      senderLabel: "Phone",
-      createdAt: "2026-11-23T10:00:00.000Z",
-      lastSeenAt: "2026-11-23T10:00:00.000Z",
-      expiresAt: "2026-11-23T11:00:00.000Z",
-      notifySupported: true,
-    };
-    const view = renderWizard(done, {
-      whatsappConnected: true,
-      whatsappStatus: { linked: true, self: { e164: "+15555550123" }, lastMessageAt: null },
-      whatsappConfig: { channels: { whatsapp: { selfChatMode: false } } },
-      pairing: {
-        accounts: [],
-        requests: [request],
-        commandOwnerConfigured: true,
-        limits: { pendingPerAccount: 3, ttlMs: 3_600_000 },
-      },
-    });
-    expect(view.container.textContent).toContain("send a WhatsApp message to");
-    expect(view.container.querySelector(".whatsapp-setup__request")?.textContent).toContain(
-      "wants to talk to your agent.",
-    );
-    button(view.container, "Allow").click();
-    expect(view.onWhatsAppAllow).toHaveBeenCalledWith(request);
-    await Promise.resolve();
-    flush();
-    expect(view.container.textContent).toContain("can talk to your agent now.");
-  });
-
-  it("keeps a failed approval's reason after the next pairing read clears it", async () => {
-    const done = {
-      phase: "done",
-      channel: "whatsapp",
-      channels: ["whatsapp"],
-      accounts: [],
-    } as const;
+  function pendingWhatsAppApproval() {
     const request = {
       requestId: "request-1",
       channel: "whatsapp",
@@ -359,13 +292,34 @@ describe("ChannelWizard", () => {
       commandOwnerConfigured: true,
       limits: { pendingPerAccount: 3, ttlMs: 3_600_000 },
     };
-    const reason = "pending DM access request no longer exists";
-    const view = renderWizard(done, {
+    const props = {
       whatsappConnected: true,
       whatsappStatus: { linked: true, self: { e164: "+15555550123" }, lastMessageAt: null },
       whatsappConfig: { channels: { whatsapp: { selfChatMode: false } } },
       pairing,
-      // The channel owner records why approval failed and reports that nothing changed.
+    };
+    return { request, props };
+  }
+
+  it("lets the owner allow the first person who texts a separate number", async () => {
+    const { request, props } = pendingWhatsAppApproval();
+    const view = renderWizard(whatsappDone, props);
+    expect(view.container.textContent).toContain("send a WhatsApp message to");
+    expect(view.container.querySelector(".whatsapp-setup__request")?.textContent).toContain(
+      "wants to talk to your agent.",
+    );
+    button(view.container, "Allow").click();
+    expect(view.onWhatsAppAllow).toHaveBeenCalledWith(request);
+    await Promise.resolve();
+    flush();
+    expect(view.container.textContent).toContain("can talk to your agent now.");
+  });
+
+  it("keeps a failed approval's reason after the next pairing read clears it", async () => {
+    const { props } = pendingWhatsAppApproval();
+    const reason = "pending DM access request no longer exists";
+    const view = renderWizard(whatsappDone, {
+      ...props,
       onWhatsAppAllow: vi.fn(async () => {
         view.update({ pairingError: reason });
         return false;
@@ -377,7 +331,7 @@ describe("ChannelWizard", () => {
     expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(reason);
     expect(view.container.textContent).not.toContain("can talk to your agent now.");
 
-    view.update({ pairingError: null, pairing: { ...pairing, requests: [] } });
+    view.update({ pairingError: null, pairing: { ...props.pairing, requests: [] } });
     flush();
     expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(reason);
   });
@@ -399,5 +353,19 @@ describe("ChannelWizard", () => {
       "https://docs.openclaw.ai/channels/slack",
     );
     expect(container.querySelector(".channels-wizard__links")).toBeNull();
+  });
+
+  it("names the channel on its setup link", () => {
+    const externalUrl = "https://t.me/my_bot?start=code";
+    const { container } = renderWizard(
+      wizardStep(
+        { id: "link", type: "note", message: "Open the bot", externalUrl },
+        { channel: "telegram" },
+      ),
+      { channelLabel: () => "Telegram" },
+    );
+    const link = container.querySelector<HTMLAnchorElement>(".channels-wizard__links a");
+    expect(link?.textContent).toBe("Open Telegram");
+    expect(link?.href).toBe(externalUrl);
   });
 });

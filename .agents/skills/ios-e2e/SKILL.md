@@ -28,6 +28,8 @@ Two values recur:
 
 ## Drive the UI
 
+If `TMPDIR` makes the daemon socket path too long, `pnpm ios:sim:pair` and `pnpm ios:behavior` use the macOS user temporary directory for MobileBuildMCP only. To reach the same daemon from the same checkout, prefix standalone commands with `TMPDIR="$(/usr/bin/getconf DARWIN_USER_TEMP_DIR)"`, for example `TMPDIR="$(/usr/bin/getconf DARWIN_USER_TEMP_DIR)" mobilebuildmcp daemon status`.
+
 1. `mobilebuildmcp ui-automation snapshot-ui --style minimal` lists tappable targets as `ref|action|role|label|value|id`. Text that is not a control (chat bubbles, row titles) appears only with `--output json`.
 2. Act on a ref with `tap`, `type-text`, `long-press` (`--duration` is in milliseconds), `swipe` or `gesture`. Wait with `wait-for-ui`: `--predicate exists --label '…' --role button` for an element, `--predicate textContains --text '…'` for text. A wait selector that matches several elements fails; add `--role` or `--identifier`. Keep `--timeout-ms` under 30000: the daemon ends any request after 30 s with `DAEMON_TRANSPORT_FAILED`; repeat the wait for longer.
 3. Refs belong to one snapshot; take a fresh one after every screen change.
@@ -61,7 +63,7 @@ Crashes land in `~/Library/Logs/DiagnosticReports/OpenClaw-*.ips`; the first `Op
 2. Pair a fresh simulator through the real onboarding UI: `sim=$(pnpm --silent ios:sim:pair | tail -1)` (`--app` for another build, `--profile` for another profile).
 3. Exercise the change through visible controls. A chat round trip: type into `chat-message-input`, tap `chat-send-message`, then wait for a word only the reply contains.
 4. Compare builds: the same steps on `main` and on the change, each on its own fresh simulator, with matching screenshots.
-   For visual PR evidence, follow the shared [PR visual-proof standard](../openclaw-pr-maintainer/references/media.md#pr-visual-proof) and [native annotation geometry](../proof-video/references/annotations.md#geometry). Generate separate annotated copies in the task's PR artifact directory. This step does not apply to App Store screenshots; do not change `ios:screenshots`, Fastlane/release workflows, or their output directories.
+   For visual PR evidence, follow the shared [PR visual-proof standard](../openclaw-pr-maintainer/references/media.md#pr-visual-proof) and [native annotation geometry](https://github.com/openclaw/agent-skills/blob/main/skills/proof-video/references/annotations.md#geometry). Generate separate annotated copies in the task's PR artifact directory. This step does not apply to App Store screenshots; do not change `ios:screenshots`, Fastlane/release workflows, or their output directories.
 5. Stop the Gateway and delete the simulators. Verify the port is closed and no `openclaw-pair-*` simulator remains.
 
 Node commands, permissions, auth failures, outages, rejected sends, upgrades and iPad layout: [PROOF.md](PROOF.md), which also lists what only a device proves. Chat scrolling, streaming, keyboard and relaunch stability (rows jumping, drifting or rebuilding), measured against a scripted model: [BEHAVIOR.md](BEHAVIOR.md).

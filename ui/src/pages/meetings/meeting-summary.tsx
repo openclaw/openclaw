@@ -3,7 +3,7 @@ import MarkdownIt from "markdown-it";
 import { Show } from "solid-js";
 import { toSanitizedMarkdownHtml } from "../../components/markdown.ts";
 import { SanitizedHtml } from "../../components/solid/sanitized-html.tsx";
-import { t } from "../../lib/reactive/i18n.ts";
+import { getLocale, t } from "../../lib/reactive/i18n.ts";
 
 const summaryParser = new MarkdownIt("commonmark");
 
@@ -27,7 +27,6 @@ function summaryNotesMarkdown(markdown: string): string {
       keptFrom = line;
       transcript = false;
     }
-    // Preserve historical Markdown-only notes and fenced heading examples.
     if (token.tag === "h2" && tokens[index + 1]?.content.trim() === "Transcript") {
       notes.push(lines.slice(keptFrom, line).join("\n"));
       transcript = true;
@@ -73,7 +72,7 @@ export function MeetingSummary(props: { page: TranscriptsGetResult; generating: 
             ) : null}
             {t("transcripts.generatedAt", {
               time: props.page.summary?.generatedAt
-                ? new Date(props.page.summary.generatedAt).toLocaleString()
+                ? new Date(props.page.summary.generatedAt).toLocaleString(getLocale())
                 : t("transcripts.unknown"),
             })}
           </p>

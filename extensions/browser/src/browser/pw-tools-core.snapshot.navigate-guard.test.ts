@@ -1,5 +1,4 @@
 import { SsrFBlockedError } from "openclaw/plugin-sdk/security-runtime";
-// Browser tests cover pw tools core.snapshot.navigate guard plugin behavior.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "../test-support/browser-security.mock.js";
 import { BrowserTabNotFoundError } from "./errors.js";
@@ -340,8 +339,6 @@ describe("pw-tools-core.snapshot navigate guard", () => {
   });
 
   it("does not close the tab when post-navigation rejection is not a policy deny", async () => {
-    // Non-policy errors (e.g. transient playwright failures) must not be
-    // treated as "we navigated to a blocked URL" — the tab stays open.
     const goto = vi.fn(async () => ({ request: () => undefined }));
     setPwToolsCoreCurrentPage({
       goto,

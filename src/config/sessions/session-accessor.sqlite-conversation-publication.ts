@@ -26,16 +26,18 @@ import { notifyListeners, registerListener } from "../../shared/listeners.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type {
+  ConversationBindingCatalogue,
   ConversationBindingNode,
   ConversationBindingWindow,
 } from "./conversation-binding-facts.types.js";
+import { isBindableConversationAddress } from "./conversation-record-policy.js";
 
 type ConversationCatalogRow = Selectable<DB["conversations"]>;
 export type ConversationAssociationRow = Selectable<DB["session_conversations"]>;
 export type ConversationFact =
   | {
       kind: "catalogue";
-      row: Pick<ConversationCatalogRow, "conversation_id" | "kind">;
+      row: ConversationBindingCatalogue;
     }
   | {
       kind: "association";
@@ -109,14 +111,11 @@ function publicationState(receipt: ConversationPublication) {
   };
 }
 
-/** One publication owner for catalogue, binding, and session-writer postimages. */
 export const conversationPublication = {
   stageRows: stageConversationRows,
-  /** Install/invalidate prepared facts only; storage mutations belong in postcommit observers. */
   subscribeFacts(listener: (receipt: ConversationFactChange) => void) {
     const unsubscribe = registerListener(listeners.facts, listener);
     try {
-      // A reader can acquire its snapshot while an earlier writer awaits settlement.
       for (const pending of listeners.pending.values()) {
         listener(pending);
       }
@@ -182,7 +181,7 @@ function stageConversationRows(
       kind: "postimage",
       value: {
         kind: "catalogue",
-        row: { conversation_id: row.conversation_id, kind: row.kind },
+        row: { conversation_id: row.conversation_id, bindable: isBindableConversationAddress(row) },
       },
     });
   }
@@ -224,7 +223,6 @@ function stageConversationRows(
         pending.push(receipt);
       },
       commit() {},
-      // Keep the entire transaction available while its individual facts install.
       prepareObservers: remove,
       rollback: remove,
       invalidate: remove,
@@ -242,7 +240,6 @@ function stageConversationRows(
   return receipt;
 }
 
-/** Reuse the transaction's held rows; no read or extra worker request. */
 export function readStagedConversationPublications(database?: {
   db: EngineConnection;
 }): readonly ConversationPublication[] {
@@ -283,7 +280,7 @@ export function parseConversationPublications(
           const row = value.row;
           switch (value.kind) {
             case "catalogue":
-              return typeof row.conversation_id === "string" && typeof row.kind === "string";
+              return typeof row.conversation_id === "string" && typeof row.bindable === "boolean";
             case "association":
               return (
                 typeof row.conversation_id === "string" &&
@@ -325,7 +322,6 @@ export function parseConversationPublications(
   }
 }
 
-/** The existing commit grant owns the unavailable interval through native settlement. */
 export function retainConversationWorkerPublication(
   databaseIdentity: string,
   databasePath: string,
@@ -358,8 +354,6 @@ export function retainConversationWorkerPublication(
         return;
       }
       unsubscribe?.();
-      // Native SDK writes can commit before a queued worker result is delivered.
-      // Retire this request's view instead of replaying an older rehome over that write.
       const unavailable = unknown || overtaken;
       const invalidate = () =>
         installFacts({
@@ -395,7 +389,6 @@ export function retainConversationWorkerPublication(
   };
 }
 
-/** Direct registration is worker-owned; entry workers retain their separate session receipt. */
 export function withConversationPublication(
   factory: SqliteWorkerAdmissionFactory,
   assertCurrent: () => void,

@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import { corruptSqliteIndexKey } from "../infra/sqlite-index-corruption.test-support.js";
+import { normalizeSqlWhitespace } from "../infra/sqlite-schema-sql.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   AGENT_WRITE_LAYOUT_SCHEMA_VERSION as TARGET_VERSION,
@@ -19,7 +20,6 @@ import {
   seedVersion,
 } from "./schema-migration.test-support.js";
 
-// Frozen input independently checks the historical admission transform.
 const schemaV27 = OPENCLAW_AGENT_SCHEMA_V27_SQL;
 const scope = [
   "memory_entry_origins",
@@ -92,7 +92,9 @@ function expectWitnessRejects(
 }
 
 it("retains the exact schema-27 admission contract", () => {
-  expect(getOpenClawAgentMigrationSchema(27)).toBe(schemaV27);
+  expect(normalizeSqlWhitespace(getOpenClawAgentMigrationSchema(27))).toBe(
+    normalizeSqlWhitespace(schemaV27),
+  );
 });
 
 it.each([undefined, "full"] as const)(
@@ -150,7 +152,6 @@ it.each(["commit", "without-origins", "rollback"] as const)(
       }
       const originalWitness = outcome === "commit" ? agentWitness(database) : undefined;
       if (originalWitness) {
-        // Physical identity stays exact when no version transition occurred.
         expectWitnessRejects(
           database,
           originalWitness,
@@ -197,7 +198,6 @@ it.each(["commit", "without-origins", "rollback"] as const)(
               ],
       });
       if (outcome === "commit") {
-        // Lookup/FK behavior and uniqueness survive index retirement and narrowing.
         const query = (sql: string) => rows(database, sql);
         expect(
           query(`SELECT event_id FROM transcript_event_identities

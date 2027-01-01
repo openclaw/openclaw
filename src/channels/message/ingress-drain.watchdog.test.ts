@@ -210,7 +210,6 @@ describe("channel ingress drain watchdog", () => {
           lifecycle.onDeferred();
           heartbeat = lifecycle.onDeferredHeartbeat;
           heartbeatIntervalMs = lifecycle.deferredHeartbeatIntervalMs;
-          // Stay deferred without adoption -- watchdog must still fire.
           await finishDeferredHandler.promise;
         },
       });
@@ -286,7 +285,6 @@ describe("channel ingress drain watchdog", () => {
         expect(await queue.listFailed?.()).toEqual([]);
         expect(lateTimers).toBe(stoppedTimers);
 
-        // A real late adoption still commits; stopping only retires watchdog work.
         await owner.lifecycle.onAdopted();
         expect((await queue.enqueue("retired", { text: "duplicate" })).kind).toBe("completed");
       } finally {

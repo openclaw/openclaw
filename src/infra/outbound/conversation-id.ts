@@ -15,8 +15,6 @@ export function resolveConversationIdFromTargets(
       return explicitConversationId;
     }
     if (target.includes(":")) {
-      // Colon targets are usually provider-native ids. Only explicit target
-      // prefixes above are safe to collapse into a portable conversation id.
       continue;
     }
     const numericIdMatch = /^(?:<#(\d+)>|(\d{6,}))$/.exec(target);

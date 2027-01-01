@@ -157,6 +157,5 @@ it("renders the exact profile count line and survives console secret redaction",
   const { redactSensitiveText } = await import("../../logging/redact.js");
   const line = formatProviderAuthProfileCounts({ count: 2, oauth: 1, token: 1, apiKey: 0 });
   expect(line).toBe("2 (1 oauth, 1 token, 0 api-key)");
-  // key=value counts used to be mistaken for credentials by the console redactor.
   expect(redactSensitiveText(`profiles=${line}`)).toBe(`profiles=${line}`);
 });

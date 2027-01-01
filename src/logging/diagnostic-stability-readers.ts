@@ -77,7 +77,6 @@ export function assignOptionalFields<T extends object, K extends keyof T & strin
   fields: readonly K[],
   read: (value: unknown, label: string) => T[K] | undefined,
 ): void {
-  // The fixed order preserves serialized fields and the first failing validation label.
   for (const key of fields) {
     const parsed = read(source[key], `${label}.${key}`);
     if (parsed !== undefined) {

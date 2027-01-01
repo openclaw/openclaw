@@ -33,15 +33,14 @@ export type ApplicationUpdateOverlaySnapshot = {
   updateFailureReportNotice: UpdateFailureReportNotice | null;
   updateRun: UpdateRunRecord | null;
   updateRunAcknowledged: boolean;
-  /** The run is restarting and this connection has served it since before the restart phase. */
   updateRunRestartScheduled: boolean;
-  /** The current connection has read this run; otherwise it is retained from an earlier one. */
   updateRunLive: boolean;
   controlUiRefreshRequired: boolean;
 };
 
 export type ApplicationOverlaySnapshot = ApplicationUpdateOverlaySnapshot & {
   approvalQueue: readonly ExecApprovalRequest[];
+  settledApprovalId?: string;
   approvalBusy: boolean;
   approvalCanGrant: boolean;
   approvalErrors: ReadonlyMap<string, string>;
@@ -70,6 +69,7 @@ export type ApplicationOverlays = {
     approvalId?: string,
     projectedApproval?: ExecApprovalRequest,
   ) => Promise<void>;
+  checkDecision: (approvalId: string) => Promise<void>;
   openDevicePairSetup: () => Promise<boolean>;
   refreshDevicePairSetup: () => Promise<void>;
   setDevicePairSetupAccess: (access: DevicePairSetupAccess) => Promise<void>;

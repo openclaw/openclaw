@@ -147,7 +147,6 @@ exit 0
     ["hydrate", 1, 0],
     ["hydrate", 0, 100],
   ] as const)("prepares %s UI E2E (pnpm %s, APT %s)", (job, pnpmExit, aptExit) => {
-    // Physical paths: the step walks `pwd -P`, and macOS temp roots sit behind /var symlinks.
     const root = realpathSync(tempDirs.make("openclaw-ui-e2e-hydrate-"));
     const lease = path.join(root, "lease");
     const workspace = path.join(lease, "openclaw");
@@ -183,7 +182,6 @@ exit 0
     write(
       bin,
       "chmod",
-      // Record every walked directory but only mutate this test's own tree.
       '#!/bin/sh\nprintf "%s\\n" "$2" >> "$CHMOD_CALLS"\ncase "$2" in "$ROOT"/*|.artifacts) exec /bin/chmod "$@" ;; esac\n',
       0o755,
     );
@@ -490,7 +488,6 @@ fi
         path.join(workspace, "scripts/check-install-dependency-ownership.mjs"),
       );
 
-      // Preserve pnpm's pinned environment so bootstrap does not query a registry.
       const { environment } = pnpmLockfileDocuments(readFileSync("pnpm-lock.yaml", "utf8"));
       if (environment !== null) {
         write(workspace, "pnpm-lock.yaml", `---\n${environment}\n---\n`);
@@ -511,7 +508,6 @@ fi
           },
         }).trim();
       const pnpm = resolvePnpmRunner({ nodeExecPath, npmExecPath });
-      // The setup action prepends NODE_BIN; keep Node and the pinned pnpm runner together.
       symlinkSync(nodeExecPath, path.join(bin, "node"));
       write(
         bin,
@@ -520,7 +516,6 @@ fi
         0o755,
       );
       if (spawnSync("bash", ["-c", "command -v setsid"], { encoding: "utf8" }).status !== 0) {
-        // macOS lacks Linux process groups; these installs exercise only normal exit.
         write(bin, "setsid", '#!/usr/bin/env bash\nexec "$@"\n', 0o755);
       }
       const env: NodeJS.ProcessEnv = {
@@ -551,14 +546,12 @@ fi
           timeout: 30_000,
         });
         expect(result.status, `${result.error ?? ""}\n${result.stdout}${result.stderr}`).toBe(0);
-        // Version probes can hide failed bootstrap work behind a successful exit.
         expect(result.stderr).not.toContain("ERR_PNPM_BAD_CONFIG_DEP");
         return result.stdout.trim();
       };
       expect(`pnpm@${run("pnpm", ["--version"])}`).toBe(packageManager.split("+")[0]);
       const manifestPath = path.join(workspace, "package.json");
       const manifest = readFileSync(manifestPath, "utf8");
-      // Generate local dependency resolutions without asking offline pnpm to resolve itself.
       writeFileSync(
         manifestPath,
         JSON.stringify({ ...JSON.parse(manifest), packageManager: undefined }),
@@ -594,13 +587,10 @@ fi
         write(externalRoot, "virtual-store/retained-cache", "legacy package cache\n");
         write(legacyStore, "retained-cache", "shared package store\n");
         write(store, "retained-cache", "shared package store\n");
-        // Reproduce the old workflow's final relocation after a real successful install.
         rmSync(path.join(workspace, "node_modules"), { recursive: true, force: true });
         symlinkSync(linkedModules, path.join(workspace, "node_modules"));
 
-        // Released Crabbox clears both native handoff markers before starting rehydration.
         if (initialState === "fallback-dangling") {
-          // Native rehydration recreates the same lease's runner root before workflow steps.
           rmSync(runnerTemp, { recursive: true });
           mkdirSync(runnerTemp);
           expect(existsSync(externalModules)).toBe(false);
@@ -610,7 +600,6 @@ fi
 
       let frozenLockfile: string | undefined;
       if (entrypoint === "shared setup action") {
-        // Corepack's marker makes version probes synchronize the environment lockfile.
         env.COREPACK_ROOT = root;
         const { environment: managerEnvironment, dependencies } = pnpmLockfileDocuments(
           readFileSync(lockfilePath, "utf8"),
@@ -618,7 +607,6 @@ fi
         if (managerEnvironment !== null) {
           const document = parseDocument(managerEnvironment);
           const managers = ["importers", ".", "packageManagerDependencies"];
-          // This unused engine already has real package and snapshot records.
           document.setIn(
             [...managers, "@pnpm/exe.linux-x64"],
             document.getIn([...managers, "pnpm"]),
@@ -643,7 +631,6 @@ fi
         expect(setup).toBeDefined();
         const start = setup!.indexOf("install_args=(");
         expect(start).toBeGreaterThan(0);
-        // Toolchain bootstrap is already pinned above; execute the workflow's install boundary.
         script = `set -euo pipefail\npreferred_pnpm_store=${shellQuote(store)}\npnpm_install_root=${shellQuote(installRoot)}\n${setup!.slice(start)}`;
       } else {
         if (entrypoint === "shared setup action") {

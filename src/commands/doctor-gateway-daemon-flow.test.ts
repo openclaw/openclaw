@@ -137,7 +137,8 @@ vi.mock("../infra/ports-inspect.js", () => ({
 
 vi.mock("../infra/container-environment.js", () => ({ isContainerEnvironment }));
 
-vi.mock("../infra/ports-format.js", () => ({
+vi.mock("../infra/ports-format.js", async (original) => ({
+  ...(await original<typeof import("../infra/ports-format.js")>()),
   formatPortDiagnostics,
   isExpectedGatewayListeners,
 }));
@@ -481,7 +482,6 @@ describe("maybeRepairGatewayDaemon", () => {
       "doctor:gateway-daemon",
     ]);
 
-    // The real Gateway call rejects a missing remote URL before opening a socket.
     await runDoctorHealthContributionList(ctx, contributions);
 
     expect(ctx).toMatchObject({ healthOk: false, gatewayHealthSkipped: false });
@@ -531,7 +531,7 @@ describe("maybeRepairGatewayDaemon", () => {
         {
           pid: 5151,
           command: "node",
-          commandLine: "/tmp/newer-openclaw/bin/openclaw logs --follow",
+          commandLine: "/tmp/newer-openclaw/bin/openclaw logs --token fixture-value --follow",
           address: "TCP 127.0.0.1:50123->127.0.0.1:18789 (ESTABLISHED)",
           direction: "client",
         },
@@ -543,6 +543,10 @@ describe("maybeRepairGatewayDaemon", () => {
     expect(inspectPortUsage).not.toHaveBeenCalled();
     const gatewayClientNote = note.mock.calls.find(([, label]) => label === "Gateway clients");
     expect(gatewayClientNote?.[0]).toContain("pid=5151");
+    expect(gatewayClientNote?.[0]).toContain(
+      "cmd=/tmp/newer-openclaw/bin/openclaw logs --token ***",
+    );
+    expect(gatewayClientNote?.[0]).not.toContain("fixture-value");
     expect(gatewayClientNote?.[0]).toContain("protocol mismatch after rollback");
   });
 
@@ -596,7 +600,6 @@ describe("maybeRepairGatewayDaemon", () => {
       mockGatewayInstall(service, managedDefinition.programArguments, { NODE_OPTIONS: "" });
       const prompter = createPrompter(() => true);
       if (choice === "fallback") {
-        // Keep install consent in the fixture; exercise Doctor's real --fix runtime fallback.
         const nonInteractive = createDoctorPrompter({
           runtime: makeRuntime(),
           options: { repair: true, nonInteractive: true },

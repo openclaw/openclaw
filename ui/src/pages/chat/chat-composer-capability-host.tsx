@@ -9,7 +9,7 @@ import type {
   ToolsEffectiveResult,
 } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
-import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
+import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import type { McpServerForm } from "../../components/mcp-server-form.ts";
 import { LoadingState } from "../../components/solid/loading-state.tsx";
 import { registerMcpEnglish } from "../../i18n/locales/en-mcp.ts";
@@ -47,7 +47,6 @@ import { hasDirectSessionRun } from "./run-lifecycle.ts";
 
 registerMcpEnglish();
 
-// Capability dialogs are interaction-only; ordinary chat boot needs neither renderer.
 const LibraryPinRead = lazy(() => import("../skills/library-detail.tsx"), {
   export: "LibraryPinRead",
 });
@@ -74,7 +73,6 @@ function activeConfigFingerprint(
 ): string {
   const revision =
     snapshot?.appliedConfigHash ?? snapshot?.configRevisionHash ?? snapshot?.hash ?? null;
-  // Without a revision hash, connector edits still invalidate the effective tools.
   return (
     revision ||
     JSON.stringify(asRecord(asRecord(snapshot?.runtimeConfig ?? bootstrap)?.mcp)?.servers ?? null)
@@ -257,9 +255,7 @@ export class ChatComposerCapabilityHost {
       if (isCurrentPatch()) {
         try {
           await refreshCurrentChatSessionList(state);
-        } catch {
-          // The unchanged session row remains authoritative if refresh also fails.
-        }
+        } catch {}
         if (isCurrentPatch()) {
           state.lastError = message;
           state.chatError = message;
@@ -433,7 +429,6 @@ export class ChatComposerCapabilityHost {
     };
   }
 
-  // Keep admitted reads and dialogs current after the menu closes, without building menu props.
   synchronize(state: ComposerCapabilityState, agentId: string): () => boolean {
     if (this.client !== state.client || this.connectionEpoch !== state.connectionEpoch) {
       this.client = state.client;
@@ -472,8 +467,10 @@ export class ChatComposerCapabilityHost {
       "operator.write",
       { requireAdvertisement: false },
     );
-    // Sparse session overrides resolve against active runtime defaults, so display and key
-    // removal decisions must use the same runtime snapshot that executes the session.
+    const canReadSkills = () =>
+      canCallGatewayMethod(context.gateway.snapshot, "skills.status", "operator.read", {
+        requireAdvertisement: false,
+      });
     const runtimeConfig = currentDisplayRuntimeConfig(context.runtimeConfig.state);
     const access = readGatewayOperatorAccess(context.gateway.snapshot);
     const gatewayAvailable = state.connected && Boolean(state.client);
@@ -524,6 +521,7 @@ export class ChatComposerCapabilityHost {
         : null;
     return {
       basePath: state.basePath,
+      skillsRestricted: !hasOperatorReadAccess(context.gateway.snapshot.hello?.auth ?? null),
       skills: this.skillCatalog.rows(agentId, session?.toolOverrides),
       skillsRead: this.skillCatalog.read(agentId),
       ...composerMcpServers(runtimeConfig, {
@@ -558,7 +556,6 @@ export class ChatComposerCapabilityHost {
           if (current() && canWriteLibrary) {
             void this.library.activate(action, skillId, revision).then((message) => {
               if (message && current()) {
-                // activate() returns only the queued-selection notice; failures stay inline.
                 showToast({ severity: undefined, message });
               }
             });
@@ -572,6 +569,9 @@ export class ChatComposerCapabilityHost {
         const config = context.runtimeConfig.state;
         if (!config.configSnapshot && !config.configLoading) {
           void context.runtimeConfig.ensureLoaded().catch(() => undefined);
+        }
+        if (!canReadSkills()) {
+          return;
         }
         const skillClient = state.client;
         const skillEpoch = state.connectionEpoch;
@@ -590,6 +590,7 @@ export class ChatComposerCapabilityHost {
         }
         if (
           (view === "skills" || view === "libraries" || view.startsWith("library:")) &&
+          canReadSkills() &&
           !this.library.result &&
           !this.library.loading &&
           !this.library.error

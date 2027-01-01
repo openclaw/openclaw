@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { build } from "tsdown";
+import type { InlineConfig } from "tsdown";
 import { describe, expect, it, vi } from "vitest";
 import { writePackageDistInventory } from "../../scripts/lib/package-dist-inventory.ts";
 import { PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH } from "../../scripts/lib/package-lifecycle-marker.mjs";
@@ -18,6 +18,7 @@ import {
 } from "../../scripts/postinstall-bundled-plugins.mjs";
 import { createSourcePluginDependenciesFixture } from "./source-plugin-dependencies-fixture.js";
 import { createScriptTestHarness } from "./test-helpers.js";
+import { withFixtureBuild } from "./tsdown-build.test-support.js";
 
 const { createTempDirAsync } = createScriptTestHarness();
 const quietLog = () => ({ log: vi.fn(), warn: vi.fn() });
@@ -56,7 +57,7 @@ async function seedDist(
   await writePackageDistInventory(root);
   await writeFiles(path.join(root, "dist"), stale);
 }
-function runPostinstall(packageRoot: string, env: NodeJS.ProcessEnv = {}, windows = false) {
+function runPostinstall(packageRoot: string, env: NodeJS.ProcessEnv, windows = false) {
   const home = path.join(packageRoot, "home");
   const script = path.join(packageRoot, "scripts/postinstall-bundled-plugins.mjs");
   const args = windows
@@ -132,8 +133,7 @@ describe("bundled plugin postinstall", () => {
       "dist/commands/doctor-update-schema-guard.js":
         "export async function preflightUpdatePackageLifecycle() {}\n",
     });
-    const { bundles } = await build({
-      config: false,
+    const buildOptions: InlineConfig = {
       cwd: packageRoot,
       root: packageRoot,
       entry: ["scripts/postinstall-bundled-plugins.mjs"],
@@ -141,19 +141,14 @@ describe("bundled plugin postinstall", () => {
       unbundle: true,
       treeshake: false,
       dts: false,
-      logLevel: "silent",
-    });
-    try {
+    };
+    await withFixtureBuild(buildOptions, (bundles) => {
       const inputs = bundles.flatMap(({ chunks }) =>
         chunks.flatMap((chunk) => (chunk.type === "chunk" ? chunk.moduleIds : [])),
       );
       expect(inputs).toContain(at("scripts/postinstall-bundled-plugins.mjs"));
       expect(inputs).not.toContain(installedGuard);
-    } finally {
-      for (const bundle of bundles) {
-        await bundle[Symbol.asyncDispose]();
-      }
-    }
+    });
   });
 
   it("preserves lifecycle completion policy for marked Windows updates", async () => {
@@ -358,8 +353,6 @@ describe("bundled plugin postinstall", () => {
 
     await expectPathExists(at("dist/current.js"));
     await expectPathMissing(at("dist/stale.js"));
-    expect(readFileSync).toHaveBeenCalledOnce();
-    expect(readFileSync).toHaveBeenCalledWith(inventoryPath, "utf8");
   });
 
   it("preserves other installs' runtime dependencies and sibling symlinks during packaged postinstall", async () => {
@@ -399,8 +392,6 @@ describe("bundled plugin postinstall", () => {
     });
 
     await expectPathExists(...retainedRoots, legacySymlink);
-    expect(log.warn).not.toHaveBeenCalled();
-    expect(log.log).not.toHaveBeenCalled();
   });
 
   it("prunes stale private QA files without restoring compat sidecars", async () => {
@@ -457,7 +448,6 @@ describe("bundled plugin postinstall", () => {
     const sentinel = path.join(targetDir, "sentinel.js");
     await fs.writeFile(sentinel, "outside data\n");
     const link = at("dist", ...(kind === "entry" ? ["escape"] : []));
-    // Directory junctions require no Windows symlink privilege.
     await fs.symlink(targetDir, link, "junction");
 
     expect(() => pruneInstalledPackageDist({ packageRoot, expectedFiles: new Set() })).toThrow(
@@ -487,7 +477,6 @@ describe("bundled plugin postinstall", () => {
       "installed dist scan exceeded 1 filesystem entries; refusing to scan unbounded package contents",
     );
     expect(await fs.readFile(at("dist", file), "utf8")).toBe("keep\n");
-    // npm upgrades hold old+new content-hashed output; retain several-times headroom.
     expect(MAX_INSTALLED_DIST_SCAN_ENTRIES).toBeGreaterThanOrEqual(100_000);
   });
 

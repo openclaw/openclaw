@@ -58,8 +58,6 @@ describe.skipIf(opensslBins.length === 0)("local proxy certificate compatibility
         certPath: path.join(certDir, "root-ca.pem"),
         keyPath: path.join(certDir, "root-ca-key.pem"),
       };
-      // Frozen LibreSSL CA signed with TEST_TLS_KEY_PEM, with only CA constraints
-      // and key usage: generating it here would depend on the binary's SKI defaults.
       await fs.copyFile(
         new URL("./fixtures/retained-ca-no-key-identifiers.pem", import.meta.url),
         ca.certPath,

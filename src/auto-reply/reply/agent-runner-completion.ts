@@ -18,7 +18,6 @@ import { isCurrentSessionControllerOperation } from "../../sessions/session-cont
 import type { ReplyOperation } from "../../sessions/session-controller.js";
 import type { AgentTurnCompletion } from "./agent-runner-completion.types.js";
 
-/** One retained terminal owner, including no-send and exceptional completion. */
 export async function withAgentTurnCompletion<T>(
   params: {
     agentId?: string;

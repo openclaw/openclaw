@@ -1,4 +1,3 @@
-// Control UI E2E coverage for operator-facing Skills, Nodes, and exec approvals administration.
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import type { SkillsWorkshopReadResult } from "../../../packages/gateway-protocol/src/schema/agents-models-skills.ts";
@@ -203,7 +202,6 @@ suite.define(() => {
       const fileEditor = page.locator(".agent-file-textarea");
       await expect.poll(() => fileEditor.inputValue()).toBe("# Main agent\n");
       await expect.poll(() => fileEditor.isDisabled()).toBe(true);
-      // Bypass only the DOM disabled state to exercise the owner's permission guard.
       await fileEditor.evaluate((element: HTMLTextAreaElement) => {
         element.disabled = false;
         element.value = "# Mutated\n";
@@ -264,7 +262,6 @@ suite.define(() => {
         .poll(() => page.locator(".sw-markdown").textContent())
         .toContain("Review without mutation access.");
       expect(await page.getByRole("button", { name: "Archive", exact: true }).count()).toBe(0);
-      // Learning mode and the learning session sit behind the start page's gear.
       await page
         .locator(".plugins-settings-breadcrumb")
         .getByRole("link", { name: "Skill workshop", exact: true })

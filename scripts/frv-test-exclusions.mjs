@@ -113,7 +113,6 @@ async function discoverTestSelections(configs, cwd) {
   return selections;
 }
 
-/** Discover through the candidate's installed Vitest, including its inline project leaves. */
 export async function validateTestExclusions({ paths, configs, cwd = process.cwd() }) {
   assertTestFiles(paths, cwd);
   if (paths.length === 0) {
@@ -132,7 +131,6 @@ export async function validateTestExclusions({ paths, configs, cwd = process.cwd
   }
 }
 
-/** Absolute exclusions preserve exact identity across differently scoped inline projects. */
 export function applyTestExclusions(config, paths, cwd, defaultExcludes) {
   if (!config || typeof config !== "object" || Array.isArray(config)) {
     throw new Error("Frozen-target Vitest config must resolve to an object");
@@ -157,7 +155,6 @@ export function applyTestExclusions(config, paths, cwd, defaultExcludes) {
   };
 }
 
-/** Keep canonical config names: the candidate's native runners use them for preparation. */
 async function withTestExclusions({ paths, configs, cwd = process.cwd() }, callback) {
   assertTestFiles(paths, cwd);
   if (paths.length === 0) {

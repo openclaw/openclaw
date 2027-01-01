@@ -1,4 +1,3 @@
-// Verifies the live workspace recorded by the plugin runtime owner.
 import { afterEach, describe, expect, it } from "vitest";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
 import { getActivePluginRegistryWorkspaceDirFromState } from "./runtime-state.js";

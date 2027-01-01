@@ -273,8 +273,6 @@ it("keeps the writer free during session signal admission and commits current cu
   const admission = probe.admission(workerAdmission, (request, grant, admit) => {
     writer.observe(request.stage);
     if (acceptingAcknowledgment && writer.observed.at(-1) === "transaction:free") {
-      // Another writer can advance the notice while admission waits. Acknowledgment
-      // must consume that committed cursor after acquiring its own transaction.
       query("UPDATE session_watch_cursors SET notified_sequence = material_sequence").run();
     }
     admit(request, grant);

@@ -129,7 +129,6 @@ const loaders = {
     import("../skills/library/store.worker.js").then((m) => m.skillLibraryOperations),
   skillUploads: () =>
     import("../skills/lifecycle/upload-store.worker.js").then((m) => m.skillUploadOperations),
-  // Workshop changes and generic skill usage share the `skills.` operation domain.
   skills: async () => {
     const [workshop, usage] = await Promise.all([
       import("../skills/workshop-changes/changes.worker.js").then((m) => m.skillWorkshopOperations),
@@ -188,7 +187,6 @@ const loaders = {
     import("../infra/delivery-queue.worker.js").then((m) => m.deliveryQueueOperations),
   sessionDelivery: () =>
     import("../infra/session-delivery-queue.worker.js").then((m) => m.sessionDeliveryOperations),
-  // Queue recovery does not need the subagent completion runtime.
   "sessionDelivery.admitSubagentCompletion": () =>
     import("../agents/subagents/completion/subagent-completion-admission.worker.js").then(
       (m) => m.subagentCompletionDeliveryOperations,

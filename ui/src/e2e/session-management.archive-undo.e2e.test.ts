@@ -43,7 +43,6 @@ suite.define(() => {
       await page.waitForURL((url) => url.pathname.endsWith("/usage"));
       await page.locator("openclaw-sessions-page").waitFor({ state: "detached" });
       const destination = new URL(page.url()).pathname;
-      // The window outlives the page; nothing is written until it closes.
       await ui.visible(undo);
       expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
 
@@ -86,7 +85,6 @@ suite.define(() => {
           .poll(() => new URL(page.url()).pathname)
           .toBe(controlUiSessionPath(target.key));
         if (reconnect) {
-          // Accepted edge: a reconnect retires the held archive, so the row returns.
           await undo.hover();
           await reconnectMockGateway(page, gateway);
           await ui.visible(rowFor(archived.key));
@@ -173,7 +171,6 @@ suite.define(() => {
 
         await ui.switchAgent(sidebar, "Main");
         await ui.visible(rowFor(archived.key));
-        // Cancelling the held archive does not author a personal navigation pin.
         await ui.button(rowFor(archived.key), "Pin session").waitFor({ state: "attached" });
         expect(
           await page
@@ -224,7 +221,6 @@ suite.define(() => {
         }
         const undo = ui.button(page, "Undo");
         await undo.waitFor();
-        // Holding the archive changes nothing yet, including the personal pin.
         expect(await readEntries()).toContain(`session:${key}`);
         expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
         if (restore === "undo") {

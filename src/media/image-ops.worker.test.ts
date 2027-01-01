@@ -23,7 +23,6 @@ const png = Buffer.from(
 
 describe("image worker", () => {
   it("normalizes unsupported inline images through the real image worker", async () => {
-    // One red pixel in an uncompressed 24-bit BMP.
     const data = "Qk06AAAAAAAAADYAAAAoAAAAAQAAAAEAAAABABgAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAD/AA==";
     const normalized = await normalizeAnthropicInlineContentBlocks([
       { type: "image", data, mimeType: "image/bmp" },

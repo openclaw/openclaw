@@ -349,15 +349,11 @@ if (args[0] === "--pure" && args[1] === "db" && args.includes("--format") && arg
 `;
   await fs.writeFile(`${executable}.js`, script);
   if (process.platform === "win32") {
-    // This exact direct-forwarder shape is parsed into a Node entrypoint;
-    // the batch wrapper itself is never executed through cmd.exe.
     await fs.writeFile(
       path.join(directory, "opencode.cmd"),
       '@echo off\r\n"%~dp0\\opencode.js" %*\r\n',
     );
   } else {
-    // A concurrent fork can retain the generated payload's write FD after close.
-    // Execute an immutable inode and let Node read the payload as ordinary data.
     await fs.symlink(new URL("./test-fixtures/opencode-command.sh", import.meta.url), executable);
   }
   process.env.PATH = `${directory}${path.delimiter}${originalPath ?? ""}`;
@@ -374,7 +370,6 @@ function restoreEnv(name: string, value: string | undefined) {
 
 let cleanupHeldListing: (() => Promise<void>) | undefined;
 afterEach(async () => {
-  // Timeout teardown must join the fixture before resetting its mocks and environment.
   await cleanupHeldListing?.();
   cleanupHeldListing = undefined;
   acpRuntimeMocks.resolveAcpSessionAvailability.mockReset().mockReturnValue({ available: true });
@@ -1000,7 +995,6 @@ describe("OpenCode session catalog", () => {
     let cleanupPromise: Promise<void> | undefined;
     const cleanup = () =>
       (cleanupPromise ??= (async () => {
-        // The held mock ignores cancellation; join both node tasks and the polling assertion.
         releaseSlow(page("session-a"));
         await settledWork;
       })());

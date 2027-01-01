@@ -8,8 +8,10 @@ import * as cron from "./index.ts";
 it.each([
   { action: "run", selection: "same" },
   { action: "toggle", selection: "other" },
+  { action: "toggle", selection: "other", code: "CRON_JOB_CHANGED" },
   { action: "remove", selection: "overview" },
-])("attributes a failed $action after selecting $selection", async ({ action, selection }) => {
+])("attributes a failed $action after selecting $selection ($code)", async (scenario) => {
+  const { action, selection, code } = scenario;
   const alpha = createCronJob("alpha", "alpha", { displayName: "alpha display name" });
   const beta = createCronJob("beta", "beta");
   const response = createDeferred<unknown>();
@@ -31,17 +33,19 @@ it.each([
     cron.cancelCronEdit(state, null);
   }
   const { cronEditingJob: selected, cronForm: form } = state;
-  // A paged list refresh can remove the originating row before the reply arrives.
   state.cronJobs = [beta];
-  response.reject(new Error("Synthetic action unavailable"));
+  response.reject(
+    Object.assign(new Error("Synthetic action unavailable"), code ? { details: { code } } : {}),
+  );
   const outcome = await mutation;
   if (action === "run") {
     expect(outcome).toBe(cron.getCronFeedback(state, "cronError"));
   }
+  const message = code
+    ? "Your change wasn’t applied because this automation changed on the Gateway. Open it to check the latest settings, then try again."
+    : "Synthetic action unavailable";
   expect(cron.getCronFeedback(state, "cronError")).toBe(
-    selection === "same"
-      ? "Synthetic action unavailable"
-      : "alpha display name: Synthetic action unavailable",
+    selection === "same" ? message : `alpha display name: ${message}`,
   );
   expect(state.cronEditingJob).toBe(selected);
   expect(state.cronForm).toBe(form);
@@ -54,7 +58,7 @@ const outcomes = [
   ["stopped", "The scheduler is stopped.", false, "cronError"],
   [
     "invalid-spec",
-    "OpenClaw couldn’t start this automation with its saved settings.",
+    "OpenClaw couldn’t start this automation with its saved settings. Activity history may show a skipped entry for this attempt.",
     true,
     "cronError",
   ],

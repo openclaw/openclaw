@@ -12,7 +12,6 @@ import {
 } from "./recall-gate.js";
 import type { Stores } from "./stores.js";
 
-// Lines read for a high-tier page in model mode; renderInjection clips to pageChars.
 const BODY_LINES = 60;
 
 type GateRecord = {
@@ -28,13 +27,6 @@ type GateRecord = {
   error?: string;
 };
 
-/** Per user turn, asks the owning agent's Decision model which Knowledge index
- * entries the message needs and, in live mode, prepends the matches to that
- * turn's user message. The index goes only to the decision model. Shadow mode
- * logs the decisions and injects nothing. An agent without a Decision model,
- * an unavailable provider, timeouts and errors inject nothing and never fail
- * the turn. Logs carry record IDs and scores, never message or
- * record text. */
 export function registerRecallGateHook(
   api: OpenClawPluginApi,
   stores: Stores,
@@ -45,7 +37,6 @@ export function registerRecallGateHook(
   api.on(
     "before_prompt_build",
     async (event, ctx) => {
-      // Only user turns; heartbeat, cron and other automated runs skip the gate.
       const agentId = ctx.agentId;
       if (ctx.trigger !== "user" || !agentId) {
         return undefined;
@@ -78,8 +69,6 @@ export function registerRecallGateHook(
         const { runtime, access } = opened;
         const message = event.currentUserMessage ?? event.prompt;
         const keyword = policy.candidates === "keyword";
-        // Keyword mode reports how many pages the search ran over; model mode how
-        // many index entries fit the budget.
         const listed: { offered?: number; entries: GateEntry[] } = keyword
           ? message.trim()
             ? await stores.recallRead(runtime.vaultId, "gateCandidates", access, {
@@ -130,7 +119,6 @@ export function registerRecallGateHook(
             if (d.tier !== "high") {
               return { entry, tier: d.tier };
             }
-            // Keyword candidates carry their excerpt; inject that, never the whole page.
             if (keyword) {
               return entry.text
                 ? { entry, tier: d.tier, body: entry.text }
@@ -148,14 +136,11 @@ export function registerRecallGateHook(
           }),
         );
         const text = renderInjection(items, policy.pageChars);
-        // Publication is the boundary: a turn whose deadline, hook lifetime or
-        // memory audience lapsed while the gate ran gets nothing.
         signal.throwIfAborted();
         access.assertCurrent();
         log({ ...base, outcome: text ? "injected" : "none", injectedChars: text.length, ms: ms() });
         return text ? { prependContext: text } : undefined;
       })();
-      // The losing branch of the race still settles; never leave it unobserved.
       run.catch(() => undefined);
       try {
         return await Promise.race([run, deadline]);
@@ -172,7 +157,6 @@ export function registerRecallGateHook(
         controller.abort();
       }
     },
-    // The host timeout is a backstop behind the gate's own budget.
-    { timeoutMs: policy.timeoutMs + 1_000 },
+    { timeoutMs: policy.timeoutMs + 1_000, registrationId: "recall-gate" },
   );
 }

@@ -66,7 +66,9 @@ suite.define(() => {
       await summary.click();
       await expect.poll(() => working.textContent()).toContain("Waiting for a response");
       await status(2, "waiting_for_model", "slot");
-      await expect.poll(() => working.textContent()).toContain("Waiting for a free model slot");
+      await expect
+        .poll(() => working.textContent())
+        .toContain("Waiting for a model slot. Your request will continue automatically.");
       await writeFile(
         path.join(artifactDir, "after-slot-wait.png"),
         await takeControlUiViewportScreenshot(page, page.locator(".shell"), [working]),
@@ -87,7 +89,6 @@ suite.define(() => {
         stream: "assistant",
         data: { text: "First result." },
       });
-      // The first response has finished before this same run requests another model turn.
       await gateway.emitGatewayEvent("session.message", {
         sessionKey,
         runId,

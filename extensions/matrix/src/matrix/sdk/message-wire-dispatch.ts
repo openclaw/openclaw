@@ -1,3 +1,5 @@
+import type { MatrixSendCurrentnessCheck } from "./send-currentness.js";
+
 export type MatrixMessageWireDispatch = {
   roomId: string;
   eventType: "m.room.message" | "m.room.encrypted";
@@ -53,21 +55,21 @@ export class MatrixMessageWireDispatchGuards {
   captureCurrentness(
     resource: RequestInfo | URL,
     init: RequestInit | undefined,
-    fallback: (() => void) | undefined,
-  ): (() => void) | undefined {
+    fallback: MatrixSendCurrentnessCheck | undefined,
+  ): MatrixSendCurrentnessCheck | undefined {
     const dispatch = resolveMessageWireDispatch(resource, init);
     const entry = dispatch ? this.guards.get(dispatch.transactionId) : undefined;
-    // The SDK scheduler can process another sender's event in the first sender's context.
-    if (!entry) {
-      return fallback;
-    }
-    const assertCurrent = entry.assertCurrent;
+    // The scheduler restores the event's own scope, which can include a live
+    // room check acquired after this transaction was registered.
+    const assertCurrent = fallback ?? entry?.assertCurrent;
     return assertCurrent
-      ? () => {
+      ? (phase) => {
           try {
-            assertCurrent();
+            assertCurrent(dispatch?.eventType === "m.room.message" ? phase : undefined);
           } catch (error) {
-            entry.currentnessRejected = true;
+            if (entry) {
+              entry.currentnessRejected = true;
+            }
             throw error;
           }
         }

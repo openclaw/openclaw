@@ -1,3 +1,4 @@
+import { inspect } from "node:util";
 import { FILE_TYPE_SNIFF_MAX_BYTES } from "@openclaw/media-core/mime";
 import { afterEach, expect, it, vi } from "vitest";
 import { getAiTransportHost } from "../../packages/ai/src/host.js";
@@ -6,6 +7,7 @@ import { streamSimpleAnthropic } from "../../packages/ai/src/providers/anthropic
 import { resolveOpenAICompletionsCompat } from "../../packages/ai/src/transports/openai-completions-compat.js";
 import type { Context, Model, ToolResultMessage } from "../../packages/ai/src/types.js";
 import { projectProviderError } from "../../packages/ai/src/utils/provider-error.js";
+import { readProviderMessageVerdict } from "../agents/failover/provider-message-verdict.js";
 import {
   makeAgentAssistantMessage,
   makeAgentUserMessage,
@@ -192,6 +194,70 @@ it("redacts registered opaque secrets from ordinary provider error messages", ()
   expect(projected.errorMessage).not.toContain(secret);
 });
 
+it("recognizes only a dropped connection in a redacted provider message, without its text", () => {
+  const secret = "synthetic-expired-7f3a91";
+  const reset = `read tcp [2001:db8::10]:52044->[2001:db8::20]:443: read: connection reset by peer; authorization: Bearer ${secret}`;
+  const decide = (error: unknown, signal?: AbortSignal) => {
+    const projected = projectProviderError(error, signal);
+    expect(inspect(projected, { depth: null, showHidden: true })).not.toContain(secret);
+    return readProviderMessageVerdict(projected);
+  };
+  const dropped = {
+    classification: { kind: "reason", reason: "timeout" },
+    transportCopy: expect.stringContaining("Lost the connection to the AI service."),
+  };
+  expect(decide(new Error(reset))).toEqual(dropped);
+  const streamError = (message: string, fields: object = {}) =>
+    Object.assign(new Error(message), { error: { type: "api_error", message, ...fields } });
+  const readReset = "read ECONNRESET [2001:db8::10]:443";
+  for (const recovered of [
+    streamError(reset),
+    streamError(reset, { request_id: "req_synthetic", code: null }),
+    streamError(readReset),
+    Object.assign(new Error(readReset), { code: "ECONNRESET" }),
+    new Error(readReset, { cause: { code: "ECONNRESET", message: readReset } }),
+  ]) {
+    expect(decide(recovered), inspect(recovered)).toEqual(dropped);
+  }
+  for (const unchanged of [
+    streamError(reset, { status: 401 }),
+    streamError(reset, { type: "authentication_error" }),
+    streamError(reset, { error: { type: "authentication_error" } }),
+    streamError(reset, { details: { reason: "account_disabled" } }),
+    streamError(reset, { code: "invalid_api_key" }),
+    streamError(reset, { code: "CERT_HAS_EXPIRED" }),
+    Object.assign(streamError(reset), { response: { status: 401 } }),
+    new Error(reset, { cause: { status: 401 } }),
+    new Error(reset, { cause: new Error("Account disabled") }),
+    new Error(`${reset} {"status":401}`),
+    streamError("read tcp [2001:db8::10]:443: connection reset by peer (HTTP 422)"),
+    streamError("read tcp [2001:db8::10]:443: connection reset by peer, status code: 422"),
+    streamError("read tcp [2001:db8::10]:443: connection reset by peer (422)"),
+    streamError("read tcp [2001:db8::10]:443: connection reset by peer (HTTP/1.1 422)"),
+    streamError("read tcp [2001:db8::10]:443: connection reset by peer, HTTP/2 422"),
+    { line: 7, message: reset },
+    { status: 401, message: `Incorrect API key provided. api_key: ${secret}` },
+    { status: 429, message: reset },
+    { error: { type: "api_error", message: `401: ${reset}` } },
+    { error: { type: "api_error", message: `403 ${reset}` } },
+    { error: { type: "rate_limit_error", message: reset } },
+    { code: "rate_limit_exceeded", message: reset },
+    new Error('{"name":"token","value":"connection reset"}'),
+    new Error('[2001:db8::10] {"name":"token","value":"connection reset"} failed'),
+    new Error('{"unexpected": [1, 2'),
+    new Error("[2001:db8::10] Rate limit reached. Try again in 30 seconds"),
+    new Error(
+      "[2001:db8::10] Rate limit reached in organization org-example on tokens per min (TPM)",
+    ),
+    new Error("[2001:db8::10] Requests per day exceeded: connection reset by peer"),
+    new Error("[2001:db8::10] connection reset by peer. Try again in 320 seconds"),
+    new Error(`${reset} ${"diagnostic ".repeat(400)}Try again in 320 seconds`),
+  ]) {
+    expect(decide(unchanged), inspect(unchanged)).toBeUndefined();
+  }
+  expect(decide(new Error(reset), AbortSignal.abort())).toBeUndefined();
+});
+
 it("carries original tool results into Anthropic and OpenAI-compatible payloads", async () => {
   const source =
     'api_key: provider-secret-value\nAPI_TOKEN = computeToken()\n{"token":"timeObserverToken"}';
@@ -240,6 +306,27 @@ it.each(
   expect(JSON.stringify(projected)).not.toContain("fixture-sensitive-authorization");
 });
 
+it.each(["invalid_api_key", "api_key_expired"])(
+  "keeps provider key failure %s through configured redaction unless registered",
+  (code) => {
+    const failures = [
+      { status: 401, message: "Request failed", cause: { code } },
+      {
+        status: 401,
+        message: '401 {"error":"no_service"}',
+        errorBody: { error: "no_service", code },
+      },
+    ];
+    for (const failure of failures) {
+      expect(projectProviderError(failure).errorCode).toBe(code);
+    }
+    registerSecretValueForRedaction(code);
+    for (const failure of failures) {
+      expect(projectProviderError(failure).errorCode).not.toBe(code);
+    }
+  },
+);
+
 it("requires managed fetch only inside a request-owned egress guard", async () => {
   const host = getAiTransportHost();
   const model = makeProviderModelFixture<"openai-chatgpt-responses">({
@@ -255,12 +342,9 @@ it("requires managed fetch only inside a request-owned egress guard", async () =
     await Promise.resolve();
     expect(host.requiresManagedTransport(model, "fetch")).toBe(true);
   });
-  // The concurrent unguarded caller keeps its ordinary transport selection.
   expect(host.requiresManagedTransport(model, "fetch")).toBe(false);
   await guarded;
   expect(host.requiresManagedTransport(model, "fetch")).toBe(false);
-  // Native session forks already carry a send-time lifecycle assertion; that
-  // lifetime-only scope must not disable their independent WebSocket transport.
   await withGuardedFetchRequestAuthority(guard, async () => {
     expect(host.requiresManagedTransport(model, "fetch")).toBe(false);
     await withGuardedFetchBeforeRequest(guard, async () => {
@@ -271,7 +355,5 @@ it("requires managed fetch only inside a request-owned egress guard", async () =
     });
     expect(host.requiresManagedTransport(model, "fetch")).toBe(false);
   });
-  // Selecting a transport is not itself a physical submission.
-  // The two lifetime entries assert; no transport-selection call does.
   expect(guard).toHaveBeenCalledTimes(2);
 });

@@ -8,23 +8,19 @@ title: "Scoped policy overlays"
 sidebarTitle: "Scoped overlays"
 ---
 
-Holding named agents or channels to stricter rules than the baseline. Part of the [`openclaw policy`](/cli/policy) reference.
+Apply stricter rules to named agents or channels. Part of the [`openclaw policy`](/cli/policy) reference.
 
 ## Scoped overlays
 
-Use `scopes.<scopeName>` when specific agents or channels need stricter policy
-than the top-level baseline. The scope name is just a label; matching uses the
-selector inside the scope. Overlays are additive: the global rule still runs,
-and the scoped rule can add its own finding against the same evidence.
+Add a scope under `scopes.<scopeName>`. The name is only a label. Top-level rules still apply, and the
+scope adds stricter ones.
 
 | Selector     | Supported sections                                                             | Use when                                          |
 | ------------ | ------------------------------------------------------------------------------ | ------------------------------------------------- |
 | `agentIds`   | `tools`, `agents.workspace`, `sandbox`, `dataHandling.memory`, `execApprovals` | One or more runtime agents need stricter rules.   |
 | `channelIds` | `ingress.channels`                                                             | One or more channels need stricter ingress rules. |
 
-If an `agentIds` entry is not present in `agents.entries.*`, OpenClaw evaluates
-the scoped rule against inherited global/default posture for that runtime
-agent id instead of skipping it.
+An agent that is not in `agents.entries.*` is checked against the inherited defaults.
 
 ```jsonc
 {
@@ -88,23 +84,8 @@ agent id instead of skipping it.
 }
 ```
 
-The same agent can appear in multiple scopes if each scope governs a different
-field, as above. A repeated scoped field for the same agent must be equally or
-more restrictive; a weaker duplicate claim is rejected (allow-lists are
-subsets, deny-lists are supersets, required booleans are fixed).
-
-Container posture rules (`sandbox.containers.*`) are checked only against
-evidence the matched agent's sandbox backend can expose. The Docker and Podman
-backends expose the same `sandbox.docker.*` container posture settings. If a
-backend cannot observe a rule you enabled for it, policy reports
-`policy/sandbox-container-posture-unobservable` instead of passing; scope
-container rules to the agent groups that use a backend which can expose them.
-
-Backend authorization uses the configured identity. `backend: "docker"`
-requires `allowBackends: ["docker"]`, while `backend: "podman"` requires
-`allowBackends: ["podman"]`.
-
-Top-level `ingress.session.requireDmScope` stays global; `session.dmScope` is
-not channel-attributable evidence, so it cannot be scoped by `channelIds`.
-
-Every scope present in `policy.jsonc` must be valid and enforceable.
+- An agent can be in several scopes. If two scopes set the same field, the second must be equally strict or stricter.
+- `sandbox.containers.*` works only for backends that report container settings, such as Docker and Podman. For others, policy reports `policy/sandbox-container-posture-unobservable`. Scope these rules to agents that use Docker or Podman.
+- Name each backend: `allowBackends: ["docker"]` does not allow `podman`.
+- `ingress.session.requireDmScope` is global. It cannot be set per channel.
+- Every scope must be valid, or the policy file is rejected.

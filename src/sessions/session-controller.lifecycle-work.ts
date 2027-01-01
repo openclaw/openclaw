@@ -24,7 +24,6 @@ import { targetFrom, type TargetInput } from "./session-controller.target.js";
 
 export type { CapturedSessionControllerEffect } from "./session-controller.contracts.js";
 
-/** Captures acquired producers without acquiring another work or cancellation owner. */
 export function captureSessionControllerEffects(
   params: TargetInput & {
     requiredSessionId?: string;
@@ -67,7 +66,6 @@ export function captureSessionControllerEffects(
   });
 }
 
-/** Observations project exact effect owners; they never acquire a scheduling slot. */
 export function captureSessionWorkRunInterruptions(params: {
   scope: string;
   identities: Iterable<string | undefined>;
@@ -87,7 +85,6 @@ export function captureSessionWorkRunInterruptions(params: {
           if (!effect.ref.isActive()) {
             return false;
           }
-          // The captured producer is attempted once even if its receipt is rejected.
           effect.interrupted = reason;
           try {
             return effect.interrupt?.(reason)?.runId === run.runId;
@@ -123,7 +120,6 @@ export function getTerminalSessionWorkAdmissionRelease(params: {
   return Promise.all(effects.map((effect) => effect.ref.released)).then(() => undefined);
 }
 
-/** Freeze shutdown owners before recovery persistence yields to new producers. */
 export function captureGatewaySessionWorkAdmissionInterruption(
   resolveGatewayContext: GatewayContextResolver,
 ) {
@@ -221,13 +217,11 @@ export function interruptSessionEffect(effect: Effect, reason?: Error) {
     effect.cancel.abort(effect.interrupted);
   }
 }
-/** Capture first, then interrupt: a replacement cannot inherit the cancellation. */
 export function startSessionControllerInterruption(
   params: TargetInput & {
     reason?: Error;
     requiredSessionId?: string;
     admissionsOnly?: boolean;
-    /** The caller already owns joining this exact raw source after its mutation releases. */
     deferSourceSettlement?: SessionControllerInput;
     assertCurrent?: () => void;
   },
@@ -242,8 +236,6 @@ export function startSessionControllerInterruption(
     ownerContext.getStore(),
     params,
   );
-  // Preserved queued inputs cannot settle behind the calling mutation. Only
-  // retiring sources and captured interruption owners belong to this barrier.
   const settlements = [
     ...sourceSettlements(
       target,
@@ -282,7 +274,6 @@ export function startSessionControllerInterruption(
     );
     claim.abortController.abort(reason);
   }
-  // Admission callbacks record their native cancellation receipt before raw source abort.
   for (const effect of effects) {
     if (!canInterrupt()) {
       break;
@@ -321,8 +312,6 @@ export function startSessionControllerInterruption(
   }
   return {
     interruptedRunIds,
-    // If authority was revoked, join only effects actually authorized above.
-    // Unaffected owners must not hold the caller's failure receipt open.
     released: Promise.all(
       (authorized ? settlements : interruptedSettlements).filter(
         (settlement) => settlement !== params.deferSourceSettlement?.settlement.promise,

@@ -29,8 +29,6 @@ export function sessionOwnerInitials(owner: SessionCreatedActor): string {
     .replace(/@.*$/u, "")
     .split(/[\s._-]+/u)
     .filter(Boolean);
-  // Grapheme clusters, not UTF-16 units or bare code points: emoji display names
-  // must render their complete visible initial (no lone surrogates or split ZWJ sequences).
   const firstChar = (value: string | undefined): string => (value ? takeGraphemes(value, 1) : "");
   const initials = (firstChar(parts[0]) + firstChar(parts[1])).toUpperCase();
   return initials || firstChar(source).toUpperCase();

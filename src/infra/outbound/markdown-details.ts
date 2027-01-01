@@ -31,8 +31,6 @@ function appendNode(target: DetailsNode[], node: DetailsNode): void {
 function trimMarkdownBlankLines(value: string): string {
   const body = value.replace(/^(?:[ \t]*\r?\n)+/, "");
   let end = body.length;
-  // Scan backward: an unanchored repeated suffix regex retries internal blank
-  // lines quadratically and blocks unrelated sessions on the same event loop.
   for (let cursor = end; cursor > 0;) {
     while (body[cursor - 1] === " " || body[cursor - 1] === "\t") {
       cursor -= 1;
@@ -105,7 +103,6 @@ function collectDetailsText(nodes: readonly DetailsNode[]): string {
 }
 
 function renderDetailsNodes(nodes: readonly DetailsNode[], depth = 0): string {
-  // Render nodes at the limit; only their children fall back to plain text.
   if (depth > MAX_DETAILS_RENDER_DEPTH) {
     return collectDetailsText(nodes);
   }
@@ -154,7 +151,6 @@ function renderDetailsNodes(nodes: readonly DetailsNode[], depth = 0): string {
   return rendered;
 }
 
-/** Flattens model-authored details blocks for transports without native disclosure widgets. */
 export function flattenMarkdownDetails(text: string): string {
   if (!/<\s*\/?\s*(?:details|summary)(?=\s|>)/i.test(text)) {
     return text;
@@ -162,8 +158,6 @@ export function flattenMarkdownDetails(text: string): string {
 
   const root: DetailsNode[] = [];
   const stack: Array<Extract<DetailsNode, { type: "details" | "summary" }>> = [];
-  // CommonMark code ownership protects fenced, inline, and indented examples,
-  // including indentation relative to list containers.
   const codeRegions = findCodeRegions(text);
   let cursor = 0;
   for (const match of text.matchAll(DETAILS_TAG_RE)) {

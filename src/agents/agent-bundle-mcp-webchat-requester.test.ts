@@ -102,7 +102,6 @@ async function withTurn<T>(
       messageChannel: "webchat",
       gatewayUiCommandTarget: { connId: `${profileId}-connection`, profileId },
     };
-    // Real chat.send owns a visible reply before its native backend is selected.
     const operation = createReplyOperation({
       sessionId: input.sessionId,
       sessionKey: input.sessionKey,
@@ -359,8 +358,6 @@ it.each([
   "blocks real %s OAuth discovery and persistence when the participant is %s during preparation",
   async (consumer, change) => {
     await withMcpOAuthTempHome(async () => {
-      // Exercise the actual SDK, HTTP guard and SQLite writer; only the external
-      // authorization server's first response is held at a deterministic boundary.
       const actual = await vi.importActual<typeof import("./mcp-oauth.js")>("./mcp-oauth.js");
       oauth.start.mockImplementation(actual.startMcpOAuthAuthorization);
       const started = createDeferred();

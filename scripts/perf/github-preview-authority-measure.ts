@@ -1,29 +1,3 @@
-/**
- * Synthetic preview-owner measurement; no network, real credentials, or Gateway.
- * node --import ./scripts/tsx.mjs scripts/perf/github-preview-authority-measure.ts
- *   [iterations=3000] [identity-owner.ts] [--allocations]
- * --cold: issue/PR cold, warm and refresh latency against 200/500/800ms mocks,
- *   plus mixed-credential concurrent viewers; --samples=5 and --delays=... tune it.
- * --personal-display: real synthetic managed-profile I/O with 120 synthetic env
- *   fields, cold account checks plus warm owner CPU; --allocations measures warm
- *   sampled allocation separately. Results include stable display-fact digests.
- * --shared-options: the same display workload across 40 agents with a shared OAuth
- *   profile and real synthetic OAuth-record worker reads; publication expiry is unused.
- * --service-preview --api-owner=src/gateway/<frozen-base>.ts: alternate five
- *   base/candidate samples through the host facade and real preview cache, with
- *   64 concurrent synthetic clients sharing 200 links over 10k session references.
- *   Warm reads must issue zero HTTP requests and preserve the response digest;
- *   compare main-thread CPU and, in a separate --allocations pass, bytes/call.
- * Cold p95 with five samples is context only. Mock delays honor the real preview
- * 2s deadline, so failures at 800ms/hop are reported rather than excluded.
- * Run base/candidate AB/BA. The optional owner is a frozen source file adjacent to
- * github-tool-identity.ts so its relative imports retain the same dependency graph.
- * Acceptance: byte-identical previews and unchanged upstream/auth counts, lower
- * CPU/allocation per warm read. Timing and allocation passes remain separate.
- * Default mode: 10k synthetic session references share 200 issue/PR links across eight repos and
- * 40 agents. Measures cache/load, live authority, mock fetch/parse and projection;
- * it does not measure sessions.list, socket churn, or whole-Gateway latency.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
@@ -228,7 +202,6 @@ if (
       kind: "pull",
       number: 123,
     };
-    // Same resource joins; a new credential in the same declared scope cannot join it.
     const first = previewIdentity("a");
     const second = { ...previewIdentity("b"), cacheScope: first.cacheScope };
     const readers = Array.from({ length: 12 }, (_, index) => (index % 2 ? first : second));
@@ -259,8 +232,6 @@ if (
     let latency = 0;
     let closeState: (() => Promise<void>) | undefined;
     try {
-      // Keep Node's native environment object: replacing it with a plain object
-      // removes the enumeration/access cost that this workload measures.
       for (const name of Object.keys(process.env)) {
         delete process.env[name];
       }
@@ -376,7 +347,6 @@ if (
       for (let index = 0; index < 1_000; index++) {
         await read();
       }
-      // Start the timed warm pass with the same verification-cache age in both arms.
       clearGitHubCredentialVerificationCache();
       await read();
       fetches = 0;
@@ -455,7 +425,6 @@ if (
     const inspector = new Session();
     let expectedDigest: string | undefined;
     let workerPosts = 0;
-    // Swap and restore the exact descriptor; Reflect.apply preserves the Worker receiver.
     const postMessageDescriptor = Object.getOwnPropertyDescriptor(Worker.prototype, "postMessage");
     assert(postMessageDescriptor, "Worker.prototype.postMessage descriptor");
     Object.defineProperty(Worker.prototype, "postMessage", {
@@ -481,7 +450,6 @@ if (
               undefined,
               transport.fetcher,
             );
-          // Populate every key and warm JIT separately from the measured work.
           for (let index = 0; index < 1_000; index++) {
             await read(index);
           }

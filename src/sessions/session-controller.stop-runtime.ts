@@ -26,7 +26,6 @@ import {
   type SessionControllerStopCapture,
 } from "./session-controller.stop.js";
 
-/** Captures an active owner, or earlier admissions, without selecting this input or successors. */
 export function captureSessionControllerInterruptBefore(
   input: SessionControllerInput,
 ): SessionControllerStopCapture | undefined {
@@ -44,7 +43,6 @@ export function captureSessionControllerInterruptBefore(
     }
   }
   if (operations.size) {
-    // An existing producer may refuse cancellation while finalizing; do not cancel its queue.
     return captureSessionControllerStop({ operations });
   }
   const inputs = scoped.inputs.filter(
@@ -61,7 +59,6 @@ export function captureCurrentSessionRunInterruptTarget(
   return operation ? { [replyRunInterruptTargetOperation]: operation } : undefined;
 }
 
-/** Abort the captured operation; null skips settlement for source acknowledgements. */
 export async function interruptReplyRunTarget(
   target: ReplyRunInterruptTarget,
   timeoutMs: number | null = REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
@@ -70,7 +67,6 @@ export async function interruptReplyRunTarget(
   const stopped = stopSession({
     source: "interrupt",
     capture: captureSessionControllerStop({ operations: [operation] }),
-    // The controller result distinguishes a committed abort from an observer failure.
     onError: () => "continue",
   });
   const aborted = stopped.aborted;
@@ -79,7 +75,6 @@ export async function interruptReplyRunTarget(
   return { aborted, settled };
 }
 
-/** Cancels the current reply backend only when its native run identity matches exactly. */
 export function supersedeReplyRunByRunId(runId: string, beforeCancel: () => void): boolean {
   const expectedRunId = normalizeOptionalString(runId);
   if (!expectedRunId) {
@@ -91,13 +86,11 @@ export function supersedeReplyRunByRunId(runId: string, beforeCancel: () => void
       continue;
     }
     if (hasReplyBackendStopped(expectedRunId, backend)) {
-      // A backend that already ended its turn keeps its own terminal outcome.
       return false;
     }
     return stopSession({
       source: "supersede",
       capture: captureSessionControllerStop({ operations: [operation] }),
-      // Supersession preserves the selected operation’s finalization semantics.
       cancelOperation: (selected) => selected.supersede(beforeCancel),
     }).aborted;
   }
@@ -122,7 +115,6 @@ export function supersedeReplyPlanFollowup(operation: ReplyOperation): boolean {
   }).aborted;
 }
 
-/** A throwing lifecycle probe cannot prove live work, so it counts as stopped. */
 function hasReplyBackendStopped(runId: string, backend: ReplyBackendHandle | undefined): boolean {
   try {
     return backend?.isStopped?.() === true || backend?.isAborted?.() === true;
@@ -138,7 +130,6 @@ export function clearReplyRunForResetBySessionId(sessionId: string): void {
   if (!operation || isReplyOperationPreBackendPhase(operation.phase)) {
     return;
   }
-  // Reset requests cancellation; only the captured producer can certify its return.
   operation.abortForRestart();
 }
 
@@ -165,7 +156,6 @@ export function abortActiveReplyRuns(opts: {
   );
 }
 
-/** Stops one admitted operation for Gateway restart drain; its result records `aborted_for_restart`. */
 export function stopReplyOperationForRestart(operation: ReplyOperation): boolean {
   return (
     stopSession({

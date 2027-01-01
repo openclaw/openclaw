@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// This dependency-free closure also runs before workspace dependencies exist.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { writeGeneratedOutput } from "./lib/generated-output-utils.mts";
@@ -24,8 +23,6 @@ try {
   if (workflow.split(marker).length !== 2 || end < start) {
     throw new Error("Expected exactly one CI Git owner projection");
   }
-  // Bash can block before starting the reader of a large heredoc on Darwin.
-  // A literal argument preserves the source without pre-filling an unread pipe.
   const projection = `run_owner '${source.replaceAll("'", "'\\''")}'\n`;
   const next =
     workflow.slice(0, start) + projection.replace(/^(?=.)/gmu, "          ") + workflow.slice(end);

@@ -389,6 +389,52 @@ describe("adoptSubagentRunForRequesterTurnInRuns", () => {
 });
 
 describe("settleRequesterTurnAfterSessionSpawns", () => {
+  it("includes a child that registered after the yield mark while an earlier child is wake-armed", async () => {
+    const earlier = runningRun("earlier-child", {
+      requesterSettleWake: { status: "pending", attemptCount: 0 },
+    });
+    const late = {
+      ...makeRun("late-child", false),
+      execution: { status: "running" as const, startedAt: 1_000 },
+      delivery: { status: "pending" as const },
+    };
+    const runs = runMap(earlier);
+    expect(await markYielded(runs)).toBe(0);
+    runs.set(late.runId, late);
+    const schedule = vi.fn();
+
+    expect(await settleRuns([late], { runs, schedule })).toBe(true);
+    expect(runs.get(late.runId)).toMatchObject({
+      requesterTurnRunId: undefined,
+      requesterTurnYielded: undefined,
+      requesterSettleWake: {
+        status: "pending",
+        requesterYieldBatch: true,
+        requesterRunId: REQUESTER_TURN,
+        batchRunIds: [late.runId],
+      },
+    });
+    expect(runs.get(earlier.runId)).toEqual(earlier);
+    expect(schedule).not.toHaveBeenCalled();
+  });
+
+  it("schedules a yielded-parent wake when a late registered child is already complete", async () => {
+    const late = makeRun("late-complete-child", false);
+    const runs = runMap();
+    expect(await markYielded(runs)).toBe(0);
+    runs.set(late.runId, late);
+    const schedule = vi.fn();
+
+    expect(await settleRuns([late], { runs, schedule })).toBe(true);
+    expect(runs.get(late.runId)?.requesterSettleWake).toMatchObject({
+      requesterYieldBatch: true,
+      requesterRunId: REQUESTER_TURN,
+      batchRunIds: [late.runId],
+      afterRequesterYield: true,
+    });
+    expect(schedule).toHaveBeenCalledExactlyOnceWith(late.runId, runs.get(late.runId), "settle");
+  });
+
   it.each(["discarded", "delivered"] as const)(
     "transfers a reused-session cohort after committed %s children are cleaned",
     async (status) => {
@@ -466,6 +512,47 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
         subagentRuns.clear();
         source.source.release();
       }
+    },
+  );
+
+  it.each(["before selection", "during transfer", "all during transfer", "during prepared retry"])(
+    "settles only surviving children after discard %s",
+    async (when) => {
+      const child = makeRun("discarded");
+      const sibling = makeRun("sibling");
+      const all = when === "all during transfer";
+      const entries = all ? [child] : [child, sibling];
+      const runs = runMap(...entries);
+      const scheduled: string[] = [];
+      const prepared = when === "during prepared retry";
+      if (prepared) {
+        sibling.requesterSettleWake = {
+          status: "pending",
+          attemptCount: 0,
+          requesterYieldBatch: true,
+          rearmGeneration: 2,
+          batchRunIds: [child.runId, sibling.runId],
+        };
+      }
+      const discarded = { status: "discarded", discardReason: "expired" } as const;
+      if (when === "before selection") {
+        child.delivery = discarded;
+      }
+      const commit = createRequesterInitialTransferFixture(runs);
+      const settled = await settleRuns(entries, {
+        runs,
+        schedule: (id, _, kind) => scheduled.push(kind + ":" + id),
+        transfer: (params) => {
+          child.delivery = discarded;
+          return commit(params);
+        },
+      });
+      expect(settled).toBe(true);
+      expect(runs.get(child.runId)?.requesterSettleWake).toBeUndefined();
+      expect(scheduled).toEqual(all ? [] : ["settle:sibling"]);
+      const wake = runs.get(sibling.runId)?.requesterSettleWake;
+      expect(wake?.batchRunIds).toEqual(all ? undefined : [sibling.runId]);
+      expect(wake?.rearmGeneration).toBe(all ? undefined : prepared ? 2 : 1);
     },
   );
 
@@ -805,7 +892,6 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
           requesterAgentId: "main",
         }),
       ).toEqual(new Set([REQUESTER_TURN]));
-      // A frozen wake that does not list the child attributes nothing.
       subagentRuns.set(running.runId, {
         ...subagentRuns.get(running.runId)!,
         requesterSettleWake: { status: "pending", attemptCount: 0 },
@@ -966,6 +1052,7 @@ describe("listUnsettledRequesterChildrenInRuns", () => {
       requesterSettleWake: { status: "pending", attemptCount: 0, requesterYieldBatch: true },
     });
     const earlierTurn = rosterRun("run-earlier", { requesterTurnRunId: "run-turn-0" });
+    const discarded = { status: "discarded", discardReason: "task-missing" } as const;
     const completing = rosterRun("run-completing", {
       execution: { status: "terminal", startedAt: NOW - 3_000, endedAt: NOW - 100 },
       delivery: { status: "in_progress" },
@@ -980,6 +1067,14 @@ describe("listUnsettledRequesterChildrenInRuns", () => {
     const excluded: Partial<SubagentRunRecord>[] = [
       { requesterTurnRunId: "run-turn-2" },
       { execution: { status: "terminal", endedAt: NOW - 1 }, delivery: { status: "delivered" } },
+      { execution: yielded.execution, pauseReason: "sessions_yield", delivery: discarded },
+      {
+        ...paused,
+        delivery: discarded,
+        runId: "discarded-wait",
+        childSessionKey: "agent:main:subagent:discarded-wait",
+      },
+      { execution: { status: "terminal" }, delivery: discarded },
       { collect: true },
       { expectsCompletionMessage: false },
       { killIntent: { requestedAt: NOW, reason: "stop" } },
