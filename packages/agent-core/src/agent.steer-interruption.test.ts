@@ -15,6 +15,7 @@ import { convertToLlm } from "./harness/messages.js";
 import {
   separateRequestInputs,
   setInternalBackgroundResults,
+  setInternalSteeringPreparation,
   setInternalToolTurnCompletion,
 } from "./internal-hooks.js";
 import { buildExecResultUpdate } from "./operator-messages.js";
@@ -549,6 +550,38 @@ it.each(["earlier", "late"])(
     expect(holds("late")).toEqual([false, false, true]);
   },
 );
+
+it("shares one edit lookup limit between continued input and a late correction", async () => {
+  const { agent, requests } = captureAgent([makeTool("exec")], { steeringMode: "all" }, [
+    text("Ready."),
+    [makeCall("exec")],
+    text("Done."),
+  ]);
+  using clock = vi.spyOn(performance, "now").mockReturnValue(10_000);
+  const spent: number[] = [];
+  const correction = (content: string) => {
+    const message = person(content);
+    setInternalSteeringPreparation(message, async (_signal, startedAt) => {
+      spent.push(performance.now() - startedAt);
+      clock.mockReturnValue(performance.now() + 2_500);
+      return () => {};
+    });
+    return message;
+  };
+  await agent.prompt("Start");
+  agent.subscribe((event) => {
+    if (event.type === "message_end" && spent.length === 1) {
+      agent.steer(correction("second"));
+    } else if (event.type === "tool_execution_end") {
+      agent.steer(correction("third"));
+    }
+  });
+  agent.steer(correction("first"));
+  await agent.continue();
+  expect(spent).toEqual([0, 2_500, 0]);
+  expect(JSON.stringify(requests[1])).toMatch(/first.*second/u);
+  expect(JSON.stringify(requests[2])).toContain("third");
+});
 
 it("adds nothing to a batch that the live response already took", () => {
   const queue = new PendingMessageQueue("all");
