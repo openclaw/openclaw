@@ -582,13 +582,7 @@ suite.define(() => {
               keys: metadataKeys,
             });
             expect(notices).toEqual([
-              ...(response.truncated
-                ? [
-                    expectedHits > 0
-                      ? "More matches may exist. Refine your search."
-                      : "No matching messages in recent history. Add a distinctive word to search older messages.",
-                  ]
-                : []),
+              ...(response.truncated ? ["More matches may exist. Refine your search."] : []),
               ...(noMatches ? [expect.stringContaining("No results match your search.")] : []),
             ]);
             expect(

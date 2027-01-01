@@ -29,6 +29,7 @@ import {
 } from "./session-accessor.sqlite-pending-inputs.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import { readTranscriptMessageByScopedIdempotencyKey } from "./session-accessor.sqlite-transcript-identity.js";
+import { assertRecordingLeaf } from "./session-accessor.sqlite-transcript-parent.js";
 import {
   readSessionActorTransactionState,
   writableSessionActorMap,
@@ -205,6 +206,9 @@ export function mutatePendingInput(
         }
         withoutSqliteDatabaseWriteScope(current.db, () => admit("transaction", grant));
         if (input.kind === "stage") {
+          if (!row && input.recordingLeaf !== undefined) {
+            assertRecordingLeaf(current, input.sessionId, input.recordingLeaf);
+          }
           ensureSessionPendingInputsSchema(current.db);
           if (input.trackCompletion && !tableExists(current.db, SESSION_INPUT_COMPLETIONS_TABLE)) {
             ensureSessionInputCompletionsSchema(current.db);

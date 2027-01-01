@@ -40,8 +40,6 @@ const enCommandPalette = {
     automationSearchFailed: "Couldn’t search automations. Edit your search to try again.",
     searchPartial: "OpenClaw couldn’t search all messages. Edit your search to try again.",
     searchMore: "More matches may exist. Refine your search.",
-    searchNoneRecent:
-      "No matching messages in recent history. Add a distinctive word to search older messages.",
     categories: {
       search: "Search",
       navigation: en.palette.categories.navigation,

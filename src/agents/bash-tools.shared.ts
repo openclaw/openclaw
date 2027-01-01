@@ -95,6 +95,15 @@ export function readEnvInt(key: string, legacyKey?: string) {
   return parseStrictInteger(raw);
 }
 
+export function resolvePendingMaxOutputChars() {
+  return clampWithDefault(
+    readEnvInt("OPENCLAW_BASH_PENDING_MAX_OUTPUT_CHARS"),
+    30_000,
+    1_000,
+    200_000,
+  );
+}
+
 export function chunkString(input: string) {
   const chunks: string[] = [];
   let i = 0;
@@ -142,7 +151,12 @@ export function sliceLogLines(
   return { slice: lines.slice(start, end).join("\n"), totalLines, totalChars };
 }
 
-export function deriveSessionName(command: string): string | undefined {
+type ProcessNameSource = { title?: string; mcpTask?: true };
+
+export function deriveSessionName(command: string, source?: ProcessNameSource): string | undefined {
+  if (!source?.mcpTask && source?.title) {
+    return source.title;
+  }
   const tokens = tokenizeCommand(command);
   const verb = tokens[0];
   if (!verb) {
@@ -159,10 +173,10 @@ export function deriveSessionName(command: string): string | undefined {
   return `${stripQuotes(verb)} ${cleaned}`;
 }
 
-export function formatProcessListLabel(command: string): string {
+export function formatProcessListLabel(command: string, source?: ProcessNameSource): string {
   const oneLine = command.replace(/\s+/g, " ").trim();
-  const name = deriveSessionName(oneLine);
-  return name ? truncateMiddle(name, 80) : truncateMiddle(oneLine, 120);
+  const label = deriveSessionName(oneLine, source);
+  return label ? truncateMiddle(label, 80) : truncateMiddle(oneLine, 120);
 }
 
 function tokenizeCommand(command: string): string[] {

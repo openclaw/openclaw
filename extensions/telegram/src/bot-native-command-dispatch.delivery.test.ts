@@ -271,6 +271,39 @@ describe("Telegram native argument menus", () => {
     expect(latest?.text).toContain(sentMenu().text);
   });
 
+  it("reads and records a menu in the agent's global chat", async () => {
+    const store = join(process.env.OPENCLAW_STATE_DIR!, `${randomUUID()}.json`);
+    const cfg = commandConfig({
+      session: { store, scope: "global" },
+      agents: {
+        ownership: "explicit",
+        defaults: { model: "native-test/plain" },
+        entries: { main: {}, alpha: {} },
+      },
+      bindings: [{ agentId: "alpha", match: { channel: "telegram", accountId: "default" } }],
+    });
+    for (const [sessionKey, fastMode] of [
+      ["agent:alpha:main", false],
+      ["global", true],
+    ] as const) {
+      await upsertSessionEntry({
+        agentId: "alpha",
+        storePath: store,
+        sessionKey,
+        entry: { sessionId: `alpha-${fastMode}`, updatedAt: 1, fastMode },
+      });
+    }
+    await dispatchCommand(cfg, "/fast", 3116, {}, true);
+    expect(sentMenu().text).toContain("Current fast mode: on");
+    const latest = await readLatestAssistantTextByIdentity({
+      agentId: "alpha",
+      sessionKey: "global",
+      sessionId: "alpha-true",
+      storePath: store,
+    });
+    expect(latest?.text).toContain(sentMenu().text);
+  });
+
   it("uses the routed agent cutoff in both the /fast status and button", async () => {
     const cfg = commandConfig({
       agents: {
@@ -707,6 +740,27 @@ describe("Telegram registered plugin delivery", () => {
       "First command",
       "Previous reply was First command",
     ]);
+  });
+
+  it("gives a plugin the global chat with its own session", async () => {
+    const cfg = pluginConfig();
+    cfg.session = { ...cfg.session, scope: "global" };
+    for (const sessionKey of ["agent:main:main", "global"]) {
+      await upsertSessionEntry({
+        agentId: "main",
+        storePath: cfg.session.store!,
+        sessionKey,
+        entry: { sessionId: `plugin-${sessionKey.replaceAll(":", "-")}`, updatedAt: 1 },
+      });
+    }
+    registerCommand(
+      async (ctx) => ({
+        text: [ctx.sessionKey, ctx.sessionTarget?.sessionKey, ctx.sessionId].join(" "),
+      }),
+      { progress: false },
+    );
+    await dispatchCommand(cfg, "/plug", 3207);
+    expectOnlyMessage({ text: "global global plugin-global" });
   });
 
   it("lets a plugin read the persisted forum transcript despite a stale legacy file", async () => {

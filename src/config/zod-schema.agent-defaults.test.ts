@@ -27,6 +27,17 @@ describe("agent defaults schema", () => {
     );
   });
 
+  it("accepts only a positive integer for the optional CLI live-session cap", () => {
+    expect(AgentDefaultsSchema.parse({})?.cliLiveSessionMax).toBeUndefined();
+    expect(AgentDefaultsSchema.parse({ cliLiveSessionMax: 2 })?.cliLiveSessionMax).toBe(2);
+    for (const cliLiveSessionMax of [0, -1, 1.5, "2"]) {
+      expectSchemaFailurePath(
+        AgentDefaultsSchema.safeParse({ cliLiveSessionMax }),
+        "cliLiveSessionMax",
+      );
+    }
+  });
+
   it("accepts only nonnegative whole MiB for the CLI memory floor", () => {
     for (const cliLiveSessionMinFreeMiB of [0, 512]) {
       expect(AgentDefaultsSchema.parse({ cliLiveSessionMinFreeMiB })).toMatchObject({
