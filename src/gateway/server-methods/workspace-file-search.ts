@@ -1,4 +1,5 @@
 import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
+import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "../../../packages/gateway-client/src/timeouts.js";
 import type {
   SessionFileBrowserEntry,
   SessionFileRelevance,
@@ -71,18 +72,26 @@ export async function searchWorkspaceEntries(
   };
   const contentRoot =
     typeof readRoot === "string" ? readRoot : "access" in readRoot ? undefined : readRoot.rootReal;
+  const searchDeadline = contents
+    ? performance.now() + (DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS * 2) / 3
+    : 0;
   const pending: string[] = [""];
   while (pending.length > 0) {
     if (shouldStop()) {
       break;
     }
+    const now = contents ? performance.now() : 0;
+    const budget = contents ? Math.min(contents.folderBudgetMs, searchDeadline - now) : 0;
+    if (contents && budget <= 0) {
+      for (const result of results) {
+        result.truncated = true;
+      }
+      break;
+    }
     const dir = pending.shift()!;
-    const deadline = contents
-      ? performance.timeOrigin + performance.now() + contents.folderBudgetMs
-      : 0;
     const listing = listWorkspacePath(readRoot, dir, assertCurrent);
     const dirents = contents
-      ? await withTimeout(listing, contents.folderBudgetMs).catch(() => undefined)
+      ? await withTimeout(listing, budget).catch(() => undefined)
       : await listing;
     if (contents) {
       assertCurrent?.();
@@ -134,6 +143,7 @@ export async function searchWorkspaceEntries(
       }
     }
     if (contents) {
+      const deadline = performance.timeOrigin + now + budget;
       for (const result of results) {
         if (result.candidates.length) {
           await searchFolderText(contentRoot, result, deadline, relevance, assertCurrent);

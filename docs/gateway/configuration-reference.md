@@ -132,7 +132,7 @@ These waits have their own settings in `timeouts`. Raising `session-title` does 
 | `gateway.chat-history-wait`       | 3000 ms  | How long a send tied to a chat branch waits for history to rebuild before asking you to try again.                                         |
 | `gateway.cron-add-naming`         | 5000 ms  | An unnamed automation is saved with its prompt-derived name if the model has not answered.                                                 |
 | `gateway.discussion-title-wait`   | 10000 ms | The discussion opens without waiting any longer for a title. Title generation can finish later.                                            |
-| `gateway.session-file-stat-probe` | 2000 ms  | Time per `sessions.files.stat` request or per folder in a text search. Slow checks return `unknown`. Slow folders make results incomplete. |
+| `gateway.session-file-stat-probe` | 2000 ms  | Per `sessions.files.stat` request or folder in a text search. Slow checks return `unknown`. Search returns partial results after 20 s.     |
 | `projects.project-checkout-wait`  | 30000 ms | How long to wait for a busy project checkout. Automatic naming also stops waiting when its title budget runs out.                          |
 
 For example, with a 45-second title budget and the default checkout setting, naming waits at most 30 seconds for the checkout. Set `"projects.project-checkout-wait": 40000` to allow up to 40 seconds if that much time remains in the title budget.

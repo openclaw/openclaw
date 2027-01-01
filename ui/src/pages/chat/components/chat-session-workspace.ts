@@ -321,6 +321,7 @@ export function prepareSessionWorkspace(
   const publish = () => sessionWorkspaceForHost(state).publish();
   const searchFiles = (search: string) => {
     if (search !== workspace.browserSearch) {
+      delete workspace.contentSearch;
       workspace.pendingReveal = undefined;
     }
     if (mobile && search !== workspace.browserSearch) {

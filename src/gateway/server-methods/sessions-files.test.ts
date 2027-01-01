@@ -1162,18 +1162,30 @@ describe("sessions.files RPC handlers", () => {
     },
   );
 
-  it("gives each folder of a contents search the configured probe budget", async () => {
+  it("recovers from a slow folder and returns partial matches before timeout", async () => {
     writeWorkspace("notes/plan.md", "move the launch review to March\n");
+    writeWorkspace("notes/later/memo.md", "another launch review\n");
     const run = filesystemWorker.runFsSafeFilesystemTask;
+    const now = performance.now.bind(performance);
+    const start = now();
+    using clock = vi.spyOn(performance, "now").mockReturnValue(start);
     let stalled: AbortSignal | undefined;
+    let firstBatch: unknown;
     using worker = vi
       .spyOn(filesystemWorker, "runFsSafeFilesystemTask")
       .mockImplementation(async (command, options) => {
-        if (!stalled && searchesWorkspaceText(command)) {
+        if (!searchesWorkspaceText(command)) {
+          return run(command, options);
+        }
+        if (!stalled) {
           stalled = options?.signal;
+          firstBatch = command;
+          clock.mockImplementation(now);
           return new Promise<never>(() => {});
         }
-        return run(command, options);
+        const reply = await run(command, options);
+        clock.mockReturnValue(start + 20_000);
+        return reply;
       });
     void worker;
     const result = await files.ok(
@@ -1186,6 +1198,7 @@ describe("sessions.files RPC handlers", () => {
         }),
       },
     );
+    expect(firstBatch).toMatchObject({ deadline: performance.timeOrigin + start + 750 });
     expect(stalled?.aborted).toBe(true);
     expect(result.browser).toMatchObject({
       entries: [{ path: "notes/plan.md", match: { line: 1 } }],
