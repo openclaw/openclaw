@@ -145,8 +145,9 @@ it("keeps the text of a new automation with the agent it was written for", async
   const event = { eventServer: "calendar", eventName: "changed", eventArguments: '{"a":1}' };
   await openNew("writer");
   page.patchForm({ scheduleKind: "event", eventServer: event.eventServer });
-  page.patchForm({ eventName: event.eventName, eventArguments: event.eventArguments });
-  page.patchForm({ payloadText: "For the writer" });
+  page.patchForm({ eventName: event.eventName });
+  page.patchForm({ eventArguments: event.eventArguments, payloadText: "For the writer" });
+  expect(page.cron.cronForm).toMatchObject(event);
   await openNew("ops");
   expect(page.cron.cronForm).toMatchObject({ agentId: "ops", payloadText: "" });
   await openNew("writer");
