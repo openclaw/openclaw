@@ -371,15 +371,12 @@ export class MarkdownDomReconciler {
       return true;
     }
     const preview = this.#findPreviewText(this.#tail.children);
-    if (!preview || !this.#source.endsWith(preview.node.data)) {
-      return false;
-    }
-    const parsed = this.#tail.parsedHtml;
-    if (!parsed || typeof parsed === "string" || !("table" in parsed) || !parsed.table.active) {
-      return true;
-    }
-    const activeRow = tableBody(this.#tail.children)?.children.slice(-2);
-    return Boolean(activeRow?.some((node) => preview.path.includes(node)));
+    const rows = preview?.node.parentElement?.closest("table")?.rows;
+    return Boolean(
+      preview &&
+      this.#source.endsWith(preview.node.data) &&
+      (!rows || rows[rows.length - 1]!.contains(preview.node)),
+    );
   }
 
   #findPreviewPath(nodes: RenderedNode[]): RenderedNode[] | undefined {
