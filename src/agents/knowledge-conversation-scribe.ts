@@ -1140,7 +1140,7 @@ export function createConversationScribeToolBindings(
       const work = getWork();
       if (!work) {
         throw new Error(
-          "This Scribe run's '- Conversations: …' source settings don't match a supported option, so nothing was published. In Scribes, use Reset on the edited run message (or Start again for a one-time run), choose the date range you want, then run it again.",
+          "This Scribe run's '- Conversations: …' source settings don't match a supported option, so nothing was published. In Scribes, use Replace with new when the run shows New run instructions available. Otherwise use Reset on the edited run message, or Start again for a one-time run. Then choose the date range you want and run it again.",
         );
       }
       return work.finishWindow(key, through, partial);

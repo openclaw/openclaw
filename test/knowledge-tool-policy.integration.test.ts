@@ -1982,7 +1982,7 @@ it("persists observed listing activity through the plugin-harness tool surface",
   await expect(fin(s4, [])).rejects.toThrow("source settings don't match a supported option");
   expect(
     await plan(await open("codex-scribe-5", undefined, undefined, unreadableStore)),
-  ).toMatchObject({ pending: [src], covered: [] });
+  ).toEqual({ pending: [src], covered: [] });
 
   const trailingStore = await register();
   const s6 = await open(
