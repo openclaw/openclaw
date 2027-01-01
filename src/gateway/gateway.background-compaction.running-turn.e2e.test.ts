@@ -343,7 +343,9 @@ describe("shared gateway", () => {
   }, 180_000);
 });
 
-describe("helper gateway", () => {
+describe("shared helper gateway", () => {
+  useSharedGateway({ helpers: 1 });
+
   const delegate = async (key: string, steps: ToolStep[]) => {
     fx.helpers = 1;
     await start();
@@ -357,6 +359,7 @@ describe("helper gateway", () => {
 
   it("prepares the summary while a helper works and applies it at the trigger", async () => {
     fx.summaries = "write";
+    let preparedBefore = 0;
     const helper = await delegate("agent:main:helper-parent", [
       { size: 50_000, calls: 4 },
       { size: 60_000, calls: 4 },
@@ -368,6 +371,7 @@ describe("helper gateway", () => {
             .waitFor(() => expect(count("summary")).toBe(1), { timeout: 5_000 })
             .catch(() => undefined);
           await settled();
+          preparedBefore = count("summary");
         },
       },
       { size: ABOVE_TRIGGER + 1_000 },
@@ -375,10 +379,14 @@ describe("helper gateway", () => {
     ]);
 
     expect(count("summary")).toBe(1);
-    expect(requests.indexOf("summary")).toBeLessThan(5);
+    expect(preparedBefore).toBe(1);
     expectReusedPrefix(helper[2]!, summaryBodies[0]!);
     expect(helper).toHaveLength(6);
     expect(helper.at(-1)).toContain("carried-by-checkpoint");
+    const summarized = toolResults(summaryBodies[0]!);
+    const later = toolResults(helper[4]!).filter((result) => !summarized.includes(result));
+    expect(later).not.toEqual([]);
+    expect(toolResults(helper.at(-1)!)).toEqual(expect.arrayContaining(later));
     expect(unansweredToolCalls(helper.at(-1)!)).toEqual([]);
   }, 180_000);
 

@@ -51,6 +51,7 @@ export const PAID = { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 };
 export const SUMMARY_CHARGE = { cacheRead: expect.closeTo(0.049945, 5) };
 
 type GatewayConfig = {
+  helpers?: number;
   plugins?: "memory";
   contextWindow?: number;
   otherWindow?: number;
@@ -513,6 +514,7 @@ export function createBackgroundCompactionHarness() {
   const useSharedGateway = (config: GatewayConfig = {}) => {
     beforeAll(async () => {
       Object.assign(fx, createDefaultFx(), {
+        helpers: config.helpers ?? 0,
         plugins: config.plugins,
         contextWindow: config.contextWindow ?? WINDOW,
         otherWindow: config.otherWindow,
