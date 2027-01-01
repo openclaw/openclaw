@@ -141,7 +141,10 @@ Connect to an existing Gateway with `--mode remote`, or in the classic wizard. T
 leave it blank and confirm **Continue without a Gateway secret?**. If you change the host, path, or
 query, saved credentials are not reused.
 
-If the Gateway must restart, onboarding waits up to 45 seconds. If that expires, your settings are
+With `--non-interactive --mode remote`, onboarding saves the settings without checking the connection.
+Run [`openclaw gateway probe`](/cli/gateway/query#gateway-probe) and check **Remote (configured)**.
+
+If the Gateway must restart, the wizard waits up to 45 seconds. If that expires, your settings are
 already saved: check the remote Gateway, then run `openclaw` again. If the error says that the Gateway
 did not provide a boot identity, update and restart that Gateway first.
 
