@@ -89,6 +89,7 @@ export async function runDoctorRepairSequence(params: {
   configChangeNotes: string[];
   warningNotes: string[];
   repairWarningNotes: string[];
+  repairIncomplete: boolean;
   advisoryNotes: string[];
   displayWarningNotes: string[];
   findings: readonly HealthFinding[];
@@ -145,11 +146,14 @@ export async function runDoctorRepairSequence(params: {
     return params.runWithPluginMetadataSnapshot(resolveCurrentPluginMetadataScope(), run);
   };
 
+  let repairIncomplete = false;
   const applyMutation = (mutation: {
     config: DoctorConfigMutationState["candidate"];
     changes: string[];
     warnings?: string[];
+    incomplete?: boolean;
   }) => {
+    repairIncomplete ||= mutation.incomplete === true;
     if (mutation.changes.length > 0) {
       appendNotes(configChangeNotes, mutation.changes);
       state = applyDoctorConfigMutation({
@@ -445,6 +449,7 @@ export async function runDoctorRepairSequence(params: {
     configChangeNotes,
     warningNotes: [...warningNotes, ...advisoryNotes],
     repairWarningNotes: warningNotes,
+    repairIncomplete,
     advisoryNotes,
     displayWarningNotes: [
       ...warningNotes.slice(0, authFieldWarningsStart),

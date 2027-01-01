@@ -56,9 +56,10 @@ function repairTextDmAllowFrom(source: OpenClawConfig, changes: string[], warnin
     const value = isRecord(dm) ? dm.allowFrom : undefined;
     const text =
       typeof value === "string" || typeof value === "number" ? String(value).trim() : undefined;
-    if (isRecord(dm) && text && MATRIX_USER_ID.test(text)) {
-      dm.allowFrom = [text];
-      changes.push(`Changed ${String(prefix)}.dm.allowFrom from text to a list with one entry.`);
+    const ids = text?.split(/[\s,]+/).filter(Boolean) ?? [];
+    if (isRecord(dm) && ids.length > 0 && ids.every((id) => MATRIX_USER_ID.test(id))) {
+      dm.allowFrom = ids;
+      changes.push(`Changed ${String(prefix)}.dm.allowFrom from text to a list.`);
     } else if (text !== undefined && !(isRecord(dm) && dm.policy === "open" && text === "*")) {
       warnings.push(
         `- ${String(prefix)}.dm.allowFrom is not a list. Write it as a list of user IDs.`,
@@ -88,5 +89,5 @@ export function normalizeCompatibilityConfig({
     cfg: changes.length > 0 ? repaired : cfg,
     changes,
   });
-  return warnings.length > 0 ? { ...result, warnings } : result;
+  return warnings.length > 0 ? { ...result, warnings, incomplete: true } : result;
 }

@@ -405,6 +405,7 @@ export type ChannelDoctorConfigMutation = {
   config: OpenClawConfig;
   changes: string[];
   warnings?: string[];
+  incomplete?: boolean;
   historicalWebhookAccountIds?: readonly (string | undefined)[] | null;
 };
 

@@ -18,6 +18,7 @@ export type PluginDoctorCompatibilityResult = {
   config: OpenClawConfig;
   changes: string[];
   warnings?: string[];
+  incomplete?: boolean;
 };
 
 export type PluginDoctorCompatibilityOptions = {
@@ -39,6 +40,7 @@ export function applyPluginDoctorCompatibilitySequence(
   let next = config;
   const changes: string[] = [];
   const warnings: string[] = [];
+  let incomplete = false;
   for (const { pluginId, normalizeCompatibilityConfig, transform } of entries) {
     if (!normalizeCompatibilityConfig) {
       continue;
@@ -57,13 +59,19 @@ export function applyPluginDoctorCompatibilitySequence(
         changes.push(...mutation.changes);
       }
       warnings.push(...(mutation?.warnings ?? []));
+      incomplete ||= mutation?.incomplete === true;
     } catch (error) {
       warnings.push(
         `Plugin "${pluginId}" config repair failed: ${formatErrorMessage(error)}. Its config was preserved; run \`openclaw doctor --fix\` after repairing the plugin.`,
       );
     }
   }
-  return { config: next, changes, ...(warnings.length ? { warnings } : {}) };
+  return {
+    config: next,
+    changes,
+    ...(warnings.length ? { warnings } : {}),
+    ...(incomplete ? { incomplete } : {}),
+  };
 }
 
 export function applyResolvedPluginDoctorCompatibilityMigrations(

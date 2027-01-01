@@ -148,6 +148,7 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
   const doctorFixCommand = formatCliCommand("openclaw doctor --fix");
   const changesPanelSink = createDoctorChangesPanelSink(shouldRepair);
   const configRepairWarnings: string[] = [...(preflight.warnings ?? [])];
+  let repairIncomplete = false;
   const applyConfigMutation = (
     mutation: DoctorConfigMutationResult & { warnings?: string[] },
     fixHint: string,
@@ -521,6 +522,7 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
     );
     state = repairSequence.state;
     configRepairWarnings.push(...repairSequence.repairWarningNotes);
+    repairIncomplete = repairSequence.repairIncomplete;
     configAdvisories.push(...repairSequence.advisoryNotes);
     if (referenceSource) {
       referenceSource.installedPluginIdRecovery = new Map([
@@ -682,6 +684,7 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
     ...(configRepairWarnings.length || configAdvisories.length
       ? { warnings: [...new Set([...configRepairWarnings, ...configAdvisories])] }
       : {}),
+    ...(repairIncomplete ? { repairIncomplete } : {}),
     ...(shouldWriteConfig && pendingChangePanels.length > 0 ? { pendingChangePanels } : {}),
     previousQQBotDefaultAccountId: resolveNamedQQBotDefaultAccount(preflight.rosterMigrationSource),
     sourceConfigValid: snapshot.valid,

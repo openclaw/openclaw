@@ -63,6 +63,9 @@ export function configValidationWarningsToHealthFindings(
 }
 
 export async function runFinalConfigValidationHealth(ctx: DoctorHealthFlowContext): Promise<void> {
+  if (ctx.configResult.repairIncomplete && !isUpdateDoctorRun(ctx.env ?? process.env)) {
+    ctx.postInstallDoctorResult = { ...ctx.postInstallDoctorResult, status: "error" };
+  }
   const { readConfigFileSnapshot } = await import("../config/config.js");
   const { readDeferredPluginMigrationsAsync } =
     await import("../infra/deferred-plugin-migrations.js");

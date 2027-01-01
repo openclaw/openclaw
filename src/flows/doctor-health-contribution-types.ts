@@ -24,6 +24,7 @@ type DoctorConfigResult = {
   cfg: OpenClawConfig;
   heartbeatMigrationSource?: OpenClawConfig;
   warnings?: string[];
+  repairIncomplete?: boolean;
   referenceSource?: DoctorConfigReferenceSource;
   path?: string;
   shouldWriteConfig?: boolean;
