@@ -11,7 +11,11 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
-import { resolveCronJobsStorePath, saveCronJobsStore, noteCronJobsStoreCommit } from "../cron/store.js";
+import {
+  resolveCronJobsStorePath,
+  saveCronJobsStore,
+  noteCronJobsStoreCommit,
+} from "../cron/store.js";
 import * as stateReads from "../state/openclaw-state-db-readonly.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { prepareForwardedMessageCronJobNameResolver } from "./chat-display-projection.cron.js";
@@ -254,7 +258,9 @@ it("keeps the Automation label when names are invalidated during lookup preparat
       noteCronJobsStoreCommit(storePath);
       release.resolve();
       const resolveCronJobName = await pending;
-      expect(projectForwardedMessages([structuredClone(message)], resolveCronJobName)).toMatchObject([
+      expect(
+        projectForwardedMessages([structuredClone(message)], resolveCronJobName),
+      ).toMatchObject([
         {
           senderSession: {
             sessionKey: "agent:main:cron:daily-report:run:completed-run",
