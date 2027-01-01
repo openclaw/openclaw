@@ -1343,32 +1343,28 @@
       "destination": "/tools/plugin"
     },
     {
-      "source": "/install/daytona",
-      "destination": "/vps"
-    },
-    {
       "source": "/install/exe-dev",
-      "destination": "/vps"
+      "destination": "/vps#existing-server-links"
     },
     {
       "source": "/install/northflank",
-      "destination": "/vps"
+      "destination": "/vps#existing-server-links"
     },
     {
       "source": "/install/railway",
-      "destination": "/vps"
+      "destination": "/vps#existing-server-links"
     },
     {
       "source": "/install/upstash",
-      "destination": "/vps"
+      "destination": "/vps#existing-server-links"
     },
     {
       "source": "/northflank",
-      "destination": "/vps"
+      "destination": "/vps#existing-server-links"
     },
     {
       "source": "/railway",
-      "destination": "/vps"
+      "destination": "/vps#existing-server-links"
     },
     {
       "source": "/render",
@@ -1404,11 +1400,11 @@
     },
     {
       "source": "/platforms/exe-dev",
-      "destination": "/vps"
+      "destination": "/vps#existing-server-links"
     },
     {
       "source": "/platforms/railway",
-      "destination": "/vps"
+      "destination": "/vps#existing-server-links"
     },
     {
       "source": "/platforms/render",
@@ -1416,7 +1412,7 @@
     },
     {
       "source": "/platforms/northflank",
-      "destination": "/vps"
+      "destination": "/vps#existing-server-links"
     },
     {
       "source": "/gateway/trusted-proxy",

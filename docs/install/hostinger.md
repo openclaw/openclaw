@@ -39,19 +39,28 @@ block public access to the Gateway port.
 
 ## Open the dashboard privately
 
-For SSH-only dashboard access:
+For an existing deployment, keep your current dashboard connection open until
+these steps confirm that the tunnel reaches the right Gateway.
 
-1. Block public access to the mapped port in the VPS firewall or publish it only
-   on `127.0.0.1`. Keep SSH allowed. Docker can [bypass ordinary UFW rules](/gateway/security/network-exposure#docker-port-publishing-with-ufw).
-2. If Traefik or another reverse proxy serves the dashboard, disable its public
-   route for OpenClaw. From outside the VPS, confirm that neither the public IP
-   and mapped port nor the public HTTPS hostname opens the dashboard.
-3. From your computer, use an [SSH tunnel](/gateway/remote#ssh-tunnel-cli-+-tools)
-   to forward local port `18789` to the mapped port on the VPS.
-4. Open `http://127.0.0.1:18789/` and [sign in](/web/control-ui#open-it).
-   For a Docker Catalog deployment, find `OPENCLAW_GATEWAY_TOKEN` under
-   **Docker Manager → Projects → Manage → Environment**. Never enter it on
-   a plain HTTP page at the server's public address.
+1. Pick an unused local port, such as `28789`. From your computer, start an
+   [SSH tunnel](/gateway/remote#ssh-tunnel-cli-+-tools). Replace `18789` with the
+   port mapped on the VPS and use your SSH username and hostname:
+
+   ```bash
+   ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:28789:127.0.0.1:18789 user@vps.example.test
+   ```
+
+2. Leave SSH running. If forwarding fails, choose another free local port in both
+   the command and the URL. Open `http://127.0.0.1:28789/`, [sign in and pair the browser](/web/control-ui#open-it),
+   and confirm you see the VPS Gateway's agents and sessions. For a Docker Catalog
+   deployment, find `OPENCLAW_GATEWAY_TOKEN` under **Docker Manager → Projects → Manage → Environment**.
+   Never enter it on a plain HTTP page at the server's public address.
+3. For SSH-only access, keep SSH allowed and block public access to the mapped
+   port in the VPS firewall, or publish it only on `127.0.0.1`. Docker can
+   [bypass ordinary UFW rules](/gateway/security/network-exposure#docker-port-publishing-with-ufw).
+   Disable any public Traefik or other reverse proxy route for the dashboard.
+4. Recheck the dashboard through the tunnel. From outside the VPS, confirm that
+   neither the public IP and mapped port nor the public HTTPS hostname opens it.
 
 <a id="complete-installation" />
 <a id="select-a-messaging-channel" />

@@ -12,7 +12,6 @@ sidebarTitle: "Linux Server"
 <a id="install-openclaw" /><a id="manual-installation" /><a id="run-onboarding" />
 <a id="beginner-quick-path" /><a id="one-click-deploy" /><a id="deploy-the-template" />
 <a id="automated-install-with-shelley" /><a id="install-prerequisites-on-the-vm" />
-<a id="install-the-daytona-cli" /><a id="macos-%2F-linux" /><a id="windows" />
 
 Run the Gateway on a Linux server that stays online when your laptop sleeps.
 If you already have a server, [secure admin access](#harden-admin-access-first),
@@ -23,15 +22,27 @@ then choose how to install OpenClaw:
 - **Host without a service manager:** Run the [installer](/install#recommended-installer-script) with `--no-onboard`, then run `openclaw onboard --skip-daemon`. Set the host's startup command to `openclaw gateway run`. Check whether the host stops when idle and what survives a restart or redeploy.
 
 <a id="start-the-gateway" /><a id="auto-restart" /><a id="troubleshooting" />
-<a id="gateway-not-running-after-sandbox-restart" /><a id="gateway-port-not-reachable" />
-<a id="sandbox-auto-stopped" /><a id="stop-and-resume-the-sandbox" />
 
 After a restart, run `openclaw gateway health` for a CLI install or follow the
 [Docker health checks](/install/docker-vm-runtime#verify-and-administer-the-gateway).
 For a read-only report, run [`openclaw doctor --json`](/cli/doctor/running#postures)
 where OpenClaw is installed. Check `ok` and `findings`, not just the exit code.
 
-<a id="create-a-box" /><a id="create-a-sandbox" /><a id="create-the-vm" />
+<a id="existing-server-links" />
+<a id="connect-a-channel" /><a id="remote-channel-setup" />
+
+## Existing deployments
+
+If you followed an older hosting guide, use your host's instructions to manage the
+server or template. For OpenClaw tasks, start here:
+
+- [Install OpenClaw](#install-openclaw) or [set up persistent Docker storage](/install/docker-vm-runtime#prepare-persistent-host-state).
+- [Check the Gateway](#start-the-gateway) and [connect over SSH](/gateway/remote#ssh-tunnel-cli-+-tools).
+- [Sign in and pair a browser](/web/control-ui#open-it) or [configure a reverse proxy](#enable-public-networking).
+- [Back up or restore your data](#backups-and-migration), [update OpenClaw](#updating), or [move to a new host](/install/migrating#move-openclaw-to-a-new-machine).
+- [Connect a channel](/channels) or [apply configuration changes over SSH](/cli/config#config-patch).
+
+<a id="create-a-box" /><a id="create-the-vm" />
 
 ## Pick a provider
 
@@ -63,7 +74,6 @@ where OpenClaw is installed. Check `ok` and `findings`, not just the exit code.
   (`gateway.auth.token` or `gateway.auth.password`) unless auth is delegated to a
   trusted proxy.
 
-<a id="allow-the-preview-url-origin" /><a id="preview-url-expired" />
 <a id="enable-public-networking" /><a id="configure-nginx-to-proxy-to-port-8000" />
 <a id="trust-nginx-and-allow-the-public-browser-origin" />
 
@@ -71,7 +81,7 @@ If you use an HTTPS proxy, [configure trusted proxies](/gateway/security/network
 and allow the exact [browser origin](/gateway/security/network-exposure#hsts-and-origin-notes).
 If a preview URL changes, update the allowed origin before reconnecting.
 
-<a id="backups-and-migration" /><a id="updating" />
+<a id="backups-and-migration" />
 
 Before replacing a server or container, [back up OpenClaw](/install/backups#full-archives).
 For Docker, also save your Compose files, the project's `.env`, and the
@@ -79,21 +89,16 @@ For Docker, also save your Compose files, the project's `.env`, and the
 Encrypt the backups and keep a copy off the host. Follow the [restore steps](/install/backups#restore-a-full-archive)
 before switching to the new server.
 
+<a id="updating" />
+
 For updates, follow the instructions for [CLI installs](/install/updating) or
 [Docker deployments](/install/docker-vm-runtime#update-openclaw).
 
 <a id="remote-access" /><a id="connect-via-ssh" /><a id="connect-with-an-ssh-tunnel" />
-<a id="open-the-dashboard" /><a id="authenticate" /><a id="connect" />
-<a id="access-openclaw-and-approve-devices" /><a id="approve-your-device" />
+<a id="connect" />
+<a id="access-openclaw-and-approve-devices" />
 
 [Connect privately](/gateway/remote), then [sign in and pair your browser](/web/control-ui#open-it).
-
-<a id="connect-a-channel" /><a id="channel-setup" /><a id="remote-channel-setup" />
-<a id="telegram" /><a id="whatsapp" />
-
-[Connect a channel](/channels) or [apply configuration changes over SSH](/cli/config#config-patch).
-
-<a id="security" />
 
 ## Harden admin access first
 
@@ -165,7 +170,7 @@ the Gateway after a failure; see the [Gateway runbook](/gateway).
 For Linux OOM behavior, child process victim selection, and `exit 137`
 diagnostics, see [Linux memory pressure and OOM kills](/platforms/linux#memory-pressure-and-oom-kills).
 
-<a id="next-steps" /><a id="notes" />
+<a id="next-steps" />
 
 ## Related
 
