@@ -121,6 +121,8 @@ describe.each(["chat", "new-session"] as const)(
       "'https://example.org'",
       "https://example.org/path｜",
       "Use https:///",
+      "Use https://example.org/path(",
+      "Use prefixhttps://example.org/",
       "https://example.org/\u00a0",
       "Review <https://example.org/guide ",
       "[docs](https://example.org/guide)",
@@ -564,6 +566,38 @@ describe.each(["chat", "new-session"] as const)(
         await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
         f.expectValue(initial);
         expect(input.selectionStart).toBe(initial.length);
+      },
+    );
+
+    it.each(["deleteContentBackward", "deleteContentForward"])(
+      "restores a native %s group and caret in an existing URL draft",
+      async (inputType) => {
+        const initial = "Review https://example.org/notes draft";
+        const f = composerFixture(kind, initial, []);
+        vi.useRealTimers();
+        const input = f.query("textarea") as HTMLTextAreaElement;
+        focusComposerInput(input);
+        const end = initial.length;
+        const backward = inputType === "deleteContentBackward";
+        const start = backward ? end : end - 2;
+        f.edit(backward ? initial.slice(0, -1) : `${initial.slice(0, -2)}t`, {
+          inputType,
+          start,
+          caret: backward ? end - 1 : end - 2,
+        });
+        f.edit(initial.slice(0, -2), {
+          inputType,
+          start: backward ? end - 1 : end - 2,
+          caret: end - 2,
+        });
+        expect(readComposerEditor(input)).toBeUndefined();
+        await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
+        await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        f.expectValue(initial);
+        expect([input.selectionStart, input.selectionEnd]).toEqual([start, start]);
+        await userEvent.keyboard(`{${historyModifier}>}{Shift>}z{/Shift}{/${historyModifier}}`);
+        f.expectValue(initial.slice(0, -2));
+        expect(input.selectionStart).toBe(end - 2);
       },
     );
 

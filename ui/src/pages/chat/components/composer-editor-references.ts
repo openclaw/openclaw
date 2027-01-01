@@ -109,10 +109,9 @@ export function mountReferenceComposerEditor(
   ) {
     return undefined;
   }
-  const typingOrigin = editing?.kind === "type" ? editOrigin : undefined;
   const boundary = previousInput?.selection.start;
   const beforeCompletion =
-    typingOrigin &&
+    editing?.kind === "type" &&
     boundary !== undefined &&
     /\s/u.test(input.value[boundary] ?? "") &&
     links?.ranges.iter(boundary).to === boundary
@@ -120,12 +119,17 @@ export function mountReferenceComposerEditor(
       : undefined;
   const pasteHistory =
     paste && pastedLinkHistory(paste, input.value, links, editOrigin, beforeCompletion);
-  const typingHistory =
-    links?.ranges.size && typingOrigin
-      ? beforeCompletion && typingOrigin.value !== beforeCompletion.value
-        ? { ...typingOrigin, steps: [beforeCompletion] }
-        : typingOrigin
-      : undefined;
+  const editHistory = () => {
+    if (!links?.ranges.size || !editOrigin) {
+      return undefined;
+    }
+    if (editing?.kind === "delete" && nativeHistory?.value === input.value) {
+      return { ...editOrigin, steps: [nativeHistory] };
+    }
+    return beforeCompletion && editOrigin.value !== beforeCompletion.value
+      ? { ...editOrigin, steps: [beforeCompletion] }
+      : editOrigin;
+  };
   const editor = mountMentionComposerEditor(
     input,
     mentions,
@@ -133,7 +137,7 @@ export function mountReferenceComposerEditor(
     reason === "transfer"
       ? undefined
       : nativeHistory?.value === input.value && !people.length
-        ? (pasteHistory ?? typingHistory ?? previousInput)
+        ? (pasteHistory ?? editHistory() ?? previousInput)
         : nativeHistory,
     avatarUrls,
     [

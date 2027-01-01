@@ -12,7 +12,35 @@ let matchLinks:
   | undefined;
 const markdown = createIdleImport(() => import("../../components/markdown-web-links.ts"));
 
-function bareAddressEnd(value: string, bodyStart: number) {
+function balancedPathEnds(value: string) {
+  const ends = new Map<number, number>();
+  for (const [open, delimiters] of [
+    ["(", /[()\s"]/gu],
+    ["[", /[[\]\s"]/gu],
+    ["{", /[{}\s"]/gu],
+  ] as const) {
+    const stack: number[] = [];
+    for (const { 0: char, index } of value.matchAll(delimiters)) {
+      if (char === open) {
+        stack.push(index);
+      } else if (/[\s"]/u.test(char)) {
+        stack.length = 0;
+      } else {
+        const start = stack.pop();
+        if (start !== undefined) {
+          ends.set(start, index + 1);
+        }
+      }
+    }
+  }
+  return ends;
+}
+
+function bareAddressEnd(
+  value: string,
+  bodyStart: number,
+  pairedEnd: (index: number) => number | undefined,
+) {
   const slashes = bodyStart - 2;
   const github = githubLinkLengthBeforeCjk(value, slashes);
   if (github !== undefined) {
@@ -26,41 +54,38 @@ function bareAddressEnd(value: string, bodyStart: number) {
   if (!/[/?#]/u.test(value[authority.lastIndex] ?? "")) {
     return authority.lastIndex;
   }
-  let open = "";
-  let close = "";
-  let depth = 0;
   const delimiters = /[\s"()[\]{}'<>｜]|(?!\p{ASCII})\p{P}/gu;
-  delimiters.lastIndex = bodyStart;
-  for (const { 0: delimiter, index } of value.matchAll(delimiters)) {
-    if (/[\s"]/u.test(delimiter)) {
-      return index;
-    }
-    if (depth) {
-      if (delimiter === close) {
-        depth--;
-      } else if (delimiter === open) {
-        depth++;
+  delimiters.lastIndex = authority.lastIndex;
+  for (let match = delimiters.exec(value); match; match = delimiters.exec(value)) {
+    if (match[0] === "'") {
+      const quote = /'[^\s"']{1,100}'|'(?=[^\p{P}\s<>｜]|-)/uy;
+      quote.lastIndex = match.index;
+      if (quote.test(value)) {
+        delimiters.lastIndex = quote.lastIndex;
+        continue;
       }
-    } else if (!"([{'".includes(delimiter)) {
-      return index;
-    } else {
-      open = delimiter;
-      close = delimiter === "(" ? ")" : delimiter === "[" ? "]" : delimiter === "{" ? "}" : "'";
-      depth = 1;
     }
+    const end = "([{".includes(match[0]) && pairedEnd(match.index);
+    if (!end) {
+      return match.index;
+    }
+    delimiters.lastIndex = end;
   }
   return value.length;
 }
 
 function hasSeparateSkill(value: string, candidates: readonly { start: number }[]) {
-  const bare = /https?:\/\//giu;
+  const bare = /(?<!_)(?<![^\p{Z}\p{P}\p{Cc}<>｜])https?:\/\//giu;
+  let pairs: Map<number, number> | undefined;
+  const pairedEnd = (index: number) => (pairs ??= balancedPathEnds(value)).get(index);
   const destinations = mayHaveMarkdownWebLinks(value)
     ? findMarkdownLinkDestinations(value)
     : undefined;
   function nextBare() {
     const address = bare.exec(value);
     if (address) {
-      bare.lastIndex = destinations?.get(address.index) ?? bareAddressEnd(value, bare.lastIndex);
+      bare.lastIndex =
+        destinations?.get(address.index) ?? bareAddressEnd(value, bare.lastIndex, pairedEnd);
     }
     return address;
   }

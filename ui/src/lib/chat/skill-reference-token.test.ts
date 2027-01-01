@@ -17,6 +17,12 @@ it("only admits skills synchronously when they remain outside the loaded URL spa
     "Use https:///",
     "Use http://?q=",
     "Use https://#",
+    "Use prefixhttps://example.org/",
+    "Use _https://example.org/",
+    "Use https://example.org/path(",
+    "Use https://example.org/path[",
+    "Use https://example.org/path{",
+    "Use https://example.org/path((nested)",
     "https://example.org’",
     "(https://example.org/a(b))",
     "[https://example.org/a]",
@@ -38,6 +44,10 @@ it("only admits skills synchronously when they remain outside the loaded URL spa
   separate.push("[docs](guide-$cla) https://example.org");
   const literal = [
     "https://example.org/a(b)$cla",
+    "Use https://example.org/path($cla)",
+    "Use https://example.org/path(https://example.net/$cla",
+    "Use https://example.org/path(aoo[$cla)",
+    "Use 〈https://example.org/$cla",
     "'https://example.org/path'$cla",
     "https://example.org/?q='$cla'",
     "https://example.org/#'$cla'",
