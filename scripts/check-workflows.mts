@@ -151,13 +151,16 @@ function workflowPlan(
   revision: string,
 ) {
   const { repos, ...settings } = config;
-  const matches = repos
-    .filter((entry) => entry.repo === repo)
-    .map((entry) => ({
-      ...entry,
-      hooks: entry.hooks.filter((hook) => hook.id === tool),
-    }))
-    .filter((entry) => entry.hooks.length);
+  const matches: typeof repos = [];
+  for (const entry of repos) {
+    if (entry.repo !== repo) {
+      continue;
+    }
+    const hooks = entry.hooks.filter((hook) => hook.id === tool);
+    if (hooks.length) {
+      matches.push({ ...entry, hooks });
+    }
+  }
   if (!matches.length) {
     throw new Error(`No hook with id ${tool} in ${configPath}`);
   }
@@ -166,13 +169,17 @@ function workflowPlan(
   }
   const hooks = matches.flatMap((entry) => entry.hooks);
   const first = hooks[0]!;
-  const pin = { tool, repo, revision };
   const configText = JSON.stringify({ ...settings, repos: matches });
   if (
     isDeepStrictEqual(matches, [{ repo, rev: revision, hooks: [stockHooks[tool]] }]) &&
     !Object.keys(settings).length
   ) {
-    return { kind: "stock" as const, tool, configText, cache: { ...pin, args: first.args } };
+    return {
+      kind: "stock" as const,
+      tool,
+      configText,
+      cache: { tool, repo, revision, args: first.args },
+    };
   }
   return {
     kind: "configured" as const,
@@ -183,7 +190,9 @@ function workflowPlan(
       const selected = !stages || stages.includes("pre-commit") || stages.includes("commit");
       const language = hook.language ?? (tool === "zizmor" ? "python" : "golang");
       return {
-        ...pin,
+        tool,
+        repo,
+        revision,
         selected,
         checkoutOnly:
           !selected ||
