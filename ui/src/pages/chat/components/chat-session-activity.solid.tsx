@@ -24,6 +24,7 @@ function ChatInterSessionMessages(props: SessionActivityProps) {
         {
           "chat-group--sent-message": sent() !== undefined,
           "chat-group--with-footer": sent() !== undefined,
+          "chat-group--frame-fragment": props.options.frameFooter === false,
         },
       ]}
       style={
@@ -74,7 +75,7 @@ function ChatInterSessionMessages(props: SessionActivityProps) {
 
 type SessionActivityProps = {
   group: MessageGroup;
-  options: RenderMessageGroupOptions;
+  options: RenderMessageGroupOptions & { frameFooter?: boolean };
   renderEntry: (
     item: Accessor<MessageGroup["messages"][number]>,
     index: Accessor<number>,
