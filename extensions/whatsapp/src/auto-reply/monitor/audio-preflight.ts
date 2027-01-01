@@ -31,5 +31,6 @@ export async function transcribeWhatsAppAudioMessage(
       SessionKey: route.sessionKey,
     },
     cfg,
+    preserveIdleDeadline: true,
   });
 }

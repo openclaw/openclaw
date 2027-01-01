@@ -267,15 +267,21 @@ export const deliverStructuredInboundReplyWithMessageSendContext: ChannelDurable
 function omitDeprecatedMirror(
   params: DurableMessageSendContextParams,
 ): DurableMessageSendContextParams {
-  if (params.mirror === undefined) {
+  const { mirror, transcriptPreserveIdleDeadline, ...delivery } =
+    params as DurableMessageSendContextParams & {
+      transcriptPreserveIdleDeadline?: unknown;
+    };
+  if (mirror === undefined && transcriptPreserveIdleDeadline === undefined) {
     return params;
+  }
+  if (mirror === undefined) {
+    return delivery;
   }
   warnPluginSdkDeprecation({
     family: "outbound-mirror",
     method: "durable-send mirror",
     replacement: "automatic destination transcript recording",
   });
-  const { mirror: _mirror, ...delivery } = params;
   return delivery;
 }
 

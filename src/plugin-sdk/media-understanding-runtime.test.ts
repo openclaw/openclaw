@@ -94,3 +94,15 @@ it("does not send when echo is disabled", async () => {
 
   expect(sendTranscriptEcho).not.toHaveBeenCalled();
 });
+
+it("passes the source message and standalone idle choice to the echo sender", async () => {
+  const sendTranscriptEcho = vi.fn<SendTranscriptEcho>().mockResolvedValue(undefined);
+  const preflight = createPreflight({ sendTranscriptEcho });
+
+  await preflight.send({ ...echo, messageSid: "42", preserveIdleDeadline: false });
+
+  expect(sendTranscriptEcho.mock.calls[0]?.[0]).toMatchObject({
+    ctx: { MessageSid: "42" },
+    preserveIdleDeadline: false,
+  });
+});

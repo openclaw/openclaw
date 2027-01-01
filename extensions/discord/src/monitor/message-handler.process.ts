@@ -643,6 +643,7 @@ async function processDiscordMessageWithHistory(
             accountId: route.accountId,
             originatingTo: deliverTarget,
             messageThreadId: ctx.threadChannel?.id ?? replyPlan.autoThreadContext?.createdThreadId,
+            preserveIdleDeadline: true,
           });
         }
       },

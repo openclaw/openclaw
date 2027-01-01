@@ -1,6 +1,16 @@
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { MsgContext } from "../auto-reply/templating.js";
+import {
+  evaluateSessionFreshness,
+  resolveSessionResetPolicy,
+} from "../config/sessions/reset-policy.js";
+import {
+  loadSessionEntryReadOnly,
+  loadTranscriptEvents,
+  replaceSessionEntry,
+} from "../config/sessions/session-accessor.js";
 import { installDeliveryQueueTmpDirHooks } from "../infra/outbound/delivery-queue.test-helpers.js";
 import { createEmptyPluginRegistry } from "../plugins/registry.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
@@ -81,6 +91,61 @@ describe("Telegram transcript echo durable ownership", () => {
     await echo({ OriginatingTo: "telegram:-100123" });
     await echo({ OriginatingTo: "telegram:-100123:direct-topic:7" });
     expect(sendText).toHaveBeenCalledOnce();
+  });
+
+  it("records a paired echo once without hiding an expired idle window", async () => {
+    const storePath = path.join(fixtures.tmpDir(), "agents", "main", "sessions", "sessions.json");
+    const sessionKey = "agent:main:main";
+    const lastInteractionAt = Date.now() - 72_000;
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey, storePath },
+      {
+        sessionId: "expired-session",
+        updatedAt: lastInteractionAt,
+        sessionStartedAt: lastInteractionAt,
+        lastInteractionAt,
+        lastActivityAt: lastInteractionAt,
+      },
+    );
+
+    const sendPairedEcho = () =>
+      sendTranscriptEcho({
+        cfg: { session: { store: storePath } },
+        ctx: {
+          Provider: "telegram",
+          AccountId: "account-fixture",
+          OriginatingTo: "telegram:-100123:topic:7",
+          MessageThreadId: 7,
+          MessageSid: "42",
+        },
+        transcript: "identical synthetic transcript",
+        preserveIdleDeadline: true,
+      });
+    await sendPairedEcho();
+    await sendPairedEcho();
+
+    expect(sendText).toHaveBeenCalledOnce();
+    const entry = loadSessionEntryReadOnly({ sessionKey, storePath });
+    expect(entry?.lastInteractionAt).toBe(lastInteractionAt);
+    expect(entry?.lastActivityAt).toBeGreaterThan(lastInteractionAt);
+    const freshness = evaluateSessionFreshness({
+      updatedAt: entry?.updatedAt ?? 0,
+      sessionStartedAt: entry?.sessionStartedAt,
+      lastInteractionAt: entry?.lastInteractionAt,
+      now: Date.now(),
+      policy: resolveSessionResetPolicy({
+        sessionCfg: { reset: { mode: "idle", idleMinutes: 1 } },
+        resetType: "direct",
+      }),
+    });
+    expect(freshness).toMatchObject({ fresh: false, staleReason: "idle" });
+    const events = await loadTranscriptEvents({
+      agentId: "main",
+      sessionKey,
+      sessionId: "expired-session",
+      storePath,
+    });
+    expect(JSON.stringify(events).split("identical synthetic transcript")).toHaveLength(2);
   });
 
   it("preserves separate source messages, accounts, and chats with identical transcripts", async () => {

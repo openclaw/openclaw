@@ -22,7 +22,11 @@ import {
 } from "../agents/sessions/agent-session-loop-correctness.test-support.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import { loadTranscriptEvents, replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import {
+  loadSessionEntryReadOnly,
+  loadTranscriptEvents,
+  replaceSessionEntry,
+} from "../config/sessions/session-accessor.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
 import {
   readTranscriptEventId,
@@ -850,4 +854,35 @@ it("writes a display-only row while the producing turn holds the session", async
       placement: "pending",
     },
   ]);
+});
+
+it("preserves the idle deadline for a paired transcript echo but not a background result", async () => {
+  const target = await createTarget();
+  await target.replace({ lastInteractionAt: 1_000, lastActivityAt: 1_000 });
+
+  await expect(
+    target.commit({
+      text: '📝 "voice note"',
+      idempotencyKey: "transcript-echo:1",
+      provenance: undefined,
+      preserveIdleDeadline: true,
+    }),
+  ).resolves.toEqual({ ok: true });
+
+  const afterEcho = loadSessionEntryReadOnly({
+    sessionKey: target.sessionKey,
+    storePath: target.storePath,
+  });
+  expect(afterEcho?.lastInteractionAt).toBe(1_000);
+  expect(afterEcho?.lastActivityAt).toBeGreaterThan(1_000);
+
+  await expect(
+    target.commit({ idempotencyKey: "cron-current-completion:cron:job-2:2000" }),
+  ).resolves.toEqual({ ok: true });
+  const afterResult = loadSessionEntryReadOnly({
+    sessionKey: target.sessionKey,
+    storePath: target.storePath,
+  });
+  expect(afterResult?.lastInteractionAt).toBeGreaterThan(1_000);
+  expect(afterResult?.lastInteractionAt).toBe(afterResult?.lastActivityAt);
 });

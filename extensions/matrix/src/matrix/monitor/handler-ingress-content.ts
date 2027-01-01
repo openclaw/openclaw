@@ -350,16 +350,6 @@ export async function resolveMatrixIngressContent(config: {
     logger.info("skipping room message", { roomId, eventId: messageId, reason: "no-mention" });
     return undefined;
   }
-  if (preflightAudioTranscript) {
-    await matrixPreflightAudio.send({
-      transcript: preflightAudioTranscript,
-      cfg,
-      accountId,
-      originatingTo: `room:${roomId}`,
-      messageThreadId: thread.threadId,
-    });
-  }
-
   if (pollSnapshot) {
     content = {
       msgtype: "m.text",
@@ -422,9 +412,29 @@ export async function resolveMatrixIngressContent(config: {
       configuredBinding: _configuredBinding,
     });
     if (!ensured.ok) {
+      if (preflightAudioTranscript) {
+        await matrixPreflightAudio.send({
+          transcript: preflightAudioTranscript,
+          cfg,
+          accountId,
+          originatingTo: `room:${roomId}`,
+          messageThreadId: thread.threadId,
+          preserveIdleDeadline: false,
+        });
+      }
       discardReservedHistorySlot();
       throw new Error(`Matrix configured ACP binding is unavailable: ${ensured.error}`);
     }
+  }
+  if (preflightAudioTranscript) {
+    await matrixPreflightAudio.send({
+      transcript: preflightAudioTranscript,
+      cfg,
+      accountId,
+      originatingTo: `room:${roomId}`,
+      messageThreadId: thread.threadId,
+      preserveIdleDeadline: true,
+    });
   }
   if (_runtimeBindingId) {
     const { getSessionBindingService } = await loadSessionBindingRuntime();

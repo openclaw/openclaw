@@ -24,6 +24,7 @@ import {
 type AudioPreflightParams = {
   ctx: MsgContext;
   cfg: OpenClawConfig;
+  preserveIdleDeadline?: boolean;
   assertCurrent?: () => void;
   agentDir?: string;
   workspaceDir?: string;
@@ -159,6 +160,7 @@ async function transcribeAudio(
         cfg,
         transcript: echoTranscript,
         format: audioConfig.echoFormat ?? DEFAULT_ECHO_TRANSCRIPT_FORMAT,
+        preserveIdleDeadline: params.preserveIdleDeadline,
       });
     }
 

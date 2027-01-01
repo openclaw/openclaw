@@ -254,6 +254,7 @@ export async function applyMediaUnderstanding(params: {
             cfg,
             transcript: senderTranscript,
             format: audioCfg.echoFormat ?? DEFAULT_ECHO_TRANSCRIPT_FORMAT,
+            preserveIdleDeadline: true,
           });
         }
       } else if (originalUserText) {

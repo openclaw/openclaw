@@ -89,3 +89,29 @@ it.each(["batch", "context", "private-core"] as const)(
     );
   },
 );
+
+it.each(["batch", "context", "private-core"] as const)(
+  "only the private core send can preserve the idle deadline through %s",
+  async (entrypoint) => {
+    deliver.mockClear();
+    const input = {
+      cfg: {},
+      channel: "reef",
+      to: "reef:recipient",
+      payloads: [{ text: "transcript echo" }],
+      transcriptPreserveIdleDeadline: true as const,
+    };
+    const publicInput = input as Omit<typeof input, "transcriptPreserveIdleDeadline">;
+    if (entrypoint === "batch") {
+      await sendDurableMessageBatch(publicInput);
+    } else if (entrypoint === "context") {
+      await withDurableMessageSendContext(publicInput, async (ctx) => ctx.send(await ctx.render()));
+    } else {
+      await sendDurableMessageBatchCore(input);
+    }
+    expect(deliver).toHaveBeenCalledOnce();
+    expect(deliver.mock.calls[0]?.[0].transcriptPreserveIdleDeadline).toBe(
+      entrypoint === "private-core" ? true : undefined,
+    );
+  },
+);

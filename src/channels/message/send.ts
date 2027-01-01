@@ -41,7 +41,7 @@ const log = createSubsystemLogger("channels/message/send");
 
 export type DurableMessageBatchSendParams = Omit<
   DeliverOutboundPayloadsParams,
-  "abortSignal" | "onDeliveryIntent" | "payloads" | "queuePolicy"
+  "abortSignal" | "onDeliveryIntent" | "payloads" | "queuePolicy" | "transcriptPreserveIdleDeadline"
 > & {
   payloads: ReplyPayload[];
   attempt?: number;
@@ -178,20 +178,24 @@ export type DurableMessageSendContextParams = DurableMessageBatchSendParams & {
   onSendFailure?: (error: unknown) => Promise<void> | void;
 };
 
+type DurableMessageSendContextCoreParams = DurableMessageSendContextParams & {
+  transcriptPreserveIdleDeadline?: true;
+};
+
 export type DurableMessageSendContext = MessageSendContext<
   ReplyPayload,
   DurableMessageBatchSendResult
 >;
 
 export async function withDurableMessageSendContextCore<T>(
-  params: DurableMessageSendContextParams,
+  params: DurableMessageSendContextCoreParams,
   run: (ctx: DurableMessageSendContext) => Promise<T>,
 ): Promise<T> {
   return await withMessageSendContext(params, run, deliverOutboundPayloadsInternal);
 }
 
 async function withMessageSendContext<T>(
-  params: DurableMessageSendContextParams,
+  params: DurableMessageSendContextCoreParams,
   run: (ctx: DurableMessageSendContext) => Promise<T>,
   deliver: typeof deliverOutboundPayloadsInternal,
   conversationDeliveryTarget?: ConversationDeliveryTarget,
@@ -363,7 +367,7 @@ async function withMessageSendContext<T>(
 }
 
 export async function sendDurableMessageBatchCore(
-  params: DurableMessageSendContextParams,
+  params: DurableMessageSendContextCoreParams,
   conversationDeliveryTarget?: ConversationDeliveryTarget,
   queueContext?: DeliveryQueueStateContext,
   sessionGeneration?: ChatRef,
@@ -384,7 +388,7 @@ export async function sendDurableMessageBatchCore(
 }
 
 export async function sendStructuredDurableMessageBatchCore(
-  input: Omit<DurableMessageSendContextParams, "payloads"> & {
+  input: Omit<DurableMessageSendContextCoreParams, "payloads"> & {
     plan: readonly OutboundPayloadPlan[];
   },
   sessionGeneration?: ChatRef,
@@ -398,7 +402,7 @@ export async function sendStructuredDurableMessageBatchCore(
 }
 
 async function sendMessageBatch(
-  params: DurableMessageSendContextParams,
+  params: DurableMessageSendContextCoreParams,
   deliver: typeof deliverOutboundPayloadsInternal,
   conversationDeliveryTarget?: ConversationDeliveryTarget,
 ): Promise<DurableMessageBatchSendResult> {

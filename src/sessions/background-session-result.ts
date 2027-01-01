@@ -42,6 +42,7 @@ export async function commitBackgroundResultToSession(params: {
   idempotencyKey: string;
   provenance?: BackgroundSessionResultProvenance;
   displayOnly?: true;
+  preserveIdleDeadline?: true;
   config: OpenClawConfig;
   signal?: AbortSignal;
   onCommitAttempt?: () => void;
@@ -176,7 +177,7 @@ export async function commitBackgroundResultToSession(params: {
             ],
             touchSessionEntry: true,
             sessionLifecyclePatch: {
-              lastInteractionAt: message.timestamp,
+              ...(params.preserveIdleDeadline ? {} : { lastInteractionAt: message.timestamp }),
               lastActivityAt: message.timestamp,
             },
             updateMode: "inline",
