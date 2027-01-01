@@ -18,7 +18,8 @@ vi.mock("../config/io.js", () => ({
   readConfigFileSnapshotWithPluginMetadata: vi.fn(),
   writeConfigFile: vi.fn(),
 }));
-vi.mock("../config/paths.js", () => ({
+vi.mock("../config/paths.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../config/paths.js")>()),
   resolveIsConfigReadOnly: () => configMode.nix || configMode.readOnly,
   get isNixMode() {
     return configMode.nix;

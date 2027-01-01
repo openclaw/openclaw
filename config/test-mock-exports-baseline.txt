@@ -4330,7 +4330,6 @@
 ["src/gateway/server-startup-background.test-support.ts","./update-run-watcher.js","417e71fc072382ec871d5b721c3b907999a8c939531220fdeb87436867aabc68",1]
 ["src/gateway/server-startup-config.recovery.test.ts","../config/io.js","786e93bfa0684dec2c63446cd3b3baaede48b42e6aa96d4e0dab0c3091a972e9",1]
 ["src/gateway/server-startup-config.recovery.test.ts","../config/mutate.js","009bee972c2df8850b75d3d7cfdea96cd680cf9bc9545b4bd05c5ed80e59cac1",1]
-["src/gateway/server-startup-config.recovery.test.ts","../config/paths.js","23c8398984679bf2009de5e911c74605faaddb627c578b70d1a6d4c25dcbd88d",1]
 ["src/gateway/server-startup-config.recovery.test.ts","../config/plugin-auto-enable.js","c44a91335cd9cc013d41f47a619bfa89eb14c4cb1a2ad0cf25861e873e4238de",1]
 ["src/gateway/server-startup-config.recovery.test.ts","../config/runtime-overrides.js","10b09b106f9aec9b41c2973b7c99633a561d4bf8242e2d4f1274f832b1d99b1c",1]
 ["src/gateway/server-startup-early.test.ts","../skills/runtime/remote.js","e3607af3fc8e8716c39e6e4212b0248bc166942ea7db4d82301f04f3b16dd225",1]
