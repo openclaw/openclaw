@@ -935,6 +935,33 @@ it.each([
   },
 );
 
+it.each(["solo", "empty"] as const)(
+  "shows both incoming creator filters after a complete %s report",
+  async (initial) => {
+    const avery = session("Avery", [["primary", 100, "Atlas"]]);
+    const jordan = session("Jordan", [["primary", 60, "Nova"]]);
+    const { page, actions, reads } = await fixture(initial === "solo" ? [avery] : []);
+    expect(visible(page.querySelector(".usage-creators"))).toBe(false);
+    actions.refresh();
+    await waitForSolid(() => expect(reads).toHaveLength(2));
+    const call = reads[1]!;
+    call.settled = true;
+    call.reply.resolve({ ...report(call.params, [avery, jordan]), partial });
+    await waitForSolid(() => expect(page.read().data.partialNotice).toBe(partial.message));
+    expect(visible(page.querySelector(".usage-creators"))).toBe(true);
+    expect(texts(page.element, ".usage-creator-name > span:last-child")).toEqual([
+      "Avery",
+      "Jordan",
+    ]);
+    expect(cells(page.element).filter((_, i) => i % 3 === 0)).toEqual(["100", "60"]);
+    expect(page.querySelector(".usage-creator-tokens")).toBeNull();
+    expect(reads).toHaveLength(2);
+    page.querySelectorAll<HTMLButtonElement>(".usage-creator-select")[1]!.click();
+    await waitForSolid(() => expect(reads).toHaveLength(3));
+    expect(reads[2]!.params.creatorKey).toBe("Jordan");
+  },
+);
+
 it("does not offer a breakdown on a partial report", async () => {
   const { page, actions } = await fixture();
   actions.refresh();

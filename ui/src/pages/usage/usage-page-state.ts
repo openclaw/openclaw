@@ -164,18 +164,20 @@ export function createUsagePage(context: ApplicationContext) {
 
   function acceptReport(query: SessionUsageQuery, result: SessionsUsageResult | null) {
     const previous = usageSnapshot;
-    usageSnapshot = {
-      connectionEpoch,
-      query,
-      result,
-      completeCreators:
-        result && incompleteReport(result)
-          ? previous?.connectionEpoch === connectionEpoch &&
-            isCurrentQuery(previous.query, "ranking", query)
-            ? previous.completeCreators
-            : undefined
-          : result?.aggregates.byCreator,
-    };
+    const groups = result?.aggregates.byCreator;
+    const visible = groups?.length && (groups.length > 1 || query.creatorKey);
+    const sameRanking =
+      previous?.connectionEpoch === connectionEpoch &&
+      isCurrentQuery(previous.query, "ranking", query);
+    const completeCreators =
+      result && incompleteReport(result)
+        ? sameRanking
+          ? previous.completeCreators
+          : undefined
+        : visible
+          ? groups
+          : undefined;
+    usageSnapshot = { connectionEpoch, query, result, completeCreators };
   }
 
   function breakdownAvailability() {
@@ -210,11 +212,8 @@ export function createUsagePage(context: ApplicationContext) {
       if (availability === "incomplete") {
         return "incomplete";
       }
-      const groups = usageSnapshot?.result?.aggregates.byCreator;
-      if (groups?.length === 1 && filters.creatorKey === null) {
-        return undefined;
-      }
-      const total = groups?.find((creator) => creator.key === key)?.totals.totalTokens;
+      const total = usageSnapshot?.completeCreators?.find((creator) => creator.key === key)?.totals
+        .totalTokens;
       if (!total || total <= 0) {
         return undefined;
       }
