@@ -216,6 +216,20 @@ describe("models set + fallbacks", () => {
     });
   });
 
+  it("keeps both aliases and their settings across repeated provider alias selections", async () => {
+    const models = {
+      "x-ai/grok-4.7": { alias: "shorty", params: { temperature: 0.2 } },
+      "xai/grok-4.7": { alias: "grok-work", params: { temperature: 0.7 } },
+    };
+    mockDefaults({ models });
+
+    for (const name of ["shorty", "shorty", "grok-work"]) {
+      await modelsSetCommand(name, runtime);
+      expectDefaults({ model: { primary: "xai/grok-4.7" }, models });
+      mockConfigSnapshot(getWrittenConfig());
+    }
+  });
+
   const azure = "azure-openai-responses/gpt-5.5";
   const direct = "openai/gpt-5.5";
   it.each([

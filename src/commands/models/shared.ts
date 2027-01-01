@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { expectDefined } from "@openclaw/normalization-core";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
@@ -67,15 +68,12 @@ type UpdateConfigContext = {
   runtimeConfig: OpenClawConfig;
   providerRegistryAvailable?: boolean;
   canonicalModelKeys?: ReadonlyMap<string, string | undefined>;
-  restoreSourceEntry: (
-    from: string,
-    to: string,
-    entry: AgentModelEntryConfig,
-  ) => AgentModelEntryConfig;
+  recordModelMove: (key: string) => void;
+  restoreSourceEntry: (from: string, entry: AgentModelEntryConfig) => AgentModelEntryConfig;
 };
 
 type ModelEntryMergeOptions = Partial<
-  Pick<UpdateConfigContext, "canonicalModelKeys" | "restoreSourceEntry">
+  Pick<UpdateConfigContext, "canonicalModelKeys" | "restoreSourceEntry" | "recordModelMove">
 >;
 
 export async function updateConfig(
@@ -107,8 +105,10 @@ export async function updateConfig(
       let authoredModels: Record<string, unknown> | undefined;
       const context: UpdateConfigContext = {
         runtimeConfig: snapshot.runtimeConfig,
-        restoreSourceEntry: (from, to, entry) => {
-          explicitSetPaths.push(["agents", "defaults", "models", to]);
+        recordModelMove: (key) => {
+          explicitSetPaths.push(["agents", "defaults", "models", key]);
+        },
+        restoreSourceEntry: (from, entry) => {
           if (!authoredModels) {
             const authored = asNonArrayRecord(
               resolveConfigIncludes(snapshot.parsed, snapshot.path, undefined, {
@@ -271,19 +271,34 @@ export function upsertCanonicalModelConfigEntry(
         typeof legacyKey === "string" && legacyKey.length > 0 && legacyKey !== key,
     ),
   );
-  let legacyEntry: AgentModelEntryConfig | undefined;
-  for (const legacyKey of legacyKeys) {
-    const entry = models[legacyKey];
+  if (legacyKeys.size === 0) {
+    models[key] ??= {};
+    return key;
+  }
+
+  const sources = [...legacyKeys];
+  const acrossProviders = sources.some((source) => !source.startsWith(`${params.provider}/`));
+  const restore = (source: string, entry: AgentModelEntryConfig) =>
+    options.restoreSourceEntry?.(source, entry) ?? entry;
+  let merged = models[key] ? restore(key, models[key]) : {};
+  for (const source of sources.reverse()) {
+    const entry = models[source];
     if (!entry) {
       continue;
     }
-    legacyEntry = mergeAgentModelEntryForConfig(
-      legacyEntry,
-      options.restoreSourceEntry ? options.restoreSourceEntry(legacyKey, key, entry) : entry,
-    );
+    const incoming = restore(source, entry);
+    const next = mergeAgentModelEntryForConfig(incoming, merged);
+    if (
+      acrossProviders &&
+      !isDeepStrictEqual(next, mergeAgentModelEntryForConfig(merged, incoming))
+    ) {
+      models[key] ??= {};
+      return key;
+    }
+    merged = next;
   }
-
-  models[key] = mergeAgentModelEntryForConfig(legacyEntry, models[key] ?? {});
+  options.recordModelMove?.(key);
+  models[key] = merged;
   for (const legacyKey of legacyKeys) {
     delete models[legacyKey];
   }
