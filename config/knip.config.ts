@@ -50,6 +50,8 @@ const repositoryScriptEntries = [
   "scripts/ci-qa-runtime.mts!",
   "scripts/ci-vitest-worker-seed.mts!",
   "scripts/ci-xcodebuild.mjs!",
+  "scripts/aot-artifact/verify-output.mjs!",
+  "test/scripts/aot-artifact.node.mjs!",
   "scripts/swift-build-cache-metadata.mjs!",
   "apps/android/scripts/capture-session-snooze.mjs!",
   "apps/android/scripts/verify-snooze-emulator-exit.mjs!",

@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
@@ -58,7 +59,7 @@ func copyMember(root *os.Root, name string, h *tar.Header, data io.Reader) error
 	if err != nil {
 		return err
 	}
-	_, err = io.CopyN(out, data, h.Size)
+	_, err = io.Copy(out, data)
 	if err == nil {
 		mode := os.FileMode(0644)
 		if h.Mode&0111 != 0 {
@@ -82,6 +83,37 @@ func finishBundle(compressed io.Reader) error {
 	return nil
 }
 
+type bundleInput struct {
+	source *bufio.Reader
+	offset int64
+}
+
+func (in *bundleInput) Read(p []byte) (int, error) {
+	n, err := in.source.Read(p)
+	in.offset += int64(n)
+	return n, err
+}
+
+func (in *bundleInput) next(archive *tar.Reader, afterGlobal bool) (*tar.Header, error) {
+	// Next hides local PAX/GNU records even when no member follows. Inspect
+	// the first aligned block after the physical data, not the sparse logical size.
+	const block = 512
+	padding := -in.offset & (block - 1)
+	b, err := in.source.Peek(int(padding) + block)
+	if err != nil && err != io.EOF {
+		return nil, err
+	}
+	if int64(len(b)) < padding {
+		return nil, io.ErrUnexpectedEOF
+	}
+	startsMember := len(bytes.Trim(b[padding:], "\x00")) != 0
+	h, err := archive.Next()
+	if err == io.EOF && (startsMember || afterGlobal) {
+		return nil, fmt.Errorf("incomplete final tar member metadata: %w", io.ErrUnexpectedEOF)
+	}
+	return h, err
+}
+
 // Check all effective names before creating the destination. Repeat the same
 // checks while copying so a later member can never introduce a link.
 func readBundle(in io.Reader, root *os.Root) error {
@@ -90,18 +122,21 @@ func readBundle(in io.Reader, root *os.Root) error {
 		return err
 	}
 	defer compressed.Close()
-	archive := tar.NewReader(compressed)
+	stream := &bundleInput{source: bufio.NewReader(compressed)}
+	archive := tar.NewReader(stream)
+	afterGlobal := false
 	remaining := int64(5 * gib)
 	names := make(map[string]bool)
 	for {
-		h, err := archive.Next()
+		h, err := stream.next(archive, afterGlobal)
 		if err == io.EOF {
-			return finishBundle(compressed)
+			return finishBundle(stream.source)
 		}
 		if err != nil {
 			return err
 		}
-		if h.Typeflag == tar.TypeXGlobalHeader {
+		afterGlobal = h.Typeflag == tar.TypeXGlobalHeader
+		if afterGlobal {
 			// archive/tar exposes global records without applying them to later
 			// members. Only ignore metadata that cannot change their extraction.
 			if len(h.PAXRecords) == 0 {
@@ -120,7 +155,13 @@ func readBundle(in io.Reader, root *os.Root) error {
 		if strings.Contains(h.Name, `\`) || strings.Contains("/"+h.Name+"/", "/../") || (name != "toolchain" && !strings.HasPrefix(name, "toolchain/")) {
 			return fmt.Errorf("unsafe toolchain path %q", h.Name)
 		}
-		if (h.Typeflag != tar.TypeReg && h.Typeflag != tar.TypeDir) || (name == "toolchain" && h.Typeflag != tar.TypeDir) {
+		switch h.Typeflag {
+		case tar.TypeDir:
+		case tar.TypeReg, tar.TypeRegA, tar.TypeCont, tar.TypeGNUSparse:
+			if name == "toolchain" {
+				return errors.New("expected toolchain root to be a directory")
+			}
+		default:
 			return fmt.Errorf("expected regular file or directory in toolchain: %q", h.Name)
 		}
 		if names[name] {
@@ -131,7 +172,13 @@ func readBundle(in io.Reader, root *os.Root) error {
 			return errors.New("expanded toolchain exceeds 5 GiB")
 		}
 		remaining -= h.Size
-		if root != nil && name != "toolchain" {
+		if root == nil {
+			// Read to member EOF so archive/tar validates sparse extents and
+			// the next metadata check starts at the end of the physical data.
+			if _, err := io.Copy(io.Discard, archive); err != nil {
+				return err
+			}
+		} else if name != "toolchain" {
 			if err := copyMember(root, strings.TrimPrefix(name, "toolchain/"), h, archive); err != nil {
 				return err
 			}

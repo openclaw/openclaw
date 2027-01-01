@@ -4,6 +4,8 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -110,6 +112,97 @@ func TestInvalidMembersLeaveNoTree(t *testing.T) {
 			must(t, err)
 			if len(entries) != 1 || entries[0].Name() != "input.tgz" {
 				t.Fatalf("unexpected files: %v", entries)
+			}
+		})
+	}
+}
+
+func rawBundle(t *testing.T, data []byte) (string, string) {
+	t.Helper()
+	base := t.TempDir()
+	archive := filepath.Join(base, "bundle.tgz")
+	out, err := os.Create(archive)
+	must(t, err)
+	gz := gzip.NewWriter(out)
+	_, err = gz.Write(data)
+	must(t, err)
+	must(t, gz.Close())
+	must(t, out.Close())
+	return archive, filepath.Join(base, "toolchain")
+}
+
+func TestIncompleteMetadataLeavesNoTree(t *testing.T) {
+	long := strings.Repeat("n", 120)
+	for _, last := range []tar.Header{
+		{Name: "toolchain/" + long, Format: tar.FormatPAX},
+		{Typeflag: tar.TypeXGlobalHeader, PAXRecords: map[string]string{"comment": "revision"}},
+		{Name: "toolchain/" + long, Format: tar.FormatGNU},
+		{Name: "toolchain/link", Typeflag: tar.TypeSymlink, Linkname: long, Format: tar.FormatGNU},
+	} {
+		var raw bytes.Buffer
+		w := tar.NewWriter(&raw)
+		must(t, w.WriteHeader(&tar.Header{Name: "toolchain/bin/bun", Size: 2}))
+		_, err := io.WriteString(w, "ok")
+		must(t, err)
+		must(t, w.Flush())
+		start := raw.Len()
+		must(t, w.WriteHeader(&last))
+		if last.Typeflag == tar.TypeXGlobalHeader {
+			must(t, w.WriteHeader(&tar.Header{Name: "toolchain/final"}))
+		}
+		end := raw.Len() - 512
+		must(t, w.Close())
+		if end <= start {
+			t.Fatal("missing extension record")
+		}
+		for _, blocks := range []int{0, 1, 2, 20} {
+			t.Run(fmt.Sprintf("%c/%d", raw.Bytes()[start+156], blocks), func(t *testing.T) {
+				input, dest := rawBundle(t, append(raw.Bytes()[:end:end], make([]byte, blocks*512)...))
+				if err := unpackBundle(input, dest); !errors.Is(err, io.ErrUnexpectedEOF) {
+					t.Fatalf("incomplete final member: %v", err)
+				}
+				if _, err := os.Stat(dest); !os.IsNotExist(err) {
+					t.Fatalf("unexpected extraction: %v", err)
+				}
+			})
+		}
+	}
+}
+
+func TestRegularEncodings(t *testing.T) {
+	for _, kind := range []byte{tar.TypeReg, tar.TypeRegA, tar.TypeCont, tar.TypeGNUSparse} {
+		t.Run(fmt.Sprintf("%02x", kind), func(t *testing.T) {
+			var raw bytes.Buffer
+			w := tar.NewWriter(&raw)
+			must(t, w.WriteHeader(&tar.Header{Name: "toolchain/resource", Mode: 0666, Size: 2, Format: tar.FormatGNU}))
+			_, err := io.WriteString(w, "ok")
+			must(t, err)
+			must(t, w.WriteHeader(&tar.Header{Name: "toolchain/next", Mode: 0711, Size: 1}))
+			_, err = io.WriteString(w, "x")
+			must(t, err)
+			must(t, w.Close())
+			// The Go writer normalizes legacy file flags and cannot emit old GNU sparse maps.
+			h := raw.Bytes()[:512]
+			h[156] = kind
+			want := "ok"
+			if kind == tar.TypeGNUSparse {
+				copy(h[386:], "00000000003\x0000000000002\x00")
+				copy(h[483:], "00000000006\x00")
+				want = "\x00\x00\x00ok\x00"
+			}
+			copy(h[148:], "        ")
+			checksum := 0
+			for _, b := range h {
+				checksum += int(b)
+			}
+			copy(h[148:], fmt.Sprintf("%06o\x00 ", checksum))
+			input, dest := rawBundle(t, raw.Bytes())
+			must(t, unpackBundle(input, dest))
+			resource := filepath.Join(dest, "resource")
+			info, err := os.Stat(resource)
+			must(t, err)
+			if contents(t, resource) != want || info.Mode() != 0644 || contents(t, filepath.Join(dest, "next")) != "x" {
+				t.Fatalf("wrong data, mode or next member for type %q", kind)
 			}
 		})
 	}

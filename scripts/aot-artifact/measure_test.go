@@ -83,6 +83,23 @@ func TestMeasurement(t *testing.T) {
 	})
 }
 
+func TestCancelledAtCompletion(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(t.Context())
+	cmd := exec.Command("/bin/sh", "-c", `trap '' TERM; /bin/sleep 120 >/dev/null 2>&1 & echo $!`)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	output, err := cmd.Output()
+	must(t, err)
+	pid, err := strconv.Atoi(strings.TrimSpace(string(output)))
+	must(t, err)
+	defer requireExit(t, pid)
+	interrupted := errors.New("cancelled during exit")
+	cancel(interrupted)
+	err = finishObserved(ctx, cmd.Process.Pid, nil)
+	if !errors.Is(err, interrupted) || exitCode(cmd.ProcessState) != 0 {
+		t.Fatalf("lost cancellation or child outcome: %v, %v", err, cmd.ProcessState)
+	}
+}
+
 func TestInterrupt(t *testing.T) {
 	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT} {
 		t.Run(sig.String(), func(t *testing.T) { checkInterrupt(t, sig) })
@@ -96,17 +113,13 @@ func checkInterrupt(t *testing.T, sig syscall.Signal) {
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	var pid int
-	defer func() {
-		if pid > 0 {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-	}()
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		data, err := os.ReadFile(filepath.Join(root, "child"))
 		if err == nil && len(data) > 0 {
 			pid, err = strconv.Atoi(strings.TrimSpace(string(data)))
 			must(t, err)
+			defer requireExit(t, pid)
 			break
 		}
 		select {
@@ -123,13 +136,20 @@ func checkInterrupt(t *testing.T, sig syscall.Signal) {
 	if r.Failure == nil || !strings.Contains(*r.Failure, sig.String()) {
 		t.Fatalf("missing %s receipt: %+v", sig, r)
 	}
-	deadline = time.Now().Add(5 * time.Second)
+}
+
+func requireExit(t *testing.T, pid int) {
+	t.Helper()
+	if pid <= 1 {
+		t.Fatalf("unexpected child pid %d", pid)
+	}
+	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
-			pid = 0
 			return
 		}
 		time.Sleep(40 * time.Millisecond)
 	}
+	_ = syscall.Kill(pid, syscall.SIGKILL)
 	t.Fatalf("measured child %d survived supervisor", pid)
 }

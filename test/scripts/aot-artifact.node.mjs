@@ -48,7 +48,7 @@ for (const options of [[], ["--timeout-ms", "150000"]]) {
         [
           "#!/bin/bash",
           "set -eu",
-          'test "$PWD" = "$HOME"',
+          'test "$(pwd -P)" = "$(cd "$HOME" && pwd -P)"',
           'test -z "${AOT_ROOT-}"',
           'test "$OPENCLAW_NO_RESPAWN" = 1',
           'test "$OPENCLAW_CONFIG_PATH" = "$HOME/config.json"',

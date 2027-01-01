@@ -74,6 +74,15 @@ func stopGroup(pid int, done <-chan error) error {
 	return errors.Join(term, kill)
 }
 
+// Wait may win the select while cancellation is already ready. The leader
+// was reaped, so preserve its exit code and settle only its remaining group.
+func finishObserved(ctx context.Context, pid int, waitErr error) error {
+	if err := errors.Join(context.Cause(ctx), waitErr); err != nil {
+		return errors.Join(err, stopGroup(pid, nil))
+	}
+	return nil
+}
+
 func observe(ctx context.Context, cmd *exec.Cmd, peak *int64) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
@@ -97,10 +106,7 @@ func observe(ctx context.Context, cmd *exec.Cmd, peak *int64) error {
 		case <-ctx.Done():
 			return errors.Join(context.Cause(ctx), stopGroup(pid, done))
 		case err := <-done:
-			if err != nil {
-				return errors.Join(err, stopGroup(pid, nil))
-			}
-			return nil
+			return finishObserved(ctx, pid, err)
 		case <-ticker.C:
 		}
 	}
