@@ -26,7 +26,7 @@ export function terminalPanelTabIcon() {
   );
 }
 
-function terminalTabStatusLabel(tab: TerminalPanelTab): string | null {
+export function terminalTabStatusLabel(tab: TerminalPanelTab): string | null {
   if (tab.status === "connecting") {
     return t("terminal.connecting");
   }

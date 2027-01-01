@@ -52,9 +52,13 @@ function terminalAction(value: unknown): TerminalPanelAction | null {
   return null;
 }
 
-function loadPersistedArray(key: string): unknown[] {
+function terminalStorage(durable: boolean): Storage | undefined {
+  return durable ? globalThis.localStorage : globalThis.sessionStorage;
+}
+
+function loadPersistedArray(key: string, durable = false): unknown[] {
   try {
-    const raw = globalThis.sessionStorage?.getItem(key);
+    const raw = terminalStorage(durable)?.getItem(key);
     const parsed: unknown = raw ? JSON.parse(raw) : null;
     return Array.isArray(parsed) ? parsed : [];
   } catch {
@@ -62,13 +66,17 @@ function loadPersistedArray(key: string): unknown[] {
   }
 }
 
-export function loadPersistedTerminalSessionIds(scope = ""): string[] {
-  return loadPersistedArray(TERMINAL_SESSIONS_KEY + scope).filter(nonEmptyString);
+export function loadPersistedTerminalSessionIds(scope = "", durable = false): string[] {
+  return loadPersistedArray(TERMINAL_SESSIONS_KEY + scope, durable).filter(nonEmptyString);
 }
 
-export function persistTerminalSessionIds(ids: readonly string[], scope = ""): void {
+export function persistTerminalSessionIds(
+  ids: readonly string[],
+  scope = "",
+  durable = false,
+): void {
   try {
-    globalThis.sessionStorage?.setItem(TERMINAL_SESSIONS_KEY + scope, JSON.stringify(ids));
+    terminalStorage(durable)?.setItem(TERMINAL_SESSIONS_KEY + scope, JSON.stringify(ids));
   } catch {}
 }
 

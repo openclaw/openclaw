@@ -3,6 +3,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { createApplicationConfigCapability } from "../../app/config.ts";
+import type { NativeTerminalHost } from "../../app/native-terminal-toolbar.ts";
 import { createInitializationContext } from "../../pages/chat/chat-application-context.test-support.ts";
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
 import {
@@ -326,6 +327,110 @@ function createPickerClient(
             : { ok: true }) as T,
   ) satisfies TerminalGatewayClient;
 }
+
+describe("Native terminal toolbar", () => {
+  it("keeps one bar for back, tabs and a confirmed close of the active shell", async () => {
+    localStorage.clear();
+    createGhosttyTerminalMock.mockImplementation(async () => createTerminalController());
+    let sequence = 0;
+    let running: string[] = [];
+    const request = vi.fn(async (method: string): Promise<unknown> =>
+      method === "terminal.open"
+        ? { ...terminalOpenResult(`session-${++sequence}`), title: `Shell ${sequence}` }
+        : method === "terminal.attach"
+          ? { ...terminalOpenResult("session-3"), title: "Shell 3", buffer: "", seq: 0 }
+          : method === "terminal.list"
+            ? {
+                sessions: running.map((id) =>
+                  Object.assign(terminalOpenResult(id), { attached: false, createdAtMs: 1 }),
+                ),
+              }
+            : { ok: true },
+    );
+    let describeHost = (_host: NativeTerminalHost) => {};
+    const toolbar = {
+      back: vi.fn(),
+      setVisible: vi.fn(),
+      onHost: (listener: (host: NativeTerminalHost) => void) => {
+        describeHost = listener;
+        listener({ gatewayName: "Studio" });
+        return () => {};
+      },
+    };
+    const client = createTerminalGatewayClient(request as TerminalGatewayClient["request"]);
+    const panel = mountPanel(
+      tagName,
+      { client, available: true, fullscreen: true, toolbar },
+      false,
+    );
+    const bar = () => panel.querySelector<HTMLElement>(".tp-toolbar")!;
+    const tabs = () => [...panel.querySelectorAll<HTMLElement>('.tp-toolbar [role="tab"]')];
+    const closed = () => request.mock.calls.filter(([method]) => method === "terminal.close");
+    const nativeBack = () => {
+      const event = new Event("openclaw:native-file-back", { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    await waitForFast(() => expect(bar().textContent).toContain("Shell 1"));
+    expect(toolbar.setVisible).toHaveBeenLastCalledWith(true);
+    expect(panel.querySelector(".tp-header")).toBeNull();
+    expect(tabs()).toHaveLength(0);
+    const labelledBy = panel.querySelector(".tp-viewport")!.getAttribute("aria-labelledby")!;
+    expect(document.getElementById(labelledBy)?.textContent).toContain("Shell 1");
+    button(bar(), "Back").click();
+    expect(toolbar.back).toHaveBeenCalledOnce();
+    describeHost({ gatewayName: "Studio", keyboardVisible: true });
+    await Promise.resolve();
+    button(bar(), "Back").click();
+    expect(toolbar.back).toHaveBeenCalledOnce();
+    describeHost({ gatewayName: "Studio" });
+
+    button(bar(), "New terminal session").click();
+    await waitForFast(() => expect(tabs()).toHaveLength(2));
+    button(bar(), "New terminal session").click();
+    await waitForFast(() => expect(tabs()).toHaveLength(3));
+    tabs()[0]!.click();
+    await waitForFast(() =>
+      expect(
+        [...bar().querySelectorAll(".tabstrip-tab__close")].map((close) =>
+          close.getAttribute("aria-label"),
+        ),
+      ).toEqual(["Close terminal session: Shell 1"]),
+    );
+
+    button(bar(), "Close terminal session: Shell 1").click();
+    await waitForFast(() =>
+      expect(document.body.textContent).toContain("This ends the running shell on Studio."),
+    );
+    expect(nativeBack()).toBe(true);
+    await waitForFast(() => expect(document.querySelector(".confirm-dialog")).toBeNull());
+    expect(closed()).toHaveLength(0);
+    expect(nativeBack()).toBe(false);
+
+    button(bar(), "Close terminal session: Shell 1").click();
+    await waitForFast(() => expect(document.querySelector(".confirm-dialog")).not.toBeNull());
+    document.querySelector<HTMLButtonElement>(".confirm-dialog .danger")!.click();
+    await waitForFast(() => expect(tabs()).toHaveLength(2));
+    expect(closed()).toEqual([["terminal.close", { sessionId: "session-1" }]]);
+    expect(tabs().map((tab) => tab.getAttribute("aria-selected"))).toEqual(["true", "false"]);
+    panel.remove();
+    await waitForFast(() => expect(toolbar.setVisible).toHaveBeenLastCalledWith(false));
+
+    sessionStorage.clear();
+    running = ["session-3"];
+    const reopened = mountPanel(
+      tagName,
+      { client, available: true, fullscreen: true, toolbar },
+      false,
+    );
+    await waitForFast(() =>
+      expect(reopened.querySelector(".tp-toolbar__title")?.textContent).toContain("Shell 3"),
+    );
+    expect(request.mock.calls.filter(([method]) => method === "terminal.open")).toHaveLength(3);
+    expect(request.mock.calls.filter(([method]) => method === "terminal.attach")).toHaveLength(1);
+    reopened.remove();
+  });
+});
 
 describe("OpenClawTerminalPanel accessibility", () => {
   beforeEach(() => {

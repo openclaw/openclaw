@@ -51,11 +51,6 @@ export function PhoneSheet(props: {
     }
     moved = false;
     for (const element of [panel, backdrop]) {
-      for (const animation of element.getAnimations()) {
-        if (animation.effect?.getTiming().fill === "forwards") {
-          animation.cancel();
-        }
-      }
       element.style.removeProperty("transform");
       element.style.removeProperty("opacity");
       element.style.removeProperty("pointer-events");

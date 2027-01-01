@@ -36,6 +36,7 @@ export type PanelTabStripProps<T extends SolidPanelTabStripTab> = {
   newDisabled?: boolean;
   newTabAction?: boolean;
   newControl?: SolidJSX.Element;
+  closeIcon?: () => SolidJSX.Element;
   separateTabs?: boolean;
   onReorder?: (sourceId: string, targetId: string, placement: "before" | "after") => void;
 };
@@ -356,7 +357,7 @@ function TabGroupView<T extends SolidPanelTabStripTab>(
                     onClick={(event: MouseEvent) => void closeTab(event, tab())}
                   >
                     <span class="tabstrip-tab__close-box">
-                      <Icon name="x" />
+                      {props.closeIcon ? props.closeIcon() : <Icon name="x" />}
                     </span>
                   </button>
                 </Show>

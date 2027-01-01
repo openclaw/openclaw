@@ -774,8 +774,7 @@ export function retargetFailureDelivery(
   if (
     previous.delivery?.mode === "webhook" ||
     next.delivery?.mode === "webhook" ||
-    next.failureAlert === false ||
-    (next.failureAlert?.threadId === undefined && !nestedTopic) ||
+    ((!next.failureAlert || next.failureAlert.threadId === undefined) && !nestedTopic) ||
     (patch.failureAlert && "threadId" in patch.failureAlert) ||
     (delivery.failureDestination && "threadId" in delivery.failureDestination) ||
     (!("to" in delivery || "channel" in delivery || "mode" in delivery || "target" in delivery) &&
@@ -784,8 +783,12 @@ export function retargetFailureDelivery(
     return patch;
   }
   const announcement = asAnnouncement(next);
-  const previousAnnouncement = resolveFailureAlert(state, asAnnouncement(previous));
-  const after = resolveFailureAlert(state, announcement);
+  const resolveRoute = (job: CronStoredJob) => {
+    const route = resolveFailureAlertRoute(state, asAnnouncement(job));
+    return route ? { ...route, channel: route.channel ?? "last" } : null;
+  };
+  const previousAnnouncement = resolveRoute(previous);
+  const after = resolveRoute(next);
   if (
     after?.mode !== "announce" ||
     previousAnnouncement?.mode === "webhook" ||
@@ -804,7 +807,7 @@ export function retargetFailureDelivery(
   }
   const threadId = next.delivery?.threadId ?? null;
   let result = patch;
-  if (next.failureAlert?.threadId !== undefined) {
+  if (next.failureAlert && next.failureAlert.threadId !== undefined) {
     const failureAlert = { ...patch.failureAlert, threadId };
     next.failureAlert = mergeCronFailureAlert(next.failureAlert, failureAlert);
     result = { ...patch, failureAlert };
