@@ -2,6 +2,7 @@ import fs from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { formatDiskSpaceBytes, tryReadDiskSpace } from "./disk-space.js";
 import { hasErrnoCode } from "./errno.js";
+import { markSqliteInspectionOperation } from "./sqlite-error-diagnostics.js";
 import { readSqliteImageSizeBytes } from "./sqlite-schema-catalog.js";
 
 export const MAX_SNAPSHOT_ATTEMPTS = 10;
@@ -19,7 +20,7 @@ export function sqliteSnapshotSourceFileSize(pathname: string): number {
     if (hasErrnoCode(error, "ENOENT")) {
       return 0;
     }
-    throw error;
+    throw markSqliteInspectionOperation(error, "source");
   }
 }
 

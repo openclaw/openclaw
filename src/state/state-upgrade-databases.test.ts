@@ -1,14 +1,19 @@
-import { spawnSync } from "node:child_process";
+import childProcess, { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { noteCommittedSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
+import { SQLITE_READONLY_CHILD_ARG } from "../infra/runtime-process-entrypoints.js";
 import { readMainDatabasePosixLocks } from "../infra/sqlite-posix-locks.test-support.js";
+import * as sqliteWorker from "../infra/sqlite-readonly-worker.js";
+import { SQLITE_SNAPSHOT_PREFIX } from "../infra/sqlite-snapshot-retirement.js";
 import * as sqliteSource from "../infra/sqlite-snapshot-source.js";
 import { detectSharedAuthStoreMigration } from "../infra/state-migrations.shared-auth-store.js";
 import {
@@ -312,6 +317,376 @@ it("inventories live stores in place during the update check while a writer comm
   } finally {
     stores.forEach((db) => db.close());
   }
+});
+
+function createCustomPreviewStore() {
+  const root = fs.realpathSync(dirs.make("state-preview-custom-"));
+  const store = path.join(root, "history.sqlite");
+  {
+    using db = new DatabaseSync(store);
+    seedLegacyAgentFixture(db, "main");
+    db.exec("PRAGMA journal_mode = WAL");
+  }
+  const before = fs.readFileSync(store);
+  const discover = () =>
+    discoverDatabases(
+      root,
+      { session: { store: path.join(root, "history.json") } },
+      { OPENCLAW_STATE_DIR: root },
+    );
+  const expectUnchanged = () => {
+    expect(fs.readFileSync(store)).toEqual(before);
+    expect(fs.readdirSync(root).filter((name) => name.startsWith("history."))).toEqual([
+      "history.sqlite",
+    ]);
+  };
+  return { store, discover, expectUnchanged };
+}
+
+it.skipIf(process.platform === "win32" || process.platform === "android")(
+  "checks the temporary parent before opening either kind of preview snapshot",
+  async () => {
+    const { store, discover, expectUnchanged } = createCustomPreviewStore();
+    const base = fs.realpathSync(dirs.make("state-preview-parent-"));
+    const parent = path.join(base, "volume", "tmp");
+    fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
+    fs.chmodSync(parent, 0o770);
+    const alias = path.join(base, "alias");
+    fs.symlinkSync(parent, alias, "dir");
+    const relative = path.relative(process.cwd(), alias);
+    vi.stubEnv("TMPDIR", relative);
+    const options = { temporary: true, agentDatabases: true } as const;
+    const prepare = () => sqliteSource.prepareArtifactPreservingSqliteRead(store);
+    const refused = /writable by group or others.*set TMPDIR/s;
+    await expect(withArtifactPreservingStateReads(discover, options)).rejects.toThrow(refused);
+    await expect(withArtifactPreservingStateReads(prepare, options)).rejects.toThrow(refused);
+    const missing = `${relative}/../missing`;
+    vi.stubEnv("TMPDIR", missing);
+    await expect(withArtifactPreservingStateReads(discover, options)).rejects.toThrow(
+      `snapshot staging root ${missing}:`,
+    );
+    expect(fs.readdirSync(parent)).toEqual([]);
+
+    fs.chmodSync(parent, 0o1770);
+    vi.stubEnv("TMPDIR", `${relative}/../tmp`);
+    const allocate = vi.spyOn(fs, "mkdtempSync");
+    const lstatSync = fs.lstatSync;
+    const foreignUid = process.geteuid?.() === 1 ? 2 : 1;
+    const foreign = vi.spyOn(fs, "lstatSync").mockImplementation(((
+      ...args: Parameters<typeof lstatSync>
+    ) => {
+      const stat = lstatSync(...args);
+      if (stat && args[0] === parent) {
+        Object.assign(stat, { uid: foreignUid });
+      }
+      return stat;
+    }) as typeof lstatSync);
+    const ownership = /owned by root or the current user.*set TMPDIR/s;
+    for (const preview of [discover, prepare]) {
+      const result = withArtifactPreservingStateReads(() => preview(), options);
+      await expect(result).rejects.toThrow(ownership);
+      await expect(result).rejects.toThrow(`snapshot staging root ${parent}:`);
+    }
+    expect(allocate).not.toHaveBeenCalledWith(path.join(parent, SQLITE_SNAPSHOT_PREFIX));
+    expect(fs.readdirSync(parent)).toEqual([]);
+    expectUnchanged();
+    foreign.mockRestore();
+    for (const preview of [discover, prepare]) {
+      allocate.mockClear();
+      await withArtifactPreservingStateReads(async () => {
+        await preview();
+        const snapshot = sqliteSource.getArtifactPreservingSqliteRead(store);
+        expect(snapshot?.canonicalPath.startsWith(parent + path.sep)).toBe(true);
+      }, options);
+      expect(allocate).toHaveBeenCalledWith(path.join(parent, SQLITE_SNAPSHOT_PREFIX));
+      expect(fs.readdirSync(parent)).toEqual([]);
+      expectUnchanged();
+    }
+  },
+);
+
+it("refuses a custom store preview when the staging ownership file cannot fit", async () => {
+  const { discover, expectUnchanged } = createCustomPreviewStore();
+  const write = fs.writeFileSync;
+  const failed: string[] = [];
+  vi.spyOn(fs, "writeFileSync").mockImplementation((file, data, options) => {
+    if (path.basename(String(file)) === "owner.sqlite") {
+      failed.push(path.dirname(String(file)));
+      throw Object.assign(new Error("ownership file full"), { code: "ENOSPC" });
+    }
+    write(file, data, options);
+  });
+  await expect(
+    withArtifactPreservingStateReads(discover, { agentDatabases: true, temporary: true }),
+  ).rejects.toThrow(/ownership file full.*free disk space/);
+  expect(failed).toHaveLength(1);
+  expect(fs.existsSync(failed[0]!)).toBe(false);
+  expectUnchanged();
+});
+
+it("stops preview when the worker cannot stage an unregistered custom store", async () => {
+  const { store, discover, expectUnchanged } = createCustomPreviewStore();
+  const run = sqliteWorker.runSqliteReadOnlyWorkerSync;
+  const roots: string[] = [];
+  vi.spyOn(sqliteWorker, "runSqliteReadOnlyWorkerSync").mockImplementation(
+    (pathname, stagingRoot, mode, identity, copyOnly) => {
+      if (pathname === store && mode === "sync" && stagingRoot) {
+        expect(copyOnly).toBe(true);
+        roots.push(stagingRoot);
+        const blocked = path.join(stagingRoot, "not-a-directory");
+        fs.writeFileSync(blocked, "");
+        try {
+          return run(pathname, blocked, mode, identity, copyOnly);
+        } finally {
+          fs.unlinkSync(blocked);
+        }
+      }
+      return run(pathname, stagingRoot, mode, identity, copyOnly);
+    },
+  );
+  await expect(
+    withArtifactPreservingStateReads(discover, { agentDatabases: true, temporary: true }),
+  ).rejects.toThrow("creating its private snapshot");
+  expect(roots).toHaveLength(1);
+  expect(fs.existsSync(roots[0]!)).toBe(false);
+  expectUnchanged();
+});
+
+it.each([
+  ["missing runtime", "failed to start", "ENOENT"],
+  ["timeout", "timed out", "ETIMEDOUT"],
+  ["exit", "exited with code 1", undefined],
+] as const)("stops custom preview after a worker %s", async (reason, message, code) => {
+  const { store, discover, expectUnchanged } = createCustomPreviewStore();
+  const roots: string[] = [];
+  const spawn = childProcess.spawnSync;
+  vi.spyOn(childProcess, "spawnSync").mockImplementation((command, args, options) => {
+    const i = args?.indexOf(SQLITE_READONLY_CHILD_ARG) ?? -1;
+    if (!args || i < 0 || args[i + 1] !== "sync" || args[i + 2] !== store) {
+      return spawn(command, args, options);
+    }
+    expect(args[i + 5]).toBe("copy-only");
+    const root = args[i + 3]!;
+    roots.push(root);
+    if (reason === "missing runtime") {
+      return spawn(path.join(root, "missing-node"), args, options);
+    }
+    if (reason === "timeout") {
+      return spawn(process.execPath, ["-e", "setTimeout(() => {}, 10000)"], {
+        ...options,
+        timeout: 100,
+      });
+    }
+    return spawn(process.execPath, ["-e", "process.exit(1)"], options);
+  });
+  await expect(
+    withArtifactPreservingStateReads(discover, { agentDatabases: true, temporary: true }),
+  ).rejects.toMatchObject({
+    message: expect.stringContaining(message),
+    ...(code ? { cause: expect.objectContaining({ code }) } : {}),
+  });
+  expect(roots).toHaveLength(1);
+  expect(fs.existsSync(roots[0]!)).toBe(false);
+  expectUnchanged();
+});
+
+it("refuses preview when a custom store cannot stabilize", async () => {
+  const { store, discover, expectUnchanged } = createCustomPreviewStore();
+  const { SqliteReadOnlyInspectionContentionError } =
+    await import("../infra/sqlite-readonly-worker-protocol.js");
+  const run = sqliteWorker.runSqliteReadOnlyWorkerSync;
+  const busy = new SqliteReadOnlyInspectionContentionError("changed during copy");
+  vi.spyOn(sqliteWorker, "runSqliteReadOnlyWorkerSync").mockImplementation((pathname, ...args) => {
+    if (pathname === store) {
+      throw busy;
+    }
+    return run(pathname, ...args);
+  });
+  await expect(
+    withArtifactPreservingStateReads(discover, { agentDatabases: true, temporary: true }),
+  ).rejects.toBe(busy);
+  expectUnchanged();
+});
+
+function createFreshPreviewStore() {
+  const root = fs.realpathSync(dirs.make("state-preview-inventory-"));
+  const { state, stores } = openCurrentStores(root, "CREATE TABLE rig (v)");
+  stores.forEach((db) => db.close());
+  const before = fs.readFileSync(state.file);
+  const files = fs.readdirSync(path.dirname(state.file)).toSorted();
+  return {
+    discover: () => discoverDatabases(root, {}, { OPENCLAW_STATE_DIR: root }),
+    expectUnchanged: () => {
+      expect(fs.readFileSync(state.file)).toEqual(before);
+      expect(fs.readdirSync(path.dirname(state.file)).toSorted()).toEqual(files);
+    },
+  };
+}
+
+it.each([
+  ["owner", "open", 14],
+  ["owner", "read", 10],
+  ["owner", "open", 13],
+  ["owner", "read", 13],
+  ["retained", "open", 13],
+  ["retained", "read", 13],
+  ["fresh", "open", 13],
+  ["fresh", "read", 13],
+] as const)(
+  "stops preview on %s image %s error %i without changing the source",
+  async (target, phase, errcode) => {
+    const { discover, expectUnchanged } =
+      target === "fresh" ? createFreshPreviewStore() : createCustomPreviewStore();
+    const open = nodeSqlite.openNodeSqliteDatabase;
+    const error = Object.assign(new Error("private storage unavailable"), {
+      code: "ERR_SQLITE_ERROR",
+      errcode,
+    });
+    const locations: string[] = [];
+    vi.spyOn(nodeSqlite, "openNodeSqliteDatabase").mockImplementation(
+      (location, options, identity) => {
+        if (!options?.readOnly || path.basename(location) !== "database.sqlite") {
+          return open(location, options, identity);
+        }
+        locations.push(location);
+        if (target === "retained" && locations.length === 1) {
+          return open(location, options, identity);
+        }
+        if (phase === "open") {
+          throw error;
+        }
+        const db = open(location, options, identity);
+        vi.spyOn(db, "prepare").mockImplementation(() => {
+          throw error;
+        });
+        return db;
+      },
+    );
+    const result = withArtifactPreservingStateReads(discover, {
+      agentDatabases: true,
+      temporary: true,
+    });
+    if (errcode === 13) {
+      await expect(result).rejects.toMatchObject({
+        cause: error,
+        message: expect.stringContaining("free disk space/quota"),
+      });
+      const selector = process.platform === "win32" ? "TEMP" : "TMPDIR";
+      await expect(result).rejects.toThrow(`set ${selector} to a writable filesystem`);
+      const parent =
+        process.platform === "win32" ? path.resolve(tmpdir()) : fs.realpathSync.native(tmpdir());
+      await expect(result).rejects.toThrow(`snapshot staging root ${parent}:`);
+    } else {
+      await expect(result).rejects.toBe(error);
+    }
+    expect(locations).toHaveLength(target === "retained" ? 2 : 1);
+    expect(new Set(locations).size).toBe(1);
+    expect(fs.existsSync(locations[0]!)).toBe(false);
+    expectUnchanged();
+  },
+);
+
+it("inspects the same temporary image that resolved the custom store owner", async () => {
+  const { store, discover, expectUnchanged } = createCustomPreviewStore();
+  const prepare = vi.spyOn(sqliteSource, "prepareSqliteReadOnlyLocation");
+  const image = await withArtifactPreservingStateReads(
+    async () => {
+      const inventory = await discover();
+      expect(inventory.targets).toContainEqual(
+        expect.objectContaining({ path: store, agentId: "main", version: 24 }),
+      );
+      const retained = sqliteSource.getArtifactPreservingSqliteRead(store);
+      if (!retained) {
+        throw new Error("Custom owner lookup did not retain its snapshot");
+      }
+      expect(prepare.mock.calls.map(([file]) => file)).not.toContain(store);
+      return retained.canonicalPath;
+    },
+    { agentDatabases: true, temporary: true },
+  );
+  expect(fs.existsSync(image)).toBe(false);
+  expectUnchanged();
+});
+
+it("keeps best-effort journal cleanup distinct from strict preview cleanup", async () => {
+  const root = dirs.make("state-boundary-journal-cleanup-");
+  const { main, stores, expected } = openCurrentStores(root, "CREATE TABLE rig (v)");
+  stores.forEach((db) => db.close());
+  const journal = `${main.file}-journal`;
+  const header = Buffer.alloc(512);
+  fs.writeFileSync(journal, header);
+  const cleanup = vi.fn(async () => false);
+  const prepare = sqliteSource.prepareSqliteReadOnlyLocation;
+  vi.spyOn(sqliteSource, "prepareSqliteReadOnlyLocation").mockImplementation(
+    async (file, options) => {
+      const snapshot = await prepare(file, options);
+      if (file !== main.file) {
+        return snapshot;
+      }
+      return {
+        ...snapshot,
+        cleanupAsync: async () => {
+          await snapshot.cleanupAsync();
+          return cleanup();
+        },
+      };
+    },
+  );
+  const discover = () => discoverDatabases(root, {}, { OPENCLAW_STATE_DIR: root });
+  const inventory = await discover();
+  expect(new Map(inventory.targets.map((target) => [target.path, target.version]))).toEqual(
+    expected,
+  );
+  expect(cleanup).toHaveBeenCalledOnce();
+  const failure = new Error("cleanup rejected");
+  cleanup.mockRejectedValueOnce(failure);
+  await expect(discover()).rejects.toBe(failure);
+  await expect(
+    withArtifactPreservingStateReads(discover, { temporary: true, agentDatabases: true }),
+  ).rejects.toThrow("SQLite snapshot cleanup failed");
+  expect(cleanup).toHaveBeenCalledTimes(3);
+  expect(fs.readFileSync(journal)).toEqual(header);
+});
+
+it("reports failed snapshot cleanup alongside corrupt preview reads", async () => {
+  const root = dirs.make("state-boundary-preview-cleanup-");
+  const { main, stores } = openCurrentStores(root, "CREATE TABLE rig (v)");
+  stores.forEach((db) => db.close());
+  const before = fs.readFileSync(main.file);
+  const read = Object.assign(new Error("invalid private schema"), { code: "SQLITE_CORRUPT" });
+  const cleanup = Object.assign(new Error("unlink refused"), { code: "EACCES" });
+  const prepare = sqliteSource.prepareSqliteReadOnlyLocation;
+  const open = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
+  vi.spyOn(sqliteSource, "prepareSqliteReadOnlyLocation").mockImplementation(
+    async (file, options) => {
+      const snapshot = await prepare(file, options);
+      if (file !== main.file) {
+        return snapshot;
+      }
+      open.mockImplementationOnce((location) => {
+        expect(location).toBe(snapshot.location);
+        expect(location).not.toBe(file);
+        throw read;
+      });
+      return {
+        ...snapshot,
+        cleanupAsync: async () => {
+          await snapshot.cleanupAsync();
+          throw cleanup;
+        },
+      };
+    },
+  );
+  const failure = await withArtifactPreservingStateReads(
+    () => discoverDatabases(root, {}, { OPENCLAW_STATE_DIR: root }),
+    { temporary: true, agentDatabases: true },
+  ).catch((error: unknown) => error);
+  expect(failure).toBeInstanceOf(AggregateError);
+  expect(failure).toMatchObject({ cause: read, errors: [read, cleanup] });
+  expect(formatErrorMessage(failure)).toMatch(
+    /invalid private schema.*SQLite snapshot cleanup failed.*EACCES/,
+  );
+  expect(fs.readFileSync(main.file)).toEqual(before);
 });
 
 it.each([

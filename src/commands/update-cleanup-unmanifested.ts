@@ -69,10 +69,10 @@ function activePaths(cfg: OpenClawConfig, env: NodeJS.ProcessEnv, inventory: Inv
   const paths = [
     path.join(inventory.report.stateDir, "state", "openclaw.sqlite"),
     ...absolutePaths(cfg, env),
-    ...resolveAllAgentSessionStoreCandidateTargetsSync(cfg, { env }).flatMap((target) => [
-      target.storePath,
-      resolveTargetSqlitePath(target, env),
-    ]),
+    ...resolveAllAgentSessionStoreCandidateTargetsSync(cfg, {
+      env,
+      includeLeftoverFolders: true,
+    }).flatMap((target) => [target.storePath, resolveTargetSqlitePath(target, env)]),
     ...[...inventory.references.values()].flatMap((refs) =>
       refs.flatMap(({ target }) => [target.storePath, target.sqlitePath]),
     ),

@@ -3,6 +3,11 @@ import path from "node:path";
 import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import type { RootCopyPublicationReceipt } from "@openclaw/fs-safe/root";
 import { FsSafeError, root } from "./fs-safe.js";
+import { markSqliteInspectionOperation } from "./sqlite-error-diagnostics.js";
+
+function sourceFailure(error: unknown): never {
+  throw markSqliteInspectionOperation(error, "source");
+}
 
 export async function copySqliteFile(
   sourcePath: string,
@@ -14,7 +19,7 @@ export async function copySqliteFile(
   } = {},
 ): Promise<RootCopyPublicationReceipt> {
   const { beforeByteCopy, clone = "auto" } = copyOptions;
-  const sourceRoot = await root(path.dirname(sourcePath));
+  const sourceRoot = await root(path.dirname(sourcePath)).catch(sourceFailure);
   const targetRoot = await root(path.dirname(targetPath));
   let published: RootCopyPublicationReceipt | undefined;
   const copy = (transferClone: "auto" | "always" | "never") =>
@@ -23,9 +28,9 @@ export async function copySqliteFile(
       {
         relativePath: path.basename(sourcePath),
         root: {
-          stat: (relativePath) => sourceRoot.stat(relativePath),
+          stat: (relativePath) => sourceRoot.stat(relativePath).catch(sourceFailure),
           open: async (relativePath, options) => {
-            const opened = await sourceRoot.open(relativePath, options);
+            const opened = await sourceRoot.open(relativePath, options).catch(sourceFailure);
             try {
               if (!sameFileIdentity(expectedIdentity, await opened.handle.stat({ bigint: true }))) {
                 throw new Error(`SQLite copy source changed: ${sourcePath}`);
@@ -33,7 +38,7 @@ export async function copySqliteFile(
               return opened;
             } catch (error) {
               await opened.handle.close();
-              throw error;
+              throw markSqliteInspectionOperation(error, "source");
             }
           },
         },

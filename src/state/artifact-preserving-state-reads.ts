@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { DatabaseSync } from "node:sqlite";
 import { isPathInside } from "@openclaw/fs-safe/path";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { resolveTimeoutMs } from "../config/timeout-defaults.js";
@@ -22,7 +23,9 @@ export const artifactPreservingReads = resolveGlobalSingleton(
     new AsyncLocalStorage<
       | {
           agentDatabases: boolean;
+          temporary?: boolean;
           readers: Set<() => void>;
+          snapshotReaders?: WeakMap<DatabaseSync, string>;
           privateRoots: Set<string>;
           snapshots: Map<
             string,
@@ -84,19 +87,24 @@ export function prepareStateReadAdmission<T>(
     );
 }
 
+type StateReadOptions = { agentDatabases?: true; temporary?: true };
+
 export function withArtifactPreservingStateReads<T>(
   operation: () => T,
-  options?: { agentDatabases?: true },
+  options?: StateReadOptions,
 ): T;
 export function withArtifactPreservingStateReads(
   operation: () => unknown,
-  options: { agentDatabases?: true } = {},
+  options: StateReadOptions = {},
 ): unknown {
-  if (isArtifactPreservingStateRead("agent")) {
+  const agentDatabases = isArtifactPreservingStateRead("agent");
+  const temporary = isTemporaryStateRead();
+  if (agentDatabases && (!options.temporary || temporary)) {
     return operation();
   }
   const scope = {
-    agentDatabases: options.agentDatabases === true,
+    agentDatabases: agentDatabases || options.agentDatabases === true,
+    temporary: temporary || options.temporary === true,
     readers: new Set<() => void>(),
     privateRoots: new Set<string>(),
     snapshots: new Map<
@@ -150,6 +158,11 @@ export function withArtifactPreservingStateReads(
   return isPromiseLike(result)
     ? Promise.resolve(result).then(finishAsync, (error: unknown) => finishAsync(undefined, [error]))
     : finish(result);
+}
+
+export function isTemporaryStateRead(): boolean {
+  const scope = artifactPreservingReads.getStore();
+  return Boolean(scope && scope.temporary);
 }
 
 export function isArtifactPreservingStateRead(

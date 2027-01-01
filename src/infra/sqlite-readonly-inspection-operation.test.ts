@@ -33,10 +33,15 @@ beforeEach(() => {
 });
 
 async function inspectFailure(
-  operation: "backup-source" | "snapshot-copy" | "snapshot-backup",
+  operation:
+    | "backup-source"
+    | "source-copy"
+    | "snapshot-copy"
+    | "snapshot-backup"
+    | "snapshot-token",
   failure: Error,
 ) {
-  const root = tempDirs.make("sqlite-inspection-operation-");
+  const root = fs.realpathSync(tempDirs.make("sqlite-inspection-operation-"));
   const sourcePath = path.join(root, "source.sqlite");
   const stagingRoot = path.join(root, "staging");
   fs.mkdirSync(stagingRoot);
@@ -56,16 +61,37 @@ async function inspectFailure(
     opened.push(database);
     return database;
   });
+  if (operation === "snapshot-token") {
+    const writeFile = fs.writeFileSync;
+    vi.spyOn(fs, "writeFileSync").mockImplementation((file, data, options) => {
+      if (
+        path.basename(String(file)) === "owner.sqlite" &&
+        path.dirname(path.dirname(String(file))) === stagingRoot
+      ) {
+        throw failure;
+      }
+      writeFile(file, data, options);
+    });
+  }
   if (operation === "snapshot-backup") {
     vi.spyOn(actual.requireNodeSqlite(), "backup").mockRejectedValue(failure);
   }
-  if (operation === "snapshot-copy") {
+  if (operation === "source-copy") {
     __setFsSafeTestHooksForTest({
       beforeRootStatObservation: (targetPath) => {
         if (targetPath === root) {
           throw failure;
         }
       },
+    });
+  } else if (operation === "snapshot-copy") {
+    const safe = await import("./fs-safe.js");
+    const admit = safe.root;
+    vi.spyOn(safe, "root").mockImplementation(async (directory, defaults) => {
+      if (path.dirname(directory) === stagingRoot) {
+        throw failure;
+      }
+      return admit(directory, defaults);
     });
   }
   const diagnostics = await import("./sqlite-error-diagnostics.js");
@@ -85,7 +111,7 @@ async function inspectFailure(
     process.execPath,
     "sqlite-readonly-location.worker.ts",
     "--openclaw-sqlite-readonly-child",
-    operation === "snapshot-copy" ? "sync" : "async",
+    operation === "backup-source" || operation === "snapshot-backup" ? "async" : "sync",
     sourcePath,
     stagingRoot,
   ];
@@ -103,8 +129,27 @@ async function inspectFailure(
   }
 }
 
+it("returns a capacity refusal when the sync worker cannot create its ownership file", async () => {
+  const { write, observedFailure } = await inspectFailure(
+    "snapshot-token",
+    Object.assign(new Error("staging quota"), { code: "EDQUOT" }),
+  );
+  const { isSqliteSnapshotCapacityError } = await import("./sqlite-snapshot-capacity-error.js");
+  expect(isSqliteSnapshotCapacityError(observedFailure)).toBe(true);
+  const stdout = String(write.mock.calls[0]?.[0]);
+  expect(JSON.parse(stdout)).toMatchObject({ ok: false, operation: "snapshot" });
+  const { readSqliteReadOnlyWorkerValue } = await import("./sqlite-readonly-worker-protocol.js");
+  expect(() =>
+    readSqliteReadOnlyWorkerValue(
+      { kind: "launched", stdout, stderr: "", status: 1, failure: "exited with code 1" },
+      "sync",
+    ),
+  ).toThrow(/staging quota.*free disk space/);
+});
+
 it.each([
   ["backup-source", "opening the source database"],
+  ["source-copy", "opening the source database"],
   ["snapshot-copy", "creating its private snapshot"],
   ["snapshot-backup", "creating its private snapshot"],
 ] as const)(
@@ -120,7 +165,7 @@ it.each([
       }),
     );
     const failure =
-      operation === "snapshot-copy"
+      operation === "snapshot-copy" || operation === "source-copy"
         ? Object.freeze(
             new FsSafeError("helper-failed", "native copy failed", { cause: nativeFailure }),
           )
@@ -128,16 +173,57 @@ it.each([
     const { write, observedFailure } = await inspectFailure(operation, failure);
     expect(observedFailure).toBe(failure);
     const message =
-      operation === "snapshot-copy" ? "native copy failed" : "unable to open database file";
-    expect(write).toHaveBeenCalledExactlyOnceWith(
-      JSON.stringify({
-        ok: false,
-        message: `failed while ${context}: ${message} (code=ERR_SQLITE_ERROR, errcode=14)`,
-      }),
-      expect.any(Function),
-    );
+      operation === "snapshot-copy" || operation === "source-copy"
+        ? "native copy failed"
+        : "unable to open database file";
+    const phase =
+      operation === "backup-source" || operation === "source-copy" ? "source" : "snapshot";
+    expect(write).toHaveBeenCalledTimes(1);
+    const stdout = String(write.mock.calls[0]?.[0]);
+    expect(JSON.parse(stdout)).toEqual({
+      ok: false,
+      message: `failed while ${context}: ${message} (code=ERR_SQLITE_ERROR, errcode=14)`,
+      operation: phase,
+    });
+    expect(write).toHaveBeenCalledWith(stdout, expect.any(Function));
+    const { readSqliteReadOnlyWorkerValue, isSqliteReadOnlyWorkerResult } =
+      await import("./sqlite-readonly-worker-protocol.js");
+    const { readSqliteInspectionOperation } = await import("./sqlite-error-diagnostics.js");
+    let decoded: unknown;
+    try {
+      readSqliteReadOnlyWorkerValue(
+        { kind: "launched", stdout, stderr: "", status: 1, failure: "exited with code 1" },
+        operation === "snapshot-copy" || operation === "source-copy" ? "sync" : "async",
+      );
+    } catch (error) {
+      decoded = error;
+    }
+    expect(readSqliteInspectionOperation(decoded)).toBe(phase);
+    expect(isSqliteReadOnlyWorkerResult({ ok: false, message, operation: "unknown" })).toBe(false);
   },
 );
+
+it.each([
+  ["sync", "", 0, "snapshot"],
+  ["sync", '{"ok":true,"location":"copy"}', 1, "snapshot"],
+  ["sync", "{", 0, "snapshot"],
+  ["sync", '{"ok":true,"generation":"g"}', 0, "snapshot"],
+  ["sync", '{"ok":false,"message":"missing"}', 1, undefined],
+  ["sync", '{"ok":false,"message":"missing","operation":"source"}', 1, "source"],
+  ["sync", '{"ok":false,"message":"missing","operation":"source"}', null, "snapshot"],
+  ["content-version", "", 1, undefined],
+] as const)("classifies %s receipt %s at exit %s", async (mode, stdout, status, expected) => {
+  const { readSqliteReadOnlyWorkerValue } = await import("./sqlite-readonly-worker-protocol.js");
+  const { readSqliteInspectionOperation } = await import("./sqlite-error-diagnostics.js");
+  let error: unknown;
+  try {
+    readSqliteReadOnlyWorkerValue({ kind: "launched", stdout, stderr: "", status }, mode);
+  } catch (cause) {
+    error = cause;
+  }
+  expect(error).toBeInstanceOf(Error);
+  expect(readSqliteInspectionOperation(error)).toBe(expected);
+});
 
 it("keeps aggregate identity through staging and admits only bounded cause codes through the registered worker", async () => {
   const cause = Object.assign(new Error("hidden cause prose"), { code: "EIO", errcode: 778 });

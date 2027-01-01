@@ -64,9 +64,9 @@ function loadResolveSecureTempRoot(): ResolveSecureTempRoot {
   return resolveSecureTempRootRuntime;
 }
 
-function assertSafeTempAncestors(
+export function assertSafeTempAncestors(
   root: string,
-  options: ResolvePreferredOpenClawTmpDirOptions,
+  options: ResolvePreferredOpenClawTmpDirOptions & { requireTrustedOwner?: boolean },
   trustedWritableAncestors: readonly string[] | undefined,
 ): void {
   const platform = options.platform ?? process.platform;
@@ -75,6 +75,9 @@ function assertSafeTempAncestors(
   }
   const fs = process.getBuiltinModule("fs");
   const lstat = options.lstatSync ?? fs.lstatSync;
+  const uid = options.requireTrustedOwner
+    ? (options.getuid ?? process.geteuid ?? process.getuid)?.()
+    : undefined;
   let ancestor = path.dirname(path.resolve(root));
   if (!options.lstatSync || options.lstatSync === fs.lstatSync) {
     for (;;) {
@@ -92,6 +95,14 @@ function assertSafeTempAncestors(
   const refusals: string[] = [];
   for (let directory = ancestor; ; directory = path.dirname(directory)) {
     const stat = lstat(directory);
+    if (
+      options.requireTrustedOwner &&
+      (uid === undefined || (stat.uid !== 0 && stat.uid !== uid))
+    ) {
+      throw new UnsafeTempDirectoryError(
+        `Directory ${JSON.stringify(directory)} must be owned by root or the current user. A sticky bit still lets its owner replace child paths.`,
+      );
+    }
     const trustedAncestor =
       options.purpose !== "worker" &&
       trustedWritableAncestors?.includes(directory) &&

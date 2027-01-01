@@ -39,7 +39,10 @@ import {
   parsePackageOpenClawSchemaVersions,
   type OpenClawSchemaVersions,
 } from "../../state/openclaw-schema-versions.js";
-import { isArtifactPreservingStateRead } from "../../state/openclaw-state-db-readonly.js";
+import {
+  isArtifactPreservingStateRead,
+  withArtifactPreservingStateReads,
+} from "../../state/openclaw-state-db-readonly.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { gitPinDowngradeRisk, readGitPinInstallation } from "../../update/installation-identity.js";
 import { checkGatewayReleasePin } from "../../update/preflight.js";
@@ -479,6 +482,7 @@ export async function preflightUpdateCommandSchemas(params: {
   };
   const preflightNotes: string[] = [];
   const preflightFailures: UpdateDryRunFailure[] = [];
+  const databaseRefusals = new Set<string>();
   let service: PreManagedServiceStop | undefined;
   if ((opts.dryRun || updateInstallKind === "package") && updateInstallKind !== "unknown") {
     try {
@@ -531,15 +535,17 @@ export async function preflightUpdateCommandSchemas(params: {
           import("../../infra/database-engine/config.js"),
         ]);
         for (const context of installedContexts) {
-          await resolveDatabaseEngineSelection(context.config, context.env)
-            .then((selection) =>
-              withDatabaseEngineSelection(selection, () =>
-                discoverDatabases(resolveStateDir(context.env), context.config, context.env),
+          try {
+            const selection = await resolveDatabaseEngineSelection(context.config, context.env);
+            await withDatabaseEngineSelection(selection, () =>
+              withArtifactPreservingStateReads(
+                () => discoverDatabases(resolveStateDir(context.env), context.config, context.env),
+                { agentDatabases: true, temporary: true },
               ),
-            )
-            .catch((error: unknown) =>
-              preflightNotes.push(`Would refuse update: ${formatErrorMessage(error)}`),
             );
+          } catch (error) {
+            databaseRefusals.add(`Would refuse update: ${formatErrorMessage(error)}`);
+          }
         }
       }
       const target =
@@ -568,10 +574,23 @@ export async function preflightUpdateCommandSchemas(params: {
           "failureCode" in target && target.failureCode ? target.failureCode : undefined,
         );
       }
-      packageSchemaPreflight = await checkTargetDatabaseSchemasForContexts(
-        target.schemaVersions,
-        installedContexts,
-      );
+      const inspectSchemas = () =>
+        checkTargetDatabaseSchemasForContexts(target.schemaVersions, installedContexts);
+      if (opts.dryRun) {
+        try {
+          packageSchemaPreflight = await withArtifactPreservingStateReads(inspectSchemas, {
+            agentDatabases: true,
+            temporary: true,
+          });
+        } catch (error) {
+          if (error instanceof UpdatePreMutationError) {
+            throw error;
+          }
+          databaseRefusals.add(`Would refuse update: ${formatErrorMessage(error)}`);
+        }
+      } else {
+        packageSchemaPreflight = await inspectSchemas();
+      }
       if (opts.dryRun && updateInstallKind === "git") {
         if ("nodeEngine" in target && target.nodeEngine) {
           preflightNotes.push(`Selected Git target requires Node ${target.nodeEngine}.`);
@@ -678,8 +697,13 @@ export async function preflightUpdateCommandSchemas(params: {
       packageSchemaPreflight = { incompatible: [], indeterminate: [] };
     }
   }
-  if (hasSchemaRefusal(packageSchemaPreflight)) {
-    const message = formatSchemaRefusalLines(packageSchemaPreflight, opts.dryRun).join("\n");
+  preflightNotes.push(...databaseRefusals);
+  const schemaRefused = hasSchemaRefusal(packageSchemaPreflight);
+  if (schemaRefused || databaseRefusals.size) {
+    const message = [
+      ...databaseRefusals,
+      ...(schemaRefused ? formatSchemaRefusalLines(packageSchemaPreflight, opts.dryRun) : []),
+    ].join("\n");
     if (!opts.dryRun) {
       await refuseUpdate("database-schema-preflight", message);
       return undefined;

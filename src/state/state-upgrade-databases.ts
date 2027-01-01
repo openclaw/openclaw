@@ -30,7 +30,14 @@ import {
   isSqliteCorruptionError,
   isSqliteNotADatabaseError,
 } from "../infra/sqlite-error-diagnostics.js";
-import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
+import { SqliteSnapshotOperationCleanupError } from "../infra/sqlite-lifecycle-errors.js";
+import { withPreparedSqliteSnapshot } from "../infra/sqlite-readonly-location-cleanup.js";
+import { hasSqliteSnapshotCapacityCode } from "../infra/sqlite-snapshot-capacity-error.js";
+import {
+  prepareSqliteReadOnlyLocation,
+  resolveArtifactPreservingSqliteImage,
+} from "../infra/sqlite-snapshot-source.js";
+import { sqliteSnapshotStagingError } from "../infra/sqlite-snapshot-staging.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import { formatAgentDatabaseCorruptionRepairHint } from "../infra/state-migrations.agent-owner-guidance.js";
@@ -82,6 +89,7 @@ import {
 import { readRetainedAgentDeletionIds } from "./agent-deletion-journal.snapshot.worker.js";
 import {
   isArtifactPreservingStateRead,
+  isTemporaryStateRead,
   withArtifactPreservingStateReads,
 } from "./artifact-preserving-state-reads.js";
 import { readAgentDatabasePreflightTargets } from "./openclaw-agent-db-registry.read.js";
@@ -194,21 +202,46 @@ export async function discoverDatabases(
             : undefined,
       }));
     };
+    const inspectImage = (location: string, cleanupRoot?: string) => {
+      try {
+        return inspect(location);
+      } catch (error) {
+        if (cleanupRoot && error instanceof Error && hasSqliteSnapshotCapacityCode(error)) {
+          throw sqliteSnapshotStagingError(cleanupRoot, error);
+        }
+        throw error;
+      }
+    };
     let image;
     try {
-      if (isArtifactPreservingStateRead() || hasRollbackJournal(pathname)) {
+      const retained =
+        kind === "agent" && isTemporaryStateRead()
+          ? resolveArtifactPreservingSqliteImage(pathname)
+          : undefined;
+      if (retained) {
+        image = inspectImage(retained.identity.canonicalPath, retained.cleanupRoot);
+      } else if (isArtifactPreservingStateRead() || hasRollbackJournal(pathname)) {
         const prepared = await prepareSqliteReadOnlyLocation(pathname, {
           preserveSourceArtifacts: true,
         });
-        try {
-          image = inspect(prepared.location);
-        } finally {
-          await prepared.cleanupAsync();
+        if (isTemporaryStateRead()) {
+          image = await withPreparedSqliteSnapshot(prepared, (location) =>
+            inspectImage(location, prepared.cleanupRoot),
+          );
+        } else {
+          try {
+            image = inspect(prepared.location);
+          } finally {
+            await prepared.cleanupAsync();
+          }
         }
       } else {
         image = inspect(pathname);
       }
     } catch (error) {
+      if (error instanceof SqliteSnapshotOperationCleanupError) {
+        throw error;
+      }
       if (agentId && isSqliteCorruptionError(error)) {
         const owner = selectConfiguredAgentDatabaseOwner(
           resolveConfiguredAgentDatabaseTargets(config, {

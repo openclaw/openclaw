@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { readFileWindowFullySync } from "@openclaw/fs-safe/advanced";
+import { withSqliteInspectionOperation } from "./sqlite-error-diagnostics.js";
 import {
   SQLITE_WAL_MAGIC_BE,
   SQLITE_WAL_MAGIC_LE,
@@ -19,7 +20,11 @@ type WalGeneration = {
 
 function readWalGeneration(descriptor: number): WalGeneration | undefined {
   const header = Buffer.alloc(WAL_HEADER_BYTES);
-  if (readFileWindowFullySync(descriptor, header, 0) !== header.length) {
+  if (
+    withSqliteInspectionOperation("source", () =>
+      readFileWindowFullySync(descriptor, header, 0),
+    ) !== header.length
+  ) {
     return undefined;
   }
   const magic = header.readUInt32BE(0);
@@ -59,7 +64,9 @@ function copyCommittedWalFrames(
   const buffer = Buffer.allocUnsafe(framesPerWindow * frameBytes);
   for (let position = WAL_HEADER_BYTES; position < walBytes;) {
     const window = buffer.subarray(0, Math.min(buffer.length, walBytes - position));
-    const bytesRead = readFileWindowFullySync(source, window, position);
+    const bytesRead = withSqliteInspectionOperation("source", () =>
+      readFileWindowFullySync(source, window, position),
+    );
     let validBytes = 0;
     let complete = true;
     for (let offset = 0; offset + frameBytes <= bytesRead; offset += frameBytes) {
@@ -120,7 +127,9 @@ function matchesCapturedWalPrefix(source: number, destination: string, bytes: nu
       const sourceWindow = sourceBuffer.subarray(0, length);
       const copyWindow = copyBuffer.subarray(0, length);
       if (
-        readFileWindowFullySync(source, sourceWindow, position) !== length ||
+        withSqliteInspectionOperation("source", () =>
+          readFileWindowFullySync(source, sourceWindow, position),
+        ) !== length ||
         readFileWindowFullySync(copy, copyWindow, position) !== length ||
         !sourceWindow.equals(copyWindow)
       ) {
@@ -143,7 +152,7 @@ export function prepareSqliteWalPrefixCopy(
     return undefined;
   }
   return () => {
-    const walBytes = fs.fstatSync(source).size;
+    const walBytes = withSqliteInspectionOperation("source", () => fs.fstatSync(source).size);
     if (!Number.isSafeInteger(walBytes) || walBytes < WAL_HEADER_BYTES) {
       return false;
     }

@@ -1,8 +1,21 @@
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
 export class SqliteSnapshotCleanupError extends Error {}
+
+export const SQLITE_SNAPSHOT_CLEANUP_MESSAGE_CHARS = 2_000;
+
+export class SqliteSnapshotOperationCleanupError extends AggregateError {
+  readonly cleanupDetail: string;
+
+  constructor(errors: unknown[], message: string, detail: string) {
+    const cleanupDetail = sliceUtf16Safe(detail, 0, SQLITE_SNAPSHOT_CLEANUP_MESSAGE_CHARS);
+    super(errors, `${message}; ${cleanupDetail}`, { cause: errors[0] });
+    this.cleanupDetail = cleanupDetail;
+  }
+}
 
 export class SqliteSnapshotDirectoryBusyError extends SqliteSnapshotCleanupError {
   override name = "SqliteSnapshotDirectoryBusyError";

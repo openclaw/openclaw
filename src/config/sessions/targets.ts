@@ -203,18 +203,17 @@ export function resolveAllAgentSessionStoreCandidateTargetsSync(
   params: {
     env?: NodeJS.ProcessEnv;
     registeredDatabases?: SessionStoreRegistryRead;
+    includeLeftoverFolders?: true;
   } = {},
 ): SessionStoreTarget[] {
-  return resolveAllAgentSessionStoreTargets(
-    cfg,
-    { env: params.env, registeredDatabases: params.registeredDatabases },
-    true,
-  );
+  return resolveAllAgentSessionStoreTargets(cfg, params, true);
 }
 
 function resolveAllAgentSessionStoreTargets(
   cfg: OpenClawConfig,
-  params: NonNullable<Parameters<typeof resolveAllAgentSessionStoreTargetsSync>[1]>,
+  params: NonNullable<Parameters<typeof resolveAllAgentSessionStoreTargetsSync>[1]> & {
+    includeLeftoverFolders?: true;
+  },
   recoveryCandidates: boolean,
 ): SessionStoreTarget[] {
   const env = params.env ?? process.env;
@@ -259,14 +258,14 @@ function resolveAllAgentSessionStoreTargets(
     return validatedStorePath ? [{ ...target, storePath: validatedStorePath }] : [];
   });
   let nativeOwners: ReadonlyMap<string, string | undefined> | undefined;
-  const configured = listAgentIds(cfg);
+  const selection = params.includeLeftoverFolders ? "include-leftovers" : listAgentIds(cfg);
   const discoveredTargets = agentsRoots.flatMap((agentsDir) => {
     try {
       const realAgentsRoot = getRealAgentsRoot(agentsDir);
       if (!realAgentsRoot) {
         return [];
       }
-      const dirs = resolveAgentSessionDirsFromAgentsDirSync(agentsDir, undefined, configured);
+      const dirs = resolveAgentSessionDirsFromAgentsDirSync(agentsDir, undefined, selection);
       return dirs.flatMap((sessionsDir) => {
         const discovered = toDiscoveredSessionStoreTarget(
           sessionsDir,

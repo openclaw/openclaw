@@ -123,8 +123,9 @@ export async function inspectSqliteReadOnlyLocation(
         ),
       };
     }
+    const copyOnly = mode === "sync" && args[4] === "copy-only";
     if (
-      args.length > 4 ||
+      args.length > (copyOnly ? 5 : 4) ||
       (args[3] !== undefined &&
         mode !== "sync" &&
         mode !== "staged-sync" &&
@@ -134,7 +135,7 @@ export async function inspectSqliteReadOnlyLocation(
       throw new Error("SQLite source identity is supported only for sync or metadata snapshots");
     }
     const expectedSourceIdentity =
-      args[3] === undefined || mode === "private-fork"
+      args[3] === undefined || mode === "private-fork" || (copyOnly && args[3] === "")
         ? undefined
         : readDatabaseFileIdentity(JSON.parse(args[3]));
     const staged = mode === "staged-sync" || mode === "staged-async";
@@ -224,7 +225,12 @@ export async function inspectSqliteReadOnlyLocation(
       const destination = staged && stagingRoot ? { directory: stagingRoot } : stagingRoot;
       prepared =
         mode === "sync" || mode === "staged-sync"
-          ? await prepareSqliteReadOnlyCopyInProcess(pathname, destination, expectedSourceIdentity)
+          ? await prepareSqliteReadOnlyCopyInProcess(
+              pathname,
+              destination,
+              expectedSourceIdentity,
+              { copyOnly },
+            )
           : await prepareSqliteReadOnlyLocationInProcess(pathname, destination);
     }
     const directory = prepared.cleanupRoot ?? path.dirname(prepared.location);

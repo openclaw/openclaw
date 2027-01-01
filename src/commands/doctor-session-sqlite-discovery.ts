@@ -388,7 +388,10 @@ export function gatherLegacyArchiveCoverage(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
   targets: readonly SessionStoreTarget[],
-  knownTargets = resolveAllAgentSessionStoreCandidateTargetsSync(cfg, { env }),
+  knownTargets = resolveAllAgentSessionStoreCandidateTargetsSync(cfg, {
+    env,
+    includeLeftoverFolders: true,
+  }),
 ) {
   const selectedStorePaths = new Set<string>();
   const referencedPaths = new Set<string>();

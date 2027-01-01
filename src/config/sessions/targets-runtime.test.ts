@@ -22,6 +22,7 @@ import {
   resolveAllAgentSessionStoreTargetsAsync as allTargets,
   resolveExistingAgentSessionStoreTargetsAsync as existingTargets,
 } from "./targets-runtime.js";
+import { resolveAllAgentSessionStoreCandidateTargetsSync } from "./targets.js";
 
 type Entries = NonNullable<OpenClawConfig["agents"]>["entries"];
 const config = (entries: Entries, store?: string): OpenClawConfig => ({
@@ -85,6 +86,32 @@ it("discovers committed owners and stores without executing host SQL", async () 
     expect(observed.queries).toEqual([]);
   });
 });
+
+it("collects offline paths without host SQL and filters empty copies in the worker", async () => {
+  await withOpenClawTestState({ label: "target-offline-copy" }, async (state) => {
+    const cfg = config({ main: {} });
+    for (const folder of ["main", "former"]) {
+      openOpenClawAgentDatabase({
+        agentId: "main",
+        env: state.env,
+        path: state.statePath("agents", folder, "agent", "openclaw-agent.sqlite"),
+      });
+    }
+    await closeOpenClawAgentDatabasesAsync(state.stateDir);
+
+    const observed = observeHostDataSql();
+    using _ = { [Symbol.dispose]: observed.restore };
+    const paths = resolveAllAgentSessionStoreCandidateTargetsSync(cfg, {
+      env: state.env,
+      registeredDatabases: [],
+      includeLeftoverFolders: true,
+    });
+    expect(paths.map(({ agentId }) => agentId).toSorted()).toEqual(["former", "main"]);
+    expect((await allTargets(cfg, state)).map(({ agentId }) => agentId)).toEqual(["main"]);
+    expect(observed.queries).toEqual([]);
+  });
+});
+
 it.for(["canonical", "refused unsuffixed", "refused suffixed"] as const)(
   "discovers healthy stores while a refused agent's native database open is pending (%s)",
   async (layout, { signal }) => {
