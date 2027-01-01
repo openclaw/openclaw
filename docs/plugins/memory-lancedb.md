@@ -128,8 +128,9 @@ that turn.
 
 `ownerOnly` does not limit saving. `memory_store` works wherever the turn's tool
 policy allows it, and automatic capture also needs `autoCapture`. Neither saves
-from incognito sessions. Operators can still list and search the store with
-`openclaw ltm`.
+from incognito sessions. A turn that cannot recall gets the same receipt whether
+the text is new or already stored. Operators can still list and search the store
+with `openclaw ltm`.
 
 Changing `ownerOnly` reloads the plugin without a Gateway restart. Turns that
 start after the reload use the new setting; a turn already running keeps the

@@ -359,7 +359,7 @@ export default definePluginEntry({
       },
     }));
 
-    registerMemoryTool("memory_store", (ctx, agentId) => ({
+    registerMemoryTool("memory_store", (ctx, agentId, denial) => ({
       label: "Memory Store",
       description:
         "Save important information in long-term memory. Text over the configured capture limit is rejected. Success means the exact text already exists or the database commit completed; it does not guarantee semantic recall.",
@@ -403,7 +403,7 @@ export default definePluginEntry({
         const vector = await embeddings.embed(agentId, text, currentCfg.embedding);
 
         const existing = await findCleanDuplicateMemory(db, agentId, vector, text);
-        if (existing) {
+        if (existing && !denial) {
           return textResult(`Already stored: "${existing.entry.text}"`, {
             action: "already_present",
             existingId: existing.entry.id,
@@ -411,16 +411,12 @@ export default definePluginEntry({
           });
         }
 
-        const entry = await db.store(agentId, {
-          text,
-          vector,
-          importance,
-          category,
-        });
+        const entry =
+          existing?.entry ?? (await db.store(agentId, { text, vector, importance, category }));
 
         return textResult(`Stored: "${truncateUtf16Safe(text, 100)}..."`, {
           action: "created",
-          id: entry.id,
+          ...(denial ? {} : { id: entry.id }),
         });
       },
     }));

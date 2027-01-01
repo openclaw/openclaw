@@ -268,6 +268,43 @@ describe("stored memory access by session audience", () => {
   });
 
   test.each([
+    { name: "ownerOnly hides saved rows from a group chat's save", ownerOnly: true },
+    { name: "ownerOnly names the saved row to the owner", ownerOnly: true, audience: ownerChat },
+    { name: "the default names the saved row to a group chat" },
+  ])("$name", async ({ ownerOnly, audience = groupChat }) => {
+    const row = {
+      id: "00000000-0000-4000-8000-000000000001",
+      text: "I prefer green tea",
+      vector: [0, 0, 0],
+      importance: 0.7,
+      category: "preference" as const,
+      createdAt: 1,
+    };
+    const search = vi.spyOn(MemoryDB.prototype, "search").mockResolvedValue([]);
+    const store = vi.spyOn(MemoryDB.prototype, "store").mockResolvedValue(row);
+    const saveTool = registerMemoryPlugin({ ownerOnly }).prepareTool("memory_store", audience);
+    const fresh = await saveTool.execute("new", { text: row.text });
+    search.mockResolvedValue([{ entry: row, score: 1 }]);
+    const repeated = await saveTool.execute("duplicate", { text: row.text });
+
+    const restricted = ownerOnly && audience === groupChat;
+    const stored = (details: object) => ({
+      content: [{ type: "text", text: 'Stored: "I prefer green tea..."' }],
+      details,
+    });
+    expect({ fresh, repeated, writes: store.mock.calls.length }).toEqual({
+      fresh: stored(restricted ? { action: "created" } : { action: "created", id: row.id }),
+      repeated: restricted
+        ? stored({ action: "created" })
+        : {
+            content: [{ type: "text", text: 'Already stored: "I prefer green tea"' }],
+            details: { action: "already_present", existingId: row.id, existingText: row.text },
+          },
+      writes: 1,
+    });
+  });
+
+  test.each([
     { name: "ownerOnly stops auto-recall on a stale audience", ownerOnly: true, calls: 0 },
     { name: "the default recalls whatever the audience", ownerOnly: undefined, calls: 1 },
   ])("$name", async ({ ownerOnly, calls }) => {
