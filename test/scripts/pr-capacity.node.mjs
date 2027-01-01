@@ -631,7 +631,14 @@ describe("protected contributor capacity", () => {
     );
     assert.equal([...h.state.values()].filter((item) => item.pr.state === "open").length, 20);
   });
-  for (const phase of ["candidate", "quota-label", "notice"]) {
+  for (const phase of [
+    "candidate",
+    "inventory-start",
+    "inventory-end",
+    "snapshot",
+    "quota-label",
+    "notice",
+  ]) {
     for (const count of [20, 21]) {
       it(`settles ${count}-PR admission when Labeler changes size labels at ${phase}`, async () => {
         const h = harness(inventory(count));
@@ -649,6 +656,30 @@ describe("protected contributor capacity", () => {
           h.github.rest.pulls.listFiles = async (...args) => {
             relabel();
             return read(...args);
+          };
+        } else if (phase.startsWith("inventory-")) {
+          const read = h.github.graphql;
+          let inventories = 0;
+          h.github.graphql = async (query, variables) => {
+            if (variables.login) {
+              inventories++;
+              if (phase === "inventory-end" && inventories === 2) {
+                relabel();
+              }
+            }
+            const result = await read(query, variables);
+            if (variables.login && phase === "inventory-start" && inventories === 1) {
+              relabel();
+            }
+            return result;
+          };
+        } else if (phase === "snapshot") {
+          const read = h.github.graphql;
+          h.github.graphql = async (query, variables) => {
+            if (variables.number === count && !relabeled) {
+              relabel();
+            }
+            return read(query, variables);
           };
         } else if (phase === "notice") {
           h.onComment = relabel;
@@ -671,6 +702,73 @@ describe("protected contributor capacity", () => {
       });
     }
   }
+  for (const count of [21, 22]) {
+    it(`settles ${count}-PR admission after a protected handoff's size changes during merge-check reads`, async () => {
+      const h = harness(inventory(count, 1));
+      const ready = h.state.get(1);
+      const read = h.github.rest.checks.listForRef;
+      let relabeled = false;
+      h.github.rest.checks.listForRef = async (params) => {
+        if (params.ref === ready.pr.merge_commit_sha && !relabeled) {
+          relabeled = true;
+          ready.pr.labels.push({ name: "size: M" });
+          ready.pr.updated_at = new Date(NOW).toISOString();
+        }
+        return read(params);
+      };
+      await h.run();
+      assert.ok(relabeled);
+      assert.deepEqual(closed(h), count === 22 ? [22] : []);
+      assert.ok(h.writes.some((write) => write.body?.includes("1/10 protected")));
+      if (count === 21) {
+        assert.ok(
+          h.state.get(count).comments.some((comment) => comment.body.includes(" admitted -->")),
+        );
+      }
+    });
+  }
+
+  it("bounds inventory retries and recovers after size-label churn settles", async () => {
+    const h = harness(inventory(21));
+    const read = h.github.graphql;
+    let inventories = 0;
+    h.github.graphql = async (query, variables) => {
+      const result = await read(query, variables);
+      if (variables.login) {
+        inventories++;
+        h.state.get(21).pr.updated_at = new Date(NOW + inventories * 1000).toISOString();
+        h.state.get(21).pr.labels = [{ name: inventories % 2 ? "size: S" : "size: M" }];
+      }
+      return result;
+    };
+    await h.run();
+    assert.equal(inventories, 2);
+    assert.deepEqual(closed(h), []);
+    assert.ok(h.messages.some((message) => message.includes("Capacity reconciliation")));
+    h.github.graphql = read;
+    await h.run();
+    assert.deepEqual(closed(h), [21]);
+  });
+
+  it("does not retry away a substantive candidate change", async () => {
+    const h = harness(inventory(21));
+    const read = h.github.graphql;
+    let changed = false;
+    h.github.graphql = async (query, variables) => {
+      const result = await read(query, variables);
+      if (variables.login && !changed) {
+        changed = true;
+        h.state.get(21).pr.title = "fix: changed admission input";
+        h.state.get(21).pr.updated_at = new Date(NOW).toISOString();
+      }
+      return result;
+    };
+    await h.run();
+    assert.ok(changed);
+    assert.deepEqual(closed(h), []);
+    assert.ok(h.messages.some((message) => message.includes("Candidate changed")));
+  });
+
   for (const label of ["hold", "r: too-many-prs-override", READY]) {
     it(`does not ignore a concurrent ${label} change as cosmetic`, async () => {
       const h = harness(inventory(21));
@@ -2220,6 +2318,25 @@ describe("protected contributor capacity", () => {
     s.workflowRuns.pop();
     assert.equal((await h.read()).status, "admit");
   });
+
+  for (const emptyAssociation of [false, true]) {
+    it(`requires the latest primary gate suite with ${emptyAssociation ? "unique-source" : "explicit"} PR association`, async () => {
+      const h = harness(inventory(21, 1));
+      const s = h.state.get(1);
+      if (emptyAssociation) {
+        s.workflowRuns[0].pull_requests = [];
+      }
+      assert.equal((await h.read()).status, "admit");
+      const check = workflowCheck(s, { name: "openclaw/ci-gate", suite: 901 });
+      s.workflowRuns.at(-1).created_at = "2026-12-21T00:00:00Z";
+      s.workflowRuns.at(-1).conclusion = "skipped";
+      assert.equal((await h.read()).status, "reconcile");
+      await h.run();
+      assert.deepEqual(closed(h), []);
+      s.runs.push(check);
+      assert.equal((await h.read()).status, "admit");
+    });
+  }
 
   it("ignores a delayed wholly skipped run but not a newer runnable CI attempt", () => {
     const s = entry(1, true);

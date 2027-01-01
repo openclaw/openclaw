@@ -478,13 +478,15 @@ async function capacityMergeResults(snapshot, io, github, checksGithub) {
   if (
     current.mergeable !== true ||
     current.merge_commit_sha !== sha ||
-    admissionKey(current) !== admissionKey(pr) ||
+    capacityAdmissionKey(current) !== capacityAdmissionKey(pr) ||
     current.base?.ref !== pr.base.ref ||
     current.base?.sha !== pr.base.sha ||
-    current.base?.repo?.id !== pr.base.repo.id ||
-    current.updated_at !== pr.updated_at
+    current.base?.repo?.id !== pr.base.repo.id
   ) {
     throw new Error("PR changed while reading test merge checks");
+  }
+  if (admissionKey(current) !== admissionKey(pr) || current.updated_at !== pr.updated_at) {
+    return null;
   }
   return { sha, runs, statuses, workflowRuns };
 }
@@ -554,71 +556,90 @@ export async function readContributorCapacity({
       }
       return { status: "exempt", candidate: snapshot, episode: episode.key };
     }
-    const inventory = await authorInventory(io, context, candidate.user);
-    if (!inventory.some((item) => item.number === candidate.number)) {
-      throw new Error("Candidate is missing from the open author inventory");
-    }
-    const snapshots = [];
-    const requirements = new Map();
-    for (const item of inventory) {
-      const snapshot = await snapshotOf(
-        github,
-        checksGithub,
-        io,
-        item.number,
-        "pull-request",
-        (pr) => PROTECTED_PR_LIMIT > 0 && !quotaIneligibility(pr),
-        "all-heads",
-      );
-      if (
-        snapshot.pr.head?.sha !== item.headRefOid ||
-        snapshot.pr.updated_at !== item.updatedAt ||
-        snapshot.pr.user?.id !== candidate.user.id
-      ) {
-        throw new Error("Author inventory changed while reading handoffs");
+    scan: for (let attempt = 0; ; attempt++) {
+      const inventory = await authorInventory(io, context, candidate.user);
+      if (!inventory.some((item) => item.number === candidate.number)) {
+        throw new Error("Candidate is missing from the open author inventory");
       }
-      if (PROTECTED_PR_LIMIT > 0 && !quotaIneligibility(snapshot.pr)) {
-        const branch = snapshot.pr.base?.ref;
-        if (!requirements.has(branch)) {
-          requirements.set(branch, await requiredCapacityChecks(io, github, checksGithub, branch));
+      const snapshots = [];
+      const requirements = new Map();
+      for (const item of inventory) {
+        const snapshot = await snapshotOf(
+          github,
+          checksGithub,
+          io,
+          item.number,
+          "pull-request",
+          (pr) => PROTECTED_PR_LIMIT > 0 && !quotaIneligibility(pr),
+          "all-heads",
+        );
+        if (
+          snapshot.pr.head?.sha !== item.headRefOid ||
+          snapshot.pr.user?.id !== candidate.user.id
+        ) {
+          throw new Error("Author inventory changed while reading handoffs");
         }
-        const policy = requirements.get(branch);
-        snapshot.requiredChecks = policy.checks;
-        snapshot.strictChecks = policy.strict;
-        snapshot.baseUpToDate =
-          !policy.strict || (await currentBaseIncluded(io, checksGithub, snapshot.pr));
-        if (!snapshot.baseUpToDate) {
-          snapshots.push(snapshot);
+        if (snapshot.unstable || snapshot.pr.updated_at !== item.updatedAt) {
+          if (attempt === 0) {
+            continue scan;
+          }
+          throw new Error("Author inventory changed while reading handoffs");
+        }
+        if (PROTECTED_PR_LIMIT > 0 && !quotaIneligibility(snapshot.pr)) {
+          const branch = snapshot.pr.base?.ref;
+          if (!requirements.has(branch)) {
+            requirements.set(
+              branch,
+              await requiredCapacityChecks(io, github, checksGithub, branch),
+            );
+          }
+          const policy = requirements.get(branch);
+          snapshot.requiredChecks = policy.checks;
+          snapshot.strictChecks = policy.strict;
+          snapshot.baseUpToDate =
+            !policy.strict || (await currentBaseIncluded(io, checksGithub, snapshot.pr));
+          if (!snapshot.baseUpToDate) {
+            snapshots.push(snapshot);
+            continue;
+          }
+          snapshot.lastCommentDeletedAt = await lastCommentDeletion(io, item.number);
+          snapshot.baseChangedAt = await capacityBaseChangedAt(io, github, snapshot.pr, now);
+          snapshot.mergeResults = await capacityMergeResults(snapshot, io, github, checksGithub);
+          if (!snapshot.mergeResults) {
+            if (attempt === 0) {
+              continue scan;
+            }
+            throw new Error("PR changed while reading test merge checks");
+          }
+        }
+        if (PROTECTED_PR_LIMIT > 0) {
+          await completeCapacityGates(snapshot, io, checksGithub);
+        }
+        snapshots.push(snapshot);
+      }
+      const current = snapshots.find((snapshot) => snapshot.pr.number === candidate.number);
+      if (capacityAdmissionKey(current.pr) !== capacityAdmissionKey(candidate)) {
+        throw new Error("Candidate changed while reading capacity");
+      }
+      if (
+        JSON.stringify(await authorInventory(io, context, candidate.user)) !==
+        JSON.stringify(inventory)
+      ) {
+        if (attempt === 0) {
           continue;
         }
-        snapshot.lastCommentDeletedAt = await lastCommentDeletion(io, item.number);
-        snapshot.baseChangedAt = await capacityBaseChangedAt(io, github, snapshot.pr, now);
-        snapshot.mergeResults = await capacityMergeResults(snapshot, io, github, checksGithub);
+        throw new Error("Author inventory changed during capacity evaluation");
       }
-      if (PROTECTED_PR_LIMIT > 0) {
-        await completeCapacityGates(snapshot, io, checksGithub);
+      for (const [branch, checks] of requirements) {
+        if (
+          JSON.stringify(await requiredCapacityChecks(io, github, checksGithub, branch)) !==
+          JSON.stringify(checks)
+        ) {
+          throw new Error("Required-check policy changed during admission");
+        }
       }
-      snapshots.push(snapshot);
+      return evaluateCapacity(snapshots, candidate.number, now);
     }
-    const current = snapshots.find((snapshot) => snapshot.pr.number === candidate.number);
-    if (capacityAdmissionKey(current.pr) !== capacityAdmissionKey(candidate)) {
-      throw new Error("Candidate changed while reading capacity");
-    }
-    if (
-      JSON.stringify(await authorInventory(io, context, candidate.user)) !==
-      JSON.stringify(inventory)
-    ) {
-      throw new Error("Author inventory changed during capacity evaluation");
-    }
-    for (const [branch, checks] of requirements) {
-      if (
-        JSON.stringify(await requiredCapacityChecks(io, github, checksGithub, branch)) !==
-        JSON.stringify(checks)
-      ) {
-        throw new Error("Required-check policy changed during admission");
-      }
-    }
-    return evaluateCapacity(snapshots, candidate.number, now);
   } catch (error) {
     return {
       status: "reconcile",

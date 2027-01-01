@@ -422,9 +422,6 @@ function currentActionsSuite(snapshot, check, gate, useMerge, baseChangedAt) {
   if (check.app?.slug !== "github-actions") {
     return true;
   }
-  if (!useMerge && check.name === gate.name && check.check_suite?.id === gate.check_suite.id) {
-    return true;
-  }
   const history = useMerge ? snapshot.mergeResults.workflowRuns : snapshot.workflowRuns;
   const suite = history?.find((run) => run.check_suite_id === check.check_suite?.id);
   if (!Number.isSafeInteger(suite?.workflow_id) || suite.workflow_id <= 0) {
@@ -458,6 +455,11 @@ function currentActionsSuite(snapshot, check, gate, useMerge, baseChangedAt) {
         sourceMatches(pr, run) &&
         time(run.created_at) >= Math.max(baseChangedAt, time(pr.created_at)) &&
         (useMerge ||
+          (check.name === gate.name &&
+            suite.path?.split("@", 1)[0] === ".github/workflows/ci.yml" &&
+            snapshot.uniqueSource === true &&
+            Array.isArray(run.pull_requests) &&
+            run.pull_requests.length === 0) ||
           run.pull_requests?.some(
             (item) =>
               item.number === pr.number &&
@@ -512,12 +514,9 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt) {
       ? merge.runs.filter(
           (check) => check.name === requirement.context && check.head_sha === merge.sha,
         )
-      : requirement.context === gate.name
-        ? [gate]
-        : snapshot.runs.filter(
-            (check) =>
-              check.name === requirement.context && check.head_sha === snapshot.pr.head.sha,
-          );
+      : snapshot.runs.filter(
+          (check) => check.name === requirement.context && check.head_sha === snapshot.pr.head.sha,
+        );
     const check = checks
       .filter(
         (candidate) =>
