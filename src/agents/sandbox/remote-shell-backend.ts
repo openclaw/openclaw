@@ -57,7 +57,10 @@ export type RemoteShellSandboxBackendOptions = {
   preprovisionedWorkdir?: PreprovisionedRemoteWorkdir;
 };
 
-/** An interrupted create may have reached the guest. Only remove an empty stage carrying this attempt's claim. */
+/**
+ * Settle the guest's short create operation before honoring caller cancellation.
+ * On a lost reply only remove an empty stage carrying this attempt's claim.
+ */
 async function createWorkspaceStage(
   session: RemoteShellSandboxSession,
   root: string,
@@ -70,18 +73,26 @@ async function createWorkspaceStage(
     buildRemoteCommand(["/bin/sh", "-c", script, "openclaw-sandbox-stage", directory, claim]);
   try {
     await session.runCommand({
-      signal,
       remoteCommand: command(
-        'umask 077 && mkdir -- "$1" && { mkdir -- "$2" || { rmdir -- "$1"; exit 1; }; }',
+        `umask 077
+trap '' HUP
+mkdir -- "$1" || exit 1
+mkdir -- "$2" || { rmdir -- "$1"; exit 1; }`,
       ),
     });
   } catch (error) {
-    await session
+    const cleanup = await session
       .runCommand({
         remoteCommand: command('[ ! -L "$1" ] && rmdir -- "$2" && rmdir -- "$1"'),
         allowFailure: true,
       })
       .catch(() => undefined);
+    if (cleanup?.code !== 0) {
+      throw new Error(
+        `Could not confirm remote workspace creation. Inspect ${directory} before retrying.`,
+        { cause: error },
+      );
+    }
     throw error;
   }
   return { directory, claim };

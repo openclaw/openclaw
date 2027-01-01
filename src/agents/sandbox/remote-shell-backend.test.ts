@@ -418,12 +418,12 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")(
             throw interrupted;
           }
           controller.abort(interrupted);
-          input.signal?.throwIfAborted();
+          expect(input.signal).toBeUndefined();
           return result;
         };
         const operation = backend.runShellCommand({ script: "true", signal: controller.signal });
         if (mode === "collision") {
-          await expect(operation).rejects.toThrow();
+          await expect(operation).rejects.toThrow("Could not confirm remote workspace creation");
           expect(await fs.readdir(staged)).toEqual([]);
         } else {
           await expect(operation).rejects.toBe(interrupted);
