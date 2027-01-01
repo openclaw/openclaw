@@ -6,6 +6,7 @@ import { promptCacheKeepWarmState } from "../agents/prompt-cache-keep-warm-candi
 import * as promptCacheKeepWarm from "../agents/prompt-cache-keep-warm.js";
 import { waitForSessionMaintenance } from "../agents/session-maintenance/coordinator.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
+import * as sessionEntryReads from "../config/sessions/session-entry-read-runtime.js";
 import {
   ABOVE_EARLY_MARK,
   ABOVE_TRIGGER,
@@ -46,6 +47,14 @@ const unansweredToolCalls = (body: string) => {
   );
   return blocks.filter(({ type, id }) => type === "tool_use" && !answered.has(id));
 };
+const toolResults = (body: string) =>
+  (JSON.parse(body) as { messages: Array<{ content: unknown }> }).messages
+    .flatMap(({ content }) => (Array.isArray(content) ? content.filter(isRecord) : []))
+    .filter(({ type }) => type === "tool_result")
+    .map(({ tool_use_id: id, content }) => {
+      const parts = Array.isArray(content) ? content.filter(isRecord) : [{ text: content }];
+      return `${String(id)}: ${parts.map(({ text }) => String(text)).join("")}`;
+    });
 const count = (kind: (typeof requests)[number]) =>
   requests.filter((candidate) => candidate === kind).length;
 const summaryAsked = () => until(() => expect(held).toHaveLength(1));
@@ -126,6 +135,12 @@ describe("shared gateway", () => {
     expect(requests.lastIndexOf("summary")).toBeLessThan(4);
     expect(count("summary")).toBe(1);
     expect(unansweredToolCalls(summaryBodies[0]!)).toEqual([]);
+    const summarized = toolResults(summaryBodies[0]!);
+    const firstRound = toolResults(answers[1]!);
+    expect(new Set(firstRound).size).toBe(2);
+    expect(summarized).toEqual(expect.arrayContaining(firstRound));
+    const later = toolResults(answers[2]!).filter((result) => !summarized.includes(result));
+    expect(toolResults(answers[3]!)).toEqual(expect.arrayContaining(later));
     expectReusedPrefix(answers[0]!, summaryBodies[0]!);
     expect(answers.at(-1)).toContain("carried-by-checkpoint");
     expect(unansweredToolCalls(answers.at(-1)!)).toEqual([]);
@@ -409,6 +424,51 @@ describe("shared memory gateway", () => {
     },
     180_000,
   );
+
+  it("saves notes once when the summary starts while the after-turn step reads the chat", async () => {
+    await start("memory");
+    const key = "agent:main:long-turn-notes-overlap";
+    const starts = vi.mocked(promptCacheKeepWarm.startEarlySummary);
+    const startNow = starts.getMockImplementation()!;
+    const readNow = sessionEntryReads.withSessionEntryReadOnlyInWorker;
+    const afterTurn = Promise.withResolvers<void>();
+    let turnStarts = false;
+    let holdsRead = false;
+    let overlapped = false;
+    vi.spyOn(sessionEntryReads, "withSessionEntryReadOnlyInWorker").mockImplementation(
+      async (...args) => {
+        const holds = holdsRead;
+        holdsRead = false;
+        const read = await readNow(...args);
+        if (holds) {
+          await summaryAsked();
+          overlapped = true;
+        }
+        return read;
+      },
+    );
+    starts.mockImplementation((...args) => {
+      if (args[3]) {
+        turnStarts = true;
+        return afterTurn.promise.then(() => startNow(...args));
+      }
+      if (!turnStarts) {
+        return startNow(...args);
+      }
+      holdsRead = !overlapped;
+      const started = startNow(...args);
+      holdsRead = false;
+      afterTurn.resolve();
+      return started;
+    });
+    await runLongTurn(key, [{ size: ABOVE_EARLY_MARK }], ABOVE_EARLY_MARK + 1_000);
+    await until(() => expect(overlapped).toBe(true));
+    held.shift()?.();
+    await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+    await waitForSessionMaintenance(key);
+    expect(count("summary")).toBe(1);
+    expect(count("notes")).toBe(1);
+  }, 180_000);
 
   it("saves notes once when the long turn ends while its summary is being written", async () => {
     await start("memory");

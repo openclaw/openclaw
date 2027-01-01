@@ -19,12 +19,28 @@ import { createDeferred } from "./helpers/promise.js";
 import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
 const sessionKey = "agent:main:crash-queue";
-const waiting = ["QUEUED_ONE", "QUEUED_TWO", "QUEUED_THREE"];
+const queued = (count: number) => Array.from({ length: count }, (_, i) => `QUEUED_${i + 10}`);
 
-it.skipIf(process.platform !== "linux")(
-  "runs waiting messages once and in order after the Gateway is killed",
+it.skipIf(process.platform !== "linux").for([
+  {
+    name: "in the order they were sent",
+    waiting: queued(3),
+    orders: [],
+    expected: queued(3),
+  },
+  {
+    name: "in an order changed twice across more than one page",
+    waiting: queued(23),
+    orders: [
+      ["QUEUED_32", "QUEUED_12"],
+      ["QUEUED_31", "QUEUED_32"],
+    ],
+    expected: [...new Set(["QUEUED_31", "QUEUED_32", "QUEUED_12", ...queued(23)])],
+  },
+])(
+  "runs waiting messages once and $name after the Gateway is killed",
   { timeout: 240_000 },
-  async ({ signal }) => {
+  async ({ waiting, orders, expected }, { signal }) => {
     let modelCalls = 0;
     const release = createDeferred();
     const answered: string[] = [];
@@ -65,6 +81,7 @@ it.skipIf(process.platform !== "linux")(
           startTimeoutMs: 120_000,
           config: {
             ...restartModelConfig(model, undefined),
+            messages: { queue: { cap: 30 } },
             plugins: { slots: { memory: "none" } },
           },
           env: restartResumeEnv,
@@ -73,18 +90,22 @@ it.skipIf(process.platform !== "linux")(
         await instance.startGateway();
         client = await connectRestartClient(instance, {}, signal);
         await client.request("sessions.create", { agentId: "main", key: sessionKey });
-        const send = (message: string) =>
-          expectDefined(client, "connected client").request(
+        const runIds = new Map<string, string>();
+        const send = (message: string) => {
+          const runId = randomUUID();
+          runIds.set(message, runId);
+          return expectDefined(client, "connected client").request(
             "chat.send",
             {
               sessionKey,
-              idempotencyKey: randomUUID(),
+              idempotencyKey: runId,
               message,
               deliver: false,
               queueMode: "followup",
             },
             { expectFinal: false },
           );
+        };
         await send("FIRST: keep this reply open.");
         await expect
           .poll(() => modelCalls, { timeout: 60_000 })
@@ -94,6 +115,12 @@ it.skipIf(process.platform !== "linux")(
           });
         for (const message of waiting) {
           await send(message);
+        }
+        for (const order of orders) {
+          await client.request("sessions.patch", {
+            key: sessionKey,
+            queueOrder: order.map((message) => runIds.get(message)),
+          });
         }
         await client.stopAndWait({ timeoutMs: 1000 });
         client = undefined;
@@ -112,13 +139,13 @@ it.skipIf(process.platform !== "linux")(
             .flatMap((message) => JSON.stringify(message).match(/Answered QUEUED_\w+/)?.[0] ?? []);
         await expect
           .poll(readReplies, { timeout: 90_000, interval: 250 })
-          .toEqual(waiting.map((message) => `Answered ${message}`))
+          .toEqual(expected.map((message) => `Answered ${message}`))
           .catch((error: unknown) => {
             throw new Error(`answered ${answered.join(", ") || "nothing"}\n${gateway.logs()}`, {
               cause: error,
             });
           });
-        expect(answered).toEqual(waiting);
+        expect(answered).toEqual(expected);
         const history = await readHistory();
         const sent = JSON.stringify(history.messages.filter(({ role }) => role === "user"));
         for (const message of waiting) {
