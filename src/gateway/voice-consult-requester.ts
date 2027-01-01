@@ -6,6 +6,7 @@ import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { prepareCommandModelCatalog } from "../agents/command/model-selection-catalog.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { resolveOperatorModelDefault } from "../agents/operator-model-policy.js";
+import { resolvePreparedSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { resolveSessionWorkStartBlock } from "../config/sessions/session-work-start.js";
@@ -140,17 +141,20 @@ export async function captureVoiceConsultRequesterV1(target: Target) {
           channelRecoverySource: undefined,
           recoverySnapshot: undefined,
         });
+        const policyKey =
+          entry.sandbox === "required" ? sessionKey : `agent:${agentId}:voice:guest:${sessionId}`;
+        const isolated = resolvePreparedSandboxRuntimeStatus({
+          cfg: admitted.config,
+          agentId,
+          sessionKey: policyKey,
+          preparedSessionEntry: entry.sandbox === "required" ? entry : null,
+        }).sandboxed;
+        const tools = ["web_search", "web_fetch", "voice_call"];
+        if (!isolated) {
+          tools.push("read");
+        }
         const result = await voiceConsultScope.run(
-          {
-            agentId,
-            sessionKey,
-            sessionId,
-            authority: guest,
-            policyKey:
-              entry.sandbox === "required"
-                ? sessionKey
-                : `agent:${agentId}:voice:guest:${sessionId}`,
-          },
+          { agentId, sessionKey, sessionId, authority: guest, policyKey, tools },
           () => work(selected),
         );
         assertAdmittedRunOperatorAuthority(admitted.authority);

@@ -465,56 +465,56 @@ export async function createVoiceCallRuntime(params: {
           const toolPolicyCeilingSessionKey = readCallToolPolicyCeilingSessionKey(call);
           const runInServiceContext = params.runInServiceContext ?? (<T>(run: () => T): T => run());
           const consult = (selected = responseModel) =>
-            runInServiceContext(() =>
-              consultRealtimeVoiceAgent({
-                cfg,
-                agentRuntime,
-                logger: log,
-                agentId,
-                sessionKey,
-                ...consultTarget,
-                messageProvider: "voice",
-                senderId: (call.direction === "inbound" ? call.from : call.to).trim() || undefined,
-                senderIsOwner: false,
-                lane: "voice",
-                runIdPrefix: `voice-realtime-consult:${callId}`,
-                args,
-                transcript: mapVoiceCallConsultTranscript(call, handlerContext),
-                surface: "a live phone call",
-                userLabel: "Caller",
-                assistantLabel: "Agent",
-                questionSourceLabel: "caller",
-                runner: "agent-turn",
-                provider: selected?.provider,
-                model: selected?.model,
-                thinkLevel: effectiveConfig.realtime.consultThinkingLevel,
-                fastMode: effectiveConfig.realtime.consultFastMode,
-                timeoutMs: effectiveConfig.responseTimeoutMs,
-                spawnedBy: parentKey,
-                toolPolicyCeilingSessionKey,
-                contextMode: parentKey ? "fork" : undefined,
-                toolsAllow: (() => {
-                  const allowed = resolveRealtimeVoiceAgentConsultToolsAllow(
-                    effectiveConfig.realtime.toolPolicy,
-                  );
-                  return allowed?.length ? [...allowed, "voice_call"] : allowed;
-                })(),
-                toolBindings: {
-                  voice_call: { kind: "active-call", callId: call.callId },
-                },
-                extraSystemPrompt: `${REALTIME_VOICE_CONSULT_SYSTEM_PROMPT} The bound call id is ${JSON.stringify(call.callId)}.\n\n${buildCallBriefInstructions(call)}`,
-                abortSignal: handlerContext.abortSignal,
-                expectedLifecycleRevision: pin?.lifecycleRevision,
-              }),
-            );
+            consultRealtimeVoiceAgent({
+              cfg,
+              agentRuntime,
+              logger: log,
+              agentId,
+              sessionKey,
+              ...consultTarget,
+              messageProvider: "voice",
+              senderId: (call.direction === "inbound" ? call.from : call.to).trim() || undefined,
+              senderIsOwner: false,
+              lane: "voice",
+              runIdPrefix: `voice-realtime-consult:${callId}`,
+              args,
+              transcript: mapVoiceCallConsultTranscript(call, handlerContext),
+              surface: "a live phone call",
+              userLabel: "Caller",
+              assistantLabel: "Agent",
+              questionSourceLabel: "caller",
+              runner: "agent-turn",
+              provider: selected?.provider,
+              model: selected?.model,
+              thinkLevel: effectiveConfig.realtime.consultThinkingLevel,
+              fastMode: effectiveConfig.realtime.consultFastMode,
+              timeoutMs: effectiveConfig.responseTimeoutMs,
+              spawnedBy: parentKey,
+              toolPolicyCeilingSessionKey,
+              contextMode: parentKey ? "fork" : undefined,
+              toolsAllow: (() => {
+                const allowed = resolveRealtimeVoiceAgentConsultToolsAllow(
+                  effectiveConfig.realtime.toolPolicy,
+                );
+                return allowed?.length ? [...allowed, "voice_call"] : allowed;
+              })(),
+              toolBindings: {
+                voice_call: { kind: "active-call", callId: call.callId },
+              },
+              extraSystemPrompt: `${REALTIME_VOICE_CONSULT_SYSTEM_PROMPT} The bound call id is ${JSON.stringify(call.callId)}.\n\n${buildCallBriefInstructions(call)}`,
+              abortSignal: handlerContext.abortSignal,
+              expectedLifecycleRevision: pin?.lifecycleRevision,
+            });
           if (!pin) {
-            return consult();
+            return runInServiceContext(() => consult());
           }
           try {
-            return await pin.run((selected) => {
-              assertCallCurrent();
-              return consult(selected);
-            }, responseModel);
+            return await runInServiceContext(() =>
+              pin.run((selected) => {
+                assertCallCurrent();
+                return consult(selected);
+              }, responseModel),
+            );
           } catch {
             return { error: "The requesting chat is unavailable. Continue the call without it." };
           }
