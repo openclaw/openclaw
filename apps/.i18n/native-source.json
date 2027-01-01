@@ -3141,7 +3141,7 @@
     {"path":"apps/ios/Sources/Design/OpenClawUnavailableView.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.9e6ea5261ba60fc0","source":"Not connected yet"},
     {"path":"apps/ios/Sources/Design/OpenClawUnavailableView.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.0c82be78a751608c","source":"Try Again"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatConnectorSignIn.kt","kind":"ui-call","surface":"android","id":"native.android.8c875576b2c3336b","source":"Continue to $name"},
-    {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatConnectorSignIn.kt","kind":"ui-call","surface":"android","id":"native.android.d9d8d6121f0dd406","source":"Opens in your browser. Signing in doesn’t approve any command."},
+    {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatConnectorSignIn.kt","kind":"ui-call","surface":"android","id":"native.android.f57bdaf930386dfa","source":"Opens in your browser. If this connection is shared, other people with access can use the account you connect. Signing in doesn’t approve any command."},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatConnectorSignIn.kt","kind":"ui-call","surface":"android","id":"native.android.1a9d35bf9c7bd995","source":"Sign in"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatConnectorSignIn.kt","kind":"ui-call","surface":"android","id":"native.android.74d562e25a54f3bb","source":"Sign in to $name"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatConnectorSignIn.kt","kind":"ui-call","surface":"android","id":"native.android.afada115b6b3fe3d","source":"Sign in to use its tools in this chat."},
