@@ -1,5 +1,14 @@
-import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import {
+  closeSync,
+  existsSync,
+  openSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -31,6 +40,16 @@ case "$verb" in
       *session-1:/workspace*) id=2 ;;
       *) exit 10 ;;
     esac
+    if [ "$FAIL" = interrupt ] && [ "$id" = 2 ]; then
+      trap 'exit 130' INT
+      : > "$ROOT/waiting"
+      n=0
+      while [ ! -f "$ROOT/return-id" ]; do
+        n=$((n+1))
+        [ "$n" -lt 500 ] || exit 33
+        /bin/sleep 0.01
+      done
+    fi
     if [ "$FAIL" = create ]; then
       if [ "$id" = 1 ]; then exit 5; fi
       /bin/sleep 0.04
@@ -74,7 +93,7 @@ const sampleSchema = z.object({
   readOnlySkillsVerified: z.boolean(),
 });
 
-function run(args: string[], fail = "") {
+function fixture(args: string[], fail = "") {
   const root = realpathSync(dirs.make("sandbox-burst-"));
   for (const name of [
     "storage",
@@ -100,9 +119,10 @@ exec "$@"
   if (!bun) {
     throw new Error("Bun unavailable");
   }
-  const result = spawnSync(
+  return {
+    root,
     bun,
-    [
+    args: [
       "--no-install",
       script,
       root,
@@ -115,8 +135,19 @@ exec "$@"
       "1",
       ...args.map((value) => (value === "@root" ? root : value)),
     ],
-    { encoding: "utf8", timeout: 15000, env: { PATH: root, HOME: root, ROOT: root, FAIL: fail } },
-  );
+    env: { PATH: root, HOME: root, ROOT: root, FAIL: fail },
+  };
+}
+
+function run(args: string[], fail = "", output?: number) {
+  const f = fixture(args, fail);
+  const { root } = f;
+  const result = spawnSync(f.bun, f.args, {
+    env: f.env,
+    encoding: "utf8",
+    timeout: 15000,
+    stdio: ["ignore", output ?? "pipe", "pipe"],
+  });
   expect(result.error).toBeUndefined();
   expect(result.status, result.stderr).toBe(fail ? 1 : 0);
   const commands = readFileSync(path.join(root, "log"), "utf8").trim().split("\n");
@@ -172,6 +203,91 @@ describe.runIf(Boolean(bun))("rootless Podman burst", () => {
       );
     },
   );
+
+  it.each([
+    [
+      ["--limits", "1"],
+      ["pair-1-1", "pair-2-1"],
+    ],
+    [["--limits=2"], ["pair-1-2", "pair-2-2"]],
+    [
+      ["--limits", "1", "2"],
+      ["pair-1-1", "pair-1-2", "pair-2-2", "pair-2-1"],
+    ],
+  ])("uses the last complete limits list %j", (args, expected) => {
+    const { stdout } = run(args);
+    const labels = stdout
+      .trim()
+      .split("\n")
+      .map((line) => sampleSchema.parse(JSON.parse(line)).label);
+    expect(labels).toEqual(["AA-1", "AA-2", ...expected]);
+  });
+
+  it("rejects an empty limits list even when a later list is valid", () => {
+    const f = fixture(["--limits", "--limits", "2"]);
+    const result = spawnSync(f.bun, f.args, { env: f.env, encoding: "utf8", timeout: 15000 });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("Supply at least one --limits value");
+    expect(existsSync(path.join(f.root, "log"))).toBe(false);
+  });
+
+  it("fails and removes the sample when its output cannot be written", () => {
+    const fd = openSync("/dev/full", "w");
+    try {
+      const { stderr, removed, commands } = run([], "full", fd);
+      expect(stderr).toContain("ENOSPC");
+      expect(stderr).toContain("FAILED (exit 1)");
+      expect(commands.filter((row) => row.startsWith("create "))).toHaveLength(2);
+      expect(removed).toHaveLength(2);
+    } finally {
+      closeSync(fd);
+    }
+  });
+
+  it("collects an in-flight create ID after a terminal interrupt", async () => {
+    const f = fixture(["--mode", "start", "--scope"], "interrupt");
+    const child = spawn(f.bun, f.args, {
+      env: f.env,
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 10000,
+    });
+    const closed = once(child, "close");
+    let stdout = "",
+      stderr = "";
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    try {
+      await expect
+        .poll(() => existsSync(path.join(f.root, "waiting")), { timeout: 4000 })
+        .toBe(true);
+      const pid = child.pid;
+      if (!pid || pid < 2 || child.exitCode !== null) {
+        throw new Error("Expected a running benchmark");
+      }
+      const stat = readFileSync("/proc/" + pid + "/stat", "utf8");
+      expect(Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[2])).toBe(pid);
+      process.kill(-pid, "SIGINT");
+    } finally {
+      writeFileSync(path.join(f.root, "return-id"), "");
+      await closed;
+    }
+    expect(child.exitCode, stderr).toBe(1);
+    expect(stdout).toBe("");
+    expect(stderr).toContain("Received SIGINT");
+    expect(stderr).toContain("FAILED (exit 1)");
+    expect(
+      readFileSync(path.join(f.root, "log"), "utf8")
+        .trim()
+        .split("\n")
+        .filter((row) => row.startsWith("rm "))
+        .toSorted(),
+    ).toEqual([1, 2].map((n) => "rm -f " + String(n).padStart(64, "0")));
+  });
 
   it.each(["create", "inspect", "id"])(
     "drains callers and removes only captured IDs after a failed %s",

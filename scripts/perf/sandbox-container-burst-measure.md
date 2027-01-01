@@ -6,8 +6,9 @@ Every sample verifies that all 20 exact container IDs are running. Use
 `--mode start --limits 20 2 4` to measure restarting existing stopped containers.
 
 Use an isolated Linux rig with Podman, an existing rootless user and systemd user
-manager, the repository's Bun version, and btrfs tools. All data must be synthetic. The commands below
-create a disposable loop filesystem; set `ROOT` to a new directory on a disk with
+manager, the repository's Bun version, and btrfs tools. Check that the rootless
+user can start a container in its own systemd scope. The reference run used crun. All data must be synthetic. The commands below
+create a disposable loop filesystem. Set `ROOT` to a new directory on a disk with
 at least 4 GiB free and `RUN_USER` to that existing rootless user. Run setup as
 root. Never select a production directory or a default container engine store.
 
@@ -33,15 +34,16 @@ for (let group = 0; group < 62; group++) {
   }
 }
 JS
+chown -R "$RUN_USER" "$ROOT/workspace/source"
 for n in $(seq 0 19); do
   btrfs subvolume snapshot "$ROOT/workspace/source" "$ROOT/workspace/session-$n"
 done
-chown -R "$RUN_USER" "$ROOT"
+chown "$RUN_USER" "$ROOT" "$ROOT"/{home,tmp,storage,runroot,hooks}
 ```
 
 This creates 62,000 files / 1,100,004,000 bytes and 20 separate writable btrfs
-snapshots. Content is uniform and compression is disabled; production extent
-fragmentation is not modeled. Image storage uses VFS, not the btrfs graph driver.
+snapshots. Content is uniform and compression is disabled. The fixture omits production extent
+fragmentation. Image storage uses VFS, not the btrfs graph driver.
 As the selected user, enter the fixture directory and set `HOME=$ROOT/home`,
 `TMPDIR=$ROOT/tmp`, `XDG_RUNTIME_DIR=/run/user/$(id -u)`, and
 `DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus`. Prepare the image:
@@ -72,8 +74,10 @@ that wait. The per-command times exclude it.
 
 This workload leaves out the agent database, JavaScript allocation, template
 preparation, registry admission, setup commands and full-Gateway contention.
-On interruption the driver stops admitting work and waits for in-flight creates
-to return their IDs before cleanup.
+The last `--limits` list replaces earlier lists. Each sample is written before
+the next sample starts. A failed write stops the run with a nonzero exit code.
+Ctrl-C stops admission. Running commands use separate process groups so the driver
+can collect in-flight container IDs before cleanup.
 
 After retaining the JSONL output, verify the private engine has no containers,
 remove its image, and verify its image inventory is empty using the same explicit

@@ -1,24 +1,37 @@
 import assert from "node:assert/strict";
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
 function parseOptions(args) {
-  const limits = args.indexOf("--limits");
-  if (limits >= 0) {
-    for (let i = limits + 2; i < args.length && /^\d+$/.test(args[i]); i += 2) {
-      args.splice(i, 0, "--limits");
+  let limits = [20, 4, 8];
+  const options = [];
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (arg === "--") {
+      options.push(...args.slice(index));
+      break;
+    }
+    if (arg === "--limits") {
+      limits = [];
+      while (/^\d+$/.test(args[index + 1])) {
+        limits.push(positive(args[++index]));
+      }
+      assert(limits.length, "Supply at least one --limits value");
+    } else if (arg.startsWith("--limits=")) {
+      limits = [positive(arg.slice("--limits=".length))];
+    } else {
+      options.push(arg);
     }
   }
   const { values, positionals } = parseArgs({
-    args,
+    args: options,
     allowPositionals: true,
     options: {
       mode: { type: "string", default: "provision" },
       image: { type: "string", default: "docker.io/library/busybox:1.37.0" },
       sessions: { type: "string", default: "20" },
       samples: { type: "string", default: "5" },
-      limits: { type: "string", multiple: true },
       scope: { type: "boolean", default: false },
       "cgroup-manager": { type: "string" },
       "skills-source": { type: "string" },
@@ -50,7 +63,7 @@ function parseOptions(args) {
     image: values.image,
     sessions: positive(values.sessions),
     samples: positive(values.samples),
-    limits: (values.limits ?? ["20", "4", "8"]).map(positive),
+    limits,
     scope: values.scope,
     manager,
     skills: values["skills-source"] && realpathSync(values["skills-source"]),
@@ -129,6 +142,7 @@ async function measure() {
   let maxRssKiB = 0;
   async function run(argv, cpu) {
     const child = Bun.spawn([...engine, ...argv], {
+      detached: true,
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
@@ -278,7 +292,8 @@ async function measure() {
     const ready = rows.map((row) => row.readyMs).toSorted((a, b) => a - b);
     const middle = (ready.length - 1) / 2;
     stop.signal.throwIfAborted();
-    console.log(
+    writeFileSync(
+      1,
       JSON.stringify({
         label,
         mode,
@@ -299,7 +314,7 @@ async function measure() {
         nativeCumulativeMaxRssKiB,
         rows,
         commandTimings,
-      }),
+      }) + "\n",
     );
     if (retained.length) {
       await run(["kill", ...retained]);
