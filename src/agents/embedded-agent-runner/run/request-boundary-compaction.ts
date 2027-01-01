@@ -16,7 +16,6 @@ import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import type { ProviderPlugin } from "../../../plugins/provider-plugin.types.js";
 import { runOutsidePluginRuntimeGenerationScope } from "../../../plugins/runtime/generation-scope.js";
 import { getGatewayRestartDrainSignal } from "../../../process/gateway-work-admission.js";
-import { isPromptCacheKeepWarmSessionKey } from "../../../sessions/prompt-cache-recovery.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import { runOutsideAsyncWorkScope } from "../../../shared/async-work-scope.js";
 import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../../shared/run-failure-notice.js";
@@ -331,8 +330,6 @@ export function createRequestBoundaryCompaction(params: {
       agentId && sessionKey ? promptCacheKeepWarmCandidateKey(agentId, sessionKey) : undefined;
     if (
       idleKey &&
-      sessionKey &&
-      isPromptCacheKeepWarmSessionKey(sessionKey) &&
       !isIdleSummaryDisabled(params.postCompaction?.config) &&
       params.session.sessionManager.isNearHistoryGuard(historyLimits)
     ) {
@@ -706,7 +703,7 @@ export function createRequestBoundaryCompaction(params: {
             const reason = guardNeedsNewSummary
               ? "history guard requires compaction"
               : "the history or route changed";
-            log.debug(`Discarded the idle summary for ${redactIdentifier(sessionKey)}: ${reason}`);
+            log.info(`Discarded the idle summary for ${redactIdentifier(sessionKey)}: ${reason}`);
           }
         } else if (
           promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget()) === idle

@@ -265,37 +265,59 @@ describe("syncWorkspaceSkills", () => {
     }
   });
 
-  it.each([true, false])("reuses synced skills with discovery prepared=%s", async (prepared) => {
-    const { source, target } = await setupSkills();
-    await writeSkill(skillPath(source, "alpha"), "alpha", "Alpha skill");
-    await writeSkill(skillPath(source, "hidden"), "hidden", "Prompt-hidden skill", {
-      frontmatterExtra: "disable-model-invocation: true",
-    });
-    const skillsSnapshot = prepared ? await buildSnapshot(source) : undefined;
-    const params = {
-      ...syncOptions(source, target),
-      skillsSnapshot,
-      readOnlyTarget: true,
-    };
+  it.each([
+    { prepared: true, runtimeAdmission: false },
+    { prepared: false, runtimeAdmission: false },
+    { prepared: true, runtimeAdmission: true },
+    { prepared: false, runtimeAdmission: true },
+  ])(
+    "reuses synced skills with discovery prepared=$prepared and runtime admission=$runtimeAdmission",
+    async ({ prepared, runtimeAdmission }) => {
+      const { source, target } = await setupSkills();
+      await writeSkill(skillPath(source, "alpha"), "alpha", "Alpha skill");
+      await writeSkill(skillPath(source, "hidden"), "hidden", "Prompt-hidden skill", {
+        frontmatterExtra: "disable-model-invocation: true",
+      });
+      const skillsSnapshot = prepared ? await buildSnapshot(source) : undefined;
+      const params = {
+        ...syncOptions(source, target),
+        skillsSnapshot,
+        readOnlyTarget: true,
+        ...(runtimeAdmission
+          ? {
+              sandboxRuntime: {
+                contextKey: "a".repeat(64),
+                guestSkillsDir: "/workspace/skills",
+                onPending: () => {
+                  throw new Error("Ordinary skills must not probe a helper runtime");
+                },
+                onSelection: () => {
+                  throw new Error("Ordinary skills must not change selection");
+                },
+              },
+            }
+          : {}),
+      };
 
-    const first = await syncWorkspaceSkills(params);
-    params.skillsSnapshot ??= await buildSnapshot(source);
-    const ignorePath = skillPath(target, ".gitignore");
-    await fs.utimes(ignorePath, 1, 1);
-    await fs.rm(path.join(source, "skills"), { recursive: true, force: true });
-    const second = await syncWorkspaceSkills(params);
+      const first = await syncWorkspaceSkills(params);
+      params.skillsSnapshot ??= await buildSnapshot(source);
+      const ignorePath = skillPath(target, ".gitignore");
+      await fs.utimes(ignorePath, 1, 1);
+      await fs.rm(path.join(source, "skills"), { recursive: true, force: true });
+      const second = await syncWorkspaceSkills(params);
 
-    expect((await fs.stat(ignorePath)).mtimeMs).toBe(1000);
-    expect(second).toEqual(first);
-    expect(await exists(skillPath(target, "alpha", "SKILL.md"))).toBe(true);
-    expect(await exists(skillPath(target, "hidden", "SKILL.md"))).toBe(true);
-    await fs.writeFile(ignorePath, "edited\n");
-    await syncWorkspaceSkills(params);
-    expect(await readText(ignorePath)).toBe("*\n");
-    await fs.chmod(ignorePath, 0o444);
-    await syncWorkspaceSkills(params);
-    expect((await fs.stat(ignorePath)).mode & 0o200).toBe(0o200);
-  });
+      expect((await fs.stat(ignorePath)).mtimeMs).toBe(1000);
+      expect(second).toEqual(first);
+      expect(await exists(skillPath(target, "alpha", "SKILL.md"))).toBe(true);
+      expect(await exists(skillPath(target, "hidden", "SKILL.md"))).toBe(true);
+      await fs.writeFile(ignorePath, "edited\n");
+      await syncWorkspaceSkills(params);
+      expect(await readText(ignorePath)).toBe("*\n");
+      await fs.chmod(ignorePath, 0o444);
+      await syncWorkspaceSkills(params);
+      expect((await fs.stat(ignorePath)).mode & 0o200).toBe(0o200);
+    },
+  );
 
   it("reuses retained skills after registering the same tree and reconciles edits", async () => {
     const { source, target } = await setupSkills(["alpha"]);

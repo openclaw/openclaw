@@ -51,6 +51,7 @@ export const PAID = { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 };
 export const SUMMARY_CHARGE = { cacheRead: expect.closeTo(0.049945, 5) };
 
 type GatewayConfig = {
+  helpers?: number;
   plugins?: "memory";
   contextWindow?: number;
   otherWindow?: number;
@@ -395,7 +396,7 @@ export function createBackgroundCompactionHarness() {
       }
       if (fx.helpers > 0 && !body.includes(DELEGATE)) {
         const index = [1, 2].find((candidate) => body.includes(helperTask(candidate)));
-        if (index) {
+        if (index && toolSteps.length === 0) {
           helperReplies.set(index, () => write(response, helperResult(index), 1_000));
           return undefined;
         }
@@ -435,8 +436,12 @@ export function createBackgroundCompactionHarness() {
       await step?.before?.();
       if (step && !step.final) {
         write(response, "", step.size, undefined, {
-          name: "session_status",
-          input: { changesSince: answers.length },
+          ...(fx.helpers > 0
+            ? {
+                name: "read",
+                input: { path: path.resolve("package.json"), offset: answers.length, limit: 100 },
+              }
+            : { name: "session_status", input: { changesSince: answers.length } }),
           calls: step.calls,
         });
         return undefined;
@@ -509,6 +514,7 @@ export function createBackgroundCompactionHarness() {
   const useSharedGateway = (config: GatewayConfig = {}) => {
     beforeAll(async () => {
       Object.assign(fx, createDefaultFx(), {
+        helpers: config.helpers ?? 0,
         plugins: config.plugins,
         contextWindow: config.contextWindow ?? WINDOW,
         otherWindow: config.otherWindow,
