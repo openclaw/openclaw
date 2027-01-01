@@ -209,10 +209,9 @@ it.each([
   expect(formatCliOperatorError(error, { argv: [], env: {} })).toBe("original failure");
 });
 
-it("uses the canonical typed envelope and redacts the message", () => {
+it.each(["cli-literal-credential", "1"])("keeps CLI status for %s", (literal) => {
   const token = "sk-abcdefghijklmnopqrstuv";
   const credential = "cli-prefixed-credential";
-  const literal = "cli-literal-credential";
   runtimeConfigPublication.current = {
     config: {
       tools: { media: { image: { request: { headers: { "X-Proxy-Auth": `Key ${literal}` } } } } },
@@ -235,8 +234,8 @@ it("uses the canonical typed envelope and redacts the message", () => {
   });
   expect(payload.error.message).not.toContain(token);
   expect(payload.error.message).not.toContain(credential);
-  expect(payload.error.message).not.toContain(literal);
-  expect(payload.error.message).toContain("used 1");
+  expect(payload.error.message).toContain("HTTP 401: *** ***;");
+  expect(payload.error.message).toContain(literal === "1" ? "used ***" : "used 1");
   expect(formatCliOperatorError(error)).toBe(payload.error.message);
   expect(error.message).toContain(credential);
   expect(error.code).toBe(credential);

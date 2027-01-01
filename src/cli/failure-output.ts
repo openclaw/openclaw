@@ -12,7 +12,7 @@ import { extractErrorCode, formatErrorMessage, formatUncaughtError } from "../in
 import { runFatalErrorHooks } from "../infra/fatal-error-hooks.js";
 import {
   collectPrefixedSecretValues,
-  createExactSecretValueRedactor,
+  createNormalizedSecretRedactor,
 } from "../infra/request-header-secrets.js";
 import { findStartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
 import {
@@ -268,7 +268,7 @@ export function formatCliOperatorError(
     return true;
   });
   const credentials = collectPrefixedSecretValues(values);
-  return createExactSecretValueRedactor(credentials)(formatErrorMessage(value), false);
+  return createNormalizedSecretRedactor(credentials)(formatErrorMessage(value));
 }
 
 export function formatCliFailureLines(options: FormatCliFailureOptions): string[] {
