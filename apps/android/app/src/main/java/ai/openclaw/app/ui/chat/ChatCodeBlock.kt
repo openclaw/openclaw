@@ -15,7 +15,9 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -49,6 +51,7 @@ fun ChatCodeBlock(
   language: String?,
   isComplete: Boolean = true,
   showHeader: Boolean = true,
+  renders: Boolean = true,
 ) {
   val display = code.trimEnd()
   val lineCount = remember(display) { display.count { it == '\n' } + 1 }
@@ -67,7 +70,7 @@ fun ChatCodeBlock(
     }
   val colors = codeTokenColors()
   // Still-open fences stay plain until the closing fence arrives.
-  val highlighted = remember(shown, language, isComplete, colors) { if (isComplete && !isPlainData(language)) buildHighlightedCode(shown, language, colors) else AnnotatedString(shown) }
+  val highlighted = remember(shown, language, isComplete, colors) { if (isComplete) buildHighlightedCode(shown, language, colors) else AnnotatedString(shown) }
   val wrap = LocalChatWrapCode.current
   val sideways = rememberScrollState()
   val anchor = rememberChatReaderAnchor()
@@ -91,8 +94,10 @@ fun ChatCodeBlock(
     }
     if (!short) {
       val readers = rememberChatReaders()
+      val latestCode by rememberUpdatedState(code)
+      val latestRenders by rememberUpdatedState(renders && isComplete)
       val label = if (lineCount > PREVIEW_LINES) nativeString("Show all \$count lines", lineCount) else nativeString("Show all code")
-      ChatMoreButton(label) { readers.open { onDismiss -> ChatCodeReader(code, language, readers.quote, onDismiss, renders = isComplete) } }
+      ChatMoreButton(label) { readers.open { onDismiss -> ChatCodeReader(latestCode, language, readers.quote, onDismiss, renders = latestRenders) } }
     }
   }
 }
@@ -138,9 +143,6 @@ private fun SelectableCode(content: @Composable () -> Unit) {
     content = content,
   )
 }
-
-/** JSON is read as data, so its text keeps one color. */
-internal fun isPlainData(language: String?): Boolean = language?.trim()?.substringBefore(' ').equals("json", ignoreCase = true)
 
 /** Names the language written on the fence the way people write it. */
 internal fun codeLanguageName(hint: String?): String {

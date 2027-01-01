@@ -338,7 +338,7 @@ internal fun ChatCodeLines(
   val rows = remember(display) { codeRows(display) }
   val colors = codeTokenColors()
   val highlighted by produceState(AnnotatedString(display), display, language, colors) {
-    value = withContext(Dispatchers.Default) { if (isPlainData(language)) AnnotatedString(display) else buildHighlightedCode(display, language, colors) }
+    value = withContext(Dispatchers.Default) { buildHighlightedCode(display, language, colors) }
   }
   val style = ClawTheme.type.mono.copy(fontWeight = FontWeight.Normal, lineHeight = CODE_LINE_HEIGHT)
   val numberWidth = if (onPick == null) 48.dp else 52.dp
@@ -351,7 +351,8 @@ internal fun ChatCodeLines(
           viewport
         } else {
           val measurer = rememberTextMeasurer()
-          val longest = remember(rows) { rows.maxByOrNull { it.range.last - it.range.first }?.let { display.substring(it.range) }.orEmpty() }
+          // Chinese, Japanese and Korean characters take about two columns each.
+          val longest = remember(rows) { rows.maxByOrNull { row -> row.range.sumOf { if (display[it].code < 0x1100) 1L else 2L } }?.let { display.substring(it.range) }.orEmpty() }
           val textWidth = with(LocalDensity.current) { remember(longest, style) { measurer.measure(longest, style, softWrap = false).size.width }.toDp() }
           max(viewport, numberWidth + textWidth + 36.dp)
         }

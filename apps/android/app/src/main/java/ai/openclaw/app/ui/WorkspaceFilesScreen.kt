@@ -3,9 +3,11 @@ package ai.openclaw.app.ui
 import ai.openclaw.app.GatewayWorkspaceEntry
 import ai.openclaw.app.GatewayWorkspaceFile
 import ai.openclaw.app.MainViewModel
+import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.chat.ChatCodeLines
 import ai.openclaw.app.ui.chat.LocalChatWrapCode
+import ai.openclaw.app.ui.chat.copyChatText
 import ai.openclaw.app.ui.chat.rememberBase64ImageState
 import ai.openclaw.app.ui.design.ClawEmptyState
 import ai.openclaw.app.ui.design.ClawPlainIconButton
@@ -55,7 +57,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
@@ -361,6 +365,13 @@ private fun WorkspaceFilePreview(
           modifier = Modifier.weight(1f),
         )
         file?.let { loaded ->
+          if (!loaded.isBase64) {
+            ClawPlainIconButton(
+              icon = ImageVector.vectorResource(R.drawable.ic_symbol_content_copy),
+              contentDescription = nativeString("Copy code"),
+              onClick = { copyChatText(context, loaded.content) },
+            )
+          }
           ClawPlainIconButton(
             icon = Icons.Outlined.Share,
             contentDescription = nativeString("Share file"),
