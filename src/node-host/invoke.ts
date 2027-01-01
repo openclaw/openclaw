@@ -39,19 +39,12 @@ import {
   type ExecSecurity,
 } from "../infra/exec-approvals.js";
 import {
-  planShellAuthorization,
-  type ExecAuthorizationPlan,
-} from "../infra/exec-authorization-plan.js";
-import {
   hasLauncherParent,
   preparedLauncherBinding,
   resolveExecutableRealPath,
 } from "../infra/exec-command-resolution.js";
 import { supportsExecHostApprovalFormat } from "../infra/exec-host.js";
-import {
-  extractShellWrapperCommand,
-  resolveShellWrapperTransportArgv,
-} from "../infra/exec-wrapper-resolution.js";
+import { extractShellWrapperCommand } from "../infra/exec-wrapper-resolution.js";
 import { isExecutableFile } from "../infra/executable-path.js";
 import { listHostDirectories } from "../infra/host-directory-listing.js";
 import { sanitizeHostExecEnv } from "../infra/host-env-security.js";
@@ -144,7 +137,6 @@ function resolveNodeSkillCwdParam<T extends { cwd?: unknown }>(params: T, nodeId
 }
 
 async function buildSystemRunAllowAlwaysCoverage(params: {
-  authorizationPlan?: ExecAuthorizationPlan;
   boundArgv?: string[];
   argv: string[];
   allowlist: ExecAllowlistEntry[];
@@ -164,9 +156,10 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
       return { complete: false, patterns: [] };
     }
     const windows = process.platform === "win32";
+    const shellArgv = selectSystemRunShell(params.argv)?.shell ?? params.argv;
     const analysis = await evaluateShellAllowlistWithAuthorization({
       command: shellWrapper.command,
-      shellArgv: resolveShellWrapperTransportArgv(params.argv) ?? params.argv,
+      shellArgv,
       transportArgv: params.argv,
       allowlist: windows ? params.allowlist : [],
       safeBins: new Set(),
@@ -203,56 +196,36 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
       }
       return { complete: false, patterns: [] };
     }
-    if (windows) {
-      const candidates = analysis.authorizationPlan?.ok
-        ? analysis.authorizationPlan.groups.flatMap((group) => group.candidates)
-        : undefined;
-      segments = analysis.segments.filter(
-        (_, index) => !candidates || candidates[index]?.allowAlways,
-      );
-      complete = segments.length === analysis.segments.length;
-    } else {
-    const shellArgv = selectSystemRunShell(params.argv)?.shell ?? params.argv;
-    const authorizationPlan =
-      params.authorizationPlan ??
-      (await planShellAuthorization({
-        command: shellWrapper.command,
-        shellArgv,
-        cwd,
-        env: params.env,
-        platform: process.platform,
-      }));
-    if (!authorizationPlan.ok) {
-      return { complete: false, patterns: [] };
+    const candidates = analysis.authorizationPlan?.ok
+      ? analysis.authorizationPlan.groups.flatMap((group) => group.candidates)
+      : undefined;
+    if (!windows && candidates) {
+      if (trustedCwdSegmentCount(analysis.segments, shellArgv[0]) < analysis.segments.length) {
+        return { complete: false, patterns: [] };
+      }
+      if (preferMacAppExecHost) {
+        const [candidate] = candidates;
+        const execution = candidate?.sourceSegment.resolution?.execution;
+        complete =
+          params.argv.length === 3 &&
+          path.basename(params.argv[0] ?? "") === "sh" &&
+          params.argv[1] === "-c" &&
+          isStaticMacShellPayload(params.boundArgv?.[2] ?? shellWrapper.command) &&
+          candidates.length === 1 &&
+          candidate?.transport.kind === "direct" &&
+          isReusableMacTarget(
+            execution?.rawExecutable,
+            execution?.resolvedPath,
+            execution?.resolvedRealPath,
+          ) &&
+          !candidate.sourceSegment.resolution?.wrapperChain?.length &&
+          hasLiteralShellWords(candidate.sourceSegment);
+      }
     }
-    const candidates = authorizationPlan.groups.flatMap((group) => group.candidates);
-    const sources = candidates.map((candidate) => candidate.sourceSegment);
-    if (trustedCwdSegmentCount(sources, shellArgv[0]) < sources.length) {
-      return { complete: false, patterns: [] };
-    }
-    if (preferMacAppExecHost) {
-      const [candidate] = candidates;
-      const execution = candidate?.sourceSegment.resolution?.execution;
-      complete =
-        params.argv.length === 3 &&
-        path.basename(params.argv[0] ?? "") === "sh" &&
-        params.argv[1] === "-c" &&
-        isStaticMacShellPayload(params.boundArgv?.[2] ?? shellWrapper.command) &&
-        candidates.length === 1 &&
-        candidate?.transport.kind === "direct" &&
-        isReusableMacTarget(
-          execution?.rawExecutable,
-          execution?.resolvedPath,
-          execution?.resolvedRealPath,
-        ) &&
-        !candidate.sourceSegment.resolution?.wrapperChain?.length &&
-        hasLiteralShellWords(candidate.sourceSegment);
-    }
-    segments = candidates
-      .filter((candidate) => candidate.allowAlways)
-      .map((candidate) => candidate.sourceSegment);
-    complete &&= segments.length === candidates.length;
-    }
+    segments = analysis.segments.filter(
+      (_, index) => !candidates || candidates[index]?.allowAlways,
+    );
+    complete &&= segments.length === analysis.segments.length;
   } else {
     const analysis = await analyzeArgvCommand({ argv: params.argv, cwd, env: params.env });
     if (!analysis.ok) {
@@ -741,7 +714,6 @@ export async function handleInvoke(
             plan.policySnapshot.security === "allowlist" ||
             prepared.receivers?.length)
             ? await buildSystemRunAllowAlwaysCoverage({
-                authorizationPlan: prepared.authorizationPlan,
                 boundArgv: prepared.boundArgv,
                 argv: prepared.plan.argv,
                 allowlist:

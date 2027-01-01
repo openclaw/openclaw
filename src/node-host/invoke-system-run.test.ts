@@ -1127,6 +1127,36 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.runIf(fs.existsSync("/usr/bin/time"))(
+    "delegates the original directory and non-executable script for direct and timed approvals",
+    async () => {
+      const cwd = fixtureDir("reviewed-");
+      const script = path.join(cwd, "job.sh");
+      fs.writeFileSync(script, "echo WORK", { mode: 0o600 });
+      const stat = fs.statSync(cwd, { bigint: true });
+      for (const prefix of [[], ["/usr/bin/time", "-o", "/tmp/elapsed"]]) {
+        const prepared = await prepareCwd([...prefix, "/bin/sh", script], cwd);
+        requireApprovalPlan(prepared);
+        const run = await runMac({
+          preparedPlan: prepared.plan,
+          security: "allowlist",
+          approvalDecision: "allow-once",
+          runViaResponse: macSuccess(),
+        });
+        expect(readMacCall(run.requestExecHost).request?.reviewedFiles).toEqual({
+          device: String(stat.dev),
+          inode: String(stat.ino),
+          executables: [],
+          script: {
+            argvIndex: prefix.length + 1,
+            path: fs.realpathSync(script),
+            sha256: crypto.createHash("sha256").update("echo WORK").digest("hex"),
+          },
+        });
+      }
+    },
+  );
+
+  it.runIf(fs.existsSync("/usr/bin/time"))(
     "rechecks the program chosen by a direct timing invocation",
     async () => {
       const cwd = fixtureDir("timed-");
@@ -1170,7 +1200,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       });
       const request = readMacCall(delegated.requestExecHost).request;
       expect(request?.command).toEqual([...prefix, report, ...args]);
-      expect(request?.reviewedExecutables).toEqual([
+      expect(request?.reviewedFiles?.executables).toEqual([
         {
           argvIndex: prefix.length,
           path: fs.realpathSync(report),
@@ -1194,8 +1224,14 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         ["/usr/bin/time", "-o", "/tmp/elapsed", "report", "note.txt"],
         cwd,
       );
+      const equals = await reviewedOnce(
+        [...timed, "/usr/bin/env", "-v", executable(cwd, "key=value"), report],
+        cwd,
+      );
+      expect((await equals()).runCommand).toHaveBeenCalledOnce();
       expect((await run()).runCommand).toHaveBeenCalledOnce();
       fs.appendFileSync(report, "changed");
+      expect((await equals()).runCommand).not.toHaveBeenCalled();
       expect((await run()).runCommand).not.toHaveBeenCalled();
     },
   );
@@ -1308,6 +1344,11 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         "/bin/ls --all /dev/null",
         "/bin/ls --reverse /etc",
         "/usr/bin/grep -q WORK /etc/hosts",
+        "/usr/bin/grep -m 1 WORK /etc/hosts",
+        "/usr/bin/grep -im1 WORK /etc/hosts",
+        "/usr/bin/grep --max-count=1 WORK /etc/hosts",
+        "/usr/bin/grep -f /etc/hosts /etc/hosts",
+        "/bin/cp -p /etc/hosts /tmp/output",
         "/usr/bin/grep -e pattern -- /etc/hosts",
       ]) {
         requireApprovalPlan(await prepare(input));
@@ -1320,6 +1361,9 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         "/bin/ls --directory",
         "/bin/ls --reverse",
         "/usr/bin/grep -q WORK missing",
+        "/usr/bin/grep -m 1 WORK missing",
+        "/usr/bin/grep -ifmissing /etc/hosts",
+        "/bin/cp /etc/hosts output",
         "/usr/bin/grep -f pattern /etc/hosts",
         "/bin/ln /tmp/input",
         "/bin/ln -s /tmp/input",
@@ -5221,6 +5265,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         ["head", "-n 1 "],
         ["cut", "-c 1 "],
         ["touch", ""],
+        ["cp", "/dev/null "],
       ] as const) {
         const reader = executable(cwd, name);
         expect(await check(`${reader} ${flags}note`)).toMatchObject({ ok: false });

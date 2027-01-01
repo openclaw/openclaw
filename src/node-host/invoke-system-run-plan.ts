@@ -47,7 +47,6 @@ import {
   realpathForExec,
   resolveCommandResolutionFromArgv,
   resolveExternalLauncher,
-  resolveExternalLaunchers,
 } from "../infra/exec-command-resolution.js";
 import {
   DEFAULT_SAFE_BINS,
@@ -274,12 +273,36 @@ const LOGIN_CWD_DENIED =
   "SYSTEM_RUN_DENIED: interactive startup or login can change the approved directory. Run the script directly without startup options.";
 
 const inputFlags = {
+  cp: /^-(?:[afHilLnPpRrTvx]+|-(?:archive|force|interactive|no-clobber|recursive|verbose|no-target-directory))$/u,
   cat: /^-(?:[AbeElnstTuv]+|-(?:number(?:-nonblank)?|show-(?:all|ends|tabs|nonprinting)|squeeze-blank))$/u,
   ls: /^-(?:[1AaBbCcdFfgHhikLlmnopqRrSstUuvx]+|-(?:all|almost-all|directory|human-readable|reverse|size|color(?:=always|=auto|=never)?))$/u,
   touch: /^-(?:[acfmh]+|-(?:no-create|no-dereference))$/u,
   grep: /^-(?:[abcEFGHiIhLlnosqsvwx]+|-(?:quiet|silent|ignore-case|fixed-strings|extended-regexp|line-number|invert-match|word-regexp|line-regexp))$/u,
   ln: /^-(?:[FfhinrsvLPT]+|-(?:relative|symbolic|force|no-dereference|logical|physical|verbose|no-target-directory))$/u,
 };
+
+function grepValueOption(
+  token: Extract<ReturnType<typeof parseExecArgvToken>, { kind: "option" }>,
+) {
+  const flags = token.style === "long" ? [token.flag] : token.flags;
+  for (const [index, flag] of flags.entries()) {
+    if (inputFlags.grep.test(flag)) {
+      continue;
+    }
+    const patternFile = flag === "-f" || flag === "--file";
+    const file = patternFile || flag === "--exclude-from";
+    if (!file && !SAFE_BIN_PROFILES.grep?.allowedValueFlags?.has(flag)) {
+      return null;
+    }
+    return {
+      file,
+      pattern: patternFile || flag === "-e" || flag === "--regexp",
+      value:
+        token.style === "long" ? token.inlineValue : token.cluster.slice(index + 1) || undefined,
+    };
+  }
+  return null;
+}
 
 function hasOnlyAbsoluteInputs(name: keyof typeof inputFlags, args: string[]) {
   let options = true;
@@ -291,14 +314,18 @@ function hasOnlyAbsoluteInputs(name: keyof typeof inputFlags, args: string[]) {
     if (options && token.kind === "terminator") {
       options = false;
     } else if (options && token.kind === "option") {
-      if (name === "grep" && (arg === "-e" || arg === "--regexp" || arg.startsWith("--regexp="))) {
-        if (!arg.startsWith("--regexp=") && ++index >= args.length) {
-          return false;
-        }
-        needsPattern = false;
-      } else if (!inputFlags[name].test(arg)) {
+      if (inputFlags[name].test(arg)) {
+        continue;
+      }
+      const option = name === "grep" && grepValueOption(token);
+      if (!option) {
         return false;
       }
+      const value = option.value ?? args[++index];
+      if (value === undefined || (option.file && !path.isAbsolute(value))) {
+        return false;
+      }
+      needsPattern &&= !option.pattern;
     } else {
       options = false;
       if (needsPattern) {
@@ -313,6 +340,9 @@ function hasOnlyAbsoluteInputs(name: keyof typeof inputFlags, args: string[]) {
         return false;
       }
     }
+  }
+  if (name === "cp") {
+    return inputs >= 2;
   }
   return name === "ln" ? inputs === 2 : name === "cat" || name === "grep" || inputs > 0;
 }
@@ -413,7 +443,14 @@ async function hasRelativeInput(
   if (dynamic) {
     return true;
   }
-  if (name === "cat" || name === "ls" || name === "ln" || name === "touch" || name === "grep") {
+  if (
+    name === "cat" ||
+    name === "ls" ||
+    name === "ln" ||
+    name === "touch" ||
+    name === "grep" ||
+    name === "cp"
+  ) {
     return !hasOnlyAbsoluteInputs(name, argv.slice(1));
   }
   const profile = SAFE_BIN_PROFILES[name];
@@ -626,13 +663,11 @@ async function resolvePayloadInvocation(
   const launchers: (SystemRunReceiver["execution"] & { dispatch?: DispatchInspection })[] = [];
   let changedAt = owner.changedLookup ? 0 : exec?.clearsEnvironment ? 1 : undefined;
   for (;;) {
-    const chain = await resolveExternalLaunchers({
-      ...lookup,
-      argv: plan.argv,
-      directPlan: plan,
-      shellCommand: false,
-    });
-    for (const execution of chain.launchers) {
+    for (const { sourceArgv } of plan.wrapperInvocations) {
+      const execution = await resolveExternalLauncher(sourceArgv, {
+        ...lookup,
+        shellCommand: false,
+      });
       const dispatch = inspectDispatchInvocation(execution.argv, launchers.length);
       if (dispatch?.ambiguousUtility) {
         return { launchers, unbound: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
@@ -732,6 +767,8 @@ export async function resolveSystemRunFiles(params: {
       ok: true;
       snapshot: SystemRunApprovalFileOperand | null;
       reviewedExecutables?: SystemRunApprovalFileOperand[];
+      reviewedScript?: SystemRunApprovalFileOperand;
+      reviewedDirectory?: boolean;
       shellBound?: boolean;
       boundArgv?: string[];
       programPreview?: string;
@@ -771,6 +808,14 @@ export async function resolveSystemRunFiles(params: {
     params.reviewed ||
     Boolean(params.cwdBoundSegments?.size || params.relativeScriptSegments?.size);
   const direct = !transport && !isPosixScriptShell(name);
+  const reviewedScript =
+    params.delegated &&
+    !transport &&
+    operand.snapshot &&
+    operand.snapshot.argvIndex > unwrapped.baseIndex &&
+    !POWERSHELL_WRAPPERS.has(normalizeExecutableToken(name))
+      ? operand.snapshot
+      : undefined;
   const scriptStartup = !direct && !transport && bound && hasScriptStartup(shell);
   const lookup = { cwd: params.cwd, env: params.env, shellCommand: false };
   const directScript =
@@ -779,11 +824,19 @@ export async function resolveSystemRunFiles(params: {
     !direct &&
     (operand.snapshot || params.reviewed || params.relativeScriptSegments?.has(0)) &&
     usesRelativeScript(shell);
-  if (direct) {
-    if (!bound || !fileWrapper) {
+  if (direct && (!bound || !fileWrapper)) {
+    if (!bound || !params.delegated) {
       return operand;
     }
-  } else if (!transport && !operand.snapshot && !directScript && !scriptStartup) {
+    const program = await resolveExternalLauncher(unwrapped.argv, lookup);
+    return {
+      ...operand,
+      reviewedScript,
+      reviewedDirectory:
+        hasRelativeSelector(program) || (await hasRelativeInput(program, params.cwd)),
+    };
+  }
+  if (!direct && !transport && !operand.snapshot && !directScript && !scriptStartup) {
     return operand;
   }
   if (POWERSHELL_WRAPPERS.has(normalizeExecutableToken(name))) {
@@ -1274,6 +1327,8 @@ export async function resolveSystemRunFiles(params: {
   return {
     ok: true,
     receivers,
+    reviewedScript,
+    reviewedDirectory: directoryInput || Boolean(directScript),
     reviewedExecutables: reviewedExecutables.length
       ? reviewedExecutables.toSorted((a, b) => a.argvIndex - b.argvIndex)
       : undefined,

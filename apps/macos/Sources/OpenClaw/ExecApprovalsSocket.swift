@@ -83,6 +83,23 @@ struct ExecReviewedExecutable: Codable, Sendable {
     let argvIndex: Int
     let path: String
     let sha256: String
+
+    func matches(_ snapshot: ExecApprovalExecutableSnapshot) -> Bool {
+        guard let digest = snapshot.content else { return false }
+        return self.path.utf8.elementsEqual(snapshot.path.utf8) &&
+            self.sha256 == digest.map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+struct ExecReviewedFiles: Codable, Sendable {
+    let executables: [ExecReviewedExecutable]
+    let script: ExecReviewedExecutable?
+    let device: String
+    let inode: String
+
+    func matches(_ cwd: ExecApprovalCwdSnapshot) -> Bool {
+        self.device == String(cwd.device) && self.inode == String(cwd.inode)
+    }
 }
 
 struct ExecHostDispatch: Decodable {
@@ -99,8 +116,7 @@ struct ExecHostDispatch: Decodable {
             ? keys.decode(ExecHostRequest.self, forKey: .reviewed)
             : ExecHostRequest(from: decoder)
         guard reviewed != keys.contains(.command),
-              reviewed == (self.request.reviewedExecutables != nil),
-              self.request.reviewedExecutables?.isEmpty != true
+              reviewed == (self.request.reviewedFiles != nil)
         else {
             throw DecodingError.dataCorruptedError(
                 forKey: .reviewed, in: keys, debugDescription: "Invalid reviewed execution")
@@ -111,7 +127,7 @@ struct ExecHostDispatch: Decodable {
 struct ExecHostRequest: Codable {
     var command: [String]
     var requestedExecutables: [Int: String]?
-    var reviewedExecutables: [ExecReviewedExecutable]?
+    var reviewedFiles: ExecReviewedFiles?
     var lookupName: String?
     var rawCommand: String?
     var cwd: String?

@@ -755,7 +755,8 @@ export async function analyzeNodeApprovalRequirement(params: {
   const sameArgv =
     transport.length === params.prepared.argv.length &&
     transport.every((arg, index) => arg === params.prepared.argv[index]);
-  const isNodeTransport = !params.target.machine && preparedShellPayload === params.request.command && sameArgv;
+  const isNodeTransport =
+    !params.target.machine && preparedShellPayload === params.request.command && sameArgv;
   const windows = isWindowsNodePlatform(params.target.platform);
   const uncertainCwd = isNodeTransport
     ? autoReviewBindingEval.uncertainCwd === true
@@ -1088,18 +1089,18 @@ export async function analyzeNodeApprovalRequirement(params: {
     autoReviewEligibility,
     allowAlwaysPersistence:
       oneShotLauncher ||
-      (launcherSatisfied !== undefined ||
+      ((launcherSatisfied !== undefined ||
         params.prepared.execHost === "app" ||
         hasPosixShellStartupBeforeInlineCommand(params.prepared.argv)) &&
-      !params.prepared.unverifiedCompanion &&
-      (!params.prepared.allowAlwaysCoverage?.complete ||
-        macBuiltin ||
-        (macPayload &&
-          (!isStaticMacShellPayload(macPayload) ||
-            !isReusableMacTarget(
-              autoReviewBindingEval.segments[0]?.argv[0],
-              params.prepared.allowAlwaysCoverage.patterns[0]?.pattern,
-            ))))
+        !params.prepared.unverifiedCompanion &&
+        (!params.prepared.allowAlwaysCoverage?.complete ||
+          macBuiltin ||
+          (macPayload &&
+            (!isStaticMacShellPayload(macPayload) ||
+              !isReusableMacTarget(
+                autoReviewBindingEval.segments[0]?.argv[0],
+                params.prepared.allowAlwaysCoverage.patterns[0]?.pattern,
+              )))))
         ? { kind: "one-shot", reasons: ["no-reusable-pattern"] }
         : await resolveAllowAlwaysPersistenceDecision({
             agentId: params.prepared.agentId,
@@ -1112,7 +1113,8 @@ export async function analyzeNodeApprovalRequirement(params: {
             authorizationPlan: baseAllowlistEval.authorizationPlan,
             runtimePayload: inlineEvalHit !== null,
             uncertainCwd,
-            preparedCoverage: coversDispatch || !coverage ? coverage : { ...coverage, complete: false },
+            preparedCoverage:
+              coversDispatch || !coverage ? coverage : { ...coverage, complete: false },
             unverifiedCompanion: params.prepared.unverifiedCompanion,
           }),
     autoReviewArgv,

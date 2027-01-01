@@ -16,7 +16,12 @@ const EXEC_HOST_MAX_REQUEST_BYTES = 1024 * 1024;
 export type ExecHostRequest = {
   command: string[];
   requestedExecutables?: Record<number, string>;
-  reviewedExecutables?: SystemRunApprovalFileOperand[];
+  reviewedFiles?: {
+    executables: SystemRunApprovalFileOperand[];
+    script?: SystemRunApprovalFileOperand;
+    device: string;
+    inode: string;
+  };
   lookupName?: string;
   rawCommand?: string | null;
   cwd?: string | null;
@@ -132,7 +137,7 @@ export async function requestExecHostViaSocket(params: {
       ? 0
       : addTimerTimeoutGraceMs(request.timeoutMs, EXEC_HOST_RESPONSE_GRACE_MS)) ??
     EXEC_HOST_RESPONSE_GRACE_MS;
-  const dispatch = request.reviewedExecutables ? { reviewed: request } : request;
+  const dispatch = request.reviewedFiles ? { reviewed: request } : request;
   const payload = JSON.stringify(signedExecHostMessage("exec", token, JSON.stringify(dispatch)));
   const payloadBytes = Buffer.byteLength(payload);
   if (payloadBytes > EXEC_HOST_MAX_REQUEST_BYTES) {
@@ -161,7 +166,7 @@ export async function requestExecHostViaSocket(params: {
       }
       if (msg.ok === false && msg.error) {
         if (
-          request.reviewedExecutables &&
+          request.reviewedFiles &&
           isRecord(msg.error) &&
           msg.error.code === "INVALID_REQUEST" &&
           msg.error.reason === "json"

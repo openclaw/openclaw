@@ -140,6 +140,7 @@ describe("unwrapEnvInvocation", () => {
       ["--", "/usr/bin/printf", "ok"],
     ],
     [["env", "-"], null],
+    [["env", "-v", "/work/key=value", "/work/report"], ["/work/report"]],
     [["env", "--"], null],
     [["env", "--bogus", "bash", "-lc", "echo hi"], null],
     [["env", "--unset"], null],
@@ -164,6 +165,7 @@ describe("unwrapKnownDispatchWrapperInvocation", () => {
     for (const prefix of [
       ["timeout", "--unknown", "1"],
       ["flock", "--unknown"],
+      ["xcrun", "--unknown"],
       ["stdbuf", "--unknown"],
       ["nice", "--unknown"],
       Array(64).fill("env"),
@@ -172,6 +174,8 @@ describe("unwrapKnownDispatchWrapperInvocation", () => {
     }
     expect(inspectDispatchEnvironment(["time", "--version"]).incomplete).toBe(false);
     expect(inspectDispatchEnvironment(["flock", "-V"]).incomplete).toBe(false);
+    expect(inspectDispatchEnvironment(["flock", "-h"]).incomplete).toBe(false);
+    expect(inspectDispatchEnvironment(["xcrun", "--show-sdk-path"]).incomplete).toBe(false);
     expect(inspectDispatchEnvironment(["env", "-v", "X=1", "true"])).toEqual({
       assignmentKeys: ["X"],
       incomplete: false,

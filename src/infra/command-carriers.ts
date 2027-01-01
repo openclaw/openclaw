@@ -218,9 +218,14 @@ export function inspectEnvInvocation(
     if (!token) {
       return { prelude: null, uncertainCwd: true };
     }
-    if (isEnvAssignmentToken(token)) {
+    const equals = token.indexOf("=");
+    if (equals >= 0 && (!optionsAllowed || !token.startsWith("-"))) {
+      if (equals === 0) {
+        return { prelude: null, uncertainCwd: true };
+      }
+      optionsAllowed = false;
       usesModifiers = true;
-      assignmentKeys.push(token.slice(0, token.indexOf("=")));
+      assignmentKeys.push(token.slice(0, equals));
       continue;
     }
     if (optionsAllowed && (token === "-" || token === "--")) {

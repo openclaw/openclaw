@@ -1,6 +1,5 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { isTrustedSystemExecutable } from "../infra/exec-approvals-allowlist.js";
 import {
   analyzeArgvCommand,
   evaluateExecAllowlist,
@@ -18,6 +17,7 @@ import { buildAuthorizedShellCommandFromPlan } from "../infra/exec-authorization
 import {
   isCwdBoundHashedArgPattern,
   isPosixScriptShell,
+  isTrustedSystemExecutable,
 } from "../infra/exec-command-resolution.js";
 import { resolveExecSafeBinRuntimePolicy } from "../infra/exec-safe-bin-runtime-policy.js";
 import {
@@ -174,19 +174,7 @@ export async function resolvePlannedAllowlistArgv(params: {
       plannedAllowlistArgv[0] = execution.resolvedPath;
     }
   }
-  const launch = segment.resolution?.shellLaunch;
-  if (!launch?.retainPrefix) {
-    return plannedAllowlistArgv;
-  }
-  const prefix = segment.argv.slice(0, segment.argv.length - plannedAllowlistArgv.length);
-  for (const launcher of launch.launchers) {
-    const position = segment.argv.length - launcher.argv.length;
-    if (!launcher.resolvedRealPath || prefix[position] !== launcher.rawExecutable) {
-      return null;
-    }
-    prefix[position] = launcher.resolvedRealPath;
-  }
-  return [...prefix, ...plannedAllowlistArgv];
+  return plannedAllowlistArgv;
 }
 
 export async function resolveSystemRunExecArgv(params: {

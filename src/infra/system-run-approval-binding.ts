@@ -956,7 +956,10 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
                   prefix + invocation.baseIndex + script.index))));
       if (
         !inspectedShell &&
-        (wrapper !== "env" || (isPosixScriptShell(invocation.argv[0] ?? "") && params.shellCommand && innerLaunchers.length > 0))
+        (wrapper !== "env" ||
+          (isPosixScriptShell(invocation.argv[0] ?? "") &&
+            params.shellCommand &&
+            innerLaunchers.length > 0))
       ) {
         return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
       }

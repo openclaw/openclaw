@@ -300,14 +300,19 @@ export function inspectDispatchInvocation(
   if (wrapper === "time") {
     return { wrapper, ...inspectTimeInvocation(argv) };
   }
-  if (wrapper === "xcrun" && (argv[1] === "--find" || argv[1] === "-f")) {
+  if (
+    wrapper === "xcrun" &&
+    (argv[1] === "--find" ||
+      argv[1] === "-f" ||
+      (argv.length === 2 && argv[1] === "--show-sdk-path"))
+  ) {
     return { wrapper, command: null };
   }
   if (
     argv.length === 2 &&
     (argv[1] === "--help" ||
       argv[1] === "--version" ||
-      (wrapper === "flock" && argv[1] === "-V")) &&
+      (wrapper === "flock" && (argv[1] === "-V" || argv[1] === "-h"))) &&
     (wrapper === "nice" || wrapper === "stdbuf" || wrapper === "flock")
   ) {
     return { wrapper, command: null };

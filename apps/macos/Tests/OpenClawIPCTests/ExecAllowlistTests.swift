@@ -236,17 +236,42 @@ struct ExecAllowlistTests {
             cwd: root.path,
             env: [:]) == nil)
         let child = try #require(snapshots.last)
-        let digest = try #require(child.contents).map { String(format: "%02x", $0) }.joined()
+        let digest = try #require(child.content).map { String(format: "%02x", $0) }.joined()
         let reviewed = ExecReviewedExecutable(argvIndex: 0, path: child.path, sha256: digest)
+        let cwd = try #require(ExecCommandResolution.captureApprovalCwdSnapshot(root.path))
+        func files(
+            _ executables: [ExecReviewedExecutable],
+            script: ExecReviewedExecutable? = nil) -> ExecReviewedFiles
+        {
+            ExecReviewedFiles(
+                executables: executables,
+                script: script,
+                device: String(cwd.device),
+                inode: String(cwd.inode))
+        }
         func savedChild() async -> Bool {
             await ExecHostExecutor.wrappedExecutables(
                 [child.path, "/bin/date"],
                 cwd: root.path,
                 env: [:],
-                reviewed: [reviewed],
+                reviewed: files([reviewed]),
                 requireReview: true) != nil
         }
         #expect(await savedChild())
+        let script = root.appendingPathComponent("job.sh")
+        try original.write(to: script)
+        try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: script.path)
+        let binding = ExecReviewedExecutable(argvIndex: 3, path: cwd.path + "/job.sh", sha256: digest)
+        let timed = ["/usr/bin/time", "-p", "/bin/sh", "job.sh"]
+        #expect(await ExecHostExecutor.wrappedExecutables(
+            timed, cwd: cwd.path, env: [:], reviewed: files([]), requireReview: true) == nil)
+        let checked = try #require(await ExecHostExecutor.wrappedExecutables(
+            timed, cwd: cwd.path, env: [:], reviewed: files([], script: binding), requireReview: true))
+        let selectedScript = checked.first(where: \.isScript)
+        let operand = try #require(selectedScript)
+        #expect(ExecCommandResolution.revalidateApprovalExecutable(operand, cwd: cwd.path, env: [:]))
+        try Data("changed".utf8).write(to: script)
+        #expect(!ExecCommandResolution.revalidateApprovalExecutable(operand, cwd: cwd.path, env: [:]))
         func current() -> Bool {
             snapshots.allSatisfy { ExecCommandResolution.revalidateApprovalExecutable($0, cwd: root.path, env: [:]) }
         }

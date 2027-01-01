@@ -773,6 +773,8 @@ async function revalidateSystemRunApprovedPathBindings(
       ok: true as const,
       snapshot: null,
       reviewedExecutables: undefined,
+      reviewedScript: undefined,
+      reviewedDirectory: false,
       receivers: undefined,
       boundArgv: undefined,
       lookupName: undefined,
@@ -1081,6 +1083,34 @@ async function executeSystemRunPhase(
     if (!confirmed || opts.signal?.aborted) {
       return;
     }
+    let reviewedFiles: ExecHostRequest["reviewedFiles"];
+    if (
+      files.reviewedExecutables ||
+      files.reviewedScript ||
+      files.reviewedDirectory ||
+      phase.cwdBoundSegments?.size ||
+      phase.relativeScriptSegments?.size
+    ) {
+      const stat = phase.approvedCwdSnapshot?.stat;
+      if (!stat) {
+        await phase.deny(APPROVAL_CWD_DRIFT_DENIED_MESSAGE);
+        return;
+      }
+      reviewedFiles = {
+        executables: files.reviewedExecutables ?? [],
+        device: String(stat.dev),
+        inode: String(stat.ino),
+      };
+      if (files.reviewedScript) {
+        const script = files.reviewedScript;
+        const argvIndex = script.argvIndex - (phase.argv.length - execArgv.length);
+        if (argvIndex <= 0 || execArgv[argvIndex] !== phase.argv[script.argvIndex]) {
+          await phase.deny(APPROVAL_SCRIPT_OPERAND_BINDING_DENIED_MESSAGE);
+          return;
+        }
+        reviewedFiles.script = { ...script, argvIndex };
+      }
+    }
     const dispatch = phase.plannedAllowlistArgv && phase.segments[0]?.resolution?.dispatch;
     const requestedExecutables: Record<number, string> = {};
     dispatch?.[0]?.argv.forEach((arg, index) => {
@@ -1090,7 +1120,7 @@ async function executeSystemRunPhase(
     });
     const execRequest: ExecHostRequest = {
       command: execArgv,
-      ...(files.reviewedExecutables ? { reviewedExecutables: files.reviewedExecutables } : {}),
+      ...(reviewedFiles ? { reviewedFiles } : {}),
       ...(Object.keys(requestedExecutables).length
         ? { requestedExecutables }
         : {

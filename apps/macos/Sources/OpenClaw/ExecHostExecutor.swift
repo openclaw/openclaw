@@ -11,14 +11,16 @@ enum ExecHostExecutor {
         case let .failure(error):
             return self.errorResponse(error)
         }
-        guard let approvedCwdSnapshot = ExecCommandResolution.captureApprovalCwdSnapshot(request.cwd)
+        guard let approvedCwdSnapshot = ExecCommandResolution.captureApprovalCwdSnapshot(request.cwd),
+              request.reviewedFiles?.matches(approvedCwdSnapshot) != false
         else {
             return self.errorResponse(
                 code: "UNAVAILABLE",
-                message: "Working directory does not exist, is inaccessible, or is not a directory.",
+                message: request.reviewedFiles == nil
+                    ? Self.unavailableCwd
+                    : ExecCommandResolution.approvalCwdDriftDeniedMessage,
                 reason: "cwd-unavailable")
         }
-
         let effectiveCwd = approvedCwdSnapshot.path
         let context = await ExecApprovalEvaluator.evaluate(
             command: validatedRequest.approvalCommand,
@@ -88,11 +90,11 @@ enum ExecHostExecutor {
             executionCommand,
             cwd: effectiveCwd,
             env: context.env,
-            reviewed: request.reviewedExecutables,
+            reviewed: request.reviewedFiles,
             requireReview: requireReview)
         guard !Task.isCancelled else { return self.cancelledResponse() }
         guard let wrapped else {
-            return self.unverifiedProgramResponse(missingReview: requireReview && request.reviewedExecutables == nil)
+            return self.unverifiedProgramResponse(missingReview: requireReview && request.reviewedFiles == nil)
         }
         let executableSnapshots = wrapped + captured
         if needsPrompt {
@@ -184,18 +186,20 @@ enum ExecHostExecutor {
         return await self.commandResponse(execution: execution)
     }
 
+    private static let unavailableCwd = "Working directory does not exist, is inaccessible, or is not a directory."
+
     private static func unverifiedProgramResponse(missingReview: Bool) -> ExecHostResponse {
         if missingReview {
             return self.errorResponse(
                 code: "UNAVAILABLE",
-                message: "SYSTEM_RUN_DENIED: cannot verify the wrapped program. " +
-                    "If the node cannot provide program identities, update it before preparing the command again.",
+                message: "SYSTEM_RUN_DENIED: cannot verify the reviewed command. " +
+                    "If the node cannot provide file identities, update it before preparing the command again.",
                 reason: "allowlist-unbound")
         }
         return self.errorResponse(
             code: "UNAVAILABLE",
-            message: "SYSTEM_RUN_DENIED: cannot verify the wrapped program. " +
-                "The program or its selection may have changed. Prepare and review the command again.",
+            message: "SYSTEM_RUN_DENIED: cannot verify the reviewed command. " +
+                "The program or script may have changed. Prepare and review the command again.",
             reason: "allowlist-unbound")
     }
 
@@ -204,13 +208,30 @@ enum ExecHostExecutor {
         _ command: [String],
         cwd: String,
         env: [String: String],
-        reviewed: [ExecReviewedExecutable]? = nil,
+        reviewed: ExecReviewedFiles? = nil,
         requireReview: Bool = false) async -> [ExecApprovalExecutableSnapshot]?
     {
         guard !command.isEmpty, let indices = self.wrappedProgramIndices(command) else { return nil }
-        var evidence = (reviewed ?? [])[...]
+        var evidence = (reviewed?.executables ?? [])[...]
         var snapshots: [ExecApprovalExecutableSnapshot] = []
-        let selected = indices.isEmpty && reviewed != nil ? [0] : indices
+        let program = indices.last ?? 0
+        let arguments = command.dropFirst(program + 1)
+        if requireReview || reviewed != nil {
+            let name = ExecCommandToken.basenameLower(command[program])
+            if name == "cat", reviewed == nil,
+               arguments.contains(where: { !$0.hasPrefix("/") && !$0.hasPrefix("-") }) { return nil }
+            if ExecShellWrapperParser.isShellWrapperExecutable(name),
+               let first = arguments.first, !first.hasPrefix("-"), reviewed?.script?.argvIndex != arguments.startIndex
+            { return nil }
+        }
+        if let script = reviewed?.script {
+            guard arguments.indices.contains(script.argvIndex),
+                  let snapshot = ExecCommandResolution.approvalScript(command[script.argvIndex], cwd: cwd),
+                  script.matches(snapshot)
+            else { return nil }
+            snapshots.append(snapshot)
+        }
+        let selected = indices.isEmpty && !evidence.isEmpty ? [0] : indices
         let requiresEvidence = reviewed != nil || (requireReview && indices.contains {
             ["time", "flock"].contains(ExecCommandToken.basenameLower(command[$0]))
         })
@@ -225,9 +246,7 @@ enum ExecHostExecutor {
             {
                 guard let expected = evidence.popFirst(),
                       expected.argvIndex == index,
-                      expected.path.utf8.elementsEqual(snapshot.path.utf8),
-                      let digest = snapshot.content,
-                      expected.sha256 == digest.map({ String(format: "%02x", $0) }).joined()
+                      expected.matches(snapshot)
                 else { return nil }
             }
             snapshots.append(snapshot)

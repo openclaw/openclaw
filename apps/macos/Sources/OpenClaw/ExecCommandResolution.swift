@@ -27,6 +27,7 @@ struct ExecApprovalExecutableSnapshot: Sendable, Equatable {
     let invocation: String?
     let check: Check
     let content: SHA256.Digest?
+    let isScript: Bool
     let path: String
     let device: UInt64
     let inode: UInt64
@@ -139,29 +140,51 @@ struct ExecCommandResolution {
         check: ExecApprovalExecutableSnapshot.Check) -> ExecApprovalExecutableSnapshot?
     {
         guard let path = resolution.resolvedRealPath,
-              FileManager.default.isExecutableFile(atPath: path),
-              let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+              FileManager.default.isExecutableFile(atPath: path) else { return nil }
+        return self.approvalFile(
+            resolution.rawExecutable,
+            path: path,
+            invocation: resolution.resolvedPath,
+            isScript: false,
+            check: check)
+    }
+
+    static func approvalScript(_ operand: String, cwd: String) -> ExecApprovalExecutableSnapshot? {
+        let requested = operand.hasPrefix("/") ? operand : cwd + "/" + operand
+        guard let path = self.existingApprovalPath(requested) else { return nil }
+        return self.approvalFile(operand, path: path, invocation: requested, isScript: true, check: .content)
+    }
+
+    private static func approvalFile(
+        _ token: String,
+        path: String,
+        invocation: String?,
+        isScript: Bool,
+        check: ExecApprovalExecutableSnapshot.Check) -> ExecApprovalExecutableSnapshot?
+    {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
               attributes[.type] as? FileAttributeType == .typeRegular,
               let device = attributes[.systemNumber] as? NSNumber,
               let inode = attributes[.systemFileNumber] as? NSNumber
         else { return nil }
         var content: SHA256.Digest?
-        if check != .identity, !path.hasPrefix("/usr/bin/"), !path.hasPrefix("/bin/") {
+        if check != .identity, isScript || (!path.hasPrefix("/usr/bin/") && !path.hasPrefix("/bin/")) {
             content = self.fileDigest(path)
             if content == nil {
                 guard check == .protectedEnv,
                       access(path, R_OK) != 0, errno == EACCES || errno == EPERM,
-                      let invocation = resolution.resolvedPath,
+                      let invocation,
                       self.isProtectedPath(path),
                       invocation.utf8.elementsEqual(path.utf8) || self.isProtectedPath(invocation)
                 else { return nil }
             }
         }
         return ExecApprovalExecutableSnapshot(
-            rawExecutable: resolution.rawExecutable,
-            invocation: resolution.resolvedPath,
+            rawExecutable: token,
+            invocation: invocation,
             check: check,
             content: content,
+            isScript: isScript,
             path: path,
             device: device.uint64Value,
             inode: inode.uint64Value)
@@ -172,6 +195,9 @@ struct ExecCommandResolution {
         cwd: String,
         env: [String: String]) -> Bool
     {
+        if snapshot.isScript {
+            return self.approvalScript(snapshot.rawExecutable, cwd: cwd) == snapshot
+        }
         // Resolve the original dispatch again: an unchanged old target does not
         // protect against a retargeted symlink or an earlier executable on PATH.
         guard let resolution = self.resolveInvocation([snapshot.rawExecutable], cwd: cwd, env: env)

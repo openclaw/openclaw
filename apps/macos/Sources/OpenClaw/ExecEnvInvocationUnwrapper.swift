@@ -39,12 +39,11 @@ enum ExecEnvInvocationUnwrapper {
                     flags = command[idx][...]
                 }
                 guard !flags.isEmpty else { return false }
-                if flag == "S",
-                   flags
-                       .range(of: #"^[A-Za-z_][A-Za-z0-9_]*=[^\s\\$#'"]*$"#, options: .regularExpression) ==
-                       nil
-                {
-                    return false
+                if flag == "S" {
+                    let assignments = flags.split { $0 == " " || $0 == "\t" }
+                    guard !assignments.isEmpty, assignments.allSatisfy({
+                        $0.range(of: #"^[A-Za-z_][A-Za-z0-9_]*=[^\s\\$#'"]*$"#, options: .regularExpression) != nil
+                    }) else { return false }
                 }
                 needsAbsolute = needsAbsolute || flag != "u" || flags == "PATH"
                 return true
@@ -78,20 +77,20 @@ enum ExecEnvInvocationUnwrapper {
                 idx += 1
                 continue
             }
-            if options, token == "--" {
+            if options, token == "-" || token == "--" {
+                usesModifiers = usesModifiers || token == "-"
                 idx += 1
                 if inspectingDispatch {
                     options = false
+                    needsAbsolute = needsAbsolute || token == "-"
                     continue
                 }
                 break
             }
-            if token == "-" {
-                usesModifiers = true
-                idx += 1
-                break
-            }
-            if self.isEnvAssignment(token) {
+            let assignment = inspectingDispatch
+                ? (!options || !token.hasPrefix("-")) && token.contains("=") && !token.hasPrefix("=")
+                : self.isEnvAssignment(token)
+            if assignment {
                 usesModifiers = true
                 if inspectingDispatch {
                     options = false
