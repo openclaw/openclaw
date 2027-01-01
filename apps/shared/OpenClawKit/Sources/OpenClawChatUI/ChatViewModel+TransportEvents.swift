@@ -15,7 +15,7 @@ extension OpenClawChatViewModel {
     /// Returns the task that settles the reconciliation this event starts, when it starts one.
     @discardableResult
     func handleTransportEvent(_ evt: OpenClawChatTransportEvent) -> Task<Void, Never>? {
-        guard !self.isTransportDetached else { return nil }
+        guard !self.isTransportDetached, !self.isAwaitingSessionOpen else { return nil }
         #if os(iOS)
         self.refreshForwardedAccessIfNeeded(evt)
         #endif
@@ -300,12 +300,19 @@ extension OpenClawChatViewModel {
         return true
     }
 
+    private func canChangeOpenChatRow(_ change: OpenClawChatSessionsChangedEvent) -> Bool {
+        guard self.openChatRowKey != nil, let row = change.session,
+              row.parentSessionKey == nil, row.spawnedBy == nil else { return true }
+        return self.matchesCurrentSessionKey(
+            incoming: change.sessionKey ?? row.key, agentId: change.agentId, current: self.sessionKey)
+    }
+
     func applySessionChangeProjection(
         _ change: OpenClawChatSessionsChangedEvent,
         ownedSwarmActivityNote: Bool)
     {
         if !self.projectSessionChange(change), !ownedSwarmActivityNote, change.reason != "patch",
-           change.reason != "command-metadata"
+           change.reason != "command-metadata", self.canChangeOpenChatRow(change)
         {
             let context = self.currentSessionSnapshot()
             Task { await self.fetchSessions(limit: 50, sessionSnapshot: context, openChatOnly: true) }
@@ -460,7 +467,7 @@ extension OpenClawChatViewModel {
 
         // Without the shared sidebar owner, a merged child snapshot does not refresh
         // its ancestors. Reload canonical rows to clear omitted helper flags too.
-        if !mergedSnapshot || self.sidebarData == nil {
+        if !mergedSnapshot || self.sidebarData == nil, self.canChangeOpenChatRow(change) {
             let context = self.currentSessionSnapshot()
             return Task { await self.fetchSessions(limit: 50, sessionSnapshot: context, openChatOnly: true) }
         }

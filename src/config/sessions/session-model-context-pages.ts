@@ -3,6 +3,7 @@ import {
   BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
   isPendingBackgroundResultMessage,
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { IMAGE_OMISSION_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/image-omission.js";
 import { registerNodeSqliteDisposeCallback } from "../../infra/kysely-sync-cache-state.js";
 import { createSqliteQueryCache } from "../../infra/kysely-sync.js";
 import { LruCache } from "../../infra/lru-cache.js";
@@ -182,7 +183,9 @@ function appendRows(snapshot: NavigationSnapshot, rows: ModelContextNavigationRo
         "label",
         "session_info",
       ].includes(entry.type) ||
-      (entry.type === "custom" && entry.customType === BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE) ||
+      (entry.type === "custom" &&
+        (entry.customType === BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE ||
+          entry.customType === IMAGE_OMISSION_CUSTOM_TYPE)) ||
       (entry.type === "custom" &&
         entry.customType === "openclaw.system-prompt" &&
         typeof entry.data === "object" &&

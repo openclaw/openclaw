@@ -2,7 +2,7 @@ import type { PluginCompatRecord } from "./types.js";
 
 export const PLUGIN_SDK_PRIVATE_RUNTIME_EXPORT_COMPAT_RECORD = {
   code: "plugin-sdk-private-runtime-shipped-exports",
-  status: "deprecated",
+  status: "removal-pending",
   owner: "sdk",
   deprecated: "2026-10-15",
   warningStarts: "2026-10-15",

@@ -15,6 +15,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isDiscordChannelIdKey } from "../channel-policy-state.js";
 import type { Guild, User } from "../internal/discord.js";
 import { formatDiscordUserTag } from "./format.js";
 
@@ -364,16 +365,17 @@ export function resolveDiscordChannelConfigWithFallback(params: {
     return null;
   }
   const resolvedParentSlug = parentSlug ?? (parentName ? normalizeDiscordSlug(parentName) : "");
+  const nameKeys = (...names: Array<string | undefined>) =>
+    names.filter((name) => !isDiscordChannelIdKey(name));
   const match = resolveChannelEntryMatchWithFallback({
     entries: channels,
     keys: buildChannelKeyCandidates(
       channelId,
-      scope === "thread" ? undefined : channelSlug,
-      scope === "thread" ? undefined : channelName,
+      ...(scope === "thread" ? [] : nameKeys(channelSlug, channelName)),
     ),
     parentKeys:
       parentId || parentName || parentSlug
-        ? buildChannelKeyCandidates(parentId ?? "", resolvedParentSlug, parentName)
+        ? buildChannelKeyCandidates(parentId, ...nameKeys(resolvedParentSlug, parentName))
         : undefined,
     wildcardKey: "*",
   });

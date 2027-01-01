@@ -3,13 +3,13 @@ import type { PluginCompatRecord } from "./types.js";
 export const MEMORY_SESSION_COMPAT_RECORDS = [
   {
     code: "memory-manager-sync-status",
-    status: "deprecated",
+    status: "removal-pending",
     owner: "sdk",
     deprecated: "2026-10-13",
     warningStarts: "2026-10-16",
     removeAfter: "2026-12-31",
     replacement:
-      "Implement and await MemorySearchManager.statusAsync. Consumers of legacy manager types can await readMemorySearchManagerStatus, which retains the synchronous fallback through 2026-12-31. Remove the status member and fallback in the first January 2027 stable release.",
+      "Implement and await MemorySearchManager.statusAsync. Consumers of legacy manager types can await readMemorySearchManagerStatus, which retains the synchronous fallback through 2026-12-31. Removal of the status member and fallback is pending until a published-plugin artifact sweep confirms migration.",
     docsPath: "/plugins/sdk-migration/sqlite-async",
     surfaces: ["MemorySearchManager.status", "MemoryIndexManager.status"],
     diagnostics: [
@@ -18,7 +18,7 @@ export const MEMORY_SESSION_COMPAT_RECORDS = [
   },
   {
     code: "memory-session-sync-inventory",
-    status: "deprecated",
+    status: "removal-pending",
     owner: "sdk",
     deprecated: "2026-10-01",
     warningStarts: "2026-10-01",
@@ -36,7 +36,7 @@ export const MEMORY_SESSION_COMPAT_RECORDS = [
   },
   {
     code: "memory-session-sync-metadata",
-    status: "deprecated",
+    status: "removal-pending",
     owner: "sdk",
     deprecated: "2026-10-11",
     warningStarts: "2026-10-11",

@@ -66,8 +66,17 @@ describe("saved chat refresh", () => {
       messages: [result],
       activity: [{ messageId: "wait-result", items: [] }],
     });
+    const stored = createDeferred();
+    const write = store.write.bind(store);
+    vi.spyOn(store, "write").mockImplementation((key, snapshot, weight) => {
+      write(key, snapshot, weight);
+      if (key === cacheKey(sessionKey)) {
+        stored.resolve();
+      }
+    });
     updatePrefetch(prefetchState(request, [row(sessionKey, NOW - 1)]));
     await advancePrefetch();
+    await stored.promise;
 
     expect(readChatSessionSnapshot(cache, snapshotHost, { sessionKey })?.messages).toEqual([
       { ...result, activity: [] },
