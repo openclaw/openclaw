@@ -473,8 +473,7 @@ async function seedLegacy(f: Awaited<ReturnType<typeof createFixture>>) {
   return legacy;
 }
 
-it("selects only a matching released helper until the guest can run its replacement", async () => {
-  const f = await createFixture();
+async function seedReleased(f: Awaited<ReturnType<typeof createFixture>>) {
   const legacy = await seedLegacy(f);
   const readPath = path.join(legacy, "SKILL.md");
   const helper = path.join(legacy, "helper.py");
@@ -487,6 +486,58 @@ it("selects only a matching released helper until the guest can run its replacem
   const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
   manifest.skills["skills/demo"].predecessors = [revision];
   await fs.writeFile(manifestPath, JSON.stringify(manifest));
+  return { readPath, helper, revision, manifest, manifestPath };
+}
+
+it("qualifies a verified predecessor independently of the incoming JavaScript bundle", async () => {
+  const f = await createFixture();
+  const { readPath, helper, revision, manifest, manifestPath } = await seedReleased(f);
+  const incoming = path.join(f.skill, "helper.mjs");
+  const content = await fs.readFile(incoming);
+  await fs.unlink(incoming);
+  const probe = vi
+    .fn<SandboxBackendHandle["runShellCommand"]>()
+    .mockResolvedValueOnce({ code: 3, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) })
+    .mockResolvedValue({ code: 0, stdout: Buffer.from("ready"), stderr: Buffer.alloc(0) });
+  f.selection.backend = guest();
+  runtimeAdmission.bindSandboxSkillRuntimeOwner(f.selection.backend, { runRuntimeProbe: probe });
+  expect(await f.sync()).toEqual([]);
+  expect(f.pending).toHaveBeenCalledWith(expect.stringContaining("Packaged"), "demo");
+  f.pending.mockClear();
+  expect(await f.sync()).toMatchObject([{ readPath, sourceRevision: revision }]);
+  expect(f.pending).not.toHaveBeenCalled();
+  const record = manifest.skills["skills/demo"];
+  for (const invalid of [
+    { ...record, name: "other" },
+    { ...record, revision: "invalid" },
+  ]) {
+    await fs.writeFile(
+      manifestPath,
+      JSON.stringify({ ...manifest, skills: { "skills/demo": invalid } }),
+    );
+    expect(await f.sync()).toEqual([]);
+  }
+  await fs.writeFile(manifestPath, JSON.stringify(manifest));
+  const released = await fs.readFile(helper);
+  await fs.writeFile(helper, "changed");
+  expect(await f.sync()).toEqual([]);
+  expect(f.admission).not.toHaveBeenCalled();
+  expect(probe).toHaveBeenCalledTimes(2);
+  await fs.writeFile(helper, released);
+  await fs.writeFile(incoming, content);
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    container: "guest",
+    family: "node",
+    executable: "/bin/node",
+  });
+  expect(await f.sync()).toMatchObject([{ sourceRevision: f.revision }]);
+  expect(probe).toHaveBeenCalledTimes(2);
+});
+
+it("selects only a matching released helper until the guest can run its replacement", async () => {
+  const f = await createFixture();
+  const { readPath, helper, revision } = await seedReleased(f);
 
   const [original] = await f.sync();
   expect(original).toMatchObject({
@@ -536,6 +587,70 @@ it("selects only a matching released helper until the guest can run its replacem
   f.config.skills!.allowBundled = [];
   expect(await f.sync()).toEqual([]);
   await expect(fs.access(helper)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("projects the last live choice for reports without launching the guest or retiring a newer fallback", async () => {
+  const f = await createFixture();
+  const { readPath, revision, helper } = await seedReleased(f);
+  const backend = guest();
+  const probe = vi
+    .fn<SandboxBackendHandle["runShellCommand"]>()
+    .mockResolvedValue({ code: 3, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) });
+  runtimeAdmission.bindSandboxSkillRuntimeOwner(backend, { runRuntimeProbe: probe });
+  const stopped = { kind: "pending", reason: "Guest unavailable." } as const;
+  const installed = {
+    kind: "installed",
+    container: "guest",
+    family: "node",
+    executable: "/bin/node",
+  } as const;
+  const report = async () => {
+    f.selection.backend = undefined;
+    f.admission.mockResolvedValue(stopped);
+    f.pending.mockClear();
+    const count = probe.mock.calls.length;
+    const paths = await f.sync();
+    expect(probe).toHaveBeenCalledTimes(count);
+    expect(f.pending).toHaveBeenCalledTimes(paths.length ? 0 : 1);
+    return paths;
+  };
+  f.selection.backend = backend;
+  expect(await f.sync()).toEqual([]);
+  expect(await report()).toEqual([]);
+  expect(await report()).toEqual([]);
+  f.selection.backend = backend;
+  f.admission.mockResolvedValue(installed);
+  const [active] = await f.sync();
+  expect(active?.sourceRevision).toBe(f.revision);
+  const stale = await f.qualify();
+  expect(stale).toHaveLength(1);
+  expect(await report()).toEqual([active]);
+  f.selection.backend = backend;
+  expect(await f.sync()).toEqual([]);
+  expect(await report()).toEqual([]);
+  f.selection.backend = backend;
+  probe.mockResolvedValue({ code: 0, stdout: Buffer.from("ready"), stderr: Buffer.alloc(0) });
+  const fallback = await f.sync();
+  expect(fallback).toMatchObject([{ readPath, sourceRevision: revision }]);
+  await retireWorkspaceSkillGenerations({
+    targetWorkspaceDir: f.target,
+    qualified: stale,
+    assertCurrent: () => {},
+    retire: async (run) => run(() => {}),
+  });
+  await fs.access(helper);
+  expect(await report()).toEqual(fallback);
+  f.selection.contextKey = "b".repeat(64);
+  f.selection.backend = backend;
+  probe.mockResolvedValue({ code: 3, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) });
+  expect(await f.sync()).toEqual([]);
+  expect(await report()).toEqual([]);
+  f.selection.contextKey = "a".repeat(64);
+  expect(await report()).toEqual(fallback);
+  f.selection.backend = backend;
+  f.admission.mockResolvedValue(installed);
+  expect(await f.sync()).toEqual([active]);
+  expect(await report()).toEqual([active]);
 });
 
 it("keeps an unbound legacy helper untouched and publishes only after guest admission", async () => {

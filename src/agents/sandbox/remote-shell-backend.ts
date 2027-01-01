@@ -90,7 +90,7 @@ export async function createRemoteShellSandboxBackend(
             stdin: [
               "imagePath=$PATH",
               ...remoteExecEnvironment(env),
-              `if [ -d ${shellEscape(workdir)} ]; then ${validate} >/dev/null && cd ${shellEscape(workdir)} || exit 3; fi`,
+              `${validate} >/dev/null && cd ${shellEscape(workdir)} || exit 3`,
               buildRemoteCommand(["set", "--", ...(args ?? [])]),
               script,
               "",
@@ -216,11 +216,11 @@ class RemoteShellSandboxBackendImpl {
     }
   }
 
-  private async ensureRuntime(): Promise<void> {
+  private async ensureRuntime(signal?: AbortSignal): Promise<void> {
     if (this.ensurePromise) {
       return await this.ensurePromise;
     }
-    this.ensurePromise = this.ensureRuntimeInner();
+    this.ensurePromise = this.ensureRuntimeInner(signal);
     try {
       await this.ensurePromise;
     } catch (error) {
@@ -229,15 +229,17 @@ class RemoteShellSandboxBackendImpl {
     }
   }
 
-  private async ensureRuntimeInner(): Promise<void> {
+  private async ensureRuntimeInner(signal?: AbortSignal): Promise<void> {
     if (this.params.preprovisionedWorkdir) {
       return;
     }
     const session = await this.createSession();
     let stagingRoot: string | undefined;
     try {
+      signal?.throwIfAborted();
       this.params.createParams.assertRuntimeCurrent?.();
       const exists = await session.runCommand({
+        signal,
         remoteCommand: buildRemoteCommand([
           "python3",
           "-c",
@@ -251,6 +253,7 @@ class RemoteShellSandboxBackendImpl {
       const candidate = `${this.params.runtimePaths.runtimeRootDir}.bootstrap-${randomUUID()}`;
       this.params.createParams.assertRuntimeCurrent?.();
       await session.runCommand({
+        signal,
         remoteCommand: buildRemoteCommand([
           "/bin/sh",
           "-c",
@@ -262,6 +265,7 @@ class RemoteShellSandboxBackendImpl {
       stagingRoot = candidate;
       this.params.createParams.assertRuntimeCurrent?.();
       await session.uploadDirectory({
+        signal,
         localDir: this.params.createParams.workspaceDir,
         remoteDir: path.posix.join(stagingRoot, "workspace"),
         remoteRootDir: stagingRoot,
@@ -273,6 +277,7 @@ class RemoteShellSandboxBackendImpl {
       ) {
         this.params.createParams.assertRuntimeCurrent?.();
         await session.uploadDirectory({
+          signal,
           localDir: this.params.createParams.agentWorkspaceDir,
           remoteDir: path.posix.join(stagingRoot, "agent"),
           remoteRootDir: stagingRoot,
@@ -280,6 +285,7 @@ class RemoteShellSandboxBackendImpl {
       }
       this.params.createParams.assertRuntimeCurrent?.();
       await session.runCommand({
+        signal,
         remoteCommand: buildRemoteCommand([
           "python3",
           "-c",
@@ -471,9 +477,7 @@ class RemoteShellSandboxBackendImpl {
     purpose: "workspace" | "probe" = "workspace",
   ): Promise<SandboxBackendCommandResult> {
     params.signal?.throwIfAborted();
-    if (purpose === "workspace") {
-      await this.ensureRuntime();
-    }
+    await this.ensureRuntime(params.signal);
     params.signal?.throwIfAborted();
     const session = await this.createSession();
     try {

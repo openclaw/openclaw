@@ -82,7 +82,9 @@ function setup() {
     guestSkillsDir: "/workspace/skills",
     rootIdentity: randomUUID(),
     stage,
-    verifyExisting: vi.fn(async () => verified),
+    verifyExisting: vi.fn<
+      NonNullable<Parameters<typeof admitSandboxSkillRuntime>[0]["verifyExisting"]>
+    >(async () => verified),
   };
   return { input, owner, run, exec, compare, stage };
 }
@@ -93,7 +95,7 @@ it.each([
   [3_000, 3_000],
   [240_000, 240_000],
 ] as const)(
-  "qualifies the guest once and shares the admission budget of %s ms with staging and reuse",
+  "shares the admission budget of %s ms across each staging or reuse check",
   async (configured, timeoutMs) => {
     vi.stubEnv(
       "OPENCLAW_TIMEOUTS",
@@ -108,7 +110,8 @@ it.each([
     expect(f.stage).toHaveBeenCalledExactlyOnceWith("x64", { signal, timeoutMs });
     const nativeCalls = f.exec.mock.calls.length;
     expect(await admitSandboxSkillRuntime(f.input)).toMatchObject({ kind: "bundled", arch: "x64" });
-    expect(f.run).toHaveBeenCalledTimes(2);
+    expect(f.run).toHaveBeenCalledTimes(3);
+    expect(f.run.mock.calls[2]![0].signal).toBe(f.input.verifyExisting.mock.calls[0]![1].signal);
     expect(f.exec).toHaveBeenCalledTimes(nativeCalls);
     expect(f.stage).toHaveBeenCalledTimes(1);
     expect(f.input.verifyExisting).toHaveBeenCalledExactlyOnceWith(
@@ -157,6 +160,51 @@ it.skipIf(process.platform === "win32")(
     expect(await canRunReleasedSkill(input.backend)).toBe(true);
   },
 );
+
+it("rechecks guest limits on warm admission and recovers without staging or hashing again", async () => {
+  const f = setup();
+  const initial = await admitSandboxSkillRuntime(f.input);
+  if (initial.kind !== "bundled") {
+    throw new Error("Expected a bundled runtime");
+  }
+  const calls = f.exec.mock.calls.length;
+  const requiredRuntime = {
+    kind: "bundled",
+    family: "node",
+    executable: initial.executable,
+  } as const;
+  for (const input of [f.input, { ...f.input, requiredRuntime }]) {
+    f.run.mockResolvedValueOnce({ code: 137, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) });
+    expect(await admitSandboxSkillRuntime(input)).toMatchObject({
+      kind: "pending",
+      reason: expect.stringContaining("could not run"),
+    });
+  }
+  const controller = new AbortController();
+  const stopped = new Error("warm check cancelled");
+  f.run.mockImplementationOnce(async () => {
+    controller.abort(stopped);
+    return { code: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+  });
+  await expect(admitSandboxSkillRuntime({ ...f.input, signal: controller.signal })).rejects.toBe(
+    stopped,
+  );
+  f.run.mockResolvedValueOnce({
+    code: 0,
+    stdout: Buffer.from('{"platform":"linux","arch":"arm64","version":"24.24.0"}'),
+    stderr: Buffer.alloc(0),
+  });
+  await expect(admitSandboxSkillRuntime(f.input)).rejects.toThrow("executable identity");
+  expect(await admitSandboxSkillRuntime(f.input)).toEqual(initial);
+  expect(f.stage).toHaveBeenCalledOnce();
+  expect(f.exec).toHaveBeenCalledTimes(calls);
+  expect(f.run).toHaveBeenCalledTimes(7);
+  expect(f.run.mock.calls[1]![0].script).toContain("createHash");
+  for (const [probe] of f.run.mock.calls.slice(2)) {
+    expect(probe.script).not.toContain("createHash");
+    expect(probe.args).toEqual([initial.executable]);
+  }
+});
 
 it("requires fresh guest execution before retiring a predecessor even when the host stamp matches", async () => {
   const f = setup();

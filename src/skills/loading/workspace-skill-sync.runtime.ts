@@ -63,6 +63,7 @@ import {
   filterPreparedWorkspaceSkills,
 } from "./workspace-skill-loader.js";
 import {
+  generationSlot,
   parseSyncedSkillRuntime,
   projectSandboxSkillFiles,
   readSyncedSkillGeneration,
@@ -462,10 +463,40 @@ export async function syncWorkspaceSkills(params: {
     const legacyRetirements = params.sandboxRuntime
       ? (manifest?.runtime?.legacyRetirements ?? []).filter(globallyAllowed)
       : [];
+    const sandboxRuntime = params.sandboxRuntime;
+    const selections = new Map(
+      sandboxRuntime
+        ? manifest?.runtime?.selections
+            ?.filter(globallyAllowed)
+            .map((row) => [generationSlot(row), row])
+        : undefined,
+    );
+    let runtimeSelectionChanged = false;
+    const recordSelection = (identity: string, skillName: string, destination: string | null) => {
+      if (!sandboxRuntime?.backend) {
+        return;
+      }
+      const row = { contextKey: sandboxRuntime.contextKey, identity, skillName, destination };
+      const slot = generationSlot(row);
+      if (selections.get(slot)?.destination !== destination) {
+        selections.set(slot, row);
+        runtimeSelectionChanged = true;
+      }
+    };
+    const canReport = (identity: string, destination: string) => {
+      if (!sandboxRuntime || sandboxRuntime.backend) {
+        return true;
+      }
+      const selection = selections.get(
+        generationSlot({ contextKey: sandboxRuntime.contextKey, identity }),
+      );
+      return !selection || selection.destination === destination;
+    };
     const runtimeState = (committed: SyncedSkillGeneration[]): SyncedSkillRuntime | undefined =>
-      committed.length || legacyRetirements.length
+      committed.length || legacyRetirements.length || selections.size
         ? {
             generations: committed,
+            ...(selections.size ? { selections: [...selections.values()] } : {}),
             ...(legacyRetirements.length ? { legacyRetirements } : {}),
           }
         : undefined;
@@ -564,6 +595,7 @@ export async function syncWorkspaceSkills(params: {
                 key,
               )
             ) {
+              recordSelection(generation.identity, generation.skillName, null);
               params.sandboxRuntime?.onPending(
                 "Packaged and retained skill files are unavailable. Repair this OpenClaw installation and recreate the sandbox before using this skill.",
                 generation.skillName,
@@ -655,7 +687,6 @@ export async function syncWorkspaceSkills(params: {
     if (runtimeSources.size && !manifest?.runtime) {
       params.sandboxRuntime?.onSelection();
     }
-    const sandboxRuntime = params.sandboxRuntime;
     const packagedSource = [...runtimeSources.values()].find((source) => source.kind === "ready");
     const verifyExisting = async (
       arch: LinuxNodeRuntimeArch,
@@ -734,7 +765,6 @@ export async function syncWorkspaceSkills(params: {
     ) => {
       if (
         !sandboxRuntime ||
-        source.kind !== "ready" ||
         !source.predecessors?.length ||
         !globallyAllowed({ identity: plan.identity, skillName: plan.entry.skill.name })
       ) {
@@ -748,7 +778,7 @@ export async function syncWorkspaceSkills(params: {
             row.identity === plan.identity &&
             row.skillName === plan.entry.skill.name,
         )?.destination;
-      if (!destination) {
+      if (!destination || !canReport(plan.identity, destination)) {
         return false;
       }
       const folder = path.join(targetSkillsDir, destination);
@@ -809,7 +839,7 @@ export async function syncWorkspaceSkills(params: {
             generation.origin === source.relativePath &&
             generation.contextKey === sandboxRuntime.contextKey,
         );
-      if (!previous) {
+      if (!previous || !canReport(plan.identity, previous.destination)) {
         return false;
       }
       const usage = await readSyncedSkillGeneration(
@@ -1105,7 +1135,6 @@ export async function syncWorkspaceSkills(params: {
       }),
     );
     phases.mark("attempt.setup.sandbox.layout.skills_sync.remove_stale");
-    let runtimeSelectionChanged = false;
     for (const child of children) {
       if (
         child !== ".gitignore" &&
@@ -1387,6 +1416,15 @@ export async function syncWorkspaceSkills(params: {
       survivingPlans.push({ destinationPath, entry });
     }
     if (params.sandboxRuntime) {
+      for (const { entry, identity, destinationPath } of plans) {
+        if (runtimeSources.has(entry)) {
+          recordSelection(
+            identity,
+            entry.skill.name,
+            destinationPath && retainedUsage.has(identity) ? path.basename(destinationPath) : null,
+          );
+        }
+      }
       for (const selectedBundle of selectedRuntime.values()) {
         for (const retirement of legacyRetirements) {
           if (
@@ -1439,7 +1477,11 @@ export async function syncWorkspaceSkills(params: {
     if (params.sandboxRuntime && runtimeSelectionChanged) {
       bumpSkillsSnapshotVersion({ workspaceDir: targetDir, reason: "manual" });
     }
-    if (!copyFailed || selectedRuntime.size > 0) {
+    if (
+      !copyFailed ||
+      selectedRuntime.size > 0 ||
+      (sandboxRuntime?.backend && runtimeSources.size)
+    ) {
       if (!copyFailed && params.readOnlyTarget) {
         for (const plan of ordinaryPlans) {
           if (trees[plan.identity]) {
