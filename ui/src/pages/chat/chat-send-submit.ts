@@ -34,6 +34,7 @@ import {
 import { showToast } from "../../lib/toast.ts";
 import { uploadsEnabled, uploadsDisabledMessage } from "../../lib/uploads.ts";
 import { generateUUID } from "../../lib/uuid.ts";
+import { resolveCommandDraftPolicy } from "./chat-command-draft-policy.ts";
 import {
   dispatchChatSlashCommand,
   localSlashCommandKeepsDraftInput,
@@ -97,14 +98,14 @@ import {
   type ChatSubmitGuard,
 } from "./chat-submit-guard.ts";
 import { attachmentBatchRejection } from "./components/chat-attachment-admission.ts";
-import { recordNonTranscriptInputHistory } from "./input-history.ts";
+import { activeChatInputRecall, recordNonTranscriptInputHistory } from "./input-history.ts";
 import {
   captureOutboxPayloadOwner,
   outboxPayloadError,
   prepareOutboxPayload,
   retireOutboxPayload,
 } from "./outbox-payloads.ts";
-import { foldPastedTextAttachments } from "./pasted-text-card.ts";
+import { foldPastedTextAttachments, isPastedTextAttachment } from "./pasted-text-card.ts";
 import { activeQueuedMessageEdit, retireEditedQueuedMessageSource } from "./queued-message-edit.ts";
 import {
   chatFailureRunId,
@@ -223,7 +224,23 @@ async function submitChat(
       rawParsedCommand.command.key === "models" ||
       (rawParsedCommand.command.key === "model" && rawParsedCommand.args === "") ||
       (rawParsedCommand.command.key === "reset" && isChatResetCommand(rawMessage)));
-  const draft = foldPastedTextAttachments(rawMessage, keepsDraftInput ? [] : attachmentsToSend);
+  const draftCommand =
+    !keepsDraftInput && !widgetPrompt && !forwardsInlineHelp ? rawParsedCommand : null;
+  const draftPolicy =
+    draftCommand && (previousReplyTarget || attachmentsToSend.some(isPastedTextAttachment))
+      ? resolveCommandDraftPolicy(
+          host,
+          draftCommand.command,
+          draftCommand.args,
+          attachmentsToSend,
+          previousReplyTarget,
+          fromComposer ? activeChatInputRecall(host) : undefined,
+        )
+      : undefined;
+  const draft = foldPastedTextAttachments(
+    rawMessage,
+    keepsDraftInput ? [] : (draftPolicy?.foldedAttachments ?? attachmentsToSend),
+  );
   const submitted = trimHumanMentions(draft.text, draftMentions);
   let userMessage = intent ? draft.text : submitted.text;
   const submittedAtMs = performance.now();
@@ -232,7 +249,8 @@ async function submitChat(
   const submittedSessionId = host.currentSessionId;
   const submittedLeaf = host.chatDisplayedLeafEntryId;
   const inlineFailures = readChatFailureEvidence(host, submittedSessionKey)?.pending;
-  const supersededFailureRunId = recoveryRunId ?? chatFailureRunId(host.chatRunError, review);
+  const supersededFailureRunId =
+    recoveryRunId ?? chatFailureRunId(host.chatRunError, review, host.chatMessages);
   const submittedConnectionIsCurrent = captureChatConnectionOwner(host, false);
   const submittedOwnerIsCurrent = captureOutboxPayloadOwner(host);
   const scopeIsCurrent = () => submittedOwnerIsCurrent() && host.sessionKey === submittedSessionKey;
@@ -259,7 +277,11 @@ async function submitChat(
           attachmentsToSend,
           previousMentions,
           previousReplyTarget,
-          keepsDraftInput ? "draft" : retainAttachments,
+          keepsDraftInput
+            ? "draft"
+            : draftPolicy
+              ? { pastedText: "keep", otherAttachments: retainAttachments }
+              : retainAttachments,
           sentReplyTarget,
         )
       : {};
@@ -387,25 +409,39 @@ async function submitChat(
         return undefined;
       }
       host.chatRunError = null;
-      const question = extractCompanionCommandQuestion(userMessage);
-      const images = deliveredAttachments.filter((item) => item.mimeType.startsWith("image/"));
-      const submitKey = chatSubmitKey(host, "local", message, images);
+      const text = extractCompanionCommandQuestion(userMessage);
+      const reply = fromComposer ? previousReplyTarget : opts.replyTargetOverride;
+      const keepReply = Boolean(
+        reply && ((!text && !attachments) || !acceptsChatAmbientContext(text)),
+      );
+      const quote = reply && !keepReply ? prependReplyQuote("", reply) : "";
+      if (/(?<!\\)(?:\\\\)*\$[\w:-]*[a-z]/u.test(quote.normalize("NFC"))) {
+        showToast({ severity: "error", message: t("chat.composer.sideChatQuotedSkill") });
+        return undefined;
+      }
+      const question = quote + text;
+      const submitKey = chatSubmitKey(host, "local", message, deliveredAttachments);
       await withChatSubmitGuard(host, submitKey, submitGuardOptions, async () => {
         recordHistory();
-        if (images.length) {
-          const sent = await host.openSessionCompanion?.(question, images);
-          if (!sent || !submitGuardOptions.isCurrent()) {
-            return;
-          }
+        const open = () =>
+          attachments
+            ? host.openSessionCompanion?.(question, attachments)
+            : host.openSessionCompanion?.(question);
+        const waitForOpen = Boolean(attachments) || keepReply;
+        if (waitForOpen && (!(await open()) || !submitGuardOptions.isCurrent())) {
+          return;
+        }
+        const composer = clearComposer("annotations", Boolean(reply && !keepReply));
+        if (keepReply && composer.previousReplyTarget) {
+          host.chatReplyTarget = composer.previousReplyTarget;
+          host.composerDraftChanged?.();
         }
         const recovery = captureChatCommandComposerRecovery(
           host,
           submitGuardOptions.scope,
-          clearComposer(
-            images.length ? { sentIds: new Set(images.map((image) => image.id)) } : "all",
-          ),
+          composer,
         );
-        const opened = images.length > 0 || (await host.openSessionCompanion?.(question));
+        const opened = waitForOpen || (await open());
         settleChatCommandComposer(
           host,
           recovery,
@@ -511,7 +547,7 @@ async function submitChat(
             inlineFailures,
           );
           recordHistory();
-          clearComposer("all");
+          const { previousRecall } = clearComposer("all");
           const queued = enqueueChatMessage(
             host,
             message,
@@ -533,6 +569,7 @@ async function submitChat(
             if (fromComposer && result !== "unverified") {
               host.chatMessage = previousDraft;
               host.chatMentions = previousMentions ?? [];
+              host.chatInputRecall = previousRecall;
               host.chatReplyTarget = previousReplyTarget;
               host.chatAttachments = attachmentsToSend;
               host.composerDraftChanged?.();
@@ -552,6 +589,10 @@ async function submitChat(
       const isRunCommand = waitsForPicker || key === "steer";
       const forksConversation = key === "fork";
       const opensChatWithMessage = key === "new" && parsed.args.trim() !== "";
+      const newChatReply =
+        opensChatWithMessage && fromComposer && acceptsChatAmbientContext(parsed.args)
+          ? previousReplyTarget
+          : null;
       const exportsSession = key === "export-session";
       const dispatchLocalCommand = async () => {
         if (waitsForPicker && !(await waitForSubmittedRoute(host, submittedSessionKey))) {
@@ -576,7 +617,10 @@ async function submitChat(
         recordHistory();
         const recoveryComposer = exportsSession
           ? undefined
-          : clearComposer(forksConversation ? "all" : isRunCommand ? "annotations" : "references");
+          : clearComposer(
+              forksConversation ? "all" : isRunCommand ? "annotations" : "references",
+              Boolean(newChatReply),
+            );
         const recovery = captureChatCommandComposerRecovery(host, recoveryScope, recoveryComposer);
         if (isRunCommand) {
           scheduleChatScroll(host, true, false, { source: "manual" });
@@ -584,7 +628,7 @@ async function submitChat(
         const dispatchResult = await dispatchChatSlashCommand(
           host,
           key,
-          parsed.args,
+          newChatReply ? prependReplyQuote(parsed.args, newChatReply) : parsed.args,
           isRunCommand || opensChatWithMessage ? deliveredAttachments : undefined,
         );
         const completed = dispatchResult === "completed";
@@ -620,7 +664,10 @@ async function submitChat(
   }
 
   const { replyTargetOverride = previousReplyTarget } = opts;
-  const replyTarget = inlineEdit || recoveryRunId || keepsDraftInput ? null : replyTargetOverride;
+  const replyTarget =
+    inlineEdit || recoveryRunId || keepsDraftInput || draftPolicy?.replyBelongsToDraft
+      ? null
+      : replyTargetOverride;
   const replyToId = inlineEdit
     ? inlineEdit.replyToId
     : replyTarget?.sourceMessageId?.trim() || undefined;

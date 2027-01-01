@@ -32,6 +32,10 @@ export type ModelProfileWorkspaceContext = Readonly<{
 
 export type PreparedModelProfile = Readonly<{
   resolved: AgentProfileV2Resolved;
+  editor?: Readonly<{
+    preference: "apply_patch" | "edit_write";
+    origin: AgentProfileV2Origin;
+  }>;
   toolCatalog?: Readonly<{ mode: "compact"; origin: AgentProfileV2Origin }>;
   workspaceContext?: Readonly<{
     defaults: ModelProfileWorkspaceContext;

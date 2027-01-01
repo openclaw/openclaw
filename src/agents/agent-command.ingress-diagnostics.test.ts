@@ -81,7 +81,7 @@ async function runIngress(
       },
     },
   });
-  await agentCommandFromGatewayIngress(
+  const completed = await agentCommandFromGatewayIngress(
     {
       message: "hello",
       sessionId: "sess-abc",
@@ -93,6 +93,7 @@ async function runIngress(
     },
     ...GATEWAY_INGRESS_ARGS,
   );
+  expect(completed?.payloads).toContainEqual(expect.objectContaining({ text: "Test answer" }));
   expect(state.runAgentAttemptMock).toHaveBeenCalledOnce();
   return mocks.emitTrustedDiagnosticEvent.mock.calls
     .map(([event]) => event)
@@ -100,6 +101,13 @@ async function runIngress(
 }
 
 describe("agent command ingress usage diagnostics", () => {
+  it("returns the answer even if usage reporting fails", async () => {
+    mocks.emitTrustedDiagnosticEvent.mockImplementationOnce(() => {
+      throw new Error("usage reporting unavailable");
+    });
+    expect(await runIngress()).toEqual([expect.objectContaining({ type: "model.usage" })]);
+  });
+
   it("emits turn usage with the current run channel", async () => {
     const events = await runIngress({}, { runContext: { messageChannel: "discord" } });
     expect(events).toEqual([

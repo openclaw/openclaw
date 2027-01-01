@@ -4,6 +4,7 @@ import {
   collectImageOmissions,
   readImageOmissions,
 } from "../../../packages/agent-core/src/harness/session/image-omission.js";
+import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import {
   observeSessionTranscriptDatabase,
   readObservedSessionTranscriptDatabase,
@@ -181,7 +182,7 @@ export class SessionManagerCore extends SessionManagerNavigation {
     return this.transcriptVersion;
   }
 
-  /** @deprecated Await setSessionTargetAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await setSessionTargetAsync. Removal is pending until published plugins have migrated. */
   setSessionTarget(target: SessionTranscriptRuntimeTarget): void {
     prepareSessionManagerSync("setSessionTarget", target, this);
     this.setSessionTargetSync(target);
@@ -366,7 +367,7 @@ export class SessionManagerCore extends SessionManagerNavigation {
     };
   }
 
-  /** @deprecated Await reloadPersistedTranscriptAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await reloadPersistedTranscriptAsync. Removal is pending until published plugins have migrated. */
   reloadPersistedTranscript(): void {
     prepareSessionManagerSync("reloadPersistedTranscript", this.persistenceTarget, this);
     this.reloadPersistedTranscriptSync();
@@ -850,6 +851,27 @@ export class SessionManagerCore extends SessionManagerNavigation {
     }
     const omitted = new Set(collectImageOmissions(branch).keys());
     return planImageOmissions(live, omitted, stored.bytes - maxBytes * 0.4);
+  }
+
+  /**
+   * Earlier images to leave out because the request itself is too large. Attached images are
+   * stored as references, so their size shows only in the request.
+   */
+  planRequestImageOmissions(
+    defaultLimits: { maxBytes: number; maxEvents: number },
+    requestImageBytes: number,
+    measureAttachedImages: (message: AgentMessage) => number,
+  ) {
+    const maxBytes = this.getHistoryGuardLimits(defaultLimits).maxBytes * MAX_LOADED_HISTORY_RATIO;
+    if (requestImageBytes < maxBytes * 0.8) {
+      return undefined;
+    }
+    const branch = this[sessionManagerReadTranscriptBranch]();
+    const live = branch.slice(this.resolveLiveHistoryStart(branch));
+    const omitted = new Set(collectImageOmissions(branch).keys());
+    const plan = (targetBytes: number) =>
+      planImageOmissions(live, omitted, requestImageBytes - targetBytes, measureAttachedImages);
+    return plan(maxBytes * 0.4) ?? plan(maxBytes * 0.8 - 1);
   }
 
   private countOmittedImageBytes(branch: readonly SessionEntry[], start: number): number {

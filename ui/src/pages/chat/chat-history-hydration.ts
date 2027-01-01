@@ -79,7 +79,7 @@ import {
   publishChatSessionProjection,
 } from "./history-merge.ts";
 import { restoreSavedRecordings } from "./saved-recordings.ts";
-import { applySessionMessagePayload } from "./session-message-apply.ts";
+import { applyHistoryDeltaMessages } from "./session-message-apply.ts";
 import { readChatHistoryCursor, readChatHistoryState } from "./session-message-cache.ts";
 import {
   isLiveTerminalForRun,
@@ -831,10 +831,7 @@ export async function hydrateChatHistory(
         throw new Error("chat history delta omitted uncached session metadata");
       }
       const runActive = isSessionRunStateActive(response.sessionInfo);
-      for (const payload of response.messages) {
-        applySessionMessagePayload(state, payload, runActive, { kind: "history-delta" });
-      }
-      const historyProjection = getChatSessionProjection(state);
+      const historyProjection = applyHistoryDeltaMessages(state, response.messages, runActive);
       if (Object.hasOwn(response.sessionInfo, "activeLeafEntryId")) {
         state.chatDisplayedLeafEntryId = response.sessionInfo.activeLeafEntryId?.trim() || null;
       }

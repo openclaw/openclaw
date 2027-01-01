@@ -274,7 +274,7 @@ public actor OpenClawWatchMessageJournal {
                     // Retirement grants no dispatch authority. Cancellable Forget
                     // must not block recovery of this or another Gateway's work.
                     _ = try Self.requirePersistedGeneration(db, context: command.context)
-                    if !command.text.hasPrefix("/"),
+                    if command.canSendAgain,
                        (try? Self.requireContext(db, context: command.context, matchRoutingContract: false)) != nil
                     { continue }
                     try Self.storeTerminal(

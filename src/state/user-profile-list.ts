@@ -61,10 +61,7 @@ export function readUserProfileId(profileId: string, options: OpenClawStateDatab
   return readProfileCatalog(options, (rows) => resolveCatalogProfile(rows, profileId)?.id);
 }
 
-export function readUserProfileIdentity(
-  profileId: string,
-  options: OpenClawStateDatabaseOptions = {},
-) {
+function readUserProfileIdentity(profileId: string, options: OpenClawStateDatabaseOptions = {}) {
   return readProfileCatalog(options, (resident) =>
     projectCatalogUserProfileIdentity(resident, profileId),
   );
