@@ -1,11 +1,8 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { listen } from "../lib/reactive/listener.ts";
 
-type HostMessage = (event: MessageEvent<unknown>) => void;
-
-type ToolbarBridge = {
+type ToolbarBridge = Pick<EventTarget, "addEventListener" | "removeEventListener"> & {
   postMessage(message: string): void;
-  addEventListener(type: "message", handler: HostMessage): void;
-  removeEventListener(type: "message", handler: HostMessage): void;
 };
 
 export type NativeTerminalHost = { gatewayName?: string; keyboardVisible?: boolean };
@@ -48,10 +45,11 @@ export function nativeTerminalToolbar(): NativeTerminalToolbar | undefined {
   return {
     back: () => send("back"),
     setVisible: (visible) => send(visible ? "shown" : "hidden"),
-    onHost: (listener) => {
-      const receive: HostMessage = ({ data }) => listener(readHost(data));
-      bridge.addEventListener("message", receive);
-      return () => bridge.removeEventListener("message", receive);
-    },
+    onHost: (listener) =>
+      listen(bridge, "message", (event) => {
+        if ("data" in event) {
+          listener(readHost(event.data));
+        }
+      }),
   };
 }

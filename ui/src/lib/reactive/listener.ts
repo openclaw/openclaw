@@ -29,7 +29,10 @@ type NativeEventMap<T> = (T extends Window | typeof globalThis
                             : Record<string, Event>) &
   Record<string, Event>;
 
-export function listen<T extends EventTarget, K extends string>(
+export function listen<
+  T extends Pick<EventTarget, "addEventListener" | "removeEventListener">,
+  K extends string,
+>(
   target: T,
   type: K,
   handler: ((event: NativeEventMap<T>[K]) => void) | EventListenerObject,
