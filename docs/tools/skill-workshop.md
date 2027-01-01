@@ -184,8 +184,8 @@ A write is refused when it breaks one of these rules:
   Absolute paths, traversal, and symlinks are refused.
 - Internal harness wrapper names (host-prefixed or runtime-scoped tool wrappers) are refused in
   markdown files; name the portable tool or CLI command instead.
-- Subagent, cron, and hook runs can read learned skills with `list` and `view`, while edits require
-  a live primary or ACP session (or a background review).
+- Subagent, scheduled cron, and hook runs can read learned skills with `list` and `view`, while
+  edits require a live primary or ACP session (or a Workshop-owned background review).
 - The security scanner must not find a critical problem, such as a literal secret.
 
 `Advisory (not blocking)` lines in a result are style suggestions. The write succeeded.

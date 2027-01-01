@@ -571,10 +571,28 @@ it("refuses internal harness wrapper IDs and oversized total markdown across a s
   );
   await write("references/legacy.md", `${"l".repeat(26_000)}\n`);
 
-  await seed("legacy-wrapper", skill("legacy-wrapper", "1. Run openclaw_direct__node_exec."));
+  await seed(
+    "legacy-wrapper",
+    skill(
+      "legacy-wrapper",
+      "1. Run openclaw_direct__node_exec.\n2. Retry openclaw_direct__node_exec.",
+    ),
+  );
   await lib.archiveWorkshopSkill(ctx, { name: "legacy-wrapper" });
   await lib.restoreWorkshopSkill(ctx, { name: "legacy-wrapper" });
   expect(await readLive("legacy-wrapper")).toContain("openclaw_direct__node_exec");
+
+  await patch(
+    "1. Run openclaw_direct__node_exec.",
+    "1. Run `git commit -S`.",
+    ctx,
+    "legacy-wrapper",
+  );
+  expect(await readLive("legacy-wrapper")).toContain("1. Run `git commit -S`.");
+  await refuses(
+    patch("2. Retry openclaw_direct__node_exec.", "2. Call functions.exec.", ctx, "legacy-wrapper"),
+    'internal harness wrapper "functions.exec"',
+  );
 });
 
 describe("archiveUnusedWorkshopSkills", () => {

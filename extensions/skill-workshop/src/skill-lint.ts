@@ -11,16 +11,34 @@ const NO_OP_WORDS =
 const SHOUTING = /\bIMPORTANT\b/g;
 const NEGATION_LINE = /^(?:[-*+]|\d+[.)])?\s*(?:\*\*)?(?:never|don['’]t|do not)\b/i;
 const NARRATIVE_LINE = /^(?:[-*+]\s*)?(?:\*\*)?(?:UPDATE|NOTE|EDIT)\b|\b20\d\d-\d\d-\d\d\b/;
-const APPROVAL_WALL_LINE =
-  /\b(?:separate(?:ly)?\s+authoriz\w+|explicit\s+authorization\s+for\s+the\s+repository)\b/i;
-const INTERNAL_HARNESS_WRAPPER = /\b(?:openclaw_direct__[a-z0-9_]+|functions\.exec)\b/i;
+const INTERNAL_HARNESS_WRAPPER = /\b(?:openclaw_direct__[a-z0-9_]+|functions\.exec)\b/gi;
 
-export function findBlockingSkillLintError(content: string): string | undefined {
-  const match = INTERNAL_HARNESS_WRAPPER.exec(content);
-  if (!match) {
-    return undefined;
+function countInternalHarnessWrappers(
+  content: string,
+): Map<string, { raw: string; count: number }> {
+  const counts = new Map<string, { raw: string; count: number }>();
+  for (const match of content.matchAll(INTERNAL_HARNESS_WRAPPER)) {
+    const raw = match[0];
+    const key = raw.toLowerCase();
+    const existing = counts.get(key);
+    counts.set(key, { raw: existing?.raw ?? raw, count: (existing?.count ?? 0) + 1 });
   }
-  return `Skill references internal harness wrapper "${match[0]}"; name the portable tool or CLI command instead.`;
+  return counts;
+}
+
+export function findBlockingSkillLintError(
+  content: string,
+  previousContent = "",
+): string | undefined {
+  const previousCounts = previousContent
+    ? countInternalHarnessWrappers(previousContent)
+    : undefined;
+  for (const [key, { raw, count }] of countInternalHarnessWrappers(content)) {
+    if (count > (previousCounts?.get(key)?.count ?? 0)) {
+      return `Skill references internal harness wrapper "${raw}"; name the portable tool or CLI command instead.`;
+    }
+  }
+  return undefined;
 }
 
 function lintSkillMarkdown(content: string): { rule: string; message: string }[] {
@@ -69,11 +87,6 @@ function lintSkillMarkdown(content: string): { rule: string; message: string }[]
       "narrative",
       prose.some((line) => NARRATIVE_LINE.test(line)) &&
         "found an update note or date; fold the lesson into the step it changes.",
-    ],
-    [
-      "approval-wall",
-      prose.some((line) => APPROVAL_WALL_LINE.test(line)) &&
-        "avoid inventing extra approval gates beyond existing task or repository authority; state the real permission boundary instead.",
     ],
   ];
   return checks.flatMap(([rule, message]) => (message ? [{ rule, message }] : []));

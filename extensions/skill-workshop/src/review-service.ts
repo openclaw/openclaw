@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { OpenClawPluginApi, PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
-import { isSubagentSessionKey } from "openclaw/plugin-sdk/routing";
 import {
   hasActiveSessionRuns,
   isInternalSessionEffectsKey,
@@ -165,9 +164,7 @@ export function registerSkillWorkshopReview(api: OpenClawPluginApi): void {
       return;
     }
     const rawSessionKey = ctx.sessionKey?.trim();
-    const skipBaselineNote =
-      Boolean(rawSessionKey && isInternalSessionEffectsKey(rawSessionKey)) ||
-      Boolean(ctx.sandboxed && rawSessionKey && isSubagentSessionKey(rawSessionKey));
+    const skipBaselineNote = Boolean(rawSessionKey && isInternalSessionEffectsKey(rawSessionKey));
     try {
       if (!skipBaselineNote) {
         await noteUnusedArchiveTurn(agentId, ctx).catch((error: unknown) => {

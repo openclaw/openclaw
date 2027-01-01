@@ -74,7 +74,7 @@ it("runs daily maintenance once per agent as a service job that a stop waits for
   expect(mocks.diet).not.toHaveBeenCalled();
 });
 
-it("skips unused-archive baseline notes for internal session-effects and sandboxed subagent turns", async () => {
+it("skips unused-archive baseline notes for internal session-effects turns while keeping sandboxed turns observed", async () => {
   mocks.note.mockClear();
   mocks.archive.mockResolvedValue([]);
   const runtime = createPluginRuntimeMock();
@@ -95,6 +95,8 @@ it("skips unused-archive baseline notes for internal session-effects and sandbox
       sessionKey: "agent:main:internal-session-effects:skill-workshop-review_1",
     },
   );
+  expect(mocks.note).not.toHaveBeenCalled();
+
   await agentEnd?.(
     {},
     {
@@ -103,8 +105,6 @@ it("skips unused-archive baseline notes for internal session-effects and sandbox
       sandboxed: true,
     },
   );
-  expect(mocks.note).not.toHaveBeenCalled();
-
   await agentEnd?.(
     {},
     {
@@ -113,5 +113,5 @@ it("skips unused-archive baseline notes for internal session-effects and sandbox
       agentHarnessId: "codex",
     },
   );
-  expect(mocks.note).toHaveBeenCalledTimes(1);
+  expect(mocks.note).toHaveBeenCalledTimes(2);
 });

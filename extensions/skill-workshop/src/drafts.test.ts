@@ -180,3 +180,31 @@ it("creates a new skill from a draft and leaves the inbox when a draft changes n
   expect(await applyWorkshopDraft(ctx, same)).toEqual([]);
   expect(await listWorkshopDrafts({}, "main")).toEqual([]);
 });
+
+it("applies pre-existing legacy drafts with wrapper mentions while enforcing the aggregate markdown budget", async () => {
+  const legacyId = "deploy-legacy-wrapper";
+  const legacyDir = path.join(resolveWorkshopDraftsDir({}, "main"), legacyId);
+  await fs.mkdir(legacyDir, { recursive: true });
+  await fs.writeFile(
+    path.join(legacyDir, "SKILL.md"),
+    skillFile("deploy", "1. Call openclaw_direct__node_exec."),
+  );
+  const [applied] = await applyWorkshopDraft(ctx, legacyId);
+  expect(applied?.action).toBe("write_file");
+  expect((await viewWorkshopSkill({}, "main", "deploy")).content).toContain(
+    "openclaw_direct__node_exec",
+  );
+
+  await writeWorkshopSkillFile(ctx, {
+    name: "deploy",
+    filePath: "references/notes.md",
+    content: `${"r".repeat(30_000)}\n`,
+  });
+  const oversizedDraftId = await saveWorkshopDraft({}, "main", {
+    name: "deploy",
+    content: skillFile("deploy", "s".repeat(19_000)),
+  });
+  await expect(applyWorkshopDraft(ctx, oversizedDraftId)).rejects.toThrow(
+    "markdown files would total",
+  );
+});

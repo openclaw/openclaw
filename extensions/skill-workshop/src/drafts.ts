@@ -112,7 +112,13 @@ export async function saveWorkshopDraft(
       `Invalid skill name "${params.name}": use lowercase letters, digits, or hyphens (e.g. "deploy-staging").`,
     );
   }
-  validateWorkshopSkillFile(config, params.name, SKILL_FILE, params.content);
+  const liveSkillPath = path.join(
+    resolveWorkshopSkillsDir(config, agentId),
+    params.name,
+    SKILL_FILE,
+  );
+  const previousContent = await fs.readFile(liveSkillPath, "utf8").catch(() => undefined);
+  validateWorkshopSkillFile(config, params.name, SKILL_FILE, params.content, { previousContent });
   if ((await listWorkshopDrafts(config, agentId)).length >= MAX_DRAFTS) {
     throw new WorkshopWriteError(
       `${MAX_DRAFTS} drafts are already waiting for review. Save nothing; the user reviews drafts with /learn drafts.`,
@@ -233,7 +239,9 @@ async function applyDraft(
             : MAX_SKILL_SUPPORT_FILE_BYTES,
       })
     ).buffer;
-    validateWorkshopSkillFile(ctx.config, name, file, content.toString("utf8"));
+    validateWorkshopSkillFile(ctx.config, name, file, content.toString("utf8"), {
+      checkBlockingLint: false,
+    });
     const liveContent = await fs.readFile(path.join(skillDir, file)).catch(() => null);
     if (!liveContent?.equals(content)) {
       files.push([file, content]);

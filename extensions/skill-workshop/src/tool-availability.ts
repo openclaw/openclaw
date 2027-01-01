@@ -4,6 +4,8 @@ import {
   parseAgentSessionKey,
 } from "openclaw/plugin-sdk/routing";
 
+const UNATTENDED_WRITE_BLOCKED_TRIGGERS = new Set(["cron", "heartbeat", "memory", "overflow"]);
+
 export function resolveSkillWorkshopToolConstructionBlock(context: {
   sandboxed?: boolean;
 }): { detail: string; fix: string } | undefined {
@@ -16,20 +18,28 @@ export function resolveSkillWorkshopToolConstructionBlock(context: {
   return undefined;
 }
 
-export function resolveSkillWorkshopWriteSessionBlock(sessionKey?: string): string | undefined {
-  const raw = sessionKey?.trim();
-  if (!raw) {
-    return undefined;
-  }
-  const rest = (parseAgentSessionKey(raw)?.rest ?? raw).toLowerCase();
+export function resolveSkillWorkshopWriteSessionBlock(context: {
+  sessionKey?: string;
+  runTrigger?: string;
+  scheduledRun?: boolean;
+}): string | undefined {
+  const raw = context.sessionKey?.trim();
+  const rest = raw ? (parseAgentSessionKey(raw)?.rest ?? raw).toLowerCase() : "";
+  const trigger = context.runTrigger?.trim().toLowerCase();
   const blocked =
-    isSubagentSessionKey(raw) || rest.includes(":subagent:")
+    raw && isSubagentSessionKey(raw)
       ? "subagent"
-      : isCronSessionKey(raw) || rest.startsWith("cron:")
-        ? "cron"
-        : rest.startsWith("hook:")
+      : context.scheduledRun === true
+        ? trigger === "event" || rest.startsWith("hook:")
           ? "hook"
-          : undefined;
+          : "cron"
+        : trigger && UNATTENDED_WRITE_BLOCKED_TRIGGERS.has(trigger)
+          ? trigger
+          : raw && (isCronSessionKey(raw) || rest.startsWith("cron:"))
+            ? "cron"
+            : rest.startsWith("hook:")
+              ? "hook"
+              : undefined;
   if (!blocked) {
     return undefined;
   }

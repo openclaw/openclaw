@@ -307,7 +307,9 @@ function buildCandidate(params: {
     }
   }
   for (const [file, content] of files) {
-    validateWorkshopSkillFile(params.config, params.name, file, content);
+    validateWorkshopSkillFile(params.config, params.name, file, content, {
+      previousContent: params.liveSkillMd,
+    });
   }
   return { skillMd, references };
 }

@@ -44,15 +44,6 @@ describe("skillWriteAdvisories", () => {
       skill(CLEAN_DESCRIPTION, `${CLEAN_BODY}\nUPDATE: health moved to /ready on 2026-09-01.`),
       skill(CLEAN_DESCRIPTION, `${CLEAN_BODY}\nNote: run \`date -d 2026-09-01\` in UTC.`),
     ],
-    [
-      "approval-wall",
-      /avoid inventing extra approval gates/,
-      skill(
-        CLEAN_DESCRIPTION,
-        `${CLEAN_BODY}\n3. Separately authorize publication before pushing.`,
-      ),
-      skill(CLEAN_DESCRIPTION, `${CLEAN_BODY}\n3. Push within the delegated task scope.`),
-    ],
   ])("%s fires only on the bad shape", (_rule, message, bad, good) => {
     expect(skillWriteAdvisories("", bad)).toEqual([expect.stringMatching(message)]);
     expect(skillWriteAdvisories("", good)).toEqual([]);
@@ -84,5 +75,19 @@ describe("skillWriteAdvisories", () => {
     expect(
       findBlockingSkillLintError(skill(CLEAN_DESCRIPTION, "1. Run `git commit -S` via exec.")),
     ).toBeUndefined();
+
+    const legacy = skill(
+      CLEAN_DESCRIPTION,
+      "1. Call openclaw_direct__node_exec.\n2. Retry openclaw_direct__node_exec.",
+    );
+    expect(
+      findBlockingSkillLintError(
+        skill(CLEAN_DESCRIPTION, "1. Run git commit -S.\n2. Retry openclaw_direct__node_exec."),
+        legacy,
+      ),
+    ).toBeUndefined();
+    expect(findBlockingSkillLintError(`${legacy}3. Call functions.exec too.\n`, legacy)).toMatch(
+      /internal harness wrapper "functions\.exec"/,
+    );
   });
 });

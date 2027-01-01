@@ -27,7 +27,11 @@ function createConfiguredSkillWorkshopTool(ctx: OpenClawPluginToolContext<2>) {
   const runId = ctx.runId?.trim();
   const writeBlockedReason = reviewOf
     ? undefined
-    : resolveSkillWorkshopWriteSessionBlock(sessionKey);
+    : resolveSkillWorkshopWriteSessionBlock({
+        sessionKey,
+        runTrigger: ctx.runTrigger,
+        scheduledRun: ctx.scheduledRun,
+      });
   return createSkillWorkshopTool({
     config,
     agentId: ctx.agentId ?? "main",
