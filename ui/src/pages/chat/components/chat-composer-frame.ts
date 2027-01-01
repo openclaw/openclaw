@@ -126,11 +126,7 @@ export function createChatComposerContext(
     }
     state.composerTextarea = nextTextarea;
     if (nextTextarea) {
-      observeTextareaOverflow(
-        nextTextarea,
-        () => props.getTranscriptElement?.() ?? null,
-        () => state.composerContext,
-      );
+      observeTextareaOverflow(nextTextarea, () => state.composerContext);
       scheduleTextareaHeightAdjustment(nextTextarea);
       if (state.restoreComposerFocus) {
         state.restoreComposerFocus = false;

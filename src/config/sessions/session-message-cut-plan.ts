@@ -430,6 +430,7 @@ function buildMessageCutSessionEntry(
     resumeAfterRestart: undefined,
     abortCutoffMessageSid: undefined,
     abortCutoffTimestamp: undefined,
+    queuePausedAt: undefined,
     ...(forked
       ? {
           forkSource: buildSessionForkSource(

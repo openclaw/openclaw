@@ -8,6 +8,10 @@ import {
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { withTimeout } from "openclaw/plugin-sdk/security-runtime";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
@@ -244,6 +248,63 @@ function installPairingMonitorRuntime(
 }
 
 describe("IRC automatic reply outcomes", () => {
+  it("applies DM isolation and identity unlinking without reconnecting", async ({ signal }) => {
+    onTestFinished(clearRuntimeConfigSnapshot);
+    const core = installMonitorRuntime();
+    const dispatch = vi.mocked(core.channel.reply.dispatchReplyWithBufferedBlockDispatcher);
+    await withIngressQueue(async (_queue, resources) => {
+      const left = await resources.server(startMonitorServer());
+      const right = await resources.server(startMonitorServer());
+      const config: CoreConfig = {
+        ...monitorConfig(left.port, "bot", {
+          dmPolicy: "open",
+          allowFrom: ["*"],
+          channels: ["#openclaw"],
+          accounts: { left: { port: left.port }, right: { port: right.port } },
+        }),
+        agents: { ownership: "explicit", entries: { main: {} } },
+        bindings: [{ agentId: "main", match: { channel: "irc", accountId: "*" } }],
+        session: {
+          dmScope: "main",
+          identityLinks: { shared: ["irc:alice", "irc:bob"] },
+        },
+      };
+      setRuntimeConfigSnapshot(config, config);
+      await resources.monitor({ config, accountId: "left" });
+      await resources.monitor({ config, accountId: "right" });
+      await withinTest(Promise.all([left.joined, right.joined]), signal);
+      const sendPair = async () => {
+        for (const [accountId, server, sender] of [
+          ["left", left, "alice"],
+          ["right", right, "bob"],
+        ] as const) {
+          const completed = observeIngressCompletion(resources.queue(accountId));
+          server.sendInbound("bot", false, sender);
+          await withinTest(completed, signal);
+        }
+      };
+      await sendPair();
+      const isolated: CoreConfig = {
+        ...config,
+        session: { ...config.session, dmScope: "per-account-channel-peer" },
+      };
+      setRuntimeConfigSnapshot(isolated, isolated);
+      await sendPair();
+      const unlinked: CoreConfig = { ...config, session: { dmScope: "per-channel-peer" } };
+      setRuntimeConfigSnapshot(unlinked, unlinked);
+      await sendPair();
+      expect(dispatch.mock.calls.map(([{ ctx }]) => [ctx.AccountId, ctx.SessionKey])).toEqual([
+        ["left", "agent:main:main"],
+        ["right", "agent:main:main"],
+        ["left", "agent:main:irc:left:direct:shared"],
+        ["right", "agent:main:irc:right:direct:shared"],
+        ["left", "agent:main:irc:direct:alice"],
+        ["right", "agent:main:irc:direct:bob"],
+      ]);
+      expect([left.connectionCount, right.connectionCount]).toEqual([1, 1]);
+    });
+  });
+
   it("keeps the caption and later link when replying with a local file", async ({ signal }) => {
     await withIngressQueue(async (_queue, resources) => {
       const core = createPluginRuntimeMock();

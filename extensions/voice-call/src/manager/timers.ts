@@ -35,6 +35,21 @@ export function resolveCallMaxDurationSeconds(
     : configuredCap;
 }
 
+export function isInboundCallOverdue(
+  config: Pick<CallManagerContext["config"], "maxConcurrentInboundCalls" | "maxDurationSeconds">,
+  call: CallRecord,
+): boolean {
+  return (
+    call.direction === "inbound" &&
+    config.maxConcurrentInboundCalls !== undefined &&
+    Date.now() >=
+      (call.answeredAt ?? call.startedAt) +
+        resolveVoiceCallSecondsTimerDelayMs(
+          resolveCallMaxDurationSeconds(call, config.maxDurationSeconds),
+        )
+  );
+}
+
 export function clearMaxDurationTimer(
   ctx: Pick<MaxDurationTimerContext, "maxDurationTimers">,
   callId: CallId,

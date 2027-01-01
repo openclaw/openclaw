@@ -105,6 +105,7 @@ export type WebhookVerificationResult = {
 
 export type WebhookParseOptions = {
   verifiedRequestKey?: string;
+  deferInboundCallState?: boolean;
 };
 
 export type WebhookContext = {
@@ -123,6 +124,8 @@ export type ToolHandlerContext = {
 
 export type ProviderWebhookParseResult = {
   inboundBusy?: boolean;
+  /** Registers inbound call state and renders the response that depends on it. */
+  acceptInboundCall?: () => string;
   events: NormalizedEvent[];
   providerResponseBody?: string;
   providerResponseHeaders?: Record<string, string>;

@@ -29,9 +29,6 @@ export interface VoiceCallProvider {
 
   parseWebhookEvent(ctx: WebhookContext, options?: WebhookParseOptions): ProviderWebhookParseResult;
 
-  /** Drops webhook state allocated while parsing a call the manager did not admit. */
-  releaseUnadmittedCall?(providerCallId: string): void;
-
   consumeInitialTwiML?: (ctx: WebhookContext) => string | null;
 
   initiateCall(input: InitiateCallInput): Promise<InitiateCallResult>;

@@ -96,6 +96,25 @@ describe("manifestConfigSignalPasses", () => {
     };
     expect(configSignal(config, { XAI_API_KEY: "token" })).toBe(expected);
   });
+
+  it("requires own properties when traversing config signal paths", () => {
+    const config = makeConfig({ channels: { demo: { nested: {} } } });
+    const toStringSignal = { rootPath: "channels.demo", required: ["toString"] };
+    for (const signal of [
+      toStringSignal,
+      { rootPath: "channels.demo", required: ["constructor"] },
+      { rootPath: "channels.demo", required: ["nested.valueOf"] },
+      { rootPath: "channels.demo", requiredAny: ["token", "valueOf"] },
+      { rootPath: "channels.__proto__", mode: { default: "poll" } },
+    ]) {
+      expect(manifestConfigSignalPasses({ config, env: {}, signal })).toBe(false);
+    }
+    expect(available({ x_search: { configSignals: [toStringSignal] } }, { config })).toBe(false);
+    const own = makeConfig({ channels: { demo: { toString: "token" } } });
+    expect(manifestConfigSignalPasses({ config: own, env: {}, signal: toStringSignal })).toBe(true);
+    const nullWebSearch = Object.assign(Object.create(null), { apiKey: "token" });
+    expect(configSignal(xaiConfig({ webSearch: nullWebSearch }))).toBe(true);
+  });
 });
 
 describe("hasManifestToolAvailability", () => {

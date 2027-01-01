@@ -317,7 +317,6 @@ export async function findCapacityRefusal(
   try {
     return await refusalStore(storePath, stateRuntime).lookup(providerCallId);
   } catch (error) {
-    // The store cannot hold a refusal under a key it considers invalid.
     if (error instanceof Error && "code" in error && error.code === "PLUGIN_STATE_INVALID_INPUT") {
       return undefined;
     }

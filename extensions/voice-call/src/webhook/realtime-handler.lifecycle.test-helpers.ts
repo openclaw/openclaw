@@ -77,6 +77,7 @@ export function createCarrierLifecycleHarness(
       updateCallMetadata,
       endCall,
       getCallByProviderCallId: vi.fn(() => call),
+      isInboundCallOverdue: () => false,
     } as unknown as CallManager,
     options.resolveCallRegistration ??
       ((record) => ({

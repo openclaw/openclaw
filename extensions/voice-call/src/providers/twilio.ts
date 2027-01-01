@@ -257,30 +257,35 @@ export class TwilioProvider implements VoiceCallProvider {
         event?.direction === "inbound" && event.type !== "call.ended"
           ? (this.currentPublicUrl ?? undefined)
           : undefined;
-      const response = this.generateTwimlResponse(ctx, inboundUrl);
-      if (
-        !response.inboundBusy &&
-        inboundUrl &&
-        event?.providerCallId &&
-        !this.callWebhookUrls.has(event.providerCallId)
-      ) {
-        this.callWebhookUrls.set(event.providerCallId, inboundUrl);
-      }
+      const inboundBusy = this.isInboundTransportBusy(ctx, params);
+      const providerCallId = event?.providerCallId;
+      const respond = () => {
+        const body = inboundBusy
+          ? TwilioProvider.BUSY_TWIML
+          : this.generateTwimlResponse(ctx, inboundUrl);
+        if (
+          !inboundBusy &&
+          inboundUrl &&
+          providerCallId &&
+          !this.callWebhookUrls.has(providerCallId)
+        ) {
+          this.callWebhookUrls.set(providerCallId, inboundUrl);
+        }
+        return body;
+      };
+      const deferred =
+        options?.deferInboundCallState && !inboundBusy && event?.direction === "inbound";
 
       return {
         events: event ? [event] : [],
-        providerResponseBody: response.body,
-        ...(response.inboundBusy ? { inboundBusy: true } : {}),
+        ...(deferred ? { acceptInboundCall: respond } : { providerResponseBody: respond() }),
+        ...(inboundBusy ? { inboundBusy: true } : {}),
         providerResponseHeaders: { "Content-Type": "application/xml" },
         statusCode: 200,
       };
     } catch {
       return { events: [], statusCode: 400 };
     }
-  }
-
-  releaseUnadmittedCall(providerCallId: string): void {
-    this.releaseCallState(providerCallId);
   }
 
   private static parseDirection(direction: string | null): "inbound" | "outbound" | undefined {
@@ -386,10 +391,20 @@ export class TwilioProvider implements VoiceCallProvider {
   private static readonly BUSY_TWIML =
     '<?xml version="1.0" encoding="UTF-8"?><Response><Reject reason="busy"/></Response>';
 
-  private generateTwimlResponse(
-    ctx: WebhookContext,
-    inboundUrl?: string,
-  ): { body: string; inboundBusy?: boolean } {
+  private isInboundTransportBusy(ctx: WebhookContext, params: URLSearchParams): boolean {
+    const callbackType = normalizeOptionalString(ctx.query?.type);
+    const callId = normalizeOptionalString(ctx.query?.callId);
+    return (
+      params.get("Direction") === "inbound" &&
+      this.callStreamMap.size > 0 &&
+      callbackType !== "status" &&
+      callbackType !== "amd" &&
+      ctx.query?.flow !== "listen" &&
+      !(callId && this.twimlStorage.has(callId))
+    );
+  }
+
+  private generateTwimlResponse(ctx: WebhookContext, inboundUrl?: string): string {
     const params = new URLSearchParams(ctx.rawBody);
     const callbackType = normalizeOptionalString(ctx.query?.type);
     const isStatusCallback = callbackType === "status" || callbackType === "amd";
@@ -402,36 +417,34 @@ export class TwilioProvider implements VoiceCallProvider {
 
     if (callId && !isStatusCallback && storedTwiml) {
       this.twimlStorage.delete(callId);
-      return { body: storedTwiml };
+      return storedTwiml;
     }
     if (isStatusCallback) {
-      return { body: TwilioProvider.EMPTY_TWIML };
+      return TwilioProvider.EMPTY_TWIML;
     }
     if (ctx.query?.flow === "listen") {
       const webhookUrl = callSid ? (this.callWebhookUrls.get(callSid) ?? inboundUrl) : undefined;
       if (!webhookUrl) {
-        return { body: TwilioProvider.EMPTY_TWIML };
+        return TwilioProvider.EMPTY_TWIML;
       }
-      return {
-        body: `<?xml version="1.0" encoding="UTF-8"?><Response>
+      return `<?xml version="1.0" encoding="UTF-8"?><Response>
   ${buildSpeechGather(webhookUrl, normalizeOptionalString(ctx.query?.language), normalizeOptionalString(ctx.query?.turnToken))}
-</Response>`,
-      };
+</Response>`;
     }
-    if (direction === "inbound") {
-      if (this.callStreamMap.size > 0) {
-        return { body: TwilioProvider.BUSY_TWIML, inboundBusy: true };
-      }
-    } else if (!(callId && direction?.startsWith("outbound")) && callStatus !== "in-progress") {
-      return { body: TwilioProvider.EMPTY_TWIML };
+    if (
+      direction !== "inbound" &&
+      !(callId && direction?.startsWith("outbound")) &&
+      callStatus !== "in-progress"
+    ) {
+      return TwilioProvider.EMPTY_TWIML;
     }
 
     if (!streamUrl || !callSid) {
-      return { body: TwilioProvider.PAUSE_TWIML };
+      return TwilioProvider.PAUSE_TWIML;
     }
     const url = new URL(streamUrl);
     url.searchParams.set("token", this.getStreamAuthToken(callSid));
-    return { body: this.getStreamConnectXml(url.toString()) };
+    return this.getStreamConnectXml(url.toString());
   }
 
   consumeInitialTwiML(ctx: WebhookContext): string | null {

@@ -964,6 +964,23 @@ describe("controller mailbox scheduling", () => {
     }
   });
 
+  it("lets a newer message pass a paused interrupt until that one is resumed", async () => {
+    const running = activeOperation("running");
+    const paused = interruptSource();
+    const pausedClaim = claimSessionControllerTask(paused, () => {});
+    paused.paused = true;
+    const newer = reserveSource();
+    const newerClaim = claimSessionControllerTask(newer, () => {});
+    running.complete();
+    await vi.waitFor(() => expect(newer.claim).toBeDefined());
+    expect(paused.claim).toBeUndefined();
+    await releaseClaim(await newerClaim);
+    expect(paused.claim).toBeUndefined();
+    paused.paused = undefined;
+    paused.mailbox.wake();
+    await releaseClaim(await pausedClaim);
+  });
+
   it("reserves interrupt D before A settles, then keeps B,C in original order", async () => {
     const a = activeOperation("a");
     const order: string[] = [];

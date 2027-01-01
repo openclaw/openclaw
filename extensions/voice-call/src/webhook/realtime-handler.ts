@@ -725,7 +725,10 @@ export class RealtimeCallHandler {
       await abandonAdmission();
       return null;
     }
-    if (this.manager.getCallByProviderCallId(callSid) !== callRecord) {
+    if (
+      this.manager.getCallByProviderCallId(callSid) !== callRecord ||
+      this.manager.isInboundCallOverdue(callRecord)
+    ) {
       ws.close(1008, "Call is no longer active");
       return null;
     }

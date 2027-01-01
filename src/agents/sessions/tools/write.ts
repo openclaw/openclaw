@@ -15,6 +15,7 @@ import {
 import { assertFileToolNotAborted } from "./file-tool-abort.js";
 import { planFileWriteDiff } from "./file-tool-planning.js";
 import {
+  fileWriteObserver,
   type PersistedFileStat,
   readPersistedFileStat,
   verifyPersistedUtf8File,
@@ -137,10 +138,35 @@ function isWriteRecoveryCandidate(error: unknown, signal: AbortSignal | undefine
   );
 }
 
-function successfulWriteResult(path: string, content: string, details: WriteToolDetails) {
+function countWhitespaceWords(path: string, content: string): number | undefined {
+  if (!/\.(?:md|markdown)$/i.test(path) && !(content.length >= 1024 && /\.txt$/i.test(path))) {
+    return undefined;
+  }
+  const word = /\S+/gu;
+  let count = 0;
+  while (word.test(content)) {
+    count++;
+  }
+  return count;
+}
+
+function writeResult(
+  path: string,
+  absolutePath: string,
+  content: string,
+  details: WriteToolDetails,
+) {
+  const whitespaceWordCount = countWhitespaceWords(absolutePath, content);
+  const target =
+    whitespaceWordCount === undefined
+      ? path
+      : `${path} (${whitespaceWordCount} ${whitespaceWordCount === 1 ? "word" : "words"}) by whitespace`;
+  const receipt = details.changed
+    ? `Successfully wrote ${Buffer.byteLength(content, "utf8")} bytes to ${target}`
+    : `No changes made to ${target}. The file already has identical content.`;
   return textResult(
-    `Successfully wrote ${Buffer.byteLength(content, "utf8")} bytes to ${path}`,
-    details,
+    receipt,
+    whitespaceWordCount === undefined ? details : { ...details, whitespaceWordCount },
   );
 }
 
@@ -170,18 +196,16 @@ export function createWriteTool(
             signal,
           );
           assertFileToolNotAborted(signal);
+          const observer = fileWriteObserver.getStore()?.(absolutePath);
           if (precheck.state === "same") {
-            return textResult(
-              `No changes made to ${path}. The file already has identical content.`,
-              {
-                changed: false,
-              } satisfies WriteToolDetails,
-            );
+            observer?.record(requestedContent, requestedContent);
+            return writeResult(path, absolutePath, requestedContent, { changed: false });
           }
           const content =
             precheck.beforeStat === null
               ? normalizeNewFileLineEndings(absolutePath, requestedContent)
               : requestedContent;
+          let beforeText = precheck.beforeStat === null ? "" : precheck.beforeText;
           let details: WriteToolDetails;
           if (Buffer.byteLength(content, "utf8") > WRITE_DIFF_MAX_BYTES) {
             details =
@@ -192,7 +216,6 @@ export function createWriteTool(
                   : { changed: true };
           } else {
             const beforeStat = precheck.beforeStat;
-            let beforeText = precheck.beforeText;
             if (
               beforeText === undefined &&
               !precheck.readAttempted &&
@@ -218,6 +241,9 @@ export function createWriteTool(
               : await planFileWriteDiff({ path, content, beforeText }, signal);
             details = { changed: true, ...(created === undefined ? {} : { created }), ...receipt };
           }
+          if (observer && beforeText === undefined) {
+            beforeText = await observer.readBefore();
+          }
           assertFileToolNotAborted(signal);
           try {
             await ops.mkdir?.(dir);
@@ -229,7 +255,8 @@ export function createWriteTool(
                 `Write verification failed for ${path}: the persisted regular file does not match the requested content. Inspect the target and retry.`,
               );
             }
-            return successfulWriteResult(path, content, details);
+            observer?.record(beforeText, content);
+            return writeResult(path, absolutePath, content, details);
           } catch (error: unknown) {
             if (isWriteRecoveryCandidate(error, signal)) {
               const verified = await verifyPersistedUtf8File(absolutePath, content, ops, signal);
@@ -238,7 +265,8 @@ export function createWriteTool(
                 (precheck.state === "unknown" &&
                   (await didWriteMetadataChange(absolutePath, precheck.beforeStat, ops, signal)));
               if (verified && changed) {
-                return successfulWriteResult(path, content, details);
+                observer?.record(beforeText, content);
+                return writeResult(path, absolutePath, content, details);
               }
             }
             throw error;

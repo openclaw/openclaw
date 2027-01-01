@@ -25,8 +25,8 @@ import type {
 } from "./app-sidebar-session-types.ts";
 import {
   notifyConfirmedRestore,
-  notifyArchiveOutcome,
   offerAutomationReview,
+  reportArchivedAutomations,
 } from "./session-automation-outcome.ts";
 import type { SessionOrganizerDependencies } from "./session-organizer.ts";
 import { formatBatchSessionRemovalError } from "./session-workspace-recovery.runtime.ts";
@@ -41,9 +41,7 @@ export function notifySessionAutomationChange(
   result: SessionsPatchResult,
 ) {
   if (archived) {
-    if (result.automationPause || session.hasAutomation) {
-      notifyArchiveOutcome(result.automationPause, session.hasAutomation);
-    }
+    void reportArchivedAutomations(scope, [session], result.automationPause);
     return;
   }
   notifyConfirmedRestore(scope, session, result, () =>
@@ -292,12 +290,11 @@ export async function patchSessionRows(
   );
   if (patch.archived) {
     for (const { rows: batch, result } of dispatched) {
-      if (
-        result.automationPause ||
-        batch.some((row, index) => row.hasAutomation && result.outcomes[index]?.ok)
-      ) {
-        notifyArchiveOutcome(result.automationPause, true);
-      }
+      void reportArchivedAutomations(
+        scope,
+        batch.filter((_, index) => result.outcomes[index]?.ok),
+        result.automationPause,
+      );
     }
   } else if (patch.archived === false && successful.length === 1) {
     offerAutomationReview(scope, successful[0]!, () =>

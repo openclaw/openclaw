@@ -612,54 +612,43 @@ openclaw-pending-session-create {
   min-height: 0;
 }
 
-.chat-virtual-sizer,
-.chat-virtual-block {
-  transition-property: none;
-  width: 100%;
-}
-
 @property --chat-follow-offset {
   syntax: "<length>";
   inherits: false;
   initial-value: 0px;
 }
 
-.chat-virtual-sizer {
-  position: relative;
-  top: var(--chat-follow-offset);
+.chat-thread--from-end {
+  display: flex;
+  flex-direction: column-reverse;
+
+  > .chat-position-rail {
+    order: 1;
+  }
+
+  > .chat-thread-content {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    justify-content: flex-end;
+    margin-block: calc(-1 * var(--chat-thread-padding-top)) auto;
+    padding-top: var(--chat-thread-padding-top);
+    overflow: visible clip;
+
+    > * {
+      flex: none;
+    }
+  }
+
+  .chat-thread-inner {
+    position: relative;
+    top: var(--chat-follow-offset);
+  }
 }
 
 .chat-virtual-row[data-streaming-row] .chat-agent-run-body > .chat-working-indicator:last-child {
   position: relative;
   bottom: var(--chat-follow-offset);
-}
-
-.chat-thread-inner--virtual {
-  contain: size layout;
-}
-
-.chat-virtual-clip {
-  position: absolute;
-  overflow-y: clip;
-  overflow-clip-margin: 10px;
-}
-
-.chat-virtual-track {
-  &::before,
-  &::after {
-    flex: 1;
-    content: "";
-  }
-}
-
-.chat-virtual-layer {
-  position: sticky;
-  flex: 1;
-  contain: size;
-}
-
-.chat-virtual-block {
-  position: absolute;
 }
 
 .chat-virtual-row {
@@ -677,7 +666,6 @@ openclaw-pending-session-create {
   }
 
   &:has(> .chat-notice) {
-    content-visibility: visible;
     contain: none;
   }
 
@@ -686,27 +674,13 @@ openclaw-pending-session-create {
   }
 }
 
-.chat-virtual-row:has(
-  > .chat-group--frame-fragment > .chat-group-messages > .chat-work-group:only-child:not(.is-open)
-) {
+.chat-virtual-row:has(> .chat-group--frame-fragment > :is(.chat-avatar, .chat-avatar-slot)) {
   contain: layout style;
   z-index: 1;
-
-  > .chat-group--frame-fragment {
-    position: relative;
-    margin-block-end: 2px;
-
-    > .chat-avatar,
-    > .chat-avatar-slot {
-      position: absolute;
-      align-self: start;
-    }
-  }
 }
 
 @media (max-width: 768px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
-  .chat-virtual-row:has(.chat-group:hover),
-  .chat-virtual-row:has(.chat-group:is(:focus-within, .chat-group--meta-revealed)) {
+  .chat-virtual-row:has(.chat-group:is(:hover, :focus-within, .chat-group--meta-revealed)) {
     overflow-clip-margin: 22px;
     z-index: 1;
   }

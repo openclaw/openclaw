@@ -1,8 +1,9 @@
 import { isAllowlistedCaller, normalizePhoneNumber } from "../allowlist.js";
 import type { VoiceCallConfig } from "../config.js";
+import { isInboundCallOverdue } from "../manager/timers.js";
 import type { VoiceCallProvider } from "../providers/base.js";
 import { isProviderStatusTerminal } from "../providers/shared/call-status.js";
-import type { NormalizedEvent, WebhookContext } from "../types.js";
+import type { CallRecord, NormalizedEvent, WebhookContext } from "../types.js";
 
 export function getRealtimeTwimlParams(ctx: WebhookContext): URLSearchParams | null {
   const form = new URLSearchParams(ctx.rawBody);
@@ -23,7 +24,7 @@ export async function acceptRealtimeInboundRequest(params: {
   form: URLSearchParams;
   verifiedRequestKey: string | undefined;
   config: VoiceCallConfig;
-  manager: { getCallByProviderCallId: (providerCallId: string) => unknown };
+  manager: { getCallByProviderCallId: (providerCallId: string) => CallRecord | undefined };
   provider: Pick<VoiceCallProvider, "parseWebhookEvent">;
   processEvents: (events: NormalizedEvent[]) => Promise<unknown>;
 }): Promise<boolean> {
@@ -45,7 +46,8 @@ export async function acceptRealtimeInboundRequest(params: {
         to: params.form.get("To") ?? undefined,
       },
     ]);
-    return Boolean(params.manager.getCallByProviderCallId(callSid));
+    const call = params.manager.getCallByProviderCallId(callSid);
+    return call !== undefined && !isInboundCallOverdue(params.config, call);
   }
   if (params.config.inboundPolicy === "open") {
     return true;

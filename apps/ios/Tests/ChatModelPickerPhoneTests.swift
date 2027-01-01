@@ -670,6 +670,34 @@ struct ChatModelPickerPhoneTests {
         #expect(preview.index(in: [low, high]) == nil)
     }
 
+    @Test func `a saved effort the model lacks shows the level it uses`() throws {
+        let model = OpenClawChatViewModel(sessionKey: "agent:main:notes", transport: OpeningTransport())
+        defer { model.detachTransport() }
+        func shown(_ levels: [String], effective: String) throws -> String {
+            let row = levels.map { #"{"id":"\#($0)","label":"\#($0)"}"# }.joined(separator: ",")
+            let session = """
+            {"key":"agent:main:notes","thinkingLevel":"xhigh","thinkingDefault":"medium",\(effective)"thinkingLevels":[\(row)]}
+            """
+            model.sessions = try [JSONDecoder().decode(OpenClawChatSessionEntry.self, from: Data(session.utf8))]
+            model.syncThinkingLevelOptions()
+            return model.phoneEffortLevel
+        }
+
+        #expect(try shown(["off", "low", "medium", "high"], effective: #""effectiveThinkingLevel":"high","#) == "High")
+        #expect(model.phoneEffortIndex(in: model.phoneEffortOptions) == 3)
+        #expect(model.effectiveThinkingLevelForSend("xhigh") == "high")
+        model.updateCurrentSessionModel(
+            modelID: "other", modelProvider: "test", sessionKey: "agent:main:notes", agentID: nil, syncSelection: false)
+        #expect(model.sessions.first?.effectiveThinkingLevel == nil)
+        #expect(try shown(["off", "high", "xhigh"], effective: "") == "Extra high")
+        #expect(model.phoneEffortIndex(in: model.phoneEffortOptions) == 2)
+        #expect(model.effectiveThinkingLevelForSend("xhigh") == "xhigh")
+        #expect(try shown(["off", "low", "medium", "high", "ultra"], effective: "") == "High")
+        #expect(model.effectiveThinkingLevelForSend("xhigh") == "high")
+        #expect(try shown(["off", "ultra"], effective: "") == "Off")
+        #expect(model.effectiveThinkingLevelForSend("xhigh") == "off")
+    }
+
     @Test func `effort levels the Gateway only guessed become one Default stop`() throws {
         let model = OpenClawChatViewModel(sessionKey: "agent:main:notes", transport: OpeningTransport())
         defer { model.detachTransport() }

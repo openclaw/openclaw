@@ -102,6 +102,7 @@ export function makeHandler(params: {
     endCall,
     getCallForStream: vi.fn(async () => params.call),
     getCallByProviderCallId: vi.fn(() => params.call),
+    isInboundCallOverdue: () => false,
   } as unknown as CallManager;
   const handler = managedHandler(config, manager, () => ({
     agentId: "main",

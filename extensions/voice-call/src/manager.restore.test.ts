@@ -327,6 +327,16 @@ it("keeps an overdue capped call in its slot until the carrier confirms hangup",
   expect(hangup).toHaveBeenCalledTimes(1);
   expect(requireSingleActiveCall(manager).callId).toBe("overdue");
   await manager.processEvent({
+    type: "call.answered",
+    direction: "inbound",
+    callId: "overdue-provider",
+    providerCallId: "overdue-provider",
+    id: "late-answer",
+    timestamp: Date.now(),
+  });
+  expect(requireSingleActiveCall(manager)).toMatchObject({ state: "ringing" });
+  expect(requireSingleActiveCall(manager).answeredAt).toBeUndefined();
+  await manager.processEvent({
     type: "call.ringing",
     direction: "inbound",
     callId: "next",

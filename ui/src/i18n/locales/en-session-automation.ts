@@ -3,19 +3,42 @@ import { en } from "./en.ts";
 
 const enSessionAutomation = {
   sessionsView: {
+    manageAutomations: "Manage automations",
+    deleteChat: "Delete chat",
+    deleteChats: "Delete chats",
+    deleteAutomationStopped: "Deletion stopped",
+    deleteAutomationDenied:
+      "You cannot pause every active job. Review access and current job settings in Automations before deleting.",
+    deleteAutomationTarget: "{name} — Only delivers here.",
+    deleteAutomationUnknown: "{name} — We can’t confirm this chat created it.",
+    deleteAutomationAdmin:
+      "Only an administrator can stop temporary automations when deleting a chat. They may keep running. Review them in Automations or cancel.",
+    deleteAutomationRetired: "{name} — Already stopped. Recovery deadline unchanged.",
+    deleteAutomationRetire: "Stopping ({count})",
+    deleteAutomationRetention:
+      "Recover these temporary jobs in Automations within {period}. After that, they’re deleted.",
+    deleteAutomationPause: "Pausing ({count})",
+    deleteAutomationKeepPaused: "Pauses still apply if deletion fails.",
+    deleteAutomationUnpaused: "Couldn’t confirm that “{name}” is paused. No chats were deleted.",
+    deleteAutomationLost:
+      "The chat wasn’t deleted because the connection was lost. Some of its automations may already be paused.",
+    deleteAutomationsLost:
+      "The chats weren’t deleted because the connection was lost. Some of their automations may already be paused.",
+    deleteAutomationKeep: "Staying paused ({count})",
+    deleteAutomationUnchanged: "Not changing ({count})",
+    deleteAutomationRunning: "These may keep running. Turn them off in Automations.",
+    deleteAutomationCopies: "Edit or delete automations to remove copied chat text.",
+    automationsStillOn: "Still on: {names}. Scheduled runs continue.",
+    automationsPause: "Pause",
+    automationsAdminOnly:
+      "Only an administrator can pause {names}. Scheduled runs continue until then.",
+    automationsUnchecked: "Couldn’t load this chat’s automations.",
+    automationsTryAgain: "Try again",
+    automationsPaused: "Automations paused.",
+    automationsNotUpdated:
+      "Some automations are off, but couldn’t be updated. Check them in Automations.",
     archiveAutomationSkipped:
       "Only an administrator can pause these automations. They may still run.",
-    archiveAutomationUnknown: "Couldn’t confirm whether automations paused. Check Automations.",
-    archiveAutomationEnabledOne: "1 automation is still enabled.",
-    archiveAutomationEnabledMany: "{count} automations are still enabled.",
-    archiveAutomationUnknownOne: "Couldn’t confirm the status of 1 automation.",
-    archiveAutomationUnknownMany: "Couldn’t confirm the status of {count} automations.",
-    archiveAutomationChangedOne: "1 automation changed and was skipped.",
-    archiveAutomationChangedMany: "{count} automations changed and were skipped.",
-    archiveAutomationDisabledOne: "1 automation is off, but its update failed.",
-    archiveAutomationDisabledMany: "{count} automations are off, but their updates failed.",
-    archiveAutomationPaused: "{count} paused.",
-    archiveAutomationCheck: "Check Automations.",
     archiveAdminOnly:
       "Only administrators can pause or end automations when archiving. Linked automations may keep running.",
     restoredReview: "Restored “{session}”. No automations were restarted.",
@@ -28,8 +51,6 @@ const enSessionAutomation = {
     resumeAction: "Resume selected",
     resumeCancel: "Keep paused",
     resumeNone: "No eligible paused automations found. Review other jobs in Automations.",
-    resumeFailed:
-      "Couldn’t confirm the automation’s status. Check Automations before trying again.",
     resumeChanged: "The conversation or automation changed. Nothing was resumed.",
     resumeResults: "Resume results",
     resumeSucceeded: "Resumed",
@@ -38,7 +59,6 @@ const enSessionAutomation = {
     resumeSkipped: "Changed or unavailable · Not resumed",
     resumeUnknown: "Couldn’t confirm status",
     resumeRetry: "Retry failed",
-    archiveAutomationRetired: "{count} retired.",
   },
 } satisfies TranslationMap;
 

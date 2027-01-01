@@ -553,7 +553,8 @@ describe("Voice-call webhook lifecycle", () => {
               ),
             );
           }
-          const send = async (sid: string, seq: string, status = "ringing") => {
+          const send = async (sid: string, seq: string, status = "ringing", query = "") => {
+            const target = url + query;
             const form = new URLSearchParams({
               CallSid: sid,
               Direction: "inbound",
@@ -563,12 +564,12 @@ describe("Voice-call webhook lifecycle", () => {
               SequenceNumber: seq,
             });
             form.sort();
-            const material = url + [...form].map(([key, value]) => key + value).join("");
+            const material = target + [...form].map(([key, value]) => key + value).join("");
             const signature = crypto
               .createHmac("sha1", authToken)
               .update(material)
               .digest("base64");
-            const response = await fetch(url, {
+            const response = await fetch(target, {
               method: "POST",
               headers: { "x-twilio-signature": signature },
               body: form,
@@ -600,9 +601,20 @@ describe("Voice-call webhook lifecycle", () => {
             expect(streamState.callWebhookUrls.has("CAone")).toBe(true);
             expect(streamState.streamAuthTokens.has("CAone")).toBe(true);
           }
-          expect(await manager.getCallFromMemoryOrStore("CAtwo")).toMatchObject({
-            metadata: { rejectionReason: "inbound-capacity" },
+          const unconfirmed = await manager.getCallFromMemoryOrStore("CAtwo");
+          expect(unconfirmed).toMatchObject({
+            state: "ringing",
+            metadata: { rejectionReason: "inbound-capacity", hangupStatus: "unconfirmed" },
           });
+          expect(unconfirmed?.endedAt).toBeUndefined();
+          expect(unconfirmed?.endReason).toBeUndefined();
+          if (!realtime) {
+            hangup.mockClear();
+            hangup.mockRejectedValueOnce(new Error("temporary"));
+            expect(await send("CAstatus", "1", "ringing", "?type=status")).not.toContain("<Stream");
+            expect(streamState.callWebhookUrls.has("CAstatus")).toBe(false);
+            expect(streamState.streamAuthTokens.has("CAstatus")).toBe(false);
+          }
           if (busy) {
             provider.unregisterCallStream("CAone", "active");
           }
@@ -612,6 +624,12 @@ describe("Voice-call webhook lifecycle", () => {
           expect(await send("CAtwo", "3")).toContain("<Reject");
           expect(hangup).toHaveBeenCalledTimes(2);
           expect(manager.getActiveCalls()).toHaveLength(0);
+          await vi.waitFor(async () => {
+            const confirmed = await manager.getCallFromMemoryOrStore("CAtwo");
+            expect(confirmed).toMatchObject({ state: "hangup-bot", endReason: "hangup-bot" });
+            expect(confirmed?.endedAt).toEqual(expect.any(Number));
+            expect(confirmed?.metadata?.hangupStatus).toBeUndefined();
+          });
           expect(await send("CAthree", "1")).toContain("<Stream ");
         },
         { provider, config },

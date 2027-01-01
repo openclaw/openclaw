@@ -8,6 +8,7 @@ import type { CallEndResult, CallManagerContext, StreamSessionIssuer } from "./m
 import {
   isCallAdmitted,
   processEvent as processManagerEvent,
+  type ProcessEventOptions,
   type ProcessEventResult,
 } from "./manager/events.js";
 import { getCallByProviderCallId as getCallByProviderCallIdFromMaps } from "./manager/lookup.js";
@@ -31,7 +32,11 @@ import {
   persistCallRecord,
 } from "./manager/store.js";
 import { resolveVoiceCallSecondsTimerDelayMs } from "./manager/timer-delays.js";
-import { resolveCallMaxDurationSeconds, startMaxDurationTimer } from "./manager/timers.js";
+import {
+  isInboundCallOverdue,
+  resolveCallMaxDurationSeconds,
+  startMaxDurationTimer,
+} from "./manager/timers.js";
 import type { VoiceCallProvider } from "./providers/base.js";
 import { resolveCallAgentId } from "./resolve-call-agent-id.js";
 import type { VoiceCallStateRuntime } from "./runtime-state.js";
@@ -384,7 +389,6 @@ export class CallManager {
           from: call.from,
           isCallback: typeof call.metadata?.callbackOfCallId === "string",
         });
-        // A capped call keeps its slot until its deadline timer confirms the hangup.
         const timerOwnsExpiry =
           call.direction === "inbound" && this.config.maxConcurrentInboundCalls !== undefined;
         if (!admitted || (expired && !timerOwnsExpiry)) {
@@ -546,8 +550,8 @@ export class CallManager {
     };
   }
 
-  processEvent(event: NormalizedEvent, transport?: "busy"): Promise<ProcessEventResult> {
-    return this.runOperation(() => processManagerEvent(this.getContext(), event, transport));
+  processEvent(event: NormalizedEvent, options?: ProcessEventOptions): Promise<ProcessEventResult> {
+    return this.runOperation(() => processManagerEvent(this.getContext(), event, options));
   }
 
   createAutoResponseGuard(call: CallRecord): {
@@ -660,6 +664,10 @@ export class CallManager {
       providerCallIdMap: this.providerCallIdMap,
       providerCallId,
     });
+  }
+
+  isInboundCallOverdue(call: CallRecord): boolean {
+    return isInboundCallOverdue(this.config, call);
   }
 
   getActiveCalls(): CallRecord[] {
