@@ -20,7 +20,10 @@ function bareAddressEnd(value: string, bodyStart: number) {
   }
   const authority = /(?:\[[\da-f:.]+\]|(?:[^\p{P}\s<>｜]|[._-])+)(?::\d+)?/iuy;
   authority.lastIndex = bodyStart;
-  if (authority.test(value) && !/[/?#]/u.test(value[authority.lastIndex] ?? "")) {
+  if (!authority.test(value)) {
+    return bodyStart;
+  }
+  if (!/[/?#]/u.test(value[authority.lastIndex] ?? "")) {
     return authority.lastIndex;
   }
   let open = "";

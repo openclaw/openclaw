@@ -120,6 +120,7 @@ describe.each(["chat", "new-session"] as const)(
       "(https://example.org)",
       "'https://example.org'",
       "https://example.org/path｜",
+      "Use https:///",
       "https://example.org/\u00a0",
       "Review <https://example.org/guide ",
       "[docs](https://example.org/guide)",
@@ -534,9 +535,13 @@ describe.each(["chat", "new-session"] as const)(
       },
     );
 
-    it.each(["insertText", "insertFromPaste"])(
-      "keeps redo-only history for a restored draft with a URL after %s",
-      async (inputType) => {
+    it.each([
+      ["insertText", true],
+      ["insertText", false],
+      ["insertFromPaste", true],
+    ] as const)(
+      "keeps a restored URL draft edit together after %s (undo before mount: %s)",
+      async (inputType, undoBeforeMount) => {
         const initial = "Review https://example.org/notes ";
         const f = composerFixture(kind, initial, []);
         vi.useRealTimers();
@@ -547,7 +552,9 @@ describe.each(["chat", "new-session"] as const)(
           draft += data;
           f.edit(draft, { inputType, data });
         }
-        f.edit(initial, { inputType: "historyUndo" });
+        if (undoBeforeMount) {
+          f.edit(initial, { inputType: "historyUndo" });
+        }
         expect(readComposerEditor(input)).toBeUndefined();
         await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
         await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
