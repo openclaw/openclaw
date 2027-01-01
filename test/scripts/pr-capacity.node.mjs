@@ -1915,6 +1915,13 @@ describe("protected contributor capacity", () => {
         assert.deepEqual(closed(h), []);
       }
       newer.pull_requests = structuredClone(check.pull_requests);
+      for (const startedAt of [null, undefined, "invalid"]) {
+        newer.started_at = startedAt;
+        assert.equal((await h.read()).status, "reconcile");
+        await h.run();
+        assert.deepEqual(closed(h), []);
+      }
+      newer.started_at = check.started_at;
       assert.equal((await h.read()).status, result.conclusion === "success" ? "admit" : "restrict");
       newer.pull_requests[0].base.ref = "release";
       assert.equal((await h.read()).status, "admit");

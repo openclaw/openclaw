@@ -522,6 +522,14 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt) {
       : snapshot.runs.filter(
           (check) => check.name === requirement.context && check.head_sha === snapshot.pr.head.sha,
         );
+    const associated = (candidate) =>
+      candidate.pull_requests?.some(
+        (item) =>
+          item.number === snapshot.pr.number &&
+          item.head?.sha === snapshot.pr.head.sha &&
+          item.base?.ref === snapshot.pr.base.ref &&
+          item.base?.repo?.id === snapshot.pr.base.repo.id,
+      );
     const attributed = (candidate) =>
       useMerge ||
       candidate.check_suite?.id === gate.check_suite.id ||
@@ -530,19 +538,13 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt) {
         candidate.pull_requests.length === 0 &&
         currentActionsSuite(snapshot, candidate, gate, useMerge, baseChangedAt)) ||
       (time(candidate.started_at) >= Math.max(baseChangedAt, time(snapshot.pr.created_at)) &&
-        candidate.pull_requests?.some(
-          (item) =>
-            item.number === snapshot.pr.number &&
-            item.head?.sha === snapshot.pr.head.sha &&
-            item.base?.ref === snapshot.pr.base.ref &&
-            item.base?.repo?.id === snapshot.pr.base.repo.id,
-        ));
+        associated(candidate));
     const check = checks
       .filter(
         (candidate) =>
           (requirement.integration_id == null ||
             candidate.app?.id === requirement.integration_id) &&
-          (attributed(candidate) || !candidate.pull_requests?.length),
+          (attributed(candidate) || associated(candidate) || !candidate.pull_requests?.length),
       )
       .filter((candidate) =>
         currentActionsSuite(snapshot, candidate, gate, useMerge, baseChangedAt),
