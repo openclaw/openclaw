@@ -561,7 +561,7 @@ function ChatQueueItem(rowProps: {
     item().sendState === "sending";
   const editing = () => edit()?.editingId === item().id;
   const editBlockedReason = () =>
-    editing() && rowProps.controls.availability?.canSend === false && !edit()?.onEditChange
+    editing() && !edit()?.onEditChange
       ? queueBlockedReason(rowProps.controls.availability)
       : undefined;
   const sharedReasonId = () =>
