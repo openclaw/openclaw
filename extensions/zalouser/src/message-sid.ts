@@ -25,6 +25,13 @@ export function resolveZalouserReactionMessageIds(params: {
     return { msgId: explicitMessageId, cliMsgId: explicitCliMsgId };
   }
 
+  if (!explicitCliMsgId) {
+    const parsedFromExplicit = parseZalouserMessageSidFull(explicitMessageId);
+    if (parsedFromExplicit) {
+      return parsedFromExplicit;
+    }
+  }
+
   const parsedFromCurrent = parseZalouserMessageSidFull(params.currentMessageId);
   if (parsedFromCurrent) {
     if (

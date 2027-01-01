@@ -55,6 +55,18 @@ describe("zalouser message sid helpers", () => {
     });
   });
 
+  it.each(["m-2:c-2", "solo", undefined])(
+    "resolves an explicit combined identity independently of current context %s",
+    (currentMessageId) => {
+      expect(resolveZalouserReactionMessageIds({ messageId: "m-2:c-2", currentMessageId })).toEqual(
+        { msgId: "m-2", cliMsgId: "c-2" },
+      );
+      expect(resolveZalouserReactionMessageIds({ messageId: "m-1:c-1", currentMessageId })).toEqual(
+        { msgId: "m-1", cliMsgId: "c-1" },
+      );
+    },
+  );
+
   it("formats message sid fields for context payload", () => {
     expect(formatZalouserMessageSidFull({ msgId: "1", cliMsgId: "2" })).toBe("1:2");
     expect(formatZalouserMessageSidFull({ msgId: "1" })).toBe("1");
