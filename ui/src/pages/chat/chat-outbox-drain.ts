@@ -1,4 +1,5 @@
 import type { GatewayBrowserClient, GatewayEventFrame } from "../../api/gateway.ts";
+import type { GatewaySessionRow } from "../../api/types.ts";
 import { pendingReconnectDispatch } from "../../app/connection-bootstrap.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";

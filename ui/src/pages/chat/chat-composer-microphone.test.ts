@@ -468,7 +468,7 @@ it.each([
   [{ text: "Review", sendState: "held" }, "waiting-reconnect"],
   [{ text: "Review", sendState: "held" }, undefined],
   [{ text: "/compact", sendState: "failed", localCommandName: "compact" }, "waiting-idle"],
-  [{ text: "Offline", sendState: "failed", offlineTarget: "guarded" }, "waiting-idle"],
+  [{ text: "Offline", sendState: "failed", offlineTarget: "captured" }, "waiting-idle"],
 ] as const)("offers Talk when %o blocks an unpaused %s row", async (blocker, sendState) => {
   const head = { id: "one", createdAt: 1, ...blocker };
   const queue = [head, { id: "two", text: "Next", createdAt: 2, sendState, sendRunId: "next" }];
