@@ -261,6 +261,10 @@ export function enqueueSessionEventForHost(
   let retryUnsafe = false;
   const beforeWork = () =>
     !retryUnsafe && startedAtMs === undefined && !inputRecorder?.isPendingInputConsumed?.();
+  const suppressStartError =
+    execRetry?.failedStarts && execRetry.failedStarts < MAX_FAILED_EXEC_STARTS - 1
+      ? beforeWork
+      : undefined;
   const settleInput = async (
     recorder: UserTurnTranscriptRecorder | undefined,
     currentSignal: AbortSignal,
@@ -770,7 +774,7 @@ export function enqueueSessionEventForHost(
   const deliver: typeof delivery.deliver = async (payload, kind) => {
     const failed = operation?.result?.kind === "failed" && !payload.isCompactionNotice;
     if (
-      (kind === "final" && failed && execRetry?.failedStarts && beforeWork()) ||
+      (kind === "final" && failed && suppressStartError?.()) ||
       (getReplyPayloadMetadata(payload)?.continuationStatus &&
         waitProgress?.carry() &&
         !hasUnansweredSteeredUserInput(operation))
@@ -1054,7 +1058,7 @@ export function enqueueSessionEventForHost(
           preventStartRetry: () => {
             retryUnsafe = true;
           },
-          suppressStartError: execRetry?.failedStarts ? beforeWork : undefined,
+          suppressStartError,
           isInputPaused: options.isInputPaused,
           handoffLane: options.source === "tool_handoff" ? options.handoffLane : undefined,
           ...(options.source === "exec" && options.execResultStored !== undefined

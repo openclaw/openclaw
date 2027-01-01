@@ -161,9 +161,10 @@ export async function handleAgentExecutionError(params: {
       replyOperation: turn.replyOperation,
       scheduledAutomation: run.scheduledAutomation !== undefined,
     });
-  const silentStartError = run.internalEventExecution?.suppressStartError?.()
-    ? { suppressErrorNotice: true, executionStarted: false }
-    : undefined;
+  const silentStartError = () =>
+    run.internalEventExecution?.suppressStartError?.()
+      ? { suppressErrorNotice: true, executionStarted: false }
+      : undefined;
   const settleFailure = async (
     {
       isGenericRunnerFailure = false,
@@ -178,7 +179,7 @@ export async function handleAgentExecutionError(params: {
     deferPendingExec = false,
   ): Promise<Extract<AgentTurnInternalResult, { kind: "final" }>> => {
     const suppression =
-      silentStartError ??
+      silentStartError() ??
       (deferPendingExec && suppressPendingExecFailureNotice(turn, params.runId)
         ? { suppressErrorNotice: true }
         : undefined);
@@ -310,7 +311,7 @@ export async function handleAgentExecutionError(params: {
       `Live model switch failed after ${MAX_LIVE_SWITCH_RETRIES} retries ` +
         `(${sanitizeForLog(err.provider)}/${sanitizeForLog(err.model)}). The requested model may be unavailable.`,
     );
-    takePendingLifecycleTerminal().emit("error", err, silentStartError);
+    takePendingLifecycleTerminal().emit("error", err, silentStartError());
     const switchErrorText = params.shouldSurfaceToControlUi
       ? "⚠️ Couldn't switch models. Choose another model in the OpenClaw app, then try again."
       : isVerboseFailureDetailEnabled(turn.resolvedVerboseLevel)
@@ -343,9 +344,8 @@ export async function handleAgentExecutionError(params: {
       defaultRuntime.error(
         `Agent runtime stayed busy; giving up run ${params.runId} after ${params.threadBusyRetry.attempts} retries: ${message}`,
       );
-      const failure = await settleFailure({ text: exhausted });
       run.internalEventExecution?.preventStartRetry?.();
-      return failure;
+      return settleFailure({ text: exhausted });
     }
     params.threadBusyRetry.attempts += 1;
     defaultRuntime.log(
@@ -429,7 +429,7 @@ export async function handleAgentExecutionError(params: {
     return await settleFailure(buildExternalRunFailureReply({ message, error: err }));
   }
   if (isCompactionFailure) {
-    takePendingLifecycleTerminal().emit("error", err, silentStartError);
+    takePendingLifecycleTerminal().emit("error", err, silentStartError());
     defaultRuntime.error(
       `Auto-compaction failed (${message}). Preserving existing session mapping for ${turn.sessionKey ?? turn.followupRun.run.sessionId}.`,
     );

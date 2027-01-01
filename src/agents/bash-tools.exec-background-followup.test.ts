@@ -115,6 +115,7 @@ import { createProcessTool } from "./bash-tools.process.js";
 import type { RunEmbeddedAgentParams } from "./embedded-agent-runner/run/params.js";
 import { runEmbeddedAgent } from "./embedded-agent.js";
 import { adoptExecProgressDraft, joinExecWakeProgress } from "./exec-progress-draft.js";
+import { FailoverError } from "./failover/error.js";
 import { AgentHarnessPreflightError } from "./harness/errors.js";
 import { createRequesterYieldCallback } from "./openclaw-tools.requester-yield.js";
 import {
@@ -511,6 +512,7 @@ test.for([
   { point: "runner", failures: 2, attempts: 3, delivered: true },
   { point: "runner", failures: 6, attempts: 6, delivered: false },
   { point: "busy", failures: 1, attempts: 1, delivered: false },
+  { point: "slot", failures: 2, attempts: 2, delivered: false },
   { point: "started", failures: 1, attempts: 1, delivered: false },
 ])(
   "saved result: $point, $failures failures, $attempts attempts",
@@ -524,11 +526,13 @@ test.for([
     const to = chatRef({ agentId: "main", sessionKey, storePath: target.storePath! });
     const owed = { id: "exec:done", to, kind: "exec" as const, text: "READY" };
     await owedResults.owe(owed);
-    const sent = vi
-      .spyOn(replyRoutes, "routePreparedReply")
-      .mockResolvedValue({ ok: true, delivered: true });
     const stage = eventContext.stageSessionEventInput;
     const staged = vi.spyOn(eventContext, "stageSessionEventInput");
+    const sentAt: number[] = [];
+    const sent = vi.spyOn(replyRoutes, "routePreparedReply").mockImplementation(async () => {
+      sentAt.push(staged.mock.calls.length);
+      return { ok: true, delivered: true };
+    });
     const timeout = () => {
       throw new WorkerTaskError("Worker task timed out", "timeout");
     };
@@ -543,7 +547,7 @@ test.for([
       vi.spyOn(placement, "readReplyAdmissionSession")
         .mockImplementationOnce(timeout)
         .mockImplementationOnce(timeout);
-    } else if (point === "busy") {
+    } else if (point === "busy" || point === "slot") {
       const handle = runnerErrors.handleAgentExecutionError;
       vi.spyOn(runnerErrors, "handleAgentExecutionError").mockImplementation((params) => {
         params.threadBusyRetry.firstRefusedAtMs = Date.now() - 600_000;
@@ -551,6 +555,12 @@ test.for([
       });
     }
     model.mockImplementation(async (params) => {
+      if (point === "slot" && model.mock.calls.length === 2) {
+        throw new FailoverError("No CLI slot opened", {
+          reason: "overloaded",
+          code: "cli_live_session_limit",
+        });
+      }
       if (point === "busy") {
         throw Object.assign(new AgentHarnessPreflightError("busy"), { code: "NATIVE_THREAD_BUSY" });
       }
@@ -594,8 +604,21 @@ test.for([
           ? expect.stringContaining("still busy with earlier work")
           : expect.any(String),
     };
+    const exhausted = point === "runner" && failures === 6;
+    if (exhausted || point === "slot") {
+      expect(sentAt).toEqual([1, attempts]);
+    }
     expect(sent.mock.calls.map(([{ plan }]) => plan.payload)).toMatchObject([
       ...(silent ? [] : [warning]),
+      ...(exhausted ? [warning] : []),
+      ...(point === "slot"
+        ? [
+            {
+              isError: true,
+              text: "The command finished, but all CLI sessions stayed busy. Ask the agent to check the process result.",
+            },
+          ]
+        : []),
       ...(delivered ? [{ text: "Noted." }] : []),
     ]);
   },
