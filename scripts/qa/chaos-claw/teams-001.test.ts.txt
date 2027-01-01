@@ -1,0 +1,131 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { Client as TeamsApiClient } from "@microsoft/teams.api";
+import { Client as TeamsHttpClient } from "@microsoft/teams.common";
+import * as media from "openclaw/plugin-sdk/outbound-media";
+import * as guarded from "openclaw/plugin-sdk/ssrf-runtime";
+import { it, vi } from "vitest";
+import * as consent from "./file-consent-helpers.js";
+import * as cards from "./file-consent.js";
+import * as graph from "./graph-upload.js";
+import { renderReplyPayloadsToMessages, sendMSTeamsMessages } from "./messenger.js";
+import type { MSTeamsApp } from "./sdk.js";
+import { msteamsConnectorEffectMiddleware, msteamsConnectorHandoffInterceptor } from "./send-handoff.js";
+
+const TITLE = "joins personal caption and local image posts to their SDK receiver IDs";
+const CAPTION = "The folio tile is ready.";
+const SERVICE = "https://smba.trafficmanager.net/amer";
+const CHAT = "a:folio-inbox", BOT = "28:folio-agent", USER = "29:folio-reader", NAME = "folio.gif";
+// GIF89a, one black pixel. The source is written to disk, never supplied to the messenger as a data URL.
+const GIF = Buffer.from("47494638396101000100800000000000ffffff2c00000000010001000002024401003b", "hex");
+const sha = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
+
+it(TITLE, { retry: 0, timeout: 45000 }, async ({ signal }) => {
+  const bind = { validation: process.env.CASE_HEAD, product: process.env.CASE_PRODUCT, tree: process.env.CASE_TREE,
+    run: process.env.CASE_RUN, attempt: process.env.CASE_ATTEMPT };
+  const dir = await mkdtemp(path.join(tmpdir(), "folio-teams-"));
+  let stage = "file", clock = 0, retries = 0, checks = 0;
+  const dispatch: number[] = [];
+  const inbox: { url: string; method: string; data: string; at: number }[] = [];
+  const issued: { id: string; at: number }[] = [];
+  const callbacks: { id: string; index: number; at: number }[] = [];
+  try {
+    const file = path.join(dir, NAME);
+    await writeFile(file, GIF, { flag: "wx" });
+    assert.ok(path.isAbsolute(file) && (await stat(file)).isFile());
+    const source = await readFile(file);
+    assert.deepEqual(source, GIF);
+    // Pass-through observers. Do not fabricate media, upload responses, reference routing or activities.
+    const fileRead = vi.spyOn(media, "loadOutboundMediaFromUrl");
+    const prep = vi.spyOn(consent, "prepareFileConsentActivity");
+    const card = vi.spyOn(cards, "buildFileConsentCard");
+    const site = vi.spyOn(graph, "resolveMSTeamsSharePointSiteId");
+    const upload = vi.spyOn(graph, "uploadAndShareSharePoint");
+    const drive = vi.spyOn(graph, "getDriveItemProperties");
+    const graphHttp = vi.spyOn(guarded, "fetchWithSsrFGuard");
+    stage = "sdk";
+    const http = new TeamsHttpClient({
+      middlewares: [msteamsConnectorEffectMiddleware],
+      interceptors: [msteamsConnectorHandoffInterceptor, { request: ({ config }) => {
+        config.adapter = async (req) => {
+          assert.equal(typeof req.data, "string");
+          assert.equal(typeof req.url, "string");
+          assert.equal(typeof req.method, "string");
+          assert.ok(inbox.length < 2 && req.data.length <= 8192);
+          // Capture the actual transformed SDK request before the receiver issues the activity ID.
+          inbox.push({ url: req.url!, method: req.method!.toUpperCase(), data: req.data, at: ++clock });
+          const id = randomUUID();
+          issued.push({ id, at: ++clock });
+          return { data: { id }, status: 201, statusText: "Created", headers: {}, config: req };
+        };
+        return config;
+      }}],
+    });
+    const api = new TeamsApiClient(SERVICE, http);
+    const ref = { agent: { id: BOT }, user: { id: USER }, channelId: "msteams", serviceUrl: SERVICE,
+      conversation: { id: CHAT, conversationType: "personal" } };
+    stage = "render";
+    const messages = renderReplyPayloadsToMessages([{ text: CAPTION, mediaUrl: file }], { textChunkLimit: 4000, tableMode: "off" });
+    assert.deepEqual(messages, [{ text: CAPTION }, { mediaUrl: file }]);
+    stage = "send";
+    const ids = await sendMSTeamsMessages({
+      app: { api } as unknown as MSTeamsApp, replyStyle: "top-level", conversationRef: ref, messages,
+      mediaLocalRoots: [dir], serviceUrlBoundary: { cloud: "Public" },
+      assertDirectAdapterHandoff: () => { signal.throwIfAborted(); checks++; },
+      onPlatformSendDispatch: async () => { dispatch.push(++clock); },
+      onRetry: () => { retries++; },
+      onMessageSent: (id, index) => { callbacks.push({ id, index, at: ++clock }); },
+    });
+    const returnedAt = ++clock;
+    stage = "wire";
+    assert.equal(inbox.length, 2); assert.equal(issued.length, 2); assert.equal(dispatch.length, 2);
+    assert.equal(fileRead.mock.calls.length, 1); assert.equal(fileRead.mock.calls[0][0], file);
+    assert.equal(retries, 0); assert.ok(checks >= 2);
+    const traffic = { prepare: prep.mock.calls.length, card: card.mock.calls.length, site: site.mock.calls.length,
+      upload: upload.mock.calls.length, drive: drive.mock.calls.length, guarded: graphHttp.mock.calls.length };
+    assert.deepEqual(Object.values(traffic), [0,0,0,0,0,0]);
+    const frames = inbox.map((req, index) => {
+      assert.equal(req.method, "POST");
+      assert.equal(req.url, SERVICE + "/v3/conversations/" + CHAT + "/activities");
+      const body = JSON.parse(req.data);
+      assert.equal(body.type, "message"); assert.equal(body.channelId, "msteams");
+      assert.equal(body.conversation.id, CHAT); assert.equal(body.conversation.conversationType, "personal");
+      assert.equal(body.from.id, BOT); assert.equal(body.recipient.id, USER);
+      const attachments = body.attachments ?? [];
+      assert.ok(Array.isArray(attachments));
+      let image: { name: string; mime: string; bytes: number; digest: string } | null = null;
+      if (index === 0) {
+        assert.equal(body.text, CAPTION); assert.equal(attachments.length, 0);
+      } else {
+        assert.equal(body.text ?? "", ""); assert.equal(attachments.length, 1);
+        const [item] = attachments;
+        assert.equal(item.name, NAME); assert.equal(item.contentType, "image/gif");
+        const m = /^data:image\/gif;base64,([A-Za-z0-9+/]+={0,2})$/u.exec(item.contentUrl);
+        assert.ok(m); const decoded = Buffer.from(m[1], "base64");
+        assert.equal(decoded.toString("base64"), m[1]); assert.deepEqual(decoded, source);
+        image = { name: item.name, mime: item.contentType, bytes: decoded.length, digest: sha(decoded) };
+      }
+      return { method: req.method, url: sha(req.url), type: body.type, channel: body.channelId, chat: sha(body.conversation.id),
+        kind: body.conversation.conversationType, from: sha(body.from.id), to: sha(body.recipient.id),
+        text: sha(body.text ?? ""), attachments: attachments.length, image, serial: sha(req.data), receivedAt: req.at };
+    });
+    stage = "joins";
+    assert.equal(new Set(issued.map(x=>x.id)).size, 2);
+    assert.deepEqual(ids, issued.map(x=>x.id));
+    assert.deepEqual(callbacks.map(x=>[x.index,x.id]), issued.map((x,i)=>[i,x.id]));
+    assert.deepEqual([dispatch[0],inbox[0].at,issued[0].at,callbacks[0].at,dispatch[1],inbox[1].at,issued[1].at,callbacks[1].at,returnedAt],[1,2,3,4,5,6,7,8,9]);
+    const result = JSON.stringify({ ...bind, file: { name: NAME, length: source.length, digest: sha(source), loads: fileRead.mock.calls.length },
+      frames, dispatch, checks, retries, traffic, issued: issued.map(x=>({ id: sha(x.id), at: x.at })),
+      callbacks: callbacks.map(x=>({id:sha(x.id), index:x.index, at:x.at})), returned: ids.map(x=>sha(x)), returnedAt });
+    assert.ok(Buffer.byteLength(result) <= 6000);
+    await writeFile("/evidence/case.tmp", result, {flag:"wx"}); await rename("/evidence/case.tmp","/evidence/case.json");
+    stage = "complete";
+  } finally {
+    try { await writeFile("/evidence/diagnostic.json", JSON.stringify({ ...bind, stage, posts: Math.min(inbox.length,3),
+      issued: Math.min(issued.length,3), callbacks: Math.min(callbacks.length,3), dispatch: Math.min(dispatch.length,3) }), {flag:"wx"}); }
+    finally { vi.restoreAllMocks(); await rm(dir,{recursive:true,force:true}); }
+  }
+});
