@@ -349,34 +349,102 @@ it("sends each yielded result once to the latest steered delegation", async () =
   expect(readAppends(socket, "delegation-first")).toEqual([]);
 });
 
-it("drops queued work when steering fails", async () => {
-  const runAgentConsult = vi.fn<ConsultRunner>(async ({ signal }) => {
-    return await new Promise<{ text: string }>((_resolve, reject) => {
-      signal?.addEventListener(
-        "abort",
-        () => reject(signal.reason instanceof Error ? signal.reason : new Error("aborted")),
-        { once: true },
-      );
+it.each([
+  [
+    "unconfirmed delivery",
+    "OpenClaw could not confirm that input. It was not sent again; check the conversation before retrying.",
+  ],
+  [
+    "ACP steering unavailable",
+    "OpenClaw has an active run, but it is not currently accepting steering.",
+  ],
+])(
+  "keeps the original consultation after %s without replaying the follow-up",
+  async (_, message) => {
+    const steerAgentConsult = vi
+      .fn<NonNullable<ConsultRunner["steer"]>>()
+      .mockRejectedValue(new Error(message));
+    const revokeRequesterFinal = vi.fn();
+    const { controller, onFatalError, socket, runAgentConsult, result } = pendingHarness({
+      steerAgentConsult,
+      revokeRequesterFinal,
     });
-  });
-  const { promise: steering, reject: rejectSteering } = deferred<{ text: string }>();
-  const steerAgentConsult = vi.fn<NonNullable<ConsultRunner["steer"]>>(async () => await steering);
-  const { controller, onFatalError, socket } = createDelegationHarness({
-    runAgentConsult,
+    delegate(controller, "first", "first task");
+    delegate(controller, "second", "second task");
+    await nextEventLoopTurn();
+    expect(onFatalError).not.toHaveBeenCalled();
+    expect(runAgentConsult.mock.calls[0]?.[0].signal?.aborted).toBe(false);
+    expect(revokeRequesterFinal).not.toHaveBeenCalled();
+    expect(readAppends(socket)).toEqual([
+      delegationAppend(
+        "second",
+        "Tell the user you could not confirm delivery of the follow-up. Check the conversation before retrying. Do not resend it automatically.",
+      ),
+    ]);
+    result.resolve({ text: "work continues", yielded: true });
+    await waitForAppend(socket, "first", "work continues");
+    expect(appendFinal(runAgentConsult, 0, "answer")).toBe(true);
+    expect(appendFinal(runAgentConsult, 0, "duplicate")).toBe(false);
+    expect(readAppends(socket, "first")).toHaveLength(2);
+    expect(steerAgentConsult).toHaveBeenCalledOnce();
+    expect(runAgentConsult).toHaveBeenCalledOnce();
+  },
+);
+
+it("steers a distinct pending request after a rejected follow-up", async () => {
+  const steering = deferred<{ text: string }>();
+  const steerAgentConsult = vi
+    .fn<NonNullable<ConsultRunner["steer"]>>()
+    .mockImplementationOnce(() => steering.promise)
+    .mockResolvedValue({ text: "" });
+  const { controller, onFatalError, socket, runAgentConsult, result } = pendingHarness({
     steerAgentConsult,
   });
-
-  delegate(controller, "delegation-first", "first task");
-  delegate(controller, "delegation-second", "second task");
-  await vi.waitFor(() => expect(steerAgentConsult).toHaveBeenCalledOnce());
-  delegate(controller, "delegation-latest", "latest task");
-  rejectSteering(new Error("steering failed"));
-
+  delegate(controller, "first", "first task");
+  delegate(controller, "second", "second task");
   await nextEventLoopTurn();
-  expect(onFatalError).toHaveBeenCalledOnce();
+  delegate(controller, "latest", "latest task");
+  result.resolve({ text: "done" });
+  steering.reject(new Error("steering failed"));
+  await nextEventLoopTurn();
+  expect(onFatalError).not.toHaveBeenCalled();
   expect(runAgentConsult).toHaveBeenCalledOnce();
+  expect(steerAgentConsult).toHaveBeenCalledTimes(2);
+  expect(steerAgentConsult.mock.calls[1]?.[0].prompt).toContain("latest task");
+  expect(readAppends(socket, "latest")).toEqual([delegationAppend("latest", "done")]);
+});
+
+it("still reports a terminal socket failure while responding to rejected steering", async () => {
+  const { controller, socket, onFatalError } = pendingHarness({
+    steerAgentConsult: async () => {
+      throw new Error("steering unavailable");
+    },
+  });
+  const failure = new Error("socket send failed");
+  vi.spyOn(socket, "send").mockImplementationOnce(() => {
+    throw failure;
+  });
+  delegate(controller, "first", "first task");
+  delegate(controller, "second", "second task");
+  await nextEventLoopTurn();
+  expect(onFatalError).toHaveBeenCalledExactlyOnceWith(failure);
+});
+
+it("suppresses late steering failures and results after cancellation", async () => {
+  const steering = deferred<{ text: string }>();
+  const { controller, sessionController, socket, onFatalError, runAgentConsult, result } =
+    pendingHarness({ steerAgentConsult: () => steering.promise });
+  delegate(controller, "first", "first task");
+  delegate(controller, "second", "second task");
+  await nextEventLoopTurn();
+  sessionController.abort();
+  steering.reject(new Error("late rejection"));
+  result.resolve({ text: "late answer" });
+  await nextEventLoopTurn();
+  expect(runAgentConsult.mock.calls[0]?.[0].signal?.aborted).toBe(true);
+  expect(appendFinal(runAgentConsult, 0, "stale")).toBe(false);
   expect(socket.sent).toEqual([]);
-  expect(appendFinal(runAgentConsult, 0, "late stale result")).toBe(false);
+  expect(onFatalError).not.toHaveBeenCalled();
 });
 
 it.each([

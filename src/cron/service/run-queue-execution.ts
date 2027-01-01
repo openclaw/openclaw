@@ -38,6 +38,7 @@ import {
 } from "./state.js";
 import { ensureLoaded } from "./store.js";
 import type { ConditionFiredRunSlot, ConditionFiredWait } from "./timer-execution-timeout.js";
+import type { CronRunProgress } from "./timer-job-runner.interruption.js";
 import { authorCronRunCompletion, executeJobCoreWithTimeout } from "./timer-job-runner.js";
 import { maybeNotifyIsolatedAgentSetupTimeout } from "./timer-notifications.js";
 import { finalizeCompletedCronRunOutcomes } from "./timer-outcome-finalization.js";
@@ -277,9 +278,11 @@ export async function launchCronRun(
   pending.started = true;
   pending.activation.resolve();
   const onExit = options.onExit;
+  const progress: CronRunProgress = {};
   let result: Awaited<ReturnType<typeof executeJobCoreWithTimeout>>;
   try {
     const runOptions: Parameters<typeof executeJobCoreWithTimeout>[2] = {
+      progress,
       runId: taskRunId,
       manualRun: options.manualRun,
       migrationPending: entry.migrationPending,
@@ -335,8 +338,8 @@ export async function launchCronRun(
         isDeferredCronAdmission(executionJob, outcome) ? "deferred" : outcome.completionStatus,
     );
   } catch (error) {
-    result = authorCronRunCompletion(executionJob, {
-      status: "error",
+    const failed = {
+      status: "error" as const,
       error: normalizeCronRunErrorText(error),
       ...(isOperatorAuthorityUnavailable(error)
         ? {
@@ -346,7 +349,8 @@ export async function launchCronRun(
         : {}),
       interruptedByRestart:
         resolveAgentRunErrorLifecycleFields(error, undefined).stopReason === "restart",
-    });
+    };
+    result = authorCronRunCompletion(executionJob, failed, !progress.deliveryMayHaveStarted);
   }
   if (result.executionSettlement) {
     void result.executionSettlement.then(charge.release, charge.release);

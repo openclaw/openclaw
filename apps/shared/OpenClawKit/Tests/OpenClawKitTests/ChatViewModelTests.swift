@@ -3962,6 +3962,7 @@ struct ChatViewModelTests {
                 historyPayload(inFlightRun: OpenClawChatInFlightRun(runId: "run-active", text: $0))
             },
             requestHistoryHook: { _ in if await gaps.current() == 1 { await gapHistory.wait() } })
+        vm.pendingRunRefreshDelaysMs = []
         vm.load()
         await vm.bootstrapTask?.value
         func emitLiveUpdates() async {
@@ -4001,6 +4002,7 @@ struct ChatViewModelTests {
                 await gapHistory.wait()
                 if historyFails { throw URLError(.badServerResponse) }
             })
+        vm.pendingRunRefreshDelaysMs = []
         vm.load()
         await vm.bootstrapTask?.value
         #expect(vm.pendingRuns == ["run-a"])
@@ -8110,6 +8112,7 @@ struct ChatViewModelTests {
                 if await gaps.current() == 1 { await gapHistory.wait() }
             },
             sendMessageStatus: "pending"))
+        await MainActor.run { vm.pendingRunRefreshDelaysMs = [] }
 
         let send = try #require(await sendUserMessage(vm, text: "hello"))
         await send.value
