@@ -42,8 +42,8 @@ describe("AgentSession small-context compaction", () => {
     const model = { ...testModel, contextWindow: 4_096, maxTokens: 1_024 };
     const settingsManager = smallSettings();
     const sessionManager = SessionManager.inMemory();
-    sessionManager.appendMessage({ role: "user", content: "Earlier request", timestamp: 1 });
-    sessionManager.appendMessage(createAssistant(model, "Earlier answer"));
+    sessionManager.appendMessage({ role: "user", content: "Earlier", timestamp: 1 });
+    sessionManager.appendMessage(createAssistant(model, "Done"));
     const canonicalUser = {
       role: "user" as const,
       content: "Protected recorded request. ".repeat(rows),
