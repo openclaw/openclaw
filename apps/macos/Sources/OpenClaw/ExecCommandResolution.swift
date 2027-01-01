@@ -286,8 +286,9 @@ struct ExecCommandResolution {
             var retained = resolutions.first?.retainsInvocation == true
             for _ in 0..<ExecEnvInvocationUnwrapper.maxWrapperDepth {
                 var profile: String?
+                var environment: ExecEnvInvocationUnwrapper.UnwrapResult?
                 guard let index = self.childIndex(
-                    in: current, mode: mode, profile: &profile, directoryChanged: &directoryChanged),
+                    in: current, mode: mode, profile: &profile, environment: &environment),
                     var launcher = self.resolveInvocation(current, cwd: cwd, env: env)
                 else { break }
                 if index == current.count {
@@ -301,11 +302,9 @@ struct ExecCommandResolution {
                 {
                     break
                 }
-                if mode == .login, name == "env" {
-                    let modifiers = current[1..<index]
-                    launcher.changesLoginLookup = modifiers.contains {
-                        $0.hasPrefix("PATH=") || ($0.hasPrefix("-") && $0 != "--")
-                    }
+                if let environment {
+                    directoryChanged = directoryChanged || environment.changesDirectory
+                    launcher.changesLoginLookup = environment.changesLookup
                 }
                 if let profile, bindProfiles {
                     let root = cwd ?? FileManager.default.currentDirectoryPath
@@ -344,14 +343,14 @@ struct ExecCommandResolution {
         in command: [String],
         mode: DispatchMode,
         profile: inout String?,
-        directoryChanged: inout Bool) -> Int?
+        environment: inout ExecEnvInvocationUnwrapper.UnwrapResult?) -> Int?
     {
         guard let token = command.first else { return nil }
         let name = ExecCommandToken.basenameLower(token)
         if name == "env" {
             guard let next = ExecEnvInvocationUnwrapper.unwrapWithMetadata(command, loginPayload: mode == .login),
                   mode == .login || !next.usesModifiers else { return nil }
-            directoryChanged = directoryChanged || next.changesDirectory
+            environment = next
             return command.count - next.command.count
         }
         guard mode != .shell,

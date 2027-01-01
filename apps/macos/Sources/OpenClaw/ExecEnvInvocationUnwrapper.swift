@@ -16,11 +16,49 @@ enum ExecEnvInvocationUnwrapper {
         let command: [String]
         let usesModifiers: Bool
         var changesDirectory = false
+        var changesLookup = false
     }
 
     private static func isEnvAssignment(_ token: String) -> Bool {
         let pattern = #"^[A-Za-z_][A-Za-z0-9_]*=.*"#
         return token.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    private struct Options {
+        var expectsValue = false
+        var changesDirectory = false
+        var changesLookup = false
+        var requiresAbsoluteUtility = false
+
+        mutating func consume(_ token: String, loginPayload: Bool) -> Bool {
+            if loginPayload, !token.hasPrefix("--") {
+                let flags = token.dropFirst().prefix { $0 == "v" || $0 == "i" || $0 == "0" }
+                if flags.contains(where: { $0 != "v" }) { self.changesLookup = true }
+                let option = token[flags.endIndex...]
+                guard let name = option.first else { return true }
+                switch name {
+                case "P": self.requiresAbsoluteUtility = true
+                case "C": self.changesDirectory = true
+                case "u": self.changesLookup = true
+                default: return false
+                }
+                self.expectsValue = option.count == 1
+                return true
+            }
+            self.changesLookup = true
+            let lower = token.lowercased()
+            let flag = lower.split(separator: "=", maxSplits: 1).first.map(String.init) ?? lower
+            if loginPayload, flag == "--split-string" { return false }
+            if loginPayload, flag == "--chdir" { self.changesDirectory = true }
+            if ExecEnvOptions.withValue.contains(flag), !ExecEnvOptions.flagOnly.contains(flag) {
+                self.expectsValue = !lower.contains("=")
+            } else if !ExecEnvOptions.flagOnly.contains(flag),
+                      !ExecEnvOptions.inlineValuePrefixes.contains(where: { lower.hasPrefix($0) })
+            {
+                return false
+            }
+            return true
+        }
     }
 
     static func unwrapWithMetadata(
@@ -29,9 +67,8 @@ enum ExecEnvInvocationUnwrapper {
         loginPayload: Bool = false) -> UnwrapResult?
     {
         var idx = 1
-        var expectsOptionValue = false
+        var options = Options()
         var usesModifiers = false
-        var changesDirectory = false
         var optionsAllowed = true
         while idx < command.count {
             let token = loginPayload ? command[idx] : command[idx].trimmingCharacters(in: .whitespacesAndNewlines)
@@ -40,8 +77,8 @@ enum ExecEnvInvocationUnwrapper {
                 idx += 1
                 continue
             }
-            if expectsOptionValue {
-                expectsOptionValue = false
+            if options.expectsValue {
+                options.expectsValue = false
                 usesModifiers = true
                 idx += 1
                 continue
@@ -53,6 +90,7 @@ enum ExecEnvInvocationUnwrapper {
                 continue
             }
             if optionsAllowed, token == "-" {
+                options.changesLookup = true
                 usesModifiers = true
                 idx += 1
                 guard loginPayload else { break }
@@ -63,38 +101,33 @@ enum ExecEnvInvocationUnwrapper {
                 ? command[idx].contains("=") && (!optionsAllowed || !command[idx].hasPrefix("-"))
                 : self.isEnvAssignment(token)
             if assignment {
+                if token.hasPrefix("PATH=") { options.changesLookup = true }
                 if loginPayload { optionsAllowed = false }
                 usesModifiers = true
                 idx += 1
                 continue
             }
             if optionsAllowed, token.hasPrefix("-") {
-                let lower = token.lowercased()
-                let flag = lower.split(separator: "=", maxSplits: 1).first.map(String.init) ?? lower
-                if loginPayload, lower.hasPrefix("-s") || flag == "--split-string" { return nil }
-                if loginPayload, token.hasPrefix("-C") || flag == "--chdir" { changesDirectory = true }
-                if ExecEnvOptions.withValue.contains(flag), !ExecEnvOptions.flagOnly.contains(flag) {
-                    expectsOptionValue = !lower.contains("=")
-                } else if !ExecEnvOptions.flagOnly.contains(flag),
-                          !ExecEnvOptions.inlineValuePrefixes.contains(where: { lower.hasPrefix($0) })
-                {
-                    return nil
-                }
                 usesModifiers = true
                 idx += 1
+                guard options.consume(token, loginPayload: loginPayload) else { return nil }
                 continue
             }
             break
         }
-        if loginPayload, !expectsOptionValue, idx == command.count {
+        if loginPayload, !options.expectsValue, idx == command.count {
             return UnwrapResult(command: [], usesModifiers: usesModifiers)
         }
-        guard !expectsOptionValue,
+        guard !options.expectsValue,
               idx < command.count,
+              !options.requiresAbsoluteUtility || command[idx].hasPrefix("/"),
               skippingEmptyArguments || !command[idx].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return nil }
         return UnwrapResult(
-            command: Array(command[idx...]), usesModifiers: usesModifiers, changesDirectory: changesDirectory)
+            command: Array(command[idx...]),
+            usesModifiers: usesModifiers,
+            changesDirectory: options.changesDirectory,
+            changesLookup: options.changesLookup || options.changesDirectory)
     }
 
     static func unwrapDispatchWrappersForResolution(_ command: [String]) -> [String] {

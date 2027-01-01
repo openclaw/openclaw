@@ -99,6 +99,16 @@ struct ExecHostRequestEvaluatorTests {
             command: ["/usr/bin/env", "-i", "LANG=C"], cwd: "/", env: [:]) == nil)
         #expect(ExecLoginApproval.launchers(
             command: ["/bin/sh", "-c", "command -v echo"], cwd: "/", env: [:]) == nil)
+        for options in [["-v"], ["-P", "/bin"], ["-P/bin"], ["-vP/bin"]] {
+            let prefix = ["/usr/bin/env"] + options
+            #expect(ExecLoginApproval.launchers(command: prefix + ["/bin/echo", "ok"], cwd: "/", env: [:]) == nil)
+            #expect(operation(prefix + ["/bin/sh", "-lc", "/bin/echo ok"]) != nil)
+        }
+        #expect(operation(["/usr/bin/env", "-v", "sh", "-lc", "/bin/echo ok"]) != nil)
+        for options in [["-P"], ["-P", "/bin", "sh", "-lc", "true"], ["-vS", "sh -lc true"], ["-p", "/bin/echo"]] {
+            #expect(ExecLoginApproval.launchers(command: ["/usr/bin/env"] + options, cwd: "/", env: [:])?
+                .isEmpty == true)
+        }
         let wrapped = ["/usr/bin/env"] + command
         #expect(operation(wrapped) == "31d7c5e0415c22aac14245e14bc63138a375ceff2bd30fcb0084b801c1da8b9b")
         #expect(operation(["/usr/bin/env"] + wrapped) ==
@@ -307,7 +317,7 @@ struct ExecHostRequestEvaluatorTests {
         let move = ["/usr/bin/env", "-C", "sub"]
         #expect(operation("/bin/sh ./first.sh", prefix: move) == nil)
         #expect(operation("/bin/sh \(files[0].path)", prefix: move) != nil)
-        for option in ["-C sub", "-Csub", "--chdir=sub"] {
+        for option in ["-C sub", "-Csub", "--chdir=sub", "-vCsub", "-P /bin -C sub"] {
             #expect(operation("/usr/bin/env \(option) /bin/sh ./first.sh") == nil)
         }
         #expect(operation("/usr/bin/env -C sub /bin/sh -c '/bin/sh first.sh'") == nil)
