@@ -60,7 +60,7 @@ export function reserveSandboxRegistryInDatabase(
   db: EngineConnection,
   candidate: SandboxRegistryEntry,
 ): SandboxRegistryEntry {
-  const rows = readRegistryRows(db, "container", {
+  const rows = readRegistryRows(db, ["container"], {
     backendId: candidate.backendId ?? "docker",
     scopeKey: candidate.sessionKey,
   });
@@ -452,17 +452,18 @@ function normalizeSandboxRegistryEntry(entry: SandboxRegistryEntry): SandboxRegi
 
 function readRegistryRows(
   db: EngineConnection,
-  kind: "container" | "browser",
-  filter?: { backendId: string; scopeKey: string },
+  kinds: ("container" | "browser")[],
+  filter?: { backendId?: string; scopeKey: string },
 ): SandboxRegistryRow[] {
   let query = getNodeSqliteKysely<SandboxRegistryDatabase>(db)
     .selectFrom("sandbox_registry_entries")
     .selectAll()
-    .where("registry_kind", "=", kind);
+    .where("registry_kind", "in", kinds);
   if (filter) {
-    query = query
-      .where("session_key", "=", filter.scopeKey)
-      .where("backend_id", "=", filter.backendId);
+    query = query.where("session_key", "=", filter.scopeKey);
+    if (filter.backendId !== undefined) {
+      query = query.where("backend_id", "=", filter.backendId);
+    }
   }
   return executeSqliteQuerySync(
     db,
@@ -502,14 +503,7 @@ function readSandboxRegistryRowInDatabase(
 
 export const sandboxRegistryReadOperations = {
   "sandboxRegistry.sharedMounts": (_input: Record<string, never>, db: EngineConnection) => {
-    const rows = executeSqliteQuerySync(
-      db,
-      getNodeSqliteKysely<SandboxRegistryDatabase>(db)
-        .selectFrom("sandbox_registry_entries")
-        .selectAll()
-        .where("registry_kind", "in", ["container", "browser"])
-        .where("session_key", "=", "shared"),
-    ).rows;
+    const rows = readRegistryRows(db, ["container", "browser"], { scopeKey: "shared" });
     const mounts = rows.flatMap((row) => {
       const browser = row.registry_kind === "browser";
       if (
@@ -527,7 +521,7 @@ export const sandboxRegistryReadOperations = {
   },
   "sandboxRegistry.list": ({ workspaceDir }: { workspaceDir?: string }, db: EngineConnection) => ({
     type: "sandboxRegistry.list" as const,
-    entries: readRegistryRows(db, "container")
+    entries: readRegistryRows(db, ["container"])
       .map((row) => rowToContainerEntry(row, workspaceDir))
       .filter((entry): entry is SandboxRegistryEntry => entry !== null),
   }),
@@ -540,7 +534,7 @@ export const sandboxRegistryReadOperations = {
     db: EngineConnection,
   ) => ({
     type: "sandboxRegistry.runtimeIds" as const,
-    runtimeIds: readRegistryRows(db, "container", filter)
+    runtimeIds: readRegistryRows(db, ["container"], filter)
       .map((row) => rowToContainerEntry(row))
       .filter((entry): entry is SandboxRegistryEntry => entry !== null)
       .map((entry) => entry.containerName),
@@ -550,7 +544,7 @@ export const sandboxRegistryReadOperations = {
     db: EngineConnection,
   ) => ({
     type: "sandboxRegistry.browsers" as const,
-    entries: readRegistryRows(db, "browser")
+    entries: readRegistryRows(db, ["browser"])
       .map((row) => rowToBrowserEntry(row, workspaceDir))
       .filter((entry): entry is SandboxBrowserRegistryEntry => entry !== null),
   }),
