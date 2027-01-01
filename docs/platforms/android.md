@@ -160,6 +160,7 @@ openclaw gateway call node.list --params "{}"
 - **Send**: `chat.send`. While the agent is working you can send more text; the Gateway applies the [queue mode](/concepts/queue). An active run with no draft shows Stop.
 - **Offline queue**: sends go through a per-Gateway outbox in order. It holds 50 messages and 48 MB of attachments; unsent rows expire after 48 hours. If delivery is unclear, the app resends a message missing from the chat. Slash commands and older Gateways show **Retry** and **Delete** instead. **Delete** can't undo an accepted message.
 - **Long replies**: tap **Show full message** on older previews (limit: 1,000,000 characters per field). Larger replies show **The full message is too large to display.**
+- **Chat readers** open as soon as the keyboard closes. If Android doesn't report that it closed, the reader opens after one second by default. Android's **Animator duration scale** multiplies that limit (for example, 2× means two seconds). Turning animations off keeps the one-second limit.
 - **Model picker**: tap the model name to search and select a model for the session. **Default model** follows the Gateway default.
 - **Chat actions** (⋮): **Context** usage, **Dashboard** (the session [dashboard](/web/dashboards)), **Refresh chat**, and **Agent browser**. **Chat not ready** means chat health is unconfirmed; **Refresh chat** checks again.
 - **New chat** creates an independent chat for the selected agent without stopping the current response.

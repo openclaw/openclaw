@@ -10,6 +10,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import kotlinx.coroutines.flow.first
@@ -55,7 +56,9 @@ private fun keyboardClosed(): Boolean {
   LaunchedEffect(Unit) {
     if (closed) return@LaunchedEffect
     keyboard?.hide()
-    withTimeoutOrNull(1_000) { snapshotFlow { ime.getBottom(density) }.first { it == 0 } }
+    val scale = coroutineContext[MotionDurationScale]?.scaleFactor?.takeIf { it.isFinite() && it > 0f } ?: 1f
+    val timeoutMillis = (1_000L * scale).toLong()
+    withTimeoutOrNull(timeoutMillis) { snapshotFlow { ime.getBottom(density) }.first { it == 0 } }
     closed = true
   }
   return closed
