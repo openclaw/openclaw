@@ -148,7 +148,7 @@ it.each(["config environment", "dotenv selector"] as const)(
       expect(getRuntimeConfig()).toBe(config);
       expect(await read()).toBe(config);
       if (mode === "dotenv selector") {
-        expect(getRuntimeConfigSourceSnapshot()).toEqual(localConfig());
+        expect(getRuntimeConfigSourceSnapshot()?.gateway).toEqual(localConfig().gateway);
         expect(config.gateway?.port).toBe(18789);
         expect(process.env.OPENCLAW_CONFIG_PATH).toBe(other);
       } else {

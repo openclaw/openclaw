@@ -56,7 +56,10 @@ async function runModelsListCommand(
     throw new ExpectedCliError({ message, humanOutput: message, machineOutput: message });
   }
   const provider = rawProvider ? normalizeProviderId(rawProvider) : undefined;
-  const cfg = await captureRuntimeConfigAsyncReader({ skipPluginValidation: true })();
+  const cfg = await captureRuntimeConfigAsyncReader({
+    preserveSource: true,
+    skipPluginValidation: true,
+  })();
   const params: ModelsListParams = {
     ...(rawAgent ? { agentId: rawAgent } : {}),
     view: opts.all || provider ? "all" : "default",
