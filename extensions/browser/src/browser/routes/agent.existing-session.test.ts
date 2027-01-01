@@ -584,10 +584,14 @@ describe("existing-session browser routes", () => {
     expect(String(probe.mock.calls[0]?.[0])).toContain("location.href");
   });
 
-  it("forwards click timeoutMs to the existing-session click executor", async () => {
+  it.each([
+    [{ timeoutMs: 1234 }, 1234],
+    [{ defaultTimeoutMs: "1200" }, 1200],
+    [{ timeoutMs: 750, defaultTimeoutMs: 0 }, 750],
+  ] as const)("forwards the selected click timeout %j to Chrome MCP", async (timing, expected) => {
     const ctrl = new AbortController();
     const response = await runRoute(route("act"), {
-      body: { kind: "click", ref: "btn-1", timeoutMs: 1234 },
+      body: { kind: "click", ref: "btn-1", ...timing },
       signal: ctrl.signal,
     });
 
@@ -596,7 +600,7 @@ describe("existing-session browser routes", () => {
     expect(clickParams).toMatchObject(existingTarget);
     expect(clickParams.uid).toBe("btn-1");
     expect(clickParams.doubleClick).toBe(false);
-    expect(clickParams.timeoutMs).toBe(1234);
+    expect(clickParams.timeoutMs).toBe(expected);
     expect(clickParams.signal).toBeInstanceOf(AbortSignal);
     const reason = new Error("caller cancelled");
     ctrl.abort(reason);
