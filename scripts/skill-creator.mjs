@@ -435,10 +435,11 @@ function constructFields(doc, source) {
   const projected = new Set();
   const problems = [...doc.errors, ...doc.warnings];
   const tagOwners = new Map();
+  const checkedKeyLengths = new Set();
   visit(doc, {
     Pair(_position, pair, parents) {
       const parent = parents.at(-1);
-      if (!isMap(parent) || !parent.flow || !pair.srcToken) {
+      if (!isMap(parent) || !pair.srcToken) {
         return;
       }
       const { start, key, sep } = pair.srcToken;
@@ -448,14 +449,24 @@ function constructFields(doc, source) {
       }
       const first = start.find((token) => token.type === "anchor" || token.type === "tag") ?? key;
       if (!first) {
-        throw new Error("Missing key before flow mapping value");
+        if (parent.flow) {
+          throw new Error("Missing key before flow mapping value");
+        }
+        return;
+      }
+      const width = colon.offset - first.offset;
+      if (!parent.flow && width <= 1024) {
+        return;
       }
       const span = source.slice(first.offset, colon.offset);
       if (span.includes("\n")) {
         throw new Error("Implicit mapping keys must fit on one line");
       }
-      if (span.length > 2048 || (span.length > 1024 && [...span].length > 1024)) {
-        throw new Error("Implicit mapping key is too long");
+      if (width > 1024) {
+        if (width > 2048 || [...span].length > 1024) {
+          throw new Error("Implicit mapping key is too long");
+        }
+        checkedKeyLengths.add(parent.flow ? colon.offset : pair.key.range[0]);
       }
     },
     Node(position, node, parents) {
@@ -492,6 +503,9 @@ function constructFields(doc, source) {
   const { live, fields } = constructedNodes(doc, targets, projected);
   for (const problem of problems) {
     const offset = problem.pos[0];
+    if (problem.code === "KEY_OVER_1024_CHARS" && checkedKeyLengths.has(offset)) {
+      continue;
+    }
     if (
       problem.code === "MISSING_CHAR" &&
       source[offset] === "#" &&

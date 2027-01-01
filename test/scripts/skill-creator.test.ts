@@ -210,6 +210,23 @@ describe("detached skill-creator CLI", () => {
     ["name: valid\ndescription: !<tag:yaml.org,2002:strX {=: useful}", false, "Invalid YAML"],
     ["name: valid\ndescription: useful\nmetadata: {\n&a\nkey: value}", false, "Invalid YAML"],
     ["name: valid\ndescription: useful\nmetadata: {? &a\n  key: value}", true, "valid"],
+    [`name: valid\ndescription: useful\nmetadata:\n  ${"🦊".repeat(1024)}: value`, true, "valid"],
+    [
+      `name: valid\ndescription: useful\nmetadata:\n  ${"🦊".repeat(1025)}: value`,
+      false,
+      "Invalid YAML",
+    ],
+    [`name: valid\ndescription: useful\nmetadata: [${"🦊".repeat(1024)}: value]`, true, "valid"],
+    [
+      `name: valid\ndescription: useful\nmetadata:\n  &a ${"🦊".repeat(1022)}: value`,
+      false,
+      "Invalid YAML",
+    ],
+    [
+      `name: valid\ndescription: useful\nmetadata:\n  ? ${"🦊".repeat(1025)}\n  : value`,
+      true,
+      "valid",
+    ],
     [
       `name: valid\ndescription: useful\nmetadata: {&a ${"x".repeat(1022)}: value}`,
       false,
