@@ -95,7 +95,7 @@ function peer(parent: string) {
   return directory(directory(directory(parent, "node_modules"), "@openclaw"), packageName);
 }
 
-export function stageReleasedAdmission(lane: LaneState) {
+function stageReleasedAdmission(lane: LaneState) {
   assert.equal(process.platform, "win32");
   assert(["fresh", "upgrade"].includes(lane.name));
   const root = fs.realpathSync.native(lane.rootDir);
