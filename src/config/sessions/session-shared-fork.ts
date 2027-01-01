@@ -40,6 +40,7 @@ import {
 } from "./session-shared-fork-plan.js";
 import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
 import { isSessionTranscriptLeafControl } from "./transcript-tree.js";
+import { convertTranscriptToV2 } from "./transcript-v2-convert.worker.js";
 import { shareTranscriptRuns } from "./transcript-v2-ranges.js";
 import { mayShareTranscript } from "./transcript-v2-read.js";
 import { getTranscriptKysely } from "./transcript-v2-reads.js";
@@ -209,6 +210,9 @@ export function publishSharedTranscript(
 ): void {
   const { sourceSessionId, sourceHead, path } = source;
   const { lastSeq } = path;
+  if (!convertTranscriptToV2(database.db, sourceSessionId)) {
+    throw new SqliteTranscriptMutationConflictError(sourceSessionId);
+  }
   withSqliteDatabaseWriteScope(
     database.db,
     [scope.sessionKey, sqliteSessionIdWriteScope(scope.sessionId)],

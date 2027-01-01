@@ -114,6 +114,7 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     }
     for (const history of [
       state.currentSourceMessagingToolSentTexts,
+      state.currentSourceSentMedia,
       messagingToolSentTargets,
       messagingToolSentMediaUrls,
       messagingToolSourceReplyPayloads,
@@ -285,6 +286,7 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     }
     messagingToolSentTexts.length = 0;
     state.currentSourceMessagingToolSentTexts.length = 0;
+    state.currentSourceSentMedia.length = 0;
     messagingToolSentTargets.length = 0;
     messagingToolSentMediaUrls.length = 0;
     state.pendingToolMediaUrls = [];

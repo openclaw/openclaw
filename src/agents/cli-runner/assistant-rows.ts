@@ -66,6 +66,7 @@ export function resolveCliAssistantRows(params: {
   deliveryText?: string;
   cliSessionId?: string;
   nativeReplies: Iterable<CliNativeReply>;
+  savedReplies?: Pick<ReadonlyMap<string, unknown>, "has" | "size">;
   preserveNativeWrites?: boolean;
   sourceReplyWasDelivered: boolean;
 }): {
@@ -75,14 +76,15 @@ export function resolveCliAssistantRows(params: {
   sourceReplyCheckpointKey?: string;
 } {
   const { output } = params;
-  let replies = output.yielded ? [] : [...params.nativeReplies];
+  const savedEarlier = Boolean(params.savedReplies?.size);
+  let replies = output.yielded && !savedEarlier ? [] : [...params.nativeReplies];
   if (replies.length && output.messagingToolSourceReplyPayloads?.length) {
     const mirrored = new Set(output.messagingToolSourceReplyPayloads.map((p) => p.text?.trim()));
     replies = replies.filter((reply) => !mirrored.has(reply.text.trim()));
   }
   const receipt = params.sourceReplyWasDelivered ? output.sourceReplyCheckpoint : undefined;
   const checkpointId = receipt?.resultId ?? output.resumeCheckpointId;
-  const terminal =
+  const final =
     !output.yielded &&
     !output.terminalInterruption &&
     checkpointId &&
@@ -96,6 +98,15 @@ export function resolveCliAssistantRows(params: {
       : !params.sourceReplyWasDelivered && !output.pendingNativeText
         ? replies.at(-1)
         : undefined;
+  const last = replies.at(-1);
+  const terminal =
+    final &&
+    last &&
+    last.text === final.text.trimEnd() &&
+    (output.endsAtTool || output.coveredNativeReplies?.some(([id]) => id === last.externalId)) &&
+    params.savedReplies?.has(cliNativeReplyKey(last))
+      ? last
+      : final;
   let persistedText = terminal?.text;
   if (
     terminal &&
@@ -140,7 +151,8 @@ export function resolveCliAssistantRows(params: {
   return {
     text: params.sourceReplyWasDelivered
       ? ""
-      : (persistedText ?? (replies.length ? (output.pendingNativeText ?? "") : output.text)),
+      : (persistedText ??
+        (replies.length || savedEarlier ? (output.pendingNativeText ?? "") : output.text)),
     ...(terminal
       ? { nativeIdentity: { cliSessionId: terminal.cliSessionId, externalId: terminal.externalId } }
       : {}),

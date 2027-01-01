@@ -5,7 +5,10 @@ import type { AnyAgentTool } from "../../agents/agent-tools.types.js";
 import { resolveConversationQuestionInputMode } from "../../agents/conversation-capability-profile.js";
 import { sessionSandboxToolOptions } from "../../agents/openclaw-tools.plugin-context.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
-import { resolveRequesterToolPolicies } from "../../agents/requester-tool-policy.js";
+import {
+  isOwnerWebChatTurn,
+  resolveRequesterToolPolicies,
+} from "../../agents/requester-tool-policy.js";
 import { resolveSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
 import { withPreparedSessionCapabilityRead } from "../../agents/subagents/spawn/subagent-session-store.js";
 import { resolveStoredSessionPermissionPolicy } from "../../agents/tool-fs-policy.js";
@@ -106,6 +109,7 @@ export async function resolveSkillDispatchTools(params: {
       agentId: resolvedAgentId,
       spawnedBy: resolveSessionLimitSource(params.sessionEntry).sessionKey,
       requesterOrigin: params.requesterOrigin,
+      requesterIsOwner: isOwnerWebChatTurn(params),
     }),
   );
   const { groupPolicy, senderPolicy, subagentPolicy, inheritedToolPolicy } = requesterPolicies;
