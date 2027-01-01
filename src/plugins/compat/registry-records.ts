@@ -184,7 +184,7 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
     warningStarts: "2026-10-12",
     removeAfter: "2027-01-12",
     replacement:
-      "Register a plugin-owned `session-header` accessory that renders its own content; the host no longer supplies session conversation-link metadata",
+      "Register a plugin-owned `session-header` accessory that renders its own content; the host no longer supplies session conversation-link metadata; removal is pending until a published-plugin artifact sweep confirms migration",
     docsPath: "/plugins/sdk-migration/compatibility-policy#session-header-link-helper",
     surfaces: ["openclaw/plugin-sdk/control-ui.createSessionHeaderLink"],
     diagnostics: ["TypeScript @deprecated annotation and shipped Plugin SDK surface check"],
@@ -248,7 +248,7 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
     warningStarts: "2026-09-20",
     removeAfter: "2026-12-31",
     replacement:
-      "Await getSessionBindingService().bind, unbind, inspectByConversationAsync, resolveByConversationAsync, touchAsync, resolveRuntimeConversationBindingRouteAsync, and the Async-suffixed thread-binding lifecycle setters. Bundled current-conversation mutations and session listings use the existing worker owner. Project prepared inspection facts with inspectRuntimeConversationBindingRoute. Legacy external adapters retain their synchronous projection contract.",
+      "Await getSessionBindingService().bind, unbind, inspectByConversationAsync, resolveByConversationAsync, touchAsync, resolveRuntimeConversationBindingRouteAsync, and the Async-suffixed thread-binding lifecycle setters. Bundled current-conversation mutations and session listings use the existing worker owner. Project prepared inspection facts with inspectRuntimeConversationBindingRoute. Legacy external adapters retain their synchronous projection contract. Removal is pending until a published-plugin artifact sweep confirms migration.",
     docsPath: "/plugins/sdk-runtime/channel#awaited-conversation-binding-mutations",
     surfaces: [
       "SessionBindingService.touch",

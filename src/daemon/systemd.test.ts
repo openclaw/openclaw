@@ -1475,6 +1475,7 @@ describe("stageSystemdService", () => {
   ] as const)("filters $kind CA ($source, $dotenv)", async (testCase) => {
     const { kind, source, value, dotenv, expected } = testCase;
     const {
+      env: { HOME: home },
       stage,
       stateDir,
       unitPath,
@@ -1500,13 +1501,14 @@ describe("stageSystemdService", () => {
     await writeUnit(
       path.join(stateDir, ".env"),
       "LLM_API_KEY=dotenv-key\nOPENCLAW_GATEWAY_TOKEN=stale-token\ntoString=dotenv-string\n" +
-        `OPENCLAW_STATE_DIR=${stateDir}\n` +
+        `OPENCLAW_HOME=${home}\nOPENCLAW_STATE_DIR=${stateDir}\n` +
         (dotenv === undefined ? "" : `NODE_USE_SYSTEM_CA=${dotenv}\n`),
       0o600,
     );
 
     await stage({
       environment: {
+        OPENCLAW_HOME: home,
         OPENCLAW_STATE_DIR: stateDir,
         OPENCLAW_GATEWAY_TOKEN: "fresh-gateway-token",
         LLM_API_KEY: "dotenv-key",
@@ -1545,6 +1547,7 @@ describe("stageSystemdService", () => {
     expect(unit.match(/^Environment=NODE_USE_SYSTEM_CA=(.*)$/m)?.[1]).toBe(expected);
     expect(unit).toContain("Environment=OPENCLAW_GATEWAY_TOKEN=fresh-gateway-token");
     expect(unit).toContain("Environment=constructor=inline-constructor");
+    expect(unit).toContain(`Environment=OPENCLAW_HOME=${home}\n`);
     expect(unit).toContain(`Environment=OPENCLAW_STATE_DIR=${stateDir}\n`);
     expect(unit).not.toContain("Environment=toString=dotenv-string");
     expect(unit).not.toContain("Environment=OPENROUTER_API_KEY=or-operator-key");

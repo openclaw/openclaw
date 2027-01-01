@@ -1,12 +1,13 @@
 import { render } from "@solidjs/web";
 import { createMemo, createStore, Errored, For, isPending, Loading, Show } from "solid-js";
-import type { UpdateRunRecord } from "../../../src/infra/update-run-record.ts";
+import { isUpdateRepairRun, type UpdateRunRecord } from "../../../src/infra/update-run-record.ts";
 import { isReportableUpdateRun } from "../../../src/shared/update-outcome-classification.ts";
 import type { UpdateAvailable, UpdateScheduleState } from "../api/types.ts";
 import { DialogHeader } from "../components/solid/dialog-header.tsx";
 import { UpdateGitRevisions } from "../components/solid/update-git-revisions.tsx";
 import { UpdateRunView } from "../components/update-run-view.tsx";
 import { registerUpdateActionsEnglish } from "../i18n/locales/en-update-actions.ts";
+import { registerUpdateHistoryEnglish } from "../i18n/locales/en-update-history.ts";
 import "../components/modal-dialog.tsx";
 import { formatUiError } from "../lib/format-error.ts";
 import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
@@ -15,6 +16,7 @@ import type { ConfirmAndStartUpdateParams, UpdateProgress } from "./update-confi
 import { formatUpdateTargetLabel, getUpdateGitComparison } from "./update-schedule-projection.ts";
 
 registerEnglishCatalog(registerUpdateActionsEnglish);
+registerEnglishCatalog(registerUpdateHistoryEnglish);
 
 const UPDATE_ACCEPT_GRACE_MS = 4_000;
 const UPDATE_DIALOG_OPEN_CLASS = "update-dialog-open";
@@ -161,6 +163,12 @@ export async function confirmAndStartUpdateRuntime(
               : `${route.message} ${t("updates.confirm.impact")}`;
       return {
         route,
+        title:
+          current.kind === "confirm"
+            ? route.title
+            : current.kind === "failed" || (run && isUpdateRepairRun(run))
+              ? t("updates.run.title")
+              : t(`updates.history.untargeted.${run?.status ?? "running"}`),
         details,
         run,
         working,
@@ -205,16 +213,12 @@ export async function confirmAndStartUpdateRuntime(
         return (
           <openclaw-modal-dialog
             prop:initialFocus={() => (closeButton?.isConnected ? closeButton : cancelButton)}
-            label={view.route.title}
+            label={view.title}
             description={view.body}
             onModal-cancel={finish}
           >
             <div class="oc-dialog confirm-dialog update-run-dialog">
-              <DialogHeader
-                title={view.route.title}
-                description={<p>{view.body}</p>}
-                onClose={finish}
-              />
+              <DialogHeader title={view.title} description={<p>{view.body}</p>} onClose={finish} />
               <div class="oc-dialog__body">
                 <Show when={view.failureDetails}>
                   {(output) => (
@@ -542,6 +546,10 @@ export async function confirmAndStartUpdateRuntime(
           sawBusy = true;
           phase = { kind: "run", run: progress.run };
           draw();
+          return;
+        }
+        if (progress.updated && !staleFailure) {
+          close();
           return;
         }
         const failure =

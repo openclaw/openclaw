@@ -245,7 +245,7 @@ The CLI is the simplest option for a headless server or VPS:
 5. Open `http://127.0.0.1:18789/` and authenticate with the configured shared
    secret (token by default; password if `gateway.auth.mode` is `"password"`).
 
-Full guides: [Linux Server](/vps) and the [exe.dev](/install/exe-dev) example.
+See [Linux server](/vps) for hosting options and [Remote access](/gateway/remote) for tunnel setup.
 
 ## Node capabilities
 

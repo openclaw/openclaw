@@ -1,5 +1,8 @@
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { getRecord } from "../../../config/legacy.shared.js";
+import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isBlockedObjectKey } from "../../../infra/prototype-keys.js";
+import { normalizeAccountId } from "../../../routing/account-id.js";
 
 function hasEnvironmentValue(name: "QQBOT_APP_ID" | "QQBOT_CLIENT_SECRET"): boolean {
   return Boolean(process.env[name]?.trim());
@@ -41,6 +44,38 @@ export function listQQBotConfigEntries(qqbot: Record<string, unknown>) {
   return entries;
 }
 
+export function resolveNamedQQBotDefaultAccount(config: unknown): string | undefined {
+  const qqbot = getRecord(getRecord(getRecord(config)?.channels)?.qqbot);
+  const accountId = normalizeOptionalString(qqbot?.defaultAccount)?.toLowerCase();
+  const account = accountId ? getRecord(getRecord(qqbot?.accounts)?.[accountId]) : undefined;
+  return accountId !== "default" && account?.appId ? accountId : undefined;
+}
+
+export function namesQQBot(channel: string | undefined, to: string): boolean {
+  return channel === "qqbot" || ((channel ?? "last") === "last" && /^\s*qqbot:/iu.test(to));
+}
+
+export function listUnnamedQQBotCronDefaults(cfg: OpenClawConfig): string[] {
+  const cron = getRecord(cfg.cron);
+  const scopes = ["agents", "creators"].flatMap((group) =>
+    Object.entries(getRecord(cron?.[group]) ?? {}).map(
+      ([id, value]) => [`cron.${group}.${id}`, value] as const,
+    ),
+  );
+  return [["cron", cron] as const, ...scopes].flatMap(([path, scope]) =>
+    ["delivery", "failureAlert"].flatMap((field) => {
+      const route = getRecord(getRecord(scope)?.[field]);
+      const to = normalizeOptionalString(route?.to);
+      const unnamed =
+        to &&
+        namesQQBot(normalizeOptionalString(route?.channel), to) &&
+        route?.mode !== "webhook" &&
+        !route?.accountId;
+      return unnamed ? [`${path}.${field}`] : [];
+    }),
+  );
+}
+
 function parkDisabledMainBot(
   qqbot: Record<string, unknown>,
   accounts: Record<string, unknown>,
@@ -53,8 +88,9 @@ function parkDisabledMainBot(
   ) {
     return undefined;
   }
+  const usedIds = new Set(Object.keys(accounts).map((id) => normalizeAccountId(id)));
   let accountId = "main-bot";
-  for (let suffix = 2; Object.hasOwn(accounts, accountId); suffix += 1) {
+  for (let suffix = 2; usedIds.has(accountId); suffix += 1) {
     accountId = `main-bot-${suffix}`;
   }
   const { accounts: _accounts, defaultAccount: _defaultAccount, ...settings } = qqbot;
@@ -220,11 +256,8 @@ export function migrateClientSecretFile(
     return;
   }
   if (!filePath) {
-    params.entry.enabled = false;
     delete params.entry.clientSecretFile;
-    params.changes.push(
-      `Removed invalid ${params.path}.clientSecretFile and disabled this QQBot account.`,
-    );
+    params.changes.push(`Removed ${params.path}.clientSecretFile because it was empty.`);
     return;
   }
   const provider = allocateFileProviderAlias({

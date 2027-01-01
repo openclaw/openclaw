@@ -306,12 +306,17 @@ function projectChainPart(
       recordedBackups.add(saved.phase === "restored" ? saved.fromModel : saved.toModel);
     }
   };
-  let continuationRunId: string | undefined;
+  let sender: AgentRunFrameRenderItem | undefined;
   const transcriptItems = collapsedItems.filter((item, index) => {
     if (item.kind === "agent-run-frame") {
-      item.continuesAfterSend = continuationRunId === item.runId;
+      item.sendContinues = false;
+      const sent = sender?.runId === item.runId ? sender : undefined;
+      if (sent) {
+        sent.sendContinues = true;
+      }
+      item.continuesAfterSend = Boolean(sent && (!sent.peerReplyOnly || sent.continuesAfterSend));
       const tail = item.parts.at(-1);
-      continuationRunId = undefined;
+      sender = undefined;
       if (tail?.kind === "group" && tail.recipientSession) {
         item.peerReplyOnly = item.parts.every(
           (part) =>
@@ -323,15 +328,12 @@ function projectChainPart(
                 showReasoning: false,
               })),
         );
-        if (
-          (!item.peerReplyOnly || item.continuesAfterSend) &&
-          readSentTo(tail.messages[0]?.message)
-        ) {
-          continuationRunId = item.runId;
+        if (readSentTo(tail.messages[0]?.message)) {
+          sender = item;
         }
       }
     } else {
-      continuationRunId = undefined;
+      sender = undefined;
     }
     if (item.kind === "group" && item.role === "user") {
       fallback = undefined;
