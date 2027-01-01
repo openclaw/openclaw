@@ -88,10 +88,10 @@ describe("applyFinalEffectiveToolPolicy", () => {
   ])("warns once about an unknown entry after a silent $name check", async ({ name, check }) => {
     const config = { tools: { allow: ["read", `unknown_${name}`] } };
     check(config, await prepareConversationCapabilityProfile({ config }));
-    const warnings = [...(await warningsFor({ config })), ...(await warningsFor({ config }))];
-    expect(warnings).toEqual([
+    expect(await warningsFor({ config })).toEqual([
       `tools: tools.allow allowlist contains unknown entries (unknown_${name}). These entries won't match any tool unless the plugin is enabled.`,
     ]);
+    expect(await warningsFor({ config })).toEqual([]);
   });
 
   it("honors configured plugin allow entries alongside inherited bundled tool allows", async () => {
