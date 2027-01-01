@@ -228,11 +228,14 @@ function selectPinnedHooks(
   if (!candidates.length || candidates.some(({ rev }) => rev !== revision)) {
     throw new Error(`Update the pinned ${id} runtime to match ${configPath}`);
   }
-  return candidates.flatMap(({ hook }) => {
+  const hooks = candidates.filter(({ hook }) => {
     const stages = hook.stages?.length ? hook.stages : config.default_stages;
-    if (stages && !stages.some((stage) => stage === "pre-commit" || stage === "commit")) {
-      return [];
-    }
+    return !stages || stages.some((stage) => stage === "pre-commit" || stage === "commit");
+  });
+  if (!hooks.length) {
+    throw new Error(`No hook with id ${id} in stage pre-commit in ${configPath}`);
+  }
+  return hooks.flatMap(({ hook }) => {
     const patterns = (key: "files" | "exclude") => {
       const result = [];
       for (const pattern of [config[key], hook[key]]) {

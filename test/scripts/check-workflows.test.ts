@@ -805,25 +805,38 @@ describe("check-workflows", () => {
       const first = { id: tool, alias: "a", args: ["first"], files: "/a[.]yaml$" };
       const second = { id: tool, alias: "b", args: ["second"], files: "/b[.]yml$" };
       const third = { id: tool, args: ["third"], pass_filenames: false, stages: ["commit"] };
-      const check = (skip: string, status = 0, failFast = "", rev = repo.rev) => {
-        const repos = settings.repos.map((entry) =>
-          entry === repo
-            ? {
-                ...entry,
-                hooks: [
-                  { ...first, fail_fast: failFast === "hook" },
-                  { id: tool, stages: ["manual"] },
-                  second,
-                ],
-              }
-            : entry,
-        );
+      const check = (
+        skip: string,
+        status = 0,
+        options: {
+          failFast?: "global" | "hook";
+          manualOnly?: boolean;
+          defaultManual?: boolean;
+          rev?: string;
+        } = {},
+      ) => {
+        const { failFast, manualOnly, defaultManual, rev = repo.rev } = options;
+        const sibling = settings.repos.find((entry) =>
+          entry.hooks.some((hook) => hook.id === other),
+        )!;
+        const repos = [
+          { ...sibling, hooks: [{ id: other, stages: ["pre-commit"] }] },
+          {
+            ...repo,
+            hooks: [
+              { ...first, fail_fast: failFast === "hook" },
+              { id: tool, stages: ["manual"] },
+              second,
+            ],
+          },
+          { ...repo, rev, hooks: [manualOnly ? { ...third, stages: ["manual"] } : third] },
+        ];
         writeFileSync(
           configPath,
           JSON.stringify({
-            repos: [...repos, { ...repo, rev, hooks: [third] }],
+            repos,
             fail_fast: failFast === "global",
-            default_stages: failFast === "manual" ? ["manual"] : ["pre-commit"],
+            default_stages: defaultManual ? ["manual"] : ["pre-commit"],
           }),
         );
         writeFileSync(marker, "");
@@ -833,10 +846,16 @@ describe("check-workflows", () => {
           env: { HOME: temp, PATH: temp, SKIP: other + "," + skip, FIRST_STATUS: String(status) },
         });
         expect(result.status, result.stderr).toBe(
-          rev !== repo.rev ? 1 : tool === "actionlint" ? status : Number(status !== 0),
+          rev !== repo.rev || manualOnly
+            ? 1
+            : tool === "actionlint"
+              ? status
+              : Number(status !== 0),
         );
         if (rev !== repo.rev) {
           expect(result.stderr).toContain("Update the pinned " + tool);
+        } else if (manualOnly) {
+          expect(result.stderr).toContain("No hook with id " + tool + " in stage pre-commit");
         }
         return readFileSync(marker, "utf8");
       };
@@ -847,11 +866,12 @@ describe("check-workflows", () => {
       expect(check("a")).toBe(b + c);
       expect(check("b")).toBe(a + c);
       expect(check(tool)).toBe("");
-      expect(check("", 0, "manual")).toBe(c);
+      expect(check("", 0, { defaultManual: true })).toBe(c);
       expect(check("", tool === "actionlint" ? 3 : 14)).toBe(a + b + c);
-      expect(check("", 1, "hook")).toBe(a);
-      expect(check("", 1, "global")).toBe(a);
-      expect(check("", 0, "", "other-revision")).toBe("");
+      expect(check("", 1, { failFast: "hook" })).toBe(a);
+      expect(check("", 1, { failFast: "global" })).toBe(a);
+      expect(check("", 0, { rev: "other-revision" })).toBe("");
+      expect(check("", 0, { manualOnly: true, defaultManual: true })).toBe("");
     },
   );
 
