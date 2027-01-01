@@ -25,6 +25,43 @@ export function matchesRestartTurnFilter(
   );
 }
 
+export function currentNamedRestartStopRunId(
+  entry: Pick<
+    InternalSessionEntry,
+    | "namedRestartStopRunId"
+    | "abortedLastRun"
+    | "status"
+    | "lastRunId"
+    | "activeWriterRunId"
+    | "lifecycleRunId"
+    | "resumeAfterRestart"
+  >,
+): string | undefined {
+  const runId = entry.namedRestartStopRunId;
+  return runId &&
+    entry.abortedLastRun &&
+    entry.status === "killed" &&
+    entry.lastRunId === runId &&
+    (!entry.activeWriterRunId || entry.activeWriterRunId === runId) &&
+    !entry.lifecycleRunId &&
+    !entry.resumeAfterRestart
+    ? runId
+    : undefined;
+}
+
+export function matchesNamedRestartStopInput(
+  stoppedRunId: string,
+  delivery: { runId?: string; blockingRunId?: string },
+  inputRunId: string,
+): boolean {
+  return Boolean(
+    delivery.blockingRunId === stoppedRunId &&
+    delivery.runId &&
+    delivery.runId !== stoppedRunId &&
+    inputRunId === delivery.runId,
+  );
+}
+
 export function restartResumeMarkerMatchesRun(
   marker: RestartResumeMarker,
   runId: string | undefined,

@@ -2,17 +2,18 @@ import { runWithoutSessionActorStorage } from "../../../config/sessions/session-
 import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import {
+  getGatewayRestartDrainSignal,
   runWithGatewayDetachedWorkAdmission,
   runWithGatewayDetachedWorkContinuation,
 } from "../../../process/gateway-work-admission.js";
 import { defaultRuntime } from "../../../runtime.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
-import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { withoutGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import { isDeliverySuspended } from "./subagent-delivery-state.js";
 import { resolveAnnounceDeliveryDeadline } from "./subagent-registry-cleanup.js";
 import { resolveAnnounceRetryDelayMs } from "./subagent-registry-helpers.js";
 import type {
+  SubagentCleanupAttempt,
   SubagentLifecycleAnnounceCleanupContext,
   SubagentLifecycleCleanupContext,
 } from "./subagent-registry-lifecycle-context.js";
@@ -61,11 +62,6 @@ export function isSubagentCompletionDeliveryAllowed(
 }
 
 export const MAX_DETACHED_CLEANUP_RETRIES = 3;
-
-type SubagentCleanupAttempt = {
-  cleanupGeneration: number;
-  stateContext: OpenClawStateWorkerContext;
-};
 
 export function runWithSubagentCleanupWorkAdmission<T>(run: () => Promise<T>): Promise<T> {
   return withoutGatewayToolCallerIdentity(() =>
@@ -186,17 +182,17 @@ export function assertSubagentCleanupGeneration(
 export function runDetachedCleanupAttempt(
   context: SubagentLifecycleCleanupContext,
   entry: SubagentRunRecord,
-  { cleanupGeneration, stateContext }: SubagentCleanupAttempt,
+  attempt: SubagentCleanupAttempt,
   run: (releasePreparation: () => void) => Promise<void>,
 ): void {
   const params = context.options;
   const runId = entry.runId;
   let startCommitted = false;
   const identity = getSubagentRunRuntimeKey(entry);
-  context.activeCleanupAttempts.set(
-    identity,
-    (context.activeCleanupAttempts.get(identity) ?? 0) + 1,
-  );
+  const { cleanupGeneration, stateContext } = attempt;
+  const active = context.activeCleanupAttempts.get(identity) ?? new Set<SubagentCleanupAttempt>();
+  active.add(attempt);
+  context.activeCleanupAttempts.set(identity, active);
   const releaseReservation = () => {
     if (!context.isCleanupGeneration(entry, cleanupGeneration)) {
       return;
@@ -298,10 +294,9 @@ export function runDetachedCleanupAttempt(
       })
       .finally(() => {
         releaseReservation();
-        const active = (context.activeCleanupAttempts.get(identity) ?? 1) - 1;
-        if (active > 0) {
-          context.activeCleanupAttempts.set(identity, active);
-        } else {
+        active.delete(attempt);
+        attempt.released?.resolve();
+        if (!active.size) {
           context.activeCleanupAttempts.delete(identity);
         }
         context.pruneRetiredRuns([runId]);
@@ -326,7 +321,11 @@ export function beginSubagentCleanup(
   }
   const stateContext = captureOpenClawStateWorkerContext();
   context.cleanupReservations.add(getSubagentRunRuntimeKey(entry));
-  return { cleanupGeneration: context.bumpCleanupGeneration(entry), stateContext };
+  return {
+    cleanupGeneration: context.bumpCleanupGeneration(entry),
+    stateContext,
+    drain: getGatewayRestartDrainSignal(),
+  };
 }
 
 export async function retireSupersededCleanupIfNeeded(

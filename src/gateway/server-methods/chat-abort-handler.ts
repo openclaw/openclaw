@@ -688,7 +688,7 @@ export async function handleChatAbortRequestWithLifecycle(
       }
       let aborted = false;
       await stopWithoutCapturedRun("rpc", () => {
-        aborted = waitingTurns.stop();
+        aborted = waitingTurns.stop("preserve", runId);
       });
       await waitForChatAbortAcknowledgment(waitingTurns.settle());
       respond(true, { ok: true, aborted, runIds: aborted ? [runId] : [] });

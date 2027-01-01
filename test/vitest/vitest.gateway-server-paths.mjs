@@ -713,6 +713,7 @@ export const gatewayServerIsolatedTestFiles = [
   "src/gateway/server.chat-membership-authority.product.test.ts",
   "src/gateway/server.chat-workspace-readiness.product.test.ts",
   "src/gateway/session-restart-resume.access-outage.product.test.ts",
+  "src/gateway/session-restart-resume.private-handoff.product.test.ts",
   "src/gateway/session-restart-resume.queued-input.product.test.ts",
   "src/gateway/session-restart-resume.visible-chat.product.test.ts",
   "src/gateway/session-restart-resume.visible-turn.product.test.ts",

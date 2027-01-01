@@ -1,6 +1,8 @@
 import { resumeParkedGoal } from "../../../auto-reply/reply/goal-continuation.js";
 import {
+  currentNamedRestartStopRunId,
   isRestartResumeEntryOutOfScope,
+  matchesNamedRestartStopInput,
   restartResumeMarkerMatchesRun,
 } from "../../../config/sessions/session-restart-resume-scope.js";
 import type { InternalSessionEntry } from "../../../config/sessions/types.js";
@@ -39,6 +41,29 @@ function isRestartResumePending(entry: InternalSessionEntry): boolean {
     marker &&
     !isRestartResumeEntryOutOfScope(entry) &&
     restartResumeMarkerMatchesRun(marker, entry.lifecycleRunId ?? entry.lastRunId),
+  );
+}
+
+export function isWaitingBehindNamedRestartStop(
+  entry: InternalSessionEntry,
+  batch: readonly SubagentRunRecord[],
+): boolean {
+  const runId = currentNamedRestartStopRunId(entry);
+  return Boolean(
+    runId &&
+    batch.length &&
+    batch.every((child) => {
+      const delivery = child.delivery?.requesterDelivery;
+      const input = child.requesterSettleWake?.privateInput;
+      return (
+        child.completionTarget === "parent" &&
+        !child.suppressCompletionDelivery &&
+        input &&
+        input.privateOnly !== false &&
+        delivery?.state === "waiting" &&
+        matchesNamedRestartStopInput(runId, delivery, input.runId)
+      );
+    }),
   );
 }
 

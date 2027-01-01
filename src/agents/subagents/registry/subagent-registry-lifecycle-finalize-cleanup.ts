@@ -16,6 +16,7 @@ import {
   ensureCompletionState,
   ensureDeliveryState,
   clearSubagentPendingDelivery,
+  hasPendingRequesterDelivery,
   isSubagentDeliveryClosed,
   recordRequesterHandoff,
   keepsUndeliveredSubagentResult,
@@ -108,6 +109,7 @@ export const finalizeSubagentCleanup = async (
     skipAnnounce?: boolean;
     skipRequesterDelivery?: boolean;
     requesterHandedOff?: boolean;
+    drain?: AbortSignal;
   },
 ) => {
   const params = context.options;
@@ -234,13 +236,25 @@ export const finalizeSubagentCleanup = async (
     return;
   }
 
-  if (action === "session_queued") {
+  const interruptedHandoff = () =>
+    options?.drain?.aborted &&
+    announceOutcome === "undelivered" &&
+    !entry.requesterSettleWake &&
+    entry.completionTarget === "parent" &&
+    entry.execution.status === "terminal" &&
+    entry.delivery?.requesterDelivery?.state === "waiting" &&
+    entry.delivery.requesterDelivery.blockingRunId &&
+    hasPendingRequesterDelivery(entry);
+  const releaseCleanup = async () => {
     await commit(
       (draft) => {
         draft.cleanupHandled = false;
       },
       () => params.resumedRuns.delete(runtimeKey),
     );
+  };
+  if (action === "session_queued" || interruptedHandoff()) {
+    await releaseCleanup();
     return;
   }
 
@@ -263,6 +277,10 @@ export const finalizeSubagentCleanup = async (
   });
   if (remainingAction === "requester_waiting") {
     await finishDelivered(remainingAction);
+    return;
+  }
+  if (remainingAction === "history" && interruptedHandoff()) {
+    await releaseCleanup();
     return;
   }
   if (remainingAction === "history") {

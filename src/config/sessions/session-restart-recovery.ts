@@ -9,6 +9,7 @@ import { isSameSessionOccurrence } from "./session-archive-undo.js";
 import { readSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
 import { captureSessionEntrySourceAssertion } from "./session-entry-source-authority.js";
 import {
+  currentNamedRestartStopRunId,
   isRestartResumeEntryOutOfScope,
   restartResumeMarkerMatchesRun,
   selectPendingRestartShellCalls,
@@ -72,13 +73,18 @@ export function isSameRestartTurn(
   );
 }
 
+export type RestartStopSelection = {
+  namedStopRunId?: string;
+  revokeNamedStop?: () => Promise<void>;
+};
+
 export async function acknowledgeRestartResumeMarker(
   target: Target,
   entry: InternalSessionEntry,
   marker: Marker,
   assertCurrent: () => void,
   refused: boolean,
-  stopped = false,
+  stopped?: RestartStopSelection,
 ) {
   let acknowledged = false;
   await patchSessionEntryCore(
@@ -95,6 +101,8 @@ export async function acknowledgeRestartResumeMarker(
       const runId = current.lifecycleRunId;
       return {
         resumeAfterRestart: undefined,
+        namedRestartStopRunId:
+          marker.sourceRunId === stopped?.namedStopRunId ? marker.sourceRunId : undefined,
         ...(refused &&
           runId &&
           current.status === undefined &&
@@ -116,8 +124,26 @@ export async function acknowledgeRestartResumeMarker(
       requireWriteSuccess: true,
       skipMaintenance: true,
       assertCommitAllowed: assertCurrent,
-      onCommitted: () => {
+      onCommitted: (written) => {
         acknowledged = true;
+        const named = written?.namedRestartStopRunId;
+        if (stopped && named && named === marker.sourceRunId) {
+          stopped.revokeNamedStop = async () => {
+            await patchSessionEntryCore(
+              target,
+              (latest) =>
+                isSameSessionOccurrence(latest, entry) &&
+                currentNamedRestartStopRunId(latest) === named
+                  ? { namedRestartStopRunId: undefined }
+                  : null,
+              {
+                requireWriteSuccess: true,
+                skipMaintenance: true,
+                assertCommitAllowed: assertCurrent,
+              },
+            );
+          };
+        }
       },
     },
   );

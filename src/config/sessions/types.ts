@@ -554,6 +554,7 @@ export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
   participantToolGrants?: SessionParticipantToolGrants;
   lifecycleRunId?: string;
   lifecycleRestartScope?: string;
+  namedRestartStopRunId?: string;
   lastRunId?: string;
   activeWriterRunId?: string;
   pendingShellCalls?: import("./session-restart-resume-scope.js").PendingSessionShellCalls;

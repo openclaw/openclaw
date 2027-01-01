@@ -14,7 +14,7 @@ export type WaitingRestartTurn = Readonly<{
   sessionKey: string;
   sessionId: string;
   runId?: string;
-  stop: (policy: RestartStopPolicy) => Promise<void>;
+  stop: (policy: RestartStopPolicy, namedRunId?: string) => Promise<void>;
 }>;
 
 const waitingTurns = resolveGlobalSet<WaitingRestartTurn>(
@@ -57,12 +57,18 @@ export function captureWaitingRestartTurns(
   return {
     turns,
     runIds: turns.flatMap((turn) => turn.runId ?? []),
-    stop(policy: RestartStopPolicy = "preserve"): boolean {
+    stop(policy: RestartStopPolicy = "preserve", namedRunId?: string): boolean {
       const active = turns.filter((turn) => waitingTurns.has(turn));
       if (settled || active.length === 0) {
         return false;
       }
-      settled = Promise.all(active.map((turn) => turn.stop(policy))).then(() => undefined);
+      settled = Promise.all(
+        active.map((turn) =>
+          namedRunId && matchesRestartTurnFilter(turn, { runId: namedRunId })
+            ? turn.stop(policy, namedRunId)
+            : turn.stop(policy),
+        ),
+      ).then(() => undefined);
       void settled.catch(() => {});
       return true;
     },

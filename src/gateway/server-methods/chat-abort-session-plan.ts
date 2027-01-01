@@ -482,6 +482,9 @@ export function prepareChatSessionAbort(
             params.stopSource !== "client-run" && isCommandStop && isLifecycleAbort && !keepQueued
               ? "clear"
               : "preserve",
+            params.stopSource === "client-run" && !isOtherRun(params.runId)
+              ? selectedRunId
+              : undefined,
           )
         ) {
           result.aborted = true;

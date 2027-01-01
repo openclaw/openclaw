@@ -273,7 +273,7 @@ it("uses one slot for shared child custody while independent recovery proceeds",
         return {
           assertCurrent: () => admissionSignal.throwIfAborted(),
           ownsInput: () => false,
-          resume: () => {},
+          resume: () => Promise.resolve(),
         };
       });
     const context = createContext([], () => cfg);

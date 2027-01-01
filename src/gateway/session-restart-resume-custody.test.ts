@@ -4,6 +4,7 @@ import {
   createSubagentRunRecord,
   type SubagentRunRecordOverrides,
 } from "../agents/subagent-test-fixtures.test-helpers.js";
+import { isWaitingBehindNamedRestartStop } from "../agents/subagents/announce/subagent-announce.requester-settle-state.js";
 import * as announceRuntime from "../agents/subagents/announce/subagent-announce.runtime.js";
 import { deliverLateExecCompletion } from "../agents/subagents/registry/subagent-late-exec-completion.js";
 import { createLifecycleControllerFixture } from "../agents/subagents/registry/subagent-registry-lifecycle-controller.test-support.js";
@@ -82,7 +83,67 @@ type WokenAs = { profileId?: string; scopes?: readonly string[] };
 const MISSING_SOURCE_NOTICE =
   "OpenClaw did not deliver a background task's result. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.";
 
+it("only restores a batch of private results blocked by the acknowledged named Stop", () => {
+  const stopped = {
+    sessionId: "session",
+    updatedAt: 1,
+    lastRunId: "interrupted",
+    namedRestartStopRunId: "interrupted",
+    status: "killed" as const,
+    abortedLastRun: true,
+  };
+  const input = { runId: "private-run", message: "Earlier completion" };
+  const child = createSubagentRunRecord({
+    runId: "child",
+    childSessionKey: "agent:main:subagent:child",
+    requesterSessionKey: "agent:main:parent",
+    completionTarget: "parent",
+  });
+  const wake = {
+    status: "dispatching" as const,
+    attemptCount: 1,
+    batchRunIds: ["child"],
+    privateInput: input,
+  };
+  const waiting = {
+    state: "waiting" as const,
+    at: 2,
+    runId: input.runId,
+    blockingRunId: "interrupted",
+  };
+  const record = {
+    ...child,
+    requesterSettleWake: wake,
+    delivery: { status: "pending" as const, requesterDelivery: waiting },
+  };
+  expect(isWaitingBehindNamedRestartStop(stopped, [record])).toBe(true);
+  expect(
+    isWaitingBehindNamedRestartStop({ ...stopped, activeWriterRunId: "interrupted" }, [record]),
+  ).toBe(true);
+  expect(
+    isWaitingBehindNamedRestartStop({ ...stopped, activeWriterRunId: "replacement" }, [record]),
+  ).toBe(false);
+  expect(
+    isWaitingBehindNamedRestartStop({ ...stopped, namedRestartStopRunId: undefined }, [record]),
+  ).toBe(false);
+  for (const unrelated of [
+    { ...record, suppressCompletionDelivery: true },
+    {
+      ...record,
+      requesterSettleWake: { ...wake, privateInput: { ...input, privateOnly: false as const } },
+    },
+    { ...record, requesterSettleWake: { ...wake, privateInput: { ...input, runId: "other" } } },
+    {
+      ...record,
+      delivery: { ...record.delivery, requesterDelivery: { ...waiting, blockingRunId: "other" } },
+    },
+  ]) {
+    expect(isWaitingBehindNamedRestartStop(stopped, [record, unrelated])).toBe(false);
+  }
+});
+
 it.each([
+  { requester: "named then session Stop", ended: false, correction: false },
   { requester: "preserved", ended: false, correction: false },
   { requester: "preserved without a row", ended: false, correction: false },
   { requester: "retry preserves unstaged", ended: false, correction: false },
@@ -198,10 +259,15 @@ it.each([
             },
           });
         }
-        const stopped = requester === "preserved" || failedPeer || replaced || unstaged || clear;
+        const broadened = requester === "named then session Stop";
+        const stopped =
+          broadened || requester === "preserved" || failedPeer || replaced || unstaged || clear;
         if (stopped) {
           replaceSessionEntrySync(target, {
             ...entry,
+            ...(broadened
+              ? { lifecycleRunId: "interrupted", activeWriterRunId: "interrupted" }
+              : {}),
             ...(delivered
               ? {
                   lifecycleRunId: "interrupted",
@@ -482,6 +548,26 @@ it.each([
               }
               const acknowledge = restartRecovery.acknowledgeRestartResumeMarker;
               using marker = vi.spyOn(restartRecovery, "acknowledgeRestartResumeMarker");
+              if (broadened) {
+                marker.mockImplementationOnce(async (...args) => {
+                  const confirmed = await acknowledge(...args);
+                  expect(confirmed).toBe(true);
+                  expect(await readSessionEntryReadOnlyInWorker(target)).toMatchObject({
+                    namedRestartStopRunId: "interrupted",
+                    lastRunId: "interrupted",
+                  });
+                  const joined = captureWaitingRestartTurns(
+                    {
+                      sessionKeys: [sessionKey],
+                      agentId: target.agentId,
+                      sessionId: target.sessionId,
+                    },
+                    context.resolveGatewayContext,
+                  );
+                  expect(joined.stop()).toBe(true);
+                  return confirmed;
+                });
+              }
               if (requester === "replaced before commit" || replacedTerminal) {
                 marker.mockImplementationOnce(async (...args) => {
                   if (replacedTerminal) {
@@ -507,8 +593,19 @@ it.each([
                 await recovery;
                 expect(authority).toHaveBeenCalled();
               }
-              expect(stop.stop(clear || replaced ? "clear" : undefined)).toBe(true);
+              expect(
+                stop.stop(
+                  clear || replaced ? "clear" : undefined,
+                  broadened ? "interrupted" : undefined,
+                ),
+              ).toBe(true);
               await stop.settle();
+              if (broadened) {
+                expect(marker).toHaveBeenCalledOnce();
+                const settled = await readSessionEntryReadOnlyInWorker(target);
+                expect(settled).toMatchObject({ status: "killed", lastRunId: "interrupted" });
+                expect(settled?.namedRestartStopRunId).toBeUndefined();
+              }
               if (clear || unstaged) {
                 const saved = await readSessionEntryReadOnlyInWorker(target);
                 expect(saved).toBeDefined();

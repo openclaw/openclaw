@@ -138,6 +138,44 @@ describe("canonical session numeric metadata", () => {
     }
   });
 
+  it("retains a named restart Stop only on its private killed turn", () => {
+    const entry = admitCanonicalSessionEntry({
+      sessionId: "session",
+      lifecycleRevision: "current",
+      updatedAt: 1,
+      status: "killed",
+      abortedLastRun: true,
+      lastRunId: "named",
+      namedRestartStopRunId: "named",
+    });
+    expect(entry).toMatchObject({ namedRestartStopRunId: "named" });
+    expect(projectPublicSessionEntry(entry)).not.toHaveProperty("namedRestartStopRunId");
+    expect(preserveGenerationPrivateFields(entry, { label: "Updated" })).toMatchObject({
+      namedRestartStopRunId: "named",
+    });
+    for (const next of [
+      entry,
+      { ...entry, archivedAt: 2 },
+      { ...entry, lastRunId: "other" },
+      { ...entry, activeWriterRunId: "other" },
+      { ...entry, sessionId: "other" },
+      { ...entry, lifecycleRevision: "other" },
+      { ...entry, lifecycleRunId: "next" },
+      { ...entry, abortedLastRun: false },
+      { ...entry, resumeAfterRestart: { sourceRunId: "next" } },
+    ]) {
+      const written = applySessionEntryWritePolicy(
+        "main",
+        "agent:main:session",
+        next,
+        { ...next },
+        entry,
+        {},
+      ).entry;
+      expect(written.namedRestartStopRunId).toBe(next === entry ? "named" : undefined);
+    }
+  });
+
   it("keeps a graceful resume marker private and scoped to its current incarnation", () => {
     const resumeAfterRestart = {};
     const entry = admitCanonicalSessionEntry({

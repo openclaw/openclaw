@@ -50,12 +50,25 @@ function listCoveredHistorySaveRunIds(
   return [...runIds];
 }
 
-export function holdWaitingSubagentResults(params: {
+type ResultSelection = {
   mark: SubagentStopMark;
-  dropErrors: Map<string, string>;
-  unstoppable: Set<string>;
-  assertCurrent?: () => void;
-}) {
+  ownsEarlierWake?: (entry: SubagentRunRecord) => boolean;
+};
+
+export function shouldDropCoveredResult(entry: SubagentRunRecord, selection: ResultSelection) {
+  return (
+    !entry.requesterSettleWake ||
+    (selection.mark.isRoot(entry) && selection.ownsEarlierWake?.(entry) === true)
+  );
+}
+
+export function holdWaitingSubagentResults(
+  params: ResultSelection & {
+    dropErrors: Map<string, string>;
+    unstoppable: Set<string>;
+    assertCurrent?: () => void;
+  },
+) {
   const listWaiting = () =>
     listUndeliveredSubagentResults(params.mark).filter(
       (entry) => !entry.requesterSettleWake && !params.unstoppable.has(entry.runId),
@@ -78,8 +91,11 @@ export function holdWaitingSubagentResults(params: {
       const undelivered = listUndeliveredSubagentResults(params.mark);
       const retirementBatch = createSubagentRetirementBatch(captureOpenClawStateWorkerContext());
       let dropped = 0;
+      const waiting = undelivered.filter(
+        (entry) => !params.unstoppable.has(entry.runId) && shouldDropCoveredResult(entry, params),
+      );
       const results = await Promise.allSettled(
-        listWaiting().map(async (entry) => {
+        waiting.map(async (entry) => {
           const withdrawal = withdrawals.get(entry.runId);
           withdrawals.delete(entry.runId);
           try {
