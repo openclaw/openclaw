@@ -200,11 +200,6 @@ function prepareApproverRestrictedSuppression(
   return { cfg: input.cfg, accountId };
 }
 
-/**
- * Native origin targets of standard routes carry no thread, so a session forwarding target only
- * matches once the group account isolation thread, which is internal and never a platform thread,
- * is left out of the comparison. Real threads and explicit targets are compared unchanged.
- */
 function resolveStandardForwardingTargetForMatch(
   channel: string,
   params: {
