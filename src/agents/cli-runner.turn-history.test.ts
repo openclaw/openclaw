@@ -173,11 +173,9 @@ it.each(["result", "sent", "failed"])("restart at settlement: %s", async (mode) 
     stream(mode === "result" ? "Done." : "Tail");
   }, opts);
   await expect(run).rejects.toMatchObject({ name: "AbortError" });
-  const expected = ["user:PROMPT"];
-  if (mode === "failed") {
-    expected.push("assistant:Progress.");
-  }
-  expected.push(mode === "result" ? "assistant:First.\nDone." : "assistant:Tail");
+  const answer = mode === "result" ? "First.\nDone." : "Tail";
+  const prior = mode === "failed" ? ["assistant:Progress."] : [];
+  const expected = ["user:PROMPT", ...prior, `assistant:${answer}`];
   expect(await harness.rows()).toEqual(expected);
   expect((await harness.messages()).at(-1)).toMatchObject({ stopReason: "aborted" });
   if (mode === "result") {

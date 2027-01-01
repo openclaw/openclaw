@@ -105,10 +105,10 @@ describe("Claude CLI assistant snapshots", () => {
     const first = claudePartialSnapshot("first", [{ type: "text", text: "Checking" }]);
     const note = { ...first, session_id: "native", uuid: "note" };
     parser.push(joinJsonlFrames(claudeTextDelta("Checking the file."), note, ""));
-    expect(parser.getOutput()?.pendingNativeText).toBe(" the file.");
+    expect(parser.getOutput(true)?.pendingNativeText).toBe(" the file.");
     const later = claudeTextDelta("<think>private</think>Two.");
     parser.push(joinJsonlFrames(claudeMessageStart("second"), later, ""));
-    expect(parser.getOutput()?.pendingNativeText).toBe(" the file.\n\nTwo.");
+    expect(parser.getOutput(true)?.pendingNativeText).toBe(" the file.\n\nTwo.");
   });
 
   it("rejects only the parent draft and keeps a partial rewrite on interruption", () => {

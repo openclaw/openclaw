@@ -7,10 +7,15 @@ import { appendAssistantMessageToSessionTranscript } from "../../config/sessions
 import * as nodeRuntime from "../../gateway/node-agent-cli-runtime.js";
 import { upsertSessionEntry } from "../../plugin-sdk/session-store-runtime.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../../plugin-sdk/session-transcript-runtime.js";
+import * as hooks from "../../plugins/hook-runner-global.js";
+import type { PluginHookBeforeMessageWriteEvent as WriteEvent } from "../../plugins/hook-types.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { createProcessAdapterEvents } from "../../process/supervisor/adapters/process-events.js";
 import * as processSupervisor from "../../process/supervisor/index.js";
 import { createProcessSupervisor } from "../../process/supervisor/supervisor.js";
+import { onInternalSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
 import { createSqliteTranscriptTarget } from "../../sessions/user-turn-transcript.test-support.js";
+import { extractAssistantTranscriptSourceText } from "../../shared/chat-message-content.js";
 import { restoreTimersAndMocks } from "../../test-utils/mock-cleanup.js";
 import * as execApprovalRequests from "../bash-tools.exec-approval-request.js";
 import {
@@ -215,23 +220,32 @@ describe("CLI execution cancellation", () => {
     frames: readonly Record<string, unknown>[],
     transport = "plugin",
     reason: unknown = createAgentRunRestartAbortError(),
+    provider = "claude-cli",
   ) {
-    const root = tempDirs.make("cli-restart-");
+    const dir = tempDirs.make("cli-restart-");
     const { sessionId } = context.params;
-    const target = createSqliteTranscriptTarget({ dir: root, sessionId });
+    const target = createSqliteTranscriptTarget({ dir, sessionId });
     const readRows = () => readVisibleSessionTranscriptMessageEntries(target);
     await upsertSessionEntry({ ...target, entry: { sessionId, updatedAt: 1 } });
     Object.assign(context.params, target, {
       sessionTarget: target,
-      provider: "claude-cli",
+      provider,
       persistAssistantTranscript: true,
       assertCurrent: () => controller.signal.throwIfAborted(),
     });
-    context.workspaceDir = root;
-    context.backendResolved.id = "claude-cli";
+    context.workspaceDir = dir;
+    context.backendResolved.id = provider;
     Object.assign(context.preparedBackend.backend, createClaudeBackend(process.execPath));
     const chunk = joinJsonlFrames(...frames, "");
     const adapter = createTestAdapter();
+    const saved = createDeferred();
+    const unsubscribe = frames.includes(send)
+      ? onInternalSessionTranscriptUpdate(({ target: t }) => {
+          if (t?.storePath === target.storePath) {
+            saved.resolve();
+          }
+        })
+      : undefined;
     if (transport === "node") {
       context.executionTarget = { kind: "node", placement: { nodeId: "node-a" } };
       vi.spyOn(nodeRuntime, "invokeNodeClaudeCliRun").mockImplementation(async ({ onProgress }) => {
@@ -246,7 +260,8 @@ describe("CLI execution cancellation", () => {
         for (const frame of frames) {
           yield frame;
           if (frame === send) {
-            await vi.waitFor(async () => expect(await readRows()).toHaveLength(1));
+            await saved.promise;
+            expect(await readRows()).toHaveLength(1);
             const delivery = await appendAssistantMessageToSessionTranscript({
               ...target,
               expectedSessionId: sessionId,
@@ -273,12 +288,12 @@ describe("CLI execution cancellation", () => {
       adapter.emitStdout(chunk);
       controller.abort(reason);
     }
-    await rejected;
+    await rejected.finally(unsubscribe);
     expect(controller.signal.reason).toBe(reason);
     return (await readRows()).map(({ message }) => message);
   }
-  it("does not save protocol alone on restart", async () => {
-    expect(await interrupt([delta('<invoke name="Read">')])).toEqual([]);
+  it.each(["<invoke>", "<think>private"])("rejects %s on restart", async (text) => {
+    expect(await interrupt([delta(text)])).toEqual([]);
   });
   const next = record("next", { type: "text", text: " the file." });
   const opening = record("opening", { type: "text", text: fence.split("\n")[0] });
@@ -299,20 +314,43 @@ describe("CLI execution cancellation", () => {
   const refusal = [prior, draft, end, claudeStopHookFeedback];
   const rewrite = [...refusal, claudeMessageStart("response"), short, note, ...finish];
   const raw = delta("Looking.\n<invoke>");
-  const extended = [note, extension, delta("Next")];
+  const clipped = delta("Done.\n<parameter>");
+  const ne = record("ne", { type: "text", text: "Ne" }, "second");
+  const partialNext = [note, extension, secondFrame, delta("Next"), ne];
+  it("filters original native replies on restart", async ({ onTestFinished }) => {
+    const seen: string[] = [];
+    const handler = ({ message }: WriteEvent) => {
+      const text = extractAssistantTranscriptSourceText(message) ?? "";
+      seen.push(text);
+      return { block: text.startsWith("Draft:") };
+    };
+    const registry = createEmptyPluginRegistry();
+    const hookName = "before_message_write";
+    registry.typedHooks.push({ pluginId: "test", source: "test", hookName, handler });
+    hooks.initializeGlobalHookRunner(registry);
+    onTestFinished(hooks.resetGlobalHookRunner);
+    const hidden = record("hidden", { type: "text", text: "Draft: discard" });
+    const rows = await interrupt([delta("Checking"), note, delta("Draft: discard"), hidden]);
+    expect(rows).toMatchObject([{ content: [{ text: "Checking" }] }]);
+    expect(seen).toEqual(["Checking", "Draft: discard"]);
+  });
   const fragments = [delta("Checking"), note, delta(" the file."), next];
   it.each([
     ["delivered progress", [note, send, ...partial], ["Checking", "Progress.", "Partial"]],
     ["short record before a later native reply", [short, note, tool, ...finish], restored],
     ["next message without tool", [short, note, ...finish], restored],
     ["rewrite after rejection", rewrite, ["Earlier.", ...restored]],
-    ["interim extension then delta", extended, ["Checking", "the file.", "Next"]],
+    ["interim with tail", [note, extension, delta("Next")], ["Checking", "the file.", "Next"]],
+    ["later native prefix", partialNext, ["Checking", "the file.", "Ne", "xt"]],
+    ["unrecorded after markup", [raw, tool, secondFrame, delta("Done.")], ["Looking.", "Done."]],
+    ["two clipped segments", [raw, tool, secondFrame, clipped], ["Looking.", "Done."]],
     ["narration before rejected markup", [raw, tool, ...finish], ["Looking.", "Done."]],
   ] as const)("keeps accepted rows on restart: %s", async (_, frames, texts) => {
     expect(await interrupt(frames)).toMatchObject(texts.map((text) => ({ content: [{ text }] })));
   });
   it.each([
     ["short native record", [short, note], "the file."],
+    ["fence after read", [delta(fence), opening, tool], "<invoke>\n```"],
     ...["plugin", "process", "node"].map(
       (transport) => [transport, [note, tool, ...partial], "Partial", transport] as const,
     ),
@@ -323,9 +361,10 @@ describe("CLI execution cancellation", () => {
     ["protocol tail", [note, tool, secondFrame, delta("Ready.\n<invoke>")], "Ready."],
   ] as const)("uncovered text on restart: %s", async (name, frames, text, transport = "plugin") => {
     const rows = await interrupt(frames, transport);
-    const identity = { externalId: "note", cliSessionId: "session" };
+    const code = name === "fence after read";
+    const identity = { externalId: code ? "opening" : "note", cliSessionId: "session" };
     expect(rows).toMatchObject([
-      { content: [{ text: "Checking" }], __openclaw: identity },
+      { content: [{ text: code ? "```xml" : "Checking" }], __openclaw: identity },
       { role: "assistant", content: [{ text }], stopReason: "aborted" },
     ]);
     if (name !== "short native record") {
@@ -336,6 +375,8 @@ describe("CLI execution cancellation", () => {
   it.each([
     ["result after interim", [interim, done], "First.\nDone."],
     ["native opening fence", [delta(fence), opening], fence, "opening"],
+    ["alternate process", [note], "Checking", "note", "process"],
+    ["alternate node", [note], "Checking", "note", "node"],
     ["native fragments", fragments, "Checking the file.", "next"],
     ["split reasoning", [delta("<think>private", 0), delta(" thought</think>Done.", 1)], "Done."],
     ["fenced example", [delta("```xml\n", 0), delta("<invoke>\n```", 1)], fence],
@@ -344,11 +385,12 @@ describe("CLI execution cancellation", () => {
     ["markup after interim", [interim, delta("Next\n<parameter>")], "First.\nNext"],
     ["unrecorded text before a tool", [delta("Looking."), tool, ...partial], "Looking.\n\nPartial"],
     ["protocol suffix", [delta('Ready.\n<invoke name="Read">')], "Ready."],
-  ] as const)("one visible answer: %s", async (_, frames, text, externalId?: string) => {
-    const rows = await interrupt(frames);
+  ] as const)("one visible answer: %s", async (_, frames, text, id?: string, via?: string) => {
+    const provider = via ? "alternate-cli" : undefined;
+    const rows = await interrupt(frames, via, undefined, provider);
     expect(rows).toMatchObject([{ role: "assistant", stopReason: "aborted", content: [{ text }] }]);
-    if (externalId) {
-      expect(rows[0]).toHaveProperty("__openclaw.externalId", externalId);
+    if (id) {
+      expect(rows[0]).toHaveProperty("__openclaw.externalId", id);
     }
   });
   const userStop = createAgentRunDirectAbortError("user-stop");

@@ -24,7 +24,10 @@ import {
   readRunOperatorAuthority,
 } from "./admitted-run-context.js";
 import type { CliOutput } from "./cli-output-contracts.js";
-import { isClaudeForegroundAgentToolName } from "./cli-output-records.js";
+import {
+  isClaudeForegroundAgentToolName,
+  isClaudeStreamJsonDialect,
+} from "./cli-output-records.js";
 import { cliNativeReplyKey } from "./cli-runner/assistant-identity.js";
 import { resolveCliAssistantRows } from "./cli-runner/assistant-rows.js";
 import { runCliBeforeAgentReply } from "./cli-runner/before-agent-reply.js";
@@ -537,17 +540,25 @@ async function runPreparedCliAgentOwned(
       params.assertCurrent?.();
     } catch (error) {
       await persistStoppedFirstCliSession(error, output, cliSessionIdToUse);
+      const { backend } = context.preparedBackend;
+      const providerId = context.backendResolved.id;
       if (
         !turnSideEffectsDisabled &&
-        isClaudeCliBackend(params.provider) &&
-        readAgentRunAbortCause(params.abortSignal?.reason ?? error) === "restart"
+        readAgentRunAbortCause(params.abortSignal?.reason ?? error) === "restart" &&
+        isClaudeStreamJsonDialect({ backend, providerId })
       ) {
         const reply = prepareCliRunTerminalReply(context, output);
         const { delivered } = reply.sourceReplyMirror;
+        const preserveNativeWrites =
+          params.privateCompletion ||
+          isHostGeneratedInputProvenance(params.inputProvenance) ||
+          hookRunner?.hasHooks("before_message_write");
         const rows = resolveCliAssistantRows({
-          output: output.coveredNativeReplies
-            ? { ...output, terminalInterruption: undefined }
-            : output,
+          preserveNativeWrites,
+          output:
+            output.coveredNativeReplies && !preserveNativeWrites
+              ? { ...output, terminalInterruption: undefined }
+              : output,
           finalMessageText: reply.nativeFinalText,
           cliSessionId: output.sessionId ?? cliSessionIdToUse,
           nativeReplies: nativeReplies.replies.values(),
@@ -559,15 +570,16 @@ async function runPreparedCliAgentOwned(
         const saved = native && nativeReplies.turn.savedByReplyKey.get(cliNativeReplyKey(native));
         if (textParts && saved && !delivered && output.text.startsWith(saved.text)) {
           const offset = saved.text.length;
-          const text = output.text.slice(offset, tail ? -tail.trim().length : undefined).trim();
+          const interim = tail ? textParts.slice(0, -1).join("\n") : output.text;
+          const text = interim.slice(offset).trim();
           if (tail && text) {
-            rows.nativeReplies.push({ text, offset, line: 0, timestamp: native.timestamp });
+            rows.nativeReplies.unshift({ text, offset, line: 0, timestamp: native.timestamp });
           } else if (!tail) {
             rows.text = text;
             rows.nativeIdentity = undefined;
           }
         } else if (output.terminalInterruption && !textParts && output.preToolText) {
-          rows.nativeReplies.push(...output.preToolText.filter((part) => part.text));
+          rows.nativeReplies.push(...output.preToolText);
           rows.nativeReplies.sort((a, b) => (a.line ?? 0) - (b.line ?? 0));
         }
         await persistCliAssistantTranscript({
