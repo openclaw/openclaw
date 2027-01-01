@@ -1,6 +1,8 @@
 import { finiteSecondsToTimerSafeMilliseconds } from "@openclaw/normalization-core/number-coercion";
 import { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply.js";
 import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
+import { emitDiagnosticEventWithTrustedTraceContext } from "../infra/diagnostic-events.js";
+import { getCronExecutionTrace } from "../infra/diagnostic-trace-propagation.js";
 import { beginLifecycleWriteCustody } from "../infra/lifecycle-write-custody.js";
 import { resolveShellCommandLaunch } from "../infra/node-shell.js";
 import { resolveCurrentOpenClawCliInvocation } from "../infra/openclaw-cli-invocation.js";
@@ -115,12 +117,15 @@ export async function runCronCommandJob(params: {
   }
 
   const command = formatCommand(payload.argv);
+  const trace = getCronExecutionTrace(params.job.id);
+  const startedAt = trace ? Date.now() : 0;
   const noOutputTimeoutMs = secondsToMs(payload.noOutputTimeoutSeconds);
   const scheduledBackup = isScheduledBackupCommand(params.job);
   const releaseCustody = scheduledBackup ? beginLifecycleWriteCustody("backup") : undefined;
   let failure: unknown;
+  const produced: { result?: SpawnResult } = {};
+  let completed = false;
   try {
-    const produced: { result?: SpawnResult } = {};
     let result: SpawnResult;
     let cleanupFailure: Error | undefined;
     try {
@@ -201,6 +206,7 @@ export async function runCronCommandJob(params: {
           : termination === "exit" && typeof result.code === "number" && result.code !== 0
             ? ({ kind: "command-exit", exitCode: result.code } as const)
             : undefined;
+    completed = status === "ok";
     return {
       status,
       ...(silent
@@ -259,5 +265,20 @@ export async function runCronCommandJob(params: {
     };
   } finally {
     releaseCustody?.(failure);
+    if (trace) {
+      const result = produced.result;
+      emitDiagnosticEventWithTrustedTraceContext({
+        type: "exec.process.completed",
+        trace,
+        target: "host",
+        mode: "child",
+        outcome: completed ? "completed" : "failed",
+        durationMs: Math.max(0, Date.now() - startedAt),
+        commandLength: command.length,
+        exitCode: result?.code ?? undefined,
+        exitSignal: result?.signal ?? undefined,
+        timedOut: result?.termination === "timeout" || result?.termination === "no-output-timeout",
+      });
+    }
   }
 }

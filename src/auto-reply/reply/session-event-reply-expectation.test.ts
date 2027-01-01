@@ -17,9 +17,12 @@ import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-suppor
 import { runCronSessionTurn } from "../../cron/session-run.js";
 import {
   type DiagnosticEventPayload,
+  type DiagnosticExporterPrivateData,
+  onTrustedInternalDiagnosticEvent,
   waitForDiagnosticEventsDrained,
   onInternalDiagnosticEvent,
 } from "../../infra/diagnostic-events.js";
+import { markTrustedOtelDiagnosticListener } from "../../infra/diagnostic-otel-listener-provenance.js";
 import {
   createDiagnosticTraceContext,
   runWithDiagnosticTraceContext,
@@ -51,6 +54,7 @@ await Promise.all([
 
 it.for([
   { trigger: "cron", trace: "new" },
+  { trigger: "cron", trace: "inherited" },
   { trigger: "event", trace: "new" },
   { trigger: "event", trace: "inherited" },
   { trigger: "event", trace: "off" },
@@ -98,6 +102,18 @@ it.for([
           include: ["message.dispatch.started", "message.processed", "harness.run.started"],
         }),
       );
+      const jobs: unknown[] = [];
+      onTestFinished(
+        onTrustedInternalDiagnosticEvent(
+          markTrustedOtelDiagnosticListener(
+            (event, _metadata, data: DiagnosticExporterPrivateData) => {
+              if (event.type === "message.processed" || event.type === "harness.run.started") {
+                jobs.push(data.cronJob);
+              }
+            },
+          ),
+        ),
+      );
       const inherited = trace === "inherited" ? createDiagnosticTraceContext() : undefined;
       const result = await runWithDiagnosticTraceContext(inherited, async () =>
         trigger === "cron"
@@ -106,6 +122,8 @@ it.for([
               cfg,
               ...target,
               job: makeCronJob({
+                id: "scheduled-report",
+                displayName: "Daily report",
                 sessionTarget: `session:${target.sessionKey}`,
                 payload: { kind: "systemEvent", text: "check" },
               }),
@@ -135,7 +153,14 @@ it.for([
         return;
       }
       expect(start?.trace?.spanId).toBeTruthy();
-      if (inherited) {
+      const job = trigger === "cron" ? { id: "scheduled-report", name: "Daily report" } : undefined;
+      expect(jobs).toEqual([job, job]);
+      if (inherited && trigger === "cron") {
+        expect(start?.trace).toMatchObject({
+          traceId: inherited.traceId,
+          parentSpanId: inherited.spanId,
+        });
+      } else if (inherited) {
         expect(start?.trace).toEqual(inherited);
       }
       expect(harness).toMatchObject({

@@ -1284,7 +1284,7 @@ function emitDiagnosticEventWithTrust(
       (enriched.type === "harness.run.started" ||
         enriched.type === "harness.run.completed" ||
         enriched.type === "harness.run.error")) ||
-    (internal && enriched.type === "message.processed" && enriched.channel === "cron")
+    (internal && enriched.type === "message.processed")
   ) {
     const owner = cronRun.getStore();
     if (

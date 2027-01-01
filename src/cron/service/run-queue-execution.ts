@@ -1,4 +1,5 @@
 import { resolveAgentRunErrorLifecycleFields } from "../../agents/run-termination.js";
+import { runWithCronExecutionTrace } from "../../infra/diagnostic-trace-propagation.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import { waitForSessionRunIdle } from "../../sessions/session-controller.wait.js";
 import type { createDeferredCore } from "../../shared/deferred.js";
@@ -278,7 +279,7 @@ export async function launchCronRun(
   const onExit = options.onExit;
   let result: Awaited<ReturnType<typeof executeJobCoreWithTimeout>>;
   try {
-    result = await executeJobCoreWithTimeout(state, executionJob, {
+    const runOptions: Parameters<typeof executeJobCoreWithTimeout>[2] = {
       runId: taskRunId,
       manualRun: options.manualRun,
       migrationPending: entry.migrationPending,
@@ -326,7 +327,10 @@ export async function launchCronRun(
             },
           }
         : {}),
-    });
+    };
+    result = await runWithCronExecutionTrace(executionJob, () =>
+      executeJobCoreWithTimeout(state, executionJob, runOptions),
+    );
   } catch (error) {
     result = authorCronRunCompletion(executionJob, {
       status: "error",

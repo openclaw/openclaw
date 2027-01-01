@@ -724,6 +724,29 @@ export function createDiagnosticsOtelService(
             startSessionObserver: startBackgroundCompletion,
             startBackgroundCompletion,
             postgresTraceComment: otel.postgresTraceComment === true,
+            startCronRun(context, startedAtMs, job) {
+              const { spanId } = context;
+              if (!spanId) {
+                return undefined;
+              }
+              const span = diagnosticsTrace.spanWithDuration(
+                "openclaw.cron.run",
+                cronJobSpanAttributes(job),
+                undefined,
+                { parentContext: ROOT_CONTEXT, startTimeMs: startedAtMs },
+              );
+              diagnosticsTrace.activeTrustedSpans.set(spanId, span);
+              return (failed) => {
+                if (diagnosticsTrace.activeTrustedSpans.get(spanId) !== span) {
+                  return;
+                }
+                if (failed) {
+                  span.setAttribute("error.type", "_OTHER");
+                  span.setStatus({ code: SpanStatusCode.ERROR });
+                }
+                diagnosticsTrace.completeTrackedLifecycleSpan(context, span, Date.now());
+              };
+            },
             recordCronFailure(context, startedAtMs, durationMs, kind, jobId) {
               const span = diagnosticsTrace.spanWithDuration(
                 kind === "check" ? "openclaw.cron.check" : "openclaw.cron.run",

@@ -31,7 +31,9 @@ import { resolveCronCreatorActor } from "../../cron/creator-actor.js";
 import { resolveCronAuthRecovery } from "../../cron/run-auth-recovery.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { sha256Base64Url } from "../../infra/crypto-digest.js";
+import { runWithCronJobDiagnostics } from "../../infra/diagnostic-events.js";
 import {
   createDiagnosticTraceContextFromActiveScope,
   getActiveDiagnosticTraceContext,
@@ -928,18 +930,28 @@ export function enqueueSessionEventForHost(
     const permissionCeiling = readSessionEventTargetPermissionCeiling(target);
     const requesterGateway = operatorAuthority && getGatewayContextResolver(target);
     const dispatchTurn: typeof dispatchInboundMessageWithRoutedChannelDispatcher = (params) => {
-      const dispatch = () => {
-        if (automationJob) {
-          noteCronAttemptTrace(getActiveDiagnosticTraceContext(), automationJob.id);
-        }
-        return dispatchInboundMessageWithRoutedChannelDispatcher(params);
-      };
+      const dispatch = () => dispatchInboundMessageWithRoutedChannelDispatcher(params);
       const run = requesterGateway
         ? () => withPluginRuntimeGatewayContextResolver(requesterGateway, dispatch)
         : dispatch;
-      return hasDiagnosticTracePropagationConsumer() && !getActiveDiagnosticTraceContext()?.spanId
-        ? runWithDiagnosticTraceContext(createDiagnosticTraceContextFromActiveScope(), run)
-        : run();
+      if (!hasDiagnosticTracePropagationConsumer()) {
+        return run();
+      }
+      if (automationJob) {
+        const { id, displayName } = automationJob;
+        const trace = createDiagnosticTraceContextFromActiveScope();
+        noteCronAttemptTrace(trace, id);
+        return runWithDiagnosticTraceContext(trace, () =>
+          runWithCronJobDiagnostics(
+            { id, name: displayName },
+            (runId) => getAgentRunContext(runId)?.cronRunsByJobId?.has(id) === true,
+            run,
+          ),
+        );
+      }
+      return getActiveDiagnosticTraceContext()?.spanId
+        ? run()
+        : runWithDiagnosticTraceContext(createDiagnosticTraceContextFromActiveScope(), run);
     };
     const result = await dispatchTurn({
       cfg: { ...cfg, session: { ...cfg.session, store: storePath } },
