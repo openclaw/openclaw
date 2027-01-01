@@ -50,6 +50,7 @@ export function createDiagnosticMessageLifecycle(
         sessionKey: ref.sessionKey,
         channel: params.channel,
         source: params.source,
+        ...(params.startedAtMs !== undefined ? { startedAtMs } : {}),
       });
       logSessionStateChange({
         sessionId: ref.sessionId,

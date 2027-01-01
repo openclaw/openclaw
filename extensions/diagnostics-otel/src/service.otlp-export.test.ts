@@ -875,6 +875,64 @@ test("does not resample attempts after a fractional sampler drops their operatio
   expect(spans.filter((span) => span.parentSpanId === diet?.spanId)).toHaveLength(4);
 });
 
+test("links early, late and deferred channel deliveries to the exported turn", async () => {
+  const receiver = startLocalOtlpReceiver();
+  const port = await receiver.listen();
+  onTestFinished(() => receiver.close());
+  releasePreloadedOtelGlobals();
+  const { service, ctx } = await startOtelService({
+    endpoint: "http://127.0.0.1:" + port,
+    traces: true,
+  });
+  const cases = [
+    ["telegram", "early"],
+    ["discord", "late"],
+    ["slack", "resolver"],
+    ["imessage", "deferred"],
+    ["signal", "unqueued"],
+    ["matrix", "untracked"],
+  ] as const;
+  const startedAtMs = Date.now() - 5_000;
+  for (const [channel, phase] of cases) {
+    await sendOtelChannelReply(channel, phase, startedAtMs);
+  }
+  await service.stop?.(ctx);
+  for (const [channel, phase] of cases) {
+    const spans = receiver.capturedSpans.filter(
+      (s) => s.attributes["openclaw.channel"] === channel,
+    );
+    const turns = spans.filter((s) => s.name === "openclaw.message.processed");
+    const deliveries = spans.filter((s) => s.name === "openclaw.message.delivery");
+    expect(turns, channel).toHaveLength(phase === "untracked" ? 0 : 1);
+    expect(deliveries, channel).toHaveLength(1);
+    if (phase === "untracked") {
+      expect
+        .soft(deliveries[0], channel)
+        .toMatchObject({ parent: false, attributes: { "openclaw.parent_missing": true } });
+    } else {
+      expect.soft(turns[0]?.startTimeMs, channel).toBe(startedAtMs);
+      expect
+        .soft(deliveries[0], channel)
+        .toMatchObject({ traceId: turns[0]?.traceId, parentSpanId: turns[0]?.spanId });
+    }
+  }
+});
+
+test("sets delivery status from the generic send result", async () => {
+  await startOtelService({ traces: true });
+  await sendOtelChannelReply("telegram", "early");
+  await expect(sendOtelChannelReply("discord", "failed")).rejects.toThrow("send failed");
+  await sendOtelChannelReply("slack", "unknown");
+  const deliveries = sdk.exporter
+    .getFinishedSpans()
+    .filter((s) => s.name === "openclaw.message.delivery");
+  expect(deliveries.map((s) => s.status.code)).toEqual([
+    SpanStatusCode.OK,
+    SpanStatusCode.ERROR,
+    SpanStatusCode.UNSET,
+  ]);
+});
+
 test.each(["gateway-first", "exporter-first"] as const)(
   "preserves observer and recap parents across a %s upgrade",
   async (order) => {
@@ -949,62 +1007,6 @@ test.each(["gateway-first", "exporter-first"] as const)(
     }
   },
 );
-
-test("links early, late and deferred channel deliveries to the exported turn", async () => {
-  const receiver = startLocalOtlpReceiver();
-  const port = await receiver.listen();
-  onTestFinished(() => receiver.close());
-  releasePreloadedOtelGlobals();
-  const { service, ctx } = await startOtelService({
-    endpoint: "http://127.0.0.1:" + port,
-    traces: true,
-  });
-  const cases = [
-    ["telegram", "early"],
-    ["discord", "late"],
-    ["slack", "resolver"],
-    ["imessage", "deferred"],
-    ["signal", "unqueued"],
-    ["matrix", "untracked"],
-  ] as const;
-  for (const [channel, phase] of cases) {
-    await sendOtelChannelReply(channel, phase);
-  }
-  await service.stop?.(ctx);
-  for (const [channel, phase] of cases) {
-    const spans = receiver.capturedSpans.filter(
-      (s) => s.attributes["openclaw.channel"] === channel,
-    );
-    const turns = spans.filter((s) => s.name === "openclaw.message.processed");
-    const deliveries = spans.filter((s) => s.name === "openclaw.message.delivery");
-    expect(turns, channel).toHaveLength(phase === "untracked" ? 0 : 1);
-    expect(deliveries, channel).toHaveLength(1);
-    if (phase === "untracked") {
-      expect
-        .soft(deliveries[0], channel)
-        .toMatchObject({ parent: false, attributes: { "openclaw.parent_missing": true } });
-    } else {
-      expect
-        .soft(deliveries[0], channel)
-        .toMatchObject({ traceId: turns[0]?.traceId, parentSpanId: turns[0]?.spanId });
-    }
-  }
-});
-
-test("sets delivery status from the generic send result", async () => {
-  await startOtelService({ traces: true });
-  await sendOtelChannelReply("telegram", "early");
-  await expect(sendOtelChannelReply("discord", "failed")).rejects.toThrow("send failed");
-  await sendOtelChannelReply("slack", "unknown");
-  const deliveries = sdk.exporter
-    .getFinishedSpans()
-    .filter((s) => s.name === "openclaw.message.delivery");
-  expect(deliveries.map((s) => s.status.code)).toEqual([
-    SpanStatusCode.OK,
-    SpanStatusCode.ERROR,
-    SpanStatusCode.UNSET,
-  ]);
-});
 
 test("exports background attempts under their run and cron delivery under its ended harness", async () => {
   const receiver = startLocalOtlpReceiver();

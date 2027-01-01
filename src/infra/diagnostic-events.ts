@@ -809,6 +809,7 @@ export type DiagnosticEventPrivateData = Readonly<{
 export type DiagnosticExporterPrivateData = DiagnosticEventPrivateData &
   Readonly<{
     localDeliveryScope?: boolean;
+    processingStartedAtMs?: number;
     cronJob?: DiagnosticCronJob;
     workerDatabase?: Readonly<{ engine: DatabaseEngineId; failed?: true }>;
     postgres?: PostgresStatementBatch & { traceparent: string; omitted?: true };
@@ -959,6 +960,7 @@ function dispatchDiagnosticEvent(
   metadata: DiagnosticEventMetadata,
   privateData?: DiagnosticExporterPrivateData,
   options: {
+    processingStartedAtMs?: number;
     cronJob?: DiagnosticCronJob;
     hostPluginId?: string;
     workerDatabase?: DiagnosticExporterPrivateData["workerDatabase"];
@@ -1015,6 +1017,17 @@ function dispatchDiagnosticEvent(
         let privateValue = EMPTY_DIAGNOSTIC_PRIVATE_DATA;
         if (interest?.includePrivateData !== false) {
           privateValue = privateValues?.() ?? EMPTY_DIAGNOSTIC_PRIVATE_DATA;
+          if (
+            otel &&
+            event.type === "message.queued" &&
+            metadata.internal &&
+            options.processingStartedAtMs !== undefined
+          ) {
+            privateValue = Object.freeze({
+              ...privateValue,
+              processingStartedAtMs: options.processingStartedAtMs,
+            });
+          }
           if (
             otel &&
             (event.type === "message.delivery.completed" || event.type === "message.delivery.error")
@@ -1163,6 +1176,7 @@ export async function waitForDiagnosticEventsDrained(): Promise<void> {
 }
 
 type EmitDiagnosticEventOptions = {
+  processingStartedAtMs?: number;
   toolExecutionLiveness?: DiagnosticToolExecutionLiveness;
   allowSecurityEvent?: boolean;
   coreModelRequestLifecycle?: CoreModelRequestLifecycleProvenance;
@@ -1385,7 +1399,11 @@ function emitDiagnosticEventWithTrust(
   if (queued) {
     scheduleAsyncDiagnosticDrain(state);
   } else if (interested) {
-    dispatchDiagnosticEvent(state, enriched, metadata, privateData, { hostPluginId, cronJob });
+    dispatchDiagnosticEvent(state, enriched, metadata, privateData, {
+      hostPluginId,
+      cronJob,
+      processingStartedAtMs: options.processingStartedAtMs,
+    });
   }
 }
 
@@ -1448,8 +1466,13 @@ export function emitDiagnosticEventWithTrustedTraceContext(event: DiagnosticEven
 export function emitInternalDiagnosticEvent(
   event: InternalDiagnosticEventInput,
   privateData?: DiagnosticEventPrivateData,
+  processingStartedAtMs?: number,
 ): void {
-  emitDiagnosticEventWithTrust(event, false, { internal: true, privateData });
+  emitDiagnosticEventWithTrust(event, false, {
+    internal: true,
+    privateData,
+    processingStartedAtMs,
+  });
 }
 
 export function getInternalDiagnosticEventSequence(): number {

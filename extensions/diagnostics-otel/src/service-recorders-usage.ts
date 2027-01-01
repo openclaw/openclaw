@@ -20,6 +20,7 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
     evt: Extract<DiagnosticEventPayload, { type: "message.queued" | "message.dispatch.started" }>,
     metadata: DiagnosticEventMetadata,
     attrs: Record<string, string>,
+    startTimeMs = evt.ts,
   ) {
     if (!runtime.tracesEnabled) {
       return;
@@ -33,7 +34,7 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
       metadata,
       runtime.spanWithDuration("openclaw.message.processed", attrs, undefined, {
         parentContext: runtime.resolvedParentContext(evt, metadata),
-        startTimeMs: evt.ts,
+        startTimeMs,
       }),
     );
   }
@@ -235,7 +236,7 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
       span.setStatus({ code: SpanStatusCode.ERROR, message: redactedError });
       span.end();
     },
-    "message.queued"(evt, metadata) {
+    "message.queued"(evt, metadata, privateData) {
       const attrs = {
         "openclaw.channel": normalizeDiagnosticValue(evt.channel),
         "openclaw.source": normalizeDiagnosticValue(evt.source),
@@ -245,7 +246,7 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
         runtime.queueDepthHistogram.record(evt.queueDepth, attrs);
       }
       if (metadata.internal && evt.source === "dispatch") {
-        startMessageSpan(evt, metadata, attrs);
+        startMessageSpan(evt, metadata, attrs, privateData.processingStartedAtMs);
       }
     },
     "message.received"(evt) {

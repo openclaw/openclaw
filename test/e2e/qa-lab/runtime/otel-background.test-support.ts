@@ -221,6 +221,7 @@ export async function sendOtelChannelReply(
     | "untracked"
     | "failed"
     | "unknown",
+  startedAtMs?: number,
 ) {
   const sessionKey = "agent:main:" + channel + ":direct:test";
   let sender: DiagnosticTraceContext | undefined;
@@ -235,6 +236,7 @@ export async function sendOtelChannelReply(
         const lifecycle = createDiagnosticMessageLifecycle({
           enabled: phase !== "untracked",
           channel,
+          startedAtMs,
           sessionKey,
           source: "dispatch",
           trackSessionState: phase !== "unqueued",
@@ -258,6 +260,7 @@ export async function sendOtelChannelReply(
       },
     });
     if (phase === "deferred") {
+      await waitForDiagnosticEventsDrained();
       await runWithExportedDiagnosticTraceContext(sender, () => deliverTestPayload(channel));
     }
   } finally {
