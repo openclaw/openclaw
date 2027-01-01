@@ -24,6 +24,7 @@ const formatOptions = JSON5.parse(readFileSync(new URL(".oxfmtrc.jsonc", root), 
 /** @typedef {Extract<NonNullable<ProfileSource[2]>, { task: string }>} AudioDefaultsAssociation */
 /** @typedef {Extract<NonNullable<ProfileSource[2]>, { fallback: string }>} ChatFallbackAssociation */
 /** @typedef {Extract<NonNullable<ProfileSource[2]>, { defaultThinkingLevels: unknown }>} ChatDefaultAssociation */
+/** @typedef {Extract<NonNullable<ProfileSource[2]>, { route: unknown }>} ExactChatSelector */
 
 const museLevels = /** @type {const} */ (["minimal", "low", "medium", "high", "xhigh"]);
 const sparkStandardModels = /** @type {const} */ ([
@@ -45,6 +46,18 @@ const museDefault = /** @type {const} */ ({
   runtime: "muse",
   defaultThinkingLevels: [...museLevels, "max"],
 });
+
+/**
+ * @param {string | readonly string[]} provider
+ * @param {string} canonicalAndWireModelId
+ * @returns {ExactChatSelector}
+ */
+function exactEmbeddedChatSelector(provider, canonicalAndWireModelId) {
+  return {
+    selector: { canonicalModelId: canonicalAndWireModelId },
+    route: { provider, wireModelId: canonicalAndWireModelId },
+  };
+}
 
 // Adding YAML alone must not publish a profile. Keep chat entries in diagnostic
 // order, even when their generated imports sort differently.
@@ -397,7 +410,7 @@ const profileSources = /** @type {const} */ ([
   [
     "VERCEL_CLAUDE_OPUS_4_6",
     "extensions/vercel-ai-gateway/model-profiles/claude-opus-4-6.yml",
-    { selector: { canonicalModelId: "anthropic/claude-opus-4.6" } },
+    exactEmbeddedChatSelector("vercel-ai-gateway", "anthropic/claude-opus-4.6"),
   ],
   [
     "MOONSHOT_KIMI_K3",
@@ -481,7 +494,7 @@ const profileSources = /** @type {const} */ ([
   [
     "KIMI_CODING",
     "extensions/kimi-coding/model-profiles/coding.yml",
-    { selector: { canonicalModelId: "kimi-for-coding-highspeed" } },
+    exactEmbeddedChatSelector(["kimi", "kimi-code", "kimi-coding"], "kimi-for-coding-highspeed"),
   ],
   [
     "OLLAMA_CLOUD_THINKING",
@@ -674,7 +687,7 @@ const profileSources = /** @type {const} */ ([
   [
     "QWEN_TOKEN_PLAN_DEEPSEEK_V4_PRO",
     "extensions/qwen/model-profiles/token-plan-deepseek-v4-pro.yml",
-    { selector: { canonicalModelId: "deepseek-v4-pro" } },
+    exactEmbeddedChatSelector("qwen-token-plan", "deepseek-v4-pro"),
   ],
   [
     "VLLM_NEMOTRON_3_SUPER",
@@ -715,7 +728,7 @@ const profileSources = /** @type {const} */ ([
   [
     "QWEN_TOKEN_PLAN_GLM_5_1",
     "extensions/qwen/model-profiles/token-plan-glm-5-1.yml",
-    { selector: { canonicalModelId: "glm-5.1" } },
+    exactEmbeddedChatSelector("qwen-token-plan", "glm-5.1"),
   ],
   [
     "XIAOMI_SPEECH",
@@ -796,12 +809,12 @@ const profileSources = /** @type {const} */ ([
   [
     "QWEN_TOKEN_PLAN_GLM_5",
     "extensions/qwen/model-profiles/token-plan-glm-5.yml",
-    { selector: { canonicalModelId: "glm-5" } },
+    exactEmbeddedChatSelector("qwen-token-plan", "glm-5"),
   ],
   [
     "QWEN_TOKEN_PLAN_GLM_5_2",
     "extensions/qwen/model-profiles/token-plan-glm-5-2.yml",
-    { selector: { canonicalModelId: "glm-5.2" } },
+    exactEmbeddedChatSelector("qwen-token-plan", "glm-5.2"),
   ],
   [
     "QWEN_TOKEN_PLAN_QWEN_38_FLASH",
@@ -1129,6 +1142,33 @@ function projectAudioDefaults(association, behavior) {
   throw new Error(`Unsupported audio association for ${association.provider}`);
 }
 
+/** @param {string} source @param {string} kind */
+function readPluginProfileManifest(source, kind) {
+  const match = /^extensions\/([^/]+)\/model-profiles\/([^/]+)\.yml$/.exec(source);
+  if (!match) {
+    throw new Error(`Invalid plugin ${kind} source: ${source}`);
+  }
+  const manifest = JSON.parse(
+    readFileSync(new URL(`extensions/${match[1]}/openclaw.plugin.json`, root), "utf8"),
+  );
+  if (typeof manifest.id !== "string" || !manifest.id || manifest.id.trim() !== manifest.id) {
+    throw new Error(`Invalid plugin ${kind} owner: ${source}`);
+  }
+  return { manifest, pluginDir: match[1] };
+}
+
+/**
+ * @param {import("agentprofiles").PreparedAgentProfileRegistryV2} prepared
+ * @param {string} profileId
+ * @param {import("agentprofiles").AgentProfileV2Context} context
+ */
+function resolveProfileRoute(prepared, profileId, context) {
+  return resolveAgentProfileV2(prepared, context, {
+    fallbackProfileId: "openclaw/base",
+    explicit: { profileId, source: "defaults-explicit" },
+  });
+}
+
 /**
  * @param {import("agentprofiles").AgentProfileV2Resource} profile
  * @param {import("agentprofiles").PreparedAgentProfileRegistryV2} prepared
@@ -1160,26 +1200,34 @@ function resolvePluginLeaf(profile, prepared, association) {
   if (!validClass || !validProviders || !isDeepStrictEqual(profile.appliesTo, applicability)) {
     throw new Error(`Invalid ${kind} applicability: ${profileId}`);
   }
-  let firstResolved;
+  const model = "canonicalModelId" in association ? association.canonicalModelId : undefined;
+  const models = typeof model === "string" || model === undefined ? [model] : model;
+  let resolved;
   for (const providerId of associationProviders) {
-    const resolved = resolveAgentProfileV2(
-      prepared,
-      { providerId, runtime, task, wireModelId, ...classScope },
-      { fallbackProfileId: "openclaw/base", explicit: { profileId, source: "defaults-explicit" } },
-    );
-    if (
-      !isDeepStrictEqual(
-        resolved.ancestry.map((entry) => entry.profileId),
-        ["openclaw/base", profileId],
-      ) ||
-      resolved.requiredOwners.length ||
-      resolved.ownerSections.some((section) => section.profileId !== "openclaw/base")
-    ) {
-      throw new Error(`Unsupported ${kind} ancestry or owner: ${profileId}`);
+    for (const canonicalModelId of models) {
+      const candidate = resolveProfileRoute(prepared, profileId, {
+        providerId,
+        runtime,
+        task,
+        canonicalModelId,
+        wireModelId,
+        ...classScope,
+      });
+      resolved ??= candidate;
     }
-    firstResolved ??= resolved;
   }
-  return firstResolved;
+  if (
+    !resolved ||
+    !isDeepStrictEqual(
+      resolved.ancestry.map((entry) => entry.profileId),
+      ["openclaw/base", profileId],
+    ) ||
+    resolved.requiredOwners.length ||
+    resolved.ownerSections.some((section) => section.profileId !== "openclaw/base")
+  ) {
+    throw new Error(`Unsupported ${kind} ancestry or owner: ${profileId}`);
+  }
+  return resolved;
 }
 
 /**
@@ -1466,6 +1514,29 @@ export async function generateModelProfileModules(sources = profileSources) {
   const publicIds = [`${base.metadata.namespace}/${base.metadata.name}`];
   for (const { exportStem, source, binding, association: manifestDefault, profile } of entries) {
     const { namespace, name } = profile.metadata;
+    const profileId = `${namespace}/${name}`;
+    if (binding && "route" in binding) {
+      const { provider, wireModelId } = binding.route;
+      const providers = Array.isArray(provider) ? provider : [provider];
+      const { manifest } = readPluginProfileManifest(source, "profile selector");
+      if (
+        !Array.isArray(manifest.providers) ||
+        !providers.length ||
+        new Set(providers).size !== providers.length ||
+        providers.some((providerId) => !manifest.providers.includes(providerId))
+      ) {
+        throw new Error(`Invalid plugin profile selector owner: ${source}`);
+      }
+      for (const providerId of providers) {
+        resolveProfileRoute(prepared, profileId, {
+          providerId,
+          runtime: "embedded",
+          task: "chat",
+          canonicalModelId: binding.selector.canonicalModelId,
+          wireModelId,
+        });
+      }
+    }
     const hostTarget = `${profileDir}/${name}.generated.ts`;
     const hostScalar = manifestDefault && "target" in manifestDefault;
     if (
@@ -1477,13 +1548,7 @@ export async function generateModelProfileModules(sources = profileSources) {
     if (manifestDefault && !("model" in manifestDefault)) {
       const audio = "task" in manifestDefault;
       const kind = audio ? "audio profile" : "profile fallback";
-      const match = /^extensions\/([^/]+)\/model-profiles\/([^/]+)\.yml$/.exec(source);
-      if (!match) {
-        throw new Error(`Invalid plugin ${kind} source: ${source}`);
-      }
-      const manifest = JSON.parse(
-        readFileSync(new URL(`extensions/${match[1]}/openclaw.plugin.json`, root), "utf8"),
-      );
+      const { manifest, pluginDir } = readPluginProfileManifest(source, kind);
       // A plugin can own speech without offering a chat provider, or vice versa.
       const providers = audio
         ? manifest.contracts?.[audioContract(manifestDefault)]
@@ -1492,7 +1557,7 @@ export async function generateModelProfileModules(sources = profileSources) {
         ? manifestDefault.provider
         : [manifestDefault.provider];
       if (
-        manifest.id !== match[1] ||
+        manifest.id !== pluginDir ||
         !Array.isArray(providers) ||
         associationProviders.length === 0 ||
         associationProviders.some((providerId) => !providers.includes(providerId))
@@ -1546,7 +1611,6 @@ export async function generateModelProfileModules(sources = profileSources) {
     }
     // Record each host resource once, after audio-only entries have returned and
     // before multiple selectors or catalog rows can expand a single profile.
-    const profileId = `${namespace}/${name}`;
     publicIds.push(profileId);
     if (outputs.has(hostTarget)) {
       throw new Error(`Duplicate model profile output ${hostTarget} from ${source}`);
@@ -1626,6 +1690,14 @@ export async function generateModelProfileModules(sources = profileSources) {
       if (rows.length !== 1 || rows[0].id !== model) {
         throw new Error("Invalid profile-to-manifest default association: " + source);
       }
+      const [row] = rows;
+      resolveProfileRoute(prepared, profileId, {
+        providerId: provider,
+        runtime: "embedded",
+        task: "chat",
+        canonicalModelId: model,
+        wireModelId: row.id,
+      });
       const entry = {
         profileId,
         pluginId: manifest.id,
@@ -1643,7 +1715,6 @@ export async function generateModelProfileModules(sources = profileSources) {
         );
       }
       manifestDefaults.set(key, entry);
-      const [row] = rows;
       if (row.compat?.defaultThinkingLevel !== defaultThinkingLevel) {
         row.compat = { ...row.compat, defaultThinkingLevel };
         changed = true;

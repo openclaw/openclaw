@@ -162,6 +162,83 @@ it("generates one exact fallback for a shared profile only when every provider a
   await expect(generate(providers)).rejects.toThrow("Invalid plugin profile fallback owner");
 });
 
+it("validates selector-only chat ancestry against the declared wire model and each owner", async () => {
+  const parent = "extensions/synthetic/model-profiles/parent.yml";
+  const wireModelId = "wire/first";
+  const appliesTo = { providers: [provider, "other"], runtimes: ["embedded"], tasks: ["chat"] };
+  put(parent, {
+    ...resource("synthetic-parent"),
+    extends: "openclaw/base",
+    appliesTo: { ...appliesTo, modelIds: [{ exact: wireModelId }] },
+    spec: {},
+  });
+  put(thinkingSource, {
+    ...thinkingLeaf,
+    extends: "openclaw/synthetic-parent",
+    appliesTo,
+  });
+  const selector = { canonicalModelId: "logical/first" };
+  const generate = (route: { provider: string | string[]; wireModelId: string }) =>
+    generateModelProfileModules([
+      ["PARENT", parent],
+      ["DEEP", thinkingSource, { selector, route }],
+    ]);
+  const route = { provider: [provider, "other"], wireModelId };
+  await expect(generate(route)).resolves.toBeInstanceOf(Map);
+  await expect(
+    generate({ ...route, wireModelId: selector.canonicalModelId }),
+  ).rejects.toMatchObject({
+    issues: ["openclaw/synthetic-parent:mismatch:wireModelId"],
+  });
+  for (const invalidManifest of [
+    { ...manifest, providers: [provider] },
+    { ...manifest, id: " " },
+  ]) {
+    put(manifestSource, invalidManifest);
+    await expect(generate(route)).rejects.toThrow("Invalid plugin profile selector owner");
+  }
+});
+
+it.each([
+  ["an exact raw catalog row", {}],
+  [
+    "a colliding catalog provider",
+    { [` ${provider.toUpperCase()} `]: { models: [{ id: "other" }] } },
+  ],
+])("requires a wire witness beyond %s for an associated model", async (_case, otherProviders) => {
+  const base = { ...resource("base"), spec: baseSpec };
+  put(baseSource, { ...base, appliesTo: { modelIds: [{ exact: "first" }] } });
+  put(manifestSource, {
+    ...manifest,
+    modelCatalog: { providers: { [provider]: { models: [{ id: "first" }] }, ...otherProviders } },
+  });
+  put(thinkingSource, {
+    ...thinkingLeaf,
+    appliesTo: { providers: [provider], runtimes: ["embedded"], tasks: ["chat"] },
+  });
+  const generate = () =>
+    generateModelProfileModules([
+      [
+        "DEEP",
+        thinkingSource,
+        {
+          provider,
+          canonicalModelId: "first",
+          defaultThinkingLevels: ["high"],
+          fallback: "defaultThinkingLevel",
+        },
+      ],
+    ]);
+  await expect(generate()).rejects.toMatchObject({
+    issues: ["openclaw/base:missing:wireModelId"],
+  });
+  put(baseSource, base);
+  const outputs = await generate();
+  expect(outputs.get(thinkingSource.replace(/\.yml$/, ".generated.ts"))).toContain(
+    '["first", "high"]',
+  );
+});
+
 it("generates config-only cache policy without adding a selectable model profile", async () => {
   put(cacheSource, leaf("synthetic-cache", cacheClass, { cache: { retention: "none" } }));
   const outputs = await generateModelProfileModules([
@@ -553,6 +630,10 @@ it("rejects a fallback that would overwrite another host profile", async () => {
 it("publishes a defaults-named fallback beside a manifest binding", async () => {
   const scalar = "extensions/synthetic/model-profiles/defaults.yml";
   put(scalar, cacheLeaf);
+  put(thinkingSource, {
+    ...thinkingLeaf,
+    appliesTo: { providers: [provider], runtimes: ["embedded"], tasks: ["chat"] },
+  });
   put("extensions/synthetic/package.json", { openclaw: { extensions: ["./index.ts"] } });
   const plugin = { ...manifest, providerCatalogEntry: "./catalog.ts" };
   put(manifestSource, {

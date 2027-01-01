@@ -188,6 +188,38 @@ it.each([
   },
 );
 
+it("rejects a manifest model which falls outside the profile ancestry's route", async () => {
+  fixture();
+  const groupUrl = new URL(groupSource, root).href;
+  const parentSource = "extensions/fixture/model-profiles/parent.yml";
+  const profile = JSON.parse(expectDefined(files.get(groupUrl), "fixture profile"));
+  files.set(
+    new URL(parentSource, root).href,
+    JSON.stringify({
+      ...profile,
+      metadata: { namespace: "fixture", name: "parent" },
+      appliesTo: {
+        providers: ["fixture"],
+        runtimes: ["embedded"],
+        tasks: ["chat"],
+        modelIds: [{ exact: "first" }],
+      },
+      spec: {},
+    }),
+  );
+  files.set(groupUrl, JSON.stringify({ ...profile, extends: "fixture/parent" }));
+  const parent = ["PARENT", parentSource] as const;
+  await expect(
+    generateModelProfileModules([
+      parent,
+      [group[0], group[1], { provider: "fixture", model: "first" }],
+    ]),
+  ).resolves.toBeInstanceOf(Map);
+  await expect(generateModelProfileModules([parent, group])).rejects.toMatchObject({
+    issues: ["fixture/parent:mismatch:wireModelId"],
+  });
+});
+
 it("preserves exact manifest bytes when every associated row is already current", async () => {
   fixture();
   const original = files.get(new URL(manifestPath, root).href);
