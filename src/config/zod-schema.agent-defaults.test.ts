@@ -38,6 +38,21 @@ describe("agent defaults schema", () => {
     }
   });
 
+  it("accepts only numeric CLI swap weights from zero through one", () => {
+    expect(AgentDefaultsSchema.parse({})?.cliLiveSessionSwapWeight).toBeUndefined();
+    for (const cliLiveSessionSwapWeight of [0, 0.5, 1]) {
+      expect(AgentDefaultsSchema.parse({ cliLiveSessionSwapWeight })).toMatchObject({
+        cliLiveSessionSwapWeight,
+      });
+    }
+    for (const cliLiveSessionSwapWeight of [-0.1, 1.5, "0.5"]) {
+      expectSchemaFailurePath(
+        AgentDefaultsSchema.safeParse({ cliLiveSessionSwapWeight }),
+        "cliLiveSessionSwapWeight",
+      );
+    }
+  });
+
   it("accepts only nonnegative whole MiB for the CLI memory floor", () => {
     for (const cliLiveSessionMinFreeMiB of [0, 512]) {
       expect(AgentDefaultsSchema.parse({ cliLiveSessionMinFreeMiB })).toMatchObject({
