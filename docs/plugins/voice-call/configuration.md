@@ -245,10 +245,11 @@ history across everyone who matches it. Caller ID is not authentication.
 Mapped calls skip fast context. Mapped per-phone and per-call sessions start with separate
 history; existing phone chats stay intact. A mapped `main` route refuses a
 global session. Choose Main or a pin only if every matching caller may hear
-its history. A `none` call keeps the voice profile and custom instructions,
+its history and add phone turns. Mapped Main and named chats allow only
+the bound hang-up tool, not memory search or other agent tools. A `none` call keeps the voice profile and custom instructions,
 but its no-lookup rule overrides any request to consult. On that route, a model without an
 independent hang-up tool asks the caller to hang up. These rules don't change
-admission, callbacks, reports, or tool permissions.
+admission, callbacks, or reports.
 
 ### Shared session for inbound realtime consults
 

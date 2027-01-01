@@ -607,6 +607,7 @@ describe("createVoiceCallRuntime lifecycle", () => {
     await ask("outbound", "+15550001234");
     await ask("inbound", "+15550009999");
     await ask("inbound", "+15550008888");
+    expect(runAgentTurn.mock.calls.at(-1)?.[0].toolsAllow).toEqual(["voice_call"]);
     expect(mocks.resolveRealtimeFastContextConsult).not.toHaveBeenCalled();
     await ask("inbound", "+15550001234", { callbackOfCallId: "prior" });
     expect(mocks.resolveRealtimeFastContextConsult).toHaveBeenCalledTimes(1);
@@ -625,6 +626,7 @@ describe("createVoiceCallRuntime lifecycle", () => {
     ]);
     expect(runAgentTurn.mock.calls.at(-1)?.[0]).toMatchObject({
       sessionId: "desk-id",
+      toolsAllow: ["voice_call"],
       senderIsOwner: false,
       toolPolicyCeilingSessionKey: "agent:main:private",
     });

@@ -493,6 +493,9 @@ export async function createVoiceCallRuntime(params: {
               toolPolicyCeilingSessionKey,
               contextMode: parentKey ? "fork" : undefined,
               toolsAllow: (() => {
+                if (effectiveConfig.realtime.consultSessions && (scope === "main" || pinnedKey)) {
+                  return ["voice_call"];
+                }
                 const allowed = resolveRealtimeVoiceAgentConsultToolsAllow(
                   effectiveConfig.realtime.toolPolicy,
                 );
