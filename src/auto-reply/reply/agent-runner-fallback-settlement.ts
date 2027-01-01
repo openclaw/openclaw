@@ -89,13 +89,7 @@ export async function settleAgentFallbackCycle(params: {
     deferredTerminal.error ??
     hostMissingReplyError ??
     (embeddedError ? "Agent run failed" : undefined);
-  const suppressStartError =
-    runResult.meta?.providerStarted !== true &&
-    turn.followupRun.run.internalEventExecution?.suppressStartError?.();
-  const emitSettledLifecycleError = (error: Error, data?: Record<string, unknown>) => {
-    const extraData = suppressStartError
-      ? { ...data, suppressErrorNotice: true, executionStarted: false }
-      : data;
+  const emitSettledLifecycleError = (error: Error, extraData?: Record<string, unknown>) => {
     if (settledLifecycleTerminal) {
       settledLifecycleTerminal.emit("error", error, extraData);
       return;
@@ -212,6 +206,7 @@ export async function settleAgentFallbackCycle(params: {
     ) {
       deferredTerminal.metadata.errorObservation = { failoverReason: embeddedError.reason };
     }
+    const event = turn.followupRun.run.internalEventExecution;
     const failureReason = failureObservation?.failoverReason;
     const hostMissingFinal =
       embeddedError?.kind === "incomplete_turn" &&
@@ -220,16 +215,18 @@ export async function settleAgentFallbackCycle(params: {
       runResult.meta?.terminalReply?.disposition === "empty" &&
       (deferredTerminal.error === undefined || deferredTerminal.error === hostMissingReplyError);
     if (
-      suppressStartError ||
-      ((((terminalOutcome.status === "timeout" || hostMissingFinal) &&
+      (((terminalOutcome.status === "timeout" || hostMissingFinal) &&
         !Object.hasOwn(deferredTerminal.metadata, "errorObservation") &&
         failureObservation === undefined) ||
         failureReason === "timeout" ||
         failureReason === "unknown") &&
-        suppressPendingExecFailureNotice(turn, cycle.runId))
+      (event?.retryFailedStart?.(true) ?? suppressPendingExecFailureNotice(turn, cycle.runId))
     ) {
       runResult.meta.suppressErrorNotice = true;
       deferredTerminal.metadata.suppressErrorNotice = true;
+      if (event) {
+        deferredTerminal.metadata.executionStarted = false;
+      }
     }
     emitSettledLifecycleError(
       terminalError,

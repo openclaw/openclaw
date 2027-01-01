@@ -249,7 +249,7 @@ export type SessionEventExecution = {
   handoffLane?: ReplyRunLane;
   execCompletion?: true;
   preventStartRetry?: () => void;
-  suppressStartError?: () => boolean;
+  retryFailedStart?: (temporary: boolean) => boolean;
   privateParentCompletion?: true;
   replyOnExit?: true;
   execSourceRunId?: string;

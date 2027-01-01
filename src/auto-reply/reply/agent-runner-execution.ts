@@ -465,6 +465,9 @@ async function executeAgentTurnInternalLoop(
       let fallbackResult: Awaited<ReturnType<typeof runAgentFallbackCandidates>>;
       try {
         fallbackResult = await runAgentFallbackCandidates(cycleParams);
+        if (fallbackResult.result.meta?.providerStarted) {
+          params.followupRun.run.internalEventExecution?.preventStartRetry?.();
+        }
       } finally {
         await captureAgentWorkspaceReadiness(params.sessionKey)?.waitUntilReady();
       }

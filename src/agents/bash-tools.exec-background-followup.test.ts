@@ -511,14 +511,15 @@ test.for([
   { point: "runner", failures: 1, attempts: 2, delivered: true },
   { point: "runner", failures: 2, attempts: 3, delivered: true },
   { point: "runner", failures: 6, attempts: 6, delivered: false },
-  { point: "busy", failures: 1, attempts: 1, delivered: false },
+  { point: "busy", failures: 2, attempts: 2, delivered: false },
   { point: "slot", failures: 2, attempts: 2, delivered: false },
+  { point: "login", failures: 2, attempts: 2, delivered: false },
+  { point: "hook", failures: 2, attempts: 2, delivered: false },
   { point: "started", failures: 1, attempts: 1, delivered: false },
 ])(
   "saved result: $point, $failures failures, $attempts attempts",
   async ({ point, failures, attempts, delivered }, { signal }) => {
-    const silent = point === "staged" || point === "preparing";
-    const early = silent || point === "admission";
+    const early = ["staged", "preparing", "admission"].includes(point);
     const sessionKey = `agent:main:failed-start-${point}-${attempts}`;
     const sessionId = sessionKey.replaceAll(":", "-");
     await seedOrigin(sessionKey);
@@ -561,14 +562,26 @@ test.for([
           code: "cli_live_session_limit",
         });
       }
-      if (point === "busy") {
+      if (point === "busy" && model.mock.calls.length === 2) {
         throw Object.assign(new AgentHarnessPreflightError("busy"), { code: "NATIVE_THREAD_BUSY" });
+      }
+      if (point === "login" && model.mock.calls.length === 2) {
+        throw new FailoverError("Selected login unavailable", {
+          reason: "auth",
+          code: "selected_auth_profile_unavailable",
+        });
+      }
+      if (point === "hook" && model.mock.calls.length === 2) {
+        return {
+          payloads: [{ text: "Blocked by policy", isError: true }],
+          meta: { durationMs: 1, error: { kind: "hook_block", message: "Blocked by policy" } },
+        };
       }
       if (!early && model.mock.calls.length <= failures) {
         if (point === "started") {
           params.onExecutionPhase?.({ phase: "model_call_started" });
         }
-        throw new Error("Sandbox container mount inspection timed out.");
+        timeout();
       }
       await admitModelTurn(params);
       return { payloads: [{ text: "Noted." }], meta: { durationMs: 1 } };
@@ -586,41 +599,24 @@ test.for([
       .map(({ event }) => readTranscriptEventMessage(event))
       .filter((m) => m?.role === "user")
       .map((m) => m?.content);
-    const rows = (await listSessionPendingInputs(scope)).items.map((row) => [
-      row.state,
-      row.endCause,
-    ]);
-    expect({ read, attempts: staged.mock.calls.length, rows, inputs }).toEqual({
-      read: delivered,
-      attempts,
-      rows: delivered ? [] : [["cancelled", "failed"]],
-      inputs: delivered ? ["READY"] : [],
-    });
+    expect(read).toBe(delivered);
+    expect(staged).toHaveBeenCalledTimes(attempts);
+    expect(inputs).toEqual(delivered ? ["READY"] : []);
+    expect((await listSessionPendingInputs(scope)).items).toMatchObject(
+      delivered ? [] : [{ state: "cancelled", endCause: "failed" }],
+    );
     expect(model).toHaveBeenCalledTimes(early ? Number(delivered) : attempts);
-    const warning = {
-      isError: true,
-      text:
-        point === "busy"
-          ? expect.stringContaining("still busy with earlier work")
-          : expect.any(String),
+    const advice: Record<string, string> = {
+      slot: "The command finished, but all CLI sessions stayed busy. Ask the agent to check the process result.",
+      login: "Choose another login",
+      hook: "Blocked by policy",
+      busy: "still busy with earlier work",
     };
-    const exhausted = point === "runner" && failures === 6;
-    if (exhausted || point === "slot") {
-      expect(sentAt).toEqual([1, attempts]);
-    }
-    expect(sent.mock.calls.map(([{ plan }]) => plan.payload)).toMatchObject([
-      ...(silent ? [] : [warning]),
-      ...(exhausted ? [warning] : []),
-      ...(point === "slot"
-        ? [
-            {
-              isError: true,
-              text: "The command finished, but all CLI sessions stayed busy. Ask the agent to check the process result.",
-            },
-          ]
-        : []),
-      ...(delivered ? [{ text: "Noted." }] : []),
-    ]);
+    const warning = { isError: true, text: expect.stringContaining(advice[point] ?? "timed out") };
+    expect(sentAt).toEqual(point === "preparing" ? [] : [attempts]);
+    expect(sent.mock.calls.map(([{ plan }]) => plan.payload)).toMatchObject(
+      delivered ? [{ text: "Noted." }] : point === "preparing" ? [] : [warning],
+    );
   },
 );
 
