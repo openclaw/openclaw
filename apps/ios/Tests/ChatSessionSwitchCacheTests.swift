@@ -299,6 +299,65 @@ final class ChatSessionSwitchCacheTests: XCTestCase {
         XCTAssertTrue(full.isEmpty)
     }
 
+    func testReplyFinishedElsewhereIsThereWhenItsChatOpens() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let store = databases.store(gatewayID: "fixture")
+        let key = "agent:main:away"
+        func message(_ id: String, _ role: String) -> OpenClawChatMessage {
+            OpenClawChatMessage(
+                role: role,
+                content: [OpenClawChatMessageContent(type: "text", text: id)],
+                timestamp: nil,
+                transcriptMessageID: id)
+        }
+        await store.storeCanonicalTranscript(
+            sessionKey: key,
+            agentID: nil,
+            messages: [message("old", "assistant"), message("question", "user"), message("tool", "toolResult")],
+            canonicalMessageIdempotencyKeys: [])
+        let row = OpenClawChatSessionEntry(key: key, updatedAt: 2, sessionId: "original")
+        let page = try XCTUnwrap(OpenClawChatRecentPage(row, agentID: "main", profileID: "reader", binding: "a"))
+        let read = try await store.missingRecentPages([page])
+        XCTAssertTrue(read.isEmpty)
+        let unread = try await store.missingRecentPages([page], unread: [key])
+        XCTAssertEqual(unread, [page])
+
+        let pages = [
+            (["question", "answer"], ["old", "question", "tool", "answer"]),
+            (["unrelated", "answer"], ["old", "question", "tool"]),
+        ]
+        for (ids, expected) in pages {
+            let rows = ids.map { id in
+                #"{"role":"\#(id == "question" ? "user" : "assistant")","content":"\#(id)","__openclaw":{"id":"\#(id)"}}"#
+            }.joined(separator: ",")
+            let history = try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: Data(
+                #"{"sessionKey":"\#(key)","sessionId":"original","messages":[\#(rows)]}"#.utf8))
+            await store.saveRecentPage(page, history: history)
+            let again = try await store.missingRecentPages([page], unread: [key])
+            XCTAssertTrue(again.isEmpty)
+            let model = OpenClawChatViewModel(
+                sessionKey: "agent:main:from",
+                transport: UnansweredChatTransport(),
+                transcriptCache: store)
+            defer { model.detachTransport() }
+            model.recentPageForSelection = { $0 == key ? page : nil }
+            model.syncSession(to: key)
+            await model.pendingCachedSelection?.task.value
+            XCTAssertEqual(model.messages.map(\.transcriptMessageID), expected)
+        }
+        let saved = await store.loadTranscript(sessionKey: key)
+        XCTAssertEqual(saved.map(\.transcriptMessageID), ["old", "question", "tool"])
+
+        try await store.discardRecentPage(page)
+        await store.storeHistoryPage(
+            (0..<590).map { message("older-\($0)", "user") }, sessionKey: key, agentID: nil, cursor: "older", depth: 0)
+        let full = try await store.missingRecentPages([page], unread: [key])
+        XCTAssertTrue(full.isEmpty)
+    }
+
     func testResetChatIsReadAheadOnlyOnce() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
