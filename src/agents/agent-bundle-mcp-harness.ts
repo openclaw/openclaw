@@ -112,14 +112,6 @@ function applyConfiguredMcpApproval(
       return [tool];
     }
     const approvalMode = mode === "prompt" ? "prompt" : "auto";
-    if (
-      approvalMode === "auto" &&
-      options.grants?.some(
-        (grant) => grant.server === mcp.serverName && grant.tool === mcp.toolName,
-      )
-    ) {
-      return [tool];
-    }
     const requestApproval = options.requestApproval;
     if (!requestApproval) {
       options.onOmitted?.(
@@ -128,6 +120,14 @@ function applyConfiguredMcpApproval(
       return [];
     }
     options.interactiveToolNames?.add(tool.name);
+    if (
+      approvalMode === "auto" &&
+      options.grants?.some(
+        (grant) => grant.server === mcp.serverName && grant.tool === mcp.toolName,
+      )
+    ) {
+      return [tool];
+    }
     const meta = getPluginToolMeta(tool)!;
     const execute = tool.execute;
     const guarded = {

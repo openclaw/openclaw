@@ -477,6 +477,9 @@ describe("materializeStaticMcpToolsForHarnessRunCore", () => {
           await tool.execute("call", {});
         }
         expect(callTool).toHaveBeenCalledTimes(2);
+        expect(result.interactiveToolNames).toEqual(
+          new Set(["user-mail__inbox", "user-mail__send"]),
+        );
         return requestInteractiveCodexApproval.mock.calls.map(([request]) => request.toolName);
       } finally {
         await result.dispose();
@@ -506,7 +509,10 @@ describe("materializeStaticMcpToolsForHarnessRunCore", () => {
       { name: "explicit prompt mode", options: { mode: "prompt" as const } },
       { name: "another agent", options: { agentId: "other" } },
       { name: "an unknown agent", options: { agentId: undefined } },
-      { name: "a server outside mcp.servers", options: { cfg: { mcp: { servers: {} } } } },
+      {
+        name: "a server outside mcp.servers",
+        options: { cfg: { mcp: { servers: { calendar: { command: "calendar" } } } } },
+      },
     ])("keeps asking for $name", async ({ options }) => {
       await withOpenClawTestState({}, async () => {
         saveGrants({ main: [inboxGrant], "*": [inboxGrant] });
