@@ -1,9 +1,11 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatHistoryPaging
+import ai.openclaw.app.chat.ChatHistoryPart
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatOutboxAttachment
@@ -16,42 +18,56 @@ import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatTranscriptAnchorState
 import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.MessageSpeechState
+import ai.openclaw.app.chat.pendingConnectorSignIns
 import ai.openclaw.app.gateway.GatewayLoadedImage
 import ai.openclaw.app.gateway.GatewayLoadedMedia
 import ai.openclaw.app.gateway.GatewayMediaKind
-import ai.openclaw.app.gateway.GatewaySourcePreviewConfig
 import ai.openclaw.app.i18n.NativeText
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.nativeText
 import ai.openclaw.app.i18n.resolveNativeTextResource
 import ai.openclaw.app.ui.TabletopPaneBounds
-import ai.openclaw.app.ui.design.ClawLoadingState
 import ai.openclaw.app.ui.design.ClawPanel
 import ai.openclaw.app.ui.design.ClawSecondaryButton
+import ai.openclaw.app.ui.design.ClawSpinner
+import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
 import android.os.SystemClock
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.EaseOut
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -61,23 +77,65 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.dropShadow
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.window.layout.DisplayFeature
+
+@Composable
+private fun JumpToLatestButton(
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Surface(
+    onClick = onClick,
+    modifier =
+      modifier
+        .size(ClawTheme.spacing.touchTarget)
+        .dropShadow(CircleShape, Shadow(radius = 6.dp, color = Color.Black.copy(alpha = 0.133f), offset = DpOffset(0.dp, 1.dp)))
+        .semantics { role = Role.Button },
+    shape = CircleShape,
+    color = ClawTheme.colors.surfaceRaised,
+    contentColor = ClawTheme.colors.text,
+    border = BorderStroke(1.dp, ClawTheme.colors.border),
+  ) {
+    Box(contentAlignment = Alignment.Center) {
+      Icon(painterResource(R.drawable.ic_symbol_arrow_downward), contentDescription = nativeString("Jump to latest"), modifier = Modifier.size(21.dp))
+    }
+  }
+}
 
 @Composable
 internal fun ChatMessageList(
   sessionKey: String,
   mainSessionKey: String,
   fullMessageOwner: ChatComposerOwner,
+  agentName: String,
   selectionGeneration: Long,
   gatewayCatalogRevision: Long,
   prepareFullMessageRead: (ChatMessage) -> ChatController.FullMessageRead?,
@@ -92,7 +150,7 @@ internal fun ChatMessageList(
   historyAccess: ChatHistoryAccess,
   historyPaging: ChatHistoryPaging,
   onRefresh: () -> Unit,
-  onLoadHistoryPage: (Boolean) -> Unit,
+  onLoadHistoryPage: (ChatHistoryPart) -> Unit,
   localSendAdmission: String?,
   activeRunCount: Int,
   waitingForApproval: Boolean,
@@ -116,6 +174,7 @@ internal fun ChatMessageList(
   onOpenDesktop: (ChatQuestionPrompt) -> Unit,
   onStarterPrompt: (String) -> Unit,
   onReplyMessage: (String) -> Unit,
+  onQuoteText: (String) -> Unit,
   sessionActionsEnabled: Boolean,
   onRewindMessage: (String) -> Unit,
   onForkMessage: (String) -> Unit,
@@ -123,8 +182,8 @@ internal fun ChatMessageList(
   onToggleListen: (String, String) -> Unit,
   inlineMediaPlaybackBlocked: Boolean,
   resolveInlineWidgetResource: suspend (String, ChatWidgetResource?) -> ChatWidgetResource?,
-  sourcePreviewConfig: GatewaySourcePreviewConfig?,
-  loadSourceFavicon: suspend (GatewaySourcePreviewConfig, String) -> GatewayLoadedImage?,
+  inboundMediaBasePath: String?,
+  embedScriptsAllowed: Boolean,
   loadImageArtifact: suspend (String) -> GatewayLoadedImage?,
   loadMediaArtifact: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia?,
   loadOutboxImagePreview: suspend (ChatOutboxAttachment) -> ByteArray?,
@@ -132,12 +191,15 @@ internal fun ChatMessageList(
   tabletopPanes: TabletopPaneBounds?,
   features: List<DisplayFeature>,
   conversationStatus: @Composable () -> Unit,
+  nodePermissionRetryEnabled: Boolean = false,
+  onRetryNodePermission: (String) -> Unit = {},
   browser: @Composable (Dp) -> Unit,
+  detailsExpanded: Boolean,
   header: @Composable ((() -> Unit)?, Boolean, Boolean) -> Unit,
   composer: @Composable ((() -> Unit)?, Boolean, Boolean) -> Unit,
 ) {
   val readerKey = listOf(fullMessageOwner.gatewayStableId, fullMessageOwner.agentId, sessionKey).joinToString("|")
-  val history = remember(messages, sessionKey, mainSessionKey) { prepareChatHistory(messages, sessionKey, mainSessionKey) }
+  val history = remember(messages, sessionKey, mainSessionKey, historyPaging.gapAfterEntryId) { prepareChatHistory(messages, sessionKey, mainSessionKey, historyPaging.gapAfterEntryId) }
   val anchors = rememberChatReaderAnchors(readerKey)
   val reply =
     key(fullMessageOwner, selectionGeneration) {
@@ -168,8 +230,9 @@ internal fun ChatMessageList(
     fullMessageOwner,
     stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() }),
   ) { mutableStateOf(emptySet()) }
+  val connectorSignIns = remember(messages) { pendingConnectorSignIns(messages) }
   val timeline =
-    remember(history, turnRecap, expandedWorkKeys, activeRunCount, activeRunId, subagentRunning, gatewayOffline, healthOk, presentedTools, questions, streamingAssistantText, outboxItems, recoveryOutboxItems) {
+    remember(history, connectorSignIns, turnRecap, expandedWorkKeys, activeRunCount, activeRunId, subagentRunning, gatewayOffline, healthOk, presentedTools, questions, streamingAssistantText, outboxItems, recoveryOutboxItems) {
       history
         .buildTimeline(
           pendingRunCount = activeRunCount,
@@ -178,6 +241,7 @@ internal fun ChatMessageList(
           outboxItems = outboxItems,
           recoveryOutboxItems = recoveryOutboxItems,
           questions = questions,
+          connectorSignIns = connectorSignIns,
           expandedWorkKeys = expandedWorkKeys,
           activeRunId = activeRunId,
           subagentRunning = subagentRunning && !gatewayOffline && healthOk,
@@ -191,7 +255,7 @@ internal fun ChatMessageList(
       historyLoading = historyLoading,
       localSendAdmission = localSendAdmission,
       historyPaging = historyPaging,
-      onLoadOlderHistory = { if (!gatewayOffline) onLoadHistoryPage(true) },
+      onLoadOlderHistory = { if (!gatewayOffline) onLoadHistoryPage(ChatHistoryPart.Older) },
     )
   DisposableEffect(sessionKey, turnRecapResolver) {
     onDispose { turnRecapResolver.abandonActiveWatch(sessionKey) }
@@ -199,8 +263,24 @@ internal fun ChatMessageList(
 
   val onJumpToLatest = readerScroll.jumpToLatest.takeIf { readerScroll.showJumpToLatest }
   val density = LocalDensity.current
+  val listState = readerScroll.listState
+  val touchTarget = ClawTheme.spacing.touchTarget
   val headerTextHeight = minimumChatLineHeight(chatProjectStyle()) + minimumChatLineHeight(chatTitleStyle())
   val readerLineHeight = minimumChatLineHeight(ClawTheme.type.body)
+  val jumpFadeStart = 80.dp
+  val jumpFadeEnd = 47.dp
+  val jumpHeight = with(density) { jumpFadeStart.roundToPx() }
+  val canFloatJump by
+    remember(listState, jumpHeight, readerLineHeight, timeline, historyPaging.hasNewer, historyPaging.hasOlder) {
+      derivedStateOf {
+        val layout = listState.layoutInfo
+        val first = listState.firstVisibleItemIndex - if (historyPaging.hasNewer) 1 else 0
+        val oldest = layout.visibleItemsInfo.lastOrNull()
+        val overlapsPaging = historyPaging.hasOlder && oldest?.key == "history-older" && oldest.offset < layout.viewportStartOffset + jumpHeight
+        layout.viewportSize.height >= jumpHeight + readerLineHeight && !overlapsPaging && timeline.items.getOrNull(first).let { it !is ChatTimelineItem.QuestionPrompt && it !is ChatTimelineItem.ConnectorSignIn }
+      }
+    }
+  val floatJump = onJumpToLatest != null && !detailsExpanded && canFloatJump
   val minimumHeaderHeight =
     with(density) {
       maxOf(ClawTheme.spacing.touchTarget.roundToPx(), headerTextHeight).toDp()
@@ -209,33 +289,56 @@ internal fun ChatMessageList(
     with(density) {
       maxOf(ClawTheme.spacing.touchTarget.roundToPx(), readerLineHeight).toDp()
     }
+  val endPull = rememberChatEndPull(readerScroll.listState, enabled = timeline.items.isNotEmpty() && !historyPaging.hasNewer && !historyLoading)
   ChatPaneLayout(
     tabletopPanes = tabletopPanes,
     features = features,
     minimumInputHeight = minimumChatInputHeight(),
     minimumHeaderHeight = minimumHeaderHeight,
     minimumReaderHeight = minimumReaderHeight,
-    touchTarget = ClawTheme.spacing.touchTarget,
+    touchTarget = touchTarget,
     modifier = modifier,
-    header = { compact, tabletop -> header(onJumpToLatest, compact, tabletop) },
+    header = { compact, tabletop -> header(onJumpToLatest.takeUnless { floatJump }, compact, tabletop) },
     status = conversationStatus,
     composer = { compact, tabletop -> composer(onJumpToLatest, compact, tabletop) },
-    transcript = {
-      CompositionLocalProvider(LocalChatReaderNavigation provides readerScroll.navigation) {
+    transcript = { dockGap ->
+      val readers = remember(fullMessageOwner, readerScroll.navigation) { ChatReaders(onQuoteText, readerScroll.navigation::pause) }
+      CompositionLocalProvider(LocalChatReaderNavigation provides readerScroll.navigation, LocalChatReaders provides readers) {
+        readers.Sheet()
         ChatMessageDisclosure(
           messages = messages,
           owner = fullMessageOwner,
           selectionGeneration = selectionGeneration,
           catalogRevision = gatewayCatalogRevision,
           prepareRead = prepareFullMessageRead,
-        ) { visibleContent, disclosure ->
-          val codeReaderFor =
-            key(fullMessageOwner, selectionGeneration, sessionKey) {
-              rememberChatCodeReaderForRow(messages, reply, fullMessageOwner, activeRunCount, visibleContent)
-            }
+        ) { openFullMessage, loadedMessage ->
+          // Only replies already behind the newest one at opening fold, so nothing collapses while it is being read.
+          val foldBefore = remember(fullMessageOwner, messages.any { it.role == "assistant" }) { messages.lastOrNull { it.role == "assistant" }?.timestampMs }
           ChatBrowserLayout(browser = browser, modifier = Modifier.fillMaxSize()) {
             LazyColumn(
-              modifier = Modifier.fillMaxSize().nestedScroll(readerScroll.nestedScrollConnection).onGloballyPositioned(readerScroll.navigation.anchors::viewportPlaced),
+              modifier =
+                Modifier
+                  .fillMaxSize()
+                  .graphicsLayer { compositingStrategy = if (floatJump) CompositingStrategy.Offscreen else CompositingStrategy.Auto }
+                  .drawWithContent {
+                    drawContent()
+                    if (floatJump) {
+                      val dockTop = size.height + dockGap.toPx()
+                      drawRect(
+                        Brush.verticalGradient(listOf(Color.Black, Color.Transparent), startY = dockTop - jumpFadeStart.toPx(), endY = dockTop - jumpFadeEnd.toPx()),
+                        blendMode = BlendMode.DstIn,
+                      )
+                    }
+                  }.pointerInput(floatJump, dockGap) {
+                    if (!floatJump) return@pointerInput
+                    val hiddenTop = (dockGap - jumpFadeEnd).toPx()
+                    awaitEachGesture {
+                      val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                      if (down.position.y >= size.height + hiddenTop) down.consume()
+                    }
+                  }.nestedScroll(readerScroll.nestedScrollConnection)
+                  .then(endPull.modifier)
+                  .onGloballyPositioned(readerScroll.navigation.anchors::viewportPlaced),
               state = readerScroll.listState,
               reverseLayout = true,
               verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -243,9 +346,9 @@ internal fun ChatMessageList(
             ) {
               if (historyPaging.hasNewer) {
                 item(key = "history-newer") {
-                  HistoryPageControl(historyPaging, older = false, enabled = !gatewayOffline) {
+                  HistoryRangeControl(historyPaging, ChatHistoryPart.Newer, enabled = !gatewayOffline) {
                     readerScroll.navigation.pause()
-                    onLoadHistoryPage(false)
+                    onLoadHistoryPage(ChatHistoryPart.Newer)
                   }
                 }
               }
@@ -253,16 +356,16 @@ internal fun ChatMessageList(
                 ChatReaderItem(chatTimelineItemKey(item)) {
                   when (item) {
                     is ChatTimelineItem.Message -> {
+                      val longReply = item.message.role == "assistant" && isLongChatReply(item.message.content)
                       val messageBubble: @Composable () -> Unit = {
                         ChatBubble(
-                          codeReaders = codeReaderFor(item),
                           messageId = item.message.id,
                           entryId = item.message.entryId,
                           role = item.message.role,
                           live = false,
-                          content = visibleContent(item.message).filter { it.toolActivity == null },
-                          timestampMs = item.message.timestampMs,
-                          metadata = chatMessageMetadata(item.message),
+                          content = item.message.content.filter { it.toolActivity == null },
+                          agentName = agentName,
+                          details = chatMessageDetails(item.message),
                           interrupted = item.message.interrupted,
                           reactions = messageReactions[item.message.entryId].orEmpty(),
                           reactionViewerId = reactionViewerId,
@@ -274,35 +377,37 @@ internal fun ChatMessageList(
                           speechState = speechState,
                           onToggleListen = onToggleListen,
                           inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
+                          embedScriptsAllowed = embedScriptsAllowed,
                           inlineWidgetResolverReady = healthOk,
                           resolveInlineWidgetResource = resolveInlineWidgetResource,
                           loadImageArtifact = loadImageArtifact,
                           loadMediaArtifact = loadMediaArtifact,
-                          sourcePreviews =
-                            remember(messages, item.message, sourcePreviewConfig, activeRunId) {
-                              if (item.message.runId == activeRunId || item.hasUnresolvedTools) {
-                                emptyList()
-                              } else {
-                                extractChatSourcePreviews(
-                                  messages,
-                                  item.message,
-                                  ChatSourceLinkContext(sourcePreviewConfig?.gatewayUrl, sourcePreviewConfig?.basePath.orEmpty(), sourcePreviewConfig?.publicOrigin),
-                                )
-                              }
-                            },
-                          sourcePreviewConfig = sourcePreviewConfig,
-                          loadSourceFavicon = loadSourceFavicon,
+                          inboundMediaBasePath = inboundMediaBasePath,
                           senderLabel = item.message.senderLabel,
-                          disclosure = { disclosure(item.message) },
+                          onReadFull = { openFullMessage(item.message) }.takeIf { item.message.canReadFullMessage || longReply },
+                          fullContent = if (item.message.canReadFullMessage) loadedMessage(item.message) else item.message.content,
+                          truncated = item.message.canReadFullMessage,
+                          folded = (item.message.canReadFullMessage || longReply) && (item.message.timestampMs ?: Long.MAX_VALUE) < (foldBefore ?: Long.MIN_VALUE),
                         )
                       }
                       key(fullMessageOwner, selectionGeneration) {
+                        val sentMessage: @Composable () -> Unit =
+                          if (item.message.submittedContext.isEmpty()) {
+                            messageBubble
+                          } else {
+                            {
+                              Column {
+                                ChatSubmittedContextCard(item.message.submittedContext)
+                                messageBubble()
+                              }
+                            }
+                          }
                         val answer = sideAnswers[item.message.id]
                         if (answer == null) {
-                          messageBubble()
+                          sentMessage()
                         } else {
                           Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            messageBubble()
+                            sentMessage()
                             val label = nativeString("Side answer")
                             ChatBubbleContainer(
                               user = false,
@@ -355,6 +460,10 @@ internal fun ChatMessageList(
                       ChatQuestionCard(prompt = item.prompt, onDraftChanged = onQuestionDraftChanged, onSubmit = onResolveQuestion, onSkip = onSkipQuestion, onOpenDesktop = onOpenDesktop)
                     }
 
+                    is ChatTimelineItem.ConnectorSignIn -> {
+                      ChatConnectorSignInCard(item.request)
+                    }
+
                     is ChatTimelineItem.WorkedSummary -> {
                       ChatWorkedSummary(item) {
                         expandedWorkKeys = if (item.expanded) expandedWorkKeys - item.key else expandedWorkKeys + item.key
@@ -363,6 +472,10 @@ internal fun ChatMessageList(
 
                     is ChatTimelineItem.TurnRecapSummary -> {
                       ChatTurnRecapRow(item.recap)
+                    }
+
+                    is ChatTimelineItem.NodePermission -> {
+                      ChatNodePermissionNotice(item.permission, nodePermissionRetryEnabled, onRetryNodePermission)
                     }
 
                     is ChatTimelineItem.SystemNotice -> {
@@ -375,13 +488,11 @@ internal fun ChatMessageList(
 
                     is ChatTimelineItem.StreamingAssistant -> {
                       ChatBubble(
-                        codeReaders = codeReaderFor(item),
                         messageId = null,
                         entryId = null,
                         role = "assistant",
                         live = true,
                         content = listOf(ChatMessageContent(text = item.text)),
-                        timestampMs = null,
                         onReplyMessage = onReplyMessage,
                         sessionActionsEnabled = false,
                         onRewindMessage = onRewindMessage,
@@ -389,11 +500,19 @@ internal fun ChatMessageList(
                         speechState = null,
                         onToggleListen = onToggleListen,
                         inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
+                        embedScriptsAllowed = embedScriptsAllowed,
                         inlineWidgetResolverReady = healthOk,
                         resolveInlineWidgetResource = resolveInlineWidgetResource,
                         loadImageArtifact = loadImageArtifact,
                         loadMediaArtifact = loadMediaArtifact,
                       )
+                    }
+
+                    ChatTimelineItem.HistoryGap -> {
+                      HistoryRangeControl(historyPaging, ChatHistoryPart.Gap, enabled = !gatewayOffline) {
+                        readerScroll.navigation.pause()
+                        onLoadHistoryPage(ChatHistoryPart.Gap)
+                      }
                     }
 
                     ChatTimelineItem.SubagentWait -> {
@@ -422,11 +541,23 @@ internal fun ChatMessageList(
                 // Hiding a confirmed boundary during a refresh shifts the oldest visible row.
                 ChatHistoryOlderBoundary(historyPaging, enabled = !gatewayOffline, showBoundary = timeline.items.isNotEmpty()) {
                   readerScroll.navigation.pause()
-                  onLoadHistoryPage(true)
+                  onLoadHistoryPage(ChatHistoryPart.Older)
                 }
               }
             }
 
+            AnimatedVisibility(
+              visible = floatJump,
+              modifier = Modifier.align(Alignment.BottomCenter),
+              enter = fadeIn(tween(180, easing = EaseOut)) + slideInVertically(tween(180, easing = EaseOut)) { with(density) { 12.dp.roundToPx() } },
+              exit = ExitTransition.None,
+            ) {
+              JumpToLatestButton(
+                onClick = readerScroll.jumpToLatest,
+                modifier = Modifier.padding(start = 8.dp, top = 8.dp, end = 8.dp, bottom = 12.dp - dockGap),
+              )
+            }
+            ChatEndPullIndicator(endPull, Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp - dockGap))
             if (timeline.items.isEmpty() && !historyPaging.hasOlder && !historyPaging.hasNewer) {
               val empty = emptyChatState(historyLoading = historyLoading, historyAccess = historyAccess, healthOk = healthOk, gatewayOffline = gatewayOffline)
               if (empty != EmptyChatState.GatewayOffline || showRecovery) {
@@ -434,7 +565,7 @@ internal fun ChatMessageList(
                   state = empty,
                   onStarterPrompt = onStarterPrompt,
                   onRefresh = onRefresh,
-                  modifier = Modifier.align(Alignment.Center),
+                  modifier = Modifier.align(if (empty == EmptyChatState.Loading) Alignment.TopCenter else Alignment.Center),
                 )
               }
             }
@@ -453,31 +584,94 @@ internal fun ChatHistoryOlderBoundary(
   onLoad: () -> Unit,
 ) {
   if (paging.hasOlder) {
-    HistoryPageControl(paging, older = true, enabled = enabled, onClick = onLoad)
+    HistoryRangeControl(paging, ChatHistoryPart.Older, enabled = enabled, onClick = onLoad)
   } else if (showBoundary && paging.olderComplete) {
-    Text(nativeString("Beginning of conversation"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+    HistoryRangeRow { HistoryRangeLabel(nativeString("Beginning of conversation")) }
+  }
+}
+
+/** Every state keeps the same height, so a slow or failed page never moves the line being read. */
+@Composable
+private fun HistoryRangeControl(
+  paging: ChatHistoryPaging,
+  part: ChatHistoryPart,
+  enabled: Boolean,
+  onClick: () -> Unit,
+) {
+  val active = paging.part == part
+  HistoryRangeRow {
+    when {
+      active && paging.loading -> {
+        ClawSpinner(contentDescription = null, strokeWidth = 2.dp)
+        HistoryRangeLabel(
+          when (part) {
+            ChatHistoryPart.Older -> nativeString("Earlier messages")
+            ChatHistoryPart.Newer -> nativeString("Newer messages")
+            ChatHistoryPart.Gap -> nativeString("Missing messages")
+          },
+          Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        )
+      }
+
+      active && paging.failed -> {
+        HistoryRangeLabel(nativeString("Couldn’t load messages"), Modifier.weight(1f, fill = false))
+        ClawTextButton(nativeString("Try again"), onClick, enabled = enabled && !paging.loading)
+      }
+
+      else -> {
+        ClawTextButton(
+          when (part) {
+            ChatHistoryPart.Older -> nativeString("Load earlier messages")
+            ChatHistoryPart.Newer -> nativeString("Load newer messages")
+            ChatHistoryPart.Gap -> nativeString("Load missing messages")
+          },
+          onClick,
+          enabled = enabled && !paging.loading,
+        )
+      }
+    }
   }
 }
 
 @Composable
-private fun HistoryPageControl(
-  paging: ChatHistoryPaging,
-  older: Boolean,
-  enabled: Boolean,
-  onClick: () -> Unit,
+private fun HistoryRangeRow(content: @Composable RowScope.() -> Unit) {
+  Row(
+    modifier = Modifier.fillMaxWidth().heightIn(min = ClawTheme.spacing.touchTarget),
+    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+    verticalAlignment = Alignment.CenterVertically,
+    content = content,
+  )
+}
+
+@Composable
+private fun HistoryRangeLabel(
+  text: String,
+  modifier: Modifier = Modifier,
 ) {
-  Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-    if (paging.failed) Text(nativeString("Could not load messages. Try again."), style = ClawTheme.type.caption, color = ClawTheme.colors.warning)
-    TextButton(onClick = onClick, enabled = enabled && !paging.loading) {
-      Text(
-        when {
-          paging.loading -> nativeString("Loading messages…")
-          older -> nativeString("Load older messages")
-          else -> nativeString("Load newer messages")
-        },
-      )
-    }
+  Text(text, modifier, style = ClawTheme.type.label.copy(fontWeight = FontWeight.Medium, lineHeight = 21.sp), color = ClawTheme.colors.textMuted)
+}
+
+/** Holds the shape of one request and its reply while a saved conversation loads. */
+@Composable
+internal fun ChatHistorySkeleton(modifier: Modifier = Modifier) {
+  val label = nativeString("Loading messages")
+  Column(
+    modifier = modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = label },
+    verticalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
+    SkeletonBlock(0.6f, 52.dp, 20.dp, Modifier.align(Alignment.End).padding(bottom = 16.dp))
+    listOf(1f, 0.92f, 1f, 0.42f).forEach { SkeletonBlock(it, 14.dp, 8.dp) }
   }
+}
+
+@Composable
+private fun SkeletonBlock(
+  fraction: Float,
+  height: Dp,
+  radius: Dp,
+  modifier: Modifier = Modifier,
+) {
+  Box(modifier.fillMaxWidth(fraction).height(height).background(ClawTheme.colors.surface, RoundedCornerShape(radius)))
 }
 
 internal data class ChatWorkingRun(
@@ -543,7 +737,7 @@ private fun EmptyChatBody(
   val (title, body) =
     when (state) {
       EmptyChatState.Loading -> {
-        ClawLoadingState(title = nativeString("Loading thread"), modifier = modifier)
+        ChatHistorySkeleton(modifier)
         return
       }
 

@@ -1,5 +1,6 @@
 import { createSignal, Errored, For, lazy, Loading, Show } from "solid-js";
 import { titleForRoute, visibleSettingsNavigationGroups } from "../app-navigation.ts";
+import { nativeEmbedHost } from "../app/native-web-chrome.ts";
 import { beginNativeWindowDragFromTopInset } from "../app/native-window-drag.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import type { SettingsSidebarProps } from "./settings-sidebar.tsx";
@@ -70,6 +71,7 @@ function SettingsSidebarFallback(props: {
   failed: boolean;
   retry?: () => void;
 }) {
+  const hostNamesPage = nativeEmbedHost()?.platform === "android";
   return (
     <>
       <Show
@@ -86,7 +88,7 @@ function SettingsSidebarFallback(props: {
             }
             aria-busy={props.failed ? "false" : "true"}
           >
-            <Show when={props.sidebarProps.presentation === "embed-page"}>
+            <Show when={!hostNamesPage && props.sidebarProps.presentation === "embed-page"}>
               <button
                 class="native-embed-header__back btn btn--ghost"
                 type="button"
@@ -95,12 +97,14 @@ function SettingsSidebarFallback(props: {
                 {t("common.back")}
               </button>
             </Show>
-            <h1 class="page-title">
-              {props.sidebarProps.presentation === "embed-list"
-                ? t("nav.settings")
-                : (props.sidebarProps.embeddedPluginTitle ??
-                  titleForRoute(props.sidebarProps.activeRouteId, t))}
-            </h1>
+            <Show when={!hostNamesPage}>
+              <h1 class="page-title">
+                {props.sidebarProps.presentation === "embed-list"
+                  ? t("nav.settings")
+                  : (props.sidebarProps.embeddedPluginTitle ??
+                    titleForRoute(props.sidebarProps.activeRouteId, t))}
+              </h1>
+            </Show>
             <p role={props.failed ? "alert" : "status"}>
               {t(props.failed ? "nav.settingsLoadFailed" : "common.loading")}
             </p>

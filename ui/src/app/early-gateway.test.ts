@@ -19,10 +19,8 @@ import {
   peekPrewarmedChatSnapshot,
 } from "../pages/chat/chat-snapshot-prewarm.ts";
 import * as snapshotDatabase from "../pages/chat/session-snapshot-database.ts";
-import {
-  CHAT_SNAPSHOT_PROJECTION_VERSION,
-  type SessionSnapshotRecord,
-} from "../pages/chat/session-snapshot-record.ts";
+import { CHAT_SNAPSHOT_PROJECTION_VERSION } from "../pages/chat/session-snapshot-projection.ts";
+import type { SessionSnapshotRecord } from "../pages/chat/session-snapshot-record.ts";
 import { gatewaySuccessFrame } from "../test-helpers/gateway-frames.test-support.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import { prepareApplicationStartup } from "./bootstrap-connection.ts";

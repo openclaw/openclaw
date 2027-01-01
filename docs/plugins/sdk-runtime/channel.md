@@ -187,8 +187,7 @@ Lifecycle setters have Promise-returning counterparts:
 them before reporting the affected bindings.
 
 The synchronous lookup, touch, route resolver, and lifecycle setter contracts are
-deprecated through 2026-12-31 and removed in the first January 2027 stable
-release. See the [binding migration mapping](/plugins/sdk-migration/sqlite-async#conversation-and-native-session-bindings).
+deprecated, with removal pending. See the [binding migration mapping](/plugins/sdk-migration/sqlite-async#conversation-and-native-session-bindings).
 Synchronous entry points call only synchronous implementations. When an adapter
 lacks an async method, async dispatch calls its synchronous method, which still
 blocks.

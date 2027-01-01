@@ -1,7 +1,9 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.chat.ChatConnectorSignInRequest
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
+import ai.openclaw.app.chat.ChatNodePermission
 import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatOutboxStatus
 import ai.openclaw.app.chat.ChatPendingToolCall
@@ -14,6 +16,7 @@ import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 internal data class ChatTimelineTool(
   val key: String,
   val activity: ChatToolActivity,
+  val recordedResultFailed: Boolean? = if (activity.result != null) activity.isError else null,
 ) {
   val identity: Pair<String, String?> get() = key to activity.toolCallId
 }
@@ -64,6 +67,10 @@ internal sealed class ChatTimelineItem {
     val prompt: ChatQuestionPrompt,
   ) : ChatTimelineItem()
 
+  data class ConnectorSignIn(
+    val request: ChatConnectorSignInRequest,
+  ) : ChatTimelineItem()
+
   data class WorkedSummary(
     val key: String,
     val durationMs: Long?,
@@ -73,6 +80,10 @@ internal sealed class ChatTimelineItem {
 
   data class TurnRecapSummary(
     val recap: TurnRecap,
+  ) : ChatTimelineItem()
+
+  data class NodePermission(
+    val permission: ChatNodePermission,
   ) : ChatTimelineItem()
 
   data class SystemNotice(
@@ -89,6 +100,9 @@ internal sealed class ChatTimelineItem {
     val secondary: String? = null,
   ) : ChatTimelineItem()
 
+  /** Messages between two loaded ranges that the reader can still request. */
+  object HistoryGap : ChatTimelineItem()
+
   object Thinking : ChatTimelineItem()
 
   object SubagentWait : ChatTimelineItem()
@@ -98,6 +112,7 @@ internal enum class SystemDividerKind {
   Compaction,
   Reset,
   ProjectMove,
+  GatewayRestart,
 }
 
 internal data class ChatTimeline(
@@ -118,15 +133,17 @@ internal data class PreparedChatHistory(
   val toolScope: String,
   val toolScopesByRun: Map<String, String>,
   val liveDisclosureKeys: Map<String, String>,
+  val nodePermission: ChatNodePermission? = null,
 )
 
 internal fun prepareChatHistory(
   messages: List<ChatMessage>,
   sessionKey: String,
   mainSessionKey: String,
+  gapAfterEntryId: String? = null,
 ): PreparedChatHistory {
   val toolScopes = toolScopes(messages)
-  val rows = buildTranscriptTimeline(messages, toolScopes)
+  val rows = buildTranscriptTimeline(messages, toolScopes, gapAfterEntryId)
   val workSpans = prepareCompletedWorkSpans(rows, messages, sessionKey, mainSessionKey)
   val toolScopesByRun = messages.mapIndexedNotNull { index, message -> message.runId?.let { it to toolScopes[index] } }.distinctBy { it.first }.toMap()
   val liveDisclosureKeys = mutableMapOf<String, String>()
@@ -169,6 +186,7 @@ internal fun prepareChatHistory(
     toolScope = messages.indexOfLast { it.startsToolScope() }.takeIf { it >= 0 }?.let { toolScopes[it] } ?: "root",
     toolScopesByRun = toolScopesByRun,
     liveDisclosureKeys = liveDisclosureKeys,
+    nodePermission = currentNodePermission(messages),
   )
 }
 
@@ -179,6 +197,7 @@ internal fun PreparedChatHistory.buildTimeline(
   outboxItems: List<ChatOutboxItem> = emptyList(),
   recoveryOutboxItems: List<ChatOutboxItem> = emptyList(),
   questions: List<ChatQuestionPrompt> = emptyList(),
+  connectorSignIns: List<ChatConnectorSignInRequest> = emptyList(),
   expandedWorkKeys: Set<String> = emptySet(),
   activeRunId: String? = null,
   subagentRunning: Boolean = false,
@@ -190,6 +209,7 @@ internal fun PreparedChatHistory.buildTimeline(
     buildList {
       // reverseLayout: index 0 renders bottom-most; queued commands are the newest user input.
       questions.asReversed().forEach { prompt -> add(ChatTimelineItem.QuestionPrompt(prompt)) }
+      connectorSignIns.asReversed().forEach { request -> add(ChatTimelineItem.ConnectorSignIn(request)) }
       outboxItems.asReversed().forEach { item -> add(ChatTimelineItem.OutboxCommand(item)) }
       recoveryOutboxItems.asReversed().forEach { item -> add(ChatTimelineItem.RecoveryOutboxCommand(item)) }
       if (recoveryOutboxItems.isNotEmpty()) add(ChatTimelineItem.OutboxRecoveryHeader(recoveryOutboxItems.size))
@@ -218,7 +238,9 @@ internal fun PreparedChatHistory.buildTimeline(
         }
       }
     }
-  val items = projectToolActivity(sourceItems, pendingToolCalls)
+  // A queued message already answers the refusal, so it retires the notice before the Gateway accepts it.
+  val permissionNotice = nodePermission?.takeIf { outboxItems.isEmpty() }?.let(ChatTimelineItem::NodePermission)
+  val items = listOfNotNull(permissionNotice) + projectToolActivity(sourceItems, pendingToolCalls)
   val latestUserIndex = items.indexOfFirst { it is ChatTimelineItem.Message && it.message.id == latestUserMessageId }.takeIf { it >= 0 }
   val latestContentIndex = 0.takeIf { items.isNotEmpty() }
   // In reverseLayout, index 0 is bottom-most. Keep the latest prompt as a stable
@@ -262,6 +284,7 @@ internal fun ChatMessage.isHiddenHarnessContext(): Boolean =
 private fun buildTranscriptTimeline(
   messages: List<ChatMessage>,
   toolScopes: List<String>,
+  gapAfterEntryId: String?,
 ): MutableList<ChatTimelineItem> {
   val toolsByMessage = projectTranscriptToolActivity(messages)
   return mutableListOf<ChatTimelineItem>().apply {
@@ -286,6 +309,11 @@ private fun buildTranscriptTimeline(
     }
 
     messages.forEachIndexed { index, message ->
+      if (gapAfterEntryId != null && messages.getOrNull(index - 1)?.entryId == gapAfterEntryId) {
+        flushToolActivity()
+        add(ChatTimelineItem.HistoryGap)
+        pendingTurnBoundary = true
+      }
       if (toolScope != toolScopes[index] || message.startsToolScope()) {
         flushToolActivity()
         toolScope = toolScopes[index]
@@ -507,11 +535,14 @@ internal fun chatTimelineItemKey(item: ChatTimelineItem): String =
     is ChatTimelineItem.OutboxRecoveryHeader -> "outbox-recovery-header"
     is ChatTimelineItem.ToolActivity -> "tools:${item.disclosureKey}"
     is ChatTimelineItem.QuestionPrompt -> "question:${item.prompt.record.id}"
+    is ChatTimelineItem.ConnectorSignIn -> "connector-signin:${item.request.serverName}"
     is ChatTimelineItem.WorkedSummary -> "worked:${item.key}"
     is ChatTimelineItem.TurnRecapSummary -> "turn-recap"
+    is ChatTimelineItem.NodePermission -> "node-permission:${item.permission.nodeId}:${item.permission.command}"
     is ChatTimelineItem.SystemNotice -> item.key
     is ChatTimelineItem.SystemDivider -> item.key
     is ChatTimelineItem.StreamingAssistant -> "stream"
+    ChatTimelineItem.HistoryGap -> "history-gap"
     ChatTimelineItem.Thinking -> "thinking"
     ChatTimelineItem.SubagentWait -> "subagent-wait"
   }
@@ -566,7 +597,16 @@ private fun classifyTranscriptMessage(
   val provenance = message.provenance
   if (message.role == "user" && provenance?.kind == "internal_system") {
     if (message.isHiddenHarnessContext()) return null
+    val keySuffix = message.entryId ?: message.idempotencyKey ?: "${message.timestampMs ?: "missing"}:$index"
     val rawBody = chatMessagePlainText(message.content).removePrefix("[System] ")
+    if (provenance.sourceTool == "restart-sentinel") {
+      return ChatTimelineItem.SystemDivider(
+        key = "divider:gateway-restart:$keySuffix",
+        kind = SystemDividerKind.GatewayRestart,
+        label = nativeString("Gateway restarted"),
+        secondary = rawBody.takeIf { it.isNotBlank() && it != "Gateway restarted." },
+      )
+    }
     val (label, body) =
       when (provenance.sourceTool) {
         "main_session_restart_recovery" -> {
@@ -574,16 +614,11 @@ private fun classifyTranscriptMessage(
             nativeString("Turn interrupted by a gateway restart — asked the agent to resume and finish the response.")
         }
 
-        "restart-sentinel" -> {
-          nativeString("System · gateway restarted") to rawBody
-        }
-
         else -> {
           nativeString("System") to rawBody
         }
       }
     if (body.isBlank()) return null
-    val keySuffix = message.entryId ?: message.idempotencyKey ?: "${message.timestampMs ?: "missing"}:$index"
     return ChatTimelineItem.SystemNotice(
       key = "system-notice:$keySuffix",
       label = label,
@@ -612,6 +647,7 @@ private class TranscriptTool(
   var runId: String?,
   var pending: Boolean,
   var lastFailureMessageIndex: Int,
+  var hasRecordedResult: Boolean,
 )
 
 private class TranscriptMessageTools {
@@ -667,6 +703,7 @@ private fun projectTranscriptToolActivity(messages: List<ChatMessage>): List<Tra
         owner.activity = mergeToolActivity(owner.activity, tool)
         // A received result settles the call even when its display text is empty.
         owner.pending = false
+        owner.hasRecordedResult = true
         if (tool.activityPrepared) {
           owner.lastFailureMessageIndex = if (owner.activity.requiresReply) messageIndex else -1
         } else if (!owner.activity.activityPrepared && tool.isError) {
@@ -682,7 +719,7 @@ private fun projectTranscriptToolActivity(messages: List<ChatMessage>): List<Tra
         if (!emptyOrphan) {
           val preparedStatus = tool.activity?.takeIf { it.phase == "end" }?.status
           val settled = result || tool.result != null || preparedStatus in setOf("completed", "failed", "blocked", "skipped")
-          val projection = TranscriptTool(tool, message.runId, !settled, if (tool.requiresReply) messageIndex else -1)
+          val projection = TranscriptTool(tool, message.runId, !settled, if (tool.requiresReply) messageIndex else -1, result || tool.result != null)
           projected[messageIndex].displayedTools.add(projection)
           projected[messageIndex].relatedTools.add(projection)
           if (!result) tool.toolCallId?.let { calls.getOrPut(it) { mutableMapOf() }[message.runId] = projection }
@@ -717,15 +754,16 @@ private fun coalesceToolActivity(
     val previous = merged[key]
     merged[key] =
       if (previous == null) {
-        ChatTimelineTool(part.presentationKey(source, index), part.activity)
+        ChatTimelineTool(part.presentationKey(source, index), part.activity, if (part.hasRecordedResult) part.activity.isError else null)
       } else {
-        previous.copy(activity = mergeToolActivity(previous.activity, part.activity))
+        val activity = mergeToolActivity(previous.activity, part.activity)
+        previous.copy(activity = activity, recordedResultFailed = if (previous.recordedResultFailed != null || part.hasRecordedResult) activity.isError else null)
       }
   }
   return merged.values.toList()
 }
 
-private fun ChatMessage.startsUserTurn(): Boolean =
+internal fun ChatMessage.startsUserTurn(): Boolean =
   role.equals("user", ignoreCase = true) &&
     (content.isEmpty() || content.any { it.toolActivity == null || !it.type.equals("toolResult", ignoreCase = true) })
 

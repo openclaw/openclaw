@@ -261,6 +261,7 @@ export type ReplyPayloadMetadata = {
     sentTexts: string[];
     sentMediaUrls?: string[];
   };
+  currentInputMediaSends?: MessagingToolSend[];
   carriedMediaSends?: readonly {
     sources: readonly string[];
     messagingToolSentTargets: MessagingToolSend[];
