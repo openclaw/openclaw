@@ -159,7 +159,9 @@ A browser can show a code for you to approve. This does not verify who the perso
 ## Doctor pairing findings
 
 - **Pending request:** review it as described above. It does not mean that existing access is broken.
-- **Missing scopes, missing token, changed identity, or old token:** run the command that Doctor prints. For missing scopes, reconnect the device, review the new request, and approve it.
+- **Missing scopes, missing token, changed identity, or old token:** follow the recovery steps that Doctor prints. For missing scopes, reconnect the device, review the new request, and approve it.
+- **Reconnect guidance:** reconnect the affected client using the Gateway token or password for the connection Doctor names. If Doctor names a local state directory, use the Gateway for that directory, not a different Gateway selected by a shell URL or port override.
+- **Saved scopes still differ:** first fix any warning about the Gateway's paired record. For an old node token with operator scopes, use the empty-scope recovery below instead. If only the saved scopes differ, reconnecting with the same sign-in can keep the old scope information. Using an already authorized connection to the Gateway Doctor names, rotate only the affected device role with `devices rotate`, omitting `--scope` and `--no-scopes` to keep its valid scopes unchanged. Then reconnect the affected client using that Gateway's token or password.
 - **Old node token with operator scopes:** run this as an administrator, then restart the node:
 
   ```bash

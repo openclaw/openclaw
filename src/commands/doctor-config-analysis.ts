@@ -27,7 +27,10 @@ import { loadInstalledPluginIndexInstallRecordsSync } from "../plugins/installed
 import { loadManifestMetadataSnapshot } from "../plugins/manifest-contract-eligibility.js";
 import { isRecord } from "../utils.js";
 import { sanitizeDoctorNote } from "./doctor/emit-notes.js";
-import { listQQBotConfigEntries } from "./doctor/shared/legacy-config-migrations.qqbot-account.js";
+import {
+  listQQBotConfigEntries,
+  listUnnamedQQBotCronDefaults,
+} from "./doctor/shared/legacy-config-migrations.qqbot-account.js";
 import {
   APPROVALS_DISABLED_SENTINEL,
   normalizeLegacyAllowFrom,
@@ -313,6 +316,11 @@ function noteQQBotSilentAccounts(cfg: OpenClawConfig, configBeforeRepair: OpenCl
     const text = `QQBot is off, so its other ${many ? "accounts" : "account"} (${ids.join(", ")}) ${many ? "are" : "is"} off too. To run ${many ? "them" : "it"} without the main account: 1. If channels.qqbot.appId or channels.qqbot.clientSecret is set, save it somewhere safe, then remove it from the config. 2. If QQBOT_APP_ID is set for the Gateway, remove it, or the main account may start again. 3. Set channels.qqbot.enabled to true and restart the Gateway.`;
     note(sanitizeDoctorNote(text), "QQBot");
     return;
+  }
+  const unnamed = accounts.length > 1 ? listUnnamedQQBotCronDefaults(cfg) : [];
+  if (unnamed.length > 0) {
+    const text = `These settings send automation messages to QQ without naming a bot: ${unnamed.join(", ")}. An automation that isn't tied to one bot uses the default one, which may not reach that person. To choose the bot, set accountId there to one of: ${accounts.map(({ aliasSuffix }) => aliasSuffix ?? "default").join(", ")}.`;
+    note(sanitizeDoctorNote(text), "QQBot");
   }
   const operators = resolveLegacyQQBotCommandsAllowFrom(getRecord(cfg) ?? {});
   const moved = operators !== undefined && isQQBotMovedToTencent(cfg);
