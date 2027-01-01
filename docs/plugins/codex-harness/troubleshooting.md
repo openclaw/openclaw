@@ -22,7 +22,7 @@ Symptoms, causes, and fixes for the Codex app-server harness. Part of the [Codex
 
 **Legacy Codex model refs remain in config.** Run `openclaw doctor --fix`. It rewrites them to `openai/*`, removes old runtime pins, and keeps your auth profile overrides.
 
-**The turn uses the API key instead of the ChatGPT login.** Collect a redacted log excerpt on the OpenClaw host. This command only reads. [`openclaw logs`](/cli/logs) reads the Gateway's active log, or the local file when the Gateway is unavailable. Use the Gateway's `OPENCLAW_STATE_DIR` if set, and `openclaw --profile <name> logs` for a named profile. Without Gateway credentials, set `log_file` to the [Gateway's log file](/gateway/logging#where-logs-live).
+**The turn uses the API key instead of the ChatGPT login.** Collect a redacted excerpt on the OpenClaw host. For recent failures, the [`openclaw logs`](/cli/logs) command below reads up to 2,000 lines from the last 1,000,000 bytes of the active log (local file if the Gateway is unavailable). Use the Gateway's `OPENCLAW_STATE_DIR` if set and `openclaw --profile <name> logs` for a named profile. For older failures or without Gateway credentials, set `log_file` to the [Gateway log file](/gateway/logging#where-logs-live) covering the failure.
 
 ```bash
 (
@@ -30,7 +30,7 @@ Symptoms, causes, and fixes for the Codex app-server harness. Part of the [Codex
   pattern='openai/gpt-|openai[-]codex|agentRuntime(\.id)?|harnessRuntime|Runtime: OpenAI Codex|legacy OpenAI Codex prefix|candidateProvider[": ]+openai|status[": ]+401|Incorrect API key|No API key|api-key path|API-key path|OAuth'
 
   if [ -n "$log_file" ]; then
-    tail -n 2000 "$log_file"
+    cat "$log_file"
   else
     openclaw logs --plain --limit 2000 --max-bytes 1000000
   fi | grep -E -i "$pattern" || true
