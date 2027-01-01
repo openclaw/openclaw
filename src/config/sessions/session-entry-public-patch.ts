@@ -19,6 +19,7 @@ function generationValidPrivateFieldsForSameSession(
       ? { forkRequesterUserEntryId: existingEntry.forkRequesterUserEntryId }
       : {}),
     ...(existingEntry.titleFallbackReady ? { titleFallbackReady: true } : {}),
+    ...(existingEntry.titleReviewAfter ? { titleReviewAfter: existingEntry.titleReviewAfter } : {}),
     ...(existingEntry.localWorkspaceHandoff
       ? { localWorkspaceHandoff: existingEntry.localWorkspaceHandoff }
       : {}),

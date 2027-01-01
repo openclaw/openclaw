@@ -14,6 +14,23 @@ function requestKey(target: SessionTitleTarget) {
   return `${storePath}\0${target.sessionKey}\0${target.sessionId}`;
 }
 
+export const SESSION_TITLE_REVIEW_AFTER = 6;
+const PREPARED_TITLE_LIMIT = 256;
+const preparedTitles = new Set<string>();
+const preparedTitleKey = (agentId: string, title: string) => `${agentId}\0${title}`;
+
+export function rememberPreparedSessionTitle(agentId: string, title: string) {
+  const key = preparedTitleKey(agentId, title);
+  preparedTitles.delete(key);
+  preparedTitles.add(key);
+  if (preparedTitles.size > PREPARED_TITLE_LIMIT) {
+    preparedTitles.delete(preparedTitles.values().next().value!);
+  }
+}
+
+export const isPreparedSessionTitle = (agentId: string, title: string) =>
+  preparedTitles.has(preparedTitleKey(agentId, title));
+
 const pending = new Map<string, { request: Promise<boolean>; started: boolean }>();
 const creating = new Set<string>();
 export const sessionTitleRequests = {

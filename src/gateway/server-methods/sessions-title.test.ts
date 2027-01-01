@@ -13,6 +13,7 @@ import {
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { gatewayConnect, gatewayProfile } from "../server/client-fixtures.test-support.js";
+import { isPreparedSessionTitle } from "../session-title-state.js";
 import { sessionTitleHandlers } from "./sessions-title.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js";
 
@@ -158,6 +159,19 @@ describe("sessions.title.prepare", () => {
       message: "unknown catalog",
     });
   });
+
+  it.each([true, false])(
+    "remembers a prepared title only for reviews (%s)",
+    async (refineTitles) => {
+      const text = `Prepared title ${refineTitles}`;
+      mocks.runIsolatedCompletion.mockResolvedValue({ text });
+      const params = { agentId: "main", message: "Plan the quarterly invoice export" };
+      expect(await prepare(params, { ...cfg, session: { refineTitles } })).toEqual([
+        [true, { title: text }],
+      ]);
+      expect(isPreparedSessionTitle("main", text)).toBe(refineTitles);
+    },
+  );
 
   it("retains the original title request across profile preparation when params change", async () => {
     const entered = createDeferredCore();

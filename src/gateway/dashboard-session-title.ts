@@ -57,6 +57,7 @@ import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
 import {
   hasExplicitSessionName,
   resolveExplicitSessionName,
+  SESSION_TITLE_REVIEW_AFTER,
   sessionTitleRequests,
 } from "./session-title-state.js";
 import { readSessionTitleFieldsFromTranscriptAsync } from "./session-transcript-title-reader.js";
@@ -79,7 +80,6 @@ const DASHBOARD_SESSION_TITLE_MAX_CHARS = 60;
 const WORKTREE_SESSION_TITLE_WAIT_MS = 30_000;
 const DASHBOARD_SESSION_TITLE_PROMPT =
   "Generate a concise session title (3-6 words, max 60 characters) from the supplied source message. Use the language the message is written in, not the language of quoted literals, in sentence case: capitalize only the first word and words that language always capitalizes. No emoji. Return only the title.";
-const SESSION_TITLE_REFINE_AFTER = 6;
 const SESSION_TITLE_REFINE_PROMPT =
   "Decide whether a chat title still fits. The input has the current title and the user's messages, oldest first. If the title still covers the subject, even broadly, return it unchanged. Otherwise return a new title (3-6 words, max 60 characters) in the language of the messages, in sentence case, without emoji. Return only the title.";
 
@@ -607,49 +607,42 @@ export async function maybeRefineSessionTitle(
     "cfg" | "agentId" | "sessionId" | "sessionKey" | "storePath" | "onTitleStateChanged"
   >,
 ): Promise<boolean> {
-  if (
-    !params.cfg.session?.refineTitles ||
-    autoTitleSessionKind(params.sessionKey) !== "dashboard"
-  ) {
+  if (!params.cfg.session?.refineTitles) {
     return false;
   }
   const sessionKey = resolveStoredSessionKeyForAgentStore(params);
   const scope = { agentId: params.agentId, sessionKey, storePath: params.storePath };
-  const isAutomatic = (entry: SessionEntry) =>
-    entry.titleFallbackReady === true &&
-    Boolean(entry.displayName) &&
-    !entry.label?.trim() &&
-    !entry.incognito;
+  const stored = await readSessionEntryReadOnlyInWorker(scope, () => {});
+  if (stored?.sessionId !== params.sessionId || !stored.titleReviewAfter) {
+    return false;
+  }
+  let reviewed: SessionEntry | undefined;
+  await patchSessionEntryCore(
+    scope,
+    (current) => {
+      if (!isSameSessionOccurrence(current, stored) || !current.titleReviewAfter) {
+        return null;
+      }
+      const automatic = Boolean(current.displayName) && !current.label?.trim();
+      const remaining = automatic ? current.titleReviewAfter - 1 : 0;
+      reviewed = automatic && remaining === 0 ? current : undefined;
+      return { titleReviewAfter: remaining || undefined };
+    },
+    { preserveActivity: true, requireWriteSuccess: true },
+  );
+  const entry = reviewed;
+  if (!entry) {
+    return false;
+  }
   return await sessionTitleRequests.run(
     { ...scope, sessionId: params.sessionId },
     async () => {
-      const entry = await readSessionEntryReadOnlyInWorker(scope, () => {});
-      if (entry?.sessionId !== params.sessionId || !isAutomatic(entry)) {
-        return false;
-      }
       const recent = await readRecentUserAssistantTextForSession({
         ...scope,
         role: "user",
         limit: 20,
       });
-      const sources = recent.flatMap(({ text }) => resolveSessionTitleSource(text) ?? []);
-      const opening = sources.findIndex((text) => !isThinTitleOpening(text));
-      const messages = opening < 0 ? [] : sources.slice(opening);
-      if (messages.length <= SESSION_TITLE_REFINE_AFTER) {
-        return false;
-      }
-      let claimed = false;
-      await patchSessionEntryCore(
-        scope,
-        (current) => {
-          claimed = isSameSessionOccurrence(current, entry) && isAutomatic(current);
-          return claimed ? { titleFallbackReady: undefined } : null;
-        },
-        { preserveActivity: true, requireWriteSuccess: true },
-      );
-      if (!claimed) {
-        return false;
-      }
+      const messages = recent.flatMap(({ text }) => resolveSessionTitleSource(text) ?? []);
       const title = await generateDashboardSessionTitle({
         cfg: params.cfg,
         agentId: params.agentId,
@@ -776,7 +769,7 @@ async function requestSessionTitle(
               return {
                 displayName,
                 ...(timelyTitle && dashboard && params.cfg.session?.refineTitles
-                  ? { titleFallbackReady: true as const }
+                  ? { titleReviewAfter: SESSION_TITLE_REVIEW_AFTER }
                   : {}),
               };
             }

@@ -670,14 +670,14 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
   ] as const;
 
   it.each([
-    ["the subject changed", "Plan a team offsite", true, undefined, "Plan a team offsite", true],
-    ["the title still fits", "Invoice follow-up", true, undefined, "Invoice follow-up", true],
-    ["the user renamed the chat", "Plan an offsite", true, "My chat", "Invoice follow-up", false],
-    ["the title request fails", "", true, undefined, "Invoice follow-up", true],
-    ["the setting is off", "Plan an offsite", false, undefined, "Invoice follow-up", false],
+    ["the subject changed", "Plan a team offsite", true, undefined, "Plan a team offsite", 2],
+    ["the title still fits", "Invoice follow-up", true, undefined, "Invoice follow-up", 2],
+    ["the user renamed the chat", "Plan an offsite", true, "My chat", "Invoice follow-up", 1],
+    ["the title request fails", "", true, undefined, "Invoice follow-up", 2],
+    ["the setting is off", "Plan an offsite", false, undefined, "Invoice follow-up", 1],
   ] as const)(
     "reviews an automatic title once after six follow-ups: %s",
-    async (_case, secondTitle, refineTitles, label, expected, asks) => {
+    async (_case, secondTitle, refineTitles, label, expected, requestCount) => {
       const titles = ["Invoice follow-up"];
       await withTitleProvider(
         () => titles.shift() ?? secondTitle,
@@ -686,43 +686,44 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
           const scope = { agentId: "main", sessionKey: "agent:main:dashboard:refine", storePath };
           const sessionId = "refine";
           await replaceSessionEntry(scope, { sessionId, updatedAt: 1 });
-          const say = (...messages: string[]) =>
+          const say = (content: string) =>
             appendProjectionMessages(
               { ...scope, sessionId },
-              ...messages.map((content) => ({ role: "user" as const, content, timestamp: 1 })),
+              { role: "user", content, timestamp: 1 },
             );
-          const refine = () => maybeRefineSessionTitle({ ...scope, cfg, sessionId });
-          await say("hey", "Follow up on the invoice");
+          const followUp = async (content: string) => {
+            await say(content);
+            return await maybeRefineSessionTitle({ ...scope, cfg, sessionId });
+          };
+          await say("Fix invoice");
           await maybeGenerateDashboardSessionTitle({
             ...scope,
             cfg,
             sessionId,
-            userMessage: "Follow up on the invoice",
+            userMessage: "Fix invoice",
           });
           expect(loadSessionEntry(scope)?.displayName).toBe("Invoice follow-up");
           if (label) {
             await replaceSessionEntry(scope, { ...loadSessionEntry(scope)!, label });
           }
-          await say("Offsite 1", "Offsite 2", "/status", "Offsite 3", "Offsite 4", "Offsite 5");
-          await expect(refine()).resolves.toBe(false);
+          for (const text of ["Offsite 1", "hi", "Offsite 3", "Offsite 4", "Offsite 5"]) {
+            await expect(followUp(text)).resolves.toBe(false);
+          }
           expect(requests).toHaveLength(1);
 
-          await say("Offsite 6");
-          await expect(refine()).resolves.toBe(expected !== "Invoice follow-up");
-          const settled = requests.length;
-          expect(settled > 1).toBe(asks);
-          await say("Offsite 7");
-          await expect(refine()).resolves.toBe(false);
-          expect(requests).toHaveLength(settled);
+          await expect(followUp("Offsite 6")).resolves.toBe(expected !== "Invoice follow-up");
+          expect(requests).toHaveLength(requestCount);
+          await expect(followUp("Offsite 7")).resolves.toBe(false);
+          expect(requests).toHaveLength(requestCount);
           expect(loadSessionEntry(scope)).toMatchObject({
             displayName: expected,
             ...(label ? { label } : {}),
           });
-          if (asks) {
+          if (requestCount === 2) {
             const body = JSON.stringify(requests[1]!.body);
             expect(body).toContain("Current title: Invoice follow-up");
+            expect(body).toContain("Fix invoice");
             expect(body).toContain("Offsite 6");
-            expect(body).not.toContain("/status");
           }
         },
       );
@@ -736,16 +737,10 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
       const sessionId = "ios-refine";
       await replaceSessionEntry(scope, { sessionId, updatedAt: 1 });
       const userMessage = "Follow up on the invoice";
-      await appendProjectionMessages(
-        { ...scope, sessionId },
-        ...Array.from({ length: 8 }, () => ({
-          role: "user" as const,
-          content: userMessage,
-          timestamp: 1,
-        })),
-      );
       await maybeGenerateDashboardSessionTitle({ ...scope, cfg, sessionId, userMessage });
-      await expect(maybeRefineSessionTitle({ ...scope, cfg, sessionId })).resolves.toBe(false);
+      for (let message = 0; message < 8; message += 1) {
+        await expect(maybeRefineSessionTitle({ ...scope, cfg, sessionId })).resolves.toBe(false);
+      }
       expect(requests).toHaveLength(1);
       expect(loadSessionEntry(scope)?.displayName).toBe("Invoice follow-up");
     });

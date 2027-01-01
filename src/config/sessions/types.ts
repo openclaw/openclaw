@@ -532,6 +532,7 @@ export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
     cards: import("../../shared/clawhub-recommendations.js").ClawHubRecommendation[];
   };
   titleFallbackReady?: true;
+  titleReviewAfter?: number;
   skillLibraryAuthoringPresentation?: SavedSkillPresentation;
   scheduledMemoryParent?: SessionScheduledMemoryParent;
   localWorkspaceHandoff?: {

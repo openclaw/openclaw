@@ -207,7 +207,9 @@ export function scheduleChatDashboardSessionTitle(
           "session title generation exhausted; no model title generated",
         ),
     });
-    const named = generated.then((stored) => stored || maybeRefineSessionTitle(target));
+    const named = inputAnchor?.activeMessagePosition
+      ? generated.then((stored) => stored || maybeRefineSessionTitle(target))
+      : generated;
     await named.catch((error: unknown) => {
       const signal = getAsyncWorkSignal();
       const stopped =

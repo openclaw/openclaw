@@ -42,8 +42,9 @@ import {
   requireNonEmptyString,
   withFixedOwnerSessionStore,
 } from "./server.sessions.create.test-support.js";
-import { sessionTitleRequests } from "./session-title-state.js";
+import { rememberPreparedSessionTitle, sessionTitleRequests } from "./session-title-state.js";
 import type { GatewaySessionRow, SessionsListResult } from "./session-utils.types.js";
+import { loadGatewayTestConfig } from "./test-helpers.config-runtime.js";
 import {
   dispatchInboundMessageMock,
   rpcReq,
@@ -255,6 +256,33 @@ test("chat.send names its session before startup or progress", async ({ signal }
     dispatchPending.resolve();
     await released;
     ws.close();
+  }
+});
+
+test("sessions.create schedules a title review only for titles the Gateway prepared", async () => {
+  const { storePath } = await createSessionStoreDir();
+  rememberPreparedSessionTitle("main", "Prepared title");
+  const create = async (suffix: string, displayName: string) => {
+    const key = `agent:main:dashboard:${suffix}`;
+    const created = await directSessionReq("sessions.create", {
+      agentId: "main",
+      key,
+      displayName,
+    });
+    expect(created.ok, JSON.stringify(created.error)).toBe(true);
+    return loadSessionEntry({ agentId: "main", sessionKey: key, storePath });
+  };
+  try {
+    expect(await create("setting-off", "Prepared title")).not.toHaveProperty("titleReviewAfter");
+    testState.sessionConfig = { refineTitles: true };
+    await (await getGatewayConfigModule()).writeConfigFile(loadGatewayTestConfig());
+    expect(await create("prepared", "Prepared title")).toMatchObject({
+      displayName: "Prepared title",
+      titleReviewAfter: 6,
+    });
+    expect(await create("caller", "Caller title")).not.toHaveProperty("titleReviewAfter");
+  } finally {
+    testState.sessionConfig = undefined;
   }
 });
 

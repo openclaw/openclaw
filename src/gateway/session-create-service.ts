@@ -125,6 +125,7 @@ import {
   sessionCreationFailure,
   unavailableSessionRequest,
 } from "./session-request-error.js";
+import { isPreparedSessionTitle, SESSION_TITLE_REVIEW_AFTER } from "./session-title-state.js";
 import {
   loadGatewaySessionEntryReadOnlyInWorker,
   resolveGatewaySessionStoreTargetInWorker,
@@ -834,7 +835,16 @@ async function createGatewaySessionInScope(
         const initializedEntry: InternalSessionEntry = {
           ...patched.entry,
           ...inheritedWorkspace,
-          ...(createdNewEntry && displayName ? { displayName } : {}),
+          ...(createdNewEntry && displayName
+            ? {
+                displayName,
+                ...(params.cfg.session?.refineTitles &&
+                !incognito &&
+                isPreparedSessionTitle(target.agentId, displayName)
+                  ? { titleReviewAfter: SESSION_TITLE_REVIEW_AFTER }
+                  : {}),
+              }
+            : {}),
           ...(createdNewEntry && params.firstRunWelcome
             ? { pendingFirstRunWelcome: params.firstRunWelcome }
             : {}),
