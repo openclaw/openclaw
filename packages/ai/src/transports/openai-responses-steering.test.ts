@@ -196,3 +196,20 @@ it("omits exactly the accepted copies and preserves every other input in order",
   expect(next).toEqual([...input, toolResult, ...input, update]);
   expect(() => omitAcceptedSteering([toolResult], input)).toThrow("accepted user input");
 });
+
+it("rolls back a pending submission when send throws synchronously", async () => {
+  const retry: ResponseInput = [{ role: "user", content: "later update" }];
+  const sendError = new Error("WebSocket is not open");
+  const harness = setup({ toInput: (next) => (next === messages ? input : retry) });
+  harness.send.mockImplementationOnce(() => {
+    throw sendError;
+  });
+  harness.steering.handle(created);
+  await expect(harness.control.steer(messages)).rejects.toBe(sendError);
+  expect(harness.steering.pending).toBe(false);
+  const second = harness.control.steer([{ role: "user", content: "later update", timestamp: 2 }]);
+  harness.steering.handle(acknowledgement("accepted", "steer_2"));
+  expect(await second).toBe(true);
+  expect(harness.steering.pending).toBe(false);
+  expect(harness.steering.acceptedInput).toEqual(retry);
+});

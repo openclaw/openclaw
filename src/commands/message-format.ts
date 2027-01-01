@@ -146,6 +146,9 @@ function renderPaginationHint(payload: unknown, muted: (text: string) => string)
       "More results available. Use --limit to fetch more, or --json for the raw cursor.",
     );
   }
+  if (obj.truncated === true) {
+    return muted("Results may be incomplete; this response was limited.");
+  }
   return null;
 }
 

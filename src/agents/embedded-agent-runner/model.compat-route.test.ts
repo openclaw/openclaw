@@ -1027,7 +1027,7 @@ describe("model route compatibility", () => {
       expect(selected).not.toBe(previous);
       previous = selected;
       const { profileId, common } = selected.modelProfile.resolved;
-      expect(profileId).toBe(baseUrl ? "openclaw/gpt-5" : "openclaw/openai-gpt-5");
+      expect(profileId).toBe(baseUrl ? "openclaw/gpt-5" : "openclaw/openai-gpt-5-6-sol");
       const defaults = common?.behavior?.chat?.defaults;
       expect([defaults?.tools?.parallelCalls, defaults?.generation?.verbosity]).toStrictEqual(
         baseUrl ? [undefined, undefined] : [true, "low"],

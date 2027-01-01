@@ -529,11 +529,13 @@ it("creates a one-shot webhook system event with an explicit keep policy", async
       "--system-event": "hi",
       "--webhook": " https://example.invalid/openclaw ",
       "--keep-after-run": true,
+      "--lifetime": "lasting",
     },
     "Reminder",
   );
   expect(params).toMatchObject({
     name: "Reminder",
+    lifetime: "lasting",
     sessionTarget: "main",
     deleteAfterRun: false,
     schedule: { kind: "at", at: "2026-05-25T00:30:00.000Z" },
@@ -734,6 +736,7 @@ it("updates configured agent payload fields", async () => {
 });
 
 it.each([
+  ["marks a job as temporary", ["--lifetime", "temporary"], { lifetime: "temporary" }],
   [
     "sets agent routing",
     ["--agent", " Ops ", "--session", "SESSION:Project-Alpha"],
@@ -905,6 +908,8 @@ it.each([
   [["cron", "show", "   "], "Missing job id"],
   [["cron", "run", "job-1", "--wait", "--poll-interval", "0ms"], "invalid --poll-interval"],
   [[...EVENT_ADD, "--stagger", "1m", "--exact"], "Choose either --stagger or --exact"],
+  [[...CREATE, "--at", "2031-01-05T09:00", "--tz", "", "--message", "hi"], "Invalid --tz"],
+  [[...EDIT, "--at", "2031-01-05T09:00", "--tz", "   "], "Invalid --tz"],
   [
     [...CREATE, "--every", "10m", "--stagger", "30s", "--system-event", "tick"],
     "--stagger/--exact are only valid for cron schedules",

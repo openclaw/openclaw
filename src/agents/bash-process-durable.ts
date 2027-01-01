@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { resolveStateDir } from "../config/paths.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { captureRestartTraceparent } from "../infra/diagnostic-trace-propagation.js";
 import { hasErrnoCode } from "../infra/errors.js";
 import { createExecRequestOwner } from "../infra/exec-request-context.js";
 import type { GatewayRestartResumeWindows } from "../infra/gateway-boot-lifecycle.js";
@@ -50,7 +51,7 @@ import {
 } from "./bash-process-registry.js";
 import { systemdDurableSupervisor } from "./bash-process-systemd.js";
 import { settleHostExecDescendants } from "./bash-tools.exec-descendants.js";
-import { captureExecRequesterSource, maybeNotifyOnExit } from "./bash-tools.exec-notify.js";
+import { captureExecSource, maybeNotifyOnExit } from "./bash-tools.exec-notify.js";
 import {
   buildExecExitOutcome,
   buildExecRuntimeErrorOutcome,
@@ -206,12 +207,13 @@ const ordinaryExitWakeRecorder = {
       cwd: session.cwd,
       startedAt: session.startedAt,
       startedByRunId: session.startedByRunId,
+      restartTraceparent: captureRestartTraceparent(session.diagnosticTrace),
       cleanupMs: session.cleanupMs,
       maxOutputChars: session.maxOutputChars,
       notifyOnExit: true,
       notifyOnExitEmptySuccess: session.notifyOnExitEmptySuccess,
       execDelivery: session.execDelivery,
-      operatorSource: captureExecRequesterSource(session.notifySessionTarget),
+      ...captureExecSource(session.notifySessionTarget),
     };
     ordinaryRecords.set(session, record);
     writeOrdinary(session.id, () => persistence.upsert(record));
@@ -344,9 +346,7 @@ async function restoreDurableProcesses(
 ) {
   setExitWakeRecorder(ordinaryExitWakeRecorder);
   const records = await current.list();
-  const taskCleanup = records.some(
-    (record) => !record.kind && !record.result && record.startedByTaskRunId,
-  )
+  const taskCleanup = records.some((record) => !record.kind && record.startedByTaskRunId)
     ? await import("./subagents/registry/subagent-registry-execution-cleanup.js")
     : undefined;
   const restoredTasks = new Map<string, () => void>();
@@ -380,13 +380,12 @@ async function restoreDurableProcesses(
       finishedOnRestore && (task || isSubagentSessionKey(record.sessionKey))
         ? createDeferredCore()
         : undefined;
-    const restoreTask =
-      task && !finishedOnRestore
-        ? taskCleanup?.captureRestoredSubagentProcessTask(task, record)
-        : undefined;
+    const restoreTask = task
+      ? taskCleanup?.captureRestoredSubagentProcessTask(task, record)
+      : undefined;
     const session = createProcessSession({
       ...record,
-      startedByTaskRunId: restoreTask ? task : undefined,
+      startedByTaskRunId: restoreTask && !finishedOnRestore ? task : undefined,
       taskOwnershipChecked: Boolean(task),
       totalOutputChars: 0,
       pendingStdoutChars: 0,
@@ -436,6 +435,9 @@ async function restoreDurableProcesses(
       .wait()
       .then(async (exit) => {
         session.finalizing = true;
+        if (finishedOnRestore && restoreTask) {
+          session.startedByTaskRunId = record.startedByTaskRunId;
+        }
         const outcome = buildExecExitOutcome({
           exit,
           aggregated: session.aggregated,
@@ -546,6 +548,7 @@ export async function startDurableExecProcess(
   const log = await open(logPath, "wx", 0o600);
   await log.close();
   const title = durableProcessTitle(session);
+  const source = captureExecSource(session.notifySessionTarget);
   const record: DurableProcessRecord = {
     id: session.id,
     agentId: session.agentId,
@@ -566,9 +569,10 @@ export async function startDurableExecProcess(
       notification.notifyOnExitEmptySuccess ?? session.notifyOnExitEmptySuccess,
     replyOnExit: session.replyOnExit,
     execDelivery: session.execDelivery,
+    ...source,
     // A record without this field is from a version that didn't always save who asked.
     operatorSource: notification.operatorSource ??
-      captureExecRequesterSource(session.notifySessionTarget) ?? {
+      source.operatorSource ?? {
         kind: "unavailable",
         reason: "no-source",
       },
@@ -640,16 +644,20 @@ function bind(
     if (terminal) {
       return;
     }
-    const observed = record.result
-      ? { state: "missing" as const }
-      : await racePromiseWithAbortSignal(
-          () => supervisor().read(record.unitName, signal),
-          signal,
-          () =>
-            createAbortError(
-              "Gateway shutdown interrupted this status check. OpenClaw will check the durable command again after startup.",
-            ),
-        );
+    const observed = await racePromiseWithAbortSignal(
+      () => supervisor().read(record.unitName, signal),
+      signal,
+      () =>
+        createAbortError(
+          "Gateway shutdown interrupted this status check. OpenClaw will check the durable command again after startup.",
+        ),
+    ).catch((error: unknown) => {
+      if (!record.result) {
+        throw error;
+      }
+      warn();
+      return { state: "unavailable" as const };
+    });
     const file = await open(record.logPath, "r").catch((error: unknown) => {
       if (!hasErrnoCode(error, "ENOENT")) {
         throw error;
@@ -690,7 +698,6 @@ function bind(
       if (observed.state === "exited" && observed.note) {
         appendOutput(session, "stderr", observed.note);
       }
-      survivors = (observed.state === "exited" && observed.survivors) || [];
       const result = {
         reason:
           stopReason ?? (observed.state === "exited" ? observed.reason : ("spawn-error" as const)),
@@ -705,6 +712,7 @@ function bind(
       record.result = result;
       record.endedAt = endedAt;
     }
+    survivors = (observed.state === "exited" && observed.survivors) || [];
     session.endedAt = record.endedAt;
     appendOutput(
       session,
@@ -722,7 +730,9 @@ function bind(
       timedOut: record.result.reason === "overall-timeout",
       noOutputTimedOut: false,
     });
-    await supervisor().cleanup(record.unitName, { assertCurrent: persistence.assertCurrent });
+    if (observed.state !== "unavailable") {
+      await supervisor().cleanup(record.unitName, { assertCurrent: persistence.assertCurrent });
+    }
   };
   let deferredCleanup: (() => Promise<void>) | undefined;
   const observeStatus = (resumeTaskCleanup?: () => Promise<void>) =>
@@ -842,6 +852,7 @@ function bind(
       removal ??
       enqueue(async () => {
         record.notificationSettled = true;
+        delete record.sourcePolicy;
         pendingRestartWakes.delete(record);
         await persistence.upsert(record);
       }).then(() => (evictedBeforeNotification ? removeRecord() : undefined)),

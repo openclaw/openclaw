@@ -96,7 +96,7 @@ export function carryUsageCostRollupToFile(
   carried: UsageCostRollupEntry,
   file: UsageCostTranscriptFile,
 ): UsageCostRollupEntry | undefined {
-  if (carried.checkpoint.kind !== "jsonl") {
+  if (carried.checkpoint.kind !== "jsonl" || file.kind !== "jsonl") {
     return undefined;
   }
   return {
