@@ -10,8 +10,8 @@ import { detectInlineEvalArgv } from "./command-analysis/risks.js";
 import { isEnvAssignmentToken } from "./command-carriers.js";
 import { explainShellCommand } from "./command-explainer/extract.js";
 import {
+  MAX_DISPATCH_INSPECTION_DEPTH,
   MAX_DISPATCH_WRAPPER_DEPTH,
-  type DispatchInspection,
   inspectDispatchInvocation,
 } from "./dispatch-wrapper-resolution.js";
 import { hasBlockingRisk } from "./exec-authorization-risks.js";
@@ -104,12 +104,21 @@ export function unwrapArgvForMutableOperand(argv: string[]) {
   let changedLookup = false;
   let ambiguousUtility = false;
   const launchers: string[] = [];
-  const dispatches: (DispatchInspection & { index: number })[] = [];
+  const dispatches: { wrapper: string; index: number; childIndex?: number; file?: string }[] = [];
   for (let depth = 0; ; depth++) {
     let next: string[] | null;
-    const dispatch = inspectDispatchInvocation(current);
+    const dispatch = inspectDispatchInvocation(current, depth);
     if (dispatch) {
-      dispatches.push({ ...dispatch, index: baseIndex });
+      dispatches.push({
+        wrapper: dispatch.wrapper,
+        index: baseIndex,
+        childIndex: dispatch.command ? argv.length - dispatch.command.length : undefined,
+        file: dispatch.file,
+      });
+      if (dispatch.ambiguousUtility) {
+        ambiguousUtility = true;
+        break;
+      }
     }
     if (dispatch?.env) {
       const invocation = dispatch.env;
@@ -130,10 +139,6 @@ export function unwrapArgvForMutableOperand(argv: string[]) {
     } else if (dispatch?.command) {
       next = dispatch.command;
     } else {
-      if (dispatch?.ambiguousUtility) {
-        ambiguousUtility = true;
-        break;
-      }
       const wrapper = unwrapKnownShellMultiplexerInvocation(current);
       if (wrapper.kind === "unwrapped") {
         opaqueMultiplexerSeen ||= OPAQUE_MUTABLE_SCRIPT_RUNNERS.has(wrapper.wrapper);
@@ -146,9 +151,13 @@ export function unwrapArgvForMutableOperand(argv: string[]) {
     if (!next) {
       break;
     }
+    if (depth >= MAX_DISPATCH_INSPECTION_DEPTH) {
+      ambiguousUtility = true;
+      break;
+    }
     launchers.push(current[0] ?? "");
     unboundLauncher ||= depth >= MAX_DISPATCH_WRAPPER_DEPTH || next[0] !== next[0]?.trim();
-    unboundLookup ||= changedLookup && !path.isAbsolute(next[0] ?? "");
+    unboundLookup ||= changedLookup && !(next[0] ?? "").includes(path.sep);
     baseIndex += current.length - next.length;
     current = next;
   }

@@ -1133,6 +1133,16 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       const report = executable(cwd, "report");
       vi.stubEnv("PATH", [cwd, "/usr/bin", "/bin"].join(path.delimiter));
       const prefix = ["/usr/bin/time", "-p", "/usr/bin/env"];
+      const relative = [...prefix, "-i", "./report"];
+      requireApprovalPlan(await prepareCwd(relative, cwd));
+      const stable = [...prefix, "-i", "./printf", "ok"];
+      requireApprovalPlan(await prepareCwd(["/bin/sh", "-c", stable.join(" ")], "/usr/bin"));
+      fs.mkdirSync(path.join(cwd, "nested", "sub"), { recursive: true });
+      fs.symlinkSync(path.join(cwd, "nested", "sub"), path.join(cwd, "jump"));
+      executable(path.join(cwd, "nested"), "report");
+      const timed = ["/usr/bin/time", "-o", "/tmp/elapsed"];
+      expect(await prepareCwd([...timed, "jump/../report"], cwd)).toMatchObject({ ok: false });
+      requireApprovalPlan(await prepareCwd([...timed, "nested/../report"], cwd));
       const args = ["a", "", "c"];
       const delegated = await runMac({
         command: [...prefix, "report", ...args],
@@ -1264,6 +1274,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         "/bin/ln /tmp/input /tmp/output",
         "/bin/ln -s /tmp/input /tmp/output",
         "/bin/ln -sf -- /tmp/input /tmp/output",
+        "/bin/ln -sr /tmp/input /tmp/output",
+        "/bin/ln --relative --symbolic /tmp/input /tmp/output",
         "[ ! -f /dev/null ]",
         "test /etc -ef /etc",
         fs.existsSync("/bin/test") ? "/bin/test -f /dev/null" : "/usr/bin/test -f /dev/null",
@@ -1285,6 +1297,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         "/bin/ln /tmp/input",
         "/bin/ln -s /tmp/input",
         "/bin/ln -s /tmp/input output",
+        "/bin/ln -sr /tmp/input",
+        "/bin/ln -sr input /tmp/output",
         "/bin/ln /tmp/input output",
       ]) {
         expect(await prepare(input)).toMatchObject({
@@ -5104,7 +5118,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   });
 
   it.skipIf(process.platform === "win32").each([false, true])(
-    "requires both the shell and the exact command at commit (fallback=%s)",
+    "charges only the sufficient exact command and requires it at commit (fallback=%s)",
     async (fallback) => {
       const cwd = fixtureDir("shell-command-");
       const shell = executable(cwd, "sh");
@@ -5123,12 +5137,16 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         pattern: shell,
         argPattern: commandResolution.buildCwdBoundHashedArgPattern(command, cwd),
       };
+      const child = {
+        pattern: fs.realpathSync("/bin/ls"),
+        argPattern: commandResolution.buildCwdBoundHashedArgPattern(["/bin/ls", "/dev/null"], cwd),
+      };
       const invoke = (keep: execApprovals.ExecAllowlistEntry[]) => {
         const ask = fallback ? "always" : "on-miss";
         const security = fallback ? "full" : "allowlist";
         approvalsStore.saveExecApprovals(
           policy(security, ask, "allowlist", {
-            main: { allowlist: [exact, receiver] },
+            main: { allowlist: [exact, receiver, child] },
           }),
         );
         return runLocal({
@@ -5141,21 +5159,19 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
           }),
         });
       };
-      for (const keep of [[exact], [receiver]]) {
+      for (const keep of [[child], [receiver], [child, receiver]]) {
         const denied = await invoke(keep);
         expect(denied.runCommand.mock.calls).toHaveLength(0);
         expectWriteDenied(denied);
         expect(loadExecApprovals().agents?.main?.allowlist?.[0]?.lastUsedAt).toBeUndefined();
       }
-      const allowed = await invoke([exact, receiver]);
-      expect(runArgv(allowed.runCommand)).toEqual(command);
-      expect(loadExecApprovals().agents?.main?.allowlist).toContainEqual(
-        expect.objectContaining({
-          pattern: shell,
-          lastResolvedPath: shell,
-          lastUsedAt: expect.any(Number),
-        }),
-      );
+      for (const keep of [[exact], [exact, child], [exact, receiver, child]]) {
+        expect(runArgv((await invoke(keep)).runCommand)).toEqual(command);
+        const entries = loadExecApprovals().agents?.main?.allowlist;
+        expect(entries?.filter((entry) => entry.lastUsedAt).map((entry) => entry.pattern)).toEqual([
+          exact.pattern,
+        ]);
+      }
     },
   );
 

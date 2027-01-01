@@ -23,6 +23,7 @@ import {
   createExecApprovalPolicySnapshot,
   execApprovalRenewalHint,
   hasDurableExecApproval,
+  hasExactCommandDurableExecApproval,
   isExecApprovalPolicySnapshotCurrent,
   readExecApprovalsSnapshotAsync,
   maxAsk,
@@ -361,7 +362,7 @@ async function evaluateNodeCommand(
     onWarning: warnWritableTrustedDirOnce,
   });
   const bins = autoAllowSkills ? await skillBins.current() : [];
-  return evaluateSystemRunAllowlist({
+  const evaluation = await evaluateSystemRunAllowlist({
     shellCommand: parsed.shellPayload,
     argv: parsed.argv,
     approvals,
@@ -374,6 +375,18 @@ async function evaluateNodeCommand(
     skillBins: bins,
     autoAllowSkills,
   });
+  const commandText =
+    security === "allowlist" && parsed.shellPayload && !evaluation.uncertainCwd
+      ? formatExecCommand(parsed.argv)
+      : undefined;
+  const exactCommand = commandText
+    ? approvals.allowlist.find(
+        (entry) =>
+          entry.pattern.startsWith("=command:") &&
+          hasExactCommandDurableExecApproval({ allowlist: [entry], commandText }),
+      )
+    : undefined;
+  return { ...evaluation, exactCommand };
 }
 
 async function evaluateSystemRunPolicyPhase(
@@ -641,11 +654,14 @@ async function evaluateSystemRunPolicyPhase(
   if (policy.shellWrapperBlocked && !policy.approvedByAsk && !durableApprovalSatisfied) {
     return parsed.deny("SYSTEM_RUN_DENIED: approval required");
   }
+  const exactCommand = policy.approvedByAsk ? undefined : allowlistEvaluation.exactCommand;
   const durableApprovalRequired =
     security === "allowlist" &&
     durableApprovalSatisfied &&
     !policy.approvedByAsk &&
-    (!policy.analysisOk || !policy.allowlistSatisfied);
+    (!policy.analysisOk ||
+      !policy.allowlistSatisfied ||
+      Boolean(exactCommand && allowlistMatches.length));
   const durableApprovalRequirement = resolveDurableExecApprovalRequirement({
     durableApprovalRequired,
     allowlist: approvals.allowlist,
@@ -661,6 +677,9 @@ async function evaluateSystemRunPolicyPhase(
   });
   if (!hardenedPaths.ok) {
     return parsed.deny(hardenedPaths.message);
+  }
+  if (exactCommand && !argvArraysMatch(hardenedPaths.argv, parsed.argv)) {
+    return parsed.deny("SYSTEM_RUN_DENIED: execution plan mismatch", "execution-plan-miss");
   }
   let executionCwd = hardenedPaths.cwd;
   let approvedCwdSnapshot = approvalContextBound ? hardenedPaths.approvedCwdSnapshot : undefined;
@@ -702,19 +721,20 @@ async function evaluateSystemRunPolicyPhase(
     approvalGrantSource,
     durableApprovalSatisfied,
     durableApprovalRequirement,
+    exactCommand,
     strictInlineEval,
     inlineEvalHit,
     allowlistMatches,
     allowlistAuthorizationSatisfied,
-    segmentAllowlistEntries,
+    segmentAllowlistEntries: exactCommand ? [] : segmentAllowlistEntries,
     segments,
     segmentSatisfiedBy,
     authorizationPlan: allowlistEvaluation.authorizationPlan,
     uncertainCwd: allowlistEvaluation.uncertainCwd,
-    cwdBoundSegments: policy.approvedByAsk ? undefined : allowlistEvaluation.cwdBoundSegments,
-    relativeScriptSegments: policy.approvedByAsk
-      ? undefined
-      : allowlistEvaluation.relativeScriptSegments,
+    cwdBoundSegments:
+      policy.approvedByAsk || exactCommand ? undefined : allowlistEvaluation.cwdBoundSegments,
+    relativeScriptSegments:
+      policy.approvedByAsk || exactCommand ? undefined : allowlistEvaluation.relativeScriptSegments,
     delegated:
       opts.preferMacAppExecHost &&
       (security === "allowlist" ||
@@ -809,7 +829,7 @@ async function resolveLauncherAccess(
   command: NodeCommand &
     Pick<
       SystemRunPolicyPhase,
-      "cwdBoundSegments" | "relativeScriptSegments" | "segmentAllowlistEntries"
+      "cwdBoundSegments" | "relativeScriptSegments" | "segmentAllowlistEntries" | "exactCommand"
     >,
   prepared: PreparedLaunchers,
   execArgv: string[],
@@ -839,6 +859,9 @@ async function resolveLauncherAccess(
     files = rendered;
   }
   const argv = files.boundArgv ?? execArgv;
+  if (command.exactCommand && !argvArraysMatch(argv, command.argv)) {
+    return { ok: false as const, message: "SYSTEM_RUN_DENIED: execution plan mismatch" };
+  }
   if (!argvArraysMatch(argv, execArgv)) {
     const pinned = await check(argv, delegated);
     if (!pinned.ok) {
@@ -852,14 +875,23 @@ async function resolveLauncherAccess(
     guardStartup: files.guardStartup || prepared.guardStartup,
     guardLogin: files.guardLogin || prepared.guardLogin,
     launcher:
-      files.receivers?.length && command.shellPayload
-        ? matchSystemRunLaunchers(
-            files.receivers,
-            allowlist,
-            command.segmentAllowlistEntries,
-            command.cwd,
-          )
-        : undefined,
+      command.exactCommand && files.receivers?.length
+        ? {
+            matches: [command.exactCommand],
+            satisfied: true,
+            guardStartup: false,
+            patterns: [],
+            reusable: false,
+            canSaveChildren: false,
+          }
+        : files.receivers?.length && command.shellPayload
+          ? matchSystemRunLaunchers(
+              files.receivers,
+              allowlist,
+              command.segmentAllowlistEntries,
+              command.cwd,
+            )
+          : undefined,
   };
 }
 
@@ -886,9 +918,12 @@ export async function prepareLauncherAccess(
     (await resolveLauncherAccess(
       {
         ...command,
-        cwdBoundSegments: evaluation.cwdBoundSegments,
-        relativeScriptSegments: evaluation.relativeScriptSegments,
-        segmentAllowlistEntries: evaluation.segmentAllowlistEntries,
+        exactCommand: evaluation.exactCommand,
+        cwdBoundSegments: evaluation.exactCommand ? undefined : evaluation.cwdBoundSegments,
+        relativeScriptSegments: evaluation.exactCommand
+          ? undefined
+          : evaluation.relativeScriptSegments,
+        segmentAllowlistEntries: evaluation.exactCommand ? [] : evaluation.segmentAllowlistEntries,
       },
       files,
       execArgv,
@@ -947,16 +982,23 @@ async function executeSystemRunPhase(
     );
     return;
   }
-  if (requiresLocalAllowlist && launcher) {
-    if (!launcher.satisfied) {
-      await phase.deny(
-        "SYSTEM_RUN_DENIED: allowlist miss for the shell invocation. Use the approved shell name and arguments or review the command once.",
-        "allowlist-miss",
-      );
-      return;
-    }
-    phase.allowlistMatches.push(...launcher.matches);
+  if (requiresLocalAllowlist && launcher && !launcher.satisfied) {
+    await phase.deny(
+      "SYSTEM_RUN_DENIED: allowlist miss for the shell invocation. Use the approved shell name and arguments or review the command once.",
+      "allowlist-miss",
+    );
+    return;
   }
+  const selectedExact =
+    phase.exactCommand && (launcher || phase.durableApprovalRequirement)
+      ? phase.exactCommand
+      : undefined;
+  const receiverMatches = selectedExact
+    ? [selectedExact]
+    : requiresLocalAllowlist
+      ? (launcher?.matches ?? [])
+      : [];
+  const matches = selectedExact ? receiverMatches : [...phase.allowlistMatches, ...receiverMatches];
 
   const requireLoginCwd = access.guardLogin;
   const canGuardLogin = !opts.preferMacAppExecHost && carriesLoginPath(execArgv, phase.env);
@@ -973,10 +1015,11 @@ async function executeSystemRunPhase(
     ask: phase.ask,
     allowlistSatisfied: phase.allowlistAuthorizationSatisfied || phase.durableApprovalSatisfied,
     ...(phase.approvalGrantSource ? { policySnapshot: phase.evaluationPolicySnapshot } : {}),
-    requireAutoAllowSkills: phase.segmentSatisfiedBy.includes("skills"),
-    requireExactCommandApproval: phase.durableApprovalRequirement === "exact-command",
+    requireAutoAllowSkills: !selectedExact && phase.segmentSatisfiedBy.includes("skills"),
+    requireExactCommandApproval:
+      phase.durableApprovalRequirement === "exact-command" || Boolean(selectedExact),
     ...(requiresLocalAllowlist
-      ? { nodeReceiverKeys: launcher?.matches.map(buildAllowlistEntryMatchKey) ?? [] }
+      ? { nodeReceiverKeys: receiverMatches.map(buildAllowlistEntryMatchKey) }
       : {}),
     requireDurableAllowlistApproval: phase.durableApprovalRequirement === "segment-allowlist",
   };
@@ -1023,7 +1066,7 @@ async function executeSystemRunPhase(
         file: current.file,
         agentId: phase.agentId,
         command: phase.commandText,
-        matchKeys: new Set(phase.allowlistMatches.map(buildAllowlistEntryMatchKey)),
+        matchKeys: new Set(matches.map(buildAllowlistEntryMatchKey)),
         authorization,
       });
     } catch {
@@ -1170,7 +1213,7 @@ async function executeSystemRunPhase(
   try {
     assertCommittedAuthorization = await commitExecAuthorizationLocked({
       agentId: phase.agentId,
-      matches: phase.allowlistMatches,
+      matches,
       command: phase.commandText,
       resolvedPath: await resolveApprovalAuditTrustPath(
         phase.segments[0]?.resolution ?? null,

@@ -9,6 +9,7 @@ import { normalizeExecutableToken } from "./exec-wrapper-tokens.js";
 import { parseInlineOptionToken } from "./inline-option-token.js";
 
 export const MAX_DISPATCH_WRAPPER_DEPTH = 4;
+export const MAX_DISPATCH_INSPECTION_DEPTH = 32;
 
 const NICE_OPTIONS_WITH_VALUE = new Set(["-n", "--adjustment", "--priority"]);
 const CAFFEINATE_OPTIONS_WITH_VALUE = new Set(["-t", "-w"]);
@@ -69,7 +70,7 @@ function isKnownArchSelectorToken(token: string): boolean {
 }
 
 type WrapperScanDirective = "continue" | "consume-next" | "stop" | "invalid";
-type WrapperScanResult = string[] | "ambiguous" | null;
+type WrapperScanResult = string[] | "ambiguous" | "invalid" | null;
 
 function scanWrapperInvocation(
   argv: string[],
@@ -100,7 +101,7 @@ function scanWrapperInvocation(
       break;
     }
     if (directive === "invalid") {
-      return null;
+      return "invalid";
     }
     if (directive === "consume-next") {
       expectsOptionValue = true;
@@ -203,6 +204,7 @@ function scanFlockOperands(argv: string[], inspectAttached: boolean): WrapperSca
       const lowerFlag = flag.toLowerCase();
       if (
         FLOCK_LONG_FLAG_OPTIONS.has(lowerFlag) ||
+        (inspectAttached && (flag === "--fcntl" || flag === "--version" || flag === "--help")) ||
         isFlockShortFlagCluster(token) ||
         FLOCK_SHORT_FLAG_OPTIONS.has(flag)
       ) {
@@ -210,6 +212,7 @@ function scanFlockOperands(argv: string[], inspectAttached: boolean): WrapperSca
       }
       if (
         FLOCK_LONG_OPTIONS_WITH_VALUE.has(lowerFlag) ||
+        (inspectAttached && (flag === "--start" || flag === "--length")) ||
         FLOCK_SHORT_OPTIONS_WITH_VALUE.has(flag)
       ) {
         return token.includes("=") ? "continue" : "consume-next";
@@ -235,7 +238,6 @@ function unwrapFlockInvocation(argv: string[]): WrapperScanResult {
 
 function inspectTimeInvocation(argv: string[]) {
   let file: string | undefined;
-  let incomplete = false;
   const command = unwrapDashOptionInvocation(argv, {
     caseSensitive: true,
     onFlag: (flag, token, index) => {
@@ -248,7 +250,6 @@ function inspectTimeInvocation(argv: string[]) {
         return "continue";
       }
       if (!short && !TIME_OPTIONS_WITH_VALUE.has(flag)) {
-        incomplete = true;
         return "invalid";
       }
       const offset = short ? short[0].length : flag.length + 1;
@@ -262,7 +263,7 @@ function inspectTimeInvocation(argv: string[]) {
   return {
     file,
     command: Array.isArray(command) ? command : null,
-    ambiguousUtility: incomplete || command === "ambiguous" ? (true as const) : undefined,
+    ambiguousUtility: typeof command === "string" ? (true as const) : undefined,
   };
 }
 
@@ -274,19 +275,37 @@ export type DispatchInspection = {
   ambiguousUtility?: true;
 };
 
-export function inspectDispatchInvocation(argv: string[]): DispatchInspection | undefined {
+export function inspectDispatchInvocation(
+  argv: string[],
+  depth = 0,
+): DispatchInspection | undefined {
   const wrapper = normalizeExecutableToken(argv[0] ?? "");
+  if (depth >= MAX_DISPATCH_INSPECTION_DEPTH && DISPATCH_WRAPPER_SPEC_BY_NAME.has(wrapper)) {
+    return { wrapper, command: null, ambiguousUtility: true };
+  }
   if (wrapper === "env") {
     const env = inspectEnvInvocation(argv);
     const { prelude } = env;
     return {
       wrapper,
       env,
+      ambiguousUtility: !prelude && env.uncertainCwd ? true : undefined,
       command: prelude ? (prelude.splitArgv ?? argv.slice(prelude.commandIndex)) : null,
     };
   }
   if (wrapper === "time") {
     return { wrapper, ...inspectTimeInvocation(argv) };
+  }
+  if (wrapper === "xcrun" && (argv[1] === "--find" || argv[1] === "-f")) {
+    return { wrapper, command: null };
+  }
+  if (wrapper === "timeout") {
+    const command = unwrapTimeoutInvocation(argv, true);
+    return {
+      wrapper,
+      command: Array.isArray(command) ? command : null,
+      ambiguousUtility: typeof command === "string" ? true : undefined,
+    };
   }
   if (wrapper === "flock") {
     const operands = scanFlockOperands(argv, true);
@@ -296,10 +315,10 @@ export function inspectDispatchInvocation(argv: string[]): DispatchInspection | 
     return {
       wrapper,
       command: null,
-      ambiguousUtility: operands === "ambiguous" ? true : undefined,
+      ambiguousUtility: typeof operands === "string" ? true : undefined,
     };
   }
-  const result = unwrapKnownDispatchWrapperInvocation(argv);
+  const result = scanDispatchInvocation(argv, process.platform, true);
   if (result.kind === "not-wrapper") {
     return undefined;
   }
@@ -310,8 +329,8 @@ export function inspectDispatchInvocation(argv: string[]): DispatchInspection | 
 
 export function* inspectDispatchChain(argv: string[]) {
   let current = argv;
-  for (;;) {
-    const invocation = inspectDispatchInvocation(current);
+  for (let depth = 0; ; depth++) {
+    const invocation = inspectDispatchInvocation(current, depth);
     if (!invocation) {
       break;
     }
@@ -352,10 +371,21 @@ function unwrapScriptInvocation(
   });
 }
 
-function unwrapTimeoutInvocation(argv: string[]): WrapperScanResult {
+function unwrapTimeoutInvocation(argv: string[], inspectAttached = false): WrapperScanResult {
   return unwrapDashOptionInvocation(argv, {
-    flagOptions: TIMEOUT_FLAG_OPTIONS,
-    optionsWithValue: TIMEOUT_OPTIONS_WITH_VALUE,
+    onFlag: (flag, token) => {
+      if (
+        TIMEOUT_FLAG_OPTIONS.has(flag) ||
+        (inspectAttached && (flag === "--version" || flag === "--help"))
+      ) {
+        return "continue";
+      }
+      if (TIMEOUT_OPTIONS_WITH_VALUE.has(flag)) {
+        return token.includes("=") ? "continue" : "consume-next";
+      }
+      const short = inspectAttached && /^-v*[ks](.*)$/u.exec(token);
+      return short ? (short[1] ? "continue" : "consume-next") : "invalid";
+    },
     adjustCommandIndex: (commandIndex, currentArgv) => {
       const wrappedCommandIndex = commandIndex + 1;
       return wrappedCommandIndex < currentArgv.length ? wrappedCommandIndex : null;
@@ -476,7 +506,7 @@ const DISPATCH_WRAPPER_SPECS: readonly DispatchWrapperSpec[] = [
     },
     transparentUsage: (argv) => inspectTimeInvocation(argv).file === undefined,
   },
-  { name: "timeout", unwrap: unwrapTimeoutInvocation, transparentUsage: true },
+  { name: "timeout", unwrap: (argv) => unwrapTimeoutInvocation(argv), transparentUsage: true },
   { name: "torify" },
   { name: "torsocks" },
   { name: "unbuffer" },
@@ -520,6 +550,14 @@ export function unwrapKnownDispatchWrapperInvocation(
   argv: string[],
   platform: NodeJS.Platform = process.platform,
 ): DispatchWrapperUnwrapResult {
+  return scanDispatchInvocation(argv, platform, false);
+}
+
+function scanDispatchInvocation(
+  argv: string[],
+  platform: NodeJS.Platform,
+  inspection: boolean,
+): DispatchWrapperUnwrapResult {
   const token0 = argv[0]?.trim();
   if (!token0) {
     return { kind: "not-wrapper" };
@@ -532,8 +570,10 @@ export function unwrapKnownDispatchWrapperInvocation(
   const unwrapped = spec.dashOptions
     ? unwrapDashOptionInvocation(argv, spec.dashOptions)
     : spec.unwrap?.(argv, platform);
-  if (unwrapped === "ambiguous") {
-    return { kind: "blocked", wrapper, ambiguousUtility: true };
+  if (typeof unwrapped === "string") {
+    return unwrapped === "ambiguous" || inspection
+      ? { kind: "blocked", wrapper, ambiguousUtility: true }
+      : { kind: "blocked", wrapper };
   }
   return unwrapped ? { kind: "unwrapped", wrapper, argv: unwrapped } : { kind: "blocked", wrapper };
 }

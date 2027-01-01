@@ -207,6 +207,25 @@ struct ExecAllowlistTests {
         #expect(!matches())
     }
 
+    @Test func `forwarded time snapshots follow the child through env and ignore output paths`() throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try manager.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: root) }
+        let link = root.appendingPathComponent("report").path
+        try manager.createSymbolicLink(atPath: link, withDestinationPath: "/bin/ls")
+        let command = ["/usr/bin/time", "-o", "/bin/cat", "/usr/bin/env", "-i", link, "/bin/date"]
+        let snapshots = try #require(ExecHostExecutor.wrappedExecutables(command, cwd: root.path, env: [:]))
+        #expect(snapshots.map(\.rawExecutable) == ["/usr/bin/env", link])
+        func current() -> Bool {
+            snapshots.allSatisfy { ExecCommandResolution.revalidateApprovalExecutable($0, cwd: root.path, env: [:]) }
+        }
+        #expect(current())
+        try manager.removeItem(atPath: link)
+        try manager.createSymbolicLink(atPath: link, withDestinationPath: "/bin/cat")
+        #expect(!current())
+    }
+
     @Test func `match never treats durable command markers as executable patterns`() {
         for marker in ["=command:0123456789abcdef", "=node-command:0123456789abcdef"] {
             let entry = ExecAllowlistEntry(pattern: marker, source: "allow-always")

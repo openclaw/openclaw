@@ -275,7 +275,7 @@ const LOGIN_CWD_DENIED =
 const inputFlags = {
   cat: /^-(?:[AbeElnstTuv]+|-(?:number(?:-nonblank)?|show-(?:all|ends|tabs|nonprinting)|squeeze-blank))$/u,
   ls: /^-(?:[1AaBbCcdFfgHhikLlmnopqRrSstUuvx]+|-(?:all|almost-all|directory|human-readable|size|color(?:=always|=auto|=never)?))$/u,
-  ln: /^-(?:[FfhinsvLPT]+|-(?:symbolic|force|no-dereference|logical|physical|verbose|no-target-directory))$/u,
+  ln: /^-(?:[FfhinrsvLPT]+|-(?:relative|symbolic|force|no-dereference|logical|physical|verbose|no-target-directory))$/u,
 };
 
 function hasOnlyAbsoluteInputs(name: keyof typeof inputFlags, args: string[]) {
@@ -426,10 +426,8 @@ function hasScriptStartup(argv: string[]) {
 const TOOLCHAIN_LOOKUP_DENIED =
   "SYSTEM_RUN_DENIED: The Mac app can select a different tool through xcrun. Run xcrun --find with the tool name on the Mac, then use the absolute path it returns.";
 
-function needsToolchainLookup(dispatch?: DispatchInspection) {
-  return (
-    dispatch?.wrapper === "xcrun" && dispatch.command && !path.isAbsolute(dispatch.command[0] ?? "")
-  );
+function needsToolchainLookup(wrapper?: string, child?: string) {
+  return wrapper === "xcrun" && child !== undefined && !path.isAbsolute(child);
 }
 
 export type SystemRunReceiver = {
@@ -616,14 +614,21 @@ async function resolvePayloadInvocation(
       shellCommand: false,
     });
     for (const execution of chain.launchers) {
-      launchers.push({ ...execution, dispatch: inspectDispatchInvocation(execution.argv) });
+      const dispatch = inspectDispatchInvocation(execution.argv, launchers.length);
+      if (dispatch?.ambiguousUtility) {
+        return { launchers, unbound: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+      }
+      launchers.push({ ...execution, dispatch });
     }
     if (!plan.blockedWrapper) {
       break;
     }
     if (launchers.at(-1)?.argv.length !== plan.argv.length) {
       const execution = await resolveExternalLauncher(plan.argv, lookup);
-      launchers.push({ ...execution, dispatch: inspectDispatchInvocation(plan.argv) });
+      launchers.push({
+        ...execution,
+        dispatch: inspectDispatchInvocation(plan.argv, launchers.length),
+      });
     }
     const dispatch = launchers.at(-1)?.dispatch;
     const child = dispatch?.command;
@@ -647,15 +652,23 @@ async function resolvePayloadInvocation(
   const token = plan.argv[0] ?? "";
   if (
     changedAt !== undefined &&
-    ((launchers.length >= changedAt && !path.isAbsolute(token)) ||
-      launchers.slice(changedAt).some(({ rawExecutable }) => !path.isAbsolute(rawExecutable)))
+    ((launchers.length >= changedAt && !token.includes("/")) ||
+      launchers.slice(changedAt).some(({ rawExecutable }) => !rawExecutable.includes("/")))
   ) {
     return { launchers, unbound: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
   }
-  if (delegated && launchers.some(({ dispatch }) => needsToolchainLookup(dispatch))) {
+  if (
+    delegated &&
+    launchers.some(({ dispatch }) =>
+      needsToolchainLookup(dispatch?.wrapper, dispatch?.command?.[0]),
+    )
+  ) {
     return { launchers, unbound: TOOLCHAIN_LOOKUP_DENIED };
   }
   if (!plan.blockedWrapper) {
+    if (await isAmbiguousShellScriptPath(token, lookup.cwd)) {
+      return { launchers, unbound: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+    }
     const primary = await resolveExternalLauncher(plan.argv, lookup);
     if (!isPosixScriptShell(token)) {
       return { launchers, primary, transparent: selected.plan.dispatchChain !== null };
@@ -786,6 +799,9 @@ export async function resolveSystemRunFiles(params: {
     }
     files.push({ argvIndex: index, resolvedPath });
   };
+  if (direct && (await isAmbiguousShellScriptPath(params.argv[argvIndex] ?? "", params.cwd))) {
+    return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+  }
   const outerLauncher = await resolveExternalLauncher(params.argv.slice(argvIndex), lookup);
   if (scriptStartup) {
     const script = resolvePosixShellScriptOperand(shell, normalizeExecutableToken(name));
@@ -811,16 +827,16 @@ export async function resolveSystemRunFiles(params: {
   }
   let next = 0;
   for (const dispatch of dispatches) {
-    const { index, command, file } = dispatch;
+    const { index, childIndex, file } = dispatch;
     if (index >= argvIndex) {
       break;
     }
     const argv = params.argv.slice(index);
-    if (params.delegated && needsToolchainLookup(dispatch)) {
-      return { ok: false, message: TOOLCHAIN_LOOKUP_DENIED };
-    }
-    if (!command || index !== next || command.length >= argv.length) {
+    if (childIndex === undefined || index !== next || childIndex <= index) {
       return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+    }
+    if (params.delegated && needsToolchainLookup(dispatch.wrapper, params.argv[childIndex])) {
+      return { ok: false, message: TOOLCHAIN_LOOKUP_DENIED };
     }
     append(
       {
@@ -830,7 +846,7 @@ export async function resolveSystemRunFiles(params: {
       },
       bound ? file : undefined,
     );
-    next = params.argv.length - command.length;
+    next = childIndex;
   }
   if (next !== argvIndex) {
     return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };

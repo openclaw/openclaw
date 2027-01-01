@@ -172,6 +172,61 @@ enum ExecHostExecutor {
         return await self.commandResponse(execution: execution)
     }
 
+    nonisolated static func wrappedExecutables(
+        _ command: [String],
+        cwd: String,
+        env: [String: String]) -> [ExecApprovalExecutableSnapshot]?
+    {
+        var current = command[...]
+        var snapshots: [ExecApprovalExecutableSnapshot] = []
+        var wrapped = false
+        for _ in 0...32 {
+            guard let selector = current.first else { return snapshots }
+            if wrapped {
+                guard let resolution = ExecCommandResolution.resolve(command: [selector], cwd: cwd, env: env),
+                      let snapshot = ExecCommandResolution.captureApprovalExecutables([resolution]).first
+                else { return nil }
+                snapshots.append(snapshot)
+            }
+            let wrapper = ExecCommandToken.basenameLower(selector)
+            if wrapper == "env" {
+                guard let child = ExecEnvInvocationUnwrapper.unwrapWithMetadata(Array(current))
+                else { return snapshots }
+                current = current.suffix(child.command.count)
+                continue
+            }
+            guard wrapper == "time" || wrapper == "flock" || wrapper == "timeout" else { return snapshots }
+            wrapped = true
+            current = current.dropFirst()
+            while let option = current.first, option.hasPrefix("-"), option != "-" {
+                current = current.dropFirst()
+                if option == "--" { break }
+                if Self.consumesValue(option, wrapper: wrapper) {
+                    current = current.dropFirst()
+                }
+            }
+            if wrapper != "time" {
+                current = current.dropFirst()
+                if wrapper == "flock", current.first?.hasPrefix("-") == true { return snapshots }
+            }
+        }
+        return nil
+    }
+
+    private nonisolated static func consumesValue(_ option: String, wrapper: String) -> Bool {
+        switch wrapper {
+        case "time":
+            option == "--output" || option == "--format" ||
+                option.range(of: #"^-[alpqv]*[of]$"#, options: .regularExpression) != nil
+        case "flock":
+            ["--conflict-exit-code", "--timeout", "--wait", "--start", "--length"].contains(option) ||
+                option.range(of: #"^-[eFnsxo]*[Ew]$"#, options: .regularExpression) != nil
+        default:
+            option == "--kill-after" || option == "--signal" ||
+                option.range(of: #"^-v*[ks]$"#, options: .regularExpression) != nil
+        }
+    }
+
     nonisolated static func runApprovedCommand(
         authorization: ExecApprovalAuthorization,
         command: [String],

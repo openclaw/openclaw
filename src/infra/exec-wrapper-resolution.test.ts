@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { unwrapEnvInvocation } from "./command-carriers.js";
 import {
+  inspectDispatchEnvironment,
   inspectDispatchInvocation,
   isDispatchWrapperExecutable,
   resolveDispatchWrapperTrustPlan,
@@ -148,6 +149,27 @@ describe("unwrapEnvInvocation", () => {
 });
 
 describe("unwrapKnownDispatchWrapperInvocation", () => {
+  test.each([
+    ["timeout", "-k1", "5"],
+    ["timeout", "-vsTERM", "5"],
+    ["flock", "--fcntl", "--start", "1", "--length=2", "lock"],
+  ])("inspects the child after %s options without granting reuse", (...prefix) => {
+    const argv = [...prefix, "env", "A=B", "true"];
+    expect(inspectDispatchEnvironment(argv)).toEqual({ assignmentKeys: ["A"], incomplete: false });
+    expect(resolveDispatchWrapperTrustPlan(argv).policyBlocked).toBe(true);
+  });
+
+  test("distinguishes incomplete dispatch from a terminal utility", () => {
+    for (const prefix of [
+      ["timeout", "--unknown", "1"],
+      ["flock", "--unknown"],
+      Array(64).fill("env"),
+    ]) {
+      expect(inspectDispatchEnvironment([...prefix, "true"]).incomplete).toBe(true);
+    }
+    expect(inspectDispatchEnvironment(["time", "--version"]).incomplete).toBe(false);
+  });
+
   test.each(["-lp", "-pl"])("retains the child after grouped time flags %s", (flags) => {
     expect(inspectDispatchInvocation(["time", flags, ...shellCommand])?.command).toEqual(
       shellCommand,
