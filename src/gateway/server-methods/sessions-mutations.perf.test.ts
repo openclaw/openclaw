@@ -65,12 +65,14 @@ test.for([
   { patch: { fastMode: null }, count: 1, stale: false, noop: false },
   { patch: { unread: false }, count: 2, stale: false, noop: false },
   { patch: { unread: false }, count: 2, stale: false, noop: false, mixed: true },
+  { patch: { unread: false }, count: 2, stale: false, noop: false, raced: "changed marker" },
+  { patch: { unread: false }, count: 2, stale: false, noop: false, raced: "matching marker" },
   { patch: { unread: false }, count: 2, stale: true, noop: false },
   { patch: { unread: false, expectedMarkedUnreadAt: 0 }, count: 1, stale: false, noop: true },
   { patch: { unread: false, expectedMarkedUnreadAt: 1 }, count: 1, stale: false, noop: false },
 ])(
   "prepares archived metadata %j from committed state while a writer is pending",
-  async ({ patch, count, stale, noop, mixed }, { signal }) => {
+  async ({ patch, count, stale, noop, mixed, raced }, { signal }) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       await captureRuntimeConfigAsyncReader()();
       const keys = Array.from({ length: count }, (_, index) => `agent:main:contended-${index}`);
@@ -103,6 +105,7 @@ test.for([
       const projected = createDeferredCore();
       const reserved = createDeferredCore();
       const newerMessage = patch.expectedMarkedUnreadAt === 1;
+      const projections = noop ? 0 : raced === "changed marker" ? 1 : count;
       let coldProjections = 0;
       const project = patchProjection.prepareSessionsPatchEntry;
       let projectedCount = 0;
@@ -114,7 +117,7 @@ test.for([
               coldProjections++;
             }
           }
-          if (++projectedCount === count) {
+          if (++projectedCount === projections) {
             projected.resolve();
           }
           return project(input);
@@ -138,8 +141,12 @@ test.for([
                 ...loadSessionEntry(sessionScope(key))!,
                 inputTokens: 123,
                 updatedAt: 100,
-                ...(newerMessage || (mixed && index === 1) ? { lastActivityAt: 100 } : {}),
-                ...(!newerMessage && !mixed ? { agentStatus: undefined, lastReadAt: 77 } : {}),
+                ...(newerMessage || (mixed && index === 1) || (raced && index === 0)
+                  ? { lastActivityAt: 100 }
+                  : {}),
+                ...(!newerMessage && !mixed && !raced
+                  ? { agentStatus: undefined, lastReadAt: 77 }
+                  : {}),
                 sessionDiffBaseline: baseline(key, "after"),
                 lifecycleRevision: stale && index === 1 ? "after" : "before",
               });
@@ -162,7 +169,9 @@ test.for([
             : {
                 targets: keys.map((key, index) => ({
                   key,
-                  ...(mixed && index === 0 ? { expectedMarkedUnreadAt: 1 } : {}),
+                  ...((mixed || raced) && index === 0
+                    ? { expectedMarkedUnreadAt: raced === "changed marker" ? 0 : 1 }
+                    : {}),
                   expectedSessionId: key,
                   expectedLifecycleRevision: "before",
                 })),
@@ -187,7 +196,7 @@ test.for([
       }
       await Promise.all([writer, request]);
       expect(first).toBe("snapshot");
-      expect(projection).toHaveBeenCalledTimes(noop ? 0 : count);
+      expect(projection).toHaveBeenCalledTimes(projections);
       expect(
         reservation.mock.calls.filter((args) => args[2] === "session.entry-replacements"),
       ).toHaveLength(0);
@@ -208,6 +217,22 @@ test.for([
         return;
       }
       expect(respond.mock.calls[0]?.[0]).toBe(true);
+      if (raced) {
+        const [racedEntry, otherEntry] = keys.map((key) => loadSessionEntry(sessionScope(key)));
+        expect(respond.mock.calls[0]?.[1].outcomes).toMatchObject([
+          { key: keys[0], ok: raced === "changed marker" },
+          { key: keys[1], ok: true },
+        ]);
+        expect(racedEntry).toMatchObject({
+          markedUnreadAt: 1,
+          lastActivityAt: 100,
+          agentStatus: { note: "Synthetic status" },
+        });
+        expect(racedEntry?.lastReadAt).toBeUndefined();
+        expect(otherEntry).toMatchObject({ inputTokens: 123, lastReadAt: expect.any(Number) });
+        expect(otherEntry?.markedUnreadAt).toBeUndefined();
+        return;
+      }
       if (count > 1) {
         expect(respond.mock.calls[0]?.[1].outcomes).toEqual(
           keys.map((key) => expect.objectContaining({ key, ok: !stale })),

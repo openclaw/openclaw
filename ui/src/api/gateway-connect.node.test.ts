@@ -275,6 +275,34 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
     },
   );
 
+  it("reconnects quickly after hello, then backs off until another hello", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    client = createClient();
+    const first = await startConnect(client);
+    const auth = { role: "operator", scopes: ["operator.read"] };
+    await acceptConnect(first, auth);
+    first.ws.emitClose(1006, "connection lost");
+    await vi.advanceTimersByTimeAsync(49);
+    expect(wsInstances).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(wsInstances).toHaveLength(2);
+    for (const delay of [800, 1_360]) {
+      const { ws } = await challengeConnect(client, `interrupted-${delay}`);
+      ws.emitClose(1006, "handshake interrupted");
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(getLatestWebSocket()).toBe(ws);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(getLatestWebSocket()).not.toBe(ws);
+    }
+    const recovered = await challengeConnect(client, "recovered");
+    await acceptConnect(recovered, auth);
+    recovered.ws.emitClose(1006, "connection lost");
+    await vi.advanceTimersByTimeAsync(49);
+    expect(wsInstances).toHaveLength(4);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(wsInstances).toHaveLength(5);
+  });
+
   it("retries after an error-only opening when native close throws", async () => {
     const onClose = vi.fn();
     const onReconnectScheduled = vi.fn();

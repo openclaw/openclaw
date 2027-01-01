@@ -154,7 +154,7 @@ export function extractMediaLink(
   kind: ChannelInboundMediaInput["kind"],
 ) {
   const types = proto.MessageAssociation.AssociationType;
-  for (const candidate of [message, ...projection]) {
+  for (const candidate of [message, message?.ephemeralMessage?.message, ...projection]) {
     const association = candidate?.messageContextInfo?.messageAssociation;
     const id = readNonBlankString(association?.parentMessageKey?.id);
     if (!id) {
@@ -164,7 +164,7 @@ export function extractMediaLink(
       associationType: association?.associationType,
     }).associationType;
     if (type === types.MEDIA_ALBUM) {
-      return { album: { id } };
+      return { album: { id }, index: association?.messageIndex ?? undefined };
     }
     if (
       (kind === "image" && type === types.HD_IMAGE_DUAL_UPLOAD) ||

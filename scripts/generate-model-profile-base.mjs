@@ -24,6 +24,8 @@ const formatOptions = JSON5.parse(readFileSync(new URL(".oxfmtrc.jsonc", root), 
 /** @typedef {Extract<NonNullable<ProfileSource[2]>, { task: string }>} AudioDefaultsAssociation */
 /** @typedef {Extract<NonNullable<ProfileSource[2]>, { fallback: string }>} ChatFallbackAssociation */
 /** @typedef {Extract<NonNullable<ProfileSource[2]>, { defaultThinkingLevels: unknown }>} ChatDefaultAssociation */
+/** @typedef {Extract<NonNullable<ProfileSource[2]>, { selector: unknown }>} SelectorOnlyRegistration */
+/** @typedef {Extract<SelectorOnlyRegistration, { route: unknown }>} ExactChatSelector */
 
 const museLevels = /** @type {const} */ (["minimal", "low", "medium", "high", "xhigh"]);
 const sparkStandardModels = /** @type {const} */ ([
@@ -46,6 +48,18 @@ const museDefault = /** @type {const} */ ({
   defaultThinkingLevels: [...museLevels, "max"],
 });
 
+/**
+ * @param {string | readonly string[]} provider
+ * @param {string} canonicalAndWireModelId
+ * @returns {ExactChatSelector}
+ */
+function exactEmbeddedChatSelector(provider, canonicalAndWireModelId) {
+  return {
+    selector: { canonicalModelId: canonicalAndWireModelId },
+    route: { provider, wireModelId: canonicalAndWireModelId },
+  };
+}
+
 // Adding YAML alone must not publish a profile. Keep chat entries in diagnostic
 // order, even when their generated imports sort differently.
 const profileSources = /** @type {const} */ ([
@@ -60,6 +74,21 @@ const profileSources = /** @type {const} */ ([
     "OPENAI",
     "extensions/openai/model-profiles/openai.yml",
     { selector: { classId: "openclaw:openai" } },
+  ],
+  [
+    "OPENAI_GPT6_ASTRA",
+    "extensions/openai/model-profiles/gpt-6-astra.yml",
+    { selector: { classId: "openclaw:openai-gpt-6-astra" } },
+  ],
+  [
+    "OPENAI_GPT6_SOL",
+    "extensions/openai/model-profiles/gpt-6-sol.yml",
+    { selector: { classId: "openclaw:openai-gpt-6-sol" } },
+  ],
+  [
+    "OPENAI_GPT56_SOL",
+    "extensions/openai/model-profiles/gpt-5-6-sol.yml",
+    { selector: { classId: "openclaw:openai-gpt-5-6-sol" } },
   ],
   [
     "AZURE_SPEECH",
@@ -220,6 +249,16 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   [
+    "ANTHROPIC_MODERN",
+    "extensions/anthropic/model-profiles/modern-output-limit.yml",
+    {
+      provider: "anthropic",
+      classId: "openclaw:anthropic-modern-output-limit",
+      fallback: "defaultMaxOutputTokens",
+      pluginOnly: true,
+    },
+  ],
+  [
     "ANTHROPIC_OPUS_55",
     "extensions/anthropic/model-profiles/opus-5-5.yml",
     { selector: { classId: "openclaw:anthropic-opus-5-5" } },
@@ -327,12 +366,22 @@ const profileSources = /** @type {const} */ ([
   [
     "ANTHROPIC_OPUS_SONNET_56",
     "extensions/anthropic/model-profiles/opus-sonnet-5-6.yml",
-    { selector: { classId: "openclaw:anthropic-opus-sonnet-5-6" } },
+    { selector: { classId: "openclaw:anthropic-opus-sonnet-5-6-default" } },
+  ],
+  [
+    "ANTHROPIC_OPUS_56",
+    "extensions/anthropic/model-profiles/opus-5-6.yml",
+    { selector: { classId: "openclaw:anthropic-opus-5-6" } },
   ],
   [
     "ANTHROPIC_OPUS_SONNET_5",
     "extensions/anthropic/model-profiles/opus-sonnet-5.yml",
-    { selector: { classId: "openclaw:anthropic-opus-sonnet-5" } },
+    { selector: { classId: "openclaw:anthropic-opus-sonnet-5-default" } },
+  ],
+  [
+    "ANTHROPIC_OPUS_5",
+    "extensions/anthropic/model-profiles/opus-5.yml",
+    { selector: { classId: "openclaw:anthropic-opus-5" } },
   ],
   [
     "ANTHROPIC_FABLE_5",
@@ -362,7 +411,7 @@ const profileSources = /** @type {const} */ ([
   [
     "VERCEL_CLAUDE_OPUS_4_6",
     "extensions/vercel-ai-gateway/model-profiles/claude-opus-4-6.yml",
-    { selector: { canonicalModelId: "anthropic/claude-opus-4.6" } },
+    exactEmbeddedChatSelector("vercel-ai-gateway", "anthropic/claude-opus-4.6"),
   ],
   [
     "MOONSHOT_KIMI_K3",
@@ -446,7 +495,7 @@ const profileSources = /** @type {const} */ ([
   [
     "KIMI_CODING",
     "extensions/kimi-coding/model-profiles/coding.yml",
-    { selector: { canonicalModelId: "kimi-for-coding-highspeed" } },
+    exactEmbeddedChatSelector(["kimi", "kimi-code", "kimi-coding"], "kimi-for-coding-highspeed"),
   ],
   [
     "OLLAMA_CLOUD_THINKING",
@@ -639,7 +688,7 @@ const profileSources = /** @type {const} */ ([
   [
     "QWEN_TOKEN_PLAN_DEEPSEEK_V4_PRO",
     "extensions/qwen/model-profiles/token-plan-deepseek-v4-pro.yml",
-    { selector: { canonicalModelId: "deepseek-v4-pro" } },
+    exactEmbeddedChatSelector("qwen-token-plan", "deepseek-v4-pro"),
   ],
   [
     "VLLM_NEMOTRON_3_SUPER",
@@ -680,7 +729,7 @@ const profileSources = /** @type {const} */ ([
   [
     "QWEN_TOKEN_PLAN_GLM_5_1",
     "extensions/qwen/model-profiles/token-plan-glm-5-1.yml",
-    { selector: { canonicalModelId: "glm-5.1" } },
+    exactEmbeddedChatSelector("qwen-token-plan", "glm-5.1"),
   ],
   [
     "XIAOMI_SPEECH",
@@ -761,12 +810,12 @@ const profileSources = /** @type {const} */ ([
   [
     "QWEN_TOKEN_PLAN_GLM_5",
     "extensions/qwen/model-profiles/token-plan-glm-5.yml",
-    { selector: { canonicalModelId: "glm-5" } },
+    exactEmbeddedChatSelector("qwen-token-plan", "glm-5"),
   ],
   [
     "QWEN_TOKEN_PLAN_GLM_5_2",
     "extensions/qwen/model-profiles/token-plan-glm-5-2.yml",
-    { selector: { canonicalModelId: "glm-5.2" } },
+    exactEmbeddedChatSelector("qwen-token-plan", "glm-5.2"),
   ],
   [
     "QWEN_TOKEN_PLAN_QWEN_38_FLASH",
@@ -1152,23 +1201,41 @@ function resolvePluginLeaf(profile, prepared, association) {
  * @param {ChatFallbackAssociation["fallback"]} fallback
  */
 function chatFallback(resolved, fallback) {
-  const cache = fallback === "cacheRetention";
   const defaults = resolved.common?.behavior?.chat?.defaults;
-  const field = cache ? "cache/retention" : "reasoning/level";
-  const value = cache ? defaults?.cache?.retention : defaults?.reasoning?.level;
-  const expected = cache ? { cache: { retention: value } } : { reasoning: { level: value } };
-  const origin = resolved.origins[`/behavior/chat/defaults/${field}`];
+  const retention = defaults?.cache?.retention;
+  const level = defaults?.reasoning?.level;
+  const maxOutputTokens = defaults?.generation?.maxOutputTokens;
+  const [path, suffix, value, expected] = /** @type {const} */ ({
+    cacheRetention: [
+      "/behavior/chat/defaults/cache/retention",
+      "CACHE_RETENTION",
+      retention,
+      { behavior: { chat: { defaults: { cache: { retention } } } } },
+    ],
+    defaultThinkingLevel: [
+      "/behavior/chat/defaults/reasoning/level",
+      "DEFAULT_THINKING_LEVEL",
+      level,
+      { behavior: { chat: { defaults: { reasoning: { level } } } } },
+    ],
+    defaultMaxOutputTokens: [
+      "/behavior/chat/defaults/generation/maxOutputTokens",
+      "MAX_OUTPUT_TOKENS",
+      maxOutputTokens,
+      { behavior: { chat: { defaults: { generation: { maxOutputTokens } } } } },
+    ],
+  })[fallback];
+  const origin = resolved.origins[path];
   if (
-    (!cache && fallback !== "defaultThinkingLevel") ||
     value === undefined ||
-    !isDeepStrictEqual(resolved.common, { behavior: { chat: { defaults: expected } } }) ||
+    !isDeepStrictEqual(resolved.common, expected) ||
     origin?.profileId !== resolved.profileId ||
     origin.inherited ||
     origin.kind !== "profile"
   ) {
     throw new Error(`Unsupported profile fallback or non-leaf origin: ${resolved.profileId}`);
   }
-  return { suffix: cache ? "CACHE_RETENTION" : "DEFAULT_THINKING_LEVEL", value };
+  return { suffix, value };
 }
 
 /**
@@ -1243,8 +1310,27 @@ function checkRetiredManifestDefaults(current) {
   }
 }
 
+const inheritedChatParents = new Map([
+  ["OPENAI_GPT6_ASTRA", "openclaw/openai"],
+  ["OPENAI_GPT6_SOL", "openclaw/openai"],
+  ["OPENAI_GPT56_SOL", "openclaw/openai-gpt-5"],
+  ["ANTHROPIC_OPUS_56", "openclaw/anthropic-opus-sonnet-5-6"],
+  ["ANTHROPIC_OPUS_5", "openclaw/anthropic-opus-sonnet-5"],
+]);
+
 /** @param {import("agentprofiles").AgentProfileV2Resource} profile @param {string} exportStem */
 function checkHostChatSource(profile, exportStem) {
+  const inheritedParent = inheritedChatParents.get(exportStem);
+  if (inheritedParent) {
+    if (
+      profile.extends !== inheritedParent ||
+      profile.requiredOwners?.length ||
+      !isDeepStrictEqual(profile.spec, {})
+    ) {
+      throw new Error(`Invalid inheritance-only chat profile: ${profile.metadata.name}`);
+    }
+    return;
+  }
   const behavior = profile.spec.common?.behavior;
   const defaults = behavior?.chat?.defaults;
   const prompt = behavior?.chat?.prompt;
@@ -1296,9 +1382,8 @@ function checkHostChatSource(profile, exportStem) {
   }
 }
 
-/** @param {ProfileSource[2]} registration @param {string} source */
-function pluginSelectors(registration, source) {
-  const binding = registration && "selector" in registration ? registration.selector : registration;
+/** @param {ProfileSource[2]} binding @param {string} source */
+function pluginSelectors(binding, source) {
   const classId = binding && "classId" in binding ? binding.classId : undefined;
   const model =
     binding && "model" in binding
@@ -1321,13 +1406,118 @@ function pluginSelectors(registration, source) {
   return ids.map((canonicalModelId) => ({ canonicalModelId }));
 }
 
+/**
+ * @param {readonly import("agentprofiles").AgentProfileV2Resource[]} chain
+ * @param {"providers" | "runtimes" | "tasks"} field
+ */
+function effectiveProfileScope(chain, field) {
+  /** @type {readonly string[] | undefined} */
+  let scope;
+  for (const { appliesTo } of chain) {
+    /** @type {readonly string[] | undefined} */
+    const layer = appliesTo?.[field];
+    if (layer) {
+      scope = scope?.filter((value) => layer.includes(value)) ?? layer;
+    }
+  }
+  return scope;
+}
+
+/**
+ * @param {SelectorOnlyRegistration} binding
+ * @param {string} source
+ * @param {string} profileId
+ * @param {import("agentprofiles").PreparedAgentProfileRegistryV2} prepared
+ */
+function validatedSelectorOnlyBinding(binding, source, profileId, prepared) {
+  const { selector } = binding;
+  if (!selector || typeof selector !== "object" || Object.keys(selector).length !== 1) {
+    throw new Error(`Invalid plugin profile binding: ${source}`);
+  }
+  if ("classId" in selector) {
+    const { classId } = selector;
+    if (typeof classId !== "string" || !classId || classId.trim() !== classId) {
+      throw new Error(`Invalid plugin profile binding: ${source}`);
+    }
+    return { classId };
+  }
+  if (!("canonicalModelId" in selector)) {
+    throw new Error(`Invalid plugin profile binding: ${source}`);
+  }
+  const { canonicalModelId } = selector;
+  const route = "route" in binding ? binding.route : undefined;
+  const wireModelId = route?.wireModelId;
+  if (
+    !route ||
+    typeof canonicalModelId !== "string" ||
+    !canonicalModelId ||
+    canonicalModelId.trim() !== canonicalModelId ||
+    typeof wireModelId !== "string" ||
+    !wireModelId ||
+    wireModelId.trim() !== wireModelId
+  ) {
+    throw new Error(`Invalid exact profile selector route: ${source}`);
+  }
+  const { provider } = route;
+  const providers = Array.isArray(provider) ? provider : [provider];
+  const match = /^extensions\/([^/]+)\/model-profiles\/[^/]+\.yml$/.exec(source);
+  if (!match) {
+    throw new Error(`Invalid plugin profile selector source: ${source}`);
+  }
+  const manifest = JSON.parse(
+    readFileSync(new URL(`extensions/${match[1]}/openclaw.plugin.json`, root), "utf8"),
+  );
+  if (
+    typeof manifest.id !== "string" ||
+    !manifest.id ||
+    manifest.id.trim() !== manifest.id ||
+    !Array.isArray(manifest.providers) ||
+    !providers.length ||
+    new Set(providers).size !== providers.length ||
+    providers.some(
+      (providerId) =>
+        typeof providerId !== "string" ||
+        !providerId ||
+        providerId.trim() !== providerId ||
+        !manifest.providers.includes(providerId),
+    )
+  ) {
+    throw new Error(`Invalid plugin profile selector owner: ${source}`);
+  }
+  const chain = prepared.data.chains[profileId];
+  const effectiveProviders = effectiveProfileScope(chain, "providers");
+  if (
+    effectiveProviders?.length !== providers.length ||
+    effectiveProviders.some((providerId) => !providers.includes(providerId)) ||
+    !isDeepStrictEqual(effectiveProfileScope(chain, "runtimes"), ["embedded"]) ||
+    !isDeepStrictEqual(effectiveProfileScope(chain, "tasks"), ["chat"])
+  ) {
+    throw new Error(`Incomplete exact profile selector route scope: ${source}`);
+  }
+  for (const providerId of providers) {
+    resolveAgentProfileV2(
+      prepared,
+      { providerId, runtime: "embedded", task: "chat", canonicalModelId, wireModelId },
+      { fallbackProfileId: "openclaw/base", explicit: { profileId, source: "defaults-explicit" } },
+    );
+  }
+  return { canonicalModelId };
+}
+
+/** @param {import("agentprofiles").AgentProfileV2Resource} profile */
+function runtimeProfile(profile) {
+  const { sources: _sources, ...metadata } = profile.metadata;
+  return { ...profile, metadata };
+}
+
 /** @param {readonly ProfileSource[]} sources */
 export async function generateModelProfileModules(sources = profileSources) {
   /** @type {Map<string, string>} */
   const outputs = new Map();
   const baseTarget = `${profileDir}/base.generated.ts`;
-  const yaml = readFileSync(new URL(`${profileDir}/base.yml`, root), "utf8");
-  const base = parseAgentProfileV2Yaml(yaml);
+  const base = parseAgentProfileV2Yaml(
+    readFileSync(new URL(`${profileDir}/base.yml`, root), "utf8"),
+  );
   const entries = sources.map(([exportStem, source, binding]) => ({
     exportStem,
     source,
@@ -1367,7 +1557,7 @@ export async function generateModelProfileModules(sources = profileSources) {
       [
         header,
         "export const BASE_MODEL_PROFILE_YAML =",
-        "  " + JSON.stringify(yaml) + ";",
+        "  " + JSON.stringify(JSON.stringify(runtimeProfile(base))) + ";",
         "",
         "// Workers and headless tools read these tables without loading the profile registry.",
         `export const BASE_TOOL_SEARCH_DEFAULTS = Object.freeze(${JSON.stringify(tools.toolSearch)});`,
@@ -1387,6 +1577,11 @@ export async function generateModelProfileModules(sources = profileSources) {
   const publicIds = [`${base.metadata.namespace}/${base.metadata.name}`];
   for (const { exportStem, source, binding, association: manifestDefault, profile } of entries) {
     const { namespace, name } = profile.metadata;
+    const profileId = `${namespace}/${name}`;
+    const selectorOnly =
+      binding && "selector" in binding
+        ? validatedSelectorOnlyBinding(binding, source, profileId, prepared)
+        : undefined;
     const hostTarget = `${profileDir}/${name}.generated.ts`;
     const hostScalar = manifestDefault && "target" in manifestDefault;
     if (
@@ -1467,14 +1662,15 @@ export async function generateModelProfileModules(sources = profileSources) {
     }
     // Record each host resource once, after audio-only entries have returned and
     // before multiple selectors or catalog rows can expand a single profile.
-    const profileId = `${namespace}/${name}`;
     publicIds.push(profileId);
     if (outputs.has(hostTarget)) {
       throw new Error(`Duplicate model profile output ${hostTarget} from ${source}`);
     }
     const declaration = [
       `const ${exportStem}_MODEL_PROFILE = JSON.parse(`,
-      "  '" + JSON.stringify(profile).replaceAll("\\", "\\\\").replaceAll("'", "\\'") + "',",
+      "  '" +
+        JSON.stringify(runtimeProfile(profile)).replaceAll("\\", "\\\\").replaceAll("'", "\\'") +
+        "',",
       ") as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.",
       "",
     ].join("\n");
@@ -1492,7 +1688,8 @@ export async function generateModelProfileModules(sources = profileSources) {
     if (sources === profileSources && exportStem !== "GPT5" && exportStem !== "SMALL") {
       const symbol = `${exportStem}_MODEL_PROFILE`;
       pluginProfiles.push({ target: hostTarget, declaration });
-      for (const selector of pluginSelectors(binding, source)) {
+      const selectors = selectorOnly ? [selectorOnly] : pluginSelectors(binding, source);
+      for (const selector of selectors) {
         pluginBindings.push(`[${symbol}, ${JSON.stringify(selector)}],`);
       }
     }

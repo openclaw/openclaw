@@ -24,6 +24,7 @@ import {
   checkPluginRegistryContributionPending,
   checkSessionTranscriptHeadersContributionPending,
   checkSessionTranscriptLabelsContributionPending,
+  checkSessionTranscriptSearchTextContributionPending,
   checkTelegramGeneralTopicConversationsPending,
   runAgentMemorySchemaHealth,
   runCodexSessionRouteHealth,
@@ -32,6 +33,7 @@ import {
   runLegacyPluginManifestHealth,
   runSessionTranscriptHeadersHealth,
   runSessionTranscriptLabelsHealth,
+  runSessionTranscriptSearchTextHealth,
   runSessionTranscriptsHealth,
 } from "./doctor-health-contribution-runners.state.js";
 import { checkSandboxContributionPending } from "./doctor-health-contribution-runners.workspace.js";
@@ -297,10 +299,10 @@ export function resolveInitialDoctorHealthContributions(params: {
         healthChecks: {
           description: "Stale plugin-runtime symlinks are represented as findings.",
           defaultEnabled: false,
-          async detect() {
+          async detect(ctx) {
             const { collectStalePluginRuntimeSymlinkHealthFindings } =
               await import("../commands/doctor/shared/plugin-runtime-symlinks.js");
-            return collectStalePluginRuntimeSymlinkHealthFindings();
+            return collectStalePluginRuntimeSymlinkHealthFindings({ env: ctx.env });
           },
         },
         run: async () => {},
@@ -585,6 +587,11 @@ export function resolveInitialDoctorHealthContributions(params: {
     createDoctorHealthContribution("doctor:session-transcript-labels", "Chat history labels", {
       pending: checkSessionTranscriptLabelsContributionPending,
       run: runSessionTranscriptLabelsHealth,
+    }),
+    createDoctorHealthContribution("doctor:session-transcript-search-text", "Chat search text", {
+      updateWork: { kind: "standalone" },
+      pending: checkSessionTranscriptSearchTextContributionPending,
+      run: runSessionTranscriptSearchTextHealth,
     }),
     createDoctorHealthContribution("doctor:session-snapshots", "Session snapshots", {
       pending: "diagnostic-only",

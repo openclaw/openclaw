@@ -19,6 +19,7 @@ import { createOperatorClient } from "./server-plugin-in-process-dispatch.test-s
 import * as sessionIdentity from "./session-identity-projection.js";
 import { filterSessionEntries } from "./session-list-filters.js";
 import { listSessionFixture } from "./session-list.test-support.js";
+import { bindSessionRowProjection } from "./session-row-projection-access.js";
 import { createSessionRowProjectionFixture } from "./session-row-projection.test-support.js";
 import {
   listProjectedSessions,
@@ -368,14 +369,17 @@ it("expires bounded non-native child owners without a session or registry public
   expect(select(now)).toEqual([key]);
 });
 
-it.each([
-  [0, 0],
-  [0, 2, 1],
-])("rejects non-ascending activity boundaries: %j", async (...activityPulseBoundaries) => {
+it.each<[SessionsListParams, string]>([
+  [{ activityPulseBoundaries: [0, 0] }, "activityPulseBoundaries: must be strictly ascending"],
+  [{ activityPulseBoundaries: [0, 2, 1] }, "activityPulseBoundaries: must be strictly ascending"],
+  [{ agentId: "客服" }, 'Unknown agent id "客服"'],
+  [{ agentId: "Ops中文" }, 'Unknown agent id "Ops中文"'],
+  [{ agentId: "_ops-" }, 'Unknown agent id "_ops-"'],
+])("rejects invalid sessions.list params: %j", async (params, message) => {
   const respond = vi.fn();
   await sessionReadHandlers["sessions.list"]!({
-    req: { type: "req", id: "pulse-boundaries", method: "sessions.list" },
-    params: { activityPulseBoundaries },
+    req: { type: "req", id: "invalid-list-params", method: "sessions.list" },
+    params,
     context: requestContext(cfg),
     client: null,
     isWebchatConnect: () => false,
@@ -384,11 +388,37 @@ it.each([
   expect(respond).toHaveBeenCalledWith(
     false,
     undefined,
-    expect.objectContaining({
-      code: "INVALID_REQUEST",
-      message: expect.stringContaining("activityPulseBoundaries: must be strictly ascending"),
-    }),
+    expect.objectContaining({ code: "INVALID_REQUEST", message: expect.stringContaining(message) }),
   );
+});
+
+it("resolves an exact configured agent key to its canonical id in sessions.list", async () => {
+  const configuredKeyCfg: OpenClawConfig = {
+    agents: { entries: { main: {}, "_ops-": {} } },
+  };
+  const store = {
+    ...rows({ main: { sessionId: "main-row" } }),
+    "agent:_ops:deploy": entry({ sessionId: "ops-row", updatedAt: now }),
+  };
+  const projection = createSessionRowProjectionFixture({
+    cfg: configuredKeyCfg,
+    storePath,
+    store,
+  });
+  onTestFinished(() => projection.dispose());
+  const respond = vi.fn();
+  await sessionReadHandlers["sessions.list"]!({
+    req: { type: "req", id: "configured-key-list", method: "sessions.list" },
+    params: { agentId: "_ops-" },
+    context: bindSessionRowProjection(requestContext(configuredKeyCfg), () => projection),
+    client: null,
+    isWebchatConnect: () => false,
+    respond,
+  });
+  expect(respond.mock.calls[0]?.[0]).toBe(true);
+  expect(respond.mock.calls[0]?.[1]).toMatchObject({
+    sessions: [expect.objectContaining({ key: "agent:_ops:deploy", agentId: "_ops" })],
+  });
 });
 
 it("aggregates the selected time window after person filtering and before pagination", async () => {
