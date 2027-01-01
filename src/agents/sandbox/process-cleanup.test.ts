@@ -89,6 +89,19 @@ describe.skipIf(process.platform === "win32")("sandbox process scan", () => {
     expect(signals).toEqual(["running", "-INT 123", "-TERM 123", "-KILL 123"]);
   });
 
+  it("matches whole environment records, not lines inside another value", async () => {
+    const { cleanup, signals } = fixture(
+      [
+        "mkdir ./proc/789",
+        `printf 'NOTE=copied\\n%s\\n\\0' "$1" > ./proc/789/environ`,
+        `printf 'NOTE=two\\nlines\\0%s\\0' "$1" > ./proc/123/environ`,
+      ].join("\n"),
+    );
+    await expect(cleanup[sandboxSurvivors].probe()).resolves.toBe(true);
+    await cleanup[sandboxSurvivors].terminate();
+    expect(signals).toEqual(["running", "-TERM 123", "-KILL 123"]);
+  });
+
   it("confirms an empty group despite an unreadable entry", async () => {
     const { cleanup, signals } = fixture('set -- "$1-missing"');
     await expect(cleanup[sandboxSurvivors].probe()).resolves.toBe(false);
@@ -107,7 +120,7 @@ describe.skipIf(process.platform === "win32")("sandbox process scan", () => {
     await expect(cleanup[sandboxSurvivors].probe()).resolves.toBeUndefined();
     await expect(cleanup.interrupt(1_000)).resolves.toBe(false);
     await expect(cleanup.terminate()).resolves.toBeUndefined();
-    await expect(cleanup[sandboxSurvivors].terminate()).rejects.toThrow("failed with code 69");
+    await expect(cleanup[sandboxSurvivors].terminate()).resolves.toBeUndefined();
     expect(signals).toEqual([]);
   });
 

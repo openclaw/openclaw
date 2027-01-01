@@ -39,7 +39,7 @@ import { createProcessTool } from "./bash-tools.process.js";
 import { createEnteredGate } from "./entered-gate.test-support.js";
 import { createAgentCleanupScope } from "./run-cleanup-timeout.js";
 import type { SandboxBackendHandle } from "./sandbox/backend-handle.types.js";
-import { sandboxSurvivors } from "./sandbox/process-survivors.js";
+import { createContainerProcessCleanup, sandboxSurvivors } from "./sandbox/process-survivors.js";
 import { bindShellProcess } from "./shell-call-receipt.js";
 import {
   getGatewayToolCallerIdentity,
@@ -506,6 +506,7 @@ it.each([
   const survives = retry || ["stop", "shutdown", "kill", "overlap", "no process"].includes(mode);
   const identity = { runId: "sandbox-handoff", sessionKey: "agent:main:handoff" };
   const terminate = vi.fn(async () => {});
+  const bestEffortTerminate = vi.fn(async () => {});
 
   if (retry || mode === "empty during shutdown") {
     terminate.mockRejectedValueOnce(new Error("temporary cleanup failure"));
@@ -561,7 +562,7 @@ it.each([
         containerWorkdir: "/workspace",
         prepareProcessCleanup: (env) => ({
           env,
-          terminate,
+          terminate: bestEffortTerminate,
           [sandboxSurvivors]: { probe, terminate, retain: retainSurvivors },
           interrupt: async () => false,
         }),
@@ -697,6 +698,45 @@ it.each([
       expect(getFinishedSession(groups[0]!.id)).toBeDefined();
     }
   });
+  expect(bestEffortTerminate).not.toHaveBeenCalled();
+});
+
+it("keeps a timed-out worker stoppable when its cleanup scan fails", async () => {
+  const bestEffortTerminate = vi.fn(async () => {});
+  const terminate = vi.fn(async () => {}).mockRejectedValueOnce(new Error("scan failed"));
+  const scopeKey = "sandbox-timeout";
+  queueRun(async () =>
+    createRunExit({ reason: "overall-timeout", exitCode: null, timedOut: true }),
+  );
+  const run = await runTestExecProcess({
+    scopeKey,
+    sandbox: {
+      containerName: "shared-fixture",
+      workspaceDir: "/workspace",
+      containerWorkdir: "/workspace",
+      prepareProcessCleanup: (env) => ({
+        env,
+        terminate: bestEffortTerminate,
+        [sandboxSurvivors]: { probe: async () => true, terminate },
+        interrupt: async () => false,
+      }),
+      buildExecSpec: async ({ env }) => ({
+        argv: ["sandbox-fixture"],
+        env,
+        stdinMode: "pipe-closed",
+      }),
+    },
+  });
+  await expect(run.promise).resolves.toMatchObject({ status: "failed", timedOut: true });
+  const groups = listRunningSessions().filter((item) => item.scopeKey === scopeKey);
+  expect(groups).toHaveLength(1);
+  await createProcessTool({ scopeKey }).execute("kill-group", {
+    action: "kill",
+    sessionId: groups[0]!.id,
+  });
+  expect(getFinishedSession(groups[0]!.id)).toBeDefined();
+  expect(terminate).toHaveBeenCalledTimes(2);
+  expect(bestEffortTerminate).not.toHaveBeenCalled();
 });
 
 it.each([false, true])(
@@ -719,19 +759,13 @@ it.each([false, true])(
         containerName: "shared-fixture",
         workspaceDir: "/workspace",
         containerWorkdir: "/workspace",
-        prepareProcessCleanup: (env) => ({
-          env,
-          terminate: async () => {
+        prepareProcessCleanup: (env) =>
+          createContainerProcessCleanup(async ({ script }) => {
+            if (script.startsWith("command -v tr")) {
+              return { code: 69, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+            }
             throw new Error("engine disconnected");
-          },
-          [sandboxSurvivors]: {
-            probe: async () => undefined,
-            terminate: async () => {
-              throw new Error("unexpected tracked Stop");
-            },
-          },
-          interrupt: async () => false,
-        }),
+          }, env),
         buildExecSpec: async ({ env }) => ({
           argv: ["sandbox-fixture"],
           env,
@@ -783,7 +817,12 @@ it.each([
           env: { ...env, CODEX_SANDBOX_EXEC_ID: marker },
           terminate,
           ...(requestStop === "capture after empty probe"
-            ? { [sandboxSurvivors]: { probe, terminate } }
+            ? {
+                terminate: async () => {
+                  throw new Error("unexpected best-effort Stop");
+                },
+                [sandboxSurvivors]: { probe, terminate },
+              }
             : {}),
           interrupt: async () => false,
         }),

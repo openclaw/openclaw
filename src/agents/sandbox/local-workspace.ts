@@ -546,7 +546,7 @@ export function bindLocalSandboxWorkspace(
               },
             }
           : {}),
-        terminate: () => settle(() => cleanup.terminate()),
+        terminate: () => projection.terminate(() => cleanup.terminate()),
         interrupt: (timeoutMs) => {
           const signal = AbortSignal.timeout(timeoutMs);
           const deadline = performance.now() + timeoutMs;

@@ -9,7 +9,7 @@ export const sandboxSurvivors = Symbol("sandboxSurvivors");
 export type SandboxSurvivors = {
   /** Resolves undefined when the image lacks scan tools, which confirms nothing. */
   probe: () => Promise<boolean | undefined>;
-  /** Unlike public cleanup, rejects unless a complete scan confirms the group is empty. */
+  /** Rejects unless a complete scan finds no readable match. Images without scan tools use public cleanup. */
   terminate: () => Promise<void>;
   retain?: () => () => void;
 };
@@ -55,6 +55,10 @@ export function createContainerProcessCleanup(
       },
       terminate: async () => {
         const result = await run(STRICT_TERMINATE);
+        if (result.code === SCAN_UNSUPPORTED_EXIT_CODE) {
+          await cleanup.terminate();
+          return;
+        }
         if (result.code !== 0) {
           throw new Error(
             result.stderr.toString("utf8").trim() ||
@@ -69,7 +73,7 @@ export function createContainerProcessCleanup(
 const STRICT_SCAN = String.raw`
 command -v tr >/dev/null && command -v grep >/dev/null || exit ${SCAN_UNSUPPORTED_EXIT_CODE}
 has_marker() {
-  entries="$(tr '\0' '\n')" || return 2
+  entries="$(tr '\n\0' '\001\n')" || return 2
   printf '%s\n' "$entries" | grep -Fqx "$1"
 }
 find_owned_pids() {

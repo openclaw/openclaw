@@ -135,7 +135,7 @@ it.each([
     const releaseCleanup = survivors.retain!();
     await expect(survivors.probe()).resolves.toBe(true);
     expect(checkpoint).not.toHaveBeenCalled();
-    const finish = exit === "natural" ? survivors.probe() : cleanup.terminate();
+    const finish = exit === "natural" ? survivors.probe() : survivors.terminate();
     await expect(finish).rejects.toThrow("checkpoint failed");
     probe.mockRejectedValue(new Error("container offline"));
     await expect(survivors.probe()).rejects.toThrow("still pending");
@@ -158,6 +158,27 @@ const finalization = (status: "completed" | "failed", token: unknown) => ({
   exitCode: status === "completed" ? 0 : null,
   timedOut: false,
   token,
+});
+
+it("keeps scanning after a best-effort Stop that confirmed nothing", async () => {
+  const probe = vi.fn(async () => true);
+  const terminate = vi.fn(async () => {});
+  const { backend, bind } = createLocalSandbox("/workspace", () => {}, {
+    prepareProcessCleanup: (env) => ({
+      env,
+      [sandboxSurvivors]: { probe, terminate },
+      terminate: async () => {},
+      interrupt: async () => false,
+    }),
+  });
+  bind({});
+  const cleanup = backend.prepareProcessCleanup!({});
+  await cleanup.terminate();
+  const survivors = getSandboxSurvivors(cleanup)!;
+  await expect(survivors.probe()).resolves.toBe(true);
+  await survivors.terminate();
+  expect(probe).toHaveBeenCalledOnce();
+  expect(terminate).toHaveBeenCalledOnce();
 });
 
 it("leaves an empty initial scan to the launcher’s single checkpoint", async () => {
