@@ -201,8 +201,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     finishTaggedReasoningMessage();
     taggedReasoningRouter = createLeadingTaggedReasoningRouter();
     currentTaggedReasoningText = "";
-    const start = pendingMessageSeparator ? undefined : unrecordedFrom;
-    const offset = Math.max(start ?? assistantText.length, currentMessageStart);
+    const start = pendingMessageSeparator ? assistantText.length : currentMessageStart;
+    const offset = Math.max(start, unrecordedFrom ?? 0);
     if (trackMissingText && !sawToolUseSinceText && offset < assistantText.length) {
       const text = assistantText.slice(offset);
       const tainted = params.turnTaint?.observed;
@@ -877,14 +877,14 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         }
         notes.push({ ...part, text });
       }
+      notes.sort((a, b) => a.offset - b.offset);
       const prior = output && start > segmentStart ? notes.map((p) => p.text) : [];
       const from = Math.max(start, unrecordedFrom ?? 0);
-      const pending =
-        restart && unrecordedFrom !== undefined ? visibleText().slice(from) : undefined;
+      const tail = restart && unrecordedFrom !== undefined ? visibleText().slice(from) : undefined;
       const resolved = resolveCliStreamOutput({
         ...state,
         assistantText: [...prior, assistantText.slice(start)].filter(Boolean).join("\n\n"),
-        pendingNativeText: restart ? pending : claudeVisibleText(pendingNativeText ?? ""),
+        pendingNativeText: restart ? tail : claudeVisibleText(pendingNativeText ?? ""),
       });
       if (restart && resolved && !output) {
         resolved.preToolText = notes.filter((p) => p.text && p.offset + p.text.length < from);
