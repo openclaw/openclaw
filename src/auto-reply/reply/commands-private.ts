@@ -3,7 +3,11 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { isSharedMainDmSession } from "../../config/sessions/private-session.js";
 import { deleteSessionEntryLifecycle } from "../../config/sessions/session-accessor.js";
-import type { CreatedGatewaySession } from "../../gateway/session-create-service.types.js";
+import { captureExternalSessionCommitGuard } from "../../config/sessions/session-source-authority.js";
+import type {
+  CreatedGatewaySession,
+  CreateGatewaySessionResult,
+} from "../../gateway/session-create-service.types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { isGenericCurrentConversationBindingRecord } from "../../infra/outbound/current-conversation-bindings.js";
 import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
@@ -122,18 +126,32 @@ async function startPrivateSession(
   const bindings = getSessionBindingService();
   const previous = await bindings.resolveByConversationAsync(conversation);
   const { createGatewaySession } = await import("../../gateway/session-create-service.js");
-  const created = await createGatewaySession({
-    cfg: params.cfg,
-    key: `agent:${params.agentId}:private:${randomUUID()}`,
-    agentId: params.agentId,
-    displayName: "Private session",
-    privateSession: true,
-    commandSource: `${conversation.channel}:private`,
-    creation: {
-      via: "channel",
-      actor: { type: "human", source: "channel", id: params.command.senderId },
-    },
-  });
+  const operatorAuthority = params.opts?.operatorAuthority;
+  const assertCurrent = params.command.assertAuthorizedCurrent;
+  let created: CreateGatewaySessionResult;
+  try {
+    created = await createGatewaySession({
+      cfg: params.cfg,
+      ...(operatorAuthority
+        ? { operatorAuthority: Promise.resolve({ authority: operatorAuthority }) }
+        : {}),
+      key: `agent:${params.agentId}:private:${randomUUID()}`,
+      agentId: params.agentId,
+      displayName: "Private session",
+      privateSession: true,
+      commandSource: `${conversation.channel}:private`,
+      creation: {
+        via: "channel",
+        actor: operatorAuthority
+          ? { type: "human", source: "profile", id: operatorAuthority.profileId }
+          : { type: "human", source: "channel", id: params.command.senderId },
+        ...(operatorAuthority?.rolePolicy?.sandboxRequired ? { sandbox: "required" as const } : {}),
+      },
+      commitGuard: captureExternalSessionCommitGuard(assertCurrent),
+    });
+  } catch (error) {
+    return failedSwitch("on", formatErrorMessage(error), "Your current session is unchanged.");
+  }
   if (!created.ok) {
     return failedSwitch("on", created.error.message, "Your current session is unchanged.");
   }
@@ -150,6 +168,7 @@ async function startPrivateSession(
           : { [RETURN_SESSION_KEY]: params.sessionKey }),
       },
       lifetime: { idleTimeoutMs: 0, maxAgeMs: 0 },
+      assertCurrent,
     });
   } catch (error) {
     const route = await routeAfterFailure(conversation, created.key, error);
@@ -216,6 +235,7 @@ export async function closePrivateSession(
   conversation: ConversationRef,
 ): Promise<CommandHandlerResult> {
   const bindings = getSessionBindingService();
+  const assertCurrent = params.command.assertAuthorizedCurrent;
   const bound = await bindings.resolveByConversationAsync(conversation);
   const returnBinding = readReturnBinding(bound?.metadata?.[RETURN_BINDING]);
   const returnSessionKey = bound?.metadata?.[RETURN_SESSION_KEY];
@@ -223,6 +243,7 @@ export async function closePrivateSession(
     if (!bound) {
       return;
     }
+    assertCurrent?.();
     const removed = await bindings.unbind({
       bindingId: bound.bindingId,
       scope: bound.conversation,
@@ -247,7 +268,7 @@ export async function closePrivateSession(
   try {
     const restored = returnBinding && withRemainingLifetime(returnBinding, Date.now());
     if (restored) {
-      await restoreBinding(conversation, restored);
+      await restoreBinding(conversation, restored, assertCurrent);
       return commandReply(PRIVATE_OFF_RETURN_REPLY);
     }
     await removeRoute();
@@ -295,7 +316,10 @@ async function resetAndLeave(
     const reset = await performGatewaySessionReset({
       key: returnSessionKey,
       agentId: params.agentId,
-      operatorRoleActor: { kind: "system" },
+      ...(params.opts?.operatorAuthority
+        ? { operatorAuthority: params.opts.operatorAuthority }
+        : { operatorRoleActor: { kind: "system" as const } }),
+      assertCurrent: params.command.assertAuthorizedCurrent,
       reason: "new",
       commandSource: `${conversation.channel}:private-off`,
       onCommitted: () => {
@@ -412,9 +436,18 @@ function withRemainingLifetime(binding: ReturnBinding, now: number): ReturnBindi
     : undefined;
 }
 
-async function restoreBinding(conversation: ConversationRef, binding: ReturnBinding) {
+async function restoreBinding(
+  conversation: ConversationRef,
+  binding: ReturnBinding,
+  assertCurrent?: () => void,
+) {
   const { boundAt: _boundAt, builtIn: _builtIn, expiresAt: _expiresAt, ...input } = binding;
-  await getSessionBindingService().bind({ ...input, placement: "current", conversation });
+  await getSessionBindingService().bind({
+    ...input,
+    placement: "current",
+    conversation,
+    assertCurrent,
+  });
 }
 
 function failedExit(route: "private" | "unknown", reason: string): CommandHandlerResult {
@@ -426,5 +459,7 @@ function failedExit(route: "private" | "unknown", reason: string): CommandHandle
 }
 
 function failedSwitch(mode: "on" | "off", reason: string, state: string): CommandHandlerResult {
-  return commandReply(`Could not complete /private ${mode}: ${reason}. ${state}`);
+  return commandReply(
+    `Could not complete /private ${mode}: ${reason.replace(/\.$/, "")}. ${state}`,
+  );
 }

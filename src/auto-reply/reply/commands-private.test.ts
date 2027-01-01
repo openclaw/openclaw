@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getAcpSessionManager } from "../../acp/control-plane/manager.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
@@ -40,6 +41,7 @@ import { resolveSessionResetCommand } from "./session-reset-command.js";
 const resetCommit = vi.hoisted(() => ({ failure: undefined as string | undefined, count: 0 }));
 const resetMock = vi.hoisted(() =>
   vi.fn(async (request: GatewaySessionResetParams) => {
+    request.assertCurrent?.();
     if (resetCommit.failure) {
       throw new Error(resetCommit.failure);
     }
@@ -67,6 +69,7 @@ let lateUnbindFailure: string | Error | undefined;
 let unbindRemovesNothing = false;
 let unbindSupported = true;
 let bindingsDurable = true;
+let onRouteStep: ((step: "read" | "bind" | "removed") => void) | undefined;
 let previousRegistry: ReturnType<typeof captureActivePluginRegistrySnapshot>;
 
 const unknownOutcome = () =>
@@ -89,6 +92,7 @@ beforeEach(() => {
   resetCommit.failure = undefined;
   resetCommit.count = 0;
   bindingsDurable = true;
+  onRouteStep = undefined;
   resetMock.mockClear();
   testing.resetSessionBindingAdaptersForTests();
   setActivePluginRegistry(
@@ -114,6 +118,7 @@ beforeEach(() => {
   };
   const read = async (ref: { conversationId: string }) => {
     assertReadable();
+    onRouteStep?.("read");
     return resolve(ref);
   };
   registerSessionBindingAdapterV2({
@@ -144,6 +149,7 @@ beforeEach(() => {
     },
     touchAsync: async () => {},
     bind: async (input) => {
+      onRouteStep?.("bind");
       input.assertCurrent?.();
       bindAttempted = true;
       if (bindFailure) {
@@ -181,6 +187,7 @@ beforeEach(() => {
       }
       const removed = records.filter((r) => r.bindingId === input.bindingId);
       records.splice(0, records.length, ...records.filter((r) => r.bindingId !== input.bindingId));
+      onRouteStep?.("removed");
       if (lateUnbindFailure) {
         throw typeof lateUnbindFailure === "string"
           ? new Error(lateUnbindFailure)
@@ -711,6 +718,104 @@ it("puts the private route back when the reset fails after it was removed", asyn
         metadata: expect.objectContaining({ idleTimeoutMs: 0, maxAgeMs: 0 }),
       }),
     ]);
+  });
+});
+
+it.each([
+  { body: "/private on", step: "read", from: dmKey, blocked: "creating the session" },
+  { body: "/private on", step: "bind", from: dmKey, blocked: "binding the DM" },
+  { body: "/private off", step: "read", from: dmKey, blocked: "removing the route" },
+  { body: "/private off", step: "removed", from: dmKey, blocked: "resetting the session" },
+  { body: "/private off", step: "bind", from: "agent:main:focus", blocked: "restoring a route" },
+  { body: "/session unbind", step: "read", from: dmKey, blocked: "removing the route" },
+] as const)(
+  "$body changes nothing when the sender loses access before $blocked",
+  async ({ body, step, from }) => {
+    await withOpenClawTestState({ label: "private-command-authority" }, async (state) => {
+      const cfg: OpenClawConfig = {
+        ...configWithWorkspace(state.workspaceDir),
+        commands: { allowFrom: { [channel]: ["user-1"] } },
+      };
+      await state.writeConfig(cfg);
+      setRuntimeConfigSnapshot(cfg);
+      if (from !== dmKey) {
+        records.push({
+          bindingId: "binding-focus",
+          targetSessionKey: from,
+          targetKind: "session",
+          conversation: { channel, accountId: "default", conversationId: "user-1" },
+          status: "active",
+          boundAt: 1,
+        });
+      }
+      const leaving = body !== "/private on";
+      if (leaving) {
+        await handlePrivateCommand(params("/private on", cfg, { SessionKey: from }), true);
+      }
+      const routes = records.map((record) => record.targetSessionKey);
+      const sessions = privateSessionKeys(cfg);
+      const command = params(body, cfg, { SessionKey: routes[0] ?? from });
+      if (leaving) {
+        command.sessionEntry = { sessionId: "private", updatedAt: 1, privateSession: true };
+      }
+      onRouteStep = (current) => {
+        if (current === step) {
+          setRuntimeConfigSnapshot({
+            ...cfg,
+            commands: { allowFrom: { [channel]: ["someone-else"] } },
+          });
+        }
+      };
+      const handle = body === "/session unbind" ? handleSessionCommand : handlePrivateCommand;
+      expect((await handle(command, true))?.reply?.text).toBe(
+        `Could not complete /private ${leaving ? "off" : "on"}: Your command authorization changed; send a new request. ${
+          leaving ? "This session is still private." : "Your current session is unchanged."
+        }`,
+      );
+      expect(records.map((record) => record.targetSessionKey)).toEqual(routes);
+      expect(privateSessionKeys(cfg)).toEqual(sessions);
+      expect(resetCommit.count).toBe(0);
+    });
+  },
+);
+
+it("runs /private on and off with a linked operator's own role", async () => {
+  await withOpenClawTestState({ label: "private-command-operator" }, async (state) => {
+    const cfg = configWithWorkspace(state.workspaceDir);
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    const operator = (agents: string[]) =>
+      createTestOperatorAuthority({
+        profileId: "profile-1",
+        scopes: ["operator.write"],
+        assertCurrent: () => {},
+        rolePolicy: { sessionAccessCap: "write", sandboxRequired: true, agents },
+      });
+    const refused = params("/private on", cfg);
+    refused.opts = { operatorAuthority: operator(["other"]) };
+    expect((await handlePrivateCommand(refused, true))?.reply?.text).toContain(
+      "Could not complete /private on: ",
+    );
+    expect(privateSessionKeys(cfg)).toEqual([]);
+
+    const operatorAuthority = operator(["main"]);
+    const on = params("/private on", cfg);
+    on.opts = { operatorAuthority };
+    await handlePrivateCommand(on, true);
+    const privateKey = records[0]!.targetSessionKey;
+    expect(loadSessionEntryReadOnly({ agentId: "main", sessionKey: privateKey })).toMatchObject({
+      privateSession: true,
+      sandbox: "required",
+      createdActor: { type: "human", source: "profile", id: "profile-1" },
+    });
+    const off = params("/private off", cfg, { SessionKey: privateKey });
+    off.sessionEntry = { sessionId: "private", updatedAt: 1, privateSession: true };
+    off.opts = { operatorAuthority };
+    await handlePrivateCommand(off, true);
+    expect(resetMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ key: dmKey, operatorAuthority }),
+    );
+    expect(resetMock.mock.calls[0]![0].operatorRoleActor).toBeUndefined();
   });
 });
 
