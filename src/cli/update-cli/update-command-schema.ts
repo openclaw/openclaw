@@ -35,6 +35,7 @@ import { defaultRuntime } from "../../runtime.js";
 import type { UpdateRecoveryStep } from "../../shared/update-outcome.js";
 import { UPDATE_GLOBAL_PERMISSION_REASON } from "../../shared/update-outcome.js";
 import type { OpenClawDatabaseSchemaPreflight } from "../../state/openclaw-database-preflight.js";
+import { dropReadableDatabases } from "../../state/openclaw-database-preflight.messages.js";
 import {
   parsePackageOpenClawSchemaVersions,
   type OpenClawSchemaVersions,
@@ -677,6 +678,9 @@ export async function preflightUpdateCommandSchemas(params: {
       }
       packageSchemaPreflight = { incompatible: [], indeterminate: [] };
     }
+  }
+  if (params.preparesRelease) {
+    dropReadableDatabases(packageSchemaPreflight);
   }
   if (hasSchemaRefusal(packageSchemaPreflight)) {
     const message = formatSchemaRefusalLines(packageSchemaPreflight, opts.dryRun).join("\n");

@@ -206,6 +206,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
     recoveryAttempt?: SubagentRunRecord["recoveryAttempt"];
     childSessionKey: string;
     startedByPluginId?: string;
+    toolsAllow?: string[];
     childAgentId?: string;
     runId: string;
     task: string;
@@ -247,6 +248,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
       nextRunId: runId,
       recoveryAttempt: params.recoveryAttempt,
       startedByPluginId: params.startedByPluginId,
+      toolsAllow: params.toolsAllow,
       expected: paused,
       sessionEntry: params.sessionEntry,
       allowEndedSource: true,
@@ -384,6 +386,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
   readonly replaceSubagentRunAfterSteer = async (replaceParams: {
     recoveryAttempt?: SubagentRunRecord["recoveryAttempt"];
     startedByPluginId?: string;
+    toolsAllow?: string[];
     previousRunId: string;
     nextRunId: string;
     expected?: SubagentRunRecord;
@@ -583,6 +586,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             requesterOperatorSource: preserveCompletedRun
               ? newTaskSource
               : source.requesterOperatorSource,
+            toolsAllow: preserveCompletedRun ? undefined : (absorbed ?? replaceParams).toolsAllow,
             requesterTurnRunId: preserveCompletedRun ? undefined : source.requesterTurnRunId,
             requesterTurnYielded: preserveCompletedRun ? undefined : source.requesterTurnYielded,
             retireAfterSettle: preserveCompletedRun ? undefined : source.retireAfterSettle,

@@ -8,7 +8,7 @@ read_when:
 
 # Copy-on-write session forks
 
-**Implemented behind an experimental setting, 2026-12-24.** V1 stays the default and existing chats are never converted. [As built](#as-built) describes the current design. Later sections keep the research and earlier prototypes that led to it, so their table names and measurements can differ from the code.
+**Implemented behind an experimental setting, 2026-12-24.** V1 stays the default. With V2 on, an existing chat converts in place the first time it is forked. [As built](#as-built) describes the current design. Later sections keep the research and earlier prototypes that led to it, so their table names and measurements can differ from the code.
 
 ## What a fork promises
 
@@ -32,7 +32,9 @@ Side Chat inherits completed history. Forking at a user message excludes it and 
 
 **Forks.** Whole-chat, message, thread, rewound and labelled forks share history when the original is V2 and in the same database. The planner checks that the shared version matches a full copy. Otherwise the fork is copied: V1 originals, archived originals, other databases, side appends and history whose stored links need repair.
 
-**Format choice.** `session.transcriptStorage` is the only input. It applies when a chat's first row is written. Imports and incognito chats stay on V1. The tables are created when a database opens with V2 selected, so that adding them cannot interrupt a running read.
+**Format choice.** `session.transcriptStorage` is the only input. It applies when a chat's first row is written. Imports start on V1, and incognito chats stay on it. The tables are created when a database opens with V2 selected, so that adding them cannot interrupt a running read.
+
+**Existing chats.** With V2 selected, a V1 chat converts the first time a fork shares its history. The read-only planner plans it like a V2 chat, and the transaction that saves the fork adds the chat's `transcript_v2_heads` row. The fork's own checks therefore cover the conversion, and a refused or failed fork leaves the chat on V1. Conversion counts the chat's entries in an index, and does not read, move or rewrite messages. Nothing scans other chats, at startup or later, so chats that are never forked stay on V1. A chat with missing entries, or with an index past its last entry, stays on V1 and is copied. Conversion never adds the V2 tables, because that raises the reader floor. If V2 is turned on in a running Gateway and an agent's first V2 chat is a fork of an old chat, that one fork copies the history.
 
 **Search.** A shared message is indexed once. A result names one chat and lists the other forks the viewer may open.
 
@@ -157,7 +159,7 @@ At `faaa73590928`, a direct `transcript_events` search finds 105 TypeScript file
 
 One configuration value selects the format of **new durable transcripts**, including new fork targets. Values: `v1` (default when absent) and `v2` (explicit opt-in). Unknown values fail validation.
 
-- Resolve the destination policy at creation and commit the format with the new history. Retries recover the committed choice. Read and mutate each existing transcript by its durable format, never by the current config. An existing V1 window stays V1 on append, compaction, reset in place and fork. Restoring a backup preserves formats. Reject unknown formats or missing V2 data rather than returning a partial transcript.
+- Resolve the destination policy at creation and commit the format with the new history. Retries recover the committed choice. Read and mutate each existing transcript by its durable format, never by the current config. An existing V1 window stays V1 on append, compaction and reset in place. Restoring a backup preserves formats. Reject unknown formats or missing V2 data rather than returning a partial transcript.
 - With V1 selected, a new fork is an independent V1 copy, even from a V2 parent. With V2 selected, a V1 parent supplies a logical copy to a new V2 child. The source stays untouched and this fork still pays the copy cost. Eligible same-store V2 forks share spans. Cross-store and unsupported cuts materialize independent snapshots in the destination format. Never reference V1 rows from V2.
 - Switching back to V1 stops new V2 creation. It does not disable V2 reads, writes, repair, deletion or restore. Keep a capable reader and set the [reader floor](../../docs/reference/database-schemas/versioning.md) before an older binary could mistake a private tail for the whole transcript. A config change is not a binary downgrade.
 
@@ -355,3 +357,4 @@ Before a material change, obtain [storage design acceptance](../reference/databa
 - **2026-12-24, implemented:** the setting is the only way to select a format. Per-call format options were removed after one route ignored the setting and another rejected it.
 - **2026-12-24, review:** restoring a fork before archive cleanup finished duplicated its shared rows. Trailing-entry cleanup misread positions in forks that skip history. Search hid active forks while their archived original waited for cleanup. Each now has a regression test.
 - **2026-12-24, open:** whether to raise the agent schema version so older builds refuse a database that contains V2 chats.
+- **2026-12-31, agreed:** an existing chat converts to V2 the first time it is forked. This replaces the 2026-12-24 decision to leave existing chats on V1. Converting every chat when V2 is turned on was built first and dropped, because startup work [must not grow with stored history](../../src/update/AGENTS.md#update-implementation-contract). Existing forks keep their copies. Whether V2 may raise the reader floor is still open, because the [database rules](../reference/database-schemas/version-bumps.md) now forbid it.

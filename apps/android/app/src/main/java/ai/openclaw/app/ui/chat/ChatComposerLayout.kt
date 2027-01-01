@@ -20,22 +20,28 @@ import ai.openclaw.app.providerQualifiedRef
 import ai.openclaw.app.ui.FoldAwareDropdownMenu
 import ai.openclaw.app.ui.FoldAwareMenuItem
 import ai.openclaw.app.ui.design.ClawPanel
+import ai.openclaw.app.ui.design.ClawPrimaryButton
+import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.ProviderBrandIcon
 import ai.openclaw.app.ui.localizedUppercase
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.Interaction
@@ -71,6 +77,8 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.GppMaybe
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -235,7 +243,6 @@ internal fun ChatComposer(
   selectedModelLabel: String,
   modelPickerEnabled: Boolean,
   offlineNotice: ChatOfflineNoticeKind,
-  gatewayName: String,
   offlineStatus: String,
   activeRunCount: Int,
   shareStaging: Boolean,
@@ -265,6 +272,7 @@ internal fun ChatComposer(
   onFixConnection: () -> Unit,
   onRetryConnection: () -> Unit,
   onOpenProvidersModels: () -> Unit,
+  onCopyDiagnostics: () -> Unit,
   onAbort: () -> Unit,
   onSend: () -> Unit,
 ) {
@@ -327,13 +335,20 @@ internal fun ChatComposer(
     if (recordVoiceNoteEnabled && (dictationState as? ChatDictationState.Failure)?.reason == ChatDictationFailure.Unavailable) {
       TextButton(onClick = onStartVoiceNote) { Text(voiceNoteRecordLabel()) }
     }
-    ChatConnectionNotice(
-      notice = offlineNotice,
-      gatewayName = gatewayName,
-      reason = offlineStatus,
-      onRetry = onRetryConnection,
-      onOpenSettings = onFixConnection,
-    )
+    if (offlineNotice == ChatOfflineNoticeKind.Panel || (detailsExpanded && offlineNotice == ChatOfflineNoticeKind.Reconnecting)) {
+      ChatOfflineNotice(
+        status = offlineStatus,
+        onFixConnection = onFixConnection,
+        onCopyDiagnostics = onCopyDiagnostics,
+      )
+    } else {
+      val retrying = offlineNotice == ChatOfflineNoticeKind.Reconnecting
+      AnimatedVisibility(visible = retrying, enter = fadeIn(tween(240)), exit = fadeOut(tween(260))) {
+        Box(Modifier.fillMaxWidth().padding(bottom = 4.dp), contentAlignment = Alignment.Center) {
+          ChatReconnectPill(retrying, onRetryConnection) { onDetailsExpandedChange(true) }
+        }
+      }
+    }
     progressCard?.let { card ->
       ProgressCardPill(card, activeRunCount > 0, progressCardPaused, Modifier.fillMaxWidth().heightIn(max = availableHeight), attachedProgress && !detailsExpanded)
     }
@@ -483,15 +498,21 @@ internal fun ChatComposer(
               Icon(Icons.Default.Add, contentDescription = nativeString("Add attachment"), tint = ClawTheme.colors.textMuted, modifier = Modifier.size(24.dp))
             }
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-              if (onOpenDetails != null && !detailsExpanded && offlineNotice != ChatOfflineNoticeKind.None) {
-                ChatConnectionNotice(
-                  notice = offlineNotice,
-                  gatewayName = gatewayName,
-                  reason = offlineStatus,
-                  onRetry = onRetryConnection,
-                  onOpenSettings = onFixConnection,
-                  compact = true,
-                )
+              if (onOpenDetails != null && !detailsExpanded && offlineNotice == ChatOfflineNoticeKind.Panel) {
+                TextButton(
+                  onClick = onOpenDetails,
+                  contentPadding = PaddingValues(horizontal = 4.dp),
+                ) {
+                  Text(
+                    text = nativeString("Gateway offline"),
+                    style = ClawTheme.type.caption,
+                    color = ClawTheme.colors.warning,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+              } else if (onOpenDetails != null && !detailsExpanded && offlineNotice == ChatOfflineNoticeKind.Reconnecting) {
+                ChatReconnectPill(true, onRetryConnection, onOpenDetails)
               } else {
                 ChatComposerModelPicker(
                   label = selectedModelLabel,
@@ -1292,6 +1313,75 @@ private fun SlashCommandRow(
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
+      }
+    }
+  }
+}
+
+@Composable
+private fun ChatReconnectPill(
+  enabled: Boolean,
+  onRetry: () -> Unit,
+  onDetails: () -> Unit,
+) {
+  Surface(
+    shape = CircleShape,
+    color = ClawTheme.colors.surfaceRaised,
+    border = BorderStroke(1.dp, ClawTheme.colors.border),
+    shadowElevation = 2.dp,
+  ) {
+    Row(
+      modifier =
+        Modifier
+          .combinedClickable(
+            enabled = enabled,
+            role = Role.Button,
+            onClickLabel = nativeString("Retry connection"),
+            onClick = onRetry,
+            onLongClickLabel = nativeString("Details"),
+            onLongClick = onDetails,
+          ).heightIn(min = 44.dp)
+          .padding(horizontal = 16.dp),
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Box(Modifier.width(20.dp), contentAlignment = Alignment.Center) {
+        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = ClawTheme.colors.textMuted)
+      }
+      Text(
+        text = nativeString("Reconnecting…"),
+        style = ClawTheme.type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+        color = ClawTheme.colors.text,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+  }
+}
+
+@Composable
+private fun ChatOfflineNotice(
+  status: String,
+  onFixConnection: () -> Unit,
+  onCopyDiagnostics: () -> Unit,
+) {
+  ClawPanel(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      Text(
+        text = nativeString("Gateway offline"),
+        style = ClawTheme.type.caption,
+        color = ClawTheme.colors.warning,
+      )
+      Text(
+        text = status,
+        style = ClawTheme.type.caption,
+        color = ClawTheme.colors.textMuted,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+      )
+      Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        ClawPrimaryButton(text = nativeString("Fix connection"), icon = Icons.Default.Cloud, onClick = onFixConnection, modifier = Modifier.fillMaxWidth())
+        ClawSecondaryButton(text = nativeString("Copy diagnostics"), icon = Icons.Default.ContentCopy, onClick = onCopyDiagnostics, modifier = Modifier.fillMaxWidth())
       }
     }
   }

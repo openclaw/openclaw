@@ -38,7 +38,7 @@ vi.mock("../components/board/board-document.tsx", () => ({
 }));
 // mock-isolation: root panel inputs do not require an emulator or terminal session owner.
 vi.mock("../components/terminal/terminal-panel-registration.tsx", () => ({
-  TerminalPanelHost: (props: NativeProps<Partial<TerminalInputs>>) => (
+  FocusTerminalPanel: (props: NativeProps<Partial<TerminalInputs>>) => (
     <openclaw-terminal-panel
       ref={props.ref}
       prop:client={props.client}

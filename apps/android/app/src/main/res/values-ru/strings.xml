@@ -2,18 +2,4 @@
     <string name="app_name">OpenClaw Node</string>
     <string name="cancel">Отмена</string>
     <string name="new_chat_in_worktree">Новый чат в worktree</string>
-    <string name="about_build_unknown">Неизвестно</string>
-    <string name="about_build_version_title">ВЕРСИЯ</string>
-    <string name="about_build_commit_title">КОММИТ</string>
-    <string name="about_build_built_title">СОБРАНО</string>
-    <string name="about_build_version_accessibility">Версия %1$s</string>
-    <string name="about_build_commit_accessibility">Git-коммит %1$s</string>
-    <string name="about_build_built_accessibility">Собрано %1$s UTC, метка времени %2$s</string>
-    <string name="about_build_date_accessibility">Дата сборки %1$s</string>
-    <string name="about_build_copy_commit">Скопировать полный хеш Git-коммита</string>
-    <string name="about_build_copy_timestamp">Скопировать полную метку времени сборки</string>
-    <string name="about_build_commit_clipboard_label">Git-коммит OpenClaw</string>
-    <string name="about_build_timestamp_clipboard_label">Метка времени сборки OpenClaw</string>
-    <string name="about_build_commit_copied">Git-коммит скопирован</string>
-    <string name="about_build_timestamp_copied">Метка времени сборки скопирована</string>
 </resources>

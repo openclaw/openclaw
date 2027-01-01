@@ -8,11 +8,32 @@ import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.isLocalCleartextGatewayHost
 import ai.openclaw.app.gatewayConnectionStatusForDisplay
+import ai.openclaw.app.i18n.NativeText
 import ai.openclaw.app.i18n.nativeString
-import ai.openclaw.app.manualGatewayEndpoint
+import ai.openclaw.app.i18n.nativeText
+import ai.openclaw.app.i18n.resolveNativeTextResource
 import ai.openclaw.app.ui.design.ClawDesignTheme
+import ai.openclaw.app.ui.design.ClawTheme
+import ai.openclaw.app.ui.design.MascotMood
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.WifiTethering
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -23,17 +44,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
-internal enum class OnboardingStep {
+internal enum class OnboardingStep(
+  val mascotMood: MascotMood = MascotMood.Idle,
+) {
   Welcome,
   Gateway,
   Manual,
-  Recovery,
-  NodeApproval,
-  Permissions,
+  Recovery(MascotMood.Working),
+  NodeApproval(MascotMood.Thinking),
+  Permissions(MascotMood.Curious),
 }
 
 /** Whether node access follows pairing or a permission change; each returns to where it was asked. */
@@ -51,9 +79,46 @@ internal enum class OnboardingGatewayInputSource(
   Manual(OnboardingStep.Manual),
 }
 
+/** Visible errors outrank step defaults; connected recovery is the only pre-handoff success surface. */
+internal fun onboardingMascotMood(
+  step: OnboardingStep,
+  recoveryState: GatewayRecoveryUiState? = null,
+): MascotMood {
+  if (recoveryState == GatewayRecoveryUiState.Failed) return MascotMood.Sad
+  return if (step == OnboardingStep.Recovery && recoveryState == GatewayRecoveryUiState.Connected) MascotMood.Celebrating else step.mascotMood
+}
+
 private const val NODE_APPROVAL_REFRESH_OBSERVE_TIMEOUT_MS = 750L
 private const val NODE_APPROVAL_AUTO_REFRESH_MS = 2_000L
 private const val NODE_ACCESS_CHECK_TIMEOUT_MS = 5_000L
+
+internal const val ANDROID_SETUP_GUIDE_URL = "https://docs.openclaw.ai/platforms/android"
+
+private val OnboardingHorizontalPadding = 24.dp
+private val OnboardingTopPadding = 12.dp
+private val OnboardingBottomPadding = 20.dp
+
+internal val OnboardingHeroTopOffset = 70.dp
+
+internal val OnboardingHeroTopOffsetAfterHeader = 0.dp
+
+internal val OnboardingHeroMarkSize = 78.dp
+
+internal val OnboardingButtonHeight = 56.dp
+
+internal val OnboardingActionGap = 10.dp
+
+private val OnboardingBottomInset = 16.dp
+
+internal fun onboardingContentPadding() =
+  PaddingValues(
+    start = OnboardingHorizontalPadding,
+    top = OnboardingTopPadding,
+    end = OnboardingHorizontalPadding,
+    bottom = OnboardingBottomPadding,
+  )
+
+internal fun Modifier.onboardingActionButton() = fillMaxWidth().height(OnboardingButtonHeight)
 
 internal fun onboardingStepAfterBack(
   step: OnboardingStep,
@@ -492,29 +557,39 @@ fun OnboardingFlow(
             return@ClawDesignTheme
           }
         }
-        // Read the admitted target instead of keeping the credential-bearing setup plan.
-        val target = viewModel.pairedGateways.value.firstOrNull { it.stableId == (onboardingTarget ?: viewModel.activeGatewayStableId.value) }
-        val endpoint = target?.let(::manualGatewayEndpoint)
-        GatewayConnectionIssueScreen(
-          gatewayName = gatewayName,
-          endpoint = endpoint,
-          problem = gatewayConnectionProblem,
-          report = gatewayRecoveryDiagnosticText(statusText, gatewayName, ready, showStatus && isNodeConnected, ready, gatewayConnectionProblem),
+        GatewayRecoveryScreen(
+          modifier = modifier,
+          statusText = statusText,
+          serverName = serverName,
+          attemptedGatewayName = attemptedGatewayName,
+          operatorConnected = ready,
+          nodeConnected = showStatus && isNodeConnected,
+          gatewayConnectionProblem = gatewayConnectionProblem,
           onBack = ::goBack,
           onRetry = viewModel::refreshGatewayConnection,
-          onReviewAddress = {
-            manualForm.clearSecret()
-            endpoint?.let { manualForm.prefill(gatewayDisplayAddress(it), it.tlsEnabled) }
-            step = OnboardingStep.Manual
-          },
-          onReviewProxyLogin = {
-            if (endpoint == null) {
+          onUseAuthenticatedSetup = { useNewCode(SetupMethodPage.Code) },
+          onConfigureProxy = {
+            // Connection admission persists the target before connecting. Read its non-secret
+            // endpoint after recreation rather than retaining the credential-bearing setup plan.
+            val target = viewModel.pairedGateways.value.firstOrNull { it.stableId == viewModel.activeGatewayStableId.value }
+            val host = target?.host
+            val port = target?.port
+            if (target == null || host == null || port == null) {
               step = OnboardingStep.Gateway
             } else {
               connectGateway(
                 plan =
                   GatewayConnectPlan(
-                    config = GatewayConnectConfig(endpoint.host, endpoint.port, endpoint.tlsEnabled, "", "", "", endpoint.contextPath),
+                    config =
+                      GatewayConnectConfig(
+                        host = host,
+                        port = port,
+                        tls = target.tls,
+                        contextPath = target.contextPath,
+                        bootstrapToken = "",
+                        token = "",
+                        password = "",
+                      ),
                     savedAuthAction = GatewaySavedAuthAction.PRESERVE,
                   ),
                 inputSource = lastGatewayInputSource,
@@ -522,9 +597,7 @@ fun OnboardingFlow(
               )
             }
           },
-          onNewSetupCode = { useNewCode(SetupMethodPage.Code) },
           onEnterFingerprint = viewModel::enterGatewayFingerprintManually,
-          modifier = modifier,
         )
       }
 
@@ -581,13 +654,118 @@ fun OnboardingFlow(
   }
 }
 
-internal enum class GatewayRecoveryUiState {
-  Connected,
-  ApprovalRequired,
-  Pairing,
-  Finishing,
-  Failed,
+@Composable
+internal fun OnboardingActions(content: @Composable ColumnScope.() -> Unit) {
+  Column(modifier = Modifier.fillMaxWidth()) {
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(OnboardingActionGap), content = content)
+    Spacer(modifier = Modifier.height(OnboardingBottomInset))
+  }
 }
+
+@Composable
+internal fun OnboardingHeader(
+  title: NativeText,
+  onBack: () -> Unit,
+) {
+  Surface(modifier = Modifier.fillMaxWidth(), color = ClawTheme.colors.canvas, contentColor = ClawTheme.colors.text) {
+    Box(modifier = Modifier.fillMaxWidth().height(ClawTheme.spacing.touchTarget), contentAlignment = Alignment.Center) {
+      Surface(
+        onClick = onBack,
+        modifier =
+          Modifier
+            .align(Alignment.CenterStart)
+            .size(ClawTheme.spacing.touchTarget),
+        color = Color.Transparent,
+        contentColor = ClawTheme.colors.text,
+      ) {
+        Box(contentAlignment = Alignment.CenterStart) {
+          Icon(imageVector = Icons.AutoMirrored.Filled.ArrowBack, contentDescription = nativeString("Back"), modifier = Modifier.size(23.dp))
+        }
+      }
+      Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 56.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        val resolvedTitle = title.resolveNativeTextResource()
+        if (resolvedTitle.isNotBlank()) {
+          Text(text = resolvedTitle, style = ClawTheme.type.title, color = ClawTheme.colors.text, textAlign = TextAlign.Center)
+        }
+      }
+    }
+  }
+}
+
+internal enum class GatewayRecoveryUiState(
+  val title: NativeText,
+  val message: NativeText,
+) {
+  Connected(
+    title = nativeText("Connected"),
+    message = nativeText("Your Gateway is ready."),
+  ),
+  ApprovalRequired(
+    title = nativeText("Pairing Gateway"),
+    message = nativeText("Approve this phone on the gateway.\nThen retry the connection."),
+  ),
+  Pairing(
+    title = nativeText("Pairing Gateway"),
+    message = nativeText("Approval is in progress.\nOpenClaw will reconnect automatically."),
+  ),
+  Finishing(
+    title = nativeText("Connecting Gateway"),
+    message = nativeText("OpenClaw is checking gateway and node access."),
+  ),
+  Failed(
+    title = nativeText("Connection issue"),
+    message = nativeText("Check the Gateway connection and try again."),
+  ),
+}
+
+internal enum class GatewayRecoveryPrimaryAction(
+  val text: NativeText,
+  val icon: ImageVector? = null,
+) {
+  Finish(text = nativeText("Continue")),
+  Retry(text = nativeText("Retry connection"), icon = Icons.Default.WifiTethering),
+  Back(text = nativeText("Go back"), icon = Icons.AutoMirrored.Filled.ArrowBack),
+  UseAuthenticatedSetup(text = nativeText("Use authenticated setup code"), icon = Icons.Default.QrCode2),
+}
+
+internal fun gatewayRecoveryPrimaryAction(
+  state: GatewayRecoveryUiState,
+  problem: GatewayConnectionProblem? = null,
+): GatewayRecoveryPrimaryAction? =
+  when (state) {
+    GatewayRecoveryUiState.Connected -> {
+      GatewayRecoveryPrimaryAction.Finish
+    }
+
+    GatewayRecoveryUiState.Failed -> {
+      when {
+        problem?.requiresVerifiedSignIn == true -> GatewayRecoveryPrimaryAction.UseAuthenticatedSetup
+        problem?.isNetworkFailure == true -> GatewayRecoveryPrimaryAction.Retry
+        else -> GatewayRecoveryPrimaryAction.Back
+      }
+    }
+
+    GatewayRecoveryUiState.ApprovalRequired -> {
+      GatewayRecoveryPrimaryAction.Retry
+    }
+
+    GatewayRecoveryUiState.Pairing,
+    GatewayRecoveryUiState.Finishing,
+    -> {
+      null
+    }
+  }
+
+internal fun gatewayRecoveryShowsDiagnosticAction(
+  state: GatewayRecoveryUiState,
+  gatewayConnectionProblem: GatewayConnectionProblem?,
+): Boolean =
+  state == GatewayRecoveryUiState.Failed ||
+    gatewayConnectionProblem != null
 
 internal fun gatewayRecoveryDiagnosticText(
   statusText: String,
@@ -599,7 +777,7 @@ internal fun gatewayRecoveryDiagnosticText(
   localizeLabel: (String) -> String = { label -> nativeString(label) },
 ): String =
   // Diagnostic labels are UI copy; values stay verbatim so copied evidence matches gateway state.
-  listOfNotNull(
+  listOf(
     localizeLabel("OpenClaw Android gateway diagnostic"),
     "${localizeLabel("Gateway")}: $gatewayName",
     "${localizeLabel("Status")}: $statusText",
@@ -608,10 +786,6 @@ internal fun gatewayRecoveryDiagnosticText(
     "${localizeLabel("Ready to continue")}: $gatewayPairingCanContinue",
     "${localizeLabel("Error code")}: ${gatewayConnectionProblem?.code ?: "n/a"}",
     "${localizeLabel("Reason")}: ${gatewayConnectionProblem?.reason ?: "n/a"}",
-    gatewayConnectionProblem
-      ?.takeIf { it.code == "PROTOCOL_MISMATCH" }
-      ?.let { protocolMismatchVersions(it.clientMinProtocol, it.clientMaxProtocol, it.expectedProtocol) }
-      ?.let { "${localizeLabel("Protocol versions")}: $it" },
     "${localizeLabel("Request ID")}: ${gatewayConnectionProblem?.requestId ?: "n/a"}",
     "${localizeLabel("Next step")}: ${gatewayConnectionProblem?.recommendedNextStep ?: "n/a"}",
     "${localizeLabel("Retryable")}: ${gatewayConnectionProblem?.retryable ?: false}",
@@ -737,6 +911,15 @@ private fun recoveryGatewayProtocolMismatchDetail(gatewayConnectionProblem: Gate
       else -> nativeString("The app and Gateway use incompatible protocol versions. Update OpenClaw on both, then retry.")
     }
   return protocolMismatchVersions(clientMin, clientMax, expected)?.let { nativeString("\$summary \$details", summary, it) } ?: summary
+}
+
+internal fun recoveryGatewayProtocolMismatchCommand(
+  gatewayConnectionProblem: GatewayConnectionProblem?,
+): String? {
+  if (gatewayConnectionProblem?.code != "PROTOCOL_MISMATCH") return null
+  val clientMin = gatewayConnectionProblem.clientMinProtocol ?: return null
+  val expected = gatewayConnectionProblem.expectedProtocol ?: return null
+  return "openclaw update".takeIf { clientMin > expected }
 }
 
 private fun protocolMismatchVersions(

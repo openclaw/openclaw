@@ -189,8 +189,19 @@ private struct ChatKeyboardHold: ViewModifier {
     }
 }
 
+/// Presents the model picker from outside the chat, for a host whose updates would present the chat's own sheet again
+/// and lose the page that is open in it.
+@MainActor
+@Observable
+public final class OpenClawChatPanelStage {
+    fileprivate var chat: ChatModelPickerPresenter.Chat?
+
+    public init() {}
+}
+
 extension EnvironmentValues {
     @Entry var openClawChatComposerPanels: ChatComposerPanelController?
+    @Entry public var openClawChatPanelStage: OpenClawChatPanelStage?
 }
 
 extension View {
@@ -198,17 +209,60 @@ extension View {
     public func openClawChatComposerPanels(viewModel: OpenClawChatViewModel) -> some View {
         self.modifier(ChatComposerPanelHost(viewModel: viewModel))
     }
+
+    /// Presents the model picker for the chats inside that use this stage.
+    public func openClawChatPanelStage(_ stage: OpenClawChatPanelStage) -> some View {
+        self.modifier(ChatModelPickerPresenter(chat: stage.chat, onGone: { stage.chat = nil }))
+    }
 }
 
-/// Hosts the composer's panels: the model picker as a system sheet and the effort bar above the composer.
+private struct ChatModelPickerPresenter: ViewModifier {
+    struct Chat {
+        let controller: ChatComposerPanelController
+        let viewModel: OpenClawChatViewModel
+    }
+
+    let chat: Chat?
+    var onGone: () -> Void = {}
+
+    func body(content: Content) -> some View {
+        let isPresented = self.chat?.controller.panel == .model
+        content.sheet(
+            isPresented: Binding(
+                get: { isPresented },
+                set: { if !$0, let chat, chat.controller.panel == .model { chat.controller.dismiss() } }),
+            content: {
+                if let chat {
+                    ChatModelPickerSheet(
+                        viewModel: chat.viewModel,
+                        // A model whose credentials block send opens on sign-in from the chip as well.
+                        opensAccounts: chat.controller.opensAccounts ||
+                            chat.viewModel.composerModelAvailabilityMessage != nil,
+                        onClose: { chat.controller.dismiss() })
+                        .onChange(of: chat.viewModel.sessionKey) { _, _ in chat.controller.dismiss() }
+                        .openClawSheetHeaderEdge()
+                        .modifier(SheetOverKeyboard(
+                            willLeave: { chat.controller.pickerWillLeave() },
+                            isGone: {
+                                chat.controller.pickerDidDismiss()
+                                if chat.controller.panel != .model { self.onGone() }
+                            }))
+                }
+            })
+    }
+}
+
+/// Hosts the composer's panels: the model picker as a system sheet, on the stage if there is one, and the effort bar.
 struct ChatComposerPanelHost: ViewModifier {
     let viewModel: OpenClawChatViewModel
 
     @State private var controller = ChatComposerPanelController()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openClawToastPresenter) private var toastPresenter
+    @Environment(\.openClawChatPanelStage) private var stage
 
     func body(content: Content) -> some View {
+        let chat = ChatModelPickerPresenter.Chat(controller: self.controller, viewModel: self.viewModel)
         content
             .modifier(ChatKeyboardHold(controller: self.controller))
             .environment(\.openClawChatComposerPanels, self.controller)
@@ -223,23 +277,13 @@ struct ChatComposerPanelHost: ViewModifier {
                 .animation(self.reduceMotion ? nil : .smooth(duration: 0.22), value: self.controller.panel == .effort)
             }
             .coordinateSpace(name: ObjectIdentifier(self.controller))
-            .sheet(
-                isPresented: Binding(
-                    get: { self.controller.panel == .model },
-                    set: { if !$0, self.controller.panel == .model { self.controller.dismiss() } }),
-                content: {
-                    ChatModelPickerSheet(
-                        viewModel: self.viewModel,
-                        // A model whose credentials block send opens on sign-in from the chip as well.
-                        opensAccounts: self.controller.opensAccounts ||
-                            self.viewModel.composerModelAvailabilityMessage != nil,
-                        onClose: { self.controller.dismiss() })
-                        .onChange(of: self.viewModel.sessionKey) { _, _ in self.controller.dismiss() }
-                        .openClawSheetHeaderEdge()
-                        .modifier(SheetOverKeyboard(
-                            willLeave: { self.controller.pickerWillLeave() },
-                            isGone: { self.controller.pickerDidDismiss() }))
-                })
+            .modifier(ChatModelPickerPresenter(chat: self.stage == nil ? chat : nil))
+            .onChange(of: self.controller.panel == .model ? ObjectIdentifier(self.viewModel) : nil) { _, shown in
+                if shown != nil { self.stage?.chat = chat }
+            }
+            .onDisappear {
+                if self.controller.panel == .model { self.controller.dismiss() }
+            }
             // A change to effort, speed or the model that didn't save says so in the app's toast.
             .onChange(of: self.viewModel.settingsChangeFailure?.id) { _, _ in
                 guard let failure = self.viewModel.settingsChangeFailure else { return }
@@ -276,6 +320,7 @@ struct ChatComposerPanelHost: ViewModifier {
         }
         .frame(width: composer.width, height: room)
         .position(x: composer.midX, y: top + room / 2)
+        .modifier(ChatFloatingPanel())
         .transition(.opacity.combined(with: .offset(y: 6)))
     }
 

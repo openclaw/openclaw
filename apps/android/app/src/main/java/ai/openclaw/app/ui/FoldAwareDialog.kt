@@ -20,9 +20,13 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,11 +47,14 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.round
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 
@@ -55,6 +62,8 @@ import androidx.compose.ui.window.SecureFlagPolicy
 internal fun FoldAwareDialog(
   onDismissRequest: () -> Unit,
   title: String,
+  margin: Dp = 24.dp,
+  maxWidth: Dp = 560.dp,
   dismissOnBackPress: Boolean = true,
   dismissOnClickOutside: Boolean = true,
   securePolicy: SecureFlagPolicy = SecureFlagPolicy.Inherit,
@@ -69,8 +78,14 @@ internal fun FoldAwareDialog(
   val dismiss by rememberUpdatedState(onDismissRequest)
   val outsideEnabled by rememberUpdatedState(dismissOnClickOutside)
 
+  // Android dims windows only in black, so a faint full-window tint carries the theme's scrim color.
+  val scrim = MaterialTheme.colorScheme.scrim
+  val peak = maxOf(scrim.red, scrim.green, scrim.blue)
+  val tint = if (peak == 0f) Color.Transparent else Color(scrim.red / peak, scrim.green / peak, scrim.blue / peak, scrim.alpha * peak)
+
   AppDialog(
     onDismissRequest = onDismissRequest,
+    dimAmount = 1f - (1f - scrim.alpha) / (1f - tint.alpha),
     properties =
       DialogProperties(
         dismissOnBackPress = dismissOnBackPress,
@@ -87,7 +102,7 @@ internal fun FoldAwareDialog(
         if (page) {
           Modifier.fillMaxSize().background(ClawTheme.colors.canvas)
         } else {
-          Modifier.fillMaxSize().dismissOnOutsideTap(Unit, { promptBounds }) {
+          Modifier.fillMaxSize().background(tint).dismissOnOutsideTap(Unit, { promptBounds }) {
             if (outsideEnabled) dismiss()
           }
         },
@@ -107,12 +122,12 @@ internal fun FoldAwareDialog(
             .recalculateWindowInsets()
             .clipToBounds()
             .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(24.dp),
+            .padding(margin),
           contentAlignment = Alignment.Center,
         ) {
           Box(
             Modifier
-              .widthIn(max = 560.dp)
+              .widthIn(max = maxWidth)
               .fillMaxWidth()
               .onGloballyPositioned { promptBounds = it.boundsInRoot() }
               .semantics { paneTitle = title },
@@ -171,6 +186,9 @@ internal fun Modifier.dismissOnOutsideTap(
     }
   }
 
+internal val promptMargin = 20.dp
+internal val promptMaxWidth = 390.dp
+
 @Composable
 internal fun FoldAwarePrompt(
   onDismissRequest: () -> Unit,
@@ -179,22 +197,39 @@ internal fun FoldAwarePrompt(
   text: @Composable () -> Unit,
   actions: @Composable () -> Unit,
 ) {
-  FoldAwareDialog(onDismissRequest = onDismissRequest, title = title) {
-    Surface(
-      modifier = Modifier.fillMaxWidth(),
-      shape = RoundedCornerShape(ClawTheme.radii.sheet),
-      color = containerColor,
-      contentColor = ClawTheme.colors.text,
-    ) {
-      // Scroll the entire unweighted prompt, including every action, within the safe viewport.
-      Column(
-        modifier = Modifier.verticalScroll(rememberScrollState()).padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-      ) {
-        Text(title, style = ClawTheme.type.section, color = ClawTheme.colors.text)
-        text()
+  FoldAwareDialog(onDismissRequest = onDismissRequest, title = title, margin = promptMargin, maxWidth = promptMaxWidth) {
+    // Scroll the entire unweighted prompt, including every action, within the safe viewport.
+    PromptSurface(containerColor, scrolls = true, title = { Text(title) }, text = text, actions = actions)
+  }
+}
+
+@Composable
+internal fun PromptSurface(
+  containerColor: Color,
+  scrolls: Boolean,
+  title: (@Composable () -> Unit)?,
+  text: (@Composable () -> Unit)?,
+  actions: @Composable () -> Unit,
+) {
+  val typography = MaterialTheme.typography
+  Surface(
+    modifier = Modifier.fillMaxWidth(),
+    shape = RoundedCornerShape(ClawTheme.radii.sheet),
+    color = containerColor,
+    contentColor = ClawTheme.colors.text,
+  ) {
+    Column((if (scrolls) Modifier.verticalScroll(rememberScrollState()) else Modifier).padding(start = 22.dp, top = 22.dp, end = 22.dp, bottom = 16.dp)) {
+      title?.let { ProvideTextStyle(ClawTheme.type.title, it) }
+      text?.let {
+        Box((if (scrolls) Modifier else Modifier.weight(1f, fill = false)).padding(top = if (title == null) 0.dp else 16.dp)) {
+          CompositionLocalProvider(LocalContentColor provides ClawTheme.colors.textMuted) {
+            ProvideTextStyle(ClawTheme.type.label.copy(fontWeight = FontWeight.Medium, lineHeight = 21.sp), it)
+          }
+        }
+      }
+      MaterialTheme(typography = typography.copy(labelLarge = typography.labelLarge.copy(fontWeight = FontWeight.Bold))) {
         FlowRow(
-          modifier = Modifier.fillMaxWidth(),
+          modifier = Modifier.fillMaxWidth().padding(top = 22.dp),
           horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
           verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {

@@ -93,8 +93,9 @@ describe("memory manager retained worker reads", () => {
         { code: "DEP_PLUGIN_SDK", type: "DeprecationWarning" },
       ],
     ]);
-    expect(String(statusWarnings()[0]?.[0])).toContain("Final compatibility day: 2026-12-31");
-    expect(String(statusWarnings()[0]?.[0])).toContain("first January 2027 stable release");
+    expect(String(statusWarnings()[0]?.[0])).toContain(
+      "removal is pending until published plugins have migrated",
+    );
   });
 
   it("keeps transcript statistics off the host during session catch-up", async () => {

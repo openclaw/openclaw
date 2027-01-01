@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.UnfoldLess
 import androidx.compose.material.icons.outlined.Folder
@@ -43,7 +42,6 @@ internal fun ChatSystemDividerRow(item: ChatTimelineItem.SystemDivider) {
         SystemDividerKind.Compaction -> Icons.Default.UnfoldLess
         SystemDividerKind.Reset -> Icons.Default.Restore
         SystemDividerKind.ProjectMove -> Icons.Outlined.Folder
-        SystemDividerKind.GatewayRestart -> Icons.Default.Refresh
       },
     label = item.label,
     metric = item.metric,
