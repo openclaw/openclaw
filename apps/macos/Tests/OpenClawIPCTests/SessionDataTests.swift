@@ -24,6 +24,29 @@ struct SessionDataTests {
         ])
     }
 
+    @MainActor
+    @Test(arguments: ["main", "work", nil] as [String?])
+    func `session menu actions retain the listed agent`(agentID: String?) throws {
+        var entry: [String: String] = ["key": "global", "kind": "global"]
+        entry["agentId"] = agentID
+        let response = try JSONDecoder().decode(
+            OpenClawChatSessionsListResponse.self,
+            from: JSONSerialization.data(withJSONObject: ["sessions": [entry]]))
+        let row = try #require(SessionLoader.rows(
+            from: response.sessions,
+            defaults: SessionDefaults(model: "fixture", contextTokens: 100)).first)
+        #expect(row.agentId == agentID)
+
+        let reset = OpenClawChatGatewayRequests.resetSession(sessionKey: row.key, agentID: row.agentId)
+        let compact = OpenClawChatGatewayRequests.compactSession(
+            sessionKey: row.key, agentID: row.agentId, maxLines: 400)
+        let expected = OpenClawChatGatewayRequests.resetSession(sessionKey: "global", agentID: agentID)
+        #expect(reset == expected)
+        #expect(compact.params["agentId"] == expected.params["agentId"])
+        #expect(compact.params["key"] == expected.params["key"])
+        #expect(compact.params["maxLines"]?.value as? Int == 400)
+    }
+
     @Test(arguments: [(250_000, 200_000, 100), (Int.max, 1, 100), (1, 8, 13)])
     func `session token stats round and clamp before integer conversion`(
         total: Int, contextTokens: Int, expected: Int)
