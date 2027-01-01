@@ -6,6 +6,7 @@ import { afterAll, beforeEach, describe, expect, it as baseIt, vi } from "vitest
 import {
   awaitGateBeforeSettlement,
   createDeferred,
+  nextEventLoopTurn,
   withinTest,
 } from "../../../test/helpers/promise.js";
 import {
@@ -238,14 +239,17 @@ afterAll(() => {
 });
 
 describe("session event target custody", () => {
-  it.for(["queued", "direct"] as const)(
+  it.for(["queued", "direct", "queued-write"] as const)(
     "retains a steered task failure through the %s event boundary",
     async (mode, { receiptState: { env }, signal }) => {
       const target = await captureTarget("main", sessionKey, { env });
       const cause = new Error("task delivery failed after model completion");
+      const siblingStarted = createDeferred();
+      const siblingRelease = createDeferred();
+      let hookSettled = false;
       const deliver = Object.assign(
         vi.fn(async (_batch: QueuedFollowupReplyBatch) => {
-          if (mode === "direct") {
+          if (mode !== "queued") {
             throw cause;
           }
         }),
@@ -286,6 +290,26 @@ describe("session event target custody", () => {
             Provider: route.channel,
             From: route.to,
           });
+          if (mode !== "queued") {
+            const sibling = {
+              ...incoming,
+              queuedFollowupReplyDisposition: {
+                kind: "deliver" as const,
+                sendPolicy: "allow" as const,
+                deliver: Object.assign(
+                  async () => {
+                    siblingStarted.resolve();
+                    await siblingRelease.promise;
+                  },
+                  { ownsCompletion: deliver.ownsCompletion },
+                ),
+              },
+            };
+            adoptSteeredReplyCompletion(operation, sibling, {
+              Provider: route.channel,
+              From: route.to,
+            });
+          }
           recordSteeredReplyCompletion(operation, { kind: "completed" });
           execution.onStarted("event-run");
           if (mode === "queued") {
@@ -298,14 +322,39 @@ describe("session event target custody", () => {
               completion: { kind: "failed", error: cause.message },
             });
           } else {
-            await expect(execution.onDelivered!()).rejects.toBe(cause);
+            const finished =
+              mode === "direct"
+                ? execution.onDelivered!()
+                : replyOptions!.onQueuedFollowupReplyBatch!({
+                    kind: "queued-followup",
+                    runId: "event-run",
+                    originatingChannel: route.channel,
+                    payloads: [],
+                    completion: { kind: "completed" },
+                  });
+            await expect(
+              Promise.resolve(finished).finally(() => {
+                hookSettled = true;
+              }),
+            ).rejects.toBe(cause);
           }
           return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
         } finally {
           operation.complete();
         }
       });
-      const outcome = await withinTest(enqueueCompletion(target).settled, signal);
+      const settled = enqueueCompletion(target).settled;
+      try {
+        if (mode !== "queued") {
+          await withinTest(siblingStarted.promise, signal);
+          await nextEventLoopTurn();
+          expect(hookSettled).toBe(false);
+        }
+      } finally {
+        siblingRelease.resolve();
+        await withinTest(settled, signal);
+      }
+      const outcome = await settled;
       expect(outcome).toMatchObject({
         status: "failed",
         executionStarted: true,

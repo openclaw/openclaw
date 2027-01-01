@@ -168,7 +168,7 @@ describe("prepared reply routing", () => {
     }
   });
 
-  it.for(["stored", "rejected"] as const)(
+  it.for(["stored", "rejected", "declined"] as const)(
     "preserves the earlier reply and confirms only a stored joined answer: %s",
     async (writeOutcome, { signal }) => {
       const scope = { agentId: "main", sessionKey: "agent:main:joined-event" };
@@ -191,6 +191,9 @@ describe("prepared reply routing", () => {
           await writeGate.promise;
           if (writeOutcome === "rejected") {
             throw new Error("task write rejected");
+          }
+          if (writeOutcome === "declined") {
+            return { visibleReplySent: false };
           }
           taskWrites.push(batch.payloads.map((payload) => payload.text ?? ""));
         },
