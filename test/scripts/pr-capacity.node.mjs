@@ -631,75 +631,81 @@ describe("protected contributor capacity", () => {
     );
     assert.equal([...h.state.values()].filter((item) => item.pr.state === "open").length, 20);
   });
-  for (const phase of [
-    "candidate",
-    "inventory-start",
-    "inventory-end",
-    "snapshot",
-    "quota-label",
-    "notice",
+  for (const [previousLabel, nextLabel] of [
+    ["size: S", "size: M"],
+    ["ui", "scripts"],
+    ["plugin: knowledge", "channel: discord"],
   ]) {
-    for (const count of [20, 21]) {
-      it(`settles ${count}-PR admission when Labeler changes size labels at ${phase}`, async () => {
-        const h = harness(inventory(count));
-        const target = h.state.get(count);
-        target.pr.labels.push({ name: "size: S" });
-        let relabeled = false;
-        const relabel = () => {
-          relabeled = true;
-          target.pr.labels = target.pr.labels.filter((label) => !label.name.startsWith("size: "));
-          target.pr.labels.push({ name: "size: M" });
-          target.pr.updated_at = new Date(NOW).toISOString();
-        };
-        if (phase === "candidate") {
-          const read = h.github.rest.pulls.listFiles;
-          h.github.rest.pulls.listFiles = async (...args) => {
-            relabel();
-            return read(...args);
+    for (const phase of [
+      "candidate",
+      "inventory-start",
+      "inventory-end",
+      "snapshot",
+      "quota-label",
+      "notice",
+    ]) {
+      for (const count of [20, 21]) {
+        it(`settles ${count}-PR admission when Labeler changes ${previousLabel} to ${nextLabel} at ${phase}`, async () => {
+          const h = harness(inventory(count));
+          const target = h.state.get(count);
+          target.pr.labels.push({ name: previousLabel });
+          let relabeled = false;
+          const relabel = () => {
+            relabeled = true;
+            target.pr.labels = target.pr.labels.filter((label) => label.name !== previousLabel);
+            target.pr.labels.push({ name: nextLabel });
+            target.pr.updated_at = new Date(NOW).toISOString();
           };
-        } else if (phase.startsWith("inventory-")) {
-          const read = h.github.graphql;
-          let inventories = 0;
-          h.github.graphql = async (query, variables) => {
-            if (variables.login) {
-              inventories++;
-              if (phase === "inventory-end" && inventories === 2) {
+          if (phase === "candidate") {
+            const read = h.github.rest.pulls.listFiles;
+            h.github.rest.pulls.listFiles = async (...args) => {
+              relabel();
+              return read(...args);
+            };
+          } else if (phase.startsWith("inventory-")) {
+            const read = h.github.graphql;
+            let inventories = 0;
+            h.github.graphql = async (query, variables) => {
+              if (variables.login) {
+                inventories++;
+                if (phase === "inventory-end" && inventories === 2) {
+                  relabel();
+                }
+              }
+              const result = await read(query, variables);
+              if (variables.login && phase === "inventory-start" && inventories === 1) {
                 relabel();
               }
-            }
-            const result = await read(query, variables);
-            if (variables.login && phase === "inventory-start" && inventories === 1) {
-              relabel();
-            }
-            return result;
-          };
-        } else if (phase === "snapshot") {
-          const read = h.github.graphql;
-          h.github.graphql = async (query, variables) => {
-            if (variables.number === count && !relabeled) {
-              relabel();
-            }
-            return read(query, variables);
-          };
-        } else if (phase === "notice") {
-          h.onComment = relabel;
-        } else {
-          const read = h.github.rest.issues.getLabel;
-          h.github.rest.issues.getLabel = async (params) => {
-            if (params.name === "r: too-many-prs") {
-              relabel();
-            }
-            return read(params);
-          };
-        }
-        await h.run();
-        assert.deepEqual(closed(h), count === 21 ? [21] : []);
-        assert.ok(relabeled);
-        assert.ok(h.writes.some((write) => write.method === "comment"));
-        if (count === 20) {
-          assert.ok(target.comments.some((comment) => comment.body.includes(" admitted -->")));
-        }
-      });
+              return result;
+            };
+          } else if (phase === "snapshot") {
+            const read = h.github.graphql;
+            h.github.graphql = async (query, variables) => {
+              if (variables.number === count && !relabeled) {
+                relabel();
+              }
+              return read(query, variables);
+            };
+          } else if (phase === "notice") {
+            h.onComment = relabel;
+          } else {
+            const read = h.github.rest.issues.getLabel;
+            h.github.rest.issues.getLabel = async (params) => {
+              if (params.name === "r: too-many-prs") {
+                relabel();
+              }
+              return read(params);
+            };
+          }
+          await h.run();
+          assert.deepEqual(closed(h), count === 21 ? [21] : []);
+          assert.ok(relabeled);
+          assert.ok(h.writes.some((write) => write.method === "comment"));
+          if (count === 20) {
+            assert.ok(target.comments.some((comment) => comment.body.includes(" admitted -->")));
+          }
+        });
+      }
     }
   }
   for (const count of [21, 22]) {
@@ -783,7 +789,19 @@ describe("protected contributor capacity", () => {
     });
   }
 
-  for (const label of ["hold", "r: too-many-prs-override", READY]) {
+  for (const label of [
+    "hold",
+    "r: too-many-prs-override",
+    READY,
+    "dirty",
+    "invalid",
+    "trigger-response",
+    "status: ⏳ waiting on author",
+    "proof: sufficient",
+    "triage: blank-template",
+    "security",
+    "p1",
+  ]) {
     it(`does not ignore a concurrent ${label} change as cosmetic`, async () => {
       const h = harness(inventory(21));
       const read = h.github.rest.issues.getLabel;
@@ -851,14 +869,42 @@ describe("protected contributor capacity", () => {
     await h.run();
     assert.deepEqual(closed(h), [22]);
   });
-  it("rechecks all capacity after the closure notice and preserves a newly available slot", async () => {
-    const h = harness(inventory(21));
-    h.onComment = () => {
-      h.state.get(1).pr.state = "closed";
-    };
-    await assert.rejects(h.run(), /capacity changed before closure/);
-    assert.deepEqual(closed(h), []);
-  });
+  for (const action of ["opened", "reopened"]) {
+    it(`settles ${action} admission when the final check finds a free slot and preserves it on replay`, async () => {
+      const h = harness(inventory(21), 21, action);
+      const target = h.state.get(21);
+      if (action === "reopened") {
+        target.pr.updated_at = new Date(NOW).toISOString();
+        target.timeline.push({
+          id: 900,
+          event: "reopened",
+          created_at: target.pr.updated_at,
+          actor: author,
+        });
+        h.context.payload.pull_request = structuredClone(target.pr);
+      }
+      h.onComment = () => {
+        h.state.get(1).pr.state = "closed";
+      };
+      await h.run();
+      assert.deepEqual(closed(h), []);
+      assert.ok(!target.pr.labels.some((label) => label.name === "r: too-many-prs"));
+      const receipts = target.comments.filter((comment) => comment.body.includes(" admitted -->"));
+      assert.equal(receipts.length, 1);
+      assert.ok(
+        receipts[0].body.includes(
+          `episode=${action === "opened" ? "initial" : "reopen-900"} admitted`,
+        ),
+      );
+      assert.ok(receipts[0].body.includes("20/20 active, 0/10 protected"));
+      h.onComment = null;
+      h.state.get(1).pr.state = "open";
+      await h.run();
+      assert.deepEqual(closed(h), []);
+      assert.equal(target.comments.length, 2);
+      assert.ok(!target.pr.labels.some((label) => label.name === "r: too-many-prs"));
+    });
+  }
   for (const kind of ["human-reply", "security-marker"]) {
     it(`preserves ${kind} observed during the final post-notice inventory scan`, async () => {
       const h = harness(inventory(21));
@@ -996,6 +1042,39 @@ describe("protected contributor capacity", () => {
       }
     });
   }
+  for (const exemption of ["role", "team", "association", "label"]) {
+    for (const action of ["opened", "reopened", "synchronize"]) {
+      it(`clears stale quota labels for a privileged author via ${exemption} on ${action}`, async () => {
+        const h = harness(inventory(21), 21, action);
+        const target = h.state.get(21);
+        target.pr.labels.push({ name: "r: too-many-prs" }, { name: "scripts" });
+        if (exemption === "role") {
+          h.github.rest.repos.getCollaboratorPermissionLevel = async () => ({
+            data: { permission: "maintain", role_name: "maintain", user: author },
+          });
+        } else if (exemption === "team") {
+          h.github.rest.teams.getMembershipForUserInOrg = async () => ({
+            data: { state: "active" },
+          });
+        } else if (exemption === "association") {
+          target.pr.author_association = "MEMBER";
+        } else {
+          target.pr.labels.push({ name: "maintainer" });
+        }
+        await h.run();
+        assert.deepEqual(closed(h), []);
+        assert.ok(!target.pr.labels.some((label) => label.name === "r: too-many-prs"));
+        assert.ok(target.pr.labels.some((label) => label.name === "scripts"));
+        assert.deepEqual(
+          h.writes.map((write) => write.method),
+          ["unlabel"],
+        );
+        await h.run();
+        assert.equal(h.writes.length, 1);
+      });
+    }
+  }
+
   it("does not turn a bare ready label on a draft into a quota exemption", async () => {
     const h = harness(inventory(21));
     h.state.get(21).pr.draft = true;

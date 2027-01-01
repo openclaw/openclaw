@@ -862,8 +862,8 @@ async function applyResponseRule(
   ) {
     throw new Error("Barnacle target changed after notice; closure withheld");
   }
-  if (beforeClose) {
-    await beforeClose(final);
+  if (beforeClose && (await beforeClose(final)) === false) {
+    return;
   }
   await github.rest.issues.update({
     ...target,
@@ -975,6 +975,28 @@ export async function runBarnacleAutoResponse({
     return live;
   };
   try {
+    if (
+      context.payload.pull_request &&
+      ["opened", "reopened", "synchronize"].includes(context.payload.action)
+    ) {
+      const current = await freshTarget(github, context, target.number);
+      const labels = new Set((current.labels ?? []).map((label) => label.name ?? label));
+      if (
+        current.state === "open" &&
+        !current.merged &&
+        labels.has(activePrLimitLabel) &&
+        (await isPrivilegedTargetAuthor(
+          github,
+          context,
+          current,
+          labels,
+          createMaintainerChecker(github, context),
+        ))
+      ) {
+        await removeLabels(github, context, current.number, [activePrLimitLabel], labels);
+        return;
+      }
+    }
     const live = await admit();
     expectedTarget = structuredClone(live);
     const guarded = { ...github, rest: { ...github.rest, issues: { ...github.rest.issues } } };
@@ -1331,6 +1353,17 @@ async function applyCapacityAdmission({
       .addRaw(reason)
       .write();
   };
+  const settleAdmission = async (decision) => {
+    const labels = new Set(decision.candidate.pr.labels.map((label) => label.name ?? label));
+    await removeLabels(github, context, pullRequest.number, [activePrLimitLabel], labels);
+    if (!admittedCapacity(decision.candidate)) {
+      await github.rest.issues.createComment({
+        ...context.repo,
+        issue_number: pullRequest.number,
+        body: capacityNotice(decision, true),
+      });
+    }
+  };
   const current = await freshTarget(github, context, pullRequest.number);
   const decision = await readContributorCapacity({
     github,
@@ -1348,7 +1381,7 @@ async function applyCapacityAdmission({
   const episode = capacityEpisode(decision.candidate);
   const event = context.capacityEvent;
   if (admittedCapacity(decision.candidate)) {
-    await removeLabels(github, context, pullRequest.number, [activePrLimitLabel], labelSet);
+    await settleAdmission(decision);
     return;
   }
   if (
@@ -1361,12 +1394,7 @@ async function applyCapacityAdmission({
     return;
   }
   if (decision.status === "admit" || decision.status === "exempt") {
-    await removeLabels(github, context, pullRequest.number, [activePrLimitLabel], labelSet);
-    await github.rest.issues.createComment({
-      ...context.repo,
-      issue_number: pullRequest.number,
-      body: capacityNotice(decision, true),
-    });
+    await settleAdmission(decision);
     return;
   }
   await markCapacityRestriction({ github, context, core, candidate: decision.candidate.pr });
@@ -1378,6 +1406,15 @@ async function applyCapacityAdmission({
     async (postNotice) => {
       const candidate = await freshTarget(github, context, pullRequest.number);
       const final = await readContributorCapacity({ github, checksGithub, context, candidate });
+      if (
+        final.status === "admit" &&
+        final.episode === decision.episode &&
+        humanActivityAt(final.candidate) === humanActivityAt(postNotice) &&
+        !securityProtection(final.candidate.comments, final.candidate.pr)
+      ) {
+        await settleAdmission(final);
+        return false;
+      }
       if (
         final.status !== "restrict" ||
         final.episode !== decision.episode ||
@@ -1392,6 +1429,7 @@ async function applyCapacityAdmission({
         );
         throw new Error("Contributor capacity changed before closure");
       }
+      return true;
     },
     "capacity",
   );

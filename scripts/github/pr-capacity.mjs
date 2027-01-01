@@ -19,7 +19,12 @@ export function capacityAdmissionKey(pr) {
   return JSON.stringify([
     admissionKey({
       ...pr,
-      labels: labelsOf(pr).filter((label) => !/^size: (xs|s|m|l|xl)$/.test(label)),
+      labels: labelsOf(pr).filter(
+        (label) =>
+          /^(r:|status:|proof:|triage:|merge-risk:)/.test(label) ||
+          ["dirty", "invalid", "trigger-response"].includes(label) ||
+          cheapProtection({ state: "open", head: pr.head, labels: [label] }) === "protected-label",
+      ),
     }),
     pr.draft,
     pr.base?.ref,
