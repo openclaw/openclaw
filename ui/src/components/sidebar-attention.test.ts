@@ -8,7 +8,11 @@ import { createDeferred as deferred } from "../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { ModelAuthStatusResult } from "../api/types.ts";
 import type { ApplicationContext, ApplicationGateway } from "../app/context.ts";
-import { client as mockClient, createGatewayHarness } from "../app/overlays-access.test-support.ts";
+import {
+  approvalRecord,
+  client as mockClient,
+  createGatewayHarness,
+} from "../app/overlays-access.test-support.ts";
 import { createApplicationOverlays } from "../app/overlays.ts";
 import {
   createSidebarAttentionStore,
@@ -982,11 +986,13 @@ ${"detail".repeat(60)}  end"`,
         undefined,
         expect.objectContaining({ id: "selected" }),
       );
-      expect(request).toHaveBeenCalledWith("approval.resolve", {
-        id: "selected",
-        kind: "exec",
-        decision: "allow-once",
-      });
+      await waitForFast(() =>
+        expect(request).toHaveBeenCalledWith("approval.resolve", {
+          id: "selected",
+          kind: "exec",
+          decision: "allow-once",
+        }),
+      );
       await waitForFast(() =>
         expect(element.querySelector<HTMLButtonElement>(decisionSelector)?.disabled).toBe(true),
       );
@@ -1002,7 +1008,10 @@ ${"detail".repeat(60)}  end"`,
       if (reopen) {
         tab.focus();
       }
-      resolution.resolve({ ok: true });
+      resolution.resolve({
+        applied: true,
+        ...approvalRecord("selected", "allowed", "allow-once"),
+      });
       await decideApproval.mock.results[0]!.value;
       flush();
 
@@ -1015,7 +1024,10 @@ ${"detail".repeat(60)}  end"`,
         ),
       );
     } finally {
-      resolution.resolve({ ok: true });
+      resolution.resolve({
+        applied: true,
+        ...approvalRecord("selected", "allowed", "allow-once"),
+      });
       overlays.dispose();
     }
   });

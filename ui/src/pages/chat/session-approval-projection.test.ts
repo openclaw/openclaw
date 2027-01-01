@@ -1,10 +1,7 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { LOGIN_APPROVAL_WARNING } from "../../../../src/infra/exec-approvals-core.ts";
-import {
-  parseApprovalRequestedEvent,
-  resolveApprovalRequest,
-  type ExecApprovalRequest,
-} from "../../app/exec-approval.ts";
+import { resolveApprovalRequest } from "../../app/approval-records.ts";
+import { parseApprovalRequestedEvent, type ExecApprovalRequest } from "../../app/exec-approval.ts";
 import { chatHistoryRequests } from "./chat-history-state.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { createSessionEventState, emitGatewayEvent } from "./chat-state.test-support.ts";
@@ -89,11 +86,18 @@ describe("session approval projection", () => {
     expect(select(dev)?.request).toMatchObject({ cwd: "/work/dev", envKeys: ["TZ"] });
     const shown = select(prod);
     expect(shown?.request.cwd).toBe("/work/prod");
-    const client = { request: vi.fn().mockResolvedValue({}) };
+    const client = {
+      request: vi.fn().mockResolvedValue({
+        applied: true,
+        approval: { id: session.id, status: "allowed", decision: "allow-once" },
+      }),
+    };
     await expect(
       resolveApprovalRequest(client, dev, "allow-once", shown ?? undefined),
     ).rejects.toThrow("approval changed");
-    await resolveApprovalRequest(client, prod, "allow-once", shown ?? undefined);
+    await expect(
+      resolveApprovalRequest(client, prod, "allow-once", shown ?? undefined),
+    ).resolves.toBeNull();
     expect(client.request).toHaveBeenCalledExactlyOnceWith("approval.resolve", {
       id: session.id,
       kind: "exec",

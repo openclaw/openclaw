@@ -214,6 +214,7 @@ function resolveFalImageModelSchema(model: string): FalImageModelSchema {
       ...editDefaults,
       geometry: "image_size",
       maxInputImages: GPT_IMAGE_25_EDIT_MAX_INPUT_IMAGES,
+      aspectRatios: [...FAL_SUPPORTED_ASPECT_RATIOS, "1:3"],
       referenceLimitLabel: "fal GPT Image 2.5 edit",
     };
   }
@@ -518,6 +519,7 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
             FAL_KREA_2_MEDIUM_MODEL,
             FAL_KREA_2_LARGE_MODEL,
             ...FAL_NANO_BANANA_2_MODELS,
+            ...FAL_GPT_IMAGE_25_MODELS,
           ].flatMap((model) => {
             const aspectRatios = resolveFalImageModelSchema(model).aspectRatios;
             return aspectRatios ? [[model, [...aspectRatios]] as const] : [];

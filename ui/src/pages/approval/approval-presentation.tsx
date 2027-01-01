@@ -31,6 +31,7 @@ type ApprovalPageView = {
   read: () => {
     resolutionOrigin: ResolutionOrigin;
     requestError: "access" | "connection" | "unavailable" | null;
+    decisionError?: string | null;
     canDecide?: boolean;
     loginCwd?: string | null;
     pluginReviewEvidence: string | null;
@@ -87,9 +88,6 @@ function decisionLabel(decision: ApprovalDecision, presentation: ApprovalPresent
 }
 
 function terminalTitle(approval: ApprovalSnapshot, origin: ResolutionOrigin): string {
-  if (origin === "elsewhere" && (approval.status === "allowed" || approval.status === "denied")) {
-    return t("approvalPage.resolvedElsewhere");
-  }
   if (origin === "here" && approval.status === "allowed") {
     return t("approvalPage.approvedHere");
   }
@@ -400,6 +398,11 @@ export function ApprovalContent(props: {
           </div>
         }
       >
+        <Show when={!props.page.resolvingDecision() && props.page.read().decisionError}>
+          <div class="approval-page__callout" role="alert">
+            {props.page.read().decisionError}
+          </div>
+        </Show>
         <div
           class="approval-page__actions"
           role="group"
