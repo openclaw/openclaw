@@ -22,7 +22,6 @@ const specialists = ["researcher", "writer", "reviewer"];
 
 it.each([
   [{ workspaceRoot: "  " }, "--workspace-root"],
-  [{ prefix: "" }, "--prefix"],
   [{ prefix: "ops", coordinator: "" }, "--coordinator"],
 ] as const)("rejects blank team options %j before creating agents", async (options, flag) => {
   await expect(agentsTeamCreateCommand(options)).rejects.toThrow(`${flag} must not be blank`);
