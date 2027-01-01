@@ -80,38 +80,49 @@ export function parseSyncedSkillRuntime(value: unknown): SyncedSkillRuntime | un
   return value as SyncedSkillRuntime;
 }
 
-export async function planSkillRetirement(directory: string, runtime: SyncedSkillRuntime) {
-  const slot = (row: Pick<SyncedSkillGeneration, "contextKey" | "identity">) =>
-    JSON.stringify([row.contextKey, row.identity]);
+function generationSlot(row: Pick<SyncedSkillGeneration, "contextKey" | "identity">) {
+  return JSON.stringify([row.contextKey, row.identity]);
+}
+
+export function skillRetirementCandidates(runtime: SyncedSkillRuntime) {
   const latest = new Map<string, SyncedSkillGeneration>();
-  const legacy = runtime.legacyRetirements ?? [];
-  const candidates = new Set(legacy.map(slot));
+  const candidates = new Map<string, SyncedSkillGeneration>();
   for (const generation of runtime.generations) {
-    const key = slot(generation);
+    const key = generationSlot(generation);
     if (latest.has(key)) {
-      candidates.add(key);
+      candidates.set(key, generation);
     }
     latest.set(key, generation);
   }
-  const verified = new Map<string, SyncedSkillGeneration>();
-  for (const key of candidates) {
+  for (const row of runtime.legacyRetirements ?? []) {
+    const key = generationSlot(row);
     const replacement = latest.get(key);
-    if (replacement && (await isIntactGeneration(directory, replacement))) {
-      verified.set(key, replacement);
+    if (replacement?.destination === row.replacement) {
+      candidates.set(key, replacement);
     }
   }
+  return candidates;
+}
+
+export async function planSkillRetirement(directory: string, runtime: SyncedSkillRuntime) {
+  const verified = skillRetirementCandidates(runtime);
+  for (const [key, replacement] of verified) {
+    if (!(await isIntactGeneration(directory, replacement))) {
+      verified.delete(key);
+    }
+  }
+  if (!verified.size) {
+    return;
+  }
   const generations = runtime.generations.filter((generation) => {
-    const replacement = verified.get(slot(generation));
+    const replacement = verified.get(generationSlot(generation));
     return !replacement || generation === replacement;
   });
   const replacedLegacy = new Set(
-    legacy
-      .filter((row) => verified.get(slot(row))?.destination === row.replacement)
+    (runtime.legacyRetirements ?? [])
+      .filter((row) => verified.get(generationSlot(row))?.destination === row.replacement)
       .map((row) => row.destination),
   );
-  if (generations.length === runtime.generations.length && !replacedLegacy.size) {
-    return;
-  }
   return { generations, replacedLegacy };
 }
 
