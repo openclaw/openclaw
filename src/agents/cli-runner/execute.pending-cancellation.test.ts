@@ -4,10 +4,7 @@ import * as privateTempWorkspace from "@openclaw/fs-safe/temp";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import {
-  loadTranscriptEvents,
-  waitForSessionTranscriptProjection,
-} from "../../config/sessions/session-accessor.js";
+import { waitForSessionTranscriptProjection } from "../../config/sessions/session-accessor.js";
 import { readSessionHistoryPageInWorker } from "../../config/sessions/session-history-worker-runtime.js";
 import * as deliveryCheckpoint from "../../config/sessions/session-message-rewrite.js";
 import { appendAssistantMessageToSessionTranscript } from "../../config/sessions/transcript.js";
@@ -199,70 +196,56 @@ describe("CLI execution cancellation", () => {
 
   afterEach(restoreTimersAndMocks);
 
-  it.each([true, false, "completed"] as const)(
-    "preserves progress on completion and binds a repeated reply on restart (mode=%s)",
-    async (mode) => {
-      const final = mode === true;
-      const bind = vi.spyOn(deliveryCheckpoint, "bindCliDeliveryMirrorCheckpoint");
-      const completed = mode === "completed";
-      const first = "Turn one is done.";
-      const checking = "Checking the file. Loading the message and read tools first.";
-      const now = "Now calling the message tool and read tool.";
-      const progress = "Progress: starting the file check.";
-      const delivered = "Delivered.";
-      const cliId = "sdk-session";
-      const search = { type: "tool_use", id: "search", name: "ToolSearch", input: {} };
-      const found = { type: "tool_result", tool_use_id: search.id, content: "Read" };
-      const frames: unknown[] = [];
-      const record = (uuid: string, content: unknown[], role = "assistant") => {
-        const frame = { type: role, uuid, session_id: cliId, message: { id: uuid, role, content } };
-        frames.push({ ...frame, timestamp: new Date(1000 + frames.length).toISOString() });
-        return frame;
-      };
-      function* reply(id: string, text: string) {
-        yield claudeMessageStart(id);
-        yield claudeTextDelta(text, 0);
-        yield record(id, [{ type: "text", text }]);
-      }
-      const reason = createAgentRunRestartAbortError();
-      const { sessionId } = context.params;
-      const root = tempDirs.make("cli-delivery-");
-      const storePath = path.join(root, "agents/main/agent/openclaw-agent.sqlite");
-      const target = { agentId: "main", sessionId, sessionKey: "agent:main:main", storePath };
-      const binding = { sessionId: cliId, resumeCheckpointId: "prior" };
-      const entry = { sessionId, updatedAt: 1, cliSessionBindings: { "claude-cli": binding } };
-      await upsertSessionEntry({ ...target, entry });
-      if (completed) {
-        record("prior", [{ type: "text", text: first }]);
-        context.reusableCliSession = { mode: "reuse", sessionId: cliId };
-        context.params.cliSessionBinding = binding;
-      }
-      Object.assign(context.params, target, { sessionTarget: target });
-      context.mcpDeliveryCapture = true;
-      context.params.messageChannel = "webchat";
-      context.params.emitCommentaryText = true;
-      context.params.terminalReplyExpectation = "result-required";
-      context.params.persistAssistantTranscript = true;
-      context.params.assertCurrent = () => controller.signal.throwIfAborted();
-      const interrupt = vi.fn(async () => {});
-      configurePlugin(
-        context,
-        async function* (execution) {
-          execution.registerTurnInterrupt?.({ interrupt });
-          yield { type: "system", subtype: "init", session_id: cliId };
-          if (completed) {
-            yield* reply("checking", checking);
-            yield record("tools", [search]);
-            yield record("found", [found], "user");
-            yield* reply("now", now);
-          } else {
-            const replies = { earlier: delivered, middle: "Checking." };
-            for (const [id, value] of Object.entries(replies)) {
-              yield* reply(id, value);
-              yield { type: "result", result: value, openclaw_interim_result: true };
-            }
-          }
-          const args = { action: "send", message: completed ? progress : delivered, final };
+  it.each(["read", "send", "completed"] as const)("bound CLI history after %s", async (mode) => {
+    const bind = vi.spyOn(deliveryCheckpoint, "bindCliDeliveryMirrorCheckpoint");
+    const completed = mode === "completed";
+    const cliId = "sdk-session";
+    const checking = "Checking.",
+      progress = "Progress.",
+      partial = "Partial";
+    const frames: unknown[] = [];
+    const record = (uuid: string, content: unknown[], role = "assistant") => {
+      const frame = { type: role, uuid, session_id: cliId, message: { id: uuid, role, content } };
+      frames.push({ ...frame, timestamp: new Date(1000 + frames.length).toISOString() });
+      return frame;
+    };
+    function* reply(id: string, text: string) {
+      yield claudeMessageStart(id);
+      yield claudeTextDelta(text, 0);
+      yield record(id, [{ type: "text", text }]);
+    }
+    const reason = createAgentRunRestartAbortError();
+    const { sessionId } = context.params;
+    const root = tempDirs.make("cli-delivery-");
+    const storePath = path.join(root, "agents/main/agent/openclaw-agent.sqlite");
+    const target = { agentId: "main", sessionId, sessionKey: "agent:main:main", storePath };
+    const binding = { sessionId: cliId };
+    const entry = { sessionId, updatedAt: 1, cliSessionBindings: { "claude-cli": binding } };
+    await upsertSessionEntry({ ...target, entry });
+    context.reusableCliSession = { mode: "reuse", sessionId: cliId };
+    context.params.cliSessionBinding = binding;
+    Object.assign(context.params, target, { sessionTarget: target });
+    context.mcpDeliveryCapture = true;
+    context.params.messageChannel = "webchat";
+    context.params.emitCommentaryText = true;
+    context.params.terminalReplyExpectation = "result-required";
+    context.params.persistAssistantTranscript = true;
+    context.params.assertCurrent = () => controller.signal.throwIfAborted();
+    configurePlugin(
+      context,
+      async function* (execution) {
+        yield { type: "system", subtype: "init", session_id: cliId };
+        yield* reply("checking", checking);
+        if (mode === "read") {
+          yield record("read", [{ type: "tool_use", id: "read-1", name: "Read", input: {} }]);
+          yield record(
+            "read-result",
+            [{ type: "tool_result", tool_use_id: "read-1", content: "done" }],
+            "user",
+          );
+        } else {
+          const final = false;
+          const args = { action: "send", message: progress, final };
           const name = "mcp__openclaw__message";
           const send = { type: "tool_use", id: "send-1", name, input: args };
           yield record("send", [send]);
@@ -282,57 +265,42 @@ describe("CLI execution cancellation", () => {
           mcp.markMcpLoopbackRequestFinished(requestCaptureHandle);
           const receipt = { type: "tool_result", tool_use_id: send.id, ...result };
           yield record("receipt", [receipt], "user");
-          if (completed) {
-            expect(bind).not.toHaveBeenCalled();
-            yield record("read", [{ ...search, id: "read", name: "mcp__openclaw__read" }]);
-            yield record("read-result", [{ ...found, tool_use_id: "read" }], "user");
-            yield* reply("done", "Finished.");
-            yield { type: "result", result: "Finished." };
-            return;
-          }
-          controller.abort(reason);
-          throw new Error("Interrupted fixture");
-        },
-        process.execPath,
-      );
-      const run = wrapPreparedCliRunWithTestAdmission(runPreparedCliAgent)(context);
-      if (completed) {
-        await run;
-        await waitForSessionTranscriptProjection(target);
-        const dir = path.join(root, "project");
-        await fs.mkdir(dir);
-        await fs.writeFile(path.join(dir, cliId + ".jsonl"), joinJsonlFrames(...frames));
-        const request = { ...target, provider: "claude-cli", entry, cliHistoryProjectsDir: root };
-        const owner = { sessionAgentId: target.agentId, canonicalKey: target.sessionKey };
-        const limits = { max: 25, maxHistoryBytes: 65536, effectiveMaxChars: 4096 };
-        const params = { ...request, ...owner, ...limits, offset: undefined, messageId: undefined };
-        const page = await readSessionHistoryPageInWorker({ kind: "rpc", params });
-        const visible = page.messages.map(
-          (row) => extractAssistantTranscriptSourceText(row) || readChatHistoryMessageId(row),
-        );
-        const order = [first, "tools", "send", "read", progress, checking, now, "Finished."];
-        expect(visible).toEqual(order);
-        expect(bind).not.toHaveBeenCalled();
-        return;
-      }
-      await expect(run).rejects.toBe(reason);
-      const receipt = { cliSessionId: cliId, externalId: "receipt" };
-      const ids = { ...receipt, cliToolUseId: "send-1", cliAssistantId: "send" };
-      const content = [{ text: delivered }];
-      const mirror = { idempotencyKey: "sent", content };
-      expect(bind).toHaveBeenCalledOnce();
-      expect(interrupt.mock.calls).toEqual(final ? [["source_reply"]] : []);
-      await waitForSessionTranscriptProjection(target);
-      const rows = (await loadTranscriptEvents(target)).flatMap((event) =>
-        typeof event === "object" && event !== null && "message" in event ? [event.message] : [],
-      );
-      expect(rows).toMatchObject([
-        { ...mirror, __openclaw: { ...ids, cliRestart: true, cliStreamPosition: 2 } },
-        { content, __openclaw: { externalId: "earlier" } },
-        { content: [{ text: "Checking." }], __openclaw: { externalId: "middle" } },
-      ]);
-    },
-  );
+        }
+        if (completed) {
+          yield* reply("done", "Finished.");
+          yield { type: "result", result: "Finished." };
+          return;
+        }
+        yield claudeMessageStart("partial");
+        yield claudeTextDelta(partial, 0);
+        controller.abort(reason);
+        throw new Error("Interrupted fixture");
+      },
+      process.execPath,
+    );
+    const run = wrapPreparedCliRunWithTestAdmission(runPreparedCliAgent)(context);
+    if (completed) {
+      await run;
+      expect(bind).not.toHaveBeenCalled();
+      return;
+    }
+    await expect(run).rejects.toBe(reason);
+    await waitForSessionTranscriptProjection(target);
+    const dir = path.join(root, "project");
+    await fs.mkdir(dir);
+    await fs.writeFile(path.join(dir, cliId + ".jsonl"), joinJsonlFrames(...frames));
+    const request = { ...target, provider: "claude-cli", entry, cliHistoryProjectsDir: root };
+    const owner = { sessionAgentId: target.agentId, canonicalKey: target.sessionKey };
+    const limits = { max: 25, maxHistoryBytes: 65536, effectiveMaxChars: 4096 };
+    const params = { ...request, ...owner, ...limits, offset: undefined, messageId: undefined };
+    const page = await readSessionHistoryPageInWorker({ kind: "rpc", params });
+    const visible = page.messages.map(
+      (row) => extractAssistantTranscriptSourceText(row) || readChatHistoryMessageId(row),
+    );
+    const middle = mode === "read" ? ["read"] : ["send", progress];
+    expect(visible).toEqual([checking, ...middle, partial]);
+    expect(bind).not.toHaveBeenCalled();
+  });
 
   it.each([true, false])(
     "marks only rejected protocol on interruption (protocol=%s)",

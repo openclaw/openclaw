@@ -83,9 +83,6 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   let didDeliverSourceReplyViaMessageTool = false;
   let sourceReplyDelivered: true | undefined;
   let terminalSourceReply: CliTerminalSourceReply | undefined;
-  let cliSessionId: string | undefined;
-  const deliveryKeys = new WeakMap<CliLoopbackCall, string>();
-  const deliveryCheckpoints: NonNullable<CliOutput["deliveryCheckpoints"]> = [];
   let latestStartedTool: CliLoopbackCall | string | undefined;
   const observeToolResult = (
     call: CliLoopbackCall | undefined,
@@ -249,7 +246,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   }) => {
     const classified = classifyMessagingToolResult({ ...params, route: context.params });
     if (!classified) {
-      return undefined;
+      return;
     }
     const {
       isMessagingSend,
@@ -304,9 +301,6 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         ...(sourceReplyFinal !== undefined ? { sourceReplyFinal } : {}),
       });
     }
-    return !params.isError && !classified.partialDelivery && sourceReplyPayload?.transcriptOwner
-      ? sourceReplyPayload.idempotencyKey
-      : undefined;
   };
   const beginGatewayCapture = (captureKey: string | undefined, assertCurrent: () => void) => {
     if (!captureKey || gatewayCaptureKey === captureKey) {
@@ -467,7 +461,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         yieldTurnEnd.observe(toolName, call);
         latestMcpConnectAction = Deadline.readCliCallMcpConnect(call) ?? latestMcpConnectAction;
         if (isMessagingToolDeliveryAction(toolName, call.args)) {
-          const mirrorKey = commitMessagingToolResult({
+          commitMessagingToolResult({
             toolName,
             target: extractCliMessagingTarget(context, toolName, call.args),
             args: call.args,
@@ -475,9 +469,6 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
             isError: call.outcome !== "completed",
             isLatestToolResult,
           });
-          if (candidate && !candidate.ambiguous && mirrorKey) {
-            deliveryKeys.set(candidate, mirrorKey);
-          }
         } else if (call.outcome === "completed") {
           const artifact = extractToolResultMediaArtifact(call.result);
           const mediaUrls = artifact
@@ -560,23 +551,14 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     activeCliTools.delete(event.toolCallId);
     retireCliLoopbackCorrelation(activeTool);
     const pending = pendingMessagingCalls.get(event.toolCallId);
-    const correlation = activeTool?.loopbackCall;
-    let mirrorKey = correlation && deliveryKeys.get(correlation);
     if (pending) {
       pendingMessagingCalls.delete(event.toolCallId);
-      mirrorKey = commitMessagingToolResult({
+      commitMessagingToolResult({
         ...pending,
         result: event.result,
         isError: event.isError,
         isLatestToolResult,
       });
-    }
-    const checkpoint = !event.isError && !activeTool?.loopbackAmbiguous && event.nativeCheckpoint;
-    if (mirrorKey && cliSessionId && checkpoint && checkpoint.assistantId) {
-      const { assistantId: cliAssistantId, resultId: externalId } = checkpoint;
-      const cliToolUseId = event.toolCallId;
-      const nativeIdentity = { cliSessionId, externalId, cliAssistantId, cliToolUseId };
-      deliveryCheckpoints.push({ sourceReplyCheckpointKey: mirrorKey, nativeIdentity });
     }
     if (terminalSourceReply && isLatestToolResult) {
       if (!activeTool?.loopbackAmbiguous && !event.isError) {
@@ -687,9 +669,6 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   });
   return {
     beginGatewayCapture,
-    onSessionId(sessionId: string) {
-      cliSessionId = sessionId;
-    },
     onNativeTools(this: void, tools: unknown, sessionId?: string) {
       mcpClientGrantCapture?.captureNativeTools?.(tools);
       bindStartup = captureCliMcpStartup(context, tools, sessionId);
@@ -742,7 +721,6 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         ...(yieldAcknowledgment ? { yieldAcknowledgment } : {}),
         ...projectCliMessagingDeliveryEvidence(current),
         ...turnInterrupt.sourceReplyEvidence(terminalSourceReply, output.resumeCheckpointId),
-        ...(deliveryCheckpoints.length ? { deliveryCheckpoints: deliveryCheckpoints.slice() } : {}),
         ...(current.toolMediaUrls.length > 0 ? { toolMediaUrls: current.toolMediaUrls } : {}),
         ...(current.toolAudioAsVoice ? { toolAudioAsVoice: true } : {}),
         ...(current.toolTrustedLocalMedia ? { toolTrustedLocalMedia: true } : {}),

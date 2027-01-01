@@ -196,7 +196,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   };
 
   const beginClaudeMessage = (messageId?: string) => {
-    restart?.start(messageId);
+    restart?.start();
     finishTaggedReasoningMessage();
     taggedReasoningRouter = createLeadingTaggedReasoningRouter();
     currentTaggedReasoningText = "";
@@ -328,7 +328,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   };
 
   const resetReplySegment = () => {
-    restart?.start();
     nativeReplies.start(undefined);
     segmentStart = assistantText.length;
     currentMessageStart = segmentStart;
@@ -394,7 +393,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         preToolText || output?.preToolText ? rawLines : undefined,
       );
       if (nativeId && sessionId && !isClaudeSyntheticNoResponse(parsed) && acceptsOutput()) {
-        restart?.record(assistant.content, sessionId, nativeId);
+        restart?.record(assistant.content, sessionId, nativeId, typeof assistant.id === "string");
       }
       if (nativeSource) {
         pendingNativeText = "";
@@ -568,6 +567,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
           restart?.interim(completedInterim);
         }
         params.onCompletedReply?.(completedInterim, partIndex);
+      } else {
+        restart?.start();
       }
       resetReplySegment();
       return;
@@ -695,12 +696,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         tracker: toolTracker,
         onToolUseStart,
         onToolInputDelta: params.onToolInputDelta,
-        onToolResult: (tool) => {
-          if (!tool.isError && tool.nativeCheckpoint) {
-            restart?.result(tool.toolCallId, tool.nativeCheckpoint.resultId);
-          }
-          params.onToolResult?.(tool);
-        },
+        onToolResult: params.onToolResult,
       });
     }
     if (geminiStreamJson) {
@@ -860,7 +856,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         claudeStreamJson,
         finalStreamedMessageText,
       });
-      const capture = !terminalResultCount || restart?.needsSnapshot() || !acceptsOutput();
+      const capture = !terminalResultCount || restart?.differsFromNative() || !acceptsOutput();
       return parsed && restart && !parseErrorText && capture
         ? { ...parsed, restartBlocks: restart.snapshot() }
         : parsed;

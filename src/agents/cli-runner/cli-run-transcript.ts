@@ -276,15 +276,11 @@ export async function persistCliAssistantTranscript(params: {
   text: string;
   narrationOffset?: number;
   restartPosition?: number;
-  restartSessionId?: string;
-  restartToolId?: string;
-  restartDelta?: { messageId?: string; index: number };
-  restartPreviousId?: string;
   modelId: string;
   usage?: Usage;
   stopReason: StopReason;
   yielded?: true;
-  nativeIdentity?: { cliSessionId: string; externalId: string; cliToolUseId?: string };
+  nativeIdentity?: { cliSessionId: string; externalId: string };
   sourceReplyCheckpointKey?: string;
   interim?: true;
   phase?: "commentary";
@@ -310,29 +306,10 @@ export async function persistCliAssistantTranscript(params: {
   let committedCheckpointId: string | undefined;
   const roomEvent = runParams.currentInboundEventKind === "room_event";
   const usageOnly = roomEvent || !params.text;
-  const binding = runParams.cliSessionBinding;
-  const cliSessionId =
-    params.nativeIdentity?.cliSessionId ?? params.restartSessionId ?? binding?.sessionId;
-  const restart = params.restartPosition !== undefined && {
-    cliSessionId,
-    cliStreamPosition: params.restartPosition,
-    cliRestart: true,
-    cliAssistantId: params.restartToolId,
-    ...(params.restartDelta?.messageId && {
-      cliResponseId: params.restartDelta.messageId,
-      cliBlockIndex: params.restartDelta.index,
-    }),
-    cliPreviousId:
-      params.restartPreviousId ??
-      (params.restartPosition === 0 && binding?.sessionId === cliSessionId
-        ? binding?.resumeCheckpointId
-        : undefined),
-  };
   const nativeMetadata = !usageOnly &&
-    (params.nativeIdentity || restart) && {
+    params.nativeIdentity && {
       importedFrom: "claude-cli",
       ...params.nativeIdentity,
-      ...restart,
     };
   if (!roomEvent && runParams.persistAssistantTranscript && runParams.sessionKey) {
     if (params.nativeIdentity && params.sourceReplyCheckpointKey) {
@@ -341,7 +318,7 @@ export async function persistCliAssistantTranscript(params: {
           { ...writeTarget, sessionKey: runParams.sessionKey, sessionId: runParams.sessionId },
           params.sourceReplyCheckpointKey,
           runParams.runId,
-          { ...restart, ...params.nativeIdentity },
+          params.nativeIdentity,
         );
         if (bound) {
           committedCheckpointId = params.nativeIdentity.externalId;
@@ -400,10 +377,10 @@ export async function persistCliAssistantTranscript(params: {
       : params.interim && params.nativeIdentity
         ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
         : cliAssistantItemId(runParams.runId) +
-          (restart ? `:restart:${restart.cliStreamPosition}` : "");
-  const commentary = restart && params.phase === "commentary";
+          (params.restartPosition === undefined ? "" : `:restart:${params.restartPosition}`);
+  const restartCommentary = params.restartPosition !== undefined && params.phase === "commentary";
   const narration =
-    params.narrationOffset === undefined && !commentary
+    params.narrationOffset === undefined && !restartCommentary
       ? undefined
       : { endTurn: false, excludeFromContext: true };
   const receipt = usageOnly
@@ -481,7 +458,7 @@ export async function persistCliAssistantTranscript(params: {
                   type: "text",
                   text: params.text,
                   ...((narration || params.phase) &&
-                    (params.stopReason === "stop" || restart) && {
+                    (params.stopReason === "stop" || restartCommentary) && {
                       textSignature: JSON.stringify({
                         v: 1,
                         id: idempotencyKey,

@@ -52,30 +52,12 @@ export type CliPreToolText = Pick<
 };
 
 export type CliRestartBlock = {
-  position: number;
-  index: number;
-  messageId?: string;
-  native?: {
-    cliSessionId: string;
-    externalId: string;
-    cliBlockIndex: number;
-    cliToolUseIds?: string[];
-  };
-} & (
-  | { kind: "text"; text: string; phase?: "commentary"; previousId?: string }
-  | { kind: "tool"; toolUseId: string; resultId?: string }
-);
+  text: string;
+  phase?: "commentary";
+  nativeIdentity?: Pick<CliNativeReply, "cliSessionId" | "externalId">;
+};
 
 export type CliOutput = {
-  deliveryCheckpoints?: {
-    sourceReplyCheckpointKey: string;
-    nativeIdentity: {
-      cliSessionId: string;
-      externalId: string;
-      cliAssistantId: string;
-      cliToolUseId: string;
-    };
-  }[];
   restartBlocks?: CliRestartBlock[];
   text: string;
   preToolText?: CliPreToolText[];

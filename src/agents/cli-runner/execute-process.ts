@@ -315,10 +315,7 @@ export async function executeCliProcess(params: {
           params.events.emitLiveEvents && runParams.emitCommentaryText
             ? params.events.emitCliCommentaryText
             : undefined,
-        onSessionId: (sessionId) => {
-          params.toolTracking.onSessionId(sessionId);
-          params.observeForkSuccessor(sessionId);
-        },
+        onSessionId: params.observeForkSuccessor,
         onNativeTools: params.toolTracking.onNativeTools,
         onAssistantMessage: (message) => {
           params.toolTracking.onAssistantRecord();

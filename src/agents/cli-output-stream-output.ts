@@ -5,7 +5,7 @@ import type {
   CliOutput,
   CliRestartBlock,
 } from "./cli-output-contracts.js";
-import { claudeVisibleText } from "./cli-output-events.js";
+import { claudeVisibleText, partitionLeadingTaggedReasoning } from "./cli-output-events.js";
 import {
   isClaudeToolUseBlockType,
   isGeminiStreamJsonDialect,
@@ -47,19 +47,20 @@ function interruptedProtocolStart(text: string) {
 }
 
 export function createClaudeRestartStream() {
-  const blocks: CliRestartBlock[] = [];
-  const tools = new Map<string, Extract<CliRestartBlock, { kind: "tool" }>>();
+  type Text = CliRestartBlock & { first: boolean };
+  const blocks: (Text | null)[] = [];
+  const tools = new Set<string>();
   const nativeOffsets = new Map<string, number>();
-  const current = new Map<number, Extract<CliRestartBlock, { kind: "text" }>>();
+  const current = new Map<number, Text>();
   const emptySlots = new Set<number>();
-  let messageId: string | undefined;
-  let previousId: string | undefined;
-  let messageStart = 0;
-  let nextNative = 0;
-  let nextDelta = 0;
-  const start = (id?: string) => {
-    messageId = id;
+  let messageStart = 0,
+    nextNative = 0,
+    nextDelta = 0;
+  let pendingInterim: Text | undefined;
+  let repeatedRecord = false;
+  const start = () => {
     messageStart = blocks.length;
+    pendingInterim = undefined;
     current.clear();
     emptySlots.clear();
     nextNative = nextDelta = 0;
@@ -67,35 +68,35 @@ export function createClaudeRestartStream() {
   const text = (index: number, value: string, streamed = false) => {
     let block = current.get(index);
     if (!block) {
-      const position = blocks.length;
-      block = { kind: "text", messageId, index, position, text: "", previousId };
+      block = { text: "", first: !current.size };
       current.set(index, block);
       blocks.push(block);
     }
     block.text = streamed ? block.text + value : value;
     return block;
   };
-  const use = (index: number, part: Record<string, unknown>) => {
-    if (!isClaudeToolUseBlockType(part.type) || typeof part.id !== "string") {
-      return undefined;
+  const use = (part: Record<string, unknown>) => {
+    if (!isClaudeToolUseBlockType(part.type) || typeof part.id !== "string" || tools.has(part.id)) {
+      return;
     }
-    const toolUseId = part.id;
-    const prior = tools.get(toolUseId);
-    if (prior) {
-      return prior;
-    }
+    tools.add(part.id);
     for (let i = blocks.length - 1; i >= messageStart; i--) {
-      const previous = blocks[i]!;
-      if (previous.kind === "tool") {
+      const previous = blocks[i];
+      if (!previous) {
         break;
       }
       previous.phase = "commentary";
     }
-    const position = blocks.length;
-    const block: CliRestartBlock = { kind: "tool", messageId, index, position, toolUseId };
-    tools.set(toolUseId, block);
-    blocks.push(block);
-    return block;
+    blocks.push(null);
+  };
+  const trimTail = (includeNative: boolean) => {
+    while (blocks.length > messageStart) {
+      const last = blocks.at(-1);
+      if (!last || (!includeNative && last.nativeIdentity)) {
+        break;
+      }
+      blocks.pop();
+    }
   };
   return {
     start,
@@ -106,18 +107,18 @@ export function createClaudeRestartStream() {
         text(index, delta, true);
       } else if (event.type === "content_block_start" && isRecord(event.content_block)) {
         emptySlots.add(index);
-        use(index, event.content_block);
+        use(event.content_block);
         nextDelta = index;
       } else if (event.type === "content_block_stop") {
         nextDelta = index + 1;
       }
     },
-    record(content: unknown, cliSessionId: string, externalId: string) {
+    record(content: unknown, cliSessionId: string, externalId: string, identified: boolean) {
       if (!Array.isArray(content)) {
         return;
       }
       let offset = nativeOffsets.get(externalId) ?? nextNative;
-      if (messageId && content[0]?.type === "text" && emptySlots.has(offset)) {
+      if (identified && content[0]?.type === "text" && emptySlots.has(offset)) {
         let slot = offset;
         while (emptySlots.has(slot)) {
           slot++;
@@ -127,67 +128,78 @@ export function createClaudeRestartStream() {
         }
       }
       nativeOffsets.set(externalId, offset);
-      for (const [cliBlockIndex, part] of content.entries()) {
+      for (const [i, part] of content.entries()) {
         if (!isRecord(part)) {
           continue;
         }
-        const index = offset + cliBlockIndex;
-        const block =
-          part.type === "text" && typeof part.text === "string"
-            ? text(index, part.text)
-            : use(index, part);
-        if (block) {
-          block.native = { cliSessionId, externalId, cliBlockIndex };
+        if (part.type !== "text" || typeof part.text !== "string") {
+          use(part);
+          continue;
+        }
+        const index = offset + i;
+        const last = blocks.at(-1);
+        const previous =
+          last === pendingInterim || (identified && blocks.length > messageStart)
+            ? last
+            : undefined;
+        if (content.length === 1 && !current.has(index) && previous?.text === part.text) {
+          repeatedRecord ||= Boolean(previous.nativeIdentity);
+          previous.nativeIdentity ??= { cliSessionId, externalId };
+          current.set(index, previous);
+        } else {
+          text(index, part.text).nativeIdentity = { cliSessionId, externalId };
         }
       }
-      previousId = externalId;
+      pendingInterim = undefined;
       nextNative = Math.max(nextNative, offset + content.length);
     },
-    result(toolUseId: string, resultId: string) {
-      const block = tools.get(toolUseId);
-      if (block) {
-        block.resultId = resultId;
-        previousId = resultId;
-      }
-    },
     interim(value: string) {
-      const last = blocks.at(-1);
-      if (!last || blocks.length === messageStart || last.kind === "tool") {
-        text(nextNative, value);
-      } else if (!last.native) {
-        last.text = value;
+      const last = blocks.length > messageStart && blocks.at(-1);
+      if (last && last.nativeIdentity) {
+        start();
+        return;
       }
+      trimTail(false);
+      const first = blocks.length === messageStart;
+      const completed = { text: value, first };
+      blocks.push(completed);
+      start();
+      pendingInterim = completed;
     },
     reject() {
-      while (blocks.length > messageStart && blocks.at(-1)?.kind !== "tool") {
-        blocks.pop();
-      }
+      trimTail(true);
       start();
     },
-    needsSnapshot: () => blocks.some((block) => block.kind === "tool" || !block.native),
+    differsFromNative: () => repeatedRecord || blocks.some((b) => b && !b.nativeIdentity),
     snapshot() {
-      const visible = blocks.map((b) =>
-        b.kind === "text" ? claudeVisibleText(b.text) : undefined,
-      );
-      let remaining: number | undefined;
-      return blocks.flatMap<CliRestartBlock>((block, i) => {
-        if (block.kind === "tool") {
-          remaining = undefined;
-          return block;
+      const visible = blocks.map((b) => {
+        if (!b?.first) {
+          return b?.text;
         }
-        if (remaining === undefined) {
-          let end = i;
-          while (visible[end] !== undefined) {
+        const leading = partitionLeadingTaggedReasoning(b.text, true);
+        return leading.pending ? "" : leading.visibleText;
+      });
+      const rows: CliRestartBlock[] = [];
+      let remaining = 0;
+      for (const [i, block] of blocks.entries()) {
+        if (!block) {
+          continue;
+        }
+        if (block.first || !blocks[i - 1]) {
+          let end = i + 1;
+          while (blocks[end] && !blocks[end]?.first) {
             end++;
           }
-          const range = visible.slice(i, end).join("\n");
-          remaining = interruptedProtocolStart(range) ?? Infinity;
+          remaining = interruptedProtocolStart(visible.slice(i, end).join("")) ?? Infinity;
         }
         const part = visible[i]!;
         const accepted = part.slice(0, Math.max(0, remaining)).trimEnd();
-        remaining -= part.length + 1;
-        return accepted ? Object.assign({}, block, { text: accepted }) : [];
-      });
+        remaining -= part.length;
+        if (accepted) {
+          rows.push({ text: accepted, phase: block.phase, nativeIdentity: block.nativeIdentity });
+        }
+      }
+      return rows;
     },
   };
 }

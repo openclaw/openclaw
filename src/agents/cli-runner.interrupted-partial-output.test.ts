@@ -49,13 +49,16 @@ const otherStops = new Map<string, Error>([
   ["superseded", createAgentRunSupersededAbortError()],
 ]);
 const modes = ["restart", "stop", "signal only", "short delta", "timeout", "superseded"] as const;
-type Mode = (typeof modes)[number] | "pending" | "finished" | "filtered";
+type Mode = (typeof modes)[number] | "pending" | "finished" | "filtered" | "bound";
 async function interrupt(mode: Mode, ...frames: unknown[]) {
   const sessionKey = "agent:main:restart";
   const target = { agentId: "main", sessionKey, sessionId: "restart", storePath: "store" };
   const context = buildPreparedCliRunContext({ sessionTarget: target });
   const controller = new AbortController();
   const { signal } = controller;
+  if (mode === "bound") {
+    context.reusableCliSession = { mode: "reuse", sessionId };
+  }
   if (mode === "filtered") {
     context.backendResolved.textTransforms = { output: [{ from: "[internal]", to: "" }] };
   }
@@ -70,12 +73,12 @@ async function interrupt(mode: Mode, ...frames: unknown[]) {
   executePreparedCliRunMock.mockImplementationOnce(async (_context, _session, options) => {
     const parser = stream.createClaudeParser({ ...options, onCommentaryText: note });
     stream.finishCliFrames(parser, ...frames);
-    if (mode !== "pending" && mode !== "finished" && mode !== "filtered") {
+    if (mode !== "pending" && mode !== "finished" && mode !== "filtered" && mode !== "bound") {
       expect(note.mock.calls).toEqual([["Checking."]]);
     }
     controller.abort(reason);
     const output = parser.getOutput();
-    return mode === "finished"
+    return mode === "finished" || mode === "bound"
       ? output
       : { ...output, terminalInterruption: { reason: "aborted" } };
   });
@@ -103,14 +106,14 @@ describe("runPreparedCliAgent interrupted partial output", () => {
     const base = { role: "assistant", stopReason: "aborted" };
     const textSignature = expect.stringContaining('"phase":"commentary"');
     const note = { text: "Checking.", textSignature };
-    const before = { externalId: "native", cliBlockIndex: 0, cliToolUseIds: ["call"] };
-    const after = { externalId: "native", cliBlockIndex: 2 };
+    const identity = { importedFrom: "claude-cli", cliSessionId: sessionId, externalId: "native" };
     const commentary = { ...base, endTurn: false, excludeFromContext: true };
     expect(rows).toMatchObject([
-      { ...commentary, __openclaw: before, content: [note] },
-      { ...base, __openclaw: after, content: [{ text: "Ready." }] },
+      { ...commentary, __openclaw: identity, content: [note] },
+      { ...base, __openclaw: identity, content: [{ text: "Ready." }] },
     ]);
     expect(rows[1]).not.toHaveProperty("excludeFromContext", true);
+    expect(rows.map((row) => row["__openclaw"])).toEqual([identity, identity]);
   });
   const { claudeTextDelta: delta, claudeMessageStart: start } = stream;
   const first = delta("First.", 0);
@@ -157,44 +160,104 @@ describe("runPreparedCliAgent interrupted partial output", () => {
   const ready = block("Ready."),
     space = block(" ");
   it.each([
-    ["whitespace", [space, readCall, ready], 2],
-    ["leading call", [readCall, space, ready], 2],
-    ["hidden thinking", [block("<think>hidden</think>"), readCall, ready], 2],
-    ["F5a protocol carrier", [block('<invoke name="Read">'), readCall, ready], 2],
-    ["F5b transformed carrier", [block("[internal]"), readCall, ready], 2],
-    ["discarded middle", [ready, space, readCall], 0],
-  ] as const)(
-    "keeps the native tool with the surviving text: %s",
-    async (_label, parts, cliBlockIndex) => {
-      const rows = await interrupt("filtered", record(...parts));
-      const ids = { externalId: "record", cliBlockIndex, cliToolUseIds: [readCall.id] };
-      expect(rows).toMatchObject([{ content: [ready], __openclaw: ids }]);
-    },
-  );
+    ["whitespace", [space, readCall, ready]],
+    ["leading call", [readCall, space, ready]],
+    ["hidden thinking", [block("<think>hidden</think>"), readCall, ready]],
+    ["F5a protocol carrier", [block('<invoke name="Read">'), readCall, ready]],
+    ["F5b transformed carrier", [block("[internal]"), readCall, ready]],
+    ["discarded middle", [ready, space, readCall]],
+  ] as const)("saves only visible text around a tool: %s", async (_label, parts) => {
+    const rows = await interrupt("filtered", record(...parts));
+    expect(rows).toMatchObject([{ content: [ready], __openclaw: { externalId: "record" } }]);
+  });
   it.each([
-    ["tool", readCall, 1],
-    ["thinking", { type: "thinking", thinking: "" }, 0],
-    ["empty text", block(""), 0],
-  ] as const)(
-    "F6 saves Checking. once after a stream-only %s",
-    async (_kind, orphan, cliStreamPosition) => {
-      const frames = [
+    ["tool", readCall],
+    ["thinking", { type: "thinking", thinking: "" }],
+    ["empty text", block("")],
+  ] as const)("F6 saves Checking. once after a stream-only %s", async (_kind, orphan) => {
+    const frames = [
+      start("response"),
+      stream.claudeBlockStart(orphan, 0),
+      stream.claudeBlockStop(0),
+      delta("Checking.", 1),
+      stream.claudeBlockStop(1),
+    ];
+    const checking = block("Checking.");
+    const rows = await interrupt("pending", ...frames, record(checking));
+    expect(rows).toMatchObject([{ content: [checking], __openclaw: { externalId: "record" } }]);
+  });
+  const one = block("One.");
+  const terminal = (text: string) => ({ type: "result", result: text });
+  const interim = (text: string) => ({ ...terminal(text), openclaw_interim_result: true });
+  const same = record(one),
+    repeat = { ...same, uuid: "repeat" };
+  const other = { ...repeat, message: { ...repeat.message, id: "another" } };
+  it.each([
+    [
+      "N6 multiple deltas",
+      [start("response"), delta("One. ", 0), delta("Two.", 1), interim("One. Two.")],
+      ["One. Two."],
+    ],
+    [
+      "N6 tool boundary",
+      [
         start("response"),
-        stream.claudeBlockStart(orphan, 0),
-        stream.claudeBlockStop(0),
-        delta("Checking.", 1),
-        stream.claudeBlockStop(1),
-      ];
-      const checking = block("Checking.");
-      const rows = await interrupt("pending", ...frames, record(checking));
-      expect(rows).toMatchObject([
-        {
-          content: [checking],
-          __openclaw: { externalId: "record", cliStreamPosition, cliBlockIndex: 0 },
-        },
-      ]);
-    },
-  );
+        delta("Note.", 0),
+        stream.claudeBlockStart(readCall, 1),
+        delta("One. ", 2),
+        delta("Two.", 3),
+        interim("One. Two."),
+      ],
+      ["Note.", "One. Two."],
+    ],
+    ["N8 repeated native snapshot", [same, repeat], ["One."]],
+    ["independent identical replies", [same, other], ["One.", "One."]],
+    [
+      "N9 literal reasoning tag",
+      [delta("Example: ", 0), delta("<think>literal</think>", 1)],
+      ["Example:", "<think>literal</think>"],
+    ],
+    [
+      "N10 inline invoke",
+      [delta("Use ", 0), delta("<invoke> tags in XML.", 1)],
+      ["Use", "<invoke> tags in XML."],
+    ],
+  ] as const)("reconciles %s on restart", async (_name, frames, expected) => {
+    const rows = await interrupt("pending", ...frames);
+    expect(rows.map((row) => row.content)).toMatchObject(expected.map((text) => [block(text)]));
+  });
+  it("N7 late record claims the interim text once", async () => {
+    const rows = await interrupt(
+      "pending",
+      start("response"),
+      delta("One.", 0),
+      interim("One."),
+      same,
+    );
+    expect(rows).toMatchObject([{ content: [one], __openclaw: { externalId: "record" } }]);
+  });
+  it("N11 saves a result without stream or record once", async () => {
+    expect(await interrupt("finished", terminal("Done."))).toMatchObject([
+      { stopReason: "aborted", content: [block("Done.")] },
+    ]);
+  });
+  it("leaves a bound completed native reply to the reader", async () => {
+    expect(await interrupt("bound", same, terminal("One."))).toEqual([]);
+  });
+  it("keeps native replies from a different session", async () => {
+    const foreign = { ...same, session_id: "new-session" };
+    const rows = await interrupt("bound", foreign, terminal("One."));
+    expect(rows).toMatchObject([{ content: [one], __openclaw: { cliSessionId: "new-session" } }]);
+  });
+  it("does not attach restart blocks to completed native tools", () => {
+    const parser = stream.createClaudeParser({ onNativeReply: vi.fn() });
+    stream.finishCliFrames(parser, record(one, readCall), other, terminal("One."));
+    expect(parser.getOutput()).not.toHaveProperty("restartBlocks");
+  });
+  it("does not save a repeated snapshot twice when the result wins the race", async () => {
+    const rows = await interrupt("finished", same, repeat, terminal("One."));
+    expect(rows).toMatchObject([{ content: [one] }]);
+  });
   it("settles the completed native reply if restart wins after the result", async () => {
     const content = [{ type: "text", text: "Done." }];
     const message = { id: "complete", role: "assistant", content };
@@ -202,11 +265,10 @@ describe("runPreparedCliAgent interrupted partial output", () => {
     const last = { type: "result", result: "Done." };
     const done = { stopReason: "aborted", __openclaw: { externalId: "done" }, content };
     expect(await interrupt("finished", native, last)).toMatchObject([done]);
-    const interim = { type: "result", result: "First.", openclaw_interim_result: true };
-    const rows = await interrupt("finished", interim, native, last);
+    const rows = await interrupt("finished", interim("First."), native, last);
     expect(rows).toMatchObject([{ content: [{ text: "First." }] }, done]);
   });
-  it("retains accepted commentary and tool position on Stop hook rejection", () => {
+  it("retains accepted commentary up to the tool on Stop hook rejection", () => {
     const onNativeReply = vi.fn();
     const parser = stream.createClaudeParser({ onNativeReply, onNativeReplyRejected: vi.fn() });
     const frame = String.raw`{"type":"assistant","session_id":"native","uuid":"note","message":{"role":"assistant","id":"draft","content":[{"type":"text","text":"Note."},{"type":"tool_use","id":"send","name":"message","input":{}},{"type":"text","text":"Rejected."}]}}`;
@@ -215,7 +277,6 @@ describe("runPreparedCliAgent interrupted partial output", () => {
     stream.finishCliFrames(parser, frame, end, stream.claudeStopHookFeedback);
     expect(parser.getOutput()?.restartBlocks).toMatchObject([
       { text: "Note.", phase: "commentary" },
-      { toolUseId: "send", position: 1 },
     ]);
   });
 
@@ -339,7 +400,7 @@ describe("runPreparedCliAgent directly stopped first turn", () => {
         stop.abort(reason);
         const output = partialOutput("aborted");
         if (protocol) {
-          const block = { kind: "text" as const, index: 0, position: 0, text: "Kept." };
+          const block = { text: "Kept." };
           throw createCliStreamRefusalError(
             "protocol",
             context.params,

@@ -504,9 +504,30 @@ async function runPreparedCliAgentOwned(
         readAgentRunAbortCause(error) === "restart"
       ) {
         const transforms = context.backendResolved.textTransforms?.output;
+        const rows = resolveCliRestartRows(
+          output,
+          nativeReplies.replies,
+          cliSessionIdToUse,
+          transforms,
+        );
+        if (
+          !output.restartBlocks &&
+          !nativeReplies.replies.size &&
+          !output.errorText &&
+          !output.terminalFailure &&
+          !output.terminalSourceReplyDelivered &&
+          output.text.trim()
+        ) {
+          rows.push({ text: output.text });
+        }
         const target = { runParams: params, modelId: context.modelId, tainted: turnTaint.observed };
-        for (const row of resolveCliRestartRows(output, nativeReplies.replies, transforms)) {
-          await persistCliAssistantTranscript({ ...target, ...row, stopReason: "aborted" });
+        for (const [restartPosition, row] of rows.entries()) {
+          await persistCliAssistantTranscript({
+            ...target,
+            ...row,
+            restartPosition,
+            stopReason: "aborted",
+          });
         }
         return true;
       }

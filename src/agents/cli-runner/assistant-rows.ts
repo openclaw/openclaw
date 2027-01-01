@@ -11,68 +11,30 @@ import { missingMessageBoundarySeparator } from "../cli-output-records.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { cliNativeReplyKey } from "./assistant-identity.js";
 
-type RestartRow = Omit<
-  Parameters<typeof import("./cli-run-transcript.js").persistCliAssistantTranscript>[0],
-  "runParams" | "modelId" | "stopReason"
->;
-
 export function resolveCliRestartRows(
   output: CliOutput,
   replies: ReadonlyMap<string, CliNativeReply>,
+  resumedSessionId: string | undefined,
   replacements?: PluginTextReplacement[],
-): RestartRow[] {
+): CliRestartBlock[] {
   if (!output.restartBlocks) {
-    return [...replies.values()].map((reply, restartPosition) => {
-      const { text, phase, cliSessionId, externalId } = reply;
-      return { text, phase, restartPosition, nativeIdentity: { cliSessionId, externalId } };
-    });
+    return [...replies.values()]
+      .filter((reply) => reply.cliSessionId !== resumedSessionId)
+      .map(({ text, phase, cliSessionId, externalId }) => ({
+        text,
+        phase,
+        nativeIdentity: { cliSessionId, externalId },
+      }));
   }
-  const rows: RestartRow[] = [];
-  type Native = NonNullable<CliRestartBlock["native"]>;
-  const carriers = new Map<string, { last?: Native; leading: string[] }>();
-  let previousTool: string | undefined;
-  for (const block of output.restartBlocks) {
-    const { position: restartPosition, native } = block;
-    const key = native && cliNativeReplyKey(native);
-    const group = key ? (carriers.get(key) ?? { leading: [] }) : undefined;
-    if (key && group) {
-      carriers.set(key, group);
-    }
-    if (block.kind === "tool") {
-      if (group) {
-        const ids = group.last ? (group.last.cliToolUseIds ??= []) : group.leading;
-        ids.push(block.toolUseId);
-      }
-      const nativeIdentity = native;
-      previousTool = nativeIdentity?.externalId;
-      const checkpoint = output.deliveryCheckpoints?.find(
-        ({ nativeIdentity: id }) =>
-          id.cliToolUseId === block.toolUseId &&
-          id.externalId === block.resultId &&
-          id.cliSessionId === nativeIdentity?.cliSessionId &&
-          id.cliAssistantId === nativeIdentity.externalId,
-      );
-      if (checkpoint) {
-        rows.push({ text: "", restartPosition, ...checkpoint });
-      }
+  const rows: CliRestartBlock[] = [];
+  for (const { text, phase, nativeIdentity } of output.restartBlocks) {
+    if (nativeIdentity && nativeIdentity.cliSessionId === resumedSessionId) {
       continue;
     }
-    const text = applyPluginTextReplacements(block.text, replacements);
-    if (text.trim()) {
-      const nativeIdentity = native && { ...native };
-      if (group && nativeIdentity) {
-        if (group.leading.length) {
-          nativeIdentity.cliToolUseIds = group.leading.splice(0);
-        }
-        group.last = nativeIdentity;
-      }
-      const { phase, previousId: restartPreviousId } = block;
-      const restartDelta = nativeIdentity ? undefined : block;
-      const restartToolId = restartDelta && previousTool;
-      const origin = { restartPosition, restartSessionId: output.sessionId, restartPreviousId };
-      rows.push({ ...origin, restartToolId, restartDelta, text, phase, nativeIdentity });
+    const visible = applyPluginTextReplacements(text, replacements);
+    if (visible.trim()) {
+      rows.push({ text: visible, phase, nativeIdentity });
     }
-    previousTool = undefined;
   }
   return rows;
 }
