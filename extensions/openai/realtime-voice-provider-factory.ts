@@ -244,13 +244,6 @@ export function buildOpenAIRealtimeVoiceProvider(
           return new OpenAIQuicksilverGatewayBridge(
             {
               ...bridgeConfig,
-              ...(req.agentConsultDisabled
-                ? {
-                    runAgentConsult: async () => ({
-                      text: "I can’t look that up or take actions on this call. We can keep talking.",
-                    }),
-                  }
-                : {}),
               logger: options?.logger ?? { debug: () => undefined, warn: () => undefined },
               resolveAuth: () =>
                 resolveOpenAIQuicksilverBridgeAuth({ ...authParams, model }, context),

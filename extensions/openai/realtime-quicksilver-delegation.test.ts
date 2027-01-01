@@ -72,6 +72,22 @@ function contextAppend<T>(text: T) {
   };
 }
 
+it.each(["gpt-live-1", "gpt-live-1.1-codex"])(
+  "refuses disabled %s delegation once without waiting for a transcript",
+  (model) => {
+    const { controller, socket, runAgentConsult } = createDelegationHarness({
+      model,
+      agentConsultDisabled: true,
+    });
+    controller.handleEvent({ kind: "delegation", id: "lookup" });
+    controller.handleEvent({ kind: "delegation", id: "lookup" });
+    const sent = parseSent(socket);
+    expect(sent).toHaveLength(1);
+    expect(JSON.stringify(sent)).toContain("I cannot look that up");
+    expect(runAgentConsult).not.toHaveBeenCalled();
+  },
+);
+
 function delegate(
   controller: OpenAIQuicksilverDelegationController,
   id: string,

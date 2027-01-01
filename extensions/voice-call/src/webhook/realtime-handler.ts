@@ -1207,6 +1207,20 @@ export class RealtimeCallHandler {
             callId: toolEvent.callId,
             payload: { name: toolEvent.name, args: toolEvent.args },
           });
+          if (isConsult && route.disabled) {
+            const result = {
+              error: "I cannot look that up or take actions on this call. We can keep talking.",
+            };
+            await sessionLocal.submitToolResult(invocationId, result);
+            harness.emit({
+              type: "tool.error",
+              turnId,
+              callId: invocationId,
+              payload: { name: toolEvent.name, result },
+              final: true,
+            });
+            return;
+          }
           await this.executeToolCall(
             sessionLocal,
             callId,

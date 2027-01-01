@@ -415,6 +415,29 @@ describe("RealtimeCallHandler lifecycle", () => {
     },
   );
 
+  it("returns only the final disabled response on a continuation bridge", async () => {
+    const submitToolResult = vi.fn();
+    const { handler, callbacks } = await openBridge(
+      vi.fn(),
+      { submitToolResult, supportsToolResultContinuation: true },
+      { consultSessions: { "*": { inbound: "none", outbound: "none" } } },
+    );
+    const consult = vi.fn();
+    handler.registerToolHandler("openclaw_agent_consult", consult);
+    try {
+      invokeConsult(callbacks, "disabled", { question: "Check notes" });
+      await vi.waitFor(() =>
+        expect(submitToolResult).toHaveBeenCalledWith("disabled", {
+          error: expect.stringContaining("I cannot look that up"),
+        }),
+      );
+      expect(submitToolResult).toHaveBeenCalledOnce();
+      expect(consult).not.toHaveBeenCalled();
+    } finally {
+      await handler.close();
+    }
+  });
+
   it("keeps a no-consult call connected but refuses native delegation", async () => {
     const { handler, callbacks } = await openBridge(
       vi.fn(),
