@@ -117,11 +117,17 @@ it.for(
     using lifetime = new DisposableStack();
     const setupUse = lifetime.adopt(retainSandboxContainerUsage("scope"), (release) => release());
     const release = kind === "background" ? retainSandboxContainerUsage("scope") : () => {};
-    const retire = (options?: { signal?: AbortSignal; assertCurrent?: () => void }) =>
+    const retire = (options?: {
+      signal?: AbortSignal;
+      assertCurrent?: () => void;
+      target?: string;
+    }) =>
       retireUnusedSandboxSkillGenerations({
         setupUse,
         materializedScopeKey: ssh ? "scope" : undefined,
-        managedSsh: ssh ? { runtimeId: entry.containerName, configLabel: entry.image } : undefined,
+        managedSsh: ssh
+          ? { runtimeId: entry.containerName, configLabel: options?.target ?? entry.image }
+          : undefined,
         signal: options?.signal,
         qualified: [generation("current")],
         workspaceDir,
@@ -148,10 +154,8 @@ it.for(
         list.mockRestore();
         expect(custody).not.toHaveBeenCalled();
       } else if (kind === "SSH target") {
-        await updateRegistry({ ...entry, image: "other", createdAtMs: 2, lastUsedAtMs: 2 });
-        await retire();
+        await retire({ target: "other" });
         expect(custody).not.toHaveBeenCalled();
-        await updateRegistry({ ...entry, createdAtMs: 3, lastUsedAtMs: 3 });
       } else if (kind === "registry" || kind === "lifecycle") {
         await updateRegistry(peer);
         const attempt = () => withinTest(retire(), signal);

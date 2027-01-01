@@ -707,6 +707,16 @@ it.each(["installed", "released", "cancelled", "timed out"] as const)(
       await upload.waitForEntry(operation, "SSH probe skipped bootstrap");
       expect(timeout).not.toHaveBeenCalled();
       expect(bootstrap.uploadDirectory.mock.calls[0]?.[0].signal).toBe(controller.signal);
+      if (mode === "installed") {
+        const joining = new AbortController();
+        const interrupted = new Error("cancelled waiting for the first upload");
+        const other = canRunReleasedSkill(backend, joining.signal).catch((error: unknown) => error);
+        joining.abort(interrupted);
+        expect(await Promise.race([other, setImmediate("still waiting")])).toBe(interrupted);
+        expect(controller.signal.aborted).toBe(false);
+        expect(bootstrap.dispose).not.toHaveBeenCalled();
+        expect(timeout).not.toHaveBeenCalled();
+      }
       if (mode === "cancelled") {
         controller.abort(stop);
       }

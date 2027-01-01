@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { enqueueKeyedTask } from "../../plugin-sdk/keyed-async-queue.js";
 import { buildSandboxEnv } from "../bash-tools.shared.js";
 import type {
@@ -223,7 +224,11 @@ class RemoteShellSandboxBackendImpl {
 
   async ensureRuntime(signal?: AbortSignal): Promise<void> {
     if (this.ensurePromise) {
-      return await this.ensurePromise;
+      return await racePromiseWithAbortSignal(
+        this.ensurePromise,
+        signal,
+        (aborted) => aborted.reason,
+      );
     }
     this.ensurePromise = this.ensureRuntimeInner(signal);
     try {
