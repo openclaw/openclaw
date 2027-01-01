@@ -147,7 +147,7 @@ function mergeModelUsage(
   key: string,
   entry: SessionModelUsage,
   model: SessionModelUsage["model"],
-  labels: "first" | "recorded" | "grouped" = "grouped",
+  labels: "first" | "grouped" = "grouped",
 ): void {
   const existing = map.get(key) ?? {
     provider: entry.provider,
@@ -155,8 +155,8 @@ function mergeModelUsage(
     count: 0,
     totals: createEmptyCostUsageTotals(),
   };
-  if (labels !== "first") {
-    mergeUsageModelMetadata(existing, { provider: entry.provider, model }, labels === "recorded");
+  if (labels === "grouped") {
+    mergeUsageModelMetadata(existing, { provider: entry.provider, model });
   }
   existing.count += entry.count;
   addCostUsageTotals(existing.totals, entry.totals);
@@ -244,7 +244,6 @@ export function createUsageAggregateAccumulator(
         cost: 0,
         count: 0,
       };
-      mergeUsageModelMetadata(existing, day, modelRows === "recorded");
       existing.tokens += day.tokens;
       existing.cost += day.cost;
       existing.count += day.count;
@@ -305,7 +304,7 @@ export function createUsageAggregateAccumulator(
         usageModelGroup(entry.provider, entry.model),
         entry,
         entry.model,
-        modelRows,
+        "first",
       );
       mergeModelUsage(providers, entry.provider ?? "unknown", entry, undefined);
     }
@@ -394,7 +393,7 @@ export function createUsageAggregateAccumulator(
         usageModelGroup(entry.provider, entry.model),
         entry,
         entry.model,
-        modelRows,
+        "first",
       );
     }
     for (const entry of aggregates.byProvider) {

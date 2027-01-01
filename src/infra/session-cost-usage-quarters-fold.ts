@@ -1,4 +1,3 @@
-import { usageModelGroup } from "../shared/usage-aggregates.js";
 import { UsageMemoryLimitError } from "./session-cost-usage-expressions.js";
 import { ROW, type createUsageOverviewBatchBuilder } from "./session-cost-usage-overview-batch.js";
 import {
@@ -611,39 +610,23 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
       const dayOrder = touchedDays.list.toSorted((a, b) =>
         range.dates[a]! < range.dates[b]! ? -1 : 1,
       );
-      const modelKeys = touchedModels.list.filter((model) => {
-        const base = model * MODEL_WIDTH;
-        return (
-          models[base + MODEL_COUNT] !== 0 ||
-          models[base + TOKENS] !== 0 ||
-          models[base + COST] !== 0
-        );
-      });
-      const ordinaryOrder = (keys: number[], daily: boolean) => {
-        if (keys.length < 2) {
-          return keys;
-        }
-        const cost = (key: number) =>
-          daily ? dayModels[key * DM_WIDTH + 1]! : models[key * MODEL_WIDTH + COST]!;
-        const tokens = (key: number) => (daily ? 0 : models[key * MODEL_WIDTH + TOKENS]!);
-        if (!keys.some((key) => ids.models[key % modelCapacity]!.includes(null))) {
-          return keys.toSorted((a, b) => cost(b) - cost(a) || tokens(b) - tokens(a));
-        }
-        const groups = new Map<string, { cost: number; tokens: number; keys: number[] }>();
-        for (const key of keys) {
-          const [provider, model] = ids.models[key % modelCapacity]!;
-          const id = usageModelGroup(provider ?? undefined, model ?? undefined);
-          const group = groups.get(id) ?? { cost: 0, tokens: 0, keys: [] };
-          group.cost += cost(key);
-          group.tokens += tokens(key);
-          group.keys.push(key);
-          groups.set(id, group);
-        }
-        return Array.from(groups.values())
-          .toSorted((a, b) => b.cost - a.cost || b.tokens - a.tokens)
-          .flatMap((group) => group.keys);
-      };
-      const modelOrder = ordinaryOrder(modelKeys, false);
+      const modelOrder = touchedModels.list
+        .filter((model) => {
+          const base = model * MODEL_WIDTH;
+          return (
+            models[base + MODEL_COUNT] !== 0 ||
+            models[base + TOKENS] !== 0 ||
+            models[base + COST] !== 0
+          );
+        })
+        .toSorted((a, b) => {
+          const left = a * MODEL_WIDTH;
+          const right = b * MODEL_WIDTH;
+          return (
+            models[right + COST]! - models[left + COST]! ||
+            models[right + TOKENS]! - models[left + TOKENS]!
+          );
+        });
       const dayModelsByDay = new Map<number, number[]>();
       for (const key of touchedDayModels.list) {
         const base = key * DM_WIDTH;
@@ -658,9 +641,12 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
           dayModelsByDay.set(day, [key]);
         }
       }
-      const dayModelOrder = dayOrder.flatMap((day) =>
-        ordinaryOrder(dayModelsByDay.get(day) ?? [], true),
-      );
+      const dayModelOrder = dayOrder.flatMap((day) => {
+        const keys = dayModelsByDay.get(day) ?? [];
+        return keys.length > 1
+          ? keys.toSorted((a, b) => dayModels[b * DM_WIDTH + 1]! - dayModels[a * DM_WIDTH + 1]!)
+          : keys;
+      });
       const toolOrder = touchedTools.list.toSorted(
         (a, b) => tools[b]! - tools[a]! || ids.tools[a]!.localeCompare(ids.tools[b]!),
       );

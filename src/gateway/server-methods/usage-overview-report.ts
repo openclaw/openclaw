@@ -226,6 +226,7 @@ export function withVisibleUsageOverviewRows(
   const restore = (row: SessionUsageEntry): SessionUsageEntry =>
     withUsageRowAttribution(
       Object.assign({}, byKey.get(usageOverviewRowKey(row)) ?? row, { usage: row.usage }),
+      { preserveRecordedUsage: true },
     );
   slice.sessions = slice.sessions.map(restore);
   slice.overview.selectedRows = slice.overview.selectedRows.map(restore);

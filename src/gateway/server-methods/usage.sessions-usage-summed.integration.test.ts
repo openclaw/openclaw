@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../config/config.js";
 import {
@@ -22,6 +23,8 @@ import { discoverAllSessions, loadSessionCostSummary } from "../../infra/session
 import type { CostUsageSummary } from "../../infra/session-cost-usage.types.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
+import { createUsageAggregateAccumulator as createMainUsageAggregateAccumulator } from "../../shared/usage-aggregates-main.test-support.js";
+import { createUsageAggregateAccumulator } from "../../shared/usage-aggregates.js";
 import type { SessionsUsageResult, UsageCreatorModel } from "../../shared/usage-types.js";
 import {
   openOpenClawAgentDatabase,
@@ -47,6 +50,7 @@ import {
   usageMessage,
   usageReply,
   usageRoleConfig,
+  usageTotals,
   writeUsage,
 } from "./usage.test-support.js";
 
@@ -125,6 +129,150 @@ async function seedSharedUsage(state: {
   }
   return { viewer, owner, agentId, scope, first, second, now };
 }
+
+it.each([0, 1, 2, 3, 4])(
+  "preserves ordinary Usage rows and JSON accounting across measured quarters %s",
+  async (scenario) => {
+    const start = Date.UTC(2026, 11, 30, 12);
+    const missing = { provider: "cloud", model: undefined, tokens: 20 };
+    const literal = { provider: "cloud", model: "unknown", tokens: 80 };
+    const local = { provider: "local", model: "Atlas", tokens: 90 };
+    const cases = [
+      { name: "single", sources: [[missing, literal]] },
+      { name: "two", sources: [[missing], [literal]] },
+      { name: "dominant", sources: [[literal, missing, local]] },
+      { name: "stored", sources: [[missing, literal]], stored: "unknown" },
+      { name: "reversed", sources: [[literal], [missing]] },
+    ];
+    const { name, sources, stored } = cases[scenario]!;
+    await withOpenClawTestState({ label: "usage-ordinary-" + name }, async (state) => {
+      await state.writeConfig({ plugins: { enabled: false } });
+      const config = await captureRuntimeConfigAsyncReader()();
+      const store = path.join(state.sessionsDir("main"), "sessions.json");
+      for (const [index, entries] of sources.entries()) {
+        const target = dashboardScope(name + "-" + index, store);
+        await upsertSessionEntryCore(target, {
+          sessionId: target.sessionId,
+          updatedAt: start - index,
+          model: stored,
+        });
+        await persistSessionTranscriptTurn(target, {
+          cwd: state.workspaceDir,
+          updateMode: "none",
+          messages: entries.map(({ provider, model, tokens }, i) => {
+            const now = start + i * 900_000;
+            const message = { ...usageMessage(tokens, now), provider };
+            if (model === undefined) {
+              Reflect.deleteProperty(message, "model");
+            } else {
+              message.model = model;
+            }
+            return { message, now };
+          }),
+        });
+      }
+      await refreshUsage({ agentId: "main", config, waitForRefresh: true });
+      const params = {
+        agentId: "main",
+        startDate: "2026-12-30",
+        endDate: "2026-12-30",
+        mode: "utc",
+      };
+      const view = await readUsage({ ...params, projection: "overview" }, undefined, config);
+      const { sessions, totals, aggregates } = await readUsage(
+        { ...params, includeContextWeight: true },
+        undefined,
+        config,
+      );
+      for (const rows of [view.sessions, sessions]) {
+        const main = createMainUsageAggregateAccumulator();
+        const branch = createUsageAggregateAccumulator();
+        for (const row of rows) {
+          main.add(row);
+          branch.add(row);
+        }
+        const expected = main.finish();
+        const actual = branch.finish();
+        expect(
+          settled({
+            sessions: rows,
+            totals: branch.totals,
+            aggregates: actual,
+            daily: actual.costDaily ?? [],
+          }),
+        ).toEqual(
+          settled({
+            sessions: rows,
+            totals: main.totals,
+            aggregates: expected,
+            daily: expected.costDaily ?? [],
+          }),
+        );
+      }
+      expect(sessions).toHaveLength(sources.length);
+      expect(view.sessions).toHaveLength(sources.length);
+      const expectedModel =
+        name === "dominant" || name === "stored" || name === "two" ? "unknown" : undefined;
+      const firstLabel = name === "dominant" || name === "two" ? "unknown" : undefined;
+      expect(view.sessions[0]?.modelProvider).toBe("cloud");
+      expect(sessions[0]?.modelProvider).toBe("cloud");
+      expect(view.sessions[0]?.model).toBe(name === "reversed" ? undefined : "unknown");
+      expect(sessions[0]?.model).toBe(expectedModel);
+      expect(aggregates.byModel[0]?.model).toBe(firstLabel);
+      expect(aggregates.modelDaily?.[0]?.model).toBe(firstLabel);
+      const reference: unknown = JSON.parse(
+        await fs.readFile(
+          new URL("./usage-attribution-main.fixture.json", import.meta.url),
+          "utf8",
+        ),
+      );
+      if (!Array.isArray(reference)) {
+        throw new Error("Invalid main Usage comparison fixture");
+      }
+      const expected: unknown = reference[scenario];
+      if (!isRecord(expected) || !Array.isArray(expected.rows) || !isRecord(expected.json)) {
+        throw new Error("Invalid main Usage comparison fixture");
+      }
+      const mainRow: unknown = expected.rows[0];
+      const mainSessions: unknown = expected.json.sessions;
+      if (!isRecord(mainRow) || !Array.isArray(mainSessions) || !isRecord(mainSessions[0])) {
+        throw new Error("Invalid main Usage comparison fixture");
+      }
+      if (scenario === 2) {
+        expect(mainRow).toMatchObject({ modelProvider: "local", model: "Atlas" });
+        expect(view.sessions[0]).toMatchObject({ modelProvider: "cloud", model: "unknown" });
+        Object.assign(mainRow, { modelProvider: "cloud", model: "unknown" });
+      }
+      if (scenario === 3) {
+        expect(mainSessions[0]).not.toHaveProperty("modelProvider");
+        expect(sessions[0]?.modelProvider).toBe("cloud");
+        Object.assign(mainSessions[0], { modelProvider: "cloud" });
+      }
+      const comparable = {
+        name,
+        rows: view.sessions,
+        viewAggregates: view.aggregates,
+        json: {
+          sessions,
+          totals,
+          aggregates,
+          daily: aggregates.costDaily ?? [],
+        },
+      };
+      expect(
+        JSON.parse(
+          JSON.stringify(comparable, (key, value: unknown) =>
+            ["updatedAt", "computedAt", "sessionFile"].includes(key)
+              ? undefined
+              : typeof value === "number"
+                ? Math.round(value * 1e9) / 1e9
+                : value,
+          ),
+        ),
+      ).toEqual(expected);
+    });
+  },
+);
 
 const rowTokens = (result: SessionsUsageResult) =>
   result.sessions.reduce((sum, row) => sum + (row.usage?.totalTokens ?? 0), 0);
@@ -597,9 +745,27 @@ it.each(["separate", "same", "tie", "repeated"] as const)(
       }
       for (const query of [undefined, "provider:cloud"]) {
         const ordinary = await readUsage({ ...overview, query }, undefined, config);
-        expect(ordinary.sessions[0]?.usage?.modelUsage).toEqual(
-          detail.sessions[0]?.usage?.modelUsage,
-        );
+        if (scenario === "separate") {
+          const atlas = {
+            provider: "local",
+            model: "Atlas",
+            count: 1,
+            totals: usageTotals(90, 0.01),
+          };
+          expect(ordinary.sessions[0]?.usage?.modelUsage).toEqual([
+            atlas,
+            { provider: "cloud", model: "unknown", count: 1, totals: usageTotals(80, 0.01) },
+            { provider: "cloud", count: 1, totals: usageTotals(20, 0.01) },
+          ]);
+          expect(detail.sessions[0]?.usage?.modelUsage).toEqual([
+            { provider: "cloud", model: "unknown", count: 2, totals: usageTotals(100, 0.02) },
+            atlas,
+          ]);
+        } else {
+          expect(ordinary.sessions[0]?.usage?.modelUsage).toEqual(
+            detail.sessions[0]?.usage?.modelUsage,
+          );
+        }
         expect(ordinary.aggregates.byModel).toEqual(detail.aggregates.byModel);
         expect(ordinary.aggregates.modelDaily).toEqual(detail.aggregates.modelDaily);
         expect(ordinary.sessions).toMatchObject([
@@ -684,15 +850,23 @@ it.each([false, true, "native", "file", "large"] as const)(
       };
       expectRecordedProvider(detail);
       expectRecordedProvider(overview);
-      expect({
-        providers: overview.aggregates.byProvider,
-        models: overview.aggregates.byModel,
-        daily: overview.aggregates.modelDaily,
-      }).toEqual({
-        providers: detail.aggregates.byProvider,
-        models: detail.aggregates.byModel,
-        daily: detail.aggregates.modelDaily,
-      });
+      expect(overview.aggregates.byProvider).toEqual(detail.aggregates.byProvider);
+      if (reverse) {
+        const day = {
+          date: new Date(start).toISOString().slice(0, 10),
+          tokens: 100,
+          cost: 0.02,
+          count: 2,
+        };
+        const group = { count: 2, totals: usageTotals(100, 0.02) };
+        expect(overview.aggregates.byModel).toEqual([{ ...group, model: "unknown" }]);
+        expect(detail.aggregates.byModel).toEqual([{ ...group, provider: "unknown" }]);
+        expect(overview.aggregates.modelDaily).toEqual([{ ...day, model: "unknown" }]);
+        expect(detail.aggregates.modelDaily).toEqual([{ ...day, provider: "unknown" }]);
+      } else {
+        expect(overview.aggregates.byModel).toEqual(detail.aggregates.byModel);
+        expect(overview.aggregates.modelDaily).toEqual(detail.aggregates.modelDaily);
+      }
       if (scenario === "large") {
         const large = dashboardScope("long-history", store);
         await upsertSessionEntryCore(large, { sessionId: large.sessionId, updatedAt: start });

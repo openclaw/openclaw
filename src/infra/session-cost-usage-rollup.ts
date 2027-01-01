@@ -465,8 +465,7 @@ function createSummaryModels(mode: UsageModelMode = "grouped") {
       );
     },
     daily: createDatedRowsAccumulator<SessionDailyModelUsage>(
-      (target, source) =>
-        addDailyModelUsage(target, source, mode === "search" || mode === "monthly"),
+      (target, source) => addDailyModelUsage(target, source, mode === "monthly"),
       {
         key: (row) => dailyKey(row.date, row.provider, row.model),
       },

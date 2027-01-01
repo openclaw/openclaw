@@ -995,6 +995,9 @@ export const usageHandlers: GatewayRequestHandlers = {
       if (partial && "overview" in slice) {
         slice.overview.queryWarnings.push(partial.message);
       }
+      const attributionOptions = {
+        preserveRecordedUsage: p.projection === "overview" && p.creatorModel === undefined,
+      };
       if ("overview" in slice) {
         if (filterChecks.length) {
           await verifyUsageFilterNames({
@@ -1004,7 +1007,9 @@ export const usageHandlers: GatewayRequestHandlers = {
             overview: slice.overview,
           });
         }
-        slice.overview.selectedRows = slice.overview.selectedRows.map(withUsageRowAttribution);
+        slice.overview.selectedRows = slice.overview.selectedRows.map((row) =>
+          withUsageRowAttribution(row, attributionOptions),
+        );
       }
       getAsyncWorkSignal()?.throwIfAborted();
       const comparisonRevision =
@@ -1014,7 +1019,7 @@ export const usageHandlers: GatewayRequestHandlers = {
       const report = {
         ...slice,
         sessions: slice.sessions.map((session) => {
-          const row = withUsageRowAttribution(session);
+          const row = withUsageRowAttribution(session, attributionOptions);
           const source = sourceFor(row);
           return result.summed || (source && hydratedSources.has(source))
             ? row
