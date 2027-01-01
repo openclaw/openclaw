@@ -344,9 +344,7 @@ describe("shared gateway", () => {
   }, 180_000);
 });
 
-describe("shared helper gateway", () => {
-  useSharedGateway({ helpers: 1 });
-
+describe("helper gateway", () => {
   const delegate = async (key: string, steps: ToolStep[]) => {
     fx.helpers = 1;
     await start();
@@ -393,9 +391,22 @@ describe("shared helper gateway", () => {
 
   it("starts no summary once a helper is done", async () => {
     fx.summaries = "write";
-    await delegate("agent:main:helper-parent-done", [{ size: ABOVE_EARLY_MARK, final: true }]);
+    const spawnedBy = "agent:main:helper-parent-done";
+    await delegate(spawnedBy, [
+      { size: 50_000, calls: 4 },
+      { size: 60_000, calls: 4 },
+      { size: ABOVE_EARLY_MARK, final: true },
+    ]);
+    const { sessions } = await chat.client.request<{ sessions: { key: string }[] }>(
+      "sessions.list",
+      { spawnedBy },
+    );
+    const helper = sessions[0]!.key;
+    await waitForSessionMaintenance(helper);
+    await settled();
     expect(count("summary")).toBe(0);
     expect(count("ping")).toBe(0);
+    expect(promptCacheKeepWarmState.candidates.has(`main\0${helper}`)).toBe(false);
   }, 180_000);
 });
 

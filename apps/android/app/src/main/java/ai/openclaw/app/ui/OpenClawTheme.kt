@@ -81,7 +81,12 @@ fun OpenClawTheme(
 private fun OpenClawWindowBackground() {
   val window = (LocalView.current.context as? Activity)?.window ?: return
   val canvas = ClawTheme.colors.canvas.toArgb()
-  LaunchedEffect(window, canvas) { window.setBackgroundDrawable(canvas.toDrawable()) }
+  LaunchedEffect(window, canvas) {
+    val style = window.context.obtainStyledAttributes(intArrayOf(android.R.attr.windowIsTranslucent))
+    val translucent = style.getBoolean(0, false)
+    style.recycle()
+    if (!translucent) window.setBackgroundDrawable(canvas.toDrawable())
+  }
 }
 
 @Composable

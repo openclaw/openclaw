@@ -42,6 +42,7 @@ import {
   type QueuedChatSendResult,
 } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { adoptQueuedEdit } from "./chat-pending-inputs.ts";
 import { excludeComposerAttachments, readQueuedMessageById } from "./chat-queue.ts";
 import { formatTerminalChatSendAckError, isTerminalFailureChatSendAck } from "./chat-send-ack.ts";
 import { restoreRejectedChatDelivery } from "./chat-send-composer.ts";
@@ -325,15 +326,16 @@ export async function sendPreparedChatQueueItem(
       const runId = prepared.sendRunId ?? generateUUID();
       const startedAt = Date.now();
       const requestStartedAtMs = performance.now();
-      const waitingForInjection = prepared.sendAttempts
-        ? prepared.waitingForInjection
-        : chatSendJoinsRun(
-            host,
-            runId,
-            isVisible() &&
-              prepared.queueMode !== "interrupt" &&
-              Boolean(prepared.queueMode || options?.allowActiveRunSend),
-          );
+      const waitingForInjection =
+        prepared.sendAttempts || prepared.replacesQueued
+          ? prepared.waitingForInjection
+          : chatSendJoinsRun(
+              host,
+              runId,
+              isVisible() &&
+                prepared.queueMode !== "interrupt" &&
+                Boolean(prepared.queueMode || options?.allowActiveRunSend),
+            );
       const sendingItem = updateQueuedSendItem(host, storageMode, id, (item) => ({
         ...item,
         sendAttempts: (item.sendAttempts ?? 0) + 1,
@@ -457,6 +459,7 @@ export async function sendPreparedChatQueueItem(
           ...(sendingItem.sessionId ? { sessionId: sendingItem.sessionId } : {}),
           ...(prepared.intent ? { intent: prepared.intent, sessionId: prepared.sessionId } : {}),
           ...(prepared.queueMode ? { queueMode: prepared.queueMode } : {}),
+          ...(prepared.replacesQueued ? { replacesQueued: prepared.replacesQueued } : {}),
           ...(prepared.widgetPrompt ? { widgetPrompt: true } : {}),
           ...(recording
             ? { expectedLeafEntryId: recording.leaf }
@@ -563,6 +566,9 @@ export async function sendPreparedChatQueueItem(
               readAfter: acknowledgedAt + 5_000,
             };
           }
+        }
+        if (prepared.replacesQueued && isVisible()) {
+          adoptQueuedEdit(host, { ...prepared, sendRunId: ack.runId });
         }
         const inputConsumed = completed && ack.messageSeq !== undefined;
         const projectedMessage =

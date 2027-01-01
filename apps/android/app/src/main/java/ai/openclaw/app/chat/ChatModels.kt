@@ -53,7 +53,9 @@ data class ChatMessage(
   val isSyntheticDisplay: Boolean = false,
   val provenance: ChatMessageProvenance? = null,
   val transcriptMarker: ChatTranscriptMarker? = null,
-  val senderLabel: String? = null,
+  val sender: ChatMessageSender? = null,
+  val origin: ChatMessageOrigin? = null,
+  val submittedContext: List<ChatSubmittedContext> = emptyList(),
   val provider: String? = null,
   val model: String? = null,
   val deliveryMirror: ChatDeliveryMirror? = null,
@@ -65,8 +67,8 @@ data class ChatMessage(
   val phase: String? = null,
   val isError: Boolean = false,
   val interrupted: Boolean = false,
-  /** Derived from current history; not retained by the offline transcript cache. */
-  val sourceTools: List<ChatSourceTool> = emptyList(),
+  /** An external session kept only part of this text. Nothing more can be requested. */
+  val catalogTruncated: Boolean = false,
   @kotlinx.serialization.Transient val activity: List<ChatAgentActivity>? = null,
   @kotlinx.serialization.Transient val displayPosition: ChatHistoryPosition? = null,
   /** Canonical content for cache writes and connection retirement. */
@@ -85,6 +87,9 @@ data class ChatMessage(
 @Serializable
 data class ChatDeliveryMirror(
   val kind: String,
+  val phase: String? = null,
+  val fromModel: String? = null,
+  val toModel: String? = null,
 )
 
 private val transcriptOnlyOpenClawModels = setOf("delivery-mirror", "gateway-injected")
@@ -180,13 +185,6 @@ data class SessionEditorAttachment(
   val fileName: String? = null,
 )
 
-data class ChatTranscriptAnchorState(
-  val sessionKey: String,
-  val newestItemId: String?,
-  val completedEndedAt: Long?,
-  val completedNewestItemId: String?,
-)
-
 /**
  * One content part in a chat message; media carries either bounded base64 or a managed artifact reference.
  */
@@ -223,9 +221,15 @@ data class ChatToolActivity(
   val result: String?,
   val isError: Boolean,
   val arguments: kotlinx.serialization.json.JsonObject? = null,
+  val exitCode: Int? = null,
+  val durationMs: Long? = null,
+  /** An external session kept only part of this output. */
+  val catalogTruncated: Boolean = false,
   @kotlinx.serialization.Transient val activity: ChatAgentActivity? = null,
   @kotlinx.serialization.Transient val activityPrepared: Boolean = false,
   @kotlinx.serialization.Transient val browserTab: ChatBrowserTab? = null,
+  @kotlinx.serialization.Transient val connectorSignIn: ChatConnectorSignInRequest? = null,
+  @kotlinx.serialization.Transient val nodePermission: ChatNodePermission? = null,
 )
 
 @Serializable
@@ -438,6 +442,7 @@ internal data class ChatActiveRunPresentation(
   val runId: String? = null,
   val clockKey: String? = null,
   val outputTokens: Long? = null,
+  val thinking: Boolean = false,
 )
 
 /**
@@ -505,6 +510,8 @@ data class ChatSessionEntry(
   val permissionMode: ChatPermissionMode? = null,
   val hasPermissionModeMetadata: Boolean = permissionMode != null,
   val permissionModePending: Boolean? = null,
+  val toolOverrides: kotlinx.serialization.json.JsonObject? = null,
+  val hasToolOverridesMetadata: Boolean = toolOverrides != null,
   val fastMode: ChatFastMode? = null,
   val effectiveFastMode: ChatFastMode? = null,
   val hasFastModeMetadata: Boolean = fastMode != null,
@@ -609,6 +616,7 @@ data class ChatCommandEntry(
   val category: String? = null,
   val textAliases: List<String> = emptyList(),
   val acceptsArgs: Boolean = false,
+  val isSkill: Boolean = false,
 )
 
 /**
@@ -656,6 +664,7 @@ data class ChatHistory(
   val olderComplete: Boolean = false,
   // Local paging evidence belongs to the accepted rows, not to the session ID.
   internal val loadedOlder: Boolean = false,
+  internal val gap: ChatHistoryGap? = null,
   internal val pendingInputIds: Set<String> = emptySet(),
   internal val consumedInputIds: Set<String> = emptySet(),
   internal val knownInputIds: Set<String> = emptySet(),
@@ -675,6 +684,9 @@ internal data class ChatHistoryPaging(
   val loading: Boolean = false,
   val failed: Boolean = false,
   val olderComplete: Boolean = false,
+  val gapAfterEntryId: String? = null,
+  /** Which range [loading] and [failed] describe. */
+  val part: ChatHistoryPart = ChatHistoryPart.Older,
 )
 
 /**
