@@ -432,9 +432,10 @@ describe("runNodeDaemonInstall", () => {
     expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBe("./node.json");
   });
 
-  it.each([false, true])(
-    "node reinstall uses a shell override when supplied: %s",
-    async (override) => {
+  it.each(["saved", "override", "file"] as const)(
+    "node reinstall keeps the include selection: %s",
+    async (selection) => {
+      const override = selection === "override";
       useLinuxPlatform();
       const root = launcherDirs.make("openclaw-node-includes-");
       const configDir = path.join(root, "config");
@@ -459,6 +460,9 @@ describe("runNodeDaemonInstall", () => {
           OPENCLAW_CONFIG_PATH: path.join(configDir, "openclaw.json"),
           OPENCLAW_INCLUDE_ROOTS: savedRoot,
         },
+        environmentValueSources: {
+          OPENCLAW_INCLUDE_ROOTS: selection === "saved" ? "inline" : "file",
+        },
       });
 
       await runNodeDaemonInstall({
@@ -467,6 +471,10 @@ describe("runNodeDaemonInstall", () => {
       });
 
       const environment = installedPlan().environment;
+      if (selection === "file") {
+        expect(environment?.OPENCLAW_INCLUDE_ROOTS).toBeUndefined();
+        return;
+      }
       const selectedRoot = override ? shellRoot : savedRoot;
       expect(environment?.OPENCLAW_INCLUDE_ROOTS).toBe(selectedRoot);
       expect(

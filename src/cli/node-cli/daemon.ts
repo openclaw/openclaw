@@ -634,15 +634,20 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const configFromDotEnv =
     !installedEnv.OPENCLAW_CONFIG_PATH?.trim() && relative === relativeConfigPath(freshShellEnv);
   const pinConfig = relative && !wrapperPath && configCheck !== "unknown" && !configFromDotEnv;
+  const systemd = process.platform === "linux";
+  const includeRootsFromFile =
+    systemd &&
+    hasEnvironmentFileSource(
+      existingManagedCommand?.environmentValueSources?.OPENCLAW_INCLUDE_ROOTS,
+    );
   const includeRoots =
     opts.shellIncludeRoots ??
-    (!wrapperPath && configCheck === "same"
+    (!wrapperPath && configCheck === "same" && !includeRootsFromFile
       ? resolveEnvironmentValue(installedEnv, "OPENCLAW_INCLUDE_ROOTS")
       : undefined);
   const proxyFromFile = hasEnvironmentFileSource(
     existingManagedCommand?.environmentValueSources?.OPENCLAW_PROXY_URL,
   );
-  const systemd = process.platform === "linux";
   const savedProxy = systemd ? installedEnv.OPENCLAW_PROXY_URL : undefined;
   const explicitProxy =
     systemd &&

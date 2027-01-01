@@ -1384,22 +1384,27 @@ describe("stageSystemdService", () => {
     await expectFiles({ [nodeEnvFilePath]: "", [envFilePath]: legacyGatewayEnvFile });
   });
 
-  it("keeps an explicit node proxy in its file even when the state .env matches", async () => {
-    const { stage, stateDir, unitPath, envFilePath, nodeEnvFilePath } = await fixture("node");
-    const proxy = "http://proxy.local";
-    await writeUnit(path.join(stateDir, ".env"), `OPENCLAW_PROXY_URL=${proxy}\n`, 0o600);
-    await writeUnit(envFilePath, "OPENCLAW_PROXY_URL=http://legacy.local\n", 0o600);
-    await stage({ environment: { OPENCLAW_SERVICE_KIND: "node" } });
-    expect(await fs.readFile(unitPath, "utf8")).not.toContain("EnvironmentFile=");
-    await writeUnit(nodeEnvFilePath, "OPENCLAW_PROXY_URL=http://old.local\n", 0o600);
-    await stage({
-      environment: { OPENCLAW_SERVICE_KIND: "node", OPENCLAW_PROXY_URL: proxy },
-      environmentValueSources: { OPENCLAW_PROXY_URL: "file" },
-    });
-    await stage({ environment: { OPENCLAW_SERVICE_KIND: "node" } });
-    await expectFiles({ [nodeEnvFilePath]: `OPENCLAW_PROXY_URL=${proxy}\n` });
-    expect(await fs.readFile(unitPath, "utf8")).not.toContain("OPENCLAW_PROXY_URL");
-  });
+  it.each([
+    ["OPENCLAW_PROXY_URL", "http://proxy.local", "http://legacy.local", "http://old.local"],
+    ["OPENCLAW_INCLUDE_ROOTS", "./shared", "./legacy", "./old"],
+  ] as const)(
+    "keeps file-owned node %s when state .env matches",
+    async (envKey, value, legacy, old) => {
+      const { stage, stateDir, unitPath, envFilePath, nodeEnvFilePath } = await fixture("node");
+      await writeUnit(path.join(stateDir, ".env"), `${envKey}=${value}\n`, 0o600);
+      await writeUnit(envFilePath, `${envKey}=${legacy}\n`, 0o600);
+      await stage({ environment: { OPENCLAW_SERVICE_KIND: "node" } });
+      expect(await fs.readFile(unitPath, "utf8")).not.toContain("EnvironmentFile=");
+      await writeUnit(nodeEnvFilePath, `${envKey}=${old}\n`, 0o600);
+      await stage({
+        environment: { OPENCLAW_SERVICE_KIND: "node", [envKey]: value },
+        environmentValueSources: { [envKey]: "file" },
+      });
+      await stage({ environment: { OPENCLAW_SERVICE_KIND: "node" } });
+      await expectFiles({ [nodeEnvFilePath]: `${envKey}=${value}\n` });
+      expect(await fs.readFile(unitPath, "utf8")).not.toContain(envKey);
+    },
+  );
 
   it("protects tokenless gateway units and backups from legacy credentials", async () => {
     const { stage, unitPath } = await fixture("gateway");
