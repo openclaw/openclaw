@@ -6702,7 +6702,8 @@ class ChatComposerLayoutTest {
   fun shortComposerShowsRetryWithDetailsClosedAndKeepsDraftAndSendVisible() {
     val height = mutableStateOf(720.dp)
     val notice = mutableStateOf(ChatOfflineNoticeKind.Reconnecting)
-    val model = showChat(viewportWidth = 720.dp, viewportHeight = { height.value }, useChatShell = true, shellOfflineNotice = { notice.value })
+    val fontScale = mutableStateOf(1f)
+    val model = showChat(viewportWidth = 720.dp, viewportHeight = { height.value }, fontScale = { fontScale.value }, useChatShell = true, shellOfflineNotice = { notice.value })
     val editor = composerEditor()
     editor.performClick().performTextReplacement("Draft during retry")
     applyChatImeInsets()
@@ -6717,6 +6718,17 @@ class ChatComposerLayoutTest {
     composeRule.onNodeWithText("To ", substring = true).assertIsDisplayed()
     composeRule.onNodeWithText("Skipped 1 file · Unsupported file type").assertIsDisplayed()
     editor.assertIsDisplayed().assertTextEquals("Draft during retry\n\nShared line").performTextReplacement("Draft during retry")
+    composeRule.runOnIdle {
+      fontScale.value = 2f
+      height.value = 330.dp
+    }
+    val largeText = editor.assertIsDisplayed().getUnclippedBoundsInRoot()
+    assertTrue("Large text keeps a whole visible line: $largeText", largeText.bottom - largeText.top >= 48.dp)
+    listOf("Details", "Add", "Send message").forEach { composeRule.onNodeWithContentDescription(nativeString(it)).assertIsDisplayed() }
+    composeRule.runOnIdle {
+      fontScale.value = 1f
+      height.value = 360.dp
+    }
     composeRule.runOnUiThread { model.disconnect() }
     composeRule.waitUntil { composeRule.runOnIdle { !model.chatHealthOk.value } }
     composeRule.onNodeWithContentDescription(nativeString("Details")).assertIsDisplayed()
