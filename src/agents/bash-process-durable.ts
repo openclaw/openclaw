@@ -654,14 +654,14 @@ function bind(
     const observed = await racePromiseWithAbortSignal(
       () => supervisor().read(record.unitName, signal),
       signal,
-      () =>
-        createAbortError(
+      () => {
+        const cancelled = createAbortError(
           "Gateway shutdown interrupted this status check. OpenClaw will check the durable command again after startup.",
-        ),
+        );
+        readsCancelledByStop.add(cancelled);
+        return cancelled;
+      },
     ).catch((error: unknown) => {
-      if (signal?.aborted && error instanceof Error) {
-        readsCancelledByStop.add(error);
-      }
       if (!record.result) {
         throw error;
       }
