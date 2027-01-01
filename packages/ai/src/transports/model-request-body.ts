@@ -9,41 +9,21 @@ import {
 const REQUEST_BODY = Symbol("modelRequestBody");
 const payloadObservers = new WeakMap<object, { wrapped?: object; isObserver?: () => boolean }>();
 
-const messagesRetryGuard = Symbol.for("openclaw.ai.messagesRetryGuard");
 type MessagesRetryGuard = (dispatchKey: string, effort: unknown) => Error | undefined;
+const messagesRetryGuards = new WeakMap<object, MessagesRetryGuard>();
 
-export function setModelRequestMessagesRetryGuard(
-  options: object,
-  check: MessagesRetryGuard | undefined,
+export function markModelRequestMessagesRetryGuard(
+  observer: object,
+  guard: MessagesRetryGuard,
 ): void {
-  if (check) {
-    Object.defineProperty(options, messagesRetryGuard, {
-      value: check,
-      enumerable: true,
-      configurable: true,
-    });
-  } else {
-    Reflect.deleteProperty(options, messagesRetryGuard);
-  }
+  messagesRetryGuards.set(observer, guard);
 }
 
 function readModelRequestMessagesRetryGuard(
   options: object | undefined,
 ): MessagesRetryGuard | undefined {
-  const check: unknown =
-    options && Object.getOwnPropertyDescriptor(options, messagesRetryGuard)?.value;
-  // SAFETY: setModelRequestMessagesRetryGuard installs the checks for this invocation.
-  return typeof check === "function" ? (check as MessagesRetryGuard) : undefined;
-}
-
-export function inheritModelRequestMessagesRetryGuard(
-  options: object,
-  source: object | undefined,
-): void {
-  const check = readModelRequestMessagesRetryGuard(source);
-  if (check) {
-    setModelRequestMessagesRetryGuard(options, check);
-  }
+  const observer: unknown = options && Reflect.get(options, "onResponse");
+  return typeof observer === "function" ? messagesRetryGuards.get(observer) : undefined;
 }
 
 export function markModelPayloadObserver<T extends object>(

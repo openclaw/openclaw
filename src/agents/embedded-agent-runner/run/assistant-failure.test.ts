@@ -5,6 +5,7 @@ import { createOpenClawTransportStreamFnForModel } from "@openclaw/ai/transports
 import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Context } from "../../../../packages/ai/src/types.js";
 import { projectProviderError } from "../../../../packages/ai/src/utils/provider-error.js";
+import { readRejectedMessagesRequest } from "../../../../packages/ai/src/utils/provider-failure.js";
 import {
   closeHttpServer,
   listenLoopback,
@@ -783,7 +784,7 @@ describe("handleEmbeddedAssistantFailure", () => {
     expect(input.runInput.runParams.thinkLevel).toBe("off");
   });
 
-  it.each(["managed", "sdk"] as const)(
+  it.each(["managed", "sdk", "vertex"] as const)(
     "blocks an identical serialized %s retry and can send the next distinct effort",
     async (adapter) => {
       const route = new Set<ThinkLevel>();
@@ -911,6 +912,47 @@ describe("handleEmbeddedAssistantFailure", () => {
       }),
     ).rejects.toBe(cancellation);
     expect(await fixture.requests()).toEqual([{ model: fixture.model.id, effort: "low" }]);
+  });
+
+  it("keeps a retry to the original endpoint after a body-preserving redirect rejection", async () => {
+    const route = new Set<ThinkLevel>();
+    const runId = "foreground-messages-redirect";
+    const fixture = createForegroundMessagesRetryFixture({
+      adapter: "managed",
+      runId,
+      route,
+      offered: ["minimal"],
+      firstResponsePath: "/redirected/messages",
+    });
+    const first = await fixture.dispatch("off");
+    const rejection = captureApiRejection(first.errorMessage, first);
+    expect(readRejectedMessagesRequest(rejection)).toMatchObject({
+      effort: "low",
+      canonicalProjection: true,
+      dispatchKey: undefined,
+    });
+    const input = makeAssistantFailureInput(first);
+    setAttempt(input, first);
+    input.preparedRuntime.model = fixture.model;
+    input.runtime.effectiveModel = fixture.model;
+    input.runtime.thinkLevel = "off";
+    input.runtime.attemptedThinking = route;
+    input.runtime.canRetryThinkingLevel = (level) => level === "minimal";
+    input.runInput.runParams.runId = runId;
+    input.runInput.runParams.thinkLevel = "off";
+
+    await expect(handleEmbeddedAssistantFailure(input)).resolves.toMatchObject({
+      action: "retry",
+      thinkLevel: "minimal",
+    });
+    const second = await fixture.dispatch("minimal");
+    expect(
+      readRejectedMessagesRequest(captureApiRejection(second.errorMessage, second))?.dispatchKey,
+    ).toMatch(/^[a-f0-9]{64}$/);
+    expect(await fixture.requests()).toEqual([
+      { model: fixture.model.id, effort: "low" },
+      { model: fixture.model.id, effort: "low" },
+    ]);
   });
 
   it("does not replay a Messages rejection for a different wire model at the same endpoint", async () => {

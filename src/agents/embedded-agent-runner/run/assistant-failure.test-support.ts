@@ -3,7 +3,10 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, vi } from "vitest";
 import { resolveAgentReasoningOption } from "../../../../packages/agent-core/src/reasoning.js";
 import { createAiTransportHost, runWithAiTransportHost } from "../../../../packages/ai/src/host.js";
-import { streamSimpleAnthropic } from "../../../../packages/ai/src/providers/anthropic.js";
+import {
+  streamAnthropic,
+  streamSimpleAnthropic,
+} from "../../../../packages/ai/src/providers/anthropic.js";
 import { createAnthropicMessagesTransportStreamFn } from "../../../../packages/ai/src/transports/anthropic-transport-stream.js";
 import {
   modelRequestBodyState,
@@ -14,6 +17,7 @@ import { projectProviderError } from "../../../../packages/ai/src/utils/provider
 import { recordSelectedProviderRequestCredential } from "../../../../packages/ai/src/utils/provider-failure.js";
 import type { ThinkLevel } from "../../../auto-reply/thinking.shared.js";
 import type { AssistantMessage } from "../../../llm/types.js";
+import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
 import type { AgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import {
   buildEmbeddedRunnerAssistant,
@@ -296,11 +300,12 @@ export async function rejectMessagesPromptThinkingAttempt(options: MessagesFixtu
 }
 
 export function createForegroundMessagesRetryFixture(params: {
-  adapter: "managed" | "sdk";
+  adapter: "managed" | "sdk" | "vertex";
   runId: string;
   route: Set<ThinkLevel>;
   offered?: readonly string[];
   pingOnHigh?: boolean;
+  firstResponsePath?: string;
 }) {
   const { model, fetch, requests } = makeMessagesFixture({
     sentEffort: "low",
@@ -310,7 +315,14 @@ export function createForegroundMessagesRetryFixture(params: {
   const host = createAiTransportHost({
     buildModelFetch: () => async (input, init) => {
       const response = await fetch(input, init);
-      const body = params.pingOnHigh && (await requests.at(-1)?.clone().json());
+      const request = requests.at(-1);
+      if (params.firstResponsePath && requests.length === 1 && request) {
+        recordModelResponseRequestBodyContinuity(
+          response,
+          new URL(params.firstResponsePath, request.url).href,
+        );
+      }
+      const body = params.pingOnHigh && (await request?.clone().json());
       return body && body.output_config?.effort === "high"
         ? new Response(
             'event: ping\ndata: {"type":"ping"}\n\n' +
@@ -324,6 +336,7 @@ export function createForegroundMessagesRetryFixture(params: {
     params.adapter === "managed"
       ? createAnthropicMessagesTransportStreamFn()
       : streamSimpleAnthropic;
+  const vertex = params.adapter === "vertex" ? createVertexRetryFixtureStream(model) : undefined;
   const runSignal = new AbortController().signal;
   const sharedOptions = {};
   const sharedState = modelRequestBodyState(sharedOptions);
@@ -335,12 +348,17 @@ export function createForegroundMessagesRetryFixture(params: {
     sessionId: params.runId,
     signal: runSignal,
     resolvedApiKey: "fixture-key",
-    providerStreamFn: (active, context, options) => {
+    providerStreamFn: async (active, context, options) => {
       expect(active).toBe(model);
-      return send(model, context, {
-        ...options,
-        onPayload: (payload, requestModel) => options?.onPayload?.(payload, requestModel),
-      });
+      const dispatchOptions: typeof options = params.firstResponsePath
+        ? options
+        : {
+            ...options,
+            onPayload: (payload, requestModel) => options?.onPayload?.(payload, requestModel),
+          };
+      return vertex
+        ? (await vertex)(model, context, dispatchOptions)
+        : send(model, context, dispatchOptions);
     },
   });
   const stream = selected.wrapApiKey(
@@ -367,15 +385,16 @@ export function createForegroundMessagesRetryFixture(params: {
             apiKey: "fixture-key",
             reasoning: resolveAgentReasoningOption(model, mapThinkingLevel(level)),
             signal: options?.signal ?? new AbortController().signal,
-            onPayload: (payload) =>
-              options?.wireModel
-                ? { ...asOptionalRecord(payload), model: options.wireModel }
-                : payload,
+            onPayload: options?.wireModel
+              ? (payload) => ({ ...asOptionalRecord(payload), model: options.wireModel })
+              : undefined,
           },
         );
         const output = await result.result();
         expect(sharedState).not.toHaveProperty("checkMessagesRetry");
-        expect(sharedState.reportsBytes).toBe(true);
+        if (!vertex) {
+          expect(sharedState.reportsBytes).toBe(true);
+        }
         expect(Reflect.ownKeys(sharedOptions)).toEqual(sharedKeys);
         return output;
       });
@@ -392,4 +411,38 @@ export function createForegroundMessagesRetryFixture(params: {
       );
     },
   };
+}
+
+async function createVertexRetryFixtureStream(
+  model: ReturnType<typeof makeMessagesFixture>["model"],
+) {
+  const { createAnthropicVertexStreamFn } = await loadBundledPluginFacade<
+    typeof import("../../../../extensions/anthropic-vertex/api.js")
+  >({
+    pluginId: "anthropic-vertex",
+    artifactBasename: "api.js",
+  });
+  type Deps = NonNullable<Parameters<typeof createAnthropicVertexStreamFn>[3]>;
+  const { default: Anthropic } = await import("@anthropic-ai/sdk");
+  const createAuth = function FixtureGoogleAuth() {
+    return {};
+  } as unknown as Deps["GoogleAuth"];
+  const createClient = function FixtureVertexClient(
+    options: ConstructorParameters<Deps["AnthropicVertex"]>[0],
+  ) {
+    return new Anthropic({
+      apiKey: "fixture-key",
+      baseURL: options.baseURL,
+      fetch: options.fetch,
+      maxRetries: options.maxRetries,
+    });
+  } as unknown as Deps["AnthropicVertex"];
+  return createAnthropicVertexStreamFn("fixture", "us-east5", model.baseUrl, {
+    GoogleAuth: createAuth,
+    AnthropicVertex: createClient,
+    streamAnthropic: (active, context, options) => {
+      expect(active).toBe(model);
+      return streamAnthropic(model, context, options);
+    },
+  });
 }

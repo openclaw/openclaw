@@ -102,7 +102,8 @@ function resolveThinkingRetryDecision(params: ThinkingRetryInput, foreground: bo
       ? {
           attempted: observed?.keys(),
           effort: receipt?.effort,
-          canonicalProjection: receipt?.canonicalProjection === true,
+          canonicalProjection:
+            receipt?.canonicalProjection === true && receipt.dispatchKey !== undefined,
         }
       : undefined,
   );

@@ -4,7 +4,7 @@ import {
   markModelPayloadObserver,
   modelRequestBodyState,
   rejectedModelRequestError,
-  setModelRequestMessagesRetryGuard,
+  markModelRequestMessagesRetryGuard,
 } from "@openclaw/ai/internal/model-request-body";
 import {
   isEmptyFailedReply,
@@ -616,26 +616,26 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
       () => !params.transformPayload,
     );
     const rejectedMessages = retry?.rejectedMessages;
-    setModelRequestMessagesRetryGuard(
-      observedOptions,
-      rejectedMessages
-        ? (dispatchKey, effort) => {
-            for (const [prior, replay] of rejectedMessages.get(dispatchKey) ?? []) {
-              if (effort === prior) {
-                if (preparedRequest && preparedRequests.get(state) === preparedRequest) {
-                  preparedRequests.delete(state);
-                  state.lastAttempt = undefined;
-                  if (thinking && state[thinkingAttempt] === thinking) {
-                    thinking.current = undefined;
-                  }
-                }
-                return replay;
+    if (rejectedMessages) {
+      markModelRequestMessagesRetryGuard(observedOptions.onResponse!, (dispatchKey, effort) => {
+        if (state[thinkingAttempt] !== thinking) {
+          return undefined;
+        }
+        for (const [prior, replay] of rejectedMessages.get(dispatchKey) ?? []) {
+          if (effort === prior) {
+            if (preparedRequest && preparedRequests.get(state) === preparedRequest) {
+              preparedRequests.delete(state);
+              state.lastAttempt = undefined;
+              if (thinking) {
+                thinking.current = undefined;
               }
             }
-            return undefined;
+            return replay;
           }
-        : undefined,
-    );
+        }
+        return undefined;
+      });
+    }
     const bodyState = modelRequestBodyState(observedOptions);
     bodyState.hasFinalPolicy = Boolean(params.transformPayload);
     bodyState.onReplayOverride = (fields) => {
