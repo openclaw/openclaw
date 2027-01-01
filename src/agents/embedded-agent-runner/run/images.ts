@@ -592,7 +592,7 @@ type PromptMediaOptions = {
   provider?: boolean;
   supportsNativeAudio?: boolean;
   sendOggVoiceNotes?: boolean;
-  readableNotes?: Map<string, string>;
+  readableNotes?: Map<string, string | (() => Promise<string | undefined>)>;
   admittedInputs?: readonly UserTranscriptContext[];
   preserveAudioHistory?: boolean;
   supportsNativeVideo?: boolean;
@@ -803,18 +803,16 @@ async function materializePromptMediaMessages(
         if (!uri) {
           continue;
         }
-        let target = uri;
         if (options.workspaceOnly) {
-          if (
-            !fact.path ||
-            fact.workspaceDir !== options.workspaceDir ||
-            !(await voiceNoteUri(fact, options))
-          ) {
+          if (!fact.path || fact.workspaceDir !== options.workspaceDir) {
             continue;
           }
-          target = fact.path;
+          options.readableNotes.set(uri, async () =>
+            (await voiceNoteUri(fact, options)) === uri ? fact.path : undefined,
+          );
+        } else {
+          options.readableNotes.set(uri, uri);
         }
-        options.readableNotes.set(uri, target);
         const refs = historyNotes.get(index) ?? [];
         refs.push(uri);
         historyNotes.set(index, refs);
@@ -1031,7 +1029,7 @@ export async function materializeProviderContext(
     params.readAudioOwner &&
     params.sendOggVoiceNotes &&
     params.context.tools?.some((tool) => tool.name === "read")
-      ? new Map<string, string>()
+      ? new Map<string, string | (() => Promise<string | undefined>)>()
       : undefined;
   const messages = await materializePromptMediaMessages(
     params.context.messages as AgentMessage[],

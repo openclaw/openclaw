@@ -446,7 +446,7 @@ export function wrapToolWorkspaceRootGuardWithOptions<TDetails>(
     containmentSource?: ApplyPatchContainmentSource;
     bridge?: SandboxFsBridge;
     readPathValidation?: "bridge";
-    resolveOgg?: (uri: string) => string | undefined;
+    resolveOgg?: (uri: string) => Promise<string | undefined>;
     ownFile?: (resolvedHostPath: string) => Promise<string | undefined>;
   },
 ): AnyAgentTool<TDetails> {
@@ -471,7 +471,7 @@ export function wrapToolWorkspaceRootGuardWithOptions<TDetails>(
           continue;
         }
         const filePath = await normalizeFileToolPathParam(
-          options?.resolveOgg?.(rawFilePath) ?? rawFilePath,
+          (await options?.resolveOgg?.(rawFilePath)) ?? rawFilePath,
           options?.resolutionCwd ?? root,
           options?.bridge,
         );

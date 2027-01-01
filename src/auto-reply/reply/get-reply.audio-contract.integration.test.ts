@@ -560,3 +560,63 @@ it.skipIf(!ffmpeg)(
   },
   120000,
 );
+it("text follow-up does not verify historical recordings", async () => {
+  const identity = await import("../../media/inbound-media-identity.js");
+  const { createReadAudioReceiver } = await import("../../agents/read-audio.js");
+  const owner = new AbortController().signal;
+  const reader = createReadAudioReceiver(owner, true, true)!;
+  const watch = vi.spyOn(identity, "identifyInboundMedia");
+  try {
+    await withOpenClawTestState({ label: "history-lookup" }, async (state) => {
+      const history = [1, 2, 3].map((i) => ({
+        role: "user" as const,
+        content: "voice note",
+        timestamp: i,
+        __openclaw: {
+          media: [
+            {
+              kind: "audio",
+              contentType: "audio/ogg",
+              workspaceDir: state.workspaceDir,
+              path: path.join(state.workspaceDir, "media", "inbound", `note${i}.ogg`),
+              url: `media://inbound/note${i}.ogg`,
+            },
+          ],
+        },
+      }));
+      const context: Parameters<typeof materializeProviderContext>[0]["context"] = {
+        messages: [
+          ...history,
+          { role: "user" as const, content: "repeat the answer", timestamp: 4 },
+        ],
+        tools: [
+          { name: "read", description: "read", parameters: { type: "object", properties: {} } },
+        ],
+      };
+      watch.mockClear();
+      const result = await materializeProviderContext({
+        context,
+        workspaceDir: state.workspaceDir,
+        workspaceOnly: true,
+        supportsNativeAudio: true,
+        sendOggVoiceNotes: true,
+        readAudioOwner: owner,
+      });
+      expect(watch).not.toHaveBeenCalled();
+      const text = JSON.stringify(result.messages);
+      for (const index of [1, 2, 3]) {
+        expect(text).toContain(`listen again. media://inbound/note${index}.ogg`);
+      }
+      await expect(reader.resolveOgg!("media://inbound/note2.ogg")).rejects.toThrow(
+        "Recording is no longer available",
+      );
+      expect(watch).toHaveBeenCalledTimes(1);
+      expect(watch.mock.calls[0]?.[0]).toMatchObject([{ url: "media://inbound/note2.ogg" }]);
+      expect(
+        reader.allowsOgg!(path.join(state.workspaceDir, "media", "inbound", "note2.ogg")),
+      ).toBe(false);
+    });
+  } finally {
+    watch.mockRestore();
+  }
+});

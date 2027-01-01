@@ -30,7 +30,8 @@ const attempts = new WeakMap<
     clips: WeakMap<Marker, StoredClip | null>;
     reservation: Allowance;
     active: boolean;
-    ogg?: ReadonlyMap<string, string>;
+    ogg?: ReadonlyMap<string, string | (() => Promise<string | undefined>)>;
+    verified?: Map<string, string>;
   }
 >();
 const markers = new WeakMap<TextContent, Marker>();
@@ -82,6 +83,7 @@ export function createReadAudioReceiver(
     reservation: { limit: MAX_AUDIO_BYTES, used: 0 },
     active: supportsAudio === true,
     ogg: undefined,
+    verified: undefined,
   };
   attempts.set(owner, attempt);
   const capture = (clip: Clip): TextContent => {
@@ -101,15 +103,26 @@ export function createReadAudioReceiver(
     markers.set(block, marker);
     const source =
       clip.mimeType === "audio/ogg"
-        ? Array.from(attempt.ogg ?? []).find(([, target]) => target === clip.path)?.[0]
+        ? clip.path && (attempt.verified?.get(clip.path) ?? clip.path)
         : clip.path;
     attempt.clips.set(marker, { ...clip, path: source });
     return block;
   };
   return Object.assign(capture, {
-    resolveOgg: (uri: string) => (owner.aborted ? undefined : attempt.ogg?.get(uri)),
+    resolveOgg: async (uri: string) => {
+      const lookup = attempt.ogg?.get(uri);
+      if (owner.aborted || typeof lookup !== "function") {
+        return undefined;
+      }
+      const path = await lookup();
+      if (!path || owner.aborted || attempt.ogg?.get(uri) !== lookup) {
+        throw new Error("Recording is no longer available.");
+      }
+      (attempt.verified ??= new Map()).set(path, uri);
+      return path;
+    },
     allowsOgg: (path: string) =>
-      !owner.aborted && Boolean(attempt.ogg && Array.from(attempt.ogg.values()).includes(path)),
+      !owner.aborted && (attempt.ogg?.get(path) === path || attempt.verified?.has(path) === true),
     available: () => attempt.active,
     remainingBytes: () => remainingBytes(attempt.reservation),
   });
@@ -121,7 +134,7 @@ export function projectReadAudio(
   budget: { remaining: number },
   inputTransforms?: Parameters<typeof applyPluginTextReplacements>[1],
   preserveHistory?: boolean,
-  ogg?: ReadonlyMap<string, string>,
+  ogg?: ReadonlyMap<string, string | (() => Promise<string | undefined>)>,
 ) {
   const attempt = attempts.get(owner);
   if (!attempt || owner.aborted) {
@@ -129,6 +142,7 @@ export function projectReadAudio(
   }
   attempt.active = true;
   attempt.ogg = ogg;
+  attempt.verified = undefined;
   if (preserveHistory && attempt.reservation.used > budget.remaining) {
     throw new Error("The recordings exceed the audio input limit. Send fewer recordings together.");
   }
