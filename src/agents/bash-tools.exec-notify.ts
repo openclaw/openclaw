@@ -458,6 +458,8 @@ function equalRightsKey(
   }
   return JSON.stringify([
     source,
+    authority.profileId,
+    authority.canonicalIdentity,
     models,
     startedWith.grant,
     authority.grant,

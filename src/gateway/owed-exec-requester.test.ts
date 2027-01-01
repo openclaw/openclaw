@@ -2113,6 +2113,11 @@ describe("a running command's result", () => {
         turns: 2,
       },
       {
+        name: "stay apart when one has no confirmed identity",
+        change: { canonicalIdentity: null },
+        turns: 2,
+      },
+      {
         name: "stay apart when one can be ended on its own",
         change: { signal: new AbortController().signal },
         turns: 2,

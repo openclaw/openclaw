@@ -425,10 +425,11 @@ it
         } else {
           await chat[ending]();
         }
-        if (fails) {
-          await eventually(() => expect(chat.wakes()).toHaveLength(before + 2));
+        if (ending === "answer" || fails) {
+          const expected = before + (fails ? 2 : 1);
+          await eventually(() => expect(chat.wakes()).toHaveLength(expected));
           await quiet(3_000);
-          expect(chat.wakes()).toHaveLength(before + 2);
+          expect(chat.wakes()).toHaveLength(expected);
         }
         await eventually(async () => expect(await chat.waitingResults()).toBe(0));
         const turnsUntilAllRead = () =>
