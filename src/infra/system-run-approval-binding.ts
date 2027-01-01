@@ -373,7 +373,13 @@ async function prepareLoginLauncher(
   if (!prepared.ok) {
     return prepared;
   }
-  return { ...prepared, execution: resolution.shellLaunch.launchers[0] ?? resolution.execution };
+  return {
+    ...prepared,
+    execution: resolution.envCommand ?? resolution.execution,
+    wrappedArgv: resolution.shellLaunch.launchers.length
+      ? (resolution.envCommand?.argv ?? resolution.effectiveArgv)
+      : undefined,
+  };
 }
 
 export async function prepareLoginOperation(params: {
@@ -574,6 +580,7 @@ export async function prepareLoginOperation(params: {
     preparedOperand,
     rule,
     execution: prepared.execution,
+    wrappedArgv: prepared.wrappedArgv,
   };
 }
 
@@ -731,6 +738,7 @@ async function resolveLoginScript(command: string, cwd: string, env: NodeJS.Proc
     !isPosixScriptShell(name) &&
     !isLuaRuntime(name) &&
     name !== "julia" &&
+    name !== "php" &&
     name !== "jshell"
   ) {
     return undefined;

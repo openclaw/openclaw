@@ -169,7 +169,9 @@ describe("command-analysis risks", () => {
     expect(inspect(["-e", "print(42)"], "/usr/bin/luajit")?.flag).toBe("-e");
     expect(inspect(["-c", "pass"], "/opt/python3.13test")).toBeNull();
     expect(inspect(["-e", "print(42)"], "/usr/bin/luajit-helper")).toBeNull();
-    expect(inspect(["report.js", "data"])).toBeNull();
+    expect(inspect(["report.js", "-e", "data"])).toBeNull();
+    expect(inspect(["--title", "worker", "report.js", "--print"])).toBeNull();
+    expect(inspect(["--title", "worker", "-e", "0"])?.flag).toBe("-e");
     expect(inspect(["-qe", "1"], "/usr/bin/julia")?.flag).toBe("-e");
     expect(inspect(["-qiE1 "], "/usr/bin/julia")?.flag).toBe("-E");
     expect(inspect(["--eval=println(1) "], "/usr/bin/julia")).toMatchObject({

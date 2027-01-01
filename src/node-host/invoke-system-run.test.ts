@@ -1093,6 +1093,44 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "keeps the launcher, login and child permissions separate during preparation and use",
+    async () => {
+      const cwd = fixtureDir("login-wrapper-");
+      const rawCommand = "/usr/bin/id";
+      const shell = ["/bin/sh", "-lc", rawCommand];
+      const command = ["/usr/bin/nice", ...shell];
+      const bound = (argv: string[]) => ({
+        pattern: fs.realpathSync(argv[0] ?? ""),
+        argPattern: commandResolution.buildCwdBoundHashedArgPattern(argv, cwd),
+      });
+      const launcher = bound(command);
+      const login = bound(shell);
+      const child = { pattern: fs.realpathSync(rawCommand) };
+      for (const allowlist of [
+        [launcher],
+        [launcher, login],
+        [launcher, child],
+        [login, child],
+        [launcher, login, child],
+      ]) {
+        approvalsStore.saveExecApprovals(
+          policy("allowlist", "off", "deny", { main: { allowlist } }),
+        );
+        const request = { command, rawCommand, cwd, agentId: "main" };
+        const plan = await buildSystemRunApprovalPlan(request, true, allowlist);
+        requireApprovalPlan(plan);
+        const covered = allowlist.length === 3;
+        expect(Boolean(plan.wholeLoginAllowed)).toBe(covered);
+        const result = await runLocal({ ...request, security: "allowlist", ask: "off" });
+        expect(result.runCommand).toHaveBeenCalledTimes(covered ? 1 : 0);
+        if (covered) {
+          expect(runArgv(result.runCommand)).toEqual(command);
+        }
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "commits only the grants for the launchers and script that run",
     async () => {
       const cwd = fixtureDir("launcher-grants-");

@@ -79,7 +79,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
 
   function installConsoleFixtures() {
     fs.symlinkSync("/bin/sh", path.join(binDir, "console"));
-    for (const interpreter of ["julia", "deno", "jshell"]) {
+    for (const interpreter of ["julia", "deno", "jshell", "gdb"]) {
       fs.symlinkSync("/bin/echo", path.join(binDir, interpreter));
     }
   }
@@ -279,6 +279,8 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     "/bin/bash -l",
     "tcsh -l",
     "/bin/sh -lc 'tcsh -l'",
+    "/bin/sh -lc 'gdb -q'",
+    "/bin/sh -lc 'gdb -ex --batch'",
     "/bin/sh -lc /bin/sh",
     "/bin/sh -lc '/usr/bin/env /bin/sh'",
     "/bin/sh -lc '/bin/sh -c /bin/sh'",
@@ -350,6 +352,9 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
 
   it.each([
     { command: "/bin/sh -lc /usr/bin/python3", pty: false },
+    { command: "/bin/sh -lc 'gdb -q'", pty: false },
+    { command: "/bin/sh -lc 'gdb -q --batch'", pty: true },
+    { command: "/bin/sh -lc 'gdb --version'", pty: true },
     { command: "/bin/sh -lc jshell", pty: false },
     { command: "/bin/sh -lc julia", pty: false },
     { command: "/bin/sh -lc 'julia -e 1'", pty: true },
@@ -412,6 +417,10 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
         ["perl -w report.pl input.txt", "report.pl"],
         ["perl -w report.pl input.txt && /bin/echo ok", "report.pl"],
         ["ruby3.1 report.rb input.txt", "report.rb"],
+        ["php-run --file=report.php input.txt", "report.php"],
+        ["php-run -freport.php input.txt", "report.php"],
+        ["php-run --file report.php input.txt", "report.php"],
+        ["php-run -f report.php input.txt", "report.php"],
         ["jshell -v hello.jsh", "hello.jsh"],
         ["julia report.jl input.txt", "report.jl"],
         ["julia -t 2 report.jl input.txt", "report.jl"],
@@ -429,7 +438,8 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       const node = path.join(binDir, "node");
       fs.writeFileSync(node, "#!/bin/sh\n", { mode: 0o755 });
       fs.symlinkSync(node, path.join(binDir, "runner"));
-      for (const interpreter of ["perl", "ruby3.1", "jshell", "julia"]) {
+      fs.symlinkSync(path.join(binDir, "php8.2"), path.join(binDir, "php-run"));
+      for (const interpreter of ["perl", "ruby3.1", "jshell", "julia", "php8.2"]) {
         fs.copyFileSync(node, path.join(binDir, interpreter));
       }
       fs.writeFileSync(path.join(root, script), "original");

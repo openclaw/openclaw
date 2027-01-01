@@ -456,15 +456,19 @@ async function evaluateSystemRunPolicyPhase(
       : undefined;
   const loginRule = login?.rule?.preview.active && !savedLogin ? login.rule : undefined;
   const wholeLogin =
-    login && !opts.preferMacAppExecHost
-      ? matchBoundLoginRule(approvals.allowlist, parsed.argv, login.execution, parsed.cwd)
+    login && !opts.preferMacAppExecHost && (!login.wrappedArgv || allowlistSatisfied)
+      ? matchBoundLoginRule(
+          approvals.allowlist,
+          login.wrappedArgv ?? parsed.argv,
+          login.execution,
+          parsed.cwd,
+        )
       : undefined;
-  const loginMatch = savedLogin ?? loginRule?.entry ?? wholeLogin;
+  const loginMatch = savedLogin ?? loginRule?.entry;
   if (login) {
     allowlistSatisfied =
       Boolean(loginRule || wholeLogin) ||
-      (allowlistSatisfied &&
-        hasWholeLoginRule(allowlistMatches, parsed.argv, login.execution, parsed.cwd));
+      (allowlistSatisfied && hasWholeLoginRule(allowlistMatches, parsed.argv));
   }
   const durableApprovalSatisfied = login
     ? Boolean(savedLogin)
@@ -744,9 +748,11 @@ async function evaluateSystemRunPolicyPhase(
     loginRule: loginRule?.preview,
     allowlistMatches: loginMatch
       ? [loginMatch]
-      : login && !allowlistSatisfied
-        ? []
-        : allowlistMatches,
+      : wholeLogin
+        ? [...(login?.wrappedArgv ? allowlistMatches : []), wholeLogin]
+        : login && !allowlistSatisfied
+          ? []
+          : allowlistMatches,
     allowlistAuthorizationSatisfied: login ? allowlistSatisfied : allowlistAuthorizationSatisfied,
     segments,
     segmentSatisfiedBy,

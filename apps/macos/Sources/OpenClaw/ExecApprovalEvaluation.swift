@@ -327,6 +327,34 @@ enum ExecLoginApproval {
         return nil
     }
 
+    private static func localScripts(_ launchers: [ExecCommandResolution]) -> [ExecHostLoginScript]? {
+        var scripts: [ExecHostLoginScript] = []
+        for (index, launcher) in launchers.enumerated() {
+            guard let argv = launcher.argv, let selected = launcher.resolvedRealPath else { return nil }
+            let name = ExecCommandToken.basenameLower(selected).replacingOccurrences(
+                of: #"-?\d+(?:\.\d+)*t?$"#, with: "", options: .regularExpression)
+            let python = name == "python" || name == "pypy"
+            guard python || ["node", "nodejs", "perl", "ruby", "php", "lua", "luajit", "julia", "jshell"]
+                .contains(name)
+            else {
+                if ExecCommandResolution.isInterpreterLikePersistentGrantTarget(launcher) { return nil }
+                continue
+            }
+            var argument = 1
+            if python {
+                while argv.indices.contains(argument), argv[argument] == "-u" {
+                    argument += 1
+                }
+                if argv.indices.contains(argument), argv[argument] == "-c" { continue }
+            }
+            guard argv.indices.contains(argument), !argv[argument].hasPrefix("-"),
+                  name != "jshell" || argument + 1 == argv.count else { return nil }
+            scripts.append(ExecHostLoginScript(
+                position: launchers.count + scripts.count, launcher: index, argument: argument))
+        }
+        return scripts
+    }
+
     static func operation(
         command: [String],
         launchers: [ExecCommandResolution],
@@ -378,9 +406,11 @@ enum ExecLoginApproval {
                 operand += 1
             }
             identities.insert(identity, at: operand)
-        } else if let loginScripts {
+        } else {
+            guard let scripts = loginScripts?.isEmpty == false ? loginScripts : self.localScripts(launchers)
+            else { return nil }
             var previous = 0
-            for script in loginScripts {
+            for script in scripts {
                 guard script.position > previous, script.position <= identities.count,
                       launchers.indices.contains(script.launcher),
                       let argv = launchers[script.launcher].argv,

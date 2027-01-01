@@ -453,7 +453,10 @@ export function selectedInterpreter(realPath?: string): string | undefined {
   const name = normalizeExecutableToken(realPath);
   const family = interpreterNameVariants(name).find(
     (variant) =>
-      FIRST_ARGUMENT_INTERPRETERS.has(variant) || variant === "julia" || variant === "deno",
+      FIRST_ARGUMENT_INTERPRETERS.has(variant) ||
+      variant === "julia" ||
+      variant === "deno" ||
+      variant === "gdb",
   );
   if (family) {
     return family;
@@ -528,6 +531,22 @@ export function interpreterReadsTerminalInput(
     const { interactive, inline, script } = resolveJuliaInvocation(argv);
     return interactive || (!inline && script === null && !isInformationalInvocation(argv));
   }
+  if (executable === "gdb") {
+    for (let index = 1; index < argv.length; index++) {
+      const option = argv[index] ?? "";
+      if (/^--?(?:batch|batch-silent|version|help|configuration)$|^-[vh]$/u.test(option)) {
+        return false;
+      }
+      if (
+        /^--?(?:ex|eval-command|iex|init-eval-command|x|command|ix|init-command)$/u.test(option)
+      ) {
+        index++;
+      } else if (!/^--?(?:q|quiet|silent|nx|nh|nowindows|nw)$/u.test(option)) {
+        break;
+      }
+    }
+    return true;
+  }
   if (executable === "deno" && argv[1] === "repl") {
     return true;
   }
@@ -572,6 +591,28 @@ async function resolveDirectScriptExecutableIndex(
   }
   const resolvedPath = path.resolve(cwd ?? process.cwd(), executable);
   return (await pathLooksMutableForShellPayload(resolvedPath)) ? unwrapped.baseIndex : null;
+}
+
+function resolvePhpFile(argv: string[]) {
+  for (let index = 1; index < argv.length; index++) {
+    const token = argv[index] ?? "";
+    if (!token.startsWith("-") || token === "--") {
+      return null;
+    }
+    const match = /^(?:--file(?:=(.*))?|-[nq]*f(.*))$/su.exec(token);
+    if (match) {
+      const file = match[1] ?? (match[2] || argv[++index]);
+      return file && file !== "-" ? { index, file } : "ambiguous";
+    }
+    if (!/^(?:-[nq]+|--no-php-ini)$/u.test(token)) {
+      return argv
+        .slice(index)
+        .some((arg) => /^(-[^-]*[fF]|--(?:file|process-file)(?:=|$))/u.test(arg))
+        ? "ambiguous"
+        : null;
+    }
+  }
+  return null;
 }
 
 async function resolveMutableFileOperandIndex(
@@ -1023,15 +1064,18 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
           },
         )
       : null;
-  const program = resolveProgramFile(unwrapped.argv, executable, {
-    resolvedExecutable:
-      mawk && !mawk.policyBlocked
-        ? path.basename(mawk.execution.resolvedRealPath ?? "")
-        : undefined,
-    expands: (index) => params.expansions?.has(unwrapped.baseIndex + index) ?? false,
-    sourceArgv: params.argv,
-    env: params.env,
-  });
+  const program =
+    executable === "php"
+      ? resolvePhpFile(unwrapped.argv)
+      : resolveProgramFile(unwrapped.argv, executable, {
+          resolvedExecutable:
+            mawk && !mawk.policyBlocked
+              ? path.basename(mawk.execution.resolvedRealPath ?? "")
+              : undefined,
+          expands: (index) => params.expansions?.has(unwrapped.baseIndex + index) ?? false,
+          sourceArgv: params.argv,
+          env: params.env,
+        });
   if (program !== null) {
     if (program === "search") {
       return PROGRAM_SEARCH_DENIED;
@@ -1046,7 +1090,12 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
         message: "SYSTEM_RUN_DENIED: approval requires a single verifiable program file",
       };
     }
-    return { ok: true, argvIndex: unwrapped.baseIndex + program.index, programFile: program.file };
+    return {
+      ok: true,
+      argvIndex: unwrapped.baseIndex + program.index,
+      programFile: program.file,
+      scriptInterpreter: executable === "php" ? executable : undefined,
+    };
   }
   const argvIndex = await resolveMutableFileOperandIndex(
     params.argv,

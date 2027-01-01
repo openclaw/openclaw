@@ -172,7 +172,16 @@ struct ExecHostRequestEvaluatorTests {
         }
     }
 
-    @Test(arguments: ["direct", "nested", "inline", "nested-inline", "nested-dispatch", "nested-python", "alias"])
+    @Test(arguments: [
+        "direct",
+        "nested",
+        "inline",
+        "nested-inline",
+        "nested-dispatch",
+        "nested-python",
+        "local-python",
+        "alias",
+    ])
     func `login approval binds the reviewed script on fresh requests`(mode: String) throws {
         let dir = try makeTempDirForTests()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -187,6 +196,7 @@ struct ExecHostRequestEvaluatorTests {
         }
         let command = switch mode {
         case "alias": [shell.path, "-l", file.path]
+        case "local-python": ["/bin/sh", "-lc", "/usr/bin/python3 -u report.sh"]
         case "nested-python": ["/bin/sh", "-c", "/bin/bash -lc '/usr/bin/python3 -u report.sh'"]
         case "nested": ["/bin/sh", "-c", "/bin/bash -l -- '\(file.path)'"]
         case "inline": ["/bin/sh", "-lc", "'\(shell.path)' -e '\(file.path)'"]

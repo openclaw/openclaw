@@ -3,7 +3,10 @@ import {
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
 import { matchBoundLoginRule } from "../infra/exec-approvals-allow-always.js";
-import { resolveLiteralWindowsFileDispatch } from "../infra/exec-approvals-allowlist.js";
+import {
+  evaluateShellAllowlistWithAuthorization,
+  resolveLiteralWindowsFileDispatch,
+} from "../infra/exec-approvals-allowlist.js";
 import type { ExecApprovalsResolved, SystemRunApprovalPlan } from "../infra/exec-approvals.js";
 import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
 import {
@@ -384,18 +387,31 @@ export async function buildSystemRunApprovalPlan(
       }
     }
   }
+  const rules = loginApprovals?.allowlist ?? allowlist;
+  const boundShell =
+    login &&
+    matchBoundLoginRule(rules, login.wrappedArgv ?? hardening.argv, login.execution, hardening.cwd);
+  let wholeLoginAllowed = Boolean(boundShell);
+  if (boundShell && login?.wrappedArgv) {
+    const evaluation =
+      command.shellPayload &&
+      (await evaluateShellAllowlistWithAuthorization({
+        command: command.shellPayload,
+        shellArgv: login.wrappedArgv,
+        transportArgv: hardening.argv,
+        allowlist: [...rules],
+        safeBins: new Set(),
+        cwd: hardening.cwd,
+        env: preparedEnv.env,
+      }));
+    wholeLoginAllowed = Boolean(
+      evaluation && evaluation.analysisOk && evaluation.allowlistSatisfied,
+    );
+  }
   return {
     ok: true,
     env: preparedEnv.env,
-    ...(login &&
-    matchBoundLoginRule(
-      loginApprovals?.allowlist ?? allowlist,
-      hardening.argv,
-      login.execution,
-      hardening.cwd,
-    )
-      ? { wholeLoginAllowed: true as const }
-      : {}),
+    ...(wholeLoginAllowed ? { wholeLoginAllowed: true as const } : {}),
     ...(login ? { loginInlineEval: login.inlineEval } : {}),
     ...(login?.nodePty ? { pty: true as const } : {}),
     ...(login?.oneShotDirectory ? { oneShotDirectory: true as const } : {}),

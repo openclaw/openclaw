@@ -1,4 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { isNodeRuntime, resolveRuntimeScriptPosition } from "../../daemon/runtime-binary.js";
 import { normalizeExecutableToken } from "../exec-wrapper-resolution.js";
 
 export type InterpreterInlineEvalHit = {
@@ -714,7 +715,9 @@ export function detectInterpreterInlineEvalArgv(
     names.some((name) => entry.names.includes(name)),
   );
   if (spec) {
-    for (let idx = 1; idx < argv.length; idx += 1) {
+    const script = isNodeRuntime(normalized) ? resolveRuntimeScriptPosition(argv).position : null;
+    const end = typeof script === "number" ? script : argv.length;
+    for (let idx = 1; idx < end; idx += 1) {
       const token = argv[idx]?.trim();
       if (!token) {
         continue;
