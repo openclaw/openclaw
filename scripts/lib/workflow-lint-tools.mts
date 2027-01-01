@@ -144,6 +144,7 @@ export function zizmorWheel(
     }
     return "musllinux_1_2_x86_64";
   }
+  return undefined;
 }
 
 function cacheHome() {
@@ -284,35 +285,35 @@ export function cachedHookExecutable(
   tool: "actionlint" | "zizmor",
   usable: (file: string, verifiedCheckout?: string) => boolean,
   home = process.env.PRE_COMMIT_HOME || join(cacheHome(), "pre-commit"),
-) {
+): string | undefined {
   if (!existsSync(home)) {
-    return;
+    return undefined;
   }
   const root = realpathSync(home);
   const index = join(root, "db.db");
   if (!trustedCachePath(index, root)) {
-    return;
+    return undefined;
   }
   const db = new DatabaseSync(index, { readOnly: true });
   let checkout: string;
   try {
     const row = db.prepare("SELECT path FROM repos WHERE repo = ? AND ref = ?").get(repo, revision);
     if (typeof row?.path !== "string" || !existsSync(row.path)) {
-      return;
+      return undefined;
     }
     checkout = realpathSync(row.path);
   } finally {
     db.close();
   }
   if (dirname(checkout) !== root || !trustedCachePath(checkout, root)) {
-    return;
+    return undefined;
   }
   const head = spawnSync("git", ["-C", checkout, "rev-parse", "--verify", "HEAD"], {
     encoding: "utf8",
     env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
   });
   if (head.status === 0 ? head.stdout.trim() !== revision : !process.getuid) {
-    return;
+    return undefined;
   }
   const envPrefix = tool === "actionlint" ? "golangenv-" : "py_env-";
   const bin = process.platform === "win32" && tool === "zizmor" ? "Scripts" : "bin";
@@ -349,6 +350,7 @@ export function cachedHookExecutable(
       }
     }
   }
+  return undefined;
 }
 
 export async function stageZizmor(platform: WheelPlatform) {
