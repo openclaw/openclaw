@@ -47,7 +47,7 @@ export async function withdrawQueuedChatInput(
   state: ChatHistoryHost,
   view: ChatPendingInputView,
   input: ChatPendingInputView["queuedInputs"][number],
-  settled?: (withdrawn: boolean, current: boolean) => Promise<unknown> | undefined,
+  reload = true,
 ): Promise<boolean> {
   const { client } = state;
   if (!client || !state.connected || !input.runId || view.cancelling?.has(input.id)) {
@@ -65,9 +65,14 @@ export async function withdrawQueuedChatInput(
       ...(isIncognitoComposerScope(state, view) ? {} : { discardPendingInput: true }),
     });
     const current = getChatPendingInputs(state) === view && connectionIsCurrent();
+    if (!current) {
+      return false;
+    }
     if (result.ok) {
-      await settled?.(result.stopped, current);
-    } else if (current) {
+      if (reload) {
+        await loadChatHistory(state, { supersedeInFlight: true });
+      }
+    } else {
       state.chatError = formatUiError(result.error);
     }
     return result.ok && result.stopped;
@@ -97,9 +102,7 @@ export function cancelPendingQueuedChatInput(state: ChatHistoryHost, id: string)
   if (!view || !input?.runId) {
     return false;
   }
-  void withdrawQueuedChatInput(state, view, input, (_withdrawn, current) =>
-    current ? loadChatHistory(state, { supersedeInFlight: true }) : undefined,
-  );
+  void withdrawQueuedChatInput(state, view, input);
   return true;
 }
 

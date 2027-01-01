@@ -605,6 +605,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     input.preparedRuntime.genericCompactionRecoveryAllowed
       ? { summaryFallback: input.summaryFallback }
       : {}),
+    ...(input.rejectedPrompt && { rejectedPrompt: input.rejectedPrompt }),
     ...(captureRuntimeArtifact ? { captureRuntimeArtifact: true } : {}),
     ...(expectedArtifact?.artifact && { expectedRuntimeArtifact: expectedArtifact.artifact }),
     ...(params.sessionKey
