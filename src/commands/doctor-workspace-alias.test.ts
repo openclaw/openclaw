@@ -22,6 +22,7 @@ import {
   createWorkspaceAliasMigrationRepair,
 } from "./doctor-workspace-alias.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
+import { renderTriagePrompt } from "./triage-prompt.js";
 
 let testState: OpenClawTestState | undefined;
 
@@ -147,6 +148,17 @@ it("shares one private snapshot across alias findings and rereads committed repa
   expect(hint).toContain("--container");
   expect(hint).toContain("even after `doctor`");
   expect(hint).not.toContain("openclaw doctor");
+
+  const handoff = renderTriagePrompt({
+    findings: first.findings,
+    bundle: { kind: "skipped" },
+    redaction: { env: process.env, stateDir: testState!.stateDir },
+  });
+  const action = handoff.split("\n").find((line) => line.includes("Fix:"));
+  expect(action).toContain("doctor --fix");
+  expect(action).toContain("confirm");
+  expect(action).toContain("--profile");
+  expect(action).toContain("--container");
 
   const firstAlias = aliases[0]!.alias;
   expect(

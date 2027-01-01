@@ -23,7 +23,7 @@ What Doctor's findings mean and what to do about them. For how to run Doctor, se
 | Finding                                                 | Next step                                                                                                                                                                  |
 | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Gateway mode or authentication is incomplete            | Set them as described in [Gateway configuration](/gateway/configuration), then run Doctor again.                                                                           |
-| A workspace alias points to a different folder          | Restore the original link. If the same workspace moved, keep your original profile or container and confirm the move with `doctor --fix`.                                  |
+| A workspace alias points to a different folder          | Follow [Repointed workspace aliases](/gateway/doctor/workspace-and-dreams#20-repointed-workspace-aliases) to confirm a move or restore the original link.                  |
 | Device auth or a pairing record is inconsistent         | Reconnect the device, then review and approve its request. See [Devices](/cli/devices#doctor-pairing-findings).                                                            |
 | A new device or access upgrade is waiting               | Approve it if you recognize it. Reject it if not.                                                                                                                          |
 | A Gmail hook model cannot be resolved                   | Choose a model from `openclaw models list` for `hooks.gmail.model`, or remove the setting to use the agent's default. See [Gmail automation](/automation/cron-jobs/gmail). |
@@ -34,8 +34,6 @@ What Doctor's findings mean and what to do about them. For how to run Doctor, se
 | **Secret runtime degradation**                          | Fix the listed secret source, then run `openclaw secrets reload`.                                                                                                          |
 | Failed incoming channel messages                        | Inspect them with [`openclaw channels dead-letters list`](/cli/channels#inbound-dead-letters).                                                                             |
 | Session usage cost could not be refreshed               | Totals can be too low. Check the Gateway logs and request the usage again.                                                                                                 |
-
-For a moved workspace, use the same directory and repeat any environment settings you supplied with the command. Keep your profile or container option and its value even if they follow `doctor`. For example, if you checked the link with `openclaw --profile work doctor --lint`, run `openclaw --profile work doctor --fix`. Dropping `--profile work` can change files in the default profile and leave the link in the work profile unrepaired.
 
 ## Gmail watcher dependency
 

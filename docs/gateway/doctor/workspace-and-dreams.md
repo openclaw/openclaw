@@ -24,7 +24,7 @@ read_when:
 
     1. If the new folder is a different workspace, stop here. Restore the old link, or set the new workspace path in config.
     2. Stop a Gateway that runs in the foreground or under another supervisor. Doctor handles a managed Gateway itself.
-    3. Run `openclaw doctor --fix` and confirm the move. In a script, use `openclaw doctor --fix --force --non-interactive`.
+    3. Run `doctor --fix` and confirm the move. Use the same directory and environment as the check. Keep any `--profile`, `--dev` or `--container` option and its value, even if it follows `doctor`. For example, if you checked with `openclaw doctor --profile work --lint`, run `openclaw doctor --profile work --fix`. In a script, use `openclaw doctor --profile work --fix --force --non-interactive` for that same profile.
     4. Start any Gateway you stopped, then send a message to check.
 
     Doctor changes no workspace files. It refuses the move if the old folder still exists, the new folder is missing or already has its own records, or another workspace still uses the old path. Follow the steps it prints. Do not delete workspace records to force the move.
