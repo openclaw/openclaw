@@ -49,6 +49,10 @@ Use the dashboard or Railway shell to [configure a channel](/channels).
 
 ## Backups and migration
 
+If your archive includes PostgreSQL stores, use the [isolated restore drill](/gateway/postgresql#run-an-isolated-restore-drill)
+for testing. Point the restore at a staging database **before** running it:
+the import can write to production even if you never start the Gateway.
+
 [Back up OpenClaw](/install/backups#full-archives) and keep a copy off the
 host before changing a volume or moving the deployment. Follow the [restore
 instructions](/install/backups#restore-a-full-archive) before activating a

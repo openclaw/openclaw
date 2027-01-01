@@ -32,6 +32,10 @@ Use the dashboard or the service shell to [configure a channel](/channels).
 
 ## Backups and migration
 
+If your archive includes PostgreSQL stores, use the [isolated restore drill](/gateway/postgresql#run-an-isolated-restore-drill)
+for testing. Point the restore at a staging database **before** running it:
+the import can write to production even if you never start the Gateway.
+
 Keep a verified [off-host backup](/install/backups#full-archives). The original
 release lacks `backup restore`. Rehearse [archive recovery](/install/backups#restore-a-full-archive)
 with a newer CLI that supports it on a separate admin machine. Keep the
