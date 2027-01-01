@@ -1,0 +1,277 @@
+#!/usr/bin/env bun
+import { dlopen } from "bun:ffi";
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import {
+  closeSync,
+  constants,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { loadavg } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { parseArgs } from "node:util";
+
+const name = "local-workspace-snapshot-writeback";
+const usage =
+  "Usage: bun " +
+  name +
+  ".mjs --root DIR [--files N] [--file-bytes N] [--samples N] [--interval SECONDS] [--bytes-per-hour N] [--feasibility]";
+
+function run(...cmd) {
+  const result = Bun.spawnSync(cmd, { stdin: "ignore", stdout: "ignore", stderr: "inherit" });
+  assert(result.success, cmd[0] + " failed: " + (result.signalCode ?? result.exitCode));
+  const { user, system } = result.resourceUsage.cpuTime;
+  return Number(user + system) / 1_000;
+}
+
+function report(row) {
+  writeFileSync(
+    1,
+    JSON.stringify(row, (_key, value) =>
+      typeof value === "bigint" ? JSON.rawJSON(String(value)) : value,
+    ) + "\n",
+  );
+}
+
+function dirtyKiB() {
+  const text = readFileSync("/proc/meminfo", "utf8");
+  const fields = Object.fromEntries(
+    Array.from(text.matchAll(/^(Dirty|Writeback):\s+(\d+) kB$/gm), ([, key, value]) => [
+      key,
+      Number(value),
+    ]),
+  );
+  assert("Dirty" in fields && "Writeback" in fields, "Missing /proc/meminfo counters");
+  return fields;
+}
+
+function identity(file) {
+  const { dev, ino, ctimeNs } = statSync(file, { bigint: true });
+  return [dev, ino, ctimeNs];
+}
+
+function create(path) {
+  assert(!lstatSync(path, { throwIfNoEntry: false }), "Subvolume path already exists: " + path);
+  run("btrfs", "subvolume", "create", path);
+}
+
+function remove(path) {
+  return run("btrfs", "subvolume", "delete", path);
+}
+
+function feasibility(root, source, files, size) {
+  create(source);
+  const payload = Buffer.alloc(size, "x");
+  for (let i = 0; i < files; i++) {
+    const dir = join(source, "d" + String(Math.floor(i / 1000)).padStart(2, "0"));
+    if (i % 1000 === 0) {
+      mkdirSync(dir);
+    }
+    writeFileSync(join(dir, "f" + String(i).padStart(5, "0")), payload);
+  }
+  report({ files, bytes: files * size, load: loadavg() });
+  const file = "d00/f00000";
+  for (let sample = 0; sample < 12; sample++) {
+    writeFileSync(join(source, file), ("mutation " + sample).padEnd(size, "x"));
+    const target = join(root, "capture-" + sample);
+    assert(!lstatSync(target, { throwIfNoEntry: false }), "Capture path already exists: " + target);
+    const start = performance.now();
+    let childCpuMs = run("btrfs", "subvolume", "snapshot", source, target);
+    const captured = performance.now();
+    const sourceIdentity = identity(join(source, file));
+    const snapshotIdentity = identity(join(target, file));
+    const recursive = sample % 2 === 1;
+    childCpuMs += recursive ? run("rm", "-rf", "--", target) : remove(target);
+    const done = performance.now();
+    report({
+      control: sample < 2,
+      sample,
+      createMs: captured - start,
+      removeMs: done - captured,
+      remove: recursive ? "rm-rf" : "subvolume-delete",
+      childCpuMs,
+      sourceIdentity,
+      snapshotIdentity,
+    });
+  }
+}
+
+function nearestEven(value) {
+  const lower = Math.floor(value);
+  return value - lower === 0.5 && lower % 2 === 0 ? lower : Math.round(value);
+}
+
+async function main() {
+  const { values: args } = parseArgs({
+    options: {
+      root: { type: "string" },
+      files: { type: "string", default: "62000" },
+      "file-bytes": { type: "string", default: "17742" },
+      samples: { type: "string", default: "10" },
+      interval: { type: "string", default: "5" },
+      "bytes-per-hour": { type: "string", default: "1700000000" },
+      feasibility: { type: "boolean" },
+      help: { type: "boolean", short: "h" },
+    },
+  });
+  if (args.help) {
+    console.log(usage);
+    return;
+  }
+  const { root } = args;
+  assert(root, usage);
+  assert(process.platform === "linux", "This diagnostic requires Linux");
+  const files = Number(args.files);
+  const size = Number(args["file-bytes"]);
+  const samples = Number(args.samples);
+  const interval = Number(args.interval);
+  const bytesPerHour = Number(args["bytes-per-hour"]);
+  const bytes = files * size;
+  assert(
+    [files, size, samples, bytes].every((n) => Number.isSafeInteger(n) && n > 0),
+    "Expected positive integer dimensions",
+  );
+  const source = join(root, "source");
+  if (args.feasibility) {
+    feasibility(root, source, files, size);
+    return;
+  }
+  assert(
+    Number.isFinite(interval) &&
+      interval > 0 &&
+      Number.isSafeInteger(bytesPerHour) &&
+      bytesPerHour >= 0,
+    "Invalid write rate or interval",
+  );
+  const steady = nearestEven((bytesPerHour * interval) / 3600);
+  assert(steady <= bytes, "Steady writes exceed the fixture size");
+  const libc = dlopen("libc.so.6", { syncfs: { args: ["i32"], returns: "i32" } });
+  mkdirSync(root, { mode: 0o700 });
+  create(source);
+  let fd;
+  try {
+    const payload = randomBytes(size);
+    const paths = Array.from({ length: files }, (_, i) => join(source, "file-" + i + ".bin"));
+    for (const file of paths) {
+      writeFileSync(file, payload);
+    }
+    fd = openSync(source, constants.O_RDONLY | constants.O_DIRECTORY);
+    function syncfs() {
+      assert.equal(libc.symbols.syncfs(fd), 0, "syncfs failed");
+    }
+    async function measure(regime, sample, writeBytes, presync) {
+      syncfs();
+      const began = performance.now();
+      for (let offset = 0; offset < writeBytes; offset += size) {
+        writeFileSync(
+          paths[offset / size],
+          payload.subarray(0, Math.min(size, writeBytes - offset)),
+          { flag: "r+" },
+        );
+      }
+      const written = performance.now();
+      const dirtyBeforeKiB = dirtyKiB();
+      const beforeSync = performance.now();
+      if (presync) {
+        syncfs();
+      }
+      const synced = performance.now();
+      const label = regime + "-" + sample;
+      const target = join(root, "capture-" + label);
+      const trace = join(root, label + ".strace");
+      const cpu = process.cpuUsage();
+      let captured, snapshotCpuMs, dirtyAfterKiB, removeStarted;
+      try {
+        const childCpu = run(
+          "strace",
+          "-qq",
+          "-tt",
+          "-T",
+          "-e",
+          "trace=ioctl,fsync,fdatasync,syncfs",
+          "-o",
+          trace,
+          "btrfs",
+          "subvolume",
+          "snapshot",
+          source,
+          target,
+        );
+        captured = performance.now();
+        const { user, system } = process.cpuUsage(cpu);
+        snapshotCpuMs = (user + system) / 1_000 + childCpu;
+        dirtyAfterKiB = dirtyKiB();
+        writeFileSync(paths.at(-1), "changed after snapshot");
+        assert(
+          readFileSync(join(target, "file-" + (files - 1) + ".bin")).equals(payload),
+          "Snapshot did not isolate the source",
+        );
+        writeFileSync(paths.at(-1), payload);
+      } finally {
+        removeStarted = performance.now();
+        if (lstatSync(target, { throwIfNoEntry: false })) {
+          remove(target);
+        }
+      }
+      report({
+        regime,
+        sample,
+        presync,
+        writeBytes,
+        writeMs: written - began,
+        syncfsMs: synced - beforeSync,
+        snapshotMs: captured - synced,
+        snapshotCpuMs,
+        removeMs: performance.now() - removeStarted,
+        dirtyBeforeKiB,
+        dirtyAfterKiB,
+        load: loadavg(),
+        trace,
+        isolation: "passed",
+      });
+      if (regime === "steady") {
+        await sleep(Math.max(0, began + interval * 1_000 - performance.now()));
+      }
+    }
+    report({
+      source,
+      files,
+      bytes,
+      bytesPerHour,
+      interval,
+      accounting: "Dirty/Writeback are whole-kernel observations; CPU includes child tools",
+    });
+    for (let sample = 0; sample < 2; sample++) {
+      await measure("control", sample, 0, false);
+    }
+    for (const [regime, count, amount] of [
+      ["steady", samples, steady],
+      ["burst", 5, bytes],
+    ]) {
+      for (let i = 0; i < count; i++) {
+        for (const presync of [i % 2 === 1, i % 2 === 0]) {
+          await measure(regime, 2 * i + Number(presync), amount, presync);
+        }
+      }
+    }
+  } finally {
+    if (fd !== undefined) {
+      closeSync(fd);
+    }
+    remove(source);
+  }
+}
+
+try {
+  await main();
+} catch (error) {
+  console.error(error.message);
+  console.error("[" + name + "] FAILED (exit 1)");
+  process.exitCode = 1;
+}
