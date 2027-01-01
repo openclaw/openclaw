@@ -85,7 +85,10 @@ function causeOf(code: string | null | undefined): UpdateRunCause | undefined {
   if (!code) {
     return undefined;
   }
-  return CODE_CAUSES[code] ?? PREFIX_CAUSES.find(([prefix]) => code.startsWith(prefix))?.[1];
+  return (
+    (Object.hasOwn(CODE_CAUSES, code) ? CODE_CAUSES[code] : undefined) ??
+    PREFIX_CAUSES.find(([prefix]) => code.startsWith(prefix))?.[1]
+  );
 }
 
 const MACHINE_CAUSES = new Set<UpdateRunCause>(["disk-full", "permission-denied", "network"]);

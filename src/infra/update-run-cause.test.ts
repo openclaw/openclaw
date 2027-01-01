@@ -85,6 +85,23 @@ it.each<{
     result: { status: "failed", reason: "something-new" },
     cause: "unknown",
   },
+  {
+    label: "prototype-named reason",
+    result: { status: "failed", reason: "constructor" },
+    cause: "unknown",
+  },
+  {
+    label: "prototype-named failure fact",
+    steps: [
+      {
+        step: "package-install",
+        status: "failed",
+        failureFacts: [{ check: "npm", code: "toString" }],
+      },
+    ],
+    result: { status: "failed", reason: "global-install-failed" },
+    cause: "install-failed",
+  },
 ])("records the $label cause on the terminal record", ({ steps, result, cause }) => {
   const record = running(steps);
   finishUpdateRunRecord(record, result);
