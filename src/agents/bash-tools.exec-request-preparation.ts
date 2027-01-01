@@ -544,7 +544,6 @@ export function resolvePreparedExecEnvironment(params: {
   }
 
   const sandbox = params.host === "sandbox" ? params.sandbox : undefined;
-  // A placed node keeps its own PATH and never receives the Gateway's CLI directories.
   const pathPrepend =
     params.host === "node" || params.sandbox?.placementNodeId
       ? omitGatewayAgentCliPath(params.defaultPathPrepend)

@@ -163,14 +163,14 @@ it.for(
         const reason = new Error("cancelled");
         failRead(unavailable, () => controller.abort(reason));
         await expect(retire({ signal: controller.signal })).rejects.toBe(reason);
-        let current = true;
+        let authorized = true;
         failRead(unavailable, () => {
-          current = false;
+          authorized = false;
         });
         await expect(
           retire({
             assertCurrent: () => {
-              if (!current) {
+              if (!authorized) {
                 throw denied;
               }
             },
