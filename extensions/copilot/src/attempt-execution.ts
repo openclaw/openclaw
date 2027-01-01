@@ -9,6 +9,7 @@ import {
   clearActiveEmbeddedRun,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { normalizeAcceptedSessionSpawnResult } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
+import { MAX_TIMER_TIMEOUT_MS, resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { registerCopilotActiveRun } from "./attempt-active-run.js";
@@ -90,6 +91,7 @@ export async function runCopilotExecution(context: {
     settledFinalizationSessionId,
   } = context;
   let abortRequested = false;
+  const storageWait = new AbortController();
   let aborted = false;
   let externalAbort = false;
   let settled = false;
@@ -129,6 +131,7 @@ export async function runCopilotExecution(context: {
     : undefined;
   const markExternalAbort = () => {
     abortRequested = true;
+    storageWait.abort();
     externalAbort = true;
     aborted = true;
   };
@@ -423,6 +426,10 @@ export async function runCopilotExecution(context: {
         initialSdkUserValidated = true;
       },
       sdkSessionId,
+      storageWaitSignal: AbortSignal.any([
+        storageWait.signal,
+        AbortSignal.timeout(resolveTimerTimeoutMs(input.timeoutMs, MAX_TIMER_TIMEOUT_MS)),
+      ]),
     });
     bridge = attachEventBridge(session, {
       runId: input.runId,
