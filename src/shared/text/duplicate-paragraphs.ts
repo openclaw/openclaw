@@ -7,35 +7,49 @@ import {
   findCodeOwnership,
   findCodeRegions,
 } from "./code-regions.js";
-import type { TextProjector } from "./text-projection-types.js";
+import type { TextProjection } from "./text-projection-types.js";
+
+type RestoreCode = (text: string) => string;
+type ParagraphProjector = (input: TextProjection, restore?: RestoreCode) => TextProjection;
+type CodeRegions = ReturnType<typeof findCodeRegions>;
+type ListContinuation = (column: number) => "first" | "last" | "both" | "nested";
+type PendingListItem = {
+  start: number;
+  end: number;
+  paragraph: string;
+  gap: string;
+  select: ListContinuation;
+};
+type ListMatch = { same: boolean; context?: string; continuation?: ListContinuation };
+type ListMatches = Map<string, ListMatch>;
+type RegionScans = {
+  settled: Map<number, { end: number; regions: CodeRegions }>;
+  tail: ReturnType<typeof createCodeRegionResolver>;
+};
 
 function probeDuplicateParagraphs(text: string): string {
   return createDuplicateParagraphProjector("probe")({ text, delta: null }).text;
 }
 
-export function hasDuplicateParagraphCandidate(
-  text: string,
-  regions: ReturnType<typeof findCodeRegions>,
-): boolean {
+export function hasDuplicateParagraphCandidate(text: string, regions: CodeRegions): boolean {
   return collapseProtectedParagraphs(text, regions, probeDuplicateParagraphs) !== text;
 }
 
-function createPlainParagraphProjection() {
+function createPlainParagraphProjection(lists?: ListMatches) {
   let previous = "";
-  let project: TextProjector | undefined;
-  return (text: string) => {
+  let project: ParagraphProjector | undefined;
+  return (text: string, restore?: RestoreCode) => {
     const delta = project && text.startsWith(previous) ? text.slice(previous.length) : null;
     if (!project || delta === null) {
-      project = createDuplicateParagraphProjector("plain");
+      project = createDuplicateParagraphProjector("plain", lists);
     }
     previous = text;
-    return project({ text, delta }).text;
+    return project({ text, delta }, restore).text;
   };
 }
 
 export function collapseDuplicateParagraphs(text: string): string {
-  const collapse = (source: string) =>
-    createDuplicateParagraphProjector("plain")({ text: source, delta: null }).text;
+  const collapse = createPlainParagraphProjection();
   if (!/[`\t]|~~~| {4}/u.test(text)) {
     return collapse(text);
   }
@@ -45,10 +59,53 @@ export function collapseDuplicateParagraphs(text: string): string {
   return collapseProtectedParagraphs(text, findCodeRegions(text), collapse);
 }
 
+function listCodeRegions(text: string, regions: CodeRegions, scans?: RegionScans) {
+  const boundaries: number[] = [];
+  const ordered = /(?:[ \t]*\r?\n)+ {0,3}\d{1,9}[.)](?:[ \t\r\n]|$)/uy;
+  for (const { block, start, end } of regions) {
+    if (
+      block &&
+      (!start || text[start - 1] === "\n") &&
+      /^(?: {4}| {0,3}\t)/u.test(text.slice(start, start + 4))
+    ) {
+      ordered.lastIndex = end;
+      if (ordered.test(text)) {
+        boundaries.push(end);
+      }
+    }
+  }
+  const first = boundaries[0];
+  if (
+    !first ||
+    !regions.some((r) => r.block && r.start >= first && /[ \t]/u.test(text.charAt(r.start)))
+  ) {
+    return regions;
+  }
+  const result = regions.filter((region) => region.end <= first);
+  for (const [i, start] of boundaries.entries()) {
+    const end = boundaries[i + 1];
+    const cached = scans?.settled.get(start);
+    const parts =
+      cached && cached.end === end
+        ? cached.regions
+        : end === undefined && scans
+          ? scans.tail(text.slice(start))
+          : findCodeRegions(text.slice(start, end));
+    if (end !== undefined && scans && cached?.end !== end) {
+      scans.settled.set(start, { end, regions: parts });
+    }
+    for (const region of parts) {
+      result.push({ ...region, start: region.start + start, end: region.end + start });
+    }
+  }
+  return result;
+}
+
 function collapseProtectedParagraphs(
   text: string,
-  regions: ReturnType<typeof findCodeRegions>,
-  collapse: (text: string) => string,
+  regions: CodeRegions,
+  collapse: (text: string, restore?: RestoreCode) => string,
+  scans?: RegionScans,
 ): string {
   if (regions.length === 0) {
     return collapse(text);
@@ -60,7 +117,7 @@ function collapseProtectedParagraphs(
   const inlineTokens = new Map<string, string>();
   let masked = "";
   let cursor = 0;
-  const protectedText = regions.map((region, index) => {
+  const protectedText = listCodeRegions(text, regions, scans).map((region, index) => {
     const source = text.slice(region.start, region.end);
     let token = `${marker}${index}${marker}`;
     if (!region.block) {
@@ -71,78 +128,123 @@ function collapseProtectedParagraphs(
     cursor = region.end;
     return source;
   });
-  return collapse(masked + text.slice(cursor)).replace(
-    new RegExp(`${marker}(\\d+)${marker}`, "g"),
-    (_token, index: string) => expectDefined(protectedText[Number(index)], "protected code text"),
-  );
+  const placeholder = new RegExp(`${marker}(\\d+)${marker}`, "g");
+  const restore = (part: string) =>
+    part.replace(placeholder, (_token, index: string) =>
+      expectDefined(protectedText[Number(index)], "protected code text"),
+    );
+  return restore(collapse(masked + text.slice(cursor), restore));
 }
 
 const listMarker = /^([ \t>]*(?:[-+*]|\d{1,9}[.)]))(?:[ \t\r\n]+|$)/u;
 const paragraphListMarker = new RegExp(listMarker, "mu");
 
-function mayContinueItem(line: string, first: string, last: string) {
-  const indent = /^[ \t]+/u.exec(line)?.[0];
-  return (
-    indent &&
-    (indent.includes("\t") ||
-      [first, last].some((item) => indent.length > (listMarker.exec(item)?.[1]?.length ?? 0)))
-  );
+function continuationColumn(line: string) {
+  let column = 0;
+  for (const char of line) {
+    if (char !== " " && char !== "\t") {
+      break;
+    }
+    column += char === "\t" ? 4 - (column % 4) : 1;
+  }
+  return column;
 }
 
-function createListOwnerMatcher() {
-  let start = 0;
-  let context = "";
-  return (source: string, previous: number, current: number, paragraph: string) => {
-    const previousLine = source.lastIndexOf("\n", previous - 1) + 1;
-    const currentLine = source.lastIndexOf("\n", current - 1) + 1;
-    const first = source.slice(previousLine, currentLine).trimEnd();
-    const second = source.slice(currentLine, current) + paragraph.trimStart();
+function createListOwnerMatcher(lists?: ListMatches) {
+  let prefix = { start: 0, context: "" };
+  let next = prefix;
+  return (
+    completed: string,
+    previous: number,
+    second: string,
+    gap: string,
+    restore: RestoreCode = (part) => part,
+  ): ListMatch => {
+    const first = completed.slice(previous);
     if (
       (first === second && !first.includes("\n")) ||
       (!paragraphListMarker.test(first) && !paragraphListMarker.test(second))
     ) {
-      return true;
+      return { same: true };
     }
-    const offset = start - context.length;
-    const probe = context + source.slice(start, current) + paragraph.trimStart();
-    const items = markdownToIRWithMeta(probe).ir.listItems ?? [];
-    if (previousLine > start) {
-      start = previousLine;
-      context = "";
-      let before = previousLine - offset;
-      for (const { sourceMarker: marker, sourceContent: content, markerOnly } of items) {
-        if (!marker || !content || marker.start >= before || content.end <= previous - offset) {
-          continue;
-        }
-        before = probe.lastIndexOf("\n", marker.start - 1) + 1;
-        const prefix = probe.slice(before, markerOnly ? marker.end : content.start);
-        context = prefix + (markerOnly ? " x" : "x") + "\n\n" + context;
-      }
+    if (previous > next.start) {
+      prefix = next;
     }
-    const inParagraph = (from: number, to: number) =>
-      items.filter(
-        ({ sourceMarker }) => sourceMarker && sourceMarker.start >= from && sourceMarker.start < to,
-      );
-    const left = inParagraph(previous - offset, current - offset);
-    const right = inParagraph(current - offset, probe.length);
-    const label = (item: (typeof items)[number]) =>
-      probe
-        .slice(item.sourceMarker?.start, item.sourceContent?.end)
-        .trimEnd()
-        .replace(/\s+/gu, " ");
-    return (
-      left.length === right.length &&
-      left.every((item, index) => {
-        const other = right[index];
-        return (
-          other &&
-          item.depth === other.depth &&
-          (item.sourceMarker?.start !== previous - offset || item.listId === other.listId) &&
-          label(item) === label(other)
-        );
-      })
-    );
+    const leading = prefix.context + restore(completed.slice(prefix.start, previous));
+    const left = restore(first);
+    const right = restore(second);
+    const leftStart = leading.length + left.search(/\S/u);
+    const leftEnd = leading.length + left.length;
+    const rightStart = leftEnd + gap.length + right.search(/\S/u);
+    const probe = leading + left + gap + right;
+    const key = `${leftStart}:${leftEnd}:${rightStart}:${probe}`;
+    const cached = lists?.get(key);
+    const match = cached ?? compareListParagraphs(probe, leftStart, leftEnd, rightStart);
+    next = { start: previous, context: match.context ?? "" };
+    if (lists && !cached) {
+      lists.set(key, match);
+    }
+    return match;
   };
+}
+
+function compareListParagraphs(
+  probe: string,
+  leftStart: number,
+  leftEnd: number,
+  rightStart: number,
+) {
+  const items = markdownToIRWithMeta(probe).ir.listItems ?? [];
+  const leftLine = probe.lastIndexOf("\n", leftStart - 1) + 1;
+  let context = "";
+  let before = leftLine;
+  for (const { sourceMarker: marker, sourceContent: content, markerOnly } of items) {
+    if (!marker || !content || marker.start >= before || content.end <= leftStart) {
+      continue;
+    }
+    before = probe.lastIndexOf("\n", marker.start - 1) + 1;
+    const prefix = probe.slice(before, markerOnly ? marker.end : content.start);
+    context = prefix + (markerOnly ? " x" : "x") + "\n\n" + context;
+  }
+  const inParagraph = (from: number, to: number) =>
+    items.filter(
+      ({ sourceMarker }) => sourceMarker && sourceMarker.start >= from && sourceMarker.start < to,
+    );
+  const left = inParagraph(leftStart, leftEnd);
+  const right = inParagraph(rightStart, probe.length);
+  const label = (item: (typeof items)[number]) =>
+    probe.slice(item.sourceMarker?.start, item.sourceContent?.end).trimEnd().replace(/\s+/gu, " ");
+  const same =
+    left.length === right.length &&
+    left.every((item, index) => {
+      const other = right[index];
+      return (
+        other &&
+        item.depth === other.depth &&
+        (item.sourceMarker?.start !== leftStart || item.listId === other.listId) &&
+        label(item) === label(other)
+      );
+    });
+  const match: ListMatch = { same, context };
+  if (same && left.some((item, i) => item.sourceIndent !== right[i]?.sourceIndent)) {
+    match.continuation = (column) => {
+      const role = (indent = Infinity) =>
+        column < indent ? "outside" : column < indent + 4 ? "inside" : column - indent;
+      if (left.every((item, i) => role(item.sourceIndent) === role(right[i]?.sourceIndent))) {
+        return left.every((item) => role(item.sourceIndent) === "outside") ? "first" : "nested";
+      }
+      const rightLine = probe.lastIndexOf("\n", rightStart - 1) + 1;
+      const replacement = probe.slice(0, leftLine) + probe.slice(rightLine);
+      const moved = markdownToIRWithMeta(replacement).ir.listItems?.filter(
+        (item) => item.sourceMarker && item.sourceMarker.start >= leftLine,
+      );
+      return moved?.length === right.length &&
+        moved.every((item, i) => item.depth === right[i]?.depth)
+        ? "last"
+        : "both";
+    };
+  }
+  return match;
 }
 
 function normalizeDuplicateParagraph(paragraph: string, protectCode = true): string {
@@ -163,7 +265,8 @@ function normalizeDuplicateParagraph(paragraph: string, protectCode = true): str
 
 export function createDuplicateParagraphProjector(
   mode: "probe" | "plain" | "stream" = "stream",
-): TextProjector {
+  lists?: ListMatches,
+): ParagraphProjector {
   const protectCode = mode === "stream";
   let sourceTail = "";
   let activationTail = "";
@@ -171,11 +274,10 @@ export function createDuplicateParagraphProjector(
   let text = "";
   let completed = "";
   let lastNormalized: string | null = null;
-  let lastStart = 0;
   let lastOutputStart = 0;
-  let listContinuation: string | undefined;
-  let paragraphStart = 0;
-  const sameList = createListOwnerMatcher();
+  let interveningItems = "";
+  const continuations: PendingListItem[] = [];
+  let sameList = createListOwnerMatcher(lists);
   let pendingEmpty = 0;
   let paragraph = "";
   let pending = "";
@@ -187,13 +289,16 @@ export function createDuplicateParagraphProjector(
   let wasDuplicate = false;
   let codeProtectionRequired = false;
   const resolveRegions = createCodeRegionResolver();
-  const projectPlain = createPlainParagraphProjection();
+  const scans: RegionScans = { settled: new Map(), tail: createCodeRegionResolver() };
+  const projectPlain = createPlainParagraphProjection(new Map());
+  const projectProtected = (value: string, regions = resolveRegions(value)) =>
+    collapseProtectedParagraphs(value, regions, projectPlain, scans);
   let nonlocalMarkersSeen = false;
   let backticksSeen = false;
   let codeProbeTail: string | undefined;
   let previousSource = "";
   let ownership: ReturnType<typeof findCodeOwnership> | undefined;
-  return (input) => {
+  return (input, restore) => {
     let appended = input.delta ?? input.text;
     if (!separator) {
       const probe = activationTail + appended;
@@ -216,34 +321,49 @@ export function createDuplicateParagraphProjector(
       codeProtectionRequired ||=
         /!\[|`{3,}/.test(probe) || !canReuseMarkdownOwnership("", probe.replaceAll("`", ""));
     }
-    const sameListOwner = () =>
-      mode === "probe" ||
-      codeProtectionRequired ||
-      sameList(input.text, lastStart, paragraphStart, paragraph);
+    const compareLists = (): ListMatch =>
+      mode === "probe" || codeProtectionRequired
+        ? { same: true }
+        : sameList(
+            completed,
+            lastOutputStart,
+            paragraph,
+            (separator ?? "\n\n") + (restore ? restore(interveningItems) : interveningItems),
+            restore,
+          );
     for (const part of appended.matchAll(/\n+|[^\n]+/g)) {
       if (part[0].startsWith("\n")) {
         if (newlines < 2 && newlines + part[0].length >= 2) {
           completedParagraph = true;
           const normalized = normalizeDuplicateParagraph(paragraph, protectCode);
+          const match = paragraph && normalized === lastNormalized ? compareLists() : undefined;
           if (!paragraph) {
             if (lastNormalized !== null) {
               pendingEmpty++;
             }
-          } else if (normalized === lastNormalized && sameListOwner()) {
+          } else if (match?.same) {
             hasDuplicate = true;
-            if (listMarker.test(normalized)) {
-              listContinuation = paragraph;
+            if (match.continuation) {
+              continuations.push({
+                start: lastOutputStart,
+                end: completed.length,
+                paragraph,
+                gap: interveningItems,
+                select: match.continuation,
+              });
             }
+            interveningItems = "";
           } else {
             if (completed) {
-              completed += separator;
+              completed += separator + interveningItems;
+              interveningItems = "";
             }
             lastOutputStart = completed.length;
-            completed +=
-              completed || listMarker.test(normalized) ? paragraph : paragraph.trimStart();
+            const preserveIndent =
+              completed || listMarker.test(normalized) || (restore && normalized.startsWith("\0"));
+            completed += preserveIndent ? paragraph : paragraph.trimStart();
             lastNormalized = normalized;
           }
-          lastStart = paragraphStart;
           paragraph = "";
           pending = "";
           normalizedLength = 0;
@@ -268,15 +388,37 @@ export function createDuplicateParagraphProjector(
       const piece = pending + content;
       pending = raw.slice(content.length);
       if (!paragraph) {
-        paragraphStart = input.text.length - appended.length + part.index + part[0].search(/\S/u);
-        if (
-          listContinuation &&
-          mayContinueItem(piece, completed.slice(lastOutputStart), listContinuation)
-        ) {
-          completed = completed.slice(0, lastOutputStart) + listContinuation;
+        if (codeProtectionRequired && /^[ \t]/u.test(piece)) {
           completedParagraph = true;
         }
-        listContinuation = undefined;
+        if (continuations.length) {
+          const column = continuationColumn(restore ? restore(piece) : piece);
+          for (let item = continuations.at(-1); item; item = continuations.at(-1)) {
+            const keep = item.select(column);
+            if (keep === "nested") {
+              break;
+            }
+            continuations.pop();
+            if (keep === "first") {
+              continue;
+            }
+            completedParagraph = true;
+            if (keep === "both" && item.end === completed.length) {
+              const held = item.paragraph + separator;
+              const repeat = (separator + item.gap).indexOf(separator + held);
+              interveningItems =
+                repeat < 0 ? item.gap + held : item.gap.slice(0, repeat + held.length);
+              continue;
+            }
+            const start = keep === "last" ? item.start : item.end;
+            const value = keep === "last" ? item.paragraph : separator + item.gap + item.paragraph;
+            completed = completed.slice(0, start) + value + completed.slice(item.end);
+            if (item.start < lastOutputStart) {
+              lastOutputStart += value.length + start - item.end;
+              sameList = createListOwnerMatcher(lists);
+            }
+          }
+        }
         const empty = separator.repeat(pendingEmpty);
         if (pendingEmpty) {
           completed += empty;
@@ -323,14 +465,16 @@ export function createDuplicateParagraphProjector(
       codeProbeTail = probe.slice(-3);
     }
     const duplicate =
-      Boolean(paragraph) && equal && normalizedLength === lastNormalized?.length && sameListOwner();
+      Boolean(paragraph) &&
+      equal &&
+      normalizedLength === lastNormalized?.length &&
+      compareLists().same;
     const collapsed = hasDuplicate || duplicate;
     let delta = input.delta;
     if (refreshOwnership || (codeProtectionRequired && nonlocalMarkersSeen && backticksSeen)) {
-      const projected = collapseProtectedParagraphs(
+      const projected = projectProtected(
         input.text,
-        refreshOwnership && ownership ? ownership.regions : resolveRegions(input.text),
-        projectPlain,
+        refreshOwnership ? ownership?.regions : undefined,
       );
       delta =
         input.delta !== null && projected.startsWith(text) ? projected.slice(text.length) : null;
@@ -349,8 +493,11 @@ export function createDuplicateParagraphProjector(
       text =
         delta === null
           ? codeProtectionRequired
-            ? collapseProtectedParagraphs(input.text, resolveRegions(input.text), projectPlain)
-            : completed + (paragraph && !duplicate ? (completed ? separator : "") + paragraph : "")
+            ? projectProtected(input.text)
+            : completed +
+              (paragraph && !duplicate
+                ? (completed ? separator : "") + interveningItems + paragraph
+                : "")
           : text + delta;
     } else {
       text = input.text;

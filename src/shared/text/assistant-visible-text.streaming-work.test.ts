@@ -181,15 +181,39 @@ it.each([16, 64])("skips list parsing for %i pairs of fenced examples", (count) 
   }
 });
 
-it("reuses list comparisons after a literal block", () => {
+it.each([
+  ["~~~text\nlog\n~~~\n\n", "- Section", "  "],
+  ["", "~~~text\nlog\n~~~\n2. Section", "   "],
+  ["", "### Example\n\n    log\n2. Section", "   "],
+])("reuses list comparisons after literal blocks %#", (prefix, heading, indent) => {
   using parse = vi.spyOn(markdown, "markdownToIRWithMeta");
-  const sections = Array.from({ length: 32 }, (_, i) => `- Section ${i}\n\n  - Test`);
-  const prefix = "~~~text\nlog\n~~~\n\n";
-  const source = prefix + sections.map((section) => section + "\n\n   - Test").join("\n\n");
+  const before = markdownOwnershipWork.scannedCharacters;
+  const sections = Array.from({ length: 32 }, (_, i) => `${heading} ${i}\n\n${indent}- Test`);
+  const source = prefix + sections.map((section) => `${section}\n\n${indent} - Test`).join("\n\n");
+  const distinct = prefix + sections.map((section) => `${section}\n\n- Test`).join("\n\n");
   const stream = createTextProjection([duplicateParagraphTextFilter]);
-  expect(streamChunks(source, 4, stream).delivered).toBe(prefix + sections.join("\n\n"));
+  const other = createTextProjection([duplicateParagraphTextFilter]);
+  const result = streamChunks(source, 4, stream, (_, end) => {
+    if (other.source.length < distinct.length) {
+      other.append(distinct.slice(other.source.length, end));
+    }
+  });
+  expect(result.delivered).toBe(prefix + sections.join("\n\n"));
+  expect(other.text).toBe(distinct);
+  const length = source.length + distinct.length;
   const parsed = parse.mock.calls.reduce((total, [text]) => total + text.length, 0);
-  expect(parsed).toBeLessThan(source.length * 8);
+  expect(parsed).toBeLessThan(length * 8);
+  expect(markdownOwnershipWork.scannedCharacters - before).toBeLessThan(length * 16);
+});
+
+it("bounds list parsing across repeated siblings with a shared parent", () => {
+  using parse = vi.spyOn(markdown, "markdownToIRWithMeta");
+  const first = "- Build\n\n - Test";
+  const source = first + "\n\n  - Test" + "\n\n   - Test".repeat(64) + "\n\n- End";
+  const stream = createTextProjection([duplicateParagraphTextFilter]);
+  expect(streamChunks(source, 4, stream).delivered).toBe(first + "\n\n- End");
+  const parsed = parse.mock.calls.reduce((total, [text]) => total + text.length, 0);
+  expect(parsed).toBeLessThan(source.length * 16);
 });
 
 function projectFinal(chunks: readonly string[]) {

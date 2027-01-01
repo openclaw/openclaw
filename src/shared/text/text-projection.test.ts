@@ -151,6 +151,51 @@ it.each([
   ["- Build\n\n  - Test\n\n- Test", "- Build\n\n  - Test\n\n- Test"],
   ["- Build\n\n  - Test\n\n   - Test", "- Build\n\n  - Test"],
   [
+    "  ~~~text\n   x\n  ~~~\n2. Build\n\n   - Test\n\n    - Test",
+    "  ~~~text\n   x\n  ~~~\n2. Build\n\n   - Test",
+  ],
+  ["    log\n2. Build\n\n   - Test\n\n    - Test", "    log\n2. Build\n\n   - Test"],
+  [
+    "~~~text\nlog\n~~~\n2. Build\n\n  - Test\n\n   - Test\n\n     - Child",
+    "~~~text\nlog\n~~~\n2. Build\n\n  - Test\n\n     - Child",
+  ],
+  ["- Test\n\n - Test\n\n      - Child", " - Test\n\n      - Child"],
+  ["- Test\n\n - Test\n\n - Test\n\n  - Child", " - Test\n\n  - Child"],
+  [
+    "  1) Test\n\n 1) Test\n\n     1) Test\n\n    - Child",
+    " 1) Test\n\n     1) Test\n\n    - Child",
+  ],
+  [
+    "- Build\n\n - Test\n\n  - Test\n\n    Note\n\n   - Child",
+    "- Build\n\n - Test\n\n  - Test\n\n    Note\n\n   - Child",
+  ],
+  ["- Build\n\n - Test\n\n  - Test\n\n   - Test\n\n- Child", "- Build\n\n - Test\n\n- Child"],
+  [
+    "    log\n2. Build\n\n -  Test\n\n-  Test\n\n   Note",
+    "    log\n2. Build\n\n-  Test\n\n   Note",
+  ],
+  ["- Test\n\n - Test\n\n       log", " - Test\n\n       log"],
+  [
+    "2. Build\n\n  - Test\n\n   - Test\n\n    - Child",
+    "2. Build\n\n  - Test\n\n   - Test\n\n    - Child",
+  ],
+  [
+    "~~~text\nlog\n~~~\n2. Build\n\n  - Test\n\n   - Test\n\n        - Child",
+    "~~~text\nlog\n~~~\n2. Build\n\n  - Test\n\n   - Test\n\n        - Child",
+  ],
+  [
+    "    - Example\n\n    - Example\n\nReady.\n\nReady.",
+    "    - Example\n\n    - Example\n\nReady.",
+  ],
+  [
+    "~~~text\nlog\n~~~\n2. Build\n\n   - Test\n\n    - Test",
+    "~~~text\nlog\n~~~\n2. Build\n\n   - Test",
+  ],
+  [
+    "```js\r\nlog()\r\n```\r\n9) Build\r\n\r\n   - Test `x`\r\n\r\n- Test `x`",
+    "```js\r\nlog()\r\n```\r\n9) Build\r\n\r\n   - Test `x`\r\n\r\n- Test `x`",
+  ],
+  [
     "- Build\n\n  - Test\n    - Child\n\n   - Test\n     - Child",
     "- Build\n\n  - Test\n    - Child",
   ],
@@ -196,6 +241,7 @@ it.each([
   "- Test - A\n- B\n\n- Test\n- A - B",
   "Steps\n- Test\n  - Child\n\nSteps\n- Test\n- Child",
   "> - Test\n>   - Child\n\n> - Test\n> - Child",
+  "~~~text\nlog\n~~~\n2. Build\n\n   - Test\n\n- Test",
 ])("preserves distinct list items in a matching paragraph %#", (source) => {
   const filter = text.duplicateParagraphTextFilter;
   const stream = project(filter);
