@@ -653,6 +653,7 @@ async function sendGatewayCronFailureAlertUnderAdmission(
                 ? undefined
                 : createCronExecutionId(params.job.id, params.runAtMs),
           }),
+          inspectionLinkKind: "error",
           abortSignal: abortController.signal,
           onDeliveryState,
         });
