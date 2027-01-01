@@ -1,4 +1,3 @@
-import { createChannelReplyPipeline } from "../../channels/message/reply-pipeline.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
   buildInboundReplyPayloadSendingBeforeDeliver,
@@ -152,6 +151,7 @@ export function captureSteeredReplyPayloads(
       return;
     }
     const { run, context } = sources[0]!;
+    const { createChannelReplyPipeline } = await import("../../channels/message/reply-pipeline.js");
     const pipeline = createChannelReplyPipeline({
       cfg: run.run.config,
       agentId: run.run.agentId,
