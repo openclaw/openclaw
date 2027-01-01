@@ -49,7 +49,7 @@ describe("sessions-list-tool", () => {
 
   it("omits the retired agent selector for qualified preview and history requests", async () => {
     const key = "agent:retired:main";
-    const row = sessionRow(key, "main", "retired");
+    const row = { ...sessionRow(key, "main", "retired"), sessionId: "original" };
     mocks.gatewayCall
       .mockResolvedValueOnce({ sessions: [row] })
       .mockResolvedValueOnce({ session: { ...row, lastMessagePreview: "Original" } })
