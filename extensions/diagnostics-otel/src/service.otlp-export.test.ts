@@ -1470,6 +1470,47 @@ test.each(["missing", "default-endpoint", "untrimmed", "empty", "mTLS"] as const
   },
 );
 
+test("parents only the measured startup phase when other diagnostics overlap a boot", async () => {
+  await startOtelService({ traces: true });
+  const startup = createGatewayStartupTrace(createSubsystemLogger("gateway-startup-test"));
+  await startup.measure("sidecars.total", () => {
+    emitDiagnosticEvent({
+      type: "diagnostic.liveness.warning",
+      reasons: ["cpu"],
+      intervalMs: 30_000,
+      active: 1,
+      waiting: 0,
+      queued: 0,
+    });
+    emit({
+      type: "diagnostic.phase.completed",
+      name: "gateway.plugin_reload",
+      startedAt: Date.now(),
+    });
+  });
+  startup.mark("sidecars.ready");
+  await waitForDiagnosticEventsDrained();
+
+  const spans = sdk.exporter.getFinishedSpans();
+  const name = (span: (typeof spans)[number]) => span.attributes["openclaw.phase"] ?? span.name;
+  const roots = spans.filter((span) => !span.parentSpanContext);
+  expect(roots.map(name).toSorted()).toEqual([
+    "gateway.plugin_reload",
+    "gateway.startup",
+    "openclaw.liveness.warning",
+  ]);
+  expect(new Set(roots.map((span) => span.spanContext().traceId)).size).toBe(3);
+  expect(spans.some((span) => span.attributes["openclaw.parent_missing"])).toBe(false);
+  const warning = roots.find((span) => span.name === "openclaw.liveness.warning");
+  expect(warning?.status.code).toBe(SpanStatusCode.ERROR);
+  const boot = roots.find((span) => name(span) === "gateway.startup")?.spanContext();
+  expect(boot).toBeDefined();
+  const children = spans.filter((span) => span.parentSpanContext);
+  expect(children.map(name)).toEqual(["sidecars.total"]);
+  expect(children[0]?.parentSpanContext?.spanId).toBe(boot?.spanId);
+  expect(children[0]?.spanContext().traceId).toBe(boot?.traceId);
+});
+
 test.each(["sampler", "client certificate"] as const)(
   "discards startup parents and pending phases on a %s reload at the same URL",
   async (change) => {
