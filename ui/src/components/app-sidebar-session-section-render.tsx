@@ -56,6 +56,7 @@ function SessionSection(params: {
   );
   const collapsed = createMemo(
     () =>
+      !section().labelOnly &&
       (section().renderHeader || section().id.startsWith("agent:")) &&
       host().collapsedSessionSections.has(section().id),
   );
@@ -94,7 +95,7 @@ function SessionSection(params: {
       : undefined;
   });
   const label = createMemo(() => {
-    if (host().sessionsRunningOnly) {
+    if (section().id === "running") {
       return t("presence.filters.running");
     }
     const personOwnerValue = personOwner();
@@ -164,6 +165,10 @@ function SessionSection(params: {
     ),
   );
   const sectionDrag = (event: DragEvent) => {
+    if (section().id === "running") {
+      event.stopPropagation();
+      return;
+    }
     if (pinned() || !derivedSection()) {
       host().sessionOrganizer.sectionDrag(event, section().id, group(), canWriteGroups());
     }
@@ -279,7 +284,7 @@ function SessionSection(params: {
                 }
               : undefined
           }
-          draggable={!derivedSection() && canWriteGroups()}
+          draggable={!section().labelOnly && !derivedSection() && canWriteGroups()}
           onContextMenu={(() => {
             const currentGroup = group();
             return currentGroup
@@ -296,7 +301,12 @@ function SessionSection(params: {
           })()}
           content={
             <>
-              {personCard() ? (
+              {section().labelOnly ? (
+                <span class="sidebar-session-group-status">
+                  <span class="sidebar-session-group-toggle__lead" aria-hidden="true" />
+                  {labelText()}
+                </span>
+              ) : personCard() ? (
                 <>
                   <button
                     type="button"

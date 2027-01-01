@@ -313,9 +313,13 @@ export function memoizedSidebarSections(
   const reserveOtherHeader =
     grouping !== "none" &&
     (catalogs.length > 0 ||
-      (!catalogStatus.hasLoaded &&
-        !catalogStatus.error &&
-        canCallGatewayMethod(context?.gateway.snapshot, "sessions.catalog.list", "operator.read")));
+      canCallGatewayMethod(context?.gateway.snapshot, "sessions.catalog.list", "operator.read"));
+  const loneOther =
+    reserveOtherHeader &&
+    catalogs.length === 0 &&
+    (catalogStatus.hasLoaded ||
+      Boolean(catalogStatus.error) ||
+      host.collapsedSessionSections.has("ungrouped"));
   const dragged = host.sessionOrganizer.draggingSession;
   const draggingPinToOther = host.sessionOrganizer.draggingPinToOther;
   const showEmptyOther =
@@ -344,6 +348,7 @@ export function memoizedSidebarSections(
       catalogs,
       catalogRows,
       reserveOtherHeader,
+      loneOther,
       scopeAgentId,
       roster,
       host.collapsedSessionSections,
@@ -423,6 +428,7 @@ export function memoizedSidebarSections(
         sectionOrder: host.knownSectionOrder(),
         catalogIds: catalogs.map((catalog) => catalog.id),
         reserveOtherHeader,
+        loneOther,
         collapsedSections: host.collapsedSessionSections,
         emptyGroupsMode: host.sessionsEmptyGroupsMode,
         nestProjectGroups: grouping === "project" && host.sessionsNestProjectGroups,

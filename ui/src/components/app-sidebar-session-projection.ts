@@ -80,6 +80,7 @@ type SidebarProjectionInput = {
   selfOwnerId?: string | null;
   catalogIds?: readonly string[];
   reserveOtherHeader?: boolean;
+  loneOther?: boolean;
   sectionOrder?: readonly string[];
   collapsedSections: ReadonlySet<string>;
   emptyGroupsMode: SidebarEmptyGroupsMode;
@@ -109,6 +110,7 @@ export type SidebarVisibleSections = {
     visibleLimit: number;
     collapsedVisibleRowCount: number;
     renderHeader: boolean;
+    labelOnly?: boolean;
     continuesOnScroll?: boolean;
     hiddenIncognitoCount?: number;
     collapsedRunning?: boolean;
@@ -678,7 +680,7 @@ export class SidebarSessionProjection {
       return {
         sections: [
           {
-            id: "ungrouped",
+            id: "running",
             rows: running,
             renderHeader: false,
             totalRowCount: running.length,
@@ -726,7 +728,6 @@ export class SidebarSessionProjection {
         ? sections.find((section) => section.id.startsWith("person:"))?.id
         : undefined;
     const ungroupedHasPeerHeader =
-      input.reserveOtherHeader ||
       pinnedKeys.size > 0 ||
       (grouping !== "none" &&
         sections.some(
@@ -744,12 +745,16 @@ export class SidebarSessionProjection {
       const visibleLimit = grouped ? Math.max(initialLimit, limit) : limit;
       const requiredRowCount = section.rows.filter(required).length;
       const totalRowCount = section.rows.length;
+      const labelOnly = section.id === "ungrouped" && !ungroupedHasPeerHeader && input.loneOther;
       const renderHeader =
         section.id === "agent:multi" ||
         (!section.id.startsWith("agent:") &&
           section.id !== soloOwnerSectionId &&
-          (section.id !== "ungrouped" || ungroupedHasPeerHeader));
+          (section.id !== "ungrouped" ||
+            ungroupedHasPeerHeader ||
+            input.reserveOtherHeader === true));
       const collapsed =
+        !labelOnly &&
         (renderHeader || section.id.startsWith("agent:")) &&
         input.collapsedSections.has(section.id);
       const initialCount = Math.min(totalRowCount, initialLimit);
@@ -798,6 +803,7 @@ export class SidebarSessionProjection {
         visibleLimit,
         collapsedVisibleRowCount: Math.max(initialCount, requiredRowCount),
         renderHeader,
+        labelOnly,
         continuesOnScroll: flatOther,
         hiddenIncognitoCount,
         collapsedRunning:

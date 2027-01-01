@@ -13,6 +13,7 @@ export type SidebarSessionSection<Row> = {
   id:
     | `agent:${string}`
     | "pinned"
+    | "running"
     | "ungrouped"
     | "groups"
     | "work"

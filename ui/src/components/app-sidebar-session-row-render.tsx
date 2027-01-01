@@ -169,6 +169,9 @@ function renderRecentSessionRow(params: RecentSessionParams) {
     );
   });
   const rowDrag = (event: DragEvent) => {
+    if (host().sessionsRunningOnly) {
+      return;
+    }
     if (params.pinReorder && !host().sessionOrganizer.isDraggingChildSession) {
       host().sessionOrganizer.sectionDrag(event, "pinned", undefined, false, session().key);
     } else {

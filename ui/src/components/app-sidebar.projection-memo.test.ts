@@ -1068,6 +1068,32 @@ describe("sidebar projection memo", () => {
     expect(enumerate).not.toHaveBeenCalled();
   });
 
+  it("keeps the Other heading and its rows in place when discovery settles empty", async () => {
+    const { sidebar, gateway, row } = await mount([session("notes", { owner: undefined })]);
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    gateway.publish({
+      phase: "connected",
+      client: createQuestionClient(),
+      hello: gatewayHelloForMethods(["sessions.catalog.list", "sessions.create"]),
+    });
+    await update(sidebar, () => setSessionsGrouping(owner.sessionOrganizer, "project"));
+    const heading = () =>
+      sidebar.querySelector('[data-session-section="ungrouped"] .sidebar-recent-sessions__head');
+    expect(heading()?.textContent).toContain("Other");
+    const notes = row(key("notes"));
+    expect(notes).not.toBeNull();
+    await update(sidebar, () => {
+      sidebar.sessionData.sessionCatalogRefreshStatus = {
+        ...sidebar.sessionData.sessionCatalogRefreshStatus,
+        hasLoaded: true,
+      };
+      sidebar.invalidate();
+    });
+    expect(heading()?.textContent).toContain("Other");
+    expect(row(key("notes"))).toBe(notes);
+    expect(heading()?.querySelector(".sidebar-session-group-toggle")).toBeNull();
+  });
+
   it.each(["project", "person"] as const)(
     "keeps Other actions across catalog arrival with %s grouping",
     async (grouping) => {

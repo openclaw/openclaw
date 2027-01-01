@@ -439,7 +439,7 @@ export function invalidateSessionCatalogs(owner: SessionCatalogDataOwner): void 
 export async function loadMoreSessionCatalog(
   owner: SessionCatalogDataOwner,
   catalogId: string,
-  hostIds?: readonly string[],
+  selection: "more" | "retry" | readonly string[] = "more",
   discovering = false,
 ): Promise<void> {
   owner.synchronizeSessionScope();
@@ -447,17 +447,26 @@ export async function loadMoreSessionCatalog(
     return;
   }
   const catalog = owner.sessionCatalogs.find((candidate) => candidate.id === catalogId);
-  const selectedHostIds = hostIds ? new Set(hostIds) : undefined;
+  if (!catalog) {
+    return;
+  }
+  const failed = selection === "retry" ? catalog.hosts.filter((host) => host.error) : [];
+  const initial = new Set(failed.filter((host) => !host.nextCursor));
+  const selectedHostIds = typeof selection === "string" ? undefined : new Set(selection);
   const cursors = Object.fromEntries(
-    (catalog?.hosts ?? []).flatMap((host) =>
+    (failed.length ? failed : catalog.hosts).flatMap((host) =>
       host.nextCursor && (!selectedHostIds || selectedHostIds.has(host.hostId))
         ? [[host.hostId, host.nextCursor] as const]
         : [],
     ),
   );
   const retryFresh =
-    catalog?.requiresFreshList && (catalog.error || catalog.hosts.some((host) => host.error));
-  if (!catalog || (Object.keys(cursors).length === 0 && !retryFresh)) {
+    catalog.requiresFreshList && (catalog.error || catalog.hosts.some((host) => host.error));
+  const hostIds = [...initial].map((host) => host.hostId).concat(Object.keys(cursors));
+  if (hostIds.length === 0 && !retryFresh) {
+    if (selection === "retry" && catalog.error) {
+      await owner.refreshSessionCatalogs();
+    }
     return;
   }
   const client = owner.sessionCatalogGatewayClient();
@@ -493,14 +502,14 @@ export async function loadMoreSessionCatalog(
       ...(owner.sessionCatalogProfileRelation && catalog.capabilities.profileRelation
         ? { profileRelation: owner.sessionCatalogProfileRelation }
         : {}),
-      hostIds: Object.keys(cursors),
-      cursors,
+      hostIds,
+      ...(Object.keys(cursors).length ? { cursors } : {}),
     });
     const { applySessionCatalogPage } = await loadSidebarSessionCatalog();
     if (!isCurrent()) {
       return;
     }
-    applySessionCatalogPage(owner, catalogId, cursors, result, discovering);
+    applySessionCatalogPage(owner, catalogId, cursors, result, discovering, initial);
   } catch (error) {
     if (!isCurrent()) {
       return;

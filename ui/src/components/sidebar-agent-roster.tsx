@@ -277,7 +277,7 @@ export function SidebarAgentRoster(props: {
             when={!host().sessionsRunningOnly}
             fallback={
               <div class="sidebar-recent-sessions">
-                <Show when={sectionsById().get("ungrouped")}>
+                <Show when={sectionsById().get("running")}>
                   {(section) => (
                     <SessionSection host={host()} section={section()} personHeaders={undefined} />
                   )}

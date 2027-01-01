@@ -485,13 +485,12 @@ export function renderSessionCatalogGroups(params: SessionCatalogGroupsParams) {
         disabled={loadingMore()}
         aria-busy={loadingMore() ? "true" : "false"}
         title={hasError() ? errorHelp() : undefined}
-        onClick={() => {
-          if (!hasMore() && !readCatalog().requiresFreshList) {
-            void params.host.sessionData.refreshSessionCatalogs();
-          } else {
-            void params.host.sessionData.loadMoreSessionCatalog(readCatalog().id);
-          }
-        }}
+        onClick={() =>
+          void params.host.sessionData.loadMoreSessionCatalog(
+            readCatalog().id,
+            retry() ? "retry" : "more",
+          )
+        }
       >
         {flat() ? `${readCatalog().label} · ` : undefined}
         {loadingMore()

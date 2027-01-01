@@ -18,6 +18,36 @@ async function setThemeMode(page: Page, mode: "dark" | "light"): Promise<void> {
 }
 
 suite.define(() => {
+  it("preserves a custom group when dropping a working chat on flat results", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 800 } }, async ({ page }) => {
+      const active = { hasActiveRun: true, status: "running" } as const;
+      const source = sessionRow("agent:main:design", "Draft", 2, { ...active, category: "Design" });
+      const target = sessionRow("agent:main:review", "Review", 1, active);
+      const gateway = await support.installMockGateway(page, {
+        sessionKey: source.key,
+        sessionGroups: ["Design"],
+        sessions: [source, target],
+      });
+      await page.addInitScript(() =>
+        localStorage.setItem("openclaw:sidebar:sessions:grouping", "category"),
+      );
+      await page.goto(support.controlUiSessionUrl(suite.server.baseUrl, source.key));
+      const sidebar = page.locator("openclaw-app-sidebar");
+      const group = sidebar.locator('[data-session-section="category:Design"]');
+      const sourceRow = sidebar.locator(`[data-session-key="${source.key}"]`);
+      const targetRow = sidebar.locator(`[data-session-key="${target.key}"]`);
+      const toggle = sidebar.getByRole("button", { name: "Running sessions" });
+      await group.waitFor();
+      await toggle.click();
+      await group.waitFor({ state: "detached" });
+      await sourceRow.locator(".sidebar-recent-session__link").dragTo(targetRow);
+      await toggle.click();
+      await group.locator(`[data-session-key="${source.key}"]`).waitFor();
+      expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
+      expect(await gateway.getSessionRow(source.key)).toMatchObject({ category: "Design" });
+    });
+  });
+
   it.each(["header", "row"])(
     "moves sessions between custom groups via the %s after switching from Person grouping",
     async (via) => {
