@@ -6,6 +6,8 @@ import { promptCacheKeepWarmState } from "../agents/prompt-cache-keep-warm-candi
 import * as promptCacheKeepWarm from "../agents/prompt-cache-keep-warm.js";
 import { waitForSessionMaintenance } from "../agents/session-maintenance/coordinator.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import * as sessionEntryReads from "../config/sessions/session-entry-read-runtime.js";
 import {
   ABOVE_EARLY_MARK,
@@ -461,6 +463,38 @@ describe("shared memory gateway", () => {
       await waitForSessionMaintenance(key);
       expect(stored(key)?.idleSummary).toBeUndefined();
       expect(count("notes")).toBe(1);
+    },
+    180_000,
+  );
+
+  it.each([
+    { turn: "outlasts the cache", compacted: 1 },
+    { turn: "compacts twice", compacted: 2 },
+  ])(
+    "carries lasting facts into the notes of a long turn that $turn",
+    async ({ compacted }) => {
+      await start("memory");
+      const key = `agent:main:long-turn-facts-${compacted}`;
+      fx.summaries = "write";
+      const expire = async () => {
+        const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+        await patchSessionEntryCore({ agentId: "main", sessionKey: key, storePath }, (entry) => ({
+          idleSummary: entry.idleSummary && { ...entry.idleSummary, expiresAt: Date.now() - 1 },
+        }));
+      };
+      await runLongTurn(key, [
+        { size: ABOVE_TRIGGER },
+        { size: 20_000, calls: 4, before: compacted === 1 ? expire : undefined },
+        ...(compacted === 1 ? [] : [{ size: 60_000, calls: 4 }, { size: ABOVE_TRIGGER }]),
+        { size: 21_000 },
+      ]);
+      await until(() => expect(notesBodies).toHaveLength(1));
+      await waitForSessionMaintenance(key);
+      expect(compactions(key)).toBe(compacted);
+      expect(count("summary")).toBe(compacted);
+      expect(notesBodies[0]).toContain("lasting-fact-from-history");
+      expect(summaryBodies.at(-1)).toContain("## Lasting facts");
+      expect(stored(key)?.idleSummary).toBeUndefined();
     },
     180_000,
   );

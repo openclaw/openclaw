@@ -174,6 +174,7 @@ type CompactionWorkOptions = {
   summaryTimeoutMs?: number;
   historyGuard?: CompactionRequestConstraints["historyGuard"];
   owedNotes?: OwedNotes;
+  lastingFacts?: boolean;
 };
 
 /** @internal */
@@ -732,7 +733,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         ),
         ...(warmSummary ? { warm: warmSummary } : {}),
         optional: writer !== undefined,
-        lastingFacts: writer?.lastingFacts,
+        lastingFacts: options.lastingFacts,
         cold: bound(
           writer
             ? writer.createRequest(async (toolResultMaxChars) =>
@@ -1014,6 +1015,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       onError?: (error: unknown) => void;
       onExtensionCancel?: () => void;
       owedNotes?: OwedNotes;
+      lastingFacts?: boolean;
     },
   ): Promise<{ result: CompactionResult; tokensAfter: number } | undefined> {
     const settings = this.settingsManager.getCompactionSettings();
@@ -1068,6 +1070,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         summaryTimeoutMs: options.timeoutMs,
         onExtensionCancel: options.onExtensionCancel,
         owedNotes: options.owedNotes,
+        lastingFacts: options.lastingFacts,
         ...(summary ? { warmSummary: summary } : {}),
         ...(options.writer ? { writer: options.writer } : {}),
         ...(options.precomputed

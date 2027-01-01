@@ -917,7 +917,6 @@ async function summarizeIdleSession(params: {
   signal: AbortSignal;
   owner?: string;
   nearHistoryGuard?: boolean;
-  lastingFacts?: boolean;
   /** Runs when an attempt is queued, and again with its history size once its model call starts. */
   onAttempt?: (cut?: SummaryCut) => void;
   onProgress?: () => void;
@@ -989,7 +988,12 @@ async function summarizeIdleSession(params: {
       undefined,
       preparation.latestUnresolvedUserRequest,
     ),
-    lastingFacts: params.lastingFacts,
+    lastingFacts: savesMemoryNotes({
+      cfg,
+      contextWindowTokens: compaction.contextWindow,
+      sessionKey: source.sessionKey,
+      writable: true,
+    }),
     warm: async (instruction, requestSignal): Promise<CheckpointReply> => {
       if (estimateVariableRequestTokens([], instruction) > compaction.instructionTokens) {
         const error = "the history, instruction and summary exceed the context window";
@@ -1395,14 +1399,6 @@ async function processCandidate(
         requester,
         workspaceDir,
         compaction: summarize,
-        lastingFacts:
-          notesNeedOwner &&
-          savesMemoryNotes({
-            cfg,
-            contextWindowTokens: summarize.contextWindow,
-            sessionKey: candidate.sessionKey,
-            writable: true,
-          }),
         series,
         expiresAt,
         signal: writing?.signal ?? signal,

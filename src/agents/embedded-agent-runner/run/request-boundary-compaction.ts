@@ -173,6 +173,8 @@ export function createRequestBoundaryCompaction(params: {
   discardsHistory?: boolean;
   timeoutMs: number;
   turnSignal?: AbortSignal;
+  /** Whether this chat saves memory notes. */
+  savesNotes?: () => boolean;
   /** Summarizes a cold return that has no prepared summary, without this model. */
   createLateSummaryWriter?: () => Promise<UtilityCheckpointWriter | undefined>;
   authProfileId?: string;
@@ -519,6 +521,7 @@ export function createRequestBoundaryCompaction(params: {
         },
         ...checkpointSource,
         owedNotes,
+        lastingFacts: owedNotes !== undefined && params.savesNotes?.() === true,
       });
       assertActive();
       if (!compacted) {

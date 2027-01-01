@@ -616,6 +616,13 @@ export async function runEmbeddedAttemptPromptPhase(
                 discardsHistory: attempt.sessionForkRequest !== undefined,
                 timeoutMs: input.sessionLock.compactionTimeoutMs,
                 turnSignal: attempt.abortSignal,
+                savesNotes: () =>
+                  savesMemoryNotes({
+                    cfg: attempt.config,
+                    contextWindowTokens: promptContext.contextTokenBudget,
+                    sessionKey: attempt.sessionKey,
+                    writable: !sandbox?.enabled || sandbox.workspaceAccess === "rw",
+                  }),
                 createLateSummaryWriter: () =>
                   createUtilityCheckpointWriter({
                     config: attempt.config,
@@ -626,12 +633,6 @@ export async function runEmbeddedAttemptPromptPhase(
                       authProfileId: attempt.authProfileId,
                     },
                     timeoutMs: input.sessionLock.compactionTimeoutMs,
-                    lastingFacts: savesMemoryNotes({
-                      cfg: attempt.config,
-                      contextWindowTokens: promptContext.contextTokenBudget,
-                      sessionKey: attempt.sessionKey,
-                      writable: !sandbox?.enabled || sandbox.workspaceAccess === "rw",
-                    }),
                     operatorAuthority: readRunOperatorAuthority(attempt),
                     assertCurrent: promptAssembly.assertHostActive,
                   }),
