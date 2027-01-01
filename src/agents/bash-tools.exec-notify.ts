@@ -649,9 +649,7 @@ async function notifyOnExit(
           sourceRunId: session.startedByRunId,
           execDelivery,
           mcpTask: session.mcpTask,
-          ...(session.mcpTask && session.mcpTaskImages
-            ? { mcpTaskImages: session.mcpTaskImages }
-            : {}),
+          ...(session.mcpTask ? { mcpTaskImages: session.mcpTaskImages ?? "" } : {}),
         },
       };
       await runOutsideAsyncWorkScope(() =>
