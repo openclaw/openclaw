@@ -1434,23 +1434,25 @@ function configuredPreCommitHome(hooks: readonly ConfiguredHook[], home?: string
     if (!cachePathAllowed(manifest, root) || !lstatSync(manifest).isFile()) {
       return undefined;
     }
-    const checkedScripts = new Set<string>();
+    const checkedTrees = new Set<string>();
     for (const hook of hooks) {
       const row = hook.dependencies?.length ? hookCheckout(db, root, hook, "execute") : base;
       if (!row) {
         return undefined;
       }
-      if (hook.requirement === "script" && !checkedScripts.has(row.checkout)) {
+      if (hook.requirement === "environment") {
+        if (readCachedHook(row, root, hook, "execute", () => true)?.command) {
+          continue;
+        }
+        if (!home || hookEnvironments(row.checkout, hook).length) {
+          return undefined;
+        }
+      }
+      if (hook.requirement !== "checkout" && !checkedTrees.has(row.checkout)) {
         if (!protectedCacheTree(row.checkout)) {
           return undefined;
         }
-        checkedScripts.add(row.checkout);
-      }
-      if (
-        hook.requirement === "environment" &&
-        !readCachedHook(row, root, hook, "execute", () => true)?.command
-      ) {
-        return undefined;
+        checkedTrees.add(row.checkout);
       }
     }
     return root;

@@ -1336,6 +1336,24 @@ describe("check-workflows", () => {
       writeFileSync(path.join(base, ".git/HEAD"), repo.rev + "\n");
       renameSync(manifest, manifest + ".saved");
       expect(run()).toMatch(/^private /u);
+      if (go && !extras) {
+        const skipped = run(dependencies, language, undefined, undefined, "actionlint,zizmor");
+        const store = skipped.replace(/^private /u, "");
+        const pinned = path.join(store, "repo-pinned");
+        mkdirSync(path.join(pinned, ".git"), { recursive: true, mode: 0o700 });
+        writeFileSync(path.join(pinned, ".git/HEAD"), repo.rev + "\n");
+        writeFileSync(path.join(pinned, ".pre-commit-hooks.yaml"), stringify([{ id: tool }]));
+        const index = new DatabaseSync(path.join(store, "db.db"));
+        try {
+          index.exec("CREATE TABLE repos (repo TEXT,ref TEXT,path TEXT)");
+          index.prepare("INSERT INTO repos VALUES (?, ?, ?)").run(repo.repo, repo.rev, pinned);
+        } finally {
+          index.close();
+        }
+        expect(run()).toBe(skipped);
+        mkdirSync(path.join(pinned, "golangenv-system"), { mode: 0o700 });
+        expect(run()).not.toBe(skipped);
+      }
     },
   );
 
