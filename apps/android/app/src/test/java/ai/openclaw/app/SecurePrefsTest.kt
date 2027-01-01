@@ -698,7 +698,8 @@ class SecurePrefsTest {
   @Test
   fun hiddenChatPluginResultsSurviveRestartUntilShownAgain() {
     val context = RuntimeEnvironment.getApplication()
-    context.getSharedPreferences("openclaw.node", Context.MODE_PRIVATE).edit().clear().commit()
+    val plainPrefs = context.getSharedPreferences("openclaw.node", Context.MODE_PRIVATE)
+    plainPrefs.edit().clear().commit()
     val prefs = SecurePrefs(context)
 
     prefs.setChatPluginResultHidden("chat-a", hidden = true)
