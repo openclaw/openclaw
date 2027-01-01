@@ -463,6 +463,47 @@ it.for(["empty", "raw", "parsed"] as const)(
   },
 );
 
+it("refreshes an unchanged preference without creating a write for a parsed seed", async ({
+  gatewayPage,
+}) => {
+  const config = { ui: { prefs: { themeMode: "dark" } } };
+  gatewayPage.execute(
+    createControlUiMockGatewayInitScript({ methodResponses: { "config.get": { config } } }),
+  );
+  const { request } = gatewayPage.connect();
+  await flushMockTimers();
+  const repeat = await request("repeat", "config.patch", { raw: JSON.stringify(config) });
+  expect(repeat).toEqual({ ok: true, noop: true, changedPaths: [], config });
+  expect(await request("refresh", "config.get", {})).toMatchObject({
+    config,
+    hash: "mock-config-hash-0",
+  });
+});
+
+it("rejects a preference patch while the current configuration is invalid", async ({
+  gatewayPage,
+}) => {
+  const invalid = { valid: false, raw: "{", config: {}, hash: "invalid" };
+  gatewayPage.execute(
+    createControlUiMockGatewayInitScript({ methodResponses: { "config.get": invalid } }),
+  );
+  const { request, frames } = gatewayPage.connect();
+  await flushMockTimers();
+  const raw = JSON.stringify({ ui: { prefs: { themeMode: "dark" } } });
+  await request("patch", "config.patch", { raw });
+  expect(frames.find((frame) => frame.id === "patch")).toMatchObject({
+    ok: false,
+    error: { code: "INVALID_REQUEST" },
+  });
+  expect(await request("read", "config.get", {})).toMatchObject(invalid);
+  const valid = { valid: true, raw: "{}", config: {}, hash: "replaced" };
+  getGateway(gatewayPage.window).setMethodResponse("config.get", valid);
+  expect(await request("save", "config.patch", { raw })).toMatchObject({
+    ok: true,
+    hash: "mock-config-hash-1",
+  });
+});
+
 it.for(["config.set", "config.apply"] as const)(
   "keeps the saved preference revision when %s is rejected",
   async (method, { gatewayPage }) => {

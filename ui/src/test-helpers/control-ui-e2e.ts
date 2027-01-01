@@ -805,20 +805,11 @@ function installControlUiMockGateway(
       ? baseConfigResponse.appliedConfigHash
       : initialConfigHash;
   let lastConfiguredConfigHash = initialConfigHash;
-  let configState: {
-    raw: string;
-    revision: number;
-    hash: string;
-    appliedHash: string;
-  } | null =
-    typeof baseConfigResponse?.raw === "string"
-      ? {
-          raw: baseConfigResponse.raw,
-          revision: 0,
-          hash: initialConfigHash,
-          appliedHash: initialAppliedConfigHash,
-        }
-      : null;
+  function initialConfigState(raw: string) {
+    return { raw, revision: 0, hash: initialConfigHash, appliedHash: initialAppliedConfigHash };
+  }
+  let configState =
+    typeof baseConfigResponse?.raw === "string" ? initialConfigState(baseConfigResponse.raw) : null;
   try {
     const rawConfigState = baseConfigResponse
       ? window.sessionStorage.getItem(configStateKey)
@@ -1298,7 +1289,6 @@ function installControlUiMockGateway(
 
   function patchPreferences(params: unknown) {
     if (
-      !baseConfigResponse ||
       !isRecord(params) ||
       typeof params.raw !== "string" ||
       hasOwn(params, "baseHash") ||
@@ -1316,6 +1306,15 @@ function installControlUiMockGateway(
     ) {
       return undefined;
     }
+    const snapshot = scenario.methodResponses["config.get"];
+    if (isRecord(snapshot) && snapshot.valid === false) {
+      return {
+        __mockError: { code: "INVALID_REQUEST", message: "Fix invalid config before patching" },
+      };
+    }
+    if (!baseConfigResponse) {
+      return undefined;
+    }
     const prior = configState
       ? parseMockConfig(configState.raw, baseConfigResponse.config).value
       : (baseConfigResponse.config ?? {});
@@ -1331,7 +1330,9 @@ function installControlUiMockGateway(
         delete prefs[key];
       }
     }
-    if ((configState || baseConfigResponse.hash) && preferenceFixtures.sameValue(before, prefs)) {
+    if (preferenceFixtures.sameValue(before, prefs)) {
+      // A no-op sends the editor back to config.get for a hash without advancing the revision.
+      configState ??= initialConfigState(JSON.stringify(prior));
       return { ok: true, noop: true, changedPaths: [], config: prior };
     }
     const config = { ...prior, ui: { ...ui, prefs } };
@@ -1383,7 +1384,7 @@ function installControlUiMockGateway(
         }
         const configured = responseFixtures.select(method, params);
         const configuredAck = isRecord(configured.value) ? configured.value : {};
-        if (isRecord(configuredAck.__mockError)) {
+        if (isRecord(configuredAck["__mockError"])) {
           return configuredAck;
         }
         if (isRecord(params) && typeof params.raw === "string") {
