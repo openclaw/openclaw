@@ -15,6 +15,7 @@ import { loadPairedDevicePairingStoreRecordReadOnly } from "../infra/device-pair
 import type { InputProvenance } from "../sessions/input-provenance.js";
 import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
 import type { prepareUserProfileIdentity } from "../state/user-profile-list.js";
+import type { DeliveryContext } from "../utils/delivery-context.types.js";
 import { isBrowserOperatorUiClient } from "../utils/message-channel.js";
 import { captureGatewayAuthPolicy, resolveGatewayAuthPolicyGrant } from "./auth-policy.js";
 import {
@@ -45,6 +46,7 @@ export function captureChatRunRecoveryStart(params: {
   authority: AdmittedRunOperatorAuthority | undefined;
   permissionCeiling?: QueuedOperatorRecoverySource["permissionCeiling"];
   sourcePolicy?: unknown;
+  route?: DeliveryContext;
   memoryImport?: unknown;
 }) {
   const memoryImport = isMemoryScribeSelection(params.memoryImport)
@@ -62,6 +64,7 @@ export function captureChatRunRecoveryStart(params: {
             ? { ...admittedSource, permissionCeiling: params.permissionCeiling }
             : admittedSource,
           sourcePolicy: params.sourcePolicy,
+          route: params.route,
           ...(memoryImport && { memoryImport }),
         }),
       }

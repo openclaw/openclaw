@@ -480,6 +480,12 @@ export async function handleChatSendWithStorage(
                   sessionKey,
                   entry: recoveryEntry,
                   authority: admission.operatorAuthority,
+                  route: {
+                    channel: ctx.OriginatingChannel,
+                    to: ctx.OriginatingTo,
+                    accountId: ctx.AccountId,
+                    threadId: ctx.MessageThreadId,
+                  },
                   sourcePolicy: captureSourcePolicy(
                     {
                       settings: {
