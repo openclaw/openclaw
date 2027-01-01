@@ -365,10 +365,25 @@ export function createChatPageState(
     }
   };
 
+  function showBesideMainChat(sessionKey: string) {
+    const row = context().sessions.state.result?.sessions.find((candidate) =>
+      areUiSessionKeysEquivalent(candidate.key, sessionKey),
+    );
+    if (row?.createdSurface !== "side-chat" || !row.parentSessionKey || !sessionSplitAvailable()) {
+      return;
+    }
+    const mainChat = classicLayout(row.parentSessionKey);
+    persistLayout(insertPane(mainChat, mainChat.activePaneId, sessionKey, "right"));
+  }
+
   function syncRouteToActivePane() {
     const layout = state.splitLayout;
     const sessionKey = paneData()?.sessionKey?.trim();
-    if (!layout || !sessionKey || pendingCreate()) {
+    if (!sessionKey || pendingCreate()) {
+      return;
+    }
+    if (!layout) {
+      showBesideMainChat(sessionKey);
       return;
     }
     const activePane = findPane(layout, layout.activePaneId)?.pane;

@@ -66,7 +66,12 @@ it("keeps side chats off the list and shows their activity on the main chat", ()
     childSessionKeys: [],
     unreadChildCount: 1,
     runningChildCount: 1,
-    subagentSummary: { unreadChildCount: 1, runningChildCount: 1, unreadHiddenRuns: [] },
+    subagentSummary: {
+      unreadChildCount: 1,
+      runningChildCount: 1,
+      runningSideChatCount: 1,
+      unreadHiddenRuns: [{ key: sideChatKey }],
+    },
   });
 
   const moved = { ...sideChat, createdSurface: undefined, sidebarRoot: true };

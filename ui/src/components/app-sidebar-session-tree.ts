@@ -38,6 +38,7 @@ function summarizeChildren(
   const childAttention: SidebarSessionAttention[] = [];
   let unreadChildCount = 0;
   let runningChildCount = 0;
+  let runningSideChatCount = 0;
   let queuedChildCount = 0;
   let workspaceConflictCount = 0;
   const unreadHiddenRuns: SidebarRecentSession[] = [];
@@ -62,13 +63,14 @@ function summarizeChildren(
     const visuallyActive = child.isRunVisuallyActive ?? child.hasActiveRun;
     runningChildCount +=
       Number(childShowsParentWorking(child)) + (descendants?.runningChildCount ?? 0);
+    runningSideChatCount += Number(child.isSideChat && childShowsParentWorking(child));
     queuedChildCount +=
       Number(visuallyActive && child.status === "queued") + (descendants?.queuedChildCount ?? 0);
     workspaceConflictCount += onlySubagents
       ? (child.ownWorkspaceConflictCount ?? 0) + (descendants?.workspaceConflictCount ?? 0)
       : (child.workspaceConflictCount ?? 0);
     if (onlySubagents) {
-      if (isAcknowledgeableHiddenRun(child)) {
+      if (child.isSideChat ? child.unread : isAcknowledgeableHiddenRun(child)) {
         unreadHiddenRuns.push(child);
       }
       unreadHiddenRuns.push(...(descendants?.unreadHiddenRuns ?? []));
@@ -82,7 +84,7 @@ function summarizeChildren(
     runningChildCount,
     queuedChildCount,
     workspaceConflictCount,
-    ...(onlySubagents ? { unreadHiddenRuns } : {}),
+    ...(onlySubagents ? { unreadHiddenRuns, runningSideChatCount } : {}),
   };
 }
 

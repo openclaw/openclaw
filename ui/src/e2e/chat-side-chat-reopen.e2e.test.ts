@@ -101,6 +101,51 @@ suite.define(() => {
     });
   });
 
+  it("keeps side chats off the sidebar and opens a linked one beside its main chat", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const mainChat = {
+        ...sessions[0]!,
+        key: "agent:main:dashboard:garden",
+        sessionId: "garden",
+        label: "Garden plan",
+      };
+      const sideChat = {
+        ...side("herbs", "Which herbs like shade?", 1),
+        sessionId: "herbs",
+        parentSessionKey: mainChat.key,
+        unread: true,
+      };
+      const gateway = await installMockGateway(page, {
+        sessionKey: parentKey,
+        sessions: [sessions[0]!, mainChat, sideChat],
+      });
+      await page.goto(`${suite.server.baseUrl}chat`);
+      const row = (key: string) =>
+        page.locator(`openclaw-app-sidebar .sidebar-recent-session[data-session-key="${key}"]`);
+      await row(mainChat.key).waitFor();
+      expect(await row(sideChat.key).count()).toBe(0);
+      await row(mainChat.key).locator(".session-unread-dot").waitFor();
+
+      await page.evaluate((path) => {
+        history.pushState(null, "", path);
+        dispatchEvent(new PopStateEvent("popstate"));
+      }, controlUiSessionPath(sideChat.key));
+      await expect.poll(() => visibleChats(page).count()).toBe(2);
+      await visibleChats(page).first().getByText("Garden plan").first().waitFor();
+      await shown(page, "Which herbs like shade?");
+
+      await visibleChats(page)
+        .last()
+        .getByRole("button", { name: "Actions for Which herbs like shade?" })
+        .click();
+      await page.getByText("Move to top level", { exact: true }).click();
+      expect((await gateway.waitForRequest("sessions.patch")).params).toMatchObject({
+        key: sideChat.key,
+        sidebarRoot: true,
+      });
+    });
+  });
+
   it("switches away from a new side chat every time", async () => {
     await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
       await installMockGateway(page, { sessionKey: parentKey, sessions });

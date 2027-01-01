@@ -120,6 +120,7 @@ const enSessionOrganization = {
     waitingForBackgroundProcess: en.sessionsView.waitingForBackgroundProcess,
     waitingForSubagents: en.sessionsView.waitingForSubagents,
     subagentsWorking: en.sessionsView.subagentsWorking,
+    sideChatWorking: en.sessionsView.sideChatWorking,
     showChildSessions: en.sessionsView.showChildSessions,
     hideChildSessions: en.sessionsView.hideChildSessions,
     childSessions: en.sessionsView.childSessions,

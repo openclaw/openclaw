@@ -495,7 +495,12 @@ export function renderSessionLeadingState(props: {
     return !ownRunActive() && label
       ? t(label)
       : subagentsWorking() && (!ownRunActive() || ownRunQueued())
-        ? t("sessionsView.subagentsWorking")
+        ? t(
+            session().subagentSummary?.runningChildCount ===
+              (session().subagentSummary?.runningSideChatCount ?? 0)
+              ? "sessionsView.sideChatWorking"
+              : "sessionsView.subagentsWorking",
+          )
         : undefined;
   });
   const icon = createMemo(() => session().icon);
@@ -562,7 +567,13 @@ export function renderSessionLeadingState(props: {
       </Match>
     </Switch>
   );
-  const unreadBadge = createMemo(() => session().unread && !running() && !props.trailingState);
+  const unreadBadge = createMemo(
+    () =>
+      (session().unread ||
+        session().subagentSummary?.unreadHiddenRuns?.some((run) => run.isSideChat)) &&
+      !running() &&
+      !props.trailingState,
+  );
   const leadingIndicator = (
     <Show
       when={showGlyph()}

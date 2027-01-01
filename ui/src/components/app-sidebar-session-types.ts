@@ -200,11 +200,13 @@ export type SidebarRecentSession = Readonly<{
   unreadChildCount?: number;
   queuedChildCount?: number;
   unreadHiddenRuns?: readonly SidebarRecentSession[];
+  runningSideChatCount?: number;
   subagentSummary?: Pick<
     SidebarRecentSession,
     | "attention"
     | "unreadChildCount"
     | "unreadHiddenRuns"
+    | "runningSideChatCount"
     | "queuedChildCount"
     | "runningChildCount"
     | "workspaceConflictCount"
