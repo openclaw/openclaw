@@ -95,7 +95,7 @@ export function resolveSharedProviderFailureText(params: {
     summary?.providerAuthoredUserMessage && facts.reason === "rate_limit" && summary.userMessage;
   if (
     (!audience && !allowance) ||
-    !isNonDirectConversationContext(params.sessionCtx) ||
+    (!isNonDirectConversationContext(params.sessionCtx) && audience !== "member") ||
     findCliTimeoutError(error) ||
     findCliTerminalStopError(error) ||
     error instanceof AgentHarnessModelRequestPolicyError ||
