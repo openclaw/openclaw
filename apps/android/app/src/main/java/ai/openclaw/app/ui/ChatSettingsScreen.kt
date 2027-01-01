@@ -29,6 +29,7 @@ internal fun ChatSettingsScreen(
 ) {
   val display by viewModel.chatDisplayOptions.collectAsState()
   val wrapCode by viewModel.chatWrapCodeLines.collectAsState()
+  val taskProgress by viewModel.chatTaskProgress.enabled.collectAsState()
   val connected by viewModel.isConnected.collectAsState()
   val endPull by viewModel.chatEndPullEnabled.collectAsState()
   val destination by viewModel.chatEndPullDestination.collectAsState()
@@ -40,6 +41,7 @@ internal fun ChatSettingsScreen(
       SettingsSwitchRow(nativeString("Tool calls"), display.showToolCalls, { viewModel.setChatDisplayPreference(ChatDisplayPreference.ToolCalls, it) })
       SettingsSwitchRow(nativeString("Keep commentary"), display.keepCommentary, { viewModel.setChatDisplayPreference(ChatDisplayPreference.Commentary, it) })
       SettingsSwitchRow(nativeString("Wrap code lines"), wrapCode, viewModel::setChatWrapCodeLines)
+      SettingsSwitchRow(nativeString("Task progress"), taskProgress, viewModel::setChatTaskProgressVisible)
     }
     if (connected || gateways.isNotEmpty()) {
       SettingsGroup(nativeString("Messages")) { VerbosityRow(viewModel, connected, onOpenRoute) }

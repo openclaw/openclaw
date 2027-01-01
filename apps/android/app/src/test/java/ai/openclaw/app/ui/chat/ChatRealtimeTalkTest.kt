@@ -5,7 +5,6 @@ import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
 import ai.openclaw.app.NodeRuntimeGatewayTestFixture
-import ai.openclaw.app.PermissionRequester
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.VoiceCaptureMode
 import ai.openclaw.app.bindNodeRuntimeTestFixture
@@ -18,9 +17,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Looper
 import android.provider.Settings
-import android.widget.TextView
 import androidx.activity.ComponentActivity
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -54,8 +51,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import org.robolectric.shadows.ShadowDialog
-import org.robolectric.shadows.ShadowLooper
 import org.robolectric.util.ReflectionHelpers
 import org.robolectric.util.ReflectionHelpers.ClassParameter
 import java.time.Duration
@@ -347,7 +342,7 @@ class ChatRealtimeTalkTest {
   }
 
   @Test
-  @Config(sdk = [31])
+  @Config(sdk = [31], qualifiers = "w400dp-h900dp-mdpi")
   fun dismissedDesktopReopensAfterTalkStartupOnExplicitTap() {
     showTalkChat()
     requestDesktopStep()
@@ -375,95 +370,35 @@ class ChatRealtimeTalkTest {
   fun pendingDesktopWaitsForLiveCameraDismissal() {
     showTalkChat()
     composeRule.onNodeWithContentDescription("Start voice conversation").performClick()
-    composeRule.onNodeWithContentDescription("End conversation").assertExists()
+    composeRule.onNodeWithText("Open chat").assertExists()
     requestDesktopStep()
     composeRule.onAllNodes(isDialog()).assertCountEquals(1)
-    composeRule.onNodeWithContentDescription("End conversation").performClick()
+    composeRule.onNodeWithText("Open chat").performClick()
     composeRule.onNode(hasText("Ready to recheck") and hasAnyAncestor(isDialog())).assertExists()
     assertFalse(gateway.requests.any { it.method == "question.resolve" })
   }
 
   @Test
-  fun liveCallRecreationKeepsTheSharedMicrophoneMuteAndObservesOwnerChanges() {
+  fun liveCallKeepsTheSharedMuteAndSharesTheCameraOnlyAfterConsent() {
     runtime.setTalkMicrophoneMuted(true)
     val model = MainViewModel(app, prefs, SavedStateHandle())
-    val target = runtime.chat.selectedTalkTarget()
-    val visible = mutableStateOf(true)
-    composeRule.setContent {
-      if (visible.value) LiveCameraDialog(model, target, onDismiss = { visible.value = false })
-    }
-    composeRule.onNodeWithContentDescription("Unmute microphone").assertExists()
-    composeRule.runOnIdle { visible.value = false }
-    composeRule.waitForIdle()
-    assertTrue(runtime.talkMicrophoneMuted.value)
-    composeRule.runOnIdle { visible.value = true }
-    composeRule.onNodeWithContentDescription("Unmute microphone").assertExists()
-    composeRule.runOnIdle { model.setTalkMicrophoneMuted(false) }
-    composeRule.onNodeWithContentDescription("Mute microphone").assertExists()
-    composeRule.runOnIdle { model.setTalkMicrophoneMuted(true) }
-    composeRule.onNodeWithContentDescription("Unmute microphone").assertExists()
-  }
-
-  @Test
-  fun liveCameraPermanentDenialOffersSettingsWithoutStartingCapture() {
-    val outcomes = mutableListOf<String>()
-    requestLivePermission(Manifest.permission.CAMERA, outcomes)
-    deliverPermissionResult(Manifest.permission.CAMERA, PackageManager.PERMISSION_DENIED)
-    assertLivePermissionSettings()
-    assertEquals(listOf("denied"), outcomes)
-    assertEquals(VoiceCaptureMode.Off, runtime.voiceCaptureMode.value)
-  }
-
-  @Test
-  fun liveCameraCancellationCanBeRetriedAndGranted() {
-    val outcomes = mutableListOf<String>()
-    val request = requestLivePermission(Manifest.permission.CAMERA, outcomes)
-    deliverPermissionResult(Manifest.permission.CAMERA, null)
-    composeRule.waitForIdle()
-    assertEquals(listOf("canceled"), outcomes)
-    assertFalse(ShadowDialog.getLatestDialog()?.isShowing == true)
-    composeRule.runOnIdle { request() }
-    deliverPermissionResult(Manifest.permission.CAMERA, PackageManager.PERMISSION_GRANTED)
-    composeRule.waitForIdle()
-    assertEquals(listOf("canceled", "granted"), outcomes)
-  }
-
-  private fun requestLivePermission(
-    permission: String,
-    outcomes: MutableList<String>,
-  ): () -> Unit {
-    shadowOf(app).denyPermissions(permission)
-    val model = MainViewModel(app, prefs, SavedStateHandle())
+    model.setForeground(true)
     model.setVoiceScreenActive(true)
-    val requester = PermissionRequester(app)
-    composeRule.runOnUiThread {
-      requester.attach(composeRule.activity)
-      requester.activate(composeRule.activity)
-      model.attachRuntimeUi(composeRule.activity, requester)
-    }
-    var request: () -> Unit = {}
+    var shared = 0
     composeRule.setContent {
-      request =
-        rememberLiveCallPermissionLauncher(
-          model,
-          permission,
-          onGranted = { outcomes.add("granted") },
-          onDenied = { outcomes.add("denied") },
-          onCanceled = { outcomes.add("canceled") },
-        )
+      ClawDesignTheme {
+        LiveCallScreen(model, "Molty", LiveCallState(connected = true), {}, { shared += 1 }, {}, {}, {}) {}
+      }
     }
-    composeRule.runOnIdle { request() }
-    return { request() }
-  }
-
-  private fun assertLivePermissionSettings() {
-    composeRule.waitUntil(timeoutMillis = 5_000) {
-      ShadowLooper.idleMainLooper()
-      ShadowDialog.getLatestDialog()?.isShowing == true
-    }
-    val dialog = checkNotNull(ShadowDialog.getLatestDialog())
-    val title = checkNotNull(dialog.findViewById<TextView>(androidx.appcompat.R.id.alertTitle))
-    assertEquals("Enable permission in Settings", title.text.toString())
+    composeRule.onNodeWithContentDescription("Unmute microphone").performClick()
+    composeRule.runOnIdle { assertFalse(runtime.talkMicrophoneMuted.value) }
+    composeRule.onNodeWithContentDescription("Share camera").performClick()
+    composeRule.onNodeWithText("Not now").performClick()
+    composeRule.onNodeWithText("Share your camera?").assertDoesNotExist()
+    assertEquals(0, shared)
+    composeRule.onNodeWithContentDescription("Share camera").performClick()
+    composeRule.onNodeWithText("Share camera").performClick()
+    composeRule.runOnIdle { assertEquals(1, shared) }
   }
 
   private fun requestMicrophone() {

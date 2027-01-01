@@ -318,6 +318,8 @@ export function controlUiStableChunkName(id: string): string | undefined {
       return "chat-context-breakdown";
     case "node_modules/@solidjs/signals/dist/prod/deferred.js":
       return undefined;
+    case "ui/src/pages/chat/components/side-chat-switcher.tsx":
+      return "side-chat-switcher";
     case "ui/src/pages/chat/components/chat-outputs.tsx":
       return "chat-outputs";
     case "ui/src/pages/chat/components/chat-attachment-file.tsx":

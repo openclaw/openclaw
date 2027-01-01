@@ -225,7 +225,10 @@ private fun Context.isInAnotherCall(): Boolean =
   }
 
 @Composable
-internal fun rememberTalkEntry(viewModel: MainViewModel): TalkEntry {
+internal fun rememberTalkEntry(
+  viewModel: MainViewModel,
+  onOpenConnection: () -> Unit = {},
+): TalkEntry {
   val context = LocalContext.current
   val activity = LocalActivity.current
   val scope = rememberCoroutineScope()
@@ -266,8 +269,24 @@ internal fun rememberTalkEntry(viewModel: MainViewModel): TalkEntry {
     onAllowMicrophone = { microphonePermission.launch(arrayOf(Manifest.permission.RECORD_AUDIO)) },
     onOpenSettings = { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))) },
   )
+  val callEndUnconfirmed by viewModel.liveCallEndUnconfirmed.collectAsState()
+  if (callEndUnconfirmed && entry.callTarget == null) {
+    val close = viewModel::acknowledgeLiveCallEnd
+    VoiceWindow(onDismissRequest = close) {
+      LiveCallEndPage(
+        end = LiveCallEnd.Unconfirmed,
+        gatewayName = voiceGatewayName(viewModel),
+        onNewCall = close,
+        onOpenConnection = {
+          close()
+          onOpenConnection()
+        },
+        onClose = close,
+      )
+    }
+  }
   entry.callTarget?.let { target ->
-    key(target) { LiveCameraDialog(viewModel, target, onDismiss = entry::endCall) }
+    key(target) { LiveCameraDialog(viewModel, target, onOpenConnection = onOpenConnection, onDismiss = entry::endCall) }
   }
   if (entry.setupOpen) {
     TalkSetupSheet(
@@ -418,7 +437,7 @@ internal fun TalkEntryPage(
 }
 
 @Composable
-private fun TalkIssuePage(
+internal fun TalkIssuePage(
   icon: Int,
   title: String,
   message: String,
@@ -426,6 +445,7 @@ private fun TalkIssuePage(
   onAction: () -> Unit,
   onClose: () -> Unit,
   busy: Boolean = false,
+  offersChat: Boolean = true,
 ) {
   VoicePage(
     title = nativeString("Talk"),
@@ -433,7 +453,7 @@ private fun TalkIssuePage(
     centered = true,
     footer = {
       VoiceFooter(
-        secondary = { ClawTextButton(nativeString("Open chat"), onClose, it) },
+        secondary = if (offersChat) ({ ClawTextButton(nativeString("Open chat"), onClose, it) }) else null,
         primary = { ClawPrimaryButton(action, onAction, it, enabled = !busy, loading = busy) },
       )
     },

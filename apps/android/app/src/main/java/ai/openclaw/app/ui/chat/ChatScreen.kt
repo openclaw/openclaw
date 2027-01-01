@@ -4,6 +4,7 @@ import ai.openclaw.app.ChatDraftPlacement
 import ai.openclaw.app.DesktopCommandPresentation
 import ai.openclaw.app.GatewayApprovalKind
 import ai.openclaw.app.GatewayConnectionDisplay
+import ai.openclaw.app.GatewayExecApprovalSummary
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.PendingAssistantAutoSend
 import ai.openclaw.app.ProviderAuthController
@@ -16,11 +17,14 @@ import ai.openclaw.app.chat.ChatMessageCost
 import ai.openclaw.app.chat.ChatModelFailure
 import ai.openclaw.app.chat.ChatOutboxStatus
 import ai.openclaw.app.chat.ChatSessionEntry
+import ai.openclaw.app.chat.ChatWorkspaceConflict
 import ai.openclaw.app.chat.OUTBOX_RENAME_CHANGED_ERROR
 import ai.openclaw.app.chat.OUTBOX_RENAME_UNVERIFIED_ERROR
 import ai.openclaw.app.chat.SessionBranch
 import ai.openclaw.app.chat.VoiceNoteRecorderState
+import ai.openclaw.app.chat.chatMessagePeers
 import ai.openclaw.app.chat.chatOutboxQueueFailureText
+import ai.openclaw.app.chat.chatPlacementBlocksSend
 import ai.openclaw.app.chat.connectorAllowed
 import ai.openclaw.app.chat.desktopHandoffQuestion
 import ai.openclaw.app.chat.isTranscriptOnlyOpenClawAssistant
@@ -42,13 +46,13 @@ import ai.openclaw.app.providerQualifiedRef
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 import ai.openclaw.app.selectedChatModelSendBlockingReason
 import ai.openclaw.app.ui.AppModalBottomSheet
-import ai.openclaw.app.ui.ChatExecApprovalCard
 import ai.openclaw.app.ui.ProviderSignInDialog
 import ai.openclaw.app.ui.TabletopPaneBounds
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.sessionColor
+import ai.openclaw.app.ui.findCommandApproval
 import ai.openclaw.app.ui.foldAwareSheet
 import ai.openclaw.app.ui.relativeSessionTime
 import ai.openclaw.app.ui.rememberWindowDisplayFeatureState
@@ -83,6 +87,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -103,7 +108,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
@@ -163,12 +167,13 @@ internal fun ChatScreen(
   onOpenDashboard: (String) -> Unit,
   onOpenGatewaySettings: () -> Unit,
   onOpenProvidersModels: () -> Unit = onOpenGatewaySettings,
+  onOpenAutomation: ((jobId: String) -> Unit)? = null,
   chatUnobscured: Boolean = true,
   tabletopPanes: TabletopPaneBounds? = null,
   features: List<DisplayFeature> = emptyList(),
   offlineNotice: ChatOfflineNoticeKind,
 ) {
-  val talkEntry = rememberTalkEntry(viewModel)
+  val talkEntry = rememberTalkEntry(viewModel, onOpenConnection = onOpenGatewaySettings)
   val talkSetupCheck by viewModel.talkSetupCheck.collectAsState()
   val messages by viewModel.chatMessages.collectAsState()
   val sideAnswers by viewModel.chatSideAnswers.collectAsState()
@@ -193,7 +198,6 @@ internal fun ChatScreen(
   val controlPage by viewModel.gatewayControlPage.collectAsState()
   val inboundMediaBasePath by viewModel.gatewayMediaBasePath.collectAsState()
   val embedScriptsAllowed by viewModel.gatewayAllowsEmbedScripts.collectAsState()
-  val transcriptAnchor by viewModel.chatTranscriptAnchor.collectAsState()
   val historyLoading by viewModel.chatHistoryLoading.collectAsState()
   val historyAccess by viewModel.chatHistoryAccess.collectAsState()
   val historyPaging by viewModel.chatHistoryPaging.collectAsState()
@@ -233,9 +237,9 @@ internal fun ChatScreen(
   val pendingToolCalls by viewModel.chatToolActivities.collectAsState()
   val questions by viewModel.chatQuestions.collectAsState()
   val approvalInbox by viewModel.execApprovalInbox.collectAsState()
-  val progressCard by viewModel.chatProgressCard.collectAsState()
   val sessions by viewModel.chatSessions.collectAsState()
   val swarmGroups by viewModel.chatSwarmGroups.collectAsState()
+  val subagentRoster by viewModel.chatSubagents.collectAsState()
   val sessionBranches by viewModel.chatSessionBranches.collectAsState()
   val sessionBranchesLoading by viewModel.chatSessionBranchesLoading.collectAsState()
   val sessionBranchSwitching by viewModel.chatSessionBranchSwitching.collectAsState()
@@ -271,6 +275,10 @@ internal fun ChatScreen(
       )
     }
   val selectedCatalogModel = modelCatalog.firstOrNull { it.providerQualifiedRef() == selectedModelRef }
+  val snackbar = remember { SnackbarHostState() }
+  val workRunning = selectedActiveRun.count > 0 || activeSession?.hasActiveSubagentRun == true
+  val taskProgress = rememberChatTaskProgress(viewModel, workRunning, writable = canWriteSessionSettings, snackbar)
+  val goal = rememberChatGoal(viewModel, activeSession, gatewayConnectionDisplay.isConnected, workRunning, writable = canWriteSessionSettings)
   val fastMode = (activeSession?.effectiveFastMode ?: activeSession?.fastMode ?: selectedCatalogModel?.effectiveFastMode ?: ChatFastMode.Off).isEnabled
   val modelSelectionLocked = activeSession?.modelSelectionLocked == true
   val permissionModePending = activeSession?.permissionModePending == true
@@ -329,12 +337,19 @@ internal fun ChatScreen(
     providerSignIn?.controller?.close()
     providerSignIn = null
   }
-  val pendingApproval =
-    approvalInbox.approvals.firstOrNull { approval ->
-      val key = approval.sessionKey?.takeIf { it.isNotBlank() } ?: return@firstOrNull false
-      approval.kind == GatewayApprovalKind.Exec &&
-        sidebarAttentionSessionKey(key, approval.agentId ?: effectiveGatewayDefaultAgentId) == sidebarAttentionSessionKey(sessionKey, sessionAgentId)
-    }
+  val belongsToChat = { approval: GatewayExecApprovalSummary ->
+    val key = approval.sessionKey?.takeIf { it.isNotBlank() }
+    approval.kind == GatewayApprovalKind.Exec && key != null &&
+      sidebarAttentionSessionKey(key, approval.agentId ?: effectiveGatewayDefaultAgentId) == sidebarAttentionSessionKey(sessionKey, sessionAgentId)
+  }
+  val pendingApproval = approvalInbox.approvals.firstOrNull(belongsToChat)
+  val approvalRecords = approvalInbox.records.filter { belongsToChat(it.request) }
+  var reviewedApproval by rememberSaveable(composerOwner.sessionKey) { mutableStateOf<String?>(null) }
+  var automaticReview by remember(composerOwner) { mutableStateOf<ChatCommandReceipt.Automatic?>(null) }
+  var reviewedConflict by remember(composerOwner) { mutableStateOf<ChatWorkspaceConflict?>(null) }
+  val dismissedConflicts by viewModel.dismissedWorkspaceConflicts.collectAsState()
+  val workspaceStarts by viewModel.chatWorkspaceStarts.collectAsState()
+  val workspaceBlocksSend = chatPlacementBlocksSend(activeSession?.placement, activeSession?.sessionId?.let(workspaceStarts::get))
   val activeAgentId = sessionAgentId
   val activeAgent = gatewayAgents.firstOrNull { it.id == activeAgentId }
   val headerCatalogState by viewModel.sessionCatalogState.collectAsState()
@@ -816,10 +831,80 @@ internal fun ChatScreen(
       },
     )
   }
+  val peers =
+    remember(messages, reactionViewerId, activeSession?.sharingRole) {
+      chatMessagePeers(messages, reactionViewerId, viewerOwnsChat = activeSession?.sharingRole.let { it == null || it == "owner" })
+    }
+  val origins =
+    rememberChatOriginNavigation(
+      viewModel = viewModel,
+      owner = composerOwner,
+      chatTitle = activeSession?.takeIf { it.peerKind == "group" || it.peerKind == "channel" }?.let { activeSessionTitle },
+      origins = remember(messages) { messages.mapNotNull { it.origin }.distinct() },
+      backEnabled = chatUnobscured,
+      onOpenAutomation = onOpenAutomation,
+    )
+  val subagents =
+    remember(subagentRoster, composerOwner, modelCatalog) {
+      subagentRoster?.takeIf { it.owner == composerOwner }?.children.orEmpty().map { child ->
+        val model = modelCatalog.firstOrNull { it.id == child.model && (child.modelProvider == null || it.provider == child.modelProvider) }
+        if (model == null) child else child.copy(model = model.name)
+      }
+    }
+  val needsSubagents = activeSession?.hasActiveSubagentRun == true || messages.any { it.completedSubagents.isNotEmpty() }
+  LaunchedEffect(composerOwner, selectionGeneration, needsSubagents, healthOk) { if (needsSubagents && healthOk) viewModel.trackChatSubagents() }
+  var subagentRoute by remember(composerOwner, selectionGeneration) { mutableStateOf<ChatSubagentRoute?>(null) }
+  subagentRoute?.let { route ->
+    ChatSubagentsSheet(
+      route = route,
+      onRoute = { subagentRoute = it },
+      children = subagents,
+      groups = swarmGroups,
+      canStop = canWriteSessionSettings && gatewayConnectionDisplay.isConnected,
+      onStop = { viewModel.stopChatSubagent(composerOwner, it) },
+      readTranscript = { viewModel.readChatSubagent(composerOwner, it) },
+    )
+  }
+  reviewedConflict?.let { conflict ->
+    val warned = conflict.stagedResultRef == activeSession?.placement?.conflict?.stagedResultRef && conflict.stagedResultRef !in dismissedConflicts
+    ChatWorkspaceConflictSheet(
+      conflict = conflict,
+      chatTitle = activeSessionTitle,
+      onDismissWarning =
+        if (warned) {
+          {
+            viewModel.dismissWorkspaceConflict(conflict.stagedResultRef)
+            reviewedConflict = null
+          }
+        } else {
+          null
+        },
+      onDismiss = { reviewedConflict = null },
+    )
+  }
+  findCommandApproval(reviewedApproval, approvalInbox.approvals, approvalInbox.records)?.let { approval ->
+    ChatCommandReviewSheet(
+      approval = approval,
+      agentName = viewModel.chatComposerAgentName(composerOwner),
+      gatewayName = settingsGatewayName(viewModel),
+      chatTitle = activeSessionTitle,
+      onResolve = { viewModel.resolveExecApproval(approval.request.id, it) },
+      onDismiss = { reviewedApproval = null },
+    )
+  }
+  automaticReview?.let { receipt ->
+    ChatAutomaticReviewSheet(receipt, viewModel.chatComposerAgentName(composerOwner), activeSessionTitle) { automaticReview = null }
+  }
   val conversationStatus: @Composable () -> Unit = {
     if (pendingApproval != null) {
       key(composerOwner, pendingApproval.id) {
-        ChatExecApprovalCard(pendingApproval, viewModel.chatComposerAgentName(composerOwner), viewModel::resolveExecApproval)
+        ChatApprovalCard(
+          approval = pendingApproval,
+          agentName = viewModel.chatComposerAgentName(composerOwner),
+          gatewayName = settingsGatewayName(viewModel),
+          onReview = { reviewedApproval = pendingApproval.id },
+          onResolve = { viewModel.resolveExecApproval(pendingApproval.id, it) },
+        )
       }
     }
     // The connection line already says this; any other failure still shows while offline.
@@ -853,7 +938,6 @@ internal fun ChatScreen(
         )
       }
     }
-    ChatSwarmProgress(groups = swarmGroups)
   }
   ChatMessageList(
     sessionKey = sessionKey,
@@ -868,6 +952,10 @@ internal fun ChatScreen(
     sideAnswers = sideAnswers,
     messageReactions = messageReactions,
     reactionViewerId = reactionViewerId,
+    peers = peers,
+    subagents = subagents,
+    onOpenSubagent = { child -> subagentRoute = if (child == null) ChatSubagentRoute(list = true) else ChatSubagentRoute(child = child) },
+    origins = origins,
     onReact =
       if (canReact) {
         { messageId, emoji, remove ->
@@ -878,22 +966,29 @@ internal fun ChatScreen(
       } else {
         null
       },
-    transcriptAnchor = transcriptAnchor,
     historyLoading = historyLoading,
     historyAccess = historyAccess,
     historyPaging = historyPaging,
     onRefresh = refreshChat,
-    onLoadHistoryPage = { older ->
-      if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.loadChatHistoryPage(older)
+    onLoadHistoryPage = { part ->
+      if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.loadChatHistoryPage(part)
     },
+    onReviewChanges = if (sessionDiffAvailable) ({ reviewDiff.open(composerOwner, sessionKey) }) else null,
     localSendAdmission = pendingSendAdmissionIds.lastOrNull(),
     activeRunCount = selectedActiveRun.count,
     waitingForApproval = pendingApproval != null,
     activeRunId = selectedActiveRun.runId,
-    activeRunClockKey = selectedActiveRun.clockKey,
-    activeRunOutputTokens = selectedActiveRun.outputTokens,
+    activeRunThinking = selectedActiveRun.thinking,
     pendingToolCalls = pendingToolCalls,
     questions = sessionQuestions,
+    onReviewConflict = { reviewedConflict = it },
+    approvals = approvalRecords,
+    onReviewCommand = { receipt ->
+      when (receipt) {
+        is ChatCommandReceipt.Approval -> reviewedApproval = receipt.record.request.id
+        is ChatCommandReceipt.Automatic -> automaticReview = receipt
+      }
+    },
     streamingAssistant = streamingAssistant,
     refreshingReplies = refreshingReplies,
     healthOk = healthOk,
@@ -1001,6 +1096,7 @@ internal fun ChatScreen(
             onChangeModel = { modelPicker.open(composerOwner, sessionKey) },
           )
         }
+        ChatWorkspaceNotice(viewModel, activeSession, activeSessionTitle, gatewayConnectionDisplay.isConnected, canWriteSessionSettings) { reviewedConflict = it }
         renameWarnings.forEach { (id, warning) ->
           ComposerWarning(warning) {
             TextButton(onClick = { if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.retryChatOutboxCommand(id) }) { Text(nativeString("Retry")) }
@@ -1008,8 +1104,17 @@ internal fun ChatScreen(
           }
         }
       },
-      progressCard = progressCard,
-      progressCardPaused = progressCard?.let { progressCardIsPaused(it, selectedActiveRun.count, activeSession) } == true,
+      workspaceBlocksSend = workspaceBlocksSend,
+      activityPills = {
+        val live = if (subagentRoster?.current == true) subagents.filter { !it.state.finished } else emptyList()
+        ChatActivityPills(
+          goal = goal,
+          progress = taskProgress,
+          subagents = live.takeIf { it.isNotEmpty() }?.let { { ChatSubagentsPill(it) { subagentRoute = ChatSubagentRoute(list = true) } } },
+          swarm = swarmGroups.takeIf { it.isNotEmpty() }?.let { groups -> { groups.forEach { group -> ChatSwarmPill(group) { subagentRoute = ChatSubagentRoute(groupId = group.groupId) } } } },
+        )
+      },
+      snackbar = snackbar,
       focusRequest = composerFocus?.takeIf { foreground && chatUnobscured && pickers.none { it.visible != null } },
       onFocusHandled = { composerFocus = null },
       onFocusEnd = { focusComposer(ComposerFocus.End) },

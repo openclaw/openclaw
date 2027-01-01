@@ -342,11 +342,12 @@ export async function startSessionPlacementInitialTurn(
         ) {
           return { status: "queued", placement, sessionId: result.sessionId };
         } else if (
-          mode === "retry" &&
-          (!placement ||
-            placement.state === "local" ||
-            placement.state === "reclaimed" ||
-            placement.state === "failed")
+          (mode === "recover" && !placement && !requiredTarget) ||
+          (mode === "retry" &&
+            (!placement ||
+              placement.state === "local" ||
+              placement.state === "reclaimed" ||
+              placement.state === "failed"))
         ) {
           return { status: "dispatch", sessionId: result.sessionId };
         } else if (placement && !PENDING_PLACEMENT_STATES.has(placement.state)) {
@@ -418,7 +419,7 @@ export async function startSessionPlacementInitialTurn(
         dispatchFailure = { error };
       }
     })();
-    resolution = await resolvePlacement("recover");
+    resolution = await resolvePlacement("dispatch");
   }
   if (!cleanupOnCancellation() && !isCurrent()) {
     return { status: "interrupted" };
