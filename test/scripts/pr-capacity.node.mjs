@@ -1551,8 +1551,29 @@ describe("protected contributor capacity", () => {
       });
       const check = workflowCheck(s, { merge });
       const run = s.workflowRuns.at(-1);
-      (merge ? s.mergeResults.runs : s.runs).push(check);
+      const checks = merge ? s.mergeResults.runs : s.runs;
+      checks.push(check);
       assert.equal((await h.read()).status, "admit");
+      s.workflowRuns.push({
+        ...structuredClone(run),
+        id: 999,
+        check_suite_id: 999,
+        event: "workflow_dispatch",
+        created_at: "2026-12-22T00:00:00Z",
+        updated_at: "2026-12-22T00:00:00Z",
+      });
+      assert.equal((await h.read()).status, "admit");
+      checks.push({
+        ...structuredClone(check),
+        id: 999,
+        check_suite: { id: 999 },
+        conclusion: "failure",
+      });
+      assert.equal((await h.read()).status, "admit");
+      s.workflowRuns.at(-1).event = undefined;
+      assert.equal((await h.read()).status, "reconcile");
+      checks.pop();
+      s.workflowRuns.pop();
       s.workflowRuns.push({
         ...structuredClone(run),
         id: 901,

@@ -430,11 +430,29 @@ function currentActionsSuite(snapshot, check, gate, useMerge, baseChangedAt) {
   }
   const { pr } = snapshot;
   const sha = useMerge ? snapshot.mergeResults.sha : pr.head.sha;
+  if (
+    history.some(
+      (run) =>
+        run.workflow_id === suite.workflow_id &&
+        run.head_sha === sha &&
+        typeof run.event !== "string",
+    )
+  ) {
+    return false;
+  }
   const latest = history
     .filter(
       (run) =>
         run.workflow_id === suite.workflow_id &&
         run.head_sha === sha &&
+        [
+          "push",
+          "pull_request",
+          "pull_request_review",
+          "pull_request_target",
+          "deployment",
+          "deployment_status",
+        ].includes(run.event) &&
         sourceMatches(pr, run) &&
         time(run.created_at) >= Math.max(baseChangedAt, time(pr.created_at)) &&
         (useMerge ||
@@ -450,14 +468,6 @@ function currentActionsSuite(snapshot, check, gate, useMerge, baseChangedAt) {
     .toSorted((a, b) => time(b.created_at) - time(a.created_at) || b.id - a.id)[0];
   return (
     latest?.check_suite_id === check.check_suite?.id &&
-    [
-      "push",
-      "pull_request",
-      "pull_request_review",
-      "pull_request_target",
-      "deployment",
-      "deployment_status",
-    ].includes(latest.event) &&
     (useMerge || latest.pull_requests?.length > 0 || snapshot.uniqueSource === true)
   );
 }
@@ -530,6 +540,9 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt) {
                   item.base?.repo?.id === snapshot.pr.base.repo.id,
               ))),
       )
+      .filter((candidate) =>
+        currentActionsSuite(snapshot, candidate, gate, useMerge, baseChangedAt),
+      )
       .toSorted((a, b) => b.id - a.id)[0];
     const status = useMerge
       ? merge.statuses
@@ -564,9 +577,6 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt) {
     }
     if (!check) {
       continue;
-    }
-    if (!currentActionsSuite(snapshot, check, gate, useMerge, baseChangedAt)) {
-      return unknown(`unverified-required-suite:${requirement.context}`);
     }
     if (!check.status || (check.status === "completed" && !check.conclusion)) {
       return unknown(`incomplete-required-check:${requirement.context}`);
