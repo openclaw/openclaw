@@ -135,11 +135,12 @@ export function ForwardedAttribution(props: {
         props.options.agents?.some((agent) => agent.id === agentId)),
     );
   };
-  const sent = createMemo(() => readSentTo(props.group.messages?.[0]?.message));
-  const sentState = createSentState(sent);
+  const message = () => props.group.messages?.[0]?.message;
+  const sent = createMemo(() => readSentTo(message()));
+  const live = createSentState(sent, message);
   const from = () =>
     sent()
-      ? t(`chat.toolCards.sessionSend.${sentState()!}`)
+      ? t(`chat.toolCards.sessionSend.${live()?.state() ?? sent()!.state}`)
       : props.group.recipientSession
         ? t("chat.messages.replyTo")
         : props.options.updateCount === undefined
@@ -195,7 +196,7 @@ export function ForwardedAttribution(props: {
           </Show>
         }
       >
-        <span>{from()}</span>{" "}
+        <span title={live()?.title()}>{from()}</span>{" "}
         <Show
           when={source().sourceIsOtherAgent}
           fallback={<ForwardedLink source={source()} basePath={props.options.basePath} />}
@@ -220,6 +221,7 @@ export function ForwardedAttribution(props: {
           </Show>
         </Show>
       </Show>
+      {live()?.action()}
     </span>
   );
 }
