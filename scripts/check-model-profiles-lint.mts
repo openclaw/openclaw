@@ -57,6 +57,32 @@ function fields(value: unknown): number {
   );
 }
 
+function isLiteralData(node: Node): boolean {
+  switch (node.type) {
+    case "ArrayExpression":
+      return node.elements.every((element) => element !== null && isLiteralData(element));
+    case "ObjectExpression":
+      return node.properties.every(
+        (property) =>
+          property.type === "ObjectProperty" && !property.computed && isLiteralData(property.value),
+      );
+    case "SpreadElement":
+      return isLiteralData(node.argument);
+    case "TSAsExpression":
+    case "TSSatisfiesExpression":
+      return isLiteralData(node.expression);
+    case "TemplateLiteral":
+      return node.expressions.length === 0;
+    case "StringLiteral":
+    case "BooleanLiteral":
+    case "NumericLiteral":
+    case "NullLiteral":
+      return true;
+    default:
+      return false;
+  }
+}
+
 function mirrorTests(file: string, source: string) {
   if (
     !/model-profile|agentprofile|modelProfile|\.ya?ml|["'`]openclaw:[\w.-]+["'`]/iu.test(
@@ -132,20 +158,11 @@ function mirrorTests(file: string, source: string) {
         }
       }
       const parsed = origin.type === "CallExpression" && parsesProfile(text(origin.callee), origin);
-      const literal =
-        origin.type === "ArrayExpression" ||
-        origin.type === "StringLiteral" ||
-        origin.type === "ObjectExpression";
-      if (
-        parsed ||
-        (origin.type !== "CallExpression" &&
-          /(?:\.spec\b|\.metadata\b|\.appliesTo\b|^(?:yaml|parsed)\b)/iu.test(actual))
-      ) {
-        mirror = true;
-      } else if (
-        staticClasses.has(call) &&
-        (literal || (origin.type === "Identifier" && /^(?:classes|classIds?)$/iu.test(origin.name)))
-      ) {
+      const literal = isLiteralData(origin);
+      const staticProfile = literal && /\.(?:spec|metadata|appliesTo)\b/u.test(actual);
+      const classList =
+        origin.type === "Identifier" && /^(?:classes|classIds?)$/iu.test(origin.name);
+      if (parsed || staticProfile || (staticClasses.has(call) && (literal || classList))) {
         mirror = true;
       } else {
         behavior = true;

@@ -189,6 +189,33 @@ it("distinguishes frozen class literals from resolver members and aliases", () =
   expect(check(1)).toContain("selection-profile.test.ts: 1 > 0");
 });
 
+it("checks the contents of containers rather than assuming they are static", () => {
+  const { write, check } = repo();
+  const file = "test/scripts/copied-profile.test.ts";
+  write(
+    file,
+    `it('copies selected classes', () => {
+      const classes = [...(resolveModelProfileClasses('gpt-5.8-preview', ['caller-class']) ?? [])];
+      expect(classes).toContain('openclaw:gpt-5-prompt');
+    });
+    it('projects a runtime result', () => {
+      const selected = resolveModelProfileClasses(input);
+      expect({ nested: [selected?.[0]] }).toEqual({ nested: ['openclaw:demo'] });
+    });
+    it('freezes a runtime result', () => {
+      expect(Object.freeze([resolveModelProfileClasses(input)])).toEqual([['openclaw:demo']]);
+    });`,
+  );
+  check(0);
+  write(
+    file,
+    `it('mirrors nested literals', () => {
+      expect({ nested: ['openclaw:demo'] }).toEqual({ nested: ['openclaw:demo'] });
+    });`,
+  );
+  expect(check(1)).toContain("copied-profile.test.ts: 1 > 0");
+});
+
 it("moves existing mirror debt only with a verified rename in the same directory", () => {
   const { write, check, read, commit, git } = repo();
   const before = "test/scripts/old-profile.test.ts";
