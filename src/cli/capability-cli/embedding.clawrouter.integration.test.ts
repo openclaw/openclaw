@@ -1979,3 +1979,107 @@ it.each([
     }
   },
 );
+
+it("accepts case-distinct automatic selectors before comparing routes", async () => {
+  const requests: Array<{
+    url?: string;
+    authorization?: string;
+    body?: unknown;
+  }> = [];
+  const fixture = await reserveTestPortListener({
+    offsets: [0],
+    createListener: () =>
+      createServer((request, response) => {
+        void readRequestText(request)
+          .then((text) => {
+            requests.push({
+              url: request.url,
+              authorization: request.headers.authorization,
+              body: JSON.parse(text),
+            });
+            respondJson(response, { data: [{ index: 0, embedding: [1, 0, 0, 0] }] });
+          })
+          .catch((error: unknown) =>
+            response.destroy(error instanceof Error ? error : new Error(String(error))),
+          );
+      }),
+  });
+  try {
+    const baseUrl = `http://127.0.0.1:${fixture.claim.port}`;
+    await withOpenClawTestState({ label: "embedding-auto-case-distinct" }, async (state) => {
+      await state.writeConfig({
+        agents: { ownership: "explicit", entries: { main: {} } },
+        memory: { search: { enabled: false } },
+        models: {
+          providers: {
+            openai: {
+              baseUrl: `${baseUrl}/openai/v1`,
+              apiKey: "synthetic-native-openai-key",
+              models: [],
+            },
+            auto: {
+              api: "openai-completions",
+              baseUrl: `${baseUrl}/auto/v1`,
+              apiKey: "synthetic-auto-key",
+              models: [],
+            },
+            Auto: {
+              api: "openai-completions",
+              baseUrl: `${baseUrl}/auto-upper/v1`,
+              apiKey: "synthetic-auto-key",
+              models: [],
+            },
+          },
+        },
+      });
+      const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+      const errors = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+      vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
+        throw new Error(`exit ${code}`);
+      });
+      const argv = [
+        "infer",
+        "embedding",
+        "create",
+        "--agent",
+        "main",
+        "--provider",
+        "auto",
+        "--model",
+        "Auto/text-embedding-3-small",
+        "--text",
+        "hello",
+        "--json",
+      ];
+      const program = new Command();
+      await registerCapabilityCli(program, ["node", "openclaw", ...argv]);
+      await program.parseAsync(argv, { from: "user" });
+      expect(errors).not.toHaveBeenCalled();
+      expect(output).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          ok: true,
+          provider: "openai",
+          model: "text-embedding-3-small",
+          outputs: [{ text: "hello", embedding: [1, 0, 0, 0], dimensions: 4 }],
+        }),
+        2,
+      );
+      expect(requests).toEqual([
+        {
+          url: "/openai/v1/embeddings",
+          authorization: "Bearer synthetic-native-openai-key",
+          body: { model: "text-embedding-3-small", input: ["hello"] },
+        },
+      ]);
+    });
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    fixture.listener.closeAllConnections();
+    try {
+      await fixture.releaseListener();
+    } finally {
+      await fixture.claim.release();
+    }
+  }
+});

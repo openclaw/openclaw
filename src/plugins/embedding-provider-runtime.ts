@@ -103,18 +103,21 @@ export function resolveCliEmbeddingProviderId(id: string, cfg?: OpenClawConfig):
 }
 
 export function resolveCliEmbeddingProviderRouteId(id: string, cfg?: OpenClawConfig): string {
-  const resolvedId = resolveCliEmbeddingProviderId(id, cfg).trim();
+  const trimmed = id.trim();
+  if (trimmed.toLowerCase() === "auto") {
+    return "provider:auto";
+  }
   const providers = cfg?.models?.providers;
   if (providers) {
-    if (Object.hasOwn(providers, resolvedId)) {
-      return `config:${resolvedId}`;
+    if (Object.hasOwn(providers, trimmed)) {
+      return `config:${trimmed}`;
     }
-    const normalizedKey = findNormalizedProviderKey(providers, resolvedId);
+    const normalizedKey = findNormalizedProviderKey(providers, trimmed);
     if (normalizedKey) {
       return `config:${normalizedKey}`;
     }
   }
-  return `provider:${normalizeProviderId(resolvedId)}`;
+  return `provider:${normalizeProviderId(trimmed)}`;
 }
 
 export function getEmbeddingProviderForCli(

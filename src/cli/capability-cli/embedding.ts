@@ -49,9 +49,6 @@ export function registerEmbeddingCapabilityCommands(capability: Command): void {
           resolveCliEmbeddingProviderId,
           resolveCliEmbeddingProviderRouteId,
         } = await import("../../plugins/embedding-provider-runtime.js");
-        const requestedFlagProvider = flagProvider
-          ? resolveCliEmbeddingProviderId(flagProvider, cfg)
-          : undefined;
         if (
           flagProvider &&
           modelRef &&
@@ -62,6 +59,9 @@ export function registerEmbeddingCapabilityCommands(capability: Command): void {
             `Embedding --provider "${flagProvider}" must match the provider "${modelRef.provider}" in --model. Model ids that contain a slash need the provider prefix, for example --model ${flagProvider}/<model id>.`,
           );
         }
+        const requestedFlagProvider = flagProvider
+          ? resolveCliEmbeddingProviderId(flagProvider, cfg)
+          : undefined;
         const explicitProvider = flagProvider ?? modelRef?.provider;
         const memorySearch = modelRef ? undefined : await import("../../agents/memory-search.js");
         const memory = memorySearch

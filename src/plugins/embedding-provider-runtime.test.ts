@@ -239,4 +239,28 @@ describe("embedding provider runtime resolution", () => {
       runtimeModule.resolveCliEmbeddingProviderRouteId("tenant", splitEntryCfg),
     );
   });
+
+  it("gives automatic selectors one route identity without resolving adapters", () => {
+    const automaticCfg: OpenClawConfig = {
+      models: {
+        providers: {
+          auto: {
+            api: "openai-completions",
+            baseUrl: "https://lower.example/v1",
+            models: [],
+          },
+          Auto: {
+            api: "openai-completions",
+            baseUrl: "https://upper.example/v1",
+            models: [],
+          },
+        },
+      },
+    };
+
+    expect(runtimeModule.resolveCliEmbeddingProviderRouteId("auto", automaticCfg)).toBe(
+      runtimeModule.resolveCliEmbeddingProviderRouteId("Auto", automaticCfg),
+    );
+    expect(mocks.resolvePluginCapabilityProvider).not.toHaveBeenCalled();
+  });
 });
