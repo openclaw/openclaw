@@ -4,7 +4,11 @@ import {
   normalizeNullableString,
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
-import { inspectEnvInvocation, resolveOptionCarrier } from "../infra/command-carriers.js";
+import {
+  inspectEnvInvocation,
+  isSystemRunShellBuiltin,
+  resolveOptionCarrier,
+} from "../infra/command-carriers.js";
 import {
   inspectDispatchOperands,
   unwrapDispatchForInspection,
@@ -78,7 +82,6 @@ import {
   revalidateSystemRunMutableFileBinding,
   type SystemRunMutableFileBinding,
 } from "../infra/system-run-approval-binding.js";
-import { isSystemRunShellBuiltin } from "../infra/system-run-approval-context.js";
 import { formatExecCommand, resolveSystemRunCommandRequest } from "../infra/system-run-command.js";
 import {
   type ApprovedCwdSnapshot,

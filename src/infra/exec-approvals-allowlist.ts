@@ -10,6 +10,7 @@ import {
   resolveProgramFile,
 } from "./command-analysis/inline-eval.js";
 import { detectInlineEvalArgv } from "./command-analysis/risks.js";
+import { isSystemRunShellBuiltin } from "./command-carriers.js";
 import { sha256Hex } from "./crypto-digest.js";
 import {
   isDispatchWrapperExecutable,
@@ -90,7 +91,6 @@ import {
   resolvePowerShellFileOperand,
   resolvePowerShellInvocation,
 } from "./shell-inline-command.js";
-import { isSystemRunShellBuiltin } from "./system-run-approval-context.js";
 import { resolvesToExistingFile } from "./system-run-mutable-file-policy.js";
 import {
   hasLiteralShellWords,

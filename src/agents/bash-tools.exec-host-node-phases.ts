@@ -16,6 +16,7 @@ import {
   detectInlineEvalInSegments,
   segmentsForInspection,
 } from "../infra/command-analysis/risks.js";
+import { isSystemRunShellBuiltin } from "../infra/command-carriers.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { hasExactCommandDurableExecApproval } from "../infra/exec-approvals-allow-always.js";
 import {
@@ -59,7 +60,6 @@ import { buildExecRoutingEnv } from "../infra/openclaw-exec-env.js";
 import {
   isReusableMacTarget,
   isStaticMacShellPayload,
-  isSystemRunShellBuiltin,
   parsePreparedSystemRunPayload,
   type NodeAllowAlwaysCoverage,
   type PreparedRunExecPolicy,
