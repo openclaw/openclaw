@@ -126,6 +126,19 @@ function describeMatrixMessageTool(
       },
     });
   }
+  if (actions.has("send")) {
+    schema.push({
+      actions: ["send"],
+      properties: {
+        topLevel: Type.Optional(
+          Type.Boolean({
+            description:
+              'Matrix opt-out for action="send" from a threaded same-room context. Set true, without threadId, to post a new top-level room message instead of inheriting the current Matrix thread.',
+          }),
+        ),
+      },
+    });
+  }
   if (actions.has("set-profile")) {
     schema.push({
       actions: ["set-profile"],
