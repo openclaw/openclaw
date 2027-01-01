@@ -1,7 +1,7 @@
 import type { ArtifactsListResult } from "../../../../../packages/gateway-protocol/src/schema/artifacts.js";
 import { createChangeListeners } from "../../../../../src/shared/listeners.js";
 import { GatewayRequestError } from "../../../api/gateway-connect-errors.ts";
-import type { SessionWorkspaceListResult } from "../../../api/types.ts";
+import { retryControlUiImport } from "../../../app/stale-chunk-reload.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { sessionWorkspaceFileKey } from "../../../lib/sessions/workspace.ts";
 import { readFileDraft } from "./chat-file-drafts.ts";
@@ -117,7 +117,7 @@ type FileListing = Awaited<ReturnType<SessionWorkspaceHost["sessions"]["listFile
 const fileLoads = new WeakMap<SessionWorkspaceState, Map<string, Promise<FileListing>>>();
 const artifactRefreshPending = new WeakSet<SessionWorkspaceArtifacts>();
 
-function requestWorkspaceFiles(
+export function requestWorkspaceFiles(
   state: SessionWorkspaceHost,
   workspace: SessionWorkspaceState,
   path: string,
@@ -464,10 +464,30 @@ export function loadSessionWorkspace(
         artifacts: workspace.artifacts?.items ?? [],
       };
       if (browserSearch && browser?.search && workspace.searchContents) {
-        if (previousSearch?.search === browser.search && previousRoot === files?.root) {
-          workspace.list.browser = withContentMatches(browser, previousSearch, browser.truncated);
-        }
-        searchSessionWorkspaceContents(state, workspace, browserSearch, isCurrentListing);
+        const carried =
+          previousSearch?.search === browser.search && previousRoot === files?.root
+            ? previousSearch
+            : undefined;
+        const contentSearch = {
+          search: browserSearch,
+          request: retryControlUiImport(
+            () => import("./chat-session-workspace-content-search.runtime.ts"),
+          ),
+        };
+        workspace.contentSearch = contentSearch;
+        contentSearch.request.then(
+          ({ searchSessionWorkspaceContents }) =>
+            workspace.contentSearch === contentSearch &&
+            searchSessionWorkspaceContents(state, workspace, isCurrentListing, carried),
+          () => {
+            const list = workspace.list;
+            if (workspace.contentSearch === contentSearch && isCurrentListing() && list?.browser) {
+              workspace.list = { ...list, browser: { ...list.browser, truncated: true } };
+              delete workspace.contentSearch;
+              sessionWorkspaceForHost(state).publish();
+            }
+          },
+        );
       }
       if (browser && !browserSearch) {
         const directory = { browser, loading: false, error: null };
@@ -543,46 +563,6 @@ export function loadSessionWorkspace(
     }
   })();
   sessionWorkspaceForHost(state).publish();
-}
-
-type WorkspaceBrowser = NonNullable<SessionWorkspaceListResult["browser"]>;
-
-const withContentMatches = (
-  names: WorkspaceBrowser,
-  contents: WorkspaceBrowser,
-  truncated = names.truncated || contents.truncated,
-): WorkspaceBrowser => {
-  const named = names.entries.filter((entry) => !entry.match);
-  const listed = new Set(named.map((entry) => entry.path));
-  return {
-    ...names,
-    truncated,
-    entries: [...named, ...contents.entries.filter((e) => e.match && !listed.has(e.path))],
-  };
-};
-
-function searchSessionWorkspaceContents(
-  state: SessionWorkspaceHost,
-  workspace: SessionWorkspaceState,
-  search: string,
-  isCurrentListing: () => boolean,
-) {
-  const contentSearch = { search, request: requestWorkspaceFiles(state, workspace, "", search, true) };
-  workspace.contentSearch = contentSearch;
-  const finish = (browser?: WorkspaceBrowser) => {
-    const list = workspace.list;
-    if (browser && isCurrentListing() && list?.browser) {
-      workspace.list = { ...list, browser: withContentMatches(list.browser, browser) };
-    }
-    if (workspace.contentSearch === contentSearch) {
-      delete workspace.contentSearch;
-    }
-    sessionWorkspaceForHost(state).publish();
-  };
-  contentSearch.request.then(
-    (files) => finish(files?.root === workspace.list?.root ? files?.browser : undefined),
-    () => finish({ path: "", entries: [], truncated: true }),
-  );
 }
 
 export function refreshSessionWorkspaceState(

@@ -303,7 +303,8 @@ it("shows name matches first and adds text matches from the current search only"
   vi.useFakeTimers();
   props().onSearch("inventory");
   await vi.advanceTimersByTimeAsync(160);
-  await vi.waitFor(() => expect(props().searchingContents).toBe(true));
+  await vi.waitFor(() => expect(contents.has("inventory")).toBe(true));
+  expect(props().searchingContents).toBe(true);
   expect(listFiles.mock.calls.slice(-2).map(([, options]) => options)).toEqual([
     { path: "", search: "inventory", agentId: "main" },
     { path: "", search: "inventory", contents: true, agentId: "main" },
