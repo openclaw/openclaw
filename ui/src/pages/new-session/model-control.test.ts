@@ -1609,3 +1609,42 @@ it.each([
   await waitForFast(() => expect(control.thinkingLevel).toBe(preference.thinkingLevel));
   expect(control.selected).toBe(preference.model ?? "");
 });
+
+it.each([
+  {
+    name: "restores a remembered model's level",
+    model: "openai/gpt-5.6-sol",
+    next: ["low", "high"],
+  },
+  { name: "restores a level of the default model", model: undefined, next: ["low", "high"] },
+  { name: "keeps a level cleared", model: undefined, next: undefined },
+])("$name from the next partial list", async ({ model, next }) => {
+  const reply = (efforts?: string[]) => ({
+    models: [
+      testModel("demo", "low"),
+      ...(efforts ? [{ ...recoveredSol, thinkingLevels: levels(efforts) }] : []),
+    ],
+    pendingProviders: ["other"],
+  });
+  const expected = next ? "high" : "";
+  const state = contextWith([]);
+  state.context.config.current.newSessionModelDefaults = "last-used";
+  state.request.mockResolvedValueOnce(reply(["low"]));
+  state.request.mockResolvedValueOnce(reply(next));
+  state.request.mockRejectedValue(new Error("refresh failed"));
+  const control = managed.make(() => undefined);
+  const agent = { ...startupRoster, thinkingLevels: placeholderLevels(["low", "high"]) };
+  control.load(state.context, "main", true, {
+    agent,
+    preference: { model, thinkingLevel: "high" },
+  });
+  await control.metadataRead;
+  expect(control).toMatchObject({ selected: model ?? "", thinkingLevel: "" });
+  for (const calls of [2, 3]) {
+    state.emitCatalogChanged();
+    await waitForFast(() => expect(state.request).toHaveBeenCalledTimes(calls));
+    await control.metadataRead?.catch(() => undefined);
+    await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+    expect(control).toMatchObject({ selected: model ?? "", thinkingLevel: expected });
+  }
+});

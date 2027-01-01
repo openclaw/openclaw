@@ -31,6 +31,7 @@ import { CatalogTargetDiscovery } from "./catalog-target.ts";
 import { resolveHostedEnvironments, resolveHostEnvironmentChoice } from "./hosted-environments.ts";
 import {
   NewSessionModelSelection,
+  restoreSavedModelRef,
   type ModelSelectionChange,
   type NewSessionModelLoadOptions,
 } from "./model-selection.ts";
@@ -42,6 +43,7 @@ import {
   resolveDraftAccessProgram,
   resolveDraftDefaultModelTarget,
   resolveDraftModelSelectionBlockedReason,
+  resolveDraftModelTarget,
   type NewSessionModelMetadata,
 } from "./model-target.ts";
 import { hasNewSessionModelPreference, type NewSessionPreference } from "./preferences.ts";
@@ -569,17 +571,25 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       catalog: this.catalog,
       linkedModel,
     };
+    const preference = this.pendingPreference;
+    const entry = preference?.model
+      ? resolveDraftModelTarget(
+          restoreSavedModelRef(preference.model, this.catalog),
+          undefined,
+          this.catalog,
+          preference.agentRuntime,
+        )?.entry
+      : resolveDraftDefaultModelTarget(options)?.entry;
+    const listed = entry && !(preference?.model && entry.available === false);
+    const current = confirmed || (ownChoice && listed);
     const changed = this.restoreModelPreference(
-      confirmed ? this.pendingPreference : this.draftPreference,
+      current ? preference : this.draftPreference,
       options,
       confirmed && this.modelDefaultsPolicy !== "configured" && this.modelDefaultsPolicy !== null,
     );
-    const listed = this.pendingPreference?.model
-      ? this.selected
-      : resolveDraftDefaultModelTarget(options)?.entry;
-    if (this.pendingPreference && (confirmed || (ownChoice && listed))) {
+    if (preference && current) {
       this.reconciledPreference = {
-        source: this.pendingPreference,
+        source: preference,
         applied: {
           model: this.selected || undefined,
           agentRuntime: this.agentRuntime,

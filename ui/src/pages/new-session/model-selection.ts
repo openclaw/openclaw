@@ -39,7 +39,7 @@ export type ModelSelectionChange = (
   >,
 ) => void;
 
-function restoreSavedModelRef(model: string, catalog: ModelCatalogEntry[]): string {
+export function restoreSavedModelRef(model: string, catalog: ModelCatalogEntry[]): string {
   const separator = model.indexOf("/");
   if (separator <= 0) {
     return model;
