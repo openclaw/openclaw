@@ -121,6 +121,10 @@ export function buildGoogleGeminiCliBackend(): CliBackendPlugin {
     nativeToolMode: "selectable",
     toolAvailabilityEnforcement: "prepare-execution",
     authEpochMode: "profile-only",
+    visitForkHistory: async (context, visit) => {
+      const { visitGeminiCliForkHistory } = await import("./cli-native-history.js");
+      return await visitGeminiCliForkHistory(context, visit);
+    },
     normalizeConfig: normalizeGeminiCliBackendConfig,
     openInputSession: ({ prompt, images, cwd }) =>
       images.length > 0 && canUseGeminiCliAcp(cwd)

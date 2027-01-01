@@ -74,9 +74,7 @@ export function countSessionIdentityPins(line: string, filePath?: string) {
     (filePath === "extensions/knowledge/recovery-api.ts" &&
       line.trim() === "after.generation === before.generation + 1 &&") ||
     (filePath === "src/gateway/openclaw-id/upgrade-switch.ts" &&
-      line.trim() === "plan.binding.generation !== generation ||") ||
-    (filePath === "extensions/google/cli-native-history.ts" &&
-      line.trim() === "if (conversation?.sessionId !== params.cliSessionId) {")
+      line.trim() === "plan.binding.generation !== generation ||")
   ) {
     return 0;
   }

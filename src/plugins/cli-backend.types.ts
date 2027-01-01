@@ -353,6 +353,29 @@ export type CliBackendToolAvailabilityEnforcement = "execution-args" | "prepare-
 
 export type CliBackendSideQuestionToolMode = "disabled";
 
+export type CliBackendForkHistoryTurn = {
+  index: number;
+  startedAt: number;
+  completedAt: number;
+};
+
+export type CliBackendForkHistoryMessage = {
+  turnId?: string;
+  replyIndex?: number;
+  content: unknown;
+  timestamp?: number;
+};
+
+export type CliBackendVisitForkHistory = (
+  context: {
+    nativeId: string;
+    env: Readonly<Record<string, string | undefined>>;
+    turns: readonly CliBackendForkHistoryTurn[];
+    abortSignal?: AbortSignal;
+  },
+  visit: (message: CliBackendForkHistoryMessage) => void,
+) => Promise<boolean>;
+
 type CliBackendExactToolAvailabilityVersionPolicy = Readonly<{
   stableMinimum: string;
   prereleaseMinimums?: Readonly<Record<string, string>>;
@@ -430,6 +453,7 @@ type CliBackendPluginBase = {
     | CliBackendPreparedExecution
     | null
     | undefined;
+  visitForkHistory?: CliBackendVisitForkHistory;
   resolveExecutionArgs?: CliBackendResolveExecutionArgs;
   encodeInput?: (input: { prompt: string; images: readonly CliBackendInputImage[] }) =>
     | {

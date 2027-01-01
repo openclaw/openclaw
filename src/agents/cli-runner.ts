@@ -71,10 +71,6 @@ import {
   resolveCliRunError,
 } from "./cli-runner/exit-error.js";
 import {
-  captureGeminiCliNativeTurn,
-  readGeminiCliNativeHistory,
-} from "./cli-runner/gemini-history.js";
-import {
   isBundledClaudeCliBackend,
   loadCliPromptImagesOrDegrade,
   selectCliForkImages,
@@ -499,16 +495,6 @@ async function runPreparedCliAgentOwned(
       context.modelId,
       context.memoryScribe?.formatReport,
     );
-    const geminiHistoryStart =
-      context.geminiHistoryHome &&
-      !params.privateCompletion &&
-      !isHostGeneratedInputProvenance(params.inputProvenance)
-        ? await captureGeminiCliNativeTurn({
-            homeDir: context.geminiHistoryHome,
-            cliSessionId: cliSessionIdToUse,
-            abortSignal: params.abortSignal,
-          })
-        : undefined;
     const nativeOutput = await executePreparedCliRun(
       attemptContext,
       cliSessionIdToUse,
@@ -640,8 +626,6 @@ async function runPreparedCliAgentOwned(
       assistantText,
       lastAssistant,
       nativeReplies,
-      geminiHistoryStart,
-      nativeFinalText: nativeOutput.rawFinalText ?? nativeOutput.rawText ?? nativeOutput.text,
       sourceReplyWasDelivered: sourceReplyMirror.delivered,
       usedHistoryPrompt:
         cliSessionIdToUse === undefined && context.openClawHistoryPrompt !== undefined,
@@ -704,8 +688,6 @@ async function runPreparedCliAgentOwned(
         assistantText,
         lastAssistant,
         nativeReplies,
-        geminiHistoryStart,
-        nativeFinalText,
         sourceReplyWasDelivered,
         usedHistoryPrompt,
       } = result;
@@ -752,38 +734,6 @@ async function runPreparedCliAgentOwned(
           turnUsage: output.diagnosticUsage,
         });
         const agentEndMessages = buildAgentEndMessages(lastAssistant);
-        let geminiIdentity: { cliSessionId: string; externalId: string } | undefined;
-        if (
-          context.geminiHistoryHome &&
-          geminiHistoryStart &&
-          output.sessionId &&
-          (output.toolSummary?.calls ?? 0) > 0 &&
-          !terminalInterruption &&
-          !output.yielded &&
-          !sourceReplyWasDelivered &&
-          !params.privateCompletion &&
-          !isHostGeneratedInputProvenance(params.inputProvenance) &&
-          preparedReply.terminalReply.disposition === "visible"
-        ) {
-          params.abortSignal?.throwIfAborted();
-          params.assertCurrent?.();
-          const history = await readGeminiCliNativeHistory({
-            homeDir: context.geminiHistoryHome,
-            cliSessionId: output.sessionId,
-            terminalText: nativeFinalText,
-            startedAt: context.started,
-            start: geminiHistoryStart,
-            abortSignal: params.abortSignal,
-          });
-          params.abortSignal?.throwIfAborted();
-          params.assertCurrent?.();
-          if (history?.terminalMessageId) {
-            geminiIdentity = {
-              cliSessionId: output.sessionId,
-              externalId: history.terminalMessageId,
-            };
-          }
-        }
         const assistantTranscript = await persistCliAssistantTranscript({
           runParams: params,
           ...resolveCliAssistantRows({
@@ -804,7 +754,6 @@ async function runPreparedCliAgentOwned(
             nativeReplies: nativeReplies.replies.values(),
             sourceReplyWasDelivered,
           }),
-          ...(geminiIdentity ? { nativeIdentity: geminiIdentity } : {}),
           modelId: context.modelId,
           usage: pricedUsage.usage,
           stopReason: resolveCliAssistantStopReason(output),

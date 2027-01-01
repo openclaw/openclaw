@@ -218,11 +218,11 @@ Claude Code can drive Chrome through the [Claude in Chrome extension](https://co
 
 **Fork.** Forking a conversation branches the parent's CLI session. A changed auth profile or environment, or a backend without fork support, starts fresh. If a Claude fork uses a different account, send a regular message before running `/compact`.
 
-**History.** Fresh CLI sessions replay bounded history and tool-result text without rerunning tools, subject to account boundaries below. Same-agent Gemini forks recover native results for newly completed persistent-profile turns while compatible JSONL recordings exist, without resuming the parent. Old unlinked replies, temporary/restricted profiles and in-progress batches are excluded; isolated children get no parent history. See [History after a switch](/concepts/model-failover#history-after-a-switch).
+**History.** Fresh CLI sessions replay saved history without rerunning tools, subject to the account boundary below. Same-agent Gemini forks also recover completed tool results from compatible native recordings. See [History after a switch](/concepts/model-failover#history-after-a-switch).
 
 ### History account boundaries
 
-History replays only to its original account: a static API key/subscription token, named OAuth account or attested native Claude login. Native logins require `plugins.entries.anthropic.config.historyRecovery.attestNativeLogin: true` to be identified.
+Saved history is replayed only to the account that first ran the session. An identified account is a static credential (API key or subscription token), a named OAuth account, or an attested native Claude login. A native login is unidentified unless you set `plugins.entries.anthropic.config.historyRecovery.attestNativeLogin: true`.
 
 | Account state                                    | Fresh CLI session                                                                               |
 | ------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
@@ -232,7 +232,7 @@ History replays only to its original account: a static API key/subscription toke
 
 `/new` starts a session with no recorded account. A fork keeps its parent's state, and compaction does not clear it. Chats with `unknown` records from older releases refuse saved history until `/new`.
 
-Withheld history stays intact; Claude can read it through `sessions_history` when tool policy allows. Plan/token changes do not change accounts; switching between native login and saved credentials does.
+When history is withheld, the transcript stays intact, and Claude can read earlier messages through `sessions_history` when tool policy allows. Changing your plan or token does not change the account. Moving it between the native login and a saved credential does.
 
 <Warning>
 With `attestNativeLogin` on, OpenClaw reads the access token the Claude process would use (Keychain first, then `.credentials.json`) and sends it only to `https://api.anthropic.com/api/oauth/profile`, with a 3 second timeout. It never refreshes, writes, logs, or stores the token. While the option is off, history recovery never reads or sends it.

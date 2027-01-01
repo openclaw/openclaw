@@ -266,7 +266,6 @@ export type PreparedCliRunContext = {
   >;
   nodeSkillWorkshop?: import("../tools/common.js").AnyAgentTool;
   claudeForkHistory?: ClaudeCliForkHistory;
-  geminiHistoryHome?: string;
   freshForkRetry?: {
     prompt: string;
     recover: (signal?: AbortSignal) => Promise<{
