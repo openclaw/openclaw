@@ -259,7 +259,7 @@ function valueKey(node) {
   );
 }
 
-function projectionText(map, targets, strings, flattened) {
+function projectionScalar(map, targets, strings, flattened) {
   const seen = new Set();
   let node = map;
   while (isMap(node) && !seen.has(node)) {
@@ -269,14 +269,14 @@ function projectionText(map, targets, strings, flattened) {
       return valueKey(target) && !strings.has(target);
     });
     if (field && field.value === null) {
-      return "";
+      return undefined;
     }
     node = targets.get(field?.value) ?? field?.value;
   }
   if (!isScalar(node)) {
     throw new Error("Expected a scalar value in tagged mapping");
   }
-  return node.source;
+  return node;
 }
 
 function isMergeKey(node) {
@@ -368,12 +368,15 @@ function constructedNodes(doc, targets, projected) {
       throw new Error("Value tag requires a mapping key");
     }
     if (projected.has(node)) {
-      const text = projectionText(node, targets, strings, flattened);
+      const scalar = projectionScalar(node, targets, strings, flattened);
       const constructor = doc.schema.tags.find(
         (tag) => tag.tag === node.tag && !tag.collection && (!tag.default || !tag.test),
       );
-      const value = constructor.resolve(text);
-      scalars.set(node, isScalar(value) ? value.value : value);
+      const value = constructor.resolve(scalar?.source ?? "");
+      scalars.set(node, {
+        value: isScalar(value) ? value.value : value,
+        srcToken: scalar?.srcToken,
+      });
     } else if (isCollection(node)) {
       pending.push(node);
     }
@@ -418,13 +421,13 @@ function constructedNodes(doc, targets, projected) {
   if (!mapping || doc.contents.tag === yamlTag("set") || projected.has(doc.contents)) {
     return { live, fields: null };
   }
-  function fieldValue(item) {
+  function fieldScalar(item) {
     const node = targets.get(item) ?? item;
-    return isScalar(node) ? node.value : scalars.get(node);
+    return isScalar(node) ? node : scalars.get(node);
   }
   const fields = new Map();
   for (const entry of mapping.output ?? mapping.entries) {
-    fields.set(fieldValue(entry.key), fieldValue(entry.value));
+    fields.set(fieldScalar(entry.key)?.value, fieldScalar(entry.value));
   }
   return { live, fields };
 }
@@ -553,6 +556,35 @@ function stripWhitespace(text, endOnly = false) {
   return text.slice(start, end);
 }
 
+function requiredText(fields, key, label) {
+  if (!fields.has(key)) {
+    throw new Error("Missing '" + key + "' in frontmatter");
+  }
+  const value = fields.get(key)?.value;
+  if (typeof value !== "string") {
+    throw new Error(label + " must be a string");
+  }
+  const normalized = stripWhitespace(value);
+  if (!normalized) {
+    throw new Error(label + " must not be empty");
+  }
+  return normalized;
+}
+
+function descriptionLength(text, token) {
+  if (token?.type !== "double-quoted-scalar") {
+    return [...text].length;
+  }
+  const literalPairs = token.source.length - [...token.source].length;
+  let count = text.length - literalPairs;
+  for (const [, hex] of token.source.matchAll(/\\\\|\\U([0-9a-fA-F]{8})/gu)) {
+    if (hex && Number.parseInt(hex, 16) > 0xffff) {
+      count--;
+    }
+  }
+  return count;
+}
+
 async function validate(directory) {
   let text;
   try {
@@ -603,23 +635,8 @@ async function validate(directory) {
         [...allowedKeys].toSorted().join(", "),
     );
   }
-  for (const [key, label] of [
-    ["name", "Name"],
-    ["description", "Description"],
-  ]) {
-    if (!fields.has(key)) {
-      throw new Error("Missing '" + key + "' in frontmatter");
-    }
-    if (typeof fields.get(key) !== "string") {
-      throw new Error(label + " must be a string");
-    }
-    const normalized = stripWhitespace(fields.get(key));
-    if (!normalized) {
-      throw new Error(label + " must not be empty");
-    }
-    fields.set(key, normalized);
-  }
-  const name = fields.get("name");
+  const name = requiredText(fields, "name", "Name");
+  const description = requiredText(fields, "description", "Description");
   if (!/^[a-z0-9-]+$/.test(name)) {
     throw new Error(
       "Name '" + name + "' should be hyphen-case (lowercase letters, digits, and hyphens only)",
@@ -633,11 +650,10 @@ async function validate(directory) {
   if (name.length > 64) {
     throw new Error("Name is too long (" + name.length + " characters). Maximum is 64 characters.");
   }
-  const description = fields.get("description");
   if (/[<>]/.test(description)) {
     throw new Error("Description cannot contain angle brackets (< or >)");
   }
-  const count = [...description].length;
+  const count = descriptionLength(description, fields.get("description").srcToken);
   if (count > 1024) {
     throw new Error(
       "Description is too long (" + count + " characters). Maximum is 1024 characters.",
