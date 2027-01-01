@@ -182,6 +182,31 @@ describe("buildAgentSystemPrompt", () => {
       ["## Documentation", "Docs: /tmp/openclaw/docs", "Source: /tmp/openclaw"],
     ],
     [
+      "names the offline docs as a fallback for a host agent without web or shell tools",
+      { docsPath: "/opt/openclaw/docs", toolNames: ["read"] },
+      [
+        "Docs: /opt/openclaw/docs",
+        "If `read` refuses the docs folder, use `read` on openclaw-docs://index",
+      ],
+    ],
+    [
+      "points a host agent without installed docs at the offline docs",
+      { toolNames: ["read"] },
+      ["OpenClaw behavior: use `read` on openclaw-docs://index"],
+    ],
+    [
+      "keeps local docs guidance unchanged for a host agent with a shell",
+      { docsPath: "/opt/openclaw/docs", toolNames: ["read", "exec"] },
+      ["Docs: /opt/openclaw/docs"],
+      ["openclaw-docs://"],
+    ],
+    [
+      "keeps docs guidance unchanged for a host agent with a web tool",
+      { docsPath: "/opt/openclaw/docs", toolNames: ["read", "web_fetch"] },
+      ["Docs: /opt/openclaw/docs"],
+      ["openclaw-docs://"],
+    ],
+    [
       "points can't-do claims at session capabilities and the docs index",
       { toolNames: ["read", "session_status", "web_fetch"] },
       [

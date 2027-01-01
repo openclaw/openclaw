@@ -427,6 +427,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
           visibleTools.has("read") || promptSurface === "cli_backend" ? readToolName : undefined,
         availableTools,
         bundledDocsRead,
+        localShell: hasExec,
         sandboxed: sandboxedRuntime,
       });
   const workspaceNotes = normalizeStringEntries(params.workspaceNotes);

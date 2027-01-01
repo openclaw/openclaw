@@ -150,6 +150,10 @@ local docs nor a web tool, it can use `read` on `openclaw-docs://index` and then
 listed page. The Gateway serves eight public pages without copying or mounting files.
 If the agent can't check a topic, the prompt tells it to mark its answer as unverified.
 
+An unsandboxed agent can read the same pages. When it has no web tool and no `exec`, the
+prompt names `openclaw-docs://index` for the case that `read` refuses the local docs folder,
+such as with `tools.fs.workspaceOnly: true`, or that no local docs are installed.
+
 ## Related
 
 - [Agent loop](/concepts/agent-loop)
