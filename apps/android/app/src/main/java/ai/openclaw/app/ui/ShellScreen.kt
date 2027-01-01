@@ -2,7 +2,6 @@ package ai.openclaw.app.ui
 
 import ai.openclaw.app.HomeDestination
 import ai.openclaw.app.MainViewModel
-import ai.openclaw.app.R
 import ai.openclaw.app.ui.chat.rememberChatOfflineNotice
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import ai.openclaw.app.ui.design.ClawTheme
@@ -28,7 +27,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.res.stringResource
 import androidx.window.layout.DisplayFeature
 import kotlinx.coroutines.launch
 
@@ -40,6 +38,7 @@ internal enum class Tab {
   ProvidersModels,
   Files,
   Dashboard,
+  DashboardPages,
 }
 
 @Composable
@@ -286,8 +285,6 @@ fun ShellScreen(
           // cannot hide a changed TLS identity prompt.
           GatewayTrustDialog(
             prompt = prompt,
-            confirmLabel = stringResource(R.string.trust_and_continue),
-            cancelLabel = stringResource(R.string.cancel),
             onAccept = { viewModel.acceptGatewayTrustPrompt(prompt, it) },
             onUseSystemTrust = { viewModel.useSystemGatewayTrustPrompt(prompt) },
             onDecline = { viewModel.declineGatewayTrustPrompt(prompt) },

@@ -86,6 +86,7 @@ class ChatControllerProgressCardTest {
 
       fun sent(method: String) = gateway.calls.filter { it.method == method }.map { chatControllerTestJson.parseToJsonElement(requireNotNull(it.paramsJson)).jsonObject }
       publish(1)
+      val original = requireNotNull(controller.progressCard.value)
       gateway.respondWith("progressCard.refresh", """{"runId":"refresh","status":"accepted","revision":1}""")
       controller.requestProgressCardRefresh()
       controller.requestProgressCardRefresh()
@@ -105,7 +106,10 @@ class ChatControllerProgressCardTest {
 
       gateway.respondWith("progressCard.put", """{"card":null}""")
       gateway.respondWith("progressCard.get", """{"card":null}""")
-      controller.clearSavedProgressCard()
+      controller.clearSavedProgressCard(original)
+      runCurrent()
+      assertTrue(sent("progressCard.put").isEmpty())
+      controller.clearSavedProgressCard(requireNotNull(controller.progressCard.value))
       runCurrent()
       assertEquals(
         "2",

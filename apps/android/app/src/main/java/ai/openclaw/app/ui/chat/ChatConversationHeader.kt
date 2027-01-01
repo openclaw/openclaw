@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Dashboard
@@ -47,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -86,7 +86,7 @@ internal fun ChatHeader(
   sessionColor: String?,
   showSidebarButton: Boolean,
   onOpenSidebar: () -> Unit,
-  onJumpToLatest: (() -> Unit)?,
+  jumpMenuAction: (() -> Unit)?,
   healthOk: Boolean,
   pendingRunCount: Int,
   waitingForApproval: Boolean,
@@ -104,7 +104,7 @@ internal fun ChatHeader(
   onOpenReviewDiff: () -> Unit,
   onOpenBranchSwitcher: () -> Unit,
 ) {
-  var actionsMenuExpanded by remember(sessionOwner) { mutableStateOf(false) }
+  var actionsMenuShowsJump by remember(sessionOwner) { mutableStateOf<Boolean?>(null) }
   val newChatInWorktreeLabel = stringResource(R.string.new_chat_in_worktree)
   val statusLabel =
     when {
@@ -139,7 +139,7 @@ internal fun ChatHeader(
         Modifier
           .align(Alignment.CenterStart)
           .fillMaxWidth()
-          .padding(start = 52.dp, end = if (onJumpToLatest != null) 100.dp else 52.dp)
+          .padding(horizontal = 52.dp)
           .clearAndSetSemantics {
             contentDescription = listOfNotNull(projectLabel, sessionTitle, statusLabel).joinToString(", ")
           },
@@ -213,74 +213,68 @@ internal fun ChatHeader(
         }
       }
     }
-    Row(modifier = Modifier.align(Alignment.CenterEnd)) {
-      if (onJumpToLatest != null) {
-        HeaderIcon(
-          icon = Icons.Default.ArrowDownward,
-          contentDescription = nativeString("Jump to latest"),
-          onClick = onJumpToLatest,
-        )
-      }
-      Box {
-        HeaderIcon(
-          icon = Icons.Default.MoreVert,
-          contentDescription = nativeString("Chat actions"),
-          onClick = { actionsMenuExpanded = true },
-        )
-        FoldAwareDropdownMenu(
-          expanded = actionsMenuExpanded,
-          onDismissRequest = { actionsMenuExpanded = false },
-          items =
-            buildList {
+    Box(modifier = Modifier.align(Alignment.CenterEnd)) {
+      HeaderIcon(
+        icon = Icons.Default.MoreVert,
+        contentDescription = nativeString("Chat actions"),
+        onClick = { actionsMenuShowsJump = jumpMenuAction != null },
+      )
+      FoldAwareDropdownMenu(
+        expanded = actionsMenuShowsJump != null,
+        onDismissRequest = { actionsMenuShowsJump = null },
+        items =
+          buildList {
+            if (actionsMenuShowsJump == true) {
+              add(FoldAwareMenuItem("jump", nativeString("Jump to latest"), { jumpMenuAction?.invoke() }, enabled = jumpMenuAction != null))
+            }
+            add(
+              FoldAwareMenuItem(
+                "refresh",
+                if (modelDiscoveryRetrying) nativeString("Refreshing") else nativeString("Refresh chat"),
+                onRefresh,
+                Icons.Default.Refresh,
+                enabled = !modelDiscoveryRetrying,
+              ),
+            )
+            add(
+              FoldAwareMenuItem(
+                "context",
+                nativeString("Context"),
+                onOpenContext,
+                enabled = contextEnabled,
+                iconContent = {
+                  val summary = chatContextSummary(contextUsage)
+                  CircularProgressIndicator(
+                    progress = { summary?.fraction ?: 0f },
+                    modifier = Modifier.size(18.dp).clearAndSetSemantics { summary?.let { stateDescription = it.detail } },
+                    color = chatContextColor(summary),
+                    trackColor = ClawTheme.colors.borderStrong,
+                    strokeWidth = 2.dp,
+                  )
+                },
+              ),
+            )
+            if (branches.size > 1) {
               add(
                 FoldAwareMenuItem(
-                  "refresh",
-                  if (modelDiscoveryRetrying) nativeString("Refreshing") else nativeString("Refresh chat"),
-                  onRefresh,
-                  Icons.Default.Refresh,
-                  enabled = !modelDiscoveryRetrying,
+                  "branches",
+                  nativeString("Switch branch"),
+                  onOpenBranchSwitcher,
+                  Icons.Default.ArrowDropDown,
+                  enabled = branchSwitchEnabled,
                 ),
               )
-              add(
-                FoldAwareMenuItem(
-                  "context",
-                  nativeString("Context"),
-                  onOpenContext,
-                  enabled = contextEnabled,
-                  iconContent = {
-                    val summary = chatContextSummary(contextUsage)
-                    CircularProgressIndicator(
-                      progress = { summary?.fraction ?: 0f },
-                      modifier = Modifier.size(18.dp).clearAndSetSemantics { summary?.let { stateDescription = it.detail } },
-                      color = chatContextColor(summary),
-                      trackColor = ClawTheme.colors.borderStrong,
-                      strokeWidth = 2.dp,
-                    )
-                  },
-                ),
-              )
-              if (branches.size > 1) {
-                add(
-                  FoldAwareMenuItem(
-                    "branches",
-                    nativeString("Switch branch"),
-                    onOpenBranchSwitcher,
-                    Icons.Default.ArrowDropDown,
-                    enabled = branchSwitchEnabled,
-                  ),
-                )
-              }
-              if (sessionDiffAvailable) {
-                add(FoldAwareMenuItem("review-diff", nativeString("Review changes"), onOpenReviewDiff, Icons.Default.Difference))
-              }
-              add(FoldAwareMenuItem("dashboard", nativeString("Dashboard"), onOpenDashboard, Icons.Default.Dashboard))
-              onOpenBrowser?.let { add(FoldAwareMenuItem("browser", nativeString("Agent browser"), it, Icons.Default.Language)) }
-              if (workspaceGit) {
-                add(FoldAwareMenuItem("worktree", newChatInWorktreeLabel, onNewChatInWorktree, Icons.Default.CreateNewFolder, enabled = newChatEnabled))
-              }
-            },
-        )
-      }
+            }
+            if (sessionDiffAvailable) {
+              add(FoldAwareMenuItem("review-diff", nativeString("Review changes"), onOpenReviewDiff, Icons.Default.Difference))
+            }
+            add(FoldAwareMenuItem("dashboard", nativeString("Dashboard"), onOpenDashboard, Icons.Default.Dashboard))
+            onOpenBrowser?.let { add(FoldAwareMenuItem("browser", nativeString("Agent browser"), it, Icons.Default.Language)) }
+            if (workspaceGit) {
+              add(FoldAwareMenuItem("worktree", newChatInWorktreeLabel, onNewChatInWorktree, Icons.Default.CreateNewFolder, enabled = newChatEnabled))
+            }
+          },
+      )
     }
   }
 }

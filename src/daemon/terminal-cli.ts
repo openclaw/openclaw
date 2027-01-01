@@ -159,6 +159,7 @@ export async function installGatewayTerminalCli(params: {
   env: NodeJS.ProcessEnv;
   command: Pick<GatewayServiceInstallArgs, "programArguments" | "workingDirectory" | "environment">;
   warn: (message: string) => void;
+  refreshOnly?: boolean;
 }): Promise<void> {
   const windows = process.platform === "win32";
   const { env, command, warn } = params;
@@ -237,6 +238,9 @@ export async function installGatewayTerminalCli(params: {
     const launcherCommand = windows ? "& " + quotePowerShellArg(launcher) : launcher;
     const existing = await lstatIfExists(launcher);
     const previous = existing?.isFile() ? await snapshot(launcher) : undefined;
+    if (params.refreshOnly && !previous) {
+      return;
+    }
     const previousText = previous
       ? windows
         ? decodeWindowsLauncherScript(previous)
@@ -310,6 +314,9 @@ export async function installGatewayTerminalCli(params: {
       : Buffer.from(shim);
     if (!previous?.buffer.equals(content) || (!windows && (previous.stat.mode & 0o777) !== 0o755)) {
       await publish(launcher, home, previous, content, 0o755);
+    }
+    if (params.refreshOnly) {
+      return;
     }
     if (selectedOther || otherConfigured) {
       explainUnchanged(launcherCommand);

@@ -8,7 +8,6 @@ import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatSessionEntry
-import ai.openclaw.app.chat.ChatThinkingLevelOption
 import ai.openclaw.app.chat.SessionBranch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -21,24 +20,10 @@ import org.robolectric.annotation.Config
 
 class ChatScreenTest {
   @Test
-  fun thinkingGaugeSemanticsExposeEffortAndFastModeState() {
-    val options = listOf("off", "medium").map { ChatThinkingLevelOption(id = it, label = it) }
-
-    assertEquals(
-      "Medium, Fast mode: On",
-      chatThinkingChipStateDescription(fastMode = true, thinkingLevel = "medium", thinkingOptions = options),
-    )
-    assertEquals(
-      "High, Fast mode: Off",
-      chatThinkingChipStateDescription(fastMode = false, thinkingLevel = "high", thinkingOptions = emptyList()),
-    )
-  }
-
-  @Test
   fun richAssistantContentKeepsRoomWhileUserBubblesReserveATrailingGutter() {
     assertEquals(1f, chatBubbleWidthFraction(isUser = false), 0.0001f)
-    assertEquals(0.78f, chatBubbleWidthFraction(isUser = true), 0.0001f)
-    assertEquals(24, CHAT_BUBBLE_CORNER_RADIUS_DP)
+    assertEquals(0.82f, chatBubbleWidthFraction(isUser = true), 0.0001f)
+    assertEquals(0.68f, chatBubbleWidthFraction(isUser = true, wide = true), 0.0001f)
   }
 
   @Test
@@ -101,22 +86,6 @@ class ChatScreenTest {
       )
 
     assertFalse(shouldUseUserMessageDisclosure(isUser = true, content = mixedContent))
-  }
-
-  @Test
-  fun realtimeTalkLaunchRequestsPermissionBeforeSetupOrStart() {
-    assertEquals(
-      ChatRealtimeTalkLaunch.RequestPermission,
-      resolveChatRealtimeTalkLaunch(hasMicPermission = false, requiresSetup = true),
-    )
-    assertEquals(
-      ChatRealtimeTalkLaunch.ShowSetupMessage,
-      resolveChatRealtimeTalkLaunch(hasMicPermission = true, requiresSetup = true),
-    )
-    assertEquals(
-      ChatRealtimeTalkLaunch.StartTalk,
-      resolveChatRealtimeTalkLaunch(hasMicPermission = true, requiresSetup = false),
-    )
   }
 
   @Test

@@ -1,6 +1,5 @@
 import { logWarn } from "../../logger.js";
 import { isGatewayRestartDraining } from "../../process/gateway-work-admission.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { WORKER_ADMISSION_DEADLINE_MS } from "../../worker/worker-connection-contract.js";
 import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
 import { reportPlacementTransition } from "./placement-record.js";
@@ -52,8 +51,6 @@ export class WorkerTurnExecutionError extends Error {}
 export class WorkerWorkspaceReconciliationError extends Error {
   override name = "WorkerWorkspaceReconciliationError";
 }
-
-const TERMINAL_WORKER_CLEANUP_GRACE_MS = 30_000;
 
 async function releaseFailedWorkspaceSave(
   options: Pick<WorkerTurnAdmissionOptions, "placements"> & {
@@ -145,10 +142,6 @@ export async function failHandedOffTurn(params: {
   placement: ActiveWorkerPlacement;
   turnClaim: WorkerSessionTurnClaim;
   error: unknown;
-  terminal?: {
-    observedAtMs: number;
-    registerRecovery(recover: (assertCurrent?: () => void) => Promise<string | undefined>): void;
-  };
 }): Promise<void> {
   const failures = [boundedWorkerError(params.error)];
   let drained: WorkerSessionPlacementRecord;
@@ -191,73 +184,6 @@ export async function failHandedOffTurn(params: {
       current.turnClaim === null
     );
   };
-  let recordingFailure: Promise<string | undefined> | undefined;
-  const recordFailure = (assertCurrent?: () => void): Promise<string | undefined> => {
-    if (recordingFailure) {
-      return recordingFailure;
-    }
-    const operation = recordFailureOnce(assertCurrent);
-    recordingFailure = operation;
-    void operation.then(
-      () => {
-        recordingFailure = undefined;
-      },
-      (error: unknown) => {
-        if (!(error instanceof AcceptedWorkspacePublicationIndeterminateError)) {
-          recordingFailure = undefined;
-        }
-      },
-    );
-    return operation;
-  };
-  const recordFailureOnce = async (assertCurrent?: () => void): Promise<string | undefined> => {
-    if (!isCurrentDrain()) {
-      return undefined;
-    }
-    try {
-      const reconciling = await params.placements.startReconcile(
-        {
-          sessionId: draining.sessionId,
-          environmentId: draining.environmentId,
-          ownerEpoch: draining.activeOwnerEpoch,
-          expectedGeneration: draining.generation,
-        },
-        assertCurrent,
-      );
-      const recoveryError = failures.join("; ");
-      const failed = await params.placements.fail(
-        {
-          sessionId: reconciling.sessionId,
-          expectedGeneration: reconciling.generation,
-          recoveryError,
-        },
-        assertCurrent,
-      );
-      reportPlacementTransition(undefined, failed);
-      return recoveryError;
-    } catch (error) {
-      if (error instanceof AcceptedWorkspacePublicationIndeterminateError) {
-        throw error;
-      }
-      return undefined;
-    }
-  };
-  const terminalRecovery = params.terminal ? createDeferredCore() : undefined;
-  if (params.terminal && terminalRecovery) {
-    const observedAtMs = params.terminal.observedAtMs;
-    params.terminal.registerRecovery(async (assertCurrent) => {
-      if (Date.now() - observedAtMs < TERMINAL_WORKER_CLEANUP_GRACE_MS) {
-        return undefined;
-      }
-      const recorded = await recordFailure(assertCurrent);
-      if (recorded !== undefined) {
-        terminalRecovery.resolve();
-      }
-      return recorded;
-    });
-  }
-  const waitForCleanup = (operation: Promise<unknown>) =>
-    terminalRecovery ? Promise.race([operation, terminalRecovery.promise]) : operation;
   for (const [label, cleanup] of [
     [
       "tunnel stop",
@@ -266,14 +192,33 @@ export async function failHandedOffTurn(params: {
     ["environment destroy", () => params.environments.destroy(draining.environmentId)],
   ] as const) {
     if (!isCurrentDrain()) {
-      await recordingFailure;
       return;
     }
     try {
-      await waitForCleanup(cleanup());
+      await cleanup();
     } catch (error) {
       failures.push(`${label}: ${boundedWorkerError(error)}`);
     }
   }
-  await recordFailure();
+  if (!isCurrentDrain()) {
+    return;
+  }
+  try {
+    const reconciling = await params.placements.startReconcile({
+      sessionId: draining.sessionId,
+      environmentId: draining.environmentId,
+      ownerEpoch: draining.activeOwnerEpoch,
+      expectedGeneration: draining.generation,
+    });
+    const failed = await params.placements.fail({
+      sessionId: reconciling.sessionId,
+      expectedGeneration: reconciling.generation,
+      recoveryError: failures.join("; "),
+    });
+    reportPlacementTransition(undefined, failed);
+  } catch (error) {
+    if (error instanceof AcceptedWorkspacePublicationIndeterminateError) {
+      throw error;
+    }
+  }
 }

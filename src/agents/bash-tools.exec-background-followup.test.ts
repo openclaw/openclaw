@@ -57,7 +57,10 @@ import {
 } from "../infra/system-events.js";
 import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
 import type { OpenClawPluginDefinition } from "../plugins/plugin-definition.types.js";
-import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
+import {
+  getInProcessGatewayRequestContext,
+  withPluginRuntimeGatewayContextResolver,
+} from "../plugins/runtime/gateway-request-scope.js";
 import type { OpenClawPluginToolFactory } from "../plugins/tool-types.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import * as owedResults from "../sessions/owed.js";
@@ -162,6 +165,7 @@ beforeAll(async () => {
   );
   state = await createOpenClawTestState({
     label: "exec-followup",
+    prepareProfileCatalog: true,
     env: { OPENCLAW_TEST_FAST: "0" },
   });
   config = completionConfig(state.workspaceDir);
@@ -381,8 +385,11 @@ test.for(["ordinary", "live cron", "queued cron", "ended cron", "cron ended duri
       { trackOwner: true },
     );
     const release = () => releaseAgentRunContext("cron-run-followup", claim);
+    const gateway = createContext([], () => config);
+    let resumedGateway: typeof gateway | undefined;
     vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockImplementation((text, options) => {
       expect(options.sessionKey).toBe(sessionKey);
+      resumedGateway = getInProcessGatewayRequestContext();
       if (scenario === "ended cron") {
         release();
       }
@@ -396,7 +403,10 @@ test.for(["ordinary", "live cron", "queued cron", "ended cron", "cron ended duri
     const exec = backgroundExec(sessionKey, { agentId: "main" });
     try {
       const start = async () => {
-        const started = await exec("cron-followup", 'process.stdout.write("CRON_EXEC_DONE")');
+        const started = await withGatewayToolCallerIdentity(
+          { agentId: "main", sessionKey, gatewayContextResolver: () => gateway },
+          () => exec("cron-followup", 'process.stdout.write("CRON_EXEC_DONE")'),
+        );
         const { sessionId: processSessionId, followUp } = runningSession(started.details);
         await withinTest(waitForExecScope(sessionKey), signal);
         if (cron) {
@@ -460,6 +470,7 @@ test.for(["ordinary", "live cron", "queued cron", "ended cron", "cron ended duri
         expect(model).toHaveBeenCalledOnce();
         const [params] = expectDefined(model.mock.calls[0], "completion turn");
         expect(params.sessionKey).toBe(sessionKey);
+        expect(resumedGateway).toBe(gateway);
         if (scenario === "queued cron") {
           await withinTest(removed.promise, signal);
           expect(loadSessionEntry(exact)).toBeUndefined();
@@ -1753,12 +1764,20 @@ test("a yielded wait without a live card still sends its acknowledgment", async 
 });
 
 test.for([
-  { reason: "rejected", route: { ok: false, delivered: false, error: "chat unavailable" } },
-  { reason: "withheld", route: { ok: true, delivered: false } },
-  { reason: "unconfirmed", route: { ok: true, delivered: false, ambiguous: true } },
-  { reason: "partly withheld", route: { ok: true, delivered: false }, firstDelivered: true },
+  { reason: "withheld", route: { ok: true, delivered: false }, says: "Couldn’t answer" },
+  {
+    reason: "unconfirmed",
+    route: { ok: true, delivered: false, ambiguous: true },
+    says: "may not have reached you",
+  },
+  {
+    reason: "partly withheld",
+    route: { ok: true, delivered: false },
+    firstDelivered: true,
+    says: "Couldn’t answer",
+  },
 ])("a live card reports a $reason answer", async (testCase, { signal }) => {
-  const { reason, route, firstDelivered } = testCase;
+  const { reason, route, firstDelivered, says } = testCase;
   const wait = await startYieldedWait(reason, ["only"], signal);
   expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
   wait.finalRoute.mockResolvedValue(route);
@@ -1776,10 +1795,7 @@ test.for([
   await wait.exit("only");
   await wait.settled();
   await vi.waitFor(
-    () =>
-      expect(wait.draft.fail.mock.calls).toEqual([
-        [expect.stringContaining("may not have reached you")],
-      ]),
+    () => expect(wait.draft.fail.mock.calls).toEqual([[expect.stringContaining(says)]]),
     WAKE_WAIT,
   );
   expect(wait.draft.retire).not.toHaveBeenCalled();
@@ -1865,7 +1881,7 @@ test("a message steered into a waiting turn keeps its own acknowledgment", async
 
 test.for([
   { first: "partly withheld", second: "delivered", expects: "result-required", ending: "retire" },
-  { first: "partly withheld", second: "missing", expects: "result-required", ending: "fail" },
+  { first: "partly withheld", second: "missing", expects: "result-required", ending: "retire" },
   { first: "delivered", second: "pending", expects: "optional", ending: "fail" },
 ] as const)(
   "a $first answer, then a $second message-tool answer, ends the card with $ending",
@@ -1888,6 +1904,16 @@ test.for([
     await wait.exit("first");
     await completion(signal);
     let expectation: string | undefined;
+    model.mockImplementation(async (params) => {
+      await admitModelTurn(params);
+      return {
+        payloads: [{ text: "Second finished." }],
+        meta: {
+          durationMs: 1,
+          terminalReply: { disposition: "visible", text: "Second finished." },
+        },
+      };
+    });
     model.mockImplementationOnce(async (params) => {
       await admitModelTurn(params);
       expectation = params.terminalReplyExpectation;
@@ -1903,6 +1929,7 @@ test.for([
     await vi.waitFor(() => expect(wait.draft[ending]).toHaveBeenCalledOnce(), WAKE_WAIT);
     expect(wait.draft[ending === "fail" ? "retire" : "fail"]).not.toHaveBeenCalled();
     expect(expectation).toBe(expects);
+    expect(wait.sent.some((text) => text?.includes("Second finished."))).toBe(second === "missing");
   },
 );
 
@@ -1974,6 +2001,250 @@ test.for([
   await wait.settled();
   await vi.waitFor(() => expect(expectations).toHaveLength(2), WAKE_WAIT);
   expect(expectations[1]).toBe(expects);
+});
+
+test.for([
+  { failed: "before reading the result", read: false },
+  { failed: "after reading the result", read: true },
+])(
+  "a turn that failed $failed is tried again under the same card",
+  async (testCase, { signal }) => {
+    const wait = await startYieldedWait(`retry-${testCase.read}`, ["only"], signal);
+    expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
+    model.mockImplementationOnce(async (params) => {
+      if (testCase.read) {
+        await admitModelTurn(params);
+      }
+      throw new Error("model unavailable");
+    });
+    model.mockImplementation(async (params) => {
+      await admitModelTurn(params);
+      return {
+        payloads: [{ text: "Finished." }],
+        meta: { durationMs: 1, terminalReply: { disposition: "visible", text: "Finished." } },
+      };
+    });
+    await wait.exit("only");
+    await vi.waitFor(() => expect(wait.sent).toContainEqual(expect.stringContaining("Finished.")), {
+      timeout: 15_000,
+    });
+    await wait.settled();
+    expect(wait.draft.fail).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(wait.draft.retire).toHaveBeenCalledOnce(), WAKE_WAIT);
+  },
+);
+
+test("a failure the chat app showed once does not stop the next tries", async ({ signal }) => {
+  const wait = await startYieldedWait("shown-failure", ["only"], signal);
+  let tries = 0;
+  model.mockImplementation(async (params) => {
+    await admitModelTurn(params);
+    if (++tries < 3) {
+      throw new Error(
+        JSON.stringify({
+          type: "error",
+          error: { type: "invalid_request_error", message: "Model refused this." },
+        }),
+      );
+    }
+    return {
+      payloads: [{ text: "Finished." }],
+      meta: { durationMs: 1, terminalReply: { disposition: "visible", text: "Finished." } },
+    };
+  });
+  await wait.exit("only");
+  await vi.waitFor(() => expect(wait.sent).toContainEqual(expect.stringContaining("Finished.")), {
+    timeout: 20_000,
+  });
+  await wait.settled();
+  expect(tries).toBe(3);
+  expect(wait.sent).toEqual([
+    expect.stringContaining("Model refused this"),
+    expect.stringContaining("Finished."),
+  ]);
+});
+
+test("an error the chat app may not have shown does not stop the next try", async ({ signal }) => {
+  const wait = await startYieldedWait("unclear-error", ["only"], signal);
+  expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
+  wait.finalRoute.mockResolvedValueOnce({
+    ok: false,
+    delivered: false,
+    ambiguous: true,
+    error: "chat unavailable",
+  });
+  let tries = 0;
+  model.mockImplementation(async (params) => {
+    await admitModelTurn(params);
+    if (++tries === 1) {
+      throw new Error(
+        JSON.stringify({
+          type: "error",
+          error: { type: "invalid_request_error", message: "Model refused this." },
+        }),
+      );
+    }
+    return {
+      payloads: [{ text: "Finished." }],
+      meta: { durationMs: 1, terminalReply: { disposition: "visible", text: "Finished." } },
+    };
+  });
+  await wait.exit("only");
+  await wait.settled();
+  await vi.waitFor(() => expect(wait.draft.retire).toHaveBeenCalledOnce(), WAKE_WAIT);
+  expect(JSON.stringify(wait.finalRoute.mock.calls[0]?.[0].plan)).toContain("Model refused this");
+  expect(wait.sent).toEqual([expect.stringContaining("Finished.")]);
+  expect(tries).toBe(2);
+  expect(wait.draft.fail).not.toHaveBeenCalled();
+});
+
+test.for([
+  { sent: "delivered", ending: "retire" },
+  { sent: "pending", ending: "fail" },
+] as const)(
+  "a $sent message-tool answer is not repeated when its turn fails afterwards",
+  async ({ sent, ending }, { signal }) => {
+    const wait = await startYieldedWait(`sent-${sent}`, ["only"], signal);
+    expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
+    let tries = 0;
+    model.mockImplementation(async (params) => {
+      await admitModelTurn(params);
+      tries++;
+      return {
+        payloads: [{ text: "Model failed.", isError: true }],
+        meta: {
+          durationMs: 1,
+          error: { kind: "incomplete_turn", message: "Model failed.", fallbackSafe: false },
+        },
+        didSendViaMessagingTool: true,
+        sourceReplyDeliveryState: sent,
+      };
+    });
+    await wait.exit("only");
+    await wait.settled();
+    await vi.waitFor(() => expect(wait.draft[ending]).toHaveBeenCalledOnce(), WAKE_WAIT);
+    expect(tries).toBe(1);
+  },
+);
+
+test.for([
+  {
+    id: "start",
+    why: "its start arrived",
+    answer: ["Finished."],
+    route: { delivered: true },
+  },
+  {
+    id: "first",
+    why: "the first of two messages arrived",
+    answer: ["Finished.", "Full report."],
+    firstRoute: { ok: true, delivered: true },
+    route: { delivered: false },
+  },
+  {
+    id: "unclear",
+    why: "the chat app did not confirm it",
+    answer: ["Finished."],
+    route: { delivered: false, ambiguous: true },
+  },
+  {
+    id: "held",
+    why: "the send queue still holds it",
+    answer: ["Finished."],
+    route: { delivered: false, queueCustody: "held" as const },
+  },
+])("an answer is not repeated when $why", async ({ id, answer, firstRoute, route }, { signal }) => {
+  const wait = await startYieldedWait(`part-${id}`, ["only"], signal);
+  expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
+  if (firstRoute) {
+    wait.finalRoute.mockResolvedValueOnce(firstRoute);
+  }
+  wait.finalRoute.mockResolvedValueOnce({ ok: false, error: "chat unavailable", ...route });
+  let tries = 0;
+  model.mockImplementation(async (params) => {
+    await admitModelTurn(params);
+    tries++;
+    return {
+      payloads: answer.map((text) => ({ text })),
+      meta: { durationMs: 1, terminalReply: { disposition: "visible", text: "Finished." } },
+    };
+  });
+  await wait.exit("only");
+  await wait.settled();
+  await vi.waitFor(
+    () =>
+      expect(wait.draft.fail.mock.calls).toEqual([
+        [expect.stringContaining("may not have reached you")],
+      ]),
+    WAKE_WAIT,
+  );
+  expect(tries).toBe(1);
+});
+
+test("a streamed part of an answer is not repeated when its turn fails afterwards", async ({
+  signal,
+}) => {
+  setRuntimeConfigSnapshot({
+    ...config,
+    agents: {
+      ...config.agents,
+      defaults: {
+        ...config.agents?.defaults,
+        blockStreamingDefault: "on",
+        blockStreamingChunk: { minChars: 1, maxChars: 160 },
+        blockStreamingCoalesce: { minChars: 1, maxChars: 160, idleMs: 0 },
+      },
+    },
+  });
+  vi.spyOn(loadedChannels, "getLoadedChannelPluginForRead").mockReturnValue(
+    createChannelTestPluginBase({ id: "telegram" }),
+  );
+  const wait = await startYieldedWait("streamed", ["only"], signal);
+  expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
+  let tries = 0;
+  model.mockImplementation(async (params) => {
+    await admitModelTurn(params);
+    tries++;
+    await params.onBlockReply?.({ text: "First half." });
+    await params.onBlockReplyFlush?.({ reason: "terminal" });
+    return {
+      payloads: [{ text: "Model failed.", isError: true }],
+      meta: {
+        durationMs: 1,
+        error: { kind: "incomplete_turn", message: "Model failed.", fallbackSafe: false },
+      },
+    };
+  });
+  await wait.exit("only");
+  await wait.settled();
+  await vi.waitFor(() => expect(wait.draft.fail).toHaveBeenCalledOnce(), WAKE_WAIT);
+  expect(wait.sent.filter((text) => text?.includes("First half."))).toHaveLength(1);
+  expect(tries).toBe(1);
+  expect(wait.draft.fail).toHaveBeenCalledWith(expect.stringContaining("may not have reached you"));
+});
+
+test("an answer the chat app refused is sent again", async ({ signal }) => {
+  const wait = await startYieldedWait("refused", ["only"], signal);
+  expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
+  wait.finalRoute.mockResolvedValueOnce({
+    ok: false,
+    delivered: false,
+    error: "chat unavailable",
+  });
+  model.mockImplementation(async (params) => {
+    await admitModelTurn(params);
+    return {
+      payloads: [{ text: "Finished." }],
+      meta: { durationMs: 1, terminalReply: { disposition: "visible", text: "Finished." } },
+    };
+  });
+  await wait.exit("only");
+  await vi.waitFor(() => expect(wait.sent).toEqual([expect.stringContaining("Finished.")]), {
+    timeout: 15_000,
+  });
+  await wait.settled();
+  expect(wait.draft.fail).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(wait.draft.retire).toHaveBeenCalledOnce(), WAKE_WAIT);
 });
 
 test("a later silent wake keeps an earlier undelivered result visible", async ({ signal }) => {

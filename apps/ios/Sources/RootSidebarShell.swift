@@ -16,6 +16,12 @@ final class RootSidebarPresentation {
         set {
             guard self.presented != newValue else { return }
             self.presented = newValue
+            // A resize that turns back stays one; a slide cannot start from the middle of it.
+            let resizesPage = self.runningResizes > 0 || !self.chatPane.canSlide
+            if self.resizesPage != resizesPage { self.resizesPage = resizesPage }
+            self.chatPane.animation = resizesPage ? nil : RootSidebarCardMotion.animation(presenting: newValue)
+            self.chatPane.isSlideCut = false
+            self.chatPane.isInset = newValue
             self.withMutation(keyPath: \.isPresented) {}
         }
     }
@@ -28,6 +34,15 @@ final class RootSidebarPresentation {
     /// rings while a pan reveals it.
     var isTracking = false
 
+    /// The latest toggle resizes the page beside a persistent sidebar on every frame instead of sliding it.
+    private(set) var resizesPage = false
+
+    /// Resizes that have not ended. SwiftUI can split one toggle into several, and turning back adds more.
+    @ObservationIgnored fileprivate var runningResizes = 0
+
+    /// Tells the chat's composer about the sidebar beside it.
+    @ObservationIgnored let chatPane: OpenClawChatPane
+
     /// The menu button's top in the window. iOS moves the vertical bar's buttons down, for example below a
     /// Live Activity, without changing the safe area.
     var menuButtonTop: CGFloat?
@@ -38,6 +53,14 @@ final class RootSidebarPresentation {
     init(isPresented: Bool) {
         self.presented = isPresented
         self.isSettledPresented = isPresented
+        self.chatPane = OpenClawChatPane(isInset: isPresented)
+    }
+
+    /// Shows or hides the sidebar as part of a new window layout, without a slide.
+    func place(isPresented: Bool) {
+        self.isPresented = isPresented
+        self.isSettledPresented = isPresented
+        self.chatPane.animation = nil
     }
 }
 
@@ -51,6 +74,8 @@ struct RootSidebarShell<Sidebar: View, Detail: View>: View {
     let openingRegion: SidebarDrawerGesturePolicy.OpeningRegion
     let reduceMotion: Bool
     let animation: Animation?
+    /// The page takes its final width at once beside a persistent sidebar, and Core Animation slides it there.
+    var slidesPage = false
     let onShow: () -> Void
     let onHide: () -> Void
     let sidebar: Sidebar
@@ -87,6 +112,7 @@ struct RootSidebarShell<Sidebar: View, Detail: View>: View {
                     presentation: self.presentation,
                     sidebarWidth: self.sidebarWidth,
                     isDrawerLayout: self.isDrawerLayout,
+                    slidesPage: self.slidesPage,
                     animation: self.animation))
                 .ignoresSafeArea(.container)
                 .background {
@@ -95,6 +121,7 @@ struct RootSidebarShell<Sidebar: View, Detail: View>: View {
                         presentation: self.presentation,
                         sidebarWidth: self.sidebarWidth,
                         isDrawerLayout: self.isDrawerLayout,
+                        slidesPage: self.slidesPage,
                         reduceMotion: self.reduceMotion)
                 }
                 .modifier(RootSidebarContentCard(
@@ -167,6 +194,7 @@ private struct RootSidebarCardContent<Detail: View>: View {
     let presentation: RootSidebarPresentation
     let sidebarWidth: CGFloat
     let isDrawerLayout: Bool
+    let slidesPage: Bool
     let animation: Animation?
 
     var body: some View {
@@ -181,6 +209,7 @@ private struct RootSidebarCardContent<Detail: View>: View {
                 presentation: self.presentation,
                 sidebarWidth: self.sidebarWidth,
                 isDrawerLayout: self.isDrawerLayout,
+                slidesPage: self.slidesPage,
                 animation: self.animation))
     }
 }
@@ -191,17 +220,19 @@ private struct RootSidebarContentInset: ViewModifier {
     let presentation: RootSidebarPresentation
     let sidebarWidth: CGFloat
     let isDrawerLayout: Bool
+    let slidesPage: Bool
     let animation: Animation?
 
     func body(content: Content) -> some View {
         // Change only geometry, never the detail's structural identity, when
         // crossing the breakpoint or toggling a persistent sidebar.
+        let slidesPage = self.slidesPage && !self.presentation.resizesPage
         content
             .padding(.leading, !self.isDrawerLayout && self.presentation.isPresented ? self.sidebarWidth : 0)
             .modifier(RootSidebarSettlement(
                 presentation: self.presentation,
-                isActive: !self.isDrawerLayout,
-                animation: self.animation))
+                isActive: !self.isDrawerLayout && !slidesPage,
+                animation: slidesPage ? nil : self.animation))
     }
 }
 
@@ -217,7 +248,10 @@ private struct RootSidebarSettlement: ViewModifier {
             .transaction(value: isPresented) { transaction in
                 guard self.isActive else { return }
                 ChatScrollSignpost.sidebarDrawer(&transaction)
+                self.presentation.runningResizes += 1
                 transaction.addAnimationCompletion {
+                    self.presentation.runningResizes -= 1
+                    guard self.presentation.runningResizes == 0 else { return }
                     self.presentation.isSettledPresented = self.presentation.isPresented
                 }
             }

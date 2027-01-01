@@ -3,16 +3,13 @@ package ai.openclaw.app.ui
 import ai.openclaw.app.GatewayConnectionDisplay
 import ai.openclaw.app.GatewayConnectionProblem
 import ai.openclaw.app.GatewayCronJobSummary
-import ai.openclaw.app.GatewayExecApprovalSummary
 import ai.openclaw.app.GatewayNodeCapabilityApproval
 import ai.openclaw.app.GatewayUsageProviderSummary
 import ai.openclaw.app.GatewayUsageWindowSummary
 import ai.openclaw.app.LocationMode
 import ai.openclaw.app.appearanceAccentPalette
-import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.parseGatewayUpdateAvailableSummary
 import ai.openclaw.app.i18n.nativeText
-import ai.openclaw.app.i18n.verbatimText
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -128,29 +125,13 @@ class SettingsScreensTest {
   }
 
   @Test
-  fun gatewayAccessExplainsLimitedConnectionsAndUpgradePath() {
-    assertEquals("Not available", gatewayAccessLabel(isConnected = false, operatorAdminScopeAvailable = false))
+  fun limitedGatewayAccessPointsAtTheRoleWhenPairingAgainCannotHelp() {
+    assertEquals("Unavailable", gatewayAccessLabel(isConnected = false, operatorAdminScopeAvailable = false))
     assertEquals("Limited", gatewayAccessLabel(isConnected = true, operatorAdminScopeAvailable = false))
     assertEquals("Full", gatewayAccessLabel(isConnected = true, operatorAdminScopeAvailable = true))
-    val deviceLimited = gatewayLimitedAccessUpgradeText(roleAllowsAdmin = true)
-    assertTrue(deviceLimited.contains("full-access setup code"))
-    assertTrue(deviceLimited.contains("wss://"))
-    assertTrue(deviceLimited.contains("Tailscale Serve"))
-    assertTrue(deviceLimited.contains("settings and upgrades"))
-  }
-
-  @Test
-  fun gatewayLimitedAccessGuidanceFollowsTheRoleCeiling() {
-    val roleLimited = gatewayLimitedAccessUpgradeText(roleAllowsAdmin = false)
-    assertTrue(roleLimited.contains("Ask a Gateway admin"))
-    assertTrue(roleLimited.contains("pairing again will not change it"))
-    assertFalse(roleLimited.contains("setup code"))
-
-    val unknown = gatewayLimitedAccessUpgradeText(roleAllowsAdmin = null)
-    assertTrue(unknown.contains("full-access setup code"))
-    assertTrue(unknown.contains("ask a Gateway admin"))
-
-    assertFalse(gatewayLimitedAccessUpgradeText(roleAllowsAdmin = true).contains("Ask a Gateway admin"))
+    assertTrue(gatewayLimitedAccessText(roleAllowsAdmin = false).contains("Ask a Gateway admin"))
+    assertFalse(gatewayLimitedAccessText(roleAllowsAdmin = true).contains("Gateway admin"))
+    assertTrue(gatewayLimitedAccessText(roleAllowsAdmin = null).contains("openclaw qr"))
   }
 
   @Test
@@ -233,63 +214,6 @@ class SettingsScreensTest {
   }
 
   @Test
-  fun approvalActionsUseUnabridgedSafetyLabelsInLargeFontSafeOrder() {
-    assertEquals(
-      listOf(
-        ExecApprovalAction("allow-once", "Allow Once"),
-        ExecApprovalAction("allow-always", "Allow Always"),
-        ExecApprovalAction("deny", "Deny"),
-      ),
-      execApprovalActions(listOf("allow-once", "allow-always", "deny")),
-    )
-  }
-
-  @Test
-  fun approvalPresentationLocalizesControlledCopyAndPreservesGatewayValues() {
-    val approval =
-      GatewayExecApprovalSummary(
-        id = "approval-1",
-        commandText = verbatimText("echo ok"),
-        commandPreview = "echo",
-        warningText = null,
-        allowedDecisions = listOf("allow-once"),
-        host = "node",
-        nodeId = "node-123456",
-        agentId = "agent-123456",
-        createdAtMs = 0,
-        expiresAtMs = 3_660_000,
-      )
-
-    assertEquals(
-      "Node node-123 · Agent agent-12 · Waiting 1h · Expires 1m",
-      execApprovalMetadata(approval, nowMs = 3_600_000),
-    )
-    assertEquals(
-      "ssh.EXAMPLE",
-      execApprovalMetadata(
-        approval.copy(host = "ssh.EXAMPLE", nodeId = null, agentId = null, createdAtMs = null, expiresAtMs = null),
-        nowMs = 0,
-      ),
-    )
-    assertEquals(
-      "Node",
-      execApprovalMetadata(
-        approval.copy(host = "node", nodeId = null, agentId = null, createdAtMs = null, expiresAtMs = null),
-        nowMs = 0,
-      ),
-    )
-    assertEquals(
-      "Gateway",
-      execApprovalMetadata(
-        approval.copy(host = "gateway", nodeId = null, agentId = null, createdAtMs = null, expiresAtMs = null),
-        nowMs = 0,
-      ),
-    )
-    assertEquals("soon", formatApprovalDuration(0))
-    assertEquals("Action Request", approvalActionName(""))
-  }
-
-  @Test
   fun cronSessionTargetsLocalizeClosedCodesAndPreserveCustomTargets() {
     assertEquals("Main", cronSessionTargetLabel("main"))
     assertEquals("Isolated", cronSessionTargetLabel("isolated"))
@@ -332,53 +256,6 @@ class SettingsScreensTest {
   }
 
   @Test
-  fun approvalCardShowsTheWholeMonospacedCommandBeforeStackedActions() {
-    val source = settingsSource("ApprovalsSettingsScreen.kt")
-    val cardStart = source.indexOf("private fun ExecApprovalCard(")
-    val reviewCall = source.indexOf("ExecApprovalCommandReview(", cardStart)
-    val actionsCall = source.indexOf("execApprovalActions(", reviewCall)
-    val reviewStart = source.indexOf("private fun ExecApprovalCommandReview(", actionsCall)
-    val reviewEnd = source.indexOf("internal data class ExecApprovalAction", reviewStart)
-    assertTrue(cardStart >= 0 && reviewCall > cardStart && actionsCall > reviewCall)
-    assertTrue(reviewStart > actionsCall && reviewEnd > reviewStart)
-    val reviewBody = source.substring(reviewStart, reviewEnd)
-    val actionBody = source.substring(reviewCall, reviewStart)
-
-    assertTrue(reviewBody.contains("FontFamily.Monospace"))
-    assertFalse(reviewBody.contains("maxLines"))
-    assertFalse(reviewBody.contains("TextOverflow"))
-    assertTrue(actionBody.contains("Column(modifier = Modifier.fillMaxWidth()"))
-    assertFalse(actionBody.contains("Modifier.weight(1f)"))
-  }
-
-  @Test
-  fun gatewayPairingSurfacesStayProminentUntilPaired() {
-    assertTrue(gatewayShowsScanHero(pairedGatewayCount = 0))
-    assertFalse(gatewayShowsScanHero(pairedGatewayCount = 1))
-
-    val endpoint = GatewayEndpoint(stableId = "gw", name = "Studio", host = "10.0.0.5", port = 18789)
-    assertEquals("10.0.0.5:18789", gatewayDiscoveredRowSubtitle(endpoint))
-  }
-
-  @Test
-  fun gatewayScreenOrdersPairingAheadOfManualSetup() {
-    val source = settingsSource("GatewaySettingsScreen.kt")
-    val screenStart = source.indexOf("internal fun GatewaySettingsScreen(")
-    // Pairing stays reachable without scrolling; management precedes technical details.
-    val trailingScan = source.indexOf("trailingAction = {", screenStart)
-    val scanHero = source.indexOf("nativeString(\"Scan QR to Pair\")", screenStart)
-    val addAction = source.indexOf("nativeString(\"Add Gateway\")", screenStart)
-    val pairedPanel = source.indexOf("nativeString(\"Gateways\")", screenStart)
-    val manualPanel = source.indexOf("nativeString(\"Manual Gateway\")", screenStart)
-    assertTrue(screenStart >= 0 && trailingScan > screenStart && scanHero > trailingScan)
-    assertTrue(pairedPanel > scanHero && addAction > pairedPanel && manualPanel > addAction)
-    // Discovered gateways retain per-row Connect behind their own disclosure.
-    val discoveredRows = source.indexOf("discoveredGateways.forEachIndexed", screenStart)
-    val discoveryDisclosure = source.indexOf("if (showDiscovery)", screenStart)
-    assertTrue(discoveredRows > discoveryDisclosure && discoveryDisclosure > pairedPanel)
-  }
-
-  @Test
   fun accentSwatchDescriptionsNameDefaultAndEveryColor() {
     val descriptions = (listOf<Long?>(null) + appearanceAccentPalette).map(::appearanceAccentName)
 
@@ -392,6 +269,7 @@ class SettingsScreensTest {
 
     assertEquals(true, isBehind(""""latestVersion":"1.0.0","commitsBehind":3"""))
     assertEquals(true, isBehind(""""latestVersion":"1.0.1""""))
+    assertEquals(true, isBehind(""""latestVersion":"1.0.0","channel":"dev""""))
     assertEquals(false, isBehind(""""latestVersion":"1.0.0","commitsBehind":0"""))
   }
 

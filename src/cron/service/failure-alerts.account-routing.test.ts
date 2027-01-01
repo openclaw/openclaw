@@ -119,6 +119,61 @@ it.each<RoutingCase>([
   ],
   [{ failureDestination }, { mode: "announce" }, alternateRoute],
   [
+    {
+      directPolicy: "block",
+      target: "owner",
+      to: undefined,
+      threadId: undefined,
+      failureDestination,
+    },
+    { after: 2 },
+    { ...failureDestination, target: undefined, directPolicy: "block", after: 2 },
+  ],
+  [
+    { directPolicy: "block", failureDestination },
+    { channel: "slack", to: "channel:C123" },
+    { channel: "slack", to: "channel:C123", target: undefined, directPolicy: undefined },
+  ],
+  [
+    {
+      directPolicy: "block",
+      target: "owner",
+      to: undefined,
+      threadId: undefined,
+      failureDestination: { mode: "announce" },
+    },
+    { channel: "telegram", accountId: "other" },
+    {
+      channel: "telegram",
+      accountId: "other",
+      to: undefined,
+      target: undefined,
+      directPolicy: undefined,
+    },
+  ],
+  [
+    { directPolicy: "block", failureDestination: { mode: "announce" } },
+    { channel: "telegram", accountId: "other" },
+    { channel: "telegram", accountId: "other", to: "telegram:19098680", directPolicy: "block" },
+  ],
+  [
+    {
+      mode: "none",
+      directPolicy: "block",
+      failureDestination: { mode: "announce", channel: "last" },
+    },
+    { channel: "telegram", accountId: "other" },
+    { channel: "telegram", accountId: "other", to: undefined, directPolicy: undefined },
+  ],
+  [
+    {
+      directPolicy: "block",
+      failureDestination: { mode: "webhook", to: "https://example.test/alerts" },
+    },
+    undefined,
+    { mode: "webhook", to: "https://example.test/alerts", directPolicy: undefined },
+  ],
+  [
     { channel: "googlechat", to: "googlechat:RoomA" },
     { to: "gchat:rooma" },
     { channel: "googlechat", to: "gchat:rooma", accountId: undefined, threadId: undefined },

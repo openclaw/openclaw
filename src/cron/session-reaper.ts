@@ -29,6 +29,7 @@ import type { CronAgentAvailability } from "./agent-availability.js";
 import { prepareCronDescendantDeletion } from "./isolated-agent/run-subagent-registry.runtime.js";
 import { deleteCronSessionViaGateway } from "./isolated-agent/session-cleanup.js";
 import { resolveCronAgentSessionKey } from "./isolated-agent/session-key.js";
+import { prepareCronRunChildGuard } from "./run-continuation-child.js";
 import type { Logger } from "./service/state.js";
 
 const DEFAULT_RETENTION_MS = 24 * 3_600_000;
@@ -213,17 +214,28 @@ export async function sweepCronRunSessions(params: {
           ? 0
           : nextCronRunUpdatedAt + retentionMs + 1,
     );
-    const continuationKeys = expiredEntries.flatMap(({ sessionKey, entry }) =>
-      entry.cronRunContinuation ? [sessionKey] : [],
+    const continuations = expiredEntries.flatMap(({ sessionKey, entry }) =>
+      entry.cronRunContinuation ? [{ sessionKey, sessionId: entry.sessionId }] : [],
     );
     const descendants =
-      continuationKeys.length > 0
-        ? await prepareCronDescendantDeletion(continuationKeys)
+      continuations.length > 0
+        ? await prepareCronDescendantDeletion(continuations.map((run) => run.sessionKey))
+        : undefined;
+    using guard =
+      continuations.length > 0
+        ? await prepareCronRunChildGuard(
+            { agentId: params.agentId, storePath, env: context.environment },
+            continuations,
+          )
         : undefined;
     for (const { sessionKey, entry } of expiredEntries) {
       if (entry.cronRunContinuation) {
         pendingMediaSessionKeys ??= buildPendingGeneratedMediaSessionKeySet();
-        if (pendingMediaSessionKeys.has(sessionKey) || descendants?.hasUnsettled(sessionKey)) {
+        if (
+          pendingMediaSessionKeys.has(sessionKey) ||
+          descendants?.hasUnsettled(sessionKey) ||
+          guard?.preserve(sessionKey)
+        ) {
           continue;
         }
       }
@@ -247,16 +259,18 @@ export async function sweepCronRunSessions(params: {
         env: context.environment,
         storePath,
         removals,
+        skipMaintenance: true,
         commitGuard: () => {
           assertCurrent();
           for (const removal of removals) {
             if (
               removal.expectedEntry?.cronRunContinuation &&
-              (descendants?.hasUnsettled(removal.sessionKey) ||
+              (guard?.preserve(removal.sessionKey) ||
+                descendants?.hasUnsettled(removal.sessionKey) ||
                 hasPendingGeneratedMediaTaskForSessionKey(removal.sessionKey))
             ) {
               throw new Error(
-                `Cannot prune cron run continuation while subagents await settlement for ${removal.sessionKey}`,
+                `Cannot prune cron run continuation while a child or pending work needs ${removal.sessionKey}`,
               );
             }
           }

@@ -285,7 +285,9 @@ describe("gateway chat metadata runtime", () => {
       },
     });
     await expect(harness.startup({ readPolicy: "ready" })).resolves.toBeUndefined();
-    expect(harness.buildCommands).toHaveBeenCalledOnce();
+    expect(harness.buildCommands).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ provider: "webchat", scope: "text" }),
+    );
     expect(harness.buildProjection).not.toHaveBeenCalled();
   });
 
