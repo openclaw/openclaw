@@ -550,10 +550,8 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       !this.metadataState.refreshFailed &&
       !this.metadataState.pendingProviders?.length &&
       !policy?.restricted;
-    const persistRepair =
-      confirmed && this.modelDefaultsPolicy !== "configured" && this.modelDefaultsPolicy !== null;
     const changed = this.restoreModelPreference(
-      persistRepair ? this.pendingPreference : this.draftPreference,
+      confirmed ? this.pendingPreference : this.draftPreference,
       {
         agent: this.pendingAgent,
         defaults: this.pendingContext?.sessions.state.result?.defaults,
@@ -561,7 +559,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         catalog: this.catalog,
         linkedModel,
       },
-      persistRepair,
+      confirmed && this.modelDefaultsPolicy !== "configured" && this.modelDefaultsPolicy !== null,
     );
     if (confirmed && this.pendingPreference) {
       this.reconciledPreference = {
@@ -578,14 +576,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     if (changed) {
       this.notify();
     }
-  }
-
-  protected override holdsSavedModel(): boolean {
-    return Boolean(
-      !this.selected &&
-      this.draftPreference?.model &&
-      (this.metadataState.refreshFailed || this.metadataState.pendingProviders?.length),
-    );
   }
 
   restoreDraftSelection(selection: DurableDraftModelSelection | undefined) {
@@ -654,7 +644,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     this.selectionGeneration += 1;
     this.initialModelPending = false;
     this.restoringPreference = false;
-    this.pendingPreference = undefined;
     const change = this.selectModelIntent(
       value,
       agentRuntime,

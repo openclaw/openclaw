@@ -144,16 +144,10 @@ export abstract class NewSessionModelSelection {
     this.restoringPreference = false;
     this.thinkingLevel = value;
     this.markExplicitSelection();
-    if (!this.holdsSavedModel()) {
-      this.persistSelection();
-    }
+    this.persistSelection();
     this.onDraftSelectionChange?.();
     this.notify();
   };
-
-  protected holdsSavedModel(): boolean {
-    return false;
-  }
 
   protected readonly selectFastMode = (value: ChatFastModeSelectValue) => {
     this.selectionGeneration += 1;
@@ -300,21 +294,27 @@ export abstract class NewSessionModelSelection {
     if (!preference) {
       return false;
     }
-    const selection = reconcileDraftModelSelection({
-      recoverEffortLevels: true,
-      model:
-        options.linkedModel ??
-        restoreSavedModelRef(preference.model?.trim() ?? "", options.catalog),
-      agentRuntime: preference.agentRuntime,
-      thinkingLevel: preference.thinkingLevel ?? "",
-      fastMode: preference.fastMode,
-      ...options,
-    });
+    const reconcile = (recoverEffortLevels: boolean) =>
+      reconcileDraftModelSelection({
+        recoverEffortLevels,
+        model:
+          options.linkedModel ??
+          restoreSavedModelRef(preference.model?.trim() ?? "", options.catalog),
+        agentRuntime: preference.agentRuntime,
+        thinkingLevel: preference.thinkingLevel ?? "",
+        fastMode: preference.fastMode,
+        ...options,
+      });
+    const selection = reconcile(true);
     const accessChanged = this.cyberAccessProgram !== preference.cyberAccessProgram;
     this.cyberAccessProgram = preference.cyberAccessProgram;
     const changed = this.applyModelSelection(selection) || accessChanged;
-    if (selection.repaired && persistRepair) {
-      this.persistSelection(preference.agentRuntime ? (this.agentRuntime ?? "") : undefined);
+    const stored = reconcile(false);
+    if (selection.repaired && persistRepair && stored.repaired) {
+      this.persistSelection(
+        preference.agentRuntime ? (this.agentRuntime ?? "") : undefined,
+        this.thinkingLevel || stored.thinkingLevel,
+      );
     }
     return changed;
   }
@@ -377,11 +377,11 @@ export abstract class NewSessionModelSelection {
     return { target, runtimeChanged };
   }
 
-  protected persistSelection(agentRuntime = this.agentRuntime) {
+  protected persistSelection(agentRuntime = this.agentRuntime, thinkingLevel = this.thinkingLevel) {
     this.onSelectionChange({
       model: this.selected,
       ...(agentRuntime !== undefined ? { agentRuntime } : {}),
-      thinkingLevel: this.thinkingLevel,
+      thinkingLevel,
       fastMode: this.fastMode,
       ...(this.cyberAccessProgram === undefined
         ? {}
