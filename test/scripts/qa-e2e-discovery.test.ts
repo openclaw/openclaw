@@ -53,9 +53,11 @@ it("discovers renamed native files directly from a source checkout", () => {
 
 it("honors --repo-root over Git settings inherited from another checkout", () => {
   const env = createNestedGitEnv();
-  const outer = tempDirs.make("qa-git-outer-");
-  const selected = tempDirs.make("qa-git-selected-");
+  const parent = tempDirs.make("qa-git-siblings-");
+  const outer = path.join(parent, "checkout");
+  const selected = path.join(parent, process.platform === "win32" ? "selected" : "checkout ");
   for (const cwd of [outer, selected]) {
+    fs.mkdirSync(cwd);
     execFileSync("git", ["init"], { cwd, env, stdio: "ignore" });
   }
   add(outer, "test/wrong.e2e.test.ts");

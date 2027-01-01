@@ -29,7 +29,7 @@ function main() {
     cwd: values["repo-root"] ?? process.cwd(),
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
-  }).trimEnd();
+  }).replace(process.platform === "win32" ? /\r?\n$/u : /\n$/u, "");
   const surface = values.surface?.trim().toLowerCase();
   const files = discoverNativeE2eFiles(root).filter(
     ({ file }) => !surface || file.toLowerCase().includes(surface),
