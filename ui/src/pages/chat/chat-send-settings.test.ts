@@ -138,7 +138,7 @@ it.each(["unchanged", "stopped", "replaced"] as const)(
       expect(host.chatQueue).toMatchObject([
         { id: item.id, text: item.text, sendState: "waiting-idle" },
       ]);
-      resumeChatQueue(host);
+      await resumeChatQueue(host);
     }
     await waitForFast(() =>
       expectRpc(host.request, "chat.send", expect.objectContaining({ message: item.text })),
@@ -357,7 +357,7 @@ it.each([
         await steerQueuedChatMessage(host, row.id);
       } else {
         host.chatRunId = null;
-        resumeChatQueue(host);
+        await resumeChatQueue(host);
       }
       await waitForFast(() =>
         expectRpc(host.request, "chat.send", expect.objectContaining({ message: prompt })),

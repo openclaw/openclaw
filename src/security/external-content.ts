@@ -230,13 +230,6 @@ export function sanitizeModelSpecialTokens(content: string): string {
   });
 }
 
-export function containsModelSpecialTokens(content: string): boolean {
-  LLM_SPECIAL_TOKEN_PATTERN.lastIndex = 0;
-  const found = LLM_SPECIAL_TOKEN_PATTERN.test(content);
-  LLM_SPECIAL_TOKEN_PATTERN.lastIndex = 0;
-  return found;
-}
-
 export function escapeModelSpecialTokensInJson(json: string): string {
   return json.replace(
     LLM_SPECIAL_TOKEN_JSON_OPEN_PATTERN,
@@ -248,13 +241,43 @@ export function truncateSanitizedExternalContent(
   value: string,
   maxChars: number,
 ): { text: string; truncated: boolean; retainedRawChars: number } {
+  const sanitizePrefix = (candidate: string): { text: string; retainedRawChars: number } => {
+    let retained = candidate;
+    const folded = retained.length < value.length ? foldPotentialMarkerText(retained) : undefined;
+    if (folded !== undefined) {
+      const markers =
+        /<<<\s*(?:END[\s_]+)?EXTERNAL[\s_]+UNTRUSTED[\s_]+CONTENT((?:\s+id=\\*"[^"]*")?\s*>>>)?/giu;
+      for (const match of folded.matchAll(markers)) {
+        if (!match[1]) {
+          const sourceOffset = markerSourceOffsets(retained, folded);
+          retained = retained.slice(0, sourceOffset?.(match.index) ?? match.index);
+          break;
+        }
+      }
+    }
+    return { text: sanitizeExternalContentText(retained), retainedRawChars: retained.length };
+  };
+  return fitSanitizedPrefix(value, maxChars, sanitizePrefix);
+}
+
+export function truncateModelText(value: string, maxChars: number) {
+  return fitSanitizedPrefix(value, maxChars, (prefix) => ({
+    text: sanitizeModelSpecialTokens(prefix),
+    retainedRawChars: prefix.length,
+  }));
+}
+
+function fitSanitizedPrefix(
+  value: string,
+  maxChars: number,
+  sanitizePrefix: (prefix: string) => { text: string; retainedRawChars: number },
+) {
   const prefix = truncateUtf16Safe(value, maxChars);
-  const sanitized = sanitizeModelSpecialTokens(prefix);
-  if (sanitized.length <= maxChars) {
+  const sanitized = sanitizePrefix(prefix);
+  if (sanitized.text.length <= maxChars) {
     return {
-      text: sanitized,
-      truncated: prefix.length < value.length,
-      retainedRawChars: prefix.length,
+      ...sanitized,
+      truncated: sanitized.retainedRawChars < value.length,
     };
   }
 
@@ -265,10 +288,10 @@ export function truncateSanitizedExternalContent(
   while (lower <= upper) {
     const middle = Math.floor((lower + upper) / 2);
     const candidate = truncateUtf16Safe(prefix, middle);
-    const safeCandidate = sanitizeModelSpecialTokens(candidate);
-    if (safeCandidate.length <= maxChars) {
-      text = safeCandidate;
-      retainedRawChars = candidate.length;
+    const safeCandidate = sanitizePrefix(candidate);
+    if (safeCandidate.text.length <= maxChars) {
+      text = safeCandidate.text;
+      retainedRawChars = safeCandidate.retainedRawChars;
       lower = middle + 1;
     } else {
       upper = middle - 1;

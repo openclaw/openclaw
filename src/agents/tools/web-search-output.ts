@@ -6,10 +6,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { Static } from "typebox";
 import { Type } from "typebox";
-import {
-  truncateSanitizedExternalContent,
-  unwrapSearchProse,
-} from "../../security/external-content.js";
+import { truncateModelText, unwrapSearchProse } from "../../security/external-content.js";
 import {
   formatWebSearchNotConfiguredMessage,
   isMissingCredentialCode,
@@ -104,7 +101,7 @@ function toHttpUrl(value: string): string | undefined {
 const PUBLISHED_RE = /^\d{4}-\d{2}-\d{2}(?:[T ][\d:.+Z-]{0,20})?$/u;
 
 function boundProse(value: string, budget?: WebSearchOutputBudget): string {
-  const bounded = truncateSanitizedExternalContent(
+  const bounded = truncateModelText(
     unwrapSearchProse(value).trim(),
     budget?.remaining ?? Number.MAX_SAFE_INTEGER,
   );

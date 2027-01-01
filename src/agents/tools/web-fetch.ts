@@ -31,7 +31,7 @@ import { logDebug, logWarn } from "../../logger.js";
 import { assertSecretOwnerAvailable } from "../../secrets/runtime-degraded-state.js";
 import { runtimeWebSecretOwnerId } from "../../secrets/runtime-web-secret-owner.js";
 import type { RuntimeWebFetchMetadata } from "../../secrets/runtime-web-tools.types.js";
-import { truncateSanitizedExternalContent } from "../../security/external-content.js";
+import { truncateModelText } from "../../security/external-content.js";
 import { createLazyPromise } from "../../shared/lazy-promise.js";
 import { isRecord } from "../../utils.js";
 import { extractReadableContent } from "../../web-fetch/content-extractors.runtime.js";
@@ -250,7 +250,7 @@ function boundWebFetchContent(value: string, maxChars: number): WebFetchBoundedC
   if (maxChars <= 0) {
     return { text: "", truncated: true, rawLength: value.length, length: 0 };
   }
-  const bounded = truncateSanitizedExternalContent(value, maxChars);
+  const bounded = truncateModelText(value, maxChars);
   return {
     text: bounded.text,
     truncated: bounded.truncated,
@@ -310,7 +310,7 @@ async function buildWebFetchPayload(params: {
     if (typeof value !== "string" || !value) {
       return undefined;
     }
-    const bounded = truncateSanitizedExternalContent(
+    const bounded = truncateModelText(
       value,
       Math.min(WEB_FETCH_FIELD_MAX_CHARS, Math.max(0, remainingMetadataChars)),
     );
@@ -332,7 +332,7 @@ async function buildWebFetchPayload(params: {
     if (!initialContent.truncated) {
       return spillSourceTruncated ? { ...initialContent, truncated: true } : initialContent;
     }
-    const saved = truncateSanitizedExternalContent(rawText, WEB_FETCH_SPILL_MAX_CHARS);
+    const saved = truncateModelText(rawText, WEB_FETCH_SPILL_MAX_CHARS);
     const spillChars = saved.text.length;
     let spillPath: string;
     try {

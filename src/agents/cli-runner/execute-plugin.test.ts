@@ -385,27 +385,78 @@ describe("plugin-owned CLI execution host boundary", () => {
     },
   );
 
-  it("waits at a fixed cap of two and launches the third user turn once after release", async () => {
+  async function queueBehindTwoBusySessions(bound?: number) {
     vi.useFakeTimers();
-    const config = { agents: { defaults: { cliLiveSessionMax: 2 } } };
+    const config = {
+      agents: { defaults: { cliLiveSessionMax: 2 } },
+      timeouts: bound === undefined ? undefined : { "agent.cli-session-slot-user": bound },
+    };
     const { context: owner } = await createExecution({ config });
     const [first, second] = await fillLiveSessions(owner, 2);
     assert(first && second);
-    const { context } = await createExecution({ config });
+    const { context } = await createExecution({ config, timeoutMs: 0 });
     context.params.trigger = "user";
-    const launch = vi.fn(() => "answer");
-    const pending = runTurn(context, launch, { liveSession: true });
-    await vi.advanceTimersByTimeAsync(1);
-    try {
+    return { context, first, second };
+  }
+
+  it.each([
+    { bound: undefined, releaseAt: 60_000 },
+    { bound: 3_500, releaseAt: 2_500 },
+  ])(
+    "starts a queued user once on release at $releaseAt ms (bound=$bound)",
+    async ({ bound, releaseAt }) => {
+      const { context, first, second } = await queueBehindTwoBusySessions(bound);
+      const launch = vi.fn(() => "answer");
+      const pending = runTurn(context, launch, { liveSession: true });
+      try {
+        await vi.advanceTimersByTimeAsync(releaseAt);
+        expect(launch).not.toHaveBeenCalled();
+        expect(second.close).not.toHaveBeenCalled();
+      } finally {
+        first.handle.close("abort");
+        await pending;
+      }
+      await expect(pending).resolves.toBe("answer");
+      expect(launch).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    { queueMs: undefined, waitMs: 3_500 },
+    { queueMs: 12_000, waitMs: 3_500 },
+    { queueMs: 4_000, waitMs: 2_000 },
+  ])(
+    "refuses a busy user turn at $waitMs ms (fallback queue=$queueMs)",
+    async ({ queueMs, waitMs }) => {
+      const { context, first } = await queueBehindTwoBusySessions(3_500);
+      if (queueMs !== undefined) {
+        const deadline = performance.now() + queueMs;
+        context.params.getFallbackQueueDeadlineAtMs = () => deadline;
+      }
+      const launch = vi.fn();
+      const refused = vi.fn();
+      const pending = runTurn(context, launch, { liveSession: true }).catch(refused);
+      try {
+        await vi.advanceTimersByTimeAsync(waitMs - 1);
+        expect(refused).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(refused).toHaveBeenCalledOnce();
+        const error: unknown = refused.mock.calls[0]?.[0];
+        expect(error).toMatchObject({ code: "cli_live_session_limit" });
+        expect(
+          resolveReplyFailureSummary({
+            error,
+            message: String(error),
+            facts: resolveReplyFailoverFacts(error, String(error)),
+          })?.text,
+        ).toContain("No session slot opened in time");
+      } finally {
+        first.handle.close("abort");
+        await pending;
+      }
       expect(launch).not.toHaveBeenCalled();
-      expect(second.close).not.toHaveBeenCalled();
-    } finally {
-      first.handle.close("abort");
-      await pending;
-    }
-    await expect(pending).resolves.toBe("answer");
-    expect(launch).toHaveBeenCalledOnce();
-  });
+    },
+  );
 
   it.each([
     { before: 2, after: 1 },
@@ -489,12 +540,20 @@ describe("plugin-owned CLI execution host boundary", () => {
 
   it("admits uncancelled user turns in FIFO order ahead of internal turns without tripping silence watchdog", async () => {
     vi.useFakeTimers();
-    const { context: owner } = await createExecution();
-    const busy = await fillLiveSessions(owner);
+    const config = {
+      agents: { defaults: { cliLiveSessionMax: 2 } },
+      timeouts: { "agent.cli-session-slot-user": 3_500 },
+    };
+    const { context: owner } = await createExecution({ config });
+    const busy = await fillLiveSessions(owner, 2);
     const starts: string[] = [];
     const queue = async (name: string, trigger: "event" | "user") => {
       const controller = new AbortController();
-      const { context } = await createExecution({ runId: name, abortSignal: controller.signal });
+      const { context } = await createExecution({
+        runId: name,
+        abortSignal: controller.signal,
+        config,
+      });
       context.params.sessionId = name;
       context.params.trigger = trigger;
       const run = runTurn(context, () => starts.push(name), {
@@ -640,6 +699,41 @@ describe("plugin-owned CLI execution host boundary", () => {
     await runPlugin(retry, execute, { liveSession: true });
     expect(execute).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    { bound: undefined, firstWait: 100 },
+    { bound: 3_500, firstWait: 100 },
+    { bound: 50, firstWait: 50 },
+  ])(
+    "keeps an exhausted fallback window from replacing a live process (user limit=$bound)",
+    async ({ bound, firstWait }) => {
+      const { context, first } = await queueBehindTwoBusySessions(bound);
+      const queueDeadline = performance.now() + 200;
+      context.params.getFallbackQueueDeadlineAtMs = () => queueDeadline;
+      const launch = vi.fn();
+      const refusal = { code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE };
+      const pending = expect(runTurn(context, launch, { liveSession: true })).rejects.toMatchObject(
+        refusal,
+      );
+      await vi.advanceTimersByTimeAsync(firstWait);
+      await pending;
+      if (firstWait === 50) {
+        await vi.advanceTimersByTimeAsync(151);
+        await expect(runTurn(context, launch, { liveSession: true })).rejects.toMatchObject(
+          refusal,
+        );
+      }
+      first.handle.close("abort");
+      await vi.advanceTimersByTimeAsync(0);
+      const owner = await registerOwnerSession(context, "fallback");
+      context.params.getFallbackQueueDeadlineAtMs = undefined;
+      await expect(
+        runTurn(context, launch, { liveSession: true, forceNewSession: true }),
+      ).rejects.toMatchObject(refusal);
+      expect(owner.close).not.toHaveBeenCalled();
+      expect(launch).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["release", "fallback", "stop"] as const)(
     "reserves half of the remaining Gateway queue window for fallback and shares expiration: %s",
@@ -1002,6 +1096,98 @@ describe("plugin-owned CLI execution host boundary", () => {
       expect(waiting).toHaveBeenCalledOnce();
     },
   );
+
+  it.each([
+    { state: "live", timedOut: false, cap: 2 },
+    { state: "retiring", timedOut: false, cap: 2 },
+    { state: "live", timedOut: true, cap: 2 },
+    { state: "retiring", timedOut: true, cap: 2 },
+    { state: "live", timedOut: false, cap: 1 },
+    { state: "retiring", timedOut: true, cap: 1 },
+  ])(
+    "retries immediately if a slot opens after $state cleanup at cap $cap (timedOut=$timedOut)",
+    async ({ state, timedOut, cap }) => {
+      const { context, first } = await queueBehindTwoBusySessions(100);
+      const initial = runTurn(context, () => "first", { liveSession: true }).catch(
+        (error: unknown) => error,
+      );
+      await vi.advanceTimersByTimeAsync(timedOut ? 100 : 50);
+      first.handle.close("abort");
+      await vi.advanceTimersByTimeAsync(0);
+      if (timedOut) {
+        expect(await initial).toMatchObject({ code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE });
+      } else {
+        expect(await initial).toBe("first");
+      }
+      const owner = await registerOwnerSession(context, state);
+      const exit = createDeferred();
+      vi.spyOn(owner.handle, "waitForExit").mockReturnValue(exit.promise);
+      if (state === "retiring") {
+        owner.handle.close("idle");
+      }
+      await vi.advanceTimersByTimeAsync(100);
+      const launch = vi.fn(() => "answer");
+      const settled = vi.fn();
+      const retry = runTurn(context, launch, { liveSession: true, forceNewSession: true })
+        .catch((error: unknown) => error)
+        .finally(settled);
+      await vi.advanceTimersByTimeAsync(1);
+      setRuntimeConfigSnapshot({ agents: { defaults: { cliLiveSessionMax: cap } } });
+      exit.resolve();
+      expect(owner.close).toHaveBeenCalledWith(state === "live" ? "restart" : "idle");
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toHaveBeenCalledOnce();
+      const result = await retry;
+      if (cap === 2) {
+        expect(result).toBe("answer");
+        expect(launch).toHaveBeenCalledOnce();
+      } else {
+        expect(result).toMatchObject({ code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE });
+        expect(hasModelFallbackStop(result)).toBe(false);
+        expect(launch).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("lets a user replace a session when required cleanup outlasts the slot limit", async () => {
+    vi.useFakeTimers();
+    const config = {
+      agents: { defaults: { cliLiveSessionMax: 1 } },
+      timeouts: { "agent.cli-session-slot-user": 100 },
+    };
+    const { context } = await createExecution({ config });
+    context.params.trigger = "user";
+    const owner = await registerOwnerSession(context, "old");
+    const exit = createDeferred();
+    vi.spyOn(owner.handle, "waitForExit").mockReturnValue(exit.promise);
+    context.systemPrompt = "Changed prompt";
+    context.params.onCommandStart = vi.fn(async () => {});
+    const launch = vi.fn(() => "answer");
+    const pending = runTurn(context, launch, { liveSession: true, useResume: true }).catch(
+      (error: unknown) => error,
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(200);
+      expect(owner.close).toHaveBeenCalledWith("restart");
+      expect(launch).not.toHaveBeenCalled();
+    } finally {
+      exit.resolve();
+    }
+    await expect(pending).resolves.toBe("answer");
+    expect(launch).toHaveBeenCalledOnce();
+
+    await vi.advanceTimersByTimeAsync(150);
+    const { context: other } = await createExecution({ config });
+    const [busy] = await fillLiveSessions(other, 1);
+    assert(busy);
+    const retry = runTurn(context, launch, { liveSession: true }).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(50);
+    busy.handle.close("abort");
+    expect(launch).toHaveBeenCalledOnce();
+    await expect(retry).resolves.toBe("answer");
+    expect(launch).toHaveBeenCalledTimes(2);
+  });
 
   it.each(["pre-handoff", "sdk-encoder", "iterator-restart"] as const)(
     "stops fallback with cleanup timeout when predecessor replacement stalls (%s)",

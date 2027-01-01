@@ -1,5 +1,5 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { truncateSanitizedExternalContent } from "openclaw/plugin-sdk/security-runtime";
+import { truncateModelText } from "openclaw/plugin-sdk/security-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { jsonResult } from "openclaw/plugin-sdk/tool-results";
 import { extractFeishuApiErrorMeta } from "./comment-shared.js";
@@ -9,8 +9,7 @@ export function feishuExternalToolResult<TDetails>(details: TDetails) {
     content: [
       {
         type: "text" as const,
-        text: truncateSanitizedExternalContent(JSON.stringify(details), Number.MAX_SAFE_INTEGER)
-          .text,
+        text: truncateModelText(JSON.stringify(details), Number.MAX_SAFE_INTEGER).text,
       },
     ],
     details,
