@@ -23,6 +23,7 @@ import {
   listWorkshopArchive,
   listWorkshopSkills,
   pruneArchivedWorkshopSkill,
+  readWorkshopArchivedAtMs,
   WorkshopWriteError,
 } from "./library.js";
 import { getWorkshopRuntime, readWorkshopRuntimeConfig, workshopLog } from "./runtime.js";
@@ -182,11 +183,14 @@ export async function runWorkshopDecayPass(
       if (archivedThisPass.has(entry.name)) {
         continue;
       }
+      const durableArchivedAtMs = await readWorkshopArchivedAtMs(config, agentId, entry.name);
       const latestChange = latestChangeBySkill.get(entry.name);
       const decision = evaluateArchivedSkillPruneDecision({
         nowMs,
         live: entry.live,
-        archivedAtMs: latestChange?.action === "archive" ? latestChange.createdAtMs : undefined,
+        archivedAtMs:
+          durableArchivedAtMs ??
+          (latestChange?.action === "archive" ? latestChange.createdAtMs : undefined),
         newestVersionCreatedAtMs: entry.versions[0]?.createdAtMs,
         cronReferenced: mentionsSkill(cronText, entry.name),
         smartDecayEnabled: true,

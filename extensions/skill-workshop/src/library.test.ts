@@ -564,7 +564,7 @@ describe("archiveUnusedWorkshopSkills", () => {
   const createNamed = (name: string) => create("1. Do it.", name, `${name} steps`);
   const baselineStore = () =>
     run(() =>
-      getWorkshopRuntime().state.openKeyedStoreV2<{ sinceMs: number }>({
+      getWorkshopRuntime().state.openKeyedStoreV2<cleanupBaselineModule.CleanupObservation>({
         namespace: "unused-archive-baseline",
         retention: "retained",
       }),
@@ -979,7 +979,7 @@ describe("archiveUnusedWorkshopSkills", () => {
     expect(await liveNames()).toContain("cron-kept");
   });
 
-  it("honors a Labs reset mid-scan before committing an accelerated archive", async () => {
+  it("honors a Labs reset before committing an eligible accelerated archive", async () => {
     const labsConfig: OpenClawConfig = {
       ...config,
       agents: {
@@ -989,10 +989,11 @@ describe("archiveUnusedWorkshopSkills", () => {
         },
       },
     };
-    const startMs = Date.now() - 10 * DAY_MS;
+    const startMs = Date.now();
     await baselineStore().delete("main");
-    await createNamed("never-used");
+    await createNamed("eligible-keep");
     let activeConfig: OpenClawConfig = labsConfig;
+    let shouldResetOnCheck = false;
     const runtime = run(() => getWorkshopRuntime());
     run(() =>
       setWorkshopRuntime({
@@ -1000,8 +1001,8 @@ describe("archiveUnusedWorkshopSkills", () => {
         config: { ...runtime.config, current: () => activeConfig },
         skills: {
           ...runtime.skills,
-          readUsage: async ({ skillFiles }) => {
-            if (skillFiles.length > 0) {
+          readUsage: async () => {
+            if (shouldResetOnCheck) {
               activeConfig = config;
             }
             return { tracked: true, usage: new Map() };
@@ -1022,11 +1023,17 @@ describe("archiveUnusedWorkshopSkills", () => {
           startMs + 2 * DAY_MS + i * 1000,
         );
       }
+      shouldResetOnCheck = true;
       expect(await runWorkshopDecayPass(labsConfig, "main", startMs + 10 * DAY_MS)).toEqual({
         archived: [],
         pruned: [],
       });
-      expect(await liveNames()).toContain("never-used");
+      expect(await liveNames()).toContain("eligible-keep");
+
+      shouldResetOnCheck = false;
+      activeConfig = labsConfig;
+      const archivedPass = await runWorkshopDecayPass(labsConfig, "main", startMs + 10 * DAY_MS);
+      expect(archivedPass.archived.map((change) => change.skillName)).toEqual(["eligible-keep"]);
     } finally {
       run(() => setWorkshopRuntime(runtime));
     }
@@ -1075,13 +1082,49 @@ describe("archiveUnusedWorkshopSkills", () => {
       ).toBe(false);
       expect(await fs.stat(versionDir)).toBeTruthy();
 
+      await createNamed("evicted-history");
+      await lib.archiveWorkshopSkill(ctx, { name: "evicted-history" });
+      const evictedEntry = (await versions()).find((item) => item.name === "evicted-history")!;
+      const evictedDir = path.join(
+        resolveWorkshopSkillsDir({}, "main"),
+        ".archive",
+        "evicted-history",
+      );
+      const evictedOldId = `${new Date(oldMs).toISOString().replace(/[-:.]/g, "")}-archive`;
+      await fs.rename(
+        path.join(evictedDir, evictedEntry.versions[0]!.id),
+        path.join(evictedDir, evictedOldId),
+      );
+      await fs.writeFile(path.join(evictedDir, ".archived-at"), `${oldMs}\n`);
+      for (let i = 0; i < 505; i += 1) {
+        await recordWorkshopChange({
+          id: `evict-${i}`,
+          agentId: "main",
+          skillName: "peer-noise",
+          action: "patch",
+          actor: "agent",
+          summary: "churn",
+          createdAtMs: Date.now() + i,
+        });
+      }
+      expect(
+        await lib.pruneArchivedWorkshopSkill(
+          { config: labsConfig, agentId: "main" },
+          { name: "evicted-history" },
+          Date.now() - 30 * DAY_MS,
+        ),
+      ).toBe(true);
+      expect((await versions()).some((item) => item.name === "evicted-history")).toBe(false);
+
       const outsideRoot = path.join(
         path.dirname(resolveWorkshopSkillsDir({}, "main")),
         "outside-archive",
       );
-      const outsideTarget = path.join(outsideRoot, "escape-skill", "20200101T000000000Z-archive");
+      const outsideSkillDir = path.join(outsideRoot, "escape-skill");
+      const outsideTarget = path.join(outsideSkillDir, "20200101T000000000Z-archive");
       await fs.mkdir(outsideTarget, { recursive: true });
       await fs.writeFile(path.join(outsideTarget, "SKILL.md"), skill("escape-skill", "keep"));
+      await fs.writeFile(path.join(outsideSkillDir, ".archived-at"), `${oldMs}\n`);
       const archiveParent = path.join(resolveWorkshopSkillsDir({}, "main"), ".archive");
       await fs.rm(archiveParent, { recursive: true, force: true });
       await fs.symlink(outsideRoot, archiveParent);
@@ -1089,7 +1132,7 @@ describe("archiveUnusedWorkshopSkills", () => {
         await lib.pruneArchivedWorkshopSkill(
           { config: labsConfig, agentId: "main" },
           { name: "escape-skill" },
-          oldMs + 30 * DAY_MS,
+          Date.now() - 30 * DAY_MS,
         ),
       ).toBe(false);
       expect(await fs.readFile(path.join(outsideTarget, "SKILL.md"), "utf8")).toContain("keep");
