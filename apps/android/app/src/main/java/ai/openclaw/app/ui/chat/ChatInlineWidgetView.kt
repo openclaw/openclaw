@@ -23,6 +23,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -39,14 +40,13 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -159,25 +159,29 @@ internal fun ChatInlineWidget(
   val resource = resolvedResource
   when {
     resource != null && isolatedProfileSupported -> {
+      val allowsScripts = preview.sandbox == "scripts"
+      // The conversation and the sheet show one live document, so choices survive expanding and returning.
+      val widget = remember(resource, allowsScripts) { InlineWidgetWebViewHandle(resource, allowsScripts) { rendererGone -> handleFailure(resource, rendererGone) } }
+      DisposableEffect(widget) { onDispose { widget.release() } }
       ChatWidgetSurface(
         preview = preview,
-        resource = resource,
+        widget = widget,
+        active = !expanded,
         modifier =
           Modifier
             .fillMaxWidth()
             .height(preview.height.dp)
             .clip(RoundedCornerShape(14.dp))
             .border(1.dp, ClawTheme.colors.border, RoundedCornerShape(14.dp)),
-        onFailure = { rendererGone -> handleFailure(resource, rendererGone) },
         onExpand = { expanded = true },
       )
       if (expanded) {
         ChatMediaSheet(preview.title?.trim()?.takeIf(String::isNotEmpty) ?: nativeString("Preview"), onDismiss = { expanded = false }) {
           ChatWidgetSurface(
             preview = preview,
-            resource = resource,
+            widget = widget,
+            active = true,
             modifier = Modifier.fillMaxWidth().weight(1f),
-            onFailure = { rendererGone -> handleFailure(resource, rendererGone) },
           )
         }
       }
@@ -207,16 +211,15 @@ internal fun ChatInlineWidget(
 @Composable
 private fun ChatWidgetSurface(
   preview: ChatWidgetPreview,
-  resource: ChatWidgetResource,
+  widget: InlineWidgetWebViewHandle,
+  active: Boolean,
   modifier: Modifier,
-  onFailure: (Boolean) -> Unit,
   onExpand: (() -> Unit)? = null,
 ) {
-  var exportTarget by remember(resource) { mutableStateOf<WebView?>(null) }
-  var exportInFlight by remember(resource) { mutableStateOf(false) }
+  var exportTarget by remember(widget) { mutableStateOf<WebView?>(null) }
+  var exportInFlight by remember(widget) { mutableStateOf(false) }
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
-  val allowsScripts = preview.sandbox == "scripts"
 
   fun export(destination: ChatWidgetExportDestination) {
     val webView = exportTarget ?: return
@@ -246,20 +249,13 @@ private fun ChatWidgetSurface(
   }
 
   Box(modifier.background(ClawTheme.colors.surface)) {
-    // Resource identity owns the WebView, isolated profile, and cleanup handle together.
-    key(resource, allowsScripts) {
-      InlineWidgetWebView(
-        resource = resource,
-        allowsScripts = allowsScripts,
-        onLongPress = { webView -> if (!exportInFlight) exportTarget = webView },
-        onRelease = { webView -> if (exportTarget === webView) exportTarget = null },
-        onFailure = { onFailure(false) },
-        onRendererGone = {
-          exportTarget = null
-          onFailure(true)
-        },
-      )
-    }
+    // The host stays in place while the sheet borrows the view, so the conversation keeps its layout.
+    AndroidView(
+      modifier = Modifier.fillMaxSize(),
+      factory = { FrameLayout(it) },
+      update = { host -> if (active) widget.attach(host) { webView -> if (!exportInFlight) exportTarget = webView } },
+      onRelease = FrameLayout::removeAllViews,
+    )
     onExpand?.let {
       Box(
         Modifier.align(Alignment.TopEnd).size(ClawTheme.spacing.touchTarget).clickable(role = Role.Button, onClick = it),
@@ -296,71 +292,66 @@ private fun ChatWidgetSurface(
   }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
-@Suppress("DEPRECATION")
-@Composable
-private fun InlineWidgetWebView(
-  resource: ChatWidgetResource,
-  allowsScripts: Boolean,
-  onLongPress: (WebView) -> Unit,
-  onRelease: (WebView) -> Unit,
-  onFailure: () -> Unit,
-  onRendererGone: () -> Unit,
+// Resource identity owns the WebView, isolated profile, and cleanup together.
+private class InlineWidgetWebViewHandle(
+  private val resource: ChatWidgetResource,
+  private val allowsScripts: Boolean,
+  private val onFailure: (rendererGone: Boolean) -> Unit,
 ) {
-  val profileName = remember(resource, allowsScripts) { newInlineWidgetProfileName() }
-  val handle = remember(profileName) { InlineWidgetWebViewHandle() }
-  val currentOnLongPress by rememberUpdatedState(onLongPress)
-  val currentOnRelease by rememberUpdatedState(onRelease)
-  AndroidView(
-    modifier = Modifier.fillMaxSize(),
-    factory = { context ->
-      val webView = createIsolatedWebView(context, profileName)
-      val client =
-        InlineWidgetWebViewClient(
-          resource = resource,
-          onFailure = onFailure,
-          onRendererGone = onRendererGone,
-        )
-      handle.bind(client)
-      webView.apply {
-        setOnLongClickListener {
-          currentOnLongPress(this)
-          true
-        }
-        settings.setAllowContentAccess(false)
-        settings.setAllowFileAccess(false)
-        settings.setAllowFileAccessFromFileURLs(false)
-        settings.setAllowUniversalAccessFromFileURLs(false)
-        settings.setSafeBrowsingEnabled(true)
-        settings.javaScriptEnabled = allowsScripts
-        settings.domStorageEnabled = false
-        settings.cacheMode = WebSettings.LOAD_NO_CACHE
-        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-        settings.javaScriptCanOpenWindowsAutomatically = false
-        settings.setSupportMultipleWindows(false)
-        isHorizontalScrollBarEnabled = false
-        webViewClient = client
-        loadUrl(resource.url)
-      }
-    },
-    onRelease = { webView ->
-      currentOnRelease(webView)
-      handle.release(webView)
-      deleteInlineWidgetProfile(profileName)
-    },
-  )
-}
-
-private class InlineWidgetWebViewHandle {
+  private val profileName = newInlineWidgetProfileName()
   private var client: InlineWidgetWebViewClient? = null
+  private var webView: WebView? = null
 
-  fun bind(client: InlineWidgetWebViewClient) {
-    this.client = client
+  fun attach(
+    host: FrameLayout,
+    onLongPress: (WebView) -> Unit,
+  ) {
+    val view = webView ?: create(host.context).also { webView = it }
+    view.setOnLongClickListener {
+      onLongPress(view)
+      true
+    }
+    if (view.parent === host) return
+    (view.parent as? ViewGroup)?.removeView(view)
+    host.addView(view)
+    view.postInvalidateOnAnimation()
   }
 
-  fun release(view: WebView) {
+  fun release() {
+    val view = webView ?: return
+    webView = null
+    (view.parent as? ViewGroup)?.removeView(view)
     client?.release(view)
     client = null
+    deleteInlineWidgetProfile(profileName)
+  }
+
+  @SuppressLint("SetJavaScriptEnabled")
+  @Suppress("DEPRECATION")
+  private fun create(context: Context): WebView {
+    val client =
+      InlineWidgetWebViewClient(
+        resource = resource,
+        onFailure = { onFailure(false) },
+        onRendererGone = { onFailure(true) },
+      )
+    this.client = client
+    return createIsolatedWebView(context, profileName).apply {
+      settings.setAllowContentAccess(false)
+      settings.setAllowFileAccess(false)
+      settings.setAllowFileAccessFromFileURLs(false)
+      settings.setAllowUniversalAccessFromFileURLs(false)
+      settings.setSafeBrowsingEnabled(true)
+      settings.javaScriptEnabled = allowsScripts
+      settings.domStorageEnabled = false
+      settings.cacheMode = WebSettings.LOAD_NO_CACHE
+      settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+      settings.javaScriptCanOpenWindowsAutomatically = false
+      settings.setSupportMultipleWindows(false)
+      isHorizontalScrollBarEnabled = false
+      webViewClient = client
+      loadUrl(resource.url)
+    }
   }
 }
 
@@ -370,9 +361,13 @@ internal fun createIsolatedWebView(
   context: Context,
   profileName: String,
 ): WebView {
-  pruneStaleInlineWidgetProfiles()
-  check(WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) { "isolated WebView profiles are unavailable" }
-  return WebView(context).also { WebViewCompat.setProfile(it, profileName) }
+  if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+    pruneStaleInlineWidgetProfiles()
+    val webView = WebView(context)
+    WebViewCompat.setProfile(webView, profileName)
+    return webView
+  }
+  error("isolated WebView profiles are unavailable")
 }
 
 private fun pruneStaleInlineWidgetProfiles() {

@@ -157,6 +157,7 @@ describe("usage.status provider usage cache", () => {
           ...google,
           authProfileId: id ?? "google:first",
           accountEmail: "fixture@example.com",
+          updatedAt: now - 60_000,
           windows: [
             {
               label: "Monthly allowance",
@@ -184,7 +185,13 @@ describe("usage.status provider usage cache", () => {
       );
       expect(payload).toEqual({
         updatedAt: now,
-        providers: [{ ...google, windows: [{ label: "Monthly allowance", usedPercent }] }],
+        providers: [
+          {
+            ...google,
+            windows: [{ label: "Monthly allowance", usedPercent }],
+            updatedAt: now - 60_000,
+          },
+        ],
       });
     }
     expect(await runUsageStatus()).toEqual(cached);

@@ -179,6 +179,62 @@ describe("cron default failure-alert route", () => {
     },
   );
 
+  it.each([
+    { mode: "announce" },
+    { mode: undefined },
+    { channel: "last" },
+    { mode: "webhook", to: undefined },
+  ] as const)(
+    "preserves the configured webhook for untouched nested selectors %j",
+    (failureDestination) => {
+      expect(
+        resolve(
+          {
+            delivery: globalDelivery,
+            failureAlert: { mode: "webhook", to: "https://example.test/alerts" },
+          },
+          { delivery: { mode: "announce", failureDestination } },
+        ),
+      ).toMatchObject({ mode: "webhook", to: "https://example.test/alerts", threadId: undefined });
+    },
+  );
+
+  it.each([
+    [
+      { mode: "announce" },
+      { mode: "webhook", to: "https://example.test/alerts", accountId: "webhook-account" },
+    ],
+    [
+      { mode: "announce", to: undefined },
+      { mode: "webhook", to: "https://example.test/alerts", accountId: "webhook-account" },
+    ],
+    [
+      { mode: "announce", accountId: undefined },
+      { mode: "webhook", to: "https://example.test/alerts", accountId: "webhook-account" },
+    ],
+    [
+      { channel: "slack", to: "channel:C123" },
+      { mode: "webhook", to: "https://example.test/alerts", accountId: "webhook-account" },
+    ],
+  ] as const)(
+    "preserves the job webhook fallback for untouched nested selectors: %j",
+    (failureDestination, expected) => {
+      expect(
+        resolve(
+          {
+            delivery: globalDelivery,
+            failureAlert: {
+              mode: "webhook",
+              to: "https://example.test/alerts",
+              accountId: "webhook-account",
+            },
+          },
+          { delivery: { mode: "announce", failureDestination }, failureAlert: { mode: "webhook" } },
+        ),
+      ).toMatchObject(expected);
+    },
+  );
+
   it("uses the primary default for implicit announce failures", () => {
     expect(
       resolve(

@@ -265,6 +265,14 @@ On Linux with glibc, managed services and the Docker image set `MALLOC_ARENA_MAX
 
 A systemd service that OpenClaw installed before 2026.12.1 normally gets the variable at its first restart after an update. To opt out, set another value instead of removing the variable. If the Gateway still runs without it, for example from a unit you wrote yourself, add `Environment=MALLOC_ARENA_MAX=2` to the service's unit, reload systemd with `daemon-reload`, and restart the service.
 
+When you start the Gateway yourself, from a shell or another process manager, set the variable before it starts:
+
+```bash
+MALLOC_ARENA_MAX=2 openclaw gateway run
+```
+
+Setting it in OpenClaw config or a `.env` file is too late, because glibc reads it once at process start. A lower limit saves memory but can slow down work that allocates a lot. Try `4` if you notice that.
+
 Related:
 
 - [Gateway health](/gateway/health)

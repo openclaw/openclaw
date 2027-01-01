@@ -122,7 +122,6 @@ export function SidebarAgentRoster(props: {
     presented,
   );
   const pinnedCards = createMemo(() => cards().filter((card) => pinnedIds().has(card.id)));
-  // Groups have variable heights; only fixed-height links belong in the agent window.
   const sessionCards = createMemo(() => cards().filter((card) => sessionSection(card.id)));
   const emptyCards = createMemo(() =>
     cards().filter((card) => !pinnedIds().has(card.id) && !sessionSection(card.id)),
@@ -408,6 +407,8 @@ export function SidebarAgentRoster(props: {
           top: position(),
         }}
         onFocusIn={() => rosterWindow.focus(card().id)}
+        data-index={rosterWindow.index(card().id)}
+        ref={rosterWindow.measure()}
         data-agent-group={card().id}
         aria-label={card().name}
       >
@@ -456,6 +457,14 @@ export function SidebarAgentRoster(props: {
               </Show>
             </span>
           </a>
+          <Show when={main()?.unread}>
+            <span
+              class="session-unread-dot"
+              role="img"
+              aria-label={t("sessionsView.unread")}
+              title={t("sessionsView.unread")}
+            />
+          </Show>
           <span class="sidebar-agent-roster__signals">
             <TeamSessionSlots {...headerSummary()} />
           </span>

@@ -17,11 +17,14 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
-/** The Gateway default is "scripts"; "strict" keeps third-party players out of the chat. */
-internal fun resolveGatewayAllowsEmbedScripts(config: JsonObject?): Boolean {
+/** The Gateway default is "scripts", but it withholds this setting from non-admins, so their omission grants nothing. */
+internal fun resolveGatewayAllowsEmbedScripts(
+  config: JsonObject?,
+  adminView: Boolean,
+): Boolean {
   if (config == null) return false
   val controlUi = (config["gateway"] as? JsonObject)?.get("controlUi") as? JsonObject
-  return (controlUi?.get("embedSandbox").asJsonStringOrNull() ?: "scripts") in setOf("scripts", "trusted")
+  return (controlUi?.get("embedSandbox").asJsonStringOrNull() ?: "scripts".takeIf { adminView }) in setOf("scripts", "trusted")
 }
 
 internal fun resolveGatewayMediaBasePath(

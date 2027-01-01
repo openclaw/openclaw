@@ -84,19 +84,27 @@ class ChatImagePreviewTest {
     checkNotNull(ShadowContentResolver.getProvider(Uri.parse("content://${app.packageName}.fileprovider")))
     val photos = listOf("Roof", "Trees", "Sky").map { ChatPhoto(alt = it, fileName = "$it.png", artifactId = it) }
     val bytes = photos.associate { it.artifactId to pngFixture(it.alt.orEmpty()) }
-    var skyFails = true
-    showPhotos(photos) { id -> if (id == "Sky" && skyFails) null else GatewayLoadedImage(checkNotNull(bytes[id]), "image/png") }
+    val unavailable = mutableSetOf("Sky")
+    showPhotos(photos) { id -> if (id in unavailable) null else GatewayLoadedImage(checkNotNull(bytes[id]), "image/png") }
+    unavailable.add("Trees")
     composeRule.onNodeWithContentDescription("Trees", useUnmergedTree = true).performTouchInput { click(center) }
     drainImageDecode()
     composeRule.onNodeWithText("2 of 3").assertIsDisplayed()
     composeRule.onNodeWithText("Trees").assertIsDisplayed()
+    composeRule.onNodeWithContentDescription("Zoom in").assertIsDisplayed()
+    composeRule.onNodeWithContentDescription("Share Trees.png").assertDoesNotExist()
+    unavailable.remove("Trees")
+    composeRule.onNodeWithText("Retry").performClick()
+    drainImageDecode()
+    composeRule.onNodeWithContentDescription("Share Trees.png").assertIsDisplayed()
+    composeRule.onNodeWithText("Retry").assertDoesNotExist()
     capture("album")
     composeRule.onNode(isDialog()).performTouchInput { swipe(center + Offset(120f, 0f), center - Offset(140f, 0f)) }
     drainImageDecode()
     composeRule.onNodeWithText("3 of 3").assertIsDisplayed()
     composeRule.onNodeWithText("Couldn’t open this photo").assertIsDisplayed()
     composeRule.onNodeWithContentDescription("Share Sky.png").assertDoesNotExist()
-    skyFails = false
+    unavailable.remove("Sky")
     composeRule.onNodeWithText("Retry").performClick()
     drainImageDecode()
     composeRule.onNodeWithContentDescription("Share Sky.png").performClick()

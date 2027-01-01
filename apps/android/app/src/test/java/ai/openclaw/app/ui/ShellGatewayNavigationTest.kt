@@ -102,7 +102,7 @@ class ShellGatewayNavigationTest {
       val searchResults = hasScrollAction() and hasAnyDescendant(hasSetTextAction())
       val providersResult =
         composeRule.onNode(
-          hasText("Providers & Models") and hasClickAction() and hasAnyAncestor(searchResults),
+          hasText("Providers & models") and hasClickAction() and hasAnyAncestor(searchResults),
         )
       providersResult.performScrollTo()
       providersResult.performClick()
@@ -115,7 +115,7 @@ class ShellGatewayNavigationTest {
         composeRule.onNodeWithText("Manage Gateways").performClick()
         composeRule.waitForIdle()
       }
-      composeRule.onNodeWithText("Connection between this phone and OpenClaw.").assertIsDisplayed()
+      composeRule.onNodeWithText("Scan QR code").assertIsDisplayed()
       composeRule.runOnIdle {
         assertNull(model.requestedHomeDestination.value)
         assertNull(model.requestedSettingsRoute.value)

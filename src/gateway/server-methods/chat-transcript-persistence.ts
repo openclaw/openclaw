@@ -22,10 +22,15 @@ import { withPreparedTranscriptCorrection } from "../../config/sessions/session-
 import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
 import { withoutSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import type { SessionLifecycleRevisionExpectation } from "../../config/sessions/session-transcript-turn-lifecycle.types.js";
+import {
+  isTemporaryStorageFailure,
+  saveWhenStorageAllows,
+} from "../../config/sessions/storage-wait.js";
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
 import { resolveMirroredTranscriptText } from "../../config/sessions/transcript-mirror.js";
 import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
 import { splitMediaFromOutput } from "../../media/parse.js";
+import { getGatewayRestartDrainSignal } from "../../process/gateway-work-admission.js";
 import {
   ASSISTANT_DISPLAY_CONTENT_FIELD,
   readAssistantDisplayContent,
@@ -663,6 +668,7 @@ export async function persistAbortedPartial(params: {
   context: { logGateway: { warn: (message: string) => void } };
   snapshot: AbortedPartialSnapshot;
   producerSettled?: true;
+  onWaiting?: () => void;
   previousWriterRunId?: string;
   missingToolResultText?: string;
 }): Promise<string | undefined> {
@@ -698,14 +704,27 @@ export async function persistAbortedPartial(params: {
       return undefined;
     }
   }
-  const appended = await appendInjectedAssistantMessageToTranscript({
-    ...snapshot.value,
-    abortMeta: {
-      ...snapshot.value.abortMeta,
-      ...(params.producerSettled ? { producerSettled: true } : {}),
-      ...(params.previousWriterRunId ? { previousWriterRunId: params.previousWriterRunId } : {}),
-    },
-  });
+  let waiting = false;
+  const append = async () => {
+    const result = await appendInjectedAssistantMessageToTranscript({
+      ...snapshot.value,
+      abortMeta: {
+        ...snapshot.value.abortMeta,
+        ...(params.producerSettled ? { producerSettled: true } : {}),
+        ...(params.previousWriterRunId ? { previousWriterRunId: params.previousWriterRunId } : {}),
+      },
+    });
+    if (params.producerSettled && isTemporaryStorageFailure(result.cause)) {
+      if (!waiting) {
+        waiting = true;
+        params.context.logGateway.warn(`A stopped reply is waiting to be saved: ${result.error}`);
+        params.onWaiting?.();
+      }
+      throw result.cause;
+    }
+    return result;
+  };
+  const appended = await saveWhenStorageAllows(append, getGatewayRestartDrainSignal());
   if (appended.skipped || appended.ok) {
     return undefined;
   }

@@ -590,7 +590,7 @@ internal class WearViewModel(
 
   fun refreshAfterReturning() {
     val current = mutableState.value
-    if (!current.loading && current.failure == WearConversationFailure.PHONE_UNAVAILABLE) refresh()
+    if (!current.loading && (pendingNotificationSession?.inputId != null || current.failure == WearConversationFailure.PHONE_UNAVAILABLE)) refresh()
   }
 
   fun refreshFromControls() {
@@ -1572,6 +1572,7 @@ internal class WearViewModel(
             return@launch
           }
           val liveStream = historyLoadTracker.finish(loadToken)
+          val deferNotificationDraft = inputId != null && !app.isActivityVisible()
           val target = state.value.draftTarget
           drafts.value[target]?.attempt?.let { attempt ->
             originalsOfPendingCopies[attempt]?.let { prior ->
@@ -1586,7 +1587,7 @@ internal class WearViewModel(
             transcript.terminalFor(runId)?.let { terminal -> settleDraft(target, runId, accepted = true, terminal = terminal) }
           }
           if (transcript.sessionKey == session.key) {
-            if (target != null && inputId != null && reply != null && drafts.value[target]?.attempt == null) {
+            if (!deferNotificationDraft && target != null && inputId != null && reply != null && drafts.value[target]?.attempt == null) {
               val text = combinedDraft(target, reply) ?: reply
               if (text.codePointCount(0, text.length) <= WearProtocol.MAX_MESSAGE_CHARS) {
                 editDraft(target, text)
@@ -1614,7 +1615,7 @@ internal class WearViewModel(
               sourceNodeId = transcript.phoneNodeId,
             )
           loadJob = null
-          pendingNotificationSession = null
+          if (!deferNotificationDraft) pendingNotificationSession = null
           mutableState.update {
             it
               .copy(

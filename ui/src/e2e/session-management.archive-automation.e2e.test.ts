@@ -128,4 +128,88 @@ suite.define(() => {
       ).toEqual([]);
       expect(await page.locator("openclaw-modal-dialog dialog[open]").count()).toBe(0);
     }));
+
+  it.each([
+    { who: "admin", canManage: true },
+    { who: "owner", canManage: true },
+    { who: "member", canManage: false },
+  ])("shows the $who what stayed on after an archive", ({ who, canManage }) =>
+    suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const main = sessionRow("agent:main:main", "Main", 1);
+      const target = sessionRow("agent:main:nightly", "Nightly owner", 2, {
+        hasAutomation: true,
+        sharingRole: "owner",
+      });
+      const linked = { ...job, configRevision: "digest-rev", canManage };
+      const listed = (jobs: CronJob[]) =>
+        cronListResponseFixture({
+          jobs,
+          snapshotRevision: "archive-automation-1",
+          total: jobs.length,
+          limit: 10,
+          offset: 0,
+          nextOffset: null,
+          hasMore: false,
+        });
+      const gateway = await ui.installSessionRows(page, [main, target], {
+        sessionKey: main.key,
+        sessionArchiveFiltering: true,
+        ...(who === "admin" ? {} : { operatorScopes: ["operator.read", "operator.write"] }),
+        methodResponses: {
+          "cron.get": linked,
+          "cron.update": { ...linked, enabled: false },
+          "cron.list": listed([linked]),
+          "sessions.describe": { session: target },
+          "sessions.patch": {
+            ok: true,
+            key: target.key,
+            entry: { sessionId: target.sessionId, archivedAt: 1 },
+            automationPause:
+              who === "admin"
+                ? {
+                    status: "failed",
+                    reason: "update",
+                    paused: 0,
+                    skipped: 0,
+                    failures: { enabled: 1, disabled: 0, unknown: 0 },
+                  }
+                : { status: "skipped", reason: "requires-admin" },
+          },
+        },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, main.key));
+      const row = page.locator('.sidebar-recent-session[data-session-key="' + target.key + '"]');
+      await ui.visible(row);
+      await ui.archiveSession(page, row, "sidebar");
+      const dialog = await waitForConfirmModal(page);
+      await gateway.setMethodResponse("sessions.describe", {
+        session: { ...target, archived: true },
+      });
+      await dialog.getByRole("button", { name: "Archive anyway", exact: true }).click();
+      await ui.sessionPatch(gateway, target.key, { archived: true });
+      await ui.visible(
+        page.getByText(
+          canManage
+            ? "Still on: “Nightly digest”. Scheduled runs continue."
+            : "Only an administrator can pause “Nightly digest”. Scheduled runs continue until then.",
+        ),
+      );
+      await captureUiProof(suite, page, "archive-automation-" + who + ".png");
+      await ui.expectNoRequests(gateway, "cron.update");
+      if (!canManage) {
+        expect(await page.getByRole("button", { name: /^Pause(:|$)/ }).count()).toBe(0);
+        return;
+      }
+      await gateway.setMethodResponse(
+        "cron.list",
+        listed([linked, { ...linked, id: "unnamed", name: "Turned on later" }]),
+      );
+      await ui.button(page, "Pause: “Nightly digest”, Nightly owner").click();
+      await ui.visible(page.getByText("Automations paused."));
+      await expectRequestCountStable(gateway, "cron.update", 1);
+      expect(await gateway.waitForRequest("cron.update")).toMatchObject({
+        params: { id: linked.id, expectedConfigRevision: "digest-rev" },
+      });
+    }),
+  );
 });

@@ -78,30 +78,20 @@ private const val YOUTUBE_COVER_MAX_BYTES = 2 * 1024 * 1024
 private val embedTag = Regex("""\[embed\s+([^\]]*?)/]|\[embed\s+([^\]]*?[^\]/])]|\[/embed]""", RegexOption.IGNORE_CASE)
 private val embedAttribute = Regex("""(?:^|\s)([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
 
-/** Turns each live YouTube tag into its own card and leaves tags quoted in code, links or HTML as text. */
+/** Puts a card where each live YouTube tag stands and leaves tags quoted in code, links or HTML as text. */
 internal fun projectYouTubeEmbeds(content: List<ChatMessageContent>): List<ChatMessageContent> {
   if (content.none { it.hasEmbedTag() }) return content
-  val structuredIds = content.mapNotNull { parseYouTubeVideo(it.widget?.path)?.id }.toSet()
-  val shown = mutableSetOf<ChatYouTubeVideo>()
-  return content.flatMap { part ->
-    if (!part.hasEmbedTag()) return@flatMap listOf(part)
-    val cards = mutableListOf<ChatMessageContent>()
-    val prose =
-      stripYouTubeTags(part.text.orEmpty()) { video, title ->
-        if (video.id !in structuredIds && shown.add(video)) {
-          cards += ChatMessageContent(type = "canvas", widget = ChatWidgetPreview(title = title, path = video.watchUrl, preferredHeight = null, sandbox = "scripts"))
-        }
-      }
-    listOfNotNull(part.copy(text = prose).takeIf { prose.isNotBlank() }) + cards
-  }
+  val shown = content.mapNotNull { parseYouTubeVideo(it.widget?.path) }.toMutableSet()
+  return content.flatMap { part -> if (part.hasEmbedTag()) projectYouTubeTags(part, shown) else listOf(part) }
 }
 
 private fun ChatMessageContent.hasEmbedTag() = type == "text" && text?.contains("[embed", ignoreCase = true) == true
 
-private fun stripYouTubeTags(
-  text: String,
-  onVideo: (ChatYouTubeVideo, String?) -> Unit,
-): String {
+private fun projectYouTubeTags(
+  part: ChatMessageContent,
+  shown: MutableSet<ChatYouTubeVideo>,
+): List<ChatMessageContent> {
+  val text = part.text.orEmpty()
   val literal = literalMarkdownRanges(text)
   val tags =
     embedTag
@@ -109,21 +99,32 @@ private fun stripYouTubeTags(
       .filter { tag -> literal.none { tag.range.first in it } }
       .filter { tag -> text.substring(0, tag.range.first).takeLastWhile { it == '\\' }.length % 2 == 0 }
       .toList()
-  return buildString {
-    var cursor = 0
-    tags.forEachIndexed { index, tag ->
-      if (tag.range.first < cursor || tag.value.startsWith("[/")) return@forEachIndexed
-      val end = if (tag.value.endsWith("/]")) tag else tags.drop(index + 1).firstOrNull { it.value.startsWith("[/") } ?: return@forEachIndexed
-      val attributes =
-        embedAttribute.findAll(tag.groupValues[1] + tag.groupValues[2]).associate { it.groupValues[1].lowercase(Locale.US) to (it.groupValues[2] + it.groupValues[3]).trim() }
-      if (attributes["target"].let { it != null && it != "assistant_message" }) return@forEachIndexed
-      val video = parseYouTubeVideo(attributes["url"]) ?: return@forEachIndexed
-      append(text, cursor, tag.range.first)
-      cursor = end.range.last + 1
-      onVideo(video, attributes["title"]?.takeIf(String::isNotEmpty))
-    }
-    append(text, cursor, text.length)
+  val projected = mutableListOf<ChatMessageContent>()
+  val prose = StringBuilder()
+  var cursor = 0
+
+  fun flushProse() {
+    if (prose.isNotBlank()) projected += part.copy(text = prose.toString())
+    prose.clear()
   }
+
+  tags.forEachIndexed { index, tag ->
+    if (tag.range.first < cursor || tag.value.startsWith("[/")) return@forEachIndexed
+    val end = if (tag.value.endsWith("/]")) tag else tags.drop(index + 1).firstOrNull { it.value.startsWith("[/") } ?: return@forEachIndexed
+    val attributes =
+      embedAttribute.findAll(tag.groupValues[1] + tag.groupValues[2]).associate { it.groupValues[1].lowercase(Locale.US) to (it.groupValues[2] + it.groupValues[3]).trim() }
+    if (attributes["target"].let { it != null && it != "assistant_message" }) return@forEachIndexed
+    val video = parseYouTubeVideo(attributes["url"]) ?: return@forEachIndexed
+    prose.append(text, cursor, tag.range.first)
+    cursor = end.range.last + 1
+    if (shown.add(video)) {
+      flushProse()
+      projected += ChatMessageContent(type = "canvas", widget = ChatWidgetPreview(title = attributes["title"]?.takeIf(String::isNotEmpty), path = video.watchUrl, preferredHeight = null, sandbox = "scripts"))
+    }
+  }
+  prose.append(text, cursor, text.length)
+  flushProse()
+  return projected
 }
 
 private fun literalMarkdownRanges(text: String): List<IntRange> {
@@ -158,18 +159,24 @@ internal fun ChatYouTubeCard(
   var playing by remember(video) { mutableStateOf(false) }
   var attempt by remember(video) { mutableIntStateOf(0) }
   val playsHere = playbackAllowed && remember { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }
+  val canPlay = playsHere && !playbackBlocked
   val stop = remember(video) { { playing = false } }
 
   fun open() {
     runCatching { uriHandler.openUri(video.watchUrl) }
   }
 
+  fun play() {
+    ChatMediaPlaybackArbiter.startEmbed(stop)
+    playing = true
+  }
+
   LaunchedEffect(video, attempt) {
     if (cover == null) cover = loadCover(video.coverUrl)
     failed = cover == null
   }
-  LaunchedEffect(playsHere, playbackBlocked) {
-    if (!playsHere || playbackBlocked) ChatMediaPlaybackArbiter.stopEmbed(stop)
+  LaunchedEffect(canPlay) {
+    if (!canPlay) ChatMediaPlaybackArbiter.stopEmbed(stop)
   }
   LifecycleEventEffect(Lifecycle.Event.ON_STOP) { ChatMediaPlaybackArbiter.stopEmbed(stop) }
   DisposableEffect(stop) {
@@ -186,7 +193,12 @@ internal fun ChatYouTubeCard(
         actionLabel = nativeString("Retry"),
         onAction = {
           failed = false
-          attempt += 1
+          // A loaded cover means the player failed, so Retry resumes the video.
+          if (cover == null) {
+            attempt += 1
+          } else if (canPlay) {
+            play()
+          }
         },
       )
     } else {
@@ -222,19 +234,12 @@ internal fun ChatYouTubeCard(
                   .clip(CircleShape)
                   .background(ChatMediaStage.copy(alpha = 0.6f))
                   .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
-                  .clickable(role = Role.Button) {
-                    if (playsHere && !playbackBlocked) {
-                      ChatMediaPlaybackArbiter.startEmbed(stop)
-                      playing = true
-                    } else {
-                      open()
-                    }
-                  },
+                  .clickable(role = Role.Button) { if (canPlay) play() else open() },
               contentAlignment = Alignment.Center,
             ) {
               Icon(
-                ImageVector.vectorResource(if (playsHere) R.drawable.ic_symbol_play_arrow else R.drawable.ic_symbol_open_in_new),
-                contentDescription = if (playsHere) nativeString("Play video") else nativeString("Open on YouTube"),
+                ImageVector.vectorResource(if (canPlay) R.drawable.ic_symbol_play_arrow else R.drawable.ic_symbol_open_in_new),
+                contentDescription = if (canPlay) nativeString("Play video") else nativeString("Open on YouTube"),
                 modifier = Modifier.size(ClawTheme.spacing.icon),
                 tint = Color.White,
               )
