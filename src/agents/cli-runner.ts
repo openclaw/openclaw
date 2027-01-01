@@ -3,7 +3,7 @@ import { isAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.
 import { assertAgentRunLifecycleGenerationCurrent } from "../infra/agent-events.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { runWithTurnObjectCensus } from "../infra/turn-object-census.js";
-import type { ImageContent } from "../llm/types.js";
+import type { ImageContent, Usage } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   buildAgentHookContextChannelFields,
@@ -13,6 +13,7 @@ import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { isHostGeneratedInputProvenance } from "../sessions/input-provenance.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
+import { sanitizeAssistantVisibleTextWithProfile } from "../shared/text/assistant-visible-text.js";
 import { sleep } from "../utils/sleep.js";
 import {
   hasAcceptedSessionSpawn,
@@ -25,6 +26,7 @@ import {
 } from "./admitted-run-context.js";
 import type { CliOutput } from "./cli-output-contracts.js";
 import { isClaudeForegroundAgentToolName } from "./cli-output-records.js";
+import { hasCliRawToolProtocol } from "./cli-output-stream-output.js";
 import { resolveCliAssistantRows } from "./cli-runner/assistant-rows.js";
 import { runCliBeforeAgentReply } from "./cli-runner/before-agent-reply.js";
 import { readClaudeChildUsage } from "./cli-runner/claude-child-usage.js";
@@ -100,7 +102,7 @@ import {
 import { assertParticipationRuntime } from "./participation-ceiling.js";
 import { isRequiredReplyExpectation, resolveReplyExpectation } from "./reply-completion.js";
 import { resolveRunCensusTrigger } from "./run-census-trigger.js";
-import { isAgentRunDirectAbortReason } from "./run-termination.js";
+import { isAgentRunDirectAbortReason, isAgentRunRestartAbortReason } from "./run-termination.js";
 import { resolveEffectiveSessionReadOnly } from "./session-permission-exec-mode.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -532,10 +534,50 @@ async function runPreparedCliAgentOwned(
           ...(nativeOutput.pendingNativeText ? { pendingNativeText: report } : {}),
         }
       : nativeOutput;
+    const usedHistoryPrompt =
+      cliSessionIdToUse === undefined && context.openClawHistoryPrompt !== undefined;
+    let restart = false;
+    async function persistTurn(usage?: Usage, reply = prepareCliRunTerminalReply(context, output)) {
+      const parts = (reply.text && output.streamedTextParts) || reply.textParts;
+      const delivery = !params.privateCompletion && output.preToolText?.length;
+      const rows = resolveCliAssistantRows({
+        output,
+        preserveNativeWrites:
+          params.privateCompletion ||
+          isHostGeneratedInputProvenance(params.inputProvenance) ||
+          hookRunner?.hasHooks("before_message_write"),
+        deliveryText: delivery ? (parts?.join("\n\n") ?? reply.text) : undefined,
+        finalMessageText: reply.nativeFinalText,
+        cliSessionId: output.sessionId ?? cliSessionIdToUse,
+        nativeReplies: nativeReplies.replies.values(),
+        savedReplies: nativeReplies.turn.savedByReplyKey,
+        sourceReplyWasDelivered: reply.sourceReplyMirror.delivered,
+      });
+      const safe = (s: string) =>
+        sanitizeAssistantVisibleTextWithProfile(s, "history") === s && !hasCliRawToolProtocol(s);
+      if (restart && !rows.nativeIdentity && !safe(rows.text)) {
+        rows.text = "";
+      }
+      return persistCliAssistantTranscript({
+        runParams: params,
+        turn: nativeReplies.turn,
+        ...rows,
+        modelId: context.modelId,
+        usage,
+        stopReason: resolveCliAssistantStopReason(output),
+        yielded: output.yielded,
+        contextHandoff: usedHistoryPrompt ? context.contextHandoff : undefined,
+        tainted: turnTaint.observed,
+      });
+    }
     try {
       params.assertCurrent?.();
     } catch (error) {
       await persistStoppedFirstCliSession(error, output, cliSessionIdToUse);
+      restart = isAgentRunRestartAbortReason(params.abortSignal?.reason ?? error);
+      if (restart && !turnSideEffectsDisabled) {
+        await persistTurn().catch((e: unknown) => log.warn(`CLI save: ${formatErrorMessage(e)}`));
+      }
       throw error;
     }
     diagnosticLifecycle?.setPhase("resolve");
@@ -543,7 +585,7 @@ async function runPreparedCliAgentOwned(
       context,
       report ? { ...output, rawFinalText: report } : output,
     );
-    const { sourceReplyMirror, completedFinalSource } = preparedReply;
+    const { completedFinalSource } = preparedReply;
     const assistantText = preparedReply.text;
     const replyExpectation = resolveReplyExpectation(params);
     const authoredSilenceSettlesTurn =
@@ -625,10 +667,8 @@ async function runPreparedCliAgentOwned(
       preparedReply,
       assistantText,
       lastAssistant,
-      nativeReplies,
-      sourceReplyWasDelivered: sourceReplyMirror.delivered,
-      usedHistoryPrompt:
-        cliSessionIdToUse === undefined && context.openClawHistoryPrompt !== undefined,
+      persistTurn,
+      usedHistoryPrompt,
     };
   };
 
@@ -687,8 +727,7 @@ async function runPreparedCliAgentOwned(
         preparedReply,
         assistantText,
         lastAssistant,
-        nativeReplies,
-        sourceReplyWasDelivered,
+        persistTurn,
         usedHistoryPrompt,
       } = result;
       let completed: EmbeddedAgentRunResult | undefined;
@@ -734,36 +773,7 @@ async function runPreparedCliAgentOwned(
           turnUsage: output.diagnosticUsage,
         });
         const agentEndMessages = buildAgentEndMessages(lastAssistant);
-        const assistantTranscript = await persistCliAssistantTranscript({
-          runParams: params,
-          turn: nativeReplies.turn,
-          ...resolveCliAssistantRows({
-            output,
-            preserveNativeWrites:
-              params.privateCompletion ||
-              isHostGeneratedInputProvenance(params.inputProvenance) ||
-              hookRunner?.hasHooks("before_message_write"),
-            deliveryText:
-              !params.privateCompletion && output.preToolText?.length
-                ? ((
-                    (assistantText ? output.streamedTextParts : undefined) ??
-                    preparedReply.textParts
-                  )?.join("\n\n") ?? assistantText)
-                : undefined,
-            finalMessageText: preparedReply.nativeFinalText,
-            cliSessionId: effectiveCliSessionId,
-            nativeReplies: nativeReplies.replies.values(),
-            savedReplies: nativeReplies.turn.savedByReplyKey,
-            sourceReplyWasDelivered,
-          }),
-          modelId: context.modelId,
-          usage: pricedUsage.usage,
-          stopReason: resolveCliAssistantStopReason(output),
-          yielded: output.yielded,
-          // Only a request that sent the reseed records its view; a resumed session saw none.
-          contextHandoff: usedHistoryPrompt ? context.contextHandoff : undefined,
-          tainted: turnTaint.observed,
-        });
+        const assistantTranscript = await persistTurn(pricedUsage.usage, preparedReply);
         if (assistantTranscript.cliUsageWrite) {
           preparedContextAgentMeta.cliUsageWrite = assistantTranscript.cliUsageWrite;
         }
