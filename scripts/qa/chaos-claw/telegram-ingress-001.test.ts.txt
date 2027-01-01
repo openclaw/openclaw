@@ -1,0 +1,527 @@
+// extensions/telegram/src/telegram-ingress.telegram-ingress-001.test.ts
+// Use the stock forked extension database-worker project with this file as its
+// sole include. The only HTTP peer is bound to 127.0.0.1.
+import assert from "node:assert/strict";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { rename, stat, writeFile } from "node:fs/promises";
+import { text as readText } from "node:stream/consumers";
+import { isMainThread } from "node:worker_threads";
+import { isDeepStrictEqual } from "node:util";
+import * as completionWire from "../../../packages/ai/src/transports/openai-completions-params.js";
+import { isRuntimeContextMessage } from "../../../packages/llm-core/src/types.js";
+import { normalizeCurrentPromptTextForLlmBoundary } from "../../../src/agents/embedded-agent-runner/run/attempt-llm-boundary.js";
+import * as promptBuild from "../../../src/agents/embedded-agent-runner/run/attempt-prompt-build.js";
+import * as promptSubmit from "../../../src/agents/embedded-agent-runner/run/attempt-prompt-submit.js";
+import { resolveActiveEmbeddedRunOwnerByRunId } from "../../../src/agents/embedded-agent-runner/runs.js";
+import { getModelTransportContext } from "../../../src/llm/model-transport-context.js";
+import { Api } from "grammy";
+import { withRegisteredChannelIngress } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import {
+  clearRuntimeConfigSnapshot, getRuntimeConfigSnapshot, setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
+import {
+  closeOpenClawStateDatabaseAsync, openOpenClawStateDatabase,
+} from "openclaw/plugin-sdk/sqlite-runtime-testing";
+import { withServer } from "openclaw/plugin-sdk/test-env";
+import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
+import { it, vi } from "vitest";
+import { createTelegramBot } from "./bot.js";
+import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.js";
+import { telegramPlugin } from "./channel.js";
+import { readTelegramAdoptedDmThreadId } from "./dm-topic-adopt.js";
+import { getOptionalTelegramRuntime, setTelegramRuntime } from "./runtime.js";
+import { clearTelegramRuntimeForTest } from "./runtime.test-support.js";
+import { createTelegramTransportIngressMonitor } from "./telegram-ingress-drain-factory.js";
+import { openTelegramIngressQueue, telegramQueueEventId } from "./telegram-ingress-spool.js";
+
+const TITLE = "delivers the adopted Telegram topic once after a clean monitor restart";
+const PRODUCT = "231bccc2313f90edca7c225c2227f3774639deff";
+const TREE = "719fa20aa3e0878db97d47811de716bc81216b4f";
+const ACCOUNT = "default", CHAT = 1001, TOPIC = 500;
+const SERVICE = 4300, ADOPTED = 4301, CONTROL = 4302;
+const BOT = 9876543210, MODEL = "folio-telegram", REF = `folio-local/${MODEL}`;
+const hash = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+
+function rec(x: unknown): Record<string, unknown> {
+  assert.ok(x !== null && typeof x === "object" && !Array.isArray(x));
+  return x as Record<string, unknown>;
+}
+function positive(x: unknown): number {
+  const n = typeof x === "string" && /^[1-9]\d*$/u.test(x) ? Number(x) : x;
+  assert.ok(typeof n === "number" && Number.isSafeInteger(n) && n > 0);
+  return n;
+}
+function str(x: unknown): string {
+  assert.ok(typeof x === "string" && x.length > 0);
+  return x;
+}
+type Monitor = ReturnType<typeof createTelegramTransportIngressMonitor>;
+type Queue = ReturnType<typeof openTelegramIngressQueue>;
+type Bot = Awaited<ReturnType<typeof createTelegramBot>>;
+type Stored = Awaited<ReturnType<Queue["listPending"]>>[number];
+
+function accepted(r: Awaited<ReturnType<Monitor["admit"]>>, update: number) {
+  assert.ok(r.kind === "durable");
+  const q = r.queueResult;
+  assert.equal(q.kind, "accepted");
+  assert.equal(q.duplicate, false);
+  assert.equal(q.record.id, telegramQueueEventId(update));
+  assert.equal(q.record.payload.updateId, update);
+  assert.equal(q.record.channelId, "telegram");
+  assert.equal(q.record.accountId, ACCOUNT);
+  return q.record;
+}
+function row(r: Stored) {
+  const u = rec(r.payload.update), m = rec(u.message);
+  assert.equal(r.payload.updateId, u.update_id);
+  assert.equal(r.id, telegramQueueEventId(positive(u.update_id)));
+  assert.equal(rec(m.from).is_bot, false);
+  assert.equal(rec(m.chat).type, "private");
+  return {
+    id:r.id, update:positive(u.update_id), account:r.accountId, channel:r.channelId,
+    queue:r.queueName, lane:r.laneKey, message:positive(m.message_id),
+    chat:positive(rec(m.chat).id), from:positive(rec(m.from).id),
+    text:hash(str(m.text)), nativeThread:Object.hasOwn(m, "message_thread_id"),
+    adopted:r.payload.adoptedDmThreadId ?? null,
+  };
+}
+async function inventory(q: Queue) {
+  assert.equal(typeof q.listFailed, "function");
+  const pending = await q.listPending({limit:"all"});
+  const claims = await q.listClaims();
+  const failed = await q.listFailed!({limit:"all"});
+  return {pending:pending.map(r=>r.id), claims:claims.map(r=>r.id), failed:failed.map(r=>r.id)};
+}
+const EMPTY = {pending:[], claims:[], failed:[]};
+async function drain(m: Monitor) {
+  await m.waitForIdle();
+  await m.waitForDeferredClaims();
+  await m.waitForIdle();
+}
+
+it(TITLE, {retry:0, timeout:120_000}, async () => {
+  const bind = {
+    validation:process.env.CASE_HEAD, product:process.env.CASE_PRODUCT,
+    tree:process.env.CASE_TREE, run:process.env.CASE_RUN, attempt:process.env.CASE_ATTEMPT,
+  };
+  assert.equal(bind.product, PRODUCT); assert.equal(bind.tree, TREE); assert.equal(bind.attempt, "1");
+  assert.equal(isMainThread, true);
+  let stage = "setup";
+  try {
+    await withOpenClawTestState({label:"folio-telegram-replay"}, async state => {
+      const nonce = randomBytes(8).toString("hex");
+      const markers = [`Folio adopted ${nonce}`, `Folio default ${nonce}`];
+      const replies = [`Filed adopted ${nonce}`, `Filed default ${nonce}`];
+      // The suffix is ephemeral. Never retain a URL, token, request headers, or config.
+      const token = `${BOT}:${randomBytes(26).toString("base64url")}`;
+      const info = {...telegramBotInfoForTest, id:BOT, username:"folio_fixture_bot",
+        has_topics_enabled:true, allows_users_to_create_topics:true};
+      const chat = {id:CHAT, type:"private" as const, first_name:"Folio"};
+      const from = {id:CHAT, is_bot:false, first_name:"Folio"};
+      const date = Math.floor(Date.now()/1000);
+      const created = {update_id:SERVICE, message:{message_id:TOPIC, date, chat, from,
+        message_thread_id:TOPIC, is_topic_message:true,
+        forum_topic_created:{name:"Folio", icon_color:0, is_name_implicit:true}}};
+      const dm = (update:number, message:number, offset:number, text:string) => ({
+        update_id:update, message:{message_id:message, date:date+offset, chat, from, text},
+      });
+      const first = dm(ADOPTED, TOPIC+1, 1, markers[0]);
+      const later = dm(CONTROL, TOPIC+2, 6, markers[1]);
+      assert.ok(!Object.hasOwn(first.message,"message_thread_id") && !Object.hasOwn(later.message,"message_thread_id"));
+
+      let clock = 0, invalidPeer = false, monitorErrors = 0;
+      const order:Record<string,number> = {};
+      const mark = (k:string) => { assert.ok(!Object.hasOwn(order,k)); order[k]=++clock; };
+      const inbox: {bot:number; chat:number; thread:number|null; hasThread:boolean;
+        text:string; id:number; received:number; issued:number}[] = [];
+      const modelInputs:string[] = [];
+      type InputProof = {
+        update:number; message:number; chat:number; thread:number|null; run:string;
+        physical:string; key:string; request:string; authored:string; recorded:string;
+        wire:string; projected:string; slot:number; items:number;
+      };
+      const inputProofs:InputProof[] = [];
+      let replayUpdates:()=>readonly unknown[] = ()=>[];
+
+      // A foreground observation belongs to one submitted run and physical session.
+      // Delegate to the original callback and return its original result.
+      type Submit = Parameters<typeof promptSubmit.submitEmbeddedAttemptPrompt>[0];
+      type Observe = NonNullable<Submit["onModelRequest"]>;
+      const foreground:{run:string; key:string; physical:string; messages:unknown}[] = [];
+      const submit = promptSubmit.submitEmbeddedAttemptPrompt;
+      const submitting = vi.spyOn(promptSubmit,"submitEmbeddedAttemptPrompt").mockImplementation(p=>{
+        const prior=p.onModelRequest;
+        const observe:Observe=(...args)=>{
+          const [model,ctx]=args, reg=p.registration;
+          if (model.id===MODEL && model.provider==="folio-local" && reg?.handle.runId &&
+              reg.sessionKey && !p.runtimeOnly && !p.attempt.skipPreparedUserTurnMessage &&
+              !p.attempt.replayCurrentTranscript) {
+            foreground.push({run:reg.handle.runId,key:reg.sessionKey,physical:reg.sessionId,
+              messages:JSON.parse(JSON.stringify(ctx.messages))});
+          }
+          return prior?.(...args);
+        };
+        return submit({...p,onModelRequest:observe});
+      });
+      const builds=vi.spyOn(promptBuild,"prepareEmbeddedAttemptPromptContext");
+
+      function singleText(x:unknown):string|undefined {
+        if (typeof x==="string") return x;
+        if (!Array.isArray(x) || x.length!==1) return undefined;
+        const p=x[0];
+        return p && p.type==="text" && typeof p.text==="string" ? p.text : undefined;
+      }
+
+      type WireBuild = {
+        messages:unknown; run?:string; key?:string; request?:string;
+        physical?:string; slot?:number; typedText?:string; used:boolean;
+      };
+      const wires:WireBuild[]=[];
+      const serialize=completionWire.buildOpenAICompletionsRequest;
+      const serializing=vi.spyOn(completionWire,"buildOpenAICompletionsRequest")
+        .mockImplementation((model,ctx,opts,policy)=>{
+          const actual=serialize(model,ctx,opts,policy);
+          if (model.provider!=="folio-local" || model.id!==MODEL) return actual;
+          const tr=getModelTransportContext();
+          const w:WireBuild={messages:JSON.parse(JSON.stringify(actual.messages)),
+            run:tr?.runId,key:tr?.sessionKey,request:tr?.requestId,used:false};
+          wires.push(w);
+          const typed=JSON.parse(JSON.stringify(ctx.messages));
+          const owners=foreground.filter(f=>f.run===w.run && f.key===w.key &&
+            isDeepStrictEqual(f.messages,typed));
+          if (owners.length!==1 || !w.request || opts?.cachePrewarm) return actual;
+
+          // Both fixture sessions are fresh. Only typed runtime neighbours may
+          // accompany their single authored input. Never search prior user text.
+          const authored:number[]=[];
+          for (const [j,m] of ctx.messages.entries()) {
+            if (m.role!=="user") return actual;
+            if (isRuntimeContextMessage(m)) continue;
+            const op:unknown=Reflect.get(m,"operatorMessage");
+            if (op!==undefined) {
+              if (!op || typeof op!=="object" || typeof Reflect.get(op,"turnScoped")!=="boolean")
+                return actual;
+              continue;
+            }
+            authored.push(j);
+          }
+          if (authored.length!==1) return actual;
+          const at=authored[0], m=ctx.messages[at];
+          if (m.role!=="user") return actual;
+          const original=singleText(m.content);
+          if (original===undefined) return actual;
+
+          // Locate the authored item's exact wire slot using the pinned pure
+          // serializer. Only this in-memory comparison uses the probe. The
+          // transport receives the original result and issues only one request.
+          const probe="folio-slot-"+randomUUID();
+          const replacement=typeof m.content==="string" ? {...m,content:probe} :
+            {...m,content:m.content.map(part=>part.type==="text" ? {...part,text:probe} : part)};
+          const compared=serialize(model,{...ctx,messages:ctx.messages.map((msg,j)=>
+            j===at ? replacement : msg)},opts,policy);
+          const left=w.messages, right=JSON.parse(JSON.stringify(compared.messages));
+          if (!Array.isArray(left) || !Array.isArray(right) || left.length!==right.length) return actual;
+          const changed=left.flatMap((item,j)=>isDeepStrictEqual(item,right[j]) ? [] : [j]);
+          if (changed.length!==1) return actual;
+          const slot=changed[0], x=left[slot], y=right[slot];
+          if (x?.role!=="user" || y?.role!=="user" || singleText(y.content)!==probe ||
+              singleText(x.content)!==original ||
+              !isDeepStrictEqual({...x,content:null},{...y,content:null})) return actual;
+          w.slot=slot; w.typedText=original; w.physical=owners[0].physical;
+          return actual;
+        });
+
+      async function matchInput(b:Record<string,unknown>):Promise<InputProof|undefined> {
+        if (!Array.isArray(b.messages)) return;
+        const candidates=wires.filter(w=>isDeepStrictEqual(w.messages,b.messages));
+        if (candidates.length!==1 || candidates[0].used) return;
+        const w=candidates[0];
+        w.used=true;
+        if (!w.run || !w.key || !w.request || !w.physical || w.slot===undefined) return;
+        const active=resolveActiveEmbeddedRunOwnerByRunId(w.run);
+        if (active?.sessionId!==w.physical || active.sessionKey!==w.key || active.agentId!=="main") return;
+        const preparations=builds.mock.calls.flatMap(([a],j)=>
+          a.attempt.runId===w.run && a.attempt.sessionId===w.physical && a.attempt.sessionKey===w.key
+            ? [{a,result:builds.mock.results[j]}] : []);
+        if (preparations.length!==1) return;
+        const {a,result}=preparations[0];
+        const source=a.preparedUserTurnMessage;
+        if (result.type!=="return" || a.isRawModelRun || source?.role!=="user") return;
+        const meta=Reflect.get(source,"__openclaw");
+        const transport=meta?.transport;
+        if (transport?.channel!=="telegram" || typeof transport.messageId!=="string") return;
+
+        // Observe the fresh bot's real handleUpdate invocation, not the inputs
+        // allocated for admit(). The Telegram message ID and queue update ID
+        // are intentionally different.
+        const hits=replayUpdates().map(rec).filter(u=>{
+          const m=u.message as Record<string,unknown>|undefined;
+          return m && String(m.message_id)===transport.messageId;
+        });
+        if (hits.length!==1) return;
+        const u=hits[0], m=rec(u.message), chat=rec(m.chat), sender=rec(m.from);
+        const i=u.update_id===ADOPTED ? 0 : u.update_id===CONTROL ? 1 : -1;
+        if (i<0 || m.message_id!==TOPIC+1+i || chat.type!=="private" || chat.id!==CHAT ||
+            sender.id!==CHAT || sender.is_bot!==false || Object.hasOwn(m,"message_thread_id")) return;
+        const thread=readTelegramAdoptedDmThreadId(u)??null;
+        if (thread!==(i===0 ? TOPIC : null) ||
+            transport.threadId!==(thread===null ? undefined : String(thread)) ||
+            w.key!==(i===0 ? `agent:main:main:thread:${CHAT}:${TOPIC}` : "agent:main:main")) return;
+        const authored=singleText(m.text), recorded=singleText(source.content);
+        if (!authored || authored!==markers[i] || recorded!==authored ||
+            typeof m.date!=="number" || source.timestamp!==1000*m.date) return;
+        if ((meta.senderId!==undefined && meta.senderId!==String(sender.id)) ||
+            (meta.senderName!==undefined && meta.senderName!==sender.first_name) ||
+            meta.senderUsername!==undefined) return;
+
+        const prepared=await result.value;
+        if (prepared.promptForSession!==authored || prepared.promptForModel!==authored) return;
+        // Reconstruct sender and timestamp framing from this row. Never let
+        // a previously saved model-text override stand in for the authored body.
+        const clean={...source}, cleanMeta={...meta};
+        delete cleanMeta.modelPromptProjection;
+        Reflect.set(clean,"__openclaw",cleanMeta);
+        const expected=normalizeCurrentPromptTextForLlmBoundary({
+          prompt:authored, currentUserTimestamp:source.timestamp, currentUserTranscriptMessage:clean,
+          timezone:a.boundaryTimezone, includeTimestamp:a.includeBoundaryTimestamp,
+          sessionVersion:a.sessionVersion, supportsTurnInstructionReferences:a.supportsTurnInstructionReferences,
+        });
+        const wire=rec(b.messages[w.slot]);
+        const observed=singleText(wire.content);
+        if (wire.role!=="user" || observed===undefined || observed!==expected ||
+            observed!==w.typedText) return;
+        return {update:positive(u.update_id),message:positive(m.message_id),chat:positive(chat.id),
+          thread,run:hash(w.run),key:hash(w.key),physical:hash(w.physical),request:hash(w.request),
+          authored:hash(authored),recorded:hash(recorded),wire:hash(observed),projected:hash(expected),
+          slot:w.slot,items:b.messages.length};
+      }
+
+      const sender = vi.spyOn(Api.prototype, "sendMessage"); // Pass-through, including the original promise.
+      const previousCfg = getRuntimeConfigSnapshot(), previousRuntime = getOptionalTelegramRuntime();
+      try {
+        await withServer((req,res) => {
+          void (async () => {
+            const url = req.url;
+            assert.equal(req.method,"POST");
+            if (url === "/v1/chat/completions") {
+              const b = rec(JSON.parse(await readText(req)));
+              assert.equal(b.model,MODEL); assert.equal(b.stream,true);
+              const proof=await matchInput(b);
+              let answer="NO_REPLY";
+              if (proof) {
+                const i=proof.update===ADOPTED ? 0 : 1;
+                assert.equal(inbox.length,i); assert.equal(modelInputs.length,i);
+                assert.ok(!inputProofs.some(p=>p.request===proof.request || p.run===proof.run));
+                inputProofs.push(proof);
+                modelInputs.push(proof.recorded);
+                answer=replies[i];
+              }
+              const chunk = {id:`chatcmpl-${randomUUID()}`,object:"chat.completion.chunk",created:0,
+                model:MODEL,choices:[{index:0,delta:{role:"assistant",content:answer},finish_reason:"stop"}],
+                usage:{prompt_tokens:12,completion_tokens:5,total_tokens:17}};
+              res.writeHead(200,{"content-type":"text/event-stream"});
+              res.end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`);
+              return;
+            }
+            // Compare the entire synthetic bot prefix; never store or print it.
+            const prefix = `/bot${token}/`;
+            assert.ok(typeof url==="string" && url.startsWith(prefix));
+            const method = url.slice(prefix.length);
+            assert.ok(/^[A-Za-z]+$/u.test(method));
+            const raw = await readText(req);
+            const fields = !raw ? {} : req.headers["content-type"]?.includes("application/json")
+              ? rec(JSON.parse(raw)) : Object.fromEntries(new URLSearchParams(raw));
+            let result: unknown;
+            if (method === "sendMessage") {
+              const i = inbox.length;
+              assert.ok(i<2);
+              const text = str(fields.text), chatId = positive(fields.chat_id);
+              assert.equal(text,replies[i]); assert.equal(chatId,CHAT);
+              const hasThread = Object.hasOwn(fields,"message_thread_id");
+              const thread = hasThread ? positive(fields.message_thread_id) : null;
+              assert.equal(hasThread,i===0); assert.equal(thread,i===0 ? TOPIC : null);
+              const received = ++clock;
+              const id = 20000 + randomBytes(3).readUIntBE(0,3);
+              assert.ok(!inbox.some(p=>p.id===id));
+              const issued = ++clock;
+              inbox.push({bot:BOT,chat:chatId,hasThread,thread,text:hash(text),id,received,issued});
+              result = {message_id:id,date:Math.floor(Date.now()/1000),chat,
+                from:{id:BOT,is_bot:true,first_name:"Folio bot"},text,
+                ...(hasThread?{message_thread_id:thread,is_topic_message:true}:{})};
+            } else if (method==="getMe") result=info;
+            else if (method==="getChat") { assert.equal(positive(fields.chat_id),CHAT); result=chat; }
+            else if (method==="getMyCommands") result=[];
+            else if (["setMyCommands","deleteMyCommands","sendChatAction","setMessageReaction"].includes(method)) result=true;
+            else throw Error("unexpected Bot API method");
+            res.writeHead(200,{"content-type":"application/json"});
+            res.end(JSON.stringify({ok:true,result}));
+          })().catch(()=>{invalidPeer=true;res.destroy();});
+        },async baseUrl=>{
+          assert.equal(new URL(baseUrl).hostname,"127.0.0.1");
+          const cfg:OpenClawConfig = {
+            agents:{defaults:{workspace:state.workspaceDir,skipBootstrap:true,model:{primary:REF}}},
+            models:{mode:"replace",providers:{"folio-local":{
+              api:"openai-completions",baseUrl:baseUrl+"/v1",apiKey:randomUUID(),
+              agentRuntime:{id:"openclaw"},
+              models:[{id:MODEL,name:MODEL,reasoning:false,input:["text"],contextWindow:32000,maxTokens:4096,
+                cost:{input:0,output:0,cacheRead:0,cacheWrite:0}}],
+            }}},
+            session:{store:state.statePath("sessions.json")},
+            commands:{native:false,nativeSkills:false}, messages:{inbound:{debounceMs:0}},
+            channels:{telegram:{apiRoot:baseUrl,botToken:token,dmPolicy:"allowlist",allowFrom:[String(CHAT)],
+              autoTopicLabel:false,richMessages:false,streaming:{mode:"off"}}},
+          };
+          setRuntimeConfigSnapshot(cfg);
+          const scope = {stateDir:state.stateDir,accountId:ACCOUNT};
+          const env = {OPENCLAW_STATE_DIR:state.stateDir};
+          const db1 = openOpenClawStateDatabase({env});
+          const file = db1.path, physical = await stat(file,{bigint:true});
+          let previousBot:Bot|undefined, previousMonitor:Monitor|undefined;
+
+          async function lifetime<T>(run:(bot:Bot,m:Monitor,q:Queue)=>Promise<T>):Promise<T> {
+            return withRegisteredChannelIngress(
+              {plugin:telegramPlugin, config:cfg, setRuntime:setTelegramRuntime},
+              async runtime=>{
+                const bot=await createTelegramBot({
+                  buildContext:runtime.channel.inbound.buildContext, config:cfg, accountId:ACCOUNT,
+                  token, botInfo:info, telegramTransport:{fetch, sourceFetch:fetch, close:async()=>{}},
+                });
+                const m=createTelegramTransportIngressMonitor({
+                  ...scope,bot,botInfo:bot.botInfo,onError:()=>{monitorErrors++;},
+                });
+                assert.notEqual(bot,previousBot); assert.notEqual(m,previousMonitor);
+                previousBot=bot; previousMonitor=m;
+                try { return await run(bot,m,openTelegramIngressQueue(scope)); }
+                finally { try { await m.stop(); } finally { await bot.stop(); } }
+              },
+            );
+          }
+
+          async function readSenderResult(i:number) {
+            const p=inbox[i]; assert.ok(p);
+            const matches=sender.mock.calls.flatMap((args,k)=>
+              String(args[0])===String(CHAT) && args[1]===replies[i] ? [k] : []);
+            assert.equal(matches.length,1);
+            const k=matches[0], original=sender.mock.results[k];
+            assert.equal(original.type,"return");
+            const sent=rec(await original.value);
+            assert.equal(sent.message_id,p.id); assert.equal(rec(sent.chat).id,p.chat);
+            assert.equal(rec(sent.from).id,p.bot); assert.equal(sent.text,replies[i]);
+            assert.equal(Object.hasOwn(sent,"message_thread_id"),p.hasThread);
+            assert.equal(sent.message_thread_id??null,p.thread);
+            return {id:positive(sent.message_id),chat:positive(rec(sent.chat).id),
+              bot:positive(rec(sent.from).id),thread:sent.message_thread_id??null,
+              text:hash(str(sent.text)),matches:matches.length,at:++clock};
+          }
+
+          const cut=await lifetime(async(bot,m,q)=>{
+            const dispatch=vi.spyOn(bot,"handleUpdate");
+            try {
+              assert.deepEqual(await inventory(q),EMPTY);
+              m.start();
+              stage="topic";
+              const service=accepted(await m.admit(created),SERVICE);
+              assert.equal(service.laneKey,`telegram:${CHAT}:topic:${TOPIC}`);
+              await drain(m);
+              assert.deepEqual(dispatch.mock.calls.map(([u])=>u.update_id),[SERVICE]);
+              assert.deepEqual(await inventory(q),EMPTY);
+              assert.equal(inbox.length,0); mark("serviceDrained");
+
+              stage="pending";
+              mark("admitAndStop");
+              const admission=m.admit(first);
+              const stopping=m.stop(); // No await or release between these calls.
+              const [result]=await Promise.all([admission,stopping]);
+              assert.equal(m.isStopped(),true);
+              const acceptedRow=row(accepted(result,ADOPTED));
+              const pending=await q.listPending({limit:"all"});
+              assert.equal(pending.length,1);
+              const disk=row(pending[0]);
+              assert.deepEqual(disk,acceptedRow);
+              assert.equal(disk.lane,`telegram:${CHAT}:topic:${TOPIC}`);
+              assert.equal(disk.adopted,TOPIC); assert.equal(disk.nativeThread,false);
+              assert.equal(disk.text,hash(markers[0]));
+              const inv=await inventory(q);
+              assert.deepEqual(inv,{pending:[disk.id],claims:[],failed:[]});
+              assert.deepEqual(dispatch.mock.calls.map(([u])=>u.update_id),[SERVICE]);
+              assert.equal(inbox.length,0); assert.equal(modelInputs.length,0);
+              assert.equal(sender.mock.calls.length,0);
+              mark("pendingRead");
+              return {service:service.payload.updateId,serviceLane:service.laneKey,
+                kind:result.kind,accepted:acceptedRow,disk,inv,posts:inbox.length,
+                dispatched:dispatch.mock.calls.map(([u])=>u.update_id)};
+            } finally { dispatch.mockRestore(); }
+          });
+
+          stage="reopen";
+          await closeOpenClawStateDatabaseAsync();
+          assert.equal(db1.db.isOpen,false); mark("closed");
+          const db2=openOpenClawStateDatabase({env});
+          const reopened=await stat(db2.path,{bigint:true});
+          assert.notEqual(db2.db,db1.db); assert.equal(db2.path,file);
+          assert.equal(reopened.dev,physical.dev); assert.equal(reopened.ino,physical.ino);
+          assert.equal(db2.db.isOpen,true); mark("reopened");
+
+          const replay=await lifetime(async(bot,m,q)=>{
+            const dispatch=vi.spyOn(bot,"handleUpdate");
+            replayUpdates=()=>dispatch.mock.calls.map(([update])=>update);
+            try {
+              const pending=await q.listPending({limit:"all"}); assert.equal(pending.length,1);
+              const disk=row(pending[0]); assert.deepEqual(disk,cut.disk);
+              assert.deepEqual(await inventory(q),cut.inv);
+              assert.equal(dispatch.mock.calls.length,0); mark("reopenedPending");
+              stage="replay"; m.start(); await drain(m);
+              assert.deepEqual(dispatch.mock.calls.map(([u])=>u.update_id),[ADOPTED]);
+              const u=dispatch.mock.calls[0][0];
+              assert.notEqual(u,first);
+              assert.equal(u.message?.text,markers[0]); assert.equal(u.message?.chat.id,CHAT);
+              assert.equal(u.message?.message_id,TOPIC+1);
+              assert.equal(Object.hasOwn(u.message!,"message_thread_id"),false);
+              const adopted=readTelegramAdoptedDmThreadId(u); assert.equal(adopted,TOPIC);
+              assert.equal(inbox.length,1); const a=await readSenderResult(0);
+              const after=await inventory(q); assert.deepEqual(after,EMPTY);
+              mark("replaySettled");
+
+              stage="control"; mark("controlAdmitted");
+              const control=row(accepted(await m.admit(later),CONTROL));
+              assert.equal(control.adopted,null); assert.equal(control.nativeThread,false);
+              assert.equal(control.lane,`telegram:${CHAT}`);
+              await drain(m);
+              assert.deepEqual(dispatch.mock.calls.map(([v])=>v.update_id),[ADOPTED,CONTROL]);
+              const v=dispatch.mock.calls[1][0];
+              assert.equal(v.message?.text,markers[1]); assert.equal(v.message?.message_id,TOPIC+2);
+              assert.equal(readTelegramAdoptedDmThreadId(v),undefined);
+              assert.equal(Object.hasOwn(v.message!,"message_thread_id"),false);
+              assert.equal(inbox.length,2); const b=await readSenderResult(1);
+              await m.stop(); const final=await inventory(q); assert.deepEqual(final,EMPTY);
+              mark("controlSettled");
+              return {disk,adopted,after,control,final,sender:[a,b],
+                dispatched:dispatch.mock.calls.map(([x])=>x.update_id)};
+            } finally { dispatch.mockRestore(); }
+          });
+
+          stage="receipt";
+          assert.equal(invalidPeer,false); assert.equal(monitorErrors,0);
+          assert.equal(sender.mock.calls.length,2); assert.equal(inbox.length,2);
+          assert.deepEqual(modelInputs,markers.map(hash));
+          const data=JSON.stringify({...bind,nonce,account:ACCOUNT,bot:BOT,chat:CHAT,topic:TOPIC,
+            cut,replay,inbox,modelInputs,inputProofs,order,sameFile:true,newHandle:true,
+            senderCalls:sender.mock.calls.length,monitorErrors});
+          assert.ok(Buffer.byteLength(data)<=6000);
+          await writeFile("/evidence/case.tmp",data,{flag:"wx"});
+          await rename("/evidence/case.tmp","/evidence/case.json"); stage="complete";
+        });
+      } finally {
+        serializing.mockRestore(); submitting.mockRestore(); builds.mockRestore();
+        sender.mockRestore();
+        if(previousRuntime) setTelegramRuntime(previousRuntime); else clearTelegramRuntimeForTest();
+        if(previousCfg) setRuntimeConfigSnapshot(previousCfg); else clearRuntimeConfigSnapshot();
+      }
+    });
+  } finally {
+    const diag=JSON.stringify({...bind,stage});
+    assert.ok(Buffer.byteLength(diag)<=1024);
+    await writeFile("/evidence/diagnostic.json",diag,{flag:"wx"});
+  }
+});
