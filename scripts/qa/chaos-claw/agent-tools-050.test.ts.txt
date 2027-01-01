@@ -1,0 +1,169 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { readFile, readdir, realpath, rename, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { it, vi } from "vitest";
+import { getProcessSupervisor } from "../process/supervisor/index.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { getSession, listRunningSessions } from "./bash-process-registry.js";
+import { createExecTool } from "./bash-tools.exec-run.js";
+import * as execRuntime from "./bash-tools.exec-runtime.js";
+import { createProcessTool } from "./bash-tools.process.js";
+
+const TITLE="refuses a seventeenth service without evicting any of the sixteen running services";
+const refusal="Cannot start another background service. This session runs 16 of 16 allowed services (Gateway: 16 of 64). Use process list to see them and process kill <sessionId> to stop ones you no longer need.";
+const N=16;
+const digest=(s:string)=>createHash("sha256").update(s,"utf8").digest("base64url");
+const seal=(v:unknown)=>digest(JSON.stringify(v));
+const q=(s:string)=>"'"+s.replaceAll("'","'\\''")+"'";
+const obj=(x:unknown):Record<string,unknown>=>{assert.ok(x && typeof x==="object" && !Array.isArray(x));return x as Record<string,unknown>};
+const id=(x:unknown):string=>{assert.ok(typeof x==="string" && x.length>0);return x};
+const positive=(x:unknown):number=>{assert.ok(typeof x==="number" && Number.isSafeInteger(x) && x>0);return x};
+const missing=(e:unknown)=>e instanceof Error && "code" in e && e.code==="ENOENT";
+async function textIfPresent(path:string){try{return await readFile(path,"utf8")}catch(e){if(missing(e))return undefined;throw e}}
+async function until<T>(read:()=>Promise<T|undefined>,ms:number,signal?:AbortSignal):Promise<T>{
+  const end=performance.now()+ms;
+  while(performance.now()<end){signal?.throwIfAborted();const x=await read();if(x!==undefined)return x;await sleep(40,undefined,{signal})}
+  throw Error("Observation deadline");
+}
+function statOf(raw:string,pid:number){const end=raw.lastIndexOf(") ");assert.ok(raw.startsWith(pid+" (") && end>0);
+  const fields=raw.slice(end+2).trim().split(/\s+/);assert.ok(fields.length>=20);return {state:fields[0]!,ticks:positive(Number(fields[19]))}}
+const helper=[
+  '"use strict";',
+  'const fs=require("node:fs"),tty=require("node:tty");',
+  'const token=process.argv[2];if(!/^[0-9a-f-]{36}$/.test(token)||![0,1,2].every(fd=>tty.isatty(fd)))process.exit(90);',
+  'const stat=fs.readFileSync("/proc/self/stat","utf8"),ticks=Number(stat.slice(stat.lastIndexOf(") ")+2).trim().split(/\\s+/)[19]);',
+  'fs.writeFileSync(token+".part",JSON.stringify({token,pid:process.pid,ticks}),{flag:"wx"});fs.renameSync(token+".part",token+".ready");',
+  'process.stdout.write("READY "+token+"\\n");',
+  'const end=performance.now()+150000;const timer=setInterval(()=>{if(fs.existsSync("release")){clearInterval(timer);process.stdout.write("DONE "+token+"\\n");return}',
+  'if(performance.now()>=end){clearInterval(timer);process.exitCode=91}},80);',
+].join("\n");
+it(TITLE,{timeout:210000,retry:0},async({signal})=>{
+  const bind={validation:process.env.CASE_HEAD,run:process.env.CASE_RUN,attempt:process.env.CASE_ATTEMPT,product:process.env.CASE_PRODUCT,tree:process.env.CASE_TREE};
+  let stage="setup",launched=0,polled=0,intervened=false,denial=false;
+  const stop=AbortSignal.any([signal,AbortSignal.timeout(170000)]);
+  try{
+    assert.equal(process.platform,"linux");assert.equal(process.arch,"x64");assert.notEqual(process.getuid?.(),0);
+    const witness=await withOpenClawTestState({label:"folio-service-cap"},async state=>{
+      const cwd=state.workspaceDir,owner="agent:main:folio-"+randomUUID(),script=join(cwd,"folio-helper.cjs"),gate=join(cwd,"release");
+      const exe=await realpath(process.execPath),tokens=Array.from({length:N+1},()=>randomUUID());
+      assert.equal(new Set(tokens).size,N+1);await writeFile(script,helper,{flag:"wx"});
+      const commands=tokens.map(token=>"exec "+[process.execPath,script,token].map(q).join(" "));
+      const sameScope={scopeKey:owner,sessionKey:owner,agentId:"main"};
+      const proc=createProcessTool({...sameScope,includeAncestors:false});
+      const exec=createExecTool({...sameScope,host:"gateway",cwd,notifyOnExit:false});
+      assert.equal(exec.name,"exec");assert.equal(proc.name,"process");
+      // Original implementations run. Count the same launch boundaries before, during, and after refusal.
+      const runtime=vi.spyOn(execRuntime,"runExecProcess"),spawn=vi.spyOn(getProcessSupervisor(),"spawn");
+      const list=async()=>{
+        const res=await proc.execute(randomUUID(),{action:"list"},stop),v=obj(res.details);
+        assert.equal(v.status,"completed");assert.ok(Array.isArray(v.sessions));return v.sessions.map(obj)
+      };
+      const marker=(i:number)=>join(cwd,tokens[i]+".ready");
+      type Start={handle:string;pid:number;ticks:number;started:number;index:number};
+      const starts:Start[]=[], clocks:Record<string,number>={};let seq=0;
+      const mark=(key:string)=>{assert.ok(!Object.hasOwn(clocks,key));clocks[key]=++seq};
+      async function live(i:number,pid:number){
+        const raw=await readFile("/proc/"+pid+"/stat","utf8"),st=statOf(raw,pid);
+        assert.ok(!["Z","X","x"].includes(st.state));
+        assert.equal(await realpath("/proc/"+pid+"/exe"),exe);
+        const cmd=await readFile("/proc/"+pid+"/cmdline","utf8");assert.deepEqual(cmd.split("\0"),[process.execPath,script,tokens[i],""]);
+        const data=obj(JSON.parse(await readFile(marker(i),"utf8")));assert.equal(data.pid,pid);assert.equal(data.token,tokens[i]);assert.equal(data.ticks,st.ticks);
+        const again=statOf(await readFile("/proc/"+pid+"/stat","utf8"),pid);assert.equal(again.ticks,st.ticks);assert.ok(!["Z","X","x"].includes(again.state));
+        return {ticks:st.ticks,marker:digest(id(data.token))};
+      }
+      function checkedLaunches(count:number){
+        assert.equal(runtime.mock.calls.length,count);assert.equal(spawn.mock.calls.length,count);
+        for(let i=0;i<count;i++){
+          const [run]=runtime.mock.calls[i]!,[sp]=spawn.mock.calls[i]!,s=starts[i]!;
+          assert.equal(run.command,commands[i]);assert.equal(run.independentService,true);assert.equal(run.usePty,true);
+          assert.equal(run.scopeKey,owner);assert.equal(run.sessionKey,owner);assert.ok(!run.durable);
+          assert.equal(sp.mode,"pty");assert.equal(sp.runId,s.handle);assert.equal(sp.scopeKey,owner);assert.equal(sp.executionScopeKey,owner);
+          assert.equal(sp.cwd,cwd);assert.equal(sp.executionIntent,"agent-tool");
+        }
+        return [runtime.mock.calls.length,spawn.mock.calls.length]
+      }
+      type Row=[string,number,number,string,string,number];
+      const byHandle=(a:Row,b:Row)=>a[0]<b[0]?-1:a[0]>b[0]?1:0;
+      async function census(){
+        const listed=await list();assert.equal(listed.length,N);const rows:Row[]=[];
+        for(const entry of listed){
+          const h=id(entry.sessionId),s=starts.find(s=>s.handle===h);assert.ok(s);
+          const record=getSession(h);assert.ok(record && !record.exited && record.backgrounded && record.independentService===true);
+          assert.equal(record.scopeKey,owner);assert.equal(record.sessionKey,owner);assert.equal(record.agentId,"main");
+          assert.equal(entry.status,"running");assert.equal(entry.pid,s.pid);assert.equal(record.pid,s.pid);
+          assert.equal(entry.command,commands[s.index]);assert.equal(entry.cwd,cwd);assert.equal(entry.startedAt,s.started);
+          const actual=await live(s.index,positive(entry.pid));assert.equal(actual.ticks,s.ticks);
+          rows.push([digest(h),positive(entry.pid),actual.ticks,actual.marker,digest(id(entry.command)),positive(entry.startedAt)]);
+        }
+        assert.equal(new Set(rows.map(r=>r[0])).size,N);return seal(rows.sort(byHandle));
+      }
+      async function absent(){assert.equal(await textIfPresent(marker(N)),undefined);assert.equal(await textIfPresent(join(cwd,tokens[N]+".part")),undefined);return true}
+      const launch=(i:number)=>exec.execute("start-"+tokens[i],{command:commands[i],background:true,pty:true,timeoutSeconds:180},stop);
+      let released=false,done=false;
+      const owned=()=>listRunningSessions().filter(s=>s.scopeKey===owner);
+      try{
+        assert.deepEqual(await list(),[]);assert.equal(owned().length,0);await absent();stage="start";
+        for(let i=0;i<N;i++){
+          const res=await launch(i);const r=obj(res.details);
+          if(r.status!=="running"){denial=r.status==="approval-pending" || r.status==="denied";throw Error("Launch not confirmed")}
+          const handle=id(r.sessionId),pid=positive(r.pid),started=positive(r.startedAt);assert.ok(!r.warningText);
+          assert.ok(!starts.some(s=>s.pid===pid||s.handle===handle));
+          await until(()=>textIfPresent(marker(i)),4500,stop);
+          const seen=await live(i,pid);starts.push({handle,pid,ticks:seen.ticks,started,index:i});launched++;
+          checkedLaunches(launched);
+        }
+        mark("filled");stage="before";const before=await census();mark("before");
+        const boundariesBefore=checkedLaunches(N);const beforeMarkerAbsent=await absent();
+        stage="refusal";mark("requested");const [attempt]=await Promise.allSettled([launch(N)]);mark("refused");
+        assert.equal(attempt.status,"rejected");assert.ok(attempt.status==="rejected" && attempt.reason instanceof Error);
+        if(attempt.reason.message!==refusal)denial=/denied|permission|approval/i.test(attempt.reason.message);
+        assert.equal(attempt.reason.message,refusal);assert.ok(!("sessionId" in attempt.reason));
+        const boundariesAfter=checkedLaunches(N);const refusedMarkerAbsent=await absent();
+        stage="after";const after=await census();mark("after");
+        const rows:Row[]=starts.map(s=>[digest(s.handle),s.pid,s.ticks,digest(tokens[s.index]!),digest(commands[s.index]!),s.started]);
+        assert.equal(before,seal([...rows].sort(byHandle)));assert.equal(after,before);
+        assert.equal((await readdir(cwd)).filter(x=>x.endsWith(".ready")).length,N);
+        stage="release";await writeFile(gate,"done\n",{flag:"wx"});released=true;mark("release");
+        stage="completion";const ended:string[][]=[];
+        for(const s of starts){
+          const p=await until(async()=>{
+            const rr=obj((await proc.execute("poll-"+randomUUID(),{action:"poll",sessionId:s.handle,timeout:300},stop)).details);
+            if(rr.status==="running"){assert.equal(rr.sessionId,s.handle);return undefined}return rr;
+          },15000,stop);
+          assert.equal(p.sessionId,s.handle);assert.equal(p.status,"completed");assert.equal(p.exitCode,0);assert.equal(p.exitReason,"exit");
+          assert.ok(p.exitSignal==null && p.timedOut===false && p.noOutputTimedOut!==true && p.finalizationFailed!==true);
+          await until(async()=>await textIfPresent("/proc/"+s.pid+"/stat")===undefined?true:undefined,2500,stop);
+          ended.push([digest(id(p.sessionId)),String(p.exitCode),id(p.exitReason),"absent"]);polled++;
+        }
+        mark("collected");const boundariesFinal=checkedLaunches(N),finalMarkerAbsent=await absent();assert.equal(owned().length,0);
+        assert.equal((await readdir(cwd)).filter(x=>x.endsWith(".ready")).length,N);mark("end");done=true;
+        return {owner:digest(owner),rows,before,after,exitJoin:seal(ended),polled,requested:digest(tokens[N]!),refusal:digest(attempt.reason.message),
+          rejected:attempt.status,noHandle:!("sessionId" in attempt.reason),absent:[beforeMarkerAbsent,refusedMarkerAbsent,finalMarkerAbsent],
+          boundaries:[boundariesBefore,boundariesAfter,boundariesFinal],intervened,clocks};
+      }finally{
+        try{
+          if(!released){intervened=true;await writeFile(gate,"cleanup\n",{flag:"a"})}
+          if(owned().length){
+            intervened=true;
+            try{await until(async()=>owned().length?undefined:true,5000)}
+            catch{
+              for(const s of owned()){
+                assert.equal(s.scopeKey,owner);assert.ok(commands.includes(s.command));
+                await proc.execute("cleanup-"+randomUUID(),{action:"kill",sessionId:s.id});
+              }
+              await until(async()=>owned().length?undefined:true,12000);
+            }
+          }
+          if(done)assert.equal(intervened,false);
+        }finally{spawn.mockRestore();runtime.mockRestore()}
+      }
+    });
+    const raw=JSON.stringify({...bind,...witness});assert.ok(Buffer.byteLength(raw)<=6000);
+    await writeFile("/evidence/case.tmp",raw,{flag:"wx"});await rename("/evidence/case.tmp","/evidence/case.json");stage="complete";
+  }finally{
+    const diagnostic=JSON.stringify({...bind,stage,launched,polled,intervened,denial});assert.ok(Buffer.byteLength(diagnostic)<=1024);
+    await writeFile("/evidence/diagnostic.json",diagnostic,{flag:"wx"});
+  }
+});
