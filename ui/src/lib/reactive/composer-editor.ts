@@ -25,7 +25,7 @@ export function createReferenceComposerBinding(
       | import("../../pages/chat/components/composer-editor-mentions.tsx").ComposerMentionSnapshot
       | undefined;
     let previousInput: typeof entryHistory;
-    let pendingPaste: typeof entryHistory;
+    let pasteOrigin: typeof entryHistory;
     const loader = createIdleImport(
       () => import("../../pages/chat/components/composer-editor-references.ts"),
     );
@@ -51,10 +51,10 @@ export function createReferenceComposerBinding(
           avatarUrls,
           reason,
           editing,
-          pendingPaste ?? previousInput,
+          pasteOrigin ?? previousInput,
         );
         if (editor) {
-          entryHistory = previousInput = pendingPaste = undefined;
+          entryHistory = previousInput = pasteOrigin = undefined;
           editing = undefined;
           native.abort();
           skillsLoader.dispose();
@@ -84,7 +84,7 @@ export function createReferenceComposerBinding(
       () => {
         if (!composing && !mentions().length) {
           entryHistory = snapshot();
-          previousInput = pendingPaste = undefined;
+          previousInput = undefined;
         }
       },
       { signal: native.signal },
@@ -103,9 +103,7 @@ export function createReferenceComposerBinding(
                 : undefined;
           previousInput = entryHistory;
           if (event.inputType === "insertFromPaste") {
-            pendingPaste = entryHistory;
-          } else if (!editing) {
-            pendingPaste = undefined;
+            pasteOrigin ??= entryHistory;
           }
           if (!skillProbe?.hasReferences()) {
             entryHistory = snapshot();
@@ -123,7 +121,7 @@ export function createReferenceComposerBinding(
         const slashSkill = value.trimStart().startsWith("/s_");
         const hasWebLink = webScheme.test(value);
         if (!hasWebLink) {
-          pendingPaste = undefined;
+          pasteOrigin = undefined;
         }
         if (
           mentions().length ||
@@ -140,8 +138,8 @@ export function createReferenceComposerBinding(
     }
     const stopActivation = registerComposerActivation(node, {
       request: () => {
-        if (pendingPaste && entryHistory?.value !== node.value) {
-          entryHistory = previousInput = pendingPaste = undefined;
+        if (pasteOrigin && entryHistory?.value !== node.value) {
+          entryHistory = previousInput = pasteOrigin = undefined;
           editing = undefined;
         }
         requestActivation();

@@ -159,7 +159,7 @@ describe.each(["chat", "new-session"] as const)(
       expect([input.selectionStart, input.selectionEnd]).toEqual([7, 16]);
     });
 
-    it.each(["complete", "replace"] as const)(
+    it.each(["space", "line break", "delete and continue", "replace"] as const)(
       "keeps paste history tied to the native draft after a deferred mount: %s",
       async (action) => {
         const initial = "Review the draft today";
@@ -183,8 +183,17 @@ describe.each(["chat", "new-session"] as const)(
         expect(input.selectionStart).toBe(at + 1);
         if (action === "replace") {
           f.restoreDraft(`Review ${raw}b today`);
+        } else if (action === "line break") {
+          await userEvent.keyboard("{Shift>}{Enter}{/Shift}");
+          f.expectValue(`Review ${raw}a\n today`);
+          expect(f.send).not.toHaveBeenCalled();
         } else {
+          if (action === "delete and continue") {
+            await userEvent.keyboard("{Backspace}bc");
+            expect(readComposerEditor(input)).toBeUndefined();
+          }
           await userEvent.keyboard(" ");
+          f.expectValue(`Review ${raw}${action === "space" ? "a" : "bc"}  today`);
         }
         await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
         for (let step = 0; step < 3 && input.value !== initial; step++) {
