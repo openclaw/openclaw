@@ -3,6 +3,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { copyInternalToolResultState } from "../../packages/agent-core/src/internal-hooks.js";
 import { logError } from "../logger.js";
+import { sanitizeModelSpecialTokens } from "../security/external-content.js";
 import { TOOL_RESULT_CHARS_PER_TOKEN_ESTIMATE } from "./embedded-agent-runner/tool-result-char-estimator.js";
 import { estimateToolResultTextChars } from "./embedded-agent-runner/tool-result-text-budget.js";
 import { getToolResultSpillDetails } from "./embedded-agent-runner/tool-result-truncation.js";
@@ -184,7 +185,8 @@ function shortenErrorJson(
   options: { whole: boolean; note: string; maxChars: number },
 ): string {
   const { note, maxChars } = options;
-  const rebuild = (shown: string) => `${prefix}${shown}`;
+  const rebuild = (shown: string) =>
+    `${prefix}${options.whole ? sanitizeModelSpecialTokens(shown) : shown}`;
   const fields = readErrorFields(value);
   if (options.whole) {
     if (!isOversizedToolErrorText(text, maxChars)) {

@@ -267,7 +267,7 @@ export async function runBridgeRequest(params: {
         }
         if (params.request.method === "resultSave") {
           if (sessionStore) {
-            await sessionStore.save(values[2], values[0]);
+            await sessionStore.save(values[2], values[0], params.runtime.hasNetworkContent());
           } else {
             value = params.results.save(values[0]);
           }
@@ -277,6 +277,9 @@ export async function runBridgeRequest(params: {
             return;
           }
           const loaded = await sessionStore.load(values[0]);
+          if (loaded.networkContent) {
+            params.runtime.observeNetworkContent(params.parentToolCallId);
+          }
           value = loaded.value === undefined ? {} : { value: loaded.value };
         } else if (sessionStore) {
           await sessionStore.delete(values[0]);

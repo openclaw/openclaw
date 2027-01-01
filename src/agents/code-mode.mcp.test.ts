@@ -102,6 +102,19 @@ afterEach(async () => {
 });
 
 describe("Code Mode MCP namespace", () => {
+  it("keeps the source of stored MCP results for older readers", async () => {
+    const target = invoiceTool("lookup");
+    target.resultContentSource = "network";
+    const h = harness([target]);
+    const manager = SessionManager.inMemory();
+    bindCodeModeSessionStore(h.ctx.catalogRef, manager);
+    const result = await h.run('await store("summary", await MCP.accounting.lookup({}));');
+    expect(resultDetails(result).status).toBe("completed");
+    expect(manager.getBranch().at(-1)).toMatchObject({
+      data: { networkContent: { summary: true } },
+    });
+  });
+
   it("warns for discarded MCP calls but not namespace discovery", async () => {
     const target = invoiceTool("save");
     target.resultContentSource = "network";
