@@ -17,6 +17,8 @@ struct ChatInlineMessageReaderTests {
         @ObservationIgnored var history: [String] = []
         @ObservationIgnored var incomplete: [Bool] = []
         @ObservationIgnored var requests = 0
+        @ObservationIgnored var text = "Opening lines and the rest"
+        @ObservationIgnored var onRead: (@MainActor () -> Void)?
 
         var resources: ChatGatewayResources {
             ChatGatewayResources(
@@ -31,10 +33,11 @@ struct ChatInlineMessageReaderTests {
 
         func read() throws -> OpenClawChatMessage {
             self.requests += 1
+            self.onRead?()
             guard self.ready else { throw URLError(.notConnectedToInternet) }
             return OpenClawChatMessage(
                 role: "assistant",
-                content: [.init(type: "text", text: "Opening lines and the rest")],
+                content: [.init(type: "text", text: self.text)],
                 timestamp: 1,
                 transcriptMessageID: "m1")
         }
@@ -241,5 +244,37 @@ struct ChatInlineMessageReaderTests {
         }
         #expect(connection.requests == 1)
         #expect(connection.history.filter { $0 == "Opening lines" }.count == 1)
+
+        // A revision change during load must prevent storing stale text under the new revision.
+        model.fullMessageRevisions["m1"] = UUID()
+        model.invalidateCachedFullMessage(for: "m1")
+        connection.text = "Opening lines stale"
+        connection.onRead = {
+            if connection.requests == 2 {
+                model.fullMessageRevisions["m1"] = UUID()
+            }
+        }
+        func mount(expecting expected: String) async throws {
+            let reader = ChatInlineMessageReader(
+                preview: preview,
+                request: ChatFullMessageReaderRequest(viewModel: model, messageID: "m1"))
+            { message in
+                Text(verbatim: message.rawText).onChange(of: message.rawText, initial: true) { connection.shown = $1 }
+            }
+            .environment(\.openClawChatGateway, connection.resources)
+            window.rootViewController = UIHostingController(rootView: reader)
+            window.layoutIfNeeded()
+            while connection.shown != expected {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            window.rootViewController = nil
+        }
+        try await mount(expecting: "Opening lines stale")
+        #expect(model.cachedFullMessage(for: "m1") == nil)
+        connection.onRead = nil
+        connection.text = "Opening lines edited"
+        try await mount(expecting: "Opening lines edited")
+        #expect(model.cachedFullMessage(for: "m1")?.rawText == "Opening lines edited")
+        #expect(connection.requests == 3)
     }
 }

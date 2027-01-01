@@ -296,8 +296,8 @@ public final class OpenClawChatViewModel {
         return cached.message
     }
 
-    func storeCachedFullMessage(_ message: OpenClawChatMessage, for messageID: String) {
-        let revision = self.fullMessageRevision(for: messageID)
+    func storeCachedFullMessage(_ message: OpenClawChatMessage, for messageID: String, expectedRevision: UUID) {
+        guard self.fullMessageRevision(for: messageID) == expectedRevision else { return }
         if self.cachedFullMessages[messageID] == nil {
             self.cachedFullMessageOrder.append(messageID)
             if self.cachedFullMessageOrder.count > Self.maxCachedFullMessages {
@@ -305,7 +305,7 @@ public final class OpenClawChatViewModel {
                 self.cachedFullMessages.removeValue(forKey: evicted)
             }
         }
-        self.cachedFullMessages[messageID] = (revision, message)
+        self.cachedFullMessages[messageID] = (expectedRevision, message)
     }
 
     func invalidateCachedFullMessage(for messageID: String) {

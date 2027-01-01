@@ -5,7 +5,8 @@ struct ChatFullMessageReaderRequest: Identifiable, Sendable {
     let messageID: String
     private let transport: any OpenClawChatTransport
     private let cachedRead: @MainActor @Sendable () -> OpenClawChatMessage?
-    private let cacheStore: @MainActor @Sendable (OpenClawChatMessage) -> Void
+    private let revisionRead: @MainActor @Sendable () -> UUID?
+    private let cacheStore: @MainActor @Sendable (OpenClawChatMessage, UUID) -> Void
 
     @MainActor
     init(viewModel: OpenClawChatViewModel, messageID: String) {
@@ -22,9 +23,13 @@ struct ChatFullMessageReaderRequest: Identifiable, Sendable {
             guard let viewModel, viewModel.currentSessionTarget == target else { return nil }
             return viewModel.cachedFullMessage(for: messageID)
         }
-        self.cacheStore = { [weak viewModel] message in
+        self.revisionRead = { [weak viewModel] in
+            guard let viewModel, viewModel.currentSessionTarget == target else { return nil }
+            return viewModel.fullMessageRevision(for: messageID)
+        }
+        self.cacheStore = { [weak viewModel] message, revision in
             guard let viewModel, viewModel.currentSessionTarget == target else { return }
-            viewModel.storeCachedFullMessage(message, for: messageID)
+            viewModel.storeCachedFullMessage(message, for: messageID, expectedRevision: revision)
         }
     }
 
@@ -38,8 +43,13 @@ struct ChatFullMessageReaderRequest: Identifiable, Sendable {
     }
 
     @MainActor
-    func storeInCache(_ message: OpenClawChatMessage) {
-        self.cacheStore(message)
+    func revision() -> UUID? {
+        self.revisionRead()
+    }
+
+    @MainActor
+    func storeInCache(_ message: OpenClawChatMessage, expectedRevision: UUID) {
+        self.cacheStore(message, expectedRevision)
     }
 
     func load() async throws -> OpenClawChatMessage? {
@@ -193,10 +203,11 @@ struct ChatInlineMessageReader<Content: View>: View {
             }
             guard self.expanded == nil else { return }
             self.failed = false
+            let loadRevision = self.request.revision()
             do {
                 let full = try await self.request.load()
                 guard !Task.isCancelled else { return }
-                if let full { self.request.storeInCache(full) }
+                if let full, let loadRevision { self.request.storeInCache(full, expectedRevision: loadRevision) }
                 self.expanded = full.flatMap { self.preview.expandingPreview(with: $0) }
                 self.failed = self.expanded == nil && !self.preview.isOversizedPlaceholder
             } catch {
