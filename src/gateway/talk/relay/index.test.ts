@@ -4082,6 +4082,33 @@ describe("talk realtime gateway relay", () => {
     expect(sendUserMessage.mock.calls.map(([text]) => text.split("\n").at(-1))).toEqual(spoken);
   });
 
+  it("lets Google Live answer an interruption before a late result", async () => {
+    const sendUserMessage = vi.fn();
+    const { captured, ...fixture } = await createRunRelay({
+      announcesResponseStart: false,
+      sendUserMessage,
+    });
+    consultCall(captured.request, "call-1", "call-1", "run the tests");
+    captured.request?.onResponseDone?.({ status: "completed" });
+    await fixture.submit({ error: "OpenClaw tool call timed out" });
+    ensureActiveRelayTurnId(fixture.session.relaySessionId);
+    captured.request?.onAudio(Buffer.alloc(480));
+    commitAnswer("run-1", "42 tests passed");
+    const interrupted = fixture.cancel("barge-in");
+    captured.request?.onResponseDone?.({ status: "cancelled" });
+    await interrupted;
+    await nextEventLoopTurn();
+    expect(sendUserMessage).not.toHaveBeenCalled();
+
+    ensureActiveRelayTurnId(fixture.session.relaySessionId);
+    captured.request?.onAudio(Buffer.alloc(480));
+    captured.request?.onResponseDone?.({ status: "completed" });
+    await nextEventLoopTurn();
+    expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("42 tests passed"),
+    );
+  });
+
   it("stays silent about a result the client asked not to speak", async () => {
     const sendUserMessage = vi.fn();
     const submitToolResult = vi.fn();

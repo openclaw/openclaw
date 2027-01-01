@@ -67,6 +67,7 @@ export class RelayLateResults {
         previous.sessionKeys.includes(target.canonicalKey)
       ) {
         this.discardOwed();
+        this.getSession()?.outputOwnership.stopQueuedSpeech();
       }
     },
   );
@@ -152,6 +153,10 @@ export class RelayLateResults {
         }
       },
     };
+  }
+
+  hasWaiting(): boolean {
+    return this.waiting.length > 0;
   }
 
   onIdle(): void {

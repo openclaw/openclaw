@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { buildRealtimeVoiceAgentCancelProviderResult } from "../../../talk/agent-run-control-shared.js";
 import type { RealtimeVoiceToolResultOptions } from "../../../talk/provider-types.js";
 import {
@@ -100,8 +101,21 @@ export function submitFinalProviderToolResult(params: {
   if (pending) {
     return pending;
   }
-  const submit = () =>
-    params.session.bridge.submitToolResult(providerCallId, params.result, params.options);
+  const submit = () => {
+    const submission = params.session.bridge.submitToolResult(
+      providerCallId,
+      params.result,
+      params.options,
+    );
+    if (
+      params.session.bridge.bridge.announcesResponseStart === false &&
+      params.session.bridge.bridge.supportsToolResultContinuation &&
+      asOptionalRecord(params.result)?.reason !== "steered_follow_up"
+    ) {
+      params.session.outputOwnership.expectToolReply();
+    }
+    return submission;
+  };
   const working = params.session.pendingWorkingToolResults.get(params.callId);
   const submitAfterWorking = async () => {
     if (relaySessions.get(params.session.id) !== params.session) {

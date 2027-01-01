@@ -118,11 +118,19 @@ export class TalkRealtimeRelayOutputOwnership {
   private cancelledTerminal?: { responseId?: string };
   onIdle?: () => void;
   onReady?: () => void;
+  hasLateResult?: () => boolean;
+  replyTimer?: ReturnType<typeof setTimeout>;
+  replyStartMaxMs?: number;
   private orderedSpeech = false;
   private speechPending = false;
+  private queuedToolReplies = 0;
   private outputInterrupted = false;
-  private speechQueue: Array<{ send: () => void; isCurrent: () => boolean; replaceable: boolean }> =
-    [];
+  private speechQueue: Array<{
+    send: () => void;
+    isCurrent: () => boolean;
+    replaceable: boolean;
+    onDrop?: () => void;
+  }> = [];
 
   constructor(
     private readonly activeTurnId: () => string | undefined,
@@ -137,11 +145,52 @@ export class TalkRealtimeRelayOutputOwnership {
     this.orderedSpeech = true;
   }
 
-  discardQueuedSpeech(): void {
-    this.speechQueue = [];
+  discardQueuedSpeech(keepAnswers = false): void {
+    for (const item of this.speechQueue.splice(0)) {
+      if (keepAnswers && !item.replaceable && item.isCurrent()) {
+        this.speechQueue.push({ ...item, isCurrent: () => true });
+      } else {
+        item.onDrop?.();
+      }
+    }
   }
 
-  speak(send: () => void, isCurrent: () => boolean = () => true, replaceable = false): void {
+  /** Stop outside an active reply; providers that announce responses keep their own rules. */
+  stopQueuedSpeech(): void {
+    if (this.replyStartMaxMs !== undefined) {
+      this.discardQueuedSpeech();
+    }
+  }
+
+  holdSpeech(hold = true): void {
+    this.speechPending = hold;
+    clearTimeout(this.replyTimer);
+    if (hold && this.replyStartMaxMs !== undefined) {
+      this.replyTimer = setTimeout(() => {
+        if (!this.isConnected()) {
+          return;
+        }
+        if (this.phase === "unowned") {
+          this.queuedToolReplies = 0;
+          this.releaseSpeech();
+        } else if (this.phase === "owned" && this.outputInterrupted) {
+          this.queuedToolReplies = 0;
+          this.finish(this.responseId);
+        }
+      }, this.replyStartMaxMs).unref();
+    }
+  }
+
+  expectToolReply(): void {
+    if (!this.idle && this.phase !== "cancelling") {
+      this.queuedToolReplies += 1;
+    }
+    if (this.phase === "unowned" || this.outputInterrupted) {
+      this.holdSpeech();
+    }
+  }
+
+  speak(send: () => void, isCurrent = () => true, replaceable = false, onDrop?: () => void): void {
     if (!this.orderedSpeech) {
       this.speechPending = true;
       try {
@@ -155,12 +204,19 @@ export class TalkRealtimeRelayOutputOwnership {
     if (replaceable) {
       this.speechQueue = this.speechQueue.filter((item) => !item.replaceable);
     }
-    this.speechQueue.push({ send, isCurrent, replaceable });
+    this.speechQueue.push({ send, isCurrent, replaceable, onDrop });
     this.sendNextSpeech();
   }
 
   providerReady(): void {
-    this.speechPending = false;
+    if (this.replyStartMaxMs !== undefined && !this.idle) {
+      this.outputInterrupted = this.phase === "owned";
+      this.holdSpeech();
+      this.onReady?.();
+      return;
+    }
+    this.holdSpeech(false);
+    this.queuedToolReplies = 0;
     if (this.orderedSpeech && this.phase === "owned" && this.mode === "exact-response") {
       this.finish(this.responseId);
     }
@@ -175,13 +231,14 @@ export class TalkRealtimeRelayOutputOwnership {
       this.speechPending ||
       !this.isConnected() ||
       this.phase === "cancelling" ||
+      (this.discarding && this.replyStartMaxMs !== undefined) ||
       (this.phase === "owned" && !this.outputInterrupted)
     ) {
       return;
     }
     const next = this.speechQueue.shift();
     if (next) {
-      this.speechPending = true;
+      this.holdSpeech();
       try {
         next.send();
       } catch (error) {
@@ -191,8 +248,11 @@ export class TalkRealtimeRelayOutputOwnership {
     }
   }
 
-  private releaseSpeech(): void {
-    this.speechPending = false;
+  private releaseSpeech(userReplyExpected = false): void {
+    this.holdSpeech(this.queuedToolReplies > 0 || userReplyExpected);
+    if (this.queuedToolReplies > 0 && !userReplyExpected && !this.discarding) {
+      this.queuedToolReplies -= 1;
+    }
     this.outputInterrupted = false;
     queueMicrotask(() => {
       this.sendNextSpeech();
@@ -265,13 +325,16 @@ export class TalkRealtimeRelayOutputOwnership {
     }
     const turnId =
       this.phase === "owned" && this.turnId === activeTurnId ? activeTurnId : undefined;
+    if (turnId && claim && this.replyStartMaxMs !== undefined) {
+      this.outputInterrupted = false;
+    }
     if (!turnId && (claim || this.phase === "owned")) {
       this.fail("Realtime provider output has no live response owner.");
     }
     return turnId;
   }
 
-  finish(responseId: string | undefined, cancellationEvent = false) {
+  finish(responseId: string | undefined, cancellationEvent = false, interrupted = false) {
     const cancelled = this.suppressingOutput;
     if (
       (cancellationEvent && !cancelled) ||
@@ -290,7 +353,11 @@ export class TalkRealtimeRelayOutputOwnership {
       responseId: undefined,
       stoppedResponse: false,
     });
-    this.releaseSpeech();
+    const heldAfterCancel =
+      cancelled &&
+      this.replyStartMaxMs !== undefined &&
+      (this.speechQueue.length > 0 || this.hasLateResult?.() === true);
+    this.releaseSpeech(interrupted || heldAfterCancel);
     return cancelled ? "cancelled" : "completed";
   }
 
@@ -305,6 +372,11 @@ export class TalkRealtimeRelayOutputOwnership {
   }
 
   resetContinuity(): void {
+    this.holdSpeech(false);
+    this.queuedToolReplies = 0;
+    if (this.replyStartMaxMs !== undefined) {
+      this.speechQueue = [];
+    }
     this.outputGeneration += 1;
     this.unplayedMarks.clear();
     this.cancelledTerminal = undefined;

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../../talk/agent-consult-tool.js";
 import {
@@ -407,7 +408,10 @@ export function createTalkRealtimeRelaySession(
         return;
       }
       const responseId = outcome.responseId ?? outputOwnership.responseId;
-      const disposition = outputOwnership.finish(responseId);
+      const interrupted =
+        outcome.status === "cancelled" &&
+        bridgeRef.current?.bridge.announcesResponseStart === false;
+      const disposition = outputOwnership.finish(responseId, false, interrupted);
       if (disposition === "ignore") {
         return;
       }
@@ -499,6 +503,7 @@ export function createTalkRealtimeRelaySession(
         }
         if (isRealtimeVoiceAgentCancelRequest(question)) {
           relay.lateResults.discard();
+          outputOwnership.stopQueuedSpeech();
         }
         if (runControl.handleSpoken(question)) {
           return;
@@ -622,6 +627,14 @@ export function createTalkRealtimeRelaySession(
     throw publicError(error);
   }
   bridgeRef.current = bridge;
+  if (bridge.bridge.announcesResponseStart === false) {
+    outputOwnership.orderSpeech();
+    outputOwnership.replyStartMaxMs = resolveTimeoutMs(
+      "gateway.talk-reply-start",
+      8_000,
+      params.cfg,
+    );
+  }
   const earlyTerminal = constructionTerminal.current;
   if (earlyTerminal) {
     transcriptReadiness.close();
@@ -655,6 +668,7 @@ export function createTalkRealtimeRelaySession(
   const lateResults = new RelayLateResults(getActiveRelay);
   outputOwnership.onIdle = () => lateResults.onIdle();
   outputOwnership.onReady = () => lateResults.onReady();
+  outputOwnership.hasLateResult = () => lateResults.hasWaiting();
   const relay: RelaySession = {
     getToolAuthorityOverlay: consultRunner.getToolAuthorityOverlay,
     id: relaySessionId,

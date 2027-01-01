@@ -203,6 +203,7 @@ function finishRelaySessionClose(
   drainingRelaySessions.add(session);
   forgetUnifiedTalkSession(session.id);
   clearTimeout(session.cleanupTimer);
+  clearTimeout(session.outputOwnership.replyTimer);
   retireRelayAgentRuns(
     session,
     disposition === "detach" ? undefined : reason === "error" ? "relay-error" : "relay-closed",
@@ -587,6 +588,7 @@ export function prepareTalkRealtimeRelayAgentControl(
     assertCurrent();
     if (resolveRealtimeVoiceAgentControlIntent(params).mode === "cancel") {
       session.lateResults.discard();
+      session.outputOwnership.stopQueuedSpeech();
     }
     const result = await controlTalkAgentRun({
       sessionKey: canonicalKey,
@@ -669,6 +671,7 @@ export async function cancelTalkRealtimeRelayTurn(params: {
       requestedTurnId === session.outputOwnership.heardTurnId)
   ) {
     session.lateResults.discard();
+    session.outputOwnership.stopQueuedSpeech();
   }
   if (!turnId) {
     return { status: "idle" as const };
@@ -706,8 +709,9 @@ export async function cancelTalkRealtimeRelayTurn(params: {
   }));
   const forcedNativeCallIds = new Set(forcedConsults.flatMap(({ nativeCallIds }) => nativeCallIds));
   const rootCallIds = openRelayToolCallIds(session);
+  const unannounced = session.bridge.bridge.announcesResponseStart === false;
+  session.outputOwnership.discardQueuedSpeech(unannounced && INTERRUPTION_REASONS.has(reason));
   const terminalEpoch = ++session.toolResultEpoch;
-  session.outputOwnership.discardQueuedSpeech();
   session.forcedTerminalProviderResults.clear();
   if (!session.toolCalls.markCancelled([...rootCallIds, ...forcedNativeCallIds], turnId)) {
     throw new Error("Realtime relay cancellation could not record tool state");
@@ -729,6 +733,9 @@ export async function cancelTalkRealtimeRelayTurn(params: {
   const cancellationDrained = (session.outputOwnership.drain = createDeferredCore());
   retireRelayAgentRuns(session, reason);
   cancelRelayTurn(session, turnId, reason);
+  if (unannounced) {
+    session.harness.finishResponse({ status: "cancelled" });
+  }
   scheduleRelayCancellationDeadline(session, { turnId, reason, terminalEpoch });
   void Promise.allSettled(
     [...rootCallIds].map(async (callId) => {

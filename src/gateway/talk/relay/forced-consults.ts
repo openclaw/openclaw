@@ -314,6 +314,7 @@ function speakForcedConsult(
   consult: RealtimeVoiceForcedConsultHandle,
   send: () => void,
   progress = false,
+  onDrop?: () => void,
 ): void {
   const epoch = session.toolResultEpoch;
   const run = session.activeAgentToolCalls.get(consult.id)?.run;
@@ -328,6 +329,7 @@ function speakForcedConsult(
       !signal?.aborted &&
       !session.harness.forcedConsults.isCancelled(consult),
     progress,
+    onDrop,
   );
 }
 
@@ -404,6 +406,9 @@ export function submitForcedTalkRealtimeRelayToolResult(
         }
       },
       !final && asOptionalRecord(params.result)?.sentReply !== true,
+      final && session.bridge.bridge.announcesResponseStart === false
+        ? () => session.harness.forcedConsults.remove(forcedConsult)
+        : undefined,
     );
   const providerOptions = suppressedToolResultOptions(session);
   const openNativeCallIds = session.harness.forcedConsults
@@ -415,10 +420,14 @@ export function submitForcedTalkRealtimeRelayToolResult(
   if (!final) {
     const working = asOptionalRecord(params.result)?.status === "working";
     const submissions: Array<void | Promise<void>> = [];
+    const alreadySpeaking =
+      session.bridge.bridge.announcesResponseStart === false && !session.outputOwnership.idle;
     if (!suppressResponse && working) {
-      speakForcedConsult(session, forcedConsult, () =>
-        session.bridge.sendUserMessage(FORCED_CONSULT_CHECKING_PROMPT),
-      );
+      if (!alreadySpeaking) {
+        speakForcedConsult(session, forcedConsult, () =>
+          session.bridge.sendUserMessage(FORCED_CONSULT_CHECKING_PROMPT),
+        );
+      }
     } else if (!suppressResponse && text) {
       if (providerOptions || openNativeCallIds.length === 0) {
         speakReply(text);
