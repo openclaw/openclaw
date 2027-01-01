@@ -1,5 +1,6 @@
 import { Value } from "typebox/value";
 import { describe, expect, it } from "vitest";
+import { wrapWebContent } from "../../security/external-content.js";
 import { normalizeWebSearchOutput, WebSearchOutputSchema } from "./web-search-output.js";
 import {
   buildUnsupportedSearchFilterResponse,
@@ -40,9 +41,9 @@ const normalizedProviderFixtures = [
       mode: "llm-context",
       results: [
         {
-          title: braveRow.title,
+          title: wrapWebContent(braveRow.title),
           url: braveRow.url,
-          snippets: [braveRow.snippet, "Brave second snippet"],
+          snippets: [wrapWebContent(braveRow.snippet), "Brave second snippet"],
           siteName: braveRow.siteName,
         },
         { ...firecrawlRow, description: "description", content: "full page" },
