@@ -877,29 +877,29 @@ test("does not resample attempts after a fractional sampler drops their operatio
   expect(spans.filter((span) => span.parentSpanId === diet?.spanId)).toHaveLength(4);
 });
 
-test.each(["root", "remote", "run"] as const)(
+test.each(["root", "remote", "run", "operation"] as const)(
   "keeps parallel group replies under their own queued participant: %s",
   async (origin) => {
     await startOtelService({ traces: true });
     const remote =
       origin === "remote" ? parseDiagnosticTraceparent(`00-${TRACE_ID}-${SPAN_ID}-01`) : undefined;
     const run = { ...runBase, trace: createDiagnosticTraceContext() };
-    if (origin === "run") {
+    const hasRun = origin === "run" || origin === "operation";
+    if (hasRun) {
       emit({ type: "run.started", ...run });
       await waitForDiagnosticEventsDrained();
     }
     const delivered = await runWithDiagnosticTraceContext(
       origin === "run" ? run.trace : remote,
-      sendParallelOtelReplies,
+      () => sendParallelOtelReplies(origin === "operation" ? run.trace : undefined),
     );
     expect(delivered).toEqual([expect.stringContaining("bob"), expect.stringContaining("alice")]);
-    if (origin === "run") {
+    if (hasRun) {
       emit({ type: "run.completed", ...run, ...completed });
       await waitForDiagnosticEventsDrained();
     }
     const spans = sdk.exporter.getFinishedSpans();
-    const parent =
-      origin === "run" ? spans.find((s) => s.name === "openclaw.run")?.spanContext() : remote;
+    const parent = hasRun ? spans.find((s) => s.name === "openclaw.run")?.spanContext() : remote;
     if (origin !== "root") {
       expect(parent).toBeDefined();
     }

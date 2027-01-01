@@ -240,7 +240,7 @@ function dispatchParticipant(
     group &&
     !group.httpRequest &&
     isLocalDiagnosticSpan(group) &&
-    !getActivePropagatedDiagnosticTraceContext()
+    !runWithDiagnosticTraceContext(group, getActivePropagatedDiagnosticTraceContext)
       ? createDiagnosticTraceContext({
           traceId: group.traceId,
           parentSpanId: group.parentSpanId,

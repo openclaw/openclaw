@@ -4,7 +4,7 @@ import {
   createLlmRuntime,
   runWithAiTransportHost,
 } from "@openclaw/ai";
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
 import { ensureCustomApiRegistered } from "../../../../src/agents/custom-api-registry.js";
 import { runHostPreparedIsolatedCompletion } from "../../../../src/agents/host-prepared-isolated-completion.js";
 import { observeIsolatedCompletionUsage } from "../../../../src/agents/isolated-completion-diagnostics.js";
@@ -23,6 +23,7 @@ import {
   createChildDiagnosticTraceContext,
   createDiagnosticTraceContext,
   getActiveDiagnosticTraceContext,
+  runWithDiagnosticSpanParent,
   runWithDiagnosticTraceContext,
   type DiagnosticTraceContext,
 } from "../../../../src/infra/diagnostic-trace-context.js";
@@ -210,7 +211,7 @@ export function sendOtelCronAnnouncement() {
   );
 }
 
-export async function sendParallelOtelReplies() {
+export async function sendParallelOtelReplies(operation?: DiagnosticTraceContext) {
   const { dispatchInboundMessageWithBufferedDispatcher } =
     await import("../../../../src/auto-reply/dispatch.js");
   const channel = "discord";
@@ -226,6 +227,46 @@ export async function sendParallelOtelReplies() {
   const aliceQueued = Promise.withResolvers<void>();
   const bobDone = Promise.withResolvers<void>();
   const delivered: string[] = [];
+  const dispatch = () =>
+    dispatchInboundMessageWithBufferedDispatcher({
+      ctx: ctxPayload,
+      cfg: {
+        agents: { entries: { alice: {}, bob: {} } },
+        broadcast: { strategy: "parallel", "discord:example": ["alice", "bob"] },
+      },
+      dispatcherOptions: {
+        deliver: async (payload) => {
+          delivered.push(payload.text ?? "");
+          await deliverTestPayload(channel);
+        },
+      },
+      dispatchReplyFromConfig: async ({ ctx, dispatcher }) => {
+        const lifecycle = createDiagnosticMessageLifecycle({
+          enabled: true,
+          channel,
+          agentId: ctx.AgentId,
+          sessionKey: ctx.SessionKey,
+          source: "dispatch",
+          trackSessionState: true,
+        });
+        lifecycle.markProcessing();
+        if (ctx.AgentId === "alice") {
+          aliceQueued.resolve();
+          await bobDone.promise;
+        } else {
+          await aliceQueued.promise;
+        }
+        try {
+          const queuedFinal = dispatcher.sendFinalReply({ text: ctx.AgentId });
+          await dispatcher.waitForIdle();
+          lifecycle.markProcessed("completed");
+          return { queuedFinal, counts: dispatcher.getQueuedCounts() };
+        } finally {
+          lifecycle.markIdle();
+          bobDone.resolve();
+        }
+      },
+    });
   await runPreparedChannelTurn({
     channel,
     routeSessionKey: "agent:main:discord:group:example",
@@ -233,45 +274,7 @@ export async function sendParallelOtelReplies() {
     ctxPayload,
     recordInboundSession: async () => {},
     runDispatch: () =>
-      dispatchInboundMessageWithBufferedDispatcher({
-        ctx: ctxPayload,
-        cfg: {
-          agents: { entries: { alice: {}, bob: {} } },
-          broadcast: { strategy: "parallel", "discord:example": ["alice", "bob"] },
-        },
-        dispatcherOptions: {
-          deliver: async (payload) => {
-            delivered.push(payload.text ?? "");
-            await deliverTestPayload(channel);
-          },
-        },
-        dispatchReplyFromConfig: async ({ ctx, dispatcher }) => {
-          const lifecycle = createDiagnosticMessageLifecycle({
-            enabled: true,
-            channel,
-            agentId: ctx.AgentId,
-            sessionKey: ctx.SessionKey,
-            source: "dispatch",
-            trackSessionState: true,
-          });
-          lifecycle.markProcessing();
-          if (ctx.AgentId === "alice") {
-            aliceQueued.resolve();
-            await bobDone.promise;
-          } else {
-            await aliceQueued.promise;
-          }
-          try {
-            const queuedFinal = dispatcher.sendFinalReply({ text: ctx.AgentId });
-            await dispatcher.waitForIdle();
-            lifecycle.markProcessed("completed");
-            return { queuedFinal, counts: dispatcher.getQueuedCounts() };
-          } finally {
-            lifecycle.markIdle();
-            bobDone.resolve();
-          }
-        },
-      }),
+      operation ? runWithDiagnosticSpanParent(operation, "01", dispatch) : dispatch(),
   });
   await waitForDiagnosticEventsDrained();
   return delivered;
@@ -389,7 +392,13 @@ export async function sendOtelChannelReply(
           await deliverTestPayload(channel);
           await waitForDiagnosticEventsDrained();
         }
-        lifecycle.markProcessed("completed");
+        if (phase === "unqueued") {
+          using clock = vi.spyOn(Date, "now");
+          clock.mockReturnValue(Date.now());
+          lifecycle.markProcessed("completed");
+        } else {
+          lifecycle.markProcessed("completed");
+        }
         lifecycle.markIdle();
         if (phase === "deferred") {
           sender = getActiveDiagnosticTraceContext();
