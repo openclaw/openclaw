@@ -10,6 +10,7 @@ import {
 import { boundaryTestFiles, e2eSourceTestFiles } from "../../test/vitest/vitest.unit-paths.mjs";
 import {
   includesRuntimeConfig,
+  isE2eBuildSkipped,
   resolveVitestRuntimeConfigScopes,
   type VitestRuntimeTestSelection,
 } from "./vitest-build-prerequisites.mts";
@@ -352,11 +353,12 @@ export function canRunE2eFromSource(
 ): boolean {
   const files = selectedFiles(args, env, includePatterns ?? undefined);
   return (
-    env.OPENCLAW_E2E_SKIP_BUILD !== "1" &&
-    env.OPENCLAW_E2E_USE_PREBUILT_DIST !== "1" &&
+    !isE2eBuildSkipped(env) &&
     files.length > 0 &&
     ["dist", "dist-runtime"].every((output) => !fs.existsSync(path.join(cwd, output))) &&
-    files.every((file) => e2eSourceFiles.has(file))
+    files.every((file) =>
+      e2eSourceFiles.has(path.relative(cwd, path.resolve(cwd, file)).replaceAll("\\", "/")),
+    )
   );
 }
 
