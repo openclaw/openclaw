@@ -455,7 +455,8 @@ struct ChatSideChatSheet: View {
                 Section {
                     Button("Archive this side chat", systemImage: "archivebox") { switcher.archive(chat) }
                         .disabled(!ChatSideChat.canArchive(
-                            chat, isReplying: ChatSideChat.parentIsReplying(self.visit.model)))
+                            self.visit.model.activeSessionEntry() ?? chat,
+                            isReplying: ChatSideChat.parentIsReplying(self.visit.model)))
                         .accessibilityIdentifier("chat-side-chat-archive")
                 }
             }

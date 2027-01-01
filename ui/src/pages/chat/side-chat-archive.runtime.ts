@@ -10,7 +10,7 @@ import {
   setPaneSession,
 } from "./split-layout.ts";
 
-type LeftPane = { restore: () => void; archived?: () => void };
+type LeftPane = { restore: () => void; release?: () => void };
 
 function leavePane(page: SplitPanePage): LeftPane {
   const layout = page.layout();
@@ -52,22 +52,17 @@ function leavePane(page: SplitPanePage): LeftPane {
   const release = reservePaneId(page.paneId);
   page.close(setActivePane(layout, parentPane.id), page.paneId, false, true);
   const left = openPanes();
-  const discard = () => {
-    release();
-    page.context().chatAttachmentHandoff.clearPane(page.paneId);
-  };
   return {
     restore: () => {
       const returned = stayed(left) ? returnPane(layout, page.layout(), page.paneId) : undefined;
+      release();
       if (!returned) {
-        discard();
         return;
       }
-      release();
       page.persist(returned);
       page.navigate(page.sourceSessionKey);
     },
-    archived: discard,
+    release,
   };
 }
 
@@ -97,7 +92,7 @@ export function leaveArchivedSideChat(
       stopHeld();
       stopSessions();
       if (visibility) {
-        left?.archived?.();
+        left?.release?.();
       } else {
         left?.restore();
       }
