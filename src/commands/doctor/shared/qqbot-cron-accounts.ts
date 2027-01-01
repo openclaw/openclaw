@@ -25,6 +25,21 @@ function usesDefaultAccount(
   );
 }
 
+function listUnnamedCronDefaults(cfg: OpenClawConfig): string[] {
+  const cron = getRecord(cfg.cron);
+  const scopes = ["agents", "creators"].flatMap((group) =>
+    Object.entries(getRecord(cron?.[group]) ?? {}).map(([id, value]) => [
+      `cron.${group}.${id}`,
+      value,
+    ]),
+  );
+  return [["cron", cron], ...scopes].flatMap(([path, scope]) =>
+    ["delivery", "failureAlert"]
+      .filter((field) => usesDefaultAccount(getRecord(getRecord(scope)?.[field]), null))
+      .map((field) => `${String(path)}.${field}`),
+  );
+}
+
 export async function repairQQBotCronAccounts(params: {
   cfg: OpenClawConfig;
   accountId: string;
@@ -32,6 +47,9 @@ export async function repairQQBotCronAccounts(params: {
 }): Promise<{ changes: string[]; warnings: string[] }> {
   const { cfg, accountId } = params;
   const env = params.env ?? process.env;
+  const changes: string[] = [];
+  const warnings: string[] = [];
+  const unresolved = listUnnamedCronDefaults(cfg);
   try {
     const inventory = await inspectCronJobsForDoctor({ env });
     const requested: PluginDoctorCronChange[] = [];
@@ -70,9 +88,6 @@ export async function repairQQBotCronAccounts(params: {
       }
       requested.push({ job, definition });
     }
-    if (requested.length === 0) {
-      return { changes: [], warnings: [] };
-    }
     const assertCurrent = () => {
       const maintenance = getOpenClawDatabaseMaintenanceScope();
       if (!maintenance?.ownsSchemaMaintenance) {
@@ -86,18 +101,19 @@ export async function repairQQBotCronAccounts(params: {
       inventory,
       requested,
     );
-    return {
-      changes: [
+    warnings.push(...(result.warnings ?? []));
+    if (result.changed > 0) {
+      changes.push(
         `Set QQBot account "${accountId}" on ${result.changed} automation(s) that named no account, so they keep using the same bot.`,
-      ],
-      warnings: result.warnings ?? [],
-    };
+      );
+    }
   } catch (error) {
-    return {
-      changes: [],
-      warnings: [
-        `QQBot automations that name no account may now use a different bot. Set the account to "${accountId}" on the ones that should keep using it: ${formatErrorMessage(error)}`,
-      ],
-    };
+    unresolved.push(`saved automations (${formatErrorMessage(error)})`);
   }
+  if (unresolved.length > 0) {
+    warnings.push(
+      `QQBot automations that name no account may now use a different bot. To keep using "${accountId}", set it as the account in: ${unresolved.join(", ")}.`,
+    );
+  }
+  return { changes, warnings };
 }

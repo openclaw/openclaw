@@ -1,17 +1,29 @@
 import path from "node:path";
-import { expect, it } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { replaceSessionEntry } from "../../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { resolveCronDeliveryPlan } from "../../../cron/delivery-plan.js";
 import { makeCronJob } from "../../../cron/delivery.test-helpers.js";
+import { resolveDeliveryTarget } from "../../../cron/isolated-agent/delivery-target.js";
 import { loadCronJobsStore, saveCronJobsStore } from "../../../cron/store.js";
 import type { CronJob } from "../../../cron/types.js";
 import { acquireGatewayStateOwner } from "../../../infra/gateway-state-owner.js";
+import { createTargetsTestRegistry } from "../../../infra/outbound/targets.test-helpers.js";
+import {
+  captureActivePluginRegistrySnapshot,
+  restoreActivePluginRegistrySnapshot,
+  setActivePluginRegistry,
+} from "../../../plugins/runtime.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../../../state/openclaw-state-db-async-lifecycle.js";
 import { openOpenClawStateDatabase } from "../../../state/openclaw-state-db.js";
+import { createOutboundTestPlugin } from "../../../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../../../utils/delivery-context.shared.js";
 import { resolveNamedQQBotDefaultAccount } from "./legacy-config-migrations.qqbot-account.js";
 import { repairQQBotCronAccounts } from "./qqbot-cron-accounts.js";
+
+const registry = captureActivePluginRegistrySnapshot();
+afterEach(() => restoreActivePluginRegistrySnapshot(registry));
 
 const to = "qqbot:c2c:W1";
 const other = "qqbot:c2c:M9";
@@ -79,6 +91,31 @@ it("keeps the previous default bot only for automations that relied on it", asyn
       jobs: jobs.map(([id, fields]) => makeCronJob({ id, agentId: "main", ...fields })),
     });
     const before = (await loadCronJobsStore(store)).jobs;
+    const chosenBots = async (defaultAccount: string) => {
+      const plugin = createOutboundTestPlugin({
+        id: "qqbot",
+        outbound: {
+          deliveryMode: "direct",
+          sendText: async () => ({ channel: "qqbot", messageId: "fixture" }),
+          resolveTarget: ({ to: target }) => ({ ok: true, to: target ?? other }),
+        },
+      });
+      plugin.config.defaultAccountId = () => defaultAccount;
+      setActivePluginRegistry(createTargetsTestRegistry([plugin]));
+      const bots: string[] = [];
+      for (const job of (await loadCronJobsStore(store)).jobs) {
+        const plan = resolveCronDeliveryPlan(job);
+        if (plan.mode === "announce" && plan.channel === "qqbot") {
+          const agentId = job.agentId ?? "main";
+          const target = await resolveDeliveryTarget(cfg, agentId, plan, { dryRun: true });
+          bots.push(`${job.id}: ${target.accountId ?? "default"}`);
+        }
+      }
+      return bots;
+    };
+    const botsBefore = await chosenBots("work");
+    expect(botsBefore).toContain("unnamed: work");
+    expect(await chosenBots("default")).not.toEqual(botsBefore);
     const owner = acquireGatewayStateOwner({ databasePath: openOpenClawStateDatabase().path });
     const maintenance = createOpenClawDatabaseMaintenanceScope({
       schemaMaintenance: true,
@@ -95,6 +132,7 @@ it("keeps the previous default bot only for automations that relied on it", asyn
         expect(after).toEqual(
           before.map((job) => ({ ...job, ...jobs.find(([id]) => id === job.id)?.[2] })),
         );
+        expect(await chosenBots("default")).toEqual(botsBefore);
         expect(await repair()).toEqual({ changes: [], warnings: [] });
       });
     } finally {
@@ -119,3 +157,30 @@ it.each([
     ).toBe(expected);
   },
 );
+
+it("names what it could not repair", async () => {
+  await withOpenClawTestState({ label: "qqbot-cron-unresolved" }, async (state) => {
+    const cfg: OpenClawConfig = {
+      agents: { entries: { main: {} } },
+      cron: {
+        delivery: { channel: "qqbot", to },
+        failureAlert: { channel: "qqbot", to, accountId: "default" },
+        agents: { main: { failureAlert: { channel: "qqbot", to } } },
+      },
+    };
+    const store = state.statePath("cron", "jobs.json");
+    await saveCronJobsStore(store, {
+      version: 1,
+      jobs: [makeCronJob({ agentId: "main", delivery: announce })],
+    });
+    const before = await loadCronJobsStore(store);
+    const result = await repairQQBotCronAccounts({ cfg, accountId: "work", env: state.env });
+    expect(result.changes).toEqual([]);
+    expect(result.warnings).toEqual([
+      expect.stringMatching(
+        /"work".*in: cron\.delivery, cron\.agents\.main\.failureAlert, saved automations \(/u,
+      ),
+    ]);
+    expect(await loadCronJobsStore(store)).toEqual(before);
+  });
+});
