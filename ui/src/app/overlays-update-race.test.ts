@@ -251,6 +251,7 @@ describe("update run response races", () => {
   );
 
   it("still updates and reports an unknown result when the result check cannot be loaded", async () => {
+    // mock-isolation: the file fails to load, so there is no real export to keep.
     vi.doMock("./update-missing-run.runtime.ts", () => {
       throw new Error("chunk unavailable");
     });
