@@ -46,7 +46,7 @@ export type SessionWorkspaceState = {
   agentId: string;
   browserPath: string;
   browserSearch: string;
-  contentSearch?: { search: string; request: Promise<unknown> };
+  contentSearch?: { search: string };
   searchContents?: boolean;
   browserSearchTimer: ReturnType<typeof globalThis.setTimeout> | null;
   connectionEpoch: number;

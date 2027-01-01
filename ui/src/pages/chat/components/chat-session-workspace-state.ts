@@ -1,11 +1,9 @@
 import type { ArtifactsListResult } from "../../../../../packages/gateway-protocol/src/schema/artifacts.js";
 import { createChangeListeners } from "../../../../../src/shared/listeners.js";
-import { GatewayRequestError } from "../../../api/gateway-connect-errors.ts";
 import { retryControlUiImport } from "../../../app/stale-chunk-reload.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { sessionWorkspaceFileKey } from "../../../lib/sessions/workspace.ts";
 import { readFileDraft } from "./chat-file-drafts.ts";
-import { workspaceBrowserFilePath } from "./chat-session-workspace-file-content.ts";
 import { createSessionWorkspaceState, resolvePaneAgent } from "./chat-session-workspace-model.ts";
 import type {
   SessionWorkspaceArtifacts,
@@ -325,51 +323,8 @@ export function restoreSessionWorkspaceNavigation(
   sessionWorkspaceForHost(state).publish();
 }
 
-async function confirmWorkspaceFile(
-  state: SessionWorkspaceHost,
-  workspace: SessionWorkspaceState,
-  root: string | undefined,
-  relativePath: string,
-) {
-  const { sessionKey, agentId } = workspace;
-  const path = workspaceBrowserFilePath(root, relativePath);
-  if (root) {
-    const result = await state.sessions.statFiles(sessionKey, [{ path }], { agentId });
-    const file = result?.files[0];
-    if (file?.path !== path) {
-      return false;
-    }
-    if (file.status !== "unknown") {
-      return file.status === "file";
-    }
-    if (
-      !isCurrentSessionWorkspace(state, workspace) ||
-      workspace.pendingReload ||
-      workspace.activeId !== null
-    ) {
-      return false;
-    }
-  }
-  const matches = (value: unknown) =>
-    value === path ||
-    (typeof value === "string" && value.replace(/^\.\//, "") === relativePath.replace(/^\.\//, ""));
-  try {
-    const result = await state.sessions.getFile(sessionKey, path, { agentId });
-    const file = result?.file;
-    return Boolean(file && !file.missing && matches(file.workspacePath ?? file.path));
-  } catch (error) {
-    const details = error instanceof GatewayRequestError ? error.details : null;
-    if (details && typeof details === "object" && "type" in details) {
-      if (details.type === "session_file_not_found") {
-        return false;
-      }
-      if (details.type === "session_file_too_large" && "path" in details && matches(details.path)) {
-        return true;
-      }
-    }
-    throw error;
-  }
-}
+const loadWorkspaceSearch = () =>
+  retryControlUiImport(() => import("./chat-session-workspace-content-search.runtime.ts"));
 
 export function loadSessionWorkspace(
   state: SessionWorkspaceHost,
@@ -458,17 +413,13 @@ export function loadSessionWorkspace(
         files: files?.files ?? [],
         artifacts: workspace.artifacts?.items ?? [],
       };
-      if (browserSearch && browser?.search && workspace.searchContents) {
-        const contentSearch = {
-          search: browserSearch,
-          request: retryControlUiImport(
-            () => import("./chat-session-workspace-content-search.runtime.ts"),
-          ),
-        };
+      delete workspace.contentSearch;
+      if (browserSearch && browser?.search && files?.root && workspace.searchContents) {
+        const contentSearch = { search: browserSearch };
         workspace.contentSearch = contentSearch;
-        contentSearch.request.then(
-          (runtime) =>
-            runtime.searchSessionWorkspaceContents(
+        loadWorkspaceSearch().then(
+          ({ searchSessionWorkspaceContents }) =>
+            searchSessionWorkspaceContents(
               state,
               workspace,
               isCurrentListing,
@@ -513,6 +464,14 @@ export function loadSessionWorkspace(
             lookup = directory;
             workspace.loading = false;
             sessionWorkspaceForHost(state).publish();
+            const { confirmWorkspaceFile } = await loadWorkspaceSearch();
+            if (
+              !isCurrentListing() ||
+              workspace.pendingReload ||
+              workspace.pendingReveal !== reveal
+            ) {
+              return;
+            }
             confirmed = await confirmWorkspaceFile(state, workspace, files?.root, target);
           }
           if (

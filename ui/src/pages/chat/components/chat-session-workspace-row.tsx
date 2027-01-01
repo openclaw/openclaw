@@ -166,7 +166,12 @@ export function RailRow(props: {
     if (props.file.artifactId) {
       props.workspace.onOpenArtifact(props.file.artifactId, disposition);
     } else {
-      props.workspace.onOpenFile(props.file.path, props.file.origin, disposition, props.file.match?.line);
+      props.workspace.onOpenFile(
+        props.file.path,
+        props.file.origin,
+        disposition,
+        props.file.match?.line,
+      );
     }
   };
   const activity = () =>

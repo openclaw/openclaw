@@ -523,9 +523,7 @@ export async function listSessionWorkspaceFiles(
     }
     if (search) {
       const { entries, truncated } = (
-        await searchWorkspaceEntries(readRoot, [search], relevance, assertCurrent, {
-          ...(params.contents ? { contents: params.contents } : {}),
-        })
+        await searchWorkspaceEntries(readRoot, [search], relevance, assertCurrent, params.contents)
       )[0]!;
       return {
         path: "",

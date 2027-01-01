@@ -116,6 +116,7 @@ const errorType = async (operation: Parameters<typeof files.error>[0], name: str
 const inspectsWorkspaceDirectory = ({ type }: { type: string }) =>
   type === "inspect-workspace-directory";
 const probesWorkspaceFile = ({ type }: { type: string }) => type === "probe-workspace-file";
+const searchesWorkspaceText = ({ type }: { type: string }) => type === "search-workspace-text";
 const workerCommandPath = (command: unknown) => (command as { path?: string }).path ?? "";
 
 const outsideDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -629,9 +630,10 @@ describe("sessions.files RPC handlers", () => {
     expect(directories).toBe(1);
   });
 
-  it("rechecks session read authority when a queued probe is dispatched", async () => {
+  it.each(["stat", "list"] as const)("checks access at %s dispatch", async (method) => {
     writeWorkspace("package.json", "{}");
     let lostAccess = false;
+    let dispatched = false;
     const queued = createDeferred();
     let dispatchQueued: (() => void) | undefined;
     const originalRun = Reflect.get(WorkerTaskPool.prototype, "run") as WorkerTaskPool<
@@ -647,7 +649,9 @@ describe("sessions.files RPC handlers", () => {
         return new Promise((resolve, reject) => {
           dispatchQueued = () => {
             try {
-              Promise.resolve(input()).then(resolve, reject);
+              const command = input();
+              dispatched = true;
+              Promise.resolve(command).then(resolve, reject);
             } catch (error) {
               reject(error instanceof Error ? error : new Error(String(error)));
             }
@@ -658,7 +662,11 @@ describe("sessions.files RPC handlers", () => {
       return originalRun.call(this, input, options);
     });
     void poolRun;
-    const pending = files.request("stat", { files: [{ path: "package.json" }] }, undefined, {
+    const params =
+      method === "stat"
+        ? { files: [{ path: "package.json" }] }
+        : { path: "", search: "openclaw-test", contents: true };
+    const pending = files.request(method, params, undefined, {
       sessionMutationCommitGuard: () => {
         if (lostAccess) {
           throw sessionMutationForbiddenError("Reader lost access");
@@ -669,6 +677,7 @@ describe("sessions.files RPC handlers", () => {
     expect(dispatchQueued).toBeDefined();
     lostAccess = true;
     dispatchQueued!();
+    expect(dispatched).toBe(false);
     expect(expectError(await pending)).toMatchObject({
       code: "FORBIDDEN",
       message: "Reader lost access",
@@ -1101,11 +1110,9 @@ describe("sessions.files RPC handlers", () => {
   );
 
   it("stops a contents search once the same client searches again", async () => {
-    for (let index = 0; index < 100; index++) {
-      writeWorkspace(`notes/d${String(index).padStart(3, "0")}/note.md`, "nothing here\n");
-    }
+    writeWorkspace("notes/first/note.md", "nothing here\n");
     writeWorkspace("notes/zz/plan.md", "move the launch review to March\n");
-    const client = {} as never;
+    const client = retryClient;
     const search = { sessionKey, path: "", search: "launch review", contents: true };
     let newer: ReturnType<typeof invoke> | undefined;
     const older = invoke(
@@ -1157,55 +1164,33 @@ describe("sessions.files RPC handlers", () => {
 
   it("gives each folder of a contents search the configured probe budget", async () => {
     writeWorkspace("notes/plan.md", "move the launch review to March\n");
-    writeWorkspace("ideas/list.md", "launch review notes\n");
     const run = filesystemWorker.runFsSafeFilesystemTask;
+    let stalled: AbortSignal | undefined;
     using worker = vi
       .spyOn(filesystemWorker, "runFsSafeFilesystemTask")
       .mockImplementation(async (command, options) => {
-        if (command.type === "search-workspace-text") {
+        if (!stalled && searchesWorkspaceText(command)) {
+          stalled = options?.signal;
           return new Promise<never>(() => {});
         }
         return run(command, options);
       });
-    const started = Date.now();
+    void worker;
     const result = await files.ok(
       "list",
       { path: "", search: "launch review", contents: true },
       {
         getRuntimeConfig: () => ({
           agents: { entries: { main: {} } },
-          timeouts: { "gateway.session-file-stat-probe": 100 },
+          timeouts: { "gateway.session-file-stat-probe": 750 },
         }),
       },
     );
-    expect(Date.now() - started).toBeLessThan(1500);
-    expect(result.browser).toMatchObject({ entries: [], truncated: true });
-    expect(
-      worker.mock.calls.filter(([command]) => command.type === "search-workspace-text"),
-    ).toHaveLength(2);
-  });
-
-  it("returns no text matches once session access is lost during a contents search", async () => {
-    writeWorkspace("notes/plan.md", "move the launch review to March\n");
-    const search = { path: "", search: "launch review", contents: true };
-    let checks = 0;
-    const counted = await files.ok("list", search, undefined, {
-      sessionMutationCommitGuard: () => {
-        checks++;
-      },
+    expect(stalled?.aborted).toBe(true);
+    expect(result.browser).toMatchObject({
+      entries: [{ path: "notes/plan.md", match: { line: 1 } }],
+      truncated: true,
     });
-    expect(counted.browser.entries.map((entry: { path: string }) => entry.path)).toEqual([
-      "notes/plan.md",
-    ]);
-    let check = 0;
-    const error = await files.error("list", search, undefined, {
-      sessionMutationCommitGuard: () => {
-        if (++check === checks) {
-          throw sessionMutationForbiddenError("Reader lost access");
-        }
-      },
-    });
-    expect(error).toMatchObject({ code: "FORBIDDEN", message: "Reader lost access" });
   });
 
   it("does not follow symlinked parent directories for file previews", async () => {

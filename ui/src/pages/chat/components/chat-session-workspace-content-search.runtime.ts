@@ -1,5 +1,10 @@
+import { GatewayRequestError } from "../../../api/gateway-connect-errors.ts";
 import type { SessionWorkspaceListResult } from "../../../api/types.ts";
-import { sessionWorkspaceForHost } from "./chat-session-workspace-state.ts";
+import { workspaceBrowserFilePath } from "./chat-session-workspace-file-content.ts";
+import {
+  isCurrentSessionWorkspace,
+  sessionWorkspaceForHost,
+} from "./chat-session-workspace-state.ts";
 import type {
   SessionWorkspaceHost,
   SessionWorkspaceState,
@@ -50,11 +55,9 @@ export function searchSessionWorkspaceContents(
     contents: true,
     agentId: workspace.agentId,
   });
-  const contentSearch: ContentSearch = { search, request };
-  workspace.contentSearch = contentSearch;
   const incomplete: WorkspaceBrowser = { path: "", entries: [], truncated: true };
   const finish = (browser: WorkspaceBrowser) => {
-    if (workspace.contentSearch !== contentSearch) {
+    if (workspace.contentSearch !== pending) {
       return;
     }
     delete workspace.contentSearch;
@@ -73,5 +76,51 @@ export function searchSessionWorkspaceContents(
   );
   if (carried) {
     sessionWorkspaceForHost(state).publish();
+  }
+}
+
+export async function confirmWorkspaceFile(
+  state: SessionWorkspaceHost,
+  workspace: SessionWorkspaceState,
+  root: string | undefined,
+  relativePath: string,
+) {
+  const { sessionKey, agentId } = workspace;
+  const path = workspaceBrowserFilePath(root, relativePath);
+  if (root) {
+    const result = await state.sessions.statFiles(sessionKey, [{ path }], { agentId });
+    const file = result?.files[0];
+    if (file?.path !== path) {
+      return false;
+    }
+    if (file.status !== "unknown") {
+      return file.status === "file";
+    }
+    if (
+      !isCurrentSessionWorkspace(state, workspace) ||
+      workspace.pendingReload ||
+      workspace.activeId !== null
+    ) {
+      return false;
+    }
+  }
+  const matches = (value: unknown) =>
+    value === path ||
+    (typeof value === "string" && value.replace(/^\.\//, "") === relativePath.replace(/^\.\//, ""));
+  try {
+    const result = await state.sessions.getFile(sessionKey, path, { agentId });
+    const file = result?.file;
+    return Boolean(file && !file.missing && matches(file.workspacePath ?? file.path));
+  } catch (error) {
+    const details = error instanceof GatewayRequestError ? error.details : null;
+    if (details && typeof details === "object" && "type" in details) {
+      if (details.type === "session_file_not_found") {
+        return false;
+      }
+      if (details.type === "session_file_too_large" && "path" in details && matches(details.path)) {
+        return true;
+      }
+    }
+    throw error;
   }
 }

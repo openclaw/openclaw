@@ -1,4 +1,3 @@
-import path from "node:path";
 import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import type {
   SessionFileBrowserEntry,
@@ -19,6 +18,7 @@ import {
   type WorkspaceRoot,
 } from "./workspace-fs.js";
 
+const TEXT_SEARCH_BATCH_SIZE = 16;
 export const MAX_SEARCH_ENTRIES = 500;
 const MAX_SEARCH_VISITED_ENTRIES = 5_000;
 export const SEARCH_IGNORED_DIRS = new Set([".git", ".hg"]);
@@ -36,7 +36,7 @@ export async function searchWorkspaceEntries(
   searches: readonly string[],
   relevance?: ReadonlyMap<string, SessionFileRelevance>,
   assertCurrent?: () => void,
-  options?: { contents?: { folderBudgetMs: number } },
+  contents?: { folderBudgetMs: number },
 ) {
   const results = searches.map((search) => ({
     query: foldSearchCase(search).normalize("NFC"),
@@ -60,8 +60,6 @@ export async function searchWorkspaceEntries(
     }
     return !open;
   };
-  const contents = options?.contents !== undefined;
-  const folderBudgetMs = options?.contents?.folderBudgetMs ?? 0;
   const contentRoot =
     typeof readRoot === "string" ? readRoot : "access" in readRoot ? undefined : readRoot.rootReal;
   const pending: string[] = [""];
@@ -70,7 +68,16 @@ export async function searchWorkspaceEntries(
       break;
     }
     const dir = pending.shift()!;
-    const dirents = await listWorkspacePath(readRoot, dir, assertCurrent);
+    const deadline = contents
+      ? performance.timeOrigin + performance.now() + contents.folderBudgetMs
+      : 0;
+    const listing = listWorkspacePath(readRoot, dir, assertCurrent);
+    const dirents = contents
+      ? await withTimeout(listing, contents.folderBudgetMs).catch(() => undefined)
+      : await listing;
+    if (contents) {
+      assertCurrent?.();
+    }
     if (!dirents) {
       if (contents) {
         for (const result of results) {
@@ -120,7 +127,7 @@ export async function searchWorkspaceEntries(
         }
       }
     }
-    if (contentCandidates.length > 0) {
+    if (contents && contentCandidates.length > 0) {
       const queries = results.map((result) => result.query);
       assertCurrent?.();
       const found = contentRoot
@@ -128,7 +135,7 @@ export async function searchWorkspaceEntries(
             contentRoot,
             contentCandidates.map(({ browserPath }) => browserPath),
             queries,
-            folderBudgetMs,
+            deadline,
             assertCurrent,
           )
         : undefined;
@@ -168,51 +175,53 @@ async function searchFolderText(
   rootDir: string,
   paths: string[],
   queries: string[],
-  remaining: number,
+  deadline: number,
   assertCurrent?: () => void,
 ) {
-  if (!Number.isFinite(remaining) || remaining <= 0) {
-    return undefined;
-  }
-  const deadline = performance.timeOrigin + performance.now() + remaining;
+  const found: ({ line: number; text: string }[] | undefined)[] = [];
   const controller = new AbortController();
-  const abortTimer = setTimeout(() => controller.abort(), remaining);
-  abortTimer.unref?.();
   try {
-    const reply = await withTimeout(
-      runFsSafeFilesystemTask(
-        {
-          type: "search-workspace-text",
-          nativeMode: getFsSafeNativeConfig().mode,
-          rootDir,
-          paths: paths.map(literalHomeRelativePath),
-          queries,
-          maxBytes: WORKSPACE_PREVIEW_MAX_BYTES,
-          workspaceKey: path.resolve(rootDir),
-          deadline,
-        },
-        { signal: controller.signal, ...(assertCurrent ? { beforeDispatch: assertCurrent } : {}) },
-      ),
-      remaining,
-    );
-    assertFsSafeFilesystemSuccess(reply);
-    if (reply.retryable || !reply.matches || !reply.failed) {
-      return undefined;
-    }
-    const found: ({ line: number; text: string }[] | undefined)[] = paths.map(() => []);
-    for (const file of reply.failed) {
-      found[file] = undefined;
-    }
-    for (const { file, query, line, text } of reply.matches) {
-      const matches = found[file];
-      if (matches) {
-        matches[query] = { line, text };
+    for (let offset = 0; offset < paths.length; offset += TEXT_SEARCH_BATCH_SIZE) {
+      const remaining = deadline - (performance.timeOrigin + performance.now());
+      if (remaining <= 0) {
+        break;
+      }
+      const batch = paths.slice(offset, offset + TEXT_SEARCH_BATCH_SIZE);
+      const reply = await withTimeout(
+        runFsSafeFilesystemTask(
+          {
+            type: "search-workspace-text",
+            nativeMode: getFsSafeNativeConfig().mode,
+            rootDir,
+            paths: batch.map(literalHomeRelativePath),
+            queries,
+            maxBytes: WORKSPACE_PREVIEW_MAX_BYTES,
+            deadline,
+          },
+          {
+            signal: controller.signal,
+            ...(assertCurrent ? { beforeDispatch: assertCurrent } : {}),
+          },
+        ),
+        remaining,
+      );
+      assertFsSafeFilesystemSuccess(reply);
+      if (reply.retryable || !reply.matches || !reply.failed) {
+        break;
+      }
+      found.push(...batch.map(() => []));
+      for (const file of reply.failed) {
+        found[offset + file] = undefined;
+      }
+      for (const { file, query, line, text } of reply.matches) {
+        const matches = found[offset + file];
+        if (matches) {
+          matches[query] = { line, text };
+        }
       }
     }
-    return found;
   } catch {
-    return undefined;
-  } finally {
-    clearTimeout(abortTimer);
+    controller.abort();
   }
+  return found;
 }

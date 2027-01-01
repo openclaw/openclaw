@@ -1,6 +1,5 @@
 import { detectMime } from "@openclaw/media-core/mime";
 import { foldSearchCase } from "../shared/search-case.js";
-import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
 import type {
   FsSafeWorkspaceObservationCommand,
   FsSafeWorkspaceObservationReply,
@@ -11,9 +10,9 @@ import { decodeUtf8Strict, isDetectedTextMime } from "./text-content.js";
 type TextSearch = Extract<FsSafeWorkspaceObservationCommand, { type: "search-workspace-text" }>;
 type TextSearchReply = Extract<FsSafeWorkspaceObservationReply, { type: "search-workspace-text" }>;
 
-const TEXT_SEARCH_CONCURRENCY = 16;
 const MAX_MATCH_SNIPPET_CHARS = 160;
 const LINE_BREAK = /\r\n|\r|\n/g;
+
 export async function searchWorkspaceText(command: TextSearch): Promise<TextSearchReply> {
   const workspace = await root(command.rootDir, {
     hardlinks: "reject",
@@ -23,10 +22,8 @@ export async function searchWorkspaceText(command: TextSearch): Promise<TextSear
   if (!workspace) {
     return { type: command.type, matches: [], failed: command.paths.map((_, file) => file) };
   }
-  const { results } = await runTasksWithConcurrency({
-    limit: TEXT_SEARCH_CONCURRENCY,
-    errorMode: "continue",
-    tasks: command.paths.map((filePath) => async () => {
+  const results = await Promise.all(
+    command.paths.map(async (filePath) => {
       let buffer: Buffer;
       try {
         ({ buffer } = await workspace.read(filePath, { maxBytes: command.maxBytes }));
@@ -42,7 +39,7 @@ export async function searchWorkspaceText(command: TextSearch): Promise<TextSear
         ? []
         : findTextMatches(text, command.queries);
     }),
-  });
+  );
   const matches: NonNullable<TextSearchReply["matches"]> = [];
   const failed: number[] = [];
   for (const [file, found] of results.entries()) {

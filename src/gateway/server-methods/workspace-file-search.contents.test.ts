@@ -29,7 +29,7 @@ it("returns only text matches with their line when contents are searched", async
   write(root, "notes/old-mac.txt", `first\rsecond\r${SENTENCE}\r`);
 
   const [contents] = await searchWorkspaceEntries(root, ["LAUNCH review"], undefined, undefined, {
-    contents: { folderBudgetMs: 30_000 },
+    folderBudgetMs: 30_000,
   });
   expect(contents!.entries.map((entry) => [entry.path, entry.match])).toEqual([
     ["notes/old-mac.txt", { line: 3, text: SENTENCE }],
@@ -54,7 +54,7 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
         undefined,
         undefined,
         {
-          contents: { folderBudgetMs: 30_000 },
+          folderBudgetMs: 30_000,
         },
       );
       expect(contents).toEqual({ entries: [], truncated: true });
@@ -69,7 +69,7 @@ it("keeps the match inside its snippet when folding changes normalization", asyn
   roots.push(root);
   write(root, "notes/caron.md", `${"J\u030C".repeat(100)} release date\n`);
   const [contents] = await searchWorkspaceEntries(root, ["release date"], undefined, undefined, {
-    contents: { folderBudgetMs: 30_000 },
+    folderBudgetMs: 30_000,
   });
   expect(contents!.entries[0]?.match?.text).toContain("release date");
 });

@@ -111,7 +111,6 @@ export type FsSafeWorkspaceObservationCommand = { nativeMode: FsSafeNativeMode }
       paths: string[];
       queries: string[];
       maxBytes: number;
-      workspaceKey: string;
       deadline: number;
     }
   | {
