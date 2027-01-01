@@ -1,6 +1,5 @@
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { mutateConfigFile } from "openclaw/plugin-sdk/config-mutation";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
@@ -8,6 +7,7 @@ import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
 import { registerOllamaPullGatewayMethods } from "./pull-gateway.js";
 
 type Handler = Parameters<OpenClawPluginApi["registerGatewayMethod"]>[1];
@@ -17,23 +17,17 @@ const servers: Array<ReturnType<typeof createServer>> = [];
 afterEach(async () => {
   vi.unstubAllGlobals();
   await Promise.all(
-    servers.splice(0).map(
-      (server) =>
-        new Promise<void>((resolve) => {
-          server.closeAllConnections();
-          server.close(() => resolve());
-        }),
-    ),
+    servers.splice(0).map((server) => {
+      server.closeAllConnections();
+      return server[Symbol.asyncDispose]();
+    }),
   );
 });
 
 async function listen(handler: (request: IncomingMessage, response: ServerResponse) => void) {
   const server = createServer(handler);
   servers.push(server);
-  await new Promise<void>((resolve) => {
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return `http://127.0.0.1:${await listenOnLoopback(server)}`;
 }
 
 function setup(config: OpenClawConfig, runtime?: OpenClawPluginApi["runtime"]) {
@@ -180,14 +174,7 @@ describe("ollama.pull.start", () => {
 
   it("reports an unreachable server as a failed outcome", async () => {
     const root = await listen(() => undefined);
-    await Promise.all(
-      servers.splice(0).map(
-        (server) =>
-          new Promise<void>((resolve) => {
-            server.close(() => resolve());
-          }),
-      ),
-    );
+    await Promise.all(servers.splice(0).map((server) => server[Symbol.asyncDispose]()));
     const { call } = setup(providerConfig("llmman", root));
 
     const { result } = call("ollama.pull.start", {
