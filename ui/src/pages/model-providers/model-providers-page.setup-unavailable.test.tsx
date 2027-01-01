@@ -8,6 +8,7 @@ import { loginHarness } from "./model-providers-page.login.test-support.ts";
 import { createEmptyModelProvidersRouteData } from "./model-providers-page.test-support.tsx";
 import { ModelProvidersPage } from "./model-providers-page.tsx";
 
+// mock-isolation: The entire setup page import must fail before any of its exports can load.
 vi.mock("../model-setup/model-setup-page.tsx", async () => {
   throw new Error("Setup chunk unavailable");
 });
