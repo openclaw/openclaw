@@ -74,12 +74,21 @@ export function endsWithSilentReplyLine(rawText: string | undefined): boolean {
   );
 }
 
+function isHeartbeatOnlyText(text: string): boolean {
+  const stripped = stripHeartbeatToken(text, { mode: "message" });
+  return stripped.didStrip && stripped.shouldSkip;
+}
+
+function isAuthoredSilenceText(text: string): boolean {
+  return isSilentReplyText(text) || isHeartbeatOnlyText(text);
+}
+
 function isSilentAfterClosedReasoning(rawText: string): boolean {
   const lastClose = scanReasoningTags(rawText).tags.findLast((tag) => tag.isClose);
   return (
     lastClose !== undefined &&
-    isSilentReplyText(rawText.slice(lastClose.index + lastClose.text.length)) &&
-    isSilentReplyText(stripReasoningTagsFromMarkdown(rawText, { mode: "strict", scope: "all" }))
+    isAuthoredSilenceText(rawText.slice(lastClose.index + lastClose.text.length)) &&
+    isAuthoredSilenceText(stripReasoningTagsFromMarkdown(rawText, { mode: "strict", scope: "all" }))
   );
 }
 
@@ -88,11 +97,13 @@ export function prepareAgentRunTerminalReply(params: {
 }): PreparedAgentRunTerminalReply {
   const rawText = params.rawText ?? "";
   const tagged = readTaggedReplyControl(rawText);
-  const text = tagged
+  const preparedText = tagged
     ? tagged.text
     : isSilentAfterClosedReasoning(rawText)
       ? undefined
       : prepareAgentRunReplyText(rawText);
+  const text =
+    preparedText !== undefined && isHeartbeatOnlyText(preparedText) ? undefined : preparedText;
   return {
     text: text ?? "",
     terminalReply:

@@ -942,7 +942,7 @@ describe("terminal resolution", () => {
     },
   );
 
-  it("surfaces the canonical missing-result outcome for a presentation-hidden acknowledgement", async () => {
+  it("retries a presentation-hidden acknowledgement when a result is required", async () => {
     const text = "HEARTBEAT_OK";
     const input = makeTerminalInput({
       ...replaySafeTextInput(text),
@@ -953,16 +953,8 @@ describe("terminal resolution", () => {
 
     const resolved = await resolveEmbeddedRunTerminal(input);
 
-    expectComplete(resolved);
-    expect(resolved.result.meta.error).toMatchObject({
-      kind: "incomplete_turn",
-      message: "No answer was returned. Ask again if you still need one.",
-    });
-    expect(resolved.result.meta.terminalReply).toEqual({ disposition: "empty" });
-    expect(resolved.result.meta.finalAssistantVisibleText).toBeUndefined();
-    expect(resolved.result.meta.finalAssistantRawText).toBeUndefined();
-    expect(resolved.result.payloads).toBeUndefined();
-    expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
+    expect(resolved).toEqual({ action: "retry" });
+    expect(input.sessionPromptState.activateInternalPrompt).toHaveBeenCalledOnce();
   });
 
   it.each([
@@ -988,7 +980,7 @@ describe("terminal resolution", () => {
 
       expectComplete(resolved);
       expect(resolved.result.meta.error).toBeUndefined();
-      expect(resolved.result.payloads).toEqual([{ text }]);
+      expect(resolved.result.payloads).toEqual(delivered ? [{ text }] : undefined);
       expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
     },
   );

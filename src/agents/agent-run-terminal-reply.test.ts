@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { resolveAutomationReplyState } from "../auto-reply/reply/automation-reply-payloads.js";
 import {
   filterAgentRunTerminalPayloadsForPresentation,
   prepareAgentRunTerminalReply,
@@ -82,6 +83,61 @@ describe("prepareAgentRunTerminalReply", () => {
     expect(prepareAgentRunTerminalReply({ rawText }).terminalReply).toEqual(
       text === undefined ? { disposition: "silent" } : { disposition: "visible", text },
     );
+  });
+
+  it.each([
+    "HEARTBEAT_OK",
+    " \tHEARTBEAT_OK\n\n",
+    "HEARTBEAT_OK.",
+    "**HEARTBEAT_OK**",
+    "`HEARTBEAT_OK`",
+    "<b>HEARTBEAT_OK</b>",
+    "<final>HEARTBEAT_OK</final>",
+    "<think>quiet</think>\nHEARTBEAT_OK",
+    "<think>quiet</think>\n<final>HEARTBEAT_OK</final>",
+  ])("keeps a heartbeat-only reply %j silent", (rawText) => {
+    expect(prepareAgentRunTerminalReply({ rawText })).toEqual({
+      text: "",
+      terminalReply: { disposition: "silent" },
+    });
+  });
+
+  it.each([
+    "HEARTBEAT_OK Everything is ready.",
+    "Everything is ready. HEARTBEAT_OK",
+    "Mention HEARTBEAT_OK in an answer.",
+  ])("keeps visible text beside a heartbeat token in %j", (rawText) => {
+    expect(prepareAgentRunTerminalReply({ rawText })).toEqual({
+      text: rawText,
+      terminalReply: { disposition: "visible", text: rawText },
+    });
+  });
+
+  it("keeps an empty reply empty instead of authored silence", () => {
+    expect(prepareAgentRunTerminalReply({ rawText: "  \n" }).terminalReply).toEqual({
+      disposition: "empty",
+    });
+  });
+
+  it("completes a required heartbeat-only turn silently", () => {
+    const prepared = prepareAgentRunTerminalReply({ rawText: "HEARTBEAT_OK" });
+    const presented = filterAgentRunTerminalPayloadsForPresentation({
+      payloads: [{ text: "HEARTBEAT_OK" }],
+    });
+    expect(presented).toEqual([]);
+
+    const execution = {
+      status: "ok",
+      result: {
+        payloads: presented,
+        meta: { terminalReply: prepared.terminalReply },
+      },
+    } as never;
+    const completion = resolveAutomationReplyState(execution).resolveCompletion(
+      "required",
+      "missing",
+    );
+    expect(completion.outcome).toBe("silent");
   });
 
   it("preserves UTF-16 text exactly when retaining terminal evidence", () => {

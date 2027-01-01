@@ -209,6 +209,7 @@ export async function resolveEmbeddedRunTerminal(input: {
   const collectorResultRecorded = hasRecordedCollectorResult(attempt.toolMetas);
   const authoredSilenceRequiresResult =
     replyExpectation === "result-required" &&
+    terminalFacts.payloadCount === 0 &&
     !collectorResultRecorded &&
     classifyAssistantTurn(terminalFacts).silent;
   const continuationPending =

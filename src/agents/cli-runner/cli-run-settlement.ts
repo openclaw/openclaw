@@ -625,6 +625,7 @@ export function buildCliRunResult(params: {
     !terminalInterruption &&
     !yielded &&
     preparedReply.terminalReply.disposition === "silent" &&
+    (payloadsForVisibleCompletion?.length ?? 0) === 0 &&
     !hasAcceptedSessionSpawn(output.acceptedSessionSpawns) &&
     !hasVisibleOutboundDeliveryEvidence(output) &&
     resolveReplyCompletion(replyExpectation, "silent").outcome === "missing";

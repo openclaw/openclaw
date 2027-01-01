@@ -281,13 +281,11 @@ it.each([
     }
 
     expect(result.meta.error).toBeUndefined();
-    expect(result.meta.terminalReply).toEqual({
-      disposition: "visible",
-      text: "HEARTBEAT_OK",
-    });
-    expect(result.payloads?.[0]?.text).toBe("HEARTBEAT_OK");
+    expect(result.meta.terminalReply).toEqual({ disposition: "silent" });
     if (media) {
       expect(result.payloads?.flatMap((payload) => payload.mediaUrls ?? [])).toContain(media[0]);
+    } else {
+      expect(result.payloads).toBeUndefined();
     }
   },
 );
@@ -324,10 +322,7 @@ it("preserves an accepted completion-message child over a hidden CLI acknowledge
   });
 
   expect(result.meta.error).toBeUndefined();
-  expect(result.meta.terminalReply).toEqual({
-    disposition: "visible",
-    text: "HEARTBEAT_OK",
-  });
+  expect(result.meta.terminalReply).toEqual({ disposition: "silent" });
   expect(result.acceptedSessionSpawns).toEqual(acceptedSessionSpawns);
 });
 

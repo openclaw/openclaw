@@ -22,6 +22,9 @@ describe("stripHeartbeatToken", () => {
     expectStripped(undefined, "heartbeat", true, "", false);
     expectStripped("  ", "heartbeat", true, "", false);
     expectStripped(HEARTBEAT_TOKEN, "heartbeat", true, "", true);
+    expectStripped(`${HEARTBEAT_TOKEN}.`, "message", true, "", true);
+    expectStripped(`**${HEARTBEAT_TOKEN}**`, "message", true, "", true);
+    expectStripped(`<b>${HEARTBEAT_TOKEN}</b>`, "message", true, "", true);
   });
 
   it.each([
