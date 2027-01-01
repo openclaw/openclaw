@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createNestedToolActivity } from "../../../../../src/sessions/nested-tool-activity.ts";
 import {
   sourcePreviewFixture,
   sourcePreviewHistory,
@@ -587,6 +588,47 @@ describe("messages sent to another chat", () => {
     expect(root.querySelector(".chat-group--inter-session strong")?.textContent).toBe("build");
   });
 
+  it.each([
+    ["one card for a dispatched send saved with its nested call", "dispatch_action", ["First"]],
+    [
+      "one card for a dispatched send too long to save twice",
+      "dispatch_action",
+      ["Long ".repeat(2_000)],
+    ],
+    ["a card for each send in one script", "exec", ["First", "Second"]],
+  ])("shows %s", (_name, tool, sends) => {
+    const value = { status: "accepted", sessionKey: sourceKey };
+    const input = (message: string) => ({ ...args, message });
+    const outer =
+      tool === "exec"
+        ? { code: "await send()" }
+        : { id: "sessions_send", args: input(sends[0] ?? "") };
+    const root = show([
+      call("outer", tool, outer),
+      ...sends.map((message, index) => ({
+        ...createNestedToolActivity({
+          runId: "run-send",
+          scopeId: "scope",
+          afterEntryId: "call-outer",
+          startOrder: index,
+          parentToolCallId: "outer",
+          toolCallId: "tool_call:outer:sessions_send:" + index,
+          toolName: "sessions_send",
+          input: input(message),
+          result: { content: [{ type: "text", text: JSON.stringify(value) }], details: value },
+          isError: false,
+          startedAt: 1000,
+          timestamp: 1000,
+        }),
+        __openclaw: { id: "nested-" + index, runId: "run-send" },
+      })),
+      result("outer", tool, tool === "exec" ? {} : value),
+    ]);
+    expect(
+      [...root.querySelectorAll(".chat-group--inter-session")].map((card) => card.textContent),
+    ).toEqual(sends.map((message) => expect.stringContaining(message.trim())));
+  });
+
   const cliTurn = (turn: string, message: string) => [
     {
       role: "user",
@@ -679,6 +721,7 @@ describe("messages sent to another chat", () => {
     const cards = root.querySelectorAll(".chat-group--inter-session");
     expect(cards).toHaveLength(1);
     expect(cards[0]!.textContent).not.toContain("All done.");
+    expect(cards[0]!.classList.contains("chat-group--frame-fragment")).toBe(true);
     expect(root.textContent?.includes(before.content)).toBe(narration);
     expect(root.textContent).toContain("All done.");
     expect(root.querySelectorAll(".chat-group.assistant > .chat-avatar")).toHaveLength(1);
