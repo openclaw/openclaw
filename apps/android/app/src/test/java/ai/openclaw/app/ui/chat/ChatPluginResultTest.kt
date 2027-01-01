@@ -15,6 +15,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -65,6 +66,7 @@ class ChatPluginResultTest {
     assertEquals(emptyList<ChatPluginResult>(), chatPluginResults(messages, nextAnswer))
 
     val hidden = mutableStateOf(emptySet<String>())
+    var inventoryRequested = false
     composeRule.setContent {
       ClawDesignTheme {
         val access =
@@ -73,6 +75,7 @@ class ChatPluginResultTest {
             adminAccess = false,
             gatewayName = "Studio",
             plugins = GatewayPluginsState(),
+            requestInventory = { inventoryRequested = true },
             resultsHidden = { it in hidden.value },
             setResultsHidden = { id, off -> hidden.value = if (off) hidden.value + id else hidden.value - id },
           )
@@ -80,6 +83,7 @@ class ChatPluginResultTest {
       }
     }
     composeRule.onNodeWithText("Two events on Friday").assertExists()
+    composeRule.runOnIdle { assertTrue(inventoryRequested) }
     composeRule.onNodeWithContentDescription("calendar plugin settings").performClick()
     composeRule.onNodeWithText("Show results in this chat").performClick()
     composeRule.onNodeWithText("Two events on Friday").assertDoesNotExist()

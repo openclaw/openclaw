@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -85,6 +86,7 @@ private fun ChatPluginResultPanel(
   results: List<ChatPluginResult>,
 ) {
   val access = LocalChatPluginAccess.current
+  LaunchedEffect(access == null) { access?.requestInventory?.invoke() }
   val plugin =
     access
       ?.plugins
