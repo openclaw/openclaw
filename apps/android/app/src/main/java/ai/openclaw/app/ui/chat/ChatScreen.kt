@@ -43,12 +43,10 @@ import ai.openclaw.app.ui.AppModalBottomSheet
 import ai.openclaw.app.ui.ChatExecApprovalCard
 import ai.openclaw.app.ui.ProviderSignInDialog
 import ai.openclaw.app.ui.TabletopPaneBounds
-import ai.openclaw.app.ui.copyGatewayDiagnosticsReport
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.sessionColor
 import ai.openclaw.app.ui.foldAwareSheet
-import ai.openclaw.app.ui.gatewayDiagnosticsEndpoint
 import ai.openclaw.app.ui.relativeSessionTime
 import ai.openclaw.app.ui.rememberWindowDisplayFeatureState
 import ai.openclaw.app.ui.sidebarAttentionSessionKey
@@ -187,7 +185,8 @@ internal fun ChatScreen(
     }
   val dismissedBrowserPresentations by viewModel.chatBrowserDismissals.collectAsState()
   val controlPage by viewModel.gatewayControlPage.collectAsState()
-  val sourcePreviewConfig by viewModel.gatewaySourcePreviewConfig.collectAsState()
+  val inboundMediaBasePath by viewModel.gatewayMediaBasePath.collectAsState()
+  val embedScriptsAllowed by viewModel.gatewayAllowsEmbedScripts.collectAsState()
   val transcriptAnchor by viewModel.chatTranscriptAnchor.collectAsState()
   val historyLoading by viewModel.chatHistoryLoading.collectAsState()
   val historyAccess by viewModel.chatHistoryAccess.collectAsState()
@@ -238,13 +237,9 @@ internal fun ChatScreen(
   val chatShareDrafts by viewModel.chatShareDrafts.collectAsState()
   val pendingAssistantAutoSend by viewModel.pendingAssistantAutoSend.collectAsState()
   val assistantAutoSendInFlight by viewModel.assistantAutoSendInFlight.collectAsState()
-  val remoteAddress by viewModel.remoteAddress.collectAsState()
   val outboxItems by viewModel.chatOutboxItems.collectAsState()
   val outboxPresentationRestored by viewModel.chatOutboxPresentationRestored.collectAsState()
   val messageSpeechState by viewModel.chatMessageSpeech.collectAsState()
-  val manualHost by viewModel.manualHost.collectAsState()
-  val manualPort by viewModel.manualPort.collectAsState()
-  val manualTls by viewModel.manualTls.collectAsState()
   val modelCatalog by viewModel.chatModelCatalog.collectAsState()
   val modelFavorites by viewModel.modelFavorites.collectAsState()
   val modelRecents by viewModel.modelRecents.collectAsState()
@@ -287,8 +282,9 @@ internal fun ChatScreen(
       requestSupported = fastModeRequestSupported,
       hasConfiguredFastModeOverride = activeSession?.fastMode != null,
     )
-  val gatewayAddress = gatewayDiagnosticsEndpoint(remoteAddress = remoteAddress, manualHost = manualHost, manualPort = manualPort, manualTls = manualTls)
   val gatewayProblemMessage = gatewayConnectionDisplay.problem?.message?.takeIf { it.isNotBlank() }
+  val pairedGateways by viewModel.pairedGateways.collectAsState()
+  val connectionNotice = if (healthOk) ChatOfflineNoticeKind.None else offlineNotice
   val offlineStatus = gatewayConnectionStatusForDisplay(gatewayProblemMessage ?: gatewayConnectionDisplay.statusText)
   val gatewayOffline = !gatewayConnectionDisplay.isConnected
   val effectiveGatewayDefaultAgentId =
@@ -812,7 +808,7 @@ internal fun ChatScreen(
     }
   }
 
-  val headerContent: @Composable ((() -> Unit)?, () -> Unit) -> Unit = { onJumpToLatest, dismissDetails ->
+  val headerContent: @Composable ((() -> Unit)?, () -> Unit) -> Unit = { jumpMenuAction, dismissDetails ->
     ChatHeader(
       sessionOwner = composerOwner,
       contextUsage = contextUsage,
@@ -830,13 +826,7 @@ internal fun ChatScreen(
         dismissDetails()
         onOpenSidebar()
       },
-      onJumpToLatest =
-        onJumpToLatest?.let { jump ->
-          {
-            dismissDetails()
-            jump()
-          }
-        },
+      jumpMenuAction = jumpMenuAction,
       healthOk = healthOk,
       pendingRunCount = pendingRunCount,
       waitingForApproval = pendingApproval != null,
@@ -879,7 +869,8 @@ internal fun ChatScreen(
         ChatExecApprovalCard(pendingApproval, viewModel.chatComposerAgentName(composerOwner), viewModel::resolveExecApproval)
       }
     }
-    errorText?.takeIf { it.isNotBlank() }?.let { error ->
+    // The connection line already says this; any other failure still shows while offline.
+    errorText?.takeIf { it.isNotBlank() && (connectionNotice == ChatOfflineNoticeKind.None || !it.contains("not connected", ignoreCase = true)) }?.let { error ->
       ChatNotice(
         title = nativeString("Chat needs attention"),
         body = if (errorOffersRefresh) error else userFacingChatError(error = error, gatewayConnected = gatewayConnectionDisplay.isConnected),
@@ -926,6 +917,7 @@ internal fun ChatScreen(
     sessionKey = sessionKey,
     mainSessionKey = mainSessionKey,
     fullMessageOwner = composerOwner,
+    agentName = viewModel.chatComposerAgentName(composerOwner) ?: nativeString("OpenClaw"),
     selectionGeneration = selectionGeneration,
     gatewayCatalogRevision = gatewayCatalogRevision,
     prepareFullMessageRead = { message -> viewModel.prepareFullMessageRead(composerOwner, selectionGeneration, gatewayCatalogRevision, message) },
@@ -994,8 +986,8 @@ internal fun ChatScreen(
     onToggleListen = viewModel::toggleChatMessageSpeech,
     inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
     resolveInlineWidgetResource = viewModel::resolveInlineWidgetResource,
-    sourcePreviewConfig = sourcePreviewConfig,
-    loadSourceFavicon = viewModel::loadChatSourceFavicon,
+    inboundMediaBasePath = inboundMediaBasePath,
+    embedScriptsAllowed = embedScriptsAllowed,
     loadImageArtifact = viewModel::loadChatImageArtifact,
     loadMediaArtifact = viewModel::loadChatMediaArtifact,
     loadOutboxImagePreview = viewModel::loadChatOutboxImagePreview,
@@ -1020,8 +1012,9 @@ internal fun ChatScreen(
         }
       }
     },
-    header = { onJumpToLatest, compactHeight, tabletop ->
-      if ((!compactHeight || tabletop) && !detailsExpanded) headerContent(onJumpToLatest) { detailsExpanded = false }
+    detailsExpanded = detailsExpanded,
+    header = { jumpMenuAction, compactHeight, tabletop ->
+      if ((!compactHeight || tabletop) && !detailsExpanded) headerContent(jumpMenuAction) { detailsExpanded = false }
     },
   ) { onJumpToLatest, compactHeight, tabletop ->
     ChatComposer(
@@ -1032,7 +1025,17 @@ internal fun ChatScreen(
       compactHeight = compactHeight,
       detailsExpanded = detailsExpanded,
       onDetailsExpandedChange = { detailsExpanded = it },
-      conversationHeader = { dismissDetails -> headerContent(onJumpToLatest, dismissDetails) },
+      conversationHeader = { dismissDetails ->
+        headerContent(null, dismissDetails)
+        if (onJumpToLatest != null) {
+          TextButton(
+            onClick = {
+              dismissDetails()
+              onJumpToLatest()
+            },
+          ) { Text(nativeString("Jump to latest")) }
+        }
+      },
       composerNotices = {
         if (!tabletop) conversationStatus()
         renameWarnings.forEach { (id, warning) ->
@@ -1072,7 +1075,8 @@ internal fun ChatScreen(
       modelPickerEnabled = canWriteSessionSettings && (gatewayConnectionDisplay.isConnected || thinkingSupported),
       permissionLabel = if (permissionModePending) nativeString("Applying permissions…") else chatPermissionModeLabel(activeSession?.permissionMode),
       permissionsEnabled = gatewayConnectionDisplay.isConnected && canWriteSessionSettings,
-      offlineNotice = if (healthOk) ChatOfflineNoticeKind.None else offlineNotice,
+      offlineNotice = connectionNotice,
+      gatewayName = pairedGateways.firstOrNull { it.stableId == activeGatewayStableId }?.displayName ?: nativeString("Gateway"),
       offlineStatus = offlineStatus,
       activeRunCount = selectedActiveRun.count,
       shareStaging = shareStaging,
@@ -1191,14 +1195,6 @@ internal fun ChatScreen(
       onFixConnection = onOpenGatewaySettings,
       onRetryConnection = viewModel::refreshGatewayConnection,
       onOpenProvidersModels = ::openProviderSignIn,
-      onCopyDiagnostics = {
-        copyGatewayDiagnosticsReport(
-          context = context,
-          screen = "chat composer",
-          gatewayAddress = gatewayAddress,
-          statusText = offlineStatus,
-        )
-      },
       onAbort = viewModel::abortChat,
       onSend = { submitDraft(composerOwner) },
     )
@@ -1472,6 +1468,7 @@ internal fun ChatScreen(
 internal enum class ChatOfflineNoticeKind { None, Reconnecting, Panel }
 
 private const val CHAT_RECONNECT_HINT_MS = 3_000L
+private const val CHAT_OFFLINE_DETAILS_MS = 15_000L
 
 internal fun resolveChatOfflineNotice(
   display: GatewayConnectionDisplay,
@@ -1481,6 +1478,7 @@ internal fun resolveChatOfflineNotice(
     display.isConnected -> ChatOfflineNoticeKind.None
     offlineMs == null || display.statusText == "Offline" -> ChatOfflineNoticeKind.Panel
     display.problem?.run { pauseReconnect || isPairingRequired } == true -> ChatOfflineNoticeKind.Panel
+    offlineMs >= CHAT_OFFLINE_DETAILS_MS -> ChatOfflineNoticeKind.Panel
     offlineMs >= CHAT_RECONNECT_HINT_MS -> ChatOfflineNoticeKind.Reconnecting
     else -> ChatOfflineNoticeKind.None
   }
@@ -1497,8 +1495,10 @@ internal fun rememberChatOfflineNotice(display: GatewayConnectionDisplay): ChatO
   val droppedAt = rememberSaveable { SystemClock.elapsedRealtime() }
   var elapsed by remember { mutableStateOf(SystemClock.elapsedRealtime() - droppedAt) }
   LaunchedEffect(droppedAt) {
-    delay(CHAT_RECONNECT_HINT_MS - (SystemClock.elapsedRealtime() - droppedAt))
-    elapsed = SystemClock.elapsedRealtime() - droppedAt
+    for (threshold in longArrayOf(CHAT_RECONNECT_HINT_MS, CHAT_OFFLINE_DETAILS_MS)) {
+      delay(threshold - (SystemClock.elapsedRealtime() - droppedAt))
+      elapsed = SystemClock.elapsedRealtime() - droppedAt
+    }
   }
   return resolveChatOfflineNotice(display, elapsed)
 }
@@ -1735,7 +1735,7 @@ internal fun userFacingChatError(
   val lower = error.lowercase(Locale.US)
   return when {
     lower.contains("not connected") && gatewayConnected -> nativeString("Chat is still checking Gateway health.")
-    lower.contains("not connected") -> nativeString("Gateway is offline. Fix the connection below or copy diagnostics.")
+    lower.contains("not connected") -> nativeString("The Gateway is offline. Check the connection and try again.")
     lower.contains("unauthorized") || lower.contains("auth") -> nativeString("Gateway authentication needs attention.")
     else -> error
   }

@@ -48,7 +48,7 @@ class ChatMarkdownTest {
     assertTrue((collapsed.blocks.single() as ChatMarkdownRenderBlock.CommonMark).node is Paragraph)
     val renderedSummary = buildChatInlineMarkdown(checkNotNull(collapsed.summary))
     assertEquals("Why", renderedSummary.text)
-    assertTrue(renderedSummary.spanStyles.any { it.item.fontWeight == FontWeight.SemiBold })
+    assertTrue(renderedSummary.spanStyles.any { it.item.fontWeight == FontWeight.Bold })
     assertEquals("More", expanded.summary)
     assertEquals(true, expanded.isExpanded)
   }

@@ -1,13 +1,20 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import * as execHandoff from "../../agents/bash-tools.exec-approval-followup-state.js";
 import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
 } from "../../agents/run-termination.js";
+import { resolveSenderToolPolicy } from "../../agents/sender-tool-policy.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { stageSessionPendingInput } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import * as recoverySource from "../operator-run-recovery-source.js";
+import {
+  gatewayConnect,
+  gatewayProfile,
+  operatorRecoverySnapshotFixture,
+} from "../server/client-fixtures.test-support.js";
 import { withSessionSendDelivery } from "../session-send-delivery.js";
 import { prepareAgentRunUserTurn } from "./agent-run-user-turn.js";
 import type { AgentTurnContext } from "./types.js";
@@ -111,6 +118,84 @@ beforeEach(() => {
     };
   });
   loadEntry(sessionEntry);
+});
+
+it.each([
+  "own",
+  "synthetic",
+  "sessions_send",
+  "subagent",
+  "internal",
+  "attachments",
+  "cwd",
+  "extraSystemPrompt",
+  "deliver",
+  "replyChannel",
+  "reset follow-up",
+])("only saves an ordinary sender's recoverable agent request: %s", async (kind) => {
+  const profileId = "cli-sender";
+  const scopes = ["operator.write"];
+  const authority = createTestOperatorAuthority({
+    profileId,
+    scopes,
+    recoverySnapshot: operatorRecoverySnapshotFixture(profileId, "grant", {
+      scopes: ["operator.admin"],
+    }),
+  });
+  await prepareTurn(sessionEntry, {
+    client: {
+      authenticatedUserProfile: gatewayProfile(profileId),
+      connect: gatewayConnect(scopes, { id: "cli", mode: "cli" }),
+      internal:
+        kind === "synthetic"
+          ? { syntheticClient: true }
+          : {
+              authenticatedOperator: true,
+              ...(kind === "own" ? { pluginSubagentToolsAllow: [] } : {}),
+            },
+    },
+    admittedOperatorAuthority: authority,
+    inputProvenance:
+      kind === "sessions_send" || kind === "subagent"
+        ? { kind: "inter_session", sourceTool: kind === "subagent" ? "subagent_announce" : kind }
+        : undefined,
+    ...(kind === "reset follow-up" ? { effectiveTranscriptInputText: "/reset the counter" } : {}),
+    request: {
+      message: kind === "reset follow-up" ? "/new /reset the counter" : "user input",
+      idempotencyKey: "admitted-session-run",
+      deliver: kind === "deliver",
+      ...(kind === "replyChannel" ? { replyChannel: "telegram" } : {}),
+      ...(kind === "internal" ? { internalEvents: [] } : {}),
+      ...(kind === "own" ? { lane: "custom", model: "test-override" } : {}),
+      ...(kind === "attachments" ? { attachments: [] } : {}),
+      ...(kind === "cwd" ? { cwd: "/workspace/project" } : {}),
+      ...(kind === "extraSystemPrompt" ? { extraSystemPrompt: "Use short replies." } : {}),
+    },
+  });
+  const options = mocks.stageSessionPendingInput.mock.calls[0]![1];
+  if (kind === "own") {
+    expect(options.recoverySource).toMatchObject({
+      kind: "gateway",
+      snapshot: { profileId, scopes },
+    });
+    expect(options.recoverySource.agentRequest).toEqual({
+      idempotencyKey: "admitted-session-run",
+      deliver: false,
+      lane: "custom",
+      model: "test-override",
+      toolsAllow: [],
+    });
+  } else if (kind === "reset follow-up") {
+    expect(options.recoverySource).toHaveProperty(
+      "agentRequest.idempotencyKey",
+      "admitted-session-run",
+    );
+  } else if (kind === "sessions_send") {
+    expect(options.recoverySource).toMatchObject({ kind: "gateway" });
+    expect(options.recoverySource).not.toHaveProperty("agentRequest");
+  } else {
+    expect(options.recoverySource).toBeUndefined();
+  }
 });
 
 it.each([undefined, "replacement-session"])(
@@ -308,4 +393,24 @@ it.each([
   expect(mocks.stageSessionPendingInput.mock.calls[0]?.[1].recoverySource).toEqual(
     deliver ? undefined : source,
   );
+});
+
+it.each([
+  ["id:bob-profile", ["exec"]],
+  ["name:Bob", ["exec"]],
+  ["name:Alice", undefined],
+])("applies the %s tool rule to the signed-in sender", async (selector, denied) => {
+  loadEntry(sessionEntry);
+  const { requesterOrigin } = await prepareTurn(sessionEntry, {
+    client: {
+      connect: { client: { displayName: "Alice" } },
+      authenticatedUserProfile: { profileId: "bob-profile", displayName: "Bob" },
+    } as TurnParams["client"],
+  });
+  expect(
+    resolveSenderToolPolicy({
+      config: { tools: { toolsBySender: { [selector]: { deny: ["exec"] } } } },
+      ...requesterOrigin,
+    })?.deny,
+  ).toEqual(denied);
 });

@@ -53,6 +53,7 @@ export type ProviderAuthResult = {
     };
   };
   defaultModel?: string;
+  setupError?: string;
   agentRuntimeId?: string;
   notes?: string[];
   replaceDefaultModels?: boolean;
@@ -62,6 +63,7 @@ export type ProviderAuthContext = {
   config: OpenClawConfig;
   existingProfiles?: readonly ProviderAuthProfile[];
   credentialOnly?: boolean;
+  selectSetupModel?: boolean;
   env?: NodeJS.ProcessEnv;
   agentDir?: string;
   workspaceDir?: string;

@@ -17,5 +17,5 @@ Follow the [source-comment rule](../../AGENTS.md#design) for Kotlin, including K
 ## Licenses Screen
 
 - On dependency changes, audit `apps/android/THIRD_PARTY_LICENSES/openclaw/licenses/`. Include third parties only. Use one UTF-8 `.txt` per dependency (`Manrope.txt`). Show verbatim monospace text.
-- Unless product direction changes, end Settings after Account with one Licenses section and row, no subtitle.
+- Unless product direction changes, keep one Licenses row, no subtitle, last in the Help group of Settings > About.
 - Loading or display changes: update `apps/android/app/src/test/java/ai/openclaw/app/AndroidLicenseNoticesTest.kt` and run focused Android validation.
