@@ -12,6 +12,7 @@ import { readMessageClientSources } from "../chat/message-client-source.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
+import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
 import { readSessionQueuedInputPage } from "../config/sessions/session-pending-input-history.js";
 import { retireLegacyOwedOutput } from "../config/sessions/session-pending-input-legacy-output.js";
@@ -59,10 +60,11 @@ import { INTERNAL_MESSAGE_CHANNEL, isBrowserCopilotClient } from "../utils/messa
 import { UNDELIVERED_SEND_NOTICE_SOURCE } from "./chat-display-projection.sanitize.js";
 import { decodeQueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { restoreGatewayQueuedOperatorRecovery } from "./operator-run-recovery.js";
-import { queuedChatInputAdmission } from "./queued-chat-input-admission.js";
+import { isInputPaused, queuedChatInputAdmission } from "./queued-chat-input-admission.js";
 import { dispatchGatewayRequestInProcess } from "./server-in-process-dispatch.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
+import { getSessionRowProjection } from "./session-row-projection-access.js";
 import { prepareSessionSystemTurnAuthority } from "./session-sharing-authorization-async.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-worker.js";
 
@@ -175,6 +177,23 @@ export async function noticeUndeliveredSend(
   if (!result.ok) {
     throw new Error(`Undelivered message notice could not be appended: ${result.error.code}`);
   }
+}
+
+function isQueuedInputPaused(
+  context: GatewayRequestContext,
+  target: Target,
+  row: SessionPendingInputRow,
+  profileId: string | undefined,
+): boolean {
+  const entry = runWithoutSessionActorStorage(
+    () =>
+      getSessionRowProjection(context)?.readCapabilityEntry({
+        agentId: target.agentId,
+        storePath: target.storePath,
+        key: target.sessionKey,
+      })?.entry,
+  );
+  return isInputPaused(entry, row.accepted_at, profileId);
 }
 
 export async function deliverUnreadSend(
@@ -369,6 +388,8 @@ async function recoverSessionSend(
           expectedTarget,
           recoverQueuedInput: row,
           recoveredInputProvenance: message.provenance,
+          isInputPaused: () =>
+            isQueuedInputPaused(context, target, row, authority?.authority.profileId),
           assertCurrent,
           abortSignal: signal,
         },
@@ -518,6 +539,24 @@ async function recoverScriptWake(
   return undefined;
 }
 
+async function* readQueuedInputsInOrder(target: Target, order: readonly string[]) {
+  const inputIds = new Map<string, string>();
+  let before: number | undefined;
+  do {
+    const page = await readSessionQueuedInputPage(target, { before });
+    for (const row of page.rows) {
+      inputIds.set(row.run_id, row.input_id);
+    }
+    before = page.nextBefore;
+  } while (before !== undefined);
+  for (const runId of order) {
+    const id = inputIds.get(runId);
+    if (id) {
+      yield* (await readSessionQueuedInputPage(target, { id })).rows;
+    }
+  }
+}
+
 export async function continueSessionQueuedInputs(
   context: GatewayRequestContext,
   target: Target,
@@ -537,7 +576,7 @@ export async function continueSessionQueuedInputs(
   // Results owed to this chat go to its wake owner after the scan, so they never hold up a person.
   const owedResults: OwedWake[] = [];
   const admitOwed = new Map<string, OwedWake["admit"]>();
-  let through = -1;
+  const replayed = new Set<number>();
   const admit = async (row: SessionPendingInputRow) => {
     assertCurrent();
     const message = parseSessionPendingInputMessage(row.message_json);
@@ -647,7 +686,9 @@ export async function continueSessionQueuedInputs(
       }
       // A person's message never waits for older command results: each of those can take a turn.
       const source = decodeQueuedOperatorRecoverySource(JSON.parse(row.origin_source_json));
-      const agentRequest = "agentRequest" in source ? source.agentRequest : undefined;
+      const savedRequest = "agentRequest" in source ? source.agentRequest : undefined;
+      const { toolsAllow, ...request } = savedRequest ?? {};
+      const agentRequest = savedRequest && request;
       admitted = await restoreGatewayQueuedOperatorRecovery({
         agentId: target.agentId,
         context,
@@ -663,6 +704,7 @@ export async function continueSessionQueuedInputs(
         authenticatedUserProfile: admitted.authenticatedUserProfile,
         operatorRoleActor: { kind: "operator", profileId: authority.profileId },
         operatorRunAuthority: authority,
+        pluginSubagentToolsAllow: toolsAllow,
         scopes: [...authority.scopes],
       });
       const agentReplay = agentRequest && {
@@ -843,16 +885,32 @@ export async function continueSessionQueuedInputs(
         return includeBlockedScriptWake(deferred, page.rows);
       }
     }
-    const rows = page.rows.toReversed();
-    for (const [index, row] of rows.entries()) {
-      if (row.seq <= through) {
+    const order =
+      page.nextBefore === undefined
+        ? getSessionRowProjection(context)?.readCapabilityEntry({
+            agentId: target.agentId,
+            storePath: target.storePath,
+            key: target.sessionKey,
+          })?.entry?.queueOrder
+        : undefined;
+    const rows = async function* () {
+      if (order) {
+        yield* readQueuedInputsInOrder(target, order);
+      }
+      yield* page.rows.toReversed();
+    };
+    for await (const row of rows()) {
+      if (replayed.has(row.seq)) {
         continue;
       }
       const deferred = await admit(row);
       if (deferred) {
-        return includeBlockedScriptWake(deferred, rows.slice(index + 1));
+        return includeBlockedScriptWake(
+          deferred,
+          page.rows.filter(({ seq }) => seq !== row.seq && !replayed.has(seq)),
+        );
       }
-      through = row.seq;
+      replayed.add(row.seq);
     }
     return undefined;
   };

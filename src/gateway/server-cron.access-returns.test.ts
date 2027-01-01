@@ -461,6 +461,42 @@ it.each(kinds)(
   },
 );
 
+it.each(["stream", "sandbox stream"] as const)(
+  "a %s tells someone once when its owner's profile is gone at the next start",
+  { timeout: 60_000 },
+  async (kind) => {
+    await withAutomations(async ({ ownerId, marker, add, read, restart, until, pass }) => {
+      const id = await add(definition(kind, marker));
+      await until(() => expect(existsSync(marker)).toBe(true));
+      await restart(() => {
+        rmSync(marker);
+        runOpenClawStateWriteTransaction(({ db }) => {
+          db.prepare("DELETE FROM user_profiles WHERE id = ?").run(ownerId);
+          publishUserProfilesChange(db, ownerId);
+        });
+      });
+      await until(async () =>
+        expect(waitingCause(await read(id))).toBe("automation-owner-removed"),
+      );
+      await until(() => expect(observed.alerts).toHaveLength(1));
+      expect(observed.alerts[0]).toContain(
+        kind === "stream"
+          ? "An administrator can take it over on the Automations page."
+          : "Create this automation again from your own chat.",
+      );
+      const { consecutiveErrors } = (await read(id)).state;
+      expect(consecutiveErrors).toBeGreaterThan(0);
+      const { starts } = observed;
+      await restart(() => undefined);
+      await until(() => expect(observed.starts).toBeGreaterThan(starts));
+      await pass(5);
+      expect((await read(id)).state.consecutiveErrors).toBe(consecutiveErrors);
+      expect(observed.alerts).toHaveLength(1);
+      expect(existsSync(marker)).toBe(false);
+    }, kind === "sandbox stream");
+  },
+);
+
 const watched = ["watched command", "stream", "sandbox stream"] as const;
 
 it.each(watched)(
@@ -873,9 +909,12 @@ it.each(["command", "agent task"] as const)(
         payload: kind === "command" ? shell(`echo ran > ${JSON.stringify(marker)}`) : agentTurn,
       });
       await pass(1);
-      const ended = await read(id);
-      expect(ended.state.lastStatus).toBe("error");
-      expect(ended.enabled).toBe(false);
+      const ended = await vi.waitFor(async () => {
+        const job = await read(id);
+        expect(job.state.lastStatus).toBe("error");
+        expect(job.enabled).toBe(false);
+        return job;
+      });
       expect(ended.state.nextRunAtMs).toBeUndefined();
       expect(waitingCause(ended)).toBe("role-denies");
       expect(observed.alerts).toHaveLength(1);

@@ -517,18 +517,19 @@ describe("exec-command-resolution", () => {
 
   it.runIf(process.platform !== "win32").each([
     {
-      name: "transparent env wrapper",
+      name: "private env wrapper",
       argvFactory: ({ envPath }: { envPath: string }) => [envPath, "rg", "-n", "needle"],
       envFactory: ({ binDir }: { binDir: string }) => makePathEnv(binDir),
       expectedExecutionPathFactory: ({ rgPath }: { rgPath: string }) => rgPath,
       expectedPolicyPathFactory: ({ rgPath }: { rgPath: string }) => rgPath,
-      expectedPlannedArgvFactory: ({ rgPath }: { rgPath: string }) => [
+      expectedPlannedArgvFactory: ({ envPath, rgPath }: { envPath: string; rgPath: string }) => [
+        fs.realpathSync(envPath),
         fs.realpathSync(rgPath),
         "-n",
         "needle",
       ],
       allowlistPatternFactory: ({ rgPath }: { rgPath: string }) => rgPath,
-      allowlistSatisfied: true,
+      allowlistSatisfied: false,
     },
     {
       name: "busybox shell multiplexer",

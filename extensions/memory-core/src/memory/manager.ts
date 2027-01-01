@@ -569,7 +569,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     return this.syncing;
   }
 
-  /** @deprecated Use statusAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use statusAsync. Removal is pending until published plugins have migrated. */
   status(): MemoryProviderStatus {
     warnPluginSdkDeprecation({
       family: "memory-status",

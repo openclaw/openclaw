@@ -321,6 +321,7 @@ export async function loadCodexBundleMcpThreadConfigCore(
           cfg: params.cfg,
           agentDir: projection.agentDir,
           tokenProjection: "literal",
+          localCodex: projection.localCodex,
           omitUnavailableOAuthServers: true,
           onServerUnavailable: projection.onServerUnavailable,
           signal: projection.signal,
