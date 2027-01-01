@@ -145,7 +145,6 @@ const AGY_NOTICE = /(?:^|\n)⚠ ?([^\n]*?)\s*$/;
 const AGY_GENERATION_FAILURE_PREFIX =
   "⚠ agent executor error: generating and executing: A response attempt was discarded due to a generation error\nOutput retries exhausted after ";
 const AGY_GENERATION_FAILURE_SUFFIX = " attempts";
-// Antigravity emits this executor failure as assistant text before ending the turn.
 const AGY_UNRESOLVED_MODEL =
   /^⚠ agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M\d+: model not found$/u;
 const AGY_COMPLETION_MARKER = "<!-- GOAL_COMPLETE -->";
