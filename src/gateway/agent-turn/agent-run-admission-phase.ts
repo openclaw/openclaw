@@ -52,6 +52,7 @@ import { abortChatRunById, registerChatAbortController } from "../chat-abort.js"
 import { readInProcessSubagentResume } from "../in-process-subagent-resume.js";
 import { prepareGatewayCronCreatorAuthorityAdmission } from "../server-methods/cron-creator-authority-admission.js";
 import { createSessionModelCatalogWait } from "../server-methods/session-model-catalog-wait.js";
+import { gatewayRequestEntryClosedError } from "../server-request-entry.js";
 import {
   readSessionSendDeliveryAdmission,
   sessionSendReplyBelongsToPeer,
@@ -213,7 +214,10 @@ export async function prepareAgentRunDispatch(
     }
     const admittedSessionEntry = params.assertGatewayWorkAdmissionAllowed();
     if (!params.hasGatewayAdmissionOutcome()) {
-      params.context.requestEntryLifetime?.signal.throwIfAborted();
+      if (params.context.requestEntryLifetime?.signal.aborted) {
+        params.io.emitAcceptance([false, undefined, gatewayRequestEntryClosedError()]);
+        return undefined;
+      }
       const existing = params.getAdmittedRunAbort();
       operationalRunInstance =
         existing?.entry?.adapter.operationalRunInstance ??

@@ -36,11 +36,7 @@ import {
   getAgentEventLifecycleGeneration,
 } from "../infra/agent-events.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
-import {
-  classifyGatewayStorageFailure,
-  isSqliteLockError,
-} from "../infra/sqlite-error-diagnostics.js";
-import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-error.js";
+import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
 import { isRecordedAudioFact, readPersistedMediaFacts } from "../media/media-facts.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
@@ -232,7 +228,7 @@ async function failQueuedInput(
   row: SessionPendingInputRow,
   assertCurrent: () => void,
   endCause: SessionPendingInputEndCause,
-  replay?: { replayGeneration: string; onTransaction?: () => void },
+  replayGeneration?: string,
 ) {
   // Other causes can follow a started dispatch or a stop, where "not delivered" may be untrue.
   if (endCause === "restart-unrecoverable" || endCause === "revoked") {
@@ -266,15 +262,14 @@ async function failQueuedInput(
         runId: row.run_id,
         requestHash: row.request_hash,
         lifecycleGeneration: row.lifecycle_generation,
-        replayGeneration: replay?.replayGeneration,
+        replayGeneration,
         inputId: row.input_id,
         disposition: "cancelled",
         endCause,
       },
       () => {
-        replay?.onTransaction?.();
-        if (replay) {
-          assertAgentRunLifecycleGenerationCurrent(replay.replayGeneration);
+        if (replayGeneration !== undefined) {
+          assertAgentRunLifecycleGenerationCurrent(replayGeneration);
         }
         assertCurrent();
       },
@@ -609,6 +604,7 @@ export async function continueSessionQueuedInputs(
     let dispatchAttempted = false;
     let awaitingAdmission = true;
     let recoveringScriptWake = false;
+    let expiredGeneration: string | undefined;
     try {
       if (owedKind && typeof owedText === "string") {
         const requester = JSON.stringify(owedSource) ?? "";
@@ -732,34 +728,18 @@ export async function continueSessionQueuedInputs(
               acceptedAt: row.accepted_at,
             },
             recoverQueuedInput: agentRequest && row,
-            stopQueuedInput: async (assertStopCurrent) => {
-              let entered = false;
-              const withdraw = () =>
-                failQueuedInput(
-                  context,
-                  target,
-                  row,
-                  () => {
-                    assertCurrent();
-                    assertStopCurrent();
-                  },
-                  "user-stop",
-                  {
-                    replayGeneration,
-                    onTransaction: () => {
-                      entered = true;
-                    },
-                  },
-                );
-              try {
-                return await withdraw();
-              } catch (error) {
-                if (entered || hasSqliteWorkerOutcomeUnknown(error) || !isSqliteLockError(error)) {
-                  throw error;
-                }
-                return withdraw();
-              }
-            },
+            stopQueuedInput: (assertStopCurrent) =>
+              failQueuedInput(
+                context,
+                target,
+                row,
+                () => {
+                  assertCurrent();
+                  assertStopCurrent();
+                },
+                "user-stop",
+                replayGeneration,
+              ),
             onAdmitted: () => {
               awaitingAdmission = false;
             },
@@ -812,14 +792,11 @@ export async function continueSessionQueuedInputs(
         );
         const outcome = agentReplay && asOptionalRecord(result);
         if (
-          outcome?.runId === row.run_id &&
-          outcome.status === "timeout" &&
+          outcome?.status === "timeout" &&
           outcome.stopReason === "timeout" &&
           outcome.timeoutPhase === "queue"
         ) {
-          await failQueuedInput(context, target, row, assertCurrent, "failed", {
-            replayGeneration,
-          });
+          expiredGeneration = replayGeneration;
         }
       } finally {
         const release = admitted.release;
@@ -851,6 +828,9 @@ export async function continueSessionQueuedInputs(
       await failQueuedInput(context, target, row, assertCurrent, endCause);
     } finally {
       admitted?.release();
+    }
+    if (expiredGeneration !== undefined) {
+      await failQueuedInput(context, target, row, assertCurrent, "failed", expiredGeneration);
     }
     return undefined;
   };

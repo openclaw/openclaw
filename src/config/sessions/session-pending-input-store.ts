@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
+import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
 import { throwSqliteLifecycleErrors } from "../../infra/sqlite-lifecycle-errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { assertExistingDatabaseIdentity } from "../../infra/sqlite-worker-identity.js";
@@ -42,6 +43,32 @@ export type PendingInputScope = SessionAccessScope & {
   agentId: string;
   sessionId: string;
 };
+
+async function runPendingInputMutation(
+  input: PendingInputMutation,
+  write: (onTransaction: () => void) => Promise<PendingInputMutationReceipt>,
+) {
+  let entered = false;
+  const attempt = () =>
+    write(() => {
+      entered = true;
+    });
+  try {
+    return await attempt();
+  } catch (error) {
+    if (
+      input.kind !== "finish" ||
+      input.disposition !== "cancelled" ||
+      (input.endCause !== "user-stop" && input.replayGeneration === undefined) ||
+      entered ||
+      hasSqliteWorkerOutcomeUnknown(error) ||
+      !isSqliteLockError(error)
+    ) {
+      throw error;
+    }
+    return attempt();
+  }
+}
 
 export async function preparePendingInputStore(
   scope: PendingInputScope,
@@ -278,7 +305,7 @@ export async function preparePendingInputStore(
       ) => void,
     ) {
       return track(
-        (async () => {
+        runPendingInputMutation(input, async (onTransaction) => {
           const renewal =
             input.kind === "stage"
               ? undefined
@@ -385,6 +412,7 @@ export async function preparePendingInputStore(
             }
             // SAFETY: The paired kernel sends bounded row facts, never host authority.
             committedFacts = facts.publication as PendingInputCustodyGrant;
+            onTransaction();
             guard(stage, committedFacts, assertMutationOpen);
           };
           return withSessionEntryWorker(
@@ -427,7 +455,7 @@ export async function preparePendingInputStore(
             undefined,
             (facts) => checkGrant("transaction", facts),
           );
-        })(),
+        }),
       );
     },
   };
