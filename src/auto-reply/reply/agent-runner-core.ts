@@ -388,7 +388,11 @@ export async function handleReplyAgentRunError(
   ) {
     replyOperation.fail("run_failed", error);
     replyFailureLog.warn("an error after the delivered answer was not shown in the chat");
-    await context.onObservedReplyDelivery?.();
+    try {
+      await context.onObservedReplyDelivery?.();
+    } catch (observerError) {
+      logVerbose(`observed reply delivery callback failed: ${String(observerError)}`);
+    }
     return returnWithQueuedFollowupDrain(undefined);
   }
   const knownFailurePayload = buildKnownAgentRunFailureReplyPayload({

@@ -128,7 +128,7 @@ async function createStalledRun(
     originatingChannel?: string;
     skillLibraryAuthoring?: FollowupRun["run"]["skillLibraryAuthoring"];
     sourceReplyDeliveryMode?: FollowupRun["run"]["sourceReplyDeliveryMode"];
-    onObservedReplyDelivery?: () => void;
+    onObservedReplyDelivery?: () => Promise<void> | void;
   } = {},
 ): Promise<StalledRun> {
   const followupRun = createTestFollowupRun({
@@ -319,6 +319,25 @@ describe("runReplyAgent stalled turn continuation", () => {
       await settleStalledOwner(stalled);
     },
   );
+
+  it("finishes a late error after a delivered answer when the delivery callback fails", async () => {
+    executeAgentTurnMock.mockImplementationOnce(
+      async ({ replyOperation }: Parameters<typeof AgentRunnerExecution.executeAgentTurn>[0]) => {
+        replyOperation?.markSourceReplyDelivered();
+        throw new Error("settlement failed");
+      },
+    );
+    const onObservedReplyDelivery = vi.fn(async () => {
+      throw new Error("progress card failed");
+    });
+    const stalled = await createStalledRun({
+      sourceReplyDeliveryMode: "automatic",
+      onObservedReplyDelivery,
+    });
+    expect(await stalled.run).toBeUndefined();
+    expect(onObservedReplyDelivery).toHaveBeenCalledOnce();
+    await settleStalledOwner(stalled);
+  });
 
   it("settles a real Code Mode bridge that never replies at the quiet-tool bound and drains newer input", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
