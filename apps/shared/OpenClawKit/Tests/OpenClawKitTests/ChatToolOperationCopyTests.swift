@@ -389,7 +389,7 @@ struct ChatToolOperationCopyTests {
             #"{"status":"weird"}"#,
             nil,
             nil,
-            "Delivery unconfirmed"),
+            "Send message"),
         (
             "sessions_history",
             #"{"sessionKey":"agent:main:subagent:x"}"#,
