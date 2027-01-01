@@ -38,6 +38,7 @@ import {
   isInstalledGitExecutable,
   isPosixScriptShell,
   isShellApplet,
+  isTrustedNodeLauncher,
   isTrustedSystemExecutable,
   isSystemLauncherTarget,
   isVerifiedShellApplet,
@@ -1101,8 +1102,7 @@ export async function resolveSystemRunFiles(params: {
       let last = owner.last;
       let wholeShellInput = owner.wholeShell && !operand.snapshot && !inner;
       for (const execution of launchers) {
-        wholeShellInput &&=
-          transparent && (await isTrustedSystemExecutable(execution.rawExecutable, execution));
+        wholeShellInput &&= transparent && (await isTrustedNodeLauncher(execution));
         last = append(
           { ...context, execution, step, previous: last },
           checkDirectory ? execution.dispatch?.file : undefined,
@@ -1256,7 +1256,7 @@ export async function resolveSystemRunFiles(params: {
     ) {
       return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
     }
-    const installed = await isTrustedSystemExecutable(rawExecutable, execution);
+    const installed = await isTrustedNodeLauncher(execution);
     const trusted =
       installed ||
       (resolvedPath !== resolvedRealPath &&

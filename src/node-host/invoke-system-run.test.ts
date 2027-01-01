@@ -1256,7 +1256,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       const bin = fixtureDir("payload-bin-");
       const env = executable(bin, "env");
       vi.stubEnv("PATH", [bin, "/usr/bin", "/bin"].join(path.delimiter));
-      const child = ["/bin/cat", "note.txt"];
+      const cat = fs.realpathSync("/bin/cat");
+      const child = [cat, "note.txt"];
       const payload = `env ${child.join(" ")}`;
       const command = ["/bin/sh", "-c", payload];
       approvalsStore.saveExecApprovals(
@@ -1266,7 +1267,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
               { pattern: env },
               { pattern: fs.realpathSync("/usr/bin/printf") },
               {
-                pattern: fs.realpathSync("/bin/cat"),
+                pattern: cat,
                 argPattern: commandResolution.buildCwdBoundHashedArgPattern(child, cwd),
               },
             ],
@@ -1298,7 +1299,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       expect(runArgv(separate.runCommand)).toEqual(siblings);
       for (const [left, allowed] of [
         ["env /usr/bin/printf OK && /bin/cat", true],
-        ["env /bin/cat", false],
+        [`env ${cat}`, false],
       ] as const) {
         const pipeline = `${left} note.txt | head -c 4`;
         const run = await runLocal({
@@ -1852,7 +1853,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       const prefix = executable(cwd, "env");
       const shell = executable(cwd, "sh");
       const command = [prefix, shell, "-c", "wc -l"];
-      const rendered = [prefix, shell, "-c", fs.realpathSync("/usr/bin/wc") + " -l"];
+      const rendered = [prefix, shell, "-c", "/usr/bin/wc -l"];
       const rule = (pattern: string, argv: string[]) => ({
         pattern,
         argPattern: commandResolution.buildCwdBoundHashedArgPattern(argv, cwd),
@@ -2147,7 +2148,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       const repeated = await invoke(twice, [{ pattern: shell, argPattern: "^-c true$" }]);
       expect(runArgv(repeated.runCommand)).toEqual(["/bin/sh", "-c", twice]);
       expect((await invoke("env wc -l", [])).runCommand).not.toHaveBeenCalled();
-      const wc = fs.realpathSync("/usr/bin/wc");
+      const wc = "/usr/bin/wc";
       const wrapped = (argv: string[]) =>
         invoke("env wc -l", [
           {
@@ -3661,7 +3662,9 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       expect((await runLocal(withNice)).runCommand).not.toHaveBeenCalled();
       approvalsStore.saveExecApprovals(
         policy("allowlist", "off", "deny", {
-          main: { allowlist: [{ pattern, argPattern }, { pattern: "/usr/bin/nice" }] },
+          main: {
+            allowlist: [{ pattern, argPattern }, { pattern: fs.realpathSync("/usr/bin/nice") }],
+          },
         }),
       );
       expectOk((await runLocal(withNice)).sendInvokeResult);

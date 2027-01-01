@@ -1296,7 +1296,11 @@ it.skipIf(process.platform === "win32").each([
       saveRules([]);
     } else if (command.startsWith("env ")) {
       const { launcher } = await privateEnvCommand();
-      const argPattern = mode === "bound launcher" ? `^${selectedDate} -u$` : "^date -u$";
+      vi.stubEnv(
+        "PATH",
+        [path.dirname(launcher), path.dirname(date), "/usr/bin", "/bin"].join(path.delimiter),
+      );
+      const argPattern = mode === "bound launcher" ? `^${date} -u$` : "^date -u$";
       saveRules([{ pattern: date }, { pattern: launcher, argPattern }], {
         security: "full",
         ask: "off",
@@ -1330,7 +1334,9 @@ it.skipIf(process.platform === "win32").each([
     expect(capability).toHaveBeenCalledOnce();
     expect(calledRpc("exec.approval.request")).toBe(prompt);
     if (command.startsWith("env ")) {
-      expect(companion.mock.calls[0]?.[0].request.command.at(-1)).toContain(` ${selectedDate} -u`);
+      expect(companion.mock.calls[0]?.[0].request.command.at(-1)).toContain(
+        ` ${mode === "sensitive" ? selectedDate : date} -u`,
+      );
     }
     const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
     if (mode === "sensitive") {

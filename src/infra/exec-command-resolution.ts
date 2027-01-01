@@ -87,7 +87,7 @@ export async function bindSandboxProfile(launcher: ShellLauncher, cwd = process.
   }
 }
 
-export function installedNodeLauncherName(launcher: ExecutableResolution) {
+function systemInvocationName(launcher: ExecutableResolution) {
   const raw = launcher.rawExecutable;
   if (
     raw.includes("/") &&
@@ -96,10 +96,34 @@ export function installedNodeLauncherName(launcher: ExecutableResolution) {
     return undefined;
   }
   const name = path.posix.basename(raw);
-  const installed = (value?: string) => value === `/usr/bin/${name}` || value === `/bin/${name}`;
-  return installed(launcher.resolvedPath) && installed(launcher.resolvedRealPath)
+  return launcher.resolvedPath === `/usr/bin/${name}` || launcher.resolvedPath === `/bin/${name}`
     ? name
     : undefined;
+}
+
+export function installedNodeLauncherName(launcher: ExecutableResolution) {
+  const name = systemInvocationName(launcher);
+  return name &&
+    (launcher.resolvedRealPath === `/usr/bin/${name}` ||
+      launcher.resolvedRealPath === `/bin/${name}`)
+    ? name
+    : undefined;
+}
+
+export async function isTrustedNodeLauncher(launcher: ExecutableResolution) {
+  const { rawExecutable, resolvedPath, resolvedRealPath } = launcher;
+  if (await isTrustedSystemExecutable(rawExecutable, launcher)) {
+    return true;
+  }
+  return Boolean(
+    resolvedPath &&
+    resolvedRealPath &&
+    hasLauncherParent(rawExecutable) &&
+    isDispatchWrapperExecutable(rawExecutable) &&
+    systemInvocationName(launcher) &&
+    (await resolveExecutableRealPath(rawExecutable)) === resolvedRealPath &&
+    (await isSystemLauncherTarget(resolvedPath, resolvedRealPath)),
+  );
 }
 
 export function hasLauncherParent(raw: string) {
