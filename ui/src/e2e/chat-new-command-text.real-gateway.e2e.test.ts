@@ -263,10 +263,7 @@ suite.define(() => {
             const { pane, composer, send } = chatControls(page);
             const bubbles = (text: string) => pane.locator(".chat-bubble").getByText(text);
             const shot = (name: string) => screenshot(page, name);
-            const confirmReset = async (
-              text: string,
-              captureName = `board-${text === "/new" ? "3" : "1"}-confirm`,
-            ) => {
+            const confirmReset = async (text: string) => {
               await composer.fill(text);
               const dialog = page.getByRole("dialog", { name: "Reset conversation?" });
               await expect
@@ -280,7 +277,7 @@ suite.define(() => {
                   { timeout: 30_000, interval: 1_000 },
                 )
                 .toBe(true);
-              await shot(captureName);
+              await shot(`board-${text === "/new" ? "3" : "1"}-confirm`);
               await dialog.getByRole("button", { name: "Reset", exact: true }).click();
             };
 
@@ -318,7 +315,7 @@ suite.define(() => {
             const inputCount = userInputs.length;
             const imageInputCount = imageInputs.length;
             holdReset = true;
-            await confirmReset(`/new ${firstMessage}`, "board-race-0-confirm");
+            await confirmReset(`/new ${firstMessage}`);
             const releaseReset = await resetResponse.promise;
             await composer.fill(newerDraft);
             await page.evaluate((text) => navigator.clipboard.writeText(text), newerPaste);
