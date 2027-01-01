@@ -407,6 +407,11 @@ type EnsureAgentWorkspaceParams = {
   provisioning?: "standard" | "runtime-managed-implicit";
 };
 
+type OwnedWorkspaceParams = EnsureAgentWorkspaceParams & {
+  dir: string;
+  onDirCreated?: (dir: string) => void;
+};
+
 type EnsuredAgentWorkspace = {
   dir: string;
   agentsPath?: string;
@@ -420,18 +425,20 @@ type EnsuredAgentWorkspace = {
 
 export async function ensureAgentWorkspace(
   params?: EnsureAgentWorkspaceParams,
+  onDirCreated?: (dir: string) => void,
 ): Promise<EnsuredAgentWorkspace> {
   const rawDir = params?.dir?.trim() ? params.dir.trim() : DEFAULT_AGENT_WORKSPACE_DIR;
   const dir = resolveUserPath(rawDir);
   const captured = {
     ...params,
+    onDirCreated,
     dir,
     templates: params?.templates && { ...params.templates },
     skipOptionalBootstrapFiles: params?.skipOptionalBootstrapFiles && [
       ...params.skipOptionalBootstrapFiles,
     ],
     guard: captureWorkspacePreparationGuard(params?.guard),
-  } satisfies EnsureAgentWorkspaceParams;
+  } satisfies OwnedWorkspaceParams;
   if (getAgentWorkspaceAccess(dir)) {
     return ensureAgentWorkspaceOwned(captured);
   }
@@ -484,7 +491,7 @@ export async function ensureSandboxWorkspace(
 }
 
 async function ensureAgentWorkspaceOwned(
-  params: EnsureAgentWorkspaceParams & { dir: string },
+  params: OwnedWorkspaceParams,
 ): Promise<EnsuredAgentWorkspace> {
   const dir = params.dir;
   const guard = params?.guard;
@@ -515,8 +522,13 @@ async function ensureAgentWorkspaceOwned(
   if (getAgentWorkspaceAccess(dir)) {
     return { dir, bootstrapPending: false };
   }
+  const createDirectory = async () => {
+    if (await runWorkspaceFilesystemOperation({ kind: "mkdir", dir }, guard)) {
+      params.onDirCreated?.(dir);
+    }
+  };
   if (params?.provisioning === "runtime-managed-implicit") {
-    await runWorkspaceFilesystemOperation({ kind: "mkdir", dir }, guard);
+    await createDirectory();
     assertHost?.();
     return { dir, bootstrapPending: false };
   }
@@ -535,7 +547,7 @@ async function ensureAgentWorkspaceOwned(
   }
 
   if (!expiryEvidence.root[1]?.isDirectory) {
-    await runWorkspaceFilesystemOperation({ kind: "mkdir", dir }, guard);
+    await createDirectory();
   }
   assertHost?.();
   expiryEvidence = await captureWorkspaceFilesystemEvidence(dir, !recentAttestation);

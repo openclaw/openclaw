@@ -13,8 +13,11 @@ import type { GatewayRequestHandlerOptions } from "../gateway/server-methods/typ
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { withoutRuntimeOutput, type RuntimeEnv } from "../runtime.js";
 import { formatTemplateInstallOutcome } from "../shared/template-install-notice.js";
+import {
+  TemplateAddMutationError,
+  throwIfTemplateSessionConflict,
+} from "../templates/add-mutation-error.js";
 import type { StatelessTemplateAddOptions } from "../templates/add-stateless.js";
-import { TemplateAddMutationError } from "../templates/add.js";
 import { TEMPLATE_AGENT_OPENING_MESSAGE } from "../templates/conversation.js";
 import { createDefaultDeps } from "./deps.js";
 
@@ -93,6 +96,7 @@ export function createLocalTemplateConversationAdapters(params: {
               : "Ordinary session preparation outcome is uncertain",
           );
         }
+        throwIfTemplateSessionConflict(prepared.existingSessionConflict);
         if (prepared.status !== "completed" || !prepared.rollback) {
           throw new Error(
             prepared.status === "error"

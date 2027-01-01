@@ -25,6 +25,27 @@ export function validateSessionCreateTarget(
   return undefined;
 }
 
+export function validateNewOrdinarySessionTarget(
+  params: Pick<CreateGatewaySessionParams, "deferInitialization" | "requireNewSession">,
+  existingEntry: Pick<SessionEntry, "initializationPending"> | undefined,
+) {
+  if (
+    !(params.deferInitialization || params.requireNewSession) ||
+    existingEntry === undefined ||
+    existingEntry.initializationPending === true
+  ) {
+    return undefined;
+  }
+  return {
+    ...invalidSessionRequest(
+      params.deferInitialization
+        ? "deferred initialization requires a new ordinary session"
+        : "session creation requires a new ordinary session",
+    ),
+    existingSessionConflict: true as const,
+  };
+}
+
 type FreshSessionConstraints = {
   params: Pick<
     CreateGatewaySessionParams,
@@ -34,6 +55,7 @@ type FreshSessionConstraints = {
     | "fork"
     | "atomicInitialization"
     | "deferInitialization"
+    | "requireNewSession"
     | "deviceFolder"
     | "catalogTarget"
   >;
@@ -43,7 +65,9 @@ type FreshSessionConstraints = {
   hasSpawnToolPolicy: boolean;
 };
 
-export function validateFreshSessionConstraints(input: FreshSessionConstraints) {
+export function validateFreshSessionConstraints(
+  input: FreshSessionConstraints,
+): (ReturnType<typeof invalidSessionRequest> & { existingSessionConflict?: true }) | undefined {
   const { params, existingEntry } = input;
   if (!params.initialEntry && existingEntry?.initializationPending === true) {
     return unavailableSessionRequest(
@@ -62,10 +86,11 @@ export function validateFreshSessionConstraints(input: FreshSessionConstraints) 
       "initial assistant transcript requires a new session without fork or deferred initialization",
     );
   }
-  if (
-    (params.initialEntry || params.initialCatalogContinuation || params.deferInitialization) &&
-    existingEntry !== undefined
-  ) {
+  const newOrdinarySessionError = validateNewOrdinarySessionTarget(params, existingEntry);
+  if (newOrdinarySessionError) {
+    return newOrdinarySessionError;
+  }
+  if ((params.initialEntry || params.initialCatalogContinuation) && existingEntry !== undefined) {
     return invalidSessionRequest("trusted initial session state requires a new session");
   }
   if (

@@ -139,6 +139,7 @@ export async function completeAgentOnboarding(
       ) => Promise<void>;
     };
     preparationUncertain?: true;
+    existingSessionConflict?: true;
   }
 > {
   using diagnostics = startSessionCreateDiagnostics();
@@ -168,7 +169,11 @@ export async function completeAgentOnboarding(
     } else {
       const created = await createGatewaySession({
         cfg,
-        ...(prePublication?.initializationPending ? { deferInitialization: true as const } : {}),
+        ...(prePublication?.initializationPending
+          ? { deferInitialization: true as const }
+          : prePublication
+            ? { requireNewSession: true as const }
+            : {}),
         ...(operation ? { creationOperation: operation } : {}),
         ...(prePublication?.templateInitialization
           ? { templateInitialization: prePublication.templateInitialization }
@@ -223,6 +228,14 @@ export async function completeAgentOnboarding(
         },
       });
       if (!created.ok) {
+        if (prePublication && created.existingSessionConflict) {
+          return {
+            sessionKey,
+            status: "error",
+            existingSessionConflict: true,
+            error: created.error.message,
+          };
+        }
         throw new Error(created.error.message);
       }
       if (!prePublication) {
