@@ -767,7 +767,10 @@ async function evaluateSystemRunPolicyPhase(
     allowlistMatches: loginMatch
       ? [loginMatch]
       : wholeLogin
-        ? [...(login?.wrappedArgv ? allowlistMatches : []), wholeLogin]
+        ? [
+            ...(login?.wrappedArgv ? allowlistMatches : []),
+            { ...wholeLogin, resolvedPath: wholeLogin.pattern },
+          ]
         : login && !allowlistSatisfied
           ? []
           : allowlistMatches,

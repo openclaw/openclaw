@@ -1123,6 +1123,10 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         expect(Boolean(plan.wholeLoginAllowed)).toBe(covered);
         const result = await runLocal({ ...request, security: "allowlist", ask: "off" });
         expect(result.runCommand).toHaveBeenCalledTimes(covered ? 1 : 0);
+        const stored = loadExecApprovals().agents?.main?.allowlist;
+        expect(stored?.map((entry) => entry.lastResolvedPath)).toEqual(
+          allowlist.map((entry) => (covered ? entry.pattern : undefined)),
+        );
         if (covered) {
           expect(runArgv(result.runCommand)).toEqual(command);
         }
