@@ -28,23 +28,7 @@ export type ExecAutoReviewDecision =
 
 export type ExecAutoReviewHost = "gateway" | "node" | "codex-app-server";
 
-export type ExecAutoReviewTranscriptEntry = {
-  kind: "user" | "assistant" | "tool_call" | "tool_result";
-  text: string;
-  toolName?: string;
-  toolCallId?: string;
-  origin?: "operator" | "channel" | "inter_session" | "internal_system" | "unknown";
-  truncated?: boolean;
-};
-
-export type ExecAutoReviewTranscript = {
-  entries: readonly ExecAutoReviewTranscriptEntry[];
-  omittedEntries: number;
-  truncated: boolean;
-};
-
 export type ExecAutoReviewInput = {
-  transcript?: ExecAutoReviewTranscript;
   command: string;
   executionCommand?: string;
   argv?: readonly string[];

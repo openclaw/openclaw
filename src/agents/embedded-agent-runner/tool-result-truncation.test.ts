@@ -37,9 +37,11 @@ import { bindToolResultPromptProjectionKeys } from "./tool-result-projection-key
 import { getToolResultTextBudget } from "./tool-result-text-budget.js";
 import {
   toolResultWarningDedupe,
+  truncateOversizedToolResultsInSessionManager,
+} from "./tool-result-transcript-truncation.test-support.js";
+import {
   truncateToolResultMessage,
   truncateOversizedToolResultsInMessages as truncate,
-  truncateOversizedToolResultsInSessionManager,
   sessionLikelyHasOversizedToolResults,
   resolveLiveToolResultMaxChars,
   resolveLiveToolResultAggregateMaxChars as aggregateLimit,
@@ -104,6 +106,7 @@ async function prepareProjection(
   state: ToolResultPromptProjectionState,
   raw = false,
   sessionId = "projection",
+  projectedHistory = false,
 ) {
   const prompt = raw ? "raw probe" : "continue";
   await prepareEmbeddedAttemptPromptContext({
@@ -118,6 +121,7 @@ async function prepareProjection(
     includeBoundaryTimestamp: false,
     isRawModelRun: raw,
     messages,
+    ...(projectedHistory ? { projectedHistory: true } : {}),
     prompt: {
       effectivePrompt: prompt,
       effectiveTranscriptPrompt: prompt,
@@ -424,6 +428,20 @@ describe("truncateOversizedToolResultsInMessages", () => {
     expect(result[0]).toBe(messages[0]);
     expect(result[1]).toBe(messages[1]);
     expect(totalText(messages)).toBe(medium.length * 3);
+  });
+
+  it("keeps projections a model-switch view omits or stubs", async () => {
+    const sessionId = "switch-view-projections";
+    using promptStateLease = retainEmbeddedSessionPromptState(sessionId);
+    const state = promptStateLease.state.toolResults;
+    const omitted = toolResult("omitted".repeat(100_000), "omitted_by_view");
+    const stubbed = toolResult("stubbed".repeat(100_000), "stubbed_by_view");
+    truncate([omitted, stubbed], 128_000, 5_000, 20_000, state);
+    expect(state.sourceHashByKey.size).toBe(2);
+    // The view drops one result and sends the other as a short stub.
+    const stub = { ...stubbed, content: [{ type: "text" as const, text: "[stubbed]" }] };
+    await prepareProjection([stub], state, false, sessionId, true);
+    expect([state.sourceHashByKey.size, state.frozen.size]).toEqual([2, 2]);
   });
 
   it("reclaims #99495 state from canonical compaction, not filtered projections", async () => {

@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { positiveSecondsToSafeMilliseconds } from "@openclaw/normalization-core/number-coercion";
 import {
   isStandaloneRuntimeExecutable,
   resolveOpenClawCliInvocation,
@@ -12,9 +11,11 @@ import { resolveBrewOpenClawPath } from "../../infra/brew.js";
 import { hasErrnoCode } from "../../infra/errors.js";
 import { UPDATE_GIT_RETRY_DELAYS_MS, withGitNetworkRetry } from "../../infra/git-network-retry.js";
 import { resolveRequiredHomeDir } from "../../infra/home-dir.js";
-import { resolveOpenClawPackageRoot } from "../../infra/openclaw-root.js";
+import {
+  resolveOpenClawInstallationRootSync,
+  resolveOpenClawPackageRoot,
+} from "../../infra/openclaw-root.js";
 import { readPackageName, readPackageVersion } from "../../infra/package-json.js";
-import { resolvePackageReleaseSlotForRootSync } from "../../infra/package-release-slot-path.js";
 import { normalizePackageTagInput } from "../../infra/package-tag.js";
 import { resolveExternalPackageRuntimeEntrypointUrl } from "../../infra/runtime-process-url.js";
 import { normalizeUpdateChannel } from "../../infra/update-channels.js";
@@ -51,12 +52,15 @@ import { resolveCommandProcessSignal } from "../../process/exec-spawn.js";
 import { runCommandWithTimeout, type SpawnResult } from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
 import { UPDATE_INSTALL_SKIP_GUIDANCE } from "../../shared/update-outcome.js";
+import type { Trial } from "../../update/store.js";
 import { pathExists } from "../../utils.js";
+import { formatRecoveryCommand } from "../command-format.js";
 import { COMPLETION_SKIP_PLUGIN_COMMANDS_ENV } from "../completion-runtime.js";
-import { CliArgumentError, throwExpectedCliError } from "../expected-cli-error.js";
+import { throwExpectedCliError } from "../expected-cli-error.js";
 import { resolveNodeRunner } from "./node-runner.js";
 
 export { UpdatePreMutationError } from "../../infra/update-pre-mutation-error.js";
+export { parseUpdateTimeoutMs } from "../parse-timeout.js";
 export { resolveNodeRunner } from "./node-runner.js";
 
 export type UpdateCommandOptions = Pick<UpdateRunResult, "sourceRuntimePrepared"> & {
@@ -80,6 +84,7 @@ export type UpdateCommandOptions = Pick<UpdateRunResult, "sourceRuntimePrepared"
     requesterAuthority?: UpdateRequesterAuthority;
     executorFence?: UpdateRecoveryFence;
     interrupted?: true;
+    nodeOnlyTrial?: Trial;
   };
   acceptCapabilities?: boolean;
   fullIntegrityCheck?: boolean;
@@ -124,20 +129,6 @@ export function parseUpdateChannel(value?: string) {
     );
   }
   return channel;
-}
-
-export function parseUpdateTimeoutMs(
-  timeout?: string,
-  option: "--timeout" | "--drain-timeout" = "--timeout",
-): number | undefined {
-  if (timeout === undefined) {
-    return undefined;
-  }
-  const milliseconds = positiveSecondsToSafeMilliseconds(timeout.trim());
-  if (milliseconds === undefined) {
-    throw new CliArgumentError(`${option} must be a positive integer (seconds)`);
-  }
-  return milliseconds;
 }
 
 const UPSTREAM_REPOSITORY_URL = "https://github.com/openclaw/openclaw.git";
@@ -204,14 +195,10 @@ export async function resolveUpdateRoot(context?: { root: string }): Promise<str
   if (context) {
     return path.resolve(context.root);
   }
-  const invocationRoot = process.argv[1]
-    ? await resolveOpenClawPackageRoot({ cwd: path.dirname(path.resolve(process.argv[1])) })
-    : null;
   const root =
-    invocationRoot ??
     (await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url, cwd: process.cwd() })) ??
     process.cwd();
-  return resolvePackageReleaseSlotForRootSync(root) ?? root;
+  return resolveOpenClawInstallationRootSync(root, process.argv[1]);
 }
 
 export async function runUpdateStep(
@@ -556,8 +543,6 @@ export async function resolveGlobalManager(params: {
 }
 
 const COMPLETION_CACHE_WRITE_TIMEOUT_MS = 30_000;
-const COMPLETION_CACHE_MANUAL_REFRESH_HINT =
-  "Shell tab-completion may be stale; refresh manually with: openclaw completion --write-state";
 
 export async function tryWriteCompletionCache(
   root: string,
@@ -602,9 +587,10 @@ export async function tryWriteCompletionCache(
   }
   onFailure?.(`Completion cache update failed${failure ? `: ${failure}` : ""}`);
   if (!jsonMode) {
+    const refreshCommand = formatRecoveryCommand("openclaw completion --write-state");
     defaultRuntime.log(
       theme.warn(
-        `Completion cache update failed${failure ? `: ${failure}` : ""}. ${COMPLETION_CACHE_MANUAL_REFRESH_HINT}`,
+        `Completion cache update failed${failure ? `: ${failure}` : ""}. Shell tab-completion may be stale; refresh manually with: ${refreshCommand}`,
       ),
     );
   }

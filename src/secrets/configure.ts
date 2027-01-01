@@ -13,6 +13,8 @@ import { listAgentIds, resolveAgentDir, resolveDefaultAgentId } from "../agents/
 import { AUTH_STORE_VERSION } from "../agents/auth-profiles/constants.js";
 import { loadPersistedAuthProfileStore } from "../agents/auth-profiles/persisted.js";
 import { readPersistedSharedAuthProfileStoreRaw } from "../agents/auth-profiles/sqlite.js";
+import { formatCliCommand } from "../cli/command-format.js";
+import { ExpectedCliError } from "../cli/expected-cli-error.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   coerceSecretRef,
@@ -24,7 +26,7 @@ import {
 } from "../config/types.secrets.js";
 import { isSafeExecutableValue } from "../infra/exec-safety.js";
 import { loadPluginManifestRegistryCore } from "../plugins/manifest-registry.js";
-import { normalizeAgentId } from "../routing/session-key.js";
+import { normalizeAgentIdSelectorStrict } from "../routing/session-key.js";
 import { runSecretsApply } from "./apply.js";
 import { iterateAuthProfileCredentials } from "./auth-profiles-scan.js";
 import { createSecretsConfigIO } from "./config-io.js";
@@ -243,12 +245,12 @@ function resolveSuggestedEnvSecretId(candidate: ConfigureCandidate): string | un
 
 function resolveConfigureAgentId(config: OpenClawConfig, explicitAgentId?: string): string {
   const knownAgentIds = new Set(listAgentIds(config));
-  if (!explicitAgentId) {
+  if (explicitAgentId === undefined) {
     return resolveDefaultAgentId(config);
   }
-  const normalized = normalizeAgentId(explicitAgentId);
-  if (knownAgentIds.has(normalized)) {
-    return normalized;
+  const normalized = normalizeAgentIdSelectorStrict(explicitAgentId);
+  if (normalized.ok && knownAgentIds.has(normalized.value)) {
+    return normalized.value;
   }
   const known = [...knownAgentIds].toSorted().join(", ");
   throw new Error(
@@ -637,7 +639,11 @@ export async function runSecretsConfigureInteractive(
   } = {},
 ) {
   if (!process.stdin.isTTY) {
-    throw new Error("secrets configure requires an interactive TTY.");
+    throw new ExpectedCliError({
+      message: "secrets configure requires an interactive terminal.",
+      humanOutput: `Secrets configure is interactive and needs a terminal. For automation, load values with ${formatCliCommand("openclaw secrets store import --from <file> --yes")} or apply an existing plan with ${formatCliCommand("openclaw secrets apply --from <plan>")}.`,
+      machineOutput: "secrets configure requires an interactive terminal.",
+    });
   }
   if (params.providersOnly && params.skipProviderSetup) {
     throw new Error("Cannot combine --providers-only with --skip-provider-setup.");

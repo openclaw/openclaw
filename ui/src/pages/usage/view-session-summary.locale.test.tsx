@@ -45,3 +45,28 @@ it("uses native localized ranges and USD for session summary activity and costs"
     }).format(1234.5),
   );
 });
+
+it.each([
+  { name: "unpriced", cost: 0, missingCostEntries: 1, shown: "Unpriced", hidden: "$0.00" },
+  {
+    name: "partly priced",
+    cost: 0.111,
+    missingCostEntries: 1,
+    shown: "$0.11 (Partial results)",
+    hidden: "Unpriced",
+  },
+  { name: "known-free", cost: 0, missingCostEntries: 0, shown: "$0.00", hidden: "Unpriced" },
+])("labels a session's $name model usage", ({ cost, missingCostEntries, shown, hidden }) => {
+  const modelTotals = { ...totals, totalCost: cost, missingCostEntries };
+  const { container } = mountSolid(() =>
+    renderSessionSummary({
+      key: "example",
+      usage: {
+        ...modelTotals,
+        modelUsage: [{ provider: "example", model: "example", count: 1, totals: modelTotals }],
+      },
+    }),
+  );
+  expect(container.textContent).toContain(shown);
+  expect(container.textContent).not.toContain(hidden);
+});

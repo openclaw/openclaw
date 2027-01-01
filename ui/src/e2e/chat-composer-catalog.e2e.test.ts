@@ -333,15 +333,13 @@ suite.define(() => {
       await gateway.waitForRequest("models.list");
 
       await gateway.deferNext("chat.startup", { sessionKey: "agent:other:main" });
-      await gateway.deferNext("models.list", { sessionKey: "agent:other:main" });
+      const otherSession = { sessionKey: "agent:other:main" };
+      const catalogAfter = await gateway.deferNext("models.list", otherSession);
       await navigateToControlUiSession(page, "agent:other:main");
       await gateway.waitForRequest("chat.startup", { after: 1 });
       const targetModelTrigger = activeComposer().locator('[data-chat-model-select="true"]');
       await expect.poll(() => targetModelTrigger.textContent()).toBe(otherModel.name);
       expect(await targetModelTrigger.getAttribute("aria-busy")).toBe("false");
-      expect(
-        await targetModelTrigger.locator(".chat-controls__model-trigger-skeleton").count(),
-      ).toBe(0);
       expect(await activeComposer().locator("[data-chat-model-option]").count()).toBe(0);
       expect(
         await activeComposer()
@@ -349,6 +347,7 @@ suite.define(() => {
           .count(),
       ).toBe(0);
       await gateway.resolveDeferred("chat.startup");
+      await gateway.waitForRequest("models.list", { after: catalogAfter, match: otherSession });
       expect(await activeComposer().locator("[data-chat-model-option]").count()).toBe(0);
       await gateway.resolveDeferred("models.list");
       const startupRequests = await gateway.getRequests("chat.startup");

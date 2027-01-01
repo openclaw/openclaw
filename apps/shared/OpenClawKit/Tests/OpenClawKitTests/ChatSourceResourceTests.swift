@@ -175,6 +175,26 @@ struct ChatSourceResourceTests {
         #expect(await fixture.requests.count == 1)
     }
 
+    @Test func `replies share a portrait only for the same profile revision and route`() async throws {
+        let fixture = SourceResourceFixture(config: Self.disabledConfig)
+        let loader = try self.loader(fixture)
+        await fixture.setResponse(.init(data: Data(), statusCode: 503, mimeType: "application/json"))
+        #expect(await loader.loadProfileAvatar(id: "sam", revision: "abc123-png") == nil)
+        await fixture.setResponse(.init(data: SourceResourceFixture.png, statusCode: 200, mimeType: "image/png"))
+        let first = try #require(await loader.loadProfileAvatar(id: "sam", revision: "abc123-png"))
+        #expect(await loader.loadProfileAvatar(id: "sam", revision: "abc123-png") === first)
+        #expect(await loader.loadProfileAvatar(id: "sam", revision: "8") !== first)
+        await loader.invalidate()
+        #expect(await loader.loadProfileAvatar(id: "sam", revision: "abc123-png") !== first)
+        let base = "https://gateway.example.com/control/api/users/sam/avatar?v="
+        #expect(await fixture.requests.map(\.url.absoluteString) == [
+            base + "abc123-png",
+            base + "abc123-png",
+            base + "8",
+            base + "abc123-png",
+        ])
+    }
+
     @Test func `prepared favicons remain host and route scoped within the existing budget`() async throws {
         let fixture = SourceResourceFixture(config: Self.enabledConfig)
         let loader = try self.loader(fixture)
@@ -219,6 +239,27 @@ struct ChatSourceResourceTests {
         await fixture.finishRequest()
         #expect(await download.value == nil)
         #expect(await loader.loadContext() == nil)
+    }
+
+    @Test func `embed permission asks the bootstrap on every request and fails closed`() async throws {
+        let fixture = SourceResourceFixture(config: Self.enabledConfig, response: .json(#"{"basePath":"/control"}"#))
+        let loader = try self.loader(fixture)
+        #expect(await loader.loadEmbedScriptsPermission() == false)
+        for (body, allowed) in [("scripts", true), ("trusted", true), ("strict", false)] {
+            await fixture.setResponse(.json(#"{"basePath":"/control","embedSandbox":"\#(body)"}"#))
+            #expect(await loader.loadEmbedScriptsPermission() == allowed)
+        }
+        await fixture.setResponse(.init(
+            data: Data(#"{"basePath":"/control","embedSandbox":"scripts"}"#.utf8),
+            statusCode: 404,
+            mimeType: "application/json"))
+        #expect(await loader.loadEmbedScriptsPermission() == false)
+        #expect(await fixture.configReads == 1)
+        #expect(await fixture.requests.map(\.url.absoluteString) == Array(
+            repeating: "https://gateway.example.com/control/control-ui-config.json", count: 5))
+        await fixture.retireRoute()
+        await fixture.setResponse(.json(#"{"basePath":"/control","embedSandbox":"scripts"}"#))
+        #expect(await loader.loadEmbedScriptsPermission() == false)
     }
 
     @Test func `config invalidation drops old bytes and refreshes the disabled preference`() async throws {
@@ -353,7 +394,7 @@ private actor SourceResourceFixture {
     }
 
     private var config: String?
-    private let response: Response
+    private var response: Response
     private let blocksRequest: Bool
     private let blocksConfig: Bool
     private var blockedRequest: CheckedContinuation<Void, Never>?
@@ -385,6 +426,10 @@ private actor SourceResourceFixture {
 
     func setConfig(_ config: String) {
         self.config = config
+    }
+
+    func setResponse(_ response: Response) {
+        self.response = response
     }
 
     func retireRoute() {

@@ -8,6 +8,15 @@ export type SystemPromptSectionSpec = {
   readonly budgetBytes: number;
 };
 
+const PROVIDER_DYNAMIC_SUFFIX_BUDGET_BYTES = 8_192;
+
+export const MODEL_PROFILE_PROMPT_BUDGET_BYTES = {
+  instructions: 8_192,
+  runtimeInstructions: PROVIDER_DYNAMIC_SUFFIX_BUDGET_BYTES,
+  interaction_style: 4_096,
+  execution_bias: 704,
+} as const;
+
 export const SYSTEM_PROMPT_SECTIONS = [
   {
     id: "identity",
@@ -17,18 +26,25 @@ export const SYSTEM_PROMPT_SECTIONS = [
     budgetBytes: 64,
   },
   {
+    id: "communication_guidance",
+    owner: "system-prompt-policy-sections.ts",
+    region: "stable",
+    includedWhen: "full prompt",
+    budgetBytes: 160,
+  },
+  {
     id: "interaction_style",
     owner: "provider contribution (sectionOverrides.interaction_style)",
     region: "stable",
     includedWhen: "the provider contributes it",
-    budgetBytes: 4_096,
+    budgetBytes: MODEL_PROFILE_PROMPT_BUDGET_BYTES.interaction_style,
   },
   {
     id: "execution_bias",
     owner: "system-prompt-policy-sections.ts",
     region: "stable",
     includedWhen: "full prompt, or a provider override",
-    budgetBytes: 650,
+    budgetBytes: MODEL_PROFILE_PROMPT_BUDGET_BYTES.execution_bias,
   },
   {
     id: "promised_work",
@@ -42,7 +58,7 @@ export const SYSTEM_PROMPT_SECTIONS = [
     owner: "provider contribution (stablePrefix)",
     region: "stable",
     includedWhen: "the provider contributes it",
-    budgetBytes: 8_192,
+    budgetBytes: MODEL_PROFILE_PROMPT_BUDGET_BYTES.instructions,
   },
   {
     id: "runtime_context",
@@ -119,7 +135,7 @@ export const SYSTEM_PROMPT_SECTIONS = [
     id: "openclaw_control",
     owner: "system-prompt-control.ts",
     region: "dynamic",
-    includedWhen: "openclaw, gateway, or exec tool",
+    includedWhen: "openclaw or gateway tool, a setup issue, or an interactive channel",
     budgetBytes: 1_408,
   },
   {
@@ -147,7 +163,7 @@ export const SYSTEM_PROMPT_SECTIONS = [
     id: "memory",
     owner: "memory plugin prompt (plugins/memory-state.ts)",
     region: "dynamic",
-    includedWhen: "full prompt with memory tools",
+    includedWhen: "selected plugin workspace guidance and full recall when enabled",
     budgetBytes: 256,
   },
   {
@@ -196,7 +212,7 @@ export const SYSTEM_PROMPT_SECTIONS = [
     id: "exec_approval",
     owner: "system-prompt-control.ts",
     region: "dynamic",
-    includedWhen: "exec tool without a provider tool_call_style override",
+    includedWhen: "exec tool is available",
     budgetBytes: 320,
   },
   {
@@ -274,7 +290,7 @@ export const SYSTEM_PROMPT_SECTIONS = [
     owner: "provider contribution (dynamicSuffix)",
     region: "dynamic",
     includedWhen: "the provider contributes it",
-    budgetBytes: 8_192,
+    budgetBytes: PROVIDER_DYNAMIC_SUFFIX_BUDGET_BYTES,
   },
   {
     id: "watched_sessions",
@@ -282,6 +298,13 @@ export const SYSTEM_PROMPT_SECTIONS = [
     region: "dynamic",
     includedWhen: "watched group sessions",
     budgetBytes: 4_096,
+  },
+  {
+    id: "automations",
+    owner: "automations-prompt.ts",
+    region: "dynamic",
+    includedWhen: "full prompt in a private chat whose user has active automations",
+    budgetBytes: 98_304,
   },
   {
     id: "runtime",
@@ -306,5 +329,5 @@ export const PROMPT_BUDGET_BYTES = {
   gatewayWebChatSystemPrompt: 13_056,
   gatewayWebChatTools: 18_944,
   configuredAgentSystemPrompt: 13_056,
-  configuredAgentTools: 22_272,
+  configuredAgentTools: 21_760,
 } as const;

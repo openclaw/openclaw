@@ -160,7 +160,11 @@ struct OpenClawTypographyTests {
     @Test func `Markdown prose uses the Inter font family`() {
         let context = EnvironmentValues().fontResolutionContext
         let table = ChatMarkdownTable(header: ["Title"], alignments: [.leading], rows: [])
-        for typography in [ChatMarkdownRenderer.Typography.response, .document, .thinking] {
+        let response = AssistantTextSegment.Kind.response.markdownTypography
+        let reasoning = AssistantTextSegment.Kind.thinking.markdownTypography
+        #expect(reasoning.proseFont == response.proseFont.italic())
+        #expect(reasoning.inlineMath == response.inlineMath)
+        for typography in [response, .document, reasoning] {
             let view = ChatMarkdownTableView(table: table, typography: typography, alwaysScrolls: false)
             let font = view.typography.proseFont.resolve(in: context).ctFont
             #expect(CTFontCopyFamilyName(font) as String == "Inter")

@@ -34,6 +34,7 @@ export type CronJobBase<TSchedule, TSessionTarget, TWakeMode, TPayload, TDeliver
     name: string;
     description?: string;
     enabled: boolean;
+    lifetime?: "temporary" | "lasting";
     deleteAfterRun?: boolean;
     createdAtMs: number;
     updatedAtMs: number;
@@ -43,6 +44,7 @@ export type CronJobBase<TSchedule, TSessionTarget, TWakeMode, TPayload, TDeliver
     idleOnly?: boolean;
     cyberAccessProgram?: CronJob["cyberAccessProgram"];
     sessionTarget: TSessionTarget;
+    /** @deprecated The schedule controls job timing. Both values are kept for compatibility. */
     wakeMode: TWakeMode;
     payload: TPayload;
     delivery?: TDelivery;

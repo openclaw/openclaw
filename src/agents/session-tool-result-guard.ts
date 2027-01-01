@@ -44,8 +44,13 @@ import type {
   CompactionAppendPersistenceAsync,
 } from "./sessions/session-compaction-persistence.js";
 import { withSessionManagerAppend } from "./sessions/session-manager-append-admission.js";
+import { sessionManagerCaptureCustomMessageWrite } from "./sessions/session-manager-entries.js";
 import { prepareSessionManagerSync } from "./sessions/session-manager-incognito-scope.js";
 import { boundSessionToolResult } from "./sessions/session-tool-result-preparation.js";
+import {
+  getSteeringMessageIdentity,
+  setSteeringMessageIdentity,
+} from "./sessions/steering-message-identity.js";
 import {
   extractToolCallsFromAssistant,
   extractToolResultId,
@@ -356,7 +361,14 @@ export function installSessionToolResultGuard(
     }
     recordPendingReceipt(entryId, persistedMessage, viewWasSuperseded === true);
     if (appended) {
-      void context.onMessagePersisted?.(persistedMessage);
+      // The receipt is an immutable copy; steering receipts follow the committed row.
+      const steerIdentity = getSteeringMessageIdentity(acknowledgementSource);
+      let notified = persistedMessage;
+      if (steerIdentity && getSteeringMessageIdentity(persistedMessage) !== steerIdentity) {
+        notified = { ...persistedMessage };
+        setSteeringMessageIdentity(notified, steerIdentity);
+      }
+      void context.onMessagePersisted?.(notified);
     }
     if (!appended || !sessionTarget) {
       return { entryId, message: persistedMessage, appended, ...(anchor ? { anchor } : {}) };
@@ -371,6 +383,7 @@ export function installSessionToolResultGuard(
         message: persistedMessage,
         messageId: entryId,
         ...(messageSeq !== undefined ? { messageSeq } : {}),
+        ...(anchor && !viewWasSuperseded ? { anchor } : {}),
         ...(runId ? { runId } : {}),
       }).catch(() =>
         log.warn(
@@ -419,6 +432,20 @@ export function installSessionToolResultGuard(
     return result?.message
       ? { message: result.message, changed: true }
       : { message: msg, changed: false };
+  };
+
+  sessionManager[sessionManagerCaptureCustomMessageWrite] = () => {
+    const context = captureMessageContext();
+    if (!context.beforeMessageWriteHook) {
+      return undefined;
+    }
+    return (message) => {
+      const prepared = applyBeforeWriteHook(message, context)?.message;
+      if (prepared && prepared.role !== "custom") {
+        throw new Error("before_message_write cannot change a custom message role");
+      }
+      return prepared;
+    };
   };
 
   function* flushPendingToolResultsOperation(

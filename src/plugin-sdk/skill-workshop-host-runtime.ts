@@ -1,4 +1,6 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isDiagnosticsEnabled } from "../infra/diagnostic-events.js";
+import { runWithBackgroundCompletionTrace } from "../infra/diagnostic-trace-propagation.js";
 
 export {
   listWorkshopChanges,
@@ -14,6 +16,7 @@ export type {
 export { isInternalSessionEffectsKey } from "../config/sessions/internal-session-key.js";
 export { isExpectedRunCancellation } from "../process/expected-run-cancellation.js";
 export { canonicalizePath } from "../agents/utils/paths.js";
+export { normalizeAgentIdSelectorStrict } from "../routing/session-key.js";
 export { resolveEffectiveAgentRuntime } from "../agents/thinking-runtime.js";
 export { resolveFailoverReasonFromError } from "../agents/failover-error.js";
 
@@ -37,6 +40,17 @@ export async function readCronPayloadText(config: OpenClawConfig): Promise<strin
   ]);
   const store = await loadCronJobsStore(await resolveCronJobsStorePathFromConfigAsync(config));
   return store.jobs.map((job) => JSON.stringify(job.payload ?? {})).join("\n");
+}
+
+export function runWithWorkshopTrace<T>(
+  config: OpenClawConfig,
+  purpose: "skill-diet" | "skill-workshop-review",
+  run: () => Promise<T>,
+  isFailure?: (result: T) => boolean,
+): Promise<T> {
+  return isDiagnosticsEnabled(config)
+    ? runWithBackgroundCompletionTrace(purpose, run, isFailure)
+    : run();
 }
 
 export async function loadUtilityCompletion() {

@@ -18,6 +18,7 @@ import {
 import type { CommandExplanation } from "./command-explainer/types.js";
 
 type UnsafeExecControlShellCommandKind =
+  | "ambiguous-command"
   | "approve"
   | "channel-login"
   | "incomplete-analysis"
@@ -154,12 +155,23 @@ export async function detectUnsafeExecControlShellCommand(
       return "channel-login";
     }
   }
+  if (
+    explanation.risks.some((risk) => risk.kind === "ambiguous-token-separator") &&
+    (!windows || explanation.nestedCommands.some((step) => step.context === "wrapper-payload"))
+  ) {
+    return "ambiguous-command";
+  }
   return null;
 }
 
 function rejectIncompleteCommandAnalysis(
   unsafeKind: UnsafeExecControlShellCommandKind | null,
 ): void {
+  if (unsafeKind === "ambiguous-command") {
+    throw new Error(
+      "exec cannot inspect ambiguous shell command boundaries. Quote literal arguments or run separate commands.",
+    );
+  }
   if (unsafeKind === "incomplete-analysis") {
     throw new Error(
       "exec cannot run a shell command that exceeds the command explanation work limit: it is longer than 131,072 characters, nests more than two shell wrappers such as bash -c, or is too complex to inspect. Split or simplify the command, or write large content with a file tool or script file.",

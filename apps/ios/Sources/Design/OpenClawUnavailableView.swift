@@ -15,13 +15,9 @@ extension EnvironmentValues {
     @Entry var gatewayPageRecovery = GatewayPageRecovery()
 }
 
-/// The one look for a page that can't show its content: the system's empty state with the page's SF Symbol, a
-/// title that names the cause, a line of help and at most one action plus one lighter one. Empty, offline, error and
-/// connecting states all use it, so they read the same everywhere in the app.
-///
-/// `ContentUnavailableView` owns the layout and Dynamic Type; the app sets the type, the colors and one rhythm for the
-/// actions: the same gap below the text whether or not there is a line of help, and the lighter action close under
-/// the first.
+/// The one look for a page that can't show its content: the app's empty state (`OpenClawEmptyState`, shared with an
+/// empty chat) with the page's SF Symbol, a title that names the cause, a line of help and at most one action plus one
+/// lighter one. Empty, offline, error and connecting states all use it, so they read the same everywhere in the app.
 struct OpenClawUnavailableView: View {
     struct Action {
         let title: String
@@ -39,46 +35,22 @@ struct OpenClawUnavailableView: View {
     /// Waiting on the Gateway: a spinner takes the symbol's place and the title turns quiet without changing size.
     var isWorking = false
 
-    /// `ContentUnavailableView` sets its actions about 30 pt under a line of help but only 10 under a bare title.
-    /// These even both out to one gap, a little tighter than the system's, so the text and its actions read as one
-    /// group. They stay fixed: the system's own gap already grows with Dynamic Type.
-    private static let underTitle: CGFloat = 14
-    private static let underHelp: CGFloat = -6
     /// The lighter action's text sits this far inside its tap area, which keeps it clear of the capsule at every
     /// text size.
     private static let linkPadding: CGFloat = 12
     /// How far the lighter action's text sits below the top of its tap area; when it comes first, it moves up by that
     /// much so the gap under the text matches the capsule's.
     private static let linkInset: CGFloat = 16
-    /// Red Hat Display's line height sets the title lower under the symbol than the system font would.
-    @ScaledMetric(relativeTo: .title2) private var titleLift: CGFloat = 4
 
     var body: some View {
-        ContentUnavailableView {
-            Label {
-                Text(verbatim: self.title)
-                    .font(OpenClawType.title3SemiBold)
-                    .foregroundStyle(self.isWorking ? OpenClawBrand.textSecondary : OpenClawBrand.textStrong)
-                    .padding(.top, -self.titleLift)
-                    .accessibilityAddTraits(.isHeader)
-            } icon: {
-                if self.isWorking {
-                    ProgressView()
-                        .controlSize(.large)
-                        .tint(OpenClawBrand.textSecondary)
-                } else {
-                    Image(systemName: self.systemImage)
-                        .symbolVariant(.fill)
-                        .foregroundStyle(OpenClawBrand.textTertiary)
-                }
-            }
-        } description: {
-            if let message {
-                Text(verbatim: message)
-                    .font(OpenClawType.callout)
-                    .foregroundStyle(OpenClawBrand.textSecondary)
-            }
-        } actions: {
+        OpenClawEmptyState(
+            systemImage: self.systemImage,
+            title: self.title,
+            message: self.message,
+            isWorking: self.isWorking,
+            typography: Self.typography,
+            actionsInset: self.primary == nil ? Self.linkInset : 0)
+        {
             if self.primary != nil || self.secondary != nil {
                 VStack(spacing: 0) {
                     if let primary {
@@ -88,14 +60,15 @@ struct OpenClawUnavailableView: View {
                         self.secondaryButton(secondary)
                     }
                 }
-                .padding(.top, self.actionsOffset)
             }
         }
     }
 
-    private var actionsOffset: CGFloat {
-        let offset = self.message == nil ? Self.underTitle : Self.underHelp
-        return self.primary == nil ? offset - Self.linkInset : offset
+    private static var typography: OpenClawEmptyStateTypography {
+        OpenClawEmptyStateTypography(
+            title: OpenClawType.title3SemiBold,
+            message: OpenClawType.callout,
+            action: OpenClawType.subheadSemiBold)
     }
 
     private func primaryButton(_ primary: Action) -> some View {
@@ -105,9 +78,7 @@ struct OpenClawUnavailableView: View {
             guard !primary.isBusy else { return }
             primary.perform()
         } label: {
-            Text(verbatim: primary.title)
-                .font(OpenClawType.subheadSemiBold)
-                .padding(.horizontal, 4)
+            OpenClawEmptyStateActionTitle(primary.title, typography: Self.typography)
                 .opacity(primary.isBusy ? 0 : 1)
                 .overlay {
                     if primary.isBusy {
@@ -117,9 +88,7 @@ struct OpenClawUnavailableView: View {
                     }
                 }
         }
-        .buttonStyle(.bordered)
-        .buttonBorderShape(.capsule)
-        .tint(OpenClawBrand.text)
+        .openClawEmptyStateCapsule()
         .accessibilityIdentifier(primary.accessibilityIdentifier ?? "")
     }
 

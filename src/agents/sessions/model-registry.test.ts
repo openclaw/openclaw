@@ -12,6 +12,7 @@ import { getApiProvider } from "@openclaw/ai/internal/runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { observeMainThreadFs } from "../../test-utils/main-thread-fs-spies.test-support.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { CUSTOM_LOCAL_AUTH_MARKER } from "../model-auth-markers.js";
 import {
   loadPersistedPluginModelCatalogsReadOnly,
@@ -167,7 +168,9 @@ describe("ModelRegistry", () => {
         ),
         expect.objectContaining({ type: "DeprecationWarning" }),
       );
-      expect(warning.mock.calls[0]?.[0]).toContain("first January 2027 stable release");
+      expect(warning.mock.calls[0]?.[0]).toContain(
+        "removal is pending until published plugins have migrated",
+      );
       expect(oauthIds(registry.authStorage)).not.toContain("warning-fixture");
     } finally {
       warning.mockRestore();
@@ -194,14 +197,11 @@ describe("ModelRegistry", () => {
     });
   });
 
-  /** Reads effort tiers off the runtime model's provider-specific compat union. */
   const effortTiers = (model: { compat?: unknown } | undefined) =>
     (model?.compat as { supportedReasoningEfforts?: readonly string[] } | undefined)
       ?.supportedReasoningEfforts;
 
   it("loads stored catalogs without effort provenance and keeps discovered provenance", () => {
-    // Data written by earlier releases has no provenance field: it must still
-    // validate and load, keeping its authored effort metadata unchanged.
     const stored = createRegistry(
       writeRoot({
         openrouter: providerConfig([
@@ -222,8 +222,6 @@ describe("ModelRegistry", () => {
     expect(effortTiers(storedModel)).toEqual(["high", "low"]);
     expect(storedModel?.catalogReasoningEfforts).toBeUndefined();
 
-    // Discovered rows keep their catalog provenance on the published runtime
-    // model so thinking resolution can follow a capability refresh (#160758).
     const discovered = ModelRegistry.inMemory(AuthStorage.inMemory());
     discovered.registerProvider("openrouter", {
       baseUrl: "https://openrouter.ai/api/v1",
@@ -932,10 +930,7 @@ describe("ModelRegistry source composition", () => {
 });
 
 describe("ModelRegistry no-auth", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreMocksAndEnvs);
 
   function noAuthRegistry(params: {
     providerApi?: "openai-completions" | "openai-responses";

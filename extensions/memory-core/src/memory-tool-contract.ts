@@ -165,11 +165,40 @@ export function buildMemoryPromptSection({
   ];
 }
 
-export function buildProjectMemoryWriteInstruction(projectKey: string | undefined): string[] {
-  return projectKey && !/[\r\n<>]/u.test(projectKey)
-    ? [
-        `For every repository-specific memory entry you write, add <!-- project: ${projectKey} --> on the same line. Do not project-scope user-level preferences, standing intents, or facts that are not specific to this repository.`,
-        "",
-      ]
-    : [];
+export function buildMemoryFileInstructions({
+  availableTools,
+  projectKey,
+}: Parameters<MemoryPromptSectionBuilder>[0]): string[] {
+  const lines: string[] = [];
+  const canWrite = ["write", "edit", "apply_patch"].some((name) => availableTools.has(name));
+  const canRead = ["read", "memory_search", "memory_get"].some((name) => availableTools.has(name));
+  const personal = availableTools.has("personal_instructions");
+  if (canRead || canWrite || personal) {
+    lines.push("## Memory files");
+    if (personal) {
+      // The personal tool resolves the requester, who can differ from the session owner.
+      lines.push(
+        "When the user asks to save or change a personal preference, use personal_instructions. Get their current instructions, preserve unrelated entries, then set with the returned hash. Confirm only after the save succeeds. Keep personal preferences out of shared workspace files.",
+      );
+    }
+    if (canRead || canWrite) {
+      lines.push(
+        "Use MEMORY.md only in direct chats with your human, never in group or shared chats.",
+      );
+    }
+    if (canWrite) {
+      lines.push(
+        "Read the target before editing a memory file. When the user corrects or replaces a saved workspace fact, find its memory note and update only the matching entry unless they ask you not to store the change. Confirm a save only after the write succeeds. If you cannot save the change, say so.",
+        "Use memory/YYYY-MM-DD.md for daily notes and MEMORY.md for durable facts and decisions. On a single-user Gateway, keep current preferences in USER.md and record preference changes in the daily note. On a multi-user Gateway, workspace files are shared: keep individual preferences out of them. If you cannot save a preference privately, tell the user. Periodically fold stable notes into the appropriate files and remove stale entries.",
+      );
+    }
+    lines.push("");
+  }
+  if (projectKey && !/[\r\n<>]/u.test(projectKey)) {
+    lines.push(
+      `For every repository-specific memory entry you write, add <!-- project: ${projectKey} --> on the same line. Do not project-scope user-level preferences, standing intents, or facts that are not specific to this repository.`,
+      "",
+    );
+  }
+  return lines;
 }

@@ -1,6 +1,7 @@
 import os from "node:os";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { ServiceOwnershipRefusalError } from "./service-inspection-error.js";
 import type { SystemdServiceIdentity } from "./service-types.js";
@@ -115,10 +116,7 @@ beforeEach(() => {
     },
   );
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 const changes = [
   ["account reassignment", { serviceUser: "another-account" }, "systemd-account-refused"],

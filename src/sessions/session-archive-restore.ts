@@ -109,6 +109,9 @@ export async function restoreArchivedSession(params: {
           binding: currentEntry.worktree,
           label: currentEntry.label ?? currentEntry.displayName,
           sessionKey,
+          createdAt: currentEntry.createdAt,
+          updatedAt: currentEntry.updatedAt,
+          deferRestore: true,
           assertCurrent: composeSessionSourceAssertion([
             assertCommitAllowed,
             await prepareSessionWorkerPlacementMutationCheckAsync({

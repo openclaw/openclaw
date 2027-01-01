@@ -9,11 +9,17 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ChannelApprovalKind } from "../../infra/approval-types.js";
 import type { ExecApprovalManager, ExecApprovalRecord } from "../exec-approval-manager.js";
 import {
+  withoutParticipationExtensions,
+  supportsApprovalReviewEvidence,
+  withParticipantSessionGrant,
+} from "../exec-approval-participation-detail.js";
+import {
   canResolveParticipationExecApproval,
   participationApprovalTurnActor,
 } from "../exec-approval-participation.js";
 import { ADMIN_SCOPE, APPROVALS_SCOPE } from "../method-scopes.js";
 import { canAccessOperatorApproval } from "../operator-approval-authorization.js";
+import { isRemoteApprovalRequester } from "../operator-approval-requester-access.js";
 import type { OperatorApprovalRecord } from "../operator-approval-store.types.js";
 import { operatorSessionCap, resolveGatewayOperatorRoleActor } from "../operator-role-policy.js";
 import { prepareSessionCreatorProfile } from "../session-creator.js";
@@ -311,6 +317,9 @@ export function isApprovalRecordVisibleToClient<TPayload>(params: {
   if (hasApprovalsScope && clientDeviceId && approvalReviewerDeviceIds.includes(clientDeviceId)) {
     return true;
   }
+  if (hasApprovalsScope && isRemoteApprovalRequester(params.record.id, params.client)) {
+    return true;
+  }
   if (requestedByDeviceId) {
     return requestedByDeviceId === clientDeviceId;
   }
@@ -342,7 +351,7 @@ export async function listVisiblePendingApprovalRequests<TPayload>(params: {
     approvalKind?: ChannelApprovalKind;
     id: string;
     canDecide?: boolean;
-    request: TPayload;
+    request: unknown;
     createdAtMs: number;
     expiresAtMs: number;
   }>
@@ -371,8 +380,15 @@ export async function listVisiblePendingApprovalRequests<TPayload>(params: {
     .map((record) => {
       const { id, request, createdAtMs, expiresAtMs } = record;
       const turnActor = participationApprovalTurnActor(record);
+      const reviewed = withParticipantSessionGrant(
+        turnActor ? { ...request, turnActor } : request,
+        record,
+      );
+      const listed = supportsApprovalReviewEvidence(params.client?.connect.caps)
+        ? reviewed
+        : withoutParticipationExtensions(reviewed, true);
       const approval = Object.assign(
-        { id, request: turnActor ? { ...request, turnActor } : request, createdAtMs, expiresAtMs },
+        { id, request: listed, createdAtMs, expiresAtMs },
         record.participation ? { canDecide: true } : {},
       );
       return params.approvalKind

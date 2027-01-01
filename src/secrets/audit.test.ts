@@ -294,6 +294,19 @@ describe("secrets audit", () => {
     expect(resolveSecretsAuditExitCode(report, true)).toBe(plaintext ? 1 : 0);
   });
 
+  it.skipIf(process.platform === "win32")("reports secret files others can read", async () => {
+    const file = path.join(await fs.realpath(fixture.rootDir), "login");
+    await fs.writeFile(file, "synthetic", { mode: 0o644 });
+    await writeConfig({
+      ...modelsConfig(modelProvider({ source: "file", provider: "login", id: "value" })),
+      secrets: { providers: { login: { source: "file", path: file, mode: "singleValue" } } },
+    });
+    const match = { code: "SECRET_FILE_READABLE", jsonPath: "secrets.providers.login.path" };
+    expectFinding(await audit(), match);
+    await fs.chmod(file, 0o600);
+    expectFinding(await audit(), match, false);
+  });
+
   it("keeps malformed file provider contents out of audit findings", async () => {
     const filePath = path.join(fixture.rootDir, "secrets.json");
     await fs.writeFile(filePath, '{"openai": Plainsyntheticpw4471}', { mode: 0o600 });
@@ -596,17 +609,28 @@ describe("secrets audit", () => {
     expect(report.filesScanned).not.toContain(resolveAuthProfileDatabasePath(ambientAgentDir));
   });
 
-  it("exempts direct routing headers but audits request headers in openclaw config", async () => {
+  it("audits credential headers but exempts direct routing headers in openclaw config", async () => {
     await writeConfig(
       modelsConfig(
         modelProvider(ENV_REF, {
-          headers: { "X-Proxy-Region": "us-west" },
+          headers: {
+            "cf-aig-authorization": "Bearer synthetic-cloudflare-token",
+            "Ocp-Apim-Subscription-Key": "synthetic-subscription-key",
+            "X-Proxy-Region": "us-west",
+          },
           request: { headers: { "X-Proxy-Region": "us-west" } },
         }),
       ),
     );
 
     const report = await audit();
+    for (const name of ["cf-aig-authorization", "Ocp-Apim-Subscription-Key"]) {
+      expectFinding(report, {
+        code: "PLAINTEXT_FOUND",
+        file: fixture.configPath,
+        jsonPath: `models.providers.openai.headers.${name}`,
+      });
+    }
     expectFinding(
       report,
       {

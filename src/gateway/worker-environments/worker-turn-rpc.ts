@@ -11,6 +11,7 @@ import type {
   WorkerInferenceStartParams,
 } from "../../../packages/gateway-protocol/src/schema/worker-inference.js";
 import type { WorkerTurnAdmissionParams } from "../../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
+import type { WorkerTurnSteerReceiptParams } from "../../../packages/gateway-protocol/src/schema/worker-turn-steer.js";
 import { recordRuntimeActionDecision } from "../../audit/runtime-action-decision.js";
 import { safeEqualSecret } from "../../security/secret-equal.js";
 import {
@@ -40,6 +41,7 @@ import { refreshWorkerGitHubBinding } from "./worker-turn-github-rpc.js";
 import type * as rpc from "./worker-turn-rpc.types.js";
 import {
   captureWorkerTurnLiveEventOwner,
+  captureWorkerTurnSteering,
   isWorkerTerminalLiveEvent,
   prepareWorkerTurnAdmittedLiveEvent,
 } from "./worker-turn-run-owner.js";
@@ -713,6 +715,22 @@ export function createWorkerTurnRpc(options: rpc.WorkerTurnRpcOptions) {
     startInference,
     admitTurn,
     observeModel: createWorkerModelObservationRpc(validateAttachedWorkerRequest),
+    // A late or unowned receipt is answered, never a reason to close the turn socket.
+    receiveTurnSteerReceipt: async (
+      identity: WorkerConnectionIdentity,
+      request: WorkerTurnSteerReceiptParams,
+    ) => {
+      const steering =
+        matchesRequestRun(identity, request) &&
+        validateAttachedWorkerRequest(identity, request.runEpoch, { kind: "session-tool" }).ok
+          ? captureWorkerTurnSteering(identity)
+          : undefined;
+      if (!steering) {
+        return { ok: false as const, reason: "gateway-unavailable" as const };
+      }
+      steering.receive(request);
+      return { ok: true as const, result: { recorded: true as const } };
+    },
     cancelInference,
     clear: () => {
       observedAckCursors.clear();

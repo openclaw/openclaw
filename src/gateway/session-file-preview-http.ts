@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { buildSandboxHostDocument } from "../agents/sandbox-host.js";
+import { createHttpRequestAbortSignal } from "../infra/http-request-lifecycle.js";
 import {
   assertArtifactDownloadGrantCurrent,
   resolveArtifactDownloadGrant,
@@ -73,7 +74,9 @@ export async function handleSessionFilePreviewHttpRequest(
       res.end(req.method === "HEAD" ? undefined : document.html);
       return true;
     }
-    const resource = await source.read(resourcePath);
+    const requestAbort = createHttpRequestAbortSignal(req, res);
+    using _ = { [Symbol.dispose]: requestAbort.cleanup };
+    const resource = await source.read(resourcePath, requestAbort.signal);
     assertCurrent();
     if (!resource) {
       respondNotFound(res);

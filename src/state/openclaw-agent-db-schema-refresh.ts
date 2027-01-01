@@ -33,7 +33,6 @@ import {
 export function refreshOpenClawAgentDatabaseSchema(
   database: OpenClawAgentDatabase,
   assertCurrent: () => void,
-  runtimeAdmission = true,
 ) {
   const { db, agentId, path: pathname } = database;
   assertCurrent();
@@ -54,15 +53,15 @@ export function refreshOpenClawAgentDatabaseSchema(
       const validation = getOpenClawAgentDatabaseValidation(database);
       return validation && adoptOpenClawAgentDatabaseSchema(database) ? validation : undefined;
     });
-    const verification = readSqliteDatabaseIntegrityVerification(db);
-    if (reused && (runtimeAdmission || verification)) {
+    if (reused) {
       return reused;
     }
+    const verification = readSqliteDatabaseIntegrityVerification(db);
     const validation = getOpenClawAgentDatabaseValidation(database);
     invalidateOpenClawAgentDatabaseSchema(database);
     const convergence = runSqliteIntegrityOperationSync(
       agentDatabaseIntegrityBeforeMutationSteps(db, agentId, pathname, {
-        runtimeAdmission,
+        runtimeAdmission: true,
         verification,
         reuseRuntimeIntegrity: Boolean(validation),
       }),

@@ -15,7 +15,7 @@ scenario:
     - The active text-only model receives zero image inputs and the provider summary in its text context.
     - QA-channel emits exactly one visible final outbound reply.
   docsRefs:
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
     - docs/nodes/media-understanding.md
     - docs/concepts/qa-e2e-automation.md
   codeRefs:

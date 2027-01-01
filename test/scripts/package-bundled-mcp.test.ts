@@ -1,7 +1,6 @@
 import { expect, it } from "vitest";
 import { collectPatchedMcpArtifactErrors as errors } from "../../scripts/lib/package-bundled-mcp.mts";
 
-// Independent hashes: columns are 1.8.0, 1.9.0, 1.10.1, 1.11.0, 1.12.0; a single hash applies to all.
 const HASH_ROWS =
   `build/src/bin/chrome-devtools-mcp.js 9f380d06e1ac05b257e27e708c0cc4b4ba190e285ed6eb6c8aa50978d98a12c5 9f380d06e1ac05b257e27e708c0cc4b4ba190e285ed6eb6c8aa50978d98a12c5 9f380d06e1ac05b257e27e708c0cc4b4ba190e285ed6eb6c8aa50978d98a12c5 e8b0290a8fe9a1edc31d595ccc870df926bfaaafe19fb14cd4d8d47bf6194979 e8b0290a8fe9a1edc31d595ccc870df926bfaaafe19fb14cd4d8d47bf6194979
 LICENSE 58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd
@@ -64,6 +63,24 @@ function fixture(version: Version = "1.12.0") {
 
 it.each(VERSIONS)("accepts the intact %s contract", (version) => {
   expect(errors(fixture(version))).toEqual([]);
+});
+
+it("requires the extended-stable MCP patch for 2026.11.36 but not the next release", () => {
+  const patch = {
+    "build/src/third_party/index.js":
+      "e1752f75684b672362dc3ae77a399407c509b76471fca08f967fc44fe2cb267b",
+    "build/src/OPENCLAW_PATCH_NOTICE.md":
+      "c490fb032360cf26141c4a8d72c6ab4587613051619aa88c346662eaaa6daee5",
+    "build/src/tools/input.js": "7a095481e38a300e8b4688697fd94ba7eebdb0e6110d357278428d43c2e00567",
+  };
+  const hashes: Record<string, string> = { ...currentHashes, ...patch };
+  const input = { ...fixture(), sha256: (file: string) => hashes[file] };
+  const mismatches = Object.keys(patch).map(
+    (file) => "bundled chrome-devtools-mcp has unpatched or changed runtime entry " + file,
+  );
+  expect(errors({ ...input, rootVersion: "2026.11.36" })).toEqual([]);
+  expect(errors({ ...input, rootVersion: "2026.11.37" })).toEqual(mismatches);
+  expect(errors({ ...fixture(), rootVersion: "2026.11.36" })).toEqual(mismatches);
 });
 
 it("rejects changed runtime bytes even with artifact-supplied replacement hashes", () => {

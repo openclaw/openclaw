@@ -21,7 +21,6 @@ vi.mock("node:http", async (importOriginal) => {
 afterAll(() => vi.mocked(createServer).mockRestore());
 
 afterEach(async () => {
-  // Drain first so a cleanup failure cannot retain stale entries for the next case.
   for (const [server] of listeners.splice(0)) {
     server.closeAllConnections();
     if (server.listening) {

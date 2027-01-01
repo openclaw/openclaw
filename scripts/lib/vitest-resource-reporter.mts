@@ -14,6 +14,7 @@ import { createCiTestObservationCapture } from "./ci-test-observation-capture.mt
 import { readProcessCgroupV2Snapshot, readProcessMemoryCapacity } from "./process-memory.mts";
 import { resolveRepoRoot } from "./repo-root.mjs";
 import { detectVitestHostInfo } from "./vitest-local-scheduling.mts";
+import { getVitestWorkerDescriptor } from "./vitest-worker-descriptor.mts";
 
 function writeReceipt(kind: string, value: unknown) {
   process.stdout.write(`[vitest:${kind}] ${JSON.stringify(value)}\n`);
@@ -338,6 +339,10 @@ export default class VitestResourceReporter implements Reporter {
 
   private writeObservation(kind: string, value: unknown) {
     writeReceipt(kind, value);
-    this.observations?.record(kind, value);
+    this.observations?.record(
+      kind,
+      value,
+      kind === "run" ? getVitestWorkerDescriptor()?.sourceDependencies : undefined,
+    );
   }
 }

@@ -1,8 +1,8 @@
 import { constants, type DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import { seedCronStoreInCurrentDatabase } from "../../test/helpers/cron/store.js";
-import { createDeferred } from "../../test/helpers/promise.js";
 import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -198,16 +198,12 @@ describe("Cron stale-family cleanup", () => {
 
   it("rechecks live authority after waiting for the service lock", async () => {
     await withFamilyStore(async ({ cron, db }) => {
-      const entered = createDeferred();
-      const release = createDeferred();
-      const blocker = cron.updateWithPrecondition("active-owned", {}, async () => {
-        entered.resolve();
-        await release.promise;
-      });
+      const enteredGate = createEnteredGate();
+      const blocker = cron.updateWithPrecondition("active-owned", {}, enteredGate.wait);
       let pruning: Promise<number> | undefined;
       let rejected: Promise<void> | undefined;
       try {
-        await Promise.race([entered.promise, blocker]);
+        await Promise.race([enteredGate.entered, blocker]);
         let active = true;
         const guard = vi.fn(() => {
           if (!active) {
@@ -218,14 +214,14 @@ describe("Cron stale-family cleanup", () => {
         rejected = expect(pruning).rejects.toThrow("family owner retired");
         expect(guard).not.toHaveBeenCalled();
         active = false;
-        release.resolve();
+        enteredGate.release();
         await blocker;
         const before = readDurableRows(db);
         await rejected;
         expect(guard).toHaveBeenCalledOnce();
         expect(readDurableRows(db)).toEqual(before);
       } finally {
-        release.resolve();
+        enteredGate.release();
         await Promise.allSettled([blocker, pruning, rejected]);
       }
     });

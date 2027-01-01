@@ -137,7 +137,7 @@ suite.define(() => {
       expect(next).toHaveLength(1);
       expect(next[0]!.params).not.toHaveProperty("answer");
 
-      await button(dialog.locator("openclaw-modal-actions"), "Cancel").click();
+      await button(dialog, "Cancel").click();
       await gateway.waitForRequest(rpc.cancel);
       expect(await gateway.getRequests(rpc.auth)).toHaveLength(1);
     });

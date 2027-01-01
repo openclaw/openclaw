@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { readFileSync } from "node:fs";
 import * as ts from "typescript/ast";
 import { createPairingGuardContext } from "./lib/pairing-guard-context.mts";
 import {
@@ -18,7 +19,8 @@ const allowedFiles = new Set([
   resolveFromRepo("src/security/audit-channel.ts"),
 ]);
 
-const storeIdentifierRe = /^(?:storeAllowFrom|storedAllowFrom|storeAllowList)$/i;
+const storeIdentifierNames = ["storeAllowFrom", "storedAllowFrom", "storeAllowList"];
+const storeIdentifierRe = new RegExp(`^(?:${storeIdentifierNames.join("|")})$`, "i");
 const groupNameRe =
   /(?:groupAllowFrom|effectiveGroupAllowFrom|groupAllowed|groupAllow|groupAuth|groupSender)/i;
 const storeSourceCallNames = new Set([
@@ -26,6 +28,7 @@ const storeSourceCallNames = new Set([
   "readChannelAllowFromStoreSync",
   "readStoreAllowFromForDmPolicy",
 ]);
+const storeSourceRe = new RegExp([...storeIdentifierNames, ...storeSourceCallNames].join("|"), "i");
 const allowedResolverCallNames = new Set([
   "resolveEffectiveAllowFromLists",
   "resolveDmGroupAccessWithLists",
@@ -158,7 +161,13 @@ async function main() {
     sourceRoots,
     repoRoot,
     findViolations,
-    skipFile: (filePath) => allowedFiles.has(filePath),
+    skipFile: (filePath) => {
+      if (allowedFiles.has(filePath)) {
+        return true;
+      }
+      const content = readFileSync(filePath, "utf8");
+      return !storeSourceRe.test(content) && !content.includes("\\u");
+    },
   });
 
   if (violations.length === 0) {

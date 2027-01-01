@@ -123,6 +123,9 @@ export function pluginModule(revision: string, replacements = true) {
         return {dispose: context.mountDefault(container)};
       }});
       host.ui.registerReplacement({id:"failing-transcript", label:"Failing transcript", surface:"transcript", mount() { throw new Error("Fixture transcript failed"); }});
+      if (${JSON.stringify(revision)} === "workspace-default") {
+        host.ui.selectReplacement("workspace", "workspace");
+      }
       if (["withdrawn", "invalid-selection"].includes(${JSON.stringify(revision)})) {
         if (${JSON.stringify(revision)} === "invalid-selection") {
           host.ui.selectReplacement("workspace", "workspace");

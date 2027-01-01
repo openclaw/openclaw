@@ -11,6 +11,7 @@ import { prepareAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
 import { resolveCliBackendConfig } from "../cli-backends.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent-runner/types.js";
 import { cliBackendLog, formatCliBackendOutputDigest } from "./log.js";
+import { startCliHookExecution } from "./turn-admission.js";
 import type { RunCliAgentParams } from "./types.js";
 
 export async function runCliBeforeAgentReply(
@@ -34,21 +35,25 @@ export async function runCliBeforeAgentReply(
             sessionId: params.sessionId,
             workspaceDir: params.workspaceDir,
             trigger: params.trigger,
+            inputProvenance: params.inputProvenance,
             ...buildAgentHookContextChannelFields(params),
             ...buildAgentHookContextIdentityFields(params),
           },
-          onDispatch: () =>
+          onDispatch: async () => {
+            await startCliHookExecution(params, assertCurrent);
             params.onExecutionPhase?.({
               phase: "before_agent_reply",
               provider: params.provider,
               model: params.model ?? "",
-            }),
+            });
+          },
           onDeclined: () =>
             params.onExecutionPhase?.({
               phase: "runtime_plugins",
               provider: params.provider,
               model: params.model ?? "",
             }),
+          diagnosticOwner: params.diagnosticOwner,
         });
   if (hookResult?.handled) {
     const finalText = hookResult.reply?.text ?? "";

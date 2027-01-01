@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type {
   EditorTheme,
   MarkdownTheme,
@@ -5,8 +6,16 @@ import type {
   SettingsListTheme,
 } from "@earendil-works/pi-tui";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
-import chalk from "chalk";
+import chalk, { Chalk } from "chalk";
 import type { SearchableSelectListTheme } from "../components/searchable-select-list.js";
+
+const readerTheme = new AsyncLocalStorage<true>();
+const plainChalk = new Chalk({ level: 0 });
+const colors = () => (readerTheme.getStore() ? plainChalk : chalk);
+
+export function withScreenReaderTheme<T>(render: () => T): T {
+  return readerTheme.run(true, render);
+}
 
 const DARK_TEXT = "#E8E3D5";
 const LIGHT_TEXT = "#1E1E1E";
@@ -96,8 +105,8 @@ const palette = {
   success: color("#7DD3A5", "#047857"),
 };
 
-const fg = (hex: string) => (text: string) => chalk.hex(hex)(text);
-const bg = (hex: string) => (text: string) => chalk.bgHex(hex)(text);
+const fg = (hex: string) => (text: string) => colors().hex(hex)(text);
+const bg = (hex: string) => (text: string) => colors().bgHex(hex)(text);
 
 export const tuiTheme = {
   fg: fg(palette.text),
@@ -107,7 +116,7 @@ export const tuiTheme = {
   accentSoft: fg(palette.accentSoft),
   success: fg(palette.success),
   error: fg(palette.error),
-  header: (text: string) => chalk.bold(fg(palette.accent)(text)),
+  header: (text: string) => colors().bold(fg(palette.accent)(text)),
   system: fg(palette.systemText),
   userBg: bg(palette.userBg),
   userText: fg(palette.userText),
@@ -117,14 +126,14 @@ export const tuiTheme = {
   toolSuccessBg: bg(palette.toolSuccessBg),
   toolErrorBg: bg(palette.toolErrorBg),
   border: fg(palette.border),
-  bold: (text: string) => chalk.bold(text),
-  italic: (text: string) => chalk.italic(text),
+  bold: (text: string) => colors().bold(text),
+  italic: (text: string) => colors().italic(text),
 };
 
 export const markdownTheme: MarkdownTheme = {
   heading: tuiTheme.header,
   link: fg(palette.link),
-  linkUrl: (text) => chalk.dim(text),
+  linkUrl: (text) => colors().dim(text),
   code: fg(palette.code),
   codeBlock: fg(palette.code),
   codeBlockBorder: fg(palette.codeBorder),
@@ -134,8 +143,8 @@ export const markdownTheme: MarkdownTheme = {
   listBullet: tuiTheme.accentSoft,
   bold: tuiTheme.bold,
   italic: tuiTheme.italic,
-  strikethrough: (text) => chalk.strikethrough(text),
-  underline: (text) => chalk.underline(text),
+  strikethrough: (text) => colors().strikethrough(text),
+  underline: (text) => colors().underline(text),
   highlightCode: (code) => code.split("\n").map((line) => fg(palette.code)(line)),
 };
 
@@ -154,10 +163,12 @@ export const filterableSelectListTheme = {
 
 export const settingsListTheme: SettingsListTheme = {
   label: (text, selected) =>
-    selected ? chalk.bold(fg(palette.accent)(text)) : fg(palette.text)(text),
+    selected ? colors().bold(fg(palette.accent)(text)) : fg(palette.text)(text),
   value: (text, selected) => (selected ? fg(palette.accentSoft)(text) : fg(palette.dim)(text)),
   description: tuiTheme.system,
-  cursor: fg(palette.accent)("→ "),
+  get cursor() {
+    return fg(palette.accent)("→ ");
+  },
   hint: tuiTheme.dim,
 };
 

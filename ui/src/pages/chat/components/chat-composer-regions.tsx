@@ -12,37 +12,41 @@ const ComposerProgressCard = lazy(() => import("./chat-composer-progress-card.ts
   export: "ComposerProgressCard",
 });
 
-export function ComposerQueue(view: { composer: ChatComposerProps; showAbortableUi: boolean }) {
+export function ComposerQueue(view: { composer: ChatComposerProps }) {
   const canAct = () =>
     view.composer.connected && view.composer.canSend && !view.composer.submitDisabledReason;
   return (
-    <Show
-      when={
-        view.composer.queue.length ||
-        view.composer.displayQueue?.length ||
-        view.composer.queuedEdit?.source
-      }
-    >
-      <ChatLazyBoundary>
-        <ChatQueue
-          queue={view.composer.queue}
-          displayQueue={view.composer.displayQueue}
-          connected={view.composer.connected}
-          offline={view.composer.offline}
-          canAbort={view.showAbortableUi}
-          canRemoveServerQueued={canAct()}
-          onQueueRetry={canAct() ? view.composer.onQueueRetry : undefined}
-          onQueueSteer={canAct() ? view.composer.onQueueSteer : undefined}
-          onQueueMove={view.composer.onQueueMove}
-          queuePaused={view.composer.queuePaused}
-          onQueueResume={canAct() ? view.composer.onQueueResume : undefined}
-          onQueueClear={view.composer.onQueueClear}
-          queuedEdit={view.composer.queuedEdit}
-          onQueueRemove={view.composer.onQueueRemove}
-          onQueueCopy={view.composer.onQueueCopy}
-        />
-      </ChatLazyBoundary>
-    </Show>
+    <div class="chat-queue-live" aria-live="polite">
+      <Show
+        when={
+          view.composer.queue.length ||
+          view.composer.displayQueue?.length ||
+          view.composer.queuedEdit?.source
+        }
+      >
+        <ChatLazyBoundary>
+          <ChatQueue
+            queue={view.composer.queue}
+            displayQueue={view.composer.displayQueue}
+            connected={view.composer.connected}
+            offline={view.composer.offline}
+            canRemoveServerQueued={canAct()}
+            onQueueRetry={canAct() ? view.composer.onQueueRetry : undefined}
+            onQueueSteer={view.composer.onQueueSteer}
+            onSteerNow={view.composer.onSteerNow}
+            availability={view.composer}
+            onQueueMove={view.composer.onQueueMove}
+            pausedQueueIds={view.composer.pausedQueueIds}
+            onQueueResume={view.composer.onQueueResume}
+            onQueueClear={view.composer.onQueueClear}
+            queuedEdit={view.composer.queuedEdit}
+            sendShortcut={view.composer.sendShortcut}
+            onQueueRemove={view.composer.onQueueRemove}
+            onQueueCopy={view.composer.onQueueCopy}
+          />
+        </ChatLazyBoundary>
+      </Show>
+    </div>
   );
 }
 

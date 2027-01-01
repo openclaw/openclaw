@@ -31,6 +31,7 @@ type BrowserScreencastOptions = {
   wsPath: string;
   onReady: (meta: BrowserScreencastMeta & { targetId: string }) => void;
   onMeta: (meta: BrowserScreencastMeta) => void;
+  onAudio: () => void;
   onFrame: (frame: BrowserScreencastFrame) => void;
   onClose: (detail: { code: number; reason: string }) => void;
 };
@@ -82,6 +83,10 @@ class BrowserScreencastClient {
     try {
       if (typeof data === "string") {
         const message = asRecord(JSON.parse(data));
+        if (message?.type === "audio") {
+          this.options.onAudio();
+          return;
+        }
         if (message?.type === "error") {
           this.finish(1011, "");
           this.socket.close();
@@ -161,6 +166,7 @@ interface BrowserPanelStreamHost extends BrowserPanelStateWriter<
   clearUnavailableView(): boolean;
   refreshView(targetId: string): Promise<void>;
   refreshAll(): Promise<void>;
+  refreshTabAudio(client: BrowserRequestClient): void;
 }
 
 type Recovery = Pick<Attempt, "targetId" | "epoch" | "client">;
@@ -290,6 +296,11 @@ export class BrowserPanelStream {
         wsPath,
         onReady: (meta) => this.updateMetadata(attempt, meta),
         onMeta: (meta) => this.updateMetadata(attempt, meta),
+        onAudio: () => {
+          if (this.current(attempt) && this.host.tabs.some((tab) => tab.muted !== undefined)) {
+            this.host.refreshTabAudio(attempt.client);
+          }
+        },
         onFrame: (frame) => {
           if (!this.current(attempt)) {
             return;

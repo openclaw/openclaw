@@ -133,6 +133,17 @@ it.each([
   expect(text(container, ".chat-tool-row__title")).toBe(label);
 });
 
+const disclosure = (container: ParentNode) => text(container, ".chat-tool-disclosure__content");
+
+function knowledgeCard(name: string, args: unknown) {
+  return {
+    id: "knowledge",
+    name: "tool_call",
+    args: { id: `openclaw:knowledge:${name}`, args },
+    completed: true,
+  };
+}
+
 it.each([
   [
     "knowledge_verify",
@@ -172,20 +183,13 @@ it.each([
 ] as const)(
   "reports the recorded Knowledge operation: %s %j",
   async (name, args, result, label) => {
-    const container = await mountCard(
-      {
-        id: "knowledge",
-        name: "tool_call",
-        args: { id: `openclaw:knowledge:${name}`, args },
-        completed: true,
-        outputText: JSON.stringify({
-          tool: { name },
-          result: { content: [{ type: "text", text: JSON.stringify(result) }] },
-        }),
-      },
-      { expanded: false },
-    );
-    expect(text(container, ".chat-tool-disclosure__content")).toBe(label);
+    const outputText = JSON.stringify({
+      tool: { name },
+      result: { content: [{ type: "text", text: JSON.stringify(result) }] },
+    });
+    const card = { ...knowledgeCard(name, args), outputText };
+    const container = await mountCard(card, { expanded: false });
+    expect(disclosure(container)).toBe(label);
   },
 );
 
@@ -200,17 +204,10 @@ it.each([
 ] as const)(
   "reads the retained dispatcher result for %s when the text is omitted",
   async (name, args, result, label) => {
-    const container = await mountCard(
-      {
-        id: "knowledge",
-        name: "tool_call",
-        args: { id: `openclaw:knowledge:${name}`, args },
-        completed: true,
-        details: { tool: { name }, result: { details: result } },
-      },
-      { expanded: false },
-    );
-    expect(text(container, ".chat-tool-disclosure__content")).toBe(label);
+    const details = { tool: { name }, result: { details: result } };
+    const card = { ...knowledgeCard(name, args), details };
+    const container = await mountCard(card, { expanded: false });
+    expect(disclosure(container)).toBe(label);
   },
 );
 
@@ -304,9 +301,7 @@ it("distinguishes a page edit's outcome from inspecting its receipt", async () =
         result: { details: result },
       }),
     ]) {
-      expect(
-        text(await mountCard(card, { expanded: false }), ".chat-tool-disclosure__content"),
-      ).toBe(label);
+      expect(disclosure(await mountCard(card, { expanded: false }))).toBe(label);
     }
   }
 });
@@ -349,9 +344,7 @@ it("uses remember's nested publication receipt rather than its planned item stat
       recordedCard("dispatch_action", dispatched, undefined, wrapped),
       recordedCard("dispatch_action", dispatched, JSON.stringify(wrapped)),
     ]) {
-      expect(
-        text(await mountCard(card, { expanded: false }), ".chat-tool-disclosure__content"),
-      ).toBe(label);
+      expect(disclosure(await mountCard(card, { expanded: false }))).toBe(label);
     }
   }
   for (const [details, label] of [
@@ -449,7 +442,7 @@ it.each([
     ]) {
       const inspect = typeof result === "object" && "message" in result;
       const container = await mountCard(card, { expanded: inspect });
-      expect.soft(text(container, ".chat-tool-disclosure__content"), output).toBe(label);
+      expect.soft(disclosure(container), output).toBe(label);
       if (inspect) {
         expect(text(container, ".chat-tool-msg-body")).toContain(request.reason);
         expect(text(container, ".chat-tool-msg-body")).toContain(result.message);
@@ -490,14 +483,12 @@ it("uses the retained dispatcher receipt when the text is omitted, without treat
       recordedCard(name, args, undefined, receipt),
       recordedCard("dispatch_action", { id: tool.id, args }, undefined, { tool, result: inner }),
     ]) {
-      expect
-        .soft(text(await mountCard(card, { expanded: false }), ".chat-tool-disclosure__content"))
-        .toBe(label);
+      expect.soft(disclosure(await mountCard(card, { expanded: false }))).toBe(label);
     }
   }
   const missing = recordedCard(name, { ...reconcile, dryRun: true });
   expect
-    .soft(text(await mountCard(missing, { expanded: false }), ".chat-tool-disclosure__content"))
+    .soft(disclosure(await mountCard(missing, { expanded: false })))
     .toBe("Preview knowledge evidence changes · outcome unknown");
 });
 
@@ -570,12 +561,7 @@ it("uses names already available to chat rows without exposing unresolved routin
   const session = { key, kind: "direct" as const, label: "Research", updatedAt: 1, activeRunIds };
   for (const [name, args, known, unresolved] of [
     ["sessions_history", { sessionKey: key }, "Read chat Research", "Read chat"],
-    [
-      "sessions_send",
-      { sessionKey: key },
-      "Delivery unconfirmed · Research",
-      "Delivery unconfirmed",
-    ],
+    ["sessions_send", { sessionKey: key }, "Send message to Research", "Send message"],
     ["agents_wait", { ids: ["run"] }, "Waited for Research", "Waited for agents"],
   ] as const) {
     for (const [subagentSessions, expected] of [
@@ -593,8 +579,8 @@ it("uses names already available to chat rows without exposing unresolved routin
 });
 
 it.each([
-  [undefined, "Delivery unconfirmed · Release review"],
-  [{ status: "other" }, "Delivery unconfirmed · Release review"],
+  [undefined, "Send message to Release review"],
+  [{ status: "other" }, "Send message to Release review"],
   [{ status: "accepted", targetDisposition: "queued" }, "Sent message to Release review"],
   [{ status: "queued", runStarted: false }, "Queued message to Release review"],
   [
@@ -641,11 +627,11 @@ it.each([
       isError: true,
       outputText: JSON.stringify({
         status: "error",
-        error: "Gateway admission is still pending; inspect this run before retrying.",
+        error: "The run failed.",
         sentBeforeError: true,
       }),
     },
-    "Delivery unconfirmed",
+    "Queued message",
   ],
   [{ name: "sessions_send", isError: true, details: { status: "timeout" } }, "Send message"],
   [

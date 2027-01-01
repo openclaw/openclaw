@@ -421,9 +421,16 @@ export async function runExtensionBatchPlan(
     cwd,
   );
   const termination: { signal: NodeJS.Signals | null } = { signal: null };
+  const watchMode = resolveExplicitVitestMode(["run", ...vitestArgs]) === "watch";
+  const nativeEvidence = isCiLikeEnv(env) && !params.runGroup && !reports && !watchMode;
   const parentWorkers = getVitestWorkerDescriptor();
+  const shareNativeNodeWorkers =
+    nativeEvidence &&
+    runtimePolicy === "dual-all" &&
+    selectedRuntime === "node" &&
+    invocations.length > 1;
   const workers =
-    parentWorkers && resolveExplicitVitestMode(["run", ...vitestArgs]) !== "watch"
+    !watchMode && (parentWorkers || shareNativeNodeWorkers)
       ? createVitestWorkerRun(env, parentWorkers)
       : undefined;
   const onSignal = (value: NodeJS.Signals) => {
@@ -433,11 +440,6 @@ export async function runExtensionBatchPlan(
     process.on("SIGTERM", onSignal);
     process.on("SIGINT", onSignal);
   }
-  const nativeEvidence =
-    isCiLikeEnv(env) &&
-    !params.runGroup &&
-    !reports &&
-    resolveExplicitVitestMode(["run", ...vitestArgs]) !== "watch";
   let completedInvocations = 0;
   let failedInvocations = 0;
   let reportFailure: string | undefined;
@@ -569,6 +571,10 @@ export async function runExtensionBatchPlan(
     } finally {
       try {
         await workers?.dispose({ interrupted: Boolean(termination.signal) });
+      } catch (error) {
+        // Keep the recorded native outcome when inherited worker cleanup also fails.
+        exitCode = vitestInfrastructureExitCode(exitCode);
+        console.error(error);
       } finally {
         process.off("SIGTERM", onSignal);
         process.off("SIGINT", onSignal);

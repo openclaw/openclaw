@@ -104,6 +104,17 @@ function readConfig(): OpenClawConfig {
   return JSON.parse(fs.readFileSync(configPath, "utf8"));
 }
 
+it("reports only the saved model as JSON after normalization", async () => {
+  writeConfig();
+  await modelsSetCommand("fixture/legacy", runtime, "model", { json: true });
+  expectModel({ primary: "fixture/current" });
+  expect(runtime.log).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(String(vi.mocked(runtime.log).mock.calls[0]?.[0]))).toEqual({
+    ok: true,
+    model: "fixture/current",
+  });
+});
+
 it("rejects unknown alias providers without changing config", async () => {
   writeConfig();
   const before = fs.readFileSync(configPath, "utf8");

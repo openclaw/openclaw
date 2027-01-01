@@ -37,4 +37,6 @@ export function collectPackageDistImports(params: {
   onStaticImport?: (specifier: string) => void;
   onLiteralCall?: (specifier: string) => void;
   onImportOccurrence?: (occurrence: PackageDistImportOccurrence) => void;
+  /** Once per successful file parse, with unique import and relative call hints. */
+  onDependencyHints?: (hints: ReadonlySet<string>) => void;
 }): PackageDistImport[];

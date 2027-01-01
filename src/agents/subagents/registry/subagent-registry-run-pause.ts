@@ -1,32 +1,77 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
+import type { AgentRunTerminalReplySnapshot } from "../../agent-run-terminal-reply.types.js";
+import type { ProcessSession } from "../../bash-process-registry.js";
 import {
   matchesSubagentChildSessionOwner,
+  resolveSubagentChildAgentId,
   resolveSubagentChildAuthority,
 } from "./subagent-child-owner-match.js";
 import { isSubagentCompletionCancelled } from "./subagent-control-kill-intent.js";
 import {
   clearDeliveryState,
   ensureCompletionState,
+  isTerminalDiscardedSubagentRun,
   resetRequesterSettleWakeRetry,
 } from "./subagent-delivery-state.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
+import { capFrozenResultText, FROZEN_RESULT_TEXT_MAX_BYTES } from "./subagent-registry-helpers.js";
 import { mutateSubagentRuns, SubagentRegistryWriteError } from "./subagent-registry-persistence.js";
 import type { SubagentCompletionRequest, SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
-import { isSameSubagentRunOwner, latestSubagentRun } from "./subagent-run-generation.js";
+import {
+  compareSubagentRunGeneration,
+  isSameSubagentRunOwner,
+  latestSubagentRun,
+} from "./subagent-run-generation.js";
 import { isYieldedSubagentRun } from "./subagent-run-liveness.js";
 import { shouldSuppressSubagentSessionEffects } from "./subagent-session-effects-policy.js";
 
 const COLLECTOR_YIELD_ERROR =
   "Collector yielded under a build that predates the admission gate, so it has no recorded collectorCompletion and nothing can continue it. Rerun the collector and have it end its turn normally instead of calling sessions_yield.";
 
-type YieldedRunContinuation = { state: "continuable" } | { state: "unreachable"; error: string };
+type YieldedRunContinuation =
+  | { state: "continuable" }
+  | { state: "answered" }
+  | { state: "unreachable"; error: string };
+
+export function hasRequesterFollowupForMessageWait(
+  entry: SubagentRunRecord,
+  childSessionRuns: Iterable<SubagentRunRecord>,
+): boolean {
+  return (
+    entry.waitForMessage === true &&
+    findLatestRequesterFollowup(entry, childSessionRuns) !== undefined
+  );
+}
+
+export function findLatestRequesterFollowup(
+  entry: SubagentRunRecord,
+  childSessionRuns: Iterable<SubagentRunRecord>,
+): SubagentRunRecord | undefined {
+  if (!isSubagentPausedByYield(entry)) {
+    return undefined;
+  }
+  const childAgentId = resolveSubagentChildAgentId(entry);
+  return latestSubagentRun(
+    childSessionRuns,
+    (candidate) =>
+      matchesSubagentChildSessionOwner(candidate, entry.childSessionKey, childAgentId) &&
+      candidate.expectsCompletionMessage === true &&
+      candidate.requesterSessionKey === entry.requesterSessionKey &&
+      candidate.requesterAgentId === entry.requesterAgentId &&
+      compareSubagentRunGeneration(candidate, entry) > 0,
+  );
+}
 
 export function resolveYieldedRunContinuation(
   entry: SubagentRunRecord,
   requesterEnded = false,
+  answeredByRequesterFollowup = false,
 ): YieldedRunContinuation {
+  if (entry.waitForMessage && answeredByRequesterFollowup) {
+    return { state: "answered" };
+  }
   if (entry.waitForMessage && requesterEnded) {
     return {
       state: "unreachable",
@@ -118,7 +163,11 @@ export async function claimSubagentYieldInRuns(params: {
       if (entry.waitForMessage) {
         return { value: { messageWaitRegistered } };
       }
-      const next = { ...entry, waitForMessage: true as const };
+      const next: SubagentRunRecord = {
+        ...entry,
+        waitForMessage: true,
+        recovery: messageWaitRegistered ? "checkpoint" : undefined,
+      };
       if (messageWaitRegistered && !entry.requesterSettleWake?.pauseNotice) {
         next.requesterSettleWake = {
           ...resetRequesterSettleWakeRetry(entry.requesterSettleWake),
@@ -157,8 +206,42 @@ export async function claimSubagentYieldInRuns(params: {
   return claim;
 }
 
+export function getHeldSubagentReply(entry: SubagentRunRecord): string | undefined {
+  return entry.execution.outcome === undefined &&
+    (entry.execution.status === "running" || isSubagentPausedByYield(entry)) &&
+    !entry.completion?.terminalReply
+    ? entry.completion?.resultText?.trim() || undefined
+    : undefined;
+}
+
+const HELD_REPLY_MIN_BYTES = 1024;
+export const plainReplyPauses = new WeakMap<object, ProcessSession[]>();
+
+export function readHeldReplyText(
+  reply: AgentRunTerminalReplySnapshot | undefined,
+  finalAnswer: string | undefined,
+): string | undefined {
+  return reply?.disposition === "visible" ? (finalAnswer ?? reply.text) : undefined;
+}
+
+export function joinHeldSubagentReply(held: string | undefined, reply: string | undefined) {
+  const answer = reply?.trim();
+  if (!held || !answer || answer === held) {
+    return capFrozenResultText(held || answer || "");
+  }
+  const joined = `${held}\n\n${answer}`;
+  if (Buffer.byteLength(joined, "utf8") <= FROZEN_RESULT_TEXT_MAX_BYTES) {
+    return joined;
+  }
+  const reserved = Math.min(HELD_REPLY_MIN_BYTES, Buffer.byteLength(held, "utf8")) + 2;
+  const latest = capFrozenResultText(answer, FROZEN_RESULT_TEXT_MAX_BYTES - reserved);
+  const room = FROZEN_RESULT_TEXT_MAX_BYTES - Buffer.byteLength(`\n\n${latest}`, "utf8");
+  return `${capFrozenResultText(held, room)}\n\n${latest}`;
+}
+
 export function markSubagentRunPausedAfterYield(params: {
   entry: SubagentRunRecord;
+  heldReply?: string;
   startedAt?: number;
   endedAt?: number;
 }): boolean {
@@ -167,12 +250,17 @@ export function markSubagentRunPausedAfterYield(params: {
     (shouldSuppressSubagentSessionEffects(entry) &&
       (resolveSubagentChildAuthority(entry).status !== "legacy-unverified" ||
         (entry.execution.status === "terminal" && !isSubagentPausedByYield(entry)))) ||
+    isTerminalDiscardedSubagentRun(entry) ||
     entry.endedReason === SUBAGENT_ENDED_REASON_KILLED ||
     entry.suppressAnnounceReason === "killed" ||
     (entry.cleanup === "delete" && Number.isFinite(entry.deleteCleanupDispatchedAt))
   ) {
     return false;
   }
+  const previousReply = getHeldSubagentReply(entry);
+  const heldReply = isSubagentPausedByYield(entry)
+    ? previousReply
+    : joinHeldSubagentReply(previousReply, params.heldReply) || undefined;
   let mutated = false;
   if (typeof params.startedAt === "number" && entry.execution.startedAt !== params.startedAt) {
     entry.execution = { ...entry.execution, startedAt: params.startedAt };
@@ -214,9 +302,9 @@ export function markSubagentRunPausedAfterYield(params: {
     mutated = true;
   }
   const completion = ensureCompletionState(entry);
-  if (completion.resultText !== undefined) {
-    completion.resultText = undefined;
-    completion.capturedAt = undefined;
+  if (completion.resultText !== heldReply) {
+    completion.resultText = heldReply;
+    completion.capturedAt = heldReply === undefined ? undefined : endedAt;
     completion.terminalReply = undefined;
     mutated = true;
   }

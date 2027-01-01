@@ -59,6 +59,7 @@ export type GuardedFetchOptions = {
   outboundHttpFamily?: OutboundHttpFamily;
   fetchImpl?: FetchLike;
   beforeRequest?: () => void | undefined;
+  onDispatch?: (origin: string) => void;
   onResponse?: (status: number) => void;
   init?: RequestInit;
   originBoundHeaderNames?: readonly string[];
@@ -345,6 +346,35 @@ export async function fetchConfiguredLocalOriginWithSsrFGuard({
   });
 }
 
+async function releaseGuardedFetchHop(
+  controller: AbortController,
+  response: Response | undefined,
+  dispatcher: Dispatcher | null,
+  lease: PinnedDispatcherLease | undefined,
+): Promise<void> {
+  controller.abort();
+  await cancelUnreadResponseBody(response);
+  await (lease ? lease.release() : closeDispatcher(dispatcher));
+}
+
+function createGuardedFetchRelease(
+  cleanup: () => void,
+  controller: AbortController,
+  response: Response,
+  dispatcher: Dispatcher | null,
+  lease: PinnedDispatcherLease | undefined,
+): () => Promise<void> {
+  let released = false;
+  return async () => {
+    if (released) {
+      return;
+    }
+    released = true;
+    cleanup();
+    await releaseGuardedFetchHop(controller, response, dispatcher, lease);
+  };
+}
+
 async function fetchWithSsrFGuardInternal(
   params: GuardedFetchInternalOptions,
 ): Promise<GuardedFetchResult> {
@@ -386,16 +416,6 @@ async function fetchWithSsrFGuardInternal(
     url: params.url,
   });
 
-  let finished = false;
-  const finishRequest = async (releaseDispatcher?: () => Promise<void>) => {
-    if (finished) {
-      return;
-    }
-    finished = true;
-    cleanup();
-    await releaseDispatcher?.();
-  };
-
   let currentUrl = params.url;
   let currentInit = normalizeRequestInitHeadersForFetch(
     params.init ? { ...params.init } : undefined,
@@ -408,15 +428,15 @@ async function fetchWithSsrFGuardInternal(
     try {
       parsedUrl = new URL(currentUrl);
     } catch {
-      await finishRequest();
+      cleanup();
       throw new Error("Invalid URL: must be http or https");
     }
     if (!["http:", "https:"].includes(parsedUrl.protocol)) {
-      await finishRequest();
+      cleanup();
       throw new Error("Invalid URL: must be http or https");
     }
     if (params.requireHttps === true && parsedUrl.protocol !== "https:") {
-      await finishRequest();
+      cleanup();
       throw new Error("URL must use https");
     }
 
@@ -424,11 +444,6 @@ async function fetchWithSsrFGuardInternal(
     let dispatcherLease: PinnedDispatcherLease | undefined;
     let response: Response | undefined;
     const requestController = new AbortController();
-    const releaseDispatcher = async () => {
-      requestController.abort();
-      await cancelUnreadResponseBody(response);
-      await (dispatcherLease ? dispatcherLease.release() : closeDispatcher(dispatcher));
-    };
     const policyForUrl = resolveConfiguredLocalOriginLinkLocalHopPolicy({
       url: parsedUrl,
       policy: resolveSsrFPolicyForUrl(parsedUrl, params.policy),
@@ -540,8 +555,12 @@ async function fetchWithSsrFGuardInternal(
         );
       } else {
         const pinned = await resolvePinnedHostname();
+        const body = currentInit?.body;
+        const streamingUpload =
+          typeof body === "object" && body !== null && Symbol.asyncIterator in body;
         if (
           params.dispatcherPool &&
+          !streamingUpload &&
           mode === GUARDED_FETCH_MODE.STRICT &&
           dispatcherPolicy === undefined
         ) {
@@ -637,11 +656,20 @@ async function fetchWithSsrFGuardInternal(
           }
           assertCurrent?.();
           initiated = true;
-          return withOutboundHttpFamily(params.outboundHttpFamily, () =>
-            shouldUseRuntimeFetch
-              ? fetchWithRuntimeDispatcher(parsedUrl.toString(), init)
-              : captureAdmission.fetchImpl(parsedUrl.toString(), init),
-          );
+          return withOutboundHttpFamily(params.outboundHttpFamily, () => {
+            try {
+              return shouldUseRuntimeFetch
+                ? fetchWithRuntimeDispatcher(parsedUrl.toString(), init)
+                : captureAdmission.fetchImpl(parsedUrl.toString(), init);
+            } finally {
+              try {
+                const observed: unknown = params.onDispatch?.(parsedUrl.origin);
+                if (isPromiseLike(observed)) {
+                  void Promise.resolve(observed).catch(() => undefined);
+                }
+              } catch {}
+            }
+          });
         });
       } catch (error) {
         if (initiated) {
@@ -718,7 +746,7 @@ async function fetchWithSsrFGuardInternal(
           throw new Error("Redirect loop detected");
         }
         visited.add(nextVisitKey);
-        await releaseDispatcher();
+        await releaseGuardedFetchHop(requestController, response, dispatcher, dispatcherLease);
         currentUrl = nextUrl;
         continue;
       }
@@ -730,7 +758,13 @@ async function fetchWithSsrFGuardInternal(
             : response,
         signal,
         finalUrl: currentUrl,
-        release: async () => finishRequest(releaseDispatcher),
+        release: createGuardedFetchRelease(
+          cleanup,
+          requestController,
+          response,
+          dispatcher,
+          dispatcherLease,
+        ),
         refreshTimeout: refresh,
         dispatcherReused: dispatcherLease?.reused,
       };
@@ -741,7 +775,8 @@ async function fetchWithSsrFGuardInternal(
           `security: blocked URL fetch (${context}) targetOrigin=${parsedUrl.origin} reason=${err.message}`,
         );
       }
-      await finishRequest(releaseDispatcher);
+      cleanup();
+      await releaseGuardedFetchHop(requestController, response, dispatcher, dispatcherLease);
       throw err;
     }
   }

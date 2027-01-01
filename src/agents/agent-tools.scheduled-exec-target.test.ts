@@ -7,6 +7,7 @@ import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
 import type { ProcessToolDefaults } from "./bash-tools.process.js";
 import { pinExecToolTarget } from "./exec-tool-target-pinning.js";
 import { createOpenClawTools } from "./openclaw-tools.js";
+import { requestParticipationToolAccess } from "./participation-access-request.js";
 import { prepareParticipationTestRun } from "./participation-ceiling.test-support.js";
 import { createSandboxTestContext } from "./sandbox/test-fixtures.js";
 import { createHostSandboxFsBridge } from "./test-helpers/host-sandbox-fs-bridge.js";
@@ -17,6 +18,11 @@ const shellSpies = vi.hoisted(() => ({
   processDefaults: vi.fn<(defaults?: ProcessToolDefaults) => void>(),
   exec: vi.fn(async () => ({ content: [], details: {} })),
   process: vi.fn(async () => ({ content: [], details: {} })),
+}));
+
+vi.mock("./participation-access-request.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./participation-access-request.js")>()),
+  requestParticipationToolAccess: vi.fn(async () => ({ status: "allowed", forSession: false })),
 }));
 
 // mock-isolation: observe pinned arguments without executing real shell commands or process tools.
@@ -97,6 +103,26 @@ describe("createOpenClawCodingTools scheduled exec target", () => {
     expect(shellSpies.processDefaults).toHaveBeenLastCalledWith(
       expect.objectContaining({ readOnly: true, includeAncestors: false }),
     );
+  });
+
+  it("shows a held participant's scheduled exec call with its pinned host on the first card", async () => {
+    const tools = createOpenClawCodingTools({
+      ...prepareParticipationTestRun({
+        kind: "send",
+        profileId: "guest",
+        sessionKey: "agent:main:test",
+        tools: ["read"],
+      }),
+      sessionPermissionPolicy: { mode: "full", root: process.cwd() },
+      scheduledToolPolicy,
+    });
+    await expectDefined(
+      tools.find((tool) => tool.name === "exec"),
+      "held exec",
+    ).execute("held-exec", { command: "ls" });
+    expect(vi.mocked(requestParticipationToolAccess).mock.calls.map(([r]) => r.args)).toEqual([
+      { command: "ls", host: "gateway", ask: "always" },
+    ]);
   });
 
   it("projects participant containment into the verified sandbox workspace", async () => {

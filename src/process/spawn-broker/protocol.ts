@@ -1,8 +1,9 @@
-import type { Serializable, SpawnOptions } from "node:child_process";
+import type { Serializable } from "node:child_process";
 import type {
   ReadFilePage,
   ReadFilePageParams,
 } from "../../agents/sessions/tools/read-file-page.js";
+import type { OomSpawnOptions } from "../linux-oom-score-spawn.js";
 import type { BrokerExecaOptions, BrokerExecaResult } from "./execa-protocol.js";
 
 export const MAX_PENDING_SPAWNS = 256;
@@ -33,10 +34,11 @@ export function childCapacityError(
 }
 
 export type BrokerSpawnOptions = Pick<
-  SpawnOptions,
+  OomSpawnOptions,
   | "cwd"
   | "env"
   | "argv0"
+  | "sandboxTransport"
   | "detached"
   | "shell"
   | "windowsHide"

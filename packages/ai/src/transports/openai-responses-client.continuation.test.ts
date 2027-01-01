@@ -1,3 +1,4 @@
+import { Hash } from "node:crypto";
 import path from "node:path";
 import type { AssistantMessage, Context, Model } from "@openclaw/llm-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -28,6 +29,11 @@ import {
 import { useSessionStoreTempDirs } from "../../../../src/test-utils/session-state-cleanup.js";
 import { createDeferred, withTestTimeout } from "../../../../test/helpers/promise.js";
 import { Agent } from "../../../agent-core/src/agent.js";
+import {
+  LEGACY_MISSING_TOOL_RESULT_TEXT,
+  makeMissingToolResult,
+  STOPPED_RUN_TOOL_RESULT_TEXT,
+} from "../../../agent-core/src/harness/session/tool-result-pairing.js";
 import { PROVIDER_STATE_SCOPE } from "../provider-types.js";
 import { claimConversationProviderState, cleanupSessionResources } from "../session-resources.js";
 import { encodeTextSignatureV1 } from "../utils/text-signature.js";
@@ -64,6 +70,9 @@ vi.mock("openai/resources/responses/ws.js", () => ({
       sseState.requests.push(request);
       this.outcome = sseState.outcomes.shift();
     }
+    sendRaw(request: string) {
+      this.send(JSON.parse(request));
+    }
     close() {
       this.socket.readyState = 3;
     }
@@ -84,12 +93,15 @@ vi.mock("openai/resources/responses/ws.js", () => ({
 
 import { configureAiTransportHost, getAiTransportHost } from "../host.js";
 import { makeProviderModel } from "../providers/provider-model.test-support.js";
+import { isPromptCachePrewarmRefusal } from "./anthropic-prewarm.js";
 import { createOpenAIResponsesTransportStreamFn } from "./openai-responses-client.js";
+import * as responsesContinuation from "./openai-responses-continuation.js";
 import type { OpenAIResponsesOptions } from "./openai-responses-contracts.js";
 import {
   preserveCompactedTransition,
   responsesInputFingerprint,
 } from "./openai-responses-input-replay.js";
+import * as responsesJsonProjection from "./openai-responses-json-projection.js";
 
 const initialHost = getAiTransportHost();
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-responses-transcript-");
@@ -159,6 +171,21 @@ function sdkEvents(...events: Array<Record<string, unknown>>): SdkResponse {
   };
 }
 
+function sdkRateLimited(responseId: string): SdkResponse {
+  return sdkEvents(
+    { type: "response.created", response: { id: responseId, status: "in_progress", output: [] } },
+    {
+      type: "response.failed",
+      response: {
+        id: responseId,
+        status: "failed",
+        output: [],
+        error: { code: "rate_limit_exceeded", message: "Rate limit reached. Try again in 1s." },
+      },
+    },
+  );
+}
+
 const unoptedCustomEndpointModel = {
   ...model,
   provider: "omniroute",
@@ -170,6 +197,7 @@ async function run(
   options: {
     sessionId?: string;
     cacheRetention?: "none" | "short";
+    cacheRetentionDefault?: "none" | "short" | "long";
     onPayload: (payload: Record<string, unknown>) => Record<string, unknown>;
     signal?: AbortSignal;
     reasoningEffort?: "low" | "medium" | "high";
@@ -184,6 +212,7 @@ async function run(
     sessionId: options.sessionId ?? "session-1",
     [PROVIDER_STATE_SCOPE]: claimConversationProviderState(options.sessionId ?? "session-1"),
     cacheRetention: options.cacheRetention,
+    cacheRetentionDefault: options.cacheRetentionDefault,
     transport: options.transport ?? "sse",
     reasoningEffort: options.reasoningEffort ?? "low",
     asyncToolExecution: options.asyncToolExecution,
@@ -228,6 +257,7 @@ describe("native OpenAI Responses SSE continuation", () => {
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     cleanupSessionResources();
     configureAiTransportHost(initialHost);
     if (vi.isFakeTimers()) {
@@ -305,6 +335,161 @@ describe("native OpenAI Responses SSE continuation", () => {
     expect(sseState.requests[2]?.input).toHaveProperty("0.content.0.text", "hook edit");
     expect(sseState.requests[0]?.input).toHaveProperty("0.content.0.text", text);
   });
+
+  it("only fingerprints once when a cold SSE turn keeps its saved effort", async () => {
+    sseState.outcomes.push(
+      sdkUncitedCompletion("resp_cold_1", "first answer"),
+      sdkUncitedCompletion("resp_cold_2", "second answer"),
+    );
+    const onPayload = (payload: Record<string, unknown>) => ({ ...payload, store: false });
+    const history = "first question ".repeat(2048);
+    const firstUser = userMessage(history, 1);
+    configureAiTransportHost({ ...getAiTransportHost(), requiresManagedTransport: () => true });
+    const first = await run({ messages: [firstUser] }, { onPayload }, astra);
+    expect(first).toHaveProperty("openclawResponsesInputReplay.reasoning.prefixHash");
+    cleanupSessionResources();
+    configureAiTransportHost({ ...getAiTransportHost(), requiresManagedTransport: () => false });
+    const hashUpdate = vi.spyOn(Hash.prototype, "update");
+    try {
+      const result = await run(
+        { messages: [firstUser, first, userMessage("second question", 2)] },
+        { onPayload },
+        astra,
+      );
+      expect(result.stopReason).toBe("stop");
+      expect(
+        hashUpdate.mock.calls.filter(
+          ([value]) => typeof value === "string" && value.includes(history),
+        ),
+      ).toHaveLength(1);
+      expect(result).toHaveProperty("openclawResponsesInputReplay.reasoning.prefixHash");
+      expect(sseState.requests[1]?.input).toHaveLength(3);
+    } finally {
+      hashUpdate.mockRestore();
+    }
+  });
+
+  it("skips history comparison for an unchanged effort on unstored SSE", async () => {
+    sseState.outcomes.push(
+      sdkUncitedCompletion("resp_unstored_1", "first answer"),
+      sdkUncitedCompletion("resp_unstored_2", "second answer"),
+    );
+    const onPayload = (payload: Record<string, unknown>) => ({ ...payload, store: false });
+    const firstUser = userMessage("first question", 1);
+    const first = await run({ messages: [firstUser] }, { onPayload }, astra);
+    const project = vi.spyOn(responsesJsonProjection, "projectJsonPair");
+    try {
+      const result = await run(
+        { messages: [firstUser, first, userMessage("second question", 2)] },
+        { onPayload },
+        astra,
+      );
+      expect(result.stopReason).toBe("stop");
+      expect(project).not.toHaveBeenCalled();
+      expect(sseState.requests[1]).not.toHaveProperty("previous_response_id");
+      expect(sseState.requests[1]?.input).toHaveLength(3);
+    } finally {
+      project.mockRestore();
+    }
+  });
+
+  it("hashes only the new input tail of an unstored request after a mutable payload hook", async () => {
+    configureAiTransportHost({
+      ...getAiTransportHost(),
+      immutableData: { freezeJsonSnapshot, isDeeplyFrozenPlainData },
+    });
+    const text = "x".repeat(2 * 1024 * 1024);
+    const firstAnswer = "first answer ".repeat(512);
+    const messages = [freezeJsonSnapshot(userMessage(text, 1))];
+    const onPayload = (payload: Record<string, unknown>) => ({ ...payload, store: false });
+    sseState.outcomes.push(
+      sdkUncitedCompletion("resp_prefix_1", firstAnswer),
+      sdkUncitedCompletion("resp_prefix_2", "second answer"),
+    );
+    const first = await run({ messages }, { onPayload }, astra);
+    const stringify = vi.spyOn(JSON, "stringify");
+    let second: AssistantMessage;
+    try {
+      second = await run(
+        {
+          messages: [
+            ...messages,
+            freezeJsonSnapshot(first),
+            freezeJsonSnapshot(userMessage("second question", 2)),
+          ],
+        },
+        { onPayload },
+        astra,
+      );
+      const oldBytes = stringify.mock.calls.reduce(
+        (bytes, [value]) =>
+          bytes + (value === text || value === firstAnswer ? Buffer.byteLength(value) : 0),
+        0,
+      );
+      expect(oldBytes).toBe(0);
+    } finally {
+      stringify.mockRestore();
+    }
+    const request = sseState.requests[1] as responsesContinuation.ResponsesContinuationRequest;
+    const terminal = completedEvent("resp_prefix_2", "second answer").response.output;
+    expect(second).toHaveProperty(
+      "openclawResponsesInputReplay.reasoning.prefixHash",
+      responsesContinuation.responsesContinuationPrefixFingerprint(request.input ?? [], terminal),
+    );
+    expect(request.input).toHaveProperty("0.content.0.text", text);
+  });
+
+  it.each([
+    { cacheRetentionDefault: "none", env: undefined, expected: "none" },
+    { cacheRetentionDefault: "long", env: undefined, expected: "long" },
+    { cacheRetentionDefault: "none", env: "long", expected: "long" },
+  ] as const)(
+    "retains $expected for default $cacheRetentionDefault and env $env across stored HTTP continuations",
+    async ({ cacheRetentionDefault, env, expected }) => {
+      vi.stubEnv("OPENCLAW_CACHE_RETENTION", env);
+      const requestModel = { ...model, compat: { sendSessionIdHeader: true } };
+      const firstUser = userMessage("first question", 1);
+      const streamFn = createOpenAIResponsesTransportStreamFn();
+      const options = {
+        apiKey: "test-key",
+        sessionId: "default-continuation",
+        [PROVIDER_STATE_SCOPE]: claimConversationProviderState("default-continuation"),
+        transport: "sse" as const,
+        cacheRetentionDefault,
+        onPayload: (payload: unknown) => ({ ...(payload as Record<string, unknown>), store: true }),
+      };
+      sseState.outcomes.push(
+        sdkCompletion("resp_default_1", "first answer"),
+        sdkCompletion("resp_default_2", "second answer"),
+      );
+      const first = await (
+        await streamFn(requestModel, { messages: [firstUser] }, options)
+      ).result();
+      const second = await (
+        await streamFn(
+          requestModel,
+          { messages: [firstUser, first, userMessage("next", 2)] },
+          options,
+        )
+      ).result();
+      expect([first.stopReason, second.stopReason]).toEqual(["stop", "stop"]);
+      expect(sseState.requests[1]?.previous_response_id).toBe("resp_default_1");
+      for (const request of sseState.requests) {
+        expect(request.prompt_cache_key).toBe(
+          expected === "none" ? undefined : "default-continuation",
+        );
+        expect(request.prompt_cache_options).toEqual(
+          expected === "long" ? { ttl: "30m" } : undefined,
+        );
+      }
+      expect(sseState.clientHeaders.map((headers) => headers.session_id)).toEqual(
+        expected === "none"
+          ? [undefined, undefined]
+          : ["default-continuation", "default-continuation"],
+      );
+      expect(options).not.toHaveProperty("cacheRetention");
+    },
+  );
 
   it.each(["short"] as const)(
     "continues stateful SSE turns with %s retention and matching affinity",
@@ -1041,6 +1226,19 @@ describe("native OpenAI Responses SSE continuation", () => {
     }
     const send = async () =>
       (await stream(requestModel, { messages, tools: [functionTool("lookup")] }, options)).result();
+    const reopens = [
+      "two checkpoints across tasks",
+      "completed",
+      "no deadline",
+      "fixed reply with nonterminal final item",
+      "fixed reply truncated",
+      "other turn",
+      "wrong yield result",
+      "unmarked yield",
+      "unknown custom",
+      "partial error",
+      "new input after yield",
+    ].includes(scenario);
     const succeeds = [
       "archived",
       "two checkpoints",
@@ -1060,7 +1258,7 @@ describe("native OpenAI Responses SSE continuation", () => {
       "fixed reply with overridden reasoning",
       "fixed reply followed by truncation",
     ].includes(scenario);
-    if (!succeeds) {
+    if (!succeeds && !reopens) {
       if (
         scenario === "fixed reply with final policy restoring reminder" ||
         scenario === "fixed reply with final policy moving activation" ||
@@ -1163,6 +1361,16 @@ describe("native OpenAI Responses SSE continuation", () => {
       ).toEqual(["call_one", "call_two"]);
       return;
     }
+    if (reopens) {
+      expect(
+        input.filter((item) => "type" in item && /_(update|deadline|reminder)$/.test(item.type)),
+      ).toEqual([input.at(-2)]);
+      expect(input.slice(-2)).toMatchObject([
+        { type: "configuration_update" },
+        { role: "user", content: [{ text: "continue" }] },
+      ]);
+      return;
+    }
     expect(
       input.filter(
         (item) =>
@@ -1177,6 +1385,385 @@ describe("native OpenAI Responses SSE continuation", () => {
       { type: "function_call", call_id: "call_one" },
     ]);
     expect(JSON.stringify(input)).not.toContain("call_original");
+  });
+
+  describe("compacted Persistent chat whose first kept reply lost its deadline", () => {
+    const requestModel: Model = { ...astra, id: "gpt-6.3-astra", reasoning: true };
+    const usage = {
+      input: 10,
+      output: 1,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 11,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    };
+    const deadline = {
+      type: "reasoning_deadline",
+      id: "rd_old",
+      deadline: "2026-12-08T14:00:00Z",
+      reason: "turn_start",
+    };
+    type StoredReply = AssistantMessage & { openclawResponsesInputReplay?: unknown };
+    const reply = (id: string, withDeadline = false): StoredReply => ({
+      role: "assistant",
+      responseId: id,
+      provider: requestModel.provider,
+      api: requestModel.api,
+      model: requestModel.id,
+      stopReason: "toolUse",
+      timestamp: 1,
+      usage,
+      content: [{ type: "toolCall", id: `call_${id}`, name: "lookup", arguments: {} }],
+      openclawResponsesInputReplay: {
+        timing: {
+          ...buildProviderReplayContext(requestModel, { sessionId: "session-1" }),
+          items: [
+            ...(withDeadline ? [deadline] : []),
+            {
+              type: "current_time_reminder",
+              id: `ctr_${id}`,
+              current_time: "2026-12-07T14:01:00Z",
+            },
+          ].map((item, index) => ({ index, item })),
+        },
+      },
+    });
+    const result = (id: string) => ({
+      role: "toolResult" as const,
+      toolName: "lookup",
+      toolCallId: `call_${id}`,
+      content: [{ type: "text" as const, text: "done" }],
+      timestamp: 2,
+      isError: false,
+    });
+    const failed: StoredReply = {
+      ...reply("failed"),
+      stopReason: "error",
+      content: [],
+      openclawResponsesInputReplay: undefined,
+    };
+    const card: StoredReply = {
+      ...failed,
+      provider: "openclaw",
+      model: "automation-result",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Automation finished." }],
+    };
+    const approval = {
+      role: "custom" as const,
+      customType: "openclaw:shell-approval-outcome",
+      display: false,
+      content: "approved",
+      timestamp: 2,
+    };
+    type StoredMessage = Extract<SessionEntry, { type: "message" }>["message"];
+    const compactedBranch = (before: StoredMessage[], keptRows: StoredMessage[]) => {
+      const branch: SessionEntry[] = [];
+      const base = () => ({
+        id: String(branch.length),
+        parentId: branch.at(-1)?.id ?? null,
+        timestamp: "2026-12-07T14:01:00Z",
+      });
+      for (const message of [...before, ...keptRows, reply("kept")]) {
+        branch.push({ ...base(), type: "message", message });
+      }
+      const firstKeptEntryId = String(before.length);
+      branch.push({
+        ...base(),
+        type: "compaction",
+        firstKeptEntryId,
+        summary: "summary",
+        tokensBefore: 100,
+      });
+      return branch;
+    };
+    const open = (before: StoredMessage[], keptRows: StoredMessage[] = []) => {
+      const branch = compactedBranch(before, keptRows);
+      const stream = wrapStreamFnWithProviderPromptState({
+        streamFn: createOpenAIResponsesTransportStreamFn(),
+        state: {},
+        persistent: true,
+        readBranch: () => branch,
+        effectiveContextTokenBudget: 272_000,
+      });
+      return async (messages: Context["messages"], options: Parameters<typeof stream>[2] = {}) =>
+        (
+          await stream(
+            requestModel,
+            { messages, tools: [functionTool("lookup")] },
+            { apiKey: "synthetic-key", sessionId: "session-1", ...options },
+          )
+        ).result();
+    };
+    const kept = [userMessage("summary"), reply("kept"), result("kept")];
+    const controls = (input: unknown) => {
+      if (!Array.isArray(input)) {
+        throw new Error("Expected full history");
+      }
+      return input.flatMap((item, index) =>
+        /_(update|deadline|reminder)$/.test(item.type ?? "") ? [[index, item.id ?? item.type]] : [],
+      );
+    };
+
+    it.each<[string, StoredMessage[]]>([
+      ["automation card", [card]],
+      ["approval row", [approval]],
+      ["failed request", [failed]],
+    ])("keeps the original deadline past an OpenClaw row: %s", async (_name, rows) => {
+      sseState.outcomes.push(sdkUncitedCompletion("resp_next", "done"));
+      const answer = await open([reply("original", true), result("original"), ...rows])([
+        ...kept,
+        userMessage("continue"),
+      ]);
+      expect(answer.stopReason, answer.errorMessage).toBe("stop");
+      expect(controls(sseState.requests[0]?.input)).toEqual([
+        [1, "rd_old"],
+        [2, "ctr_kept"],
+      ]);
+    });
+
+    it.each<[string, StoredMessage, Context["messages"][number], number]>([
+      ["approval row", approval, userMessage("approved"), 2],
+      ["failed request", failed, failed, 1],
+    ])(
+      "keeps the original deadline when the kept history starts with: %s",
+      async (_name, row, shown, index) => {
+        sseState.outcomes.push(sdkUncitedCompletion("resp_next", "done"));
+        const answer = await open(
+          [reply("original", true), result("original")],
+          [row],
+        )([userMessage("summary"), shown, ...kept.slice(1), userMessage("continue")]);
+        expect(answer.stopReason, answer.errorMessage).toBe("stop");
+        expect(controls(sseState.requests[0]?.input)).toEqual([
+          [index, "rd_old"],
+          [index + 1, "ctr_kept"],
+        ]);
+      },
+    );
+
+    it.each<[string, StoredMessage[]]>([
+      [
+        "distant deadline",
+        [
+          reply("original", true),
+          result("original"),
+          userMessage("next"),
+          card,
+          userMessage("more"),
+        ],
+      ],
+      ["view without older rows", []],
+    ])("opens one new window at the new input and keeps it: %s", async (_name, before) => {
+      const fresh = { ...deadline, id: "rd_new" };
+      const later = [
+        { type: "current_time_reminder", id: "ctr_later", current_time: "2026-12-07T14:02:00Z" },
+        wireMessage("msg_later", "still here"),
+      ];
+      const call = { ...wireCall("fresh", "lookup"), status: "completed" };
+      sseState.outcomes.push(
+        sdkEvents(
+          outputItem("done", fresh, 0),
+          outputItem("added", { ...call, arguments: "" }, 1),
+          outputItem("done", call, 1),
+          completedResponse("resp_tool", [fresh, call], { store: false }),
+        ),
+        sdkUncitedCompletion("resp_done", "done"),
+        sdkEvents(
+          ...later.map((item, index) => outputItem("done", item, index)),
+          completedResponse("resp_later", later),
+        ),
+        sdkUncitedCompletion("resp_ping", "."),
+      );
+      const messages: Context["messages"] = [...kept, userMessage("background command finished")];
+      const send = open(before);
+      const first = await send(messages);
+      expect(first.stopReason, first.errorMessage).toBe("toolUse");
+      expect(controls(sseState.requests[0]?.input)).toEqual([[3, "configuration_update"]]);
+      const tool = first.content.find((item) => item.type === "toolCall");
+      messages.push(first, { ...result("fresh"), toolCallId: tool?.id ?? "" });
+      const second = await send(messages);
+      expect(second.stopReason, second.errorMessage).toBe("stop");
+      messages.push(second, userMessage("next question"));
+      const window = [
+        [3, "configuration_update"],
+        [5, "rd_new"],
+      ];
+      const third = await open(before)(messages);
+      expect(third.stopReason, third.errorMessage).toBe("stop");
+      const ping = await open(before)([...messages, third, userMessage(".")], {
+        cachePrewarm: true,
+      });
+      expect(ping.stopReason, ping.errorMessage).toBe("stop");
+      expect(sseState.requests).toHaveLength(4);
+      for (const request of sseState.requests.slice(1)) {
+        expect(controls(request.input).slice(0, 2)).toEqual(window);
+      }
+      expect(controls(sseState.requests[3]?.input).slice(2)).toEqual([
+        [expect.any(Number), "ctr_later"],
+      ]);
+    });
+
+    const stopped = makeMissingToolResult({
+      toolCallId: "call_kept",
+      text: STOPPED_RUN_TOOL_RESULT_TEXT.user,
+    });
+    it.each<[string, Context["messages"], number]>([
+      ["a stopped tool call", [...kept.slice(0, 2), stopped], 3],
+      ["a reply OpenClaw recorded itself", [...kept, { ...card, model: "acp-runtime" }], 4],
+    ])("opens one new window for a new message after %s", async (_name, messages, index) => {
+      sseState.outcomes.push(sdkUncitedCompletion("resp_next", "done"));
+      const answer = await open([])([...messages, userMessage("continue")]);
+      expect(answer.stopReason, answer.errorMessage).toBe("stop");
+      expect(sseState.requests).toHaveLength(1);
+      expect(controls(sseState.requests[0]?.input)).toEqual([[index, "configuration_update"]]);
+    });
+
+    const fixedReply: StoredReply = {
+      ...failed,
+      stopReason: "stop",
+      content: [{ type: "text", text: "Fixed-effort reply." }],
+    };
+    it.each<[string, Context["messages"]]>([
+      ["lost deadline", [...kept, userMessage(".")]],
+      [
+        "lost deadline and background result",
+        [...kept, userMessage("Automation finished."), userMessage(".")],
+      ],
+      ["fixed-effort reply", [userMessage("question"), fixedReply, userMessage(".")]],
+      [
+        "fixed-effort reply and background result",
+        [
+          userMessage("question"),
+          fixedReply,
+          userMessage("Automation finished."),
+          userMessage("."),
+        ],
+      ],
+    ])("does not let a keep-warm ping open a window: %s", async (_name, messages) => {
+      const ping = await open([])(messages, { cachePrewarm: true });
+      expect(ping.stopReason).toBe("error");
+      expect(isPromptCachePrewarmRefusal(ping.errorMessage)).toBe(true);
+      expect(sseState.requests).toHaveLength(0);
+    });
+
+    it.each<[string, Context["messages"]]>([
+      ["tool continuation", kept],
+      ["unanswered tool call", [...kept.slice(0, 2), userMessage("continue")]],
+      ["stopped tool call without new input", [...kept.slice(0, 2), stopped]],
+      [
+        "one stopped and one missing tool result",
+        [
+          userMessage("summary"),
+          {
+            ...reply("kept"),
+            content: ["call_kept", "call_missing"].map((id) => ({
+              type: "toolCall" as const,
+              id,
+              name: "lookup",
+              arguments: {},
+            })),
+          },
+          stopped,
+          makeMissingToolResult({ toolCallId: "call_missing" }),
+          userMessage("continue"),
+        ],
+      ],
+      [
+        "placeholder for a missing tool result",
+        [
+          ...kept.slice(0, 2),
+          makeMissingToolResult({ toolCallId: "call_kept" }),
+          userMessage("continue"),
+        ],
+      ],
+      [
+        "legacy placeholder for a missing tool result",
+        [
+          ...kept.slice(0, 2),
+          {
+            ...result("kept"),
+            isError: true,
+            content: [{ type: "text", text: LEGACY_MISSING_TOOL_RESULT_TEXT }],
+          },
+          userMessage("continue"),
+        ],
+      ],
+      [
+        "later reply from another model",
+        [
+          ...kept,
+          {
+            ...failed,
+            model: "other-model",
+            stopReason: "length",
+            content: [{ type: "text", text: "Partial" }],
+          },
+          userMessage("continue"),
+        ],
+      ],
+      [
+        "later reply on another route",
+        [
+          ...kept,
+          {
+            ...failed,
+            stopReason: "length",
+            content: [{ type: "text", text: "Partial" }],
+            openclawResponsesInputReplay: {
+              timing: {
+                ...buildProviderReplayContext(
+                  { ...requestModel, baseUrl: "https://other.example/v1" },
+                  { sessionId: "session-1" },
+                ),
+                items: [],
+              },
+            },
+          } satisfies StoredReply,
+          userMessage("continue"),
+        ],
+      ],
+      [
+        "partial reply",
+        [
+          ...kept,
+          userMessage("continue"),
+          { ...failed, stopReason: "length", content: [{ type: "text", text: "Partial" }] },
+        ],
+      ],
+      [
+        "runtime context only",
+        [
+          ...kept,
+          {
+            ...userMessage("runtime facts"),
+            runtimeContext: { retained: false },
+          },
+        ],
+      ],
+      [
+        "system update only",
+        [...kept, { ...userMessage("update"), operatorMessage: { turnScoped: false } }],
+      ],
+    ])("refuses to open a window: %s", async (_name, messages) => {
+      await expect(open([])(messages)).rejects.toMatchObject({ code: "persistent_chain_lost" });
+      expect(sseState.requests).toHaveLength(0);
+    });
+
+    it.each<[string, (input: Record<string, unknown>[]) => unknown[]]>([
+      ["dialogue", (input) => input.slice(1)],
+      ["tool result", (input) => input.filter((item) => item.type !== "function_call_output")],
+    ])("refuses to open a window over rewritten history: %s", async (_name, rewrite) => {
+      const answer = await open([])([...kept, userMessage("continue")], {
+        onPayload: (payload) => {
+          if (!isRecord(payload) || !Array.isArray(payload.input)) {
+            throw new Error("Expected Responses input");
+          }
+          return { ...payload, input: rewrite(payload.input.filter(isRecord)) };
+        },
+      });
+      expect(answer.errorCode).toBe("persistent_chain_lost");
+      expect(sseState.requests).toHaveLength(0);
+    });
   });
 
   it.each([true, false])("links settled Persistent turns only when stored: %s", async (stored) => {
@@ -1247,6 +1834,7 @@ describe("native OpenAI Responses SSE continuation", () => {
     "missing",
     "different account",
     "other model",
+    "rate limited",
   ])("binds a compacted Persistent tool result to its original response: %s", async (scenario) => {
     const requestModel = { ...astra, id: "gpt-6.3-astra", reasoning: true };
     const state: ProviderPromptState = {};
@@ -1335,8 +1923,13 @@ describe("native OpenAI Responses SSE continuation", () => {
           ? results.slice(1)
           : results),
     ];
+    if (scenario === "rate limited") {
+      sseState.outcomes.unshift(sdkRateLimited("resp_failed"));
+      expect((await send(messages)).stopReason).toBe("error");
+      expect(sseState.requests.pop()).toHaveProperty("previous_response_id", "resp_cut");
+    }
     const answer = await send(messages, scenario === "different account" ? "different" : undefined);
-    if (scenario !== "committed" && scenario !== "unstored") {
+    if (!["committed", "unstored", "rate limited"].includes(scenario)) {
       expect(answer.errorMessage).toContain("Persistent lost the response chain");
       expect(sseState.requests).toHaveLength(1);
       return;
@@ -1369,9 +1962,14 @@ describe("native OpenAI Responses SSE continuation", () => {
     { store: true, stored: true },
     { store: true, stored: false },
     { store: true, stored: true, maxTokens: 1024 },
+    { store: true, stored: true, interrupt: "degenerate_output" },
+    { store: false, stored: false, interrupt: "degenerate_output" },
+    { store: true, stored: true, interrupt: "cancelled" },
+    { store: true, stored: true, interrupt: "rate_limit_exceeded" },
+    { store: false, stored: false, interrupt: "rate_limit_exceeded" },
   ])(
     "checks Persistent tool continuation after Fast Auto expires: %o",
-    async ({ store, stored, maxTokens }) => {
+    async ({ store, stored, maxTokens, interrupt }) => {
       const requestModel = { ...astra, id: "gpt-6.3-astra", reasoning: true };
       const call = { ...wireCall("lookup", "lookup"), status: "completed" };
       const timing = [
@@ -1404,7 +2002,11 @@ describe("native OpenAI Responses SSE continuation", () => {
         persistent: true,
         effectiveContextTokenBudget: 272_000,
       });
-      const send = async (overrides: { serviceTier?: "priority"; maxTokens?: number }) => {
+      const send = async (overrides: {
+        serviceTier?: "priority";
+        maxTokens?: number;
+        signal?: AbortSignal;
+      }) => {
         const options = {
           ...overrides,
           apiKey: "synthetic-key",
@@ -1436,15 +2038,32 @@ describe("native OpenAI Responses SSE continuation", () => {
         isError: false,
         timestamp: 2,
       });
+      if (interrupt === "rate_limit_exceeded") {
+        sseState.outcomes.unshift(sdkRateLimited("resp_failed"));
+        expect((await send({})).stopReason).toBe("error");
+      } else if (interrupt) {
+        const controller = new AbortController();
+        sseState.outcomes.unshift({
+          response: new Response(null, { status: 200 }),
+          data: (async function* () {
+            yield outputItem("added", { ...wireCall("partial", "lookup"), arguments: "" });
+            controller.abort(Object.assign(new Error("Interrupted"), { code: interrupt }));
+            throw controller.signal.reason;
+          })(),
+        });
+        expect((await send({ signal: controller.signal })).stopReason).toBe("aborted");
+        messages.push(userMessage("Continue from the saved results.", 3));
+      }
       const second = await send({ maxTokens });
       if (maxTokens) {
         expect(second.errorMessage).toContain("Persistent lost the response chain");
+        expect(second.errorCode).toBe("persistent_chain_lost");
         expect(sseState.requests).toHaveLength(1);
         return;
       }
       expect(second.errorMessage).toBeUndefined();
       expect(second.stopReason).toBe("stop");
-      expect(sseState.requests).toHaveLength(2);
+      expect(sseState.requests).toHaveLength(interrupt ? 3 : 2);
       expect(sseState.requests[1]).not.toHaveProperty("service_tier");
       for (const request of sseState.requests) {
         expect(request.reasoning).toEqual({ experimental: { persistent: { deadline: "24h" } } });
@@ -1453,17 +2072,46 @@ describe("native OpenAI Responses SSE continuation", () => {
         expect(request).not.toHaveProperty("temperature");
         expect(request).not.toHaveProperty("top_p");
       }
-      const followup = sseState.requests[1];
+      const followup = sseState.requests.at(-1);
       const result = { type: "function_call_output", call_id: "call_lookup", output: "42" };
+      const tail =
+        interrupt && interrupt !== "rate_limit_exceeded" ? [result, { role: "user" }] : [result];
       if (stored) {
-        expect(followup).toMatchObject({ previous_response_id: "resp_lookup", input: [result] });
+        expect(followup).toMatchObject({ previous_response_id: "resp_lookup", input: tail });
       } else {
         expect(followup).not.toHaveProperty("previous_response_id");
         expect(sseState.requests[0]?.include).toContain("reasoning.encrypted_content");
-        expect(followup?.input).toMatchObject([expect.anything(), ...timing, call, result]);
+        expect(followup?.input).toMatchObject([expect.anything(), ...timing, call, ...tail]);
       }
     },
   );
+
+  it("retries the first Persistent request after a rate limit", async () => {
+    sseState.outcomes.push(
+      sdkRateLimited("resp_failed"),
+      sdkUncitedCompletion("resp_answer", "finished"),
+    );
+    const stream = wrapStreamFnWithProviderPromptState({
+      streamFn: createOpenAIResponsesTransportStreamFn(),
+      state: {},
+      persistent: true,
+      effectiveContextTokenBudget: 272_000,
+    });
+    const send = async () =>
+      (
+        await stream(
+          { ...astra, id: "gpt-6.3-astra", reasoning: true },
+          { messages: [userMessage("start", 1)] },
+          { apiKey: "synthetic-key" },
+        )
+      ).result();
+    expect((await send()).stopReason).toBe("error");
+    const answer = await send();
+    expect(answer.stopReason, answer.errorMessage).toBe("stop");
+    expect(sseState.requests).toHaveLength(2);
+    expect(sseState.requests[1]).not.toHaveProperty("previous_response_id");
+    expect(sseState.requests[1]?.input).toEqual(sseState.requests[0]?.input);
+  });
 
   it("continues after a hosted web search answer with sources through effort and tool turns", async () => {
     const search = completedEvent("resp_search", "searched answer");
@@ -1561,9 +2209,12 @@ describe("native OpenAI Responses SSE continuation", () => {
     expect(sseState.requests[1]?.input).toHaveLength(3);
   });
 
-  it.each([{ transport: "websocket-cached", reset: "expiry" }] as const)(
-    "preserves effort controls through $transport $reset and transcript reload",
-    async ({ transport }) => {
+  it.each([
+    { transport: "websocket-cached", reset: "expiry", cacheRetentionDefault: undefined },
+    { transport: "websocket-cached", reset: "expiry", cacheRetentionDefault: "long" },
+  ] as const)(
+    "preserves effort controls through $transport $reset and transcript reload with $cacheRetentionDefault cache default",
+    async ({ transport, cacheRetentionDefault }) => {
       vi.useFakeTimers();
       sseState.outcomes.push(
         sdkCompletion("resp_1", "first answer"),
@@ -1571,7 +2222,7 @@ describe("native OpenAI Responses SSE continuation", () => {
         sdkCompletion("resp_3", "third answer"),
       );
       const onPayload = (payload: Record<string, unknown>) => ({ ...payload, store: false });
-      const options = { onPayload, transport };
+      const options = { onPayload, transport, cacheRetentionDefault };
       const messages: Context["messages"] = [userMessage("first question", 1)];
       const first = await run({ messages }, options, astra);
       messages.push(first, userMessage("second question", 2));

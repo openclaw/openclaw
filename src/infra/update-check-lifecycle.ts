@@ -6,6 +6,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import type { GatewayScheduler } from "./gateway-scheduler.js";
 import type { UpdateCampaignController } from "./update-campaign.js";
+import type { UpdateChannel } from "./update-channels.js";
 import type { StartupInstallStatus } from "./update-install-status.types.js";
 
 type UpdateCheckNotifications = {
@@ -23,6 +24,8 @@ export type UpdateCheckLifecycle = UpdateCheckNotifications & {
     installStatus: StartupInstallStatus,
   ) => Promise<void>;
   isCurrent: () => boolean;
+  packageRefreshRevision: number;
+  manualPackageChannel?: UpdateChannel;
   refreshes: WeakMap<OpenClawConfig, Promise<void>>;
   run: <T>(work: (signal: AbortSignal) => Promise<T>) => Promise<T>;
   initialize: () => Promise<StartupInstallStatus>;
@@ -102,6 +105,7 @@ export function createGatewayUpdateLifecycle(
     ...notifications,
     signal,
     isCurrent: () => updateCheckLifecycle === lifecycle,
+    packageRefreshRevision: 0,
     refreshes: new WeakMap(),
     run,
     initialize,

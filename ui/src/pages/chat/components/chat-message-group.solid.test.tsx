@@ -16,6 +16,7 @@ import {
   coalesceAgentRunFrames,
   type AgentRunFrameRenderItem,
 } from "../chat-agent-run-grouping.ts";
+import { nativeMessage } from "../chat-thread-fixtures.test-support.ts";
 import { groupMessages } from "../chat-thread-grouping.ts";
 import { collapseCompletedTurnWork } from "../chat-turn-presentation.ts";
 import { buildLocalUserMessage } from "../user-message-content.ts";
@@ -177,7 +178,12 @@ it.each([false, true])(
       role: "assistant",
       content: "First answer.",
       timestamp: 1000,
-      usage: { input: 100, output: 20, cost: { total: 1 } },
+      usage: {
+        input: 100,
+        output: 20,
+        cost: { total: 1 },
+        contextUsage: { state: "available", promptTokens: 100, totalTokens: 120 },
+      },
     };
     const group = createMessageGroup(first, "assistant", {
       messages: [
@@ -262,23 +268,18 @@ it.each([
 it.each([false, true])(
   "keeps a mixed terminal answer visible with its actions (bubble=%s)",
   (bubbleMode) => {
-    const answer = {
-      role: "assistant",
-      content: [
+    const answer = nativeMessage(
+      "assistant",
+      [
         { type: "toolCall", id: "read-a", name: "read", arguments: {} },
         { type: "toolCall", id: "read-b", name: "read", arguments: {} },
         { type: "text", text: "Both files are correct." },
       ],
-      timestamp: 2000,
-      __openclaw: { id: "mixed-answer", runId: "mixed-run" },
-    };
+      2000,
+      { id: "mixed-answer", runId: "mixed-run" },
+    );
     const messages = [
-      {
-        role: "user",
-        content: "Check the files",
-        timestamp: 1000,
-        __openclaw: { id: "prompt", runId: "mixed-run" },
-      },
+      nativeMessage("user", "Check the files", 1000, { id: "prompt", runId: "mixed-run" }),
       answer,
     ];
     const grouped = groupMessages(
@@ -952,4 +953,51 @@ it("leaves timestamp attributes untouched when only message usage changes", () =
   clock.mockRestore();
   expect(calendarFormat).not.toHaveBeenCalled();
   calendarFormat.mockRestore();
+});
+
+it("offers plugin actions only on persisted assistant answers with the owning session", () => {
+  const options = { showReasoning: false, sessionKey: "agent:main:fixture" };
+  const answer = { role: "assistant", content: "An earlier answer", timestamp: 1000 };
+  const saved = { ...answer, __openclaw: { id: "saved-answer" } };
+  const view = mountSolid(() => (
+    <>
+      <MessageGroup group={createMessageGroup(saved, "assistant")} options={options} />
+      <MessageGroup group={createMessageGroup(answer, "assistant")} options={options} />
+      <MessageGroup
+        group={createMessageGroup({ ...saved, role: "user" }, "user")}
+        options={options}
+      />
+    </>
+  ));
+  flush();
+  const slots = view.container.querySelectorAll("openclaw-plugin-contributions");
+  expect(slots).toHaveLength(1);
+  expect(slots[0]).toMatchObject({
+    kind: "message",
+    messageId: "saved-answer",
+    sessionKey: options.sessionKey,
+  });
+});
+
+it("retires the retained answer host when its transcript is hidden", () => {
+  const [presented, setPresented] = createSignal(true);
+  const group = createMessageGroup(
+    { role: "assistant", content: "Earlier", timestamp: 1000, __openclaw: { id: "older" } },
+    "assistant",
+  );
+  const view = mountSolid(() => (
+    <ContentPresentation value={presented}>
+      <MessageGroup group={group} options={{ showReasoning: false, sessionKey: "agent:main:a" }} />
+    </ContentPresentation>
+  ));
+  flush();
+  const slot = view.container.querySelector("openclaw-plugin-contributions");
+  expect(slot).toMatchObject({ presented: true, messageId: "older" });
+  setPresented(false);
+  flush();
+  expect(view.container.querySelector("openclaw-plugin-contributions")).toBe(slot);
+  expect(slot).toMatchObject({ presented: false });
+  setPresented(true);
+  flush();
+  expect(slot).toMatchObject({ presented: true });
 });

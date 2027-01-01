@@ -1,3 +1,4 @@
+import { isSubagentSessionRow } from "../../../../src/shared/session-list-visibility.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 
 export type SessionDeleteRow = Pick<
@@ -28,7 +29,9 @@ export function reconcileSelectedSessions(
   for (const [key, captured] of selection) {
     const current = currentRows.get(key);
     const retained = current
-      ? Boolean(captured.sessionId?.trim()) && current.sessionId === captured.sessionId
+      ? Boolean(captured.sessionId?.trim()) &&
+        current.sessionId === captured.sessionId &&
+        !isSubagentSessionRow(key, current)
       : isPending(captured);
     if (!retained) {
       if (selected === selection) {
@@ -52,7 +55,7 @@ export function updateSelectedSessions(
       selected.delete(key);
     } else {
       const row = rows.find((entry) => entry.key === key);
-      if (row) {
+      if (row && !isSubagentSessionRow(key, row)) {
         selected.set(key, { ...row });
       }
     }

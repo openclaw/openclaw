@@ -31,7 +31,7 @@ import {
 import { createSessionsArchive } from "./archive-actions.ts";
 import { createSessionGroups } from "./custom-groups.ts";
 import { resolveSessionDeleteOutcome } from "./delete-outcome.ts";
-import { buildSessionsListQuery } from "./list-query.ts";
+import { buildSessionsListQuery, sessionRouteOptions } from "./list-query.ts";
 import { createSessionsDialog } from "./page-dialog.ts";
 import type { SessionsPageRequestScope } from "./request-scope.ts";
 import { createSessionsRosterReadiness } from "./roster-readiness.ts";
@@ -41,6 +41,7 @@ import {
   updateSelectedSessions,
   type SessionDeleteRow,
 } from "./selection.ts";
+import { loadSessionDevices } from "./session-devices.ts";
 import type { SessionsAdvancedFiltersProps } from "./sessions-filters.tsx";
 import { createSessionsPageMenu } from "./sessions-page-menu.ts";
 import { createSessionsPageMutations } from "./sessions-page-mutations.ts";
@@ -64,10 +65,10 @@ export function createSessionsPage(
   application: ApplicationContext,
   initialRouteData?: SessionsRouteData,
 ) {
-  let routeData = initialRouteData;
+  let routeData = initialRouteData ?? sessionRouteOptions(application.router.getState().location);
   let active = true;
   function setRouteData(next?: SessionsRouteData) {
-    if (routeData === next) {
+    if (!next || routeData === next) {
       return;
     }
     routeData = next;
@@ -93,6 +94,8 @@ export function createSessionsPage(
     includeUnknown: false,
     statusFilter: "active",
     searchQuery: "",
+    deviceFilter: null,
+    deviceOptions: [],
     groupFilter: null,
     ownerFilter: null,
     ownerOptions: [],
@@ -108,11 +111,12 @@ export function createSessionsPage(
     state,
     captureScope: captureRequestScope,
     isCurrent: isRequestScopeCurrent,
-    listOptions: (scope) => sessionListOptions(scope.context, ""),
+    listOptions: (scope) => ({ ...sessionListOptions(scope.context, ""), excludeSubagents: true }),
   });
   let deepLinkSessionKey: string | null = null;
 
   let pageEpoch = 0;
+  let deviceRequest = 0;
   let pluginActionLifetime = new AbortController();
   let commandRetirement = Promise.withResolvers<void>();
   let listBinding: SessionsPageListBinding | undefined;
@@ -185,6 +189,7 @@ export function createSessionsPage(
       onIdentityChange: ({ presentationChanged }) => {
         appliedListResult = listBinding?.sessions.listSnapshot(listBinding.query).result;
         state.result = null;
+        state.deviceOptions = [];
         state.error = null;
         state.selectedSessions = new Map();
         if (presentationChanged) {
@@ -306,14 +311,14 @@ export function createSessionsPage(
 
   function applyRouteData() {
     const data = routeData;
-    if (!data) {
-      return;
-    }
     state.statusFilter = data.statusFilter;
-    state.activeMinutes = "";
-    state.limit = String(SESSIONS_PAGE_DEFAULT_LIMIT);
-    state.includeGlobal = true;
-    state.includeUnknown = Boolean(data.linkedSessionKey);
+    state.deviceFilter = data.deviceFilter ?? null;
+    if (data.linkedSessionKey || deepLinkSessionKey) {
+      state.activeMinutes = "";
+      state.limit = String(SESSIONS_PAGE_DEFAULT_LIMIT);
+      state.includeGlobal = true;
+      state.includeUnknown = Boolean(data.linkedSessionKey);
+    }
     if (data.linkedSessionKey) {
       state.searchQuery = "";
       state.selectedSessions = new Map();
@@ -469,15 +474,43 @@ export function createSessionsPage(
     searchTimer = undefined;
   }
 
+  function navigateFilters() {
+    const search = new URLSearchParams();
+    if (state.statusFilter !== "active") {
+      search.set("status", state.statusFilter);
+    }
+    if (state.deviceFilter) {
+      search.set("device", state.deviceFilter);
+    }
+    application.navigate("sessions", search.size ? { search: `?${search}` } : undefined);
+  }
+
+  async function loadDevices() {
+    const scope = captureRequestScope();
+    if (!scope) {
+      return;
+    }
+    const request = ++deviceRequest;
+    const options = await loadSessionDevices(scope);
+    if (request === deviceRequest && isRequestScopeCurrent(scope)) {
+      state.deviceOptions = options;
+    }
+  }
+
   function updateFilters(next: Parameters<SessionsAdvancedFiltersProps["onFiltersChange"]>[0]) {
     state.activeMinutes = next.activeMinutes;
     state.limit = next.limit;
     state.includeGlobal = next.includeGlobal;
     state.includeUnknown = next.includeUnknown;
+    const deviceChanged = state.deviceFilter !== next.deviceFilter;
+    state.deviceFilter = next.deviceFilter;
     state.groupFilter = next.groupFilter;
     state.ownerFilter = next.ownerFilter;
     state.selectedSessions = new Map();
     deepLinkSessionKey = null;
+    if (deviceChanged) {
+      navigateFilters();
+    }
     void refreshSessionList();
   }
 
@@ -491,10 +524,7 @@ export function createSessionsPage(
     deepLinkSessionKey = null;
     state.loading = true;
     state.error = null;
-    application.navigate(
-      "sessions",
-      statusFilter === "active" ? undefined : { search: `?status=${statusFilter}` },
-    );
+    navigateFilters();
     synchronize();
   }
 
@@ -551,6 +581,7 @@ export function createSessionsPage(
         params: { key: "", archivedOnly: true, deleteTranscript: true },
       }),
       deleteSelectedDisabledReason: selectedDeleteDisabledReason(),
+      onFiltersOpen: () => void loadDevices(),
       onFiltersChange: (next: Parameters<typeof updateFilters>[0]) => updateFilters(next),
       onClearFilters: () => {
         state.searchQuery = "";
@@ -559,6 +590,7 @@ export function createSessionsPage(
           limit: String(SESSIONS_PAGE_DEFAULT_LIMIT),
           includeGlobal: true,
           includeUnknown: false,
+          deviceFilter: null,
           groupFilter: null,
           ownerFilter: null,
         });
@@ -620,10 +652,17 @@ export function createSessionsPage(
           (row) => state.selectedSessions.get(row.key)?.sessionId === row.sessionId,
         );
         const outcome = await archiveActions.archiveMany(rows);
-        if (outcome === "completed") {
-          state.selectedSessions = new Map();
+        if (outcome !== "completed") {
+          return outcome;
         }
-        return outcome;
+        const remaining = new Map(state.selectedSessions);
+        for (const row of rows) {
+          if (remaining.get(row.key)?.sessionId === row.sessionId) {
+            remaining.delete(row.key);
+          }
+        }
+        state.selectedSessions = remaining;
+        return remaining.size ? "stale" : "completed";
       },
       onNavigateToMessage: (options: ApplicationNavigationOptions) =>
         application.navigate("chat", options),

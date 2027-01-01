@@ -12,26 +12,34 @@ const reason = {
   failed: "This message could not be started.",
 };
 
+const heldReason = {
+  revoked:
+    "An update from a background job was held back because permission to deliver it here couldn’t be confirmed.",
+  "policy-refused":
+    "An update from a background job was held back because command notifications are off.",
+};
+const checkFirst =
+  "If you still need it, ask the agent to check what the job did before running it again.";
+
 const catalog = {
   chat: {
     recovery: {
-      tryAt: "Try at {time}",
+      claudeFiveHourLimit: "Claude Code’s 5-hour limit reached",
+      claudeRateLimit: "Claude Code rate limit reached",
+      tryAt: "Try again at {time}",
       tryingAt: "Trying again at {time}",
       limitResetsAt: "limit resets at {time}",
     },
     pendingInputs: {
-      steerRefused: {
-        no_active_run: "No reply is running. Your message stays queued.",
-        target_ended: "This reply already ended. Your message stays queued.",
-        delivery_unavailable: "This reply couldn’t take it. Message stays queued.",
-        unavailable: "This reply can’t take it yet. Message stays queued.",
-        incompatible: "Settings differ from this reply. Message stays queued.",
-        busy: "This message is already being handled. Its position will update shortly.",
-      },
+      stuck: "The last reply is stuck. Start a new session.",
       steerUnconfirmed:
         "Couldn’t confirm whether this message joined the reply. Check its position before trying again.",
-      steerLoadFailed: "Couldn’t load Steer. Your message is still queued. Reload and try again.",
       reason,
+      heldReason,
+      heldResult: {
+        revoked: `${heldReason.revoked} ${checkFirst}`,
+        "policy-refused": `${heldReason["policy-refused"]} ${checkFirst}`,
+      },
       endCause: {
         ...reason,
         reset: `${reason.reset} Send it again if needed.`,

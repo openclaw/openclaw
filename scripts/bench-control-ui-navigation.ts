@@ -28,6 +28,7 @@ import {
   emulateNavigationWorkerNetwork,
   type NavigationWorkerRequest,
 } from "./lib/control-ui-navigation-network.ts";
+import { summarizeBenchmarkDistribution as distribution } from "./lib/perf-duration-distribution.ts";
 
 function summarizeMarkedThreadCpu(rawEvents: readonly unknown[]) {
   const records = rawEvents.map(asRecord).filter((event) => event !== null && event !== undefined);
@@ -957,16 +958,6 @@ try {
   }
 }
 
-function distribution(numbers: number[]) {
-  const sorted = numbers.toSorted((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return {
-    median: sorted.length % 2 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2,
-    p95: sorted[Math.ceil(sorted.length * 0.95) - 1]!,
-    min: sorted[0]!,
-    max: sorted.at(-1)!,
-  };
-}
 const cells = [
   ...new Set(results.map((row) => `${row.profile}/${row.scenario}/${row.mode}/${row.bundle}`)),
 ].map((key) => {

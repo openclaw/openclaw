@@ -18,8 +18,9 @@ import { chatItemStartsDisplayTurn } from "./chat-turn-boundary.ts";
 import { buildToolStreamIdentity, extractToolMessageRefs } from "./tool-stream-identity.ts";
 
 type MessageItem = Extract<ChatItem, { kind: "message" }>;
+type Activities = ReturnType<typeof readPreparedActivity>;
 type ProjectedItem = MessageItem & {
-  message: Record<string, unknown> & { content: unknown[] };
+  message: Record<string, unknown> & { content: unknown[]; activity?: Activities };
 };
 type Source = {
   item: MessageItem;
@@ -27,6 +28,7 @@ type Source = {
   message: Record<string, unknown>;
   index: number;
   remaining: unknown[];
+  proseById?: Map<string, number>;
   standalone: boolean;
 };
 type Projection = {
@@ -213,6 +215,27 @@ function preferProjection(previous: Projection | undefined, next: Projection): P
   };
 }
 
+function proseBeforeCall({ source, id: callId }: Projection): number {
+  if (!source.remaining.length || !Array.isArray(source.message.content)) {
+    return 0;
+  }
+  if (!source.proseById) {
+    const remaining = new Set(source.remaining);
+    source.proseById = new Map();
+    let count = 0;
+    for (const block of source.message.content) {
+      const id = resolveToolBlockId(asRecord(block) ?? {}, source.message);
+      if (id && !source.proseById.has(id)) {
+        source.proseById.set(id, count);
+      }
+      if (remaining.has(block)) {
+        count++;
+      }
+    }
+  }
+  return source.proseById.get(callId) ?? 0;
+}
+
 function coalesceTurn(items: ChatItem[]): ChatItem[] {
   const projections = items.flatMap((item, index) =>
     item.kind === "message" ? readProjections(item, index) : [],
@@ -295,10 +318,13 @@ function coalesceTurn(items: ChatItem[]): ChatItem[] {
       owners.forEach((source) => unchanged.delete(source));
     }
   }
+  const activities = new Map<object, Map<string, Activities>>();
   const unchangedKeys = new Map<Source, string>();
-  for (const invocation of invocations.values()) {
+  for (const [invocationKey, invocation] of invocations) {
     const owner = invocation.call ?? invocation.result!;
-    const itemKey = `${owner.source.item.key}:invocation:${identity(owner)}:${owner.name}`;
+    const itemKey = owner.runId
+      ? `invocation:${invocationKey}`
+      : `invocation:${JSON.stringify(owner.source.item.key)}:${invocationKey}`;
     if (unchanged.has(owner.source)) {
       if (!unchangedKeys.has(owner.source)) {
         unchangedKeys.set(owner.source, itemKey);
@@ -332,17 +358,8 @@ function coalesceTurn(items: ChatItem[]): ChatItem[] {
       ...(result ? [{ ...result.block, name: invocation.call?.name ?? result.name }] : []),
       ...invocation.attachments,
     ];
-    const ownerContent = Array.isArray(owner.source.message.content)
-      ? owner.source.message.content
-      : [];
-    const ownerAt = ownerContent.findIndex(
-      (block) => resolveToolBlockId(asRecord(block) ?? {}, owner.source.message) === owner.id,
-    );
-    const proseBefore = ownerContent
-      .slice(0, Math.max(0, ownerAt))
-      .filter((block) => owner.source.remaining.includes(block)).length;
     const renderingKey = JSON.stringify([
-      proseBefore,
+      proseBeforeCall(owner),
       owner.runId,
       Boolean(invocation.live),
       completed,
@@ -367,22 +384,23 @@ function coalesceTurn(items: ChatItem[]): ChatItem[] {
       ]),
     ];
     const bundle = bundles.get(bundleKey);
-    const prepared = new Map<string, ReturnType<typeof readPreparedActivity>[number]>();
-    const activitySources = [message, invocation.live, result?.source.message];
-    const ownsActivity = activitySources.some((source) =>
-      Array.isArray(asRecord(source)?.activity),
-    );
-    for (const source of activitySources) {
-      const activityItems = readPreparedActivity(source).filter(
-        (activity) =>
-          (activity.toolCallId ?? activity.itemId) === owner.id &&
-          !activity.suppressChannelProgress,
-      );
-      if (
-        source === result?.source.message &&
-        Array.isArray(asRecord(source)?.activity) &&
-        activityItems.length === 0
-      ) {
+    const prepared = new Map<string, Activities[number]>();
+    let ownsActivity = false;
+    for (const source of [message, invocation.live, result?.source.message]) {
+      if (!source || !Array.isArray(source.activity)) {
+        continue;
+      }
+      ownsActivity = true;
+      let byCall = activities.get(source);
+      if (!byCall) {
+        byCall = Map.groupBy(
+          readPreparedActivity(source).filter((activity) => !activity.suppressChannelProgress),
+          (activity) => activity.toolCallId ?? activity.itemId,
+        );
+        activities.set(source, byCall);
+      }
+      const activityItems = byCall.get(owner.id) ?? [];
+      if (source === result?.source.message && activityItems.length === 0) {
         prepared.clear();
       }
       for (const activity of activityItems) {
@@ -398,11 +416,8 @@ function coalesceTurn(items: ChatItem[]): ChatItem[] {
       if (invocation.attachments.length > 0) {
         bundle.item.message.role = "toolResult";
       }
-      if (ownsActivity || Array.isArray(bundle.item.message.activity)) {
-        bundle.item.message.activity = [
-          ...readPreparedActivity(bundle.item.message),
-          ...prepared.values(),
-        ];
+      if (ownsActivity) {
+        (bundle.item.message.activity ??= []).push(...prepared.values());
       }
       bundle.index = Math.min(bundle.index, index);
       continue;
@@ -489,23 +504,25 @@ function coalesceTurn(items: ChatItem[]): ChatItem[] {
       }
     };
     const unplaced = new Set(row);
+    const remaining = new Set(source.remaining);
     for (const block of Array.isArray(source.message.content) ? source.message.content : []) {
-      if (source.remaining.includes(block)) {
+      if (remaining.has(block)) {
         pendingProse.push(block);
         continue;
       }
       const raw = asRecord(block) ?? {};
       const id = resolveToolBlockId(raw, source.message);
-      const target = [...unplaced].find((entry) =>
-        entry.message.content.some((part) => {
+      for (const entry of unplaced) {
+        const matches = entry.message.content.some((part) => {
           const record = asRecord(part);
           return record?.id === id && (!raw.name || raw.name === record?.name);
-        }),
-      );
-      if (target) {
-        flushProse();
-        ordered.push(target);
-        unplaced.delete(target);
+        });
+        if (matches) {
+          flushProse();
+          ordered.push(entry);
+          unplaced.delete(entry);
+          break;
+        }
       }
     }
     flushProse();
@@ -549,29 +566,40 @@ export function coalesceToolActivityMessages(
       return;
     }
     const inputs: unknown[] = [];
+    const others: ChatItem[] = [];
     let owner: object | undefined;
     for (const item of turn) {
-      const message = item.kind === "message" ? asRecord(item.message) : null;
-      if (item.kind !== "message" || !message || message["__openclawToolStreamLive"] === true) {
+      inputs.push(item.kind);
+      if (item.kind !== "message") {
+        others.push(item);
+        continue;
+      }
+      const message = asRecord(item.message);
+      if (!message || message["__openclawToolStreamLive"] === true) {
         result.push(...coalesceTurn(turn));
         return;
       }
       owner ??= message;
-      inputs.push(item.kind, item.key, message, item.startsTurn);
+      inputs.push(item.key, message, item.startsTurn);
       inputs.push(message.content);
       if (Array.isArray(message.content)) {
         inputs.push(...message.content);
       }
     }
-    const cached = turnsByOwner.get(owner!);
+    if (!owner) {
+      result.push(...turn);
+      return;
+    }
+    const cached = turnsByOwner.get(owner);
     const entry =
       cached?.inputs.length === inputs.length &&
       inputs.every((input, index) => input === cached.inputs[index])
         ? cached
         : { inputs, items: coalesceTurn(turn).map((item) => Object.assign({}, item)) };
-    turnsByOwner.set(owner!, entry);
+    turnsByOwner.set(owner, entry);
+    let other = 0;
     for (const item of entry.items) {
-      result.push({ ...item });
+      result.push(item.kind === "message" ? { ...item } : others[other++]!);
     }
   };
   let turn: ChatItem[] = [];
@@ -595,7 +623,15 @@ export function coalesceToolActivityMessages(
     turn.push(item);
   }
   appendTurn(turn);
-  return result;
+  const repeats = new Map<string, number>();
+  return result.map((item) => {
+    if (!item.key.startsWith("invocation:")) {
+      return item;
+    }
+    const count = repeats.get(item.key) ?? 0;
+    repeats.set(item.key, count + 1);
+    return count ? Object.assign({}, item, { key: `${item.key}:${count}` }) : item;
+  });
 }
 
 export function carryMovedDisclosures(
@@ -609,7 +645,7 @@ export function carryMovedDisclosures(
     explicit: boolean,
   ) => void,
 ): void {
-  if (!previous) {
+  if (!previous || [...previous.keys()].every((id) => current.has(id))) {
     return;
   }
   const { expanded, explicit } = state;

@@ -1,6 +1,14 @@
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/schema/sessions-list.js";
 import { validateSessionsListParams } from "../../packages/gateway-protocol/src/validators/sessions.js";
+import {
+  addSession,
+  deleteSession,
+  markExited,
+  markProcessAwaitedByYield,
+  retireExecYieldWake,
+} from "../agents/bash-process-registry.js";
+import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import type { SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -11,8 +19,10 @@ import { createOperatorClient } from "./server-plugin-in-process-dispatch.test-s
 import * as sessionIdentity from "./session-identity-projection.js";
 import { filterSessionEntries } from "./session-list-filters.js";
 import { listSessionFixture } from "./session-list.test-support.js";
+import { bindSessionRowProjection } from "./session-row-projection-access.js";
 import { createSessionRowProjectionFixture } from "./session-row-projection.test-support.js";
 import {
+  listProjectedSessions,
   prepareProjectedSessionList,
   prepareSessionRowSelection,
   selectSessionEntries,
@@ -94,6 +104,78 @@ it("skips visibility memo work for unrestricted lists and retains request filter
   expect(selectSessionEntries(restricted.filters).entries.map(([key]) => key)).toEqual([
     sessionKey("own"),
   ]);
+});
+
+it("lists awaited commands without inventing runs or exposing detached and private work", async () => {
+  const projection = projectionFixture({
+    store: rows({
+      awaited: { createdActor: actor(adaId) },
+      "subagent:worker": { createdActor: actor(adaId), spawnedBy: sessionKey("awaited") },
+      detached: { createdActor: actor(adaId) },
+      hidden: { createdActor: actor(bobId), visibility: "draft" },
+      otherAgent: { createdActor: actor(adaId) },
+    }),
+  });
+  const client = createOperatorClient({ profileId: adaId, scopes: ["operator.read"] });
+  client.preparedSessionProfile = { profileId: adaId, aliases: new Set([adaId]), role: null };
+  const addCommand = (name: string) => {
+    const command = createProcessSessionFixture({ id: name, backgrounded: true });
+    command.scopeKey = name === "awaited" ? name : sessionKey(name);
+    command.sessionKey = sessionKey(name);
+    command.agentId = name === "otherAgent" ? "other" : "main";
+    command.notifySessionTarget = {
+      sessionId: "notification-recipient",
+      sessionKey: sessionKey("recipient"),
+      storePath: `${storePath}/sessions.json`,
+      generation: name,
+    };
+    addSession(command);
+    onTestFinished(() => deleteSession(command.id));
+    return command;
+  };
+  const commands = ["awaited", "detached", "hidden", "otherAgent"].map(addCommand);
+  const active = () =>
+    listProjectedSessions({
+      projection,
+      context: requestContext(cfg),
+      client,
+      opts: { activeOnly: true },
+    });
+  const running = async () =>
+    (
+      await listProjectedSessions({
+        projection,
+        context: requestContext(cfg),
+        client,
+        opts: { includeOwnerSessionCounts: true, limit: 1 },
+      })
+    ).ownerSessionCounts;
+  expect((await active()).sessions).toEqual([]);
+  for (const command of commands.filter((candidate) => candidate.id !== "detached")) {
+    await markProcessAwaitedByYield(command, command.id);
+  }
+  const waiting = (await active()).sessions;
+  expect(waiting.map((row) => row.key)).toEqual([sessionKey("awaited")]);
+  expect(waiting[0]).toMatchObject({
+    hasActiveRun: false,
+    activeRunIds: [],
+    waitingForBackgroundProcess: true,
+    yieldWaitReasons: ["background-command"],
+  });
+  expect(waiting[0]?.status).toBeUndefined();
+  expect(await running()).toEqual([{ profileId: adaId, open: 3, running: 1 }]);
+  await Promise.all(retireExecYieldWake("awaited", sessionKey("awaited"), "main"));
+  expect((await active()).sessions).toEqual([]);
+  expect(await running()).toEqual([{ profileId: adaId, open: 3, running: 0 }]);
+  await markProcessAwaitedByYield(commands[0]!, "awaited");
+  expect((await active()).sessions).toHaveLength(1);
+  markExited(commands[0]!, 0, null, "completed");
+  expect((await active()).sessions).toEqual([]);
+  const worker = addCommand("subagent:worker");
+  await markProcessAwaitedByYield(worker, worker.id);
+  expect(await running()).toEqual([{ profileId: adaId, open: 3, running: 1 }]);
+  markExited(worker, 0, null, "completed");
+  expect(await running()).toEqual([{ profileId: adaId, open: 3, running: 0 }]);
 });
 
 it.each([true, false])("pages owner-first rows with full-roster facets (ordered=%s)", (ordered) => {
@@ -287,14 +369,17 @@ it("expires bounded non-native child owners without a session or registry public
   expect(select(now)).toEqual([key]);
 });
 
-it.each([
-  [0, 0],
-  [0, 2, 1],
-])("rejects non-ascending activity boundaries: %j", async (...activityPulseBoundaries) => {
+it.each<[SessionsListParams, string]>([
+  [{ activityPulseBoundaries: [0, 0] }, "activityPulseBoundaries: must be strictly ascending"],
+  [{ activityPulseBoundaries: [0, 2, 1] }, "activityPulseBoundaries: must be strictly ascending"],
+  [{ agentId: "客服" }, 'Unknown agent id "客服"'],
+  [{ agentId: "Ops中文" }, 'Unknown agent id "Ops中文"'],
+  [{ agentId: "_ops-" }, 'Unknown agent id "_ops-"'],
+])("rejects invalid sessions.list params: %j", async (params, message) => {
   const respond = vi.fn();
   await sessionReadHandlers["sessions.list"]!({
-    req: { type: "req", id: "pulse-boundaries", method: "sessions.list" },
-    params: { activityPulseBoundaries },
+    req: { type: "req", id: "invalid-list-params", method: "sessions.list" },
+    params,
     context: requestContext(cfg),
     client: null,
     isWebchatConnect: () => false,
@@ -303,11 +388,37 @@ it.each([
   expect(respond).toHaveBeenCalledWith(
     false,
     undefined,
-    expect.objectContaining({
-      code: "INVALID_REQUEST",
-      message: expect.stringContaining("activityPulseBoundaries: must be strictly ascending"),
-    }),
+    expect.objectContaining({ code: "INVALID_REQUEST", message: expect.stringContaining(message) }),
   );
+});
+
+it("resolves an exact configured agent key to its canonical id in sessions.list", async () => {
+  const configuredKeyCfg: OpenClawConfig = {
+    agents: { entries: { main: {}, "_ops-": {} } },
+  };
+  const store = {
+    ...rows({ main: { sessionId: "main-row" } }),
+    "agent:_ops:deploy": entry({ sessionId: "ops-row", updatedAt: now }),
+  };
+  const projection = createSessionRowProjectionFixture({
+    cfg: configuredKeyCfg,
+    storePath,
+    store,
+  });
+  onTestFinished(() => projection.dispose());
+  const respond = vi.fn();
+  await sessionReadHandlers["sessions.list"]!({
+    req: { type: "req", id: "configured-key-list", method: "sessions.list" },
+    params: { agentId: "_ops-" },
+    context: bindSessionRowProjection(requestContext(configuredKeyCfg), () => projection),
+    client: null,
+    isWebchatConnect: () => false,
+    respond,
+  });
+  expect(respond.mock.calls[0]?.[0]).toBe(true);
+  expect(respond.mock.calls[0]?.[1]).toMatchObject({
+    sessions: [expect.objectContaining({ key: "agent:_ops:deploy", agentId: "_ops" })],
+  });
 });
 
 it("aggregates the selected time window after person filtering and before pagination", async () => {

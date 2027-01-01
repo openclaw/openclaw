@@ -1,4 +1,3 @@
-// iOS release signing tests cover checked-in Fastlane-managed profile pinning.
 import { execFileSync, spawnSync } from "node:child_process";
 import path from "node:path";
 import { describe, expect, it } from "vitest";

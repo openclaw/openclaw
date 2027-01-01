@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
+import { createHostIoPressureProbe } from "../infra/host-io-pressure.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import {
   createGatewaySchedulerClock,
@@ -14,10 +16,15 @@ import {
   startSessionColdStorageMaintenance,
 } from "./session-cold-storage-maintenance.js";
 
-const { sweep, inventory, warnings } = vi.hoisted(() => ({
+const { sweep, inventory, warnings, pressure } = vi.hoisted(() => ({
   sweep: vi.fn(),
   inventory: vi.fn(),
   warnings: vi.fn(),
+  pressure: vi.fn(),
+}));
+vi.mock(import("../infra/host-io-pressure.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  createHostIoPressureProbe: vi.fn(() => pressure),
 }));
 vi.mock("../config/sessions/session-cold-storage.js", () => ({
   runSessionColdStorageMaintenance: sweep,
@@ -48,6 +55,7 @@ beforeEach(() => {
   clock = createGatewaySchedulerClock();
   scheduler = createTestGatewayScheduler(clock.clock);
   resetGatewayWorkAdmission();
+  pressure.mockReset().mockResolvedValue(false);
   sweep.mockReset().mockResolvedValue({ archivedTranscripts: 2, externalizedTranscripts: 0 });
   inventory.mockReset().mockResolvedValue([]);
   warnings.mockReset().mockResolvedValue([]);
@@ -92,6 +100,28 @@ function expectProgress(respond: ReturnType<typeof vi.fn>, progress: Record<stri
     undefined,
   );
 }
+
+it("defers only scheduled idle reclamation while the host reports I/O pressure", async () => {
+  expect(createHostIoPressureProbe).toHaveBeenLastCalledWith({ reservationRoot: resolveStateDir });
+  pressure.mockResolvedValueOnce(true);
+  await clock.wake();
+  expect(sweep).toHaveBeenLastCalledWith(
+    expect.objectContaining({ deferIdlePageReclamation: true }),
+  );
+
+  await maintenance.run();
+  expect(pressure).toHaveBeenCalledOnce();
+  expect(sweep).toHaveBeenLastCalledWith(
+    expect.objectContaining({ deferIdlePageReclamation: false }),
+  );
+
+  await clock.advanceBy(60_000);
+  expect(pressure).toHaveBeenCalledTimes(2);
+  expect(sweep).toHaveBeenCalledTimes(3);
+  expect(sweep).toHaveBeenLastCalledWith(
+    expect.objectContaining({ deferIdlePageReclamation: false }),
+  );
+});
 
 it("picks up enabled and changed age settings without recreating the scheduler", async () => {
   config = {};

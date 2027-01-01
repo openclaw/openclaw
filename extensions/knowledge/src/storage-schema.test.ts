@@ -199,6 +199,34 @@ it("schema and tables are admitted once per physical database; a replaced file i
   expect(indexes()).toBe(admittedIndexes);
 });
 
+it("keepOpenMs reuses one verified connection, closes on replacement/hardlink, and releases on close()", async () => {
+  const { link } = await import("node:fs/promises");
+  const dir = tempDirs.make("knowledge-schema-reuse-");
+  const file = path.join(dir, "state.sqlite");
+  const store = new SqliteIdentityStore(file, { keepOpenMs: 60_000 });
+  try {
+    const first = store.withDatabase((db) => db);
+    const second = store.withDatabase((db) => db);
+    expect(second === first).toBe(true);
+    expect(first.isOpen).toBe(true);
+
+    // Replacing the physical file invalidates the cached handle and opens the new inode.
+    await copyFile(file, `${file}.replacement`);
+    await rename(`${file}.replacement`, file);
+    const third = store.withDatabase((db) => db);
+    expect(third === first).toBe(false);
+    expect(first.isOpen).toBe(false);
+    expect(third.isOpen).toBe(true);
+
+    // Hardlinking the file trips nlink !== 1, closes the retained handle, and refuses access.
+    await link(file, `${file}.hardlink`);
+    expect(() => store.withDatabase((db) => db)).toThrow("identity checkpoint unavailable");
+    expect(third.isOpen).toBe(false);
+  } finally {
+    store.close();
+  }
+});
+
 it("a registry written by an earlier release opens, and a foreign database is refused", () => {
   const root = tempDirs.make("knowledge-registry-");
   const legacy = new DatabaseSync(path.join(root, "registry.sqlite"));

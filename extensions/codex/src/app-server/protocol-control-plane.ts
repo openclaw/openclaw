@@ -73,6 +73,20 @@ export type CodexPluginListResponse = CodexPluginInstalledResponse & {
   featuredPluginIds: string[];
 };
 
+export type CodexPluginSearchParams = {
+  searchTerm: string;
+  scope?: "global" | "workspace" | "personal" | null;
+  cwds?: string[] | null;
+  cursor?: string | null;
+  limit?: number | null;
+};
+
+export type CodexPluginSearchResponse = CodexCursorPage<{
+  plugin: CodexPluginSummary;
+  marketplaceName: string;
+  marketplacePath: string | null;
+}>;
+
 export type CodexPluginReadResponse = {
   plugin: CodexPluginDetail;
 };

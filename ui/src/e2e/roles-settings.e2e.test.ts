@@ -3,7 +3,10 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
 import { assert, expect, it } from "vitest";
-import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import {
+  createControlUiMockBootstrapConfig,
+  installMockGateway,
+} from "../test-helpers/control-ui-e2e.ts";
 import { configSnapshot } from "./config-composer-fixtures.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -88,6 +91,7 @@ async function openRoles(
   search = "",
   options: {
     config?: ReturnType<typeof rolesConfig>;
+    displayConfig?: boolean;
     selfProfileId?: string;
     usersList?: unknown;
   } = {},
@@ -95,6 +99,7 @@ async function openRoles(
   const config = options.config ?? rolesConfig();
   const gateway = await installMockGateway(page, {
     featureMethods: ["config.patch", "users.setRole", "users.list"],
+    ...(options.displayConfig ? { deferredMethods: ["connect"] } : {}),
     ...(scopes ? { operatorScopes: scopes } : {}),
     ...(options.selfProfileId
       ? { presenceUsers: [{ id: options.selfProfileId, self: true }] }
@@ -109,6 +114,21 @@ async function openRoles(
       "config.patch": { ok: true, config, hash: "roles-hash-2" },
     },
   });
+  if (options.displayConfig) {
+    await page.route("**/control-ui-config.json", (route) =>
+      route.fulfill({
+        json: {
+          ...createControlUiMockBootstrapConfig({}),
+          preferences: { profileId: options.selfProfileId, config: {} },
+        },
+      }),
+    );
+    const document = page.waitForResponse("**/control-ui-config.json");
+    await page.goto(suite.server.baseUrl + "settings/roles" + search);
+    await gateway.waitForRequest("connect");
+    await document;
+    return gateway;
+  }
   await page.goto(suite.server.baseUrl + "settings/roles" + search);
   return gateway;
 }
@@ -136,6 +156,18 @@ suite.define(() => {
       await expect.poll(() => operator.first().textContent()).toContain("2 people");
       await expect.poll(() => page.getByText("1 logins").count()).toBe(1);
       await proof(page, "roles-list");
+    });
+  });
+
+  it("lists roles on a direct load when the document already carries a display config", async () => {
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const gateway = await openRoles(page, undefined, "", {
+        displayConfig: true,
+        selfProfileId: "p-ada",
+      });
+      await gateway.resolveDeferred("connect");
+      await page.locator(".settings-row--nav").filter({ hasText: "collaborator" }).waitFor();
+      expect(await gateway.getRequests("config.get")).toHaveLength(1);
     });
   });
 
@@ -528,6 +560,71 @@ suite.define(() => {
         await dialog.getByRole("button", { name: "Move people and delete" }).isDisabled(),
       ).toBe(true);
       expect(await gateway.getRequests("users.setRole")).toEqual([]);
+    });
+  });
+
+  it("reports a duplicated role whose move failed and retries only the move", async () => {
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const gateway = await openRoles(page, undefined, "?role=collaborator");
+      await page.getByText("What this role allows").waitFor();
+      await page.getByRole("button", { name: "Duplicate", exact: true }).click();
+      const dialog = page.locator(".roles-dialog");
+      await dialog.locator("label.roles-picker__row").filter({ hasText: "Maya Chen" }).click();
+      await gateway.setMethodResponse("users.setRole", {
+        __mockError: { code: "UNAVAILABLE", message: "directory busy" },
+      });
+      await dialog.getByRole("button", { name: "Duplicate", exact: true }).click();
+      await dialog
+        .getByText("collaborator-copy was created, but not everyone you chose has it yet.", {
+          exact: false,
+        })
+        .waitFor();
+      expect(await dialog.getByLabel("Role name").isDisabled()).toBe(true);
+      await gateway.setMethodResponse("users.setRole", {});
+      await dialog.getByRole("button", { name: "Retry assignment" }).click();
+      await expect.poll(async () => (await gateway.getRequests("users.setRole")).length).toBe(2);
+      expect((await gateway.getRequests("config.patch")).length).toBe(1);
+      await expect.poll(() => new URL(page.url()).search).toBe("?role=collaborator-copy");
+    });
+  });
+
+  it("lists a default-tools role's added tools and removes one", async () => {
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const config = rolesConfig();
+      const collaborator: { sessions: Record<string, unknown> } =
+        config.gateway.roles.definitions.collaborator;
+      collaborator.sessions.invitedAlsoAllow = ["session_status"];
+      const gateway = await openRoles(page, undefined, "?role=collaborator", { config });
+      await page.getByText("What this role allows").waitFor();
+      const tools = page.locator("label.roles-tool");
+      await tools.first().evaluate((row) => row.scrollIntoView({ block: "center" }));
+      await proof(page, "roles-editor-added-tools");
+      const counted = await page
+        .getByText(/^\d+ tools\. /)
+        .first()
+        .textContent();
+      expect(await tools.count()).toBe(Number(counted?.split(" ")[0]));
+      const added = tools.filter({ hasText: "session_status" });
+      await added.getByText("Added", { exact: true }).waitFor();
+      expect(await added.locator("input").isChecked()).toBe(true);
+      expect(await added.locator("input").isDisabled()).toBe(false);
+      await added.locator("input").uncheck();
+      await page.getByRole("button", { name: "Save", exact: true }).click();
+      await expect.poll(async () => (await gateway.getRequests("config.patch")).length).toBe(1);
+      const [request] = await gateway.getRequests("config.patch");
+      assert(request && isRecord(request.params) && typeof request.params.raw === "string");
+      expect(JSON.parse(request.params.raw)).toEqual({
+        gateway: {
+          roles: {
+            definitions: {
+              collaborator: {
+                ...rolesConfig().gateway.roles.definitions.collaborator,
+                sessions: { others: "invited", maxInvitedAccess: "send", invitedAlsoAllow: null },
+              },
+            },
+          },
+        },
+      });
     });
   });
 
