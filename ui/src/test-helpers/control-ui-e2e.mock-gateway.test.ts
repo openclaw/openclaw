@@ -401,12 +401,17 @@ it.for(["empty", "raw", "parsed"] as const)(
   async (seed, { gatewayPage }) => {
     const initial = { logging: { level: "info" }, ui: { seamColor: "#abcdef" } };
     const original = seed === "empty" ? {} : initial;
+    const effective = { models: { mode: "merge" } };
     const snapshotSeed = {
-      config: original,
       hash: "initial",
       ...(seed === "raw"
-        ? { raw: JSON.stringify(original) }
-        : { sourceConfig: original, resolved: original }),
+        ? { raw: JSON.stringify(original), config: original }
+        : {
+            config: { ...original, ...effective },
+            sourceConfig: original,
+            resolved: original,
+            runtimeConfig: { ...original, ...effective },
+          }),
     };
     const script = createControlUiMockGatewayInitScript({
       methodResponses: seed === "empty" ? {} : { "config.get": snapshotSeed },
@@ -436,7 +441,7 @@ it.for(["empty", "raw", "parsed"] as const)(
       ok: true,
       noop: true,
       changedPaths: [],
-      config,
+      config: seed === "parsed" ? { ...config, ...effective } : config,
     });
     const gateway = getGateway(gatewayPage.window);
     const custom = { ok: true, hash: "from-fixture", config: original };
@@ -452,10 +457,13 @@ it.for(["empty", "raw", "parsed"] as const)(
       configRevisionHash: reset.hash,
       appliedConfigHash: reset.hash,
     });
-    expect(snapshot.config).toEqual(config);
     if (seed === "parsed") {
       expect(snapshot.sourceConfig).toEqual(config);
       expect(snapshot.resolved).toEqual(config);
+      expect(snapshot.runtimeConfig).toEqual({ ...config, ...effective });
+      expect(snapshot.config).toEqual({ ...config, ...effective });
+    } else {
+      expect(snapshot.config).toEqual(config);
     }
     const replacement = { config: original, hash: "external" };
     getGateway(gatewayPage.window).setMethodResponse("config.get", replacement);
@@ -480,27 +488,65 @@ it("refreshes an unchanged preference without creating a write for a parsed seed
   });
 });
 
-it("rejects a preference patch while the current configuration is invalid", async ({
-  gatewayPage,
-}) => {
-  const invalid = { valid: false, raw: "{", config: {}, hash: "invalid" };
-  gatewayPage.execute(
-    createControlUiMockGatewayInitScript({ methodResponses: { "config.get": invalid } }),
-  );
-  const { request, frames } = gatewayPage.connect();
+it.for(["config.set", "config.apply", "replacement"] as const)(
+  "rejects a preference patch until the invalid configuration is repaired by %s",
+  async (repair, { gatewayPage }) => {
+    const invalid = { valid: false, raw: "{", config: {}, hash: "invalid" };
+    gatewayPage.execute(
+      createControlUiMockGatewayInitScript({ methodResponses: { "config.get": invalid } }),
+    );
+    const { request, frames } = gatewayPage.connect();
+    await flushMockTimers();
+    const raw = JSON.stringify({ ui: { prefs: { themeMode: "dark" } } });
+    await request("patch", "config.patch", { raw });
+    expect(frames.find((frame) => frame.id === "patch")).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_REQUEST" },
+    });
+    expect(await request("read", "config.get", {})).toMatchObject(invalid);
+    if (repair === "replacement") {
+      getGateway(gatewayPage.window).setMethodResponse("config.get", {
+        valid: true,
+        raw: "{}",
+        config: {},
+        hash: "replaced",
+      });
+    } else {
+      expect(await request("repair", repair, { baseHash: invalid.hash, raw: "{}" })).toMatchObject({
+        ok: true,
+      });
+      expect(await request("repaired", "config.get", {})).toMatchObject({
+        valid: true,
+        issues: [],
+      });
+    }
+    expect(await request("save", "config.patch", { raw })).toMatchObject({
+      ok: true,
+      hash: repair === "replacement" ? "mock-config-hash-1" : "mock-config-hash-2",
+    });
+  },
+);
+
+it("replaces a saved preference with a hashless config across reload", async ({ gatewayPage }) => {
+  const script = createControlUiMockGatewayInitScript({});
+  gatewayPage.execute(script);
+  const { request } = gatewayPage.connect();
   await flushMockTimers();
   const raw = JSON.stringify({ ui: { prefs: { themeMode: "dark" } } });
-  await request("patch", "config.patch", { raw });
-  expect(frames.find((frame) => frame.id === "patch")).toMatchObject({
-    ok: false,
-    error: { code: "INVALID_REQUEST" },
-  });
-  expect(await request("read", "config.get", {})).toMatchObject(invalid);
-  const valid = { valid: true, raw: "{}", config: {}, hash: "replaced" };
-  getGateway(gatewayPage.window).setMethodResponse("config.get", valid);
-  expect(await request("save", "config.patch", { raw })).toMatchObject({
+  const saved = await request("save", "config.patch", { raw });
+  expect(saved.hash).toBe("mock-config-hash-1");
+  const replacement = { config: { logging: { level: "info" } } };
+  getGateway(gatewayPage.window).setMethodResponse("config.get", replacement);
+  expect(await request("read", "config.get", {})).toEqual(replacement);
+  gatewayPage.execute(script);
+  const reloaded = gatewayPage.connect();
+  await flushMockTimers();
+  expect(await reloaded.request("again", "config.get", {})).toEqual(replacement);
+  const next = await reloaded.request("next", "config.patch", { raw });
+  expect(next).toMatchObject({
     ok: true,
-    hash: "mock-config-hash-1",
+    hash: "mock-config-hash-2",
+    config: { ...replacement.config, ui: { prefs: { themeMode: "dark" } } },
   });
 });
 

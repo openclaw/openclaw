@@ -791,65 +791,48 @@ function installControlUiMockGateway(
   } catch {}
   let seq = 0;
   const configStateKey = "openclaw.control-ui-e2e.configState";
-  const baseConfigResponse: Record<string, unknown> | null = (() => {
-    if (!hasOwn(scenario.methodResponses, "config.get")) {
-      return { valid: true, issues: [] };
-    }
-    const configured = scenario.methodResponses["config.get"];
-    return isRecord(configured) && configuredRaw(configured) !== undefined ? configured : null;
-  })();
-  const initialConfigHash =
-    typeof baseConfigResponse?.hash === "string" ? baseConfigResponse.hash : "mock-config-hash-0";
-  const initialAppliedConfigHash =
-    typeof baseConfigResponse?.appliedConfigHash === "string"
-      ? baseConfigResponse.appliedConfigHash
-      : initialConfigHash;
-  let lastConfiguredConfigHash = initialConfigHash;
-  function initialConfigState(raw: string) {
-    return { raw, revision: 0, hash: initialConfigHash, appliedHash: initialAppliedConfigHash };
-  }
-  let configState =
-    typeof baseConfigResponse?.raw === "string" ? initialConfigState(baseConfigResponse.raw) : null;
+  type MockConfigSnapshot = Record<string, unknown> & {
+    raw: string;
+    config: unknown;
+    hash: string;
+    appliedConfigHash: string;
+  };
+  let configRevision = 0;
+  let configState = readMockSnapshot(scenario.methodResponses["config.get"]);
   try {
-    const rawConfigState = baseConfigResponse
-      ? window.sessionStorage.getItem(configStateKey)
-      : null;
-    if (rawConfigState) {
-      const stored = JSON.parse(rawConfigState) as unknown;
-      if (
-        isRecord(stored) &&
-        typeof stored.raw === "string" &&
-        typeof stored.revision === "number"
-      ) {
-        configState = {
-          raw: stored.raw,
-          revision: stored.revision,
-          hash: typeof stored.hash === "string" ? stored.hash : initialConfigHash,
-          appliedHash:
-            typeof stored.appliedHash === "string" ? stored.appliedHash : initialAppliedConfigHash,
-        };
-      }
+    const raw = window.sessionStorage.getItem(configStateKey);
+    const stored: unknown = raw ? JSON.parse(raw) : null;
+    if (isRecord(stored) && typeof stored.revision === "number") {
+      configRevision = stored.revision;
+      configState = readMockSnapshot(stored.snapshot);
     }
   } catch {}
 
-  function persistConfigState(): void {
+  function replaceMockSnapshot(snapshot: MockConfigSnapshot | null) {
+    configState = snapshot;
     try {
-      window.sessionStorage.setItem(configStateKey, JSON.stringify(configState));
+      window.sessionStorage.setItem(
+        configStateKey,
+        JSON.stringify({ snapshot, revision: configRevision }),
+      );
     } catch {}
   }
 
-  function writeMockConfig(raw: string, method: "config.set" | "config.apply" | "config.patch") {
-    const revision = (configState?.revision ?? 0) + 1;
-    const hash = `mock-config-hash-${revision}`;
-    configState = {
-      raw,
-      revision,
+  function writeMockConfig(
+    snapshot: MockConfigSnapshot,
+    method: "config.set" | "config.apply" | "config.patch",
+  ) {
+    const hash = `mock-config-hash-${++configRevision}`;
+    const saved = {
+      ...snapshot,
+      valid: true,
+      issues: [],
       hash,
-      appliedHash:
-        method === "config.set" ? (configState?.appliedHash ?? initialAppliedConfigHash) : hash,
+      configRevisionHash: hash,
+      appliedConfigHash: method === "config.set" ? snapshot.appliedConfigHash : hash,
     };
-    persistConfigState();
-    return configState;
+    replaceMockSnapshot(saved);
+    return saved;
   }
 
   function persistGroupsState(): void {
@@ -1253,38 +1236,37 @@ function installControlUiMockGateway(
     sessionMessageEventTimer = window.setInterval(emitRepeatingSessionEvent, intervalMs);
   }
 
-  function parseMockConfig(raw: string, fallback: unknown): { value: unknown; parsed: boolean } {
+  function parseMockConfig(raw: string, fallback: unknown): unknown {
     try {
-      return { value: parseJson5(raw), parsed: true };
+      return parseJson5(raw);
     } catch {
-      return { value: fallback, parsed: false };
+      return fallback;
     }
   }
 
-  function configuredRaw(snapshot: Record<string, unknown>) {
-    if (typeof snapshot.raw === "string") {
-      return snapshot.raw;
+  function readMockSnapshot(value: unknown, forPatch = false): MockConfigSnapshot | null {
+    if (!isRecord(value)) {
+      return null;
     }
-    return isRecord(snapshot.config) ? JSON.stringify(snapshot.config) : undefined;
-  }
-
-  function adoptConfiguredConfig(snapshot: Record<string, unknown>): void {
-    const { hash, appliedConfigHash } = snapshot;
-    if (!baseConfigResponse || typeof hash !== "string" || hash === lastConfiguredConfigHash) {
-      return;
-    }
-    const raw = configuredRaw(snapshot);
+    const raw =
+      typeof value.raw === "string"
+        ? value.raw
+        : forPatch && isRecord(value.config)
+          ? JSON.stringify(value.sourceConfig ?? value.resolved ?? value.config)
+          : undefined;
     if (raw === undefined) {
-      return;
+      return null;
     }
-    lastConfiguredConfigHash = hash;
-    configState = {
-      revision: configState?.revision ?? 0,
+    const hash = typeof value.hash === "string" ? value.hash : "mock-config-hash-0";
+    return {
+      ...value,
       raw,
+      config: value.config ?? parseMockConfig(raw, value.config),
       hash,
-      appliedHash: typeof appliedConfigHash === "string" ? appliedConfigHash : hash,
+      configRevisionHash: hash,
+      appliedConfigHash:
+        typeof value.appliedConfigHash === "string" ? value.appliedConfigHash : hash,
     };
-    persistConfigState();
   }
 
   function patchPreferences(params: unknown) {
@@ -1296,7 +1278,7 @@ function installControlUiMockGateway(
     ) {
       return undefined;
     }
-    const { value: patch } = parseMockConfig(params.raw, null);
+    const patch = parseMockConfig(params.raw, null);
     if (
       !isRecord(patch) ||
       Object.keys(patch).length !== 1 ||
@@ -1306,37 +1288,52 @@ function installControlUiMockGateway(
     ) {
       return undefined;
     }
-    const snapshot = scenario.methodResponses["config.get"];
-    if (isRecord(snapshot) && snapshot.valid === false) {
+    const seed =
+      configState ??
+      (hasOwn(scenario.methodResponses, "config.get")
+        ? scenario.methodResponses["config.get"]
+        : { config: {}, valid: true, issues: [] });
+    if (isRecord(seed) && seed.valid === false) {
       return {
         __mockError: { code: "INVALID_REQUEST", message: "Fix invalid config before patching" },
       };
     }
-    if (!baseConfigResponse) {
+    const snapshot = configState ?? readMockSnapshot(seed, true);
+    if (!snapshot) {
       return undefined;
     }
-    const prior = configState
-      ? parseMockConfig(configState.raw, baseConfigResponse.config).value
-      : (baseConfigResponse.config ?? {});
-    if (!isRecord(prior)) {
+    const source =
+      snapshot.sourceConfig ?? snapshot.resolved ?? parseMockConfig(snapshot.raw, snapshot.config);
+    if (!isRecord(source)) {
       return undefined;
     }
-    const ui = isRecord(prior.ui) ? prior.ui : {};
-    const before = isRecord(ui.prefs) ? ui.prefs : {};
     const changes = patch.ui.prefs;
-    const prefs = { ...before, ...changes };
-    for (const [key, value] of Object.entries(changes)) {
-      if (value === null) {
-        delete prefs[key];
+    function withPreferences(config: Record<string, unknown>) {
+      const ui = isRecord(config.ui) ? config.ui : {};
+      const before = isRecord(ui.prefs) ? ui.prefs : {};
+      const prefs = { ...before, ...changes };
+      for (const [key, value] of Object.entries(changes)) {
+        if (value === null) {
+          delete prefs[key];
+        }
+      }
+      return preferenceFixtures.sameValue(before, prefs)
+        ? config
+        : { ...config, ui: { ...ui, prefs } };
+    }
+    const config = withPreferences(source);
+    if (config === source) {
+      configState = snapshot;
+      return { ok: true, noop: true, changedPaths: [], config: snapshot.config };
+    }
+    const next: MockConfigSnapshot = { ...snapshot, raw: JSON.stringify(config) };
+    for (const key of ["config", "sourceConfig", "resolved", "runtimeConfig"] as const) {
+      const value = snapshot[key];
+      if (isRecord(value)) {
+        next[key] = withPreferences(value);
       }
     }
-    if (preferenceFixtures.sameValue(before, prefs)) {
-      // A no-op sends the editor back to config.get for a hash without advancing the revision.
-      configState ??= initialConfigState(JSON.stringify(prior));
-      return { ok: true, noop: true, changedPaths: [], config: prior };
-    }
-    const config = { ...prior, ui: { ...ui, prefs } };
-    const { hash } = writeMockConfig(JSON.stringify(config), "config.patch");
+    const { hash } = writeMockConfig(next, "config.patch");
     return { ok: true, config, hash };
   }
 
@@ -1345,32 +1342,9 @@ function installControlUiMockGateway(
     if (pending) {
       return pending;
     }
-    if (configState && baseConfigResponse) {
+    if (configState) {
       if (method === "config.get") {
-        const configured = responseFixtures.select(method, params);
-        const configuredConfig = isRecord(configured.value) ? configured.value : baseConfigResponse;
-        adoptConfiguredConfig(configuredConfig);
-        const parsedConfig = parseMockConfig(configState.raw, configuredConfig.config);
-        const parsedSource =
-          parsedConfig.parsed &&
-          configState.raw !== configuredRaw(configuredConfig) &&
-          isRecord(parsedConfig.value)
-            ? parsedConfig.value
-            : undefined;
-        return {
-          ...configuredConfig,
-          ...(parsedSource && isRecord(configuredConfig.sourceConfig)
-            ? { sourceConfig: parsedSource }
-            : {}),
-          ...(parsedSource && isRecord(configuredConfig.resolved)
-            ? { resolved: parsedSource }
-            : {}),
-          config: parsedConfig.value,
-          hash: configState.hash,
-          configRevisionHash: configState.hash,
-          appliedConfigHash: configState.appliedHash,
-          raw: configState.raw,
-        };
+        return configState;
       }
       if (method === "config.set" || method === "config.apply") {
         const baseHash = isRecord(params) ? params.baseHash : undefined;
@@ -1387,15 +1361,26 @@ function installControlUiMockGateway(
         if (isRecord(configuredAck["__mockError"])) {
           return configuredAck;
         }
+        let saved = configState;
         if (isRecord(params) && typeof params.raw === "string") {
-          writeMockConfig(params.raw, method);
+          const config = parseMockConfig(params.raw, configState.config);
+          saved = writeMockConfig(
+            {
+              ...configState,
+              raw: params.raw,
+              config,
+              ...(isRecord(configState.sourceConfig) ? { sourceConfig: config } : {}),
+              ...(isRecord(configState.resolved) ? { resolved: config } : {}),
+            },
+            method,
+          );
         }
         return {
           ...configuredAck,
           ok: true,
-          path: baseConfigResponse.path,
-          hash: configState.hash,
-          config: parseMockConfig(configState.raw, baseConfigResponse.config).value,
+          path: saved.path,
+          hash: saved.hash,
+          config: saved.config,
         };
       }
     }
@@ -2345,8 +2330,8 @@ function installControlUiMockGateway(
       scenario.methodResponses[method] = payload;
       responseFixtures.resetSequence(method);
       methodResponseOverrides[method] = payload;
-      if (method === "config.get" && isRecord(payload)) {
-        adoptConfiguredConfig(payload);
+      if (method === "config.get") {
+        replaceMockSnapshot(readMockSnapshot(payload));
       }
       try {
         window.sessionStorage.setItem(
