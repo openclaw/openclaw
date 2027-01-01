@@ -398,7 +398,19 @@ class ChatController internal constructor(
     val isCurrent: () -> Boolean,
   ) {
     var list: SessionListSample? = null
-    var placementChanged = false
+    private var placementEvent: ChatSessionEntry? = null
+
+    fun observePlacement(event: ChatSessionEntry) {
+      placementEvent = event
+    }
+
+    // Without a Gateway time on both sides, an event that arrived during the read wins.
+    fun hasOlderPlacement(history: ChatSessionEntry): Boolean {
+      val event = placementEvent?.takeIf { it.key == history.key } ?: return false
+      val eventAt = event.snapshotAtMs ?: return true
+      val historyAt = history.snapshotAtMs ?: return true
+      return historyAt <= eventAt
+    }
   }
 
   private fun ChatSessionEntry.withGatewayClock(offsetMs: Long?): ChatSessionEntry =
@@ -7768,7 +7780,7 @@ class ChatController internal constructor(
       synchronized(gatewayScopeApplyLock) {
         if (eventKey == _sessionKey.value && "label" in eventObject) rememberSelectedManualTitle(entry, entry.key, eventOwner)
         if (eventKey == _sessionKey.value && ("sidebarRoot" in eventObject || "category" in eventObject || "sidebarParentKey" in eventObject)) {
-          activeHistoryReads.values.forEach { it.placementChanged = true }
+          activeHistoryReads.values.forEach { it.observePlacement(entry) }
         }
         upsertSessionEntry(
           entry = if (ownedEntry.ownerAgentId == eventOwner) ownedEntry else ownedEntry.copy(ownerAgentId = eventOwner),
@@ -9530,8 +9542,7 @@ class ChatController internal constructor(
         ?: thinkingLevel?.let { ChatSessionEntry(key = history.sessionKey, updatedAtMs = null, thinkingLevel = it) }
         ?: return null
     val read = activeHistoryReads[sequence]
-    // An event that arrived during the read knows the newer group and parent.
-    val placed = currentSelectedSession()?.takeIf { read?.placementChanged == true && it.key == info.key } ?: info
+    val placed = currentSelectedSession()?.takeIf { it.key == info.key && read?.hasOlderPlacement(info) == true } ?: info
     val entry =
       info.copy(
         ownerAgentId = ownerAgentId,

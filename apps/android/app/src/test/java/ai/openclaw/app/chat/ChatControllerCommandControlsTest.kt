@@ -887,55 +887,76 @@ class ChatControllerCommandControlsTest {
     }
 
   @Test
-  fun olderHistoryKeepsAPlacementFromALiveEvent() =
+  fun historyAndLiveEventsKeepTheNewerPlacement() =
     runTest {
-      var placement = """"sidebarParentKey":"agent:main:parent","sidebarRoot":false"""
-      var release: CompletableDeferred<Unit>? = null
+      val parent = """"sidebarParentKey":"agent:main:parent","sidebarRoot":false"""
+      val work = """"category":"Work","sidebarRoot":true"""
+      val home = """"sidebarRoot":true"""
+      var offline = false
+      var history = ""
+      var release = CompletableDeferred(Unit)
+
+      fun row(
+        placement: String,
+        at: Int?,
+      ) = """{"key":"main","agentId":"main","sessionId":"session-main",${at?.let { "\"snapshotAt\":$it," }.orEmpty()}$placement}"""
       val (controller) =
         chatControllerTestSetup {
           respond("sessions.list") {
-            check(release == null) { "offline" }
-            """{"sessions":[{"key":"main","agentId":"main","sessionId":"session-main",$placement}]}"""
+            check(!offline) { "offline" }
+            """{"sessions":[${row(parent, 1)}]}"""
           }
           respond("health", "{}")
           respond("chat.history") {
-            val sampled = placement
-            release?.await()
-            """{"sessionId":"session-main","messages":[],"sessionInfo":{"key":"main","agentId":"main","sessionId":"session-main",$sampled}}"""
+            release.await()
+            """{"sessionId":"session-main","messages":[],"sessionInfo":$history}"""
           }
         }
 
-      fun row() = controller.sessions.value.single()
+      fun placement(): Triple<String?, String?, Boolean?> {
+        val session = controller.sessions.value.single()
+        return Triple(session.category, session.sidebarParentKey, session.sidebarRoot)
+      }
+
+      suspend fun eventDuringHistory(
+        event: String,
+        answer: String,
+      ) {
+        release = CompletableDeferred()
+        history = answer
+        controller.refresh()
+        runCurrent()
+        controller.handleGatewayEvent("sessions.changed", """{"reason":"patch","sessionKey":"main","agentId":"main","session":$event}""")
+        runCurrent()
+        release.complete(Unit)
+        advanceUntilIdle()
+      }
+      history = row(parent, 1)
       controller.handleGatewayEvent("health", null)
       controller.load("main")
       controller.refreshSessions(limit = 50)
       advanceUntilIdle()
-      assertEquals("agent:main:parent", row().sidebarParentKey)
+      val filed = Triple(null, "agent:main:parent", false)
+      assertEquals(filed, placement())
+      offline = true
 
-      suspend fun moveDuringHistory(next: String) {
-        val held = CompletableDeferred<Unit>()
-        release = held
-        controller.refresh()
-        runCurrent()
-        placement = next
-        controller.handleGatewayEvent(
-          "sessions.changed",
-          """{"reason":"patch","sessionKey":"main","agentId":"main","session":{"key":"main","agentId":"main","sessionId":"session-main",$next}}""",
-        )
-        runCurrent()
-        held.complete(Unit)
-        advanceUntilIdle()
-      }
+      // History sampled before the move.
+      eventDuringHistory(event = row(work, 3), answer = row(parent, 2))
+      assertEquals(Triple("Work", null, true), placement())
+      eventDuringHistory(event = row(parent, 5), answer = row(work, 4))
+      assertEquals(filed, placement())
+      eventDuringHistory(event = row(work, 6), answer = row(parent, 5))
+      assertEquals(Triple("Work", null, true), placement())
 
-      moveDuringHistory(""""category":"Work","sidebarRoot":true""")
-      assertEquals("Work", row().category)
-      assertEquals(true, row().sidebarRoot)
-      assertEquals(null, row().sidebarParentKey)
+      // History sampled after an unrelated event and a later move whose event was missed.
+      eventDuringHistory(event = row(work, 7), answer = row(home, 8))
+      assertEquals(Triple(null, null, true), placement())
+      eventDuringHistory(event = row(home, 9), answer = row(parent, 10))
+      assertEquals(filed, placement())
 
-      moveDuringHistory(""""sidebarParentKey":"agent:main:parent","sidebarRoot":false""")
-      assertEquals(null, row().category)
-      assertEquals(false, row().sidebarRoot)
-      assertEquals("agent:main:parent", row().sidebarParentKey)
+      // Without sample times, the live event wins.
+      eventDuringHistory(event = row(work, null), answer = row(parent, null))
+      assertEquals(Triple("Work", null, true), placement())
     }
 
   @Test
