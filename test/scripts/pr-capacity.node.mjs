@@ -945,6 +945,17 @@ describe("protected contributor capacity", () => {
         created_at: "2026-12-21T00:00:00Z",
         updated_at: "2026-12-21T00:00:00Z",
       });
+      const combined = s.statuses.find((value) => value.context === "openclaw/ci-gate");
+      s.statuses.push(
+        {
+          ...combined,
+          id: 8001,
+          state: "pending",
+          description: "PR #1: CI and security review have not completed",
+          created_at: "2026-12-21T00:00:00Z",
+        },
+        { ...combined, id: 8002, created_at: "2026-12-21T00:01:00Z" },
+      );
       assert.deepEqual((await h.read()).protectedNumbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
       s.comments.pop();
       for (authority of ["revoked", "unavailable"]) {
@@ -4878,7 +4889,7 @@ describe("protected contributor capacity", () => {
     "required-head-status",
   ]) {
     it(`restarts protected priority after required ${kind} recovery without a new review`, async () => {
-      const h = harness(inventory(12, 11));
+      const h = harness(inventory(31, 11));
       const s = h.state.get(11);
       const original = "2026-12-19T00:00:00Z";
       const stopped = "2026-12-21T00:00:00Z";
@@ -4941,6 +4952,37 @@ describe("protected contributor capacity", () => {
         statuses = kind === "merge-status" ? s.mergeResults.statuses : s.statuses;
       }
       assert.deepEqual((await h.read()).protectedNumbers, [11, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+      if (kind === "security-status" || kind === "required-head-status") {
+        const refresh = {
+          ...statuses[0],
+          id: 8001,
+          state: "pending",
+          description: "PR #11: CI and security review have not completed",
+          created_at: stopped,
+        };
+        statuses.push(refresh);
+        assert.deepEqual((await h.read()).protectedNumbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        statuses.push({ ...statuses[0], id: 8002, created_at: resumed });
+        assert.deepEqual((await h.read()).protectedNumbers, [11, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        for (const invalidRefresh of [
+          { creator: { id: author.id } },
+          { description: "PR #999: CI and security review have not completed" },
+          { description: "PR #11: Waiting for CI; review updates automatically" },
+          { state: "failure" },
+          { created_at: "invalid" },
+          { created_at: new Date(NOW + 1000).toISOString() },
+        ]) {
+          statuses[statuses.length - 2] = { ...refresh, ...invalidRefresh };
+          assert.deepEqual(
+            (await h.read()).protectedNumbers,
+            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+            JSON.stringify(invalidRefresh),
+          );
+        }
+        statuses[statuses.length - 2] = { ...refresh, id: undefined };
+        assert.equal((await h.read()).status, "reconcile");
+        statuses.splice(-2);
+      }
       if (kind.endsWith("status")) {
         statuses.push({ ...statuses[0], id: 9001, state: "failure", created_at: stopped });
       } else {

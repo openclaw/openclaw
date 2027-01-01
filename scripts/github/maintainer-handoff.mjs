@@ -623,20 +623,32 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun, now) {
     typeof right === "string" &&
     left.toLowerCase() === right.toLowerCase();
   const statusSince = (results, context) => {
+    const history = results.filter((status) => sameStatusContext(status.context, context));
+    if (history.some((status) => !Number.isSafeInteger(status.id) || status.id <= 0)) {
+      return 0;
+    }
     let since = 0;
-    for (const result of results
-      .filter((status) => sameStatusContext(status.context, context))
-      .toSorted((a, b) => b.id - a.id)) {
+    for (const result of history.toSorted((a, b) => b.id - a.id)) {
       const at = time(result.created_at);
       if (
-        result.state !== "success" ||
-        !Number.isSafeInteger(result.id) ||
         !at ||
         at > now ||
         (sameStatusContext(context, gate.name) &&
           (result.creator?.id !== GITHUB_ACTIONS_BOT ||
             !result.description?.startsWith(`PR #${snapshot.pr.number}:`)))
       ) {
+        break;
+      }
+      if (
+        since &&
+        sameStatusContext(context, gate.name) &&
+        result.state === "pending" &&
+        result.description ===
+          `PR #${snapshot.pr.number}: CI and security review have not completed`
+      ) {
+        continue;
+      }
+      if (result.state !== "success") {
         break;
       }
       since = since ? Math.min(since, at) : at;
