@@ -690,6 +690,7 @@ export type CronRemoveOptions = CronCommitGuardOptions & {
   expectedConfigRevision?: string;
 };
 export type CronPreparedDelivery = {
+  failureDeliveryIntent?: string;
   lastChannel?: string;
   failureDestination?: NonNullable<CronStoredJob["delivery"]>["failureDestination"];
 };

@@ -17,7 +17,7 @@ import { setupCronServiceSuite } from "./service.test-harness.js";
 import { resolveCronRequesterExecutionRevision } from "./service/jobs-tool-policy.js";
 import type { CronServiceDeps } from "./service/state.js";
 import { loadCronStore, saveCronStore } from "./store.js";
-import type { CronJobCreate, CronJobPatch, CronStoredJob } from "./types.js";
+import type { CronDelivery, CronJobCreate, CronJobPatch, CronStoredJob } from "./types.js";
 
 const { makeStorePath } = setupCronServiceSuite();
 
@@ -1162,13 +1162,15 @@ it.each([
         currentJob: expectDefined(await cron.readJob(legacy.id), "current job"),
         patch,
       });
-      const redeclare = () =>
+      const declared: CronDelivery = { mode: "announce", failureDestination: { mode: "announce" } };
+      const redeclare = (delivery = declared, message = "test") =>
         cron.add(
           cronTestInput({
             agentId: "main",
             declarationKey: "saved-failure-route",
             schedule: legacy.schedule,
-            delivery: { mode: "announce", failureDestination: { mode: "announce" } },
+            payload: { kind: "agentTurn", message },
+            delivery,
           }),
         );
       const saved = edit === "redeclare" ? await redeclare() : await cron.update(legacy.id, patch);
@@ -1186,7 +1188,12 @@ it.each([
         accountId: "new-report-account",
       };
       if (edit === "redeclare") {
-        cronConfig.failureAlert = { after: 1, cooldownMs: 0 };
+        cronConfig.failureAlert = {
+          mode: "webhook",
+          to: "https://example.test/changed",
+          after: 1,
+          cooldownMs: 0,
+        };
       }
       await restart();
       expect((await cron.readJob(legacy.id))?.delivery?.failureDestination).toStrictEqual({
@@ -1195,16 +1202,46 @@ it.each([
       });
       await run({ mode: "announce", ...report });
       if (edit === "redeclare") {
+        const pinned = expectDefined(await cron.readJob(legacy.id), "pinned job");
+        expect(await redeclare()).toMatchObject({ id: legacy.id, updated: false });
+        expect(await redeclare(declared, "New prompt")).toMatchObject({
+          id: legacy.id,
+          updated: true,
+          payload: { message: "New prompt" },
+          state: { lastRunAtMs: pinned.state.lastRunAtMs },
+        });
+        await restart();
+        await run({ mode: "announce", ...report });
+        cronConfig.failureAlert = { after: 1, cooldownMs: 0 };
+        await restart();
         const before = expectDefined(
           await cron.readJob(legacy.id),
           "job before explicit declaration",
         );
-        expect(await redeclare()).toMatchObject({
+        expect(await redeclare(declared, "New prompt")).toMatchObject({
+          id: legacy.id,
+          updated: false,
+        });
+        expect((await cron.readJob(legacy.id))?.delivery?.failureDestination).toStrictEqual({
+          mode: "announce",
+          ...report,
+        });
+        const changed = {
+          ...declared,
+          channel: "slack",
+          to: "channel:C999",
+          threadId: 88,
+          accountId: "new-report-account",
+        };
+        expect(await redeclare(changed, "New prompt")).toMatchObject({
           id: legacy.id,
           updated: true,
           delivery: { failureDestination: { mode: "announce" } },
         });
-        expect(await redeclare()).toMatchObject({ id: legacy.id, updated: false });
+        expect(await redeclare(changed, "New prompt")).toMatchObject({
+          id: legacy.id,
+          updated: false,
+        });
         await restart();
         const after = expectDefined(await cron.readJob(legacy.id), "redeclared job");
         expect(after.delivery?.failureDestination).toStrictEqual({ mode: "announce" });

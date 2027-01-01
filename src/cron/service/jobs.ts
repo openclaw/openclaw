@@ -29,7 +29,7 @@ import type {
 } from "../types.js";
 import { mergeCronDelivery, mergeCronFailureAlert } from "./delivery-merge.js";
 import { resolveInitialCronDelivery } from "./initial-delivery.js";
-import { normalizeDeclarativeLabel } from "./jobs-declarative.js";
+import { normalizeDeclarativeLabel, replaysFailureDelivery } from "./jobs-declarative.js";
 import { cloneCronJobForMutation } from "./jobs-mutation.js";
 import {
   computeJobNextRunAtMs,
@@ -700,10 +700,13 @@ export function applyDeclarativeJobSpec(
     toolsAllowExecTarget: opts.toolsAllowExecTarget,
   });
   const delivery = resolveInitialCronDelivery(input);
-  if (delivery) {
-    job.delivery = structuredClone(delivery);
-  } else {
-    delete job.delivery;
+  if (!replaysFailureDelivery(job, delivery)) {
+    delete job.failureDeliveryIntent;
+    if (delivery) {
+      job.delivery = structuredClone(delivery);
+    } else {
+      delete job.delivery;
+    }
   }
   if (opts.enabledExplicit) {
     if (input.enabled && enablingResetsFailureState(job)) {

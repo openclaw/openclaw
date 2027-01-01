@@ -39,8 +39,7 @@ export type CronJobWrite<T> = {
   prepareDelivery?: (
     previous: CronStoredJob,
     next: CronStoredJob,
-    lastChannel?: string,
-    failureDestination?: CronPreparedDelivery["failureDestination"],
+    prepared: CronPreparedDelivery,
   ) => void;
   validateJob?: CronAddOptions["validateJob"];
   checkDeclarationMatch?: CronAddOptions["checkDeclarationMatch"];
@@ -49,12 +48,16 @@ export type CronJobWrite<T> = {
 };
 
 type WriteFacts = CronPreparedDelivery & {
-  expected?: { id: string; revision: string };
+  expected?: ReturnType<typeof captureTarget>;
   confirmed?: CronJobMutationSnapshot["confirmedChannels"];
 };
 
 function captureTarget(job: CronStoredJob) {
-  return { id: job.id, revision: resolveCronJobConfigRevision(job) };
+  return {
+    id: job.id,
+    revision: resolveCronJobConfigRevision(job),
+    failureDeliveryIntent: job.failureDeliveryIntent,
+  };
 }
 
 export async function runCronJobMutation<T>(
@@ -132,7 +135,7 @@ async function planWrite<T>(state: CronServiceState, write: CronJobWrite<T>, fac
       const expected = facts.expected;
       if (expected) {
         const current = state.store?.jobs.find((entry) => entry.id === expected.id);
-        if (!current) {
+        if (!current || current.failureDeliveryIntent !== expected.failureDeliveryIntent) {
           throw new CronJobsStoreChangedError(source.storeKey);
         }
         const revision = resolveCronJobConfigRevision(current);
@@ -174,8 +177,7 @@ async function planWrite<T>(state: CronServiceState, write: CronJobWrite<T>, fac
       },
       facts?.confirmed
         ? undefined
-        : (previous, next) =>
-            write.prepareDelivery?.(previous, next, facts?.lastChannel, facts?.failureDestination),
+        : (previous, next) => write.prepareDelivery?.(previous, next, facts ?? {}),
     );
     if (facts?.expected && plan.job?.id !== facts.expected.id) {
       throw new CronJobsStoreChangedError(source.storeKey);

@@ -27,7 +27,7 @@ import {
 } from "../plugin-command-schedule.js";
 import { toPublicCronJob } from "../public-job.js";
 import { CRON_CREATOR_CHANNEL_RECOVERY } from "../scheduled-tool-policy.js";
-import { declarativeFields } from "../service/jobs-declarative.js";
+import { declarativeFields, declaredDeliveryFields } from "../service/jobs-declarative.js";
 import {
   applyCronStreamSandboxTarget,
   cloneCronJobForMutation,
@@ -444,6 +444,23 @@ export function planCronJobMutation(
       if (nextJob.delivery && options.preparedFailureDestination) {
         nextJob.delivery.failureDestination = options.preparedFailureDestination;
         assertFailureDestinationSupport(nextJob);
+      }
+      if (
+        previousJob.failureDeliveryIntent &&
+        (patch.delivery?.failureDestination !== undefined ||
+          !isDeepStrictEqual(
+            declaredDeliveryFields(previousJob.delivery),
+            declaredDeliveryFields(nextJob.delivery),
+          ) ||
+          previousJob.agentId !== nextJob.agentId ||
+          previousJob.sessionKey !== nextJob.sessionKey ||
+          previousJob.sessionTarget !== nextJob.sessionTarget ||
+          previousJob.ownerProfileId !== nextJob.ownerProfileId)
+      ) {
+        delete nextJob.failureDeliveryIntent;
+      }
+      if (options.failureDeliveryIntent) {
+        nextJob.failureDeliveryIntent = options.failureDeliveryIntent;
       }
       finalizeUpdatedJob({
         job: previousJob,

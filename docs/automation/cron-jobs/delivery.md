@@ -199,7 +199,7 @@ Failure notification routes resolve in this order:
 
 If a local model provider is unreachable, the skipped run can alert even without `includeSkipped`. Start the provider or check its endpoint. Recurring jobs resume on their own. For a paused job or a one-shot with no remaining run, use **Run Now** or reschedule.
 
-A required delivery failure is not an execution failure: the run records `status: "ok"` with `completionStatus: "failed"`, and retry backoff does not change. It can alert a separate failure destination at once, and still honors `failureAlert.cooldownMs`. The alert is never sent to the route that just failed.
+Failed required delivery records `status: "ok"` and `completionStatus: "failed"` without changing retry backoff. Only a separate destination can receive the immediate alert, subject to `failureAlert.cooldownMs`.
 
 `openclaw automations edit` tunes alerts per job:
 
@@ -213,7 +213,9 @@ A required delivery failure is not an execution failure: the run records `status
 | `--failure-alert-account-id`                                         | Channel account                    |
 | `--failure-alert-include-skipped`, `--failure-alert-exclude-skipped` | Count skipped runs, or ignore them |
 
-Changing the failure channel clears its account; set `delivery.failureDestination.accountId` alongside it. Switching from webhook to chat saves the report destination separately if a webhook would otherwise take over, even with `to: null`. If `threadId: null` would inherit an embedded report topic, the switch saves the base chat instead. Changing defaults won’t move a saved alert. Redeclaring delivery with `cron.add` and the same `declarationKey` replaces it.
+Changing the failure channel clears its account unless you set `delivery.failureDestination.accountId`. Switching to chat saves the report chat if a webhook would otherwise take over, even with `to: null`. Use `threadId: null` to drop an embedded topic.
+
+Changing defaults won’t move a saved alert. For new automatic selections, repeating `cron.add` with the same `declarationKey` and delivery settings keeps the chat across restarts and prompt changes. Different delivery settings replace it. Manual pins and older selections still follow the next declaration.
 
 In the Control UI, leave threshold or cooldown blank, or choose **Default** mode, to use Gateway defaults. A cooldown of `0` means no cooldown.
 

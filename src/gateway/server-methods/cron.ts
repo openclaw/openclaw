@@ -692,6 +692,7 @@ export const cronHandlers: GatewayRequestHandlers = {
                   return {
                     lastChannel: origin?.channel,
                     failureDestination: nextJob.delivery?.failureDestination,
+                    failureDeliveryIntent: nextJob.failureDeliveryIntent,
                   };
                 },
               };

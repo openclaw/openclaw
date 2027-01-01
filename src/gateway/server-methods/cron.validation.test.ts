@@ -25,6 +25,7 @@ import {
   clearCronJobActive,
   markCronJobActive,
 } from "../../cron/active-jobs.js";
+import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
 import { resolveCronReportDestination } from "../../cron/delivery-preview.js";
 import { resolveDeliveryTarget } from "../../cron/isolated-agent/delivery-target.js";
 import { cronRunLogEntryToDetail } from "../../cron/run-history-detail.js";
@@ -33,6 +34,7 @@ import { createCronStoreHarness, createNoopLogger } from "../../cron/service.tes
 import { resolveFailureAlert } from "../../cron/service/failure-alerts.js";
 import type { CronServiceDeps } from "../../cron/service/state.js";
 import { loadCronStore, saveCronStore } from "../../cron/store.js";
+import { resolveCronJobGrantDefinitionRevision } from "../../cron/store/job-config-codec.js";
 import { cronStoreKey } from "../../cron/store/key.js";
 import { loadCronRows } from "../../cron/store/row-codec.js";
 import type { CronRunRecord } from "../../cron/store/run-history.types.js";
@@ -2575,6 +2577,99 @@ describe("cron method validation", () => {
         expect(saved.scheduledToolPolicy).toStrictEqual(original.scheduledToolPolicy);
       } finally {
         (reopened ?? cron).stop();
+      }
+    },
+  );
+
+  it.each(["cron.add", "cron.update"] as const)(
+    "keeps the automatic %s selection private until a matching manual pin replaces it",
+    async (method) => {
+      const report = { channel: "telegram", to: "-1001111111111", threadId: 33 };
+      const config = {
+        ...telegramSlackConfig(),
+        cron: {
+          delivery: report,
+          failureAlert: { mode: "webhook" as const, to: "https://example.test/global" },
+        },
+      };
+      setRuntimeConfig(config);
+      const { cron, storePath, invoke } = await storedCronGateway();
+      const { enabled: _enabled, ...params } = agentTurnCronParams({
+        agentId: "main",
+        declarationKey: "remember-chat",
+      });
+      const declare = (failureDestination: CronDelivery["failureDestination"]) =>
+        invoke("cron.add", {
+          ...params,
+          ...(failureDestination?.mode === "webhook" ? { enabled: false } : {}),
+          delivery: { mode: "announce", failureDestination },
+        });
+      const readSaved = async () =>
+        expectDefined((await loadCronStore(storePath)).jobs[0], "saved selection");
+      try {
+        expectCronReply(
+          await declare({ mode: "webhook", to: "https://example.test/old" }),
+          expect.objectContaining({ created: true }),
+        );
+        const original = await readSaved();
+        expect(original.failureDeliveryIntent).toBeUndefined();
+        const response =
+          method === "cron.add"
+            ? await declare(nestedAnnouncement)
+            : await invoke("cron.update", {
+                id: original.id,
+                patch: { delivery: { failureDestination: nestedAnnouncement } },
+              });
+        expectCronReply(
+          response,
+          expect.objectContaining(method === "cron.add" ? { updated: true } : { id: original.id }),
+        );
+        const selected = await readSaved();
+        expect(selected.failureDeliveryIntent).toMatch(/^sha256:[\w-]{43}$/);
+        expect(JSON.stringify(response.mock.calls[0]?.[1])).not.toContain("failureDeliveryIntent");
+        const pin = expectDefined(selected.delivery?.failureDestination, "selected Telegram chat");
+        expect(pin).toMatchObject({ mode: "announce", channel: "telegram", threadId: 33 });
+        config.cron.delivery = { channel: "slack", to: "channel:C999", threadId: 88 };
+        expectCronReply(
+          await declare(nestedAnnouncement),
+          expect.objectContaining({ updated: false }),
+        );
+        expect((await readSaved()).enabled).toBe(false);
+        const manual =
+          method === "cron.add"
+            ? await declare(pin)
+            : await invoke("cron.update", {
+                id: original.id,
+                patch: { delivery: { failureDestination: pin } },
+              });
+        expectCronReply(
+          manual,
+          expect.objectContaining(method === "cron.add" ? { updated: true } : { id: original.id }),
+        );
+        const pinned = await readSaved();
+        expect(pinned.failureDeliveryIntent).toBeUndefined();
+        expect(pinned.delivery).toStrictEqual(selected.delivery);
+        expect(resolveCronJobGrantDefinitionRevision(pinned)).toBe(
+          resolveCronJobGrantDefinitionRevision(selected),
+        );
+        expect(resolveCronJobConfigRevision(pinned)).toBe(resolveCronJobConfigRevision(selected));
+        const forged = { failureDeliveryIntent: selected.failureDeliveryIntent };
+        for (const patch of [forged, { delivery: { failureDestination: { ...pin, ...forged } } }]) {
+          expectResponseError(await invoke("cron.update", { id: original.id, patch }), {
+            code: "INVALID_REQUEST",
+          });
+        }
+        expectCronReply(
+          await declare(nestedAnnouncement),
+          expect.objectContaining({ updated: true }),
+        );
+        expect((await readSaved()).delivery?.failureDestination).toMatchObject({
+          channel: "slack",
+          to: "channel:C999",
+          threadId: 88,
+        });
+      } finally {
+        cron.stop();
       }
     },
   );

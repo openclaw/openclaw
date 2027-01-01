@@ -73,6 +73,7 @@ import {
   reserveRenewalNotice,
 } from "./failure-alert-state.js";
 import { buildCronFailureRepairBrief } from "./failure-repair-brief.js";
+import { failureDeliveryIntent } from "./jobs-declarative.js";
 import { isJobEnabled } from "./jobs-scheduling.js";
 import {
   cronNotificationJob,
@@ -589,15 +590,22 @@ export function resolveFailureReportSnapshotPlan(
 export function applyFailureReportSnapshot(
   job: CronStoredJob,
   report: CronReportDestination | null,
+  declared = job.delivery,
 ) {
   if (!report) {
     return;
   }
-  const destination = job.delivery?.failureDestination;
-  if (!destination) {
+  const delivery = job.delivery;
+  if (!delivery?.failureDestination) {
     throw new Error("cron: failure report snapshot has no destination");
   }
-  Object.assign(destination, { mode: "announce", ...report });
+  job.delivery = {
+    ...delivery,
+    failureDestination: { ...delivery.failureDestination, mode: "announce", ...report },
+  };
+  if (job.declarationKey && declared) {
+    job.failureDeliveryIntent = failureDeliveryIntent(job, declared);
+  }
 }
 
 export function retargetFailureDelivery(

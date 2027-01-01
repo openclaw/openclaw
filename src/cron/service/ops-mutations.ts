@@ -40,7 +40,7 @@ import {
   retargetFailureDelivery,
 } from "./failure-alerts.js";
 import { type CronJobWrite, runCronJobMutation } from "./job-write.js";
-import { declarativeFields } from "./jobs-declarative.js";
+import { declarativeFields, replaysFailureDelivery } from "./jobs-declarative.js";
 import { persistUpdatedJob } from "./jobs-mutation-persistence.js";
 import { findJobOrThrow } from "./jobs-scheduling.js";
 import {
@@ -260,7 +260,8 @@ export async function add(
       deliveryRead:
         declared &&
         (hasAlertAccount || normalizedInput.delivery?.failureDestination?.mode === "announce") &&
-        !isDeepStrictEqual(declared.delivery, normalizedInput.delivery)
+        !isDeepStrictEqual(declared.delivery, normalizedInput.delivery) &&
+        !replaysFailureDelivery(declared, normalizedInput.delivery)
           ? prepareFailureReportRead(
               state,
               declared,
@@ -279,16 +280,21 @@ export async function add(
                 Object.assign(next, prepareDeclaredFailureAlert(state, declared, next));
                 return next;
               },
-              "declaration",
+              normalizedInput,
             )
           : undefined,
-      prepareDelivery(storedJob, nextJob, lastChannel, failureDestination) {
+      prepareDelivery(
+        storedJob,
+        nextJob,
+        { lastChannel, failureDestination, failureDeliveryIntent },
+      ) {
         const previousJob = withKnownLastChannel(storedJob, nextJob, lastChannel);
         mutation.options.declaredAlert = prepareDeclaredFailureAlert(state, previousJob, nextJob);
         if (failureDestination && nextJob.delivery) {
           mutation.options.declaredAlert = {
             ...mutation.options.declaredAlert,
             delivery: { ...nextJob.delivery, failureDestination },
+            ...(failureDeliveryIntent ? { failureDeliveryIntent } : {}),
           };
         }
       },
@@ -344,7 +350,11 @@ export async function add(
           streamAuthority: opts,
           agentId,
           expectedJob: existing
-            ? { id: existing.id, configRevision: resolveCronJobConfigRevision(existing) }
+            ? {
+                id: existing.id,
+                configRevision: resolveCronJobConfigRevision(existing),
+                failureDeliveryIntent: existing.failureDeliveryIntent,
+              }
             : undefined,
           jobMutation: mutation,
           jobMutationSnapshot: mutationSnapshot,
@@ -447,10 +457,11 @@ function prepareFailureReportRead(
   job: CronStoredJob,
   patch: CronJobPatch,
   nextJob: () => CronStoredJob,
-  kind: "declaration" | "update" = "update",
+  declaration?: CronJobCreate,
 ) {
-  const session =
-    kind === "declaration" ? { sessionTarget: job.sessionTarget, sessionKey: job.sessionKey } : job;
+  const session = declaration
+    ? { sessionTarget: job.sessionTarget, sessionKey: job.sessionKey }
+    : job;
   const last = prepareLastCronChannel(state, job, patch, session);
   if (patch.delivery?.failureDestination?.mode !== "announce") {
     return last;
@@ -472,7 +483,7 @@ function prepareFailureReportRead(
       retargetFailureDelivery(state, previous, next, patch);
       const plan = resolveFailureReportSnapshotPlan(
         state,
-        kind === "declaration" ? undefined : previous,
+        declaration ? undefined : previous,
         next,
         patch,
       );
@@ -481,9 +492,13 @@ function prepareFailureReportRead(
         if (report === undefined) {
           throw new TypeError("cron failure destination requires a resolved report destination");
         }
-        applyFailureReportSnapshot(next, report);
+        applyFailureReportSnapshot(next, report, declaration?.delivery);
       }
-      return { lastChannel, failureDestination: next.delivery?.failureDestination };
+      return {
+        lastChannel,
+        failureDestination: next.delivery?.failureDestination,
+        failureDeliveryIntent: next.failureDeliveryIntent,
+      };
     },
   };
 }
@@ -552,7 +567,11 @@ async function prepareUpdate(params: {
           });
           return next;
         }),
-    prepareDelivery(storedJob, nextJob, lastChannel, failureDestination) {
+    prepareDelivery(
+      storedJob,
+      nextJob,
+      { lastChannel, failureDestination, failureDeliveryIntent },
+    ) {
       const previousJob = withKnownLastChannel(storedJob, nextJob, lastChannel);
       if (
         patch.delivery &&
@@ -578,6 +597,9 @@ async function prepareUpdate(params: {
         "sessionKey" in patch
       ) {
         mutation.options.preparedFailureDestination = nextJob.delivery?.failureDestination;
+        if (failureDeliveryIntent && failureDeliveryIntent !== storedJob.failureDeliveryIntent) {
+          mutation.options.failureDeliveryIntent = failureDeliveryIntent;
+        }
       }
     },
     async commit(plan, mutationSnapshot) {
