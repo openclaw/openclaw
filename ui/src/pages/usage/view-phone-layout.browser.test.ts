@@ -1,10 +1,14 @@
+import { createSignal, merge } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMediaQueryList } from "../../test-helpers/media-query.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import "../../styles.css";
+import "../../styles/usage.css";
 import { formatIsoDate } from "./helpers.ts";
+import { UsageCreators } from "./view-creators.tsx";
 import { usageState } from "./view-render.test-support.ts";
+import { usageTotals } from "./view.test-support.ts";
 import { renderUsage } from "./view.tsx";
 
 const today = "2026-05-14";
@@ -49,6 +53,80 @@ describe("Usage at phone width", () => {
     const { root } = mountPhoneUsage({ ...todayRange, ...filters });
     expect(trigger(root)!.classList.contains("active")).toBe(active);
   });
+
+  it.each([false, true])(
+    "reserves model list height without stale shares when totals change (promoted: %s)",
+    async (promoted) => {
+      const { page } = await import("vitest/browser");
+      await page.viewport(400, 900);
+      const group = (key: string, tokens: number) => ({
+        key,
+        actor: { type: "human" as const, id: key, label: key },
+        totals: usageTotals(tokens, 0),
+        sessionCount: 1,
+        daily: [],
+        sessionActivity: [],
+      });
+      const rest = promoted
+        ? Array.from({ length: 8 }, (_, i) => group("Creator " + i, 65))
+        : [group("Jordan", 20)];
+      const groups = [group("Avery", 60), ...rest];
+      const rows = Array.from({ length: 6 }, (_, i) => ({
+        model: "example-instruct-model-" + i,
+        tokens: 10,
+      }));
+      const [props, update] = createSignal<Parameters<typeof UsageCreators>[0]>({
+        groups,
+        models: [],
+        modelScope: null,
+        selectedKey: null,
+        mode: "tokens",
+        onSelect: vi.fn(),
+        onModelChange: vi.fn(),
+        onToggleBreakdown: vi.fn(),
+        breakdown: { key: "Avery", rows, status: "ready", retry: vi.fn() },
+      });
+      const { container } = mountSolid(() => UsageCreators(merge(props)));
+      flush();
+      if (promoted) {
+        container.querySelector<HTMLDetailsElement>(".usage-creators-more")!.open = true;
+      }
+      const details = () => container.querySelector<HTMLElement>(".usage-creator-models")!;
+      await document.fonts.ready;
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      });
+      const height = details().getBoundingClientRect().height;
+      const offset = details().nextElementSibling?.getBoundingClientRect().top;
+      expect(height).toBeGreaterThan(80);
+      expect(details().textContent).toContain("%");
+      update((previous) => ({
+        ...previous,
+        groups: [group("Avery", 70), ...rest],
+        breakdown: { key: "Avery", status: "loading", rows: undefined, retry: vi.fn() },
+      }));
+      flush();
+      expect(details().closest("details")).toBeNull();
+      expect(details().textContent).toContain("Loading usage");
+      expect(details().textContent).not.toContain("%");
+      expect(details().getBoundingClientRect().height).toBeCloseTo(height, 1);
+      if (!promoted) {
+        expect(details().nextElementSibling!.getBoundingClientRect().top).toBeCloseTo(offset!, 1);
+      }
+      update((previous) => ({
+        ...previous,
+        breakdown: {
+          key: "Avery",
+          status: "ready",
+          rows: [{ model: "new", tokens: 70 }],
+          retry: vi.fn(),
+        },
+      }));
+      flush();
+      expect(details().textContent).toContain("100%");
+      expect(details().getBoundingClientRect().height).toBeLessThan(height);
+    },
+  );
 
   it("keeps chart selections and query terms visible on the page", () => {
     const { root } = mountPhoneUsage({

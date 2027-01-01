@@ -1,4 +1,4 @@
-import { For, Show, createMemo, onSettled } from "solid-js";
+import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import type {
   SessionUsageCreator,
   SessionsUsageAggregates,
@@ -9,6 +9,7 @@ import { SessionOwnerChip } from "../../components/solid/session-owner-chip.tsx"
 import { SettingsSection } from "../../components/solid/settings-ui.tsx";
 import { presenceViewerLabel } from "../../lib/presence-users.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { createResizeObserver } from "../../lib/reactive/observers.ts";
 import type { CreatorModel } from "./creator-model.ts";
 import { formatPartialCost, formatRate, formatUsageTokens } from "./metrics.ts";
 import type { UsageProps } from "./types.ts";
@@ -266,6 +267,11 @@ export function UsageCreators(props: UsageCreatorsProps) {
         return null;
     }
   });
+  const expandedKey = createMemo(() => props.breakdown?.key);
+  const [loadedHeight, setLoadedHeight] = createSignal(() => {
+    expandedKey();
+    return 0;
+  });
   let expandedControl: HTMLButtonElement | undefined;
   let moreSummary: HTMLElement | undefined;
   const CreatorTable = (tableProps: { rows: readonly UsageCreatorGroup[] }) => (
@@ -354,8 +360,17 @@ export function UsageCreators(props: UsageCreatorsProps) {
                     <td>{group().sessionCount}</td>
                   </Show>
                 </tr>
-                <Show when={props.breakdown?.key === group().key && !props.modelScope}>
+                <Show when={expandedKey() === group().key && !props.modelScope}>
                   {(_expanded) => {
+                    let cell!: HTMLTableCellElement;
+                    createResizeObserver(
+                      () => (props.breakdown?.rows ? [cell] : []),
+                      ([entry]) => {
+                        if (entry?.contentRect.height) {
+                          setLoadedHeight(entry.contentRect.height);
+                        }
+                      },
+                    );
                     onSettled(() => {
                       const button = disclosure;
                       expandedControl = button;
@@ -376,11 +391,20 @@ export function UsageCreators(props: UsageCreatorsProps) {
                     });
                     return (
                       <tr class="usage-creator-models">
-                        <td colspan={4}>
+                        <td colspan={4} ref={(element) => (cell = element)}>
                           <Show
                             when={props.breakdown?.rows}
                             fallback={
-                              <span role="status">
+                              <span
+                                role="status"
+                                style={{
+                                  display: "block",
+                                  "min-height":
+                                    props.breakdown?.status === "loading"
+                                      ? `${loadedHeight()}px`
+                                      : undefined,
+                                }}
+                              >
                                 {props.breakdown?.status === "loading"
                                   ? t("usage.loading.badge")
                                   : props.breakdown?.status === "partial"
@@ -513,11 +537,27 @@ export function UsageCreators(props: UsageCreatorsProps) {
           <Show when={ranking().length}>
             <CreatorTable rows={leadingRows()} />
           </Show>
-          {moreCount() > 0 ? (
-            <details class="usage-creators-more">
-              <summary ref={(element) => (moreSummary = element)}>
-                {t("usage.creators.more", { count: String(moreCount()) })}
-              </summary>
+          {ranking().length > 8 ? (
+            <details class="usage-creators-more" hidden={moreCount() === 0}>
+              <Show when={moreCount() > 0}>
+                {(_visible) => {
+                  let summary!: HTMLElement;
+                  onSettled(() => {
+                    moreSummary = summary;
+                    return () => {
+                      if (summary.parentElement?.contains(summary.ownerDocument.activeElement)) {
+                        expandedControl?.focus();
+                      }
+                      moreSummary = undefined;
+                    };
+                  });
+                  return (
+                    <summary ref={(element) => (summary = element)}>
+                      {t("usage.creators.more", { count: String(moreCount()) })}
+                    </summary>
+                  );
+                }}
+              </Show>
               <CreatorTable rows={ranking().slice(leadingRows().length)} />
             </details>
           ) : undefined}
