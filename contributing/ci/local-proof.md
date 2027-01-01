@@ -299,9 +299,13 @@ command tries the pinned hook. A mismatched cached build stops the run.
 Go can append `+dirty` when it builds inside that cache. The checker accepts
 this suffix only for a completed hook with the pinned Git revision and no
 changes to tracked files.
-Otherwise it uses installed prek 0.6.2 or runs the official pinned prek package
-through pnpm on platforms where that package supplies a binary. A lint failure
-stops the command.
+
+If a hook needs to be set up, the checker looks for prek 0.6.2 on PATH. On
+Windows this includes a global npm installation of `@j178/prek`. The checker
+uses the package's Node entry point and ignores `PREK_BINARY` so it can
+verify and run the same version. If no matching installation is available,
+pnpm runs the pinned package on platforms where it supplies a binary. A lint
+failure stops the command.
 
 For zizmor, the command uses version 1.31.1 from PATH or a completed hook
 environment. On macOS Intel and Apple silicon, Linux x64/ARM64/ARMv7 with a

@@ -8,6 +8,7 @@ import {
   cargoLintTool,
   goActionlint,
   hasPrekPackage,
+  installedPrek,
   matchesVersion,
   pinnedActionlintBuild,
   stageZizmor,
@@ -34,15 +35,15 @@ function hasPinnedActionlint(command = "actionlint", verifiedCheckout?: string):
   return false;
 }
 
-function run(command: string, args: readonly string[]): void {
-  const failure = runChecked(command, args);
+function run(command: string, args: readonly string[], env = process.env): void {
+  const failure = runChecked(command, args, env);
   if (failure) {
     exitWithFailure(failure);
   }
 }
 
-function runChecked(command: string, args: readonly string[]) {
-  const result = spawnSync(command, args, { stdio: "inherit" });
+function runChecked(command: string, args: readonly string[], env = process.env) {
+  const result = spawnSync(command, args, { stdio: "inherit", env });
   if (result.error) {
     return {
       message: `[check-workflows] failed to run ${command}: ${result.error.message}`,
@@ -137,16 +138,17 @@ function runActionlintHook(files: string[]) {
     return;
   }
   const args = ["run", "--config", configPath, "actionlint", "--files", ...files];
-  if (matchesVersion("prek", `prek ${PREK_VERSION}`)) {
-    run("prek", args);
+  const env = { ...process.env };
+  delete env.PREK_BINARY;
+  const installed = installedPrek(PREK_VERSION, env);
+  if (installed) {
+    run(installed.command, [...installed.args, ...args], env);
     return;
   }
   if (!hasPrekPackage()) {
-    run(cargoLintTool("prek", PREK_VERSION), args);
+    run(cargoLintTool("prek", PREK_VERSION), args, env);
     return;
   }
-  const env = { ...process.env };
-  delete env.PREK_BINARY;
   const spec = createPnpmRunnerSpawnSpec({
     env,
     pnpmArgs: ["dlx", `@j178/prek@${PREK_VERSION}`, ...args],

@@ -16,6 +16,7 @@ import {
   cachedHookExecutable,
   goActionlint,
   hasPrekPackage,
+  installedPrek,
   pinnedActionlintBuild,
   stageZizmor,
   zizmorWheel,
@@ -236,6 +237,27 @@ describe("check-workflows", () => {
     },
   );
 
+  it("probes and runs the matching Windows npm prek entry with literal arguments", () => {
+    const prefix = tempDirs.make("check-workflows-npm prefix-");
+    const bin = path.join(prefix, "node_modules", "@j178", "prek", "bin");
+    mkdirSync(bin, { recursive: true });
+    const entry = path.join(bin, "prek.js");
+    writeFileSync(
+      entry,
+      'console.log(process.argv[2] === "--version" ? "prek 0.6.2" : process.argv[2]);',
+    );
+    const env = { PATH: prefix };
+    expect(installedPrek("0.6.2", env, "win32")).toBeUndefined();
+    writeFileSync(path.join(prefix, "prek.cmd"), "@exit /b 1");
+    expect(installedPrek("0.6.1", env, "win32")).toBeUndefined();
+    const spec = installedPrek("0.6.2", env, "win32");
+    expect(spec).toEqual({ command: process.execPath, args: [entry] });
+    const file = ".github/workflows/CI & smoke.yml";
+    const result = spawnSync(spec!.command, [...spec!.args, file], { encoding: "utf8", env });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toBe(file);
+  });
+
   it.each(["actionlint", "zizmor"] as const)(
     "reads only a completed %s hook for the indexed checkout and revision",
     (tool) => {
@@ -295,6 +317,14 @@ describe("check-workflows", () => {
       writeFileSync(path.join(hookDir, ".install_state_v2"), "");
       expect(cachedHookExecutable(repo, revision, tool, () => true, home)).toBe(realpathSync(exe));
       expect(cachedHookExecutable(repo, revision, tool, () => false, home)).toBeUndefined();
+      const removed = path.join(home, "removed");
+      const removeDuringProbe = (file: string) => {
+        renameSync(checkout, removed);
+        return readFileSync(file).length > 0;
+      };
+      expect(cachedHookExecutable(repo, revision, tool, removeDuringProbe, home)).toBeUndefined();
+      expect(cachedHookExecutable(repo, revision, tool, () => true, home)).toBeUndefined();
+      renameSync(removed, checkout);
       if (tool === "actionlint") {
         const dirty = `v0.0.0-20260419144658-${revision.slice(0, 12)}+dirty`;
         const acceptBuild = (_file: string, dir?: string) =>

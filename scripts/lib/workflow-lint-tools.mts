@@ -14,9 +14,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { types } from "node:util";
+import { resolvePathEnvKey } from "../windows-cmd-helpers.mjs";
 
 export const ZIZMOR_VERSION = "1.31.1";
 const wheels = {
@@ -195,9 +196,38 @@ function ownCacheDirectory(dir: string) {
   return resolved;
 }
 
-export function matchesVersion(command: string, output: string): boolean {
-  const probe = spawnSync(command, ["--version"], { encoding: "utf8" });
+export function matchesVersion(
+  command: string,
+  output: string,
+  env = process.env,
+  args: string[] = [],
+): boolean {
+  const probe = spawnSync(command, [...args, "--version"], { encoding: "utf8", env });
   return probe.status === 0 && probe.stdout.trim() === output;
+}
+
+export function installedPrek(
+  version: string,
+  env: NodeJS.ProcessEnv,
+  platform = process.platform,
+) {
+  const expected = `prek ${version}`;
+  if (matchesVersion("prek", expected, env)) {
+    return { command: "prek", args: [] };
+  }
+  if (platform === "win32") {
+    const path = env[resolvePathEnvKey(env)] ?? "";
+    for (const prefix of path.split(delimiter)) {
+      if (!isAbsolute(prefix) || !existsSync(join(prefix, "prek.cmd"))) {
+        continue;
+      }
+      const entry = join(prefix, "node_modules", "@j178", "prek", "bin", "prek.js");
+      if (existsSync(entry) && matchesVersion(process.execPath, expected, env, [entry])) {
+        return { command: process.execPath, args: [entry] };
+      }
+    }
+  }
+  return undefined;
 }
 
 function cacheExecutable<T extends string | undefined>(
@@ -368,30 +398,40 @@ export function cachedHookExecutable(
   usable: (file: string, verifiedCheckout?: string) => boolean,
   home = process.env.PRE_COMMIT_HOME || join(cacheHome(), "pre-commit"),
 ): string | undefined {
-  if (!existsSync(home)) {
-    return undefined;
+  try {
+    return readCachedHook(realpathSync(home), repo, revision, tool, usable);
+  } catch (error) {
+    if (
+      types.isNativeError(error) &&
+      (("code" in error && error.code === "ENOENT") || ("errcode" in error && error.errcode === 5))
+    ) {
+      return undefined;
+    }
+    throw error;
   }
-  const root = realpathSync(home);
+}
+
+function readCachedHook(
+  root: string,
+  repo: string,
+  revision: string,
+  tool: "actionlint" | "zizmor",
+  usable: (file: string, verifiedCheckout?: string) => boolean,
+) {
   const index = join(root, "db.db");
   if (!trustedCachePath(index, root)) {
     return undefined;
   }
-  let db: DatabaseSync | undefined;
+  const db = new DatabaseSync(index, { readOnly: true, timeout: 250 });
   let checkout: string;
   try {
-    db = new DatabaseSync(index, { readOnly: true, timeout: 250 });
     const row = db.prepare("SELECT path FROM repos WHERE repo = ? AND ref = ?").get(repo, revision);
-    if (typeof row?.path !== "string" || !existsSync(row.path)) {
+    if (typeof row?.path !== "string") {
       return undefined;
     }
     checkout = realpathSync(row.path);
-  } catch (error) {
-    if (types.isNativeError(error) && "errcode" in error && error.errcode === 5) {
-      return undefined;
-    }
-    throw error;
   } finally {
-    db?.close();
+    db.close();
   }
   if (dirname(checkout) !== root || !trustedCachePath(checkout, root)) {
     return undefined;
@@ -445,14 +485,15 @@ export async function stageZizmor(platform: WheelPlatform) {
   const exe = join(cache, ZIZMOR_VERSION, platform, name);
   const digests = wheels[platform];
   if (existsSync(exe)) {
+    const installed = join(realpathSync(dirname(exe)), name);
     if (
-      !trustedCachePath(join(realpathSync(dirname(exe)), name), realpathSync(cacheHome())) ||
-      (process.getuid && statSync(exe).uid !== process.getuid()) ||
-      sha256(readFileSync(exe)) !== digests.binary
+      !trustedCachePath(installed, realpathSync(cacheHome())) ||
+      (process.getuid && statSync(installed).uid !== process.getuid()) ||
+      sha256(readFileSync(installed)) !== digests.binary
     ) {
       throw new Error(`SHA-256 or ownership mismatch for ${name}`);
     }
-    return exe;
+    return installed;
   }
   const cached = join(cache, filename);
   const cachedWheel = existsSync(cached);
