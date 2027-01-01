@@ -1,5 +1,11 @@
 import { createAssistantMessageEventStream } from "@openclaw/ai/event-stream";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import {
+  areDiagnosticsEnabledForProcess,
+  setDiagnosticsEnabledForProcess,
+} from "../../../src/infra/diagnostic-events.js";
+import { diagnosticLogger } from "../../../src/logging/diagnostic-runtime.js";
+import { toolRepeatDiagnostics } from "../../../src/logging/diagnostic-tool-loop.js";
 import {
   captureAgent,
   createTurnSequenceStream,
@@ -483,6 +489,32 @@ describe("opt-in tool repeat recovery", () => {
       );
     },
   );
+
+  it("logs a blocked call on recovery and a turn end only after exhaustion", async () => {
+    const enabled = areDiagnosticsEnabledForProcess();
+    const log = vi.spyOn(diagnosticLogger, "error").mockImplementation(() => {});
+    const executed: string[] = [];
+    const { agent, requests } = captureAgent([makeTool("read", executed)], {}, reads(21));
+    setInternalToolRepeatPolicy(agent, {
+      enabled: true,
+      recoveryAttempts: 1,
+      onVerdict: toolRepeatDiagnostics({ sessionId: "repeat-diagnostics" }),
+    });
+    setDiagnosticsEnabledForProcess(true);
+    try {
+      await agent.prompt("start");
+      expect(executed).toHaveLength(19);
+      expect(requests).toHaveLength(21);
+      expect(agent.state.messages.at(-1)).toMatchObject({ errorCode: "tool_repeat_limit" });
+      expect(log.mock.calls.map(([line]) => line)).toEqual([
+        expect.stringContaining('count=20 message="repeat limit reached; call blocked"'),
+        expect.stringContaining('count=21 message="repeat limit reached; turn ended"'),
+      ]);
+    } finally {
+      setDiagnosticsEnabledForProcess(enabled);
+      log.mockRestore();
+    }
+  });
 
   it("uses the ordinary stop after the last recovery request", async () => {
     const { agent, requests } = captureAgent([makeTool("read")], {}, [...reads(22), answer]);

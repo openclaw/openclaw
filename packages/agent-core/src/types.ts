@@ -132,7 +132,7 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
   toolRepeatState?: ToolRepeatState;
 
   /** @internal Host diagnostics for each repeat note or stop. */
-  onToolRepeat?: (verdict: ToolRepeatVerdict) => void;
+  onToolRepeat?: (verdict: ToolRepeatVerdict, turnEnded?: boolean) => void;
 
   resolveDeferredTool?: (
     context: DeferredToolCallContext,

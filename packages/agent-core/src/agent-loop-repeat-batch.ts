@@ -29,6 +29,7 @@ export async function guardToolRepeatBatch(
 ): Promise<ExecutedToolCallBatch | undefined> {
   const keys: Pick<ToolRepeatState, "key" | "exactKey">[] = [];
   let stops: Map<string, ToolRepeatVerdict> | undefined;
+  let pending: ToolRepeatVerdict[] | undefined;
   for (const call of calls) {
     if (batch.signal?.aborted) {
       break;
@@ -45,7 +46,13 @@ export async function guardToolRepeatBatch(
     if (!verdict) {
       continue;
     }
-    batch.config.onToolRepeat?.(verdict);
+    if (batch.config.onToolRepeat) {
+      if (verdict.kind === "stop" || pending) {
+        (pending ??= []).push(verdict);
+      } else {
+        batch.config.onToolRepeat(verdict);
+      }
+    }
     if (verdict.kind === "note") {
       (batch.repeatNotes ??= []).push(verdict);
     } else if (key !== undefined) {
@@ -77,11 +84,16 @@ export async function guardToolRepeatBatch(
       blocks.set(call, verdict);
     }
   }
-  if (blocks.size === calls.length) {
-    const limit = batch.config.toolRepeatRecovery?.attempts ?? 0;
-    const recovering =
-      !batch.signal?.aborted &&
-      (batch.toolPlan.recoveringRepeat || state.recovery.recoveriesUsed < limit);
+  const allBlocked = blocks.size === calls.length;
+  const limit = batch.config.toolRepeatRecovery?.attempts ?? 0;
+  const recovering =
+    allBlocked &&
+    !batch.signal?.aborted &&
+    (batch.toolPlan.recoveringRepeat || state.recovery.recoveriesUsed < limit);
+  for (const verdict of pending ?? []) {
+    batch.config.onToolRepeat?.(verdict, allBlocked && !recovering);
+  }
+  if (allBlocked) {
     if (recovering && !batch.toolPlan.recoveringRepeat) {
       batch.toolPlan.recoveringRepeat = true;
       state.recovery.recoveriesUsed++;
