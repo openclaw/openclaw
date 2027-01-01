@@ -7,6 +7,7 @@ import {
 } from "./composer-editor-mentions.tsx";
 import { composerSessionExtension, sessionLinkDecorations } from "./composer-editor-sessions.ts";
 import { composerSkillExtension, readComposerSkillChips } from "./composer-editor-skills.ts";
+import { composerWebLinkExtension, webLinkDecorations } from "./composer-editor-web-links.ts";
 
 export function mountReferenceComposerEditor(
   input: HTMLTextAreaElement,
@@ -24,7 +25,8 @@ export function mountReferenceComposerEditor(
     !reason &&
     !people.length &&
     !readComposerSkillChips(input.value, editingAt).length &&
-    !sessionLinkDecorations(input.value, application?.basePath ?? "")?.size
+    !sessionLinkDecorations(input.value, application?.basePath ?? "")?.size &&
+    !webLinkDecorations(input.value, editingAt)?.ranges.size
   ) {
     return undefined;
   }
@@ -38,6 +40,10 @@ export function mountReferenceComposerEditor(
         ? previousInput
         : nativeHistory,
     avatarUrls,
-    [composerSkillExtension(input), composerSessionExtension(input, application?.basePath ?? "")],
+    [
+      composerSkillExtension(input),
+      composerSessionExtension(input, application?.basePath ?? ""),
+      composerWebLinkExtension,
+    ],
   );
 }

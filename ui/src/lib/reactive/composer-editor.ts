@@ -17,7 +17,7 @@ export function createReferenceComposerBinding(
   return elementRef<HTMLTextAreaElement>((node) => {
     const native = new AbortController();
     let composing = false;
-    let editingSkillValue: string | undefined;
+    let editingValue: string | undefined;
     let entryHistory:
       | import("../../pages/chat/components/composer-editor-mentions.tsx").ComposerMentionSnapshot
       | undefined;
@@ -46,12 +46,12 @@ export function createReferenceComposerBinding(
           entryHistory,
           avatarUrls,
           reason,
-          editingSkillValue,
+          editingValue,
           previousInput,
         );
         if (editor) {
           entryHistory = previousInput = undefined;
-          editingSkillValue = undefined;
+          editingValue = undefined;
           native.abort();
           skillsLoader.dispose();
           skillProbe?.dispose();
@@ -91,7 +91,7 @@ export function createReferenceComposerBinding(
       (event) => {
         if (!composing) {
           skillProbe?.input(event);
-          editingSkillValue = event.inputType === "insertText" ? node.value : undefined;
+          editingValue = event.inputType === "insertText" ? node.value : undefined;
           previousInput = entryHistory;
           if (!skillProbe?.hasReferences()) {
             entryHistory = snapshot();
@@ -109,8 +109,9 @@ export function createReferenceComposerBinding(
         if (
           mentions().length ||
           node.value.includes("/chat?session=") ||
+          /https?:\/\//iu.test(node.value) ||
           (skillProbe && slashSkill) ||
-          skillProbe?.hasReferences(editingSkillValue)
+          skillProbe?.hasReferences(editingValue)
         ) {
           void activate();
         } else if (!skillProbe && (node.value.includes("$") || slashSkill)) {

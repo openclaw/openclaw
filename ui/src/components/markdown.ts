@@ -153,6 +153,12 @@ const markdownParser = createMarkdownParser(isMarkdownHostFileHref);
 
 export const unescapeMarkdownText = markdownParser.utils.unescapeAll;
 
+export function matchMarkdownWebLinks(source: string) {
+  return (markdownParser.linkify.match(source) ?? []).filter(
+    (match) => match.schema === "https:" || match.schema === "http:",
+  );
+}
+
 export function parseMarkdownTokens(source: string, options: MarkdownRenderEnv) {
   return markdownParser.parse(source, options);
 }

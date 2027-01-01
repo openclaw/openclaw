@@ -73,6 +73,67 @@ it("reveals a fenced session reference when only its opening fence is removed", 
   expect(session()?.textContent).toBe("Design notes");
 });
 
+it("waits for a space after a typed URL and lets the author edit it in place", async () => {
+  const f = fixture("");
+  const raw = "https://docs.example.org/start?x=2#notes";
+  const chip = () => f.surface.querySelector<HTMLButtonElement>(".chat-composer-web-link");
+  focusComposerInput(f.input);
+  await userEvent.keyboard(raw);
+  expect(readComposerEditor(f.input)).toBeUndefined();
+  await userEvent.keyboard(" ");
+  await expect.poll(chip).not.toBeNull();
+  expect(chip()?.textContent).toBe("docs.example.org/start");
+  expect(chip()?.title).toBe(raw);
+  await userEvent.click(chip()!);
+  expect(chip()).toBeNull();
+  expect(f.view().contentDOM.textContent).toContain(raw);
+  await userEvent.keyboard("{Backspace} ");
+  expect(chip()?.title).toBe(raw.slice(0, -1));
+  expect(f.input.value).toBe(`${raw.slice(0, -1)}  `);
+});
+
+it("reveals the URL under the cursor without expanding an earlier chip", async () => {
+  const f = fixture("https://example.org ");
+  const chips = () => f.surface.querySelectorAll(".chat-composer-web-link");
+  await expect.poll(() => chips().length).toBe(1);
+  focusComposerInput(f.input);
+  selectComposerInput(f.input, f.input.value.length, f.input.value.length);
+  const raw = "https://example.net/a";
+  await userEvent.keyboard(raw);
+  expect(chips()).toHaveLength(1);
+  await userEvent.keyboard(" ");
+  expect(chips()).toHaveLength(2);
+  await userEvent.keyboard("{ArrowLeft}{ArrowLeft}");
+  expect(chips()).toHaveLength(1);
+  expect(f.view().contentDOM.textContent).toContain(raw);
+  await userEvent.keyboard("b");
+  expect(f.input.value).toBe("https://example.org https://example.net/ba ");
+});
+
+it("chips only bare web URLs on paste and copies the exact source alongside session chips", async () => {
+  const f = fixture("");
+  const raw = "HTTP://Example.org/a_(b)?v=%2F#part";
+  const message = `See (${raw}). [Design](/chat?session=agent:main:design) [docs](${raw}) <${raw}> \`${raw}\`\n~~~\n${raw}\n~~~`;
+  focusComposerInput(f.input);
+  f.input.value = message;
+  f.input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste" }));
+  const chips = () => f.surface.querySelectorAll(".chat-composer-web-link");
+  await expect.poll(() => chips().length).toBe(1);
+  expect(chips()[0]?.getAttribute("aria-label")).toBe(raw);
+  expect(f.surface.querySelector(".markdown-session-link--titled")?.textContent).toBe("Design");
+  selectComposerInput(f.input, 0, message.length);
+  const clipboard = new DataTransfer();
+  f.view().contentDOM.dispatchEvent(
+    new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData: clipboard }),
+  );
+  expect(clipboard.getData("text/plain")).toBe(message);
+  expect(undo(f.view())).toBe(true);
+  expect(f.input.value).toBe("");
+  expect(redo(f.view())).toBe(true);
+  expect(f.input.value).toBe(message);
+  expect(chips()).toHaveLength(1);
+});
+
 it("restores the selected draft text as soon as the rich composer regains focus", async () => {
   const f = fixture("Use $clawhub later");
   await expect.poll(f.chip).not.toBeNull();
