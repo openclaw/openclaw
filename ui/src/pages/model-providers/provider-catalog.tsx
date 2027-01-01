@@ -98,6 +98,11 @@ export function ProviderCatalog(props: {
   const accountsOnly = () =>
     !localOnly() && (props.method === "subscription" || props.method === "api-key");
   const result = () => (props.setup?.page.phase === "ready" ? props.setup.page.result : undefined);
+  const localRetryLabel = () =>
+    t("modelProviders.actionNamed", {
+      action: t("common.retry"),
+      name: t("modelProviders.catalog.localModels"),
+    });
   const refreshDisabled = () => {
     const setup = props.setup;
     return (
@@ -639,6 +644,7 @@ export function ProviderCatalog(props: {
                             <button
                               type="button"
                               class="btn btn--sm"
+                              aria-label={localRetryLabel()}
                               onClick={() => {
                                 props.setup?.onDetect();
                                 reset();
@@ -692,10 +698,7 @@ export function ProviderCatalog(props: {
               <button
                 type="button"
                 class="btn btn--sm"
-                aria-label={t("modelProviders.actionNamed", {
-                  action: t("common.retry"),
-                  name: t("modelProviders.catalog.localModels"),
-                })}
+                aria-label={localRetryLabel()}
                 onClick={() => retry()()}
               >
                 {t("common.retry")}
