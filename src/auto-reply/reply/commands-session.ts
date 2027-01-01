@@ -65,6 +65,8 @@ const SESSION_DURATION_OFF_VALUES = new Set(["off", "disable", "disabled", "none
 const SESSION_ACTION_IDLE = "idle";
 const SESSION_ACTION_MAX_AGE = "max-age";
 const SESSION_ACTION_UNBIND = "unbind";
+const PRIVATE_EXPIRY_NOTICE =
+  " When that happens, this DM leaves private mode and goes back to its usual session, where OpenClaw can save new messages to memory again.";
 const SESSION_COMMAND_USAGE =
   "Usage: /session idle <duration|off> | /session max-age <duration|off> | /session unbind (example: /session idle 24h)";
 
@@ -445,7 +447,7 @@ export const handleSessionCommand: CommandHandler = defineAuthorizedTextCommand(
     const expiryLabel = formatSessionExpiry(Math.min(...expiries));
 
     return sessionCommandReply(
-      `✅ ${settingLabel} set to ${formatThreadBindingDurationLabel(durationMs)} for ${updatedBindings.length} binding${updatedBindings.length === 1 ? "" : "s"} (${expiryDescription} at ${expiryLabel}).`,
+      `✅ ${settingLabel} set to ${formatThreadBindingDurationLabel(durationMs)} for ${updatedBindings.length} binding${updatedBindings.length === 1 ? "" : "s"} (${expiryDescription} at ${expiryLabel}).${isPrivateDmRoute(activeBinding) ? PRIVATE_EXPIRY_NOTICE : ""}`,
     );
   },
 );
