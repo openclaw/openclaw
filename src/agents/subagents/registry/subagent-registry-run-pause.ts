@@ -162,7 +162,9 @@ export async function claimSubagentYieldInRuns(params: {
         ...entry,
         waitForMessage: true,
         recovery: messageWaitRegistered ? "checkpoint" : undefined,
-        pauseMessage: messageWaitRegistered ? capPauseMessage(params.acknowledgment) : undefined,
+        pauseMessage: messageWaitRegistered
+          ? (capPauseMessage(params.acknowledgment) ?? PAUSE_MESSAGE)
+          : undefined,
       };
       return { value: { messageWaitRegistered }, postimages: new Map([[entry.runId, next]]) };
     },

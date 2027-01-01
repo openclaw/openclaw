@@ -375,6 +375,17 @@ export function registerYieldFollowupAdoptionTests({
     });
   });
 
+  it("does not repeat a question that the parent read before the upgrade", async () => {
+    await arrangeYieldingChild();
+    await updateFixtureRun(pausedId, (entry) => {
+      entry.pauseMessage = undefined;
+    });
+    await settleLifecycle(endedEvent(pausedId));
+    await getRegistry().testing.sweepOnceForTests();
+    expect(requireRun(pausedId, requester).pauseReason).toBe("sessions_yield");
+    expect(deliverPauseNotice).not.toHaveBeenCalled();
+  });
+
   it("quietly settles a message wait once its requester sends a separate follow-up", async () => {
     await arrangeYieldingChild();
     await settleLifecycle(endedEvent(pausedId));

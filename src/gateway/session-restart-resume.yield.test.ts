@@ -142,6 +142,7 @@ it.for([
       waitForMessage: ["message", "retired-message", "stale-requester"].includes(source)
         ? true
         : undefined,
+      pauseMessage: "Which one?",
       ...pausedRequesterTurn(source === "stale-requester" ? "older-root-run" : runId),
     });
     subagentRuns.set(childRunId, child);
