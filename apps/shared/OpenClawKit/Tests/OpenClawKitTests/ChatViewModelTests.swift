@@ -919,7 +919,7 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
     private let thinkingPatchResults: [OpenClawChatModelPatchResult?]
     private let commandResponses: [[OpenClawChatCommandChoice]]
     private let requestHistoryHook: (@Sendable (String) async throws -> Void)?
-    private let liveConnection: Bool?
+    let liveConnection: Mutex<Bool?>
     private let historyCursorHook: (@Sendable (String, String?) async throws -> OpenClawChatHistoryPayload)?
     private let fetchProgressCardHook: (@Sendable (String, String?) async throws -> ProgressCard?)?
     private let advertisedMethodHook: (@Sendable (String) async -> Bool?)?
@@ -1011,7 +1011,7 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
         self.thinkingPatchResults = thinkingPatchResults
         self.commandResponses = commandResponses
         self.requestHistoryHook = requestHistoryHook
-        self.liveConnection = liveConnection
+        self.liveConnection = Mutex(liveConnection)
         self.fetchProgressCardHook = fetchProgressCardHook
         self.advertisedMethodHook = advertisedMethodHook
         self.historyResponseHook = historyResponseHook
@@ -1085,7 +1085,7 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
     }
 
     func hasLiveConnection() async -> Bool? {
-        self.liveConnection
+        self.liveConnection.withLock { $0 }
     }
 
     func requestHistory(sessionKey: String, cursor: String?, inputRunIDs: [String]) async throws
@@ -4160,7 +4160,7 @@ struct ChatViewModelTests {
     @Test(arguments: [true, false])
     @MainActor func `an open chat catches up by itself after a failed load`(hasMessages: Bool) async {
         let reads = AsyncCounter()
-        let (_, vm) = await makeViewModel(
+        let (transport, vm) = await makeViewModel(
             historyResponses: [
                 hasMessages ? textHistory(assistantText("Saved reply", at: 1)) : historyPayload(),
                 textHistory(assistantText("Newer reply", at: 2)),
@@ -4177,7 +4177,12 @@ struct ChatViewModelTests {
         try? await Task.sleep(for: .milliseconds(100))
         #expect(await reads.current() == 2)
 
+        transport.liveConnection.withLock { $0 = false }
         vm.setComposerPresentationActive(true)
+        try? await Task.sleep(for: .milliseconds(300))
+        #expect(await reads.current() == 2)
+
+        transport.liveConnection.withLock { $0 = true }
         for _ in 0..<200 where vm.chatLoadFailure != nil {
             try? await Task.sleep(for: .milliseconds(10))
         }
@@ -4215,7 +4220,7 @@ struct ChatViewModelTests {
         #expect(vm.messages.last?.content.first?.text == "Newer reply")
     }
 
-    @Test @MainActor func `an empty chat keeps its notice when only live updates came back`() async {
+    @Test @MainActor func `an empty chat says why it was refused after live updates came back`() async {
         let phase = AsyncCounter()
         let (transport, vm) = await makeViewModel(
             historyResponses: [historyPayload()],
@@ -4239,7 +4244,7 @@ struct ChatViewModelTests {
         }
         #expect(vm.chatLoadRecovery == nil)
         #expect(vm.liveUpdatesError == nil)
-        #expect(vm.chatLoadFailure?.reason == .timedOut)
+        #expect(vm.chatLoadFailure?.reason == .unrecognized)
         #expect(vm.errorText == "Couldn’t load this chat.")
     }
 

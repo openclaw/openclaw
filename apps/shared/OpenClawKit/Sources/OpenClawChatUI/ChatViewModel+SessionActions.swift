@@ -52,11 +52,17 @@ extension OpenClawChatViewModel {
             var delay = firstDelay
             while true {
                 try? await Task.sleep(for: delay)
-                guard let self, self.chatLoadRecovery == id else { return }
+                guard let self else { return }
+                let connected = await self.transport.hasLiveConnection() != false
+                guard self.chatLoadRecovery == id else { return }
                 guard !self.isTransportDetached, self.isCurrentSession(session) else { break }
-                guard self.outboxRestoreEvidence.isComposerPresentationActive, !self.isLoading,
+                guard connected, self.outboxRestoreEvidence.isComposerPresentationActive, !self.isLoading,
                       self.pendingTransportRecoveryID == nil else { continue }
-                if let error = await self.catchUp(session: session), !Self.canRecoverChatLoad(after: error) { break }
+                if let error = await self.catchUp(session: session), !Self.canRecoverChatLoad(after: error) {
+                    guard self.chatLoadRecovery == id, self.isCurrentSession(session) else { return }
+                    self.reportChatLoadFailure(error, catchingUp: self.hasTranscriptContent)
+                    return
+                }
                 delay = min(delay * 2, firstDelay * 6)
             }
             if self?.chatLoadRecovery == id { self?.chatLoadRecovery = nil }
