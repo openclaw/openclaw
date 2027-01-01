@@ -267,13 +267,18 @@ async function requiredCapacityChecks(io, github, branch) {
     throw new Error("Incomplete or unsupported required-check policy");
   }
   const checks = [];
+  let strict = false;
   for (const rule of data) {
     if (rule.type !== "required_status_checks") {
       continue;
     }
-    if (!Array.isArray(rule.parameters?.required_status_checks)) {
+    if (
+      !Array.isArray(rule.parameters?.required_status_checks) ||
+      typeof rule.parameters.strict_required_status_checks_policy !== "boolean"
+    ) {
       throw new Error("Incomplete required-check policy");
     }
+    strict ||= rule.parameters.strict_required_status_checks_policy;
     for (const check of rule.parameters.required_status_checks) {
       if (
         !check?.context ||
@@ -286,18 +291,21 @@ async function requiredCapacityChecks(io, github, branch) {
     }
   }
   const response = await io.graphql(
-    `query($owner:String!,$repo:String!,$branch:String!){rateLimit{remaining resetAt cost} repository(owner:$owner,name:$repo){ref(qualifiedName:$branch){branchProtectionRule{requiresStatusChecks requiredStatusChecks{context app{databaseId}}}}}}`,
+    `query($owner:String!,$repo:String!,$branch:String!){rateLimit{remaining resetAt cost} repository(owner:$owner,name:$repo){ref(qualifiedName:$branch){branchProtectionRule{requiresStatusChecks requiresStrictStatusChecks requiredStatusChecks{context app{databaseId}}}}}}`,
     { branch: `refs/heads/${branch}` },
   );
   const classic = response.repository?.ref?.branchProtectionRule;
   if (
     classic !== null &&
     (typeof classic?.requiresStatusChecks !== "boolean" ||
-      (classic.requiresStatusChecks && !Array.isArray(classic.requiredStatusChecks)))
+      (classic.requiresStatusChecks &&
+        (typeof classic.requiresStrictStatusChecks !== "boolean" ||
+          !Array.isArray(classic.requiredStatusChecks))))
   ) {
     throw new Error("Incomplete classic branch protection");
   }
   if (classic?.requiresStatusChecks) {
+    strict ||= classic.requiresStrictStatusChecks;
     for (const check of classic.requiredStatusChecks) {
       if (
         !check?.context ||
@@ -310,18 +318,42 @@ async function requiredCapacityChecks(io, github, branch) {
       checks.push({ context: check.context, integration_id: check.app?.databaseId ?? null });
     }
   }
-  return checks
-    .filter(
-      (check, index) =>
-        checks.findIndex(
-          (other) =>
-            other.context === check.context && other.integration_id === check.integration_id,
-        ) === index,
-    )
-    .toSorted(
-      (a, b) =>
-        a.context.localeCompare(b.context) || (a.integration_id ?? 0) - (b.integration_id ?? 0),
-    );
+  return {
+    strict,
+    checks: checks
+      .filter(
+        (check, index) =>
+          checks.findIndex(
+            (other) =>
+              other.context === check.context && other.integration_id === check.integration_id,
+          ) === index,
+      )
+      .toSorted(
+        (a, b) =>
+          a.context.localeCompare(b.context) || (a.integration_id ?? 0) - (b.integration_id ?? 0),
+      ),
+  };
+}
+
+async function currentBaseIncluded(io, checksGithub, pr) {
+  if (!/^[a-f0-9]{40}$/.test(pr.base?.sha ?? "")) {
+    throw new Error("Unverified required base commit");
+  }
+  const { data } = await io.call(
+    checksGithub.rest.repos.compareCommitsWithBasehead,
+    {
+      basehead: `${pr.base.sha}...${pr.head.sha}`,
+      per_page: 1,
+    },
+    "checks",
+  );
+  if (
+    data.base_commit?.sha !== pr.base.sha ||
+    !["ahead", "identical", "behind", "diverged"].includes(data.status)
+  ) {
+    throw new Error("Incomplete required base comparison");
+  }
+  return ["ahead", "identical"].includes(data.status);
 }
 
 async function lastCommentDeletion(io, number) {
@@ -427,6 +459,7 @@ async function capacityMergeResults(snapshot, io, github, checksGithub) {
     current.merge_commit_sha !== sha ||
     admissionKey(current) !== admissionKey(pr) ||
     current.base?.ref !== pr.base.ref ||
+    current.base?.sha !== pr.base.sha ||
     current.base?.repo?.id !== pr.base.repo.id ||
     current.updated_at !== pr.updated_at
   ) {
@@ -528,7 +561,15 @@ export async function readContributorCapacity({
         if (!requirements.has(branch)) {
           requirements.set(branch, await requiredCapacityChecks(io, github, branch));
         }
-        snapshot.requiredChecks = requirements.get(branch);
+        const policy = requirements.get(branch);
+        snapshot.requiredChecks = policy.checks;
+        snapshot.strictChecks = policy.strict;
+        snapshot.baseUpToDate =
+          !policy.strict || (await currentBaseIncluded(io, checksGithub, snapshot.pr));
+        if (!snapshot.baseUpToDate) {
+          snapshots.push(snapshot);
+          continue;
+        }
         snapshot.lastCommentDeletedAt = await lastCommentDeletion(io, item.number);
         snapshot.baseChangedAt = await capacityBaseChangedAt(io, github, snapshot.pr, now);
         snapshot.mergeResults = await capacityMergeResults(snapshot, io, github, checksGithub);

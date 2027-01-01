@@ -175,6 +175,7 @@ function harness(entries, number = entries.at(-1).pr.number, action = "opened") 
         {
           type: "required_status_checks",
           parameters: {
+            strict_required_status_checks_policy: false,
             required_status_checks: [{ context: "openclaw/ci-gate", integration_id: 15368 }],
           },
         },
@@ -1513,7 +1514,10 @@ describe("protected contributor capacity", () => {
         data: [
           {
             type: "required_status_checks",
-            parameters: { required_status_checks: [{ context: "extra", integration_id: 15368 }] },
+            parameters: {
+              strict_required_status_checks_policy: false,
+              required_status_checks: [{ context: "extra", integration_id: 15368 }],
+            },
           },
         ],
       });
@@ -1553,6 +1557,7 @@ describe("protected contributor capacity", () => {
         {
           type: "required_status_checks",
           parameters: {
+            strict_required_status_checks_policy: false,
             required_status_checks: [
               { context: "openclaw/ci-gate", integration_id: 15368 },
               { context: "new-required-check", integration_id: 15368 },
@@ -1575,7 +1580,7 @@ describe("protected contributor capacity", () => {
     check.conclusion = "success";
     assert.equal((await h.read()).status, "admit");
   });
-  for (const mismatch of ["PR", "base", "time", "association"]) {
+  for (const mismatch of ["PR", "base", "time"]) {
     it(`reconciles an additional required check with an unverified ${mismatch}`, async () => {
       const h = harness(inventory(21, 1));
       const s = h.state.get(1);
@@ -1584,6 +1589,7 @@ describe("protected contributor capacity", () => {
           {
             type: "required_status_checks",
             parameters: {
+              strict_required_status_checks_policy: false,
               required_status_checks: [{ context: "extra", integration_id: 15368 }],
             },
           },
@@ -1607,14 +1613,85 @@ describe("protected contributor capacity", () => {
       if (mismatch === "time") {
         extra.started_at = "2026-12-18T00:00:00Z";
       }
-      if (mismatch === "association") {
-        extra.pull_requests = [];
-      }
       assert.equal((await h.read()).status, "reconcile");
       await h.run();
       assert.deepEqual(closed(h), []);
     });
   }
+  it("attributes empty fork-check associations through their verified workflow suite", async () => {
+    const h = harness(inventory(21, 1));
+    const s = h.state.get(1);
+    h.github.request = async () => ({
+      data: [
+        {
+          type: "required_status_checks",
+          parameters: {
+            strict_required_status_checks_policy: false,
+            required_status_checks: [{ context: "extra", integration_id: 15368 }],
+          },
+        },
+      ],
+    });
+    const check = workflowCheck(s);
+    check.pull_requests = [];
+    s.runs.push(check);
+    assert.equal((await h.read()).status, "admit");
+    s.workflowRuns.at(-1).pull_requests = [];
+    assert.equal((await h.read()).status, "admit");
+    const other = entry(999);
+    other.pr.head = structuredClone(s.pr.head);
+    other.pr.base.ref = "release";
+    other.pr.state = "closed";
+    h.state.set(999, other);
+    assert.equal((await h.read()).status, "reconcile");
+    await h.run();
+    assert.deepEqual(closed(h), []);
+  });
+
+  for (const source of ["ruleset", "classic"]) {
+    it(`counts a behind PR as active only under strict ${source} policy`, async () => {
+      const h = harness(inventory(21, 1));
+      const s = h.state.get(1);
+      if (source === "ruleset") {
+        const request = h.github.request;
+        h.github.request = async (...args) => {
+          const response = await request(...args);
+          response.data[0].parameters.strict_required_status_checks_policy = true;
+          return response;
+        };
+      } else {
+        const read = h.github.graphql;
+        h.github.graphql = async (query, vars) =>
+          vars.branch
+            ? {
+                rateLimit: { remaining: 5000, cost: 1 },
+                repository: {
+                  ref: {
+                    branchProtectionRule: {
+                      requiresStatusChecks: true,
+                      requiresStrictStatusChecks: true,
+                      requiredStatusChecks: [],
+                    },
+                  },
+                },
+              }
+            : read(query, vars);
+      }
+      let freshness = "diverged";
+      h.github.rest.repos.compareCommitsWithBasehead = async (params) => {
+        assert.equal(params.basehead, `${s.pr.base.sha}...${s.pr.head.sha}`);
+        return { data: { base_commit: { sha: s.pr.base.sha }, status: freshness } };
+      };
+      assert.equal((await h.read()).status, "restrict");
+      freshness = "ahead";
+      assert.equal((await h.read()).status, "admit");
+      freshness = "missing";
+      assert.equal((await h.read()).status, "reconcile");
+      await h.run();
+      assert.deepEqual(closed(h), []);
+    });
+  }
+
   it("selects the newest applicable required check instead of another PR's newer result", async () => {
     const h = harness(inventory(21, 1));
     const s = h.state.get(1);
@@ -1623,6 +1700,7 @@ describe("protected contributor capacity", () => {
         {
           type: "required_status_checks",
           parameters: {
+            strict_required_status_checks_policy: false,
             required_status_checks: [{ context: "extra", integration_id: 15368 }],
           },
         },
@@ -1645,7 +1723,10 @@ describe("protected contributor capacity", () => {
       data: [
         {
           type: "required_status_checks",
-          parameters: { required_status_checks: [{ context: "extra", integration_id: null }] },
+          parameters: {
+            strict_required_status_checks_policy: false,
+            required_status_checks: [{ context: "extra", integration_id: null }],
+          },
         },
       ],
     });
@@ -1675,6 +1756,7 @@ describe("protected contributor capacity", () => {
     const read = h.github.graphql;
     let rule = {
       requiresStatusChecks: true,
+      requiresStrictStatusChecks: false,
       requiredStatusChecks: [{ context: "classic-check", app: { databaseId: 15368 } }],
     };
     h.github.graphql = async (query, vars) =>
@@ -1730,6 +1812,7 @@ describe("protected contributor capacity", () => {
     {
       branchProtectionRule: {
         requiresStatusChecks: true,
+        requiresStrictStatusChecks: false,
         requiredStatusChecks: [{ context: "extra" }],
       },
     },
@@ -1754,6 +1837,7 @@ describe("protected contributor capacity", () => {
         {
           type: "required_status_checks",
           parameters: {
+            strict_required_status_checks_policy: false,
             required_status_checks: [{ context: "legacy extra", integration_id: null }],
           },
         },
@@ -1800,6 +1884,7 @@ describe("protected contributor capacity", () => {
           {
             type: "required_status_checks",
             parameters: {
+              strict_required_status_checks_policy: false,
               required_status_checks: [
                 {
                   context:
@@ -1913,6 +1998,7 @@ describe("protected contributor capacity", () => {
         {
           type: "required_status_checks",
           parameters: {
+            strict_required_status_checks_policy: false,
             required_status_checks: [
               { context: "openclaw/ci-gate", integration_id: 15368 },
               { context: "extra", integration_id: 15368 },

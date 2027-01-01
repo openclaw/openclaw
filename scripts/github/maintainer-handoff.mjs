@@ -233,6 +233,9 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   if (ineligible) {
     return no(ineligible);
   }
+  if (snapshot.strictChecks && snapshot.baseUpToDate === false) {
+    return no("base-update-required");
+  }
   if (snapshot.unstable || snapshot.historyProtection || snapshot.activityProtection) {
     return { state: "unknown", reason: "incomplete-handoff-evidence" };
   }
@@ -481,6 +484,7 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt) {
   const merge = snapshot.mergeResults;
   if (
     snapshot.pr.mergeable !== true ||
+    (snapshot.strictChecks && snapshot.baseUpToDate !== true) ||
     merge?.sha !== snapshot.pr.merge_commit_sha ||
     !merge?.runs ||
     !merge?.statuses
@@ -506,6 +510,9 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt) {
             candidate.app?.id === requirement.integration_id) &&
           (useMerge ||
             candidate.check_suite?.id === gate.check_suite.id ||
+            (Array.isArray(candidate.pull_requests) &&
+              candidate.pull_requests.length === 0 &&
+              currentActionsSuite(snapshot, candidate, gate, useMerge, baseChangedAt)) ||
             (time(candidate.started_at) >= Math.max(baseChangedAt, time(snapshot.pr.created_at)) &&
               candidate.pull_requests?.some(
                 (item) =>
