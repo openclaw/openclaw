@@ -61,6 +61,7 @@ export function copySessionPendingInputWorkerFacts(
     idempotencyKey: owner.idempotencyKey,
     lifecycleGeneration: owner.lifecycleGeneration,
     messageJson: owner.messageJson,
+    deferredChatRecovery: owner.deferredChatRecovery,
     redeliveredMedia: owner.redeliveredMedia,
     mentionInvitation: owner.mentionInvitation,
     preparedAuthority:

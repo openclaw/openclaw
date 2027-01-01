@@ -258,6 +258,8 @@ These fields do not prove that the run stopped, and their absence does not prove
 
 With `--json --deliver`, the response includes `deliveryStatus`. Gateway runs also return it at `result.deliveryStatus`.
 
+Without `--json`, a Gateway run with best-effort delivery prints `Reply not delivered to <channel>: <reason>` on stderr when the send fails. The command still exits `0`, or `1` if the Gateway could not record the delivery and did not send the reply.
+
 ```json
 {
   "payloads": [{ "text": "Report ready", "mediaUrl": null }],
@@ -279,17 +281,25 @@ With `--json --deliver`, the response includes `deliveryStatus`. Gateway runs al
 | `partial_failed` | At least one payload was sent before another failed. Resending everything duplicates it.   |
 | `failed`         | Nothing was confirmed as sent, or the target was invalid.                                  |
 
-| Field             | Meaning                                                                                                                                                                                                                             |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `requested`       | Always `true` when the object is present.                                                                                                                                                                                           |
-| `attempted`       | `false` when delivery stopped before sending.                                                                                                                                                                                       |
-| `succeeded`       | `true`, `false`, or `"partial"`.                                                                                                                                                                                                    |
-| `reason`          | Known values include `cancelled_by_message_sending_hook`, `no_visible_payload`, `no_visible_result`, `channel_resolved_to_internal`, `unknown_channel`, `invalid_delivery_target`, and `no_delivery_target`. Accept unknown values. |
-| `resultCount`     | Number of channel send results, when available.                                                                                                                                                                                     |
-| `sentBeforeError` | `true` when a partial failure sent at least one payload.                                                                                                                                                                            |
-| `error`           | `true` for failed and partly failed sends.                                                                                                                                                                                          |
-| `errorMessage`    | Delivery error text, when available.                                                                                                                                                                                                |
-| `payloadOutcomes` | Optional per-payload results: `index`, `status`, `reason`, `resultCount`, `error`, `stage`, `sentBeforeError`, or hook metadata.                                                                                                    |
+| Field             | Meaning                                                                                                                                                                                                                                                                                        |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `requested`       | Always `true` when the object is present.                                                                                                                                                                                                                                                      |
+| `attempted`       | `false` when delivery stopped before sending.                                                                                                                                                                                                                                                  |
+| `succeeded`       | `true`, `false`, or `"partial"`.                                                                                                                                                                                                                                                               |
+| `reason`          | Known values include `cancelled_by_message_sending_hook`, `no_visible_payload`, `no_visible_result`, `channel_resolved_to_internal`, `unknown_channel`, `invalid_delivery_target`, `no_delivery_target`, `delivery_pending`, `delivery_unknown`, and `delivery_failed`. Accept unknown values. |
+| `resultCount`     | Number of channel send results, when available.                                                                                                                                                                                                                                                |
+| `sentBeforeError` | `true` when a partial failure sent at least one payload.                                                                                                                                                                                                                                       |
+| `error`           | `true` for failed and partly failed sends.                                                                                                                                                                                                                                                     |
+| `errorMessage`    | Delivery error text, when available.                                                                                                                                                                                                                                                           |
+| `payloadOutcomes` | Optional per-payload results: `index`, `status`, `reason`, `resultCount`, `error`, `stage`, `sentBeforeError`, or hook metadata.                                                                                                                                                               |
+
+When a request arrives again with the same key, for example because a client resends it after a lost connection, the Gateway returns the saved reply instead of running the turn twice. Running the command yourself a second time creates a new key and a new turn. With `--deliver`, the Gateway also checks the first delivery:
+
+- If the reply was sent, `status` is `sent` and nothing is sent again.
+- If a plain text reply was surely not sent, the Gateway sends it once.
+- With `delivery_pending`, the send is not confirmed yet and the Gateway is still working on it. The command exits `1`. It waits up to 30 seconds for the confirmation, or as long as `--timeout` allows.
+- With `delivery_failed`, the reply was not sent, and `errorMessage` says why. The command exits `1`.
+- With `delivery_unknown`, the Gateway cannot tell whether the reply arrived. It is not sent again, and the command exits `1`. Check the channel before you send the reply yourself.
 
 ## Related
 
