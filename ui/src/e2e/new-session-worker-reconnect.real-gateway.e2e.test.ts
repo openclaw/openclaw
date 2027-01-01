@@ -109,17 +109,16 @@ suite.define(() => {
           const dispatches: unknown[] = [];
           const sends: string[] = [];
           const accepted: boolean[] = [];
-          const replies: string[] = [];
-          let failing = true;
           let connections = 0;
+          let connectionsAtDrop: number | undefined;
           await page.routeWebSocket(`ws://127.0.0.1:${instance.port}/**`, (socket) => {
             connections++;
             const server = socket.connectToServer();
             const frames = new ControlUiWebSocketFrames();
-            let dispatchId: string | undefined;
-            const watched = new Map<string, string>();
+            const sendIds = new Set<string>();
+            let requested = false;
             const drop = async () => {
-              failing = false;
+              connectionsAtDrop = connections;
               const loss = { code: 3999, reason: "fixture link loss" };
               await server.close(loss);
               await socket.close(loss);
@@ -127,38 +126,35 @@ suite.define(() => {
             socket.onMessage((message) => {
               frames.sent(message);
               const frame: GatewayFrame = JSON.parse(String(message));
-              if (frame.type === "req") {
-                if (frame.method === "sessions.dispatch") {
-                  dispatches.push(frame.params);
-                  watched.set(frame.id, frame.method);
-                  if (failing) {
-                    dispatchId = frame.id;
-                    if (lost === "request") {
-                      void drop();
-                      return;
-                    }
-                  }
-                } else if (frame.method === "chat.send") {
-                  sends.push((frame.params as { message: string }).message);
-                  watched.set(frame.id, frame.method);
-                } else if (frame.method === "sessions.describe" && !failing) {
-                  watched.set(frame.id, frame.method);
+              if (frame.type === "req" && frame.method === "sessions.dispatch") {
+                dispatches.push(frame.params);
+                requested = connectionsAtDrop === undefined;
+                if (requested && lost === "request") {
+                  void drop();
+                  return;
                 }
+              }
+              if (frame.type === "req" && frame.method === "chat.send") {
+                sends.push((frame.params as { message: string }).message);
+                sendIds.add(frame.id);
               }
               server.send(message);
             });
             server.onMessage((message) => {
               const observed = frames.received(message);
-              const method = observed?.responseId && watched.get(observed.responseId);
-              if (method === "chat.send") {
+              if (requested) {
+                if (
+                  connectionsAtDrop === undefined &&
+                  /"state":"(requested|provisioning)"/u.test(String(message))
+                ) {
+                  void drop();
+                }
+                if (connectionsAtDrop !== undefined) {
+                  return;
+                }
+              }
+              if (observed?.responseId && sendIds.has(observed.responseId)) {
                 accepted.push((JSON.parse(String(message)) as { ok: boolean }).ok);
-              }
-              if (method) {
-                replies.push(`${method} ${String(message).slice(0, 400)}`);
-              }
-              if (failing && dispatchId && observed?.responseId === dispatchId) {
-                void drop();
-                return;
               }
               socket.send(message);
             });
@@ -169,28 +165,22 @@ suite.define(() => {
           await page.locator("#new-session-where-trigger").click();
           const where = page.locator(".oc-popover.new-session-page__where-popover");
           await where.waitFor();
-          await page.screenshot({ path: path.join(suite.artifactDir, `where-${lost}.png`) });
           await where.getByRole("button", { name: WORKER }).first().click();
           const message = `Work on the lost ${lost}.`;
           await page.locator(".new-session-page__message").fill(message);
           await page.getByRole("button", { name: "Start session" }).click();
-          const shot = (name: string) =>
-            page.screenshot({
-              path: path.join(suite.artifactDir, `worker-${lost}-${name}.png`),
-              animations: "disabled",
-            });
           try {
-            await expect.poll(() => dispatches.length, { timeout: 30_000 }).toBeGreaterThan(0);
-            await expect.poll(() => connections, { timeout: 60_000 }).toBeGreaterThan(1);
+            await expect.poll(() => connectionsAtDrop, { timeout: 30_000 }).toBeDefined();
+            await expect
+              .poll(() => connections, { timeout: 60_000 })
+              .toBeGreaterThan(connectionsAtDrop!);
             await expect.poll(() => accepted, { timeout: 30_000 }).toEqual([true]);
             expect(sends).toEqual([message]);
           } finally {
-            await shot("end");
-            console.log(
-              `F18 ${lost}`,
-              JSON.stringify({ dispatches, sends, connections, replies: replies.slice(0, 8) }),
-              JSON.stringify(await page.getByRole("alert").allTextContents()),
-            );
+            await page.screenshot({
+              path: path.join(suite.artifactDir, `worker-${lost}-end.png`),
+              animations: "disabled",
+            });
           }
           expect(await page.getByRole("alert").filter({ visible: true }).allTextContents()).toEqual(
             [],

@@ -452,6 +452,8 @@ suite.define(() => {
         const connects = (await gateway.getRequests("connect")).length;
         await gateway.closeLatest(1006, "test reconnect");
         await gateway.waitForRequest("connect", { after: connects });
+        await page.goto(new URL(controlUiSessionPath(abandonedKey), suite.server.baseUrl).href);
+        await page.getByText("Not sent", { exact: true }).waitFor({ timeout: 30_000 });
         await expect
           .poll(async () => ({
             phase: (await readRecovery(page))?.phase,
