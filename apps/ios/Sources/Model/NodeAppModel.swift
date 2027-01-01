@@ -42,6 +42,16 @@ private struct ApprovalInboxDiscovery: Decodable {
     let expiresAtMs: Double
 }
 
+/// A wallpaper resolved for one gateway+profile scope. The display layer
+/// re-checks the live connection scope before showing it, so artwork never
+/// carries across gateways or profiles.
+struct ChatWallpaperResolution: Equatable {
+    let gatewayID: String
+    let profileID: String
+    let preference: GatewayUserBackground.Preference
+    let imageData: Data
+}
+
 private protocol ExecApprovalTerminalSnapshot {
     var id: String { get }
     var urlpath: String { get }
@@ -607,6 +617,19 @@ final class NodeAppModel {
     private var gatewaySessionScope: String?
     @ObservationIgnored private var chatSessionRoutingGatewayKey: GatewayStableIdentifier.Key?
     var gatewayAccentColorHex: String?
+    /// Wallpaper resolved for the connected gateway+profile; nil keeps the
+    /// default chat background. Cleared before any scope change can render.
+    private(set) var chatWallpaper: ChatWallpaperResolution?
+    /// In-memory only: bytes re-fetch after relaunch; keyed by gateway, profile, asset.
+    @ObservationIgnored private var chatWallpaperImageCache: [String: Data] = [:]
+    /// Test seam: nil uses the private Control UI image mount.
+    @ObservationIgnored var chatWallpaperImageFetcher: ((String) async -> Data?)?
+    /// The single owner of wallpaper refresh work. Every request — connection
+    /// hydration or a live `users.prefs.changed` — cancels and supersedes the
+    /// previous task, and the generation it captures is the only one allowed
+    /// to publish, so an older image read can never undo a newer change.
+    @ObservationIgnored private(set) var chatWallpaperRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var chatWallpaperRefreshGeneration = 0
     private var focusedChatSessionKey: String?
     private var chatSessionPreview: ChatSessionPreview?
     var selectedAgentId: String?
@@ -2358,6 +2381,179 @@ final class NodeAppModel {
         }
     }
 
+    /// Schedules one wallpaper refresh and retires any in-flight one. Safe to
+    /// call from the operator event loop: the snapshot and image reads resolve
+    /// on the owned task, never on the caller's await, so a slow read cannot
+    /// delay the next approval or settings event.
+    private func scheduleProfileWallpaperRefresh() {
+        self.chatWallpaperRefreshTask?.cancel()
+        self.chatWallpaperRefreshGeneration += 1
+        let generation = self.chatWallpaperRefreshGeneration
+        self.chatWallpaperRefreshTask = Task { [weak self] in
+            await self?.refreshProfileWallpaper(generation: generation)
+        }
+    }
+
+    /// Waits for the owned refresh to settle, so tests can observe a scheduled
+    /// refresh deterministically.
+    func awaitProfileWallpaperRefresh() async {
+        await self.chatWallpaperRefreshTask?.value
+    }
+
+    /// Drops the displayed artwork and retires any in-flight refresh so the
+    /// canvas stays plain until the next connection resolves its preference.
+    private func retireChatWallpaper() {
+        self.chatWallpaperRefreshTask?.cancel()
+        self.chatWallpaperRefreshGeneration += 1
+        self.clearChatWallpaper()
+    }
+
+    /// Clears artwork only when something is displayed, so an empty clear never
+    /// invalidates the chat view.
+    private func clearChatWallpaper() {
+        if self.chatWallpaper != nil { self.chatWallpaper = nil }
+    }
+
+    /// Profile wallpaper (users.background.get). The snapshot RPC runs on the
+    /// shared request budget; no wallpaper-specific deadline. A result
+    /// publishes only while its generation is still current and the connection
+    /// scope held. A failure of the current refresh — undecodable snapshot,
+    /// failed image read, or RPC error — clears previously visible artwork so
+    /// Chat keeps its documented plain-canvas fallback. A superseded or
+    /// out-of-scope refresh never touches the display.
+    private func refreshProfileWallpaper(generation: Int) async {
+        guard let sourceGatewayID = self.chatTranscriptCacheGatewayID,
+              let sourceRoute = await operatorGateway.currentRoute(ifGatewayID: sourceGatewayID),
+              let profileID = self.connection.operator.connectedInfo?.profileID
+        else { return }
+        let scopeKey = "\(sourceGatewayID)|\(profileID)|"
+        let isCurrent: @MainActor () -> Bool = {
+            self.chatWallpaperRefreshGeneration == generation
+                && GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, sourceGatewayID)
+                && self.connection.operator.connectedInfo?.profileID == profileID
+        }
+        do {
+            let snapshotData = try await operatorGateway.request(
+                method: "users.background.get",
+                paramsJSON: "{}",
+                ifCurrentRoute: sourceRoute)
+            guard isCurrent() else {
+                GatewayDiagnostics.log("wallpaper sync dropped after scope check")
+                return
+            }
+            guard let snapshot = GatewayUserBackground.decodeSnapshot(snapshotData)
+            else {
+                GatewayDiagnostics.log("wallpaper snapshot not decodable")
+                self.clearChatWallpaper()
+                return
+            }
+            GatewayDiagnostics.log("wallpaper snapshot \(snapshot.diagnosticSummary)")
+            guard let preference = snapshot.preference else {
+                // An unreadable preference is no artwork; drop a stale value.
+                self.clearChatWallpaper()
+                return
+            }
+            guard case let .custom(assetId) = preference.source,
+                  preference.showOnNewSession || preference.showInSessions
+            else {
+                // Source none/theme, or hidden on both surfaces.
+                self.clearChatWallpaper()
+                return
+            }
+            let imageData: Data
+            let imageKey = scopeKey + assetId
+            if let cached = self.chatWallpaperImageCache[imageKey] {
+                imageData = cached
+            } else {
+                let fetched = if let imageFetcher = self.chatWallpaperImageFetcher {
+                    await imageFetcher(assetId)
+                } else {
+                    await self.fetchWallpaperImageData(assetId: assetId)
+                }
+                guard isCurrent() else { return }
+                guard let fetched else {
+                    GatewayDiagnostics.log("wallpaper image read failed; clearing previous artwork")
+                    self.clearChatWallpaper()
+                    return
+                }
+                imageData = fetched
+            }
+            // The loader already rejects empty and non-image replies; this
+            // catches a 200 that still carries undecodable bytes, so nothing
+            // unreadable enters the cache and the same asset can retry.
+            guard UIImage(data: imageData) != nil else {
+                GatewayDiagnostics.log("wallpaper image undecodable; clearing previous artwork")
+                self.chatWallpaperImageCache[imageKey] = nil
+                self.clearChatWallpaper()
+                return
+            }
+            // Cache stays small on purpose: bytes re-fetch after relaunch anyway.
+            if self.chatWallpaperImageCache.count > 4 { self.chatWallpaperImageCache.removeAll() }
+            self.chatWallpaperImageCache[imageKey] = imageData
+            self.chatWallpaper = ChatWallpaperResolution(
+                gatewayID: sourceGatewayID,
+                profileID: profileID,
+                preference: preference,
+                imageData: imageData)
+        } catch {
+            // Older gateways without the method and transport failures keep
+            // the default background: a failed current refresh clears artwork
+            // rather than showing a stale image.
+            guard isCurrent() else { return }
+            GatewayDiagnostics.log("wallpaper sync failed: \(error.localizedDescription)")
+            self.clearChatWallpaper()
+        }
+    }
+
+    /// Wallpaper bytes live on the private Control UI image mount, not the
+    /// snapshot RPC. The read goes through IOSSourceResourceLoader, so it uses
+    /// the accepted bearer, pinned TLS, ingress credentials, and the Gateway
+    /// authorization header — the same transport the avatars and the Control
+    /// UI read with. A plain URL fetch would fail for a self-signed cert pin
+    /// or an ingress proxy login. Any failure keeps the default background.
+    /// Internal so tests can serve bytes without the HTTP leg.
+    func fetchWallpaperImageData(assetId: String) async -> Data? {
+        guard let gatewayID = self.chatTranscriptCacheGatewayID,
+              let route = await self.operatorGateway.currentRoute(ifGatewayID: gatewayID)
+        else { return nil }
+        // Built per read like the agent-avatar loader: no cached route state
+        // survives a connection change into the next fetch.
+        let loader = IOSSourceResourceLoader(gateway: self.operatorGateway) { [weak self] in
+            guard let config = self?.activeGatewayConnectConfig else { return nil }
+            return IOSMediaArtifactLoader.Connection(
+                config: config,
+                gatewayID: config.nodeOptions.deviceAuthGatewayID ?? config.effectiveStableID,
+                customHeaders: GatewaySettingsStore.loadGatewayCustomHeaders(
+                    gatewayStableID: config.effectiveStableID))
+        }
+        let data = await loader.profileWallpaper(assetId: assetId, ifCurrentRoute: route)
+        if let data {
+            GatewayDiagnostics.log("wallpaper image read \(data.count) bytes")
+        } else {
+            GatewayDiagnostics.log("wallpaper image fetch returned no readable bytes")
+        }
+        return data
+    }
+
+    /// Wallpaper for the chat surface, scoped to the live connection and the
+    /// New Session / Sessions placement toggles. nil keeps the default
+    /// background for every mismatch.
+    func chatWallpaperPresentation(isNewChatDraft: Bool) -> OpenClawChatWallpaper? {
+        guard let resolution = self.chatWallpaper,
+              GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, resolution.gatewayID),
+              self.connection.operator.connectedInfo?.profileID == resolution.profileID,
+              resolution.preference.showsOnSurface(isNewSession: isNewChatDraft)
+        else { return nil }
+        let presentation: OpenClawChatWallpaper.Presentation =
+            resolution.preference.presentation == .fullBleed ? .fullBleed : .faded
+        return UIImage(data: resolution.imageData).map {
+            OpenClawChatWallpaper(
+                image: $0,
+                presentation: presentation,
+                visibility: resolution.preference.visibility)
+        }
+    }
+
     private func refreshAgentsFromGateway(shouldApply: () -> Bool = { true }) async {
         do {
             guard let sourceGatewayID = self.chatTranscriptCacheGatewayID,
@@ -2573,6 +2769,11 @@ final class NodeAppModel {
             // An event without readable keys does not tell us which preference changed.
             if keys?.contains("ui.accent") != false {
                 await self.refreshBrandingFromGateway(shouldApply: shouldContinue)
+            }
+            if keys?.contains(GatewayUserBackground.preferenceKey) != false {
+                // Decoration never holds the event loop: the refresh runs on
+                // its own task so approval events keep flowing past a slow read.
+                self.scheduleProfileWallpaperRefresh()
             }
         case "voicewake.changed":
             struct Payload: Decodable { var triggers: [String] }
@@ -4437,6 +4638,7 @@ extension NodeAppModel {
             self.chatSessionRoutingGatewayKey = nil
         }
         self.gatewayAccentColorHex = nil
+        self.retireChatWallpaper()
         self.gatewayAgents = []
         self.isGatewayOverviewStale = true
         self.selectedAgentId = GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: stableID)
@@ -4480,8 +4682,15 @@ extension NodeAppModel {
                 if self.gatewayStatusText != nil { self.gatewayStatusText = nil }
             }
         case .operator:
+            let wasConnected = self.connection.operator.connectedInfo != nil
             let next = self.connection.operator.applying(event)
             if next != self.connection.operator { self.connection.operator = next }
+            if wasConnected, self.connection.operator.connectedInfo == nil {
+                // A dropped operator connection retires the artwork and any
+                // in-flight refresh: a same-profile reconnect must start from
+                // a plain canvas until its own snapshot resolves.
+                self.retireChatWallpaper()
+            }
             // Operator success retires the shown problem once the node is up. Node success or failure
             // owns it while the node is down; a recorded preconnect failure owns its own.
             if case .connected = event, self.gatewayConnected, let problem = self.lastGatewayProblem,
@@ -5058,6 +5267,12 @@ extension NodeAppModel {
         self.isGatewayOverviewStale = true
         await self.refreshBrandingFromGateway(shouldApply: shouldContinue)
         guard shouldContinue() else { return }
+        // Wallpaper is decoration: its snapshot and image read resolve on the
+        // owned refresh task so a stalled read can never delay agent loading,
+        // Talk configuration, admission, push registration, or the health
+        // monitor. Scope and generation guards inside the refresh discard any
+        // result that lands after the connection moved on.
+        self.scheduleProfileWallpaperRefresh()
         await self.refreshAgentsFromGateway(shouldApply: shouldContinue)
         guard shouldContinue() else { return }
         await self.talkMode.reloadConfig(shouldApply: shouldContinue)
@@ -5817,6 +6032,11 @@ extension NodeAppModel {
             if let previousProfile = self.sidebarProfileID, previousProfile != current.profileID {
                 self.chatPresentation.viewModel?.resetSessionPullRequests(resubscribe: true)
             }
+            if self.chatWallpaper?.profileID != current.profileID {
+                // Artwork never carries across profiles; the next fetch
+                // repopulates it for the new scope.
+                self.chatWallpaper = nil
+            }
             self.sidebarProfileID = current.profileID
             if self.cachedSidebarOwner?.profileID != current.profileID { self.cachedSidebarOwner = nil }
             if self.sidebarOwner == nil || self.personalPinsOwner != self.sidebarOwner {
@@ -5905,6 +6125,7 @@ extension NodeAppModel {
         self.gatewaySessionScope = "per-sender"
         self.chatSessionRoutingGatewayKey = nil
         self.gatewayAccentColorHex = nil
+        self.chatWallpaper = nil
         self.selectedAgentId = nil
         self.gatewayDefaultAgentId = fixture.defaultAgentID
         self.gatewayAgents = fixture.agents
