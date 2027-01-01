@@ -46,6 +46,10 @@ hosted providers. OpenClaw uses the `openai-completions` adapter on `/v1`.
 
 ## Getting started
 
+With a chat model pulled, `openclaw onboard` on the Gateway host sets up
+**llmman** with a model your policy allows, skipping any with under 16,384
+tokens.
+
 In the Control UI, you can pick **llmman** under **Models** → **Add provider**
 and enter `llmman-local` (or a key from `LLMMAN_API_KEYS`). For a server on
 another host, use the manual config below.
@@ -70,7 +74,7 @@ another host, use the manual config below.
 
     `llmman serve` listens on `127.0.0.1:17434` (an optional model argument preloads it), loads a model on its first request, and unloads it after five idle minutes. GPU acceleration is auto-detected. Tune the daemon with `LLMMAN_HOST`, `LLMMAN_CONTEXT_LENGTH`, and `LLMMAN_KEEP_ALIVE` (see [Advanced configuration](#advanced-configuration)).
 
-    llmman uses up to 262,144 tokens of context, capped to the model's trained context. `llmman ps` shows the context a loaded model got. Discovered models follow it; for a model you declare, keep `contextWindow` at or below it.
+    `llmman ps` shows the context a loaded model got. Discovered models follow it; for a model you declare, keep `contextWindow` at or below it.
 
   </Step>
   <Step title="Verify the server">
@@ -157,17 +161,15 @@ provider-local `id` (no `llmman/` prefix).
 | Behavior     | Detail                                                                                                                                      |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
 | Model ids    | Short (`qwen3.8`, `qwen3.5:9b`), Hugging Face (`unsloth/Qwen3.5-0.8B-GGUF`), or fully qualified (`docker.io/ai/qwen3.8:latest`)             |
-| Default tag  | `:latest` when omitted                                                                                                                      |
 | Capabilities | `llmman show <model>` reports `vision` when a companion `mmproj` projector is present; mark such models `input: ["text", "image"]`          |
 | Reasoning    | Set `reasoning: true` for thinking models such as Qwen3.8; llmman returns thinking as `reasoning_content`                                   |
-| Context      | Discovery reads the trained and served context from `/v1/models`; `llmman show <model>` and `llmman ps` print the same                      |
+| Context      | Each refresh reads the trained and served context from `/v1/models`; `llmman show <model>` and `llmman ps` print the same                   |
 | Costs        | All `0`; the hosted half of a hybrid or `llmman.provider/...` ref is billed by that provider (`llmman list --provider openai` shows prices) |
 
 ```bash
 llmman list
 llmman show qwen3.8
 llmman pull qwen3.5:9b
-openclaw models list --provider llmman
 ```
 
 ### Pull a model from the Control UI
@@ -682,7 +684,7 @@ default image-understanding model:
     | `LLMMAN_PEERS`              | Peer daemons for aggregation                                                                         |
     | `LLMMAN_DEBUG`              | `1` prints the GPU check result                                                                      |
 
-    Without `LLMMAN_CONTEXT_LENGTH`, GGUF uses the trained context (maximum `262144`), halving it on out-of-memory errors (minimum 16,384). On Linux, `llmman serve --ociman docker|podman` runs `llama-server` from `ghcr.io/ggml-org/llama.cpp` images. `llmman ps` lists loaded models. Default threads derive from the CPU quota. With [`api: "ollama"`](#ollama-compatible-api), run `llmman stop <model>` after changing `params.num_thread`.
+    Without `LLMMAN_CONTEXT_LENGTH`, GGUF uses the trained context (maximum `262144`), halving it on out-of-memory errors (minimum 16,384). On Linux, `llmman serve --ociman docker|podman` runs `llama-server` from `ghcr.io/ggml-org/llama.cpp` images. Default threads derive from the CPU quota. With [`api: "ollama"`](#ollama-compatible-api), run `llmman stop <model>` after changing `params.num_thread`.
 
     In OpenClaw, `contextWindow` declares the model window and `contextTokens` caps active input; keep both at or below the server context.
 
@@ -853,7 +855,7 @@ default image-understanding model:
   </Accordion>
 
   <Accordion title="Unknown model">
-    The model is not pulled, or the id does not match. Compare with `llmman list`.
+    The model is not pulled, the id does not match, or `llmman serve` never answered. Compare with `llmman list`.
   </Accordion>
 
   <Accordion title="Cold model times out">
