@@ -100,7 +100,7 @@ export function createSessionEventReplyDelivery(params: {
       payload: ReplyPayload,
       kind: "tool" | "block" | "final",
       replyPayloadHooked?: boolean,
-    ) => Promise<void>;
+    ) => Promise<unknown>;
   } = {
     delivered: false,
     deliveryAttempted: false,
@@ -188,7 +188,10 @@ export function createSessionEventReplyDelivery(params: {
       ) {
         return;
       }
-      const callbackOwned = kind === "final" && ownsSteeredReplyRoute(operation, route);
+      const callbackOwned =
+        kind === "final" &&
+        !metadata?.precedingInputAnswer &&
+        ownsSteeredReplyRoute(operation, route);
       if (kind === "final" && params.sourceReplyDelivered() && !callbackOwned) {
         return;
       }
@@ -232,12 +235,26 @@ export function createSessionEventReplyDelivery(params: {
       if (callbackOwned) {
         await params.options.scheduledAutomation?.beforeDeliver?.();
         assertDeliveryCurrent();
-        await captureSteeredReplyPayloads(operation, route)(
+        const result = await captureSteeredReplyPayloads(operation, route)(
           [deliveryPayload],
           replyPayloadHooked ? "reply-hooked" : "raw",
         );
         assertDeliveryCurrent();
-        return;
+        const confirm = (receipt: { visibleReplySent: boolean }) => {
+          state.delivered ||= receipt.visibleReplySent;
+          if (terminalAnswer) {
+            state.answerConfirmed = state.answerConfirmed !== false && receipt.visibleReplySent;
+            if (receipt.visibleReplySent) {
+              params.onDelivered?.();
+            }
+          }
+          return receipt;
+        };
+        if ("finalization" in result) {
+          return { ...result, finalization: result.finalization.then(confirm) };
+        }
+        confirm(result);
+        return result;
       }
       const result = await deliverReply({
         cfg: getSessionEventRuntimeConfig(),

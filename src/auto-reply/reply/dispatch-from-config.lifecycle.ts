@@ -126,7 +126,7 @@ export function createDispatchReplyOperationCoordinator(
 
   const waitForDispatchDelivery = async (): Promise<void> => {
     await Promise.allSettled(Array.from(dispatchLifecycleWork.delivery));
-    await waitForReplyDispatcherIdle(params.dispatcher);
+    await (params.dispatcher.waitForDelivery?.() ?? waitForReplyDispatcherIdle(params.dispatcher));
   };
   const waitForDispatchSettlement = async (): Promise<void> => {
     await Promise.allSettled(Array.from(dispatchLifecycleWork.delivery));

@@ -511,6 +511,7 @@ export function enqueueSessionEventForHost(
   if (beforeNoticeExposure) {
     scheduledNoticeStarts.set(onStarted, prepareStart);
   }
+  const queuedReplyFinalizations: Promise<unknown>[] = [];
   const finish = () => {
     if (settlement) {
       return;
@@ -518,6 +519,7 @@ export function enqueueSessionEventForHost(
     settlement = "settling";
     stopRestartTyping?.();
     const complete = async () => {
+      await Promise.all(queuedReplyFinalizations);
       let inputSettled = true;
       try {
         await settleInput(
@@ -735,8 +737,9 @@ export function enqueueSessionEventForHost(
     kind: "block" | "final",
     replyPayloadHooked = false,
   ) => {
-    await deliver(payload, kind, replyPayloadHooked);
+    const result = await deliver(payload, kind, replyPayloadHooked);
     deliveredReplies.push(payload);
+    return result;
   };
   const deliver: typeof delivery.deliver = async (payload, kind, replyPayloadHooked) => {
     if (
@@ -746,7 +749,7 @@ export function enqueueSessionEventForHost(
     ) {
       return;
     }
-    await delivery.deliver(payload, kind, replyPayloadHooked);
+    return await delivery.deliver(payload, kind, replyPayloadHooked);
   };
   signal.addEventListener("abort", onAbort, { once: true });
   const execute = async () => {
@@ -1246,10 +1249,17 @@ export function enqueueSessionEventForHost(
               if (batch.completion.kind === "progress" && batch.completion.toolResult) {
                 await deliver(payload, "block");
               } else {
-                await deliverReply(
+                const result = await deliverReply(
                   payload,
                   batch.completion.kind === "progress" ? "block" : "final",
                 );
+                if (isRecord(result) && result.finalization instanceof Promise) {
+                  queuedReplyFinalizations.push(
+                    result.finalization.catch((error: unknown) => {
+                      failure ??= error instanceof Error ? error : String(error);
+                    }),
+                  );
+                }
               }
             }
             if (batch.completion.kind !== "progress") {

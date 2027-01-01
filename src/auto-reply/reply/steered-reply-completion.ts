@@ -6,6 +6,7 @@ import {
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
 import { defaultRuntime } from "../../runtime.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
+import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { QueuedFollowupReplyBatch } from "../get-reply-options.types.js";
 import { getReplyPayloadMetadata, type ReplyPayload } from "../reply-payload.js";
@@ -22,6 +23,7 @@ type Source = {
   context: TemplateContext;
   release?: () => void;
   payloads: ReplyPayload[];
+  delivered: Deferred<boolean>;
 };
 const steeredReplyCompletion = Symbol.for("openclaw.steeredReplyCompletion");
 type Owner = ReplyOperation & {
@@ -96,13 +98,16 @@ export function adoptSteeredReplyCompletion(
     return;
   }
   const release = run[replyCallbackCustody]?.retain();
-  const entry: Source = { delivery: source, run, context, release, payloads: [] };
+  const delivered = createDeferredCore<boolean>();
+  void delivered.promise.catch(() => {});
+  const entry: Source = { delivery: source, run, context, release, payloads: [], delivered };
   state.sources.push(entry);
   state.retainContinuation?.();
   return () => {
     const index = state.sources.indexOf(entry);
     if (index !== -1) {
       state.sources.splice(index, 1);
+      delivered.resolve(false);
       release?.();
     }
   };
@@ -154,9 +159,10 @@ export function captureSteeredReplyPayloads(
       ({ run }) =>
         channelRouteDedupeKey(sourceRoute(run)) === channelRouteDedupeKey(route ?? state.route),
     ) ?? [];
-  return async (payloads: ReplyPayload[], preparation: "reply-hooked" | "raw"): Promise<void> => {
+  return async (payloads: ReplyPayload[], preparation: "reply-hooked" | "raw") => {
+    const suppressed = { visibleReplySent: false, suppression: { reason: "channel_transform" } };
     if (sources.length === 0) {
-      return;
+      return suppressed;
     }
     const { run, context } = sources[0]!;
     const { createChannelReplyPipeline } = await import("../../channels/message/reply-pipeline.js");
@@ -172,6 +178,7 @@ export function captureSteeredReplyPayloads(
         : undefined,
       buildProjectedInboundMessageSendingBeforeDeliver(context),
     );
+    let captured = false;
     for (const payload of payloads) {
       if (getReplyPayloadMetadata(payload)?.precedingInputAnswer) {
         continue;
@@ -184,11 +191,26 @@ export function captureSteeredReplyPayloads(
         normalized &&
         (beforeDeliver ? await beforeDeliver(normalized, { kind: "final" }) : normalized);
       if (prepared) {
+        captured = true;
         for (const source of sources) {
           source.payloads.push(prepared);
         }
       }
     }
+    if (!captured) {
+      return suppressed;
+    }
+    const finalization = Promise.all(sources.map((source) => source.delivered.promise)).then(
+      (delivered) => {
+        const visibleReplySent = delivered.every(Boolean);
+        return {
+          visibleReplySent,
+          ...(!visibleReplySent ? { suppression: { reason: "adapter_returned_no_identity" } } : {}),
+        };
+      },
+    );
+    void finalization.catch(() => {});
+    return { visibleReplySent: false, finalization };
   };
 }
 
@@ -212,19 +234,23 @@ export async function finishSteeredReplyCompletion(
   const sources = state.sources.filter((entry) => !source || entry.run === source);
   state.sources = state.sources.filter((entry) => source && entry.run !== source);
   await Promise.all(
-    sources.map(({ delivery, run, payloads, release }) =>
-      Promise.resolve()
-        .then(() =>
-          delivery.deliver({
-            kind: "queued-followup",
-            runId: state.runId,
-            originatingChannel: run.originatingChannel,
-            payloads:
-              terminal.kind === "completed" && delivery.sendPolicy !== "deny" ? payloads : [],
-            completion: terminal,
-          }),
-        )
-        .finally(release),
-    ),
+    sources.map(async ({ delivery, run, payloads, release, delivered }) => {
+      const visible = terminal.kind === "completed" && delivery.sendPolicy !== "deny";
+      try {
+        await delivery.deliver({
+          kind: "queued-followup",
+          runId: state.runId,
+          originatingChannel: run.originatingChannel,
+          payloads: visible ? payloads : [],
+          completion: terminal,
+        });
+        delivered.resolve(visible && payloads.length > 0);
+      } catch (error) {
+        delivered.reject(error);
+        throw error;
+      } finally {
+        release?.();
+      }
+    }),
   );
 }

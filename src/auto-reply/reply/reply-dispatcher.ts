@@ -612,6 +612,13 @@ export function createReplyDispatcher(
       });
     },
     supportsSettledReceipt: true,
+    waitForDelivery: async () => {
+      let sent: Promise<void>;
+      do {
+        sent = sendChain;
+        await sent;
+      } while (sent !== sendChain);
+    },
     waitForIdle: async () => {
       await waitForIdle();
       const receipt: ReplyDispatchReceipt = {
