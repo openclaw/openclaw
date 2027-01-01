@@ -156,9 +156,11 @@ until LanceDB is disabled:
 Disabling LanceDB turns memory off for you too, and keeps the plugin's settings
 and stored memories.
 
-If the older version is already installed and the Gateway will not start, delete
-`ownerOnly` from `openclaw.json` by hand. Do not use `openclaw doctor --fix` for
-this: it can turn the plugin off and remove all its settings.
+If the older version is already installed and the Gateway will not start, run
+`openclaw gateway stop` first, so the service cannot start again with LanceDB on.
+Then delete `ownerOnly` from `openclaw.json` by hand and continue with step 4. Do
+not use `openclaw doctor --fix` for this: it can turn the plugin off and remove
+all its settings.
 
 ## Embedding config
 
