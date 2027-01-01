@@ -1,5 +1,5 @@
 import type { ChannelAccountSnapshot } from "openclaw/plugin-sdk/channel-contract";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { TelegramChatDetails, TelegramGetChat } from "./bot/types.js";
 import { collectTelegramStatusIssues } from "./status-issues.js";
 import {
@@ -137,6 +137,26 @@ describe("collectTelegramStatusIssues", () => {
       },
     ]);
     expect(issues.map((issue) => issue.accountId)).toEqual(["private"]);
+  });
+
+  it("warns about a stale poll when its own request expires or belongs to a prior start", () => {
+    const startedAt = 1_000;
+    const deadlineAt = startedAt + 45 * 60_000;
+    using now = vi.spyOn(Date, "now").mockReturnValue(deadlineAt - 1);
+    const polling = {
+      mode: "polling",
+      running: true,
+      connected: true,
+      lastStartAt: startedAt,
+      lastTransportActivityAt: startedAt,
+      activeTransportRequest: { startedAt, deadlineAt },
+    };
+    expect(collectIssues(polling)).toEqual([]);
+    expect(collectIssues({ ...polling, lastStartAt: startedAt + 1 })[0]?.message).toContain(
+      "polling transport is stale",
+    );
+    now.mockReturnValue(deadlineAt);
+    expect(collectIssues(polling)[0]?.message).toContain("polling transport is stale");
   });
 
   it.each([

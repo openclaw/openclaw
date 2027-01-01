@@ -3,6 +3,35 @@ import { expect, it, vi } from "vitest";
 import { createTelegramStatusPublisher } from "./transport-status.js";
 
 it.each(["polling", "webhook"] as const)(
+  "%s publishes request tracking fields only for polling",
+  (mode) => {
+    const setStatus = vi.fn<(patch: Omit<ChannelAccountSnapshot, "accountId">) => void>();
+    const status = createTelegramStatusPublisher(mode, setStatus);
+    const request = { startedAt: 100, deadlineAt: 200 };
+    status.notePollRequest(request);
+    if (mode === "webhook") {
+      expect(setStatus).not.toHaveBeenCalled();
+    } else {
+      expect(setStatus).toHaveBeenCalledWith({ activeTransportRequest: request });
+    }
+    setStatus.mockClear();
+    status.noteStart();
+    status.noteReady();
+    status.noteRecovery();
+    status.noteError("offline");
+    status.noteStop();
+    expect(setStatus).toHaveBeenCalledTimes(5);
+    for (const [patch] of setStatus.mock.calls) {
+      if (mode === "webhook") {
+        expect(patch).not.toHaveProperty("activeTransportRequest");
+      } else {
+        expect(patch).toHaveProperty("activeTransportRequest", undefined);
+      }
+    }
+  },
+);
+
+it.each(["polling", "webhook"] as const)(
   "%s keeps one disconnect episode across retries until ready or a new start",
   (mode) => {
     const now = vi.spyOn(Date, "now").mockReturnValue(1_000);

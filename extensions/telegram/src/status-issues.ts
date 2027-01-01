@@ -1,3 +1,4 @@
+import { hasActiveTransportRequest } from "openclaw/plugin-sdk/channel-activity-runtime";
 import type {
   ChannelAccountSnapshot,
   ChannelStatusIssue,
@@ -5,7 +6,6 @@ import type {
 import { formatCliCommand } from "openclaw/plugin-sdk/cli-runtime";
 import {
   appendMatchMetadata,
-  hasActiveTransportRequest,
   isRecord,
   readAccountStatusSnapshot,
   collectIssuesForEnabledAccounts,

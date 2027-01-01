@@ -10,7 +10,8 @@ export function createTelegramStatusPublisher(
   mode: "polling" | "webhook",
   setStatus?: TelegramStatusSink,
 ) {
-  const disconnected = { mode, connected: false, activeTransportRequest: undefined };
+  const resetPoll = mode === "polling" ? { activeTransportRequest: undefined } : {};
+  const disconnected = { mode, connected: false, ...resetPoll };
   let lastDisconnect: { at: number; error?: string } | undefined;
   const disconnectPatch = (error?: string) => {
     lastDisconnect = {
@@ -31,14 +32,16 @@ export function createTelegramStatusPublisher(
       });
     },
     notePollRequest(activeTransportRequest: ChannelAccountSnapshot["activeTransportRequest"]) {
-      setStatus?.({ activeTransportRequest });
+      if (mode === "polling") {
+        setStatus?.({ activeTransportRequest });
+      }
     },
     noteReady(at = Date.now()) {
       lastDisconnect = undefined;
       setStatus?.(
         channelReadyPatch({
           lastConnectedAt: at,
-          activeTransportRequest: undefined,
+          ...resetPoll,
           lastEventAt: at,
           lastDisconnect: null,
           ...(mode === "polling" ? createTransportActivityStatusPatch(at) : {}),
