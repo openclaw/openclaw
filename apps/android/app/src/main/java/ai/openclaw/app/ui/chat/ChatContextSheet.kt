@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -149,7 +150,7 @@ internal fun ColumnScope.ChatContextContent(
   val simple = summary == null || summary.overLimit
   ChatContextMeter(usage, summary, categories.orEmpty().takeUnless { simple }.orEmpty())
   when {
-    usage.totalTokens == null -> {}
+    (usage.totalTokens ?: 0L) == 0L -> {}
 
     categories != null && simple -> {
       val byKind = categories.associate { it.kind to it.tokens }
@@ -277,7 +278,7 @@ private fun ChatContextCategoryRow(
     horizontalPadding = 16.dp,
     leading = { Box(Modifier.padding(horizontal = 6.dp).size(12.dp).background(contextColor(category.kind), CircleShape)) },
     trailing = {
-      Row(verticalAlignment = Alignment.CenterVertically) {
+      Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         ClawRowValue(contextTokens(category.tokens))
         if (expandable) {
           Icon(
@@ -286,6 +287,8 @@ private fun ChatContextCategoryRow(
             modifier = Modifier.size(20.dp),
             tint = ClawTheme.colors.textMuted,
           )
+        } else {
+          Spacer(Modifier.size(20.dp))
         }
       }
     },

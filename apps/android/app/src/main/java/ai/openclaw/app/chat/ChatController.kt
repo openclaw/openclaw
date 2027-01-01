@@ -2927,6 +2927,10 @@ class ChatController internal constructor(
       .mapNotNull { person -> ChatMentionCandidate(person.nonBlankString("profileId") ?: return@mapNotNull null, person.nonBlankString("displayName") ?: return@mapNotNull null) }
   }
 
+  fun resolveModelSignIn(provider: String) {
+    _modelFailure.update { failure -> failure?.takeUnless { it.kind == ChatModelFailure.Kind.SignIn && it.provider.equals(provider, ignoreCase = true) } }
+  }
+
   internal suspend fun loadContextReport(session: ChatSessionEntry): JsonObject? {
     val key = sessionSettingsKey(normalizeRequestedSessionKey(session.key))
     val lease = captureRequestLease(key.gatewayScope) ?: return null
