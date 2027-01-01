@@ -26,12 +26,10 @@ afterEach(() => {
   }
 });
 
-function makeInvalidConfigPath() {
+function makeIsolatedConfigPath() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "models-order-help-test-"));
   tempDirs.push(root);
-  const configPath = path.join(root, "openclaw.json");
-  fs.writeFileSync(configPath, '{"unknownTopLevelKeyForTest": true}\n');
-  return configPath;
+  return path.join(root, "openclaw.json");
 }
 
 function buildProgram() {
@@ -83,7 +81,7 @@ describe("models auth order help", () => {
     ["models --agent before order", ["models", "--agent", "worker", "auth", "order"]],
     ["global --log-level after order", ["models", "auth", "order", "--log-level", "debug"]],
   ])("skips invalid-config bootstrap via parseAsync for %s", async (_label, userArgs) => {
-    const configPath = makeInvalidConfigPath();
+    const configPath = makeIsolatedConfigPath();
     const previousExitCode = process.exitCode;
     const previousArgv = [...process.argv];
     const previousConfigPath = process.env.OPENCLAW_CONFIG_PATH;
@@ -122,7 +120,7 @@ describe("models auth order help", () => {
   });
 
   it("distinguishes parser rejections from config-guard rejection via parseAsync", async () => {
-    const configPath = makeInvalidConfigPath();
+    const configPath = makeIsolatedConfigPath();
     const previousArgv = [...process.argv];
     const previousConfigPath = process.env.OPENCLAW_CONFIG_PATH;
     configReadyMock.mockRejectedValueOnce(new ExitError(1));
