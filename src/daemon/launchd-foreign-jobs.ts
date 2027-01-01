@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import {
   DURABLE_PROCESS_LAUNCHD_LABEL_PREFIX,
   resolveGatewayLaunchAgentLabel,
@@ -332,13 +333,16 @@ export async function findForeignLaunchdJobs(
   return jobs;
 }
 
-export function formatForeignLaunchdJobs(jobs: ForeignLaunchdJob[]): string {
+export function formatForeignLaunchdJobs(
+  jobs: ForeignLaunchdJob[],
+  env: NodeJS.ProcessEnv = process.env,
+): string {
   return jobs
     .map((job) =>
       [
         terminalText`${job.label}: program=${job.program}, keepalive=${job.keepAlive}, Gateway lifecycle=${job.gatewayActions.join("|") || "not verified"}`,
         job.safeToRemove
-          ? "  Removable with openclaw doctor --fix."
+          ? `  Removable with ${formatRecoveryCommand("openclaw doctor --fix", env)}.`
           : "  Report only; left unchanged.",
         ...(job.diagnostic ? [terminalText`  ${job.diagnostic}`] : []),
       ].join("\n"),

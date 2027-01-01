@@ -98,6 +98,9 @@ describe("Doctor foreign launchd jobs", () => {
     await run({}, env);
 
     expect(mocks.note.mock.calls[0]?.[0]).toContain(hint);
+    expect(mocks.note.mock.calls[0]?.[0]).toContain(
+      hint.replace("Run ", "Removable with ").replace(" to remove", "."),
+    );
     expect(mocks.repair).not.toHaveBeenCalled();
   });
 

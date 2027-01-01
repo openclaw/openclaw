@@ -53,7 +53,7 @@ export async function noteMacForeignLaunchdJobs(
   if (jobs.length === 0) {
     return;
   }
-  const lines = [formatForeignLaunchdJobs(jobs)];
+  const lines = [formatForeignLaunchdJobs(jobs, env)];
   const restarts = readGatewayForcedRestartSummary(env);
   if (restarts.count > 0) {
     lines.push(
