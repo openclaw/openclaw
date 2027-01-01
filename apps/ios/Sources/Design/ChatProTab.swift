@@ -241,6 +241,7 @@ struct ChatProTab: View {
         }
         self.discardSideChatVoiceNote()
         visit.model.detachTransport()
+        if self.sideChat == nil, !self.keepsSideChatDraft { self.discardSideChatDraft() }
     }
 
     private func discardSideChatDraft() {
@@ -316,7 +317,7 @@ struct ChatProTab: View {
                         let found = try await ChatSideChat.findExisting(
                             parentKey: row.key, on: self.appModel.operatorSession, route: supported.route)
                         guard isCurrent() else { return }
-                        self.foundSideChats = ChatSideChatLookup(owner: owner, chats: found)
+                        self.foundSideChats = found.isEmpty ? nil : ChatSideChatLookup(owner: owner, chats: found)
                         show(found.first { !self.archivingSideChats.contains($0.key) })
                     } catch {
                         guard isCurrent() else { return }
@@ -950,6 +951,7 @@ struct ChatProTab: View {
             }
             .onDisappear {
                 self.sideChatRequest = nil
+                self.foundSideChats = nil
                 // A kept draft and its voice note end with this presenter.
                 self.discardSideChatDraft()
                 self.discardSideChatVoiceNote()
@@ -966,9 +968,14 @@ struct ChatProTab: View {
             }
             .task(id: self.foundSideChats?.id) {
                 guard let id = self.foundSideChats?.id else { return }
-                for await frame in await self.appModel.operatorSession.subscribeServerEvents() {
+                let subscription = await ChatSideChatLookup.makeSessionEventSubscription(
+                    gateway: self.appModel.operatorSession)
+                defer { subscription.cancel() }
+                for await frame in subscription.events {
                     guard self.foundSideChats?.id == id else { return }
-                    self.foundSideChats?.apply(frame)
+                    if var lookup = self.foundSideChats, lookup.apply(frame) {
+                        self.foundSideChats = lookup.chats.isEmpty ? nil : lookup
+                    }
                 }
             }
             .task(id: self.viewModel?.gatewayHasMultiplePeople) {
@@ -984,6 +991,7 @@ struct ChatProTab: View {
                 self.discardSideChatDraft()
                 self.sideChat = nil
                 self.sideChatRequest = nil
+                self.foundSideChats = nil
             }
     }
 

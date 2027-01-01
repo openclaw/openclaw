@@ -1,9 +1,9 @@
 import Foundation
-import OpenClawKit
 import OpenClawProtocol
 import Testing
 @testable import OpenClaw
 @testable import OpenClawChatUI
+@testable import OpenClawKit
 
 struct ChatSideChatTests {
     @Test func `side chat immediately follows new chat for a saved chat only`() {
@@ -550,5 +550,55 @@ struct ChatSideChatTests {
         #expect(request.params["agentId"]?.value as? String == "design")
         #expect(request.params["forkFrom"]?.value as? String == "last-completed")
         #expect(request.params["incognito"]?.value as? Bool == true)
+    }
+
+    @Test @MainActor func `side chat lookup subscribes only to session changes and drops archived or deleted rows`()
+        async throws
+    {
+        let gateway = GatewayNodeSession()
+        let subscription = await ChatSideChatLookup.makeSessionEventSubscription(gateway: gateway)
+        let deleted = EventFrame(
+            type: "event",
+            event: "sessions.changed",
+            payload: AnyCodable(["sessionKey": "agent:main:dashboard:side-1", "reason": "delete"]))
+        let archived = EventFrame(
+            type: "event",
+            event: "sessions.changed",
+            payload: AnyCodable([
+                "sessionKey": "agent:main:dashboard:side-2",
+                "reason": "patch",
+                "session": ["key": "agent:main:dashboard:side-2", "archived": true],
+            ]))
+        await gateway._test_broadcastServerEvent(deleted)
+        for index in 0..<250 {
+            let name = index.isMultiple(of: 2) ? "chat" : "agent"
+            await gateway._test_broadcastServerEvent(EventFrame(type: "event", event: name))
+        }
+        await gateway._test_broadcastServerEvent(archived)
+        subscription.cancel()
+
+        var received: [EventFrame] = []
+        for await frame in subscription.events {
+            received.append(frame)
+        }
+        #expect(received.map(\.event) == ["sessions.changed", "sessions.changed"])
+
+        let owner = ChatSideChatOwner(gateway: "gw", profileID: nil)
+        let rows = try ["side-1", "side-2", "side-3"].map { name in
+            try JSONDecoder().decode(
+                OpenClawChatSessionEntry.self,
+                from: Data(#"{"key":"agent:main:dashboard:\#(name)","createdSurface":"side-chat"}"#.utf8))
+        }
+        var lookup = ChatSideChatLookup(owner: owner, chats: rows)
+        let ignoredPatch = lookup.apply(EventFrame(
+            type: "event",
+            event: "sessions.changed",
+            payload: AnyCodable(["sessionKey": "agent:main:dashboard:side-3", "reason": "patch"])))
+        #expect(!ignoredPatch)
+        for frame in received {
+            let removed = lookup.apply(frame)
+            #expect(removed)
+        }
+        #expect(lookup.rows(for: owner).map(\.key) == ["agent:main:dashboard:side-3"])
     }
 }
