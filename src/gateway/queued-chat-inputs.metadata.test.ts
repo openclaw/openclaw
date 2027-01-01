@@ -1586,7 +1586,9 @@ it.each(["unchanged", "reset", "deleted", "revoked", "disabled", "stopped", "con
       const original = db
         .prepare("SELECT message_json FROM session_pending_inputs WHERE input_id=?")
         .get(id)?.message_json;
-      if (typeof original !== "string") throw new Error("Expected the accepted owner message");
+      if (typeof original !== "string") {
+        throw new Error("Expected the accepted owner message");
+      }
       db.prepare(
         "UPDATE session_pending_inputs SET message_json=json_set(message_json, '$.__openclaw.activeSteer', json('true')) WHERE input_id=?",
       ).run(id);
