@@ -101,11 +101,11 @@ describe("official external plugin catalog vendor pins", () => {
       },
     });
     expect(resolveOfficialExternalPluginInstall(entry)).toEqual({
-      clawhubSpec: "clawhub:@hips-ai/openclaw-provider-hips@0.1.0",
-      npmSpec: "@hips-ai/openclaw-provider-hips@0.1.0",
+      clawhubSpec: "clawhub:@hips-ai/openclaw-provider-hips@0.1.1",
+      npmSpec: "@hips-ai/openclaw-provider-hips@0.1.1",
       defaultChoice: "npm",
       expectedIntegrity:
-        "sha512-krQthbAK8QejbWYEN2Pf/GW7fEAz9XG/J3Pr5rzCvAGQkidgwTEV4uLKBxkoW/z5eV/mHdwNmJn8UIzMCsVVZQ==",
+        "sha512-f1pTNAObM27KqxMZlXG3UcjH7G8YAQqHlY9us7mBCa0pbv+jNLAvxwKErKuGeFoSg9/pN7lSV6HfdPiKcmjr4A==",
       minHostVersion: ">=2026.12.22",
     });
   });
