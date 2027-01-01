@@ -38,11 +38,13 @@ For system setup and repair, open **Settings → Ask OpenClaw**.
 ## What flows into the main session
 
 - **New sessions.** Home gets a short notice when you create another session, and sees
-  it on its next turn or scheduled job run. Incognito, draft, and cron sessions are not
-  included. Set `session.notifyOnCreate: false` to turn this off.
+  it on its next turn in Home, including a scheduled turn that targets Home.
+  Incognito, draft, and cron sessions are not included. Set
+  `session.notifyOnCreate: false` to turn this off.
 - **Group activity.** Groups have their own sessions
   (`session.groupScope: "per-group"`, the default), but Home gets short notices about
-  activity in them. It sees these on your next message or a scheduled job run, not right away.
+  activity in them. It sees these on its next turn in Home, including a scheduled
+  turn that targets Home, not right away.
   It can read more with [session tools](/concepts/session-tool), which reach every
   session by default (`tools.sessions.visibility: "all"`). `tools.agentToAgent` controls
   access to other agents and is also on by default.
