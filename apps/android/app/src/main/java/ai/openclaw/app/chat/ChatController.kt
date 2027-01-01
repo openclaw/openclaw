@@ -2542,6 +2542,8 @@ class ChatController internal constructor(
     }
   }
 
+  private fun supportsInputCustody(): Boolean = gatewayAdvertisesCapability(INPUT_CUSTODY_CAPABILITY) == true
+
   private fun branchListingUnsupported(error: Throwable): Boolean =
     error is BranchListingUnsupportedException ||
       error.message?.contains("unknown method: sessions.branches.list", ignoreCase = true) == true
@@ -4247,8 +4249,11 @@ class ChatController internal constructor(
 
   private fun sessionEntry(scope: ChatOutboxScope): ChatSessionEntry? = _sessions.value.firstOrNull { sameOutboxSession(it.key, scope.sessionKey) && (it.ownerAgentId ?: scope.ownerAgentId) == scope.ownerAgentId }
 
-  /** Commands act on the reply itself; other messages wait unless this chat steers by default. */
-  private fun waitsForReply(row: ChatOutboxItem): Boolean = row.gatedEpoch == null
+  /**
+   * Commands act on the reply itself; other messages wait unless this chat steers by default.
+   * A Gateway that cannot confirm receipt refuses a message held past the reply, so there it leaves in turn.
+   */
+  private fun waitsForReply(row: ChatOutboxItem): Boolean = supportsInputCustody() && row.gatedEpoch == null
 
   private fun steersByDefault(scope: ChatOutboxScope): Boolean = sessionEntry(scope)?.effectiveQueueMode in setOf(null, "steer", "interrupt")
 

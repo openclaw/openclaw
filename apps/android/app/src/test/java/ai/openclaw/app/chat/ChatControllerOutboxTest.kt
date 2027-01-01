@@ -2425,11 +2425,12 @@ class ChatControllerOutboxTest {
   @Test
   fun waitingMessagesLeaveOneAtATimeWithTheirLatestText() =
     outboxTest {
+      gateway.inputCustody = true
       val chat = controller()
       gateway.echoDeliveredSendsInHistory = false
       chat.load("agent:main:main")
       runCurrent()
-      for (text in listOf("first", "second", "third")) assertTrue(chat.sendMessageAwaitAcceptance(text, "off", emptyList()))
+      for (text in listOf("first", "second", "third", "fourth", "fifth")) assertTrue(chat.sendMessageAwaitAcceptance(text, "off", emptyList()))
 
       gateway.online = true
       chat.handleGatewayEvent("health", null)
@@ -2442,13 +2443,28 @@ class ChatControllerOutboxTest {
       runCurrent()
       assertEquals(listOf("first"), gateway.sentMessages)
 
+      fun recordSentMessages() {
+        gateway.historyMessagesJson =
+          gateway.sentMessages
+            .zip(gateway.sentIdempotencyKeys) { text, key -> """{"role":"user","content":"$text","timestamp":1,"idempotencyKey":"$key:user"}""" }
+            .joinToString(",", "[", "]")
+      }
+
       // A finished reply and a stopped one each release exactly the next message.
+      recordSentMessages()
       chat.handleGatewayEvent("chat", chatTerminalPayload("agent:main:main", gateway.sentIdempotencyKeys[0], 1))
       runCurrent()
       assertEquals(listOf("first", "second, edited"), gateway.sentMessages)
+      recordSentMessages()
       chat.handleGatewayEvent("chat", chatTerminalPayload("agent:main:main", gateway.sentIdempotencyKeys[1], 1, state = "aborted"))
       runCurrent()
       assertEquals(listOf("first", "second, edited", "third"), gateway.sentMessages)
+
+      // An older Gateway cannot confirm receipt, so what still waits leaves at once, in order.
+      gateway.inputCustody = false
+      chat.handleGatewayEvent("health", null)
+      runCurrent()
+      assertEquals(listOf("first", "second, edited", "third", "fourth", "fifth"), gateway.sentMessages)
     }
 
   @Test
