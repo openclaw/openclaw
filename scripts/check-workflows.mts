@@ -139,7 +139,7 @@ const unicodeWord = "\\p{L}\\p{N}_";
 const word = `[${unicodeWord}]`;
 const boundary = `(?:(?<!${word})(?=${word})|(?<=${word})(?!${word}))`;
 
-function hookPattern(source: string) {
+async function hookPattern(source: string, files: string[]) {
   const flags = /^\(\?([imsx]+)\)/u.exec(source);
   const mode = flags?.[1] ?? "";
   const pattern = source.slice(flags?.[0].length ?? 0);
@@ -147,6 +147,7 @@ function hookPattern(source: string) {
   let compact = "";
   let inClass = false;
   const names = new Set<string>();
+  let backreferences = false;
   for (let i = 0; i < pattern.length; i++) {
     const char = pattern[i]!;
     if (char === "\\" && i + 1 < pattern.length) {
@@ -186,6 +187,7 @@ function hookPattern(source: string) {
         names.add(name);
         compact += "(?<" + name + ">";
       } else {
+        backreferences = true;
         if (!names.has(name)) {
           throw new Error("Unknown Python group name");
         }
@@ -205,7 +207,24 @@ function hookPattern(source: string) {
       compact += char;
     }
   }
-  return new RegExp(compact, mode.replace("x", "") + "u");
+  if (!backreferences) {
+    return new RegExp(compact, mode.replace("x", "") + "u");
+  }
+  const [{ createOnigurumaEngine }, { default: wasm }] = await Promise.all([
+    import("@shikijs/engine-oniguruma"),
+    import("@shikijs/engine-oniguruma/wasm-inlined"),
+  ]);
+  const engine = await createOnigurumaEngine(wasm);
+  const options = (mode.includes("i") ? "i" : "") + (mode.includes("s") ? "m" : "");
+  const scanner = engine.createScanner([
+    (options ? "(?" + options + ")" : "") + compact.replaceAll("\\u{10ffff}", "\\x{10ffff}"),
+  ]);
+  try {
+    const hits = new Set(files.filter((name) => scanner.findNextMatchSync(name, 0, 0) !== null));
+    return { test: (name: string) => hits.has(name) };
+  } finally {
+    scanner.dispose?.();
+  }
 }
 
 function workflowType(file: string, type: string) {
@@ -229,7 +248,7 @@ function workflowType(file: string, type: string) {
   }
 }
 
-function selectPinnedHook(
+async function selectPinnedHook(
   config: z.infer<typeof workflowConfig>,
   repo: string,
   revision: string,
@@ -241,18 +260,21 @@ function selectPinnedHook(
   if (!hook || definition?.rev !== revision) {
     throw new Error(`Update the pinned ${id} runtime to match ${configPath}`);
   }
-  const patterns = (key: "files" | "exclude") =>
-    [config[key], hook[key]]
-      .filter((pattern) => pattern !== undefined)
-      .map((pattern) => {
+  const patterns = async (key: "files" | "exclude") => {
+    const result = [];
+    for (const pattern of [config[key], hook[key]]) {
+      if (pattern !== undefined) {
         try {
-          return hookPattern(pattern);
+          result.push(await hookPattern(pattern, files));
         } catch (error) {
           throw new Error(`Invalid ${key} pattern for ${id} in ${configPath}`, { cause: error });
         }
-      });
-  const include = patterns("files");
-  const exclude = patterns("exclude");
+      }
+    }
+    return result;
+  };
+  const include = await patterns("files");
+  const exclude = await patterns("exclude");
   const skipped = process.env.SKIP?.split(",").some((value) => value.trim() === id);
   const selected = skipped
     ? []
@@ -288,7 +310,7 @@ function selectPinnedHook(
   };
 }
 
-type SelectedHook = ReturnType<typeof selectPinnedHook>;
+type SelectedHook = Awaited<ReturnType<typeof selectPinnedHook>>;
 
 function zizmorGroupLimit() {
   if (process.platform === "win32") {
@@ -509,14 +531,14 @@ try {
     .toSorted()
     .map((file) => `${WORKFLOW_DIR}/${file}`)
     .filter((file) => lstatSync(file).isFile());
-  const actionlint = selectPinnedHook(
+  const actionlint = await selectPinnedHook(
     config,
     ACTIONLINT_REPO,
     ACTIONLINT_REVISION,
     "actionlint",
     workflows,
   );
-  const zizmor = selectPinnedHook(config, ZIZMOR_REPO, ZIZMOR_REVISION, "zizmor", workflows);
+  const zizmor = await selectPinnedHook(config, ZIZMOR_REPO, ZIZMOR_REVISION, "zizmor", workflows);
   runActionlint(actionlint);
   await runZizmor(zizmor);
 

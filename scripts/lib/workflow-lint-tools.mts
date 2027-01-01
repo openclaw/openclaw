@@ -819,12 +819,12 @@ function protectedPrekHome(dir: string) {
     parent = dirname(parent);
   }
   if (parent !== dir) {
-    if (!cacheParentsAllowed(join(realpathSync(parent), basename(dir)))) {
+    if (!cacheParentsAllowed(join(realpathSync.native(parent), basename(dir)))) {
       return undefined;
     }
     mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
-  const home = realpathSync(dir);
+  const home = realpathSync.native(dir);
   const stat = lstatSync(home);
   if (
     !stat.isDirectory() ||
@@ -837,22 +837,30 @@ function protectedPrekHome(dir: string) {
     const entry = lstatSync(file, { throwIfNoEntry: false });
     return !entry || cacheEntryAllowed(file, entry, "execute");
   };
-  const hooks = join(home, "hooks");
-  if (![hooks, join(home, "repos"), join(home, "tools"), join(home, "cache")].every(safe)) {
+  if (
+    !["tools", "cache", "config-tracking.json", ".lock", ".write.lock"].every((name) =>
+      safe(join(home, name)),
+    )
+  ) {
     return undefined;
   }
-  if (existsSync(hooks)) {
-    const binary = process.platform === "win32" ? "actionlint.exe" : "actionlint";
-    for (const entry of readdirSync(hooks, { withFileTypes: true })) {
-      const env = join(hooks, entry.name);
-      if (!safe(env)) {
+  const binary = process.platform === "win32" ? "actionlint.exe" : "actionlint";
+  const contents = {
+    repos: [".prek-repo.json", ".pre-commit-hooks.yaml"],
+    hooks: [".prek-hook.json", "bin", join("bin", binary)],
+  };
+  for (const [bucket, files] of Object.entries(contents)) {
+    const root = join(home, bucket);
+    if (!safe(root)) {
+      return undefined;
+    }
+    if (!existsSync(root)) {
+      continue;
+    }
+    for (const entry of readdirSync(root, { withFileTypes: true })) {
+      const dir = join(root, entry.name);
+      if (!safe(dir) || (entry.isDirectory() && !files.every((file) => safe(join(dir, file))))) {
         return undefined;
-      }
-      if (entry.isDirectory()) {
-        const bin = join(env, "bin");
-        if (!safe(join(env, ".prek-hook.json")) || !safe(bin) || !safe(join(bin, binary))) {
-          return undefined;
-        }
       }
     }
   }
@@ -892,12 +900,12 @@ export function preparePrekConfig(contents: string) {
     process.platform === "win32"
       ? process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local")
       : cacheHome();
-  const configured = process.env.PREK_HOME || join(cache, "prek");
+  const configured = process.env.PREK_HOME || cache + sep + "prek";
   const requested = /^~(?:[\\/]|$)/u.test(configured)
-    ? join(homedir(), configured.slice(1))
+    ? homedir() + configured.slice(1)
     : configured;
   for (const dir of new Set([
-    resolve(requested),
+    requested,
     resolve(workflowToolCache(), "prek"),
     join(homedir(), ".cache", "openclaw", "check-workflows", "prek"),
   ])) {

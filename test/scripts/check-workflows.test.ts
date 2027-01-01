@@ -577,6 +577,11 @@ describe("check-workflows", () => {
           ] as const,
       ),
       ["files: '/(?P<stem>\\w+)-(?P=stem)\\.yml$'", ["東京-東京.yml"]],
+      [
+        "files: '/(?P<prefix>release-)?build-(?P=prefix)checks\\.yml$'",
+        ["release-build-release-checks.yml"],
+      ],
+      ["files: '/(?:(?P<tag>x)?(?P=tag)run|run)\\.yml$'", ["run.yml"]],
       ["files: '(?x)/(?P<release>run)\\.yml$ # (?P=ignored)'", ["run.yml"]],
       ["files: '/\\(\\?P<raw>\\)\\.yml$'", ["(?P<raw>).yml"]],
       ["files: '/[(?P<name>)]+\\.yml$'", ["(?)?.yml"]],
@@ -609,6 +614,8 @@ describe("check-workflows", () => {
         ...workflowNames([...whitespace, ...nonWhitespace]),
         "東京-東京.yml",
         "東京-別.yml",
+        "build-checks.yml",
+        "release-build-release-checks.yml",
         "(?P<raw>).yml",
         "(?)?.yml",
       ]) {
@@ -1089,6 +1096,13 @@ describe("check-workflows", () => {
         vi.stubEnv("XDG_CACHE_HOME", path.join(base, "cache"));
         vi.stubEnv("PREK_HOME", "~/private/hooks-store");
         const first = preparePrekConfig("one");
+        const link = path.join(base, "current");
+        const physical = path.join(base, "private", "linked");
+        mkdirSync(physical, { recursive: true });
+        symlinkSync(physical, link);
+        vi.stubEnv("PREK_HOME", "~/current/../hooks-store");
+        expect(preparePrekConfig("one")).toEqual(first);
+        expect(existsSync(path.join(base, "hooks-store"))).toBe(false);
         expect(first.home).toBe(requested);
         expect(preparePrekConfig("one")).toEqual(first);
         const second = preparePrekConfig("two");
@@ -1105,6 +1119,16 @@ describe("check-workflows", () => {
         expect(other.home).not.toBe(first.home);
         expect(readFileSync(scanner, "utf8")).toBe("shared");
         chmodSync(scanner, 0o755);
+        const repo = path.join(requested, "repos", "fixture");
+        mkdirSync(repo, { recursive: true });
+        const manifest = path.join(repo, ".pre-commit-hooks.yaml");
+        writeFileSync(manifest, "fixture");
+        for (const file of [repo, manifest]) {
+          chmodSync(file, 0o770);
+          expect(preparePrekConfig("one")).toEqual(other);
+          chmodSync(file, 0o700);
+        }
+        expect(preparePrekConfig("one")).toEqual(first);
         writeFileSync(first.file, "unexpected");
         expect(preparePrekConfig("one")).toEqual(other);
         expect(readFileSync(first.file, "utf8")).toBe("unexpected");
