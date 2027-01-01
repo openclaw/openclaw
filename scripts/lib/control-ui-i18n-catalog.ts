@@ -19,6 +19,7 @@ import { registerBrowserEnglish } from "../../ui/src/i18n/locales/en-browser.ts"
 import { registerChatCameraEnglish } from "../../ui/src/i18n/locales/en-chat-camera.ts";
 import { registerChatCiEnglish } from "../../ui/src/i18n/locales/en-chat-ci.ts";
 import { registerChatCommandResultsEnglish } from "../../ui/src/i18n/locales/en-chat-command-results.ts";
+import { registerChatComposerContextEnglish } from "../../ui/src/i18n/locales/en-chat-composer-context.ts";
 import { registerChatComposerMenuEnglish } from "../../ui/src/i18n/locales/en-chat-composer-menu.ts";
 import { registerChatComposerEnglish } from "../../ui/src/i18n/locales/en-chat-composer.ts";
 import { registerChatDetailsEnglish } from "../../ui/src/i18n/locales/en-chat-details.ts";
@@ -139,6 +140,7 @@ const localesDir = path.resolve(
 );
 const sourceFiles = [
   "en-chat-permissions.ts",
+  "en-chat-composer-context.ts",
   "en-chat-composer-menu.ts",
   "en-chat-session-optional.ts",
   "en-chat-session-sharing.ts",
@@ -801,6 +803,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
           ...registerChatComposerEnglish.catalog.chat.composer,
           ...registerChatRecallEnglish.catalog.chat.composer,
           ...registerChatTalkRelayEnglish.catalog.chat.composer,
+          contextUsage: registerChatComposerContextEnglish.catalog.chat.composer.contextUsage,
           menu: registerChatComposerMenuEnglish.catalog.chat.composer.menu,
         },
         permissions: registerChatPermissionsEnglish.catalog.chat.permissions,

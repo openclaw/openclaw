@@ -8,6 +8,7 @@ import { normalizeBasePath } from "../../../app-route-paths.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { MenuHeading } from "../../../components/solid/menu-heading.tsx";
 import { ProviderBrandIcon } from "../../../components/solid/provider-icon.tsx";
+import { registerChatComposerContextEnglish } from "../../../i18n/locales/en-chat-composer-context.ts";
 import {
   formatCompactMs,
   formatCompactTokenCount,
@@ -15,7 +16,7 @@ import {
   formatCountdown,
 } from "../../../lib/format.ts";
 import type { ProviderQuotaGroup } from "../../../lib/provider-quota-summary.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 import type { SessionCostTotal } from "../../../lib/session-context-report.ts";
 import type {
@@ -24,6 +25,8 @@ import type {
 } from "./chat-composer-context-model.ts";
 import { ContextCompactButton, createContextCompactRequest } from "./chat-context-compact.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
+
+registerEnglishCatalog(registerChatComposerContextEnglish);
 
 const ChatContextBreakdown = lazy(() => import("./chat-context-breakdown.tsx"), {
   export: "ChatContextBreakdown",

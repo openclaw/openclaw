@@ -12,6 +12,7 @@ import {
   isEscapedReference,
 } from "../../../lib/chat/skill-reference-token.ts";
 import {
+  composerInputHasFocus,
   focusComposerInput,
   readComposerEditor,
   selectComposerInput,
@@ -157,13 +158,15 @@ export function createSkillMenu() {
         setState((draft) => {
           draft.skillCommandRefreshPending = false;
           const value = host.getDraft();
-          const caret = host.getTextarea()?.selectionStart ?? value.length;
+          const textarea = host.getTextarea();
+          const caret = textarea?.selectionStart ?? value.length;
           updateSkillMenu(value, caret, draft, host, { skipRefresh: true });
           const command = draft.skillMenuItems[draft.skillMenuIndex];
           if (
             pendingEnter?.value === value &&
             pendingEnter.caret === caret &&
-            command?.name === pendingEnter.choice
+            command?.name === pendingEnter.choice &&
+            composerInputHasFocus(textarea)
           ) {
             selectSkillMention(command, draft, host);
           }

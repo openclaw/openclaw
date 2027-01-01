@@ -247,6 +247,34 @@ describe.each(["chat", "new-session"] as const)(
         expect(f.send).not.toHaveBeenCalled();
       });
 
+      it("cancels deferred Enter when Shift+Tab leaves the composer", async () => {
+        const { f, input } = withSkill("", "modifier-enter");
+        const refresh = Promise.withResolvers<void>();
+        f.onSlashIntent.mockReturnValue(refresh.promise);
+        const previous = document.createElement("button");
+        input.before(previous);
+        focusComposerInput(input);
+        f.edit("Use $project");
+        await expect.poll(() => f.query('[id$="skill-menu-listbox"]')).not.toBeNull();
+        expect(f.key("Enter").defaultPrevented).toBe(true);
+        await userEvent.keyboard("{Shift>}{Tab}{/Shift}");
+        expect(document.activeElement).toBe(previous);
+        replaceSlashCommands([
+          {
+            key: "project",
+            name: "project",
+            description: "Project",
+            source: "skill",
+            skillReferenceable: true,
+          },
+        ]);
+        refresh.resolve();
+        await vi.dynamicImportSettled();
+        f.expectValue("Use $project");
+        expect(document.activeElement).toBe(previous);
+        expect(f.send).not.toHaveBeenCalled();
+      });
+
       it("sends a literal URL on the first click before classification", async () => {
         const { f, input } = withSkill("");
         focusComposerInput(input);
@@ -1203,27 +1231,67 @@ describe.each(["chat", "new-session"] as const)(
       expect(chip()).not.toBeNull();
     });
 
-    it("retains a deliberate selection deletion that cancels all typed text", async () => {
-      const f = composerFixture(kind, "", []);
-      vi.useRealTimers();
-      const input = f.query("textarea") as HTMLTextAreaElement;
-      focusComposerInput(input);
-      await userEvent.keyboard("Draft");
-      input.select();
-      await userEvent.keyboard("{Backspace}");
-      f.expectValue("");
-      const raw = "https://example.org/notes";
-      f.edit(raw, { inputType: "insertFromPaste", data: raw });
-      await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
-      for (const expected of ["", "Draft", ""]) {
-        await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
-        f.expectValue(expected);
-      }
-      for (const expected of ["Draft", "", raw]) {
-        await userEvent.keyboard(`{${historyModifier}>}{Shift>}z{/Shift}{/${historyModifier}}`);
-        f.expectValue(expected);
-      }
-    });
+    it.each(["type", "paste", "correct then type", "correct then paste"])(
+      "restores the editable URL before a native space without extra history: %s",
+      async (mode) => {
+        const f = composerFixture(kind, "", []);
+        vi.useRealTimers();
+        const input = f.query("textarea") as HTMLTextAreaElement;
+        focusComposerInput(input);
+        const url = "https://example.org/notes";
+        const correct = mode.startsWith("correct");
+        await userEvent.keyboard(correct ? `${url}x{Backspace}` : url);
+        f.expectValue(url);
+        expect(readComposerEditor(input)).toBeUndefined();
+        if (mode.endsWith("paste")) {
+          f.edit(`${url} `, { inputType: "insertFromPaste", data: " " });
+        } else {
+          await userEvent.keyboard(" ");
+        }
+        const chip = () => f.query(".chat-composer-web-link");
+        await expect.poll(chip).not.toBeNull();
+        const states = ["", ...(correct ? [`${url}x`] : []), url, `${url} `];
+        for (const expected of states.slice(0, -1).toReversed()) {
+          await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+          f.expectValue(expected);
+          expect(chip()).toBeNull();
+        }
+        for (const expected of states.slice(1)) {
+          await userEvent.keyboard(`{${historyModifier}>}{Shift>}z{/Shift}{/${historyModifier}}`);
+          f.expectValue(expected);
+          expect(Boolean(chip())).toBe(expected.endsWith(" "));
+        }
+      },
+    );
+
+    it.each(["selection", "word"])(
+      "retains a deliberate %s deletion that cancels all typed text",
+      async (mode) => {
+        const f = composerFixture(kind, "", []);
+        vi.useRealTimers();
+        const input = f.query("textarea") as HTMLTextAreaElement;
+        focusComposerInput(input);
+        await userEvent.keyboard("Draft");
+        if (mode === "selection") {
+          input.select();
+          await userEvent.keyboard("{Backspace}");
+        } else {
+          await userEvent.keyboard("{Control>}{Backspace}{/Control}");
+        }
+        f.expectValue("");
+        const raw = "https://example.org/notes";
+        f.edit(raw, { inputType: "insertFromPaste", data: raw });
+        await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
+        for (const expected of ["", "Draft", ""]) {
+          await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+          f.expectValue(expected);
+        }
+        for (const expected of ["Draft", "", raw]) {
+          await userEvent.keyboard(`{${historyModifier}>}{Shift>}z{/Shift}{/${historyModifier}}`);
+          f.expectValue(expected);
+        }
+      },
+    );
 
     it.each([0, 600])(
       "restores compact state after typing at the end of an unopened chip (%i ms)",

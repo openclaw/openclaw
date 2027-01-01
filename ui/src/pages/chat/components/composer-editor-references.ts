@@ -72,9 +72,10 @@ function replayJournal(
     redo.length = 0;
     const last = applied.at(-1);
     if (
-      inputType.startsWith("delete") &&
+      inputType === "deleteContentBackward" &&
       before.selection.start === before.selection.end &&
       last?.inputType === "insertText" &&
+      last.after.selection.start === before.selection.start &&
       last.after.value === before.value &&
       last.before.value === after.value
     ) {
@@ -134,22 +135,35 @@ function nativeDraftHistory(
       editOrigin,
       beforeCompletion,
     );
-  const steps = [origin.after];
-  for (const next of paste.applied.slice(1)) {
-    if (steps.at(-1)?.value === next.before.value) {
-      steps.pop();
+  const steps: ComposerMentionSnapshot[] = [];
+  function append(snapshot: ComposerMentionSnapshot) {
+    const previous = steps.at(-1);
+    if (previous?.value === snapshot.value) {
+      steps[steps.length - 1] = {
+        ...snapshot,
+        userEvent: snapshot.userEvent ?? previous.userEvent,
+      };
+    } else {
+      steps.push(snapshot);
     }
-    steps.push(next.before, next.after);
   }
-  if (editOrigin && editOrigin.value === steps.at(-1)?.value) {
-    steps[steps.length - 1] = editOrigin;
+  for (const step of paste.applied) {
+    if (steps.length) {
+      append(step.before);
+    }
+    append(
+      step.inputType === "insertText" || step.inputType.startsWith("delete")
+        ? { ...step.after, userEvent: "input.type" }
+        : step.after,
+    );
   }
   if (editOrigin && !pastedLink && !paste.redo.length) {
-    for (const snapshot of [editOrigin, beforeCompletion]) {
-      if (snapshot && snapshot.value !== steps.at(-1)?.value) {
-        steps.push(snapshot);
-      }
+    append(editOrigin);
+    if (beforeCompletion) {
+      append(beforeCompletion);
     }
+  } else if (editOrigin && editOrigin.value === steps.at(-1)?.value) {
+    append(editOrigin);
   }
   if (steps.at(-1)?.value !== value) {
     steps.push(current);

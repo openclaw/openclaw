@@ -10,6 +10,7 @@ import {
 import { foldSearchCase } from "../../../../../src/shared/search-case.js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx";
+import { registerChatComposerContextEnglish } from "../../../i18n/locales/en-chat-composer-context.ts";
 import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { resolveToolCallView } from "../../../lib/chat/tool-call-view.ts";
 import { resolveToolDisplay } from "../../../lib/chat/tool-display.ts";
@@ -37,6 +38,7 @@ import type { ChatDetailsProps } from "./chat-details-types.ts";
 import { commandPreview, resolveToolRowVerb } from "./chat-tool-row-presentation.ts";
 import "../../../styles/chat/context-breakdown.css";
 
+registerEnglishCatalog(registerChatComposerContextEnglish);
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
 type ContextPageDetails = Pick<
