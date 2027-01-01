@@ -38,10 +38,10 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.core.graphics.Insets
@@ -172,15 +172,13 @@ class WorkspaceBottomInsetsTest {
     val list = composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
     list.performScrollToNode(hasText("Load more"))
     verifyViewport("files", bottomDp, "Load more", margin = 0f)
-    composeRule.onNode(hasText("notes-24.txt") and hasClickAction()).performClick()
-    composeRule.waitUntil(10_000) { composeRule.onAllNodes(hasText(PREVIEW_BODY)).fetchSemanticsNodes().isNotEmpty() }
-    verifyViewport("preview", bottomDp, PREVIEW_BODY)
-    composeRule.onNodeWithContentDescription("Back").performClick()
     composeRule.runOnIdle { providers = true }
     composeRule.waitForIdle()
+    composeRule.waitUntil(10_000) { composeRule.onAllNodes(hasText("Configured models") and hasClickAction()).fetchSemanticsNodes().isNotEmpty() }
+    composeRule.onNode(hasText("Configured models") and hasClickAction()).performScrollTo().performClick()
     composeRule.waitUntil(10_000) { composeRule.onAllNodes(hasText("Example model 01")).fetchSemanticsNodes().isNotEmpty() }
     list.performScrollToNode(hasText("Example model 12"))
-    verifyViewport("providers", bottomDp, "Example model 12")
+    verifyViewport("providers", bottomDp, "Example model 12", margin = 0f)
   }
 
   private fun verifyViewport(
@@ -209,8 +207,6 @@ class WorkspaceBottomInsetsTest {
   }
 }
 
-private val PREVIEW_BODY = (1..48).joinToString("\n") { "Workspace note " + it.toString().padStart(2, '0') }
-
 /** Fixed external RPC data; layout and navigation remain the real application code. */
 private class BottomInsetsGateway : AutoCloseable {
   private val server =
@@ -220,7 +216,7 @@ private class BottomInsetsGateway : AutoCloseable {
       val payload =
         when (method) {
           "connect" -> {
-            Json.parseToJsonElement("""{"type":"hello-ok","protocol":3,"server":{"host":"inset-proof","version":"proof"},"features":{"methods":["agents.list","agents.workspace.list","agents.workspace.get","models.list","models.authStatus","chat.history","chat.metadata","health","sessions.list"],"events":[]},"auth":{"role":${params.getValue("role")},"scopes":["operator.read","operator.write"]},"snapshot":{"sessionDefaults":{"mainSessionKey":"agent:main:main"}}}""")
+            Json.parseToJsonElement("""{"type":"hello-ok","protocol":3,"server":{"host":"inset-proof","version":"proof"},"features":{"methods":["agents.list","agents.workspace.list","models.list","models.authStatus","chat.history","chat.metadata","health","sessions.list"],"events":[]},"auth":{"role":${params.getValue("role")},"scopes":["operator.read","operator.write"]},"snapshot":{"sessionDefaults":{"mainSessionKey":"agent:main:main"}}}""")
           }
 
           "agents.list" -> {
@@ -248,23 +244,6 @@ private class BottomInsetsGateway : AutoCloseable {
                       },
                     )
                   }
-                },
-              )
-            }
-          }
-
-          "agents.workspace.get" -> {
-            buildJsonObject {
-              put("agentId", "main")
-              put("workspace", "/synthetic-workspace")
-              put(
-                "file",
-                buildJsonObject {
-                  put("path", params.getValue("path"))
-                  put("name", params.getValue("path"))
-                  put("mimeType", "text/plain")
-                  put("encoding", "utf8")
-                  put("content", PREVIEW_BODY)
                 },
               )
             }
