@@ -513,6 +513,12 @@ class ChatController internal constructor(
     data class FastMode(
       val mode: ChatFastMode?,
     ) : SessionSettingsChange
+
+    data class Tools(
+      val overrides: JsonObject?,
+      val expectedSessionId: String,
+      val expectedOverrides: JsonObject?,
+    ) : SessionSettingsChange
   }
 
   private val pendingSettingsMutations = ConcurrentHashMap<SessionSettingsKey, SessionSettingsLane>()
@@ -2871,6 +2877,33 @@ class ChatController internal constructor(
     return runSessionSettingsMutation(enqueueSessionSettingsMutation(settingsKey), change)
   }
 
+  /** Applies one choice to what the chat has now; a concurrent change elsewhere is refused, not overwritten. */
+  fun updateSessionToolOverrides(
+    sessionKey: String,
+    update: (JsonObject?) -> JsonObject?,
+  ) {
+    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+      if (!canSetSessionPermissionMode()) {
+        updateLocalizedErrorText(nativeText("Update the Gateway to change this chat’s tools."))
+        return@launch
+      }
+      val (settingsKey, change) =
+        synchronized(gatewayScopeApplyLock) {
+          val key = sessionSettingsKey(normalizeRequestedSessionKey(sessionKey))
+          val entry = _sessions.value.firstOrNull { it.key == key.sessionKey }
+          val sessionId = entry?.sessionId?.takeIf { it.isNotBlank() } ?: return@launch
+          key to SessionSettingsChange.Tools(update(entry.toolOverrides), sessionId, entry.toolOverrides)
+        }
+      runSessionSettingsMutation(enqueueSessionSettingsMutation(settingsKey), change)
+    }
+  }
+
+  internal suspend fun loadSessionConnectors(sessionKey: String): ChatConnectorCatalog {
+    val key = sessionSettingsKey(normalizeRequestedSessionKey(sessionKey))
+    val lease = captureRequestLease(key.gatewayScope) ?: return ChatConnectorCatalog.Failed
+    return readChatConnectors(key.sessionKey, key.ownerAgentId) { method, params -> lease.request(method, params) }
+  }
+
   fun setSessionModel(
     sessionKey: String,
     modelRef: String?,
@@ -2974,6 +3007,12 @@ class ChatController internal constructor(
             is SessionSettingsChange.FastMode -> {
               put("fastMode", change.mode?.toWireJson() ?: JsonNull)
             }
+
+            is SessionSettingsChange.Tools -> {
+              put("toolOverrides", change.overrides ?: JsonNull)
+              put("expectedSessionId", JsonPrimitive(change.expectedSessionId))
+              put("expectedToolOverrides", change.expectedOverrides ?: JsonNull)
+            }
           }
         }
       val response =
@@ -3019,6 +3058,7 @@ class ChatController internal constructor(
               is SessionSettingsChange.Thinking -> nativeText("Could not update thinking level.")
               is SessionSettingsChange.Permission -> nativeText("Could not update permissions.")
               is SessionSettingsChange.FastMode -> nativeText("Could not update fast mode.")
+              is SessionSettingsChange.Tools -> nativeText("Could not update this chat’s tools.")
             },
         )
       }
@@ -9260,6 +9300,8 @@ class ChatController internal constructor(
       permissionMode = ChatPermissionMode.fromWireValue(obj["permissionMode"].asStringOrNull()),
       hasPermissionModeMetadata = "permissionMode" in obj,
       permissionModePending = obj["permissionModePending"].asBooleanOrNull(),
+      toolOverrides = obj["toolOverrides"].asObjectOrNull(),
+      hasToolOverridesMetadata = "toolOverrides" in obj,
       fastMode = ChatFastMode.fromWireValue(obj["fastMode"].asStringOrNull()),
       effectiveFastMode = ChatFastMode.fromWireValue(obj["effectiveFastMode"].asStringOrNull()),
       hasFastModeMetadata = "fastMode" in obj,
@@ -9385,6 +9427,13 @@ class ChatController internal constructor(
             permissionMode = if (resolvedEntry?.hasPermissionModeMetadata == true) resolvedEntry.permissionMode else change.mode,
             hasPermissionModeMetadata = true,
             permissionModePending = resolvedEntry?.permissionModePending ?: base.permissionModePending,
+          )
+        }
+
+        is SessionSettingsChange.Tools -> {
+          applied.copy(
+            toolOverrides = if (resolvedEntry?.hasToolOverridesMetadata == true) resolvedEntry.toolOverrides else change.overrides,
+            hasToolOverridesMetadata = true,
           )
         }
 
@@ -10064,6 +10113,7 @@ private fun parseToolActivityContent(
         isError = isChatToolError(obj),
         arguments = toolPresentationArguments(displayCall.args),
         browserTab = if (resultBlock && name == "browser" && !isChatToolError(obj)) parseChatBrowserTab(obj["details"]) else null,
+        connectorSignIn = if (resultBlock) parseChatConnectorSignIn(obj["details"]) else null,
       ),
   )
 }
@@ -10621,6 +10671,9 @@ private fun mergeChatSessionSettings(
       },
     permissionModePending =
       if (authoritativeSessionSettings) settings.permissionModePending else settings.permissionModePending ?: existing.permissionModePending,
+    toolOverrides = if (authoritativeSessionSettings || settings.hasToolOverridesMetadata) settings.toolOverrides else existing.toolOverrides,
+    hasToolOverridesMetadata =
+      if (authoritativeSessionSettings) settings.hasToolOverridesMetadata else existing.hasToolOverridesMetadata || settings.hasToolOverridesMetadata,
     fastMode =
       if (authoritativeSessionSettings || settings.hasFastModeMetadata) settings.fastMode else existing.fastMode,
     effectiveFastMode =
@@ -10900,6 +10953,7 @@ private fun ChatSessionEntry.carriesSessionSettings(): Boolean =
     thinkingDefault != null ||
     hasPermissionModeMetadata ||
     permissionModePending != null ||
+    hasToolOverridesMetadata ||
     hasFastModeMetadata ||
     hasEffectiveFastModeMetadata
 
@@ -10916,6 +10970,7 @@ private fun sameSessionSettings(
     previous.thinkingDefault == next.thinkingDefault &&
     previous.permissionMode == next.permissionMode &&
     (previous.permissionModePending == true) == (next.permissionModePending == true) &&
+    previous.toolOverrides == next.toolOverrides &&
     previous.fastMode == next.fastMode &&
     previous.effectiveFastMode == next.effectiveFastMode
 
