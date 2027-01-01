@@ -172,6 +172,7 @@ export const ModelsProbeTargetResultSchema = closedObject({
   profileId: Type.Optional(NonEmptyString),
   label: NonEmptyString,
   status: AuthProbeStatusSchema,
+  check: Type.Optional(Type.Union([Type.Literal("chat"), Type.Literal("embedding")])),
   latencyMs: Type.Optional(Type.Integer({ minimum: 0 })),
   error: Type.Optional(Type.String()),
 });

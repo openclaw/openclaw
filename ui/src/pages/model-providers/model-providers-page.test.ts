@@ -538,7 +538,7 @@ describe("ModelProvidersPage agent scope", () => {
   it.each([
     ["skipped", "Not checked"],
     ["format", "Model, request, or response issue"],
-    ["unknown", "Chat access check failed"],
+    ["unknown", "Access check failed"],
   ] as const)("shows the %s result after saving a key", async (status, label) => {
     const { context, request } = createHarness("main");
     const page = appendPage(context);
@@ -1210,26 +1210,29 @@ describe("ModelProvidersPage agent scope", () => {
     });
     await waitForSolid(() =>
       expect(toast.querySelector('[role="alert"] .app-toast__message')?.textContent).toBe(
-        "Couldn’t verify chat access to Studio Models.",
+        "Could not verify access to Studio Models.",
       ),
     );
     expect(toast.querySelector("details")).toBeNull();
     expect(row.querySelector(".provider-row__status")?.textContent?.trim()).toBe(
-      "Chat access check failed",
+      "Access check failed",
     );
     expect(row.textContent).not.toContain("Connection interrupted");
-    expect(row.textContent).not.toContain("Couldn’t verify chat access to Studio Models.");
+    expect(row.textContent).not.toContain("Could not verify access to Studio Models.");
   });
 
   it.each([
-    ["unknown", "Chat access check failed", true],
-    ["timeout", "Chat check timed out", true],
-    ["format", "Model, request, or response issue", true],
-    ["auth", "Authentication not verified", false],
-    ["ok", "Access verified", false],
+    ["chat", "unknown", "Chat access check failed", true],
+    ["chat", "timeout", "Chat check timed out", true],
+    ["chat", "format", "Model, request, or response issue", true],
+    ["chat", "auth", "Authentication not verified", false],
+    ["chat", "ok", "Access verified", false],
+    ["embedding", "unknown", "Access check failed", false],
+    ["embedding", "timeout", "Timed out", false],
+    ["embedding", "format", "Model, request, or response issue", false],
   ] as const)(
-    "labels %s probe results as chat access and points chat failures to the Memory embedding check",
-    async (status, label, showsEmbeddingHint) => {
+    "labels %s %s probe results accurately and hints at Memory only for chat failures",
+    async (check, status, label, showsEmbeddingHint) => {
       const toast = document.body.appendChild(document.createElement("openclaw-toast-host"));
       const { context, request } = createHarness("main");
       const originalRequest = request.getMockImplementation()!;
@@ -1246,7 +1249,7 @@ describe("ModelProvidersPage agent scope", () => {
             provider: "openai",
             status,
             ...(status === "ok" ? {} : { error: "Provider diagnostic." }),
-            results: [{ label: "Configured credential", status }],
+            results: [{ label: "Configured credential", status, check }],
           };
         }
         return originalRequest(method);
@@ -1274,14 +1277,17 @@ describe("ModelProvidersPage agent scope", () => {
         'a[data-app-route][href="/settings/memory"]',
       );
       if (showsEmbeddingHint) {
-        expect(note?.textContent).toContain("This check tests chat access only.");
+        expect(note?.textContent).toContain("This check tested chat access only.");
         expect(note?.textContent).toContain(
-          "To check configured embeddings, make sure Main is selected in Memory, then use Test on the Embeddings row when shown.",
+          "To check configured embeddings, select Main in Memory, then use Test on the Embeddings row when shown.",
         );
         expect(link?.textContent).toBe("Open Memory → Overview");
       } else {
         expect(note).toBeNull();
         expect(link).toBeUndefined();
+      }
+      if (check === "embedding") {
+        expect(row.textContent?.toLowerCase()).not.toContain("chat");
       }
 
       if (status === "ok") {
@@ -1289,12 +1295,84 @@ describe("ModelProvidersPage agent scope", () => {
       } else {
         await waitForSolid(() =>
           expect(toast.querySelector('[role="alert"] .app-toast__message')?.textContent).toBe(
-            "Couldn’t verify chat access to Studio Models.",
+            showsEmbeddingHint
+              ? "Couldn’t verify chat access to Studio Models."
+              : "Could not verify access to Studio Models.",
           ),
         );
       }
     },
   );
+
+  it("keeps the summary and embedding target neutral when a saved account chat check fails alongside an embedding check", async () => {
+    const toast = document.body.appendChild(document.createElement("openclaw-toast-host"));
+    const { context, request } = createHarness("main");
+    const originalRequest = request.getMockImplementation()!;
+    request.mockImplementation(async (method) => {
+      if (method === "models.list") {
+        return {
+          models: [{ id: "embed-model", name: "Embed", provider: "openai", available: true }],
+          providerOutcomes: [{ provider: "openai", status: "ready" }],
+          providerPresentations: { openai: { providerName: "Studio Models" } },
+        };
+      }
+      if (method === "models.probe") {
+        return {
+          provider: "openai",
+          status: "unknown",
+          error: "The connection check failed.",
+          results: [
+            {
+              profileId: "openai:saved",
+              label: "Profile saved",
+              status: "unknown",
+              check: "chat",
+              error: "The chat access check failed.",
+            },
+            {
+              label: "Configured credential",
+              status: "unknown",
+              check: "embedding",
+              error: "The connection check failed.",
+            },
+          ],
+        };
+      }
+      return originalRequest(method);
+    });
+    const page = appendPage(context);
+    await waitForProviders(page);
+    publishRouteData(page, createApiKeyProviderData());
+    const row = await expandProvider(page, "openai");
+    const testAccess = Array.from(row.querySelectorAll("button")).find(
+      (button) => button.textContent === "Test access",
+    )!;
+    testAccess.click();
+    await waitForSolid(() => expect(page.view.props.busy["probe:openai"]).toBeUndefined());
+
+    expect(row.querySelector(".model-providers__probe-summary")?.textContent).toBe(
+      "Access check failed",
+    );
+    expect(row.querySelector(".provider-row__status")?.textContent?.trim()).toBe(
+      "Access check failed",
+    );
+    const targets = Array.from(row.querySelectorAll(".model-providers__probe-target"));
+    expect(targets).toHaveLength(2);
+    expect(targets[0]?.querySelector("span:nth-child(2)")?.textContent).toBe(
+      "Chat access check failed",
+    );
+    expect(targets[0]?.querySelector(".model-providers__probe-note")?.textContent).toContain(
+      "This check tested chat access only.",
+    );
+    expect(targets[1]?.querySelector("span:nth-child(2)")?.textContent).toBe("Access check failed");
+    expect(targets[1]?.querySelector(".model-providers__probe-note")).toBeNull();
+    expect(targets[1]?.textContent?.toLowerCase()).not.toContain("chat");
+    await waitForSolid(() =>
+      expect(toast.querySelector('[role="alert"] .app-toast__message')?.textContent).toBe(
+        "Could not verify access to Studio Models.",
+      ),
+    );
+  });
 
   it("tells first-run users to select the app agent in Memory when it differs from the Settings agent", async () => {
     const { context, request } = createHarness("main");
@@ -1326,7 +1404,7 @@ describe("ModelProvidersPage agent scope", () => {
           provider: "openai",
           status: "unknown",
           error: "Provider diagnostic.",
-          results: [{ label: "Configured credential", status: "unknown" }],
+          results: [{ label: "Configured credential", status: "unknown", check: "chat" }],
         };
       }
       return originalRequest(method);
@@ -1376,9 +1454,9 @@ describe("ModelProvidersPage agent scope", () => {
       const link = note?.querySelector<HTMLAnchorElement>(
         'a[data-app-route][href="/settings/memory"]',
       );
-      expect(note?.textContent).toContain("This check tests chat access only.");
+      expect(note?.textContent).toContain("This check tested chat access only.");
       expect(note?.textContent).toContain(
-        "To check configured embeddings, make sure Research is selected in Memory, then use Test on the Embeddings row when shown.",
+        "To check configured embeddings, select Research in Memory, then use Test on the Embeddings row when shown.",
       );
       expect(link?.textContent).toBe("Open Memory → Overview");
     } finally {

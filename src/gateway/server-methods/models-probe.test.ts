@@ -315,6 +315,98 @@ it("names mixed probe routes and keeps preflight failures actionable", async () 
   });
 });
 
+it("labels only chat checks on failure and keeps embedding and mixed failures neutral", async () => {
+  mocks.runAuthProbes.mockResolvedValueOnce(
+    summary([
+      target({
+        provider: "embed-only",
+        label: "config",
+        source: "models.json",
+        status: "unknown",
+        check: "chat",
+      }),
+    ]),
+  );
+  expectSuccess((await probe({ provider: "embed-only" })).respond, {
+    provider: "embed-only",
+    status: "unknown",
+    error: "The chat access check failed.",
+    results: [
+      {
+        label: "Configured credential",
+        status: "unknown",
+        check: "chat",
+        error: "The chat access check failed.",
+      },
+    ],
+  });
+
+  mocks.runAuthProbes.mockResolvedValueOnce(
+    summary([
+      target({
+        provider: "embed-only",
+        label: "config",
+        source: "models.json",
+        status: "timeout",
+        check: "embedding",
+      }),
+    ]),
+  );
+  expectSuccess((await probe({ provider: "embed-only" })).respond, {
+    provider: "embed-only",
+    status: "timeout",
+    error: "The connection timed out.",
+    results: [
+      {
+        label: "Configured credential",
+        status: "timeout",
+        check: "embedding",
+        error: "The connection timed out.",
+      },
+    ],
+  });
+
+  mocks.runAuthProbes.mockResolvedValueOnce(
+    summary([
+      target({
+        provider: "embed-only",
+        profileId: "embed-only:saved",
+        label: "saved",
+        source: "profile",
+        status: "format",
+        check: "chat",
+      }),
+      target({
+        provider: "embed-only",
+        label: "config",
+        source: "models.json",
+        status: "format",
+        check: "embedding",
+      }),
+    ]),
+  );
+  expectSuccess((await probe({ provider: "embed-only" })).respond, {
+    provider: "embed-only",
+    status: "format",
+    error: "The provider rejected the model or request format.",
+    results: [
+      {
+        profileId: "embed-only:saved",
+        label: "Profile saved",
+        status: "format",
+        check: "chat",
+        error: "The provider rejected the chat model or request format.",
+      },
+      {
+        label: "Configured credential",
+        status: "format",
+        check: "embedding",
+        error: "The provider rejected the model or request format.",
+      },
+    ],
+  });
+});
+
 it("redacts credential-shaped text from target and provider errors", async () => {
   const secret = ["AI", "za", "SyOpaqueProviderCredential"].join("");
   mocks.runAuthProbes.mockResolvedValue(

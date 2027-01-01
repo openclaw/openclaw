@@ -37,6 +37,7 @@ import {
   showProfileLogoutSuccess,
 } from "./profiles-view.tsx";
 import { updateRecordEntry } from "./record-state.ts";
+import { isChatOnlyProbeFailure } from "./view-status.tsx";
 
 type PendingProfileOrder = {
   profileIds: string[] | null;
@@ -497,7 +498,12 @@ export function createModelProviderProfileActions(options: {
         if (result.error && result.status !== "ok") {
           showToast({
             severity: "error",
-            message: t("modelProviders.probe.failed", { provider: providerName }),
+            message: t(
+              isChatOnlyProbeFailure(result)
+                ? "modelProviders.probe.chatFailed"
+                : "modelProviders.probe.failed",
+              { provider: providerName },
+            ),
           });
         }
       };

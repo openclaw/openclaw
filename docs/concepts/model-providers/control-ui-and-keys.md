@@ -15,14 +15,14 @@ Open **Settings → Models**. Only admins can change model settings; other peopl
 | Save a sign-in or API key        | **Add account**                                                                                                                      |
 | Reconnect an account             | **Sign in again** beside its name, with the same account                                                                             |
 | Change an API key                | **Replace** beside the account. With several keys, choose **Set API key** and pick the account                                       |
-| Check chat access for an account | **Test access**. This also runs when you save a key                                                                                  |
+| Check that an account works      | **Test access**. This also runs when you save a key                                                                                  |
 | See latency or the type of error | **Test connection**. This makes a real request and can use a few tokens                                                              |
 | Reload all provider data         | **Refresh**                                                                                                                          |
 | Remove a sign-in or key          | **Remove saved access**. Model defaults and connection settings stay                                                                 |
 | Remove a provider's settings     | **Remove provider**. This deletes its settings and configured models, but not your model defaults or models on the provider's server |
 
 - If the provider rejects a key, the key stays saved and the form shows the reason. Paste a different key.
-- **Test access** sends a chat request when it contacts a provider. To check configured embeddings, make sure the same agent is selected in **Memory → Overview**, then use **Test** on the **Embeddings** row when shown.
+- If **Test access** tested only chat and failed, it says so. A provider that only handles embeddings can fail this check and still work. To test its embeddings, select the same agent in **Memory → Overview** and use **Test** on the **Embeddings** row. [Memory search](/concepts/memory-search) explains when **Test access** checks embeddings itself.
 - If a check cannot finish, the key stays saved. Try **Test access** again.
 - Keys from environment variables or config are shown here, but you change them at their source.
 - **Models** in the page header shows the detected AI access, with the sign-in method and email address. Keys and tokens stay hidden.

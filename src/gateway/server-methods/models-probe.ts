@@ -46,8 +46,20 @@ const PROBE_ERROR_MESSAGES: Record<Exclude<AuthProbeStatus, "ok" | "skipped">, s
   no_model: "No model is available for this provider.",
 };
 
-function safeProbeError(status: AuthProbeStatus): string | undefined {
-  return status === "ok" || status === "skipped" ? undefined : PROBE_ERROR_MESSAGES[status];
+const CHAT_PROBE_ERROR_MESSAGES: Partial<Record<AuthProbeStatus, string>> = {
+  timeout: "The chat check timed out.",
+  format: "The provider rejected the chat model or request format.",
+  unknown: "The chat access check failed.",
+};
+
+function safeProbeError(
+  status: AuthProbeStatus,
+  check?: AuthProbeResult["check"],
+): string | undefined {
+  if (status === "ok" || status === "skipped") {
+    return undefined;
+  }
+  return (check === "chat" && CHAT_PROBE_ERROR_MESSAGES[status]) || PROBE_ERROR_MESSAGES[status];
 }
 
 const PROBE_REASON_MESSAGES: Partial<Record<AuthProbeReasonCode, string>> = {
@@ -85,7 +97,8 @@ function safeProbeTargetError(result: AuthProbeResult): string | undefined {
     return undefined;
   }
   return (
-    (result.reasonCode && PROBE_REASON_MESSAGES[result.reasonCode]) ?? safeProbeError(result.status)
+    (result.reasonCode && PROBE_REASON_MESSAGES[result.reasonCode]) ??
+    safeProbeError(result.status, result.check)
   );
 }
 
@@ -107,11 +120,18 @@ function mapProbeResult(provider: string, results: AuthProbeResult[]): ModelsPro
     .filter((value): value is number => typeof value === "number")
     .toSorted((left, right) => left - right)[0];
   const reason = statusResults[0]?.reasonCode;
+  const activeResults = results.filter(
+    (result) => result.status !== "skipped" && result.status !== "no_model",
+  );
+  const rollupCheck =
+    activeResults.length > 0 && activeResults.every((result) => result.check === "chat")
+      ? "chat"
+      : undefined;
   const error =
     (reason === "excluded_by_auth_order" || reason === "usage_limit_reached") &&
     results.every((result) => result.reasonCode === reason)
       ? PROBE_REASON_MESSAGES[reason]
-      : safeProbeError(status);
+      : safeProbeError(status, rollupCheck);
   return {
     provider,
     status,
@@ -123,6 +143,7 @@ function mapProbeResult(provider: string, results: AuthProbeResult[]): ModelsPro
         ...(result.profileId ? { profileId: result.profileId } : {}),
         label: safeProbeTargetLabel(result),
         status: result.status,
+        ...(result.check ? { check: result.check } : {}),
         ...(result.latencyMs !== undefined ? { latencyMs: result.latencyMs } : {}),
         ...(targetError ? { error: targetError } : {}),
       };

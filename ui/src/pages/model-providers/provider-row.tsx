@@ -33,7 +33,10 @@ import {
   needsAuthAttention,
   renderMutationMessage,
   renderProviderStatus,
+  isChatOnlyProbeFailure,
+  isChatProbeFailureStatus,
   probeStatus,
+  probeStatusLabel,
 } from "./view-status.tsx";
 import type { ModelProvidersViewProps } from "./view-types.ts";
 
@@ -163,8 +166,15 @@ function ProviderCredentials(props: ProviderRowProps) {
   );
 }
 
-function showsEmbeddingCheckHint(status: ModelsProbeResult["status"]): boolean {
-  return status === "unknown" || status === "timeout" || status === "format";
+function renderEmbeddingCheckHint(agentLabel: string, basePath: string) {
+  return (
+    <small class="model-providers__probe-note">
+      {t("modelProviders.probe.embeddingHint", { agent: agentLabel })}{" "}
+      <a href={pathForMemoryTab("overview", basePath)} data-app-route="">
+        {t("modelProviders.probe.embeddingLink")}
+      </a>
+    </small>
+  );
 }
 
 function renderProbeResult(
@@ -176,6 +186,7 @@ function renderProbeResult(
     return undefined;
   }
   const summary = probeStatus(result);
+  const chatOnlyFailure = isChatOnlyProbeFailure(result);
   return (
     <div class="model-providers__probe" role="status">
       {summary && (
@@ -184,27 +195,27 @@ function renderProbeResult(
         </div>
       )}
       <For each={result.results}>
-        {(target) => (
-          <div class="model-providers__probe-target">
-            <span>{target.label}</span>
-            <span>
-              {t(`modelProviders.probe.status.${target.status}`)}
-              {target.latencyMs !== undefined
-                ? ` · ${t("modelProviders.probe.latency", { ms: String(target.latencyMs) })}`
-                : ""}
-            </span>
-            {target.error ? <small>{formatUiExternalText(target.error)}</small> : undefined}
-          </div>
-        )}
+        {(target) => {
+          const chatFailure = () =>
+            target.check === "chat" && isChatProbeFailureStatus(target.status);
+          return (
+            <div class="model-providers__probe-target">
+              <span>{target.label}</span>
+              <span>
+                {probeStatusLabel(target.status, chatFailure())}
+                {target.latencyMs !== undefined
+                  ? ` · ${t("modelProviders.probe.latency", { ms: String(target.latencyMs) })}`
+                  : ""}
+              </span>
+              {target.error ? <small>{formatUiExternalText(target.error)}</small> : undefined}
+              {!chatOnlyFailure && chatFailure()
+                ? renderEmbeddingCheckHint(agentLabel, basePath)
+                : undefined}
+            </div>
+          );
+        }}
       </For>
-      {showsEmbeddingCheckHint(result.status) ? (
-        <small class="model-providers__probe-note">
-          {t("modelProviders.probe.embeddingHint", { agent: agentLabel })}{" "}
-          <a href={pathForMemoryTab("overview", basePath)} data-app-route="">
-            {t("modelProviders.probe.embeddingLink")}
-          </a>
-        </small>
-      ) : undefined}
+      {chatOnlyFailure ? renderEmbeddingCheckHint(agentLabel, basePath) : undefined}
     </div>
   );
 }

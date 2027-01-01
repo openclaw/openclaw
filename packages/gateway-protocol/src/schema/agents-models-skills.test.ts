@@ -182,7 +182,15 @@ it("ModelsProbe schemas: accepts bounded request and secret-free result shapes",
     provider: "openai",
     status: "ok",
     latencyMs: 125,
-    results: [{ profileId: "work", label: "Work", status: "ok", latencyMs: 125 }],
+    results: [
+      { profileId: "work", label: "Work", status: "ok", check: "chat", latencyMs: 125 },
+      { label: "Configured credential", status: "ok", check: "embedding" },
+    ],
+  });
+  rejects(S.ModelsProbeResultSchema, {
+    provider: "openai",
+    status: "unknown",
+    results: [{ label: "Work", status: "unknown", check: "audio" }],
   });
 });
 

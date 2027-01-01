@@ -187,11 +187,11 @@ suite.define(() => {
         await button(selectedModel, "Test access: Studio Models").click();
         await selectedModel
           .locator(".model-providers__probe-summary")
-          .getByText("Chat access check failed", { exact: true })
+          .getByText("Access check failed", { exact: true })
           .waitFor();
         await page
           .getByRole("alert")
-          .getByText("Couldn’t verify chat access to Studio Models.", { exact: true })
+          .getByText("Could not verify access to Studio Models.", { exact: true })
           .waitFor();
         expect(await selectedModel.locator(".model-providers__probe").textContent()).not.toContain(
           "The connection probe failed.",
