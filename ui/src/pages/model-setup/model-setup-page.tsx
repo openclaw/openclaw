@@ -1,4 +1,4 @@
-import { createMemo } from "solid-js";
+import { createMemo, onSettled } from "solid-js";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { createModelSetup, type ModelSetupPageProps } from "./model-setup-owner.ts";
 import { ModelSetupView } from "./view.tsx";
@@ -6,13 +6,13 @@ import { ModelSetupView } from "./view.tsx";
 export function ModelSetupPageBody(props: ModelSetupPageProps & { host: HTMLElement }) {
   const setup = createModelSetup(props, useApplication());
   const current = createMemo(setup.view);
+  onSettled(() => props.onSetup?.(current));
   return (
     <>
-      {props.renderCatalog?.(current)}
       <ModelSetupView
         {...current()}
-        discoveryOpen={!props.renderCatalog && current().discoveryOpen}
-        showSummary={!props.renderCatalog}
+        discoveryOpen={!props.onSetup && current().discoveryOpen}
+        showSummary={!props.onSetup}
         wizardBusy={setup.wizardSaving()}
         revision={setup.revision}
       />

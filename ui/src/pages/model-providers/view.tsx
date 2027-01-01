@@ -285,7 +285,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
       discoverDisabled={props.discoverDisabled}
       onAnswer={(answer) => props.onBrowseProviders(answer)}
       onStartFree={() => props.onStartFree?.()}
-      onDiscover={() => props.onDiscover()}
+      onDiscover={() => props.onBrowseProviders("local")}
     />
   );
   const providerDetails = () => (

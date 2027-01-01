@@ -62,22 +62,23 @@ export function ProviderCatalog(props: {
   onConnect: (provider: LoginProvider, trigger: HTMLButtonElement) => void;
   connected?: ReadonlySet<string>;
   accountsOnly?: boolean;
+  initialLocalOnly?: boolean;
   onBack?: () => void;
   description?: string;
   onClose: () => void;
-  setup: ModelSetupViewProps;
+  setup: ModelSetupViewProps | undefined;
   active: boolean;
 }) {
   let catalogElement: HTMLDivElement | undefined;
   let searchInput: HTMLInputElement | undefined;
-  let accountTrigger: HTMLButtonElement | undefined;
+  let selectedTrigger: HTMLButtonElement | undefined;
   let manualInput: HTMLInputElement | undefined;
   let manualElement: HTMLDivElement | undefined;
   const routeQuery = createMemo(() => props.providerQuery ?? "");
   const [query, setQuery] = createSignal(() => routeQuery());
-  const [localOnly, setLocalOnly] = createSignal(false);
-  const result = () => (props.setup.page.phase === "ready" ? props.setup.page.result : undefined);
-  const detectionIdentity = createMemo(() => props.setup.detectionIdentity());
+  const [localOnly, setLocalOnly] = createSignal(() => props.initialLocalOnly === true);
+  const result = () => (props.setup?.page.phase === "ready" ? props.setup.page.result : undefined);
+  const detectionIdentity = createMemo(() => props.setup?.detectionIdentity());
   const detection: () => null = createDeferred(
     () =>
       detectionIdentity()?.completion.then((outcome) => {
@@ -89,7 +90,8 @@ export function ProviderCatalog(props: {
   );
   const entries = createMemo<CatalogEntry[]>(() => {
     const setup = props.setup;
-    const disabled = props.disabled || setup.actionsDisabled || setup.activationUnresolved === true;
+    const disabled =
+      props.disabled || setup?.actionsDisabled === true || setup?.activationUnresolved === true;
     const accounts = localOnly() ? localAccountProviders(props.providers) : props.providers;
     const rows: CatalogEntry[] = filterLoginProviders(accounts, query()).map((provider) => ({
       id: `account:${provider.id}`,
@@ -108,16 +110,17 @@ export function ProviderCatalog(props: {
         ),
         ...(provider.apiKeyProviders.length ? [t("modelProviders.status.apiKey")] : []),
       ].join(" · "),
-      action: t("modelProviders.catalog.connect"),
+      action: t(
+        !provider.choices.length && provider.apiKeyProviders.length === 1
+          ? "modelProviders.status.apiKey"
+          : "modelProviders.catalog.connect",
+      ),
       featured: provider.featured,
       disabled,
-      select: (trigger) => {
-        accountTrigger = trigger;
-        props.onConnect(provider, trigger);
-      },
+      select: (trigger) => props.onConnect(provider, trigger),
     }));
     const detected = result();
-    if (!detected || props.accountsOnly) {
+    if (!setup || !detected || props.accountsOnly) {
       return rows;
     }
     const include = (entry: {
@@ -176,7 +179,9 @@ export function ProviderCatalog(props: {
         select: () => setup.onManualProviderChange(option.id),
       });
     }
-    for (const candidate of detected.candidates) {
+    for (const candidate of detected.candidates.toSorted((a, b) =>
+      a.label.localeCompare(b.label),
+    )) {
       if (
         candidate.modelTarget === "utility" &&
         candidate.modelRef === (detected.utilityModel ?? detected.setupModel)
@@ -218,7 +223,6 @@ export function ProviderCatalog(props: {
       ["account:google", "account:gemini"],
       ["account:openrouter"],
       ["account:github-copilot", "account:copilot"],
-      ["prepare:ollama"],
       ["account:xai"],
       ["account:deepseek"],
     ];
@@ -228,7 +232,13 @@ export function ProviderCatalog(props: {
         promoted.push(match);
       }
     }
-    for (const entry of [...rows.filter((option) => option.featured), ...rows]) {
+    const accounts = rows.filter((row) => row.id.startsWith("account:"));
+    for (const entry of [
+      ...accounts.filter((option) => option.featured),
+      ...accounts,
+      ...rows.filter((option) => option.id === "prepare:ollama" || option.featured),
+      ...rows,
+    ]) {
       if (promoted.length === 8) {
         break;
       }
@@ -244,13 +254,18 @@ export function ProviderCatalog(props: {
       .filter((entry) => !promoted.has(entry.id))
       .toSorted(
         (left, right) =>
+          Number(right.id.startsWith("account:")) - Number(left.id.startsWith("account:")) ||
           Number(left.custom === true) - Number(right.custom === true) ||
           optionLabel(left).localeCompare(optionLabel(right)) ||
           left.id.localeCompare(right.id),
       );
   });
   const manual = () =>
-    result()?.manualProviders.find((entry) => entry.id === props.setup.manualProviderId);
+    result()?.manualProviders.find((entry) => entry.id === props.setup?.manualProviderId);
+  const manualLabel = () => {
+    const provider = manual();
+    return provider ? manualProviderName(provider) : t("modelSetup.manual.title");
+  };
   const row = (entry: () => CatalogEntry) => (
     <article
       class="plugin-catalog-card plugin-catalog-row model-provider-catalog__option"
@@ -258,21 +273,18 @@ export function ProviderCatalog(props: {
     >
       <div class="plugin-catalog-card__content">
         <div class="plugin-catalog-row__main">
-          <span class="plugin-catalog-card__art model-provider-catalog__art">
+          <span class="plugin-catalog-card__art plugin-catalog-card__art--fallback">
             {entry().id.startsWith("account:") && entry().brandId ? (
               <ModelProviderIcon provider={entry().brandId!} class="model-providers__icon" />
             ) : (
-              renderProviderIcon(props.setup, entry())
+              props.setup && renderProviderIcon(props.setup, entry())
             )}
           </span>
           <div class="plugin-catalog-row__text model-provider-login__copy">
             <div class="plugin-card-title-row">
               <h3 title={optionLabel(entry())}>{optionLabel(entry())}</h3>
             </div>
-            <span>{entry().hint}</span>
-            <Show when={!entry().candidateKind}>
-              <span class="model-provider-catalog__action">{entry().action}</span>
-            </Show>
+            <span class="text-ellipsis">{entry().hint}</span>
           </div>
           <div class="plugin-catalog-card__action">
             <button
@@ -281,20 +293,19 @@ export function ProviderCatalog(props: {
               data-auth-choice={entry().authChoice}
               data-prepare-choice={entry().prepareChoice}
               data-candidate-kind={entry().candidateKind}
-              aria-label={
-                entry().candidateKind
-                  ? t("modelProviders.actionNamed", {
-                      action: entry().action,
-                      name: entry().hint ?? optionLabel(entry()),
-                    })
-                  : t("modelProviders.catalog.installNamed", {
-                      provider: optionLabel(entry()),
-                    })
-              }
+              aria-label={t("modelProviders.actionNamed", {
+                action: entry().action,
+                name: entry().candidateKind
+                  ? (entry().hint ?? optionLabel(entry()))
+                  : optionLabel(entry()),
+              })}
               disabled={entry().disabled}
-              onClick={(event) => entry().select(event.currentTarget)}
+              onClick={(event) => {
+                selectedTrigger = event.currentTarget;
+                entry().select(event.currentTarget);
+              }}
             >
-              {entry().candidateKind ? entry().action : t("modelProviders.catalog.install")}
+              {entry().action}
             </button>
           </div>
         </div>
@@ -302,12 +313,15 @@ export function ProviderCatalog(props: {
     </article>
   );
   const wizardOpen = () =>
-    props.setup.wizard.phase !== "idle" || props.setup.activation.phase === "success";
+    Boolean(
+      props.setup &&
+      (props.setup.wizard.phase !== "idle" || props.setup.activation.phase === "success"),
+    );
   createPendingFocus(
     () => ({
       visible: props.active && !wizardOpen(),
       manual: Boolean(manual()),
-      onShown: props.setup.onDiscoveryShown,
+      onShown: props.setup?.onDiscoveryShown,
     }),
     {
       requested: (next, previous) =>
@@ -317,12 +331,12 @@ export function ProviderCatalog(props: {
         next.onShown?.();
         const input = next.manual
           ? manualInput
-          : accountTrigger?.isConnected && !accountTrigger.disabled
-            ? accountTrigger
+          : selectedTrigger?.isConnected && !selectedTrigger.disabled
+            ? selectedTrigger
             : searchInput;
-        accountTrigger = undefined;
         const pane = next.manual ? manualElement : catalogElement;
-        if (!pane?.contains(input?.ownerDocument.activeElement ?? null)) {
+        const active = input?.ownerDocument.activeElement ?? null;
+        if (!pane?.contains(active) || (active === searchInput && input !== searchInput)) {
           input?.focus({ preventScroll: true });
         }
       },
@@ -360,13 +374,14 @@ export function ProviderCatalog(props: {
             tooltip={false}
             class="model-provider-catalog__refresh"
             disabled={
+              !props.setup ||
               props.disabled ||
               props.setup.actionsDisabled ||
               props.setup.detecting === true ||
               !props.setup.canAdmin ||
               props.setup.gatewayTooOld
             }
-            onClick={() => props.setup.onDetect()}
+            onClick={() => props.setup?.onDetect()}
           />
           <IconButton
             size={28}
@@ -396,7 +411,7 @@ export function ProviderCatalog(props: {
             />
           </CatalogDiscoverySearch>
           <Tabs
-            class={["hub-tabs", "hub-tabs--sub", "model-provider-catalog__tabs"]}
+            class={["hub-tabs", "hub-tabs--sub"]}
             ariaLabel={t("modelProviders.catalog.navigation")}
             active={localOnly() ? "local" : "all"}
             items={[
@@ -415,10 +430,7 @@ export function ProviderCatalog(props: {
               setLocalOnly(value === "local");
             }}
           />
-          <ActivationNotices {...props.setup} />
-          <Show when={!props.accountsOnly && result()}>
-            {(detected) => <ConfiguredUtilityModel {...props.setup} result={detected()} />}
-          </Show>
+          <Show when={props.setup}>{(setup) => <ActivationNotices {...setup()} />}</Show>
           <Show when={popular().length}>
             <h3>
               {t("modelProviders.catalog.popular")} ({popular().length})
@@ -444,89 +456,96 @@ export function ProviderCatalog(props: {
               </For>
             </div>
           </Show>
-          <Show
-            when={!props.setup.canAdmin || props.setup.gatewayTooOld}
-            fallback={
-              <Loading
-                on={detectionIdentity()}
-                fallback={<p role="status">{t("common.loading")}</p>}
-              >
-                <Errored
-                  fallback={(error, reset) => (
-                    <InlineAlert tone="warning" role="alert">
-                      <p>{formatModelSetupError(error())}</p>
-                      <button
-                        type="button"
-                        class="btn btn--sm"
-                        onClick={() => {
-                          props.setup.onDetect();
-                          reset();
-                        }}
+          <Show when={props.setup}>
+            {(setup) => (
+              <>
+                <Show when={!props.accountsOnly && result()}>
+                  {(detected) => <ConfiguredUtilityModel {...setup()} result={detected()} />}
+                </Show>
+                <Show
+                  when={!setup().canAdmin || setup().gatewayTooOld}
+                  fallback={
+                    <Loading
+                      on={detectionIdentity()}
+                      fallback={<p role="status">{t("common.loading")}</p>}
+                    >
+                      <Errored
+                        fallback={(error, reset) => (
+                          <InlineAlert tone="warning" role="alert">
+                            <p>{formatModelSetupError(error())}</p>
+                            <button
+                              type="button"
+                              class="btn btn--sm"
+                              onClick={() => {
+                                props.setup?.onDetect();
+                                reset();
+                              }}
+                            >
+                              {t("common.retry")}
+                            </button>
+                          </InlineAlert>
+                        )}
                       >
-                        {t("common.retry")}
-                      </button>
-                    </InlineAlert>
-                  )}
+                        <Show when={isPending(detection)} fallback={detection()}>
+                          <p role="status">{t("common.loading")}</p>
+                        </Show>
+                        <Show
+                          when={
+                            !entries().length &&
+                            setup().page.phase === "ready" &&
+                            !setup().detecting
+                          }
+                        >
+                          <SettingsEmpty message={t("modelProviders.noMatches")} />
+                        </Show>
+                      </Errored>
+                    </Loading>
+                  }
                 >
-                  <Show when={isPending(detection)} fallback={detection()}>
-                    <p role="status">{t("common.loading")}</p>
-                  </Show>
-                  <Show
-                    when={
-                      !entries().length &&
-                      props.setup.page.phase === "ready" &&
-                      !props.setup.detecting
-                    }
-                  >
-                    <SettingsEmpty message={t("modelProviders.noMatches")} />
-                  </Show>
-                </Errored>
-              </Loading>
-            }
-          >
-            <InlineAlert tone="warning" role="note">
-              {t(
-                props.setup.canAdmin
-                  ? "modelSetup.access.gatewayTooOld"
-                  : "modelSetup.access.adminRequired",
-              )}
-            </InlineAlert>
+                  <InlineAlert tone="warning" role="note">
+                    {t(
+                      setup().canAdmin
+                        ? "modelSetup.access.gatewayTooOld"
+                        : "modelSetup.access.adminRequired",
+                    )}
+                  </InlineAlert>
+                </Show>
+              </>
+            )}
           </Show>
         </div>
       </div>
-      <Show when={props.active && !wizardOpen() && manual()} keyed>
-        {(provider) => (
-          <ModelDialog
-            label={manualProviderName(provider)}
-            initialFocus={() => manualInput ?? null}
-            onCancel={() => props.setup.onManualProviderChange("")}
+      <Show when={props.active && !wizardOpen() && Boolean(manual())}>
+        <ModelDialog
+          label={manualLabel()}
+          initialFocus={() => manualInput ?? null}
+          onCancel={() => props.setup?.onManualProviderChange("")}
+        >
+          <div
+            class="oc-dialog model-setup-wizard model-setup-discovery"
+            ref={(element) => {
+              manualElement = element;
+            }}
           >
-            <div
-              class="oc-dialog model-setup-wizard"
-              ref={(element) => {
-                manualElement = element;
-              }}
-            >
-              <div class="oc-dialog__header">
-                <h2 class="oc-dialog__title">{manualProviderName(provider)}</h2>
-              </div>
-              <div class="oc-dialog__body model-setup-wizard__body">
-                <ManualModelProvider
-                  {...props.setup}
-                  actionsDisabled={
-                    props.disabled ||
-                    props.setup.actionsDisabled ||
-                    props.setup.activationUnresolved === true
-                  }
-                  detected={result()!}
-                  inputRef={(element) => {
-                    manualInput = element;
-                  }}
-                />
-              </div>
+            <div class="oc-dialog__header">
+              <h2 class="oc-dialog__title">{manualLabel()}</h2>
             </div>
-          </ModelDialog>
-        )}
+            <div class="oc-dialog__body model-setup-wizard__body">
+              <ManualModelProvider
+                {...props.setup!}
+                actionsDisabled={
+                  props.disabled ||
+                  props.setup?.actionsDisabled === true ||
+                  props.setup?.activationUnresolved === true
+                }
+                detected={result()!}
+                inputRef={(element) => {
+                  manualInput = element;
+                }}
+              />
+            </div>
+          </div>
+        </ModelDialog>
       </Show>
     </>
   );

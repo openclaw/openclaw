@@ -69,7 +69,7 @@ export function ModelProvidersContent(props: {
       props.controller.retryCatalog,
       catalogDiscovering,
     );
-  const [catalogMethod, setCatalogMethod] = createSignal<HowToStartAnswer>();
+  const [catalogMethod, setCatalogMethod] = createSignal<HowToStartAnswer | "local">();
   const connectedProviders = createMemo(
     () =>
       new Set(
@@ -80,23 +80,25 @@ export function ModelProvidersContent(props: {
           ),
       ),
   );
-  const Catalog = (data: { setup: ModelSetupViewProps }) => (
+  const Catalog = (data: { setup: ModelSetupViewProps | undefined }) => (
     <ProviderCatalog
       providers={catalogProviders().filter(
         (provider) =>
           !catalogMethod() ||
+          catalogMethod() === "local" ||
           (catalogMethod() === "api-key"
             ? provider.apiKeyProviders.length > 0 ||
               provider.choices.some((choice) => choice.kind === "secret")
             : provider.choices.some((choice) => choice.kind !== "secret")),
       )}
       connected={connectedProviders()}
-      accountsOnly={Boolean(catalogMethod())}
+      accountsOnly={Boolean(catalogMethod()) && catalogMethod() !== "local"}
+      initialLocalOnly={catalogMethod() === "local"}
       onBack={catalogMethod() ? () => props.controller.discovery.close() : undefined}
       description={
         catalogMethod() === "subscription"
           ? t("modelProviders.start.subscriptionDescription")
-          : undefined
+          : t("modelSetup.discovery.description", { agent: discoveryData().agentLabel })
       }
       setup={data.setup}
       active={!props.controller.login.busy && !current().props.addProviderOpen}

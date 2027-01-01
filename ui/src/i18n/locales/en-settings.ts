@@ -1313,8 +1313,6 @@ const enSettings = {
     catalog: {
       add: "+ Add provider",
       close: "Close provider setup",
-      install: "Install",
-      installNamed: "Install {provider}",
       navigation: "Provider setup",
       localModels: "Local models",
       popular: "Popular providers",

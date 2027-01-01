@@ -4,6 +4,7 @@ import { IconButton } from "../../components/solid/icon-button.tsx";
 import { registerModelSetupEnglish } from "../../i18n/locales/en-model-setup.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { ModelDialog } from "../model-setup/model-dialog.tsx";
+import type { ModelSetupViewProps } from "../model-setup/view-types.ts";
 
 registerEnglishCatalog(registerModelSetupEnglish);
 
@@ -61,7 +62,9 @@ export function createModelProviderDiscovery(options: DiscoveryOptions) {
 
   function render(
     getData: () => { agentLabel: string; credentialChoices: readonly string[]; firstRun?: boolean },
-    renderCatalog?: import("../model-setup/model-setup-owner.ts").ModelSetupPageProps["renderCatalog"],
+    renderCatalog?: (
+      setup: () => ModelSetupViewProps | undefined,
+    ) => import("@solidjs/web").JSX.Element,
   ) {
     const close = (refresh = false) => {
       reset();
@@ -72,6 +75,7 @@ export function createModelProviderDiscovery(options: DiscoveryOptions) {
     return (
       <Show when={opened()} keyed>
         {(target) => {
+          const [setup, setSetup] = createSignal<(() => ModelSetupViewProps) | undefined>();
           const ModelSetup = lazy(
             async () => {
               const module = await import("../model-setup/model-setup-page.tsx");
@@ -83,60 +87,65 @@ export function createModelProviderDiscovery(options: DiscoveryOptions) {
             { export: "ModelSetupPage" },
           );
           return (
-            <Errored
-              fallback={(error) => {
-                onSettled(() => {
-                  if (owner === target) {
-                    const phase = loading ? "loading" : "setup";
-                    reset();
-                    options.onError(error(), phase);
-                  }
-                });
-                return undefined;
-              }}
-            >
-              <Loading
-                fallback={
-                  <ModelDialog
-                    label={t(
-                      renderCatalog ? "modelProviders.catalog.title" : "modelSetup.discovery.title",
-                    )}
-                    onCancel={() => close()}
-                  >
-                    <div class="oc-dialog model-setup-wizard">
-                      <div class="oc-dialog__header">
-                        <h2 class="oc-dialog__title">
-                          {t(
-                            renderCatalog
-                              ? "modelProviders.catalog.title"
-                              : "modelSetup.discovery.title",
-                          )}
-                        </h2>
-                        <IconButton
-                          size={28}
-                          class="oc-dialog__close"
-                          icon="x"
-                          label={t("common.cancel")}
-                          tooltip={false}
-                          onClick={() => close()}
-                        />
-                      </div>
-                      <div class="oc-dialog__body model-setup-wizard__body" role="status">
-                        {t("common.loading")}
-                      </div>
-                    </div>
-                  </ModelDialog>
-                }
+            <>
+              {renderCatalog?.(() => setup()?.())}
+              <Errored
+                fallback={(error) => {
+                  onSettled(() => {
+                    if (owner === target) {
+                      const phase = loading ? "loading" : "setup";
+                      if (!renderCatalog) {
+                        reset();
+                      }
+                      options.onError(error(), phase);
+                    }
+                  });
+                  return undefined;
+                }}
               >
-                <ModelSetup
-                  routeData={{ firstRun: getData().firstRun === true }}
-                  renderCatalog={renderCatalog}
-                  credentialChoices={getData().credentialChoices}
-                  agentLabel={getData().agentLabel}
-                  onClose={() => close(true)}
-                />
-              </Loading>
-            </Errored>
+                <Loading
+                  fallback={
+                    renderCatalog ? (
+                      <p role="status">{t("common.loading")}</p>
+                    ) : (
+                      <ModelDialog label={t("modelSetup.discovery.title")} onCancel={() => close()}>
+                        <div class="oc-dialog model-setup-wizard">
+                          <div class="oc-dialog__header">
+                            <h2 class="oc-dialog__title">{t("modelSetup.discovery.title")}</h2>
+                            <IconButton
+                              size={28}
+                              class="oc-dialog__close"
+                              icon="x"
+                              label={t("common.cancel")}
+                              tooltip={false}
+                              onClick={() => close()}
+                            />
+                          </div>
+                          <div class="oc-dialog__body model-setup-wizard__body" role="status">
+                            {t("common.loading")}
+                          </div>
+                        </div>
+                      </ModelDialog>
+                    )
+                  }
+                >
+                  <ModelSetup
+                    routeData={{ firstRun: getData().firstRun === true }}
+                    onSetup={
+                      renderCatalog
+                        ? (view) => {
+                            setSetup(() => view);
+                            return () => setSetup(undefined);
+                          }
+                        : undefined
+                    }
+                    credentialChoices={getData().credentialChoices}
+                    agentLabel={getData().agentLabel}
+                    onClose={() => close(true)}
+                  />
+                </Loading>
+              </Errored>
+            </>
           );
         }}
       </Show>

@@ -13,9 +13,11 @@ vi.mock("../model-setup/model-setup-page.tsx", async () => {
   throw new Error("Setup chunk unavailable");
 });
 
-it.each(["account", "key"])(
-  "starts a first-run %s without the setup page or a completed local scan",
-  async (method) => {
+it.each(
+  [true, false].flatMap((firstRun) => ["account", "key"].map((method) => ({ firstRun, method }))),
+)(
+  "starts $method without the setup page or a completed local scan (firstRun: $firstRun)",
+  async ({ method, firstRun }) => {
     const { context, request, snapshot } = loginHarness({
       capabilities: [
         capability("hosted", {
@@ -46,7 +48,7 @@ it.each(["account", "key"])(
     const view = mountSolid(
       () => (
         <ModelProvidersPage
-          routeData={{ ...createEmptyModelProvidersRouteData(context), firstRun: true }}
+          routeData={{ ...createEmptyModelProvidersRouteData(context), firstRun }}
         />
       ),
       { wrapper: createSolidApplicationContextProvider(context).wrapper },
@@ -55,7 +57,7 @@ it.each(["account", "key"])(
       const trigger = () =>
         view.container.querySelector<HTMLButtonElement>("[data-models-add-provider]");
       await waitForSolid(() => expect(trigger()?.disabled).toBe(false));
-      expect(request.mock.calls.some(([name]) => name === "openclaw.setup.detect")).toBe(true);
+      expect(request.mock.calls.some(([name]) => name === "openclaw.setup.detect")).toBe(firstRun);
       trigger()!.click();
       const id = method === "account" ? "hosted" : "key";
       const select = () =>

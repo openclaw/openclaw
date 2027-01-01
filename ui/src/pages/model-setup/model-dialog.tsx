@@ -125,9 +125,9 @@ export function ModelDialogHost(props: {
         >
           <Show when={surface()}>
             {(current) => (
-              <div class="model-provider-flow__navigation">
+              <div class="model-provider-flow__navigation model-providers__profiles-heading">
                 <nav
-                  class="model-provider-flow__breadcrumbs"
+                  class="model-provider-flow__breadcrumbs model-providers__profile-actions muted"
                   aria-label={t("modelProviders.catalog.navigation")}
                 >
                   <button type="button" class="btn btn--sm btn--ghost" onClick={back}>

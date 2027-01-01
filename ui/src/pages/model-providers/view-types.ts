@@ -24,7 +24,7 @@ export type ModelProvidersViewProps = SharedModelProvidersProps & {
   /** Undefined while the first-run search for AI on the Gateway is still running. */
   aiAlreadyFound: boolean | undefined;
   onStartFree?: () => void;
-  onBrowseProviders: (answer: HowToStartAnswer) => void;
+  onBrowseProviders: (answer: HowToStartAnswer | "local") => void;
   loading: boolean;
   catalogDiscovering: boolean;
   catalogDiscoveryError: string | null;

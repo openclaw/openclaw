@@ -42,9 +42,7 @@ export type ModelSetupFirstRunState = {
 };
 
 export type ModelSetupPageProps = {
-  renderCatalog?: (
-    view: () => import("./view-types.ts").ModelSetupViewProps,
-  ) => import("@solidjs/web").JSX.Element;
+  onSetup?: (view: () => import("./view-types.ts").ModelSetupViewProps) => () => void;
   routeData?: ModelSetupRouteData;
   discoveryOpen?: boolean;
   agentLabel?: string;

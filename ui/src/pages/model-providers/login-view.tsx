@@ -1,6 +1,7 @@
 import { createMemo, Errored, For, Loading, onSettled, Show } from "solid-js";
 import type { ModelAuthStatusResult } from "../../api/types.ts";
 import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
+import { CatalogDiscoverySearch } from "../../components/solid/catalog-discovery.tsx";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { ModelPicker } from "../../components/solid/model-picker.tsx";
@@ -31,11 +32,8 @@ export function ModelProviderLoginView(props: {
           <ModelSetupWizard
             {...wizard()}
             onClose={() => {
-              const completed = wizard().state.phase === "done";
               wizard().onClose();
-              if (completed) {
-                props.onComplete?.();
-              }
+              props.onComplete?.();
             }}
             busy={props.controller.saving()}
             doneAction={props.controller.doneAction()}
@@ -126,12 +124,7 @@ function PickerDialog(props: {
       onBack={() => current().onBack()}
       onEscape={() => current().onClose()}
     >
-      <div
-        class={[
-          "oc-dialog model-setup-wizard model-provider-login",
-          { "model-provider-login--catalog": !current().provider },
-        ]}
-      >
+      <div class="oc-dialog model-setup-wizard model-provider-login">
         <div class="oc-dialog__header">
           <h2 class="oc-dialog__title">
             <Show when={current().provider} fallback={t("modelProviders.login.title")}>
@@ -181,7 +174,7 @@ function PickerDialog(props: {
               when={current().provider}
               fallback={
                 <>
-                  <div class="model-provider-login__search">
+                  <CatalogDiscoverySearch>
                     <input
                       class="input"
                       type="search"
@@ -199,7 +192,7 @@ function PickerDialog(props: {
                       value={current().query}
                       onInput={(event) => current().onQuery(event.currentTarget.value)}
                     />
-                  </div>
+                  </CatalogDiscoverySearch>
                   <ul
                     class="model-provider-login__providers"
                     aria-label={t("modelSetup.manual.provider")}
@@ -344,7 +337,7 @@ function LoginOption(props: {
     <button
       ref={props.buttonRef}
       type="button"
-      class={["model-provider-login__option", { btn: props.card }]}
+      class={["btn model-provider-login__option", { "btn--ghost": !props.card }]}
       data-models-login-provider={props.provider}
       data-models-login-api-key={props.apiKey ? "" : undefined}
       disabled={props.disabled}

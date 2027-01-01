@@ -366,7 +366,13 @@ it("does not repeat the free sign-in among the local models", async () => {
               featured: true,
               free: true,
             },
-            { id: "other", label: "Example other setup", kind: "oauth", featured: true },
+            {
+              id: "other",
+              brandId: "ollama",
+              label: "Example other setup",
+              kind: "oauth",
+              featured: true,
+            },
           ],
         }
       : response;
@@ -380,6 +386,11 @@ it("does not repeat the free sign-in among the local models", async () => {
     const localModels = () => container.querySelector("[data-models-catalog]")?.textContent;
     await waitForSolid(() => expect(localModels()).toContain("Example other setup"));
     expect(localModels()).not.toContain("Example free models");
+    expect(
+      container.querySelector('[data-models-catalog] [role="tab"][aria-selected="true"]')
+        ?.textContent,
+    ).toBe("Local models");
+    expect(container.querySelector(catalogProvider("plan"))).toBeNull();
     expect(container.querySelector(question)).not.toBeNull();
   } finally {
     unmount();

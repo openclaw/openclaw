@@ -286,7 +286,7 @@ export function createModelProviderLogin(options: {
           (providers || pluginId) && available.length === 1 ? available[0]?.id : undefined;
         const provider = available.find((group) => group.id === (select ?? only));
         setProvider(provider?.id ?? "");
-        if (!scope.authStatus) {
+        if (provider || !scope.authStatus) {
           focusPicker = provider ? "method" : "search";
         }
         request.result.resolve(authStatus);

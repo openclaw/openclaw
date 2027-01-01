@@ -364,6 +364,8 @@ it.each([
       page.container.querySelector('[data-models-catalog-provider="account:openai"]');
     await waitForSolid(() => expect(row()).not.toBeNull());
     expect(row()!.textContent!.includes("Connected")).toBe(connected);
+    expect(row()!.querySelector("button")?.textContent?.trim()).toBe("API key");
+    expect(row()!.querySelector("button")?.getAttribute("aria-label")).toBe("API key: OpenAI");
     if (!connected) {
       expect(page.container.querySelector('[data-provider-id="openai"]')?.textContent).toContain(
         "Test access",
@@ -429,6 +431,9 @@ it("returns from account methods to the same filtered catalog and local results"
   search.value = "ollama";
   search.dispatchEvent(new Event("input", { bubbles: true }));
   await waitForSolid(() => expect(local.getAttribute("aria-selected")).toBe("true"));
+  await waitForSolid(() =>
+    expect(catalog.querySelector('[data-candidate-kind="provider-auto:ollama"]')).not.toBeNull(),
+  );
   const result = catalog.querySelector('[data-candidate-kind="provider-auto:ollama"]');
   expect(result).not.toBeNull();
   catalog
@@ -438,6 +443,7 @@ it("returns from account methods to the same filtered catalog and local results"
     expect(page.querySelector("[data-models-login-api-key]")).not.toBeNull(),
   );
   expect(catalog.hidden).toBe(true);
+  expect(page.querySelector("[data-models-login-choice] button")).toBe(document.activeElement);
   page.querySelector<HTMLButtonElement>(".model-provider-flow__breadcrumbs button")!.click();
   await waitForSolid(() => expect(catalog.hidden).toBe(false));
   expect(page.querySelector("[data-models-catalog]")).toBe(catalog);
@@ -497,5 +503,62 @@ it.each([
     expect(
       request.mock.calls.filter(([method]) => method === "openclaw.setup.activate.start"),
     ).toHaveLength(1),
+  );
+});
+
+it("keeps visible account slots when a local setup choice arrives", async () => {
+  const { request, context, snapshot } = createHarness("main");
+  const scan = Promise.withResolvers<typeof detection>();
+  snapshot.hello!.features!.methods!.push("openclaw.setup.detect", "openclaw.setup.prepare.start");
+  const original = request.getMockImplementation()!;
+  request.mockImplementation(async (method, ...args) => {
+    if (method === "models.authStatus") {
+      return {
+        ts: 1,
+        providers: [],
+        providerCapabilities: [
+          "openai",
+          "anthropic",
+          "google",
+          "openrouter",
+          "github-copilot",
+          "xai",
+          "deepseek",
+          "zeta",
+          "gamma",
+          "epsilon",
+        ].map((id) => capability(id, { quickApiKeySetup: true })),
+      };
+    }
+    if (method === "openclaw.setup.detect") {
+      return scan.promise;
+    }
+    if (method === "openclaw.setup.options") {
+      return detection;
+    }
+    return original(method, ...args);
+  });
+  const page = appendPage(context);
+  const trigger = () => page.querySelector<HTMLButtonElement>("[data-models-add-provider]");
+  await waitForSolid(() => expect(trigger()?.disabled).toBe(false));
+  trigger()!.click();
+  const slots = () =>
+    [...page.querySelectorAll("[data-models-catalog-provider]")].map((row) =>
+      row.getAttribute("data-models-catalog-provider"),
+    );
+  await waitForSolid(() => expect(slots()).toHaveLength(10));
+  const before = slots();
+  scan.resolve({
+    ...detection,
+    prepareOptions: [
+      { id: "ollama", brandId: "ollama", label: "Ollama", actionLabel: "Check & set up" },
+    ],
+  });
+  await waitForSolid(() =>
+    expect(page.querySelector('button[data-prepare-choice="ollama"]')).not.toBeNull(),
+  );
+  expect(slots().slice(0, before.length)).toEqual(before);
+  expect(page.querySelector('button[data-prepare-choice="ollama"]')?.textContent).toBe(
+    "Check & set up",
   );
 });
