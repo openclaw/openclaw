@@ -709,6 +709,49 @@ it
   },
 );
 
+it
+  .skipIf(process.platform === "win32" || process.getuid?.() === 0)
+  .each(["folder", "file"] as const)(
+  "warns about an unreadable %s after a background version 6 upgrade",
+  async (kind) => {
+    const shared = path.join(fixture.paths.workspace, "shared");
+    const locked = path.join(shared, kind === "folder" ? "locked" : "locked.md");
+    await fs.mkdir(shared, { recursive: true });
+    await fs.writeFile(path.join(shared, "entry.md"), "Alpha shared note.");
+    const cfg = fixture.createConfig({
+      multimodal: stableMultimodal,
+      vectorEnabled: false,
+      extraPaths: [shared],
+    });
+    await publishIndex(cfg, "chunkingVersion", 6 - MEMORY_CHUNKING_VERSION);
+    if (kind === "folder") {
+      await fs.mkdir(locked);
+    } else {
+      await fs.writeFile(locked, "Alpha locked note.");
+    }
+    await fs.chmod(locked, 0o000);
+    try {
+      const manager = await fixture.getFreshManager(cfg, "default");
+      try {
+        const search = () => searchMemoryForCli({ cfg, manager, agentId: "main", query: "alpha" });
+        expect((await search()).results).not.toEqual([]);
+        await waitForBackgroundRebuild(manager);
+        await vi.waitFor(
+          async () =>
+            expect((await search()).warning).toContain(
+              `memory ${kind} "${path.relative(fixture.paths.workspace, locked)}" (EACCES) cannot be read`,
+            ),
+          { timeout: 10_000, interval: 50 },
+        );
+      } finally {
+        await closeManager(manager);
+      }
+    } finally {
+      await fs.chmod(locked, 0o755);
+    }
+  },
+);
+
 it.each(
   versionKeys.flatMap((versionKey) =>
     (["default", "cli"] as const).map((purpose) => ({ versionKey, purpose })),
