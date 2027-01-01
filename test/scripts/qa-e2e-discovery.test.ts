@@ -51,6 +51,38 @@ it("discovers renamed native files directly from a source checkout", () => {
   ]);
 });
 
+it("honors --repo-root over Git settings inherited from another checkout", () => {
+  const env = createNestedGitEnv();
+  const outer = tempDirs.make("qa-git-outer-");
+  const selected = tempDirs.make("qa-git-selected-");
+  for (const cwd of [outer, selected]) {
+    execFileSync("git", ["init"], { cwd, env, stdio: "ignore" });
+  }
+  add(outer, "test/wrong.e2e.test.ts");
+  add(selected, "test/selected.e2e.test.ts");
+  const output = execFileSync(
+    process.execPath,
+    [
+      path.join(repoRoot, "scripts/qa/discover-native-e2e.mjs"),
+      "--e2e",
+      "--repo-root",
+      selected,
+      "--json",
+    ],
+    {
+      cwd: outer,
+      env: {
+        ...env,
+        GIT_DIR: path.join(outer, ".git"),
+        GIT_WORK_TREE: outer,
+        GIT_INDEX_FILE: path.join(outer, ".git/index"),
+      },
+      encoding: "utf8",
+    },
+  );
+  expect(JSON.parse(output)).toEqual([{ file: "test/selected.e2e.test.ts", runner: "gateway" }]);
+});
+
 it("requires exactly one curated owner for each convention-paired QA journey", () => {
   const discovered = discoverNativeE2eFiles(repoRoot).filter(
     ({ file }) => file.startsWith("test/e2e/qa-lab/") && file.endsWith(".journey.e2e.test.ts"),

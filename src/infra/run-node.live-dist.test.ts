@@ -167,6 +167,32 @@ describe("run-node live Gateway dist fence", () => {
     expect(spawnCalls).toEqual([]);
   });
 
+  it("binds flag-shaped discovery values before consuming global flags", async ({ tmp }) => {
+    await setupStaleQaDist(tmp);
+    const { spawnCalls, spawn, spawnSync } = createCurrentGitSpawnRecorder({ gitHead: "def456\n" });
+    const exitCode = await runNodeCommand(tmp, {
+      args: [
+        "qa",
+        "discover",
+        "--e2e",
+        "--surface",
+        "--no-color",
+        "--repo-root",
+        "--log-level=info",
+        "--json",
+      ],
+      spawn,
+      spawnSync,
+    });
+    expect(exitCode).toBe(0);
+    expect(spawnCalls[0]?.slice(4)).toEqual([
+      "--e2e",
+      "--surface=--no-color",
+      "--repo-root=--log-level=info",
+      "--json",
+    ]);
+  });
+
   it.for([
     ["qa", "discover"],
     ["--no-color", "--log-level", "info", "--profile", "ops", "qa", "discover"],

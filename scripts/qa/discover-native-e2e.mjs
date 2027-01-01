@@ -21,6 +21,10 @@ function main() {
   if (!values.e2e) {
     throw new Error("Specify --e2e to discover native E2E tests.");
   }
+  const localGitKeys = execFileSync("git", ["rev-parse", "--local-env-vars"], { encoding: "utf8" });
+  for (const key of localGitKeys.trim().split(/\r?\n/u)) {
+    delete process.env[key];
+  }
   const root = execFileSync("git", ["rev-parse", "--show-toplevel"], {
     cwd: values["repo-root"] ?? process.cwd(),
     encoding: "utf8",
