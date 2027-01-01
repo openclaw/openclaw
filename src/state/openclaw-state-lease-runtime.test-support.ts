@@ -2,7 +2,6 @@ import { createTestEntrypoint } from "../infra/runtime-entrypoint.test-support.t
 
 const entrypoint = createTestEntrypoint(import.meta.url, "state");
 
-// Compile once per test invocation so process-exit proof uses packaged worker startup.
 export const stateLeaseProcessExitRuntimeEntrypoint = entrypoint(
   "openclaw-state-lease-process-exit-child.test-support",
 );

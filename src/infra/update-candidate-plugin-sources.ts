@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { configuredPackEntryId } from "../plugins/config-policy.js";
 import { normalizePluginsConfig, resolveEffectiveEnableState } from "../plugins/config-state.js";
 import type { PluginCandidate } from "../plugins/discovery.js";
 import { resolvePluginDoctorContractArtifact } from "../plugins/doctor-contract-artifact.js";
@@ -7,7 +8,6 @@ import { inspectPluginSourceDependencies } from "../plugins/plugin-generation-so
 import { inspectPluginSourceDependenciesAsync } from "../plugins/plugin-generation-worker.js";
 import { UPDATE_RUN_DIAGNOSTIC_LIMIT, UPDATE_RUN_TEXT_LIMIT } from "./update-run-limits.js";
 
-/** The candidate-state subprocess already isolates this synchronous source inspection. */
 export function inspectUpdateCandidatePluginSource(
   entry: { pluginId: string; rootDir: string; entryFile: string },
   warnings: string[],
@@ -20,7 +20,6 @@ export function inspectUpdateCandidatePluginSource(
   }
 }
 
-/** Doctor runs on the serving process; source acquisition belongs to its preparation worker. */
 export async function inspectUpdateCandidatePluginSourceAsync(
   entry: { pluginId: string; rootDir: string; entryFile: string },
   warnings: string[],
@@ -52,7 +51,6 @@ function handleSourceInspectionError(
   return undefined;
 }
 
-/** Snapshot the executable surfaces their owners can demand during candidate validation. */
 export function resolveUpdateCandidatePluginSourceEntries(
   candidates: readonly PluginCandidate[],
   config: OpenClawConfig,
@@ -65,7 +63,8 @@ export function resolveUpdateCandidatePluginSourceEntries(
     }
     const manifest = loadPluginManifest(candidate.rootDir);
     const pluginId =
-      candidate.effectivePluginId ?? (manifest.ok ? manifest.manifest.id : candidate.idHint);
+      configuredPackEntryId(candidate, plugins) ??
+      (manifest.ok ? manifest.manifest.id : candidate.idHint);
     const enabled = resolveEffectiveEnableState({
       id: pluginId,
       origin: candidate.origin,
@@ -89,7 +88,6 @@ export function resolveUpdateCandidatePluginSourceEntries(
     ) {
       continue;
     }
-    // Doctor deliberately considers declared repair surfaces of disabled plugins too.
     const doctor = resolvePluginDoctorContractArtifact({
       rootDir: candidate.rootDir,
       origin: candidate.origin,

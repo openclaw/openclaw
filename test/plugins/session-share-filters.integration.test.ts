@@ -1,11 +1,13 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import type { GatewayRequestHandlerOptions } from "openclaw/plugin-sdk/gateway-runtime";
 import { validateJsonSchemaValue } from "openclaw/plugin-sdk/json-schema-runtime";
 import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { appendSessionTranscriptMessageByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
 import * as transcriptRuntime from "openclaw/plugin-sdk/session-transcript-runtime";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../../src/agents/entered-gate.test-support.js";
 import {
   assignSessionOwner,
   replaceSessionEntry,
@@ -16,15 +18,31 @@ import { SessionEntryChangedDuringReadError } from "../../src/config/sessions/se
 import { sessionStoreLane } from "../../src/config/sessions/session-transcript-worker-resources.js";
 import type { InternalSessionEntry as SessionEntry } from "../../src/config/sessions/types.js";
 import { createPluginRuntime } from "../../src/plugins/runtime/index.js";
-import { createDeferredCore } from "../../src/shared/deferred.js";
 import { resolveOpenClawAgentSqlitePath } from "../../src/state/openclaw-agent-db.paths.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
-import { linkEmail } from "../../src/state/user-profile-writes.worker.js";
+import { linkEmail, syncGitHubIdentity } from "../../src/state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../src/state/user-profiles.js";
 import { observeHostDataSql } from "../helpers/sqlite-statement-execution-counter.js";
 import { commandFixture } from "./session-share.test-support.js";
 
 afterEach(() => vi.restoreAllMocks());
+
+function holdSelectedEntries(agentId?: string) {
+  const gate = createEnteredGate();
+  const { pool } = sessionStoreLane;
+  const run = pool.run.bind(pool);
+  const held = vi.spyOn(pool, "run").mockImplementation(async (input, controls) => {
+    const request = typeof input === "function" ? await input() : input;
+    if (
+      request.kind === "session-exact-entries" &&
+      (agentId === undefined || request.database.agentId === agentId)
+    ) {
+      await gate.hold();
+    }
+    return run(request, controls);
+  });
+  return { gate, held };
+}
 
 describe("session-share source publication filters", () => {
   it("requires groups, narrows to canonical owners or participants, and preserves exclusions", async () => {
@@ -112,7 +130,6 @@ describe("session-share source publication filters", () => {
       fixture.select({ involvingProfileId: person.id });
       expect(await listed()).toEqual([]);
       await expect(fixture.read("agent:main:participant")).rejects.toThrow("not shared");
-      // An exact merge alias names the same canonical person; it is not a display-prefix match.
       fixture.select({ groups: ["Team"], involvingProfileId: alias.id });
       expect(await listed()).toEqual(["creator", "owner", "participant"]);
       fixture.select({ groups: ["Team", "Other"], involvingProfileId: person.id });
@@ -135,7 +152,6 @@ describe("session-share source publication filters", () => {
         await expect(fixture.read(`agent:main:${name}`)).rejects.toThrow("not shared");
       }
       await expect(fixture.list({ involvingProfileId: other.id })).rejects.toThrow("Unknown");
-      // Identity references are exact, even if a shorter prefix happens to be unique today.
       for (const involvingProfileId of [
         "unknown",
         "person@example.test",
@@ -161,29 +177,13 @@ describe("session-share source publication filters", () => {
           { agentId: "other", sessionKey: "agent:other:shared" },
           { sessionId: "second-shared", updatedAt: 2, category: "Team" },
         );
-        const entered = createDeferredCore();
-        const release = createDeferredCore();
-        const { pool } = sessionStoreLane;
-        const run = pool.run.bind(pool);
-        const held = vi.spyOn(pool, "run").mockImplementation(async (input, controls) => {
-          const request = typeof input === "function" ? await input() : input;
-          if (request.kind === "session-exact-entries" && request.database.agentId === "other") {
-            entered.resolve();
-            await release.promise;
-          }
-          return run(request, controls);
-        });
+        const { gate, held } = holdSelectedEntries("other");
         const pending = fixture.list().then(
           (page) => ({ page }),
           (error: unknown) => ({ error }),
         );
         try {
-          await Promise.race([
-            entered.promise,
-            pending.then(() => {
-              throw new Error("Second store read was not held");
-            }),
-          ]);
+          await gate.waitForEntry(pending, "Second store read was not held");
           if (writer === "local") {
             replaceSessionEntrySync(first, { ...entry, category: "Private" });
           } else {
@@ -217,7 +217,7 @@ describe("session-share source publication filters", () => {
             expect(committed.pid).not.toBe(process.pid);
             expect(committed.row.category).toBe("Private");
           }
-          release.resolve();
+          gate.release();
           expect(await pending).toEqual({
             error:
               writer === "local"
@@ -227,7 +227,7 @@ describe("session-share source publication filters", () => {
                   }),
           });
         } finally {
-          release.resolve();
+          gate.release();
           await pending;
           held.mockRestore();
         }
@@ -266,25 +266,18 @@ describe("session-share source publication filters", () => {
         { type: "userMessage", text: "Shared question" },
       ]);
       for (const change of ["config", "membership"]) {
-        const entered = createDeferredCore();
-        const release = createDeferredCore();
+        const gate = createEnteredGate();
         const readPage = transcriptRuntime.readSessionTranscriptCatalogPage;
         const held = vi
           .spyOn(transcriptRuntime, "readSessionTranscriptCatalogPage")
           .mockImplementationOnce(async (...args) => {
             const page = await readPage(...args);
-            entered.resolve();
-            await release.promise;
+            await gate.hold();
             return page;
           });
         const pending = fixture.read(scope.sessionKey);
         try {
-          await Promise.race([
-            entered.promise,
-            pending.then(() => {
-              throw new Error("Transcript was not held");
-            }),
-          ]);
+          await gate.waitForEntry(pending, "Transcript was not held");
           if (change === "config") {
             fixture.select({ involvingProfileId: person.id });
           } else {
@@ -295,7 +288,7 @@ describe("session-share source publication filters", () => {
             });
           }
         } finally {
-          release.resolve();
+          gate.release();
         }
         await expect(pending).rejects.toThrow("no longer shared");
         held.mockRestore();
@@ -389,37 +382,22 @@ describe("session-share source publication filters", () => {
           },
         ],
       };
-      const entered = createDeferredCore();
-      const release = createDeferredCore();
-      const { pool } = sessionStoreLane;
-      const run = pool.run.bind(pool);
-      const held = vi.spyOn(pool, "run").mockImplementation(async (input, controls) => {
-        const request = typeof input === "function" ? await input() : input;
-        if (request.kind === "session-exact-entries") {
-          entered.resolve();
-          await release.promise;
-        }
-        return run(request, controls);
-      });
+      const { gate, held } = holdSelectedEntries();
       const pending = runtime.agent.session.withSessionEntriesAsync(params, (entries) =>
         entries.map((entry) => entry.sessionKey),
       );
       try {
-        await Promise.race([
-          entered.promise,
-          pending.then(() => {
-            throw new Error("Selected-entry read was not held");
-          }),
-        ]);
+        await gate.waitForEntry(pending, "Selected-entry read was not held");
         capturedEnv.OPENCLAW_STATE_DIR = env.OPENCLAW_STATE_DIR + "/changed-contents";
         params.env = { ...env, OPENCLAW_STATE_DIR: env.OPENCLAW_STATE_DIR + "/replaced-env" };
         params.involvingProfileId = "";
+        // SAFETY: params.stores is seeded above with exactly one store for the held request.
         params.stores[0]!.sessionKeys.length = 0;
         params.stores[0]!.agentId = "different";
-        release.resolve();
+        gate.release();
         expect(await pending).toEqual([sessionKey]);
       } finally {
-        release.resolve();
+        gate.release();
         await pending.catch(() => {});
         held.mockRestore();
       }
@@ -443,15 +421,13 @@ describe("session-share source publication filters", () => {
           },
         );
         fixture.select({ groups: ["Team"], involvingProfileId: person.id });
-        const entered = createDeferredCore();
-        const release = createDeferredCore();
+        const gate = createEnteredGate();
         const original = fixture.runtime.agent.session.withSessionEntriesAsync;
         let calls = 0;
         vi.spyOn(fixture.runtime.agent.session, "withSessionEntriesAsync").mockImplementation(
           async (params, consume) => {
             if (++calls === 2) {
-              entered.resolve();
-              await release.promise;
+              await gate.hold();
             }
             return original(params, consume);
           },
@@ -459,15 +435,10 @@ describe("session-share source publication filters", () => {
         const pending = command === "list" ? fixture.list() : fixture.read(sessionKey);
         const rejected = expect(pending).rejects.toThrow("no longer shared");
         try {
-          await Promise.race([
-            entered.promise,
-            pending.then(() => {
-              throw new Error("Final worker was not held");
-            }),
-          ]);
+          await gate.waitForEntry(pending, "Final worker was not held");
           fixture.select({ groups: [], involvingProfileId: person.id });
         } finally {
-          release.resolve();
+          gate.release();
         }
         await rejected;
         expect(calls).toBe(2);
@@ -488,18 +459,7 @@ describe("session-share source publication filters", () => {
         category: "Team",
         createdActor: { type: "human", source: "profile", id: alias.id },
       });
-      const entered = createDeferredCore();
-      const release = createDeferredCore();
-      const { pool } = sessionStoreLane;
-      const run = pool.run.bind(pool);
-      const held = vi.spyOn(pool, "run").mockImplementation(async (input, controls) => {
-        const request = typeof input === "function" ? await input() : input;
-        if (request.kind === "session-exact-entries") {
-          entered.resolve();
-          await release.promise;
-        }
-        return run(request, controls);
-      });
+      const { gate, held } = holdSelectedEntries();
       const pending = fixture.runtime.agent.session.withSessionEntriesAsync(
         {
           stores: [
@@ -516,14 +476,7 @@ describe("session-share source publication filters", () => {
         (entries) => entries,
       );
       try {
-        await Promise.race([
-          entered.promise,
-          pending.then(() => {
-            throw new Error("Selected-entry read was not held");
-          }),
-        ]);
-        // Model a supported merge's canonical identity postimage in another process.
-        // Resident facts would omit the newly matching session until every lease ends.
+        await gate.waitForEntry(pending, "Selected-entry read was not held");
         const committed = JSON.parse(
           execFileSync(
             process.execPath,
@@ -553,10 +506,10 @@ describe("session-share source publication filters", () => {
         ) as { pid: number; row: { merged_into: string } };
         expect(committed.pid).not.toBe(process.pid);
         expect(committed.row.merged_into).toBe(person.id);
-        release.resolve();
+        gate.release();
         expect((await pending).map(({ sessionKey }) => sessionKey)).toEqual([scope.sessionKey]);
       } finally {
-        release.resolve();
+        gate.release();
         await pending.catch(() => {});
         held.mockRestore();
       }
@@ -634,5 +587,133 @@ describe("session-share source publication filters", () => {
         ).toBe(false);
       }
     });
+  });
+});
+
+it("rejects profile-shaped synthetic clients without host-attested device admission", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const fixture = commandFixture();
+    fixture.select({
+      groups: ["Team"],
+      involvingProfileId: "person",
+      gateway: true,
+      gatewayDeviceIds: ["reader"],
+    });
+    const respond = vi.fn();
+    // SAFETY: the fixture registers this method; deliberately omit socket attestation to test rejection.
+    await fixture.gatewayHandlers["session-share.list"]!({
+      req: { method: "session-share.list" },
+      params: {},
+      context: {},
+      respond,
+      hasCurrentClientAuthority: () => true,
+      client: { preparedSessionProfile: { profileId: "person", aliases: new Set(["person"]) } },
+    } as unknown as GatewayRequestHandlerOptions);
+    expect(respond).toHaveBeenCalledWith(
+      false,
+      undefined,
+      expect.objectContaining({
+        code: "INVALID_REQUEST",
+        message: expect.stringContaining("source operator"),
+      }),
+      undefined,
+    );
+  });
+});
+
+it("intersects request relationships with publication before paging and transcript reads", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const fixture = commandFixture();
+    const person = syncGitHubIdentity({
+      identity: { accountId: 101, login: "reader" },
+      authenticationAlias: { kind: "email", email: "reader@example.test" },
+    });
+    const other = ensureProfileForEmail("unrelated@example.test");
+    for (const [name, owner, participant] of [
+      ["owned", person.id, false],
+      ["participating", other.id, true],
+      ["other", other.id, false],
+    ] as const) {
+      const scope = { agentId: "main", sessionKey: `agent:main:${name}` };
+      await replaceSessionEntry(scope, { sessionId: name, updatedAt: 1, category: "Team" });
+      assignSessionOwner(scope, {
+        owner: { type: "human", id: owner },
+        assignedBy: { type: "human", id: other.id },
+      });
+      if (participant) {
+        recordSessionParticipant(scope, {
+          identity: { type: "profile", id: person.id },
+          promptedAt: 1,
+        });
+      }
+    }
+    const involving = { relationship: "involving", target: { type: "github-account", id: "101" } };
+    const owned = { ...involving, relationship: "owned" };
+    await expect(fixture.list({ profileRelation: involving })).rejects.toThrow("Unknown");
+    const first = await fixture.listForProfile({ profileRelation: involving, limit: 1 });
+    expect(first.sessions.map((session) => session.threadId)).toEqual(["agent:main:owned"]);
+    expect(first.nextCursor).toBeDefined();
+    const second = await fixture.listForProfile({
+      profileRelation: involving,
+      limit: 1,
+      cursor: first.nextCursor,
+    });
+    expect(second.sessions.map((session) => session.threadId)).toEqual([
+      "agent:main:participating",
+    ]);
+    expect(second.nextCursor).toBeUndefined();
+    await expect(
+      fixture.listForProfile({ profileRelation: owned, cursor: first.nextCursor }),
+    ).rejects.toThrow("cursor");
+    expect(
+      (await fixture.listForProfile({ profileRelation: owned })).sessions.map(
+        (session) => session.threadId,
+      ),
+    ).toEqual(["agent:main:owned"]);
+    await expect(
+      fixture.readForProfile("agent:main:participating", { profileRelation: owned }),
+    ).rejects.toThrow("not shared");
+    await expect(
+      fixture.readForProfile("agent:main:participating", { profileRelation: involving }),
+    ).resolves.toMatchObject({ threadId: "agent:main:participating" });
+    for (const [name, state] of [
+      [
+        "mention-only",
+        {
+          hidden: true,
+          updatedAt: 1,
+          lastMention: { generation: "fixture", sequence: 1, timestamp: 1 },
+        },
+      ],
+      ["personal-only", { hidden: false, updatedAt: 1 }],
+    ] as const) {
+      await replaceSessionEntry(
+        { agentId: "main", sessionKey: `agent:main:${name}` },
+        {
+          sessionId: name,
+          updatedAt: 1,
+          category: "Team",
+          profileInvolvement: { key: `agent:main:${name}`, profiles: { [person.id]: state } },
+        },
+      );
+    }
+    expect(
+      (await fixture.listForProfile({ profileRelation: involving })).sessions.map(
+        (row) => row.threadId,
+      ),
+    ).toEqual(["agent:main:mention-only", "agent:main:owned", "agent:main:participating"]);
+    fixture.select({ groups: ["Team"], involvingProfileId: person.id });
+    expect(
+      (await fixture.listForProfile({ profileRelation: involving })).sessions.map(
+        (row) => row.threadId,
+      ),
+    ).toEqual(["agent:main:owned", "agent:main:participating"]);
+    fixture.select({ groups: ["Other"] });
+    expect((await fixture.listForProfile({ profileRelation: involving })).sessions).toEqual([]);
+    await expect(
+      fixture.listForProfile({
+        profileRelation: { ...involving, target: { type: "github-account", id: "999" } },
+      }),
+    ).resolves.toEqual({ sessions: [], relationUnresolved: true });
   });
 });

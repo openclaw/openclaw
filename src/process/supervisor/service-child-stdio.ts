@@ -1,4 +1,13 @@
+import { closeSync, openSync } from "node:fs";
 import type { SpawnStdioEntry } from "../spawn-secret-input.js";
+import type { ServiceChildStart } from "./service-child-protocol.js";
+
+export function releaseInheritedStdin(start: ServiceChildStart): void {
+  if (start.stdinMode === "inherit") {
+    closeSync(0);
+    openSync("/dev/null", "r");
+  }
+}
 
 export function setStdioEntry(stdio: SpawnStdioEntry[], fd: number, value: SpawnStdioEntry): void {
   while (stdio.length <= fd) {

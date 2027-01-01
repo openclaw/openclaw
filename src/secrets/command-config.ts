@@ -1,4 +1,3 @@
-/** Collects and analyzes command-scoped secret assignments from OpenClaw config. */
 import { getAuthoredConfigSecretRef, resolveConfigSecretRef } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseSecretRef } from "../config/types.secrets.js";
@@ -6,17 +5,14 @@ import { getPath } from "./path-utils.js";
 import { isExpectedResolvedSecretValue } from "./secret-value.js";
 import { discoverConfigSecretTargetsByIds } from "./target-registry.js";
 
-/** One command config path whose value can be resolved from a SecretRef. */
 export type CommandSecretAssignment = {
   path: string;
   pathSegments: string[];
   value: unknown;
 };
 
-/** Active or inactive command target that could not be materialized. */
 export type UnresolvedCommandSecretAssignment = Omit<CommandSecretAssignment, "value">;
 
-/** Analyzes command secret assignments without mutating the source config. */
 export function analyzeCommandSecretAssignmentsFromSnapshot(params: {
   sourceConfig: OpenClawConfig;
   resolvedConfig: OpenClawConfig;
@@ -51,8 +47,6 @@ export function analyzeCommandSecretAssignmentsFromSnapshot(params: {
       getAuthoredConfigSecretRef(params.resolvedConfig, target.path) ||
       !isExpectedResolvedSecretValue(resolved, target.entry.expectedResolvedValue)
     ) {
-      // Inactive surfaces are diagnostics, not hard failures; active unresolved refs block the
-      // command because the runtime snapshot promised that target was usable.
       const isInactive = params.inactiveRefPaths?.has(target.path);
       if (isInactive) {
         diagnostics.push(
@@ -76,7 +70,6 @@ export function analyzeCommandSecretAssignmentsFromSnapshot(params: {
     const hasCompetingSiblingRef =
       target.entry.secretShape === "sibling_ref" && explicitRef && inlineCandidateRef; // pragma: allowlist secret
     if (hasCompetingSiblingRef) {
-      // Sibling refs are the canonical target for these surfaces; inline refs are legacy overlap.
       diagnostics.push(
         `${target.path}: both inline and sibling ref were present; sibling ref took precedence.`,
       );

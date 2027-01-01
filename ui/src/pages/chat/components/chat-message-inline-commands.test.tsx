@@ -70,7 +70,6 @@ it("exposes commands and exploration while preserving native edit groups and dis
   await settleToolBridges(container);
   expect(container.querySelectorAll(".chat-activity-group__summary")).toHaveLength(1);
   const rows = [...container.querySelectorAll<HTMLButtonElement>(".chat-tool-row")];
-  expect(rows).toHaveLength(4);
   expect(rows.map((row) => row.textContent)).toEqual([
     expect.stringContaining("printf first"),
     expect.stringContaining("source.ts"),

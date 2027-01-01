@@ -9,7 +9,6 @@ import type { PackageUpdateTransaction } from "./package-update-swap-contract.js
 import { swapStagedPackageInstall } from "./package-update-swap.js";
 import { prepareNativePackageStage } from "./update-native-package-stage.js";
 
-/** Paths and swap parameters of the npm fixture rooted at `base`; touches no files. */
 export function resolvePackageSwapFixture(base: string) {
   const prefix = path.join(base, "live");
   const globalRoot = path.join(prefix, "lib", "node_modules");
@@ -56,7 +55,6 @@ export async function createLinkedPackageSwapFixture(rootDir: string, relative =
   const checkout = path.join(rootDir, "checkout");
   await fs.rename(fixture.packageRoot, checkout);
   await fs.writeFile(path.join(checkout, "operator.txt"), "operator-owned checkout\n");
-  // A linked checkout can reference dependencies outside the package root.
   await symlinkDirectory(rootDir, path.join(checkout, "external"));
   await symlinkDirectory(
     relative ? path.relative(path.dirname(fixture.packageRoot), checkout) : checkout,

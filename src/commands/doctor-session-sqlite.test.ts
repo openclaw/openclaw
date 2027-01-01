@@ -159,7 +159,6 @@ it("repairs legacy transcript and route shapes at the import boundary", async ()
   });
 
   const { scope, entry: imported } = await importSession(store);
-  // The SQLite runtime does no read repair, so import must store canonical shapes.
   expect(typeof sessionDeliveryRoute(imported)).not.toBe("string");
   const events = readEvents(scope);
   const message = events[2];

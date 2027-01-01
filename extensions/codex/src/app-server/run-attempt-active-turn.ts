@@ -7,7 +7,6 @@ import {
   setActiveEmbeddedRun,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createNativeSessionBindingScope } from "openclaw/plugin-sdk/agent-harness-session-runtime";
-import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-local-roots";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import { composeSessionTranscriptWriteAssertion } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -50,6 +49,7 @@ import {
   createCodexAppServerUserMessagePersistenceNotifier,
   mirrorPromptAtTurnStartBestEffort,
 } from "./transcript-mirror.js";
+import { readCodexRuntimeUpdateFacts } from "./usage-limit-error.js";
 import { createCodexUserInputBridge } from "./user-input-bridge.js";
 import { buildCodexUserInput } from "./user-input.js";
 import { buildResolvedCodexUserPromptMessage } from "./user-prompt-message.js";
@@ -100,8 +100,6 @@ export function activateCodexAttemptTurn(
     thread.preserveNativeModel && thread.model && thread.modelProvider
       ? { provider: thread.modelProvider, model: thread.model }
       : undefined;
-  // Native preparation may replace the cached model. Attribute this turn to its
-  // ready thread, not the outer route or the pre-resume binding snapshot.
   const projectionParams = runtimeModelSelection
     ? {
         ...dynamicToolParams,
@@ -147,7 +145,7 @@ export function activateCodexAttemptTurn(
               }),
           })
       : undefined;
-  const progressCardTool = toolBridge.availableTools.find((tool) => tool.name === "progress_card");
+  const progressCardTool = toolBridge.callableTools.find((tool) => tool.name === "progress_card");
   let nativePlanUpdateOrdinal = 0;
   const prepareNativeMcpAppResultDetails = createCodexNativeMcpAppResultDetailsPreparer({
     client: resourceState.client,
@@ -170,6 +168,7 @@ export function activateCodexAttemptTurn(
     activeTurnId,
     {
       agentHookContext: hookContext,
+      codexRuntime: readCodexRuntimeUpdateFacts(resourceState.client),
       onResponseObserved,
       hasDeliveredFinalSourceReply: () => toolBridge.telemetry.finalSourceReplyDelivered === true,
       initialContextTokens: connection.mutable.startupContextTokens,
@@ -179,7 +178,7 @@ export function activateCodexAttemptTurn(
       asyncUserMessageAllowed:
         params.disableTools !== true &&
         (params.toolsAllow === undefined ||
-          toolBridge.availableTools.some((tool) => tool.name === "message")),
+          toolBridge.callableTools.some((tool) => tool.name === "message")),
       onAsyncDelivery: async (delivery) => {
         return await codexTranscriptMirrorRuntime.deliverAsyncMessageBestEffort({
           params: projectionParams.onBlockReply
@@ -201,6 +200,7 @@ export function activateCodexAttemptTurn(
           cwd: effectiveCwd,
           threadId: resourceState.thread.threadId,
           turnId: activeTurnId,
+          omittedMirrorIdentities: activeProjector.transcriptCheckpoint.omittedMirrorIdentities,
           ...delivery,
         });
       },
@@ -242,19 +242,12 @@ export function activateCodexAttemptTurn(
   let activationFailed = false;
   const abortListener = () => {
     state.abortCleanup = interruptTurn(activeTurnId).then(async (confirmed) => {
-      if (
-        !activationFailed &&
-        !terminalState.explicitCancellationObserved &&
-        !state.permissionChangeRestart &&
-        !state.timeout
-      ) {
+      if (!activationFailed && !terminalState.explicitCancellationObserved && !state.timeout) {
         return;
       }
       if (!confirmed) {
         throw new Error(
-          state.permissionChangeRestart
-            ? "Permission change could not confirm the previous Codex turn stopped."
-            : "Codex cancellation could not confirm the turn stopped; background terminals may still be running.",
+          "Codex cancellation could not confirm the turn stopped; background terminals may still be running.",
         );
       }
       if (resources.nativeProcessAuthority?.requiresProcessAdmission) {
@@ -269,9 +262,6 @@ export function activateCodexAttemptTurn(
           resourceState.thread.threadId,
         );
       }
-      if (state.permissionChangeRestart) {
-        state.permissionChangeRestart = "confirmed";
-      }
     });
     void state.abortCleanup.then(completeTurn, (error: unknown) => {
       embeddedAgentLog.warn("codex app-server cancellation cleanup failed", { error });
@@ -284,7 +274,6 @@ export function activateCodexAttemptTurn(
     try {
       if (resourceState.turnRoute) {
         try {
-          // Bind receipt ownership immediately; ordered projection still waits for its user row.
           await Promise.race([
             resourceState.turnRoute.bindTurn(activeTurnId, {
               beforeNotifications: promptMirrorPromise,
@@ -332,16 +321,18 @@ export function activateCodexAttemptTurn(
       throw new Error("codex app-server turn is no longer accepting steering");
     }
   };
-  const workspaceOnly = resolveAttemptFsWorkspaceOnly({ config: params.config, sessionAgentId });
+  const workspaceOnly = resolveAttemptFsWorkspaceOnly({
+    config: params.config,
+    sessionAgentId,
+    requireWorkspaceOnly: params.requireWorkspaceOnly,
+  });
   const imageContext = {
     workspaceDir: connection.effectiveWorkspace,
     agentWorkspaceDir: params.workspaceDir,
     model: params.model,
     config: params.config,
+    agentId: sessionAgentId,
     workspaceOnly,
-    localRoots: workspaceOnly
-      ? undefined
-      : getAgentScopedMediaLocalRoots(params.config ?? {}, sessionAgentId, params.workspaceDir),
     sandbox:
       connection.sandbox?.enabled && connection.sandbox.fsBridge
         ? { root: connection.sandbox.workspaceDir, bridge: connection.sandbox.fsBridge }
@@ -357,11 +348,9 @@ export function activateCodexAttemptTurn(
     withCurrent: connection.withCurrent,
     withPreparedCurrent: connection.authority.withPreparedCurrent,
     prepareMessage: async (text, options, assertMessageCurrent) => {
-      // Model input carries the steer's inbound context like turn/start; the
-      // transcript message and image references stay the user text alone.
-      const inputText = prependCurrentInboundContext(text, options.currentInboundContext);
-      const attachmentNote = await connection.prepareInputAttachments({
-        maxChars: Math.max(0, CODEX_TURN_START_TEXT_INPUT_MAX_CHARS - inputText.length - 2),
+      const maxNoteUtf16Units = 2 * CODEX_TURN_START_TEXT_INPUT_MAX_CHARS;
+      const attachment = await connection.prepareInputAttachments({
+        maxChars: maxNoteUtf16Units,
         turn: {
           media: options.media,
           userTurnTranscriptRecorder: options.userTurnTranscriptRecorder,
@@ -389,10 +378,18 @@ export function activateCodexAttemptTurn(
         userTurnTranscriptRecorder: options.userTurnTranscriptRecorder,
       });
       return {
-        input: buildCodexUserInput(
-          attachmentNote ? `${inputText}\n\n${attachmentNote}` : inputText,
-          result.images,
-        ),
+        attachmentNote: attachment?.required ? undefined : attachment?.text,
+        buildInput: () => {
+          const inboundContext = options.currentInboundContext;
+          const currentText = prependCurrentInboundContext(
+            text,
+            inboundContext?.consumeForSubmission?.() ?? inboundContext,
+          );
+          return buildCodexUserInput(
+            attachment?.required ? `${currentText}\n\n${attachment.text}` : currentText,
+            result.images,
+          );
+        },
         message: {
           ...source,
           role: "user",
@@ -408,9 +405,15 @@ export function activateCodexAttemptTurn(
         },
       };
     },
+    onConsumed: (items) => {
+      for (const item of items) {
+        const message = item.userTurnTranscriptRecorder?.getPersistedMessage?.();
+        if (message && (item.isInboundUserReply ?? item.isInboundUserMessage) !== false) {
+          attemptTools.toolState.consumedUserMessages.push(message);
+        }
+      }
+    },
     beforeSubmit: async (items) => {
-      // User input owns transcript custody before dispatch. Internal guidance
-      // is recorded only once Codex accepts it, so a rejected steer cannot replay.
       const transcriptItems = items.filter(
         (item) =>
           (item.isInboundUserReply ?? item.isInboundUserMessage) === true ||
@@ -465,7 +468,6 @@ export function activateCodexAttemptTurn(
     params.sessionKey ?? params.sessionId,
     assertSteeringActive,
   );
-  // V1 retains backend-only authority; V2 requires a host assertion.
   const queueMessage = async (
     text: string,
     optionsLocal?: CodexSteeringQueueOptions,
@@ -487,8 +489,6 @@ export function activateCodexAttemptTurn(
         preparation,
       )
     ) {
-      // A question claim is already consumption. Closing the run during its
-      // response must not turn that answer into a rejected, replayable steer.
       optionsLocal?.onQueueAccepted?.(true);
       optionsLocal?.onQueueSettled?.();
       return undefined;
@@ -502,7 +502,6 @@ export function activateCodexAttemptTurn(
         if (error instanceof Error && error.name === "QuestionDispatchRefusedError") {
           throw error;
         }
-        // Cleanup failure must not drop the user's image turn.
         embeddedAgentLog.warn("failed to cancel codex gateway question before image steering", {
           error,
         });
@@ -541,6 +540,7 @@ export function activateCodexAttemptTurn(
   };
   const messageInjection = {
     version: 2 as const,
+    supportsDeferredContext: true,
     isAvailable: isSteeringAvailable,
     queueMessage,
     claimPendingUserInputAnswer,
@@ -558,30 +558,10 @@ export function activateCodexAttemptTurn(
     kind: "embedded" as const,
     runId: params.runId,
     terminalReplyExpectation: params.terminalReplyExpectation,
+    supportsUserReplyPromotion: true,
     startedAtMs: params.startedAtMs,
     toolAuthorityFingerprint: params.toolAuthorityFingerprint,
     supportsCrossProfileSteering: true,
-    permissionChangeOwner: params.permissionChange?.owner,
-    applyPermissionMode: async (
-      mode: NonNullable<typeof params.permissionMode> | null,
-      revokeApprovals: () => void,
-    ) => {
-      if (
-        !params.permissionChange ||
-        terminalState.terminalOutcomeFrozen ||
-        params.abortSignal?.aborted ||
-        (!state.permissionChangeRestart && (state.completed || runAbortController.signal.aborted))
-      ) {
-        return false;
-      }
-      const applied = params.permissionChange.request(mode);
-      state.permissionChangeRestart ??= "requested";
-      // A policy replacement cancels this native turn, not the admitted outer
-      // run. Its successor must be prepared only after native stop and cleanup.
-      runAbortController.abort("permission-change");
-      revokeApprovals();
-      return await applied;
-    },
     claimPendingUserInputAnswer,
     cancelPendingUserInput,
     queueMessage,
@@ -598,8 +578,6 @@ export function activateCodexAttemptTurn(
     isAbortable: () =>
       !terminalState.terminalOutcomeFrozen || terminalState.sharedAbortAllowedAfterTerminalOutcome,
     isCompacting: () => projectorRef.current?.isCompacting() ?? false,
-    // Transcript-waiting calls await Codex's steered userMessage completion.
-    // Queue-only calls retain receiver custody after acknowledging acceptance.
     supportsTranscriptCommitWait: true,
     supportsQueueMessageImages: params.model.input.includes("image"),
     sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
@@ -608,7 +586,6 @@ export function activateCodexAttemptTurn(
     abort: () => abortExplicitly("aborted"),
   };
   let activeRunAttachment: ReturnType<typeof setActiveEmbeddedRun> | undefined;
-  // Return cleanup ownership before callbacks or backend publication can fail.
   const projectionReady = Promise.resolve().then(async () => {
     runAbortController.signal.addEventListener("abort", abortListener, { once: true });
     if (runAbortController.signal.aborted) {
@@ -668,14 +645,6 @@ export function activateCodexAttemptTurn(
         params.sessionFile,
         sessionAgentId,
       );
-      if (
-        !runAbortController.signal.aborted &&
-        params.permissionChange &&
-        !params.permissionChange.applied()
-      ) {
-        state.permissionChangeRestart = "requested";
-        runAbortController.abort("permission-change");
-      }
       await bindProjection(
         mirrorPromptAtTurnStartBestEffort({
           params,

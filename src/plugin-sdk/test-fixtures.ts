@@ -1,5 +1,3 @@
-// Focused public test helpers for generic fixtures shared by plugin tests.
-
 export { resetHeartbeatEventsForTest } from "../infra/heartbeat-events.js";
 
 export {
@@ -68,7 +66,6 @@ export async function findSourceImportBackedges(
   entry: string,
   forbidden: readonly string[],
 ): Promise<string[]> {
-  // Ordinary fixture imports must not load the compiler or read repository configuration.
   const inspector = await import("../../test/helpers/source-import-closure.js");
   return inspector.findSourceImportBackedges(entry, forbidden);
 }

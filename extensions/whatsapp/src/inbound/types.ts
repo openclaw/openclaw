@@ -5,6 +5,7 @@ import type {
   NormalizedLocation,
 } from "openclaw/plugin-sdk/channel-inbound";
 import type { PollInput } from "openclaw/plugin-sdk/poll-runtime";
+import type { HistoryMediaEntry } from "openclaw/plugin-sdk/reply-history";
 import type { WhatsAppIdentity, WhatsAppReplyContext, WhatsAppSelfIdentity } from "../identity.js";
 import type { WhatsAppQuotedMessageKey } from "../quoted-message.js";
 import type { WhatsAppInboundAdmission } from "./admission.js";
@@ -45,14 +46,24 @@ export type ActiveWebListener = {
   close?: () => Promise<void>;
 };
 
-export type WhatsAppStructuredContactContext = {
-  kind: "contact" | "contacts";
-  total: number;
-  contacts: Array<{
-    name?: string;
-    phones?: string[];
-  }>;
+export type { WhatsAppStructuredContactContext } from "../vcard.js";
+
+export type WhatsAppGroupText = {
+  id?: string;
+  forwarded?: true;
+  timestamp?: number;
+  body: string;
+  structuredContext?: WebInboundCallbackMessage["payload"]["channelStructuredContext"];
 };
+
+export function groupText(payload: WebInboundCallbackMessage["payload"], body = payload.body) {
+  return {
+    body,
+    structuredContext: payload.channelStructuredContext?.filter(
+      (entry) => entry.type === "contact" || entry.type === "contacts" || entry.type === "album",
+    ),
+  };
+}
 
 export type WebInboundCallbackMessage = {
   admission: WhatsAppInboundAdmission;
@@ -60,6 +71,8 @@ export type WebInboundCallbackMessage = {
     id?: string;
     timestamp?: number;
     isBatched?: boolean;
+    isEdit?: boolean;
+    revision?: "edit" | "revoke";
   };
   payload: {
     body: string;
@@ -71,6 +84,7 @@ export type WebInboundCallbackMessage = {
       url?: string;
       kind?: ChannelInboundMediaInput["kind"];
     };
+    albumMedia?: HistoryMediaEntry[];
     location?: NormalizedLocation;
     channelStructuredContext?: {
       label: string;
@@ -99,6 +113,7 @@ export type WebInboundCallbackMessage = {
       options?: MiscMessageGenerationOptions,
     ) => Promise<WhatsAppSendResult>;
   };
+  forwarded?: true;
   quote?: {
     context?: WhatsAppReplyContext;
     id?: string;
@@ -111,6 +126,8 @@ export type WebInboundCallbackMessage = {
     };
   };
   group?: {
+    batchedMessages?: WhatsAppGroupText[];
+    mentionText?: string;
     subject?: string;
     participants?: string[];
     mentions?: {
@@ -124,6 +141,26 @@ export type WebInboundCallbackMessage = {
     requireMention: boolean;
   };
 };
+
+export function inboundMedia(
+  { media, albumMedia }: WebInboundCallbackMessage["payload"],
+  messageId?: string,
+) {
+  return (
+    albumMedia ??
+    (media
+      ? [
+          {
+            ...(messageId ? { messageId } : {}),
+            path: media.path,
+            url: media.url ?? media.path,
+            contentType: media.type,
+            kind: media.kind ?? undefined,
+          },
+        ]
+      : undefined)
+  );
+}
 
 export type WebInboundMessage = WebInboundCallbackMessage;
 export type AdmittedWebInboundMessage = WebInboundCallbackMessage;

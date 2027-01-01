@@ -32,6 +32,7 @@ import {
 import { patchSessionRows } from "./session-organizer-batch-mutations.ts";
 import {
   archiveSessionWithUndo,
+  assignSessionCategory,
   createSessionGroup,
   deleteSession,
   deleteSessionGroup,
@@ -43,6 +44,16 @@ import {
 } from "./session-organizer-operations.runtime.ts";
 
 vi.mock("../lib/toast.ts", () => ({ showToast: vi.fn() }));
+
+function filingTarget(row: SidebarRecentSession) {
+  return {
+    ...sessionTarget(row),
+    expectedSidebarRoot: row.sidebarRoot === true,
+    expectedSidebarParentKey: row.sidebarParentKey ?? null,
+    expectedArchived: false,
+    expectedCategory: row.category ?? null,
+  };
+}
 
 describe("patchSessionRows", () => {
   it.each(["connected", "reconnecting"] as const)(
@@ -107,10 +118,13 @@ describe("patchSessionRows", () => {
     async (action) => {
       const h = createHarness();
       const rows = [
-        makeRow(0, { pinnable: true, isChild: false }),
-        makeRow(1, { pinnable: false, isChild: false }),
+        makeRow(0, { pinnable: false, isChild: false, hasSidebarParent: false }),
+        makeRow(1, { pinnable: false, isChild: true, sidebarParentKey: "agent:main:previous" }),
+        makeRow(4, { pinnable: false, isChild: true, sidebarParentKey: "agent:main:other" }),
+        makeRow(6, { category: "Planning", isChild: true }),
         makeRow(2, { key: "agent:main:subagent:hidden", pinnable: false, isChild: false }),
         makeRow(3, { pinnable: true, sidebarRoot: true, isChild: false }),
+        makeRow(5, { category: "Planning", isChild: true, sidebarParentKey: "agent:main:parent" }),
       ];
       if (action === "create") {
         h.host.knownSessionGroups = () => ["Projects"];
@@ -122,12 +136,48 @@ describe("patchSessionRows", () => {
       }
       expect(h.request.mock.calls.map(([, params]) => params)).toEqual([
         { targets: [sessionTarget(rows[0]!)], patch: { category: "Projects" } },
-        { targets: [sessionTarget(rows[1]!)], patch: { category: "Projects", sidebarRoot: true } },
-        { targets: rows.slice(2).map(sessionTarget), patch: { category: "Projects" } },
+        {
+          targets: rows.slice(1, 4).map(filingTarget),
+          patch: { category: "Projects", sidebarRoot: true },
+        },
+        { targets: rows.slice(4).map(sessionTarget), patch: { category: "Projects" } },
       ]);
       expect(h.publishSessionMutationError).not.toHaveBeenCalled();
     },
   );
+
+  it.each([null, "Projects"])(
+    "keeps the saved thread when a grouped chat changes to %s",
+    async (category) => {
+      const h = createHarness();
+      h.host.knownSessionGroups = () => ["Projects"];
+      const row = makeRow(1, {
+        category: "Planning",
+        isChild: true,
+        sidebarParentKey: "agent:main:parent",
+      });
+      await expect(assignSessionCategory(h.host, row, category, h.scope)).resolves.toBe(
+        "completed",
+      );
+      expect(h.patch).toHaveBeenCalledExactlyOnceWith(row.key, { category }, expect.anything());
+    },
+  );
+
+  it("unpins selected sessions already in the group or confirmed moved, but not rejected rows", async () => {
+    const placed = makeRow(0, { category: "Planning" });
+    const moved = sessionRow(1);
+    const rejected = sessionRow(2);
+    const h = createHarness({ failedKeys: [rejected.key] });
+    await h.action(
+      { kind: "move-to-group", category: "Planning" },
+      [placed, moved, rejected],
+      false,
+    );
+    expect(h.pruneSidebarSessionEntry.mock.calls).toEqual([[placed.key], [moved.key]]);
+    expect(h.request.mock.calls.map(([, params]) => params)).toEqual([
+      { targets: [sessionTarget(moved), sessionTarget(rejected)], patch: { category: "Planning" } },
+    ]);
+  });
 
   it("rejects a hidden worker as a tree root before reading or changing descendants", async () => {
     const h = createHarness();
@@ -169,7 +219,6 @@ describe("patchSessionRows", () => {
       await h.action({ kind: "toggle-unread" }, [parent], true);
       await h.action({ kind: "toggle-unread" }, [parent], false);
 
-      // Selected rows keep their explicit batch read; folded runs keep manual markers.
       expect(h.request.mock.calls.map(([, params]) => params)).toEqual([
         { targets: [sessionTarget(parent)], patch: { unread: false } },
         { targets: [sessionTarget(parent)], patch: { unread: true } },
@@ -275,7 +324,7 @@ describe("patchSessionRows", () => {
     expect(h.pruneSidebarSessionEntry).toHaveBeenCalledExactlyOnceWith(rows[1]!.key);
     expectError(
       h,
-      `${rows[0]!.key}: failed ${rows[0]!.key}; ${rows[2]!.key}: failed ${rows[2]!.key}`,
+      `${rows[0]!.label}: failed ${rows[0]!.key}; ${rows[2]!.label}: failed ${rows[2]!.key}`,
     );
     expect(h.reconcileMutation).toHaveBeenCalledOnce();
   });
@@ -311,7 +360,7 @@ describe("patchSessionRows", () => {
       "operator.write missing",
       { scopes: ["operator.read"] },
       { archived: true },
-      "This action requires operator.write access.",
+      "You don’t have permission to do this.",
     ],
   ])("sends no mutation when %s", async (_name, options, patch, error) => {
     const h = createHarness(options);
@@ -505,6 +554,51 @@ describe("session organizer destructive confirmations", () => {
     restoreDialogPolyfill();
   });
 
+  it.each(["one chat", "several chats"] as const)(
+    "shows only the lost-connection message when it ends the pause for %s",
+    async (selection) => {
+      const h = createHarness({
+        ...destructiveHarness,
+        methods: [...destructiveHarness.methods, "cron.list", "cron.update"],
+      });
+      const job = {
+        id: "backup",
+        name: "Nightly backup",
+        enabled: true,
+        canManage: true,
+        sessionRelation: "source",
+        configRevision: "reviewed",
+        schedule: { kind: "every", everyMs: 86_400_000 },
+        state: {},
+      };
+      h.request.mockImplementation(async (method) => {
+        if (method === "cron.list") {
+          return { jobs: [job], total: 1, hasMore: false };
+        }
+        Object.assign(h.scope.gateway.snapshot, { phase: "reconnecting" });
+        h.retireScope();
+        throw new Error("connection closed");
+      });
+      const pending =
+        selection === "one chat"
+          ? h.remove()
+          : deleteSessionsBatch(h.host, [sessionRow(0), sessionRow(1)], h.scope);
+      answerConfirmDialog(await waitForConfirmDialogActions(), "confirm");
+      await pending;
+      expect(vi.mocked(showToast).mock.calls).toEqual([
+        [
+          {
+            severity: "warning",
+            message: expect.stringContaining("because the connection was lost"),
+            durationMs: null,
+          },
+        ],
+      ]);
+      expect(h.deleteOne).not.toHaveBeenCalled();
+      expect(h.deleteMany).not.toHaveBeenCalled();
+    },
+  );
+
   it("keeps a preservation notice when optimistic navigation unmounts the initiating header", async () => {
     const h = createHarness(destructiveHarness);
     const response = createDeferred<SessionDeleteOutcome>();
@@ -517,7 +611,7 @@ describe("session organizer destructive confirmations", () => {
     await pending;
     expect(showToast).toHaveBeenCalledWith({
       severity: undefined,
-      message: "Managed worktrees:\nfeature — live run or cleanup active",
+      message: "Managed worktrees:\nfeature — workspace is busy",
     });
   });
 
@@ -525,7 +619,7 @@ describe("session organizer destructive confirmations", () => {
     {
       name: "regular session",
       rows: [sessionRow(0)],
-      text: "keeps an archived copy of its chat history",
+      text: "keeps an archived copy of this chat",
     },
     {
       name: "incognito flag",
@@ -580,7 +674,7 @@ describe("session organizer destructive confirmations", () => {
     const pending = deleteSessionsBatch(h.host, rows, h.scope);
     const actions = await waitForConfirmDialogActions();
     expect(document.body.querySelector("openclaw-modal-dialog")?.textContent).toContain(
-      "Delete 2 sessions?This deletes the session entries but keeps archived copies of their chat history.",
+      "Delete 2 sessions?OpenClaw keeps archived copies of these chats.",
     );
     answerConfirmDialog(actions, "confirm");
     await pending;
@@ -593,10 +687,8 @@ describe("session organizer destructive confirmations", () => {
         deleteTranscript: true,
       })),
     );
-    expectError(h, retryError);
-    expect(alertSpy).toHaveBeenCalledWith(
-      "Managed worktrees:\nopenclaw/busy — live run or cleanup active",
-    );
+    expectError(h, `${rows[0]!.label}: ${retryError}`);
+    expect(alertSpy).toHaveBeenCalledWith("Managed worktrees:\nopenclaw/busy — workspace is busy");
     alertSpy.mockRestore();
   });
 
@@ -623,7 +715,6 @@ describe("session organizer destructive confirmations", () => {
     expect(document.body.querySelector("openclaw-modal-dialog")).toBeNull();
     expect(showToast).toHaveBeenCalledWith({ severity: "error", message: operation.staleMessage });
 
-    // Reconnecting must release the old dialog's lock before the operator retries.
     h.renewScope();
     const reopened = operation.run(h);
     await answer();
@@ -633,7 +724,7 @@ describe("session organizer destructive confirmations", () => {
 
   it("keeps a retired scope from navigating when the worktree prompt is cancelled", async () => {
     const h = worktreeHarness("cleanup-failed");
-    const active = makeRow(0, { active: true });
+    const active = { ...makeRow(0, {}), active: true };
 
     const pending = h.remove(active);
     await answer();
@@ -677,7 +768,7 @@ describe("session organizer destructive confirmations", () => {
       await answer();
       const worktreeActions = await waitForConfirmDialogActions();
       expect(document.body.querySelector("openclaw-modal-dialog")?.textContent).toContain(
-        "OpenClaw could not create a safety snapshot",
+        "Session needs attention: couldn’t save a recovery snapshot of the workspace.",
       );
       answerConfirmDialog(worktreeActions, "confirm");
       await pending;
@@ -722,48 +813,48 @@ describe("session organizer destructive confirmations", () => {
     });
   });
 
-  it.each([1, 2])(
-    "warns that automations can continue after deleting %i conversations",
-    async (count) => {
-      patchSettings({ sessionDeleteConfirm: false });
-      const info = vi.spyOn(console, "info").mockImplementation(() => {});
-      const h = createHarness(destructiveHarness);
-      const original = h.request.getMockImplementation()!;
-      h.request.mockImplementation(async (method, params, options) =>
-        method === "cron.list"
-          ? { jobs: [{ id: "job-1", name: "Nightly digest" }], total: 1 }
-          : original(method, params, options),
-      );
-      const rows = Array.from({ length: count }, (_, index) =>
-        makeRow(index, { hasAutomation: true }),
-      );
-      const pending =
-        count === 1
-          ? h.remove(rows[0]!, { offerSkip: true })
-          : deleteSessionsBatch(h.host, rows, h.scope);
-      const actions = await waitForConfirmDialogActions();
-      expect
-        .soft(document.body.textContent)
-        .toContain(
-          count === 1
-            ? 'Automations linked to "Batch 0" may keep running after deletion.'
-            : "Automations linked to 2 of these conversations may keep running after deletion.",
-        );
-      expect.soft(document.body.textContent).toContain("Disable or remove them separately.");
-      expect(document.body.textContent).toContain("Nightly digest (job-1)");
-      expect(document.body.querySelector(".exec-approval-skip")).toBeNull();
-      expect(actions.textContent).toContain("Delete anyway");
-      answerConfirmDialog(actions, "cancel");
-      await pending;
-      expect(h.deleteOne).not.toHaveBeenCalled();
-      expect(h.deleteMany).not.toHaveBeenCalled();
-      expect(info.mock.calls.map(([message]) => message)).toEqual([
-        "[session-automation-confirm] delete shown",
-        "[session-automation-confirm] delete cancelled",
-      ]);
-      info.mockRestore();
-    },
-  );
+  it.each([1, 2])("shows the pause group before deleting %i conversations", async (count) => {
+    patchSettings({ sessionDeleteConfirm: false });
+    const h = createHarness({
+      ...destructiveHarness,
+      methods: [...destructiveHarness.methods, "cron.list", "cron.update"],
+    });
+    const original = h.request.getMockImplementation()!;
+    h.request.mockImplementation(async (method, params, options) =>
+      method === "cron.list"
+        ? {
+            jobs: [
+              {
+                id: "job-1",
+                name: "Nightly digest",
+                enabled: true,
+                configRevision: "v1",
+                sessionRelation: "source",
+                canManage: true,
+              },
+            ],
+            total: 1,
+          }
+        : original(method, params, options),
+    );
+    const rows = Array.from({ length: count }, (_, index) =>
+      makeRow(index, { hasAutomation: true }),
+    );
+    const pending =
+      count === 1
+        ? h.remove(rows[0]!, { offerSkip: true })
+        : deleteSessionsBatch(h.host, rows, h.scope);
+    const actions = await waitForConfirmDialogActions();
+    const section = document.body.querySelector(".confirm-dialog section");
+    expect(section?.textContent).toContain("Nightly digest");
+    expect(document.body.querySelector(".exec-approval-skip")).toBeNull();
+    expect(actions.textContent).toContain(count === 1 ? "Delete chat" : "Delete chats");
+    answerConfirmDialog(actions, "cancel");
+    await pending;
+    expect(h.deleteOne).not.toHaveBeenCalled();
+    expect(h.deleteMany).not.toHaveBeenCalled();
+    expect(h.request.mock.calls.some(([method]) => method === "cron.update")).toBe(false);
+  });
 
   it.each(["cloud worker stop", "preserved worktree removal"])(
     "never offers an opt-out on %s",
@@ -797,7 +888,6 @@ describe("session organizer destructive confirmations", () => {
     answerConfirmDialog(actions, "confirm");
     await pending;
 
-    // A mounted Settings -> Appearance only rereads settings on this signal.
     expect(h.refreshTheme).toHaveBeenCalledOnce();
     expect(loadSettings().sessionDeleteConfirm).toBe(false);
   });

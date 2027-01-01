@@ -15,7 +15,6 @@ const { createTempDir } = createScriptTestHarness();
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 
 it("materializes patched Baileys with its own long edge and refreshes final dist imports", async () => {
-  // Reuse the installed CAFS packages offline, never its mutable graph/payloads.
   const root = fs.realpathSync(createTempDir("openclaw-baileys-materialization-"));
   const read = (file: string) => fs.readFileSync(path.join(repoRoot, file), "utf8");
   const write = (file: string, contents: string) =>
@@ -54,7 +53,6 @@ it("materializes patched Baileys with its own long edge and refreshes final dist
     packages: ["."],
     hoist: false,
     virtualStoreType: "global",
-    // This offline fixture tests pinned payloads, not registry-age metadata.
     minimumReleaseAge: 0,
     minimumReleaseAgeStrict: false,
     packageImportMethod: "auto",
@@ -87,7 +85,7 @@ it("materializes patched Baileys with its own long edge and refreshes final dist
   json("extensions/whatsapp/package.json", {
     name: "@openclaw/whatsapp",
     type: "module",
-    dependencies: { baileys: "7.0.0-rc14" },
+    dependencies: { baileys: whatsapp.baileys.specifier },
     openclaw: {
       extensions: ["./index.ts"],
       build: { bundledDist: false },
@@ -119,7 +117,6 @@ it("materializes patched Baileys with its own long edge and refreshes final dist
       fs.rmSync(sourceLink, { force: true });
       fs.symlinkSync(source, sourceLink, "junction");
       if (previousTarget) {
-        // An install changed topology after postbuild. The prior dist link is stale.
         expect(source).not.toBe(previousTarget);
       }
       copyBundledPluginMetadata({ repoRoot: root, pluginIds: new Set(["whatsapp"]) });

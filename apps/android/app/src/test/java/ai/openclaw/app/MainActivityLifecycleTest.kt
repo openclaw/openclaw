@@ -1,5 +1,6 @@
 package ai.openclaw.app
 
+import ai.openclaw.app.ui.chat.CHAT_COMPOSER_DRAFT_SNAPSHOT_MAX_CHARS
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
@@ -37,9 +38,9 @@ class MainActivityLifecycleTest {
     router.setInitialIntent(initial)
     router.onNewIntent(replacement, routed::add)
 
-    assertTrue(router.activate(routed::add))
+    assertTrue(router.activate { intent, _ -> routed.add(intent) })
     assertEquals(listOf(replacement), routed)
-    assertFalse(router.activate(routed::add))
+    assertFalse(router.activate { intent, _ -> routed.add(intent) })
     assertEquals(listOf(replacement), routed)
   }
 
@@ -49,7 +50,7 @@ class MainActivityLifecycleTest {
     val routed = mutableListOf<Intent>()
     val next = Intent("next")
 
-    assertTrue(router.activate(routed::add))
+    assertTrue(router.activate { intent, _ -> routed.add(intent) })
     router.onNewIntent(next, routed::add)
     router.setInitialIntent(Intent("ignored"))
 
@@ -61,13 +62,13 @@ class MainActivityLifecycleTest {
     val router = MainActivityPendingIntentRouter()
     val first = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "first")
     val second = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "second")
-    val routed = mutableListOf<Intent>()
+    val routed = mutableListOf<Pair<Intent, Boolean>>()
 
     router.setInitialIntent(first)
-    assertTrue(router.onNewIntent(second, routed::add))
+    assertTrue(router.onNewIntent(second) { error("Routed before activation") })
 
-    assertTrue(router.activate(routed::add))
-    assertEquals(listOf(first, second), routed)
+    assertTrue(router.activate { intent, initial -> routed.add(intent to initial) })
+    assertEquals(listOf(first to true, second to false), routed)
   }
 
   @Test
@@ -78,7 +79,7 @@ class MainActivityLifecycleTest {
     router.setInitialIntent(Intent("recreated"))
     router.discardInitialIntent()
 
-    assertTrue(router.activate(routed::add))
+    assertTrue(router.activate { intent, _ -> routed.add(intent) })
     assertTrue(routed.isEmpty())
   }
 
@@ -92,7 +93,7 @@ class MainActivityLifecycleTest {
     router.onNewIntent(replacement, routed::add)
     router.discardInitialIntent()
 
-    assertTrue(router.activate(routed::add))
+    assertTrue(router.activate { intent, _ -> routed.add(intent) })
     assertEquals(listOf(replacement), routed)
   }
 
@@ -116,7 +117,7 @@ class MainActivityLifecycleTest {
       ),
     )
 
-    assertTrue(router.activate(routed::add))
+    assertTrue(router.activate { intent, _ -> routed.add(intent) })
     assertEquals(MAX_PENDING_CHAT_SHARES, routed.size)
     assertEquals(1, router.takeShareOverflowCount())
     assertEquals(0, router.takeShareOverflowCount())
@@ -146,13 +147,7 @@ class MainActivityLifecycleTest {
       Intent(Intent.ACTION_SEND)
         .setType("*/*")
         .putExtra(Intent.EXTRA_STREAM, sharedUri)
-    val controller =
-      Robolectric
-        .buildActivity(MainActivity::class.java)
-        .create()
-        .start()
-        .resume()
-    val activity = controller.get()
+        .putExtra(Intent.EXTRA_TEXT, "Meeting notes")
     val prefs =
       SecurePrefs(
         app,
@@ -162,15 +157,17 @@ class MainActivityLifecycleTest {
             Context.MODE_PRIVATE,
           ),
       )
-    val viewModel = MainViewModel(app, prefs, SavedStateHandle())
+    val state = SavedStateHandle()
+    val viewModel = MainViewModel(app, prefs, state)
     val expectedOwner = viewModel.captureChatShareOwner()
-    assertTrue(viewModel.claimInitialIntentRouting())
-    val handleLaunchIntent =
+    val activate =
       MainActivity::class.java
-        .getDeclaredMethod("handleLaunchIntent", MainViewModel::class.java, Intent::class.java)
+        .getDeclaredMethod("activateViewModel", MainViewModel::class.java)
         .apply { isAccessible = true }
 
-    handleLaunchIntent.invoke(activity, viewModel, shareIntent)
+    fun launch(model: MainViewModel) = Robolectric.buildActivity(MainActivity::class.java, shareIntent).create().also { activate.invoke(it.get(), model) }
+
+    val controller = launch(viewModel).start().resume()
     assertTrue(resolverEntered.await(5, TimeUnit.SECONDS))
 
     controller.pause().stop().destroy()
@@ -183,6 +180,26 @@ class MainActivityLifecycleTest {
         .single()
     assertEquals(listOf(sharedUri), draft.attachments.map(SharedAttachment::uri))
     assertEquals(expectedOwner, app.chatShareDraftQueue.ownerOf(draft.id))
+    assertEquals("Meeting notes", draft.text)
+    val shares = app.chatShareDraftQueue.queued
+    viewModel.chatComposerState.textDrafts[expectedOwner] = "Meeting notes for Friday"
+    assertTrue(viewModel.acknowledgeChatShareDraft(draft.id, expectedOwner))
+    val edited = MainViewModel(app, prefs, state).chatComposerState
+    val send = requireNotNull(edited.beginSend(expectedOwner).request)
+    edited.completeSend(send, accepted = false)
+    assertEquals("Meeting notes for Friday", edited.textDrafts[expectedOwner])
+    edited.textDrafts[expectedOwner] += "x".repeat(CHAT_COMPOSER_DRAFT_SNAPSHOT_MAX_CHARS)
+    val retry = MainViewModel(app, prefs, state)
+    val retryActivity = launch(retry)
+    assertTrue(waitUntil { shares.value.singleOrNull()?.text == "Meeting notes" })
+    retry.chatComposerState.textDrafts[expectedOwner] = "Meeting notes for Friday"
+    assertTrue(retry.acknowledgeChatShareDraft(shares.value.single().id, expectedOwner))
+    retryActivity.destroy()
+
+    val restored = launch(MainViewModel(app, prefs, state))
+    assertTrue(waitUntil { shares.value.singleOrNull()?.attachments == draft.attachments })
+    assertNull(shares.value.single().text)
+    restored.destroy()
   }
 
   @Test

@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as modelAuth from "../../agents/model-auth.js";
 import { isReplyPayloadTerminalContent } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import { createDeliverySuite } from "./agent-runner-delivery-suite.test-support.js";
@@ -93,3 +94,29 @@ describe.each(["ordinary", "followup"] as const)("%s completion verbosity", (lan
     },
   );
 });
+
+it.each([undefined, "api-key"] as const)(
+  "delivers raw diagnostics using only recorded auth mode %j",
+  async (authMode) => {
+    const fixture = await createFixture();
+    fixture.context.followupRun.run.traceAuthorized = true;
+    fixture.context.followupRun.run.traceLevelOverride = "raw";
+    fixture.context.execution.result.meta!.requestShaping = authMode ? { authMode } : undefined;
+    const lookup = vi
+      .spyOn(modelAuth, "resolveModelAuthModeAsync")
+      .mockRejectedValue(new Error("Optional auth label lookup unavailable"));
+    try {
+      const result = await finalizeReplyAgentRun(fixture.context);
+      const text = (Array.isArray(result) ? result : [result])
+        .map((payload) => payload?.text)
+        .join("\n");
+      expect(text).toContain("done");
+      if (authMode) {
+        expect(text).toContain(`auth=${authMode}`);
+      }
+      expect(lookup).not.toHaveBeenCalled();
+    } finally {
+      lookup.mockRestore();
+    }
+  },
+);

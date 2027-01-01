@@ -16,7 +16,6 @@ type CanvasDocumentCreateInput = {
   html: string;
   title?: string;
   retentionScope?: string;
-  /** Serve with a CSP sandbox header so direct opens get an opaque origin. */
   cspSandbox?: "scripts";
 };
 
@@ -66,7 +65,6 @@ function normalizeCanvasDocumentId(value: string): string {
   return normalized;
 }
 
-/** Stable root for existing and newly created Canvas documents. */
 export function resolveCanvasDocumentsDir(stateDir = resolveStateDir()): string {
   return path.resolve(stateDir, "canvas", "documents");
 }
@@ -75,7 +73,6 @@ export async function readCanvasDocumentHtmlSource(
   documentId: string,
 ): Promise<{ html: string; cspSandbox?: "scripts" }> {
   const id = normalizeCanvasDocumentId(documentId);
-  // Keep the document directory inside the guarded root so aliases cannot select another document.
   const root = await fsRoot(resolveCanvasDocumentsDir(), {
     maxBytes: CANVAS_DOCUMENT_MANIFEST_MAX_BYTES,
   });
@@ -196,7 +193,6 @@ export async function createCanvasDocument(
   };
   await root.writeJson("manifest.json", manifest, { space: 2 });
   if (input.retentionScope) {
-    // Bounded transcript widgets cannot grow managed Canvas storage without limit.
     await pruneCanvasDocumentsForScope({
       documentsDir: resolveCanvasDocumentsDir(),
       retentionScope: input.retentionScope,

@@ -1,12 +1,3 @@
-// Node 26: --expose-gc scripts/perf/file-log-main-thread-measure.mjs
-// --runtime-root <compiled legacy-finalizer/src> --root <new synthetic directory> --serve
-// Send {"mode":"counts"|"timing"|"allocation","rotate":false|true} on stdin.
-// Add "target":"default-report" for 2,300 path reports (100 windows), with no default writes.
-// "target":"default-root" measures 100 cold root qualifications directly at the I/O owner.
-// --team-shape adds 62k workspace files (1.1 GB), 3k session placeholders and a
-// sparse 35-GiB opaque database placeholder; none are valid session/database data.
-// One window is 23 independently settled batches, matching the observed Gateway minute.
-// Keep baseline/candidate in separate processes: logger ownership is a process singleton.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -133,7 +124,6 @@ try {
     const operations = qualifying ? 100 : reporting ? 2_300 : 23;
     try {
       if (command.mode === "counts") {
-        // Linux exposes unsupported methods such as lchmodSync as undefined.
         for (const key of Object.getOwnPropertyNames(fs).filter(
           (name) => name.endsWith("Sync") && typeof Reflect.get(fs, name) === "function",
         )) {

@@ -17,7 +17,6 @@ export type InstantThreadRestore = {
 const restores = new WeakMap<ApplicationContext, InstantThreadRestore>();
 const restoredPages = new WeakMap<object, { page: HTMLElement; canDisplay: () => boolean }>();
 
-/** Only the transaction's rollback loader may consume these in-memory draft bytes. */
 export function takeInstantThreadRestore(context: ApplicationContext, search: string) {
   const restore = restores.get(context);
   if (!restore || restore.search !== search || !restore.owns()) {
@@ -42,7 +41,6 @@ export function restoredInstantThreadPage(data: unknown) {
   return restored?.canDisplay() ? restored.page : undefined;
 }
 
-/** The lazy transaction registers before the router can present cached draft data. */
 export function retainInstantThreadRestore(
   context: ApplicationContext,
   restore: InstantThreadRestore,

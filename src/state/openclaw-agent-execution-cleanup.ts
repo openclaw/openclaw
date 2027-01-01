@@ -28,7 +28,6 @@ import type {
 import type { OpenClawStateWorkerContext } from "./openclaw-state-worker-context.types.js";
 import { openOpenClawStateWorkerCleanupStore } from "./openclaw-state-worker-store.js";
 
-/** Release only this owner's prepared lease after the broker certifies native retirement. */
 export async function cleanupRetiredAgentDatabaseLease(params: {
   context: OpenClawStateWorkerContext;
   stopped: Promise<void>;
@@ -41,7 +40,6 @@ export async function cleanupRetiredAgentDatabaseLease(params: {
   await params.stopped;
   params.assertOwned();
   const refusedBeforeAgentOpen = params.readOpenRefused?.() === true;
-  // A confirmed native close already released its lease; exit alone still needs recovery.
   if (params.closed?.()) {
     return;
   }
@@ -50,9 +48,8 @@ export async function cleanupRetiredAgentDatabaseLease(params: {
     throw new Error("Retired agent cleanup cannot adopt a replacement shared database");
   }
   params.assertOwned();
-  // Uncertified retirement cannot lend proof while shared-state cleanup admission waits.
   if (!refusedBeforeAgentOpen) {
-    invalidateOpenClawAgentDatabaseValidation(params.lease.path);
+    invalidateOpenClawAgentDatabaseValidation(params.lease.path, "execution cleanup");
   }
   const context = {
     environment: params.context.environment,
@@ -94,7 +91,7 @@ export async function cleanupRetiredAgentDatabaseLease(params: {
         admission: createSqliteWorkerOperationAdmission((request, grant) => {
           params.assertOwned();
           if (request.stage === "prepare" && request.facts === "agent-integrity-invalidated") {
-            invalidateOpenClawAgentDatabaseValidation(params.lease.path);
+            invalidateOpenClawAgentDatabaseValidation(params.lease.path, "execution cleanup");
           }
           grant();
         }),
@@ -111,7 +108,6 @@ export async function cleanupRetiredAgentDatabaseLease(params: {
   throwSqliteLifecycleErrors(errors, "Retired agent lease cleanup and Worker close failed");
 }
 
-/** Native closure is reusable only for the exact incarnation and original worker lease. */
 export function readAgentDatabaseClosedReceipt(
   receipt: SqliteWorkerCloseReceipt | undefined,
   identity: AgentDatabaseFileExecutionIdentity | undefined,
@@ -141,24 +137,21 @@ async function publishAgentDatabaseCloseCheckpoint(
   }
   const { receipt, identity, lease } = closed;
   try {
-    // Cleanup retains custody after ordinary admission is revoked during shutdown.
     assertCleanupOwned();
     const [selected, native, shared] = await Promise.all([
       stat(pathname, { bigint: true }),
       stat(identity.nativeLocation, { bigint: true }),
       stat(lease.sharedStatePath, { bigint: true }),
     ]);
-    assertDatabaseFileIdentity(selected, { key: receipt.identity.key });
-    assertDatabaseFileIdentity(native, { key: receipt.identity.key });
+    const file = { key: receipt.identity.key, birthtime: identity.birthtime };
+    assertDatabaseFileIdentity(selected, file);
+    assertDatabaseFileIdentity(native, file);
     assertDatabaseFileIdentity(shared, { key: lease.sharedStateIdentity });
     assertCleanupOwned();
     publishSqliteWalCheckpointObservation(pathname, checkpoint);
-  } catch {
-    // A stale diagnostic must not clear another generation's budget or fail native cleanup.
-  }
+  } catch {}
 }
 
-/** Join native disposal before deciding whether the original lease can still be settled. */
 export async function closeAgentDatabaseNativeGeneration(params: {
   pathname: string;
   context: OpenClawStateWorkerContext;
@@ -172,14 +165,13 @@ export async function closeAgentDatabaseNativeGeneration(params: {
     readOpenRefused: (() => boolean) | undefined;
     closed: ReturnType<typeof readAgentDatabaseClosedReceipt>;
   };
-}): Promise<void> {
+}): Promise<AgentDatabaseFileExecutionIdentity | undefined> {
   const { pathname, context, processOwner, opening, readOpenedStore, assertCleanupOwned } = params;
   const errors: unknown[] = [];
   try {
     const assertCurrent = await processOwner?.prepareAccess();
     assertCurrent?.();
   } catch (error) {
-    // Ordinary admission may retire first; only physical ownership loss forbids lease settlement.
     if (processOwner?.signal.aborted) {
       errors.push(error);
     }
@@ -199,7 +191,6 @@ export async function closeAgentDatabaseNativeGeneration(params: {
     }
   }
   const retirement = params.readRetirement();
-  // A failed close can leave the Worker running; its retry owns lease cleanup.
   if (
     errors.length === 0 &&
     !processOwner?.signal.aborted &&
@@ -226,13 +217,15 @@ export async function closeAgentDatabaseNativeGeneration(params: {
       retirement.stopped,
       errors,
     );
-    return;
+    return undefined;
   }
   throwSqliteLifecycleErrors(errors, "Agent native close and lease cleanup failed");
   await publishAgentDatabaseCloseCheckpoint(pathname, retirement.closed, assertCleanupOwned);
+  return storeClosed && retirement.stopped && retirement.closed?.receipt.checkpointIncomplete
+    ? retirement.closed.identity
+    : undefined;
 }
 
-/** Lost write authority cannot prevent disposal or authorize another lease cleanup write. */
 async function finishAgentDatabaseRetirementAfterOwnershipLoss(
   pathname: string,
   stateDatabasePath: string,
@@ -240,7 +233,7 @@ async function finishAgentDatabaseRetirementAfterOwnershipLoss(
   errors: unknown[],
 ): Promise<void> {
   await stopped;
-  invalidateOpenClawAgentDatabaseValidation(pathname);
+  invalidateOpenClawAgentDatabaseValidation(pathname, "execution cleanup");
   const lockPath = resolveGatewayStateOwnerPath(stateDatabasePath);
   const replacement = await readFile(lockPath, "utf8").then(
     (raw) => {

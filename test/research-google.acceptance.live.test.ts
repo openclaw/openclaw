@@ -45,8 +45,6 @@ it.skipIf(!live)(
     if (!keyName) {
       throw new Error("Google API-key owner unavailable");
     }
-    // This private, task-owned receipt survives failed normalization or cleanup.
-    // Never put a provider key in the receipt or create another paid start on retry.
     const root = path.resolve(".crabbox/runs/research-acceptance");
     await fs.mkdir(root, { recursive: true, mode: 0o700 });
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
@@ -71,7 +69,6 @@ it.skipIf(!live)(
         includeConfigRefs: false,
       }),
     );
-    // One-shot acceptance custody; this is not a new product state owner.
     const db = new DatabaseSync(path.join(root, "google.sqlite"));
     db.exec(
       "PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS receipt (id INTEGER PRIMARY KEY CHECK(id=1), account TEXT, handle TEXT, state TEXT NOT NULL)",
@@ -181,7 +178,6 @@ it.skipIf(!live)(
             error.httpStatus === undefined &&
             !acceptedHandle
           ) {
-            // The adapter's blocked/no-HTTP contract proves dispatch did not begin.
             const reconciled = db
               .prepare(
                 "UPDATE receipt SET state='not-sent' WHERE id=1 AND state='start-intent' AND handle IS NULL",
@@ -205,8 +201,6 @@ it.skipIf(!live)(
           await run("cancel");
           cancelRequested = true;
         } catch (error) {
-          // A completed interaction can reject cancellation. An actual HTTP
-          // response plus the later terminal GET still proves the race safely.
           cancelRequested = error instanceof GoogleResearchError && error.httpStatus !== undefined;
           if (!cancelRequested) {
             failure ??= toErrorObject(error, "Google research cancellation failed");

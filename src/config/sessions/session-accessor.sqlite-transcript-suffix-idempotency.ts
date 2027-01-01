@@ -15,6 +15,7 @@ import {
   type SqliteTranscriptStorageRow,
 } from "./session-accessor.sqlite-read.js";
 import { getSessionKysely, type ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
+import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 import { transcriptEventNavigationSql } from "./transcript-payload.js";
 
@@ -23,7 +24,6 @@ export type IncrementalSuffixIdempotencyMutation = {
   replacementByIdempotencyKey: readonly (readonly [string, string])[];
 };
 
-/** Prepares idempotency-owner changes before the bounded suffix write transaction. */
 export function prepareIncrementalSuffixIdempotencyMutation(params: {
   database: OpenClawAgentDatabase;
   expectedRows: readonly SqliteTranscriptStorageRow[];
@@ -43,9 +43,7 @@ export function prepareIncrementalSuffixIdempotencyMutation(params: {
       .limit(params.expectedRows.length + 1),
   ).rows.map((row) => [row.event_id, row.message_idempotency_key] as const);
   if (suffixIdentityKeys.length > params.expectedRows.length) {
-    throw new Error(
-      `SQLite transcript changed while preparing suffix removal for ${params.resolved.sessionId}`,
-    );
+    throw new SqliteTranscriptMutationConflictError(params.resolved.sessionId);
   }
   const suffixIdentityMap = new Map(suffixIdentityKeys);
   const retainedIdempotencyKeys = new Set(

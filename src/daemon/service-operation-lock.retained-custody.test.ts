@@ -281,7 +281,6 @@ it.each(["reserved", "admitted"] as const)(
       await entered.promise;
       fixture.dead = true;
       const mutate = vi.fn(async () => undefined);
-      // Called outside the original AsyncLocalStorage context, not reentrantly.
       await expect(withGatewayServiceOperationLock(env, mutate)).rejects.toThrow("native custody");
       expect(mutate).not.toHaveBeenCalled();
       expect(sidecar()).toEqual(before);
@@ -326,7 +325,6 @@ it("joins previously admitted work before reporting unresolved release", async (
   );
   try {
     await entered.promise;
-    // Let the outer callback return while the admitted nested work is blocked.
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });
@@ -409,12 +407,6 @@ function seedDatabase(sql: string) {
 
 const unix = process.platform === "win32" ? it.skip : it;
 
-// An interrupted first write leaves the store readable, because `open` creates it
-// under the caller's umask before the store chmods it. Refusing that forever locked
-// every install root out of config and service mutation on the host.
-// chmod cannot revoke a descriptor another user may already hold, so these bytes
-// are never adopted. Refusing them outright used to brick config and service
-// mutation for the whole host, so retain them for diagnosis and start clean.
 unix("recovers writable-mode storage by retaining it instead of adopting it", async () => {
   const file = seedDatabase("CREATE TABLE fixture_marker (id INTEGER PRIMARY KEY) STRICT");
   const config = source.configPaths[0]!;

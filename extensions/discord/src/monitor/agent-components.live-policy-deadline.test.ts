@@ -1,3 +1,5 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,12 +22,12 @@ import {
   modalFixture,
   modalReply,
 } from "./agent-components.modal.test-support.js";
-import type { DiscordLivePolicy, DiscordLivePolicyReader } from "./live-policy.js";
+import type { DiscordLivePolicyReader } from "./live-policy.js";
 
 const cfg: OpenClawConfig = {
   channels: { discord: { dmPolicy: "allowlist", allowFrom: ["123456789"] } },
 };
-const policy: DiscordLivePolicy = {
+const policy: Awaited<ReturnType<DiscordLivePolicyReader>> = {
   isCurrent: () => true,
   accountId: "default",
   cfg,
@@ -49,7 +51,15 @@ async function createModalScenario(readPolicy: DiscordLivePolicyReader) {
   if (!createButton) {
     throw new Error("expected Discord button factory");
   }
-  return createButton({ ...policy, readPolicy });
+  return createButton({
+    ...policy,
+    readPolicy,
+    channelRuntime: {
+      inbound: createPluginRuntimeMock({
+        channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+      }).channel.inbound,
+    },
+  });
 }
 
 describe("Discord component policy deadlines", () => {
@@ -65,7 +75,7 @@ describe("Discord component policy deadlines", () => {
   it.each(["resolve", "reject"] as const)(
     "rejects a slow modal interaction without consuming it when policy later $0s",
     async (outcome) => {
-      const pendingPolicy = createDeferred<DiscordLivePolicy>();
+      const pendingPolicy = createDeferred<Awaited<ReturnType<DiscordLivePolicyReader>>>();
       const button = await createModalScenario(() => pendingPolicy.promise);
       const { interaction, post, patch } = createButtonInteraction("interaction-1");
       const data: ComponentData = { cid: "btn_1", mid: "mdl_1" };

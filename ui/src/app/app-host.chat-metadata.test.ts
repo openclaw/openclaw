@@ -22,6 +22,7 @@ import {
   refreshChatMetadata,
   retireChatMetadataRequests,
 } from "../pages/chat/chat-state-refresh.ts";
+import { gatewayEventFrame } from "../test-helpers/gateway-frames.test-support.ts";
 import { gatewayHelloForMethods } from "../test-helpers/gateway-methods.ts";
 import { createShellOwner } from "./app-host-solid.test-support.ts";
 import { createShellConfigFixture } from "./app-host.test-support.ts";
@@ -444,16 +445,14 @@ it.each([
     current().testOptions.onClose?.({ code: 1006, reason: "reconnect", willRetry: true });
     current().testOptions.onHello?.({ ...hello });
   } else {
-    current().testOptions.onEvent?.({
-      type: "event",
-      event: "presence",
-      payload: {
+    current().testOptions.onEvent?.(
+      gatewayEventFrame("presence", {
         reset: true,
         version: 1,
         keys: ["self"],
         presence: [{ ts: 1, instanceId: current().instanceId, user: { id: "replacement" } }],
-      },
-    });
+      }),
+    );
   }
   const replacement = read();
   stale.resolve(staleResult);

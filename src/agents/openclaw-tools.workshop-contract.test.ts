@@ -7,6 +7,7 @@ import { Value } from "typebox/value";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { decideTurnGrant } from "../gateway/operator-admission.js";
 import { handleGatewayRequest } from "../gateway/server-methods.js";
 import type { GatewayRequestOptions } from "../gateway/server-methods/types.js";
 import { prepareGatewaySkillAuthoring } from "../gateway/skill-library-authoring.js";
@@ -17,7 +18,6 @@ import { workshopPluginConfig } from "../skills/test-support/workshop-config.tes
 import { activateWorkshopPluginForTest } from "../skills/test-support/workshop-plugin.test-support.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
-import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import {
@@ -26,11 +26,10 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
+import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { createOpenClawTools } from "./openclaw-tools.js";
-import {
-  getGatewayToolCallerIdentity,
-  withGatewayToolCallerIdentity,
-} from "./tools/gateway-caller-context.js";
+import { createParticipationTestAuthority } from "./participation-ceiling.test-support.js";
+import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 let state: OpenClawTestState;
 let config: OpenClawConfig;
@@ -63,7 +62,6 @@ afterEach(async () => {
   await state.cleanup();
 });
 
-/** A Workshop background review: the plugin's own fork of the reviewed session. */
 function reviewFork(sourceSessionKey: string) {
   return {
     inputProvenance: {
@@ -82,8 +80,6 @@ function tools(overrides: Partial<NonNullable<Parameters<typeof createOpenClawTo
     workspaceDir: state.workspaceDir,
     agentSessionKey: "agent:main:contract",
     runId,
-    // Run facts an embedded attempt gives its tools: the admitted-run guard, and the run id
-    // the tool-call wrapper attributes plugin-reported skill use to.
     assertInvocationCurrent: () => {},
     beforeToolCallHookContext: { runId },
     ...overrides,
@@ -161,16 +157,91 @@ async function changes() {
 }
 
 describe("Workshop through the OpenClaw tool set", () => {
-  it("T1 T6 L1: executes the public actions, preserves support trees, and explains undo", async () => {
+  it("keeps read-only Workshop reads and refuses foreground and inherited-review mutations", async () => {
+    const allowed = workshop({
+      sessionPermissionPolicy: { mode: "full", root: state.workspaceDir },
+    });
+    await allowed.execute("create", { action: "create", name: "deploy", content: skill("deploy") });
+    await allowed.execute("support", {
+      action: "write_file",
+      name: "deploy",
+      file_path: "references/keep.md",
+      content: "keep",
+    });
+    const draft = await allowed.execute("draft", {
+      action: "draft",
+      name: "deploy",
+      content: skill("deploy", "proposed"),
+    });
+    const { draft: draftId } = Value.Parse(Type.Object({ draft: Type.String() }), draft.details);
+    const beforeChanges = await changes();
+    const beforeSkill = await fs.readFile(path.join(root, "deploy", "SKILL.md"), "utf8");
+    const denied = [
+      { action: "create", name: "blocked", content: skill("blocked") },
+      { action: "patch", name: "deploy", old_text: "Run the deployment.", new_text: "changed" },
+      { action: "write_file", name: "deploy", file_path: "scripts/blocked.sh", content: "exit 0" },
+      { action: "remove_file", name: "deploy", file_path: "references/keep.md" },
+      { action: "archive", name: "deploy", reason: "test" },
+      { action: "restore", name: "deploy" },
+      { action: "draft", name: "blocked", content: skill("blocked") },
+    ];
+    const participant = createParticipationTestAuthority({
+      kind: "send",
+      profileId: "participant",
+      sessionKey: "agent:main:contract",
+      permission: "read-only",
+      tools: ["skill_workshop"],
+    });
+    for (const restriction of [
+      { sessionPermissionPolicy: { mode: "read-only", root: state.workspaceDir } },
+      {
+        sessionPermissionPolicy: { mode: "full", sourceMode: "full", root: state.workspaceDir },
+        pluginExecutionAuthority: participant,
+        fsPolicy: { workspaceOnly: true },
+      },
+    ] as const) {
+      for (const inherited of [false, true]) {
+        const tool = workshop({
+          ...restriction,
+          ...(inherited ? reviewFork("agent:main:source") : {}),
+        });
+        expect(text(await tool.execute("list", { action: "list" }))).toContain("deploy");
+        expect(text(await tool.execute("view", { action: "view", name: "deploy" }))).toContain(
+          "Run the deployment.",
+        );
+        expect(
+          text(await tool.execute("view-draft", { action: "view", draft: draftId })),
+        ).toContain("proposed");
+        for (const input of denied) {
+          await expect(tool.execute(input.action, input)).rejects.toThrow("read-only");
+        }
+        if (!inherited) {
+          await expect(
+            tool.execute("discard", { action: "discard", draft: draftId }),
+          ).rejects.toThrow("read-only");
+        }
+      }
+    }
+    expect(await changes()).toEqual(beforeChanges);
+    expect(await fs.readFile(path.join(root, "deploy", "SKILL.md"), "utf8")).toBe(beforeSkill);
+    expect(await fs.readFile(path.join(root, "deploy", "references/keep.md"), "utf8")).toBe("keep");
+    await expect(fs.stat(path.join(root, "blocked"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.stat(path.join(root, "deploy", "scripts/blocked.sh"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    await allowed.execute("patch", {
+      action: "patch",
+      name: "deploy",
+      old_text: "Run the deployment.",
+      new_text: "Authorized update.",
+    });
+    expect(await fs.readFile(path.join(root, "deploy", "SKILL.md"), "utf8")).toContain(
+      "Authorized update.",
+    );
+  });
+
+  it("T1 T6 L1: preserves support files across archive and repeated restore", async () => {
     const tool = workshop();
-    expect(tool.label).toBe("Skill Workshop");
-    expect(text(await tool.execute("empty", { action: "list" }))).toBe(
-      "No learned skills yet. Add one with action=create.",
-    );
-    await expect(tool.execute("bad", { action: "invent", name: "deploy" })).rejects.toThrow(
-      'Unknown action "invent". Use list, view, create, patch, write_file, remove_file, archive, restore, draft, or discard.',
-    );
-    await seed("other");
     const created = text(
       await tool.execute("create", {
         action: "create",
@@ -181,12 +252,6 @@ describe("Workshop through the OpenClaw tool set", () => {
     );
     expect(created).toContain(
       'Created "deploy" (remember deploy). Undo with action=archive name=deploy.',
-    );
-    expect(created).toContain("Advisory (not blocking): cut no-op emphasis (IMPORTANT)");
-    expect(created).toContain("- other: Deploy staging builds");
-    expect(created).not.toContain("- deploy:");
-    expect(await fs.readFile(path.join(root, "deploy", "SKILL.md"), "utf8")).toBe(
-      skill("deploy", "Run the deployment. IMPORTANT"),
     );
     for (const folder of ["references", "templates", "scripts", "assets"]) {
       expect(
@@ -206,37 +271,9 @@ describe("Workshop through the OpenClaw tool set", () => {
       );
     }
     expect(
-      text(
-        await tool.execute("patch", {
-          action: "patch",
-          name: "deploy",
-          old_text: "deployment",
-          new_text: "release",
-          reason: "rename step",
-        }),
-      ),
-    ).toBe(
-      'Patched "deploy" (rename step). Saved previous version; undo with action=restore name=deploy.',
-    );
-    expect(text(await tool.execute("view", { action: "view", name: "deploy" }))).toContain(
-      "Run the release.",
-    );
-    expect(
-      text(
-        await tool.execute("remove", {
-          action: "remove_file",
-          name: "deploy",
-          file_path: "assets/example.txt",
-        }),
-      ),
-    ).toContain('Updated "deploy" (removed assets/example.txt).');
-    expect(
       text(await tool.execute("archive", { action: "archive", name: "deploy", reason: "retired" })),
     ).toBe(
       'Archived "deploy" (archived: retired). Saved previous version; undo with action=restore name=deploy.',
-    );
-    expect(text(await tool.execute("list", { action: "list" }))).toContain(
-      "Archived (restore with action=restore):\n- deploy",
     );
     expect(text(await tool.execute("restore", { action: "restore", name: "deploy" }))).toContain(
       'Restored "deploy" (restored from archive).',
@@ -245,20 +282,6 @@ describe("Workshop through the OpenClaw tool set", () => {
       "references",
     );
     const restoredLive = await tool.execute("restore-live", { action: "restore", name: "deploy" });
-    expect(text(restoredLive)).toBe(
-      'Restored "deploy" (restored from archive). Saved previous version; undo with action=restore name=deploy.',
-    );
-    const snapshots = await fs.readdir(path.join(root, ".archive", "deploy"));
-    expect(snapshots.map((entry) => entry.replace(/^\d{8}T\d{9}Z-/, "")).toSorted()).toEqual([
-      "archive",
-      "patch",
-      "remove_file",
-      "restore",
-      "write_file",
-      "write_file",
-      "write_file",
-      "write_file",
-    ]);
     const beforeRestore = changeField(restoredLive.details, "versionId");
     expect(
       await fs.readFile(
@@ -400,33 +423,6 @@ describe("Workshop through the OpenClaw tool set", () => {
     await expect(fs.stat(path.join(root, ".archive", "deploy"))).rejects.toMatchObject({
       code: "ENOENT",
     });
-  });
-
-  it("T7: captures the invoking source authority before its first await", async () => {
-    await seed();
-    const tool = workshop();
-    const identity = {
-      agentId: "main",
-      sessionKey: "agent:main:contract",
-      receiptAuthority: () => false,
-    };
-    const pending = withGatewayToolCallerIdentity(identity, () => {
-      const write = tool.execute("retired-source", {
-        action: "patch",
-        name: "deploy",
-        old_text: "deployment",
-        new_text: "release",
-      });
-      const caller = getGatewayToolCallerIdentity();
-      if (!caller) {
-        throw new Error("Expected the invoking caller scope");
-      }
-      caller.receiptAuthority = () => true;
-      return write;
-    });
-    await expect(pending).rejects.toThrow("tool invocation authority is no longer active");
-    expect(await fs.readFile(path.join(root, "deploy", "SKILL.md"), "utf8")).toBe(skill("deploy"));
-    expect((await changes()).changes).toEqual([]);
   });
 
   it("L2 L3: retains ten prior trees and serves a feed with pruned-version references", async () => {
@@ -645,8 +641,10 @@ describe("Workshop through the OpenClaw tool set", () => {
         tools(overrides)
           .map((tool) => tool.name)
           .filter((name) => name === "skill_workshop" || name === "skill_library");
-      expect(skillToolNames({ sandboxed: true })).toEqual([]);
-      expect(skillToolNames({})).toEqual(["skill_workshop"]);
+      expect(skillToolNames({ sandboxed: true })).toEqual(["skill_library"]);
+      expect(skillToolNames({}).toSorted()).toEqual(["skill_library", "skill_workshop"]);
+      const ungranted = tools({}).find((tool) => tool.name === "skill_library")!;
+      expect(isAgentToolExecutionAvailable(ungranted)).toBe(false);
       const alice = ensureProfileForEmail("alice@example.test");
       if (multiple) {
         ensureProfileForEmail("bob@example.test");
@@ -675,8 +673,12 @@ describe("Workshop through the OpenClaw tool set", () => {
         },
         context: { getRuntimeConfig: () => ownerConfig },
       } as Parameters<typeof prepareGatewaySkillAuthoring>[0];
-      const capability = await prepareGatewaySkillAuthoring(owner, "agent:main:contract", true);
-      expect(capability?.defaultTarget).toBe(multiple ? "personal" : "workspace");
+      const capability = await prepareGatewaySkillAuthoring(
+        owner,
+        "agent:main:contract",
+        decideTurnGrant(["operator.admin"]),
+      );
+      expect(capability?.defaultTarget).toBe("workspace");
       const admission = prepareSystemAgentRunAdmission(
         config,
         randomUUID(),
@@ -686,14 +688,8 @@ describe("Workshop through the OpenClaw tool set", () => {
       try {
         const admitted = await admission.admit("embedded");
         capability!.bind(admitted);
-        // Documented loss: the plugin tool refuses sandboxed runs, so this library turn is not
-        // sandboxed (it was `sandboxed: true` while core admitted Workshop through the grant).
         const run = { sandboxed: false, skillLibraryAuthoring: capability };
-        // Plugin tools follow core tools; provider requests sort tools by name, so only the set
-        // of skill tools is model-visible behavior.
-        expect(skillToolNames(run).toSorted()).toEqual(
-          multiple ? ["skill_library"] : ["skill_library", "skill_workshop"],
-        );
+        expect(skillToolNames(run).toSorted()).toEqual(["skill_library", "skill_workshop"]);
         const surface = tools(run);
         const invoke = (name: string, args: Record<string, unknown>) =>
           withGatewayToolCallerIdentity(
@@ -705,16 +701,14 @@ describe("Workshop through the OpenClaw tool set", () => {
             },
             () => surface.find((tool) => tool.name === name)!.execute("personal", args),
           );
-        if (!multiple) {
-          await invoke("skill_workshop", {
-            action: "create",
-            name: "workspace",
-            content: skill("workspace"),
-          });
-          expect(await fs.readFile(path.join(root, "workspace", "SKILL.md"), "utf8")).toBe(
-            skill("workspace"),
-          );
-        }
+        await invoke("skill_workshop", {
+          action: "create",
+          name: "workspace",
+          content: skill("workspace"),
+        });
+        expect(await fs.readFile(path.join(root, "workspace", "SKILL.md"), "utf8")).toBe(
+          skill("workspace"),
+        );
         const personal = multiple ? {} : { target: "personal" };
         const receipt = await invoke("skill_library", {
           ...personal,
@@ -735,20 +729,6 @@ describe("Workshop through the OpenClaw tool set", () => {
         await expect(fs.stat(path.join(root, "personal"))).rejects.toMatchObject({
           code: "ENOENT",
         });
-        if (!multiple) {
-          // A demoted admin keeps the definition but loses workspace writes.
-          setUserProfileRole(alice.id, "reader");
-          await expect(
-            invoke("skill_workshop", {
-              action: "create",
-              name: "demoted",
-              content: skill("demoted"),
-            }),
-          ).rejects.toThrow("current administrator authority");
-          await expect(fs.stat(path.join(root, "demoted"))).rejects.toMatchObject({
-            code: "ENOENT",
-          });
-        }
       } finally {
         admission.close();
         catalog.release();

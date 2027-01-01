@@ -1,4 +1,3 @@
-// IPC observer for the synthetic Gateway started by browser-protocol-retention.ts.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, existsSync } from "node:fs";

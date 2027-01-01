@@ -12,8 +12,6 @@ const INSTALL_COMMAND = "curl -fsSL https://dev.meta.ai/install.sh | bash";
 async function loginAttempt(ctx: ProviderAuthContext, binaryPath: string): Promise<boolean> {
   ctx.signal?.throwIfAborted();
   ctx.assertCurrent?.();
-  // ctx.env is the host process environment chosen by the auth caller (it defaults to
-  // process.env); it is the single base, never merged with a second source.
   const env: NodeJS.ProcessEnv = {
     ...(ctx.env ?? process.env),
     MUSE_NO_AUTO_UPDATE: "1",
@@ -42,7 +40,6 @@ async function loginAttempt(ctx: ProviderAuthContext, binaryPath: string): Promi
     10 * 60_000,
   );
   timer.unref();
-  // Device-token invalidation can revoke authority without aborting the wizard signal.
   if (ctx.assertCurrent) {
     authorityTimer = setInterval(() => {
       try {
@@ -54,7 +51,6 @@ async function loginAttempt(ctx: ProviderAuthContext, binaryPath: string): Promi
     authorityTimer.unref();
   }
   ctx.signal?.addEventListener("abort", abort, { once: true });
-  // Cover cancellation between the initial authority check and listener installation.
   if (ctx.signal?.aborted) {
     abort();
   }
@@ -87,7 +83,6 @@ async function loginAttempt(ctx: ProviderAuthContext, binaryPath: string): Promi
   };
   child.stdout.on("data", observe);
   child.stderr.on("data", observe);
-  // OpenClaw handles the browser handoff. EOF skips Muse's interactive Enter prompt.
   child.stdin.end();
   child.once("error", () => {
     failure ??= new Error(`Could not start Muse Code. Install it with: ${INSTALL_COMMAND}`);

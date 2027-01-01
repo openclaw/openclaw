@@ -10,7 +10,6 @@ const keys = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const api = "https://api.github.com";
 const permissions = { contents: "read", metadata: "read" } as const;
 
-/** Only external GitHub/Git endpoints are translated; native signing and Git execute unchanged. */
 export async function imageReserveEffectsFixture() {
   const git = await gitFixture({ setupRecipe: false });
   const selection: GitHubAppSelection = {

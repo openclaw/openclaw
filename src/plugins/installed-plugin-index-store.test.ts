@@ -161,7 +161,6 @@ describe("installed plugin index persistence", () => {
     await withLease({ env: f.env }, async (lease) => {
       await f.write(createIndex({ policyHash: "previous" }));
       const previous = requirePersisted(await f.read());
-      // A future persisted revision exercises collision fencing across worker clocks.
       const futureRevision = Date.now() + 60_000;
       f.sql(
         `UPDATE config_machine_state
@@ -382,12 +381,12 @@ describe("installed plugin index persistence", () => {
     fs.copyFileSync(`${databasePath}.template`, databasePath, fs.constants.COPYFILE_EXCL);
     const { DatabaseSync } = requireNodeSqlite();
     const database = new DatabaseSync(databasePath);
-    database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1};`);
+    database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 2};`);
     database.close();
     const schemaError = {
       name: "SqliteSchemaVersionError",
       message: expect.stringContaining(
-        `uses newer schema version ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`,
+        `uses newer schema version ${OPENCLAW_STATE_SCHEMA_VERSION + 2}`,
       ),
     };
     expect(() => loadRecordsSync({ stateDir })).toThrow(expect.objectContaining(schemaError));

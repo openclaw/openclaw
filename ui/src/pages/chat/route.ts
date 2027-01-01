@@ -16,8 +16,6 @@ import { sessionRouteHints } from "./route-draft.ts";
 function sessionPage(face: BoardFace) {
   return definePage({
     ...routePageSpec(face),
-    // The application router temporarily maps dynamic session URLs onto the
-    // static face route. Both locations describe the same loader match.
     loaderDeps: (context: ApplicationContext, location: RouteLocation): string => {
       const search = new URLSearchParams(location.search);
       const bridgedPath =
@@ -33,7 +31,6 @@ function sessionPage(face: BoardFace) {
       }`;
     },
     loader: (context: ApplicationContext, options) => {
-      // Subscription acquisition owns errors and retries after this speculative load.
       void preloadSessionMessageSubscriptions().catch(() => undefined);
       if (context.chatSubmissions.creating) {
         const mainKey = resolveUiConfiguredMainKey({
@@ -63,8 +60,6 @@ function sessionPage(face: BoardFace) {
             face,
             creation,
           };
-          // Template Add also enters a main-agent route; it has not mounted
-          // the agent menu preview. Keep the old page until pending chat is ready.
           return PendingSessionCreate.preload().then(() => {
             options.signal.throwIfAborted();
             return result;
@@ -78,7 +73,6 @@ function sessionPage(face: BoardFace) {
     component: () => {
       const entry = import("./route-entry.ts");
       if (face === "dashboard") {
-        // Each rendered boundary owns readiness and errors; preparation never holds the route.
         void import("./chat-pane-sidebar-view.tsx")
           .then(({ ChatSidebarRegion }) => ChatSidebarRegion.preload())
           .catch(() => undefined);

@@ -8,15 +8,20 @@ import { closeMenusWithin } from "../../components/solid/menu.tsx";
 import { t } from "../../i18n/index.ts";
 import { normalizeAgentTargetLabel, resolveAgentTextAvatar } from "../../lib/agents/display.ts";
 import { resolveAgentAvatarUrl } from "../../lib/avatar.ts";
+import { isMobileBrowserPlatform } from "../../lib/browser-platform.ts";
 import type { HumanMention } from "../../lib/chat/chat-types.ts";
 import { focusComposerInput } from "../../lib/composer-input.ts";
 import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
 import { buildAgentMainSessionKey } from "../../lib/sessions/session-key.ts";
 import type { SolidBridgeElement } from "../../lib/solid-bridge.ts";
+import { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
 import type { SidebarContent } from "../chat/components/chat-sidebar-content-types.ts";
 import { DirectDictationControl } from "../chat/composer-direct-dictation.ts";
+import { prepareTalkChimes } from "../chat/talk/chimes-gesture.ts";
+import { navigateToModelProvider } from "../model-providers/navigation.ts";
 import { showBackgroundSessionCreated } from "./background-session-notice.ts";
 import * as catalog from "./catalog-target.ts";
+import { requestPlaceCatalog } from "./cloud-target.ts";
 import type { NewSessionComposerOptions } from "./composer-options.ts";
 import { ConnectMachineSetupState } from "./connect-machine-dialog.ts";
 import { selectedDraftProjectId } from "./draft-create-params.ts";
@@ -39,7 +44,6 @@ import type { SubmissionPresentation } from "./submission-action.ts";
 
 export type NewSessionPageProps = {
   data: NewSessionRouteData | undefined;
-  /** Shell facts for the phone header, which the draft owns as chat does. */
   navDrawerOpen: boolean;
   gatewayStatus: GatewayStatusProps | null;
 };
@@ -62,12 +66,12 @@ export class NewSessionPageOwner {
     this.submissionLifetimeValue = Promise.withResolvers<void>();
     this.listeners.publish();
   };
-  submit(background = false) {
+  submit(background = false, talkPlayback?: GatewaySpeechPlayback) {
     const lifetime = this.submissionLifetime;
     const textarea = this.submission.composerTextarea.getTextarea();
     const restoreFocus = background && this.host.ownerDocument.activeElement === textarea;
     const operation = async () => {
-      await this.submission.submit(undefined, background);
+      await this.submission.submit(undefined, background, talkPlayback);
       if (
         restoreFocus &&
         this.submissionLifetime === lifetime &&
@@ -77,10 +81,21 @@ export class NewSessionPageOwner {
         this.focusComposer();
       }
     };
-    // Only foreground starts hold a navigation presentation. Background admission
-    // keeps the existing composer and uses the draft owner's submitting state.
     return !background && this.presentSubmit ? this.presentSubmit(operation) : operation();
   }
+
+  private readonly startTalk = () => {
+    if (!this.dictation.talkReady || this.dictation.active || !this.submission.canStartTalk()) {
+      return;
+    }
+    const playback = new GatewaySpeechPlayback();
+    playback.prepare();
+    const settings = this.context?.theme.settings;
+    if (settings?.talkChimeStart || settings?.talkChimeEnd || settings?.talkChimeReply) {
+      prepareTalkChimes();
+    }
+    void this.submit(false, playback);
+  };
   private readonly listeners = createChangeListeners();
   private contextSubscriptions: Array<() => void> = [];
   isConnected = false;
@@ -88,7 +103,6 @@ export class NewSessionPageOwner {
   readonly changed = () => {
     if (!this.pendingChange && this.isConnected) {
       this.pendingChange = true;
-      // Reconcile before Solid's queued render reads this mutable snapshot.
       queueMicrotask(() => {
         try {
           if (this.isConnected) {
@@ -144,7 +158,6 @@ export class NewSessionPageOwner {
   readonly place: DraftPlaceState;
   readonly submission: DraftSubmissionFlow;
   readonly dictation: DirectDictationControl;
-  // Shown in the composer, apart from page-level start errors; the next dictation clears it.
   dictationError: string | null = null;
   titlePreparation?: ReturnType<typeof createNewSessionTitle>;
   readonly flushDraft = () => this.submission.draftPersistence.persistNow();
@@ -222,9 +235,8 @@ export class NewSessionPageOwner {
         this.changed();
       },
       onSubmit: () => void this.submit(),
+      onOpenDictationSettings: () => this.context?.navigate("talk"),
     });
-    // Clear stale errors only on entry to a new capture. Older stopped recordings
-    // can still report a failure while the newer microphone is opening.
     let wasConnecting = false;
     this.dictation.subscribe(() => {
       const connecting = this.dictation.dictation?.connecting === true;
@@ -239,6 +251,12 @@ export class NewSessionPageOwner {
   focusComposer(): void {
     const context = this.context;
     const owner = this.routeOwnerKey();
+    if (typeof context?.newSessionFocus === "object") {
+      if (owner !== catalog.routeKeyFromSearch(context.newSessionFocus.composerSearch)) {
+        return;
+      }
+      context.newSessionFocus = undefined;
+    }
     const previousFocus = document.activeElement;
     void this.host.updateComplete.then(() => {
       if (
@@ -246,7 +264,6 @@ export class NewSessionPageOwner {
         !this.retainedForHandoff &&
         this.context === context &&
         this.routeOwnerKey() === owner &&
-        // A later interaction owns focus even if this draft is still mounted.
         (document.activeElement === previousFocus || document.activeElement === document.body) &&
         !document.openClawModalLayers?.size
       ) {
@@ -261,7 +278,6 @@ export class NewSessionPageOwner {
     }
     this.isConnected = true;
     try {
-      // These receipts reconcile the draft and prepared title before the view reads them.
       const context = this.context;
       if (context) {
         this.contextSubscriptions = [
@@ -319,6 +335,12 @@ export class NewSessionPageOwner {
     }
   }
 
+  ensureAgentIdentities() {
+    void this.context?.agentIdentity.ensure([
+      ...new Set([this.place.agentId, ...this.readAgentIdentityTargets()]),
+    ]);
+  }
+
   synchronize() {
     this.draft.synchronize();
     const panel = this.attachmentPanel;
@@ -339,9 +361,7 @@ export class NewSessionPageOwner {
       this.connectMachine.close();
     }
     this.gateway.retryPendingCatalogTarget();
-    void this.context?.agentIdentity.ensure([
-      ...new Set([this.place.agentId, ...this.readAgentIdentityTargets()]),
-    ]);
+    this.ensureAgentIdentities();
     const agentsReady = this.draft.agentsReady();
     this.place.modelControl.loadCatalogTargets(
       this.context,
@@ -352,7 +372,6 @@ export class NewSessionPageOwner {
     const resolvedAgentId = this.data?.agentId ?? "";
     const groupDefaults = catalog.groupDefaultsKey(this.data);
     if (this.openedFor !== openKey) {
-      // Ordinary drafts release previews on reset and restore through durable storage.
       if (this.openedFor !== null && this.submission.visibility === "incognito") {
         retainDraft(this.context, this.submission, this.openedFor, this.messageOwnerKey);
       }
@@ -370,7 +389,13 @@ export class NewSessionPageOwner {
         ownedMessage,
         ownedMentions,
       );
-      this.focusComposer();
+      const focus = this.context?.newSessionFocus;
+      if (typeof focus === "object" || !isMobileBrowserPlatform()) {
+        this.focusComposer();
+      } else if (focus && this.context) {
+        this.context.newSessionFocus = undefined;
+        focus();
+      }
       return;
     }
     if (this.openedGroupDefaults !== groupDefaults) {
@@ -382,6 +407,7 @@ export class NewSessionPageOwner {
       this.place.agentsHydrated = false;
     }
     this.draft.synchronizeSelections();
+    this.place.modelControl.loadRecordingTarget();
     activateDraft(this.submission, openKey);
     this.submission.synchronizeSubmission();
   }
@@ -448,6 +474,18 @@ export class NewSessionPageOwner {
       isCatalogTarget,
       draftOwnerKey,
       commandProjectId: selectedDraftProjectId(place),
+      deviceEnvironments: async () => {
+        if (place.requiredPlacement && gateway.client && place.isAdmin()) {
+          return (
+            await requestPlaceCatalog(gateway.client, undefined, {
+              agentId: place.agentId,
+              includeProfiles: false,
+            })
+          ).environments;
+        }
+        await gateway.inventory.read;
+        return gateway.environments ?? [];
+      },
       get message() {
         return submission.message;
       },
@@ -473,6 +511,10 @@ export class NewSessionPageOwner {
       onOpenImage: this.setImageLightbox,
       onOpenSidebar: this.openAttachmentPanel,
       onSubmit: () => void this.submit(),
+      onStartTalk:
+        dictation.talkReady && !dictationLocked && submission.canStartTalk()
+          ? this.startTalk
+          : undefined,
       onBackgroundSubmit:
         submission.visibility === "draft" || isCatalogTarget
           ? undefined
@@ -480,30 +522,32 @@ export class NewSessionPageOwner {
     };
   }
 
-  welcomeHint(): string {
-    return t(
-      catalog.isTarget(this.data)
-        ? "newSession.nativeTerminalHint"
-        : this.place.requiredPlacement
-          ? "newSession.requiredWorkerHint"
-          : "newSession.hint",
-    );
+  welcomeHint(): string | undefined {
+    if (catalog.isTarget(this.data)) {
+      return t("newSession.nativeTerminalHint");
+    }
+    if (this.place.requiredPlacement) {
+      return t("newSession.requiredWorkerHint");
+    }
+    return undefined;
   }
 
   welcomeOptions(): DraftWelcomeOptions {
     const agent = this.place.selectedAgent();
+    const welcomeAgent = catalog.isTarget(this.data) ? undefined : agent;
     const identity = this.context?.agentIdentity.get(this.place.agentId);
     const gateway = this.context?.gateway.snapshot;
     return {
       currentAgentId: this.place.agentId,
+      description: welcomeAgent?.description,
+      recommendedPrompts: welcomeAgent?.recommendedPrompts,
       assistantName: agent ? normalizeAgentTargetLabel(agent, identity) : "",
       assistantAvatar: resolveAgentTextAvatar(agent ?? {}, identity),
       assistantAvatarUrl: resolveAgentAvatarUrl(agent ?? {}, identity),
-      hint: this.welcomeHint(),
       hideSecondaryContent: this.submission.visibility === "incognito",
       fadeSecondaryContent: this.submission.message.trim().length > 0,
       modelSetupRequired: this.submission.requiresModelSetup(),
-      onModelSetup: () => this.context?.navigate("model-setup"),
+      onModelSetup: () => navigateToModelProvider(this.context, this.place.agentId),
       sessionKey: buildAgentMainSessionKey({
         agentId: this.place.agentId || "main",
         mainKey: this.context?.agents.state.agentsList?.mainKey,

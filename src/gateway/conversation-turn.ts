@@ -98,7 +98,6 @@ function resultForCompletedOperation(
   };
 }
 
-/** Owns correlation, delivery, and waiting inside the Gateway process that receives ingress. */
 export async function runGatewayConversationTurn(params: {
   config: OpenClawConfig;
   readCurrentConfig?: () => OpenClawConfig;
@@ -218,7 +217,6 @@ export async function runGatewayConversationTurn(params: {
           accountId: discoveredConversation.accountId,
           route,
           sourceSessionKey: params.sourceSessionKey,
-          // Replay authority after plugin route resolution at the session-binding commit.
           workerGuard: {
             conversation: {
               conversationRef: discoveredConversation.conversationRef,
@@ -278,8 +276,6 @@ export async function runGatewayConversationTurn(params: {
         return completed;
       }
     }
-    // Another process may have created the operation after our initial read.
-    // Its durable reservation owns correlation; never send with our stale candidate.
     const preparedMessageId = begun.record.preparedMessageId;
     if (!preparedMessageId) {
       throw new ConversationInputError(
@@ -295,8 +291,6 @@ export async function runGatewayConversationTurn(params: {
       ...(conversation.threadId ? { threadId: conversation.threadId } : {}),
       timeoutMs: params.timeoutMs,
     });
-    // Correlation exists before recipient-visible I/O; a fast peer may reply
-    // while the transport send promise is still resolving.
     pending.setOutboundMessageId(preparedMessageId);
     try {
       const sent = await sendGatewayConversationMessage({

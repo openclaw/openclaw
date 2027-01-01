@@ -40,7 +40,7 @@ function nativeOcclusion() {
   const values: boolean[] = [];
   onTestFinished(
     subscribeNativeOverlayOcclusion(
-      (value) => values.push(value),
+      (value) => values.push(value !== "live"),
       () => new DOMRect(0, 0, innerWidth, innerHeight),
     ),
   );
@@ -59,8 +59,6 @@ async function mountFilters(width: number, teammates = 0, otherOwner = "Bob") {
   const role = (kind: Parameters<typeof page.getByRole>[0], name: string | RegExp) =>
     page.getByRole(kind, { name, exact: true });
   await page.viewport(width, 560);
-  // Park before mounting: a previous case's pointer can otherwise reveal a
-  // tooltip while the new sidebar settles, before keyboard actions begin.
   await page.elementLocator(document.body).hover({ position: { x: 0, y: 0 } });
   document.body.classList.toggle("shell--mobile-nav", width < 900);
   onTestFinished(() => document.body.classList.remove("shell--mobile-nav"));
@@ -166,7 +164,6 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
     async ({ width, direction }) => {
       mockNative();
       const { sidebar, page, userEvent, role, query, tabTo } = await mountFilters(width);
-      // A retained pointer can open the rail tooltip when the layout switches to RTL.
       await page.elementLocator(document.body).hover({ position: { x: 0, y: 0 } });
       sidebar.dir = direction;
       const occlusion = nativeOcclusion();
@@ -177,7 +174,6 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
         const menu = query(".sidebar-session-filter-panel")!;
         await expect.element(menu).toBeVisible();
         await finishAnimations(menu);
-        // A late native entry must settle before measuring unscaled row geometry.
         await expect.poll(() => getComputedStyle(menu).scale).toBe("1");
         const bounds = menu.getBoundingClientRect();
         expect(bounds.height).toBeGreaterThan(0);
@@ -209,7 +205,6 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
       await expect.element(role("listbox", "Owners")).toBeVisible();
       expect(ownerOptions(sidebar)).toEqual(["All owners", "Involving me", "My sessions", "Bob"]);
       const ownersSurface = role("listbox", "Owners").element().closest(".picker-select__menu")!;
-      // Native overlap can change during the sheet's slide-in; sample close/open edges after entry.
       await finishAnimations(ownersSurface);
       await expect.poll(() => occlusion.at(-1)).toBe(true);
       const occlusionAfterOpening = occlusion.length;
@@ -219,11 +214,9 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
       await userEvent.keyboard("bo");
       await expect.poll(() => ownerOptions(sidebar)).toEqual(["Bob"]);
       await expect.element(role("combobox", "Search")).toHaveFocus();
-      // Escape clears the query and keeps the field; the next Escape closes.
       await userEvent.keyboard("{Escape}");
       await expect.element(role("combobox", "Search")).toHaveValue("");
       await expect.poll(() => ownerOptions(sidebar)).toHaveLength(4);
-      // Focus returns before the closing frame releases native occlusion.
       const ownersHidden = new Promise<void>((resolve) => {
         ownersSurface.addEventListener("overlay-after-hide", () => resolve(), { once: true });
       });
@@ -257,6 +250,10 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
       await expect.element(role("button", "Group by: Custom groups")).toHaveFocus();
       await userEvent.keyboard("{Enter}{ArrowDown}{Enter}");
       await expect.poll(loadStoredSidebarSessionsGrouping).toBe("project");
+      await tabTo("switch", "Nest custom groups");
+      await expect
+        .element(role("switch", "Nest custom groups"))
+        .toHaveAttribute("aria-checked", "false");
       await tabTo("button", "Sort by: Last updated");
       await userEvent.keyboard("{Enter}{ArrowUp}{Enter}");
       await expect.poll(loadStoredSidebarSessionSortMode).toBe("created");
@@ -271,9 +268,10 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
       await trigger.click();
       await expect.element(role("radio", "Archived")).toHaveFocus();
       await expect.poll(occlusionTail).toEqual([false, true, false, true]);
-      // The phone sheet covers the toolbar; its backdrop dismisses it instead.
       if (width < 560) {
+        const panel = query(".sidebar-session-filter-panel");
         query(".sidebar-session-filter-panel__backdrop")!.click();
+        await finishAnimations(panel);
       } else {
         await trigger.click();
       }
@@ -311,7 +309,6 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
       expect(bounds.bottom).toBeLessThanOrEqual(groupBounds.bottom);
       expect(bounds.right).toBeLessThanOrEqual(groupBounds.right);
     }
-    // The control takes the full row below its label and the next row starts after it.
     expect(groupBounds.top).toBeGreaterThan(row.firstElementChild!.getBoundingClientRect().top);
     expect(groupBounds.bottom).toBeLessThanOrEqual(rowBounds.bottom);
     expect(row.nextElementSibling!.getBoundingClientRect().top).toBeGreaterThanOrEqual(
@@ -347,8 +344,6 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
 
   it("presents a bottom sheet with choice pages on phones", async () => {
     const { provider, role, query, tabTo, userEvent } = await mountFilters(390);
-    // The real mobile drawer is focusable. Unfocusable sheet content must not
-    // send focus back to that ancestor and dismiss the panel before click.
     provider.tabIndex = -1;
     const trigger = role("button", /^Filter & sort · /);
     await trigger.click();
@@ -379,7 +374,6 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
     expect(query(".sidebar-session-sort-menu")).not.toBeNull();
     await expect.element(query(".sidebar-session-filter-panel")!).toBeVisible();
 
-    // A closed Solid picker must not shrink the outer sheet's Tab boundary to itself.
     const grouping = query("#sidebar-sessions-group")!;
     grouping.focus();
     await tabTo("button", "Sort by: Last updated");
@@ -451,7 +445,6 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
     const { sidebar, role, query, choose } = await mountFilters(width);
     await role("button", /^Filter & sort · /).click();
     const menu = query(".sidebar-session-sort-menu");
-    // The entering phone sheet can move a picker between pointerdown and pointerup.
     await expect
       .element(query(".sidebar-session-filter-panel"))
       .toHaveAttribute("data-phase", "open");
@@ -565,7 +558,6 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
     });
     await expect.element(role("button", "Group by: Person")).toBeVisible();
     await expect.poll(sectionIds).toEqual(["person:profile:profile-ada"]);
-    // The section settles before its window finishes placing the moved rows.
     await expect
       .poll(() =>
         Array.from(
@@ -593,7 +585,6 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
       sessions.list.mockResolvedValue({
         ...sessions.sessions.state.result!,
         sessions: [],
-        // An unresolved facet keeps the explicit owner selected without inventing a name.
         owners: ownerId === "profile-ada" ? [] : undefined,
       });
       await role("radio", "Archived").click();

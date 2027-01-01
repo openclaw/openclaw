@@ -19,6 +19,16 @@ describe("simple stream max-token clamp", () => {
     expect(clampMaxTokensToModel(makeModel({ maxTokens: undefined }), 360)).toBe(360);
   });
 
+  it.each([
+    [0, 360],
+    [-10, 360],
+    [Number.NaN, 360],
+    [Number.NEGATIVE_INFINITY, 360],
+    [128, 128],
+  ])("bounds an explicit request only by a valid model limit (%s)", (maxTokens, expected) => {
+    expect(clampMaxTokensToModel(makeModel({ maxTokens }), 360)).toBe(expected);
+  });
+
   it.each([undefined])("preserves an omitted output limit with model limit %s", (maxTokens) => {
     expect(clampMaxTokensToModel(makeModel({ maxTokens }), undefined)).toBeUndefined();
     expect(buildBaseOptions(makeModel({ maxTokens })).maxTokens).toBeUndefined();

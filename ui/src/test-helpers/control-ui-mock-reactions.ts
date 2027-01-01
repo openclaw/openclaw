@@ -1,7 +1,6 @@
 import type { MessageReactionSummary, SessionSharingIdentity } from "@openclaw/gateway-protocol";
 import type { createControlUiSessionFixtures } from "./control-ui-session-fixtures.ts";
 
-// Serialized alongside the Gateway mock; this owner retains per-instance reactions.
 export function createControlUiMockReactions(
   input: {
     sessionKey: string;

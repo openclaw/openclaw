@@ -39,7 +39,6 @@ const runs = resolveGlobalMap<string, VoiceSelectionRun>(
   "close-and-restart",
 );
 
-/** Channel transports keep their connection lifecycle and expose only the current call operation. */
 export function registerRealtimeVoiceSelection(
   owner: VoiceSelectionOwner,
 ): RealtimeVoiceSelectionHandle {
@@ -90,7 +89,6 @@ export function registerRealtimeVoiceSelection(
       }
       changing = true;
       try {
-        // The replacement connection outlives this request; later consults must not inherit its root.
         await runOutsideGatewayRootWorkAdmission(() =>
           registeredOwner.changeVoice(voice, { assertCurrent: assertRequestCurrent, signal }),
         );

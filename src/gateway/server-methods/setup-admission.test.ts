@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { enqueueCommandInLane, getTotalQueueSize } from "../../process/command-queue.js";
 import { resetCommandQueueStateForTest } from "../../process/command-queue.test-support.js";
 import {
@@ -90,16 +91,14 @@ describe("setup admission", () => {
     async (closing) => {
       const work = new GatewayConnectionWork();
       const disconnected = work.registerConnection(() => {});
-      const cleanupStarted = createDeferred();
-      const finishCleanup = createDeferred();
+      const cleanupGate = createEnteredGate();
       const session = await work.track(() =>
         admit(async (prompter) => {
           await enqueueCommandInLane("setup-shutdown-proof", async () => {
             try {
               await prompter.text({ message: "Local model base URL" });
             } finally {
-              cleanupStarted.resolve();
-              await finishCleanup.promise;
+              await cleanupGate.hold();
             }
           });
         }, true),
@@ -117,7 +116,7 @@ describe("setup admission", () => {
           work.beginClose();
         }
         expect(session.signal.aborted).toBe(true);
-        await cleanupStarted.promise;
+        await cleanupGate.entered;
         expect(session.getStatus()).not.toBe("cancelled");
         expect(session.cancel()).toBe(false);
         expect(session.isSettled()).toBe(false);
@@ -133,7 +132,7 @@ describe("setup admission", () => {
         await Promise.resolve();
         expect(drained).toBe(false);
 
-        finishCleanup.resolve();
+        cleanupGate.release();
         await whenAdmittedWizardSessionSettled(session);
         await drain;
         expect(await session.next()).toMatchObject({ done: true, status: "error" });
@@ -145,7 +144,7 @@ describe("setup admission", () => {
       } finally {
         disconnected();
         session.cancel();
-        finishCleanup.resolve();
+        cleanupGate.release();
         await whenAdmittedWizardSessionSettled(session);
         await work.drain();
       }
@@ -162,15 +161,14 @@ describe("setup admission", () => {
   ] as const)(
     "preserves committed work at shutdown: %s/%s/fail=%s",
     async (when, prompt, failWrite) => {
-      const finishWrite = createDeferred();
-      const prompting = createDeferred();
+      const finishWriteGate = createEnteredGate();
       let written = false;
       let answered = false;
       const session = await admit(async (prompter, _signal, owner) => {
         owner.lockCancellation();
-        await finishWrite.promise;
+        await finishWriteGate.entered;
         written = true;
-        prompting.resolve();
+        finishWriteGate.release();
         if (failWrite) {
           throw new Error("settings write failed");
         }
@@ -185,8 +183,7 @@ describe("setup admission", () => {
       }, Boolean(prompt));
       try {
         if (when === "already waiting") {
-          finishWrite.resolve();
-          await prompting.promise;
+          await finishWriteGate.hold();
         }
         markGatewayRestartDraining();
         expect(session.signal.aborted).toBe(false);
@@ -199,8 +196,7 @@ describe("setup admission", () => {
             expect(session.isSettled()).toBe(false);
             expect(getActiveGatewayRootWorkCount()).toBe(1);
           }
-          finishWrite.resolve();
-          await prompting.promise;
+          await finishWriteGate.hold();
         }
         if (prompt) {
           expect(session.getCurrentStep()).toBeUndefined();
@@ -220,8 +216,7 @@ describe("setup admission", () => {
           });
         }
       } finally {
-        finishWrite.resolve();
-        await prompting.promise;
+        await finishWriteGate.hold();
         await finishPrompt(session);
       }
     },
@@ -392,13 +387,9 @@ describe("setup admission", () => {
   });
 
   it("reserves wizard admission while setup waits to acquire its target lock", async () => {
-    const lockAcquired = createDeferred();
-    const releaseLock = createDeferred();
-    const lockOwner = setupMigration.withSetupMigrationTargetLock(mocks.stateDir, async () => {
-      lockAcquired.resolve();
-      await releaseLock.promise;
-    });
-    await lockAcquired.promise;
+    const lockGate = createEnteredGate();
+    const lockOwner = setupMigration.withSetupMigrationTargetLock(mocks.stateDir, lockGate.wait);
+    await lockGate.entered;
 
     const setupAttempt = createAdmittedWizardSession(() => new WizardSession(async () => {}));
     const channelFactory = vi.fn(() => new WizardSession(async () => {}));
@@ -406,7 +397,7 @@ describe("setup admission", () => {
     expect(channelFactory).not.toHaveBeenCalled();
     await expect(setupAttempt).resolves.toBeUndefined();
 
-    releaseLock.resolve();
+    lockGate.release();
     await lockOwner;
   });
 });

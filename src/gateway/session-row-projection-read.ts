@@ -4,7 +4,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withMemorySessionRows } from "./session-row-projection-memory.js";
 import type { Row } from "./session-row-projection-record.js";
 
-/** Private rows borrow existing memory owners through synchronous presentation. */
 export function withBoundIncognitoSessionRows<T>(
   cfg: OpenClawConfig,
   queries: readonly { key: string; agentId: string; storePath?: string }[],

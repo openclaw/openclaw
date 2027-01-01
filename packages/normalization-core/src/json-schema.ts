@@ -1,4 +1,3 @@
-// Browser-safe JSON Schema normalization and value checks shared by core and Control UI.
 import { Guard } from "typebox/guard";
 import { Check } from "typebox/schema";
 import { isRecord, isStringArray } from "./record-coerce.js";
@@ -6,7 +5,6 @@ import { isRecord, isStringArray } from "./record-coerce.js";
 type JsonSchemaObject = Record<string, unknown>;
 export type JsonSchemaValue = JsonSchemaObject | boolean;
 
-/** Decode a local URI fragment before recognizing or splitting its JSON Pointer. */
 export function decodeLocalSchemaRefFragment(ref: string): string | undefined {
   if (!ref.startsWith("#")) {
     return undefined;
@@ -22,7 +20,6 @@ export function decodeJsonPointerSegment(segment: string): string {
   return segment.replaceAll("~1", "/").replaceAll("~0", "~");
 }
 
-/** Encoded slashes separate tokens; ~1 remains inside a single token. */
 export function parseLocalSchemaRefPointer(ref: string): string[] | undefined {
   const fragment = decodeLocalSchemaRefFragment(ref);
   return fragment?.startsWith("/")
@@ -30,7 +27,6 @@ export function parseLocalSchemaRefPointer(ref: string): string[] | undefined {
     : undefined;
 }
 
-/** Validation details shared by the TypeBox schema and value compilers. */
 export type TypeBoxValidationError = {
   keyword?: string;
   instancePath?: string;
@@ -39,7 +35,6 @@ export type TypeBoxValidationError = {
   message?: string;
 };
 
-/** Remove complete false-schema child groups immediately preceding their aggregate. */
 export function normalizeTypeBoxValidationErrors<T extends TypeBoxValidationError>(
   errors: T[],
 ): T[] {
@@ -61,8 +56,6 @@ export function normalizeTypeBoxValidationErrors<T extends TypeBoxValidationErro
       properties.length <= consecutiveBooleanErrors
     ) {
       const children = normalized.slice(-properties.length);
-      // TypeBox emits this group immediately before its aggregate, in property order.
-      // Matching only that suffix preserves genuine errors with colliding raw paths.
       if (
         children.every((child, index) => {
           const property = properties[index];
@@ -125,7 +118,6 @@ export type JsonSchemaRefinement = {
 };
 
 type NormalizationOptions = {
-  /** Treat format keywords as annotations without changing literal data or property names. */
   format?: "annotation";
 };
 
@@ -183,7 +175,6 @@ function mapJsonSchemaNode(
   );
 }
 
-/** Transform schema nodes without traversing literal values or property names as schemas. */
 export function mapJsonSchema(schema: JsonSchemaValue, mapper: SchemaNodeMapper): JsonSchemaValue {
   return mapJsonSchemaNode(schema, mapper);
 }
@@ -239,8 +230,6 @@ function expandJsonSchemaTypeArray(schema: Record<string, unknown>): Record<stri
   const entries = Object.entries(rest);
   const resourceEntries = entries.filter(([key]) => schemaResourceKeywords.has(key));
   const branch = Object.fromEntries(entries.filter(([key]) => !schemaResourceKeywords.has(key)));
-  // Keep value-wide constraints on every branch: const, enum, and applicators
-  // must still decide whether null is valid. Type-specific keywords ignore null.
   return {
     ...Object.fromEntries(resourceEntries),
     anyOf: types.map((entry) => Object.assign({}, branch, { type: entry })),
@@ -340,7 +329,6 @@ function isJsonValue(
   return valid;
 }
 
-/** Normalize JSON Schema constructs into the TypeBox runtime subset used by validators. */
 export function normalizeJsonSchemaForTypeBox(
   schema: JsonSchemaValue,
   options: NormalizationOptions = {},
@@ -375,7 +363,6 @@ export function normalizeJsonSchemaForTypeBox(
   });
 }
 
-/** Capture a schema's format policy without changing default or reference placement. */
 export function prepareJsonSchemaFormats(
   schema: JsonSchemaValue,
   formats: ReadonlyMap<string, JsonSchemaRefinement>,
@@ -391,7 +378,6 @@ export function prepareJsonSchemaFormats(
   });
 }
 
-/** Compare acyclic JSON values using the same equality semantics as TypeBox. */
 export function jsonSchemaValuesEqual(left: unknown, right: unknown): boolean {
   if (!isJsonValue(left) || !isJsonValue(right)) {
     return false;
@@ -403,7 +389,6 @@ export function jsonSchemaValuesEqual(left: unknown, right: unknown): boolean {
   }
 }
 
-/** Validate an acyclic JSON value against the canonical normalized schema. */
 export function isJsonSchemaValueValid(schema: JsonSchemaValue, value: unknown): boolean {
   if (!isJsonValue(value)) {
     return false;

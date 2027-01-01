@@ -1,4 +1,3 @@
-// Verifies bounded owner prompt identities.
 import { describe, expect, it } from "vitest";
 import { resolveOwnerPromptNumbers } from "./owner-display.js";
 

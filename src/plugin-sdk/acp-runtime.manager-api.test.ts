@@ -1,4 +1,3 @@
-/** Reset custody remains core-internal without removing supported plugin operations. */
 import { afterEach, expect, it, vi } from "vitest";
 import { withPluginRuntimePluginScope } from "../plugins/runtime/gateway-request-scope.js";
 import { getAcpSessionManager, testing } from "./acp-runtime.js";
@@ -20,8 +19,9 @@ it("warns once for synchronous resolution and leaves asynchronous resolution qui
   });
   expect(warning).toHaveBeenCalledOnce();
   expect(warning.mock.calls[0]?.[0]).toContain("AcpSessionManager.resolveSessionAsync");
-  expect(warning.mock.calls[0]?.[0]).toContain("Final compatibility day: 2026-12-31");
-  expect(warning.mock.calls[0]?.[0]).toContain("first January 2027 stable release");
+  expect(warning.mock.calls[0]?.[0]).toContain(
+    "removal is pending until published plugins have migrated",
+  );
 });
 
 it("preserves the plugin manager operations without exposing reset-only custody", () => {

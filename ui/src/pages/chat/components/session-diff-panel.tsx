@@ -3,20 +3,16 @@ import {
   createSignal,
   createStore,
   Errored,
-  isPending,
   latest,
-  Loading,
   onCleanup,
   onSettled,
   Show,
 } from "solid-js";
 import type { SessionsDiffResult } from "../../../../../packages/gateway-protocol/src/index.js";
 import { nativeGatewaysCapability } from "../../../app/native-gateways.runtime.ts";
-import { Icon } from "../../../components/solid/icon.tsx";
 import { InlineAlert } from "../../../components/solid/inline-alert.tsx";
 import "../../../styles/chat/session-diff-mobile.css";
 import "../../../styles/session-panel-rail.css";
-import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-skeleton.tsx";
 import "../../../components/tooltip.ts";
 import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import {
@@ -27,8 +23,9 @@ import {
 import {
   createDiffPairingBudget,
   pairSessionDiffLines,
+  type SessionSplitDiffRow,
 } from "../../../lib/chat/session-diff-split.ts";
-import { parseSessionDiffPatch } from "../../../lib/chat/session-diff.ts";
+import { parseSessionDiffPatch, type ParsedFilePatch } from "../../../lib/chat/session-diff.ts";
 import type { DiffLine } from "../../../lib/chat/tool-call-diff.ts";
 import { openEditor } from "../../../lib/editor-links.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
@@ -58,6 +55,18 @@ registerEnglishCatalog(registerChatSessionOptionalEnglish);
 const shellArgument = (value: string) =>
   /^[A-Za-z0-9_./:@+-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`;
 
+function samePairing(before: SessionSplitDiffRow[], after: SessionSplitDiffRow[]) {
+  return (
+    before.length === after.length &&
+    before.every((row, index) => {
+      const next = after[index]!;
+      return row.kind === "span"
+        ? next.kind === "span" && row.line === next.line
+        : next.kind === "pair" && row.left === next.left && row.right === next.right;
+    })
+  );
+}
+
 export function SessionDiffPanel(props: SessionDiffProps) {
   const desktop = () => props.mobile === false;
   const mobile = () => props.mobile === true;
@@ -73,7 +82,6 @@ export function SessionDiffPanel(props: SessionDiffProps) {
       equals: (before, after) => before.desktop === after.desktop && before.active === after.active,
     },
   );
-  // Desktop entry resets disclosure; native activity and data refreshes retain local choices.
   const [collapsedFiles, setCollapsedFiles] = createStore<Record<string, true>>(
     (draft: Record<string, true>) => {
       const entry = collapseEntry();
@@ -85,17 +93,14 @@ export function SessionDiffPanel(props: SessionDiffProps) {
     },
     Object.create(null),
   );
-  // Prefix Git paths because Solid reserves prototype-related object keys.
   const isCollapsed = (path: string) => collapsedFiles[`file:${path}`] === true;
   const [menu, setMenu] = createSignal<SessionDiffMenuData | null>(null);
-  // Local scope choices survive until a new request from this owner arrives.
   const [scope, setScope] = createSignal<SessionDiffScope>((previous) => {
     const request = props.scopeRequest;
     return request?.owner === props.owner ? request.scope : (previous ?? { scope: "all" });
   });
   const [split, setSplit] = createSignal(preferences.split);
   const [wrap, setWrap] = createSignal(preferences.wrap);
-  // The approved mobile cards start wrapped; desktop keeps its saved preference.
   const [mobileWrap, setMobileWrap] = createSignal(true);
   const [mode, setMode] = createSignal<SessionDiffMode>(preferences.mode ?? "auto");
   const [wordDiffs, setWordDiffs] = createSignal(preferences.wordDiffs !== false);
@@ -112,7 +117,6 @@ export function SessionDiffPanel(props: SessionDiffProps) {
   const effectiveSplit = () =>
     desktop() ? mode() === "split" || (mode() === "auto" && wide()) : split();
   function savePreferences(next: Partial<typeof preferences>) {
-    // Solid batches signal writes; persist the computed change before getters update.
     saveSessionDiffPreferences({
       split: split(),
       wrap: wrap(),
@@ -134,20 +138,12 @@ export function SessionDiffPanel(props: SessionDiffProps) {
     target: ReturnType<typeof requestTarget>;
     result?: SessionsDiffResult;
   } | null>(null);
-  const request = createMemo(() => ({
-    target: requestTarget(),
-    reload: reload(),
-    result: Promise.withResolvers<{ error: unknown } | null>(),
-    deferred: false,
-  }));
   const [computing, setComputing] = createSignal(false);
-  // The queued plain request can start even while its read parks a commit.
-  const readiness = createMemo(() => {
-    const initialRequest = request();
+  const request = createMemo(() => {
+    const initialRequest = { target: requestTarget(), reload: reload(), deferred: false };
     let active = true;
     onCleanup(() => {
       active = false;
-      initialRequest.result.resolve(null);
     });
     queueMicrotask(() => {
       void loadRequest(
@@ -156,8 +152,16 @@ export function SessionDiffPanel(props: SessionDiffProps) {
         initialRequest.reload?.target === initialRequest.target,
       );
     });
-    return initialRequest.result.promise;
+    return initialRequest;
   });
+  const [settledRead, setSettledRead] = createSignal<{
+    request: ReturnType<typeof request>;
+    error: { error: unknown } | null;
+  }>();
+  const readStatus = () => {
+    const settled = settledRead();
+    return settled?.request === request() ? settled.error : undefined;
+  };
   const presentationScope = createMemo(
     () => ({ owner: props.owner, scope: scope(), available: Boolean(props.loader) }),
     {
@@ -168,16 +172,13 @@ export function SessionDiffPanel(props: SessionDiffProps) {
     },
   );
   const awaitingDestination = () => {
-    const destination = latest(presentationScope);
-    // Compare the destination and accepted result in the same transition frame.
-    const current = latest(value);
+    const destination = presentationScope();
+    const current = value();
     return (
       destination.available &&
       (current?.owner !== destination.owner || current.scope !== destination.scope)
     );
   };
-  // Observe the same receipt before first paint without suspending the controls.
-  const readStatus = createMemo(() => request().result.promise, { loadingValue: undefined });
   const syncData = createMemo(() => {
     const current = value();
     const { root, branch } = current?.owner === props.owner ? current.result : {};
@@ -191,14 +192,72 @@ export function SessionDiffPanel(props: SessionDiffProps) {
   });
   const renderMobileSync = () => <SessionDiffSyncMobile data={syncData()} />;
   const [gapRevision, setGapRevision] = createSignal(0);
+  const sourceGapRevisions = new WeakMap<
+    FileSource,
+    readonly [() => number, (update: (value: number) => number) => void]
+  >();
+  function getSourceGapRevisionPair(source: FileSource) {
+    let pair = sourceGapRevisions.get(source);
+    if (!pair) {
+      const [read, write] = createSignal(0);
+      pair = [read, write] as const;
+      sourceGapRevisions.set(source, pair);
+    }
+    return pair;
+  }
+  const sourceGapRevision = (source: FileSource) => getSourceGapRevisionPair(source)[0]();
+  function bumpGapRevision(source: FileSource) {
+    getSourceGapRevisionPair(source)[1]((revision) => revision + 1);
+    setGapRevision((revision) => revision + 1);
+  }
+  type CachedPairedRows = {
+    lines: readonly DiffLine[];
+    budgetBefore: number;
+    cost: number;
+    exhausted: boolean;
+    rows: SessionSplitDiffRow[];
+  };
+  const pairingCache = new WeakMap<FileSource, CachedPairedRows>();
   const pairedRows = createMemo(() => {
     gapRevision();
     const budget = createDiffPairingBudget();
-    return new Map(
-      (value()?.views ?? [])
-        .filter((view) => !isCollapsed(view.file.path))
-        .map((view) => [view, pairSessionDiffLines(view.source.parsed?.lines ?? [], budget)]),
-    );
+    const result = new Map<FileView, SessionSplitDiffRow[]>();
+    for (const view of value()?.views ?? []) {
+      if (isCollapsed(view.file.path)) {
+        continue;
+      }
+      const lines = view.source.parsed?.lines ?? [];
+      const cached = pairingCache.get(view.source);
+      if (
+        cached &&
+        cached.lines === lines &&
+        ((!cached.exhausted && budget.remaining >= cached.cost) ||
+          cached.budgetBefore === budget.remaining)
+      ) {
+        budget.remaining -= cached.cost;
+        if (cached.exhausted) {
+          budget.exhausted = true;
+        }
+        result.set(view, cached.rows);
+        continue;
+      }
+      const budgetBefore = budget.remaining;
+      const previouslyExhausted = budget.exhausted;
+      budget.exhausted = false;
+      const next = pairSessionDiffLines(lines, budget);
+      const rows = cached?.lines === lines && samePairing(cached.rows, next) ? cached.rows : next;
+      const exhausted = budget.exhausted;
+      budget.exhausted = previouslyExhausted || exhausted;
+      pairingCache.set(view.source, {
+        lines,
+        budgetBefore,
+        cost: budgetBefore - budget.remaining,
+        exhausted,
+        rows,
+      });
+      result.set(view, rows);
+    }
+    return result;
   });
   const codePresentations = new Map<string, DiffPresentation>();
   const fileTextCache = new WeakMap<FileSource, Promise<string[] | null>>();
@@ -207,7 +266,6 @@ export function SessionDiffPanel(props: SessionDiffProps) {
   let disposed = false;
   const nativeGateways = nativeGatewaysCapability();
   onSettled(() => {
-    // Dismiss the menu at native-owner replacement before another menu action can run.
     const unsubscribe = nativeGateways?.subscribe(() => setMenu(null));
     return () => {
       disposed = true;
@@ -227,30 +285,27 @@ export function SessionDiffPanel(props: SessionDiffProps) {
     if (!isCurrent()) {
       return;
     }
-    const { target, reload: requestedReload, result: completion } = initialRequest;
+    const { target, reload: requestedReload } = initialRequest;
     const { loader, owner, scope: requestedScope } = target;
     if (!loader) {
       setComputing(false);
       setValue(null);
-      completion.resolve(null);
+      setSettledRead({ request: initialRequest, error: null });
       return;
     }
     if (latest(() => props.active) === false || document.visibilityState === "hidden") {
       setComputing(true);
-      // Deferred background reads must not hold the visible sibling's transition.
       initialRequest.deferred = true;
-      completion.resolve(null);
+      setSettledRead({ request: initialRequest, error: null });
       return;
     }
     if (initialRequest.deferred) {
-      // Activation needs a fresh receipt so its result and errors remain observable.
       setReload({ target });
       return;
     }
     setComputing(false);
-    let result: SessionsDiffResult | undefined;
     try {
-      result =
+      const result =
         (requestedReload?.target === target ? requestedReload.result : undefined) ??
         (await (refresh ? loader(target.scope, { refresh: true }) : loader(target.scope)));
       if (!isCurrent()) {
@@ -266,26 +321,44 @@ export function SessionDiffPanel(props: SessionDiffProps) {
         JSON.stringify(previous.scope) === JSON.stringify(requestedScope)
           ? previous.views
           : [];
-      const views = result.files.map((file) => ({
-        file,
-        // Retain source/presentation identity, never an old metadata snapshot.
-        source: reusable.find(
-          (view) =>
-            view.file.path === file.path &&
-            view.file.oldPath === file.oldPath &&
-            view.file.patch === file.patch &&
-            view.file.binary === file.binary &&
-            view.file.truncated === file.truncated,
-        )?.source ?? {
-          parsed: file.patch
-            ? parseSessionDiffPatch(file.patch, (count) =>
-                t("chat.sessionDiff.unmodifiedLines", { count: String(count) }),
-              )
-            : null,
-        },
-      }));
-      setValue({ owner, scope: requestedScope, result, views });
-      props.onResult?.({ owner, scope: requestedScope, result });
+      const reusableByPath = new Map(reusable.map((view) => [view.file.path, view]));
+      const createLazySource = (patch: string | undefined): FileSource => {
+        let ready = !patch;
+        let cached: ParsedFilePatch | null = null;
+        return {
+          get hasParsed() {
+            return ready;
+          },
+          get parsed() {
+            if (!ready) {
+              ready = true;
+              cached = patch
+                ? parseSessionDiffPatch(patch, (count) =>
+                    t("chat.sessionDiff.unmodifiedLines", { count: String(count) }),
+                  )
+                : null;
+            }
+            return cached;
+          },
+          set parsed(next: ParsedFilePatch | null) {
+            ready = true;
+            cached = next;
+          },
+        };
+      };
+      const views = result.files.map((file) => {
+        const prior = reusableByPath.get(file.path);
+        const reuse =
+          prior &&
+          prior.file.oldPath === file.oldPath &&
+          prior.file.patch === file.patch &&
+          prior.file.binary === file.binary &&
+          prior.file.truncated === file.truncated;
+        return {
+          file,
+          source: reuse ? prior.source : createLazySource(file.patch),
+        };
+      });
       const currentPaths = new Set(views.map((view) => view.file.path));
       setCollapsedFiles((paths) => {
         for (const key of Object.keys(paths)) {
@@ -294,21 +367,20 @@ export function SessionDiffPanel(props: SessionDiffProps) {
           }
         }
         for (const view of desktop() ? views : []) {
-          if (!reusable.some((old) => old.file.path === view.file.path)) {
+          if (!reusableByPath.has(view.file.path)) {
             paths[`file:${view.file.path}`] = true;
           }
         }
       });
+      setValue({ owner, scope: requestedScope, result, views });
       if (!currentPaths.has(selectedPath() ?? "")) {
         setSelectedPath(null);
       }
+      props.onResult?.({ owner, scope: requestedScope, result });
+      setSettledRead({ request: initialRequest, error: null });
     } catch (error) {
       if (isCurrent()) {
-        completion.resolve({ error });
-      }
-    } finally {
-      if (isCurrent() && !result?.computing) {
-        completion.resolve(null);
+        setSettledRead({ request: initialRequest, error: { error } });
       }
     }
   }
@@ -319,8 +391,6 @@ export function SessionDiffPanel(props: SessionDiffProps) {
     setCollapsedFiles((paths) => {
       delete paths[`file:${path}`];
     });
-    // Scrolling needs the expanded file's committed height, and menu return-focus
-    // must settle before focus moves to the selected file.
     onSettled(() => {
       fileElements.get(path)?.scrollIntoView({ block: "start" });
       fileToggles.get(path)?.()?.focus({ preventScroll: true });
@@ -516,8 +586,6 @@ export function SessionDiffPanel(props: SessionDiffProps) {
         return;
       }
       const freshFile = freshResult.files.find((file) => file.path === view.file.path);
-      // Revalidate the patch: gap-interior edits cannot be detected from visible rows.
-      // The remaining diff-to-file fetch race is accepted without shared snapshot identity.
       if (!freshFile || freshFile.patch !== view.file.patch) {
         fileTextCache.delete(view.source);
         setReload({ target: requestTarget(), result: freshResult });
@@ -539,8 +607,6 @@ export function SessionDiffPanel(props: SessionDiffProps) {
           const index = parsed.lines.indexOf(line);
           view.source.expandedGaps ??= new Map();
           view.source.expandedGaps.set(line, inserted);
-          // Keep the disclosure marker and original line identities; code folds
-          // and other expanded gaps retain their owners when this region closes.
           parsed.lines = [...expanded.slice(0, index), line, ...expanded.slice(index)];
         } else {
           parsed.lines = expanded;
@@ -548,7 +614,7 @@ export function SessionDiffPanel(props: SessionDiffProps) {
       } else {
         unavailableFileText.add(view.source);
       }
-      setGapRevision((revision) => revision + 1);
+      bumpGapRevision(view.source);
     } finally {
       expandingGaps.delete(line);
     }
@@ -570,7 +636,7 @@ export function SessionDiffPanel(props: SessionDiffProps) {
     if (inserted && source.parsed) {
       source.parsed.lines = source.parsed.lines.filter((entry) => !inserted.has(entry));
       source.expandedGaps?.delete(line);
-      setGapRevision((revision) => revision + 1);
+      bumpGapRevision(source);
     }
   }
   function registerPresentation(path: string, presentation: DiffPresentation) {
@@ -585,10 +651,8 @@ export function SessionDiffPanel(props: SessionDiffProps) {
   }
   const viewBindings: SessionDiffViewBindings = {
     loading: () =>
-      isPending(readStatus) ||
-      (latest(readStatus) === undefined
-        ? Boolean(props.loader)
-        : latest(readStatus) === null && awaitingDestination()),
+      Boolean(props.loader) &&
+      (readStatus() === undefined || (readStatus() === null && awaitingDestination())),
     props,
     desktop,
     mobile,
@@ -608,6 +672,7 @@ export function SessionDiffPanel(props: SessionDiffProps) {
     value,
     syncData,
     gapRevision,
+    sourceGapRevision,
     pairedRows,
     effectiveSplit,
     toggleFile,
@@ -655,8 +720,14 @@ export function SessionDiffPanel(props: SessionDiffProps) {
   const raiseReadFailure = (error: unknown): never => {
     throw error;
   };
+  let panel!: HTMLElement;
   return (
-    <openclaw-session-diff>
+    <openclaw-session-diff
+      ref={(element) => (panel = element)}
+      role="region"
+      aria-label={t("chat.sessionDiff.title")}
+      tabindex={-1}
+    >
       <Show when={!desktop()}>
         <SessionDiffNativeGaps
           value={value}
@@ -664,42 +735,35 @@ export function SessionDiffPanel(props: SessionDiffProps) {
         />
       </Show>
       <Panel>
-        <Loading
-          on={latest(presentationScope)}
-          fallback={
-            <Show when={props.loader}>
-              <PanelLoadingSkeleton variant="review" label={t("chat.sessionDiff.loading")} />
-            </Show>
-          }
-        >
-          <Show when={isPending(readiness) ? null : latest(readiness)} fallback={<Result />}>
-            {(failed) => (
-              <Errored
-                fallback={(error, reset) => (
-                  <InlineAlert tone="danger">
-                    {formatUiError(error())}
-                    <Show when={mobile()}>
-                      <button
-                        class="btn btn--ghost"
-                        type="button"
-                        disabled={!props.loader}
-                        onClick={() => {
-                          loadDiff();
-                          reset();
-                        }}
-                      >
-                        <Icon name="refresh" />
-                        {t("common.retry")}
-                      </button>
-                    </Show>
-                  </InlineAlert>
-                )}
-              >
-                {raiseReadFailure(failed().error)}
-              </Errored>
-            )}
-          </Show>
-        </Loading>
+        <Show when={readStatus()} fallback={<Result />}>
+          {(failed) => (
+            <Errored
+              fallback={(error, reset) => (
+                <InlineAlert
+                  tone="danger"
+                  action={
+                    <button
+                      class="btn btn--sm"
+                      type="button"
+                      disabled={!props.loader}
+                      onClick={() => {
+                        panel.focus({ preventScroll: true });
+                        loadDiff();
+                        reset();
+                      }}
+                    >
+                      {t("common.retry")}
+                    </button>
+                  }
+                >
+                  {formatUiError(error())}
+                </InlineAlert>
+              )}
+            >
+              {raiseReadFailure(failed().error)}
+            </Errored>
+          )}
+        </Show>
       </Panel>
       <Show when={menu()} keyed>
         {(current) => (

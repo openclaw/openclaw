@@ -11,11 +11,24 @@ import UserNotifications
 final class IOSDeviceSettingsPermissions {
     private let eventKit = EventKitPermissionRequester()
 
+    struct EventKitStatus: Sendable {
+        let calendars: EKAuthorizationStatus
+        let reminders: EKAuthorizationStatus
+    }
+
+    @concurrent
+    nonisolated static func eventKitStatus() async -> EventKitStatus {
+        EventKitStatus(
+            calendars: EKEventStore.authorizationStatus(for: .event),
+            reminders: EKEventStore.authorizationStatus(for: .reminder))
+    }
+
     static func entries(
         notificationStatus: UNAuthorizationStatus?,
         locationAuthorization: CLAuthorizationStatus,
         locationServicesEnabled: Bool?,
-        photosAuthorization: PHAuthorizationStatus) -> [DeviceSettingsSnapshot.Permissions.Entry]
+        photosAuthorization: PHAuthorizationStatus,
+        eventKitStatus: EventKitStatus? = nil) -> [DeviceSettingsSnapshot.Permissions.Entry]
     {
         [
             .init(id: .notifications, status: self.notifications(notificationStatus)),
@@ -27,10 +40,12 @@ final class IOSDeviceSettingsPermissions {
             } ?? .unavailable),
             .init(id: .contacts, status: DevicePermissionStatusMap.contacts(
                 CNContactStore.authorizationStatus(for: .contacts))),
-            .init(id: .calendars, status: DevicePermissionStatusMap.eventKitRead(
-                EKEventStore.authorizationStatus(for: .event))),
-            .init(id: .reminders, status: DevicePermissionStatusMap.eventKitRead(
-                EKEventStore.authorizationStatus(for: .reminder))),
+            .init(id: .calendars, status: eventKitStatus.map {
+                DevicePermissionStatusMap.eventKitRead($0.calendars)
+            } ?? .unavailable),
+            .init(id: .reminders, status: eventKitStatus.map {
+                DevicePermissionStatusMap.eventKitRead($0.reminders)
+            } ?? .unavailable),
             .init(id: .photos, status: DevicePermissionStatusMap.photos(photosAuthorization)),
         ]
     }

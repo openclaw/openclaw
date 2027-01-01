@@ -6,9 +6,6 @@ import { registerSkillWorkshopReview } from "./src/review-service.js";
 import { setWorkshopRuntime } from "./src/runtime.js";
 import { registerSkillWorkshopTool } from "./src/tool-factory.js";
 
-// Skill Workshop: the per-agent learned skills folder (manifest `agentSkillsDir`), the
-// skill_workshop tool, background review and daily maintenance, /learn skills guidance, the
-// `openclaw skills workshop` CLI and the `skills.workshop.*` Gateway methods.
 export default definePluginEntry({
   id: "skill-workshop",
   name: "Skill Workshop",

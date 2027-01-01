@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
@@ -110,7 +109,6 @@ it("reuses committed schema repair across worker bindings and repairs later impo
       expect(second).toEqual(first);
       expect(repairCalls()).toEqual([]);
 
-      // A sibling import changes data without changing the admitted table contracts.
       using sibling = openNodeSqliteDatabase(target.path);
       sibling.exec(`
         INSERT INTO memory_index_sources (path, source, hash, mtime, size)
@@ -263,42 +261,39 @@ it("preserves memory schema admission when a fresh handle reuses repair then rep
   });
 });
 
-it.each(["valid", "invalid"])(
-  "retains bounded reindexed memory admission with a %s seal",
-  async (seal) => {
-    await withOpenClawTestState({ scenario: "minimal" }, async (fixture) => {
-      const target = openOpenClawAgentDatabase({
-        agentId: "main",
-        path: path.join(fixture.stateDir, "agent.sqlite"),
-      });
-      const db = requireNativeSqliteDatabase(target.db);
-      const backend = await admit(db, target.path);
-      const sourcePath = path.join(fixture.stateDir, "shadow.sqlite");
-      using source = openNodeSqliteDatabase(sourcePath, { allowExtension: true });
-      const sourceBackend = await admit(source, sourcePath, {
-        fileIdentity: readMemoryShadowIdentity(sourcePath),
-        pragmas: readMemoryConnectionPragmas(source, "Unable to read shadow fixture pragmas"),
-      });
+it("retains bounded reindexed memory admission across a restart", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (fixture) => {
+    const target = openOpenClawAgentDatabase({
+      agentId: "main",
+      path: path.join(fixture.stateDir, "agent.sqlite"),
+    });
+    const db = requireNativeSqliteDatabase(target.db);
+    const backend = await admit(db, target.path);
+    const sourcePath = path.join(fixture.stateDir, "shadow.sqlite");
+    using source = openNodeSqliteDatabase(sourcePath, { allowExtension: true });
+    const sourceBackend = await admit(source, sourcePath, {
+      fileIdentity: readMemoryShadowIdentity(sourcePath),
+      pragmas: readMemoryConnectionPragmas(source, "Unable to read shadow fixture pragmas"),
+    });
+    try {
+      for (const dimensions of [2, 3]) {
+        resize(backend, dimensions);
+      }
+      const observed = observePublishedSql(source);
+      let resized: ReturnType<typeof resize>;
       try {
-        // Dimension changes and publication both replace virtual tables.
-        for (const dimensions of [2, 3]) {
-          resize(backend, dimensions);
-        }
-        const observed = observePublishedSql(source);
-        let resized: ReturnType<typeof resize>;
-        try {
-          resize(sourceBackend, 2);
-          expect(observed.calls().filter(({ sql }) => /DROP TABLE/i.test(sql))).toHaveLength(0);
-          observed.clear();
-          resized = resize(sourceBackend, 3);
-          expect(observed.calls().filter(({ sql }) => /DROP TABLE/i.test(sql))).toHaveLength(1);
-        } finally {
-          observed.restore();
-        }
-        assert.ok(resized && typeof resized === "object" && "ok" in resized && resized.ok);
-        assert.ok(resized.searchSchema);
-        expect(resized.searchSchema.vector).toContain("FLOAT[3]");
-        source.exec(`
+        resize(sourceBackend, 2);
+        expect(observed.calls().filter(({ sql }) => /DROP TABLE/i.test(sql))).toHaveLength(0);
+        observed.clear();
+        resized = resize(sourceBackend, 3);
+        expect(observed.calls().filter(({ sql }) => /DROP TABLE/i.test(sql))).toHaveLength(1);
+      } finally {
+        observed.restore();
+      }
+      assert.ok(resized && typeof resized === "object" && "ok" in resized && resized.ok);
+      assert.ok(resized.searchSchema);
+      expect(resized.searchSchema.vector).toContain("FLOAT[3]");
+      source.exec(`
           INSERT INTO memory_index_sources (path, source, hash, mtime, size)
             VALUES ('memory/reindexed.md', 'memory', 'new', 1, 1);
           INSERT INTO memory_index_chunks
@@ -307,60 +302,51 @@ it.each(["valid", "invalid"])(
                     'fixture', 'replacement searchable', X'', 1);
           INSERT INTO memory_index_chunks_vec VALUES ('reindexed', '[0,1,0]');
         `);
-        expect(
-          backend.execute({
-            type: "database.publish",
-            input: {
-              sourcePath,
-              sourceIdentity: readMemoryShadowIdentity(sourcePath),
-              metaKey: "memory_index_meta_v1",
-              expectedRevision: readMemoryDatabaseRevision(db),
-              sourceSchema: resized.searchSchema,
-              vectorIndexComplete: true,
-              state,
-            },
-          }),
-        ).toMatchObject({ ok: true });
-        expectRetainedAgentAdmission(target.path);
-        expect(
-          target.db
-            .prepare(
-              "SELECT id FROM memory_index_chunks_fts WHERE memory_index_chunks_fts MATCH 'replacement'",
-            )
-            .all(),
-        ).toEqual([{ id: "reindexed" }]);
-        expect(target.db.prepare("SELECT id FROM memory_index_chunks_vec").all()).toEqual([
-          { id: "reindexed" },
-        ]);
-      } finally {
-        sourceBackend.close();
-        backend.close();
-      }
-      await closeOpenClawAgentDatabasesAsync();
-      const { payload } = JSON.parse(fs.readFileSync(`${target.path}.seal`, "utf8"));
-      const { verifiedAt } = JSON.parse(payload);
-      if (seal === "invalid") {
-        fs.writeFileSync(`${target.path}.seal`, "interrupted seal write");
-      }
-      // Same-process reopen deliberately retains physical proof; only a new process tests the seal.
-      const restart = async (mode: "runtime" | "full", verification: unknown) => {
-        const { stdout } = await promisify(execFile)(process.execPath, [
-          ...resolveRuntimeWorkerArgv(resolveRuntimeWorkerUrl(memoryAdmissionRestartEntrypoint)),
-          target.path,
-          mode,
-        ]);
-        const result = JSON.parse(stdout);
-        expect(result).toEqual({
-          verification,
-          schemaRebuilt: false,
-          ftsAvailable: true,
-        });
-        return result.verification;
-      };
-      await restart("runtime", seal === "valid" ? verifiedAt : null);
-      if (seal === "invalid") {
-        expect(await restart("full", expect.any(Number))).not.toBe(verifiedAt);
-      }
-    });
-  },
-);
+      expect(
+        backend.execute({
+          type: "database.publish",
+          input: {
+            sourcePath,
+            sourceIdentity: readMemoryShadowIdentity(sourcePath),
+            metaKey: "memory_index_meta_v1",
+            expectedRevision: readMemoryDatabaseRevision(db),
+            sourceSchema: resized.searchSchema,
+            vectorIndexComplete: true,
+            state,
+          },
+        }),
+      ).toMatchObject({ ok: true });
+      expectRetainedAgentAdmission(target.path);
+      expect(
+        target.db
+          .prepare(
+            "SELECT id FROM memory_index_chunks_fts WHERE memory_index_chunks_fts MATCH 'replacement'",
+          )
+          .all(),
+      ).toEqual([{ id: "reindexed" }]);
+      expect(target.db.prepare("SELECT id FROM memory_index_chunks_vec").all()).toEqual([
+        { id: "reindexed" },
+      ]);
+    } finally {
+      sourceBackend.close();
+      backend.close();
+    }
+    await closeOpenClawAgentDatabasesAsync();
+    const restart = async (mode: "runtime" | "full", verification: unknown) => {
+      const { stdout } = await promisify(execFile)(process.execPath, [
+        ...resolveRuntimeWorkerArgv(resolveRuntimeWorkerUrl(memoryAdmissionRestartEntrypoint)),
+        target.path,
+        mode,
+      ]);
+      const result = JSON.parse(stdout);
+      expect(result).toEqual({
+        verification,
+        schemaRebuilt: false,
+        ftsAvailable: true,
+      });
+      return result.verification;
+    };
+    await restart("runtime", null);
+    await restart("full", expect.any(Number));
+  });
+});

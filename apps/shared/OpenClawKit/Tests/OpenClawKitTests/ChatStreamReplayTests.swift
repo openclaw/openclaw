@@ -439,7 +439,7 @@ Closing paragraph with unicode — dashes, émojis 🦀🚀, and a trailing line
 /// Deterministic streaming replay scenarios for the shared iOS/macOS chat pipeline.
 /// Covers streaming accumulation, provisional-final reconciliation against durable
 /// `session.message` rows, duplicate delivery, out-of-order arrival, and reconnect
-/// convergence. Tracking: #100196.
+/// convergence.
 struct ChatStreamReplayTests {
     #if os(macOS)
     @Test @MainActor func `hosted stream updates appended replaced and reasoning content`() async throws {
@@ -677,6 +677,27 @@ struct ChatStreamReplayTests {
         ])
     }
 
+    @Test @MainActor func `a corrected final replaces the draft kept beside a cut saved reply`() async throws {
+        let harness = try await StreamReplayHarness.bootstrapped()
+        defer { harness.vm.detachTransport() }
+        let runId = try await harness.send("Review the layout")
+        let draft = "The layout is ready, with a draft ending."
+        harness.transport.emit(replayAssistantDeltaEvent(runId: runId, cumulativeText: draft, seq: 1))
+        await harness.converge("live words shown") { $0.liveAssistantTextShape == draft }
+        var saved = replayDurableMessage(
+            role: "assistant",
+            text: "The layout is ready\n...(truncated)...",
+            timestamp: Date().timeIntervalSince1970 * 1000,
+            runId: runId)
+        saved.isTruncated = true
+        harness.vm.replaceMessages(harness.vm.messages + [saved])
+        #expect(harness.vm.shownReply(for: saved)?.rawText == draft)
+
+        let corrected = "The layout is ready, with the corrected ending."
+        await harness.handleAndSettle(replayFinalEvent(runId: runId, text: corrected, timestamp: 2))
+        #expect(harness.vm.shownReply(for: saved)?.rawText == corrected)
+    }
+
     @Test @MainActor func `live text comparison preserves supported text types and block boundaries`() {
         let transport = ScriptedChatTransport(history: replayHistory())
         let vm = OpenClawChatViewModel(sessionKey: "main", transport: transport)
@@ -728,9 +749,9 @@ struct ChatStreamReplayTests {
             harness.vm.transcriptMessages.contains { ChatMessageVisibleText.visibleText(in: $0) == narration }
         }
         func apply(_ payload: OpenClawChatHistoryPayload) async {
-            #expect(harness.vm.applyHistoryPayload(
+            #expect(await harness.vm.applyHistoryPayload(
                 payload, for: harness.vm.beginHistoryRequest(), preservingOptimisticLocalMessages: true,
-                decodedMessages: await OpenClawChatViewModel.decodeMessages(
+                decodedMessages: OpenClawChatViewModel.decodeMessages(
                     payload.messages ?? [], activity: payload.activity)))
         }
 
@@ -743,9 +764,9 @@ struct ChatStreamReplayTests {
         let beforeLiveEvent = harness.vm.beginHistoryRequest()
         harness.vm.handleTransportEvent(replayNarrationEvent(
             runId: runId, itemId: "unsaved", text: narration, seq: 2, timestamp: now + 200))
-        #expect(harness.vm.applyHistoryPayload(
+        #expect(await harness.vm.applyHistoryPayload(
             history([user], active: false), for: beforeLiveEvent, preservingOptimisticLocalMessages: true,
-            decodedMessages: await OpenClawChatViewModel.decodeMessages([user])))
+            decodedMessages: OpenClawChatViewModel.decodeMessages([user])))
         #expect(hasNarration())
 
         let beforeTerminal = harness.vm.beginHistoryRequest()
@@ -755,9 +776,9 @@ struct ChatStreamReplayTests {
         await harness.converge("terminal event releases the run") { $0.pendingRunCount == 0 }
         await apply(history([user], active: false))
         #expect(hasNarration())
-        _ = harness.vm.applyHistoryPayload(
+        _ = await harness.vm.applyHistoryPayload(
             history([user, final], active: false), for: beforeTerminal, preservingOptimisticLocalMessages: true,
-            decodedMessages: await OpenClawChatViewModel.decodeMessages([user, final]))
+            decodedMessages: OpenClawChatViewModel.decodeMessages([user, final]))
         #expect(hasNarration())
         await apply(history([user, final]))
         #expect(hasNarration())
@@ -854,17 +875,19 @@ struct ChatStreamReplayTests {
             vm.pendingRunCount == 0 && vm.messages.contains { $0.transcriptMessageID == "saved-final" }
         }
         let settled = ChatTranscriptRow.collapseCompletedWork(
-            ChatTranscriptRow.build(from: harness.vm.transcriptMessages),
+            ChatTranscriptRow.build(from: harness.vm.transcriptMessages.answeredByOpenAI()),
             runWorking: harness.vm.hasBlockingRunActivity)
-        guard settled.count == 5, case let .completedWork(work) = settled[2] else {
-            Issue.record("Expected inline narration around completed tool work and one final answer")
+        guard settled.count == 3, case let .completedWork(work) = settled[1] else {
+            Issue.record("Expected narration and tool work in one disclosure above one final answer")
             return
         }
         #expect(settled.compactMap { row -> String? in
             if case let .message(message) = row { return ChatMessageVisibleText.visibleText(in: message) }
             return nil
-        } == ["Review the layout", canonicalFirstText, secondText, finalText])
-        #expect(work.messages.map { ChatMessageVisibleText.visibleText(in: $0) } == ["Read complete"])
+        } == ["Review the layout", finalText])
+        #expect(work.messages.map { ChatMessageVisibleText.visibleText(in: $0) } == [
+            canonicalFirstText, "Read complete", secondText,
+        ])
 
         let generation = harness.vm.historyMutationGeneration
         harness.transport.emit(replayNarrationEvent(
@@ -937,11 +960,11 @@ struct ChatStreamReplayTests {
         let stale = replayHistory(
             messages: history.messages ?? [],
             inFlightRun: .init(runId: "recovered-run", text: "The answer is streaming.", events: [older]))
-        #expect(harness.vm.applyHistoryPayload(
+        #expect(await harness.vm.applyHistoryPayload(
             stale,
             for: request,
             preservingOptimisticLocalMessages: true,
-            decodedMessages: await OpenClawChatViewModel.decodeMessages(
+            decodedMessages: OpenClawChatViewModel.decodeMessages(
                 stale.messages ?? [], activity: stale.activity)))
         #expect(!harness.vm.transcriptMessages.contains {
             ChatMessageVisibleText.visibleText(in: $0) == "Retracted before reconnect"
@@ -1233,7 +1256,7 @@ struct ChatStreamReplayTests {
         let text = "The same final, with a persisted thinking block."
         let harness = try await StreamReplayHarness.bootstrapped()
         let runId = try await harness.send("history refresh")
-        harness.transport.emit(replayFinalEvent(runId: runId, text: text, timestamp: now + 1000))
+        await harness.handleAndSettle(replayFinalEvent(runId: runId, text: text, timestamp: now + 1000))
         await harness.converge("provisional reply visible before history") { vm in
             vm.pendingRunCount == 0 && vm.replayAssistantRows(text: text).count == 1
         }

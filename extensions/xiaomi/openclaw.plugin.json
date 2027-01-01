@@ -1,12 +1,19 @@
 {
   "id": "xiaomi",
   "categories": ["models"],
+  "homepage": "https://mimo.mi.com/",
+  "privacyPolicyUrl": "https://privacy.mi.com/XiaomiMiMoPlatformos/en_GB/",
+  "termsOfServiceUrl": "https://mimo.mi.com/docs/quick-start/terms/user-agreement",
   "capabilityCatalogEntry": "./capability-catalog.ts",
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providers": ["xiaomi", "xiaomi-token-plan"],
+  "providerNames": {
+    "xiaomi": "Xiaomi MiMo",
+    "xiaomi-token-plan": "Xiaomi MiMo Token Plan"
+  },
   "autoEnableWhenConfiguredProviders": ["xiaomi", "xiaomi-token-plan"],
   "setup": {
     "providers": [

@@ -122,7 +122,6 @@ async function registerCatalog(
     ...(options.createListOperation ? { createListOperation: options.createListOperation } : {}),
   });
   api.registerNodeHostCommand({ command: "fixture.sessions.list", isAvailable: available, handle });
-  // Static definitions use the registrar directly even in setup-only modes.
   registry.registerNodeHostCommand(record, {
     command: "fixture.sessions.static",
     handle: staticHandle,

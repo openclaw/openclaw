@@ -2,24 +2,44 @@ import { createContext } from "solid-js";
 
 type MessageElementRef = (element?: Element) => void;
 
-/** The transcript's bubble refs are shared by navigation and selection. */
 export function createTranscriptMessageElements(
   entryRefFor: (key: string) => MessageElementRef | undefined,
+  workingIndicatorAdded?: (element: HTMLElement) => void,
 ) {
   const mounted = new Map<string, HTMLElement>();
+  const indicators = new Set<HTMLElement>();
   let changed: ((previous: HTMLElement | undefined) => void) | undefined;
-  let prepareLayout: (() => (() => void) | undefined) | undefined;
+  let applyLayout: (() => void) | undefined;
+  let missedLayout = false;
   return {
-    prepareInitialLayout: () => prepareLayout?.(),
+    applyInitialLayout(): void {
+      missedLayout = !applyLayout;
+      applyLayout?.();
+    },
+    applyMissedLayout(): void {
+      if (missedLayout && applyLayout) {
+        missedLayout = false;
+        applyLayout();
+      }
+    },
     get elements(): ReadonlyMap<string, HTMLElement> {
       return mounted;
+    },
+    get workingIndicators(): ReadonlySet<HTMLElement> {
+      return indicators;
+    },
+    workingIndicator: (element: HTMLElement): (() => void) => {
+      indicators.add(element);
+      workingIndicatorAdded?.(element);
+      return () => {
+        indicators.delete(element);
+      };
     },
     forKey(key: string): MessageElementRef {
       let registered: HTMLElement | undefined;
       return (element) => {
         const previous = mounted.get(key);
         const current = element instanceof HTMLElement ? element : undefined;
-        // A replacement branch can mount before the previous branch cleans up.
         if (!current && previous !== registered) {
           return;
         }
@@ -37,19 +57,20 @@ export function createTranscriptMessageElements(
     },
     subscribe(
       listener: (previous: HTMLElement | undefined) => void,
-      prepare?: typeof prepareLayout,
+      apply?: typeof applyLayout,
     ): () => void {
       changed = listener;
-      prepareLayout = prepare;
+      applyLayout = apply;
       return () => {
         changed = undefined;
-        prepareLayout = undefined;
+        applyLayout = undefined;
       };
     },
     dispose(): void {
       mounted.clear();
+      indicators.clear();
       changed = undefined;
-      prepareLayout = undefined;
+      applyLayout = undefined;
     },
   };
 }

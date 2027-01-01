@@ -1,6 +1,14 @@
+import { throwIfSettledRejected } from "../infra/error-graph-internal.js";
 import type { loadRuntimePluginCandidate } from "./loader-runtime-candidate.js";
-import { getPluginCache } from "./plugin-cache.js";
-import { PluginInventoryRetiredError } from "./plugin-instance-error.js";
+import {
+  assertPluginCacheCurrent,
+  getPluginCache,
+  getPluginCacheRetirementSignal,
+} from "./plugin-cache.js";
+import {
+  isPluginSourceAcquisitionError,
+  PluginInventoryRetiredError,
+} from "./plugin-instance-error.js";
 
 type CandidateSteps = ReturnType<typeof loadRuntimePluginCandidate>;
 type RunCandidate = <T>(run: () => T) => T;
@@ -18,11 +26,18 @@ export function* finishPluginCandidate(
   let step = initialStep;
   while (!step.done) {
     const prepare = step.value;
+    const retirement = getPluginCacheRetirementSignal(getPluginCache());
     try {
       yield prepare && (() => runCandidate(prepare));
+      // Retained recoveries see cancellation before cache disposal can begin.
+      assertPluginCacheCurrent(retirement);
       step = runCandidate(() => steps.next());
     } catch (error) {
       step = runCandidate(() => steps.throw(error));
+      // A non-strict candidate can record the failure. Retirement stops the entire load.
+      if (retirement.aborted) {
+        throw error;
+      }
     }
   }
 }
@@ -34,14 +49,22 @@ export function* finishPluginPreparations(
     return;
   }
   const batch = preparing.splice(0);
+  let resumed = false;
   let outcomes: PromiseSettledResult<void>[] | undefined;
-  // Only acquisition overlaps. Consume every result through its original candidate
-  // so registration, diagnostics, and rollback retain manifest order.
   yield async () => {
     outcomes = await Promise.allSettled(
       batch.map(({ prepare }) => Promise.resolve().then(() => runCandidate(prepare))),
     );
+    // The sync caller already acquired its source. Ignore only a superseded
+    // source read so disposal and worker failures still reach the async caller.
+    if (resumed) {
+      const failures = outcomes.filter(
+        (item) => item.status === "rejected" && !isPluginSourceAcquisitionError(item.reason),
+      );
+      throwIfSettledRejected(failures, "Plugin preparation failed after synchronous completion");
+    }
   };
+  resumed = true;
   let completed = 0;
   try {
     if (getPluginCache().retirement) {
@@ -60,8 +83,6 @@ export function* finishPluginPreparations(
       }
     }
   } catch (error) {
-    // Prepared instances are not in registry.plugins until their continuation runs.
-    // On an aborted load, let each suspended candidate roll back its own capture.
     const failures: unknown[] = [error];
     for (const { steps } of batch.slice(completed)) {
       try {

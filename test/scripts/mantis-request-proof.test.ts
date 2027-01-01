@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -188,7 +188,26 @@ describe("consumer dispatch contract", () => {
 });
 
 describe("archive boundary", () => {
-  const parser = path.resolve("scripts/mantis/read-request-archive.py");
+  it("explains the UI reader prerequisite with no Go on PATH", () => {
+    const temp = mkdtempSync(path.join(os.tmpdir(), "mantis-reader-"));
+    try {
+      expect(() =>
+        execFileSync(
+          process.execPath,
+          [
+            "--input-type=module",
+            "-e",
+            'import { prepareUiBundleReader } from "./scripts/mantis/export-ui-bundle.mts"; prepareUiBundleReader(process.argv[1]);',
+            temp,
+          ],
+          { env: { ...process.env, PATH: temp }, stdio: "pipe" },
+        ),
+      ).toThrow(/requires Go 1\.20 or later on PATH/);
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  });
+
   it.each(["complete", "traversal", "symlink", "missing", "oversized", "duplicate", "nul-path"])(
     "handles %s ZIP without unsafe extraction",
     async (fault) => {
@@ -235,9 +254,13 @@ describe("archive boundary", () => {
           );
         }
         const parse = () =>
-          execFileSync("python3", ["-I", "-S", parser, "evidence", archive, output], {
-            stdio: "pipe",
-          });
+          execFileSync(
+            process.execPath,
+            [path.resolve("scripts/mantis/read-request-evidence.mts"), "evidence", archive, output],
+            {
+              stdio: "pipe",
+            },
+          );
         if (fault === "complete") {
           parse();
           const receipt = createRequestReceipt(
@@ -259,12 +282,18 @@ describe("archive boundary", () => {
 
 describe("trusted finalizer CLI", () => {
   const finalizer = path.resolve("scripts/mantis/finalize-request-proof.mts");
-  const parser = path.resolve("scripts/mantis/read-request-archive.py");
   it.each([
     "complete",
+    ...(process.platform === "win32" ? [] : ["caller-cancelled"]),
+    ...(process.platform === "darwin" ||
+    (process.platform === "linux" &&
+      (process.env.GITHUB_ACTIONS === "true" || existsSync("/usr/lib/7zip/7z")))
+      ? ["mixed-codecs"]
+      : []),
     "qualified-path",
     "wrong-path-ref",
     "redirect",
+    "prior-output",
     "digest-mismatch",
     "wrong-run",
     "stale-head",
@@ -283,11 +312,19 @@ describe("trusted finalizer CLI", () => {
       for (const [name, value] of Object.entries(observations())) {
         zip.file(name, Buffer.from(value, "base64"));
       }
-      const archive = await zip.generateAsync({ type: "nodebuffer", platform: "UNIX" });
+      // Frozen zipfile fixture uses all four released codecs with the same observations as above.
+      const archive =
+        fault === "mixed-codecs"
+          ? Buffer.from(
+              readFileSync(
+                path.resolve("test/scripts/fixtures/mantis-request-mixed-codecs.zip.base64"),
+                "utf8",
+              ),
+              "base64",
+            )
+          : await zip.generateAsync({ type: "nodebuffer", platform: "UNIX" });
       const archivePath = path.join(temp, "fixture.zip");
       writeFileSync(archivePath, archive);
-      mkdirSync(path.join(temp, "scripts/mantis"), { recursive: true });
-      copyFileSync(parser, path.join(temp, "scripts/mantis/read-request-archive.py"));
       const run = {
         id: 456,
         run_attempt: fault === "wrong-attempt" ? 2 : 1,
@@ -352,6 +389,19 @@ describe("trusted finalizer CLI", () => {
         mockPath,
         [
           'import { readFileSync } from "node:fs";',
+          ...(fault === "caller-cancelled"
+            ? [
+                'import cp from "node:child_process";',
+                'import { syncBuiltinESMExports } from "node:module";',
+                "const originalSpawn = cp.spawn;",
+                "cp.spawn = (bin, args, options) => {",
+                "  const child = originalSpawn(bin, args, options);",
+                '  if (args[0]?.endsWith("/read-request-evidence.mts")) child.once("spawn", () => process.kill(process.pid, "SIGTERM"));',
+                "  return child;",
+                "};",
+                "syncBuiltinESMExports();",
+              ]
+            : []),
           "const routes = " + JSON.stringify(routes) + ";",
           "const archive = readFileSync(" + JSON.stringify(archivePath) + ");",
           "globalThis.fetch = async (url, options) => {",
@@ -367,13 +417,18 @@ describe("trusted finalizer CLI", () => {
           "};",
         ].join("\n"),
       );
+      const filesPath = path.join(temp, ".artifacts/mantis-request-finalizer/files.json");
+      if (fault === "prior-output") {
+        mkdirSync(path.dirname(filesPath), { recursive: true });
+        writeFileSync(filesPath, "prior output");
+      }
       const invoke = () =>
         execFileSync(process.execPath, ["--import", pathToFileURL(mockPath).href, finalizer], {
           cwd: temp,
           stdio: "pipe",
           timeout: 15_000,
           env: {
-            PATH: process.env.PATH,
+            PATH: temp,
             GH_TOKEN: "test-only-placeholder",
             REQUEST_ID: identity.request_id,
             TARGET_PR: "42",
@@ -386,6 +441,12 @@ describe("trusted finalizer CLI", () => {
             GITHUB_RUN_ATTEMPT: "1",
           },
         });
+      if (fault === "caller-cancelled") {
+        expect(invoke).toThrow(expect.objectContaining({ status: 143 }));
+        expect(existsSync(filesPath)).toBe(false);
+        expect(existsSync(path.join(path.dirname(filesPath), "receipt.json"))).toBe(false);
+        return;
+      }
       if (
         [
           "wrong-attempt",
@@ -399,15 +460,20 @@ describe("trusted finalizer CLI", () => {
         return;
       }
       invoke();
+      if (fault === "prior-output") {
+        expect(readFileSync(filesPath, "utf8")).toBe("prior output");
+      }
       const receipt = requestReceiptSchema.parse(
         JSON.parse(
           readFileSync(path.join(temp, ".artifacts/mantis-request-finalizer/receipt.json"), "utf8"),
         ),
       );
       expect(receipt.assertion_outcome).toBe(
-        ["complete", "redirect", "qualified-path"].includes(fault) ? "pass" : "inconclusive",
+        ["complete", "mixed-codecs", "redirect", "qualified-path"].includes(fault)
+          ? "pass"
+          : "inconclusive",
       );
-      if (["complete", "redirect", "qualified-path"].includes(fault)) {
+      if (["complete", "mixed-codecs", "redirect", "qualified-path"].includes(fault)) {
         expect(receipt.evidence?.sha256).toBe(requestEvidenceDigest(archive));
       }
       if (["digest-mismatch", "wrong-run"].includes(fault)) {

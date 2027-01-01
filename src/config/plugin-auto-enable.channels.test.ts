@@ -147,7 +147,6 @@ describe("applyPluginAutoEnable channels", () => {
   it("warns when an oversized catalog is skipped and continues selection", () => {
     const stateDir = makeTempDir();
     const catalogPath = catalogFile(stateDir);
-    // Sparse file: exceed the read cap without allocating 17 MiB.
     fs.writeFileSync(catalogPath, "{}\n");
     fs.truncateSync(catalogPath, 17 * 1024 * 1024);
 
