@@ -555,8 +555,8 @@ struct RootSidebarShellInvalidationTests {
             let end = try (1...3).map { try drawnCenter($0).x }
             #expect(abs(end[0] - start[0]) > 200 && abs(end[1] - start[1]) < 2 && abs(end[2] - start[2]) > 100)
             for part in 0..<3 {
-                // Two springs drive it, a frame apart at most.
-                let range = min(start[part], end[part]) - 40...max(start[part], end[part]) + 40
+                // The spring itself passes its end by a point or two.
+                let range = min(start[part], end[part]) - 4...max(start[part], end[part]) + 4
                 let xs = seen.map { $0[part] }
                 #expect(xs.allSatisfy { range.contains($0) }, "\(part + 1): \(start[part]) \(end[part]) \(xs)")
             }
