@@ -420,11 +420,12 @@ suite.define(() => {
   });
   it("keeps the Close action inside a dense discovery panel before any scrolling", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
+      const candidateCount = 32;
       await installSetupGateway(page, {
         featureMethods: [rpc.detect],
         methodResponses: {
           [rpc.detect]: {
-            candidates: Array.from({ length: 12 }, (_, index) =>
+            candidates: Array.from({ length: candidateCount }, (_, index) =>
               candidate("saved-auth:fixture", "Saved provider " + index, "fixture/model-" + index, {
                 detail: "An existing connection available for this agent",
               }),
@@ -438,7 +439,10 @@ suite.define(() => {
       await openModelSetup(page, suite.server.baseUrl);
       const panel = page.locator("[data-models-catalog]");
       const close = button(panel, "Close provider setup");
-      await expectCount(panel.locator('[data-candidate-kind="saved-auth:fixture"]'), 12);
+      await expectCount(
+        panel.locator('[data-candidate-kind="saved-auth:fixture"]'),
+        candidateCount,
+      );
       for (const width of [1280, 390]) {
         await page.setViewportSize({ width, height: 900 });
         await expect

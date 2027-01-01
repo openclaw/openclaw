@@ -205,7 +205,12 @@ suite.define(() => {
         const verify = await gateway.waitForRequest("models.probe");
         expect(verify.params).toEqual({ provider: "lmstudio", agentId: "main" });
         await openModelSetup(page);
-        await expectCount(page.locator('[data-candidate-kind="provider-auto:lmstudio"]'), 1);
+        await gateway.waitForRequest(rpc.detect);
+        await page
+          .locator("[data-models-catalog]")
+          .getByText("No providers match your search.", { exact: true })
+          .waitFor();
+        await expectCount(page.locator('[data-candidate-kind="provider-auto:lmstudio"]'), 0);
         expect(await page.locator('[data-prepare-choice="lmstudio"]').count()).toBe(0);
         await expectRequestCounts(gateway, { [rpc.prepare]: 0, [rpc.activate]: 0 });
       },
