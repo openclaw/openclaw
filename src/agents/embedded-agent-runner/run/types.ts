@@ -154,6 +154,7 @@ export type EmbeddedRunAttemptParams = HarnessAttemptBase & {
   authoredContextTokenCap?: number;
   contextWindowInfo?: ContextWindowInfo;
   resolvedApiKey?: string;
+  exchangedKeyHash?: string;
   authProfileId?: string;
   recordingAccount?: string;
   authProfileIdSource?: "auto" | "user";
