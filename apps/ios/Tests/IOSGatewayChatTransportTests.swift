@@ -534,7 +534,7 @@ struct IOSGatewayChatTransportTests {
         })
     }
 
-    @Test @MainActor func `draft loads skills without reading session tools`() async throws {
+    @Test @MainActor func `new chat reads session tools only once the gateway knows it`() async throws {
         try await self.withSessionTransport { transport, recorder in
             let saved = "agent:reviewer:saved"
             let model = OpenClawChatViewModel(sessionKey: saved, transport: transport)
@@ -547,6 +547,17 @@ struct IOSGatewayChatTransportTests {
             #expect(model.composerCapabilityCatalog.skillsAvailable)
             let reads = await recorder.all().filter { $0.method == "tools.effective" }
             #expect(reads.compactMap { $0.params["sessionKey"]?.value as? String } == [saved])
+
+            let skillReads = await recorder.all().count { $0.method == "skills.status" }
+            model.newChatDraft = nil
+            await model.loadComposerCapabilities()
+            #expect(model.composerCapabilityCatalog.skillsAvailable)
+            #expect(await recorder.all().count { $0.method == "skills.status" } == skillReads)
+
+            model.sessionId = "created"
+            await model.loadComposerCapabilities()
+            #expect(await recorder.all().filter { $0.method == "tools.effective" }
+                .compactMap { $0.params["sessionKey"]?.value as? String } == [saved, model.sessionKey])
         }
     }
 

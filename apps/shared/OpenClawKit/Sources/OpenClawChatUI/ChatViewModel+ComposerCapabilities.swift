@@ -43,7 +43,6 @@ extension OpenClawChatViewModel {
             target.agentID ?? "",
             target.sessionRoutingContract ?? "",
             sessionID ?? "",
-            self.isLocalComposerDraft ? "draft" : "session",
         ].joined(separator: "\u{1f}")
     }
 
