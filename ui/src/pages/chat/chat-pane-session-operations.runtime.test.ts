@@ -38,6 +38,7 @@ function startNewChat({
       sessionKey: boardSessionKey,
       currentSessionId: "board-session",
       chatLoading: historyLoad === "refresh" || historyLoad === "first",
+      requestHandlers: {},
     }),
     {
       handleChatDraftChange: vi.fn<ChatPageHost["handleChatDraftChange"]>(),
