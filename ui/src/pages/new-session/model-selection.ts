@@ -32,15 +32,19 @@ export type NewSessionModelLoadOptions = {
   configuredDefaults?: boolean;
 };
 
-export type ModelSelectionChange = (
-  selection: Pick<
-    NewSessionPreference,
-    "model" | "agentRuntime" | "thinkingLevel" | "fastMode" | "cyberAccessProgram"
-  >,
-  matchesSaved?: SavedModelMatch,
-) => void;
+type ModelPreferencePatch = Pick<
+  NewSessionPreference,
+  "model" | "agentRuntime" | "thinkingLevel" | "fastMode" | "cyberAccessProgram"
+>;
 
-export type SavedModelMatch = (saved: NewSessionPreference | null | undefined) => boolean;
+export type SavedModelPatch = (
+  saved: NewSessionPreference | null | undefined,
+) => ModelPreferencePatch | undefined;
+
+export type ModelSelectionChange = (
+  patch: ModelPreferencePatch,
+  patchSaved?: SavedModelPatch,
+) => void;
 
 function restoreSavedModelRef(model: string, catalog: ModelCatalogEntry[]): string {
   const separator = model.indexOf("/");
@@ -159,14 +163,16 @@ export abstract class NewSessionModelSelection {
     }
   }
 
-  protected abstract matchSavedModel(): SavedModelMatch;
+  protected abstract matchSavedModel(): (saved: NewSessionPreference | null | undefined) => boolean;
 
   protected readonly selectThinkingLevel = (value: string) => {
     this.selectionGeneration += 1;
     this.restoringPreference = false;
     this.thinkingLevel = value;
     this.markExplicitSelection();
-    this.onSelectionChange({ thinkingLevel: value }, this.matchSavedModel());
+    const patch = { thinkingLevel: value };
+    const matches = this.matchSavedModel();
+    this.onSelectionChange(patch, (saved) => (matches(saved) ? patch : undefined));
     this.onDraftSelectionChange?.();
     this.notify();
   };
@@ -322,32 +328,34 @@ export abstract class NewSessionModelSelection {
     saved: NewSessionPreference,
     options: Parameters<typeof reconcilePreference>[1],
   ) {
-    const { model, agentRuntime, thinkingLevel, fastMode, repaired } = reconcilePreference(
-      saved,
-      options,
-    );
-    if (!repaired) {
-      return;
-    }
-    const removed = Boolean(saved.model && !model);
     const { fastModeSelected } = this;
-    const keepsSpeed =
-      fastModeSelected &&
-      reconcilePreference({ model, agentRuntime, fastMode: this.fastMode }, options).fastMode ===
-        this.fastMode;
-    this.onSelectionChange(
-      {
-        model,
-        ...(saved.agentRuntime ? { agentRuntime: agentRuntime ?? "" } : {}),
-        thinkingLevel,
-        ...(keepsSpeed ? {} : { fastMode }),
-      },
-      (current) =>
-        (current?.model ?? "") === (saved.model ?? "") &&
-        (current?.agentRuntime ?? "") === (saved.agentRuntime ?? "") &&
-        (removed || (current?.thinkingLevel ?? "") === (saved.thinkingLevel ?? "")) &&
-        (fastModeSelected || current?.fastMode === saved.fastMode),
-    );
+    const patchSaved: SavedModelPatch = (current) => {
+      if (
+        (current?.model ?? "") !== (saved.model ?? "") ||
+        (current?.agentRuntime ?? "") !== (saved.agentRuntime ?? "")
+      ) {
+        return undefined;
+      }
+      const { repaired, ...selection } = reconcilePreference(current ?? {}, options);
+      if (!repaired) {
+        return undefined;
+      }
+      const keepsSpeed =
+        !selection.model && (fastModeSelected || current?.fastMode !== saved.fastMode);
+      return {
+        model: selection.model,
+        ...(saved.agentRuntime ? { agentRuntime: selection.agentRuntime ?? "" } : {}),
+        thinkingLevel: selection.thinkingLevel,
+        fastMode: keepsSpeed
+          ? reconcilePreference({ fastMode: current?.fastMode }, { ...options, modelSwitch: true })
+              .fastMode
+          : selection.fastMode,
+      };
+    };
+    const patch = patchSaved(saved);
+    if (patch) {
+      this.onSelectionChange(patch, patchSaved);
+    }
   }
 
   protected selectModelIntent(

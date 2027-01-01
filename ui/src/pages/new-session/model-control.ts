@@ -34,7 +34,6 @@ import {
   reconcilePreference,
   type ModelSelectionChange,
   type NewSessionModelLoadOptions,
-  type SavedModelMatch,
 } from "./model-selection.ts";
 import {
   reconcileDraftModelSelection,
@@ -137,13 +136,17 @@ export class NewSessionModelControl extends NewSessionModelSelection {
             this.metadataState.accountSelection = result.accountSelection;
             if (!this.draftAccount) {
               this.repairSavedPreference();
-              const draft = this.selected ? undefined : this.draftSelection(this.agentId);
               if (this.pendingSelectionGeneration === this.selectionGeneration) {
                 this.restorePreference();
-              } else if (draft && this.canRepairPreference()) {
+              } else if (!this.selected && this.canRepairPreference()) {
                 this.restoreModelPreference(
-                  { ...draft, fastMode: this.fastMode },
-                  this.reconcileOptions(),
+                  {
+                    agentRuntime: this.agentRuntime,
+                    thinkingLevel: this.thinkingLevel,
+                    fastMode: this.fastMode,
+                    cyberAccessProgram: this.cyberAccessProgram,
+                  },
+                  { ...this.reconcileOptions(), modelSwitch: true },
                 );
               }
             }
@@ -579,7 +582,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     );
   }
 
-  protected matchSavedModel(): SavedModelMatch {
+  protected matchSavedModel() {
     const { selected, catalog } = this;
     const agentRuntime = this.agentRuntime ?? "";
     const confirmed =
@@ -587,7 +590,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       !this.metadataState.displayOnly &&
       !this.draftAccount &&
       this.canRepairPreference();
-    return (saved) => {
+    return (saved: NewSessionPreference | null | undefined) => {
       if (!saved?.model || !selected) {
         return (saved?.model ?? "") === selected;
       }

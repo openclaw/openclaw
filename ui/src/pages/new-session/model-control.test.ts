@@ -1287,9 +1287,10 @@ describe("Effort edits and the remembered model", () => {
     const writes = { fail: false };
     const control = managed.make(
       () => undefined,
-      (patch, matchesSaved) => {
-        if (!writes.fail && (!matchesSaved || matchesSaved(store[agentId]))) {
-          store[agentId] = { ...store[agentId], ...patch };
+      (patch, patchSaved) => {
+        const change = patchSaved ? patchSaved(store[agentId]) : patch;
+        if (!writes.fail && change) {
+          store[agentId] = { ...store[agentId], ...change };
         }
       },
     );
@@ -1309,7 +1310,8 @@ describe("Effort edits and the remembered model", () => {
       writes,
       load,
       effort: (level: string) => props().onThinkingSelect?.(level, props().sessionKey),
-      speed: (value: "on" | "off") => props().onFastModeSelect?.(value, props().sessionKey),
+      speed: (value: "on" | "off" | "ultrafast") =>
+        props().onFastModeSelect?.(value, props().sessionKey),
       open: async (result: object, initialModel?: string) => {
         state.request.mockResolvedValue(result);
         load(agentId, initialModel);
@@ -1438,14 +1440,28 @@ describe("Effort edits and the remembered model", () => {
       { model: "", thinkingLevel: "", fastMode: undefined },
     ],
     [
-      "keeps Speed saved elsewhere before the removal is confirmed",
+      "keeps Speed saved elsewhere while settling the removal",
       rememberedHigh,
       async (draft) => {
-        await draft.open(partial);
+        await draft.open({ ...partial, models: [fastDefault(true)] });
         draft.store.main = { ...rememberedHigh, fastMode: true };
-        await draft.publish(removed);
+        await draft.publish({ models: [fastDefault(true)] });
+        draft.effort("low");
       },
-      { ...rememberedHigh, fastMode: true },
+      { model: "", thinkingLevel: "low", fastMode: true },
+    ],
+    [
+      "drops a picked Speed tier that the confirmed Default no longer offers",
+      rememberedHigh,
+      async (draft) => {
+        const tiers = (...serviceTiers: string[]) => ({ ...fastDefault(true), serviceTiers });
+        await draft.open({ ...partial, models: [tiers("priority", "ultrafast")] });
+        draft.speed("ultrafast");
+        expect(draft.store.main).toMatchObject({ fastMode: "ultrafast" });
+        await draft.publish({ models: [tiers("priority")] });
+        expect(draft.control.fastMode).toBeUndefined();
+      },
+      { model: "", thinkingLevel: "", fastMode: undefined },
     ],
     [
       "keeps both when a link opens the remembered model",
