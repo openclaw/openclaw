@@ -219,6 +219,7 @@ export async function channelsRemoveCommand(
         runtime,
         beforeRemoval: async () => {
           const latest = await readConfigFileSnapshotForWrite();
+          signal?.throwIfAborted();
           assertBaseHashMatches(latest.snapshot, writeSnapshot.snapshot.hash);
           const shouldStopRuntime = Boolean(
             plugin.gateway?.startAccount || plugin.gateway?.logoutAccount,
