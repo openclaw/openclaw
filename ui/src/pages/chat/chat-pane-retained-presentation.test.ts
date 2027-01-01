@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 /* @vitest-environment-options {"url":"http://chat-pane-retained.test/"} */
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { SessionWorkspaceGetResult } from "../../api/types.ts";
@@ -56,6 +56,7 @@ import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
+import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
 import {
   isSidebarSlotVisible,
   openSlot,
@@ -827,6 +828,11 @@ describe("chat pane retained presentation lifecycle", () => {
   ] as const)(
     "retains submitted messages and catalog continuations through initial history: %s",
     async (outcome) => {
+      const slashPrefixed = outcome === "submitted slash-prefixed";
+      if (slashPrefixed) {
+        onTestFinished(() => vi.restoreAllMocks());
+        installOutboxBrowserStorage();
+      }
       vi.stubGlobal("localStorage", createStorageMock());
       const history = createDeferred<ChatHistoryResult>();
       const request = vi.fn((method: string, _params?: unknown) =>
@@ -834,7 +840,11 @@ describe("chat pane retained presentation lifecycle", () => {
           ? history.promise
           : method === "chat.send"
             ? { status: "ok" }
-            : {},
+            : method === "models.list"
+              ? { models: [] }
+              : method === "sessions.list"
+                ? sessionsResult([])
+                : {},
       );
       const client = createGatewayBrowserClientFixture({ request });
       const { pane, state } = createTestChatPane({ client });
@@ -848,7 +858,6 @@ describe("chat pane retained presentation lifecycle", () => {
         state.chatMessage = draft;
       });
       const captured = outcome.startsWith("submitted");
-      const slashPrefixed = outcome === "submitted slash-prefixed";
       const submissionText = slashPrefixed
         ? "/tmp/report.log needs investigation"
         : "Submitted first message";
@@ -970,7 +979,10 @@ describe("chat pane retained presentation lifecycle", () => {
         if (slashPrefixed) {
           expect(isInitialChatHistoryUnavailable(state)).toBe(false);
           await vi.waitFor(() =>
-            expect(request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1),
+            expect(
+              request.mock.calls.filter(([method]) => method === "chat.send"),
+              state.chatError ?? undefined,
+            ).toHaveLength(1),
           );
           expect(request.mock.calls.find(([method]) => method === "chat.send")?.[1]).toMatchObject({
             message: submissionText,
