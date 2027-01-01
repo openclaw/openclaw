@@ -2,50 +2,25 @@ import { afterEach, expect, it, vi } from "vitest";
 import { buildUsageOverview } from "../../../../src/shared/usage-overview.js";
 import type {
   SessionUsageEntry,
+  SessionsUsageResult,
   UsageOverviewOptions,
+  UsageCreatorModel,
 } from "../../../../src/shared/usage-types.js";
 import * as downloads from "../../lib/download.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
+  cacheSnapshot,
   cleanupUsagePageTest,
+  focusDocument,
   loadUsagePage,
-  settleUsagePage,
-  usageCalls,
+  settleUsageTimers,
+  type TestUsagePage,
 } from "./usage-page.test-support.ts";
 import { texts } from "./view-render.test-support.ts";
 import { usageTotals } from "./view.test-support.ts";
 
 afterEach(cleanupUsagePageTest);
-
-it("switches and clears a comparison while a new session search is pending", async () => {
-  const held = Promise.withResolvers<ReturnType<typeof report>>();
-  const { page } = await loadUsagePage(async (method: string, params?: Params) => {
-    if (method !== "sessions.usage") {
-      return { providers: [] };
-    }
-    return params?.query ? held.promise : report(params);
-  });
-  await pick(page.element, "shared, first");
-  await waitForSolid(() => expect(cells(page.element)).toEqual(["81"]));
-  const picker = page.querySelector<HTMLButtonElement>(selector)!;
-  const { filters } = page.read().callbacks;
-  const query = "model:shared";
-  filters.onQueryDraftChange(query);
-  filters.onApplyQuery();
-  await page.updateComplete;
-  expect(page.usageLoading).toBe(true);
-  expect(page.querySelector(selector)).toBe(picker);
-  expect(picker.closest("[hidden], [inert]")).toBeNull();
-  expect(page.querySelector(".usage-creators")!.closest("[hidden][inert]")).not.toBeNull();
-  await pick(page.element, "shared, second");
-  expect(picker.textContent).toContain("shared · second");
-  expect(page.querySelector(".usage-creators")!.closest("[hidden][inert]")).not.toBeNull();
-  await pick(page.element, "All models and providers");
-  expect(page.usageLoading).toBe(true);
-  expect(page.read().data.creatorModelScope).toBeNull();
-  held.resolve(report({ query }));
-  await settleUsagePage(page);
-});
 
 function session(id: string, entries: [string | undefined, number, string?][]): SessionUsageEntry {
   return {
@@ -66,37 +41,6 @@ function session(id: string, entries: [string | undefined, number, string?][]): 
     },
   };
 }
-const rows = [
-  session("Alex", [
-    ["first", 81],
-    ["second", 40],
-  ]),
-  session("Jordan", [
-    ["second", 95],
-    ["second", 5, "other"],
-    [undefined, 6],
-  ]),
-];
-type Params = UsageOverviewOptions & {
-  creatorKey?: string;
-  startDate?: string;
-  projection?: string;
-};
-function report(params?: Params, rowsInRange = rows) {
-  const scoped = rowsInRange.filter(
-    (row) => !params?.creatorKey || row.creatorKey === params.creatorKey,
-  );
-  return {
-    updatedAt: 1,
-    startDate: "2026-05-01",
-    endDate: "2026-05-31",
-    ...buildUsageOverview({
-      rows: scoped,
-      options: params ?? {},
-      dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
-    }),
-  };
-}
 const cells = (element: Element) => texts(element, ".usage-creators-table tbody td");
 const selector = 'button[aria-label="Filter Started by tokens by model or provider"]';
 
@@ -112,319 +56,745 @@ async function pick(element: Element, label: string) {
   await waitForSolid(() => expect(trigger.getAttribute("aria-expanded")).toBe("false"));
 }
 
-async function startPendingSearch(entries: SessionUsageEntry[]) {
-  const held = Promise.withResolvers<ReturnType<typeof report>>();
-  const request = vi.fn(async (method: string, params?: Params) => {
-    if (method !== "sessions.usage") {
-      return { providers: [] };
-    }
-    return params?.query ? held.promise : report(params, entries);
-  });
-  const { page } = await loadUsagePage(request);
-  const { filters } = page.read().callbacks;
+const atlas = { model: "Atlas", provider: "cloud" };
+const other = { model: "Atlas", provider: "local" };
+const entries = Array.from({ length: 9 }, (_, i) =>
+  session(String(i), [
+    ["cloud", i + 1, "Atlas"],
+    ["local", 90 - i, "Atlas"],
+  ]),
+);
+const one = entries[0]!;
+type Params = UsageOverviewOptions & {
+  key?: string;
+  creatorKey?: string;
+  startDate?: string;
+  endDate?: string;
+  groupBy?: string;
+  mode?: string;
+  agentId?: string;
+  projection?: string;
+};
+function report(params: Params, rows = entries): SessionsUsageResult {
   return {
-    page,
-    request,
-    search: async () => {
-      filters.onQueryDraftChange("model:Atlas");
-      filters.onApplyQuery();
-      await page.updateComplete;
-      expect(page.usageLoading).toBe(true);
-    },
-    clear: async () => {
-      filters.onClearQuery();
-      await page.updateComplete;
-      expect(page.usageLoading).toBe(false);
-      held.resolve(report({ query: "model:Atlas" }, entries));
-      await settleUsagePage(page);
-    },
+    updatedAt: 1,
+    startDate: "2026-05-01",
+    endDate: "2026-05-31",
+    ...buildUsageOverview({
+      rows: rows.filter((row) => !params.creatorKey || row.creatorKey === params.creatorKey),
+      options: params,
+      dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
+    }),
   };
 }
+const moreSelector = ".usage-creators-more";
+const retrySelector = 'button[aria-label="Retry: Started by"]';
+const section = (page: TestUsagePage) => page.querySelector(selector)?.closest("section");
+const visible = (node: Element | null | undefined) =>
+  Boolean(node && !node.closest("[hidden],[inert]"));
+const partial = { reason: "time-budget", message: "Partial results" } as const;
+const searchText = "model:Atlas";
+type Call = {
+  params: Params;
+  signal?: AbortSignal;
+  reply: PromiseWithResolvers<SessionsUsageResult>;
+  settled: boolean;
+};
+const active = (call: Call) => !call.settled && !call.signal?.aborted;
 
-it("loads the comparison picked during a search when clearing it restores the cached report", async () => {
-  const { page, request, search, clear } = await startPendingSearch(atlasRows);
-  await search();
-  await pick(page.element, "Atlas, cloud");
-  const pending = usageCalls(request).length;
-  await clear();
-  await waitForSolid(() => expect(cells(page.element)).toEqual(["20"]));
-  expect(page.querySelector(".usage-creators [role=status]")).toBeNull();
-  expect(usageCalls(request)).toHaveLength(pending + 1);
-  expect(usageCalls(request).at(-1)?.[1]?.creatorModel).toEqual({
-    model: "Atlas",
-    provider: "cloud",
-  });
-});
+async function fixture(rows = entries) {
+  focusDocument();
+  const reads: Call[] = [];
 
-it("keeps More expanded when clearing a pending search restores the creator ranking", async () => {
-  const { page, search, clear } = await startPendingSearch(
-    Array.from({ length: 9 }, (_, i) => session(String(i), [["cloud", i + 1, "Atlas"]])),
-  );
-  const more = page.querySelector<HTMLDetailsElement>(".usage-creators-more")!;
-  more.open = true;
-  await search();
-  expect(page.querySelector(".usage-creators")!.closest("[hidden][inert]")).not.toBeNull();
-  await clear();
-  expect(page.querySelector(".usage-creators-more")).toBe(more);
-  expect(more.open).toBe(true);
-  expect(more.closest("[hidden], [inert]")).toBeNull();
-});
-
-it("offers the picker without a comparison status on a healthy solo report", async () => {
-  const { page } = await loadUsagePage(async (method: string, params?: Params) =>
-    method === "sessions.usage" ? report(params, rows.slice(0, 1)) : { providers: [] },
-  );
-  const picker = page.querySelector(selector)!;
-  expect(picker.textContent).toContain("All models and providers");
-  expect(picker.closest("[hidden], [inert]")).toBeNull();
-  expect(page.querySelector(".usage-creators [role=status]")).toBeNull();
-  expect(cells(page.element)).toEqual([]);
-});
-
-it("keeps exact provider/model token rankings local to Started by and restores all columns without a read", async () => {
-  const download = vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
-  const request = vi.fn(async (method: string, params?: Params) =>
-    method === "sessions.usage" ? report(params) : { providers: [] },
-  );
-  const { page } = await loadUsagePage(request);
-  const header = () => texts(page.element, ".usage-metric-badge strong");
-  const original = cells(page.element);
-  const badges = header();
-  const baseCalls = usageCalls(request).length;
-  expect(page.querySelector(selector)?.textContent).toContain("All models");
-  expect(usageCalls(request).every(([, params]) => !params?.creatorModel)).toBe(true);
-  page.read().callbacks.display.onChange({ chartMode: "cost" });
-  await pick(page.element, "shared, second");
-  await waitForSolid(() => expect(cells(page.element)).toEqual(["95", "40"]));
-  expect(usageCalls(request)).toHaveLength(baseCalls + 1);
-  expect(usageCalls(request).at(-1)?.[1]).toMatchObject({
-    projection: "overview",
-    creatorModel: { provider: "second", model: "shared" },
-  });
-  expect(texts(page.element, ".usage-creators-table thead th")).toEqual(["Identity", "Tokens"]);
-  expect(texts(page.element, ".usage-creator-name > span:last-child")).toEqual(["Jordan", "Alex"]);
-  expect(header()).toEqual(badges);
-  expect(page.read().filters.query).toBe("");
-  expect(page.read().display.chartMode).toBe("cost");
-  expect(page.read().data.sessions).toHaveLength(2);
-  page.read().callbacks.display.onExportCsv("daily-csv");
-  await waitForSolid(() => expect(download).toHaveBeenCalledOnce());
-  expect(usageCalls(request).at(-1)?.[1]).not.toHaveProperty("creatorModel");
-  await pick(page.element, "shared, All providers");
-  await waitForSolid(() => expect(cells(page.element)).toEqual(["121", "101"]));
-  expect(usageCalls(request).at(-1)?.[1]?.creatorModel).toEqual({ model: "shared" });
-  await pick(page.element, "All models, second");
-  await waitForSolid(() => expect(cells(page.element)).toEqual(["100", "40"]));
-  expect(usageCalls(request).at(-1)?.[1]?.creatorModel).toEqual({ provider: "second" });
-  await pick(page.element, "shared, Provider not recorded");
-  await waitForSolid(() => {
-    expect(cells(page.element)).toEqual([]);
-    expect(page.querySelector(".usage-creators [role=status]")?.textContent).toContain(
-      "Comparison unavailable",
-    );
-  });
-  expect(usageCalls(request).at(-1)?.[1]?.creatorModel).toEqual({
-    provider: null,
-    model: "shared",
-  });
-  const previous = usageCalls(request).length;
-  await pick(page.element, "All models and providers");
-  expect(cells(page.element)).toEqual(original);
-  expect(usageCalls(request)).toHaveLength(previous);
-});
-
-it("clears old rows and lets the active scope settle once across picker, creator and date changes", async () => {
-  const held = Promise.withResolvers<ReturnType<typeof report>>();
-  const dateRead = Promise.withResolvers<ReturnType<typeof report>>();
-  const request = vi.fn(async (method: string, params?: Params) => {
+  const request = (method: string, params: Params = {}, options?: { signal?: AbortSignal }) => {
     if (method !== "sessions.usage") {
-      return { providers: [] };
+      return { providers: [], points: [], logs: [] };
     }
-    if (params?.startDate === "2026-03-01") {
-      return params.creatorModel ? report(params, []) : dateRead.promise;
+    if (params.key) {
+      return report(params, rows);
     }
-    if (params?.creatorModel?.provider === "first") {
-      return held.promise;
-    }
-    return report(params);
-  });
-  const { page } = await loadUsagePage(request);
-  await pick(page.element, "shared, first");
-  expect(page.querySelector(".usage-creators [role=status]")?.textContent).toContain("Loading");
-  expect(page.usageLoading).toBe(false);
-  expect(cells(page.element)).toEqual([]);
-  await pick(page.element, "shared, second");
-  await waitForSolid(() => expect(cells(page.element)).toEqual(["95", "40"]));
-  held.resolve(report({ creatorModel: { model: "shared", provider: "first" } }));
-  await page.updateComplete;
-  expect(cells(page.element)).toEqual(["95", "40"]);
-  const beforeCreator = usageCalls(request).length;
-  page.querySelector<HTMLButtonElement>(".usage-creator-select")!.click();
-  await waitForSolid(() => expect(cells(page.element)).toEqual(["95"]));
-  expect(usageCalls(request)).toHaveLength(beforeCreator + 2);
-  expect(usageCalls(request)[beforeCreator]?.[1]).not.toHaveProperty("creatorModel");
-  expect(usageCalls(request).at(-1)?.[1]).toMatchObject({
-    creatorKey: "Jordan",
-    creatorModel: { provider: "second", model: "shared" },
-  });
-  page.read().callbacks.filters.onDatesChange({ startDate: "2026-03-01", endDate: "2026-03-07" });
-  await page.updateComplete;
-  expect(cells(page.element)).toEqual([]);
-  expect(page.querySelector(".usage-creators [role=status]")?.textContent).toContain("Loading");
-  dateRead.resolve(report(usageCalls(request).at(-1)?.[1], []));
-  await settleUsagePage(page);
-  await waitForSolid(() => {
-    const status = page.querySelector(".usage-creators [role=status]")!;
-    expect(status.textContent).toContain("No tokens recorded");
-    expect(status.closest("[hidden], [inert]")).toBeNull();
-  });
-  expect(usageCalls(request)).toHaveLength(beforeCreator + 4);
-  expect(usageCalls(request)[beforeCreator + 2]?.[1]).not.toHaveProperty("creatorModel");
-  await pick(page.element, "All models and providers");
-  expect(usageCalls(request)).toHaveLength(beforeCreator + 4);
-});
 
-const atlasRows = [
-  session("Jordan", [["cloud", 20, "Atlas"]]),
-  session("Avery", [["local", 80, "Atlas"]]),
+    const call = {
+      params,
+      signal: options?.signal,
+      reply: Promise.withResolvers<SessionsUsageResult>(),
+      settled: !reads.length,
+    };
+    reads.push(call);
+    return call.settled ? report(params, rows) : call.reply.promise;
+  };
+  const { page, context } = await loadUsagePage(request);
+  const ordinary = () => reads.filter((c) => !c.params.creatorModel);
+  const comparisons = () => reads.filter((c) => c.params.creatorModel);
+  function answer(call: Call, patch?: Partial<SessionsUsageResult> | Error, data = rows) {
+    expect(call.settled).toBe(false);
+    call.settled = true;
+    if (patch instanceof Error) {
+      call.reply.reject(patch);
+    } else {
+      call.reply.resolve({ ...report(call.params, data), ...patch });
+    }
+  }
+  const primary = (patch?: Partial<SessionsUsageResult> | Error, data = rows) =>
+    answer(ordinary().at(-1)!, patch, data);
+  const comparison = (patch?: Partial<SessionsUsageResult> | Error, data = rows) =>
+    answer(comparisons().at(-1)!, patch, data);
+  const { filters, display, details } = page.read().callbacks;
+  const search = () => {
+    filters.onQueryDraftChange(searchText);
+    filters.onApplyQuery();
+  };
+  const select = display.onCreatorModelChange;
+  const retry = () => page.read().data.creatorModelScope!.retry();
+  const actions = {
+    select: () => select(atlas),
+    other: () => select(other),
+    clear: () => select(undefined),
+    search,
+    restore: filters.onClearQuery,
+    page: () => display.onPageChange(50),
+    sort: () => display.onChange({ sessionSort: "tokens" }),
+    direction: () => display.onChange({ sessionSortDir: "asc" }),
+    refresh: () => {
+      void page.refresh();
+    },
+    publish: () => context.publishUsage({ usageUpdatedAt: Date.now() + 1 }),
+    focus: () => {
+      vi.setSystemTime(Date.now() + 301_000);
+      window.dispatchEvent(new Event("focus"));
+    },
+    disconnect: () => context.setGatewaySnapshot({ phase: "reconnecting" }),
+    reconnect: () => {
+      vi.setSystemTime(Date.now() + 301_000);
+      context.setGatewaySnapshot({ phase: "connected" });
+    },
+    identity: () => context.setGatewaySnapshot({ phase: "stopped", client: null }),
+    unmount: () => page.remove(),
+    notify: () => display.onChange({ chartMode: "cost" }),
+    date: () => filters.onDatesChange({ startDate: "2026-03-01" }),
+    date2: () => filters.onDatesChange({ startDate: "2026-03-02" }),
+    date3: () => filters.onDatesChange({ startDate: "2026-03-03" }),
+    debounce: () => vi.advanceTimersByTimeAsync(400),
+    range: () => filters.onDatesChange({ startDate: "2026-03-01", endDate: "2026-03-07" }),
+    scope: () => filters.onScopeChange({ scope: "instance" }),
+    zone: () => filters.onScopeChange({ timeZone: "utc" }),
+    creator: () => filters.onScopeChange({ creatorKey: "0" }),
+    day: () => filters.onSelectDay("2026-05-01", false, ["2026-05-01"]),
+    session: () => details.onSelectSession(one.key, false, [one.key]),
+    agent: () => context.agentSelection.setScope("other"),
+    accepted: () => primary(),
+    noSessions: () => primary(undefined, []),
+    failed: () => primary(new Error("ordinary failure")),
+    denied: () => primary(gatewayRequestError("INVALID_REQUEST", "missing scope: operator.read")),
+    incomplete: () => primary({ partial, cacheStatus: cacheSnapshot("stale").result.cacheStatus }),
+    success: () => comparison(),
+    late: () => answer(comparisons()[0]!),
+    empty: () => comparison(undefined, []),
+    reject: () => comparison(new Error("comparison failed")),
+    partial: () => comparison({ partial }),
+    stale: () => comparison({ cacheStatus: cacheSnapshot("stale").result.cacheStatus }),
+    missing: () => comparison({ overview: report({}).overview }),
+    wrong: () => comparison({ overview: report({ creatorModel: other }).overview }),
+    unavailable: () =>
+      comparison({
+        overview: { ...report({}).overview!, creatorModelUsage: { ...atlas, unavailable: true } },
+      }),
+    retry,
+    doubleRetry: () => {
+      const run = page.read().data.creatorModelScope!.retry;
+      run();
+      run();
+    },
+  };
+  return { page, actions, reads, ordinary, comparisons };
+}
+
+type EventName = keyof Awaited<ReturnType<typeof fixture>>["actions"];
+type State =
+  | "none"
+  | "loading"
+  | "ready"
+  | "idle"
+  | "error"
+  | "partial"
+  | "unavailable"
+  | "empty"
+  | "disposed";
+type Step = [event: EventName, status: State, send?: "O" | "C"];
+const L: Step[] = [["select", "loading", "C"]];
+const R: Step[] = [...L, ["success", "ready"]];
+const E: Step[] = [...L, ["reject", "error"]];
+const P: Step[] = [...L, ["partial", "partial"]];
+const next: Step[] = [
+  ["accepted", "loading", "C"],
+  ["success", "ready"],
+];
+const refresh: Step[] = [
+  ["accepted", "ready", "C"],
+  ["success", "ready"],
+];
+const pending: Step = ["search", "loading", "O"];
+const restore: Step = ["restore", "ready"];
+function roster(event: EventName): Step[][] {
+  return [
+    [...R, [event, "ready", "O"], ["accepted", "ready"]],
+    [...L, [event, "loading", "O"], ["accepted", "loading"], ["success", "ready"]],
+    [...E, [event, "error", "O"], ["accepted", "error"]],
+    [...P, [event, "partial", "O"], ["accepted", "partial"]],
+  ];
+}
+const scopeChanges: EventName[] = ["range", "scope", "zone", "creator", "day", "session", "agent"];
+function extend(steps: Step[], ...tail: Step[]): Step[] {
+  return steps.concat(tail);
+}
+const matrix: [number, string, Step[][]][] = [
+  [1, "select on an accepted report", [R]],
+  [
+    2,
+    "defer until the search settles",
+    [[["search", "none", "O"], ["select", "loading"], ...next]],
+  ],
+  [
+    3,
+    "ignore a superseded reply",
+    [[...L, ["other", "loading", "C"], ["success", "ready"], ["late", "ready"]]],
+  ],
+  [
+    4,
+    "change the model",
+    [R, E, P].map((s): Step[] => extend(s, ["other", "loading", "C"], ["success", "ready"])),
+  ],
+  [
+    5,
+    "reselect the same model",
+    [L, R, E, P].map((s): Step[] => extend(s, ["select", s.at(-1)![1]])),
+  ],
+  [6, "clear an in-flight selection", [[...L, ["clear", "none"], ["late", "none"]]]],
+  [7, "clear and reselect", [R, E, P].map((s): Step[] => extend(s, ["clear", "none"], ...R))],
+  [8, "hide the ranking until search succeeds", [[...R, pending, ...next]]],
+  [9, "cancel the old comparison on search", [[...L, pending, ...next]]],
+  [10, "restore the cached ranking", [[...R, pending, restore]]],
+  [
+    11,
+    "start a deferred selection on restore",
+    [
+      [
+        ["search", "none", "O"],
+        ["select", "loading"],
+        ["restore", "loading", "C"],
+        ["success", "ready"],
+      ],
+    ],
+  ],
+  [
+    12,
+    "replace the cancelled read on restore",
+    [[...L, pending, ["restore", "loading", "C"], ["success", "ready"]]],
+  ],
+  [
+    13,
+    "restore ordinary More",
+    [
+      [
+        ["search", "none", "O"],
+        ["restore", "none"],
+      ],
+    ],
+  ],
+  [
+    14,
+    "change ranking inputs",
+    [R, L].flatMap((s) => {
+      const sequences = scopeChanges.map((event): Step[] =>
+        extend(s, [event, "loading", "O"], ["accepted", "loading", "C"]),
+      );
+      sequences.push(
+        extend(
+          s,
+          ["date", "loading"],
+          ["date2", "loading"],
+          ["date3", "loading"],
+          ["debounce", "loading", "O"],
+          ...next,
+        ),
+      );
+      return sequences;
+    }),
+  ],
+  [15, "page a loaded report", roster("page").slice(0, 1)],
+  [
+    16,
+    "page before comparison settles",
+    [
+      ...roster("page").slice(1, 2),
+      [...L, ["page", "loading", "O"], ["success", "ready"], ["accepted", "ready"]],
+    ],
+  ],
+  [17, "page after failure or partial", roster("page").slice(2)],
+  [18, "sort without changing the ranking", [...roster("sort"), ...roster("direction")]],
+  [19, "manual refresh retains rows", [[...R, ["refresh", "ready", "O"], ...refresh]]],
+  [
+    20,
+    "retire in-flight only after accepted refresh",
+    [[...L, ["refresh", "loading", "O"], ...next]],
+  ],
+  [
+    21,
+    "refresh recovers after failure or partial",
+    [E, P].map((s): Step[] => extend(s, ["refresh", s.at(-1)![1], "O"], ...next)),
+  ],
+  [
+    22,
+    "refresh on focus, publication and reconnect",
+    [
+      [...R, ["focus", "ready", "O"], ...refresh],
+      [...R, ["publish", "ready", "O"], ...refresh],
+      [...R, ["disconnect", "ready"], ["reconnect", "ready", "O"], ...refresh],
+    ],
+  ],
+  [
+    23,
+    "keep the comparison on failed refresh",
+    [[...R, ["refresh", "ready", "O"], ["failed", "ready"]]],
+  ],
+  [
+    24,
+    "idle after failed new scope",
+    [[...R, pending, ["failed", "idle"], ["refresh", "loading", "O"], ...next]],
+  ],
+  [
+    25,
+    "clear selection on missing scope",
+    [L, R, E, P].map((s): Step[] => extend(s, ["refresh", s.at(-1)![1], "O"], ["denied", "none"])),
+  ],
+  [
+    26,
+    "independent partial overview and later publication",
+    [
+      [
+        ...L,
+        pending,
+        ["incomplete", "loading", "C"],
+        ["success", "ready"],
+        ["publish", "ready", "O"],
+        ...refresh,
+      ],
+    ],
+  ],
+  [
+    27,
+    "do not retry a rejection on notify or paging",
+    [
+      [
+        ...E,
+        ["notify", "error"],
+        ["page", "error", "O"],
+        ["accepted", "error"],
+        ["sort", "error", "O"],
+        ["accepted", "error"],
+      ],
+    ],
+  ],
+  [
+    28,
+    "retain partial and nonfresh outcomes",
+    [P, [...L, ["stale", "partial"]] satisfies Step[]].map((s): Step[] =>
+      extend(s, ["page", "partial", "O"], ["accepted", "partial"]),
+    ),
+  ],
+  [
+    29,
+    "require a matching response",
+    [
+      [...L, ["missing", "error"]],
+      [...L, ["wrong", "error"]],
+    ],
+  ],
+  [30, "distinguish unavailable attribution", [[...L, ["unavailable", "unavailable"]]]],
+  [
+    31,
+    "retry independently of the primary error",
+    [E, P].map((s): Step[] =>
+      extend(
+        s,
+        ["refresh", s.at(-1)![1], "O"],
+        ["failed", s.at(-1)![1]],
+        ["retry", "loading", "C"],
+        ["reject", "error"],
+        ["retry", "loading", "C"],
+        ["success", "ready"],
+      ),
+    ),
+  ],
+  [32, "deduplicate double Retry", [[...E, ["doubleRetry", "loading", "C"], ["success", "ready"]]]],
+  [
+    33,
+    "keep More mounted across search and roster changes",
+    [
+      [
+        ...R,
+        pending,
+        restore,
+        ["page", "ready", "O"],
+        ["accepted", "ready"],
+        ["sort", "ready", "O"],
+        ["accepted", "ready"],
+        ["refresh", "ready", "O"],
+        ...refresh,
+      ],
+    ],
+  ],
+  [
+    34,
+    "selected empty range",
+    [[...R, ["range", "loading", "O"], ["noSessions", "loading", "C"], ["empty", "empty"]]],
+  ],
+  [
+    35,
+    "ordinary empty range",
+    [
+      [
+        ["range", "none", "O"],
+        ["noSessions", "none"],
+      ],
+    ],
+  ],
+  [36, "solo ordinary report", [[["notify", "none"]]]],
+  [37, "solo selected report", [R, [...L, ["empty", "empty"]]]],
+  [
+    38,
+    "disconnect and reconnect or replace identity",
+    [
+      [...L, ["disconnect", "idle"], ["reconnect", "loading", "O"], ...next],
+      [...L, ["identity", "none"]],
+    ],
+  ],
+  [39, "unmount and ignore late result", [[...L, ["unmount", "disposed"], ["late", "disposed"]]]],
+  [40, "preserve the ordinary model-only cohort request", [[...R, pending, ...next]]],
+  [41, "scope to the selected session", [[...R, ["session", "loading", "O"], ...next]]],
 ];
 
-it("retains the loaded comparison when paging and sorting sessions", async () => {
-  const entries = Array.from({ length: 55 }, (_, i) =>
-    session(String(i), [["cloud", i + 1, "Atlas"]]),
-  );
-  const request = vi.fn(async (method: string, params?: Params) =>
-    method === "sessions.usage" ? report(params, entries) : { providers: [] },
-  );
-  const { page } = await loadUsagePage(request);
-  await pick(page.element, "Atlas, cloud");
-  await waitForSolid(() => expect(cells(page.element)[0]).toBe("55"));
-  const ranking = cells(page.element);
-  const start = usageCalls(request).length;
-  page.read().callbacks.display.onPageChange(50);
-  await settleUsagePage(page);
-  expect(page.read().data.sessions).toHaveLength(5);
-  expect(cells(page.element)).toEqual(ranking);
-  page.read().callbacks.display.onChange({ sessionSort: "tokens", sessionSortDir: "asc" });
-  await settleUsagePage(page);
-  expect(cells(page.element)).toEqual(ranking);
-  expect(
-    usageCalls(request)
-      .slice(start)
-      .map(([, params]) => params),
-  ).toMatchObject([{ offset: 50 }, { sort: "tokens", sortDirection: "asc" }]);
-  expect(usageCalls(request).filter(([, params]) => params?.creatorModel)).toHaveLength(1);
-});
+function population(p: Params) {
+  return [
+    p.startDate,
+    p.endDate,
+    p.agentId,
+    p.groupBy,
+    p.mode,
+    p.creatorKey,
+    p.query,
+    p.selectedDays,
+    p.selectedSessions,
+  ];
+}
+const messages = {
+  loading: "Loading",
+  error: "Couldn’t load",
+  partial: "Partial results",
+  empty: "No tokens recorded",
+  unavailable: "Comparison unavailable",
+};
 
-it("retries a failed Started by comparison without reloading ordinary Usage", async () => {
-  let attempts = 0;
-  const request = vi.fn(async (method: string, params?: Params) => {
-    if (method !== "sessions.usage") {
-      return { providers: [] };
+it.each(matrix)("%i: %s", async (number, _name, variants) => {
+  vi.useFakeTimers();
+  for (const steps of variants) {
+    const rows = number === 36 || number === 37 ? [one] : entries;
+    const { page, reads, ordinary, comparisons, actions } = await fixture(rows);
+    const initial = reads[0]!.params;
+    if (number === 13) {
+      const disclosure = page.querySelector<HTMLDetailsElement>(moreSelector)!;
+      disclosure.open = true;
     }
-    if (params?.creatorModel && ++attempts === 1) {
-      throw new Error("comparison unavailable");
-    }
-    return report(params, atlasRows);
-  });
-  const { page } = await loadUsagePage(request);
-  await pick(page.element, "Atlas, cloud");
-  await waitForSolid(() =>
-    expect(page.querySelector(".usage-creators [role=status]")?.textContent).toContain(
-      "Couldn’t load",
-    ),
-  );
-  const retry = page.querySelector<HTMLButtonElement>(
-    '.usage-creators button[aria-label="Retry: Started by"]',
-  );
-  expect(retry).not.toBeNull();
-  expect(retry!.closest("[hidden], [inert]")).toBeNull();
-  expect(page.querySelector(".usage-creators")?.textContent).not.toContain("Refresh");
-  const before = usageCalls(request).length;
-  retry!.click();
-  await waitForSolid(() => expect(cells(page.element)).toEqual(["20"]));
-  expect(usageCalls(request)).toHaveLength(before + 1);
-  expect(usageCalls(request).at(-1)?.[1]?.creatorModel).toEqual({
-    model: "Atlas",
-    provider: "cloud",
-  });
-  expect(page.read().data.totals?.totalTokens).toBe(100);
-});
-
-it("sends the ordinary model-only search unchanged while a comparison is selected", async () => {
-  const request = vi.fn(async (method: string, params?: Params) =>
-    method === "sessions.usage" ? report(params, atlasRows) : { providers: [] },
-  );
-  const { page } = await loadUsagePage(request);
-  const ordinary = usageCalls(request).at(-1)?.[1];
-  expect(ordinary).toMatchObject({ projection: "overview", limit: 50 });
-  expect(ordinary).not.toHaveProperty("creatorModel");
-  await pick(page.element, "Atlas, cloud");
-  await waitForSolid(() => expect(cells(page.element)).toEqual(["20"]));
-  const start = usageCalls(request).length;
-  const { filters } = page.read().callbacks;
-  filters.onQueryDraftChange("model:Atlas");
-  filters.onApplyQuery();
-  await settleUsagePage(page);
-  const search = { ...ordinary, query: "model:Atlas" };
-  expect(usageCalls(request)[start]?.[1]).toStrictEqual(search);
-  await waitForSolid(() => expect(cells(page.element)).toEqual(["20"]));
-  expect(
-    usageCalls(request)
-      .slice(start)
-      .map(([, params]) => params),
-  ).toEqual([search, { ...search, creatorModel: { model: "Atlas", provider: "cloud" } }]);
-});
-
-it("refreshes ordinary Usage even when the selected comparison keeps failing", async () => {
-  let outcome: "failed" | "partial" | "complete" = "failed";
-  let refreshed = false;
-  const request = vi.fn(async (method: string, params?: Params) => {
-    if (method !== "sessions.usage") {
-      return { providers: [] };
-    }
-    if (params?.creatorModel && outcome === "failed") {
-      throw new Error("fixture error");
-    }
-    if (params?.creatorModel && outcome === "partial") {
-      return {
-        ...report(params, []),
-        partial: { reason: "time-budget", message: "Partial results" },
+    expect(initial).toMatchObject({ projection: "overview", limit: 50 });
+    expect(initial).not.toHaveProperty("creatorModel");
+    let selected: UsageCreatorModel | undefined;
+    let lastKey: string | undefined;
+    let freshness = 0;
+    let refreshing = false;
+    let more = number === 13 ? page.querySelector<HTMLDetailsElement>(moreSelector) : null;
+    let expectedRows: Array<{ key: string; tokens: number }> = [];
+    for (const [event, state, send] of steps) {
+      const before = reads.length;
+      const previous = page.read();
+      const live = comparisons().find(active);
+      const label = steps.map(([action]) => action).join(" → ") + " at " + event;
+      await actions[event]();
+      await settleUsageTimers(page);
+      const sent = reads.slice(before);
+      expect(
+        sent.map((c) => (c.params.creatorModel ? "C" : "O")),
+        label,
+      ).toEqual(send ? [send] : []);
+      if (event === "select") {
+        selected = atlas;
+      }
+      if (event === "other") {
+        selected = other;
+      }
+      if (["clear", "denied", "identity"].includes(event)) {
+        selected = undefined;
+      }
+      if (send === "O") {
+        refreshing = ["refresh", "focus", "reconnect", "publish", "agent"].includes(event);
+      }
+      if (refreshing && ["accepted", "incomplete"].includes(event)) {
+        freshness++;
+      }
+      if (!selected || event === "retry" || event === "doubleRetry" || live?.signal?.aborted) {
+        lastKey = undefined;
+      }
+      const snapshot = page.read();
+      const scope = snapshot.data.creatorModelScope;
+      const query = ordinary().at(-1)!.params;
+      if (send === "O") {
+        expect(query).not.toHaveProperty("creatorModel");
+      }
+      if (event === "search") {
+        expect(query).toStrictEqual({ ...initial, query: searchText });
+      }
+      const expectedQuery: Partial<Record<EventName, Params>> = {
+        session: { selectedSessions: [one.key] },
+        creator: { creatorKey: "0" },
+        day: { selectedDays: ["2026-05-01"] },
+        agent: { agentId: "other" },
+        debounce: { startDate: "2026-03-03" },
+        zone: { mode: "utc" },
+        scope: { groupBy: "instance" },
+        page: { offset: 50 },
+        sort: { sort: "tokens" },
+        direction: { sortDirection: "asc" },
       };
+      if (expectedQuery[event]) {
+        expect(query).toMatchObject(expectedQuery[event]);
+      }
+      const pendingCalls = comparisons().filter(active);
+      expect(pendingCalls.length, label).toBeLessThanOrEqual(1);
+      const current = event === "restore" ? initial : query;
+      for (const call of pendingCalls) {
+        expect(call.params.creatorModel, label).toEqual(selected);
+        expect(population(call.params), label).toEqual(population(current));
+        expect(call.signal).toBeDefined();
+        if (send === "C") {
+          const key = JSON.stringify([population(current), selected, freshness]);
+          expect(key, label).not.toBe(lastKey);
+          lastKey = key;
+          if (number === 40 && event === "accepted") {
+            expect(call.params).toStrictEqual({
+              ...initial,
+              query: searchText,
+              creatorModel: atlas,
+            });
+          }
+        }
+      }
+      if (send === "C") {
+        expect(pendingCalls).toHaveLength(1);
+      }
+      if (
+        live &&
+        (send === "C" ||
+          scopeChanges.includes(event) ||
+          ["disconnect", "identity", "unmount", "search", "date", "clear", "denied"].includes(
+            event,
+          ))
+      ) {
+        expect(live.signal?.aborted, label).toBe(true);
+      }
+      if (live && ["page", "sort", "direction", "refresh", "select"].includes(event)) {
+        expect(live.signal?.aborted, label).toBe(false);
+      }
+      if (
+        [
+          "success",
+          "empty",
+          "late",
+          "reject",
+          "partial",
+          "stale",
+          "wrong",
+          "missing",
+          "unavailable",
+        ].includes(event)
+      ) {
+        expect(snapshot.data.error, label).toBe(previous.data.error);
+        expect(page.usageResult, label).toBe(previous.result);
+      }
+      if (event === "failed") {
+        expect(snapshot.data.error).toContain("ordinary failure");
+      }
+      if (event === "incomplete") {
+        expect(snapshot.data.partialNotice).toBe(partial.message);
+      }
+      if (state === "disposed") {
+        expect(scope?.rows).toBeUndefined();
+        expect(pendingCalls).toHaveLength(0);
+        expect(page.isConnected).toBe(false);
+        continue;
+      }
+      expect(scope?.model, label).toEqual(selected);
+      const status = section(page)?.querySelector("[role=status]");
+      const retry = section(page)?.querySelector(retrySelector);
+      if (state === "error" || state === "partial") {
+        expect(visible(retry), label).toBe(true);
+        expect(status?.textContent).not.toContain("Refresh");
+      } else {
+        expect(retry).toBeFalsy();
+      }
+      if (state === "ready" || state === "idle" || state === "none") {
+        expect(status, label).toBeFalsy();
+      } else {
+        expect(status?.textContent, label).toContain(messages[state]);
+        expect(visible(status), label).toBe(true);
+      }
+      const table = page.querySelector(".usage-creators-table");
+      if (state === "ready") {
+        if (event === "success") {
+          expectedRows = (query.selectedSessions ? [one] : rows).map((row, i) => ({
+            key: row.creatorKey!,
+            tokens: selected === other ? 90 - i : i + 1,
+          }));
+        }
+        expect(scope?.rows, label).toEqual(expectedRows);
+        expect(visible(table), label).toBe(true);
+        expect(cells(page.element), label).toEqual(
+          expectedRows
+            .map((r) => r.tokens)
+            .toSorted((a, b) => b - a)
+            .map(String),
+        );
+        if (number === 41 && query.selectedSessions) {
+          expect(expectedRows).toEqual([{ key: "0", tokens: 1 }]);
+        }
+      } else if (selected || event === "search" || event === "noSessions" || number === 36) {
+        expect(visible(table), label).toBe(false);
+      }
+      if (state === "idle" || number === 36) {
+        expect(visible(page.querySelector(selector))).toBe(true);
+      }
+      if (event === "clear") {
+        expect(texts(page.element, ".usage-creators-table thead th").slice(0, 4)).toEqual([
+          "Identity",
+          "Tokens",
+          "Cost",
+          "Sessions",
+        ]);
+      }
+      if ([8, 10, 13, 15, 18, 19, 22, 33].includes(number)) {
+        if (!more && state === "ready") {
+          more = page.querySelector<HTMLDetailsElement>(moreSelector)!;
+          more.open = true;
+        }
+        if (more) {
+          expect(page.querySelector(moreSelector) === more, label).toBe(true);
+          expect(more.open).toBe(true);
+        }
+      }
     }
-    return report(params, refreshed ? atlasRows : atlasRows.slice(0, 1));
-  });
-  const { page } = await loadUsagePage(request);
-  expect(page.read().data.totals?.totalTokens).toBe(20);
+    page.remove();
+  }
+});
+
+it("keeps the same expanded More node through a hidden search, page, sort and refresh", async () => {
+  const { page, actions, comparisons, ordinary } = await fixture();
+  const download = vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
+  const header = () => texts(page.element, ".usage-metric-badge strong");
+  const base = header();
   await pick(page.element, "Atlas, cloud");
-  await waitForSolid(() =>
-    expect(page.querySelector(".usage-creators [role=status]")?.textContent).toContain(
-      "Couldn’t load",
-    ),
-  );
-  expect(page.read().data.error).toBeNull();
-  expect(cells(page.element)).toEqual([]);
-  refreshed = true;
-  await page.refresh();
-  expect(page.read().data.error).toBeNull();
-  expect(page.read().data.totals?.totalTokens).toBe(100);
-  expect(page.read().data.sessions).toHaveLength(2);
-  await waitForSolid(() =>
-    expect(page.querySelector(".usage-creators [role=status]")?.textContent).toContain(
-      "Couldn’t load",
-    ),
-  );
-  expect(usageCalls(request).filter(([, params]) => params?.creatorModel)).toHaveLength(2);
-  outcome = "partial";
-  await page.refresh();
-  await waitForSolid(() =>
-    expect(page.querySelector(".usage-creators [role=status]")?.textContent).toBe(
-      "Partial results",
-    ),
-  );
-  expect(cells(page.element)).toEqual([]);
-  expect(page.querySelector(".usage-creators")?.textContent).not.toContain("No tokens recorded");
-  outcome = "complete";
-  await page.refresh();
-  await waitForSolid(() => expect(cells(page.element)).toEqual(["20"]));
+  actions.success();
+  await waitForSolid(() => expect(cells(page.element)[0]).toBe("9"));
+  expect(header()).toEqual(base);
+  const more = page.querySelector<HTMLDetailsElement>(moreSelector)!;
+  more.open = true;
+  const picker = page.querySelector(selector)!;
+  actions.search();
+  await page.updateComplete;
+  expect(page.querySelector(selector)).toBe(picker);
+  expect(visible(picker)).toBe(true);
+  expect(more.closest("[hidden][inert]")).not.toBeNull();
+  actions.restore();
+  await page.updateComplete;
+  for (const action of [actions.page, actions.sort, actions.refresh, actions.publish]) {
+    action();
+    await page.updateComplete;
+    expect(visible(more)).toBe(true);
+    actions.accepted();
+    await waitForSolid(() => expect(page.usageLoading).toBe(false));
+    if (comparisons().some(active)) {
+      actions.success();
+      await waitForSolid(() => expect(cells(page.element)[0]).toBe("9"));
+    }
+    expect(page.querySelector(moreSelector) === more).toBe(true);
+    expect(more.open).toBe(true);
+  }
+  page.read().callbacks.display.onExportCsv("daily-csv");
+  actions.accepted();
+  await waitForSolid(() => expect(download).toHaveBeenCalledOnce());
+  expect(ordinary().at(-1)!.params).not.toHaveProperty("creatorModel");
+  actions.search();
+  await page.updateComplete;
+  await pick(page.element, "Atlas, local");
+  expect(picker.textContent).toContain("Atlas · local");
+  await pick(page.element, "All models and providers");
+  expect(page.read().data.creatorModelScope).toBeNull();
+});
+
+it("shows the selected empty message outside hidden analytics", async () => {
+  const { page, actions } = await fixture();
+  actions.select();
+  actions.range();
+  actions.noSessions();
+  await waitForSolid(() => expect(page.usageLoading).toBe(false));
+  actions.empty();
+  await waitForSolid(() => {
+    const status = section(page)?.querySelector("[role=status]");
+    expect(status?.textContent).toContain("No tokens recorded");
+    expect(visible(status)).toBe(true);
+  });
+  expect(page.querySelector(selector)?.textContent).toContain("Atlas · cloud");
+});
+
+it("keeps a healthy solo picker without a duplicate ranking or error", async () => {
+  const { page, actions, comparisons } = await fixture([one]);
+  expect(visible(page.querySelector(selector))).toBe(true);
+  expect(
+    section(page)?.querySelector("[role=status],table,button[aria-label='Retry: Started by']"),
+  ).toBeNull();
+  for (const [option, model, tokens] of [
+    ["Atlas, All providers", { model: "Atlas" }, "91"],
+    ["All models, local", { provider: "local" }, "90"],
+  ] as const) {
+    await pick(page.element, option);
+    expect(comparisons().at(-1)?.params.creatorModel).toEqual(model);
+    actions.success();
+    await waitForSolid(() => expect(cells(page.element)).toEqual([tokens]));
+  }
+});
+
+it("exposes a named comparison-only Retry for partial and failed reads", async () => {
+  const { page, actions, ordinary, comparisons } = await fixture();
+  actions.select();
+  for (const action of [actions.partial, actions.reject]) {
+    action();
+    await waitForSolid(() => expect(visible(page.querySelector(retrySelector))).toBe(true));
+    page.querySelector<HTMLButtonElement>(retrySelector)!.click();
+    await page.updateComplete;
+  }
+  actions.success();
+  await waitForSolid(() => expect(cells(page.element)[0]).toBe("9"));
+  expect(ordinary()).toHaveLength(1);
+  expect(comparisons()).toHaveLength(3);
+});
+
+it("sends no requests for 100 notifications with a ready comparison", async () => {
+  const { page, actions, reads } = await fixture();
+  actions.select();
+  actions.success();
+  await waitForSolid(() => expect(cells(page.element)[0]).toBe("9"));
+  const count = reads.length;
+  for (let i = 0; i < 100; i++) {
+    actions.notify();
+  }
+  await page.updateComplete;
+  expect(reads).toHaveLength(count);
+  expect(cells(page.element)[0]).toBe("9");
 });

@@ -35,9 +35,14 @@ import type {
 
 export function createUsagePage(context: ApplicationContext) {
   let publish = () => {};
-  const notify = () => publish();
+  const notify = () => {
+    creatorModels.reconcile();
+    publish();
+  };
+  let rankingFreshness = 0;
 
   let usageSnapshot: {
+    connectionEpoch: object;
     query: SessionUsageQuery;
     result: SessionsUsageResult | null;
   } | null = null;
@@ -119,7 +124,6 @@ export function createUsagePage(context: ApplicationContext) {
       refreshPolicy.interrupt();
       manualRefreshQuery = null;
       usageRequest.reset();
-      creatorModels.cancel();
       providerUsage.cancel();
       details.cancel();
     },
@@ -136,13 +140,19 @@ export function createUsagePage(context: ApplicationContext) {
     notify();
   });
 
-  const creatorModels = createCreatorModelScope(
-    notify,
-    () => (gateway.connected && canReadUsage() ? gateway.client : null),
+  const creatorModels = createCreatorModelScope(notify, {
+    client: () => (gateway.connected && canReadUsage() ? gateway.client : null),
     currentQuery,
-    (query) => isCurrentQuery(query, "ranking"),
-    usageLoading,
-  );
+    isCurrent: (query) => isCurrentQuery(query, "ranking"),
+    freshness: () => rankingFreshness,
+    gateOpen: () =>
+      Boolean(
+        usageSnapshot?.result &&
+        isCurrentQuery(usageSnapshot.query, "ranking") &&
+        (usageSnapshot.connectionEpoch === connectionEpoch || !usageRequest.pending),
+      ),
+    primaryLoading: usageLoading,
+  });
 
   const usageRequest = createPageRequest(notify, {
     task: async (
@@ -150,7 +160,9 @@ export function createUsagePage(context: ApplicationContext) {
         client,
         query,
         refreshSessionKey,
+        refresh,
       }: {
+        refresh: boolean;
         client: GatewayBrowserClient;
         query: SessionUsageQuery;
         refreshSessionKey?: string;
@@ -158,9 +170,9 @@ export function createUsagePage(context: ApplicationContext) {
       { signal },
     ) => {
       refreshPolicy.beginSessionsLoad();
-      creatorModels.cancel();
       return {
         query,
+        refresh,
         refreshSessionKey,
         snapshot: await requestUsageSnapshot(client, query, signal),
       };
@@ -172,11 +184,14 @@ export function createUsagePage(context: ApplicationContext) {
         const result = snapshot.value;
         const refreshSummary = usageSnapshot?.result?.updatedAt !== result.updatedAt;
         usageSnapshot = {
+          connectionEpoch,
           query: value.query,
           result,
         };
         usageError = null;
-        creatorModels.resume();
+        if (value.refresh) {
+          rankingFreshness++;
+        }
         const sessionKey =
           usageSelectedSessions.length === 1 ? usageSelectedSessions[0] : undefined;
         if (sessionKey) {
@@ -257,6 +272,7 @@ export function createUsagePage(context: ApplicationContext) {
     setFilters({ startDate, endDate, scope, timeZone, creatorKey: creatorKey ?? null });
     usageAgentId = data.query.agentId;
     usageSnapshot = {
+      connectionEpoch,
       query: currentQuery(),
       result: data.result,
     };
@@ -452,16 +468,12 @@ export function createUsagePage(context: ApplicationContext) {
       !usageCacheIncomplete()
     ) {
       usageRequest.reset();
-      creatorModels.resume();
       return Promise.resolve();
     }
     routeDataEnabled = false;
     usageError = null;
-    if (refresh) {
-      creatorModels.invalidate();
-    }
     latestUsageRead = { query, querySubmission };
-    return usageRequest.run({ client, query, refreshSessionKey });
+    return usageRequest.run({ client, query, refreshSessionKey, refresh: Boolean(refresh) });
   }
 
   function setFilters(next: Partial<typeof filters>) {
@@ -776,7 +788,7 @@ export function createUsagePage(context: ApplicationContext) {
     clearDebounce("dateDebounceTimer");
     clearDebounce("queryDebounceTimer");
     refreshPolicy.dispose();
-    creatorModels.cancel();
+    creatorModels.dispose();
     usageRequest.reset();
     providerUsage.cancel();
     details.cancel();

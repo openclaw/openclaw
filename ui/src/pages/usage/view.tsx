@@ -285,7 +285,7 @@ function UsageView(props: UsageControlsProps & { loading: boolean; read: UsageRe
         </Show>
         <Show when={keepAnalytics() || props.data.creatorModelScope}>
           <UsageCreators
-            hideRanking={!showAnalytics() && props.data.creatorModelScope?.loading !== false}
+            analyticsVisible={showAnalytics()}
             groups={activeAggregates().byCreator ?? []}
             models={activeAggregates().byModel}
             modelScope={props.data.creatorModelScope}

@@ -18,7 +18,7 @@ type UsageCreatorGroup = NonNullable<SessionsUsageAggregates["byCreator"]>[numbe
 
 type UsageCreatorsProps = {
   groups: readonly UsageCreatorGroup[];
-  hideRanking?: boolean;
+  analyticsVisible?: boolean;
   models: SessionsUsageAggregates["byModel"];
   modelScope: UsageProps["data"]["creatorModelScope"];
   onModelChange: (model: CreatorModel | undefined) => void;
@@ -205,7 +205,7 @@ export function UsageCreators(props: UsageCreatorsProps) {
   };
   const byTokens = () => Boolean(props.modelScope) || props.mode === "tokens";
   const metric = () => (byTokens() ? tokens : (group: UsageCreatorGroup) => group.totals.totalCost);
-  const groups = createMemo(() => {
+  const sortedGroups = createMemo(() => {
     const value = metric();
     const scope = props.modelScope;
     const entries = scope
@@ -218,12 +218,34 @@ export function UsageCreators(props: UsageCreatorsProps) {
         creatorLabel(a).localeCompare(creatorLabel(b)),
     );
   });
+  const hasRanking = () => props.groups.length > 1 || props.selectedKey !== null;
+  const rankingVisible = () =>
+    props.modelScope
+      ? props.modelScope.status === "ready"
+      : props.analyticsVisible !== false && hasRanking();
+  const ranking = createMemo<readonly UsageCreatorGroup[]>((previous) =>
+    rankingVisible() ? sortedGroups() : (previous ?? []),
+  );
   const total = createMemo(() => {
     const value = metric();
-    return groups().reduce((sum, group) => sum + value(group), 0);
+    return ranking().reduce((sum, group) => sum + value(group), 0);
   });
-  const hasRanking = () => groups().length > 1 || props.selectedKey !== null;
-  const hideRanking = () => props.hideRanking || (!props.modelScope && !hasRanking());
+  const statusMessage = createMemo(() => {
+    switch (props.modelScope?.status) {
+      case "loading":
+        return t("usage.loading.badge");
+      case "empty":
+        return t("usage.creators.modelEmpty");
+      case "unavailable":
+        return t("usage.creators.modelUnattributed");
+      case "partial":
+        return t("usage.partialShort");
+      case "error":
+        return t("lazyView.errorTitle");
+      default:
+        return null;
+    }
+  });
   const CreatorTable = (tableProps: { rows: readonly UsageCreatorGroup[] }) => (
     <table class="usage-creators-table">
       <thead>
@@ -300,54 +322,39 @@ export function UsageCreators(props: UsageCreatorsProps) {
         description={t("usage.creators.description")}
         actions={<CreatorModelPicker {...props} />}
       >
+        <Show when={statusMessage()}>
+          <p class="muted" role="status">
+            {statusMessage()}
+            <Show
+              when={props.modelScope?.status === "partial" || props.modelScope?.status === "error"}
+            >
+              {" "}
+              <button
+                class="btn btn--sm"
+                type="button"
+                aria-label={`${t("common.retry")}: ${t("usage.creators.title")}`}
+                onClick={() => props.modelScope?.retry()}
+              >
+                {t("common.retry")}
+              </button>
+            </Show>
+          </p>
+        </Show>
         <div
-          hidden={hideRanking()}
-          inert={hideRanking()}
+          hidden={!rankingVisible()}
+          inert={!rankingVisible()}
           class={[
             "usage-panel usage-creators",
             { "usage-creators--scoped": Boolean(props.modelScope) },
           ]}
         >
-          <Show when={props.modelScope?.partial}>
-            <p class="muted" role="status">
-              {t("usage.partialShort")}
-            </p>
+          <Show when={ranking().length}>
+            <CreatorTable rows={ranking().slice(0, 8)} />
           </Show>
-          <Show
-            when={props.modelScope ? groups().length > 0 : hasRanking()}
-            fallback={
-              props.modelScope &&
-              !props.modelScope.partial && (
-                <p class="muted" role="status">
-                  {props.modelScope?.rows ? (
-                    t("usage.creators.modelEmpty")
-                  ) : props.modelScope?.loading ? (
-                    t("usage.loading.badge")
-                  ) : props.modelScope?.unavailable ? (
-                    t("usage.creators.modelUnattributed")
-                  ) : (
-                    <>
-                      {t("lazyView.errorTitle")}{" "}
-                      <button
-                        class="btn btn--sm"
-                        type="button"
-                        aria-label={`${t("common.retry")}: ${t("usage.creators.title")}`}
-                        onClick={() => props.modelScope?.retry()}
-                      >
-                        {t("common.retry")}
-                      </button>
-                    </>
-                  )}
-                </p>
-              )
-            }
-          >
-            <CreatorTable rows={groups().slice(0, 8)} />
-          </Show>
-          {groups().length > 8 ? (
+          {ranking().length > 8 ? (
             <details class="usage-creators-more">
-              <summary>{t("usage.creators.more", { count: String(groups().length - 8) })}</summary>
-              <CreatorTable rows={groups().slice(8)} />
+              <summary>{t("usage.creators.more", { count: String(ranking().length - 8) })}</summary>
+              <CreatorTable rows={ranking().slice(8)} />
             </details>
           ) : undefined}
         </div>

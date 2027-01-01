@@ -9,97 +9,137 @@ function sameCreatorModel(a: UsageCreatorModel | undefined, b: CreatorModel | un
   return a?.provider === b?.provider && a?.model === b?.model;
 }
 
+type ComparisonKey = {
+  client: GatewayBrowserClient;
+  query: SessionUsageQuery;
+  model: CreatorModel;
+  freshness: number;
+};
+
+type ComparisonOutcome =
+  | {
+      kind: "rows";
+      rows: Array<{ key: string; tokens: number }>;
+      groups: SessionsUsageResult["aggregates"]["byCreator"];
+    }
+  | { kind: "unavailable" }
+  | { kind: "partial" }
+  | { kind: "error" };
+
+type ComparisonEntry = ComparisonKey & { outcome: ComparisonOutcome };
+
+function outcome(result: SessionsUsageResult, model: CreatorModel): ComparisonOutcome {
+  const usage = result.overview?.creatorModelUsage;
+  if (!usage || !sameCreatorModel(usage, model)) {
+    return { kind: "error" };
+  }
+  if (result.partial || (result.cacheStatus && result.cacheStatus.status !== "fresh")) {
+    return { kind: "partial" };
+  }
+  if (usage.unavailable) {
+    return { kind: "unavailable" };
+  }
+  return usage.rows
+    ? { kind: "rows", rows: usage.rows, groups: result.aggregates.byCreator }
+    : { kind: "error" };
+}
+
 export function createCreatorModelScope(
   notify: () => void,
-  client: () => GatewayBrowserClient | null,
-  currentQuery: () => SessionUsageQuery,
-  isCurrent: (query: SessionUsageQuery) => boolean,
-  overviewLoading: () => boolean,
+  inputs: {
+    client: () => GatewayBrowserClient | null;
+    currentQuery: () => SessionUsageQuery;
+    isCurrent: (query: SessionUsageQuery) => boolean;
+    freshness: () => number;
+    gateOpen: () => boolean;
+    primaryLoading: () => boolean;
+  },
 ) {
-  let model: CreatorModel | undefined;
-  let report:
-    | {
-        query: SessionUsageQuery;
-        partial: boolean;
-        usage: NonNullable<NonNullable<SessionsUsageResult["overview"]>["creatorModelUsage"]>;
-        groups: SessionsUsageResult["aggregates"]["byCreator"];
-      }
-    | undefined;
-
-  function accept(query: SessionUsageQuery, result: SessionsUsageResult) {
-    const usage = result.overview?.creatorModelUsage;
-    report =
-      usage && sameCreatorModel(usage, model)
-        ? {
-            query,
-            usage,
-            groups: result.aggregates.byCreator,
-            partial: Boolean(
-              result.partial || (result.cacheStatus && result.cacheStatus.status !== "fresh"),
-            ),
-          }
-        : undefined;
+  let selected: CreatorModel | undefined;
+  let entry: ComparisonEntry | undefined;
+  let inFlight: ComparisonKey | undefined;
+  function settle(result?: SessionsUsageResult) {
+    if (inFlight) {
+      entry = {
+        ...inFlight,
+        outcome: result ? outcome(result, inFlight.model) : { kind: "error" },
+      };
+      inFlight = undefined;
+    }
   }
   const request = createPageRequest(notify, {
-    task: async (
-      args: { client: GatewayBrowserClient; query: SessionUsageQuery; model: CreatorModel },
-      { signal },
-    ) => ({
-      query: args.query,
-      result: await requestSessionUsage(args.client, args.query, {
-        projection: "overview",
-        creatorModel: args.model,
-        signal,
-      }),
-    }),
-    onComplete: ({ query, result }) => accept(query, result),
-    onError: () => {
-      report = undefined;
-    },
+    task: ({ client, query, model }: ComparisonKey, { signal }) =>
+      requestSessionUsage(client, query, { projection: "overview", creatorModel: model, signal }),
+    onComplete: settle,
+    onError: () => settle(),
   });
-  function load() {
-    const connection = client();
-    if (!model || !connection || overviewLoading()) {
-      return false;
+  function matches(key: ComparisonKey) {
+    return sameCreatorModel(key.model, selected) && inputs.isCurrent(key.query);
+  }
+  function reconcile() {
+    const client = selected && inputs.client();
+    const current = (key: ComparisonKey) =>
+      key.client === client && key.freshness === inputs.freshness() && matches(key);
+    if (inFlight && !current(inFlight)) {
+      request.cancel();
+      inFlight = undefined;
     }
-    void request.run({ client: connection, query: currentQuery(), model });
-    return true;
+    if (!selected || !client || inFlight || (entry && current(entry)) || !inputs.gateOpen()) {
+      return;
+    }
+    inFlight = {
+      client,
+      model: selected,
+      query: inputs.currentQuery(),
+      freshness: inputs.freshness(),
+    };
+    void request.run(inFlight);
+  }
+  function retry() {
+    entry = undefined;
+    reconcile();
+    notify();
+  }
+  function read() {
+    if (!selected) {
+      return null;
+    }
+    const current = entry && matches(entry) ? entry : undefined;
+    const fresh = current?.freshness === inputs.freshness();
+    const value = current?.outcome;
+    if (value?.kind === "rows" && (fresh || value.rows.length > 0)) {
+      return {
+        model: selected,
+        status: value.rows.length ? "ready" : "empty",
+        rows: value.rows,
+        groups: value.groups,
+        retry,
+      } as const;
+    }
+    if (fresh && value && value.kind !== "rows") {
+      return { model: selected, status: value.kind, retry } as const;
+    }
+    return {
+      model: selected,
+      status: inFlight || inputs.primaryLoading() ? "loading" : "idle",
+      retry,
+    } as const;
   }
   return {
-    cancel: request.cancel,
-    resume() {
-      if (!request.pending && (!report || !isCurrent(report.query))) {
-        load();
-      }
-    },
     select(next: CreatorModel | undefined) {
-      if (sameCreatorModel(model, next)) {
+      if (sameCreatorModel(selected, next)) {
         return;
       }
-      request.cancel();
-      model = next;
-      report = undefined;
-      if (!next || !load()) {
-        notify();
-      }
+      selected = next;
+      retry();
     },
-    invalidate() {
-      report = undefined;
-    },
-    read() {
-      if (!model) {
-        return null;
-      }
-      const current = report && isCurrent(report.query) ? report : undefined;
-      return {
-        model,
-        rows: current?.partial ? undefined : current?.usage.rows,
-        unavailable: current?.usage.unavailable,
-        partial: current?.partial,
-        groups: current?.groups,
-        loading: !current && (overviewLoading() || request.pending),
-        retry: load,
-      };
+    reconcile,
+    retry,
+    read,
+    dispose() {
+      selected = undefined;
+      entry = undefined;
+      reconcile();
     },
   };
 }
