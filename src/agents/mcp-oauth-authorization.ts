@@ -1,3 +1,4 @@
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { withOpenClawStateLeaseAsync } from "../state/openclaw-state-lease.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { McpConnectionAuthorityError } from "./mcp-connection-authority-error.js";
@@ -8,12 +9,20 @@ import {
 } from "./mcp-oauth-authorization-facts.js";
 import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { retainMcpOAuthAuthorizationState } from "./mcp-oauth-store.authorization.js";
-import { mutateMcpOAuthStore, readMcpOAuthStoreReadOnly } from "./mcp-oauth-store.js";
+import {
+  mutateMcpOAuthStore,
+  readMcpOAuthStoreReadOnly,
+  type McpOAuthStore,
+} from "./mcp-oauth-store.js";
 
 export async function captureMcpOAuthAuthorization(params: {
   identity: McpOAuthIdentity;
   assertCurrent: () => void;
-}): Promise<McpConnectionAuthority> {
+  preparationSignal?: AbortSignal;
+  onMigrationIdentity?: (identity: { authorizationId: string; headerDigest: string }) => void;
+}): Promise<
+  McpConnectionAuthority & { retirementSignal: AbortSignal; revalidateStream: () => Promise<void> }
+> {
   const storeKey = params.identity.storeKey;
   const assertCaller = params.assertCurrent;
   const context = captureOpenClawStateWorkerContext();
@@ -28,18 +37,23 @@ export async function captureMcpOAuthAuthorization(params: {
   };
   assertSource();
   const owner = retainMcpOAuthAuthorizationState(context.admission, storeKey);
-  const readCanonical = async () => {
-    assertSource();
-    const publish = owner.prepareRead();
-    const store = await readMcpOAuthStoreReadOnly(storeKey, context).catch(() => {
+  const readStore = () =>
+    readMcpOAuthStoreReadOnly(storeKey, context).catch(() => {
       assertSource();
       throw new McpConnectionAuthorityError("unavailable");
     });
+  const readCanonical = async (): Promise<McpOAuthStore> => {
+    assertSource();
+    const publish = owner.prepareRead();
+    const store = await readStore();
     assertSource();
     publish(projectMcpOAuthAuthorization(store));
     return store;
   };
   try {
+    if (params.preparationSignal) {
+      await owner.waitForSettledRead(params.preparationSignal);
+    }
     let store = await readCanonical();
     if (
       !hasMcpOAuthAuthorization(store) ||
@@ -67,35 +81,84 @@ export async function captureMcpOAuthAuthorization(params: {
       throw new McpConnectionAuthorityError("retired");
     }
     let observation: "ready" | "pending" | "unavailable" = "ready";
-    const assertCurrent = () => {
+    const disposed = new AbortController();
+    const retirementSignal = AbortSignal.any([disposed.signal, owner.retirementSignal()]);
+    const assertGrant = () => {
       assertSource();
       owner.assertAuthorization(authorizationId);
+      if (retirementSignal.aborted) {
+        throw new McpConnectionAuthorityError("retired");
+      }
+    };
+    const assertObservation = () => {
+      assertSource();
       if (observation !== "ready") {
         throw new McpConnectionAuthorityError("unavailable");
       }
     };
+    const assertCurrent = () => {
+      assertGrant();
+      assertObservation();
+    };
     assertCurrent();
+    if (params.onMigrationIdentity && store.tokens?.access_token) {
+      params.onMigrationIdentity({
+        authorizationId,
+        headerDigest: sha256Hex("Bearer " + store.tokens.access_token),
+      });
+    }
     return {
       authorizationId,
+      retirementSignal,
       assertCurrent,
-      async revalidate() {
+      async revalidateStream() {
+        assertObservation();
+        const observe = owner.prepareStreamRead(authorizationId, retirementSignal);
+        let snapshot = await readStore();
         assertSource();
-        owner.assertAuthorization(authorizationId);
+        if (snapshot.refreshClaim && snapshot.authorizationId === authorizationId) {
+          snapshot = await withOpenClawStateLeaseAsync(
+            {
+              scope: "core:mcp-oauth",
+              key: storeKey,
+              leaseMs: 60_000,
+              waitMs: 30_000,
+              signal: retirementSignal,
+            },
+            context,
+            async (lease) => {
+              const settled = await readStore();
+              await lease.assertOwned();
+              return settled;
+            },
+          );
+          assertSource();
+          if (snapshot.refreshClaim) {
+            throw new McpConnectionAuthorityError("unavailable");
+          }
+        }
+        await observe(projectMcpOAuthAuthorization(snapshot));
+        assertObservation();
+      },
+      async revalidate() {
+        assertGrant();
         if (observation === "pending") {
           throw new McpConnectionAuthorityError("unavailable");
         }
         observation = "pending";
         try {
           await readCanonical();
-          assertSource();
-          owner.assertAuthorization(authorizationId);
+          assertGrant();
           observation = "ready";
         } catch (error) {
           observation = "unavailable";
           throw error;
         }
       },
-      dispose: owner.release,
+      dispose() {
+        owner.release();
+        disposed.abort();
+      },
     };
   } catch (error) {
     owner.release();

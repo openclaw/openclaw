@@ -1,7 +1,7 @@
 import { rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, assert, beforeAll, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
 import { setInternalSteeringPreparation } from "../../packages/agent-core/src/internal-hooks.js";
 import { PendingMessageQueue } from "../../packages/agent-core/src/pending-message-queue.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
@@ -20,7 +20,6 @@ import {
   ingressInput,
   ingressMessage,
 } from "../channels/message-access/host-ingress.test-support.js";
-import { resolveBaseConversationId } from "../channels/plugins/session-conversation.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
   loadTranscriptEvents,
@@ -298,10 +297,6 @@ it("stops only the removed person's runs in that session, keeps partial output a
       },
     },
   );
-});
-
-beforeAll(() => {
-  resolveBaseConversationId("webchat", "user:warm-up");
 });
 
 afterEach(() => {

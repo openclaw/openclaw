@@ -32,7 +32,10 @@ import {
   resolveDatabasePath,
   resolveOpenClawStateDirForDatabasePath,
 } from "../state/openclaw-state-db.paths.js";
-import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
+import {
+  captureOpenClawStateReadWorkerContext,
+  captureOpenClawStateWorkerContext,
+} from "../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-store.js";
 import type { ExecAuthorizationWorkerOperations } from "./exec-approvals-authorization.worker-contract.js";
@@ -173,7 +176,21 @@ export async function readExecApprovalsSnapshotAsync(
   }
 }
 
-function failClosedAfterRead(reader: string, error: unknown): ExecApprovalsFile {
+export function loadExecApprovals(): ExecApprovalsFile {
+  try {
+    return readExecApprovalsSnapshot().file;
+  } catch (error) {
+    if (!(error instanceof ExecApprovalsStoreUnavailableError)) {
+      throw error;
+    }
+    return failClosedExecApprovals("loadExecApprovals", error);
+  }
+}
+
+function failClosedExecApprovals(reader: string, error: unknown): ExecApprovalsFile {
+  if (error instanceof ExecApprovalsMigrationRequiredError) {
+    throw error;
+  }
   const cause = error instanceof ExecApprovalsStoreUnavailableError ? error.cause : error;
   if (isStateDatabaseReadAdmissionInvalidatedError(cause)) {
     warnFailClosed(
@@ -189,14 +206,12 @@ function failClosedAfterRead(reader: string, error: unknown): ExecApprovalsFile 
   return createFailClosedExecApprovalsFallback();
 }
 
-export function loadExecApprovals(): ExecApprovalsFile {
+export async function loadCurrentExecApprovalsPolicy(): Promise<ExecApprovalsFile> {
   try {
-    return readExecApprovalsSnapshot().file;
+    const { file } = await readPreparedExecApprovals(captureOpenClawStateReadWorkerContext());
+    return file.socket ? stripExecApprovalsSocketCredentials(file) : file;
   } catch (error) {
-    if (!(error instanceof ExecApprovalsStoreUnavailableError)) {
-      throw error;
-    }
-    return failClosedAfterRead("loadExecApprovals", error);
+    return failClosedExecApprovals("loadCurrentExecApprovalsPolicy", error);
   }
 }
 
@@ -209,10 +224,7 @@ export function loadExecApprovalsReadOnly(): ExecApprovalsFile {
       ) ?? snapshotFromExecApprovalsRow({ path: displayPath })
     ).file;
   } catch (error) {
-    if (error instanceof ExecApprovalsMigrationRequiredError) {
-      throw error;
-    }
-    return failClosedAfterRead("loadExecApprovalsReadOnly", error);
+    return failClosedExecApprovals("loadExecApprovalsReadOnly", error);
   }
 }
 
@@ -249,10 +261,7 @@ export async function readExecApprovalsPolicyReadOnlyAsync(
         : await readPreparedExecApprovals(captureOpenClawStateWorkerContext(owner));
     return { file: snapshot.file, revision: JSON.stringify([stateDbPath, snapshot.hash]) };
   } catch (error) {
-    if (error instanceof ExecApprovalsMigrationRequiredError) {
-      throw error;
-    }
-    return { file: failClosedAfterRead("readExecApprovalsPolicyReadOnlyAsync", error) };
+    return { file: failClosedExecApprovals("readExecApprovalsPolicyReadOnlyAsync", error) };
   }
 }
 

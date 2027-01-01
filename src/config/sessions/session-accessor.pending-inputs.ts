@@ -275,13 +275,17 @@ export function bindSessionPendingInputSources(
 }
 
 type PendingInputStageOptions = PendingInputRequest & {
+  recordingLeaf?: string | null;
   lifecycleAdmission?: SessionInputLifecycleAdmission;
   inputAlreadyAccepted?: boolean;
   onCommitted?: (receipt: SessionPendingInputReceipt) => void;
   authority?: SessionPendingInputAuthority;
   recoverySource?: origin.QueuedOperatorRecoverySource;
   scriptWakeOrigin?: ScriptWakeOrigin;
-  recoverQueuedInput?: Pick<SessionPendingInputRow, "input_id" | "request_hash" | "message_json">;
+  recoverQueuedInput?: Pick<
+    SessionPendingInputRow,
+    "input_id" | "request_hash" | "message_json"
+  > & { failedTask?: true };
   trackCompletion?: boolean;
   retryCancelled?: boolean;
   reattachInputId?: string;
@@ -460,10 +464,12 @@ async function stagePreparedPendingInput(
       sessionId: scope.sessionId,
       idempotencyKey: preparedRequest.idempotencyKey,
     };
+    const failedTaskRetry =
+      options.retryCancelled && options.recoverQueuedInput?.failedTask === true;
     const snapshot = await store.read({
       ...identity,
       kind: "stage",
-      trackCompletion: options.trackCompletion === true,
+      trackCompletion: options.trackCompletion === true || failedTaskRetry === true,
     });
     if (snapshot.kind !== "stage") {
       throw new Error("Pending input read returned a different operation");
@@ -487,11 +493,15 @@ async function stagePreparedPendingInput(
       recovery &&
       (!existing ||
         (existing.state !== "queued" && !retriesCancelled) ||
+        (failedTaskRetry &&
+          (existing.state !== "cancelled" ||
+            existing.end_cause !== "failed" ||
+            identity.idempotencyKey !== existing.run_id + ":user")) ||
         existing.input_id !== recovery.input_id ||
         existing.request_hash !== recovery.request_hash ||
         existing.message_json !== recovery.message_json ||
         existing.consumed_event_id != null ||
-        previous ||
+        (previous && isFinalInputCompletion(previous.outcome)) ||
         committed)
     ) {
       return undefined;
@@ -853,6 +863,7 @@ async function stagePreparedPendingInput(
             ...settlementIdentity(),
             kind: "stage",
             expected: snapshot,
+            recordingLeaf: options.recordingLeaf,
             trackCompletion: options.trackCompletion === true,
             inputId,
             messageJson,

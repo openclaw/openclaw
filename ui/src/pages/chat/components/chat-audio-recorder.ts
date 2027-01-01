@@ -25,6 +25,7 @@ export function createComposerAudioRecorder(
   callbacks: { ready: () => void; cancel: (message?: string) => void; limit: () => void },
   recordingRevision?: string,
 ) {
+  const recordingTarget = controls.recordingTarget?.();
   const inputLevel = new RealtimeTalkLevelSignal();
   const pump = new RealtimeTalkPcmInputPump();
   const input = new RealtimeTalkInputOwner((message) => callbacks.cancel(message));
@@ -119,6 +120,7 @@ export function createComposerAudioRecorder(
       const admitted = appendChatAttachmentFiles([file], controls, {
         recordedAudio: true,
         recordingRevision,
+        recordingTarget,
         onSettled: (clip) =>
           resolve(
             Boolean(clip && currentAttachments(controls).some((item) => item.id === clip.id)),

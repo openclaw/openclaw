@@ -51,6 +51,7 @@ import {
 import {
   commitExecAuthorizations,
   ensureExecApprovalsSnapshot,
+  loadCurrentExecApprovalsPolicy,
   loadExecApprovals,
   loadExecApprovalsReadOnly,
   loadExecApprovalsReadOnlyAsync,
@@ -272,6 +273,17 @@ describe("exec approvals SQLite store", () => {
       );
     },
   );
+
+  it("identifies the current policy reader when the store is unavailable", async () => {
+    makeStateDatabaseUnavailable();
+    expect((await loadCurrentExecApprovalsPolicy()).defaults).toMatchObject({
+      security: "deny",
+      ask: "off",
+    });
+    expect(loggerWarn.mock.calls[0]?.[0]).toBe(
+      "loadCurrentExecApprovalsPolicy: exec approvals SQLite state is unavailable; returning deny defaults",
+    );
+  });
 
   it("fails closed for an unavailable synchronous read-only owner", () => {
     makeStateDatabaseUnavailable();

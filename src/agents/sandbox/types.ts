@@ -156,6 +156,14 @@ export type SandboxContext = {
   browser?: SandboxBrowserContext;
   fsBridge?: SandboxFsBridge;
   backend?: SandboxBackendHandle;
+  /** Copies sandbox changes to the project folder. Without `defer`, every operation waits for it. */
+  workspaceSync?: {
+    defer: () => void;
+    /** Resolves when the project folder has all changes. Rejects as long as they cannot be copied. */
+    settle: () => Promise<void>;
+    /** Ends `defer`, waits, and reports a failure in the chat. */
+    finish: () => Promise<void>;
+  };
   placement?: true;
   /** Paired node hosting a placed session; its commands are reviewed as host=node commands. */
   placementNodeId?: string;
