@@ -131,6 +131,7 @@ export function applyChannelDoctorCompatibilityMigrations(
   next: Record<string, unknown>;
   changes: string[];
   warnings?: string[];
+  incomplete?: boolean;
 } {
   // SAFETY: Compatibility hooks accept legacy config before canonical validation.
   const config = cfg as OpenClawConfig;
@@ -162,12 +163,13 @@ export function applyChannelDoctorCompatibilityMigrations(
   );
   const plugins =
     options.pluginContracts === false
-      ? { config: bundled.config, changes: [] }
+      ? { config: bundled.config, changes: [], incomplete: false }
       : options.pluginCompatibility.applyCompatibilityMigrations(bundled.config);
   const warnings = [...new Set([...(bundled.warnings ?? []), ...(plugins.warnings ?? [])])];
   return {
     next: plugins.config,
     changes: [...changes, ...bundled.changes, ...plugins.changes],
     ...(warnings.length ? { warnings } : {}),
+    ...(bundled.incomplete || plugins.incomplete ? { incomplete: true } : {}),
   };
 }

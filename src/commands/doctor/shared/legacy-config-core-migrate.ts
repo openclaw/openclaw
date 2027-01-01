@@ -80,6 +80,7 @@ export async function normalizeCompatibilityConfigValues(
   config: OpenClawConfigWithLegacyRoster;
   changes: string[];
   warnings?: string[];
+  incomplete?: boolean;
 }> {
   if (!isRecord(raw)) {
     throw new TypeError("Compatibility config normalization requires an object");
@@ -140,5 +141,6 @@ export async function normalizeCompatibilityConfigValues(
     config: inheritLegacyDefaultAgentId(raw, next),
     changes,
     ...(warnings.length ? { warnings } : {}),
+    ...(channels.incomplete ? { incomplete: true } : {}),
   };
 }

@@ -150,10 +150,11 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
   const configRepairWarnings: string[] = [...(preflight.warnings ?? [])];
   let repairIncomplete = false;
   const applyConfigMutation = (
-    mutation: DoctorConfigMutationResult & { warnings?: string[] },
+    mutation: DoctorConfigMutationResult & { warnings?: string[]; incomplete?: boolean },
     fixHint: string,
     options: { sanitize?: boolean; emitWarnings?: boolean } = {},
   ): void => {
+    repairIncomplete ||= mutation.incomplete === true;
     changesPanelSink.emit(mutation.changes, options.sanitize ? { sanitize: true } : {});
     if (options.emitWarnings !== false && mutation.warnings?.length) {
       notes.emitDoctorNotes({ note, warningNotes: mutation.warnings });
@@ -522,7 +523,7 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
     );
     state = repairSequence.state;
     configRepairWarnings.push(...repairSequence.repairWarningNotes);
-    repairIncomplete = repairSequence.repairIncomplete;
+    repairIncomplete ||= repairSequence.repairIncomplete;
     configAdvisories.push(...repairSequence.advisoryNotes);
     if (referenceSource) {
       referenceSource.installedPluginIdRecovery = new Map([

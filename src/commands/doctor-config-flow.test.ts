@@ -87,15 +87,18 @@ vi.mock("../channels/plugins/bootstrap-registry.js", () => ({
   getBootstrapChannelPlugin: vi.fn((_channelId: string) => undefined),
 }));
 
+const channelCompatibility = vi.hoisted(() => ({ useActual: false }));
 vi.mock("./doctor/shared/channel-legacy-config-migrate.js", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("./doctor/shared/channel-legacy-config-migrate.js")>();
   return {
     ...actual,
-    applyChannelDoctorCompatibilityMigrations: (cfg: Record<string, unknown>) => ({
-      next: cfg,
-      changes: [],
-    }),
+    applyChannelDoctorCompatibilityMigrations: (
+      ...args: Parameters<typeof actual.applyChannelDoctorCompatibilityMigrations>
+    ) =>
+      channelCompatibility.useActual
+        ? actual.applyChannelDoctorCompatibilityMigrations(...args)
+        : { next: args[0], changes: [] },
   };
 });
 
@@ -294,6 +297,7 @@ describe("doctor config flow", () => {
     callGatewayMock.mockReset();
     callGatewayMock.mockResolvedValue({});
     runDoctorRepairSequenceMock.mockReset();
+    channelCompatibility.useActual = false;
     preflightFacts.value = {};
     installRecords.value = undefined;
     createDoctorPluginMetadataSnapshotScopeParamsMock.mockClear();
@@ -634,6 +638,36 @@ describe("doctor config flow", () => {
     );
     expect(result.cfg).toEqual(input);
     expect(result.shouldWriteConfig).toBe(false);
+  });
+
+  it("reports an unfinished repair when a named Matrix account keeps ambiguous text", async () => {
+    channelCompatibility.useActual = true;
+    mockRepair();
+    const bot2 = { dm: { policy: "allowlist", allowFrom: "@alice:example.org,bob" } };
+    const config = {
+      channels: {
+        matrix: {
+          dm: { policy: "allowlist", allowFrom: "@alice:example.org,@bob:example.org" },
+          accounts: { bot2 },
+        },
+      },
+    };
+
+    await using first = await runConfig({ config, repair: true });
+    expect(first.cfg.channels?.matrix).toMatchObject({
+      dm: { allowFrom: ["@alice:example.org", "@bob:example.org"] },
+      accounts: { bot2 },
+    });
+    expect(first.shouldWriteConfig).toBe(true);
+    expect(first.repairIncomplete).toBe(true);
+
+    await using second = await runConfig({
+      config: { channels: { matrix: { accounts: { bot2 } } } },
+      repair: true,
+    });
+    expect(second.cfg.channels?.matrix).toMatchObject({ accounts: { bot2 } });
+    expect(second.repairIncomplete).toBe(true);
+    expect(noteText("Doctor warnings")).toContain("channels.matrix.accounts.bot2.dm.allowFrom");
   });
 
   it.each([
