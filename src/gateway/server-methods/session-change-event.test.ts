@@ -23,6 +23,7 @@ import {
 } from "../../infra/agent-run-registry.js";
 import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
+import { emitSessionIdentityMutation } from "../../sessions/session-lifecycle-events.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { createSessionRowPlacementProjection } from "../session-row-placement-projection.js";
 import {
@@ -818,6 +819,38 @@ describe("sessions.changed settlement notices", () => {
       .map(([, payload]) => (payload as { reason?: string }).reason);
     expect(reasons).not.toContain("agent.input.settled");
     expect(reasons).toContain("reset");
+  });
+
+  it("drops a kept settlement once a reset commits, before its notice arrives", async () => {
+    const context = createContext(new Set(["conn-1"]), { agents: { entries: { main: {} } } });
+    const held = createDeferred();
+    holdExactPreparation(getSessionRowProjection(context)!, Promise.resolve(), held.promise);
+    const target = { sessionKey, agentId: "main" };
+    await emitAndSettleLeading(context, { ...target, reason: "send" });
+    emitSessionsChanged(context, { ...target, reason: "agent.input.settled" });
+    mocks.rowLabel = "patched";
+    emitSessionsChanged(context, { ...target, reason: "patch" });
+    await vi.advanceTimersByTimeAsync(100);
+    emitSessionIdentityMutation({
+      databaseIdentity: "sessions",
+      agentId: "main",
+      kind: "reset",
+      previous: { sessionId: "before", sessionKeys: [sessionKey] },
+      current: { sessionId: "before", sessionKeys: [sessionKey] },
+    });
+    held.resolve();
+    await flushPendingSessionsChangedEvents(context);
+    const reasons = () =>
+      broadcasts(context)
+        .filter(([event]) => event === "sessions.changed")
+        .map(([, payload]) => (payload as { reason?: string }).reason);
+    const beforeNotice = reasons();
+    emitSessionsChanged(context, { ...target, reason: "reset" });
+    await flushPendingSessionsChangedEvents(context);
+
+    expect(beforeNotice).not.toContain("agent.input.settled");
+    expect(reasons()).not.toContain("agent.input.settled");
+    expect(reasons()).toContain("reset");
   });
 
   it("lets a newer row update replace a waiting row update as before", async () => {

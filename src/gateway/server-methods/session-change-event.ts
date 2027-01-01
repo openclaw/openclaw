@@ -3,6 +3,10 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessageWithCode } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
+import {
+  onSessionIdentityMutation,
+  type SessionIdentityMutation,
+} from "../../sessions/session-lifecycle-events.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { runOutsideAsyncWorkScope } from "../../shared/async-work-scope.js";
 import { bumpGatewayAccessRevision } from "../gateway-access-revision.js";
@@ -88,6 +92,27 @@ const SESSIONS_CHANGED_MAX_WAIT_MS = 500;
 const log = createSubsystemLogger("gateway/session-events");
 const sessionChangeOwners = new WeakMap<object, SessionChangeOwner>();
 const pendingSessionChanges = new Set<PendingSessionChange>();
+let stopCommittedLifecycleWatch: (() => void) | undefined;
+
+function supersedeCommittedLifecycle(mutation: SessionIdentityMutation): void {
+  const sessionKeys =
+    mutation.kind === "delete"
+      ? mutation.previous.sessionKeys
+      : [...mutation.previous.sessionKeys, ...mutation.current.sessionKeys];
+  const scope: SessionEventAgentScope = [mutation.agentId, mutation.agentId, undefined];
+  for (const pending of pendingSessionChanges) {
+    const cfg = pending.context.getRuntimeConfig();
+    if (
+      sessionKeys.some(
+        (sessionKey) =>
+          sessionChangeKey(cfg, { sessionKey, reason: mutation.kind }, scope) === pending.key,
+      )
+    ) {
+      pending.settlement = undefined;
+      pending.lifecycleRevision += 1;
+    }
+  }
+}
 
 function ownerFor(context: object): SessionChangeOwner {
   let owner = sessionChangeOwners.get(context);
@@ -327,6 +352,10 @@ function broadcastSessionsChanged(
 
 function releasePendingSessionChange(pending: PendingSessionChange): void {
   pendingSessionChanges.delete(pending);
+  if (pendingSessionChanges.size === 0) {
+    stopCommittedLifecycleWatch?.();
+    stopCommittedLifecycleWatch = undefined;
+  }
   pending.owner.pending.delete(pending.key);
   if (pending.owner.pending.size === 0) {
     pending.owner.unregister?.();
@@ -585,6 +614,7 @@ export function emitSessionsChanged(
   };
   owner.pending.set(publicationKey, next);
   pendingSessionChanges.add(next);
+  stopCommittedLifecycleWatch ??= onSessionIdentityMutation(supersedeCommittedLifecycle);
   next.timer = setTimeout(
     () => finishPendingSessionChange(next),
     SESSIONS_CHANGED_DEBOUNCE_MS,
