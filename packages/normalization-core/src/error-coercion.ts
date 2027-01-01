@@ -79,38 +79,26 @@ function readErrorText(value: object, key: "message" | "name"): string | undefin
   return typeof field === "string" ? field : undefined;
 }
 
-function formatStatusAndCode(
-  value: unknown,
-  replacer?: FormatErrorMessageOptions["replacer"],
-): string | undefined {
-  if ((typeof value !== "object" || value === null) && typeof value !== "function") {
-    return undefined;
-  }
-  try {
-    if (Object.keys(value).some((key) => key !== "status" && key !== "code")) {
-      return undefined;
-    }
-  } catch {}
-  const statusValue = readProperty(value, "status");
-  const codeValue = readProperty(value, "code", replacer);
-  if (statusValue === undefined && codeValue === undefined) {
-    return undefined;
-  }
-  const statusText =
-    typeof statusValue === "string" || typeof statusValue === "number"
-      ? String(statusValue)
-      : "unknown";
-  const codeText =
-    typeof codeValue === "string" || typeof codeValue === "number" ? String(codeValue) : "unknown";
-  return `status=${statusText} code=${codeText}`;
+function stringifyCodeOrStatus(value: unknown): string | undefined {
+  return typeof value === "string" || typeof value === "number" ? String(value) : undefined;
 }
 
-function stringifyUnknown(
-  value: unknown,
-  replacer?: FormatErrorMessageOptions["replacer"],
-): string {
+function formatNonError(value: unknown, replacer?: FormatErrorMessageOptions["replacer"]): string {
   if (value === null || (typeof value !== "object" && typeof value !== "function")) {
     return String(value);
+  }
+  let statusOnly = true;
+  try {
+    statusOnly = Object.keys(value).every((key) => key === "status" || key === "code");
+  } catch {}
+  if (statusOnly) {
+    const status = readProperty(value, "status");
+    const code = readProperty(value, "code", replacer);
+    if (status !== undefined || code !== undefined) {
+      const statusText = stringifyCodeOrStatus(status) ?? "unknown";
+      const codeText = stringifyCodeOrStatus(code) ?? "unknown";
+      return `status=${statusText} code=${codeText}`;
+    }
   }
   try {
     const json = JSON.stringify(value, replacer);
@@ -164,10 +152,7 @@ export function formatErrorMessage(
       seenMessages.add(message);
     };
     if (options.includeCode) {
-      const code = readProperty(value, "code", options.replacer);
-      if (typeof code === "string" || typeof code === "number") {
-        appendCauseMessage(String(code));
-      }
+      appendCauseMessage(stringifyCodeOrStatus(readProperty(value, "code", options.replacer)));
     }
     const causes = collectErrorGraphCandidates(value, readErrorCauses);
     for (const cause of causes.slice(1)) {
@@ -178,21 +163,13 @@ export function formatErrorMessage(
         } else {
           appendCauseMessage(message);
         }
-        const code = readProperty(cause, "code", options.replacer);
-        if (typeof code === "string" || typeof code === "number") {
-          appendCauseMessage(String(code));
-        }
-      } else if (typeof cause === "string") {
-        appendCauseMessage(cause);
+        appendCauseMessage(stringifyCodeOrStatus(readProperty(cause, "code", options.replacer)));
       } else {
-        appendCauseMessage(
-          formatStatusAndCode(cause, options.replacer) ?? stringifyUnknown(cause, options.replacer),
-        );
+        appendCauseMessage(formatNonError(cause, options.replacer));
       }
     }
   } else {
-    formatted =
-      formatStatusAndCode(value, options.replacer) ?? stringifyUnknown(value, options.replacer);
+    formatted = formatNonError(value, options.replacer);
   }
   return options.redact ? options.redact(formatted) : formatted;
 }
@@ -300,8 +277,7 @@ export function extractErrorCode(err: unknown): string | undefined {
   if (!err || typeof err !== "object") {
     return undefined;
   }
-  const code = readProperty(err, "code");
-  return typeof code === "string" || typeof code === "number" ? String(code) : undefined;
+  return stringifyCodeOrStatus(readProperty(err, "code"));
 }
 
 export function readErrorName(err: unknown): string {
