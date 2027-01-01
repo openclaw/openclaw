@@ -112,6 +112,67 @@ async function pick(element: Element, label: string) {
   await waitForSolid(() => expect(trigger.getAttribute("aria-expanded")).toBe("false"));
 }
 
+async function startPendingSearch(entries: SessionUsageEntry[]) {
+  const held = Promise.withResolvers<ReturnType<typeof report>>();
+  const request = vi.fn(async (method: string, params?: Params) => {
+    if (method !== "sessions.usage") {
+      return { providers: [] };
+    }
+    return params?.query ? held.promise : report(params, entries);
+  });
+  const { page } = await loadUsagePage(request);
+  const { filters } = page.read().callbacks;
+  return {
+    page,
+    request,
+    search: async () => {
+      filters.onQueryDraftChange("model:Atlas");
+      filters.onApplyQuery();
+      await page.updateComplete;
+      expect(page.usageLoading).toBe(true);
+    },
+    clear: async () => {
+      filters.onClearQuery();
+      await page.updateComplete;
+      expect(page.usageLoading).toBe(false);
+      held.resolve(report({ query: "model:Atlas" }, entries));
+      await settleUsagePage(page);
+    },
+  };
+}
+
+it("loads the comparison picked during a search when clearing it restores the cached report", async () => {
+  const { page, request, search, clear } = await startPendingSearch([
+    session("Jordan", [["cloud", 20, "Atlas"]]),
+    session("Avery", [["local", 80, "Atlas"]]),
+  ]);
+  await search();
+  await pick(page.element, "Atlas, cloud");
+  const pending = usageCalls(request).length;
+  await clear();
+  await waitForSolid(() => expect(cells(page.element)).toEqual(["20"]));
+  expect(page.querySelector(".usage-creators [role=status]")).toBeNull();
+  expect(usageCalls(request)).toHaveLength(pending + 1);
+  expect(usageCalls(request).at(-1)?.[1]?.creatorModel).toEqual({
+    model: "Atlas",
+    provider: "cloud",
+  });
+});
+
+it("keeps More expanded when clearing a pending search restores the creator ranking", async () => {
+  const { page, search, clear } = await startPendingSearch(
+    Array.from({ length: 9 }, (_, i) => session(String(i), [["cloud", i + 1, "Atlas"]])),
+  );
+  const more = page.querySelector<HTMLDetailsElement>(".usage-creators-more")!;
+  more.open = true;
+  await search();
+  expect(page.querySelector(".usage-creators")!.closest("[hidden][inert]")).not.toBeNull();
+  await clear();
+  expect(page.querySelector(".usage-creators-more")).toBe(more);
+  expect(more.open).toBe(true);
+  expect(more.closest("[hidden], [inert]")).toBeNull();
+});
+
 it("offers the picker without a comparison status on a healthy solo report", async () => {
   const { page } = await loadUsagePage(async (method: string, params?: Params) =>
     method === "sessions.usage" ? report(params, rows.slice(0, 1)) : { providers: [] },

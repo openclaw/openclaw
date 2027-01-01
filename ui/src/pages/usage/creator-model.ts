@@ -70,6 +70,11 @@ export function createCreatorModelScope(
       return model;
     },
     cancel: request.cancel,
+    resume() {
+      if (!request.pending && (!report || !isCurrent(report.query))) {
+        load();
+      }
+    },
     select(next: CreatorModel | undefined) {
       if (sameCreatorModel(model, next)) {
         return;

@@ -453,6 +453,7 @@ export function createUsagePage(context: ApplicationContext) {
       !usageCacheIncomplete()
     ) {
       usageRequest.reset();
+      creatorModels.resume();
       return Promise.resolve();
     }
     routeDataEnabled = false;
