@@ -1,5 +1,6 @@
 import {
   admissionKey,
+  BARNACLE,
   cheapProtection,
   labelsOf,
   READY_FOR_MAINTAINER,
@@ -482,7 +483,7 @@ async function currentBaseIncluded(io, checksGithub, pr) {
   return ["ahead", "identical"].includes(data.status);
 }
 
-async function lastCommentDeletion(io, number) {
+async function lastCommentDeletion(io, number, admissionOnly = false) {
   const cursors = new Set();
   const seen = new Set();
   let after = null;
@@ -493,7 +494,7 @@ async function lastCommentDeletion(io, number) {
     }
     cursors.add(after);
     const response = await io.graphql(
-      `query($owner:String!,$repo:String!,$number:Int!,$after:String){rateLimit{remaining resetAt cost} repository(owner:$owner,name:$repo){pullRequest(number:$number){timelineItems(itemTypes:[COMMENT_DELETED_EVENT],first:100,after:$after){nodes{...on CommentDeletedEvent{id createdAt}} pageInfo{hasNextPage endCursor}}}}}`,
+      `query($owner:String!,$repo:String!,$number:Int!,$after:String){rateLimit{remaining resetAt cost} repository(owner:$owner,name:$repo){pullRequest(number:$number){timelineItems(itemTypes:[COMMENT_DELETED_EVENT],first:100,after:$after){nodes{...on CommentDeletedEvent{id createdAt deletedCommentAuthor{...on User{databaseId} ...on Bot{databaseId}}}} pageInfo{hasNextPage endCursor}}}}}`,
       { number, after },
     );
     const history = response.repository?.pullRequest?.timelineItems;
@@ -505,7 +506,15 @@ async function lastCommentDeletion(io, number) {
         throw new Error("Invalid comment-deletion event");
       }
       seen.add(event.id);
-      latest = Math.max(latest, time(event.createdAt));
+      const authorId = event.deletedCommentAuthor?.databaseId;
+      if (
+        !admissionOnly ||
+        !Number.isSafeInteger(authorId) ||
+        authorId <= 0 ||
+        BARNACLE.has(authorId)
+      ) {
+        latest = Math.max(latest, time(event.createdAt));
+      }
     }
     if (!history.pageInfo.hasNextPage) {
       return latest;
@@ -779,7 +788,7 @@ export async function readContributorCapacity({
       const decision = evaluateCapacity(snapshots, candidate.number, now);
       if (decision.status === "restrict") {
         const openingSecond = Math.floor(capacityEpisode(current).at / 1000);
-        const deletedAt = await lastCommentDeletion(io, candidate.number);
+        const deletedAt = await lastCommentDeletion(io, candidate.number, true);
         if (
           (deletedAt && Math.floor(deletedAt / 1000) >= openingSecond) ||
           current.comments.some(

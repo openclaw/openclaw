@@ -1257,7 +1257,7 @@ describe("protected contributor capacity", () => {
     assert.deepEqual(closed(h), [22]);
     assert.equal(h.state.get(21).pr.state, "open");
   });
-  for (const mutation of ["deleted", "edited"]) {
+  for (const mutation of ["deleted", "deleted-barnacle", "edited"]) {
     it(`reconciles a potentially ${mutation} admission receipt without exempting later reopening`, async () => {
       const h = harness(inventory(21, 1));
       const target = h.state.get(21);
@@ -1265,11 +1265,13 @@ describe("protected contributor capacity", () => {
       assert.match(target.comments[0].body, /episode=initial admitted/);
       assert.deepEqual(closed(h), []);
       const receipt = target.comments[0];
-      if (mutation === "deleted") {
+      if (mutation.startsWith("deleted")) {
         target.comments = [];
         target.deletedComments.push({
           id: "deleted-receipt",
           createdAt: new Date(NOW + 1000).toISOString(),
+          deletedCommentAuthor:
+            mutation === "deleted-barnacle" ? { databaseId: barnacle.id } : null,
         });
       } else {
         receipt.updated_at = new Date(NOW + 1000).toISOString();
@@ -1306,6 +1308,28 @@ describe("protected contributor capacity", () => {
       h.context.payload = { action: "reopened", pull_request: structuredClone(target.pr) };
       await h.run();
       assert.deepEqual(closed(h), [21]);
+    });
+  }
+  for (const [name, identity, blocks] of [
+    ["contributor", author.id, false],
+    ["other-bot", sweeper.id, false],
+    ["Barnacle", barnacle.id, true],
+    ["other-Barnacle", 264559031, true],
+    ["unknown", null, true],
+    ["invalid", 0, true],
+  ]) {
+    it(`classifies deleted ${name} comments only for possible admission loss`, async () => {
+      const h = harness(inventory(21));
+      h.state.get(21).deletedComments.push({
+        id: "deleted-discussion",
+        createdAt: at(30),
+        deletedCommentAuthor: identity === null ? null : { databaseId: identity },
+      });
+      await h.run();
+      assert.deepEqual(closed(h), blocks ? [] : [21]);
+      if (blocks) {
+        assert.equal(h.writes.length, 0);
+      }
     });
   }
   it("preserves existing unreceipted PRs on activation without admitting new over-capacity work", async () => {
@@ -1854,7 +1878,11 @@ describe("protected contributor capacity", () => {
         createdAt: "2026-12-19T00:00:00Z",
       }));
       assert.equal((await h.read()).status, "admit");
-      s.deletedComments.push({ id: "101", createdAt: "2026-12-21T00:00:00Z" });
+      s.deletedComments.push({
+        id: "101",
+        createdAt: "2026-12-21T00:00:00Z",
+        deletedCommentAuthor: { databaseId: author.id },
+      });
       const review = s.comments[0];
       if (removeReview) {
         s.comments = [];
