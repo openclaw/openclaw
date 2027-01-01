@@ -393,7 +393,7 @@ function expectRoutingReleased(session: ProcessSession | undefined) {
   }
 }
 
-it.each(["stopped", "retry", "empty after failure"])(
+it.each(["stopped", "failed"])(
   "supervisor shutdown joins an in-flight sandbox stop (%s)",
   async (mode) => {
     const warn = vi.spyOn(await loadSupervisorLogRuntime(), "warnProcessSupervisorFailure");
@@ -407,13 +407,13 @@ it.each(["stopped", "retry", "empty after failure"])(
     createChildAdapter.mockResolvedValueOnce({ adapter, ready: Promise.resolve() });
     supervisorMock.spawn.mockImplementationOnce((input: SpawnInput) => supervisor.spawn(input));
     const first = createEnteredGate();
-    const second = createEnteredGate();
-    const probe = createEnteredGate();
-    const terminate = vi.fn(second.wait).mockImplementationOnce(async () => {
+    const probe = vi.fn(async () => true);
+    const terminate = vi.fn(async () => {
       await first.wait();
-      if (mode !== "stopped") {
-        throw new Error("temporary cleanup failure");
+      if (mode === "failed") {
+        throw new Error("sandbox stop failed");
       }
+      return true;
     });
     const run = await runTestExecProcess({
       scopeKey: "shutdown-pending",
@@ -423,14 +423,8 @@ it.each(["stopped", "retry", "empty after failure"])(
         containerWorkdir: "/workspace",
         prepareProcessCleanup: (env) => ({
           env,
-          terminate,
-          [sandboxSurvivors]: {
-            terminate,
-            probe: async () => {
-              await probe.wait();
-              return mode === "retry";
-            },
-          },
+          terminate: async () => {},
+          [sandboxSurvivors]: { probe, terminate },
           interrupt: async () => false,
         }),
         buildExecSpec: async ({ env }) => ({
@@ -453,31 +447,20 @@ it.each(["stopped", "retry", "empty after failure"])(
       expect(done).not.toHaveBeenCalled();
       expect(terminate).toHaveBeenCalledOnce();
       first.release();
-      if (mode !== "stopped") {
-        await probe.waitForEntry(shutdown, "shutdown skipped retry ownership");
-        expect(done).not.toHaveBeenCalled();
-        probe.release();
-      }
-      if (mode === "retry") {
-        await second.waitForEntry(shutdown, "shutdown skipped the adopted retry");
-        await nextEventLoopTurn();
-        expect(done).not.toHaveBeenCalled();
-        second.release();
-      }
       await shutdown;
       const outcome = await run.promise;
-      expect(terminate).toHaveBeenCalledTimes(mode === "retry" ? 2 : 1);
-      expect(warn).not.toHaveBeenCalled();
-      expect(run.session.finalizationFailed).not.toBe(true);
-      expect(outcome.aggregated).not.toContain("temporary cleanup failure");
+      const failed = mode === "failed";
+      expect(terminate).toHaveBeenCalledOnce();
+      expect(probe).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledTimes(failed ? 1 : 0);
+      expect(run.session.finalizationFailed === true).toBe(failed);
+      expect(outcome.aggregated.includes("sandbox stop failed")).toBe(failed);
       expect(
         listRunningSessions().filter((item) => item.scopeKey === "shutdown-pending"),
       ).toHaveLength(0);
     } finally {
       unregister();
       first.release();
-      probe.release();
-      second.release();
       await Promise.allSettled([shutdown, run.promise]);
       await stopReleasedProcesses();
     }
@@ -492,27 +475,18 @@ it.each([
   "shutdown",
   "cancel during probe",
   "shutdown during probe",
-  "retry",
-  "request retry",
-  "request retry fails",
-  "early retry",
   "kill",
   "overlap",
 ])("sandbox launcher exit: %s", async (mode) => {
   const release = vi.fn();
   const retainSurvivors = vi.fn(() => release);
-  const requestRetry = mode === "request retry" || mode === "request retry fails";
-  const retry = requestRetry || mode === "retry" || mode === "early retry";
-  const survives = retry || ["stop", "shutdown", "kill", "overlap", "no process"].includes(mode);
+  const survives = ["stop", "shutdown", "kill", "overlap", "no process"].includes(mode);
   const identity = { runId: "sandbox-handoff", sessionKey: "agent:main:handoff" };
-  const terminate = vi.fn(async () => {});
+  const terminate = vi.fn(async () => true);
   const bestEffortTerminate = vi.fn(async () => {});
 
-  if (retry || mode === "empty during shutdown") {
+  if (mode === "empty during shutdown") {
     terminate.mockRejectedValueOnce(new Error("temporary cleanup failure"));
-  }
-  if (mode === "request retry fails") {
-    terminate.mockRejectedValueOnce(new Error("retry failed"));
   }
   await withExecRequestTurn({ identity }, async () => {
     const stop = captureExecRequestCancellation(identity);
@@ -520,12 +494,7 @@ it.each([
     const probe = vi.fn(async () => {
       if (mode === "cancel during probe") {
         stop.cancel();
-      } else if (
-        requestRetry ||
-        mode === "shutdown during probe" ||
-        mode === "empty during shutdown" ||
-        mode === "retry"
-      ) {
+      } else if (mode === "shutdown during probe" || mode === "empty during shutdown") {
         await probeGate.wait();
       }
       return mode !== "empty" && mode !== "empty during shutdown";
@@ -536,19 +505,7 @@ it.each([
         vi.useRealTimers();
       });
     }
-    queueRun(
-      async () =>
-        createRunExit(
-          mode === "early retry" ? { reason: "manual-cancel", exitCode: null } : { exitCode: 0 },
-        ),
-      "",
-      (input) => {
-        if (mode === "early retry") {
-          input.onCancel?.("manual-cancel");
-        }
-        return {};
-      },
-    );
+    queueRun(async () => createRunExit({ exitCode: 0 }));
     const warnings: string[] = [];
     const run = await runTestExecProcess({
       scopeKey: "sandbox-handoff",
@@ -573,42 +530,14 @@ it.each([
         }),
       },
     });
-    if (mode === "early retry") {
-      markBackgrounded(run.session);
-      markCancellationRequested(run.session);
-    }
-    if (requestRetry) {
-      await probeGate.waitForEntry(run.promise, "launcher did not probe");
-      const cancelled = stop.cancel();
-      const settlement = stop.settle();
-      probeGate.release();
-      expect(cancelled).toBe(true);
-      if (mode === "request retry fails") {
-        await expect(settlement).rejects.toThrow("command cleanup could not be confirmed");
-        expect(terminate).toHaveBeenCalledTimes(2);
-        expect(release).not.toHaveBeenCalled();
-        const next = captureExecRequestCancellation(identity);
-        next.cancel();
-        await expect(next.settle()).resolves.toBeUndefined();
-      } else {
-        await expect(settlement).resolves.toBeUndefined();
-      }
-      await expect(run.promise).resolves.toMatchObject({ status: "completed", exitCode: 0 });
-      expect(run.session.finalizationFailed).not.toBe(true);
-      expect(terminate).toHaveBeenCalledTimes(mode === "request retry fails" ? 3 : 2);
-      expect(release).toHaveBeenCalledOnce();
-      return;
-    }
-    if (mode === "shutdown during probe" || mode === "empty during shutdown" || mode === "retry") {
+    if (mode === "shutdown during probe" || mode === "empty during shutdown") {
       await probeGate.waitForEntry(run.promise, "launcher did not probe");
       const done = vi.fn();
       const shutdown = stopReleasedProcesses().then(done);
       try {
         await nextEventLoopTurn();
         expect(terminate).toHaveBeenCalledOnce();
-        if (retry) {
-          expect(done).not.toHaveBeenCalled();
-        }
+        expect(done).toHaveBeenCalledTimes(mode === "shutdown during probe" ? 1 : 0);
       } finally {
         probeGate.release();
       }
@@ -620,7 +549,7 @@ it.each([
       expect(run.session.finalizationFailed).not.toBe(true);
       const notice = warnings.join(" ");
       expect(notice).not.toContain("as session");
-      expect(terminate).toHaveBeenCalledOnce();
+      expect(terminate).toHaveBeenCalledTimes(2);
       expect(retainSurvivors).not.toHaveBeenCalled();
       expect(
         listRunningSessions().filter((item) => item.scopeKey === "sandbox-handoff"),
@@ -629,12 +558,6 @@ it.each([
     }
     expect(probe).toHaveBeenCalledOnce();
     const groups = listRunningSessions().filter((item) => item.scopeKey === "sandbox-handoff");
-    if (mode === "retry") {
-      expect(groups).toHaveLength(0);
-      expect(terminate).toHaveBeenCalledTimes(2);
-      expect(release).toHaveBeenCalledOnce();
-      return;
-    }
     expect(groups).toHaveLength(survives ? 1 : 0);
     expect(retainSurvivors).toHaveBeenCalledTimes(survives ? 1 : 0);
     expect(release).not.toHaveBeenCalled();
@@ -643,19 +566,9 @@ it.each([
       expect(terminate).toHaveBeenCalledOnce();
       return;
     }
-    expect(terminate).toHaveBeenCalledTimes(retry ? 1 : 0);
-    const status = async () => {
-      const tool = createProcessTool({ scopeKey: "sandbox-handoff" });
-      const listed = (await tool.execute("list", { action: "list" })).details as {
-        sessions: { sessionId: string; status: string }[];
-      };
-      return listed.sessions.find((item) => item.sessionId === run.session.id)?.status;
-    };
-    if (mode === "early retry") {
-      expect(await status()).toBe("failed");
-    }
+    expect(terminate).not.toHaveBeenCalled();
     if (survives) {
-      const notice = mode === "early retry" ? result.aggregated : warnings.join(" ");
+      const notice = warnings.join(" ");
       expect(notice).toContain(groups[0]!.id);
       if (mode === "no process") {
         expect(notice).toContain("Use Stop on the current request");
@@ -664,14 +577,14 @@ it.each([
         expect(notice).toContain("process kill");
       }
       const captured = groups[0]!.adopted!.stop;
-      if (mode === "kill" || retry) {
+      if (mode === "kill") {
         await createProcessTool({ scopeKey: "sandbox-handoff" }).execute("kill-group", {
           action: "kill",
           sessionId: groups[0]!.id,
         });
       } else if (mode === "overlap") {
         const pending = createDeferred<boolean>();
-        const cleanup = createDeferred();
+        const cleanup = createDeferred<boolean>();
         probe.mockReturnValueOnce(pending.promise);
         terminate.mockReturnValueOnce(cleanup.promise);
         await vi.advanceTimersByTimeAsync(2000);
@@ -680,7 +593,7 @@ it.each([
         pending.resolve(false);
         await vi.advanceTimersByTimeAsync(0);
         expect(getFinishedSession(groups[0]!.id)).toBeUndefined();
-        cleanup.resolve();
+        cleanup.resolve(true);
         await stopping;
       } else if (mode === "shutdown") {
         await stopReleasedProcesses();
@@ -689,55 +602,85 @@ it.each([
         await stop.settle();
       }
       expect(getFinishedSession(groups[0]!.id)).toBeDefined();
-      if (mode === "early retry") {
-        expect(await status()).toBe("completed");
-      }
       expect(release).toHaveBeenCalledOnce();
       expect(await captured()).toEqual({ status: "stopped" });
-      expect(terminate).toHaveBeenCalledTimes(retry ? 2 : 1);
+      expect(terminate).toHaveBeenCalledOnce();
       expect(getFinishedSession(groups[0]!.id)).toBeDefined();
     }
   });
   expect(bestEffortTerminate).not.toHaveBeenCalled();
 });
 
-it.each(["stale workspace", "cancelled", "cancel fails"])(
-  "keeps sandbox settlement truthful when the handoff is interrupted: %s",
-  async (mode) => {
-    const scopeKey = "sandbox-interrupted";
-    const terminate = vi.fn(async () => {});
-    if (mode === "cancel fails") {
-      terminate.mockRejectedValueOnce(new Error("scan failed"));
-    }
-    const finalizeExec = vi.fn(async () => {});
-    let cancel: SpawnInput["onCancel"];
+it.each([
+  ["scan fails", "none"],
+  ["stale workspace", "none"],
+  ["finds a worker", "Stop"],
+  ["finds a worker", "failed Stop"],
+  ["scan fails", "Stop"],
+  ["scan fails", "failed Stop"],
+  ["tools missing", "request Stop"],
+  ["before launcher exit", "failed Stop"],
+  ["timeout", "failed Stop"],
+])("opens no sandbox session without a confirmed worker: %s, %s", async (scan, stop) => {
+  const scopeKey = "sandbox-untracked";
+  const stopFails = stop === "failed Stop";
+  const identity = { runId: "sandbox-untracked", sessionKey: "agent:main:untracked" };
+  const terminate = vi.fn(async () => true);
+  if (stopFails) {
+    terminate.mockRejectedValue(new Error("stop scan failed"));
+  }
+  const finalizeExec = vi.fn(async () => {});
+  const early = scan === "before launcher exit";
+  const timedOut = scan === "timeout";
+  let cancel: SpawnInput["onCancel"];
+  await withExecRequestTurn({ identity }, async () => {
+    const request = captureExecRequestCancellation(identity);
+    const probe = vi.fn(async () => {
+      if (stop === "request Stop") {
+        request.cancel();
+      } else if (stop !== "none") {
+        cancel?.("manual-cancel");
+      }
+      if (scan === "scan fails") {
+        throw new Error("engine disconnected");
+      }
+      return scan === "tools missing" ? undefined : true;
+    });
     queueRun(
-      async () => createRunExit(),
+      async () =>
+        early
+          ? createRunExit({ reason: "manual-cancel", exitCode: null })
+          : timedOut
+            ? createRunExit({ reason: "overall-timeout", exitCode: null, timedOut })
+            : createRunExit(),
       "",
       (input) => {
         cancel = input.onCancel;
+        if (early) {
+          cancel?.("manual-cancel");
+        }
         return {};
       },
     );
+    const warnings: string[] = [];
     const run = await runTestExecProcess({
       scopeKey,
+      warnings,
+      requestOwners: captureExecRequestOwners(identity),
       sandbox: {
         containerName: "shared-fixture",
         workspaceDir: "/workspace",
         containerWorkdir: "/workspace",
         prepareProcessCleanup: (env) => ({
           env,
-          terminate: async () => {},
+          terminate: async () => {
+            throw new Error("unexpected best-effort Stop");
+          },
           [sandboxSurvivors]: {
-            probe: async () => {
-              if (mode !== "stale workspace") {
-                cancel?.("manual-cancel");
-              }
-              return true;
-            },
+            probe,
             terminate,
             retain: () => {
-              if (mode === "stale workspace") {
+              if (scan === "stale workspace") {
                 throw new Error("workspace owner changed");
               }
               return () => {};
@@ -753,55 +696,90 @@ it.each(["stale workspace", "cancelled", "cancel fails"])(
         finalizeExec,
       },
     });
-    await expect(run.promise).resolves.toMatchObject({ status: "completed", exitCode: 0 });
+    const result = await run.promise;
+    expect(result.status).toBe(stopFails ? "failed" : "completed");
+    if (stopFails) {
+      expect(result.aggregated).toContain("stop scan failed");
+    }
+    expect(run.session.finalizationFailed === true).toBe(stopFails);
     expect(finalizeExec).toHaveBeenCalledOnce();
-    const groups = listRunningSessions().filter((item) => item.scopeKey === scopeKey);
-    expect(groups.map((group) => group.cleanupUncertain)).toEqual(
-      mode === "cancelled" ? [] : [true],
-    );
-    await stopReleasedProcesses();
-    expect(terminate).toHaveBeenCalledTimes(mode === "cancel fails" ? 2 : 1);
+    expect(probe).toHaveBeenCalledTimes(early || timedOut ? 0 : 1);
+    expect(terminate).toHaveBeenCalledTimes(stop === "none" ? 0 : 1);
+    expect(run.session.cleanupUncertain === true).toBe(stop === "none");
+    expect(warnings.join(" ").includes("could not check")).toBe(stop === "none");
     expect(listRunningSessions().filter((item) => item.scopeKey === scopeKey)).toEqual([]);
+    await stopReleasedProcesses();
+    expect(terminate).toHaveBeenCalledTimes(stop === "none" ? 0 : 1);
+  });
+});
+
+it.each([false, true])(
+  "joins a Stop that overlaps an empty scan through workspace settlement (fails=%s)",
+  async (fails) => {
+    const identity = { runId: "sandbox-empty-stop", sessionKey: "agent:main:empty-stop" };
+    const checkpoint = createDeferred();
+    const scan = createEnteredGate();
+    const terminate = vi.fn(async () => {
+      await checkpoint.promise;
+      if (fails) {
+        throw new Error("checkpoint failed");
+      }
+      return true;
+    });
+    queueRun(async () => createRunExit());
+    await withExecRequestTurn({ identity }, async () => {
+      const request = captureExecRequestCancellation(identity);
+      const run = await runTestExecProcess({
+        requestOwners: captureExecRequestOwners(identity),
+        sandbox: {
+          containerName: "shared-fixture",
+          workspaceDir: "/workspace",
+          containerWorkdir: "/workspace",
+          prepareProcessCleanup: (env) => ({
+            env,
+            terminate: async () => {},
+            [sandboxSurvivors]: {
+              probe: async () => {
+                await scan.wait();
+                return false;
+              },
+              terminate,
+            },
+            interrupt: async () => false,
+          }),
+          buildExecSpec: async ({ env }) => ({
+            argv: ["sandbox-fixture"],
+            env,
+            stdinMode: "pipe-closed",
+          }),
+        },
+      });
+      const settled = vi.fn();
+      try {
+        await scan.waitForEntry(run.promise, "launcher did not probe");
+        request.cancel();
+        const stopped = request.settle();
+        void stopped.then(settled, settled);
+        scan.release();
+        await nextEventLoopTurn();
+        expect(settled).not.toHaveBeenCalled();
+        expect(run.session.exited).toBe(false);
+        checkpoint.resolve();
+        if (fails) {
+          await expect(stopped).rejects.toThrow("command cleanup could not be confirmed");
+        } else {
+          await expect(stopped).resolves.toBeUndefined();
+        }
+        await run.promise;
+        expect(run.session.finalizationFailed === true).toBe(fails);
+      } finally {
+        scan.release();
+        checkpoint.resolve();
+        await run.promise;
+      }
+    });
   },
 );
-
-it("keeps a timed-out worker stoppable when its cleanup scan fails", async () => {
-  const bestEffortTerminate = vi.fn(async () => {});
-  const terminate = vi.fn(async () => {}).mockRejectedValueOnce(new Error("scan failed"));
-  const scopeKey = "sandbox-timeout";
-  queueRun(async () =>
-    createRunExit({ reason: "overall-timeout", exitCode: null, timedOut: true }),
-  );
-  const run = await runTestExecProcess({
-    scopeKey,
-    sandbox: {
-      containerName: "shared-fixture",
-      workspaceDir: "/workspace",
-      containerWorkdir: "/workspace",
-      prepareProcessCleanup: (env) => ({
-        env,
-        terminate: bestEffortTerminate,
-        [sandboxSurvivors]: { probe: async () => true, terminate },
-        interrupt: async () => false,
-      }),
-      buildExecSpec: async ({ env }) => ({
-        argv: ["sandbox-fixture"],
-        env,
-        stdinMode: "pipe-closed",
-      }),
-    },
-  });
-  await expect(run.promise).resolves.toMatchObject({ status: "failed", timedOut: true });
-  const groups = listRunningSessions().filter((item) => item.scopeKey === scopeKey);
-  expect(groups).toHaveLength(1);
-  await createProcessTool({ scopeKey }).execute("kill-group", {
-    action: "kill",
-    sessionId: groups[0]!.id,
-  });
-  expect(getFinishedSession(groups[0]!.id)).toBeDefined();
-  expect(terminate).toHaveBeenCalledTimes(2);
-  expect(bestEffortTerminate).not.toHaveBeenCalled();
-});
 
 it.each([false, true])(
   "leaves an unscannable image untracked without hiding a failed Stop (%s)",
@@ -838,7 +816,6 @@ it.each([false, true])(
       },
     });
     const outcome = await run.promise;
-    expect(run.session.survivorGroup).toBeUndefined();
     expect(run.session.finalizationFailed === true).toBe(stopFails);
     expect(outcome.status).toBe(stopFails ? "failed" : "completed");
     expect(listRunningSessions().filter((item) => item.scopeKey === "unscannable")).toEqual([]);
@@ -885,7 +862,13 @@ it.each([
                 terminate: async () => {
                   throw new Error("unexpected best-effort Stop");
                 },
-                [sandboxSurvivors]: { probe, terminate },
+                [sandboxSurvivors]: {
+                  probe,
+                  terminate: async () => {
+                    await terminate();
+                    return true;
+                  },
+                },
               }
             : {}),
           interrupt: async () => false,
@@ -1000,7 +983,9 @@ it.each([
       termination.resolve();
       const outcome = await joined;
       expect(outcome.status).toBe(duringFinalize && !cleanupFails ? "completed" : "failed");
-      expect(sandbox.terminate).toHaveBeenCalledOnce();
+      expect(sandbox.terminate).toHaveBeenCalledTimes(
+        requestStop === "capture after empty probe" ? 2 : 1,
+      );
       expect(sandbox.finalizeExec).toHaveBeenCalledOnce();
       expect(releaseSource).toHaveBeenCalledOnce();
       if (cleanupFails) {

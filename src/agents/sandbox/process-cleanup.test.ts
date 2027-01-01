@@ -2,7 +2,8 @@ import { spawnSync } from "node:child_process";
 import { chownSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, expectTypeOf, it } from "vitest";
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
+import { setRuntimeTimeoutDefaults } from "../../../packages/normalization-core/src/timeout-defaults.js";
 import { prepareSandboxProcessCleanup } from "./process-cleanup.js";
 import { createContainerProcessCleanup, sandboxSurvivors } from "./process-survivors.js";
 
@@ -10,6 +11,24 @@ it("keeps internal survivor metadata out of SDK cleanup key maps", () => {
   expectTypeOf<keyof ReturnType<typeof prepareSandboxProcessCleanup>>().toEqualTypeOf<
     "env" | "terminate" | "interrupt"
   >();
+});
+
+it("uses the configured budget for sandbox scans", async () => {
+  const timeout = vi.spyOn(AbortSignal, "timeout");
+  const cleanup = createContainerProcessCleanup(
+    async () => ({ code: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }),
+    {},
+  );
+  try {
+    await cleanup[sandboxSurvivors].probe();
+    expect(timeout).toHaveBeenLastCalledWith(4_500);
+    setRuntimeTimeoutDefaults({ "sandbox.process-scan": 20_000 });
+    await cleanup[sandboxSurvivors].probe();
+    expect(timeout).toHaveBeenLastCalledWith(20_000);
+  } finally {
+    setRuntimeTimeoutDefaults(undefined);
+    timeout.mockRestore();
+  }
 });
 
 describe.skipIf(process.platform === "win32")("sandbox process scan", () => {
@@ -107,7 +126,7 @@ describe.skipIf(process.platform === "win32")("sandbox process scan", () => {
     await expect(cleanup[sandboxSurvivors].probe()).resolves.toBe(false);
     await expect(cleanup.interrupt(1_000)).resolves.toBe(false);
     await expect(cleanup.terminate()).resolves.toBeUndefined();
-    await expect(cleanup[sandboxSurvivors].terminate()).resolves.toBeUndefined();
+    await expect(cleanup[sandboxSurvivors].terminate()).resolves.toBe(true);
     expect(signals).toEqual([]);
   });
 
@@ -120,7 +139,7 @@ describe.skipIf(process.platform === "win32")("sandbox process scan", () => {
     await expect(cleanup[sandboxSurvivors].probe()).resolves.toBeUndefined();
     await expect(cleanup.interrupt(1_000)).resolves.toBe(false);
     await expect(cleanup.terminate()).resolves.toBeUndefined();
-    await expect(cleanup[sandboxSurvivors].terminate()).resolves.toBeUndefined();
+    await expect(cleanup[sandboxSurvivors].terminate()).resolves.toBe(false);
     expect(signals).toEqual([]);
   });
 

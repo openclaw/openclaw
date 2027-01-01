@@ -1,5 +1,4 @@
 import { readProcessIdentity, isSupported } from "@openclaw/proc-safe/identity";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import { isPidDefinitelyDead, isPidDefinitelyDeadAsync } from "../../shared/pid-alive.js";
@@ -197,18 +196,6 @@ const sandboxStops = resolveGlobalSingleton(
 export function registerSandboxStop(stop: () => Promise<StopOutcome>) {
   sandboxStops.add(stop);
   return () => sandboxStops.delete(stop);
-}
-
-export function registerPendingSandboxStop(stopParent: () => Promise<StopOutcome>) {
-  const handoff = createDeferredCore<(() => Promise<StopOutcome>) | undefined>();
-  const unregister = registerSandboxStop(async () => {
-    const outcome = await stopParent();
-    return outcome.status === "stopped" ? outcome : ((await handoff.promise)?.() ?? outcome);
-  });
-  return (stop?: () => Promise<StopOutcome>) => {
-    unregister();
-    handoff.resolve(stop);
-  };
 }
 
 export async function stopReleasedProcesses(): Promise<void> {

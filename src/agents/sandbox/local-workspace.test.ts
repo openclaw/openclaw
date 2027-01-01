@@ -75,7 +75,7 @@ it("guards managed sandbox survivor checks with the projection lease", async () 
   const { backend, bind } = createLocalSandbox("/workspace", () => {}, {
     prepareProcessCleanup: (env) => ({
       env,
-      [sandboxSurvivors]: { probe, terminate: async () => {} },
+      [sandboxSurvivors]: { probe, terminate: async () => true },
       terminate: async () => {},
       interrupt: async () => false,
     }),
@@ -105,7 +105,7 @@ it.each([
   "keeps a $exit exit unsettled until $retry retries its workspace checkpoint",
   async ({ exit, retry }) => {
     const probe = vi.fn(async () => false).mockResolvedValueOnce(true);
-    const terminate = vi.fn(async () => {});
+    const terminate = vi.fn(async () => true);
     const release = vi.fn();
     const checkpoint = vi
       .fn(async () => {})
@@ -115,7 +115,7 @@ it.each([
       prepareProcessCleanup: (env) => ({
         env,
         [sandboxSurvivors]: { probe, terminate },
-        terminate,
+        terminate: async () => {},
         interrupt: async () => false,
       }),
     });
@@ -162,7 +162,7 @@ const finalization = (status: "completed" | "failed", token: unknown) => ({
 
 it("keeps scanning after a best-effort Stop that confirmed nothing", async () => {
   const probe = vi.fn(async () => true);
-  const terminate = vi.fn(async () => {});
+  const terminate = vi.fn(async () => true).mockResolvedValueOnce(false);
   const { backend, bind } = createLocalSandbox("/workspace", () => {}, {
     prepareProcessCleanup: (env) => ({
       env,
@@ -176,9 +176,9 @@ it("keeps scanning after a best-effort Stop that confirmed nothing", async () =>
   await cleanup.terminate();
   const survivors = getSandboxSurvivors(cleanup)!;
   await expect(survivors.probe()).resolves.toBe(true);
-  await survivors.terminate();
-  expect(probe).toHaveBeenCalledOnce();
-  expect(terminate).toHaveBeenCalledOnce();
+  await expect(survivors.terminate()).resolves.toBe(false);
+  await expect(survivors.probe()).resolves.toBe(true);
+  expect(probe).toHaveBeenCalledTimes(2);
 });
 
 it("leaves an empty initial scan to the launcher’s single checkpoint", async () => {
@@ -186,7 +186,7 @@ it("leaves an empty initial scan to the launcher’s single checkpoint", async (
   const { backend, bind } = createLocalSandbox("/workspace", () => {}, {
     prepareProcessCleanup: (env) => ({
       env,
-      [sandboxSurvivors]: { probe: async () => false, terminate: async () => {} },
+      [sandboxSurvivors]: { probe: async () => false, terminate: async () => true },
       terminate: async () => {},
       interrupt: async () => false,
     }),

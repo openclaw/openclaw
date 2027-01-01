@@ -17,7 +17,7 @@ it("reports the cleanup deadline when Stop receives a generic transport abort", 
   const group = adoptSandboxGroup(
     createProcessSessionFixture({ id: "parent" }),
     async () => true,
-    vi.fn(async () => {}).mockImplementationOnce(cleanup[sandboxSurvivors].terminate),
+    vi.fn(async () => true).mockImplementationOnce(cleanup[sandboxSurvivors].terminate),
     vi.fn(),
   );
   const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
@@ -36,7 +36,7 @@ it("reports the cleanup deadline when Stop receives a generic transport abort", 
 it("keeps a failed Processes panel Stop actionable on the same row", async () => {
   const scope = { scopeKeys: ["agent:main:panel"], agentId: "main" };
   const terminate = vi
-    .fn(async () => {})
+    .fn(async () => true)
     .mockRejectedValueOnce(new Error("permission denied token=private-value"));
   const group = adoptSandboxGroup(
     {
@@ -76,7 +76,7 @@ it("bounds failed scans and keeps the container in use until manual cleanup", as
   const probe = vi.fn(async (): Promise<boolean> => {
     throw new Error("scanner unavailable");
   });
-  const terminate = vi.fn(async () => {});
+  const terminate = vi.fn(async () => true);
   const group = adoptSandboxGroup(
     { ...createProcessSessionFixture({ id: "parent" }), sandboxContainerName: entry.containerName },
     probe,
@@ -104,7 +104,7 @@ it("offers the same process kill after the launching turn has ended", async () =
   const scopeKey = "sandbox-retry";
   const tool = createProcessTool({ scopeKey });
   const terminate = vi
-    .fn(async () => {})
+    .fn(async () => true)
     .mockRejectedValueOnce(new Error("permission denied token=private-value"));
   const group = adoptSandboxGroup(
     { ...createProcessSessionFixture({ id: "parent" }), scopeKey },
@@ -137,7 +137,7 @@ it.each([
 ])("reports safe recovery for %s and keeps Stop retryable", async (message, reason) => {
   const release = vi.fn();
   const terminate = vi
-    .fn(async () => {})
+    .fn(async () => true)
     .mockImplementationOnce(() => {
       throw new Error(`${message} token=private-value`);
     });
@@ -175,7 +175,7 @@ it("keeps tracking after a synchronous probe failure until confirmed exit", asyn
   const group = adoptSandboxGroup(
     createProcessSessionFixture({ id: "parent" }),
     probe,
-    async () => {},
+    async () => true,
     release,
   );
   try {
@@ -189,5 +189,26 @@ it("keeps tracking after a synchronous probe failure until confirmed exit", asyn
     await group.adopted!.stop();
     deleteSession(group.id);
     vi.useRealTimers();
+  }
+});
+
+it("keeps a tracked group open when Stop falls back to best-effort cleanup", async () => {
+  const release = vi.fn();
+  const terminate = vi.fn(async () => true).mockResolvedValueOnce(false);
+  const group = adoptSandboxGroup(
+    createProcessSessionFixture({ id: "parent" }),
+    async () => true,
+    terminate,
+    release,
+  );
+  try {
+    await expect(group.adopted!.stop()).resolves.toMatchObject({ status: "uncertain" });
+    expect(group.exited).toBe(false);
+    expect(release).not.toHaveBeenCalled();
+    await expect(group.adopted!.stop()).resolves.toEqual({ status: "stopped" });
+    expect(release).toHaveBeenCalledOnce();
+  } finally {
+    await group.adopted!.stop();
+    deleteSession(group.id);
   }
 });

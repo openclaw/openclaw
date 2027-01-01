@@ -505,14 +505,19 @@ export function bindLocalSandboxWorkspace(
       const probe = survivors?.probe;
       let adopted = false;
       let groupFinished = false;
-      let settlement: Promise<void> | undefined;
-      const settle = (stopGroup: () => Promise<void>) =>
+      let settlement: Promise<boolean> | undefined;
+      const settle = (stopGroup: () => Promise<boolean>) =>
         (settlement ??= projection
           .terminate(async () => {
             if (!groupFinished) {
-              await stopGroup();
-              groupFinished = true;
+              groupFinished = await stopGroup();
             }
+          })
+          .then(() => {
+            if (!groupFinished) {
+              settlement = undefined;
+            }
+            return groupFinished;
           })
           .catch((error: unknown) => {
             settlement = undefined;

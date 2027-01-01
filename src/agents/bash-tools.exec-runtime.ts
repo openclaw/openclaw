@@ -27,10 +27,7 @@ import { getSpawnBroker, runWithSpawnBroker } from "../process/spawn-broker/cont
 import { withChildProcessOperation } from "../process/spawn-diagnostics.js";
 import type { SpawnInitiation } from "../process/spawn-initiation.js";
 import { getProcessSupervisor, type ManagedRun } from "../process/supervisor/index.js";
-import {
-  registerPendingSandboxStop,
-  type StopOutcome,
-} from "../process/supervisor/released-processes.js";
+import { registerSandboxStop, type StopOutcome } from "../process/supervisor/released-processes.js";
 import type { SpawnInput, TerminationReason } from "../process/supervisor/types.js";
 import type {
   SecretEgressProcessGrant,
@@ -46,6 +43,7 @@ import {
   type DeliveryContext,
 } from "../utils/delivery-context.shared.js";
 import { resolveSafeTimeoutDelayMs } from "../utils/timer-delay.js";
+import { adoptSandboxGroup } from "./bash-process-adopted.js";
 import { createProcessSessionId } from "./bash-process-id.js";
 import type { ProcessSession } from "./bash-process-registry.js";
 import {
@@ -87,7 +85,7 @@ import type { ExecApprovalTransport } from "./exec-approval-transport.js";
 import { captureAgentCleanupScope, recordAgentCleanupFailure } from "./run-cleanup-timeout.js";
 import { isAgentRunRestartAbortReason } from "./run-termination.js";
 import type { AgentToolResult } from "./runtime/index.js";
-import { getSandboxSurvivors } from "./sandbox/process-survivors.js";
+import { getSandboxSurvivors, type SandboxSurvivors } from "./sandbox/process-survivors.js";
 import { openPrivateTempFileStream, type SpillOwner } from "./sessions/tools/private-temp-file.js";
 import { createStreamingBinaryOutputSanitizer } from "./shell-utils.js";
 import {
@@ -453,11 +451,11 @@ export async function runExecProcess({
   let assertSandboxCurrent: (() => void) | undefined;
   let prepareSandboxCurrent: (() => Promise<void>) | undefined;
   let sandboxPrepared = false;
-  let retainSandboxGroup: (() => () => void) | undefined;
-  let probeSandboxProcess: (() => Promise<boolean | undefined>) | undefined;
-  let terminateSandboxProcess: (() => Promise<void>) | undefined;
+  let sandboxSurvivors: SandboxSurvivors | undefined;
+  let sandboxProbe: Promise<boolean | undefined> | undefined;
+  let terminateSandboxProcess: (() => Promise<unknown>) | undefined;
   let sandboxTermination: Promise<{ error: unknown } | undefined> | undefined;
-  let releasePendingStop: ReturnType<typeof registerPendingSandboxStop> | undefined;
+  let unregisterSandboxStop: (() => void) | undefined;
   const stopSandboxParent = async (): Promise<StopOutcome> => {
     session.requestCancelled = true;
     beginSandboxTermination();
@@ -471,15 +469,30 @@ export async function runExecProcess({
     if (!terminate || sandboxTermination || session.exited) {
       return;
     }
-    releasePendingStop ??= registerPendingSandboxStop(stopSandboxParent);
+    unregisterSandboxStop ??= registerSandboxStop(stopSandboxParent);
     sandboxTermination = runInProcessContext(async () => {
       try {
-        await terminate();
+        await terminate().catch(async (error: unknown) => {
+          // An empty scan proves the processes exited, so only workspace settlement is left to retry.
+          if ((await sandboxProbe?.catch(() => undefined)) !== false) {
+            throw error;
+          }
+          await terminate();
+        });
         return undefined;
       } catch (error) {
         return { error };
       }
     });
+  };
+  const adoptSandboxSurvivors = () => {
+    const { probe, terminate, retain } = sandboxSurvivors!;
+    const group = adoptSandboxGroup(session, probe, terminate, retain?.());
+    // The group owns cleanup from here, including a Stop that arrives while artifacts settle.
+    terminateSandboxProcess = undefined;
+    unregisterSandboxStop?.();
+    unregisterSandboxStop = undefined;
+    return group;
   };
   const finalizeSandboxExec = async (params: {
     status: "completed" | "failed";
@@ -522,31 +535,26 @@ export async function runExecProcess({
       if (outcome.exitReason !== "exit") {
         beginSandboxTermination();
       }
-      const earlyTermination = sandboxTermination ? await sandboxTermination : undefined;
+      const probe = sandboxSurvivors?.probe;
       if (
-        !session.independentService &&
-        (earlyTermination || (!sandboxTermination && outcome.exitReason === "exit")) &&
-        probeSandboxProcess &&
-        terminateSandboxProcess
+        probe &&
+        outcome.exitReason === "exit" &&
+        !sandboxTermination &&
+        !session.independentService
       ) {
-        releasePendingStop ??= registerPendingSandboxStop(stopSandboxParent);
+        unregisterSandboxStop ??= registerSandboxStop(stopSandboxParent);
         finalOutcome = await settleSandboxDescendants(
           session,
           outcome,
           opts.warnings,
-          probeSandboxProcess,
-          terminateSandboxProcess,
-          earlyTermination !== undefined,
-          () => sandboxTermination !== undefined,
-          stopSandboxParent,
-          () => {
-            terminateSandboxProcess = undefined;
-            return retainSandboxGroup?.();
-          },
-          (stop) => {
-            sandboxTermination = undefined;
-            releasePendingStop?.(stop);
-            releasePendingStop = undefined;
+          {
+            probe: () => (sandboxProbe = probe()),
+            stopRequested: () =>
+              sandboxTermination !== undefined ||
+              session.requestCancelled === true ||
+              session.cancellationRequested === true,
+            stop: beginSandboxTermination,
+            adopt: adoptSandboxSurvivors,
           },
           opts.processContinuationAvailable !== false,
         );
@@ -560,8 +568,6 @@ export async function runExecProcess({
         }),
       ]);
       const failedStop = sandboxTermination ? await sandboxTermination : undefined;
-      releasePendingStop?.();
-      releasePendingStop = undefined;
       const errors = [
         ...(stopFailure === undefined ? [] : [stopFailure]),
         ...(failedStop ? [failedStop.error] : []),
@@ -606,7 +612,7 @@ export async function runExecProcess({
             resolveNotificationContext,
           ),
         failureOutcome: runtimeErrorOutcome,
-      }).finally(() => releasePendingStop?.());
+      }).finally(() => unregisterSandboxStop?.());
     }
     return finalOutcome;
   };
@@ -620,10 +626,8 @@ export async function runExecProcess({
         await opts.sandbox.ready(startupSignal);
       }
       const cleanup = opts.sandbox.prepareProcessCleanup?.(shellRuntimeEnv);
-      const survivors = getSandboxSurvivors(cleanup);
-      terminateSandboxProcess = survivors?.terminate ?? cleanup?.terminate.bind(cleanup);
-      retainSandboxGroup = survivors?.retain;
-      probeSandboxProcess = survivors?.probe;
+      sandboxSurvivors = getSandboxSurvivors(cleanup);
+      terminateSandboxProcess = sandboxSurvivors?.terminate ?? cleanup?.terminate.bind(cleanup);
       const backendExecSpec = await opts.sandbox.buildExecSpec({
         command: execCommand,
         workdir: opts.containerWorkdir ?? opts.sandbox.containerWorkdir,

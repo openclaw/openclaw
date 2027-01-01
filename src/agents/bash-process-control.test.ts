@@ -29,13 +29,13 @@ it.each([
       ? stopSessionExecProcesses([scopeKey], assertCurrent, 2)
       : drainAgentExecProcesses(agentId, assertCurrent);
 
-  const terminate = vi.fn(async () => {});
+  const terminate = vi.fn(async () => true);
   if (result === "uncertain") {
     terminate.mockRejectedValueOnce(new Error("permission denied"));
   }
   const group = adoptSandboxGroup(launcher, async () => true, terminate);
   group.cleanupUncertain = true;
-  const unrelatedStop = vi.fn(async () => {});
+  const unrelatedStop = vi.fn(async () => true);
   const unrelated = adoptSandboxGroup(
     {
       ...launcher,

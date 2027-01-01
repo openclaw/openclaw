@@ -167,7 +167,6 @@ export interface ProcessSession {
   independentService?: true;
   accessLossOwners?: readonly ExecRequestOwner[];
   wakeOwners?: readonly ExecRequestOwner[];
-  survivorGroup?: ProcessSession;
   adopted?: {
     launcherStartedAt?: number;
     stop: () => Promise<{ status: "stopped" } | { status: "uncertain"; reason: string }>;

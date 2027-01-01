@@ -1,7 +1,7 @@
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
 import { createSandboxProcessCleanup } from "./process-cleanup.js";
 
-const SCAN_TIMEOUT_MS = 4_500;
 const SCAN_UNSUPPORTED_EXIT_CODE = 69;
 
 export const sandboxSurvivors = Symbol("sandboxSurvivors");
@@ -9,8 +9,8 @@ export const sandboxSurvivors = Symbol("sandboxSurvivors");
 export type SandboxSurvivors = {
   /** Resolves undefined when the image lacks scan tools, which confirms nothing. */
   probe: () => Promise<boolean | undefined>;
-  /** Rejects unless a complete scan finds no readable match. Images without scan tools use public cleanup. */
-  terminate: () => Promise<void>;
+  /** Resolves true only after a complete scan finds no match, false after best-effort cleanup without scan tools. */
+  terminate: () => Promise<boolean>;
   retain?: () => () => void;
 };
 
@@ -25,8 +25,9 @@ export function createContainerProcessCleanup(
   runTermination: SandboxBackendHandle["runShellCommand"] = runShellCommand,
 ): ReturnType<typeof createSandboxProcessCleanup> & { [sandboxSurvivors]: SandboxSurvivors } {
   const cleanup = createSandboxProcessCleanup(runShellCommand, env, runTermination);
+  let empty = false;
   const run = async (script: string) => {
-    const signal = AbortSignal.timeout(SCAN_TIMEOUT_MS);
+    const signal = AbortSignal.timeout(resolveTimeoutMs("sandbox.process-scan", 4_500));
     try {
       return await runTermination({
         script,
@@ -51,13 +52,17 @@ export function createContainerProcessCleanup(
         if (result.code !== 0 || (verdict && verdict !== "running")) {
           throw new Error("Could not check sandbox process completion");
         }
-        return verdict === "running";
+        empty = verdict !== "running";
+        return !empty;
       },
       terminate: async () => {
+        if (empty) {
+          return true;
+        }
         const result = await run(STRICT_TERMINATE);
         if (result.code === SCAN_UNSUPPORTED_EXIT_CODE) {
           await cleanup.terminate();
-          return;
+          return false;
         }
         if (result.code !== 0) {
           throw new Error(
@@ -65,6 +70,7 @@ export function createContainerProcessCleanup(
               `Sandbox process tree cleanup failed with code ${result.code}`,
           );
         }
+        return true;
       },
     },
   };

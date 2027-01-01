@@ -2,15 +2,17 @@ import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion"
 import { logWarn } from "../logger.js";
 import { redactToolPayloadText } from "../logging/redact.js";
 import type { ManagedRun } from "../process/supervisor/index.js";
-import type { StopOutcome } from "../process/supervisor/released-processes.js";
 import type { ProcessExtinctionResult } from "../process/supervisor/types.js";
-import { adoptExecSurvivors, adoptSandboxGroup } from "./bash-process-adopted.js";
+import { adoptExecSurvivors } from "./bash-process-adopted.js";
 import { appendOutput, type ProcessSession } from "./bash-process-registry.js";
 import { joinExecFailureOutput, type ExecProcessOutcome } from "./bash-tools.exec-output.js";
 import { recordAgentCleanupFailure } from "./run-cleanup-timeout.js";
 
 const UNCONFIRMED_DESCENDANT_CLEANUP_NOTE =
   "OpenClaw could not confirm that every process started by this command stopped; a detached process (such as a daemon or tmux server) may still be running. Use background: true for long-running services.";
+
+const UNCHECKED_SANDBOX_NOTE =
+  "OpenClaw could not check whether this command left processes running in the sandbox. They may still be running.";
 
 function withNote(
   session: ProcessSession,
@@ -26,61 +28,52 @@ function withNote(
   return { ...outcome, aggregated: joinExecFailureOutput(outcome.aggregated, note) };
 }
 
+/** Opens a session only for processes a completed scan found. A Stop already under way keeps ownership. */
 export async function settleSandboxDescendants(
   session: ProcessSession,
   outcome: ExecProcessOutcome,
   warnings: string[],
-  probe: () => Promise<boolean | undefined>,
-  terminate: () => Promise<void>,
-  earlyStopFailed: boolean,
-  stopPending: () => boolean,
-  stopParent: () => Promise<StopOutcome>,
-  handOff: () => (() => void) | undefined,
-  onSettled: (stop: () => Promise<StopOutcome>) => void,
+  sandbox: {
+    probe: () => Promise<boolean | undefined>;
+    stopRequested: () => boolean;
+    stop: () => void;
+    adopt: () => ProcessSession;
+  },
   processToolAvailable: boolean,
 ): Promise<ExecProcessOutcome> {
-  let uncertain = earlyStopFailed;
+  let group: ProcessSession;
   try {
-    const running = await probe();
+    const running = await sandbox.probe();
+    if (running === false) {
+      return outcome;
+    }
+    if (sandbox.stopRequested()) {
+      sandbox.stop();
+      return outcome;
+    }
     if (running === undefined) {
       return outcome;
     }
-    if (!running) {
-      onSettled(async () => ({ status: "stopped" }));
+    group = sandbox.adopt();
+  } catch (error) {
+    if (sandbox.stopRequested()) {
+      sandbox.stop();
       return outcome;
     }
-  } catch {
-    uncertain = true;
+    session.cleanupUncertain = true;
+    recordAgentCleanupFailure();
+    logWarn(
+      `exec: sandbox processes could not be checked after completion (${redactToolPayloadText(formatErrorMessage(error))}).`,
+    );
+    return withNote(session, outcome, warnings, UNCHECKED_SANDBOX_NOTE);
   }
-  if (
-    !earlyStopFailed &&
-    (session.requestCancelled || session.cancellationRequested || stopPending())
-  ) {
-    if ((await stopParent()).status === "stopped") {
-      return outcome;
-    }
-    uncertain = true;
-  }
-  let release: ReturnType<typeof handOff>;
-  try {
-    release = handOff();
-  } catch {
-    uncertain = true;
-  }
-  const group = adoptSandboxGroup(session, probe, terminate, release);
-  group.cleanupUncertain = uncertain;
-  session.survivorGroup = group;
-  onSettled(group.adopted!.stop);
-  const note = uncertain
-    ? "Sandbox processes may still be running"
-    : "Sandbox processes still running";
   return withNote(
     session,
     outcome,
     warnings,
-    processToolAvailable
-      ? `${note} as session ${group.id}. Use process kill ${group.id} to stop them.`
-      : `${note} as session ${group.id}. Use Stop on the current request to stop them.`,
+    `Sandbox processes still running as session ${group.id}. Use ${
+      processToolAvailable ? `process kill ${group.id}` : "Stop on the current request"
+    } to stop them.`,
   );
 }
 
