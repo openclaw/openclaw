@@ -213,6 +213,60 @@ describe("web monitor inbox socket lifecycle", () => {
     }
   });
 
+  it("requests a pause once after WhatsApp accepts a reply", async () => {
+    const { listener, sock, inbound } = await primeInboundReplyHandle({
+      onMessage: vi.fn(async () => undefined),
+      socketRef: createSocketRef(),
+      upsertId: "accepted-pause",
+      retryPolicy: fastReconnectPolicy(2),
+    });
+    try {
+      sock.sendPresenceUpdate.mockReset().mockRejectedValue(new Error("presence unavailable"));
+      await expect(inbound.platform.reply("accepted")).resolves.toMatchObject({
+        providerAccepted: true,
+      });
+      expect(sock.sendPresenceUpdate.mock.calls).toEqual([["paused", "999@s.whatsapp.net"]]);
+      expect(sock.sendMessage).toHaveBeenCalledTimes(1);
+    } finally {
+      await listener.close();
+    }
+  });
+
+  it("keeps the next send and a group approval independent of a stalled pause", async () => {
+    const { sendMessageWhatsApp, sendTypingWhatsApp } = await import("./send.js");
+    const { listener, sock } = await startInboxMonitor(vi.fn(async () => {}));
+    controllerContexts.set(DEFAULT_ACCOUNT_ID, {
+      getActiveListener: () => listener,
+      getCurrentSock: () => sock,
+    });
+    const group = "120363401234567890@g.us";
+    const cfg = { channels: { whatsapp: {} } };
+    const pause = Promise.withResolvers<void>();
+    sock.sendPresenceUpdate.mockImplementation(async (kind: string) => {
+      if (kind === "paused") {
+        await pause.promise;
+      }
+    });
+    const send = (text: string) => sendMessageWhatsApp(group, text, { cfg, verbose: false });
+    try {
+      await send("first");
+      expect(sock.sendPresenceUpdate).toHaveBeenCalledWith("paused", group);
+      await send("second");
+      const approval = sendTypingWhatsApp(group, { cfg }).then(() => send("approval"));
+      try {
+        await vi.waitFor(() => expect(sock.sendMessage).toHaveBeenCalledTimes(3));
+      } finally {
+        pause.resolve();
+        await approval;
+      }
+      expect(sock.sendMessage).toHaveBeenCalledTimes(3);
+    } finally {
+      pause.resolve();
+      controllerContexts.delete(DEFAULT_ACCOUNT_ID);
+      await listener.close();
+    }
+  });
+
   it("socket session stays unavailable on connect in self-chat mode", async () => {
     const { listener, sock } = await startInboxMonitor(vi.fn(async () => {}) as InboxOnMessage, {
       selfChatMode: true,

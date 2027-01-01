@@ -88,7 +88,7 @@ export const execPolicy = Object.freeze({ resolveExecModePolicy, minSecurity, ma
  * Harness runtimes that assemble their own instruction layers (e.g. Codex)
  * must surface the same watched-session facts as the embedded prompt, or the
  * model keeps refusing cross-session questions on those runtimes.
- * @deprecated Await prepareWatchedSessionsHarnessContext with current host authority. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release.
+ * @deprecated Await prepareWatchedSessionsHarnessContext with current host authority. Removal is pending until published plugins have migrated.
  */
 export function buildWatchedSessionsHarnessContext(params: {
   config?: OpenClawConfig;

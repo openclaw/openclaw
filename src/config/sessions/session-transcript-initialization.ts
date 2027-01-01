@@ -9,12 +9,13 @@ import {
 import { withSessionEntryWorker } from "./session-accessor.sqlite-replacement-worker.js";
 import { prepareSessionSourceEffect } from "./session-source-authority.js";
 import { parseSessionTranscriptAuthorityReceipts } from "./session-transcript-authority.js";
+import type { TranscriptInitialization } from "./session-transcript-initialization.types.js";
 import { throwSessionWorkerOutcomeUnknown } from "./session-worker-receipt.js";
 
 export async function initializeSessionTranscriptInWorker(
   options: OpenClawAgentDatabaseOptions & { path: string },
   databaseIdentity: string,
-  input: { sessionKey: string; sessionId: string; cwd?: string },
+  input: TranscriptInitialization,
   assertCurrent: () => void,
 ): Promise<void> {
   const authority = await prepareSessionSourceEffect(assertCurrent);

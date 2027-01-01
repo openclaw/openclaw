@@ -141,19 +141,24 @@ export function createWebSendApi(params: {
         payload = { text: resolvedPayloadText.text };
       }
       payload = addWhatsAppOutboundMentionsToContent(payload, resolvedPayloadText.mentionedJids);
-      const quotedOpts = buildQuotedMessageOptions({
-        ...sendOptions?.quotedMessageKey,
-        messageId: sendOptions?.quotedMessageKey?.id,
-        destinationJid: jid,
-        requestedJid: toWhatsappJid(to),
-      });
       const kind = mediaBuffer ? "media" : "text";
       const accountId = sendOptions?.accountId ?? params.defaultAccountId;
       return await runAcceptedSend(kind, accountId, async (capture) => {
-        const sendPayload = async (content: AnyMessageContent) =>
-          quotedOpts
+        const sendPayload = async (content: AnyMessageContent) => {
+          const key = sendOptions?.quotedMessageKey;
+          const quotedOpts = buildQuotedMessageOptions(
+            {
+              ...key,
+              messageId: key?.id,
+              destinationJid: jid,
+              requestedJid: toWhatsappJid(to),
+            },
+            key,
+          );
+          return quotedOpts
             ? await params.sock.sendMessage(jid, content, quotedOpts)
             : await params.sock.sendMessage(jid, content);
+        };
         capture(await sendPayload(payload), kind);
         if (shouldSendAudioText) {
           const resolvedAudioText = await resolveMentions(jid, text);

@@ -80,6 +80,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -1678,6 +1679,23 @@ class GatewayBootstrapAuthTest {
 
       assertTrue("Foreground reentry must preserve the accepted handshake still awaiting hello", selection.isCurrent())
       assertEquals(endpoint, readField<GatewayEndpoint>(waitForDesiredConnection(runtime, "nodeSession"), "endpoint"))
+    }
+
+  @Test
+  fun foregroundReentryChecksReadyConnections() =
+    runBlocking {
+      val (_, prefs, runtime) = gatewayFixture()
+      neutralizeColdStartAutoConnect(runtime)
+      runtime.setForeground(true)
+      prefs.setManualTls(false)
+      val checks = Channel<String>(Channel.UNLIMITED)
+      installControlPageGateway(authMethod = "device-token", onConnectionCheck = { checks.trySend(it) })
+      assertTrue(runtime.connectSwitchingGateway(gatewayEndpoint(), auth(token = "shared-token")))
+      withTimeout(5_000) { runtime.gatewayConnectionDisplay.first { it.isConnected && it.nodeConnected } }
+
+      runtime.setForeground(false)
+      runtime.setForeground(true)
+      assertEquals(setOf("operator", "node"), withTimeout(5_000) { setOf(checks.receive(), checks.receive()) })
     }
 
   @Test
@@ -3315,6 +3333,7 @@ class GatewayBootstrapAuthTest {
   private fun installControlPageGateway(
     authMethod: String?,
     rejectSharedToken: Boolean = false,
+    onConnectionCheck: ((String) -> Unit)? = null,
     onOperatorConnect: (JsonObject) -> Unit = {},
   ) {
     gatewayServer.dispatcher =
@@ -3322,6 +3341,8 @@ class GatewayBootstrapAuthTest {
         override fun dispatch(request: RecordedRequest): MockResponse =
           MockResponse().withWebSocketUpgrade(
             object : WebSocketListener() {
+              private lateinit var role: String
+
               override fun onOpen(
                 webSocket: WebSocket,
                 response: Response,
@@ -3335,15 +3356,15 @@ class GatewayBootstrapAuthTest {
               ) {
                 val frame = Json.parseToJsonElement(text).jsonObject
                 val id = frame["id"]?.jsonPrimitive?.content ?: return
+                val method = frame["method"]?.jsonPrimitive?.content
+                if (onConnectionCheck != null && method != "connect" && method != "agents.list") {
+                  if (method == "health" && (frame["params"] as? JsonObject)?.get("probe") == JsonPrimitive(false)) onConnectionCheck(role)
+                  return
+                }
                 val payload =
-                  if (frame["method"]?.jsonPrimitive?.content == "connect") {
-                    val role =
-                      frame
-                        .getValue("params")
-                        .jsonObject
-                        .getValue("role")
-                        .jsonPrimitive.content
+                  if (method == "connect") {
                     val params = frame.getValue("params").jsonObject
+                    role = params.getValue("role").jsonPrimitive.content
                     if (role == "operator" && rejectSharedToken && params["auth"]?.jsonObject?.containsKey("deviceToken") != true) {
                       webSocket.send("""{"type":"res","id":"$id","ok":false,"error":{"code":"UNAUTHORIZED","message":"Shared token rejected","details":{"code":"AUTH_TOKEN_MISMATCH","canRetryWithDeviceToken":true}}}""")
                       return
@@ -3352,7 +3373,7 @@ class GatewayBootstrapAuthTest {
                     val methodField = authMethod?.let { "\"method\":\"$it\"," }.orEmpty()
                     val scopes = if (role == "operator") "[\"operator.read\"]" else "[]"
                     """{"auth":{$methodField"deviceToken":"native-$role-token","role":"$role","scopes":$scopes},"snapshot":{"sessionDefaults":{"mainSessionKey":"main"}}}"""
-                  } else if (frame["method"]?.jsonPrimitive?.content == "agents.list") {
+                  } else if (method == "agents.list") {
                     """{"defaultId":"main","mainKey":"main","agents":[{"id":"main"}]}"""
                   } else {
                     "{}"

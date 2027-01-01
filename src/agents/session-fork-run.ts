@@ -39,7 +39,7 @@ import {
   sqliteSessionIdWriteScope,
 } from "../infra/sqlite-database-admission.js";
 import { assertExistingDatabaseIdentity } from "../infra/sqlite-worker-identity.js";
-import type { AssistantHistoryMessage } from "../llm/types.js";
+import type { AssistantHistoryMessage, HistoryUsage } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveRuntimeCliBackends } from "../plugins/cli-backends.runtime.js";
 import type { RuntimePluginToolGrant } from "../plugins/runtime/tool-grant.js";
@@ -72,6 +72,7 @@ import {
 import { resolveAgentDir, resolveNativeModelPrimary } from "./agent-scope-config.js";
 import { resolveAgentWorkspaceDir } from "./agent-scope.js";
 import { preparePrivateChatAudience } from "./automations-prompt.js";
+import { resolveCliRuntimeCanonicalProvider } from "./cli-backends.js";
 import { resolveBundledCliBackendAuthPolicy } from "./cli-runner/cli-backend-auth-policy.js";
 import { resolveContextTokensForModel } from "./context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "./defaults.js";
@@ -95,6 +96,7 @@ import {
 } from "./model-selection-config.js";
 import { findNormalizedProviderValue } from "./model-selection-normalize.js";
 import { MODEL_WITHOUT_TOOLS_SURFACE } from "./model-tool-support.js";
+import type { ServedAccount, ServedRoute } from "./prompt-cache-keep-warm-candidates.js";
 import { resolveSandboxRuntimeStatus } from "./sandbox/runtime-status.js";
 import type { SessionForkRequester, SessionForkTurn } from "./session-fork-requester.js";
 import {
@@ -149,6 +151,7 @@ type SessionForkRunParams = SessionForkTurnInput & {
   runId: string;
   owner: string;
   model: SessionForkModel;
+  modelRef?: ModelRef;
   workspaceDir: string;
   requester?: SessionForkRequester;
   runtimePluginToolGrant?: RuntimePluginToolGrant;
@@ -157,10 +160,16 @@ type SessionForkRunParams = SessionForkTurnInput & {
   cachePrewarm?: true;
   sourceTarget?: SessionTranscriptTargetBinding;
   cachedReply?: true;
+  onlyAccount?: ServedAccount;
+  fastMode?: ServedRoute["fastMode"];
   toolRefusalNote?: string;
   abortSignal?: AbortSignal;
   assertCallerCurrent?: () => void;
   onExecutionPhase?: (info: EmbeddedAgentExecutionPhaseInfo) => void;
+  /** Runs whenever the model sends output. */
+  onModelProgress?: () => void;
+  /** Receives the reported usage of every reply as it ends, also of a stopped or failed one. */
+  onReplyUsage?: (usage: HistoryUsage) => void;
   onSourceAdmitted?: (entry: {
     sessionId: string;
     lifecycleRevision?: string | null;
@@ -599,15 +608,21 @@ export async function runSessionFork<T>(
   return await runWithGatewayDetachedWorkAdmission(
     async () => {
       let outcome: SessionForkOutcome;
+      let sourceChanged = false;
+      const onSourceChanged = () => {
+        sourceChanged = true;
+      };
+      const run = (recentContextWindow?: number) =>
+        runSessionForkInner(params, abortSignal, onSourceChanged, recentContextWindow);
       try {
-        const result = await runSessionForkInner(params, abortSignal).catch((error: unknown) => {
+        const result = await run().catch((error: unknown) => {
           if (
             params.sideForkHistory === "recent" &&
             error instanceof SessionForkContextLimitError &&
             error.recentContextWindow !== undefined
           ) {
             abortSignal.throwIfAborted();
-            return runSessionForkInner(params, abortSignal, error.recentContextWindow);
+            return run(error.recentContextWindow);
           }
           throw error;
         });
@@ -619,6 +634,7 @@ export async function runSessionFork<T>(
           error,
           cancelled:
             abortSignal.aborted ||
+            sourceChanged ||
             isExpectedRunCancellation(error) ||
             (error instanceof Error && error.name === "AbortError"),
         };
@@ -633,6 +649,7 @@ export async function runSessionFork<T>(
 async function runSessionForkInner(
   params: SessionForkRunParams,
   abortSignal: AbortSignal,
+  onSourceChanged: () => void,
   recentContextWindow?: number,
 ) {
   const { source, config, runId, workspaceDir } = params;
@@ -866,6 +883,7 @@ async function runSessionForkInner(
   const assertScopeCurrent = () => {
     assertPhysicalCurrent();
     if (sourceLifetime.entry && !sourceLifetime.entry.isCurrent()) {
+      onSourceChanged();
       throw new SessionTranscriptReadFenceError(
         "Session fork source changed. Retry in a new turn.",
       );
@@ -875,6 +893,7 @@ async function runSessionForkInner(
   const assertReceiptCurrent = (token: string | undefined) => {
     assertScopeCurrent();
     if (fileBacked && (token === undefined || readWriteToken() !== token)) {
+      onSourceChanged();
       throw new SessionTranscriptReadFenceError("Session transcript changed during context read");
     }
   };
@@ -969,9 +988,10 @@ async function runSessionForkInner(
       sessionEntry: entry,
       sessionModel: resolveSessionSpeedModelRef(config, entry, agentId),
     });
-    const live = recentHistory
-      ? undefined
-      : readLiveSessionForkRequest({ sessionKey, model: params.model });
+    const live =
+      recentHistory || params.cachedReply
+        ? undefined
+        : readLiveSessionForkRequest({ sessionKey, model: params.model });
     const cacheRead = params.cachePrewarm ?? params.cachedReply;
     if (cacheRead && (live || !pin || params.tools.length > 0)) {
       throw new Error("A cache read needs a settled session with its pinned prompt and no tools.");
@@ -1067,6 +1087,7 @@ async function runSessionForkInner(
       ...(cacheRead || params.sideForkHistory ? { disableCompactionRecovery: true } : {}),
       toolExecutionAllow: [...params.tools],
       sessionForkRequest: {
+        modelRef: params.modelRef,
         ...(recentHistory
           ? { recentHistory: true as const }
           : {
@@ -1091,12 +1112,13 @@ async function runSessionForkInner(
         ...(params.cachePrewarm ? { cachePrewarm: true as const } : {}),
         ...(cacheRead && params.sourceTarget ? { sourceTarget: params.sourceTarget } : {}),
         ...(params.cachedReply ? { cachedReply: true as const } : {}),
+        ...(params.onlyAccount ? { onlyAccount: params.onlyAccount } : {}),
         ...(params.toolRefusalNote ? { toolRefusalNote: params.toolRefusalNote } : {}),
         ...(params.optionalTools?.length ? { optionalTools: params.optionalTools } : {}),
       },
       ...(params.maxTokens !== undefined ? { streamParams: { maxTokens: params.maxTokens } } : {}),
       thinkLevel: normalizeThinkLevel(entry?.thinkingLevel),
-      fastMode: fastModeState.requestMode,
+      fastMode: params.fastMode ?? fastModeState.requestMode,
       fastModeAutoOnSeconds: fastModeState.fastAutoOnSeconds,
       timeoutMs: params.timeoutMs,
       disableTrajectory: true,
@@ -1106,6 +1128,8 @@ async function runSessionForkInner(
       cleanupBundleMcpOnRunEnd: true,
       verboseLevel: "off",
       ...(params.onExecutionPhase ? { onExecutionPhase: params.onExecutionPhase } : {}),
+      ...(params.onModelProgress ? { onMemoryFlushModelProgress: params.onModelProgress } : {}),
+      ...(params.onReplyUsage ? { onReplyUsage: params.onReplyUsage } : {}),
     }).catch((error: unknown) => {
       abortSignal.throwIfAborted();
       throw contextLimit ?? error;
@@ -1172,6 +1196,7 @@ export async function forkSessionLatestTurn<T>(
     /** Appended to the refusal the fork model reads for a tool outside its allowlist. */
     toolRefusalNote?: string;
     operatorAuthority: AdmittedRunOperatorAuthority | undefined;
+    senderIsOwner?: boolean;
     runId: string;
     timeoutMs: number;
     maxTokens?: number;
@@ -1250,7 +1275,7 @@ export async function forkSessionLatestTurn<T>(
   }
   const requester = input.requester ?? {
     ...turn?.requester,
-    senderIsOwner: input.operatorAuthority?.grant.owner === true,
+    senderIsOwner: input.senderIsOwner ?? input.operatorAuthority?.grant.owner === true,
   };
   const ownModel =
     !override?.profile &&
@@ -1289,6 +1314,10 @@ export async function forkSessionLatestTurn<T>(
     assertOperatorModelAllowed(input.operatorAuthority, fallbackModel);
   }
   const model = fallbackModel ?? selectedModel;
+  const canonical = (provider = "") =>
+    resolveCliRuntimeCanonicalProvider({ runtime: provider, config: cfg }) ?? provider;
+  const sameModel = !override && !fallbackModel && sessionModel?.model === model.model;
+  const sameProvider = canonical(sessionModel?.provider) === canonical(model.provider);
   let admitted: SubagentForkedTurnSource | undefined;
   let readOnly: boolean | undefined;
   const value = await input.run(() =>
@@ -1317,6 +1346,7 @@ export async function forkSessionLatestTurn<T>(
         concurrentOwner: input.concurrentOwner,
         toolRefusalNote: input.toolRefusalNote,
         model,
+        modelRef: sameModel && sameProvider ? sessionModel : undefined,
         workspaceDir: prepared.workspaceDir,
         requester,
         runtimePluginToolGrant: input.runtimePluginToolGrant,

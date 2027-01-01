@@ -33,6 +33,18 @@ The Gateway uses WebSocket text frames with JSON payloads. The first frame must 
 
 Responses can arrive in a different order from the requests.
 
+Browser Control UI clients can offer `session-reply-parts-v1` in `connect.params.caps`.
+Only after confirmation in `hello-ok.features.capabilities`, a successful
+`sessions.messages.subscribe` reply over 8 KiB and up to 256 KiB can arrive as
+consecutive compact JSON messages: `["session-reply-parts-v1",id,offset,total,text]`.
+Start with `["session-reply-parts-v1",` exactly. Count UTF-8 bytes from offset zero.
+Fill each nonfinal part to the largest complete UTF-8 boundary within 8 KiB
+(8,189–8,192 bytes). Discard incomplete replies on cancellation, local timeout,
+disconnect or socket replacement. Ignore late parts: they neither refresh the
+silence check nor clear the 60-second first-reply deadline. A matching ordinary
+response still clears that deadline without settling the call again.
+Clients that don't opt in receive ordinary responses.
+
 | Limit                                     | Value                                                                                                                                        |
 | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | Frame size before connect                 | 64 KiB                                                                                                                                       |

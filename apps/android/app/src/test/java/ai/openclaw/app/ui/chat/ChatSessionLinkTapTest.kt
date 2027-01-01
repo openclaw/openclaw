@@ -151,7 +151,7 @@ class ChatSessionLinkTapTest {
       CompositionLocalProvider(LocalLifecycleOwner provides chatLifecycleOwner) {
         ClawDesignTheme {
           Box(Modifier.fillMaxSize().background(ClawTheme.colors.canvas)) {
-            if (chatVisible) ChatScreen(model, false, true, {}, {}, {}, {})
+            if (chatVisible) ChatScreen(model, false, true, {}, {}, {}, {}, offlineNotice = ChatOfflineNoticeKind.None)
           }
         }
       }

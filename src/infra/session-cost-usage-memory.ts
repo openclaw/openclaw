@@ -50,7 +50,7 @@ export function isSessionActorUsageRefreshRunning(binding: UsageCostOwnerLocatio
 function transcriptFile(
   binding: UsageCostOwnerLocation,
   instance: SessionActorMemoryUsageSnapshot,
-): UsageCostTranscriptFile {
+): UsageCostTranscriptFile & { size: number } {
   const filePath = formatSqliteSessionFileMarker({
     agentId: binding.agentId,
     storePath: binding.path,

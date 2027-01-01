@@ -186,6 +186,10 @@ it.each([
           : entry.body,
     },
   );
+  if (kind === "answered") {
+    expect(text).toContain('"body":"Friday"');
+    expect(text).not.toContain("Thursday");
+  }
   const projected =
     kind === "omitted from submission"
       ? text.replace(pendingGroupHistory?.ownBlock ?? "", "")

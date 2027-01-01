@@ -60,7 +60,7 @@ function wrapModel(model: Model, streamFn?: StreamFn, sourceApi?: Model["api"]) 
   ).wrapStreamFn?.({ provider: model.provider, modelId: model.id, model, streamFn, sourceApi });
 }
 
-it.each<[string, SimpleStreamOptions, Partial<Model>, string?]>([
+it.each<[string, SimpleStreamOptions, Partial<Model<"openai-completions">>, string?]>([
   ["default router session affinity", { cacheRetention: "long" }, {}, "synthetic-session"],
   ["explicit Kimi key", { promptCacheKey: "cache-key" }, { id: kimiId }, "cache-key"],
   ["disabled cache affinity", { cacheRetention: "none" }, {}],
@@ -76,6 +76,11 @@ it.each<[string, SimpleStreamOptions, Partial<Model>, string?]>([
       modelId: originalModel.id,
       model: originalModel,
     }) ?? originalModel;
+  if (overrides.baseUrl === proxy || overrides.compat?.supportsPromptCacheKey === false) {
+    expect(model).not.toHaveProperty("promptCacheKeyScope");
+  } else {
+    expect(model).toHaveProperty("promptCacheKeyScope", "session");
+  }
   let serializedPayload = "";
   const stream = await (wrapModel(model, streamSimple) ?? streamSimple)(
     model,

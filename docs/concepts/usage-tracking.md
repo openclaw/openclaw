@@ -12,6 +12,8 @@ OpenClaw reads usage and quota directly from each provider's usage endpoint: pla
 
 Quota windows show as `X% left`. Providers without resettable windows show a summary instead, such as a balance. Provider usage is cached for 60 seconds; set `models.usage.cacheTtlMs` to change this (`0` disables reuse).
 
+When the current pace would use up a Claude or Codex quota window before it resets, the context ring and the provider cards also show roughly when it runs out, such as **Runs out ~1:10 PM**. The estimate is the average pace since the window opened, so heavy early use followed by a pause gives an earlier time than you'll actually reach. It appears once a tenth of the window, and at least an hour, has passed. It disappears when that time passes.
+
 ## Where it shows up
 
 | Surface                             | Shows                                                                                                                                                                              |
@@ -29,6 +31,19 @@ Quota windows show as `X% left`. Providers without resettable windows show a sum
 In chat channels and the TUI, the **Last 30d** total in `/usage cost` starts at midnight 29 days ago in the Gateway's local time.
 
 ## Account-scoped quotas
+
+With admin access, expand a provider in **Models → Providers** to see each
+supported account's limits or balance. After sign-in, the new account appears
+automatically. Use **Refresh** to update the readings. You don't need to run
+**Test access**. Read-only viewers see the provider summary.
+
+**Limits for one account** means the provider reported a single reading.
+Organization costs cover the organization. Multiple saved keys can share the
+same billing account, so don't add their balances together.
+
+In chat, `/status` looks up quota for the saved account shown under **Auth**.
+Another account may have handled the last reply during failover. The **today**
+line totals this session's activity across models and accounts.
 
 The chat composer shows quota only for the session's selected auth profile. When the
 account is selected automatically, unattributed, or conflicting, it shows **Quota
@@ -315,7 +330,15 @@ authors add a provider by declaring `contracts.usageProviders` and implementing
 | **Xiaomi MiMo**                                         | `XIAOMI_API_KEY` (pay-as-you-go) or `XIAOMI_TOKEN_PLAN_API_KEY` (Token Plan)                                                                                                                                                                                                          | No quota windows today                                                                                                                       |
 | **z.ai**                                                | `ZAI_API_KEY` or `Z_AI_API_KEY` via env/config/auth store                                                                                                                                                                                                                             | Token periods, including weekly windows, and monthly tool quotas                                                                             |
 
-MiniMax usage polling uses the host from `models.providers.minimax-portal.baseUrl` or `models.providers.minimax.baseUrl`, otherwise the MiniMax CN host.
+MiniMax uses the region saved by API key setup (`minimax:global` or
+`minimax:cn`) even if the last key you added changed the default region.
+A custom API proxy URL still takes precedence. OAuth checks the saved token
+endpoint against the portal region. Without an account route, MiniMax checks
+`models.providers.minimax-portal.baseUrl`, then `models.providers.minimax.baseUrl`,
+and defaults to MiniMax CN.
+
+OpenRouter shows a single provider reading when a proxy replaces the
+account key through `request.auth` or an explicit `Authorization` header.
 
 ## Related
 

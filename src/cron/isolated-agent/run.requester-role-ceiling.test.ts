@@ -482,7 +482,7 @@ const UNCAPPED_ROW = {
   "run client": expect.stringContaining('"actor":"system","profile":null,"runAuthority":false'),
 };
 const OWNER_REMOVED =
-  "OpenClaw did not run this automation. The automation's human owner no longer exists. Ask an administrator to select a new owner on the Automations page before running it again.";
+  "OpenClaw did not run this automation. The automation's human owner no longer exists. An administrator can take it over on the Automations page.";
 const admissionFailure = (cause: string) => `Error: ${cause}`;
 
 it.each(["main", "isolated"] as const)(
