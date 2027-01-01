@@ -1,4 +1,3 @@
-import { measureElement, type Virtualizer } from "@tanstack/virtual-core";
 import {
   captureChatSessionScrollPosition,
   type ChatSessionScrollPosition,
@@ -84,140 +83,9 @@ export function resolvePositionRailReaderViewport(
   return { state, scheduleLayout };
 }
 
-export function resolveTranscriptScrollMargin(
-  scrollElement: Element | null,
-  headerHeight: number,
-): number {
-  const margin =
-    scrollElement instanceof HTMLElement && typeof getComputedStyle === "function"
-      ? Number.parseFloat(
-          scrollElement.style.paddingTop || getComputedStyle(scrollElement).paddingTop,
-        )
-      : 0;
-  return (Number.isFinite(margin) ? margin : 0) + headerHeight;
-}
-
-export function syncScrollMargin(
-  virtualizer: Virtualizer<HTMLDivElement, HTMLElement>,
-  scrollMargin: number,
-): void {
-  if (scrollMargin === virtualizer.options.scrollMargin) {
-    return;
-  }
-  virtualizer.setOptions({
-    ...virtualizer.options,
-    scrollMargin,
-  });
-}
-
-export function initialTranscriptRect() {
-  return {
-    width: typeof window === "undefined" ? 0 : window.innerWidth,
-    height: typeof window === "undefined" ? 0 : window.innerHeight,
-  };
-}
-
-export function isTranscriptRangeCommitted(
-  inner: HTMLElement | null,
-  virtualizer: Virtualizer<HTMLDivElement, HTMLElement>,
-): boolean {
-  return virtualizer.getVirtualItems().every((row) => {
-    const node = virtualizer.elementsCache.get(row.key);
-    return (
-      node !== undefined &&
-      inner?.contains(node) === true &&
-      (node.dataset.streamingRow === "true" ||
-        Math.abs(Number.parseFloat(node.dataset.rowSize ?? "") - row.size) < 1)
-    );
-  });
-}
-
-export function transcriptRowLayoutHeight(row: HTMLElement): number {
-  const height = Number.parseFloat(getComputedStyle(row).height);
-  return Number.isFinite(height) ? height : row.offsetHeight;
-}
-
-export function readConnectedTranscriptRows(
-  scrollElement: HTMLDivElement | null,
-  virtualizer: Virtualizer<HTMLDivElement, HTMLElement>,
-  rowElements: Iterable<HTMLElement>,
-): (() => boolean) | null {
-  const rect = scrollElement?.getBoundingClientRect();
-  if (
-    !scrollElement ||
-    virtualizer.scrollElement !== scrollElement ||
-    !rect?.width ||
-    !rect.height
-  ) {
-    return null;
-  }
-  const measurements: Array<{ index: number; height: number }> = [];
-  for (const row of rowElements) {
-    if (scrollElement.contains(row) && row.dataset.preparedRow !== "true") {
-      measurements.push({
-        index: virtualizer.indexFromElement(row),
-        height: transcriptRowLayoutHeight(row),
-      });
-    }
-  }
-  measurements.sort((left, right) => left.index - right.index);
-  return () => {
-    let changed = false;
-    for (const { index, height } of measurements) {
-      const key = virtualizer.options.getItemKey(index);
-      const previousSize = virtualizer.itemSizeCache.get(key);
-      virtualizer.resizeItem(index, height);
-      changed ||= virtualizer.itemSizeCache.get(key) !== previousSize;
-    }
-    return changed;
-  };
-}
-
-export function measureTranscriptRow(
-  element: HTMLElement,
-  entry: ResizeObserverEntry | undefined,
-  virtualizer: Virtualizer<HTMLDivElement, HTMLElement>,
-  rowHeights?: WeakMap<Element, number>,
-): number {
-  const parked =
-    element.dataset.preparedRow === "true" && !element.hasAttribute("data-preparing-row");
-  if (!parked && (entry || !virtualizer.targetWindow?.ResizeObserver)) {
-    const box = entry?.borderBoxSize?.[0];
-    const size = box?.blockSize ?? measureElement(element, entry, virtualizer);
-    if (
-      size !== 0 ||
-      (box?.inlineSize !== 0 &&
-        virtualizer.scrollElement?.clientHeight !== 0 &&
-        element.offsetHeight === 0)
-    ) {
-      const anchored = entry && rowHeights?.get(element);
-      if (anchored === undefined || anchored === size) {
-        return size;
-      }
-      if (element.getClientRects().length) {
-        return transcriptRowLayoutHeight(element);
-      }
-    }
-  }
-  const index = virtualizer.indexFromElement(element);
-  return (
-    virtualizer.itemSizeCache.get(virtualizer.options.getItemKey(index)) ??
-    virtualizer.options.estimateSize(index)
-  );
-}
-
-export function maxTranscriptScrollOffset(element: HTMLElement | null): number | null {
-  if (!element) {
-    return null;
-  }
-  const clientHeight = element.clientHeight;
-  return clientHeight > 0 ? Math.max(0, element.scrollHeight - clientHeight) : null;
-}
-
 export function createPositionRailGutter(
   scrollElement: () => HTMLDivElement | null,
   innerElement: () => HTMLDivElement | null,
-  columnElement: () => HTMLDivElement | undefined,
 ) {
   let resizeObserver: ResizeObserver | null = null;
   let observedViewport: HTMLDivElement | null = null;
@@ -240,8 +108,7 @@ export function createPositionRailGutter(
       return;
     }
     disconnect();
-    const column = columnElement();
-    if (!viewport?.isConnected || !inner || !viewport.contains(inner) || !region || !column) {
+    if (!viewport?.isConnected || !inner || !viewport.contains(inner) || !region) {
       return;
     }
     observedViewport = viewport;
@@ -252,7 +119,7 @@ export function createPositionRailGutter(
     resizeObserver = new ResizeObserver((entries) => {
       let changed = false;
       for (const entry of entries) {
-        if (entry.target === column) {
+        if (entry.target === inner) {
           const width = entry.borderBoxSize?.[0]?.inlineSize ?? entry.contentRect.width;
           changed ||= width !== innerWidth;
           innerWidth = width;
@@ -266,7 +133,7 @@ export function createPositionRailGutter(
         sync();
       }
     });
-    resizeObserver.observe(column, { box: "border-box" });
+    resizeObserver.observe(inner, { box: "border-box" });
     resizeObserver.observe(region, { box: "border-box" });
   };
 

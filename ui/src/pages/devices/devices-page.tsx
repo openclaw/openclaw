@@ -187,6 +187,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
   });
   const approvalsSnapshot = createMemo(() => pageData.read().execApprovalsSnapshot);
   const configRead = createMemo(() => configProjection.read());
+  const canEditBindings = () => canAdmin && Boolean(context.runtimeConfig.state.configForm);
   const policyActions = createDevicePolicyActions({
     scope: () => ({
       state: pageData.read(),
@@ -195,7 +196,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       target: execApprovalsTarget === "node" ? execApprovalsTargetNodeId : null,
     }),
     canSave: () => canAdmin && gatewayBinding.connected,
-    canEdit: () => canAdmin,
+    canEdit: canEditBindings,
     runtimeConfig: () => context.runtimeConfig,
     isCurrent: (view) =>
       view.state === dataState &&
@@ -663,6 +664,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       canPairDevice: canAdmin,
       canManagePairing,
       canAdmin,
+      canEditBindings: canEditBindings(),
       roleAllowsAdmin,
       configForm: bindingConfig(config),
       sshConfig:

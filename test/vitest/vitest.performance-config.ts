@@ -1,11 +1,23 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Plugin } from "vitest/config";
 import type { CacheKeyIdGenerator } from "vitest/node";
 type EnvMap = Record<string, string | undefined>;
 
 const optimizerCacheKey: CacheKeyIdGenerator = ({ environment }) => environment.config.cacheDir;
+export const VITEST_PROJECT_CACHE_IGNORED_FILES = [
+  "vitest.agents-paths.mjs",
+  "vitest.cli-process-paths.mjs",
+  "vitest.database-worker-core-paths.mjs",
+  "vitest.extension-database-workers-paths.mjs",
+  "vitest.gateway-server-paths.mjs",
+] as const;
+const ignoredPaths = new Set(
+  VITEST_PROJECT_CACHE_IGNORED_FILES.map((file) => fileURLToPath(new URL(file, import.meta.url))),
+);
+const affectsTransforms = (file: string): boolean => !ignoredPaths.has(path.resolve(file));
 
 export function createVitestProjectCachePlugin(declaringConfigFile?: string): Plugin {
   return {
@@ -20,7 +32,7 @@ export function createVitestProjectCachePlugin(declaringConfigFile?: string): Pl
             vitest.vite.config.configFile,
             ...vitest.vite.config.configFileDependencies,
             declaringConfigFile,
-          ].filter((file): file is string => typeof file === "string"),
+          ].filter((file): file is string => typeof file === "string" && affectsTransforms(file)),
         ),
       ].toSorted();
       const hash = createHash("sha256");
@@ -28,7 +40,15 @@ export function createVitestProjectCachePlugin(declaringConfigFile?: string): Pl
         hash.update(file).update("\0").update(readFileSync(file)).update("\0");
       }
       const fingerprint = hash.digest("hex");
-      defineCacheKeyGenerator(() => fingerprint);
+      const narrowed = new WeakSet<object>();
+      defineCacheKeyGenerator(({ environment }) => {
+        if (!narrowed.has(environment)) {
+          narrowed.add(environment);
+          const config = environment.config as { configFileDependencies: string[] };
+          config.configFileDependencies = config.configFileDependencies.filter(affectsTransforms);
+        }
+        return fingerprint;
+      });
       defineCacheKeyGenerator(optimizerCacheKey);
     },
   };

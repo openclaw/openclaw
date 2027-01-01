@@ -1,6 +1,7 @@
 import type { SessionTreeEntry } from "@openclaw/agent-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { IMAGE_OMISSION_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/image-omission.js";
 import {
   isSyntheticMissingToolResult,
   SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY,
@@ -117,10 +118,11 @@ export function projectSessionModelContextNavigation(entry: SessionTreeEntry): S
     projected.data = { restart: isRecord(entry.data) && entry.data.restart === true };
   } else if (
     entry.type === "custom" &&
-    entry.customType === BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE
+    (entry.customType === BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE ||
+      entry.customType === IMAGE_OMISSION_CUSTOM_TYPE)
   ) {
     projected.data = isRecord(entry.data)
-      ? pickNavigation(entry.data, ["afterEntryId", "resultEntryIds"])
+      ? pickNavigation(entry.data, ["afterEntryId", "resultEntryIds", "omissions"])
       : entry.data;
   }
   // SAFETY: Navigation preserves every entry discriminant and control field with empty payloads.

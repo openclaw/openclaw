@@ -92,6 +92,38 @@ describe("resolveSessionKeyFromResolveParams store canonicalization", () => {
         { label: "shared-label", agentId: "main" },
         "No session found with label: shared-label",
       );
+      await expectInvalid(
+        cfg,
+        { label: "shared-label", agentId: "Ops中文" },
+        'Unknown agent id "Ops中文"',
+      );
+      await expectInvalid(
+        cfg,
+        { label: "shared-label", agentId: "客服" },
+        'Unknown agent id "客服"',
+      );
+    });
+  });
+
+  it("resolves an exact configured agent key to its canonical owner", async () => {
+    await withStateDirEnv("openclaw-sessions-resolve-configured-key-", async () => {
+      const cfg: OpenClawConfig = {
+        agents: { entries: { main: {}, "_ops-": {} } },
+      };
+      await seedAgent(cfg, "_ops", {
+        "agent:_ops:target": entry("sess-dash", "dash-label"),
+      });
+
+      await expect(resolve(cfg, { label: "dash-label", agentId: "_ops-" })).resolves.toEqual({
+        ok: true,
+        key: "agent:_ops:target",
+        agentId: "_ops",
+      });
+      await expect(resolve(cfg, { key: "agent:_ops:target", agentId: "_ops-" })).resolves.toEqual({
+        ok: true,
+        key: "agent:_ops:target",
+        agentId: "_ops",
+      });
     });
   });
 

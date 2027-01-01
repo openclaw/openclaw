@@ -24,6 +24,7 @@ import { writeGatewayGcTraceMarker, readGatewayGcTrace } from "../lib/gateway-be
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
 import { recordGcCollections } from "../lib/perf-gc-collections.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
+import { createMeasureRecipient } from "./gateway-measure-recipient.ts";
 import { sessionRowChurnProbe } from "./session-row-churn-probe.ts";
 
 const { values } = parseArgs({
@@ -354,28 +355,7 @@ const profiles = ["alice", "bob"].map((name) =>
 const catalog = await prepareUserProfileCatalog();
 const recipients: GatewayClient[] = Array.from({ length: clients }, (_, index) => {
   const profile = profiles[index % profiles.length]!;
-  const recipient: GatewayClient = {
-    connId: `sidebar-${index}`,
-    connect: {
-      minProtocol: 1,
-      maxProtocol: 1,
-      client: {
-        id: "openclaw-control-ui",
-        version: "synthetic",
-        platform: "node",
-        mode: "webchat",
-      },
-      role: "operator",
-      scopes: ["operator.read", "operator.write"],
-    },
-    authenticatedUserId: profile.id,
-    authenticatedUserProfile: {
-      profileId: profile.id,
-      displayName: null,
-      hasAvatar: false,
-      updatedAt: 1,
-    },
-  };
+  const recipient = createMeasureRecipient(`sidebar-${index}`, profile.id);
   prepareGatewayRecipientProfile(recipient);
   return recipient;
 });

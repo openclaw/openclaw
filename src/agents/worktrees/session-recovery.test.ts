@@ -13,9 +13,37 @@ import {
   resolveSessionWorktree,
   sessionWorktreeAvailability,
 } from "./session-lifecycle.js";
+import type { ManagedWorktreeRecord } from "./types.js";
 
 const directories = useStateDatabaseTempDirs();
 const initialize = useManagedWorktreeTestRepository();
+
+async function createSessionCheckout(root: string, name: string) {
+  const repoRoot = await initialize(root);
+  const env = { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "state") };
+  const service = new ManagedWorktreeService({
+    env,
+    getConfig: () => ({ worktreeAcceleration: false }),
+  });
+  const sessionKey = `agent:main:dashboard:${name}`;
+  const created = await service.create({
+    repoRoot,
+    name,
+    baseRef: "HEAD",
+    ownerKind: "session",
+    ownerId: sessionKey,
+  });
+  return { repoRoot, env, service, sessionKey, created };
+}
+
+function recoveryTarget(sessionKey: string, created: ManagedWorktreeRecord) {
+  return {
+    sessionKey,
+    binding: { id: created.id, branch: created.branch, repoRoot: created.repoRoot },
+    createdAt: created.createdAt,
+    updatedAt: created.lastActiveAt,
+  };
+}
 
 describe("missing session worktree registry recovery", () => {
   it.each([
@@ -117,33 +145,22 @@ describe("missing session worktree registry recovery", () => {
   );
 
   it("reconciles and re-adopts an existing managed checkout when its registry row is missing without losing local edits", async () => {
-    const root = directories.make("openclaw-missing-record-adopt-");
-    const repoRoot = await initialize(root);
-    const env = { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "state") };
-    const service = new ManagedWorktreeService({
-      env,
-      getConfig: () => ({ worktreeAcceleration: false }),
-    });
-    const sessionKey = "agent:main:dashboard:adopt-existing";
-    const created = await service.create({
-      repoRoot,
-      name: "adopt-existing",
-      baseRef: "HEAD",
-      ownerKind: "session",
-      ownerId: sessionKey,
-    });
+    const { env, service, sessionKey, created } = await createSessionCheckout(
+      directories.make("openclaw-missing-record-adopt-"),
+      "adopt-existing",
+    );
     const localWork = path.join(created.path, "local-edits.txt");
     await fs.writeFile(localWork, "unsaved user work\n");
 
     await deleteRegistryWorktree(env, created.id);
     expect(getRegistryWorktree(env, created.id)).toBeUndefined();
 
-    const observation = await reconcileSessionWorktreeAvailability(undefined, env, () => {}, {
-      sessionKey,
-      binding: { id: created.id, branch: created.branch, repoRoot: created.repoRoot },
-      createdAt: created.createdAt,
-      updatedAt: created.lastActiveAt,
-    });
+    const observation = await reconcileSessionWorktreeAvailability(
+      undefined,
+      env,
+      () => {},
+      recoveryTarget(sessionKey, created),
+    );
 
     expect(sessionWorktreeAvailability(observation, sessionKey)).toBe("ready");
     expect(observation.record).toMatchObject({
@@ -168,21 +185,10 @@ describe("missing session worktree registry recovery", () => {
   });
 
   it("classifies a missing record with a missing directory and valid source repo as removed-fresh and restores a real fresh checkout", async () => {
-    const root = directories.make("openclaw-missing-record-fresh-");
-    const repoRoot = await initialize(root);
-    const env = { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "state") };
-    const service = new ManagedWorktreeService({
-      env,
-      getConfig: () => ({ worktreeAcceleration: false }),
-    });
-    const sessionKey = "agent:main:dashboard:missing-fresh";
-    const created = await service.create({
-      repoRoot,
-      name: "missing-fresh",
-      baseRef: "HEAD",
-      ownerKind: "session",
-      ownerId: sessionKey,
-    });
+    const { repoRoot, env, service, sessionKey, created } = await createSessionCheckout(
+      directories.make("openclaw-missing-record-fresh-"),
+      "missing-fresh",
+    );
     await fs.writeFile(path.join(created.path, "committed.txt"), "branch commit\n");
     await git(created.path, "add", "committed.txt");
     await git(created.path, "commit", "-m", "save branch commit");
@@ -192,12 +198,7 @@ describe("missing session worktree registry recovery", () => {
     expect(getRegistryWorktree(env, created.id)).toBeUndefined();
     await expect(fs.access(created.path)).rejects.toMatchObject({ code: "ENOENT" });
 
-    const target = {
-      sessionKey,
-      binding: { id: created.id, branch: created.branch, repoRoot: created.repoRoot },
-      createdAt: created.createdAt,
-      updatedAt: created.lastActiveAt,
-    };
+    const target = recoveryTarget(sessionKey, created);
 
     const observation = await reconcileSessionWorktreeAvailability(
       undefined,
@@ -239,21 +240,10 @@ describe("missing session worktree registry recovery", () => {
   });
 
   it("does not offer a checkout over an occupied destination or ignore a surviving snapshot", async () => {
-    const root = directories.make("openclaw-recovery-snapshot-");
-    const repoRoot = await initialize(root);
-    const env = { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "state") };
-    const service = new ManagedWorktreeService({
-      env,
-      getConfig: () => ({ worktreeAcceleration: false }),
-    });
-    const sessionKey = "agent:main:dashboard:saved";
-    const created = await service.create({
-      repoRoot,
-      name: "saved",
-      baseRef: "HEAD",
-      ownerKind: "session",
-      ownerId: sessionKey,
-    });
+    const { repoRoot, env, service, sessionKey, created } = await createSessionCheckout(
+      directories.make("openclaw-recovery-snapshot-"),
+      "saved",
+    );
     const target = {
       sessionKey,
       binding: { id: created.id, branch: created.branch, repoRoot },
@@ -291,32 +281,16 @@ describe("missing session worktree registry recovery", () => {
   });
 
   it("classifies a missing record with no checkout and no source repo as unavailable instead of removed-fresh", async () => {
-    const root = directories.make("openclaw-missing-record-unavailable-");
-    const repoRoot = await initialize(root);
-    const env = { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "state") };
-    const service = new ManagedWorktreeService({
-      env,
-      getConfig: () => ({ worktreeAcceleration: false }),
-    });
-    const sessionKey = "agent:main:dashboard:missing-unavailable";
-    const created = await service.create({
-      repoRoot,
-      name: "missing-unavailable",
-      baseRef: "HEAD",
-      ownerKind: "session",
-      ownerId: sessionKey,
-    });
+    const { repoRoot, env, service, sessionKey, created } = await createSessionCheckout(
+      directories.make("openclaw-missing-record-unavailable-"),
+      "missing-unavailable",
+    );
 
     await service.remove({ id: created.id, reason: "test-cleanup" });
     await deleteRegistryWorktree(env, created.id);
     await fs.rm(repoRoot, { recursive: true, force: true });
 
-    const target = {
-      sessionKey,
-      binding: { id: created.id, branch: created.branch, repoRoot: created.repoRoot },
-      createdAt: created.createdAt,
-      updatedAt: created.lastActiveAt,
-    };
+    const target = recoveryTarget(sessionKey, created);
 
     const observation = await reconcileSessionWorktreeAvailability(
       undefined,

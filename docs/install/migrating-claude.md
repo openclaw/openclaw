@@ -55,6 +55,7 @@ Onboarding can import only into a fresh OpenClaw setup. If you already use OpenC
   </Accordion>
   <Accordion title="Skills and commands">
     - Claude skills with a `SKILL.md` file are copied into the OpenClaw workspace skills directory.
+    - Linked skill folders (symlinks) are skipped, and the preview names each one. To import one, replace the link with a copy of the folder.
     - Claude command Markdown files under `.claude/commands/` or `~/.claude/commands/` are converted into OpenClaw skills with `disable-model-invocation: true`.
 
   </Accordion>

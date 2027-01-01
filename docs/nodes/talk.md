@@ -67,7 +67,8 @@ Rules:
 
 - First non-empty line only. The JSON line is stripped before TTS playback.
 - Unknown keys are ignored.
-- `once: true` applies to the current reply only. Without it, the voice becomes the new Talk mode default. On macOS and iOS, persistent voice and model overrides last until the speech provider changes; refreshing the same provider keeps them.
+- `once: true` changes the voice or model for one reply. Otherwise, Talk keeps the new voice for later replies. On macOS and iOS, Talk also keeps the new model.
+- On macOS and iOS, if ElevenLabs rejects a voice or model, Talk keeps the last working one for later replies. Refreshing the same speech provider keeps voice and model overrides. Switching providers clears them.
 
 Supported keys: `voice` / `voice_id` / `voiceId`, `model` / `model_id` / `modelId`, `speed`, `rate` (WPM), `stability`, `similarity`, `style`, `speakerBoost`, `seed`, `normalize`, `lang`, `output_format`, `latency_tier`, `once`.
 
@@ -124,13 +125,13 @@ explicitly.
 
 Select the model in **Settings → Talk** or set `talk.realtime.model`:
 
-| Model                         | Authentication                                  | Voices                                                                                    |
-| ----------------------------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `gpt-live-1`                  | OpenAI Platform key                             | Default `marin`; see the [voice list](/providers/openai/voice-and-speech)                 |
-| `gpt-live-1.2` (camera input) | Platform key with access to the model           | See the [voice list](/providers/openai/voice-and-speech)                                  |
-| `gpt-live-1-codex`            | ChatGPT sign-in, falling back to a Platform key | `arbor`, `breeze`, `cove` (default), `ember`, `juniper`, `maple`, `sol`, `spruce`, `vale` |
-| `gpt-live-1.1-codex`          | ChatGPT sign-in only                            | Same as `gpt-live-1-codex`                                                                |
-| Account-issued, unlisted      | Platform key                                    | `marin`, `cedar`                                                                          |
+| Model                         | Authentication                                  | Voices                                                                                                                                                                                                                                    |
+| ----------------------------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gpt-live-1`                  | OpenAI Platform key                             | Default `marin`; see the [voice list](/providers/openai/voice-and-speech)                                                                                                                                                                 |
+| `gpt-live-1.2` (camera input) | Platform key with access to the model           | See the [voice list](/providers/openai/voice-and-speech)                                                                                                                                                                                  |
+| `gpt-live-1-codex`            | ChatGPT sign-in, falling back to a Platform key | `arbor`, `breeze`, `cove` (default), `ember`, `juniper`, `maple`, `sol`, `spruce`, `vale`, `aube`, `bubbie`, `haetsal`, `hanul`, `himari`, `leher`, `miko`, `neer`, `porto`, `rindo`, `rio`, `rivage`, `selva`, `sonna`, `tinta`, `viola` |
+| `gpt-live-1.1-codex`          | ChatGPT sign-in only                            | Same as `gpt-live-1-codex`                                                                                                                                                                                                                |
+| Account-issued, unlisted      | Platform key                                    | `marin`, `cedar`                                                                                                                                                                                                                          |
 
 | Client                      | GPT-Live support                                                                                     |
 | --------------------------- | ---------------------------------------------------------------------------------------------------- |

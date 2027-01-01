@@ -14,6 +14,15 @@ import type {
 } from "../agents/tools/cron-tool.types.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 
+export { resolveHarnessRecordingReader as resolveCodexRecordingReader } from "../agents/harness/host-private-capabilities.js";
+export async function prepareCodexMcpOAuthProjection(
+  params: import("../agents/codex-mcp-config.types.js").LocalCodexMcpConnection & {
+    threadId?: string;
+  },
+) {
+  const { createCodexMcpOAuthProjection } = await import("../agents/codex-mcp-oauth.js");
+  return createCodexMcpOAuthProjection(params);
+}
 export { pinExecToolTarget, retargetProcessFollowUp };
 export { classifyAgentToolSource } from "../plugins/tool-metadata.js";
 export { resolveBootstrapFilesForPreparation } from "../agents/bootstrap-files.js";
@@ -77,7 +86,10 @@ export async function captureFinalCodexCronCreatorToolAllowlist(
   return capture(
     target,
     captureRef,
-    tools.filter(isAgentToolExecutionAvailable),
+    tools.filter(
+      (tool) =>
+        isAgentToolExecutionAvailable(tool) && !getPluginToolMeta(tool)?.mcp?.oauthConnectBootstrap,
+    ),
     (tool) => getPluginToolMeta(tool),
     {
       canonicalToolNames: options.nativeToolSurfaceEnabled

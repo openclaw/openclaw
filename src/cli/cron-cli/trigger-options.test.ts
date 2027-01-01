@@ -270,6 +270,19 @@ it.each`
 
 const command = "printf %s hello\\ ";
 
+it.each([
+  ["--command-input", "report", "--system-event", "tick"],
+  ["--command-env", "MODE=demo", "--message", "run"],
+  ["--command-cwd", "/repo", "--script", "missing.js"],
+  ["--no-output-timeout-seconds", "3", "--message", "run"],
+  ["--output-max-bytes", "4096", "--message", "run"],
+])("rejects %s without a command payload", async (flag, value, payload, text) => {
+  await reject(
+    [...addArgs, "--every", "1h", payload, text, flag, value],
+    `${flag} requires --command or --command-argv`,
+  );
+});
+
 const streamArgs = ["--stream-command", '["node","events.mjs"]', "--message", "run"];
 it.each([
   ["--command-cwd", ["--every", "1m", "--command", "pwd"], "payload", " /repo "],
@@ -341,7 +354,7 @@ it.each`
   ${"webhook destination replaced by owner"}                  | ${{ sessionTarget: "isolated", delivery: { mode: "webhook", to: "previous-target", threadId: 42, channel: "telegram" } }}  | ${{ "delivery-target": "owner" }}                                                                                      | ${{ delivery: { target: "owner", to: null, threadId: null, mode: "announce" } }}
   ${"explicit recipient replaces owner"}                      | ${{ delivery: { mode: "announce", target: "owner" }, sessionTarget: "isolated" }}                                          | ${{ to: "group-123" }}                                                                                                 | ${{ delivery: { target: null, to: "group-123" } }}
   ${"escaped command whitespace"}                             | ${{}}                                                                                                                      | ${{ command }}                                                                                                         | ${{ payload: { kind: "command", argv: ["sh", "-lc", command] } }}
-  ${"escaped on-exit whitespace"}                             | ${{}}                                                                                                                      | ${{ "on-exit": ` ${command}` }}                                                                                        | ${{ schedule: { kind: "on-exit", command: ` ${command}` } }}
+  ${"escaped on-exit whitespace"}                             | ${{ schedule: { kind: "on-exit", command: "pwd" } }}                                                                       | ${{ "on-exit": ` ${command}` }}                                                                                        | ${{ schedule: { kind: "on-exit", command: ` ${command}` } }}
   ${"command cwd whitespace"}                                 | ${{}}                                                                                                                      | ${{ "command-cwd": " /repo " }}                                                                                        | ${{ payload: { kind: "command", cwd: " /repo " } }}
   ${"stream line mode clears match, preserves cwd and batch"} | ${{ schedule: stream(), payload: turn({ message: "run" }) }}                                                               | ${{ "stream-mode": "line" }}                                                                                           | ${{ schedule: { ...stream(), mode: "line", match: undefined, maxBatchBytes: undefined } }}
   ${"stream cwd cleared"}                                     | ${{ schedule: stream(), payload: turn({ message: "run" }) }}                                                               | ${{ "stream-mode": "line", "stream-cwd": "" }}                                                                         | ${{ schedule: { ...stream(), cwd: undefined, mode: "line", match: undefined, maxBatchBytes: undefined } }}
@@ -456,6 +469,25 @@ describe("cron trigger CLI options", () => {
       );
     },
   );
+
+  it.each([
+    ["--system-event", "check"],
+    ["--command", "pwd"],
+    ["--script", "missing.js"],
+  ])("rejects --light-context before preparing a %s payload", async (flag, value) => {
+    await expectJsonFailure(
+      [...addArgs, "--every", "1d", flag, value, "--light-context", "--json"],
+      "--light-context requires --message or a positional message",
+    );
+  });
+
+  it("keeps lightweight context for a positional message", async () => {
+    await run([...addArgs, "every 1d", "check", "--light-context"]);
+    expectRequest(
+      "cron.add",
+      expect.objectContaining({ payload: turn({ message: "check", lightContext: true }) }),
+    );
+  });
 
   it("rejects script creation with a generic timeout", async () => {
     const scriptPath = await fixture("job.js", "return { notify: 'done' }");

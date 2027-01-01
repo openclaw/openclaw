@@ -12,6 +12,7 @@ import {
   assertNoActiveSqliteReaders,
   readSqliteReaderDiagnosticsForPath,
   retainSqliteReader,
+  sqliteReaderDatabasePathKey,
   withSqliteReaderOwner,
 } from "./sqlite-reader-lifecycle.js";
 import { runSqliteDeferredTransactionSync } from "./sqlite-transaction.js";
@@ -155,13 +156,18 @@ it("recycles an oversized completed WAL during admitted periodic maintenance wit
 
 it("keeps a completed checkpoint successful when file-size observation fails", () => {
   const onCheckpointError = vi.fn();
-  const { writer, maintenance } = fixture({ onCheckpointError }, {});
+  const { writer, maintenance, databasePath } = fixture({ onCheckpointError }, {});
   writer.exec("CREATE TABLE events (value TEXT); INSERT INTO events VALUES ('committed');");
   const failure = new Error("file-size observation unavailable");
-  vi.spyOn(fs, "statSync").mockImplementationOnce(() => {
-    throw failure;
+  const stat = fs.statSync;
+  const observation = vi.spyOn(fs, "statSync").mockImplementation((pathname, options) => {
+    if (pathname === databasePath && options === undefined) {
+      throw failure;
+    }
+    return stat(pathname, options);
   });
   expect(maintenance.checkpoint()).toBe(true);
+  observation.mockRestore();
   expect(maintenance.health).toMatchObject({
     state: "complete",
     warning: false,
@@ -315,7 +321,7 @@ it("observes native transaction state without claiming custody and publishes che
   );
   const seen: SqliteWalCheckpointSnapshot[] = [];
   const unsubscribe = onSqliteWalCheckpoint((observation) => {
-    if (observation.databasePath === databasePath) {
+    if (observation.databasePath === sqliteReaderDatabasePathKey(databasePath)) {
       expect(maintenance.health?.state).toBe(observation.health.state);
       seen.push({ health: observation.health, observedAtNs: observation.observedAtNs });
     }

@@ -25,7 +25,10 @@ import type { SubagentRunReadRecord } from "../registry/subagent-registry-read.t
 import { prepareSubagentRunsSnapshotForRunIds } from "../registry/subagent-registry-state.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { isRequesterCompletionCohortCurrent } from "../registry/subagent-requester-settle-identity.js";
-import { recordLatestSubagentRun } from "../registry/subagent-run-generation.js";
+import {
+  isSameSubagentTask,
+  recordLatestSubagentRun,
+} from "../registry/subagent-run-generation.js";
 import type { SubagentRunOutcome } from "../subagent-run-outcome.types.js";
 import {
   prepareChildCompletionFindings,
@@ -78,28 +81,6 @@ type SubagentOutputSnapshot = {
   latestToolCallCount?: number;
   waitingForContinuation?: boolean;
 };
-
-export function withSubagentOutcomeTiming(
-  outcome: SubagentRunOutcome,
-  timing: {
-    startedAt?: number;
-    endedAt?: number;
-  },
-): SubagentRunOutcome {
-  const startedAt = asFiniteNumber(timing.startedAt) ?? asFiniteNumber(outcome.startedAt);
-  const endedAt = asFiniteNumber(timing.endedAt) ?? asFiniteNumber(outcome.endedAt);
-  const nextTiming: Pick<SubagentRunOutcome, "startedAt" | "endedAt" | "elapsedMs"> = {};
-  if (typeof startedAt === "number") {
-    nextTiming.startedAt = startedAt;
-  }
-  if (typeof endedAt === "number") {
-    nextTiming.endedAt = endedAt;
-  }
-  if (typeof startedAt === "number" && typeof endedAt === "number") {
-    nextTiming.elapsedMs = Math.max(0, endedAt - startedAt);
-  }
-  return { ...outcome, ...nextTiming };
-}
 
 function applySubagentOutputPage(
   snapshot: SubagentOutputSnapshot,
@@ -469,8 +450,12 @@ export function selectCurrentRequesterCompletionRows(params: {
     filterCurrentDirectChildCompletionRows(params.rows, {
       requesterSessionKey: params.requesterSessionKey,
       requesterAgentId: params.requesterAgentId,
-      getLatestSubagentRunByChildSessionKey: (childSessionKey, childAgentId) =>
-        params.latestForSession(childSessionKey, undefined, childAgentId),
+      getLatestSubagentRunByChildSessionKey: (childSessionKey, childAgentId, task) =>
+        params.latestForSession(
+          childSessionKey,
+          task ? (candidate) => isSameSubagentTask(candidate, task) : undefined,
+          childAgentId,
+        ),
     }),
   );
 }
