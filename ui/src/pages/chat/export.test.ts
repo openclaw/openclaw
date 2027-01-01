@@ -326,6 +326,17 @@ it.each([
     bold: "Done",
   },
   {
+    name: "list fence after parts ending in CR",
+    parts: ["Intro\r", "Summary\r", "- ```ts\n  code\n\nOutside"],
+    expected: "Intro\r\n\nSummary\r\n\n- ```ts\n  code\n\nOutside",
+  },
+  {
+    name: "unclosed fence after parts ending in CR",
+    parts: ["Intro\r", "Summary\r", "```ts\rcut\r", "**Done**"],
+    expected: "Intro\r\n\nSummary\r\n\n```ts\rcut\r```\n\n**Done**",
+    bold: "Done",
+  },
+  {
     name: "closer after eight open disclosures",
     parts: [
       ...Array.from({ length: 8 }, (_, index) => `<details>\nLog ${index + 1}`),

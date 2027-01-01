@@ -81,7 +81,7 @@ function closeMarkdownTurnFences(parts: string[]): string {
   }
   let end = -1;
   const turn: TurnFenceEnv = {
-    boundaries: parts.map((part) => (end += part.split(/\r\n?|\n/u).length + 1)),
+    boundaries: parts.map((part) => (end += `${part}\n\n`.split(/\r\n?|\n/u).length - 1)),
     closers: [],
     part: 0,
     suffixes: new Map(),
