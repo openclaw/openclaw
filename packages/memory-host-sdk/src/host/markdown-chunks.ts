@@ -69,6 +69,12 @@ function takeTailByEstimatedChars(text: string, budget: number): string {
   return text.slice(start);
 }
 
+const WORD_BREAK = /[^\p{L}\p{N}\p{M}_]/u;
+
+function isWordBreak(codePoint: number | undefined): boolean {
+  return codePoint === undefined || WORD_BREAK.test(String.fromCodePoint(codePoint));
+}
+
 function takeLinePiece(rest: string, budget: number): { text: string; chars: number } {
   const window = truncateUtf16Safe(rest, budget);
   const windowChars = estimateStringChars(window);
@@ -86,12 +92,12 @@ function takeLinePiece(rest: string, budget: number): { text: string; chars: num
     }
     end += character.length;
     chars += size;
-    if (/\s/u.test(character)) {
+    if (WORD_BREAK.test(character)) {
       breakEnd = end;
       breakChars = chars;
     }
   }
-  return breakEnd * 2 >= end && !/\s/u.test(rest[end] ?? "")
+  return breakEnd * 2 >= end && !isWordBreak(rest.codePointAt(end))
     ? { text: rest.slice(0, breakEnd), chars: breakChars }
     : { text: rest.slice(0, end), chars };
 }
@@ -153,9 +159,10 @@ export function createMarkdownChunker(
             ? takeTailByEstimatedChars(entry.line, remaining - 1)
             : "";
         if (entry.lineNo === lineNo) {
-          const boundary = tail.search(/\s/u);
-          if (boundary >= 0 && !/\s/u.test(entry.line.at(-tail.length - 1) ?? " ")) {
-            tail = tail.slice(boundary + 1);
+          const boundary = WORD_BREAK.exec(tail);
+          const before = entry.line.length - tail.length - 1;
+          if (boundary && !isWordBreak(before < 0 ? undefined : entry.line.charCodeAt(before))) {
+            tail = tail.slice(boundary.index + boundary[0].length);
           }
         }
         if (tail.length > 0) {
