@@ -11,24 +11,29 @@ function selectDevices(images, args, cwd, readLink, warn) {
     function realpath(file) {
         // Walk the surviving prefix too. An audit directory can disappear before detach.
         const parts = [];
-        const pending = (file.startsWith("/") ? file : cwd + "/" + file).split("/");
-        let links = 0;
-        while (pending.length) {
-            const part = pending.shift();
-            if (!part || part === ".") continue;
-            if (part === "..") {
-                parts.pop();
-                continue;
+        const resolving = new Set();
+        function append(path) {
+            if (path.startsWith("/")) parts.length = 0;
+            for (const part of path.split("/")) {
+                if (!part || part === ".") continue;
+                if (part === "..") {
+                    parts.pop();
+                    continue;
+                }
+                // A stale image can point into a link cycle. Keep the unresolved
+                // component so unrelated images still participate in cleanup.
+                const name = "/" + [...parts, part].join("/");
+                const link = resolving.has(name) ? null : readLink(name);
+                if (!link) {
+                    parts.push(part);
+                    continue;
+                }
+                resolving.add(name);
+                append(link);
+                resolving.delete(name);
             }
-            const link = readLink("/" + [...parts, part].join("/"));
-            if (!link) {
-                parts.push(part);
-                continue;
-            }
-            if (++links > 40) throw Error("too many symbolic links: " + file);
-            if (link.startsWith("/")) parts.length = 0;
-            pending.unshift(...link.split("/"));
         }
+        append(file.startsWith("/") ? file : cwd + "/" + file);
         return "/" + parts.join("/");
     }
 

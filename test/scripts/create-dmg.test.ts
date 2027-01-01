@@ -243,7 +243,10 @@ describe.runIf(process.platform === "darwin")("create-dmg ownership boundaries",
     const root = mkdtempSync(path.join(tmpdir(), "openclaw-disk-image-"));
     tempDirs.push(root);
     symlinkSync(".", path.join(root, "alias"), "dir");
-    const input = `<plist version="1.0"><dict><key>images</key><array><dict>
+    symlinkSync("loop", path.join(root, "loop"), "dir");
+    const input = `<plist version="1.0"><dict><key>images</key><array>
+      <dict><key>image-path</key><string>loop/unrelated.dmg</string></dict>
+      <dict>
       <key>image-path</key><string>alias/./archive.dmg</string>
       <key>metadata</key><data>YWJj</data>
       <key>system-entities</key><array>
