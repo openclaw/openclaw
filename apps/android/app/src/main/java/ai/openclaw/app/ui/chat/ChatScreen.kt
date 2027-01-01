@@ -87,6 +87,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -236,7 +237,6 @@ internal fun ChatScreen(
   val pendingToolCalls by viewModel.chatToolActivities.collectAsState()
   val questions by viewModel.chatQuestions.collectAsState()
   val approvalInbox by viewModel.execApprovalInbox.collectAsState()
-  val progressCard by viewModel.chatProgressCard.collectAsState()
   val sessions by viewModel.chatSessions.collectAsState()
   val swarmGroups by viewModel.chatSwarmGroups.collectAsState()
   val subagentRoster by viewModel.chatSubagents.collectAsState()
@@ -275,6 +275,9 @@ internal fun ChatScreen(
       )
     }
   val selectedCatalogModel = modelCatalog.firstOrNull { it.providerQualifiedRef() == selectedModelRef }
+  val snackbar = remember { SnackbarHostState() }
+  val workRunning = selectedActiveRun.count > 0 || activeSession?.hasActiveSubagentRun == true
+  val taskProgress = rememberChatTaskProgress(viewModel, workRunning, writable = canWriteSessionSettings, snackbar)
   val fastMode = (activeSession?.effectiveFastMode ?: activeSession?.fastMode ?: selectedCatalogModel?.effectiveFastMode ?: ChatFastMode.Off).isEnabled
   val modelSelectionLocked = activeSession?.modelSelectionLocked == true
   val permissionModePending = activeSession?.permissionModePending == true
@@ -1099,15 +1102,17 @@ internal fun ChatScreen(
             TextButton(onClick = { if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.deleteChatOutboxCommand(id) }) { Text(nativeString("Delete")) }
           }
         }
+      },
+      workspaceBlocksSend = workspaceBlocksSend,
+      activityPills = {
         val live = if (subagentRoster?.current == true) subagents.filter { !it.state.finished } else emptyList()
         ChatActivityPills(
+          progress = taskProgress,
           subagents = live.takeIf { it.isNotEmpty() }?.let { { ChatSubagentsPill(it) { subagentRoute = ChatSubagentRoute(list = true) } } },
           swarm = swarmGroups.takeIf { it.isNotEmpty() }?.let { groups -> { groups.forEach { group -> ChatSwarmPill(group) { subagentRoute = ChatSubagentRoute(groupId = group.groupId) } } } },
         )
       },
-      progressCard = progressCard,
-      progressCardPaused = progressCard?.let { progressCardIsPaused(it, selectedActiveRun.count, activeSession) } == true,
-      workspaceBlocksSend = workspaceBlocksSend,
+      snackbar = snackbar,
       focusRequest = composerFocus?.takeIf { foreground && chatUnobscured && pickers.none { it.visible != null } },
       onFocusHandled = { composerFocus = null },
       onFocusEnd = { focusComposer(ComposerFocus.End) },

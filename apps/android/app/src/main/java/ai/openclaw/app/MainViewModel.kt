@@ -67,6 +67,7 @@ import ai.openclaw.app.ui.chat.ChatComposerAttachmentNotice
 import ai.openclaw.app.ui.chat.ChatComposerSendRequest
 import ai.openclaw.app.ui.chat.ChatComposerSendStartResult
 import ai.openclaw.app.ui.chat.ChatComposerStateStore
+import ai.openclaw.app.ui.chat.ChatTaskProgressVisibility
 import ai.openclaw.app.ui.chat.PendingAttachment
 import ai.openclaw.app.ui.chat.chatComposerTextDraftsFromSnapshot
 import ai.openclaw.app.ui.chat.matchesSession
@@ -780,6 +781,8 @@ class MainViewModel internal constructor(
   val chatWorkspaceStarts: StateFlow<Map<String, ChatWorkspaceStart>> = runtimeState(initial = emptyMap()) { it.chat.workspaceStarts }
   private val _dismissedWorkspaceConflicts = MutableStateFlow(emptySet<String>())
   val dismissedWorkspaceConflicts: StateFlow<Set<String>> = _dismissedWorkspaceConflicts
+  val chatProgressCardRefreshing: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.progressCardRefreshing }
+  internal val chatTaskProgress = ChatTaskProgressVisibility(prefs.chatTaskProgressVisible, prefs::setChatTaskProgressVisible)
   val chatSessions: StateFlow<List<ChatSessionEntry>> = runtimeState(initial = emptyList()) { it.chat.sessions }
   internal val chatSubagents: StateFlow<ChatSubagentRoster?> = runtimeState(initial = null) { it.chat.subagents }
   val chatSwarmGroups: StateFlow<List<ChatSwarmGroup>> = runtimeState(initial = emptyList()) { it.chat.swarmGroups }
@@ -2412,6 +2415,14 @@ class MainViewModel internal constructor(
 
   /** Hides the warning only. The conflict stays in its turn. */
   fun dismissWorkspaceConflict(stagedResultRef: String): Unit = _dismissedWorkspaceConflicts.update { it + stagedResultRef }
+
+  fun canChangeChatProgressCard(method: String): Boolean = runtimeRef.value?.chat?.advertises(method) == true
+
+  fun setChatTaskProgressVisible(value: Boolean): Unit = prefs.setChatTaskProgressVisible(value)
+
+  fun refreshChatProgressCard(): Unit = ensureRuntime().chat.requestProgressCardRefresh()
+
+  fun clearSavedChatProgressCard(card: ChatProgressCard): Unit = ensureRuntime().chat.clearSavedProgressCard(card)
 
   fun skipChatQuestion(prompt: ChatQuestionPrompt): Unit = ensureRuntime().chat.skipQuestion(prompt)
 

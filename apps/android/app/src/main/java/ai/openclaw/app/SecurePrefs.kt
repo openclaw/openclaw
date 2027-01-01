@@ -274,6 +274,9 @@ class SecurePrefs(
   private val _voiceWakeWords = MutableStateFlow(loadVoiceWakeWords())
   val voiceWakeWords: StateFlow<List<String>> = _voiceWakeWords
 
+  private val _chatTaskProgressVisible = MutableStateFlow(plainPrefs.getBoolean("chat.taskProgress.visible", true))
+  val chatTaskProgressVisible: StateFlow<Boolean> = _chatTaskProgressVisible
+
   private val _speakerEnabled = MutableStateFlow(plainPrefs.getBoolean("voice.speakerEnabled", true))
 
   private val mutableChatDisplayOptions =
@@ -1029,6 +1032,8 @@ class SecurePrefs(
       putString(chatDisplayOwedKey(preference), owedTo)
     }
   }
+
+  fun setChatTaskProgressVisible(value: Boolean) = _chatTaskProgressVisible.persistBoolean("chat.taskProgress.visible", value)
 
   fun setSpeakerEnabled(value: Boolean) = _speakerEnabled.persistBoolean("voice.speakerEnabled", value)
 
