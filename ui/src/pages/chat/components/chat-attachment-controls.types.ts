@@ -15,6 +15,7 @@ export type ChatAttachmentControlsProps = {
   disabled?: boolean;
   cameraActive?: boolean;
   imagesOnly?: boolean;
+  recordingTarget?: () => ChatAttachment["recordingTarget"];
   getAttachments?: () => ChatAttachment[];
   draft?: string;
   getDraft?: () => string;

@@ -191,7 +191,8 @@ describe("preflightCronModelProvider", () => {
       model: "qwen3:32b",
       baseUrl: "http://localhost:11434",
       retryAfterMs: 300000,
-      reason: expect.stringContaining("Last error: ECONNREFUSED"),
+      reason:
+        "This automation uses ollama/qwen3:32b but the local provider preflight failed at http://localhost:11434. Start the local provider or correct its configured endpoint. Last error: ECONNREFUSED",
     });
     expect(second).toMatchObject({ status: "unavailable", model: "second" });
     expect(connectMock).toHaveBeenCalledOnce();

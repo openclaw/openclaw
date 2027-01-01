@@ -48,7 +48,11 @@ export function createCliFailoverError(
     rateLimitResetAt: isFutureDateTimestampMs(resetAt, { nowMs }) ? resetAt : undefined,
     reason,
     ...context,
-    status: resolveFailoverStatus(reason),
+    status: resolveFailoverStatus(
+      reason,
+      options?.code,
+      options?.cliTimeout || options?.timeout ? undefined : rawError,
+    ),
     ...options,
     code:
       options?.code ??

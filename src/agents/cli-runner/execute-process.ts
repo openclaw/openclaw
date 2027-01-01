@@ -50,7 +50,7 @@ import { classifyFailoverReason } from "../failover/classify.js";
 import { CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE } from "../failover/error.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { isErrorFromAgentRunStop } from "../run-termination.js";
-import { cliNativeReplyKey } from "./assistant-identity.js";
+import { cliInterimAssistantItemId, cliNativeReplyKey } from "./assistant-identity.js";
 import { createCliContextPublisher } from "./context-usage.js";
 import type { CliEventHandlers } from "./execute-events.js";
 import { createCliAbortError, executeNodeClaudeRun } from "./execute-node-claude.js";
@@ -66,7 +66,6 @@ import {
   resolveCliResumeAtError,
 } from "./exit-error.js";
 import { withCliExitUsage } from "./exit-usage.js";
-import { isBundledClaudeCliBackend } from "./helpers.js";
 import { cliBackendLog, formatCliBackendOutputDigest } from "./log.js";
 import type { createClaudeCliModelCallDiagnostics } from "./model-call-diagnostics.js";
 import { rememberNativeReplyPrompt } from "./native-session-system-prompt.js";
@@ -95,7 +94,7 @@ export async function executeCliProcess(params: {
   nodeSystemPrompt?: string;
   nodeEnv?: Record<string, string>;
   nodeClearEnv?: string[];
-  useManagedClaudeLiveSession: boolean;
+  liveSessionStart?: "activation" | "handoff";
   initialGatewayCaptureKey?: string;
   useResume: boolean;
   cliSessionIdToUse?: string;
@@ -103,7 +102,10 @@ export async function executeCliProcess(params: {
   executionCommand: string;
   executionArgv0?: string;
   executionLeadingArgv: readonly string[];
-  resolveExecutionArgs: () => string[];
+  resolveExecutionArgs: (inputArgs?: readonly string[]) => string[];
+  encodeLiveInput?: () =>
+    | { args: readonly string[]; output?: CliBackendConfig["output"] }
+    | undefined;
   env: Record<string, string>;
   prompt: string;
   images: readonly CliBackendInputImage[];
@@ -180,7 +182,8 @@ export async function executeCliProcess(params: {
       rawError: output.errorText,
     });
   };
-  const hasJsonlOutput = params.outputMode === "jsonl";
+  let outputMode = params.outputMode;
+  const hasJsonlOutput = outputMode === "jsonl" || Boolean(params.encodeLiveInput);
   const webSearch = runParams.onWebSearchResults;
   let searchCalls = 0;
   let searchReceipts = 0;
@@ -274,7 +277,7 @@ export async function executeCliProcess(params: {
   const compactionValidator = hasJsonlOutput
     ? manualCompaction?.createJsonlValidator?.()
     : undefined;
-  const streamingParser = hasJsonlOutput
+  let streamingParser = hasJsonlOutput
     ? createCliJsonlStreamingParser({
         backend: params.backend,
         providerId: context.backendResolved.id,
@@ -330,13 +333,15 @@ export async function executeCliProcess(params: {
           params.toolTracking.onAssistantRecord();
           params.diagnostics?.observeAssistantMessage(message);
         },
-        onNativeReplyStreamed: (externalId, cliSessionId, end) => {
+        onNativeReplyStreamed: (externalId, cliSessionId, end, start) => {
           if (
             params.events.emitLiveEvents &&
             !params.toolTracking.shouldSuppressAssistantOutput()
           ) {
             (params.events.assistantSource.nativeReplies ??= new Map()).set(externalId, {
               key: cliNativeReplyKey({ cliSessionId, externalId }),
+              savedItemId: cliInterimAssistantItemId(runParams.runId, { cliSessionId, externalId }),
+              start,
               end,
             });
           }
@@ -346,6 +351,7 @@ export async function executeCliProcess(params: {
           params.options?.onNativeReplyRejected?.(externalId);
         },
         onNativeReplyPhase: params.options?.onNativeReplyPhase,
+        onNativeRepliesSettled: params.options?.onNativeRepliesSettled,
         onNativeReply: (reply) => {
           sawNativeReply = true;
           if (!params.nodePlacement && !runParams.controlOperation) {
@@ -437,6 +443,9 @@ export async function executeCliProcess(params: {
     }
   };
 
+  if (!params.liveSessionStart && runParams.onCommandStart) {
+    await runParams.onCommandStart();
+  }
   const signalSpawn = () =>
     runParams.onExecutionPhase?.({
       phase: "process_spawned",
@@ -446,11 +455,7 @@ export async function executeCliProcess(params: {
     });
   const onLaunch = runParams.beforePrompt ? signalSpawn : undefined;
   const assertLaunchCurrent = onLaunch ? runParams.assertCurrent : undefined;
-  const signalOnActivation =
-    !onLaunch &&
-    params.useManagedClaudeLiveSession &&
-    isBundledClaudeCliBackend(context.backendResolved);
-  if (!onLaunch && !signalOnActivation) {
+  if (!onLaunch && !params.liveSessionStart) {
     signalSpawn();
   }
   const interruptedOutput = () => {
@@ -509,14 +514,18 @@ export async function executeCliProcess(params: {
         backend: params.backend,
         providerId: context.backendResolved.id,
       })
-        ? streamingParser?.getTerminalResultCount
+        ? () => streamingParser?.getTerminalResultCount()
         : undefined;
       result = await executePluginOwnedProcess({
         context,
         execute: (request) => {
           request.abortSignal?.throwIfAborted();
           assertLaunchCurrent?.();
-          onLaunch?.();
+          if (params.liveSessionStart === "handoff") {
+            signalSpawn();
+          } else if (!request.liveSession) {
+            onLaunch?.();
+          }
           return execute(request);
         },
         executionCommand: params.executionCommand,
@@ -583,6 +592,7 @@ export async function executeCliProcess(params: {
           terminalInterruption = { reason };
           return true;
         },
+        saveUserMessage: params.options?.saveUserMessage,
         mcpCapture: {
           captureKey: params.initialGatewayCaptureKey,
           beginCapture: params.toolTracking.beginGatewayCapture,
@@ -590,13 +600,28 @@ export async function executeCliProcess(params: {
           waitForTurnInterrupt: params.toolTracking.waitForTurnInterrupt,
           onInputSubmitted: params.toolTracking.onInputSubmitted,
         },
-        ...(params.useManagedClaudeLiveSession
+        ...(params.liveSessionStart
           ? {
               liveSession: {
+                encodeArgs: params.encodeLiveInput
+                  ? () => {
+                      const encoded = params.encodeLiveInput?.();
+                      outputMode = encoded?.output ?? outputMode;
+                      if (outputMode !== "jsonl") {
+                        streamingParser = null;
+                      }
+                      return encoded?.args.length
+                        ? [
+                            ...params.executionLeadingArgv,
+                            ...params.resolveExecutionArgs(encoded.args),
+                          ]
+                        : undefined;
+                    }
+                  : undefined,
                 requiredGeneration: requiredLiveGeneration,
                 onProcessActivated: (reused) => {
                   reusedLiveProcess = reused;
-                  if (signalOnActivation) {
+                  if (params.liveSessionStart === "activation") {
                     signalSpawn();
                   }
                 },
@@ -811,12 +836,12 @@ export async function executeCliProcess(params: {
       raw: readStdout(),
       backend: params.backend,
       providerId: context.backendResolved.id,
-      outputMode: params.outputMode,
+      outputMode,
       fallbackSessionId: params.resolvedSessionId,
     });
   const parsedStructuredOutput =
     streamedJsonlOutput ??
-    (params.outputMode === "json" && stdoutCapture.truncatedBytes === 0 ? parseOutput() : null);
+    (outputMode === "json" && stdoutCapture.truncatedBytes === 0 ? parseOutput() : null);
   const withRejectedUsage = (error: FailoverError) =>
     result.reason === "exit" &&
     result.exitCode !== 0 &&

@@ -113,6 +113,7 @@ export type InternalCodingToolsOptions = OpenClawCodingToolsOptions & {
   pluginExecutionSkillsSnapshot?: SkillSnapshot;
   recordedInputProvenance?: InputProvenance;
   awaitSessionDiffBaseline?: () => Promise<void>;
+  settleSandboxWorkspace?: () => Promise<void>;
   watchdogAttempt?: HookContext["watchdogAttempt"];
   getRunAbortDeadlineAtMs?: () => number | undefined;
   additionalInheritedToolNamesRef?: string[];

@@ -23,6 +23,35 @@ fi
 
 # This bootstrap stays inline: no local helper is trusted before code selection.
 pr_git() { "${GIT_EXEC:-${OPENCLAW_PR_GIT:-git}}" "$@"; }
+pr_time_phase() {
+  local phase="$1"
+  shift
+  local timing_file timing_result
+  # Leave inherited descriptors alone. The supervisor uses its own fd 3.
+  if [ "${OPENCLAW_PR_PHASE_TIMINGS:-}" = 1 ] &&
+    ! { true 2>/dev/null >&4 || true 2>/dev/null >&5 || true 2>/dev/null >&6; }; then
+    # Test only spool setup so the requested operation keeps normal errexit.
+    # Bash 3.2 writes time output from the calling shell, so spool it separately.
+    if exec 5>&2 &&
+      timing_file=$(mktemp "${TMPDIR:-/tmp}/openclaw-pr-timing.XXXXXX") &&
+      { exec 6<"$timing_file" 4>|"$timing_file"; } 2>/dev/null &&
+      rm -f -- "$timing_file"; then
+      local TIMEFORMAT=$'\n'"openclaw-pr-timing phase=$phase seconds=%3R"
+      { time "$@" 2>&5 4>&- 5>&- 6<&-; } 2>&4
+      timing_result=$?
+      (cat <&6 >&2) || true
+    fi
+    exec 4>&- 5>&- 6<&-
+    if [ -n "${timing_result:-}" ]; then
+      return "$timing_result"
+    fi
+    if [ -n "${timing_file:-}" ]; then
+      rm -f -- "$timing_file" 2>/dev/null || true
+    fi
+  fi
+  "$@"
+}
+
 pr_run_bounded() (
   set +e
   # Separate jobs let the deadline reap a hung launcher and its children.
@@ -1324,13 +1353,13 @@ function repository(url, root) {
   return `${parsed.hostname.toLowerCase()}/${parsed.pathname.replace(/^\/|\/$/g, "").replace(/\.git$/, "").toLowerCase()}`;
 }
 
-const { claimCreatedAnchor, collectAndHoldDependencyCache, dependencyCacheRoot, holdDependencyCache, publishDependencyCache, stageDependencyCache, sweepDependencyCaches, privateDependencyDonor, withDependencyCacheLock } = await import((await import("node:url")).pathToFileURL(process.argv[6]));
+const { claimCreatedAnchor, collectAndHoldDependencyCache, dependencyCacheRoot, discardDependencyCacheStage, holdDependencyCache, publishDependencyCache, stageDependencyCache, sweepDependencyCaches, privateDependencyDonor, withDependencyCacheLock } = await import((await import("node:url")).pathToFileURL(process.argv[6]));
 const handoff = process.argv[2] === "handoff";
 const standalone = process.argv[2] === "collect";
 const control = handoff || standalone;
 const { bindGitInvocation } = control ? {} : await import((await import("node:url")).pathToFileURL(join(dirname(process.argv[6]), "git-invocation.mjs")));
 const bootstrapMaterializer = join(dirname(process.argv[6]), "materialize-dependencies.mjs");
-const { assertDependencyInstallSpace = checkLegacyInstallSpace, projectDependencyInputs, findPublishedTooling, publishedToolingOption } = control ? {} : await import((await import("node:url")).pathToFileURL(bootstrapMaterializer));
+const { assertDependencyInstallSpace, projectDependencyInputs, findPublishedTooling, publishedToolingOption } = control ? {} : await import((await import("node:url")).pathToFileURL(bootstrapMaterializer));
 const canCollectAndHold = typeof collectAndHoldDependencyCache === "function";
 const deferred = process.env.OPENCLAW_PR_DEFER_CACHE_COLLECTION === "1";
 const alreadyCollected = process.env.OPENCLAW_PR_CACHE_COLLECTION_PID === String(process.ppid);
@@ -1377,7 +1406,25 @@ function checkLegacyInstallSpace(directory) {
   }
   const required = 8n * 1024n ** 3n;
   if (available < required) {
-    throw new Error(`Insufficient disk space for dependency installation at ${directory}: ${available} bytes available, ${required} required (4 GiB setup plus 4 GiB reserve). Free space or use a matching installed tooling root.`);
+    throw insufficientInstallSpace(directory, available, required);
+  }
+}
+
+function insufficientInstallSpace(directory, available, required, cause) {
+  const availableGiB = (Number(available) / 1024 ** 3).toFixed(2);
+  return Object.assign(new Error(`Insufficient disk space for dependency installation at ${directory}: ${available} bytes available (${availableGiB} GiB), ${required} required (4 GiB setup plus 4 GiB reserve). Free space, run scripts/pr gc, or set OPENCLAW_PR_TOOLING_ROOT to a matching installed full checkout.`, { cause }), { code: "ERR_DEPENDENCY_INSTALL_SPACE" });
+}
+
+function checkInstallSpace(directory) {
+  if (!assertDependencyInstallSpace) return checkLegacyInstallSpace(directory);
+  try {
+    assertDependencyInstallSpace(directory);
+  } catch (error) {
+    const prefix = `Insufficient disk space for dependency installation at ${directory}: `;
+    if (error?.code !== "ERR_DEPENDENCY_INSTALL_SPACE" || !error.message?.startsWith(prefix)) throw error;
+    const bytes = /^(\d+) bytes available, (\d+) required\b/.exec(error.message.slice(prefix.length));
+    if (!bytes) throw error;
+    throw insufficientInstallSpace(directory, bytes[1], bytes[2], error);
   }
 }
 
@@ -1571,7 +1618,7 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
   collectionPending = false;
   const holdOrCheckSpace = (lock, directory) => {
     if (holdDependencyCache(lock, entry, anchor)) return true;
-    assertDependencyInstallSpace(directory);
+    checkInstallSpace(directory);
     return false;
   };
   const stage = held ? undefined : withDependencyCacheLock(cache, (lock) => {
@@ -1579,6 +1626,7 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
     return stageDependencyCache(lock, entry, anchor);
   });
   if (stage) {
+    let published = false;
     try {
       execFileSync(process.argv[8], [...process.argv.slice(9),
         gitBinary, canonical, revision, stage], { stdio: "inherit" });
@@ -1625,10 +1673,20 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
           throw new Error("Frozen dependency installation failed.");
         }
         rmSync(check, { recursive: true });
-        withDependencyCacheLock(cache, (lock) => publishDependencyCache(lock, stage, entry, anchor));
+        published = withDependencyCacheLock(cache, (lock) => publishDependencyCache(lock, stage, entry, anchor));
       }
     } finally {
-      rmSync(stage, { recursive: true, force: true });
+      if (!published) {
+        try {
+          if (typeof discardDependencyCacheStage === "function") {
+            discardDependencyCacheStage(cache, stage, anchor);
+          } else {
+            rmSync(stage, { recursive: true, force: true });
+          }
+        } catch (cleanupError) {
+          console.error(`Dependency stage cleanup failed at ${stage}: ${cleanupError.message}`);
+        }
+      }
     }
   }
   // The durable hold protects the installation while projection runs; a child
@@ -1669,6 +1727,72 @@ pr_load_anchor_components() {
   esac
 }
 
+pr_canonical_wrapper_matches() {
+  local expected_wrapper_revision="$1" canonical_wrapper_revision
+  shift
+  canonical_wrapper_revision=$(
+    pr_batch_wrapper_git revisions "$canonical_repo_root" HEAD "$@" 2>/dev/null || true
+  ) &&
+    [ "$expected_wrapper_revision" = "$canonical_wrapper_revision" ] &&
+    pr_git -C "$canonical_repo_root" -c core.preloadIndex=false diff --quiet HEAD -- "${@/#/:(top)}"
+}
+
+pr_scan_wrapper_candidates() {
+  pr_use_matching_canonical_wrapper=0
+  linked_inventory=$(pr_git -C "$script_parent_dir" show HEAD:scripts/pr-lib/wrapper-components.txt)
+  pr_load_anchor_components "$linked_inventory"
+  pr_wrapper_components=("${anchor_components[@]}")
+  if ! pr_git -C "$script_parent_dir" -c core.preloadIndex=false diff --quiet HEAD -- "${pr_wrapper_components[@]/#/:(top)}"; then
+    echo "scripts/pr wrapper files have uncommitted changes in this worktree." >&2
+    echo "Refusing to run unreviewed wrapper code from: $script_parent_dir" >&2
+    exit 1
+  fi
+  linked_commit=$(pr_git -C "$script_parent_dir" rev-parse --verify 'HEAD^{commit}' 2>/dev/null) || linked_commit=""
+  linked_wrapper_revision=$(
+    [ -n "$linked_commit" ] &&
+      pr_batch_wrapper_git revisions "$script_parent_dir" "$linked_commit" "${pr_wrapper_components[@]}" 2>/dev/null
+  ) || linked_wrapper_revision=""
+  if [ -x "$canonical_self" ] && [ "$script_self" != "$canonical_self" ] && [ -z "$PR_WORKFLOW_PR" ] && [ -n "$linked_wrapper_revision" ] &&
+    pr_canonical_wrapper_matches "$linked_wrapper_revision" "${pr_wrapper_components[@]}"; then
+    pr_use_matching_canonical_wrapper=1
+    return 0
+  fi
+  # The canonical checkout can be parked on another branch or carry local
+  # edits (release trains move it); maintainer-controlled origin/main is the
+  # trust anchor then. Matching code can run in place when its command
+  # does not need the materialized dependency context.
+  # refs/remotes/... explicitly: bare "origin/main" is a DWIM name that a
+  # local branch or tag named origin/main could shadow, spoofing the anchor.
+  anchor_commit="${PR_WORKFLOW_SOURCE_REVISION:-$(pr_git -C "$script_parent_dir" rev-parse --verify refs/remotes/origin/main^{commit} 2>/dev/null || true)}"
+  anchor_description="origin/main"
+  anchor_reference="refs/remotes/origin/main"
+  if [ -n "$PR_WORKFLOW_BINDING_OID" ]; then
+    anchor_description="retained PR #$PR_WORKFLOW_PR workflow $anchor_commit"
+    anchor_reference="$anchor_description"
+  fi
+  anchor_wrapper_revision=""
+  if [ -n "$anchor_commit" ] &&
+    anchor_inventory=$(pr_git -C "$script_parent_dir" show "$anchor_commit:scripts/pr-lib/wrapper-components.txt" 2>/dev/null); then
+    # A newer anchor can add helpers outside the caller's inventory. Its own
+    # closure governs canonical substitution as well as extraction below.
+    if [ "$linked_inventory" != "$anchor_inventory" ]; then
+      pr_load_anchor_components "$anchor_inventory"
+    elif [ "$linked_commit" = "$anchor_commit" ]; then
+      anchor_wrapper_revision="$linked_wrapper_revision"
+    fi
+    if [ -z "$anchor_wrapper_revision" ]; then
+      anchor_wrapper_revision=$(
+        pr_batch_wrapper_git revisions "$script_parent_dir" "$anchor_commit" "${anchor_components[@]}" 2>/dev/null || true
+      )
+    fi
+  fi
+  linked_matches_anchor=0
+  if [ -n "$linked_wrapper_revision" ] &&
+    [ "$linked_wrapper_revision" = "$anchor_wrapper_revision" ]; then
+    linked_matches_anchor=1
+  fi
+}
+
 # Select trusted wrapper code independently from the canonical repository root;
 # a linked wrapper may be removed by merge-run or gc before supervision ends.
 canonical_repo_root="$script_parent_dir/.."
@@ -1693,15 +1817,15 @@ if [ -n "${OPENCLAW_PR_ANCHOR_REPO_ROOT:-}" ]; then
   if is_dependency_recovery_command; then
     pr_batch_wrapper_git bootstrap-cache-recovery-source "$canonical_repo_root" "" >/dev/null || exit 1
   fi
-  pr_read_workflow_binding "$@"
-  pr_prepare_bootstrap "$script_parent_dir/.." || exit 1
+  pr_time_phase workflow-selection pr_read_workflow_binding "$@"
+  pr_time_phase wrapper-bootstrap pr_prepare_bootstrap "$script_parent_dir/.." || exit 1
   if [ "${OPENCLAW_PR_ANCHOR_CREATOR_PID:-}" = "$$" ] && [ "${OPENCLAW_PR_ANCHOR_FD:-}" = 9 ]; then
     trap 'pr_retire_created_anchor "$pr_bootstrap_anchor" || true' EXIT
-    pr_start_dependency_lifetime || exit 1
+    pr_time_phase dependency-lifetime pr_start_dependency_lifetime || exit 1
   fi
   # Older parents pin only their own dependency set. The anchored child owns
   # completing its installation before any loader, supervisor, or lock starts.
-  pr_materialize_dependencies "$script_parent_dir/pr-lib/materialize-dependencies.mjs" \
+  pr_time_phase dependency-reentry pr_materialize_dependencies "$script_parent_dir/pr-lib/materialize-dependencies.mjs" \
     "$script_parent_dir/../node_modules"
 elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
   canonical_repo_root="$(dirname "$common_git_dir")"
@@ -1714,65 +1838,14 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
   if [ "$pr_existing_review_only" = 1 ] && [ "$script_self" != "$canonical_self" ]; then
     existing_review_needs_handoff=1
   fi
-  pr_read_workflow_binding "$@"
+  pr_time_phase workflow-selection pr_read_workflow_binding "$@"
   if [ "$PR_WORKFLOW_BOOTSTRAP" != 1 ] &&
     { [ -x "$canonical_self" ] || [ "$existing_review_needs_handoff" = 1 ]; } &&
     { [ "$script_self" != "$canonical_self" ] || [ -n "$PR_WORKFLOW_PR" ]; }; then
-    linked_inventory=$(pr_git -C "$script_parent_dir" show HEAD:scripts/pr-lib/wrapper-components.txt)
-    pr_load_anchor_components "$linked_inventory"
-    pr_wrapper_components=("${anchor_components[@]}")
-    if ! pr_git -C "$script_parent_dir" -c core.preloadIndex=false diff --quiet HEAD -- "${pr_wrapper_components[@]/#/:(top)}"; then
-      echo "scripts/pr wrapper files have uncommitted changes in this worktree." >&2
-      echo "Refusing to run unreviewed wrapper code from: $script_parent_dir" >&2
-      exit 1
-    fi
-    linked_commit=$(pr_git -C "$script_parent_dir" rev-parse --verify 'HEAD^{commit}' 2>/dev/null) || linked_commit=""
-    linked_wrapper_revision=$(
-      [ -n "$linked_commit" ] &&
-        pr_batch_wrapper_git revisions "$script_parent_dir" "$linked_commit" "${pr_wrapper_components[@]}" 2>/dev/null
-    ) || linked_wrapper_revision=""
-    if [ -x "$canonical_self" ] && [ "$script_self" != "$canonical_self" ] && [ -z "$PR_WORKFLOW_PR" ] && [ -n "$linked_wrapper_revision" ] &&
-      canonical_wrapper_revision=$(
-        pr_batch_wrapper_git revisions "$canonical_repo_root" HEAD "${pr_wrapper_components[@]}" 2>/dev/null || true
-      ) &&
-      [ "$linked_wrapper_revision" = "$canonical_wrapper_revision" ] &&
-      pr_git -C "$canonical_repo_root" -c core.preloadIndex=false diff --quiet HEAD -- "${pr_wrapper_components[@]/#/:(top)}"; then
+    pr_time_phase wrapper-selection pr_scan_wrapper_candidates
+    if [ "$pr_use_matching_canonical_wrapper" = "1" ]; then
       pr_bind_git_invocation || exit 1
       exec "$canonical_self" "$@"
-    fi
-    # The canonical checkout can be parked on another branch or carry local
-    # edits (release trains move it); maintainer-controlled origin/main is the
-    # trust anchor then. Matching code can run in place when its command
-    # does not need the materialized dependency context.
-    # refs/remotes/... explicitly: bare "origin/main" is a DWIM name that a
-    # local branch or tag named origin/main could shadow, spoofing the anchor.
-    anchor_commit="${PR_WORKFLOW_SOURCE_REVISION:-$(pr_git -C "$script_parent_dir" rev-parse --verify refs/remotes/origin/main^{commit} 2>/dev/null || true)}"
-    anchor_description="origin/main"
-    anchor_reference="refs/remotes/origin/main"
-    if [ -n "$PR_WORKFLOW_BINDING_OID" ]; then
-      anchor_description="retained PR #$PR_WORKFLOW_PR workflow $anchor_commit"
-      anchor_reference="$anchor_description"
-    fi
-    anchor_wrapper_revision=""
-    if [ -n "$anchor_commit" ] &&
-      anchor_inventory=$(pr_git -C "$script_parent_dir" show "$anchor_commit:scripts/pr-lib/wrapper-components.txt" 2>/dev/null); then
-      # A newer anchor can add helpers outside the caller's inventory. Its own
-      # closure governs canonical substitution as well as extraction below.
-      if [ "$linked_inventory" != "$anchor_inventory" ]; then
-        pr_load_anchor_components "$anchor_inventory"
-      elif [ "$linked_commit" = "$anchor_commit" ]; then
-        anchor_wrapper_revision="$linked_wrapper_revision"
-      fi
-      if [ -z "$anchor_wrapper_revision" ]; then
-        anchor_wrapper_revision=$(
-          pr_batch_wrapper_git revisions "$script_parent_dir" "$anchor_commit" "${anchor_components[@]}" 2>/dev/null || true
-        )
-      fi
-    fi
-    linked_matches_anchor=0
-    if [ -n "$linked_wrapper_revision" ] &&
-      [ "$linked_wrapper_revision" = "$anchor_wrapper_revision" ]; then
-      linked_matches_anchor=1
     fi
     # Existing-only setup can change the linked checkout's source. Keep the
     # verified launcher and its helpers outside that checkout throughout setup.
@@ -1805,15 +1878,11 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
         # to the fetched origin/main anchor, exec-ing it runs exactly the trusted
         # anchor code; announce the substitution so it is never silent.
         if [ -x "$canonical_self" ] && [ "$script_self" != "$canonical_self" ] && [ -n "$anchor_wrapper_revision" ] &&
-          canonical_wrapper_revision=$(
-            pr_batch_wrapper_git revisions "$canonical_repo_root" HEAD "${anchor_components[@]}" 2>/dev/null || true
-          ) &&
-          [ "$canonical_wrapper_revision" = "$anchor_wrapper_revision" ] &&
-          pr_git -C "$canonical_repo_root" -c core.preloadIndex=false diff --quiet HEAD -- "${anchor_components[@]/#/:(top)}"; then
-          anchor_helper=$(pr_verify_dependency_handoff "$canonical_repo_root" "$anchor_commit" "$canonical_repo_root" scripts/pr scripts/pr-lib) || exit 1
+          pr_time_phase wrapper-selection pr_canonical_wrapper_matches "$anchor_wrapper_revision" "${anchor_components[@]}"; then
+          anchor_helper=$(pr_time_phase wrapper-verify pr_verify_dependency_handoff "$canonical_repo_root" "$anchor_commit" "$canonical_repo_root" scripts/pr scripts/pr-lib) || exit 1
           if [ "$anchor_helper" != bootstrap ]; then
-            hold_pr_workflow_selection "$anchor_commit" "$canonical_repo_root" || exit 1
-            pr_prepare_dependency_handoff "$canonical_repo_root/scripts/pr-lib/cache-lifetime.mjs" "$anchor_commit" "$anchor_helper" || exit $?
+            pr_time_phase workflow-selection hold_pr_workflow_selection "$anchor_commit" "$canonical_repo_root" || exit 1
+            pr_time_phase dependency-handoff pr_prepare_dependency_handoff "$canonical_repo_root/scripts/pr-lib/cache-lifetime.mjs" "$anchor_commit" "$anchor_helper" || exit $?
             echo "scripts/pr wrapper in this worktree $wrapper_route_reason; running the canonical checkout's wrapper (matches the $anchor_description trust anchor): $canonical_repo_root" >&2
             pr_bind_git_invocation || exit 1
             exec "$canonical_self" "$@"
@@ -1845,19 +1914,19 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
           trap 'exit 141' PIPE
           trap 'exit 143' TERM
           exec 9< "$anchor_exec_dir"
-          pr_prepare_bootstrap "$anchor_exec_dir" "$anchor_commit" || exit 1
+          pr_time_phase wrapper-bootstrap pr_prepare_bootstrap "$anchor_exec_dir" "$anchor_commit" || exit 1
           trap 'pr_retire_created_anchor "$anchor_exec_dir" || true' EXIT
-          pr_start_dependency_lifetime "$anchor_commit" || exit 1
-          pr_batch_wrapper_git bootstrap-disjoint "$anchor_git_root" "$anchor_commit" \
+          pr_time_phase dependency-lifetime pr_start_dependency_lifetime "$anchor_commit" || exit 1
+          pr_time_phase wrapper-inventory pr_batch_wrapper_git bootstrap-disjoint "$anchor_git_root" "$anchor_commit" \
             "${anchor_components[@]}" || exit 1
           anchor_extraction_valid=0
-          if "${pr_exporter_command[@]}" "$pr_bootstrap_root/$pr_exporter_path" "$GIT_EXEC" \
+          if pr_time_phase wrapper-export "${pr_exporter_command[@]}" "$pr_bootstrap_root/$pr_exporter_path" "$GIT_EXEC" \
             "$anchor_git_root" "$anchor_commit" "$anchor_exec_dir" "${anchor_components[@]}"; then
             # Verify every extracted file byte-matches its anchor blob so an
             # export fault can never smuggle different code past the
             # trust boundary. The temp dir is 0700 and exec'd immediately —
             # the same TOCTOU class as the canonical-substitution exec above.
-            if anchor_helper=$(pr_verify_dependency_handoff "$anchor_git_root" "$anchor_commit" \
+            if anchor_helper=$(pr_time_phase wrapper-verify pr_verify_dependency_handoff "$anchor_git_root" "$anchor_commit" \
               "$anchor_exec_dir" "${anchor_components[@]}"); then
               anchor_extraction_valid=1
             elif [ "$pr_existing_review_only" = 1 ]; then
@@ -1866,7 +1935,7 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
           fi
           # A selected export must not replace the separately authenticated
           # parent closure, including on a partial/failed extraction.
-          pr_verify_bootstrap || { echo "Bootstrap changed during selected extraction; retaining $anchor_exec_dir." >&2; exit 1; }
+          pr_time_phase wrapper-verify pr_verify_bootstrap || { echo "Bootstrap changed during selected extraction; retaining $anchor_exec_dir." >&2; exit 1; }
           if [ "$anchor_extraction_valid" = "1" ] &&
             grep -q "OPENCLAW_PR_ANCHOR_REPO_ROOT" "$anchor_exec_dir/scripts/pr" 2>/dev/null; then
             # Only third-party tooling comes from the selected installed tree.
@@ -1878,12 +1947,12 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
             if [ ! -f "$anchor_dependency_owner" ]; then
               anchor_dependency_owner="$pr_bootstrap_root/scripts/pr-lib/materialize-dependencies.mjs"
             fi
-            pr_prepare_dependency_handoff "$anchor_exec_dir/scripts/pr-lib/cache-lifetime.mjs" "$anchor_commit" "$anchor_helper" \
+            pr_time_phase dependency-handoff pr_prepare_dependency_handoff "$anchor_exec_dir/scripts/pr-lib/cache-lifetime.mjs" "$anchor_commit" "$anchor_helper" \
               "$anchor_dependency_owner" "$anchor_exec_dir/node_modules" || exit $?
             # Bash re-reads this copy: successful exec hands cleanup to the
             # same creator PID, in anchored bash or its drained supervisor.
             # Unknown/older cleanup owners retain their anchor and its dependency holds.
-            hold_pr_workflow_selection "$anchor_commit" "$anchor_exec_dir" || exit 1
+            pr_time_phase workflow-selection hold_pr_workflow_selection "$anchor_commit" "$anchor_exec_dir" || exit 1
             echo "scripts/pr wrapper in this worktree $wrapper_route_reason; running wrapper code materialized from the $anchor_reference trust anchor at revision $(pr_git -C "$script_parent_dir" rev-parse --short "$anchor_commit")." >&2
             pr_bind_git_invocation || exit 1
             # Bash 3.2 clears traps even when exec fails; errexit must be off
@@ -1938,7 +2007,7 @@ readonly canonical_repo_root
 
 # Ordinary installed-checkout runs also drain abandoned cache work. Recovery and
 # read-only discovery retain their independent, non-mutating bootstrap contract.
-pr_collect_dependencies "$script_parent_dir/pr-lib/cache-lifetime.mjs"
+pr_time_phase dependency-collection pr_collect_dependencies "$script_parent_dir/pr-lib/cache-lifetime.mjs"
 
 if is_dependency_recovery_command; then
   if [ "$requested_subcommand" = dependency-cache-recover ]; then
@@ -1979,7 +2048,7 @@ if [ -n "$PR_WORKFLOW_PR" ]; then
   # A pin is admission state, not caller-selected code. The operation lock
   # fences the verified closure and initial record before any PR side effect.
   PR_WORKFLOW_SOURCE_REVISION="${PR_WORKFLOW_SOURCE_REVISION:-${anchor_commit:-$(pr_git -C "$canonical_repo_root" rev-parse --verify refs/remotes/origin/main^{commit})}}"
-  hold_pr_workflow_selection "$PR_WORKFLOW_SOURCE_REVISION" "$script_parent_dir/.." || exit 1
+  pr_time_phase workflow-selection hold_pr_workflow_selection "$PR_WORKFLOW_SOURCE_REVISION" "$script_parent_dir/.." || exit 1
 fi
 
 is_main_only_pr_command() {
@@ -2496,7 +2565,7 @@ main() {
 
   if is_locked_pr_command "$cmd"; then
     local locked_pr="${1-}"
-    acquire_pr_operation_lock "$locked_pr"
+    pr_time_phase operation-lock acquire_pr_operation_lock "$locked_pr"
     begin_pr_operation_validation_phase
     # Temp-backed shell redirections must fail while the supervisor can auto-release.
     validate_pr_temp_storage
@@ -2504,7 +2573,7 @@ main() {
       echo "Publisher resume requires an authenticated workflow source; restore its main tracking anchor before resuming. No acquisition attempted." >&2
       return 1
     fi
-    [ -z "$PR_WORKFLOW_PR" ] || ensure_gh_api_auth
+    [ -z "$PR_WORKFLOW_PR" ] || pr_time_phase github-auth ensure_gh_api_auth
     if [ "$pr_existing_review_only" = 1 ]; then
       if [ "$PR_WORKFLOW_BOOTSTRAP" = 1 ]; then
         echo "Existing-only review setup requires an authenticated main tracking revision." >&2
@@ -2512,7 +2581,7 @@ main() {
       fi
       enter_worktree "$locked_pr" false review || return 1
     fi
-    admit_pr_workflow_binding "$locked_pr"
+    pr_time_phase workflow-qualification admit_pr_workflow_binding "$locked_pr"
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 131' QUIT
@@ -2550,20 +2619,20 @@ main() {
     review-init)
       local pr="${1-}"
       [ -n "$pr" ] || { usage; exit 2; }
-      review_init "$pr"
+      pr_time_phase review-init review_init "$pr"
       ;;
     review-setup)
-      review_init "$1" pr
+      pr_time_phase review-setup review_init "$1" pr
       ;;
     review-checkout-main)
       local pr="${1-}"
       [ -n "$pr" ] || { usage; exit 2; }
-      review_checkout_main "$pr"
+      pr_time_phase review-checkout-main review_checkout_main "$pr"
       ;;
     review-checkout-pr)
       local pr="${1-}"
       [ -n "$pr" ] || { usage; exit 2; }
-      review_checkout_pr "$pr"
+      pr_time_phase review-checkout-pr review_checkout_pr "$pr"
       ;;
     review-claim)
       local pr="${1-}"
@@ -2578,7 +2647,7 @@ main() {
     review-artifacts-init)
       local pr="${1-}"
       [ -n "$pr" ] || { usage; exit 2; }
-      review_artifacts_init "$pr"
+      pr_time_phase review-artifacts-init review_artifacts_init "$pr"
       ;;
     review-validate-artifacts)
       local pr="${1-}"

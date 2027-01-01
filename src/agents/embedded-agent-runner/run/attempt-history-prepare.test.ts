@@ -2,6 +2,7 @@ import * as crypto from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, beforeEach, expect, it, vi } from "vitest";
 import { model } from "../../../../packages/agent-core/src/agent-loop.test-support.js";
+import { IMAGE_OMISSION_CUSTOM_TYPE } from "../../../../packages/agent-core/src/harness/session/image-omission.js";
 import { configureAiTransportHost, getAiTransportHost } from "../../../../packages/ai/src/host.js";
 import {
   anthropicModel,
@@ -13,6 +14,7 @@ import { createAssistantOutput } from "../../../../packages/ai/src/transports/as
 import { convertResponsesMessages } from "../../../../packages/ai/src/transports/openai-responses-replay-messages-internal.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
+import { buildCreatedSessionGoal } from "../../../config/sessions/goals-transitions.js";
 import { freezeTranscriptSnapshot } from "../../../config/sessions/transcript-snapshot.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import { boundContextEngineAssembly } from "../../../context-engine/bounded-context.js";
@@ -25,8 +27,12 @@ import {
   isPlainData,
 } from "../../../shared/immutable-data.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
+import * as authProfiles from "../../auth-profiles/store-runtime.js";
 import { createContextEngine } from "../../harness/context-engine-lifecycle.test-support.js";
-import { promptCacheKeepWarmState } from "../../prompt-cache-keep-warm-candidates.js";
+import {
+  promptCacheKeepWarmCandidateKey,
+  promptCacheKeepWarmState,
+} from "../../prompt-cache-keep-warm-candidates.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
 import { estimateVariableRequestTokens } from "../../sessions/context-token-pressure.js";
@@ -194,7 +200,7 @@ beforeEach(() => {
   mocks.realReplay.on = false;
 });
 
-it.each(["operator", "channel", "spawn", "reset", "rewind", "advisor"] as const)(
+it.each(["operator", "photo", "channel", "spawn", "reset", "rewind", "advisor"] as const)(
   "budgets only a copied prefix in a %s child without rewriting its transcript",
   async (via) => {
     const fixture = createFixture();
@@ -204,10 +210,18 @@ it.each(["operator", "channel", "spawn", "reset", "rewind", "advisor"] as const)
       fixture.input.attempt.sessionPersistence = "detached";
       fixture.input.attempt.sessionForkRequest = { recentHistory: true, ownOutputLimit: false };
     }
+    const photo = via === "photo" || via === "advisor";
     const reply = createAssistantOutput(model);
     reply.content = [{ type: "text", text: "Blue was chosen." }];
     const original = [
-      { role: "user" as const, content: "Archived ledger. ".repeat(2_000), timestamp: 1 },
+      {
+        role: "user" as const,
+        content: [
+          { type: "text" as const, text: "Archived ledger. ".repeat(2_000) },
+          ...(photo ? [{ type: "image" as const, data: "aGVsbG8=", mimeType: "image/png" }] : []),
+        ],
+        timestamp: 1,
+      },
       { role: "user" as const, content: "Choose blue.", timestamp: 2 },
       reply,
       { role: "user" as const, content: "Child-only follow-up", timestamp: 2 },
@@ -231,9 +245,18 @@ it.each(["operator", "channel", "spawn", "reset", "rewind", "advisor"] as const)
     ]);
     if (via === "reset") {
       await manager.appendResetBoundaryAsync("reset", "r3");
+    } else if (photo) {
+      await manager.appendCustomEntryAsync(IMAGE_OMISSION_CUSTOM_TYPE, {
+        omissions: [{ id: "r0", savedBytes: 8 }],
+      });
     }
     const before = JSON.stringify(manager.getPersistedEntries());
     fixture.agent.state.messages = (await manager[sessionManagerReadInitialContext]()).messages;
+    if (photo) {
+      expect(fixture.agent.state.messages[0]).toMatchObject({
+        content: [{ type: "text" }, { type: "text", text: "[image omitted, message r0]" }],
+      });
+    }
     Object.assign(fixture.input.prepared.sessionRuntime, { sessionManager: manager });
     mocks.readEntry.mockResolvedValue({
       sessionId: id,
@@ -243,7 +266,7 @@ it.each(["operator", "channel", "spawn", "reset", "rewind", "advisor"] as const)
         sessionKey: "parent",
         ...(via === "rewind" ? { entryId: "cut" } : {}),
       },
-      createdVia: via === "reset" || via === "rewind" || via === "advisor" ? "operator" : via,
+      createdVia: via === "channel" || via === "spawn" ? via : "operator",
     });
     const prepared = await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
     const budget = createCompactionRequestBudget({
@@ -458,6 +481,10 @@ it("rebuilds the switch view for a cache-read fork under its source session", as
       sessionKey: "agent:main:fork-1",
       sandboxSessionKey: "agent:main:main",
       sessionPersistence: "detached",
+      config: {
+        ...fixture.input.attempt.config,
+        agents: { defaults: { contextHandoff: { windowShare: 0.08 } } },
+      },
       ...fork,
     });
     fixture.input.prepared.sessionRuntime.agentSession.compactionEnabled =
@@ -492,6 +519,14 @@ it("rebuilds the switch view for a cache-read fork under its source session", as
   expect(prewarm[0]).toEqual(foreground[0]);
   expect(prewarm.length).toBe(foreground.length);
   expect(heldGet).toHaveBeenCalledWith(expect.any(String), sourceTarget);
+  const entry = { sessionId: sourceTarget.sessionId, updatedAt: 1 };
+  const active = {
+    ...entry,
+    goal: buildCreatedSessionGoal(entry, { objective: "Revised plan" }, 1),
+  };
+  const warmed = await run(prewarmFork, { built: tools.capability }, active);
+  expect(JSON.stringify(warmed[0])).toContain("Revised plan");
+  expect(warmed[0]).toEqual((await run(source, tools, active))[0]);
   // A copied chat fork's turns bypass the view, so its prewarm does too.
   const copiedFork = {
     sessionId: "parent-session",
@@ -651,6 +686,10 @@ it.each([
       userTurnTranscriptRecorder: { getAdmissionReceipt: () => ({ idempotencyKey: "turn" }) },
       contextTokenBudget: 64_000,
       onAgentEvent,
+      config: {
+        ...fixture.input.attempt.config,
+        agents: { defaults: { contextHandoff: { windowShare: 0.08 } } },
+      },
     });
     Object.assign(fixture.input.prepared.sessionRuntime, {
       sessionManager: SessionManager.inMemory("/tmp/s11-hierarchy"),
@@ -1099,6 +1138,30 @@ it("awaits descriptive worker rows before publishing the recovery briefing", asy
 });
 
 it.each([
+  { target: "/tmp/s11-run-target/sessions.json", expected: "/tmp/s11-run-target/sessions.json" },
+  { target: undefined, expected: "/tmp/s11-hierarchy/sessions.json" },
+])("resumes quota state only in the run's session store ($expected)", async (scenario) => {
+  const fixture = createFixture();
+  if (scenario.target) {
+    fixture.input.attempt.sessionTarget = {
+      agentId: "main",
+      sessionId: fixture.entry.sessionId,
+      sessionKey: "agent:main:main",
+      storePath: scenario.target,
+    };
+  }
+  await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+  expect(mocks.readSummaries).toHaveBeenCalledOnce();
+  expect(mocks.updateEntry).toHaveBeenCalled();
+  const stores = [
+    ...mocks.readEntry.mock.calls.map(([scope]) => scope.storePath),
+    ...mocks.readSummaries.mock.calls.map(([scope]) => scope.storePath),
+    ...mocks.updateEntry.mock.calls.map(([scope]) => scope.storePath),
+  ];
+  expect(new Set(stores)).toEqual(new Set([scenario.expected]));
+});
+
+it.each([
   { stage: "entry", rejected: false },
   { stage: "hierarchy", rejected: false },
   { stage: "settlement", rejected: false },
@@ -1422,7 +1485,11 @@ it("honors agents.defaults.contextHandoff.maxBytes during a model switch", async
   mocks.realReplay.on = true;
   const runCase = async (contextHandoff?: { maxBytes?: string | number; windowShare?: number }) => {
     const fixture = createFixture();
-    mocks.readEntry.mockResolvedValue(undefined);
+    const entry = { sessionId: "parent-session", updatedAt: 1 };
+    mocks.readEntry.mockResolvedValue({
+      ...entry,
+      goal: buildCreatedSessionGoal(entry, { objective: "Check the revised plan" }, 1),
+    });
     const previous = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
     fixture.messages.splice(0);
     for (let index = 0; index < 4; index++) {
@@ -1447,6 +1514,7 @@ it("honors agents.defaults.contextHandoff.maxBytes during a model switch", async
     Object.assign(fixture.input.prepared.sessionRuntime, {
       sessionManager: { getSessionTarget: () => undefined, getBranch: () => [] },
     });
+    fixture.input.prepared.sessionRuntime.agentSession.compactionEnabled = true;
     Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
       capabilityToolNames: new Set(["sessions_history"]),
       replayAllowedToolNames: new Set(["sessions_history"]),
@@ -1455,12 +1523,75 @@ it("honors agents.defaults.contextHandoff.maxBytes during a model switch", async
     return { sent: fixture.agent.state.messages, handoffRecord: result.handoffRecord };
   };
 
-  const defaultRun = await runCase();
-  expect(defaultRun.handoffRecord?.omitted).toBeGreaterThan(0);
-  expect(JSON.stringify(defaultRun.sent[0])).toContain("[OpenClaw context handoff]");
+  const limitedRun = await runCase({ maxBytes: "48kb" });
+  expect(JSON.stringify(limitedRun.sent[0])).toContain("Check the revised plan");
+  expect(limitedRun.handoffRecord?.omitted).toBeGreaterThan(0);
+  expect(JSON.stringify(limitedRun.sent[0])).toContain("[OpenClaw context handoff]");
 
-  const raisedRun = await runCase({ maxBytes: "256kb" });
-  expect(raisedRun.handoffRecord).toBeUndefined();
-  expect(JSON.stringify(raisedRun.sent)).not.toContain("[OpenClaw context handoff]");
-  expect(raisedRun.sent.length).toBe(9);
+  for (const limits of [undefined, { maxBytes: "256kb" }]) {
+    const wholeRun = await runCase(limits);
+    expect(wholeRun.handoffRecord).toBeUndefined();
+    expect(JSON.stringify(wholeRun.sent)).not.toContain("[OpenClaw context handoff]");
+    expect(wholeRun.sent.length).toBe(9);
+  }
+});
+
+it.each([
+  { chat: "on a plain key", expected: true },
+  { chat: "on a plain key, with an account saved since", saved: true, expected: false },
+  { chat: "on a saved account", saved: true, authProfileId: "anthropic:work", expected: true },
+  { chat: "answered after its account was noted", servedAt: 1, expected: false },
+  { chat: "from a shortened view", view: true, expected: undefined },
+  { chat: "one reply into a shortened view", view: true, later: true, expected: undefined },
+])("asks the previous model of a chat $chat: $expected", async (row) => {
+  const fixture = createFixture();
+  mocks.readEntry.mockResolvedValue(undefined);
+  vi.spyOn(authProfiles, "ensureAuthProfileStoreAsync").mockResolvedValue({
+    version: 1,
+    profiles: row.saved
+      ? { "anthropic:work": { type: "api_key", provider: "anthropic", key: "sk-test" } }
+      : {},
+  });
+  const answer = createAssistantOutput(anthropicModel);
+  answer.content = [{ type: "text", text: "Noted." }];
+  fixture.messages.push(
+    row.view
+      ? Object.assign({ ...answer }, { __openclaw: { contextHandoff: { omitted: 4 } } })
+      : answer,
+    ...(row.later
+      ? [
+          { role: "user" as const, content: "And then?", timestamp: 18 },
+          { ...answer, timestamp: 19 },
+        ]
+      : []),
+    { role: "user", content: "continue", timestamp: 20 },
+  );
+  Object.assign(fixture.input.attempt, {
+    replayCurrentTranscript: true,
+    config: {
+      ...fixture.input.attempt.config,
+      agents: { defaults: { model: "test-provider/test-model" } },
+    },
+  });
+  Object.assign(fixture.input.prepared.sessionRuntime, {
+    sessionManager: { getSessionTarget: () => undefined, getBranch: () => [] },
+  });
+  fixture.input.prepared.sessionRuntime.agentSession.compactionEnabled = true;
+  Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
+    capabilityToolNames: new Set(["sessions_history"]),
+    replayAllowedToolNames: new Set(["sessions_history"]),
+  });
+  const key = promptCacheKeepWarmCandidateKey("main", "agent:main:main");
+  const route = {
+    provider: anthropicModel.provider,
+    model: anthropicModel.id,
+    authProfileId: row.authProfileId,
+  };
+  promptCacheKeepWarmState.served.set(key, { route, at: row.servedAt ?? Date.now() });
+  try {
+    const result = await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+    expect(result.modelSwitch?.previousAvailable).toBe(row.expected);
+  } finally {
+    promptCacheKeepWarmState.served.delete(key);
+  }
 });

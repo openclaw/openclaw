@@ -68,33 +68,33 @@ export type AccountScopedConversationBindingRecord<TKind extends string = string
 
 /**
  * Released synchronous thread-bindings-runtime SDK contract retained during deprecation.
- * @deprecated Use AccountScopedConversationBindingManagerV2; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release.
+ * @deprecated Use AccountScopedConversationBindingManagerV2; removal is pending until published plugins have migrated.
  */
 export type AccountScopedConversationBindingManager<TKind extends string = string> = {
   accountId: string;
-  /** @deprecated Use getByConversationIdAsync on AccountScopedConversationBindingManagerV2; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use getByConversationIdAsync on AccountScopedConversationBindingManagerV2; removal is pending until published plugins have migrated. */
   getByConversationId: (
     conversationId: string,
   ) => AccountScopedConversationBindingRecord<TKind> | undefined;
-  /** @deprecated Use listBySessionKeyAsync on AccountScopedConversationBindingManagerV2; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use listBySessionKeyAsync on AccountScopedConversationBindingManagerV2; removal is pending until published plugins have migrated. */
   listBySessionKey: (targetSessionKey: string) => AccountScopedConversationBindingRecord<TKind>[];
-  /** @deprecated Use bindConversationAsync on AccountScopedConversationBindingManagerV2; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use bindConversationAsync on AccountScopedConversationBindingManagerV2; removal is pending until published plugins have migrated. */
   bindConversation: (params: {
     conversationId: string;
     targetKind: BindingTargetKind;
     targetSessionKey: string;
     metadata?: Record<string, unknown>;
   }) => AccountScopedConversationBindingRecord<TKind> | null;
-  /** @deprecated Use touchConversationAsync on AccountScopedConversationBindingManagerV2; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use touchConversationAsync on AccountScopedConversationBindingManagerV2; removal is pending until published plugins have migrated. */
   touchConversation: (
     conversationId: string,
     at?: number,
   ) => AccountScopedConversationBindingRecord<TKind> | null;
-  /** @deprecated Use unbindConversationAsync on AccountScopedConversationBindingManagerV2; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use unbindConversationAsync on AccountScopedConversationBindingManagerV2; removal is pending until published plugins have migrated. */
   unbindConversation: (
     conversationId: string,
   ) => AccountScopedConversationBindingRecord<TKind> | null;
-  /** @deprecated Use unbindBySessionKeyAsync on AccountScopedConversationBindingManagerV2; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use unbindBySessionKeyAsync on AccountScopedConversationBindingManagerV2; removal is pending until published plugins have migrated. */
   unbindBySessionKey: (targetSessionKey: string) => AccountScopedConversationBindingRecord<TKind>[];
   stop: () => void;
 };
@@ -155,7 +155,7 @@ function warnLegacyAccountBindingMethod(
   });
 }
 
-/** @deprecated Use createAccountScopedConversationBindingManagerV2; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use createAccountScopedConversationBindingManagerV2; removal is pending until published plugins have migrated. */
 export function createAccountScopedConversationBindingManager<TKind extends string>(
   params: AccountBindingManagerParams<TKind>,
 ): AccountScopedConversationBindingManager<TKind> {
@@ -498,19 +498,19 @@ function createAccountBindingManager<TKind extends string>(
     channel: params.channel,
     accountId,
     capabilities: { placements: ["current"] },
-    /** @deprecated Use listBySessionAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+    /** @deprecated Use listBySessionAsync; removal is pending until published plugins have migrated. */
     listBySession: (targetSessionKey) => {
       warnLegacySessionBindingMethod("listBySession");
       return listCurrentConversationBindingRecordsBySession(targetSessionKey, accountScope);
     },
-    /** @deprecated Use resolveByConversationAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+    /** @deprecated Use resolveByConversationAsync; removal is pending until published plugins have migrated. */
     resolveByConversation: (ref) => {
       warnLegacySessionBindingMethod("resolveByConversation");
       return ref.channel === params.channel
         ? resolveCurrentConversationBindingRecord(conversationRef(ref.conversationId))
         : null;
     },
-    /** @deprecated Use touchAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+    /** @deprecated Use touchAsync; removal is pending until published plugins have migrated. */
     touch: (bindingId, at) => {
       warnLegacySessionBindingMethod("touch");
       const conversationId = conversationIdFromBinding(bindingId);
@@ -588,7 +588,7 @@ function createAccountBindingManager<TKind extends string>(
         assertCurrent,
         context,
       ),
-    /** @deprecated Use inspectByConversationAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+    /** @deprecated Use inspectByConversationAsync; removal is pending until published plugins have migrated. */
     inspectByConversation: (ref) => {
       warnLegacySessionBindingMethod("inspectByConversation");
       return ref.channel === params.channel

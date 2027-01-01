@@ -261,7 +261,7 @@ export type CronNextCheckProposal = {
   delayMs: number;
 };
 
-export type CronAgentExecutionPhase = EmbeddedAgentExecutionPhase;
+export type CronAgentExecutionPhase = EmbeddedAgentExecutionPhase | "result_ready";
 
 export type CronAgentExecutionStarted = {
   jobId: string;
@@ -447,6 +447,7 @@ export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource
   accessSource?: CronAccessSource;
   guestLimit?: import("../agents/participation-ceiling.js").BoundParticipationCeiling;
   ownerTransferPending?: true;
+  useTransferredOwnerAccount?: true;
   pluginCommand?: PluginCommandSchedule;
   inferenceBinding?: import("./inference-binding.js").CronInferenceBinding;
   systemEventAccount?: "session";
@@ -478,6 +479,7 @@ type CronJobStateInput = Partial<
     | "autoDisabled"
     | "admissionDeferred"
     | "scheduleActivatedAtMs"
+    | "retiredAtMs"
     | "oneShotEnded"
     | "unreadNoticeThroughMs"
     | "exposedNoticeThroughMs"

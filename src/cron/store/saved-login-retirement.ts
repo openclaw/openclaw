@@ -11,7 +11,9 @@ import type { CronAccessSource } from "../types.js";
 
 export const UNREADABLE_GUEST_ID = "unreadable";
 export const GUEST_JOB_ERROR =
-  "This automation is off because OpenClaw can’t tell what the guest who made it may do. An administrator can choose themselves as Owner on the Automations page, then turn it on.";
+  "This automation is off because OpenClaw can’t tell what the guest who made it may do. An administrator can take it over on the Automations page, then turn it on.";
+export const GUEST_CREATE_REFUSED =
+  "Guests can’t create automations or make one run a command, script or system event. Ask the session’s owner or an administrator to do it.";
 const id = UNREADABLE_GUEST_ID;
 const UNREADABLE_GUEST_LIMIT = {
   kind: "send",
@@ -22,7 +24,7 @@ const UNREADABLE_GUEST_LIMIT = {
   source: { agentId: id, sessionId: id, lifecycleRevision: null, creatorProfileId: id, root: id },
 };
 const UNKNOWN_PERSON_ERROR =
-  "This automation has no owner. Choose an owner on the Automations page, then turn it on.";
+  "This automation has no owner. An administrator can take it over on the Automations page, then turn it on.";
 
 function savedSnapshot(value: unknown): Record<string, unknown> | undefined {
   if (!isRecord(value)) {
@@ -77,7 +79,6 @@ export function retireSavedCronLogin(config: Record<string, unknown>): {
     streamOperatorSource,
     requiresOperatorSource,
     ownerTransferPending,
-    useTransferredOwnerAccount,
     ...job
   } = config;
   const payload = isRecord(job.payload) ? job.payload : undefined;
@@ -89,9 +90,7 @@ export function retireSavedCronLogin(config: Record<string, unknown>): {
   } = sandbox ?? {};
   const saved = [operatorSource, streamOperatorSource, sandboxSource, sandboxOperator];
   if (
-    [...saved, requiresOperatorSource, useTransferredOwnerAccount].every(
-      (value) => value === undefined,
-    ) &&
+    [...saved, requiresOperatorSource].every((value) => value === undefined) &&
     payload?.kind !== "operatorScript"
   ) {
     return { config };
@@ -155,7 +154,7 @@ export function retireSavedCronLogin(config: Record<string, unknown>): {
       ...(scopeLimit ? { scopeLimit } : {}),
       ...(accessSource ? { accessSource } : {}),
       ...(guestLimit ? { guestLimit } : {}),
-      ...(ownerTransferPending && !useTransferredOwnerAccount && !acceptedTransfer
+      ...(ownerTransferPending && !job.useTransferredOwnerAccount && !acceptedTransfer
         ? { ownerTransferPending: true }
         : {}),
       ...(dashboardOrigin

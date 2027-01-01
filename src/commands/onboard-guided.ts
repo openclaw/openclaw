@@ -421,9 +421,9 @@ async function runGuidedOnboardingFlow(
       (await import("../wizard/setup.memory-import.js")).runSetupMemoryImportStep;
     await runMemoryImport({
       config: persistedConfig,
+      agentId: resolveOnboardingAgentTarget(persistedConfig, handoffAgentId).agentId,
       prompter,
       runtime,
-      ...(handoffAgentId ? { agentId: handoffAgentId } : {}),
     });
   };
   if (!custodianMode) {

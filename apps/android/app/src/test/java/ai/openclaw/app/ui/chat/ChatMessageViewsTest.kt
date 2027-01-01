@@ -35,6 +35,8 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -42,6 +44,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
@@ -167,6 +170,7 @@ class ChatMessageViewsTest {
     bitmap.recycle()
     val releaseOldLoad = CompletableDeferred<Unit>()
     val basePath = mutableStateOf<String?>(null)
+    val ready = mutableStateOf(true)
     var attempts = 0
     composeRule.setContent {
       CompositionLocalProvider(LocalChatImageDecodeDispatcher provides Dispatchers.Unconfined) {
@@ -174,7 +178,7 @@ class ChatMessageViewsTest {
           ChatManagedImage(
             artifactId = "media://inbound/photo.jpg",
             label = "Resolved inbound photo",
-            resolverReady = true,
+            resolverReady = ready.value,
             inboundMediaBasePath = basePath.value,
             loadImage = {
               attempts += 1
@@ -200,6 +204,17 @@ class ChatMessageViewsTest {
     releaseOldLoad.complete(Unit)
     composeRule.waitForIdle()
     composeRule.onNodeWithContentDescription("Resolved inbound photo").assertExists()
+    composeRule.runOnIdle {
+      ready.value = false
+      basePath.value = null
+    }
+    composeRule.onNodeWithContentDescription("Resolved inbound photo").assertExists()
+    composeRule.runOnIdle {
+      basePath.value = "/ui"
+      ready.value = true
+    }
+    composeRule.waitForIdle()
+    assertEquals(2, attempts)
   }
 
   @Test
@@ -1123,8 +1138,17 @@ class ChatMessageViewsTest {
   @Config(qualifiers = "w400dp-h800dp-mdpi")
   fun messageMenuOpensWhereTheFingerIs() {
     val direction = mutableStateOf(LayoutDirection.Ltr)
+    var dismissals = 0
+    val keyboard =
+      object : SoftwareKeyboardController {
+        override fun show() = Unit
+
+        override fun hide() {
+          dismissals++
+        }
+      }
     composeRule.setContent {
-      CompositionLocalProvider(LocalLayoutDirection provides direction.value) {
+      CompositionLocalProvider(LocalLayoutDirection provides direction.value, LocalSoftwareKeyboardController provides keyboard) {
         ClawDesignTheme {
           ChatMessageActionHost(text = "A long answer", onReply = {}) {
             Box(Modifier.size(width = 360.dp, height = 700.dp).testTag("long-answer"))
@@ -1133,11 +1157,15 @@ class ChatMessageViewsTest {
       }
     }
 
+    val answer = composeRule.onNodeWithTag("long-answer", useUnmergedTree = true)
+    answer.performTouchInput { click() }
+    assertEquals(1, dismissals)
     for (side in LayoutDirection.entries) {
       composeRule.runOnIdle { direction.value = side }
-      composeRule.onNodeWithTag("long-answer", useUnmergedTree = true).performTouchInput { longClick(Offset(80f, 500f)) }
+      answer.performTouchInput { longClick(Offset(80f, 500f)) }
 
       composeRule.runOnIdle {
+        assertEquals(1, dismissals)
         val menu =
           WindowInspector.getGlobalWindowViews().map { it.layoutParams }.filterIsInstance<WindowManager.LayoutParams>().single {
             it.type == WindowManager.LayoutParams.TYPE_APPLICATION_SUB_PANEL

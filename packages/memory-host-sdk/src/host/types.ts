@@ -318,7 +318,7 @@ export function formatMemoryIndexRebuildGuidance(
     configuredProvider === "none"
       ? "Rebuilding uses keyword indexing only and does not call an embedding provider."
       : "Rebuilding may call the configured embedding provider and can incur provider cost.";
-  return `${command}. ${disclosure}`;
+  return `${command}. If this Gateway is running, it must be stopped first and started again afterward. ${disclosure}`;
 }
 
 export function resolveMemoryIndexSearchDiagnostic(
@@ -380,6 +380,27 @@ export function resolveMemorySearchStaleness(
     return resolveMemoryIndexSearchDiagnostic(diagnostic, status, agentId).staleness;
   }
   const reason = status.lastSyncError?.trim();
+  const unreadable = Array.isArray(status.custom?.unreadableMemoryFolders)
+    ? status.custom.unreadableMemoryFolders.flatMap((entry) => {
+        const folder = asNullableRecord(entry);
+        return typeof folder?.path === "string"
+          ? [`"${folder.path || "."}"${typeof folder.code === "string" ? ` (${folder.code})` : ""}`]
+          : [];
+      })
+    : [];
+  if (!reason && unreadable.length) {
+    return {
+      stale: true,
+      warning:
+        unreadable.length === 1
+          ? `Memory index is incomplete: memory folder ${unreadable[0]} cannot be read, so results from it may be out of date or missing.`
+          : `Memory index is incomplete: memory folders ${unreadable.join(", ")} cannot be read, so results from them may be out of date or missing.`,
+      action:
+        unreadable.length === 1
+          ? "Make the folder readable or remove it from the memory paths."
+          : "Make the folders readable or remove them from the memory paths.",
+    };
+  }
   if (!reason) {
     return status.dirty
       ? {
