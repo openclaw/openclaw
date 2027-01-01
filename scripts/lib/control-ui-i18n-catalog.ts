@@ -21,6 +21,7 @@ import { registerChatCiEnglish } from "../../ui/src/i18n/locales/en-chat-ci.ts";
 import { registerChatCommandResultsEnglish } from "../../ui/src/i18n/locales/en-chat-command-results.ts";
 import { registerChatComposerContextEnglish } from "../../ui/src/i18n/locales/en-chat-composer-context.ts";
 import { registerChatComposerMenuEnglish } from "../../ui/src/i18n/locales/en-chat-composer-menu.ts";
+import { registerChatComposerOptionalEnglish } from "../../ui/src/i18n/locales/en-chat-composer-optional.ts";
 import { registerChatComposerEnglish } from "../../ui/src/i18n/locales/en-chat-composer.ts";
 import { registerChatDetailsEnglish } from "../../ui/src/i18n/locales/en-chat-details.ts";
 import { registerChatDictationEnglish } from "../../ui/src/i18n/locales/en-chat-dictation.ts";
@@ -142,6 +143,7 @@ const sourceFiles = [
   "en-chat-permissions.ts",
   "en-chat-composer-context.ts",
   "en-chat-composer-menu.ts",
+  "en-chat-composer-optional.ts",
   "en-chat-session-optional.ts",
   "en-chat-session-sharing.ts",
   "en-session-progress.ts",
@@ -750,7 +752,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
         imageLightbox: registerChatMediaEnglish.catalog.chat.imageLightbox,
         mediaPlayer: registerChatMediaEnglish.catalog.chat.mediaPlayer,
         attachments: registerChatComposerEnglish.catalog.chat.attachments,
-        privateDraftReload: registerChatComposerEnglish.catalog.chat.privateDraftReload,
+        privateDraftReload: registerChatComposerOptionalEnglish.catalog.chat.privateDraftReload,
         pullRequests,
       },
       sessionHovercard: registerGitHubEnglish.catalog.sessionHovercard,
@@ -801,6 +803,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
         composer: {
           ...registerChatSessionSharingEnglish.catalog.chat.composer,
           ...registerChatComposerEnglish.catalog.chat.composer,
+          ...registerChatComposerOptionalEnglish.catalog.chat.composer,
           ...registerChatRecallEnglish.catalog.chat.composer,
           ...registerChatTalkRelayEnglish.catalog.chat.composer,
           contextUsage: registerChatComposerContextEnglish.catalog.chat.composer.contextUsage,
