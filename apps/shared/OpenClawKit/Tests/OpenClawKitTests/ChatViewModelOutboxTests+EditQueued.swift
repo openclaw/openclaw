@@ -252,9 +252,6 @@ extension ChatViewModelOutboxTests {
             $0.supportsInputCustody = true
             $0.sessionRoutingContract = "per-sender|main|other"
             $0.routingContractLoads = 0
-            $0.onRoutingContractLoad = {
-                #expect(await store.loadCommands().first { $0.id == kind }?.status == .queued)
-            }
         }
         let video = OpenClawChatOutboxAttachment(
             type: "file", mimeType: "video/mp4", fileName: "clip.mp4", data: Data(repeating: 7, count: 12))
@@ -264,6 +261,14 @@ extension ChatViewModelOutboxTests {
         try #require(await store.enqueueCommand(queuedCommand(
             id: kind, text: kind, attachments: kind == "video" ? [video] : [],
             newChatSettings: kind == "settings" ? .init(model: "openai/other") : nil)))
+        let untouched = try #require(await store.loadCommands().first { $0.id == kind }).attemptVersion
+        await transport.state.update {
+            $0.onRoutingContractLoad = {
+                let waiting = await store.loadCommands().first { $0.id == kind }
+                #expect(waiting?.status == .queued)
+                #expect(waiting?.attemptVersion == untouched)
+            }
+        }
         let model = try await loadedModel(store, transport: transport)
         defer { model.detachTransport() }
         await transport.goOnline()
@@ -272,6 +277,7 @@ extension ChatViewModelOutboxTests {
         #expect(await transport.state.sentIdempotencyKeys
             .sorted() == (kind == "text" ? ["earlier", kind] : ["earlier"]))
         #expect(await transport.state.routingContractLoads == (kind == "text" ? 0 : 1))
+        #expect(await transport.state.patchedModels.isEmpty)
         #expect(await transport.state.sentRoutingContracts["earlier"] == "per-sender|main|other")
         #expect(await transport.state.sentRoutingContracts[kind] == (kind == "text" ? "per-sender|main|main" : nil))
         if kind != "text" {
