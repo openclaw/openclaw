@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { hash } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
-import { parseDocument, Scalar, type SchemaOptions, stringify, visit } from "yaml";
+import { isScalar, parseDocument, Scalar, type SchemaOptions, stringify, visit } from "yaml";
 import { z } from "zod";
 import { chunkFormatFilesForCommand } from "./lib/format-command-batches.mts";
 import { parseStrictIntegerOption } from "./lib/strict-integer-option.ts";
@@ -130,27 +130,36 @@ const workflowConfig = z.looseObject({
   ),
 });
 
-// The hook runner owns numeric resolution. Its YAML reader can interpret
-// 0129 as a filename regex, while a YAML 1.2 round trip changes it to 129.
 const hookSchema: SchemaOptions = { schema: "failsafe", customTags: ["bool", "null"] };
 
 function readWorkflowConfig() {
-  // Merge only on read. On output the merge tag would unquote a literal "<<".
   const document = parseDocument(readFileSync(configPath, "utf8"), { ...hookSchema, merge: true });
   if (document.errors.length) {
     throw document.errors[0];
   }
+  visit(document, {
+    Scalar(_key, node) {
+      if (node.tag === "tag:yaml.org,2002:str") {
+        node.type = Scalar.QUOTE_DOUBLE;
+      }
+    },
+  });
   const config = workflowConfig.parse(document.toJS());
 
-  // Resolve aliases and merge keys before filtering out their anchors. Preserve
-  // explicit strings such as "0123" and "no" when emitting the selected hooks.
+  visit(document, {
+    Alias(_key, alias) {
+      const target = alias.resolve(document);
+      if (isScalar(target)) {
+        const scalar = target.clone();
+        delete scalar.anchor;
+        return scalar;
+      }
+      return undefined;
+    },
+  });
   visit(document, {
     Scalar(key, node) {
-      if (
-        key !== "key" &&
-        typeof node.value === "string" &&
-        (node.type !== Scalar.PLAIN || node.tag)
-      ) {
+      if (key !== "key" && typeof node.value === "string" && node.type !== Scalar.PLAIN) {
         const quoted = new Scalar(node.value);
         quoted.type = Scalar.QUOTE_DOUBLE;
         node.value = quoted;
@@ -161,8 +170,6 @@ function readWorkflowConfig() {
   return { config, source };
 }
 
-// Pre-commit installs no environment for these languages. Check the pinned
-// checkout for both the historical names and their 4.x replacements.
 const checkoutLanguages = new Set([
   "system",
   "unsupported",

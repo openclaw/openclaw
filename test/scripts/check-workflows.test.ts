@@ -358,11 +358,11 @@ describe("check-workflows", () => {
       const { temp, config, configPath } = workflowFixture();
       writeFileSync(
         configPath,
-        ('ci: {"<<": "literal", "no": "0123"}\n' + config)
+        ('ci: {!!str <<: "literal", &digits "0123": &label "no", *label : "0123"}\n' + config)
           .replace("- id: actionlint", "- id: actionlint\n        files: &selector 0129")
           .replace(
             "- id: zizmor",
-            '- id: zizmor\n        <<: {files: *selector, always_run: true}\n        alias: "0123"\n        name: "no"\n        description: "<<"',
+            '- id: zizmor\n        <<: {files: *selector, always_run: true}\n        alias: *digits\n        name: *label\n        description: "<<"',
           ),
       );
       writeCommand(temp, "node", ["exit 0"]);
@@ -378,12 +378,12 @@ describe("check-workflows", () => {
       expect(result.status, result.stderr).toBe(0);
       const selected = readFileSync(path.join(temp, "selected"), "utf8");
       expect(selected).not.toContain("actionlint");
-      expect(selected).not.toContain("*selector");
+      expect(selected).not.toMatch(/\*(?:selector|digits|label)/u);
       expect(selected).toMatch(/"files": 0129$/mu);
       expect(selected).toContain('"description": "<<"');
       expect(selected).toContain('"<<": "literal"');
       expect(parse(selected, { schema: "yaml-1.1" })).toMatchObject({
-        ci: { "<<": "literal", no: "0123" },
+        ci: { "<<": "literal", "0123": "no", no: "0123" },
         repos: [{ hooks: [{ id: "zizmor", always_run: true, alias: "0123", name: "no" }] }],
       });
     },
