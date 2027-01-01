@@ -5,41 +5,27 @@ import {
   mimeTypeFromFilePath,
   normalizeMimeType,
 } from "@openclaw/media-core/mime";
-import {
-  asFiniteNumberInRange,
-  asPositiveSafeInteger as normalizePositiveInteger,
-} from "@openclaw/normalization-core/number-coercion";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { cloneTranscriptEnvelope } from "../shared/transcript-payload-ownership.js";
+import {
+  isGenericBinaryMediaContentType,
+  type MediaFact,
+  type MediaFactInput,
+  normalizeMediaFact,
+  normalizeMediaFacts,
+  readPersistedMediaFactInputs,
+  readPersistedMediaFacts,
+} from "./persisted-media-facts.js";
 import type { PromptImageOrderEntry } from "./prompt-image-order.js";
 
-export type MediaFact = {
-  path?: string;
-  url?: string;
-  contentType?: string;
-  kind?: MediaKind;
-  fileName?: string;
-  origin?: "paste" | "file";
-  sizeBytes?: number;
-  durationMs?: number;
-  width?: number;
-  height?: number;
-  nativeAudio?: true;
-  audioUpload?: true;
-  audioCaption?: string;
-  transcribed?: boolean;
-  messageId?: string;
-  source?: "quote";
-  workspaceDir?: string;
-  staged?: boolean;
-  hydrationSuppressed?: boolean;
-  unresolvedThisTurn?: boolean;
-};
-
-export type MediaFactInput = {
-  [Key in keyof MediaFact]?: MediaFact[Key] | null;
-};
+export {
+  isRecordedAudioFact,
+  type MediaFact,
+  type MediaFactInput,
+  normalizeMediaFacts,
+  readPersistedMediaFacts,
+} from "./persisted-media-facts.js";
 
 const RUNTIME_PROMPT_MEDIA_FACTS = Symbol.for("openclaw.runtimePromptMediaFacts");
 
@@ -84,18 +70,6 @@ export function applyRunHydrationSuppression(
     const suppressed = key ? runFlagsByKey.get(key)?.shift() : undefined;
     return suppressed ? { ...fact, hydrationSuppressed: true } : fact;
   });
-}
-
-export function readPersistedMediaFacts(message: object): MediaFact[] | undefined {
-  const media = readPersistedMediaFactInputs(message);
-  return media?.map((entry, index) => normalizeMediaFact<MediaFactInput>(entry, index));
-}
-
-function readPersistedMediaFactInputs(message: object): Array<MediaFactInput | null> | undefined {
-  const metadata = asNonArrayRecord(asNonArrayRecord(message)["__openclaw"]);
-  return Array.isArray(metadata.media)
-    ? (metadata.media as Array<MediaFactInput | null>)
-    : undefined;
 }
 
 const LEGACY_MEDIA_CONTEXT_KEYS = [
@@ -277,14 +251,6 @@ export function stripLegacyMediaContextFields(ctx: Record<string, unknown>): voi
   }
 }
 
-function isGenericBinaryMediaContentType(contentType?: string | null): boolean {
-  const normalizedContentType = normalizeMimeType(contentType);
-  return (
-    normalizedContentType === "application/octet-stream" ||
-    normalizedContentType === "binary/octet-stream"
-  );
-}
-
 export function resolveMediaFactKind(fact: MediaFactInput): MediaKind | undefined {
   if (fact.kind && fact.kind !== "unknown") {
     return fact.kind;
@@ -323,13 +289,6 @@ export function isVideoMediaFact(fact: MediaFactInput): boolean {
   return resolveMediaFactKind(fact) === "video";
 }
 
-type MediaFactDefaults<TInput extends MediaFactInput = MediaFactInput> = {
-  kind?: MediaKind;
-  messageId?: string;
-  workspaceDir?: string;
-  transcribed?: (media: TInput, index: number) => boolean;
-};
-
 export type MediaFactLegacyProjection = {
   /** @deprecated Use `media[0]?.path`. */
   MediaPath?: string;
@@ -353,47 +312,6 @@ type MediaFactSource = MediaFactLegacyProjection & {
   MediaWorkspaceDir?: string | null;
 };
 
-function normalizeMediaFact<TInput extends MediaFactInput>(
-  media: TInput | null,
-  index: number,
-  defaults: MediaFactDefaults<TInput> = {},
-): MediaFact {
-  const input = asNonArrayRecord(media) as TInput;
-  const workspaceDir = normalizeOptionalString(input.workspaceDir) ?? defaults.workspaceDir;
-  const contentType = normalizeOptionalString(input.contentType);
-  const durationMs = normalizePositiveInteger(input.durationMs);
-  const width = normalizePositiveInteger(input.width);
-  const height = normalizePositiveInteger(input.height);
-  return {
-    path: normalizeOptionalString(input.path),
-    url: normalizeOptionalString(input.url),
-    contentType,
-    kind:
-      (typeof input.kind === "string" ? input.kind : undefined) ??
-      defaults.kind ??
-      (isGenericBinaryMediaContentType(contentType) ? undefined : kindFromMime(contentType)),
-    fileName: normalizeOptionalString(input.fileName),
-    ...(input.origin === "paste" || input.origin === "file" ? { origin: input.origin } : {}),
-    sizeBytes: asFiniteNumberInRange(input.sizeBytes, { min: 0 }),
-    ...(durationMs ? { durationMs } : {}),
-    ...(width ? { width } : {}),
-    ...(height ? { height } : {}),
-    ...(input.nativeAudio === true ? { nativeAudio: true as const } : {}),
-    ...(input.audioUpload === true ? { audioUpload: true as const } : {}),
-    ...(input.audioCaption ? { audioCaption: normalizeOptionalString(input.audioCaption) } : {}),
-    transcribed: input.transcribed === true || defaults.transcribed?.(input, index) === true,
-    messageId: normalizeOptionalString(input.messageId) ?? defaults.messageId,
-    ...(input.source === "quote" ? { source: "quote" } : {}),
-    ...(workspaceDir ? { workspaceDir } : {}),
-    ...(input.staged === true ? { staged: true } : {}),
-    ...(input.hydrationSuppressed === true ? { hydrationSuppressed: true } : {}),
-  };
-}
-
-export function isRecordedAudioFact(fact: MediaFact): boolean {
-  return fact.nativeAudio === true && !fact.audioUpload;
-}
-
 export function asOrdinaryAudioUpload(fact: MediaFact): MediaFact {
   return fact.audioUpload
     ? { ...fact, nativeAudio: undefined, audioUpload: undefined, audioCaption: undefined }
@@ -412,15 +330,6 @@ export function hasStagedMediaFacts(media: readonly MediaFactInput[] | null | un
     stageable.length > 0 &&
     stageable.every((fact) => Boolean(fact.workspaceDir) || fact.staged === true)
   );
-}
-
-export function normalizeMediaFacts<TInput extends MediaFactInput>(
-  media: readonly TInput[] | null | undefined,
-  defaults: MediaFactDefaults<TInput> = {},
-): MediaFact[] {
-  return Array.isArray(media)
-    ? media.map((entry, index) => normalizeMediaFact(entry, index, defaults))
-    : [];
 }
 
 export function isMeaningfulMediaFact(fact: MediaFact): boolean {

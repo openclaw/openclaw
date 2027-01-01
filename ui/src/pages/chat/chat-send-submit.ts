@@ -547,7 +547,7 @@ async function submitChat(
             inlineFailures,
           );
           recordHistory();
-          clearComposer("all");
+          const { previousRecall } = clearComposer("all");
           const queued = enqueueChatMessage(
             host,
             message,
@@ -569,6 +569,7 @@ async function submitChat(
             if (fromComposer && result !== "unverified") {
               host.chatMessage = previousDraft;
               host.chatMentions = previousMentions ?? [];
+              host.chatInputRecall = previousRecall;
               host.chatReplyTarget = previousReplyTarget;
               host.chatAttachments = attachmentsToSend;
               host.composerDraftChanged?.();
