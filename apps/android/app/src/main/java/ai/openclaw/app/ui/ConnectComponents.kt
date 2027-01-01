@@ -72,9 +72,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -205,6 +207,21 @@ internal fun ConnectNote(
   Text(text, SettingsMargin(top = 12.dp, bottom = 12.dp).then(Modifier.fillMaxWidth().padding(horizontal = 12.dp)), style = ClawTheme.type.body, color = color)
 }
 
+@Composable
+private fun commandStyle(
+  command: String,
+  maxWidth: Int,
+): TextStyle {
+  val style = ClawTheme.type.mono.copy(lineHeight = 21.7.sp)
+  val measurer = rememberTextMeasurer()
+  val longest = command.split(' ').maxBy { it.length }
+  for (step in 0..4) {
+    val candidate = style.copy(fontSize = style.fontSize * (1f - step * 0.05f))
+    if (measurer.measure(longest, candidate, softWrap = false).size.width <= maxWidth) return candidate
+  }
+  return style
+}
+
 /** A command to run on the Gateway computer, with a button that copies it. */
 @Composable
 internal fun ConnectCommand(command: String) {
@@ -221,7 +238,10 @@ internal fun ConnectCommand(command: String) {
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(4.dp),
   ) {
-    SelectionContainer(Modifier.weight(1f)) { Text(command, style = ClawTheme.type.mono.copy(lineHeight = 21.7.sp), color = colors.codeText) }
+    BoxWithConstraints(Modifier.weight(1f)) {
+      val style = commandStyle(command, constraints.maxWidth)
+      SelectionContainer { Text(command, style = style, color = colors.codeText) }
+    }
     ClawPlainIconButton(
       icon = ImageVector.vectorResource(R.drawable.ic_symbol_content_copy),
       contentDescription = nativeString("Copy command"),
