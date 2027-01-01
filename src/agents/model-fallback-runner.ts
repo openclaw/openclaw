@@ -123,7 +123,6 @@ async function runWithModelFallbackInternal<T>(
   }
   using stickyFallback = plan.stickyFallback;
   stickyFallback?.logAttempt();
-  await params.prepareCandidateChain?.(plan.candidates);
   const userLockedAuthProfileId = params.userLockedAuthProfileId?.trim() || undefined;
   const authRuntime =
     !params.skipAuthProfileRuntime &&

@@ -25,17 +25,16 @@ const source = () =>
 
 const fallbackOptions = { cfg, provider: "fixture", model: "primary", manifestPlugins: [] };
 const run = vi.fn<(provider: string, model: string) => Promise<string>>();
-const prepare =
-  vi.fn<NonNullable<Parameters<typeof runWithModelFallback>[0]["prepareCandidateChain"]>>();
+const resolveRuntime = vi.fn<(provider: string, model: string) => string | undefined>();
 beforeEach(() => {
   run.mockReset();
-  prepare.mockReset();
+  resolveRuntime.mockReset();
 });
 function fallback(overrides: Partial<Parameters<typeof runWithModelFallback>[0]>) {
   return runWithModelFallback({
     ...fallbackOptions,
     operatorAuthority: source(),
-    prepareCandidateChain: prepare,
+    resolveAgentHarnessRuntimeOverride: resolveRuntime,
     run,
     ...overrides,
   });
@@ -49,7 +48,7 @@ it.each(["rate_limit", "context_overflow"] as const)(
     const result = await fallback({ skipAuthProfileRuntime: true });
     expect(result.result).toBe("answer");
     expect(run.mock.calls.map((call) => call[1])).toEqual(["primary", "fallback"]);
-    expect(prepare.mock.calls[0]?.[0].map(({ model }) => model)).toEqual(["primary", "fallback"]);
+    expect(resolveRuntime.mock.calls.map(([, model]) => model)).toEqual(["primary", "fallback"]);
   },
 );
 
@@ -57,7 +56,7 @@ it("rejects a denied alias before provider or harness preparation", async () => 
   await expect(fallback({ model: "special", fallbacksOverride: [] })).rejects.toThrow(
     "operator role cannot use this model",
   );
-  expect(prepare).not.toHaveBeenCalled();
+  expect(resolveRuntime).not.toHaveBeenCalled();
   expect(run).not.toHaveBeenCalled();
 });
 

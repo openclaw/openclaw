@@ -584,12 +584,13 @@ describe("operator role policy", () => {
         operatorAuthority: original.authority,
         manifestPlugins: [],
         skipAuthProfileRuntime: true,
-        prepareCandidateChain: () => {
+        resolveAgentHarnessRuntimeOverride: () => {
           cfg = {
             ...cfg,
             agents: modelDefaults("fixture/next", ["fixture/fallback", "fixture/restricted-new"]),
           };
           publishOperatorRoleConfigChange(context);
+          return undefined;
         },
         run: async (_provider, model) => model,
       });

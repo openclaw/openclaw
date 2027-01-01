@@ -73,6 +73,7 @@ import { resolveRunEntryModelSelection } from "./run-entry-model-selection.js";
 import {
   createRunEntryCandidatePlanner,
   resolveRunEntryCandidateRoute,
+  type RunEntryCandidateRoute,
 } from "./run-entry-runtime.js";
 import {
   buildRunEntryTerminal,
@@ -315,6 +316,30 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       : prepare());
     preparedHarnessRuntimes.add(key);
   };
+  const resolveCandidateHost = (
+    route: RunEntryCandidateRoute,
+    target: { provider: string; model: string },
+    agentHarnessRuntimeOverride: string | undefined,
+  ) => {
+    if (route.kind === "cli") {
+      const backend = resolveCliBackendConfig(route.backend, params.selection.cfg, {
+        agentId: params.identity.agentId,
+      });
+      return buildGenericCliContextEngineHostSupport({
+        backendId: backend?.id ?? route.backend,
+        capabilities: backend?.contextEngineHostCapabilities,
+      });
+    }
+    const harness = selectAgentHarness({
+      ...harnessContext(target.provider, target.model),
+      agentHarnessRuntimeOverride,
+    });
+    return {
+      id: `agent-harness:${harness.id}`,
+      label: `agent harness "${harness.id}"`,
+      capabilities: harness.contextEngineHostCapabilities ?? [],
+    };
+  };
   const hasDeliveredOutput = () => {
     const evidence = readChannelDeliveryEvidence?.();
     return (
@@ -386,62 +411,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
         stickySessionFallback,
         abortSignal: params.abortSignal,
         resolveAgentHarnessRuntimeOverride: resolveCandidateRuntime,
-        prepareCandidateChain: async (candidates) => {
-          for (const candidate of candidates) {
-            try {
-              const agentHarnessRuntimeOverride = resolveCandidateRuntime(
-                candidate.provider,
-                candidate.model,
-              );
-              await prepareHarnessRuntime({
-                provider: candidate.provider,
-                model: candidate.model,
-                ...(agentHarnessRuntimeOverride ? { agentHarnessRuntimeOverride } : {}),
-              });
-              const route = resolveCandidateRoute(
-                candidate.provider,
-                candidate.model,
-                agentHarnessRuntimeOverride,
-                candidate.configuredFallbackProfileId,
-              );
-              const backend =
-                route.kind === "cli"
-                  ? resolveCliBackendConfig(route.backend, params.selection.cfg, {
-                      agentId: params.identity.agentId,
-                    })
-                  : undefined;
-              const host =
-                route.kind === "cli"
-                  ? buildGenericCliContextEngineHostSupport({
-                      backendId: backend?.id ?? route.backend,
-                      ...(backend?.contextEngineHostCapabilities
-                        ? { capabilities: backend.contextEngineHostCapabilities }
-                        : {}),
-                    })
-                  : (() => {
-                      const harness = selectAgentHarness({
-                        ...harnessContext(candidate.provider, candidate.model),
-                        agentHarnessRuntimeOverride,
-                      });
-                      return {
-                        id: `agent-harness:${harness.id}`,
-                        label: `agent harness "${harness.id}"`,
-                        capabilities: harness.contextEngineHostCapabilities ?? [],
-                      };
-                    })();
-              contextEngineLogicalTurnLease.selectForHost({
-                host,
-                operation: "agent-run",
-                requiresDurableCommit: false,
-              });
-            } catch {
-              contextEngineLogicalTurnLease.degradeBeforeStart(
-                "a model fallback candidate harness could not be validated before dispatch",
-              );
-              return;
-            }
-          }
-        },
         prepareAgentHarnessRuntime: prepareHarnessRuntime,
         startsOver: async () => {
           if (!(await modelWorkState.offline) || params.abortSignal?.aborted) {
@@ -618,11 +587,18 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
               }
               planningTarget = redirected;
             }
+            await prepareHarnessRuntime({ ...planningTarget, agentHarnessRuntimeOverride });
             const plan = await planCandidate(
               planningTarget.provider,
               planningTarget.model,
               agentHarnessRuntimeOverride,
             );
+            await contextEngineLogicalTurnLease.rebind();
+            contextEngineLogicalTurnLease.selectForHost({
+              host: resolveCandidateHost(route, planningTarget, agentHarnessRuntimeOverride),
+              operation: "agent-run",
+              requiresDurableCommit: false,
+            });
             let meteredWorkStarted = false;
             const candidate = { runtime: plan.runtime, cli: route.kind === "cli" };
             const result = await params
