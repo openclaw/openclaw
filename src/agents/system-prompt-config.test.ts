@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import * as execApprovalsStore from "../infra/exec-approvals-store.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import {
   captureActivePluginRegistrySnapshot,
@@ -16,7 +17,7 @@ import * as ttsSettings from "../tts/tts-settings.js";
 import { gateAgentToolExecution } from "./agent-tool-availability.js";
 import {
   prepareEffectiveExecPolicy,
-  prepareHostAwareExecPolicy,
+  preparePromptExecPolicy,
 } from "./agent-tools.execution-policy.js";
 import * as resolution from "./embedded-agent-runner/model.registry-resolution.js";
 import { configFor, modelDefinition } from "./model-auth.fixtures.test-support.js";
@@ -310,6 +311,13 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     expect(denied).toContain("say the docs could not be checked");
     expect(await shellPrompt({ host: "node", mode: "full" })).not.toContain("/opt/openclaw");
     expect(await shellPrompt({ mode: "full" })).toContain("Docs: /opt/openclaw/docs");
+    const allowlistOnly = await shellPrompt({ host: "gateway", mode: "allowlist" });
+    expect(allowlistOnly).not.toContain("/opt/openclaw");
+    expect(allowlistOnly).toContain("Docs: https://docs.openclaw.ai");
+    expect(allowlistOnly).toContain("say the docs could not be checked");
+    expect(await shellPrompt({ host: "gateway", mode: "ask" })).toContain(
+      "Docs: /opt/openclaw/docs",
+    );
     expect(await shellPrompt({ host: "node", mode: "full" }, { host: "gateway" })).toContain(
       "Docs: /opt/openclaw/docs",
     );
@@ -323,11 +331,16 @@ describe("buildConfiguredAgentSystemPrompt", () => {
       tools: { fs: { workspaceOnly: true }, exec: { host: "gateway", mode: "full" } },
     } as const;
     const execApprovals = { version: 1, defaults: { security: "deny" } } as const;
+    const storeRead = vi.spyOn(execApprovalsStore, "loadExecApprovalsReadOnlyAsync");
+    const deniedPolicy = preparePromptExecPolicy({ config, model: {}, execApprovals });
+    const resolveDenied = vi.fn(deniedPolicy.resolveHostExecPolicy);
     const denied = await docsPrompt("/opt/openclaw", {
       config,
       toolNames: ["read", "exec"],
-      effectiveExecPolicy: prepareHostAwareExecPolicy({ config, model: {}, execApprovals }),
+      effectiveExecPolicy: deniedPolicy.effectiveExecPolicy,
+      resolveHostExecPolicy: resolveDenied,
     });
+    expect(resolveDenied).toHaveBeenCalledTimes(1);
     expect(denied).not.toContain("/opt/openclaw");
     expect(denied).toContain("Docs: https://docs.openclaw.ai");
     expect(denied).toContain("say the docs could not be checked");
@@ -337,7 +350,7 @@ describe("buildConfiguredAgentSystemPrompt", () => {
       toolNames: ["read", "exec"],
       requireWorkspaceOnly: true,
       sessionPermissionPolicy,
-      effectiveExecPolicy: prepareHostAwareExecPolicy({
+      ...preparePromptExecPolicy({
         config,
         model: {},
         sessionPermissionPolicy,
@@ -345,6 +358,87 @@ describe("buildConfiguredAgentSystemPrompt", () => {
       }),
     });
     expect(explicitFull).toContain("Docs: /opt/openclaw/docs");
+    expect(storeRead).not.toHaveBeenCalled();
+  });
+
+  it("does not resolve the host approval policy without a listed shell or unreachable docs", async () => {
+    const config = {
+      tools: { fs: { workspaceOnly: true }, exec: { host: "gateway", mode: "full" } },
+    } as const;
+    const policy = preparePromptExecPolicy({ config, model: {} });
+    const resolveHostExecPolicy = vi.fn(policy.resolveHostExecPolicy);
+    const noShell = await docsPrompt("/opt/openclaw", {
+      config,
+      toolNames: ["read"],
+      effectiveExecPolicy: policy.effectiveExecPolicy,
+      resolveHostExecPolicy,
+    });
+    expect(noShell).toContain("Docs: https://docs.openclaw.ai");
+    const reachable = await docsPrompt("/workspace", {
+      config,
+      toolNames: ["read", "exec"],
+      effectiveExecPolicy: policy.effectiveExecPolicy,
+      resolveHostExecPolicy,
+    });
+    expect(reachable).toContain("Docs: /workspace/docs");
+    expect(resolveHostExecPolicy).not.toHaveBeenCalled();
+  });
+
+  it("keeps the session scratch banner stable for an invited participant", async () => {
+    const ceiling = {
+      kind: "send",
+      profileId: "guest",
+      sessionKey: "agent:main:test",
+      permission: "workspace",
+      source: {
+        agentId: "main",
+        sessionId: "guest-session",
+        lifecycleRevision: null,
+        creatorProfileId: "guest",
+        root: "/guest",
+      },
+    } as const;
+    const owner = await docsPrompt("/opt/openclaw", {
+      config: {},
+      sessionPermissionPolicy: { mode: "workspace", root: "/workspace" },
+    });
+    const participant = await docsPrompt("/opt/openclaw", {
+      config: {},
+      sessionPermissionPolicy: {
+        mode: "workspace",
+        sourceMode: "workspace",
+        root: "/guest",
+        sourceRoot: "/workspace",
+        execPolicy: { security: "allowlist", ask: "always" },
+      },
+      participationCeiling: ceiling,
+    });
+    const scratchLine = (prompt: string) =>
+      prompt.split("\n").find((line) => line.includes("tools.fs.workspaceOnly ON"));
+    expect(scratchLine(owner)).toContain("preferably `.openclaw/tmp/`");
+    expect(scratchLine(participant)).toBe(scratchLine(owner));
+    expect(participant).not.toContain("/guest");
+    expect(participant).toContain("Docs: https://docs.openclaw.ai");
+    const nestedOwner = await docsPrompt("/opt/openclaw", {
+      config: {},
+      runtimeCwd: "/repo",
+      sessionPermissionPolicy: { mode: "workspace", root: "/repo/docs" },
+    });
+    const nestedParticipant = await docsPrompt("/opt/openclaw", {
+      config: {},
+      runtimeCwd: "/repo",
+      sessionPermissionPolicy: {
+        mode: "workspace",
+        sourceMode: "workspace",
+        root: "/guest",
+        sourceRoot: "/repo/docs",
+        execPolicy: { security: "allowlist", ask: "always" },
+      },
+      participationCeiling: ceiling,
+    });
+    expect(scratchLine(nestedOwner)).toContain("`/repo/docs/.openclaw/tmp/`");
+    expect(scratchLine(nestedParticipant)).toBe(scratchLine(nestedOwner));
+    expect(nestedParticipant).not.toContain("/guest");
   });
 
   it("suggests a project only when this conversation can move to a registered destination", async () => {

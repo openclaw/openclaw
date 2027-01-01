@@ -622,6 +622,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         attempt.execOverrides = { ...baseExecOverrides };
         const permission = await prepareRunSessionPermissionPolicy({
           root: params.setup.sessionPermissionRoot,
+          sourceRoot: params.setup.sessionPermissionPolicy?.sourceRoot,
           mode: attempt.permissionMode,
           permissionCeiling: readPolicyPermissionCeiling(attempt.admittedRunContext),
           fullAccessConsentSessionId: attempt.permissionChange?.fullAccessConsentSessionId,

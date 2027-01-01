@@ -14,7 +14,7 @@ import { createBundleLspToolRuntime } from "../agent-bundle-lsp-runtime.js";
 import { createBundleMcpToolRuntime } from "../agent-bundle-mcp-tools.js";
 import { isAgentToolExecutionAvailable } from "../agent-tool-availability.js";
 import { createOpenClawCodingToolsInternalAsync } from "../agent-tools.async.js";
-import { prepareHostAwareExecPolicy } from "../agent-tools.execution-policy.js";
+import { preparePromptExecPolicy } from "../agent-tools.execution-policy.js";
 import { ensureAuthProfileStoreWithoutExternalProfilesAsync } from "../auth-profiles/store-runtime.js";
 import { listActiveProcessSessionReferences } from "../bash-process-references.js";
 import { resolveProcessToolScopeKey } from "../bash-process-scope.js";
@@ -110,14 +110,18 @@ export async function buildPreparedCompactionRuntime(
   const mode = params.execOverrides?.mode
     ? SESSION_PERMISSION_BY_EXEC_MODE[params.execOverrides.mode]
     : (params.permissionMode ?? params.sessionEntry?.permissionMode);
-  const root =
-    participationCeiling?.source?.root ?? params.sessionRoot ?? params.sessionEntry?.sessionRoot;
+  const ownRoot =
+    params.sessionRoot ??
+    params.sessionEntry?.sessionRoot ??
+    (mode || participationCeiling ? await fs.realpath(resolvedWorkspace) : undefined);
+  const root = participationCeiling?.source?.root ?? ownRoot;
   const sessionPermissionPolicy =
     mode || participationCeiling
       ? await prepareRunSessionPermissionPolicy({
           mode,
           fullAccessConsentSessionId: params.sessionEntry?.fullAccessConsentSessionId,
           root: root ?? (await fs.realpath(resolvedWorkspace)),
+          sourceRoot: ownRoot,
           pluginExecutionAuthority: params.pluginExecutionAuthority,
           config: params.config,
           agentId: sessionAgentId,
@@ -571,7 +575,7 @@ export async function buildPreparedCompactionRuntime(
       skillsPrompt: promptPolicyRestricted ? undefined : skillsPrompt,
       docsPath: openClawReferences.docsPath ?? undefined,
       docsPathCandidates: openClawReferences.docsCandidates,
-      effectiveExecPolicy: prepareHostAwareExecPolicy({
+      ...preparePromptExecPolicy({
         config: params.config,
         agentId: sessionAgentId,
         model: { provider, id: modelId },

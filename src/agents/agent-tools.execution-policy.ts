@@ -1,7 +1,10 @@
 import { createRuntimeConfigReader, selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import { resolveSessionFullAccessConsent } from "../config/sessions/permission-selection.js";
 import type { ExecApprovalsFile } from "../infra/exec-approvals-core.js";
-import { prepareExecApprovalsCurrentRead } from "../infra/exec-approvals-store.js";
+import {
+  loadExecApprovalsReadOnlyAsync,
+  prepareExecApprovalsCurrentRead,
+} from "../infra/exec-approvals-store.js";
 import {
   loadExecApprovals,
   maxAsk,
@@ -61,14 +64,7 @@ export function prepareEffectiveExecPolicy(params: {
   return { ...policy, sessionFullAccessConsent };
 }
 
-/**
- * Effective exec policy after the Gateway approval-store floor that
- * bash-tools.exec-run applies before a listed shell can run. Prompt
- * preparation uses this host-aware result so a store denial cannot leave
- * unreachable local references in the prompt. An explicit full session
- * (bypassHostApprovalFloors) keeps its existing exception.
- */
-export function prepareHostAwareExecPolicy(
+export async function prepareHostAwareExecPolicy(
   params: Parameters<typeof prepareEffectiveExecPolicy>[0] & {
     execApprovals?: ExecApprovalsFile;
   },
@@ -83,7 +79,7 @@ export function prepareHostAwareExecPolicy(
     return policy;
   }
   const approval = resolveExecApprovalsFromFile({
-    file: params.execApprovals ?? loadExecApprovals(),
+    file: params.execApprovals ?? (await loadExecApprovalsReadOnlyAsync()),
     agentId: params.agentId,
     overrides: { security: "full", ask: "off" },
   }).agent;
@@ -96,6 +92,14 @@ export function prepareHostAwareExecPolicy(
     return policy;
   }
   return { ...policy, security, ask, mode: resolveExecModeFromPolicy({ security, ask }) };
+}
+
+export function preparePromptExecPolicy(params: Parameters<typeof prepareHostAwareExecPolicy>[0]) {
+  const { execApprovals: _execApprovals, ...effectiveParams } = params;
+  return {
+    effectiveExecPolicy: prepareEffectiveExecPolicy(effectiveParams),
+    resolveHostExecPolicy: () => prepareHostAwareExecPolicy(params),
+  };
 }
 
 export function projectAgentToolsExecPolicy(params: {

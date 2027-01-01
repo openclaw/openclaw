@@ -26,7 +26,7 @@ import { isSubagentSessionKey } from "../../routing/session-key.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import {
   prepareEffectiveExecPolicy,
-  prepareHostAwareExecPolicy,
+  preparePromptExecPolicy,
 } from "../agent-tools.execution-policy.js";
 import type { BootstrapMode } from "../bootstrap-mode.js";
 import { formatCliImageTurnContext } from "../cli-image-turn-correlation.js";
@@ -204,7 +204,7 @@ export async function buildCliAgentSystemPrompt(params: {
     docsPath: params.docsPath,
     docsPathCandidates: params.docsPathCandidates,
     nativeWebSearchAvailable: params.nativeWebSearchAvailable,
-    effectiveExecPolicy: prepareHostAwareExecPolicy({
+    ...preparePromptExecPolicy({
       config: params.config,
       agentId: params.agentId,
       model: { provider: params.provider, id: params.modelId },

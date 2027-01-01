@@ -18,7 +18,7 @@ import {
   readAdmittedRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../../admitted-run-context.js";
-import { prepareHostAwareExecPolicy } from "../../agent-tools.execution-policy.js";
+import { preparePromptExecPolicy } from "../../agent-tools.execution-policy.js";
 import { isHostSystemTurn } from "../../agent-tools.turn-authority.js";
 import {
   buildBootstrapPromptWarningNotice,
@@ -454,7 +454,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   const readEffectiveExecPolicy = (
     sessionPermissionPolicy: PreparedSessionPermissionPolicy | undefined,
   ) =>
-    prepareHostAwareExecPolicy({
+    preparePromptExecPolicy({
       config: attempt.config,
       agentId: params.setup.sessionAgentId,
       model: { provider: attempt.provider, id: attempt.modelId },
@@ -498,7 +498,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       webSearchUnconfigured: params.webSearchUnconfigured?.(),
       docsPath: openClawReferences.docsPath ?? undefined,
       docsPathCandidates: openClawReferences.docsCandidates,
-      effectiveExecPolicy: readEffectiveExecPolicy(params.setup.sessionPermissionPolicy),
+      ...readEffectiveExecPolicy(params.setup.sessionPermissionPolicy),
       sourcePath: openClawReferences.sourcePath ?? undefined,
       workspaceNotes: params.bootstrap.workspaceNotes.length
         ? params.bootstrap.workspaceNotes
@@ -724,7 +724,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
         const embeddedSystemPrompt = {
           ...promptInputs.embeddedSystemPrompt,
           sessionPermissionPolicy: inputs.sessionPermissionPolicy,
-          effectiveExecPolicy: readEffectiveExecPolicy(inputs.sessionPermissionPolicy),
+          ...readEffectiveExecPolicy(inputs.sessionPermissionPolicy),
           tools: directTools,
           webSearchUnconfigured: params.webSearchUnconfigured?.(),
           capabilityToolNames: capabilities,

@@ -29,7 +29,11 @@ type ConfiguredAgentSystemPromptParams = Parameters<typeof buildAgentSystemPromp
   participationCeiling?: ParticipationCeiling;
   requireWorkspaceOnly?: boolean;
   docsPathCandidates?: readonly string[];
-  effectiveExecPolicy?: Pick<ReturnType<typeof projectEffectiveExecPolicy>, "host" | "security">;
+  effectiveExecPolicy?: Pick<
+    ReturnType<typeof projectEffectiveExecPolicy>,
+    "host" | "security" | "ask"
+  >;
+  resolveHostExecPolicy?: () => Promise<ConfiguredAgentSystemPromptParams["effectiveExecPolicy"]>;
   prepareSessionProjectGuidance?: (canCreateSessions: boolean) => Promise<string | undefined>;
   preparedTtsPreferences?: PreparedTtsPreferences;
   tools?: { name: string; parameters: unknown }[];
@@ -89,24 +93,33 @@ async function admittedReferencePath(params: {
   }
 }
 
+function shellIsListed(params: {
+  toolNames?: readonly string[];
+  capabilityToolNames?: readonly string[];
+  codeModeActive?: boolean;
+}): boolean {
+  return params.codeModeActive
+    ? params.toolNames?.includes("exec") === true &&
+        params.capabilityToolNames?.includes("exec") === true
+    : params.toolNames?.includes("exec") === true ||
+        params.capabilityToolNames?.includes("exec") === true;
+}
+
 function shellCanReachGatewayPath(params: {
   effectiveExecPolicy?: ConfiguredAgentSystemPromptParams["effectiveExecPolicy"];
   toolNames?: readonly string[];
   capabilityToolNames?: readonly string[];
   codeModeActive?: boolean;
 }): boolean {
-  const listed = params.codeModeActive
-    ? params.toolNames?.includes("exec") === true &&
-      params.capabilityToolNames?.includes("exec") === true
-    : params.toolNames?.includes("exec") === true ||
-      params.capabilityToolNames?.includes("exec") === true;
   const policy = params.effectiveExecPolicy;
   return (
-    listed &&
+    shellIsListed(params) &&
     policy !== undefined &&
-    policy.security !== "deny" &&
     policy.host !== "node" &&
-    policy.host !== "sandbox"
+    policy.host !== "sandbox" &&
+    (policy.security === undefined ||
+      policy.security === "full" ||
+      (policy.security === "allowlist" && policy.ask !== undefined && policy.ask !== "off"))
   );
 }
 
@@ -125,6 +138,7 @@ async function resolveConfiguredRenderParams(
     requireWorkspaceOnly,
     docsPathCandidates,
     effectiveExecPolicy,
+    resolveHostExecPolicy,
     agentId: explicitAgentId,
     preparedModelRuntime,
     preparedTtsPreferences,
@@ -170,7 +184,7 @@ async function resolveConfiguredRenderParams(
           sessionPermissionPolicy: baseSessionPolicy,
         }),
       );
-    const baseRoot = sessionPermissionPolicy?.root;
+    const baseRoot = sessionPermissionPolicy?.sourceRoot ?? sessionPermissionPolicy?.root;
     if (renderParams.fsWorkspaceOnly && baseRoot && !renderParams.sandboxInfo?.enabled) {
       try {
         const [canonicalRoot, canonicalCwd] = await Promise.all([
@@ -234,15 +248,26 @@ async function resolveConfiguredRenderParams(
           strictWorkspaceRoot,
         })
       : undefined;
+    const shellCouldRoute =
+      shellIsListed(renderParams) &&
+      effectiveExecPolicy !== undefined &&
+      effectiveExecPolicy.security !== "deny" &&
+      effectiveExecPolicy.host !== "node" &&
+      effectiveExecPolicy.host !== "sandbox" &&
+      ((!admittedDocs && docsCandidates.length > 0) ||
+        (!admittedSource && renderParams.sourcePath));
+    const shellPolicy =
+      shellCouldRoute && resolveHostExecPolicy
+        ? await resolveHostExecPolicy()
+        : effectiveExecPolicy;
     const shellRoute =
-      (!admittedDocs && docsCandidates.length > 0) || (!admittedSource && renderParams.sourcePath)
-        ? shellCanReachGatewayPath({
-            effectiveExecPolicy,
-            toolNames: renderParams.toolNames,
-            capabilityToolNames: renderParams.capabilityToolNames,
-            codeModeActive: renderParams.codeModeActive,
-          })
-        : false;
+      shellCouldRoute &&
+      shellCanReachGatewayPath({
+        effectiveExecPolicy: shellPolicy,
+        toolNames: renderParams.toolNames,
+        capabilityToolNames: renderParams.capabilityToolNames,
+        codeModeActive: renderParams.codeModeActive,
+      });
     renderParams.docsPath = admittedDocs ?? (shellRoute ? docsCandidates[0] : undefined);
     renderParams.sourcePath = admittedSource ?? (shellRoute ? renderParams.sourcePath : undefined);
     renderParams.localDocsUnavailable = docsCandidates.length > 0 && !renderParams.docsPath;

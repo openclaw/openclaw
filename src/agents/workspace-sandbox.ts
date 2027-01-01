@@ -273,13 +273,13 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
             ? (sandbox.workspaceCwd ?? sandbox.workspaceDir)
             : resolvedWorkspace;
         const requestedCwd = params.cwd ? resolveUserPath(params.cwd) : undefined;
-        const sessionPermissionRoot =
-          participationCeiling?.source?.root ??
-          (projectedWorkspace
-            ? sandbox.workspaceDir
-            : (params.sessionRoot ?? (await fs.realpath(resolvedWorkspace))));
+        const sessionOwnRoot = projectedWorkspace
+          ? sandbox.workspaceDir
+          : (params.sessionRoot ?? (await fs.realpath(resolvedWorkspace)));
+        const sessionPermissionRoot = participationCeiling?.source?.root ?? sessionOwnRoot;
         const sessionPermissionPolicy = await prepareRunSessionPermissionPolicy({
           root: sessionPermissionRoot,
+          sourceRoot: sessionOwnRoot,
           mode: params.permissionMode,
           permissionCeiling: readPolicyPermissionCeiling(params.admittedRunContext),
           fullAccessConsentSessionId,
