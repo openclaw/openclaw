@@ -319,6 +319,21 @@ describe("detached skill-creator CLI", () => {
     ['name: valid\ndescription: |-\n  "Unclosed literal quote', true, "valid"],
     ['name: valid\ndescription: "Unclosed quote', false, "Invalid YAML"],
     ["name: '  '\ndescription: useful", false, "Name must not be empty"],
+    ['name: valid\ndescription: "\\x85\\x1f"', false, "Description must not be empty"],
+    ['name: "\\x1cvalid\\x85"\ndescription: "\\ufeff"', true, "valid"],
+    ['name: "\\ufeffvalid"\ndescription: useful', false, "hyphen-case"],
+    [
+      "name: &a valid\ndescription: *a\nmetadata: [" + Array(101).fill("*a").join(", ") + "]",
+      true,
+      "valid",
+    ],
+    [
+      "name: valid\ndescription: useful\nmetadata: [&a [one, two], " +
+        "*a, ".repeat(101) +
+        "!unknown value]",
+      false,
+      "Invalid YAML",
+    ],
     ["name: valid\ndescription: >-", false, "Description must not be empty"],
     ...[
       "2026-01-05T12:34:56.Z",

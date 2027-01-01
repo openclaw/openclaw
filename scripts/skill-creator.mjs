@@ -257,16 +257,9 @@ function isMergeKey(node) {
   return node?.tag === mergeTag || (typeof node?.value === "symbol" && !!node.addToJSMap);
 }
 
-// Convert the entries selected during construction. Leave the parsed items
-// intact so aliases still resolve against the original document in source order.
-function useConstructedItems(collection, items) {
-  const receiver = Object.create(collection);
-  receiver.items = items;
-  collection.toJSON = collection.toJSON.bind(receiver);
-}
-
 function constructedNodes(doc, targets, projected) {
   const live = new Set();
+  const scalars = new Map();
   const strings = new Set();
   const pending = [];
   const flattened = new Map();
@@ -343,14 +336,7 @@ function constructedNodes(doc, targets, projected) {
         (tag) => tag.tag === node.tag && !tag.collection && (!tag.default || !tag.test),
       );
       const value = constructor.resolve(text);
-      const toMapping = node.toJSON;
-      node.toJSON = function (key, context, type) {
-        return type === Map
-          ? toMapping.call(this, key, context, type)
-          : isScalar(value)
-            ? value.value
-            : value;
-      };
+      scalars.set(node, isScalar(value) ? value.value : value);
     } else if (isCollection(node)) pending.push(node);
   }
   construct(doc.contents);
@@ -358,7 +344,6 @@ function constructedNodes(doc, targets, projected) {
   // mapping turns its value-tagged keys into strings before constructing values.
   for (const coll of pending) {
     if (isSeq(coll) && pairSequenceTags.has(coll.tag)) {
-      const tuples = [];
       for (const child of coll.items) {
         const item = targets.get(child) ?? child;
         const view = flattened.get(item);
@@ -369,14 +354,11 @@ function constructedNodes(doc, targets, projected) {
         const [entry] = view?.entries ?? item.items;
         construct(entry.key);
         construct(entry.value);
-        tuples.push([entry.key, entry.value]);
       }
-      useConstructedItems(coll, tuples);
       continue;
     }
     if (isMap(coll)) {
       const view = flattenMapping(coll);
-      if (view.output) useConstructedItems(coll, view.output);
       for (const entry of view.entries) {
         const key = targets.get(entry.key) ?? entry.key;
         if (isCollection(key) && !projected.has(key)) throw new Error("Unhashable mapping key");
@@ -392,7 +374,19 @@ function constructedNodes(doc, targets, projected) {
       } else construct(child);
     }
   }
-  return live;
+  const mapping = flattened.get(doc.contents);
+  if (!mapping || doc.contents.tag === yamlTag("set") || projected.has(doc.contents)) {
+    return { live, fields: null };
+  }
+  function fieldValue(item) {
+    const node = targets.get(item) ?? item;
+    return isScalar(node) ? node.value : scalars.get(node);
+  }
+  const fields = new Map();
+  for (const entry of mapping.output ?? mapping.entries) {
+    fields.set(fieldValue(entry.key), fieldValue(entry.value));
+  }
+  return { live, fields };
 }
 
 function constructFields(doc, source) {
@@ -442,7 +436,7 @@ function constructFields(doc, source) {
       }
     },
   });
-  const live = constructedNodes(doc, targets, projected);
+  const { live, fields } = constructedNodes(doc, targets, projected);
   // Composition validates syntax throughout the document. Merges read mapping
   // entries directly, and scalar-tagged maps construct only their selected value.
   for (const problem of problems) {
@@ -463,10 +457,18 @@ function constructFields(doc, source) {
       );
     }
   }
-  // Flattening consumed every real merge key. Explicit string keys named
-  // "<<" must survive conversion as ordinary fields.
-  doc.schema.tags = doc.schema.tags.filter((tag) => tag.tag !== mergeTag);
-  return doc.toJS({ mapAsMap: true });
+  return fields;
+}
+
+function stripWhitespace(text, endOnly = false) {
+  const space = /[\p{White_Space}\x1c-\x1f]/u;
+  let start = 0;
+  let end = text.length;
+  while (end > 0 && space.test(text[end - 1])) end--;
+  if (!endOnly) {
+    while (start < end && space.test(text[start])) start++;
+  }
+  return text.slice(start, end);
 }
 
 async function validate(directory) {
@@ -486,8 +488,8 @@ async function validate(directory) {
     text = text.replaceAll(separator, "\n");
   }
   const lines = text.split(/\r\n|[\n\r\v\f\x85\u2028\u2029]/u);
-  const end = lines.findIndex((line, index) => index > 0 && line.trimEnd() === "---");
-  if (lines[0].trim() !== "---" || end === -1) {
+  const end = lines.findIndex((line, index) => index > 0 && stripWhitespace(line, true) === "---");
+  if (stripWhitespace(lines[0]) !== "---" || end === -1) {
     throw new Error("Invalid frontmatter format");
   }
   const source = lines.slice(1, end).join("\n");
@@ -502,8 +504,7 @@ async function validate(directory) {
   try {
     const doc = documents.next().value;
     if (!documents.next().done) throw new Error("Multiple documents");
-    const constructed = constructFields(doc, source);
-    fields = isMap(doc.contents) ? constructed : null;
+    fields = constructFields(doc, source);
   } catch (error) {
     throw new Error("Invalid YAML in frontmatter: " + error.message, { cause: error });
   }
@@ -527,11 +528,13 @@ async function validate(directory) {
     if (typeof fields.get(key) !== "string") {
       throw new Error(label + " must be a string");
     }
-    if (!fields.get(key).trim()) {
+    const normalized = stripWhitespace(fields.get(key));
+    if (!normalized) {
       throw new Error(label + " must not be empty");
     }
+    fields.set(key, normalized);
   }
-  const name = fields.get("name").trim();
+  const name = fields.get("name");
   if (!/^[a-z0-9-]+$/.test(name)) {
     throw new Error(
       "Name '" + name + "' should be hyphen-case (lowercase letters, digits, and hyphens only)",
@@ -545,7 +548,7 @@ async function validate(directory) {
   if (name.length > 64) {
     throw new Error("Name is too long (" + name.length + " characters). Maximum is 64 characters.");
   }
-  const description = fields.get("description").trim();
+  const description = fields.get("description");
   if (/[<>]/.test(description)) {
     throw new Error("Description cannot contain angle brackets (< or >)");
   }
