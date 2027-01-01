@@ -4,8 +4,9 @@ import { t } from "../i18n/index.ts";
 import { registerSessionAutomationEnglish } from "../i18n/locales/en-session-automation.ts";
 import { registerSessionOrganizationEnglish } from "../i18n/locales/en-session-organization.ts";
 import { canManageCronJob } from "../lib/cron/human-owner.ts";
-import { patchCronJobDefinition } from "../lib/cron/job-definition.ts";
 import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../lib/gateway-methods.ts";
+import { listen } from "../lib/reactive/listener.ts";
+import { showToast } from "../lib/toast.ts";
 import {
   showConfirmChoiceDialog,
   showConfirmDialog,
@@ -15,6 +16,7 @@ import {
   deleteAutomationDetails,
   logBoundAutomationConfirm,
 } from "./session-automation-confirm.tsx";
+import { pauseAutomation } from "./session-automation-outcome.ts";
 import {
   readSessionAutomations,
   type SessionAutomationScope as Scope,
@@ -24,17 +26,13 @@ import {
 registerSessionOrganizationEnglish();
 registerSessionAutomationEnglish();
 
-function confirmedPause(updated: { id?: string; enabled?: boolean } | null, id: string) {
-  return updated?.id === id && updated.enabled === false;
-}
-
 export async function confirmAutomationDelete(
   scope: Scope,
   targets: readonly Target[],
   prompt: Pick<ConfirmDialogOptions, "title" | "message" | "skipPreference">,
   isCurrent: () => boolean,
   stillSelected?: () => boolean,
-): Promise<boolean> {
+): Promise<boolean | undefined> {
   const current = () =>
     !scope.signal?.aborted && isCurrent() && scope.gateway.snapshot.client === scope.client;
   const manage = () => {
@@ -166,24 +164,37 @@ export async function confirmAutomationDelete(
   if (needsRetirement && !canRetire()) {
     return stop(t("sessionsView.deleteAutomationAdmin"));
   }
-  let paused = 0;
-  for (const job of pause) {
-    if (!reviewCurrent()) {
-      return false;
+  let lost = false;
+  const unwatch =
+    scope.signal &&
+    listen(scope.signal, "abort", () => {
+      const { client, phase } = scope.gateway.snapshot;
+      lost = client === scope.client && phase !== "connected";
+    });
+  const pauseReviewed = async () => {
+    for (const job of pause) {
+      if (canPause(job) && (await pauseAutomation(scope.client, job, reviewCurrent))) {
+        continue;
+      }
+      const name = job.displayName ?? job.name;
+      return (
+        reviewCurrent() &&
+        (await showConfirmDialog({
+          title: t("sessionsView.deleteAutomationStopped"),
+          message: t("sessionsView.deleteAutomationUnpaused", { name }),
+          confirmLabel: t("sessionsView.automationsTryAgain"),
+          signal: scope.signal,
+        })) &&
+        reviewCurrent() &&
+        confirmAutomationDelete(scope, targets, prompt, isCurrent, stillSelected)
+      );
     }
-    const updated = canPause(job)
-      ? await patchCronJobDefinition(scope.client, job, { enabled: false }).catch(() => null)
-      : null;
-    if (confirmedPause(updated, job.id)) {
-      paused++;
-      continue;
-    }
-    return stop(
-      t("sessionsView.deleteAutomationPartial", {
-        count: String(paused),
-        name: job.displayName ?? job.name,
-      }),
-    );
+    return reviewCurrent();
+  };
+  const paused = await pauseReviewed().finally(unwatch);
+  if (lost) {
+    const message = targets.length === 1 ? "deleteAutomationLost" : "deleteAutomationsLost";
+    showToast({ severity: "warning", message: t(`sessionsView.${message}`), durationMs: null });
   }
-  return reviewCurrent();
+  return lost ? undefined : paused;
 }

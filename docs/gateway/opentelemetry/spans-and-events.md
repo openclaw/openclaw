@@ -116,7 +116,7 @@ For scheduled turns, filter `openclaw.message.processed` and `openclaw.harness.r
   - Optional `openclaw.skill.fingerprint`: SHA-256 of the skill instructions the agent read
 - `openclaw.exec`
   - Host and sandbox processes follow the trace active at launch, even if they finish in the background. If the launch span is unavailable, an exported ancestor may be used. Filter for `openclaw.exec.root=true` to find standalone processes. If no local parent or ancestor is available, the span is marked `openclaw.parent_missing=true` instead.
-  - When a background command wakes the agent, look for the follow-up run under the tool that launched the command. A result recovered after a Gateway restart can start a new trace.
+  - When a background command wakes the agent, look for the follow-up run under the tool that launched it. A result recovered after a Gateway restart can start a new trace, including when a durable command survives the restart. If the Gateway stopped the command and saved the sampled launch context, follow the link on `openclaw.harness.run` back to the tool.
   - `openclaw.exec.target`, `openclaw.exec.mode`, `openclaw.outcome`, `openclaw.failureKind`, `openclaw.exec.command_length`, `openclaw.exec.exit_code`, `openclaw.exec.exit_signal`, `openclaw.exec.timed_out`
 
 ### Channel and health spans

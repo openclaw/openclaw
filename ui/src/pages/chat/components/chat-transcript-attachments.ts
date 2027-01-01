@@ -17,7 +17,8 @@ import type {
   SidebarContent,
 } from "./chat-sidebar-content-types.ts";
 
-function sourceName({ url }: ImageBlock): string | undefined {
+function sourceName(image: ImageBlock): string | undefined {
+  const url = image.url ?? image.inboundOriginal;
   if (!url || /^(?:data|blob):/i.test(url)) {
     return undefined;
   }
