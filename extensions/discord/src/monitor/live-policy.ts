@@ -93,6 +93,7 @@ export function createDiscordLivePolicyReader(params: {
       if (!resolution || key !== resolutionKey) {
         resolutionKey = key;
         resolution = resolveDiscordAllowlistConfig({
+          cfg,
           accountId: params.accountId,
           token,
           guildEntries: discordConfig.guilds,

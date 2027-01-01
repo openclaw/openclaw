@@ -1,9 +1,14 @@
 import type { DirectoryConfigParams } from "openclaw/plugin-sdk/directory-runtime";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DISCORD_DIRECTORY_LOOKUP_TIMEOUT_MS } from "./api.js";
 import { resolveDiscordDirectoryUserId } from "./directory-cache.js";
 import { clearDiscordDirectoryCacheForTest } from "./directory-cache.test-support.js";
 import { listDiscordDirectoryGroupsLive, listDiscordDirectoryPeersLive } from "./directory-live.js";
+import { createDiscordLivePolicyReader } from "./monitor/live-policy.js";
 import { urlToString } from "./test-http-helpers.js";
 
 function makeParams(
@@ -111,6 +116,46 @@ describe("discord directory live lookups", () => {
       await vi.advanceTimersByTimeAsync(1);
       await rejection;
       expect(fetchSpy).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    [79, 550, 79],
+    [23_000, 65, 23_000],
+    [undefined, 41, 10_000],
+  ] as const)(
+    "uses the reloaded policy's directory deadline (%s ms) instead of another runtime's %i ms",
+    async (local, published, expected) => {
+      vi.useFakeTimers();
+      const key = "plugin.discord.directory-lookup";
+      setRuntimeConfigSnapshot({ timeouts: { [key]: published } });
+      onTestFinished(() => clearRuntimeConfigSnapshot());
+      const fetchSpy = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(async (_input, init) => hangingBodyResponse(init?.signal ?? undefined));
+      const initial = makeParams().cfg;
+      let current = initial;
+      const read = createDiscordLivePolicyReader({
+        cfg: initial,
+        readConfig: () => current,
+        accountId: "default",
+        discordRestFetch: fetch,
+      });
+      await read();
+      expect(fetchSpy).not.toHaveBeenCalled();
+      const rules = { ops: { channels: { alerts: { enabled: false } } } };
+      current = {
+        channels: { discord: { ...initial.channels?.discord, guilds: rules } },
+        ...(local === undefined ? {} : { timeouts: { [key]: local } }),
+      };
+      const pending = read();
+      await vi.advanceTimersByTimeAsync(expected - 1);
+      const signal = fetchSpy.mock.calls[0]?.[1]?.signal;
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(signal?.aborted).toBe(true);
+      expect((await pending).guildEntries).toEqual(rules);
+      expect(fetchSpy).toHaveBeenCalledOnce();
     },
   );
 

@@ -167,7 +167,7 @@ export async function resolveAuthorizedComponentInteraction(params: {
     const { client } = params.interaction;
     const parent =
       parentId &&
-      (await readWithinInteractionWait(() => resolveDiscordChannelInfo(client, parentId)));
+      (await readWithinInteractionWait(() => resolveDiscordChannelInfo(client, parentId), ctx.cfg));
     parentName = (parent && parent.name) || undefined;
     if (!parentName) {
       const notice = "Could not load this thread's channel. Try this interaction again.";

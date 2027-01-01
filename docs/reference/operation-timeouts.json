@@ -723,7 +723,7 @@
     {"surface":"operation","key":"plugin.discord.gateway-startup-ready","unit":"ms","fallback":15000,"locations":["extensions/discord/src/monitor/provider.lifecycle.ts:260"]},
     {"surface":"operation","key":"plugin.discord.history-media-read-idle","unit":"ms","fallback":1000,"locations":["extensions/discord/src/monitor/message-handler.preflight.ts:98"]},
     {"surface":"operation","key":"plugin.discord.history-media-total","unit":"ms","fallback":3000,"locations":["extensions/discord/src/monitor/message-handler.preflight.ts:103"]},
-    {"surface":"operation","key":"plugin.discord.interaction-policy","unit":"ms","fallback":1000,"locations":["extensions/discord/src/monitor/live-policy-interaction.ts:11"]},
+    {"surface":"operation","key":"plugin.discord.interaction-policy","unit":"ms","fallback":1000,"locations":["extensions/discord/src/monitor/live-policy-interaction.ts:15"]},
     {"surface":"operation","key":"plugin.discord.model-picker-dispatch","unit":"ms","fallback":12000,"locations":["extensions/discord/src/monitor/native-command-model-picker-interaction.ts:507"]},
     {"surface":"operation","key":"plugin.discord.oauth-request","unit":"ms","fallback":15000,"locations":["extensions/discord/src/oauth-http.ts:31"]},
     {"surface":"operation","key":"plugin.discord.pluralkit-lookup","unit":"ms","fallback":10000,"locations":["extensions/discord/src/pluralkit.ts:59"]},
