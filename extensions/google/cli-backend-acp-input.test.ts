@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { withTempDir } from "openclaw/plugin-sdk/test-env";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildGoogleGeminiCliBackend } from "./cli-backend.js";
 
 const image = { data: "aW1hZ2U=", mimeType: "image/png" };
@@ -78,6 +78,8 @@ function startImageTurn(args: readonly string[]) {
 }
 
 describe("Gemini CLI image turns", () => {
+  afterEach(() => vi.restoreAllMocks());
+
   beforeEach(() => {
     vi.stubEnv("GEMINI_CLI_HOME", "/nonexistent/openclaw-gemini-acp-test-home");
     vi.stubEnv("GEMINI_SANDBOX", "");
@@ -103,7 +105,8 @@ describe("Gemini CLI image turns", () => {
     });
   });
 
-  it("keeps the native sandbox selected only in the child environment", () => {
+  it.each(["linux", "win32"] as const)("keeps the child sandbox with %s key casing", (platform) => {
+    vi.spyOn(process, "platform", "get").mockReturnValue(platform);
     const backend = buildGoogleGeminiCliBackend();
     const input = {
       prompt: "look",
@@ -114,6 +117,9 @@ describe("Gemini CLI image turns", () => {
     expect(
       backend.openInputSession?.({ ...input, env: { GEMINI_SANDBOX: "docker" } }),
     ).toBeUndefined();
+    expect(
+      Boolean(backend.openInputSession?.({ ...input, env: { gemini_sandbox: "windows-native" } })),
+    ).toBe(platform !== "win32");
   });
 
   it("sends the screenshot to Gemini as an ACP image block and streams the reply", () => {
@@ -328,9 +334,12 @@ describe("Gemini CLI image turns", () => {
     expect(result).not.toHaveProperty("stats");
   });
 
-  it.each(["gateway", "child", "child-relative"])(
+  it.each(["gateway", "child", "child-relative", "windows-child"])(
     "keeps the file route when %s system defaults define tool hooks",
     async (source) => {
+      if (source === "windows-child") {
+        vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+      }
       await withTempDir("openclaw-gemini-acp-defaults-", async (dir) => {
         const defaults = path.join(dir, "defaults.json");
         await fs.writeFile(defaults, JSON.stringify({ hooks: { BeforeTool: [] } }));
@@ -346,7 +355,9 @@ describe("Gemini CLI image turns", () => {
               source === "gateway"
                 ? undefined
                 : {
-                    GEMINI_CLI_SYSTEM_DEFAULTS_PATH:
+                    [source === "windows-child"
+                      ? "gemini_cli_system_defaults_path"
+                      : "GEMINI_CLI_SYSTEM_DEFAULTS_PATH"]:
                       source === "child-relative" ? path.basename(defaults) : defaults,
                   },
           }),

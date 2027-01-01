@@ -67,11 +67,20 @@ export function canUseGeminiCliAcp(
   cwd: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): boolean {
-  const sandbox = (env.GEMINI_SANDBOX ?? process.env.GEMINI_SANDBOX)?.trim().toLowerCase();
+  const envValue = (name: string) => {
+    const key =
+      process.platform === "win32"
+        ? Object.keys(env)
+            .toSorted()
+            .find((key) => key.toUpperCase() === name)
+        : name;
+    return key === undefined ? undefined : env[key];
+  };
+  const sandbox = (envValue("GEMINI_SANDBOX") ?? process.env.GEMINI_SANDBOX)?.trim().toLowerCase();
   if (sandbox && sandbox !== "false" && sandbox !== "0") {
     return false;
   }
-  return !settingsFiles(cwd, env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH).some((file) => {
+  return !settingsFiles(cwd, envValue("GEMINI_CLI_SYSTEM_DEFAULTS_PATH")).some((file) => {
     try {
       const text = fs.readFileSync(file, "utf8");
       return TOOL_HOOK_EVENTS.test(text) || SANDBOX_SETTING.test(text);
