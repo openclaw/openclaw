@@ -400,37 +400,35 @@ function isInformationalInvocation(argv: string[]): boolean {
   );
 }
 
-function isCommandTextBound(argv: string[], executable: string): boolean {
-  if (POSIX_SHELL_WRAPPERS.has(executable)) {
-    return false;
-  }
-  if (isNodeRuntime(executable)) {
-    const { position } = resolveRuntimeScriptPosition(argv, executable);
-    return (
-      !hasNodeFileLoadingOption(argv) &&
-      (typeof position === "number" ? argv[position] === "-" : position.kind === "other")
-    );
-  }
+function resolveCommandBinding(
+  argv: string[],
+  executable: string,
+): SystemRunBindingFailure["commandBinding"] {
   if (
+    POSIX_SHELL_WRAPPERS.has(executable) ||
+    (isNodeRuntime(executable) && hasNodeFileLoadingOption(argv)) ||
     (executable === "ruby" && hasRubyUnsafeApprovalFlag(argv)) ||
     (executable === "perl" && hasPerlUnsafeApprovalFlag(argv))
   ) {
-    return false;
+    return undefined;
   }
-  if (executable === "deno" && (argv[1] === "eval" || argv[1] === "repl")) {
-    return true;
+  if (isInformationalInvocation(argv) || detectInlineEvalArgv(argv.with(0, executable))) {
+    return "text";
   }
-  if (PYTHON_EXECUTABLE.test(executable)) {
-    return resolvePythonInvocation(argv).script === null;
+  if (isNodeRuntime(executable)) {
+    const { position } = resolveRuntimeScriptPosition(argv, executable);
+    const stdin = typeof position === "number" ? argv[position] === "-" : position.kind === "other";
+    return stdin ? "login" : undefined;
   }
-  if (isLuaRuntime(executable)) {
-    return resolveLuaInvocation(argv).script === null;
+  if (
+    (executable === "deno" && (argv[1] === "eval" || argv[1] === "repl")) ||
+    (PYTHON_EXECUTABLE.test(executable) && resolvePythonInvocation(argv).script === null) ||
+    (isLuaRuntime(executable) && resolveLuaInvocation(argv).script === null) ||
+    (argv.length === 1 && isInterpreterLikeSafeBin(executable))
+  ) {
+    return "login";
   }
-  return (
-    (argv.length === 1 && isInterpreterLikeSafeBin(executable)) ||
-    Boolean(detectInlineEvalArgv(argv.with(0, executable))) ||
-    isInformationalInvocation(argv)
-  );
+  return undefined;
 }
 
 function resolvePythonInvocation(argv: string[], pythonInspect = false) {
@@ -931,7 +929,7 @@ export type SystemRunBindingFailure = {
   message: string;
   reason?: "unsupported-command-shape";
   unboundScript?: true;
-  commandTextBound?: boolean;
+  commandBinding?: "text" | "login";
 };
 
 export const UNBOUND_INTERPRETER = {
@@ -1115,7 +1113,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       return {
         ok: false,
         reason: "unsupported-command-shape",
-        commandTextBound: isCommandTextBound(unwrapped.argv, executable),
+        commandBinding: resolveCommandBinding(unwrapped.argv, executable),
         message:
           "SYSTEM_RUN_DENIED: approval cannot safely bind this interpreter/runtime command. Retry the executable directly by absolute path with an explicit working directory.",
       };

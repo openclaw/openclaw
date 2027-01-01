@@ -1200,7 +1200,7 @@ async function prepareMutableFileBindingsForArgv(params: {
         params.allowCommandTextBinding !== false &&
         !prepared.unboundScript &&
         prepared.reason === "unsupported-command-shape" &&
-        prepared.commandTextBound
+        prepared.commandBinding === "text"
       ) {
         continue;
       }
@@ -1269,7 +1269,7 @@ async function prepareMutableFileBindingsForArgv(params: {
             file.unboundScript ||
             file.reason !== "unsupported-command-shape" ||
             step.firstExpansion !== undefined ||
-            !file.commandTextBound
+            !file.commandBinding
           ) {
             return file;
           }
